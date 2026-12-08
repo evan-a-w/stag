@@ -72,7 +72,7 @@ module Checked : sig
     (** Whether values of a type of the program cross every mode axis (hold no
         pointers), for [Signature.interface_to_string_hum]. *)
     ; interface_crossing :
-        ?generated:(string -> bool)
+        ?generated:(Canonical_name.t -> bool)
         -> path:string list
         -> unit
         -> (Type.ty -> bool) * (Type.ty -> bool)

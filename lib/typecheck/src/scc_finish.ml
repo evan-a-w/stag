@@ -324,9 +324,7 @@ let check_export_signature
         match Type.canonical_ty ret_ty with
         | TArrow _ -> report "exported functions cannot return a function"
         | _ ->
-          let c_int_ty ci =
-            Type.TCon (Prelude_path.canonical ("C." ^ C_int.name ci), [])
-          in
+          let c_int_ty ci = Type.TCon (C_int.type_name ci, []) in
           let c_arg_tys, c_ret_ty =
             match export_c_ints with
             | Some (arg_c_ints, res_c_int)

@@ -13,12 +13,16 @@ module type Value = sig
   val type_id : t Type_equal.Id.t
 
   (** Whether [a] and [b] are the same value: immutable data (scalars, strings,
-      tuples, records, constructors, boxes, types, refs) structurally, the names
-      it holds (of constructors, record types, ...) the same by
+      tuples, records, constructors, boxes, types, refs) structurally, the full
+      paths it holds (of constructors, record types, ...) the same by
       [same_name a_name b_name], and anything else (pointers and arrays, whose
       contents may change, functions and code) only if it is the same object.
       Functions made separately differ even when they would behave the same. *)
-  val same : t -> t -> same_name:(string -> string -> bool) -> bool
+  val same
+    :  t
+    -> t
+    -> same_name:(Module_path.t -> Module_path.t -> bool)
+    -> bool
 
   (** The syntax [t] represents as a value of the [Prelude]'s type of it
       ([Stag.Expr.t] etc.), as [Syntax_value_intf.S.of_value]. *)
@@ -92,7 +96,11 @@ module type S = sig
       and declarations involving splices when their definitions are checked
       (which may also happen re-entrantly during [run] or [splice], eg. via
       [reflect]). *)
-  val add_type_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
+  val add_type_decl
+    :  t
+    -> name:Canonical_name.t
+    -> decl:Signature.Type_decl.t
+    -> unit
 
   (** Queues [scc], with the mode-inferred [allocations] of its sites. Its
       toplevels are evaluated by [eval_toplevel], or earlier when first used,

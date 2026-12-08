@@ -7,7 +7,7 @@ open! Import
 module Attribution : sig
   type t =
     | Toplevel of Typed.Ident.t
-    | Decl of string (** A type or exception, by canonical name. *)
+    | Decl of Canonical_name.t (** A type or exception. *)
     | Seal of Seal_check.t
   [@@deriving sexp_of, compare, hash]
 

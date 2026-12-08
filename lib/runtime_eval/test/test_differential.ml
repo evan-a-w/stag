@@ -38,7 +38,8 @@ let error_summary err =
       | Raised _ -> "Raised"
       | Reached_error -> "Reached_error"
       | Exited code -> sprintf "Exited(%d)" code
-      | Abstract_type { name; _ } -> sprintf "Abstract_type(%s)" name
+      | Abstract_type { name; _ } ->
+        sprintf "Abstract_type(%s)" (Canonical_name.to_string name)
     in
     kind_tag, Runtime_error.message re, Loc.to_string re.loc
   | None -> "Other", Error.to_string_hum err, ""

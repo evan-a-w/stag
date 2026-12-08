@@ -38,8 +38,11 @@ let canonical_name = function
   | Option -> Canonical_name.create (Module_path.prelude []) "option"
 ;;
 
-let name t = Canonical_name.to_string (canonical_name t)
-let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> name t, t))
+let by_name =
+  Canonical_name.Map.of_alist_exn
+    (List.map all ~f:(fun t -> canonical_name t, t))
+;;
+
 let find name = Map.find by_name name
 
 let is_ref = function
@@ -58,13 +61,16 @@ module Constructor = struct
   [@@deriving compare, equal, hash, sexp_of, enumerate]
 
   let canonical_name = function
-    | Nil -> Canonical_name.create (Module_path.prelude []) "Nil"
-    | Cons -> Canonical_name.create (Module_path.prelude []) "Cons"
-    | None_ -> Canonical_name.create (Module_path.prelude []) "None"
-    | Some_ -> Canonical_name.create (Module_path.prelude []) "Some"
+    | Nil -> Canonical_name.prelude [] "Nil"
+    | Cons -> Canonical_name.prelude [] "Cons"
+    | None_ -> Canonical_name.prelude [] "None"
+    | Some_ -> Canonical_name.prelude [] "Some"
   ;;
 
-  let name t = Canonical_name.to_string (canonical_name t)
-  let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> name t, t))
+  let by_name =
+    Canonical_name.Map.of_alist_exn
+      (List.map all ~f:(fun t -> canonical_name t, t))
+  ;;
+
   let find name = Map.find by_name name
 end

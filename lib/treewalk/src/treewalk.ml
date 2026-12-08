@@ -117,7 +117,7 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
-  ; type_decls : Signature.Type_decl.t String.Table.t
+  ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
   ; closure_captures :
       (Typed.Expr.t * Typed.Ident.Hash_set.t) Typed.Ident.Table.t
   (** By the closure's first parameter, for the body it was found for: code
@@ -181,7 +181,7 @@ let create ~stamps () =
   in
   { toplevels = Typed.Ident.Table.create ()
   ; ident_info = Typed.Ident.Table.create ()
-  ; type_decls = String.Table.create ()
+  ; type_decls = Canonical_name.Table.create ()
   ; closure_captures = Typed.Ident.Table.create ()
   ; generic_lets = Typed.Ident.Table.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
@@ -339,7 +339,7 @@ let raise_exn ~loc exn = exclave_
 ;;
 
 let prelude_exception name : Typed.Constructor_ref.t =
-  Typed.Constructor_ref.exception_ (Prelude_path.canonical name)
+  Typed.Constructor_ref.exception_ (Canonical_name.prelude [] name)
 ;;
 
 let prim_exception : Prim.Exception.t -> Value.t = function
@@ -397,7 +397,7 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
   | Construct (constructor, patterns), Construct (constructor', values) ->
     if constructor.index = constructor'.index
        && ((not (Typed.Constructor_ref.is_exception constructor))
-           || String.equal constructor.name constructor'.name)
+           || Canonical_name.equal constructor.name constructor'.name)
     then match_all env pattern patterns values
     else Eval_result.return false
   | Record fields, Record (_, values) ->
@@ -1321,8 +1321,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       let args = List.rev applied in
       let option_none =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
-            ; name = Prelude_type.Constructor.name None_
+          ( { Typed.Constructor_ref.type_name =
+                Prelude_type.canonical_name Option
+            ; name = Prelude_type.Constructor.canonical_name None_
             ; index = 0
             ; views = []
             }
@@ -1330,8 +1331,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       in
       let option_some v =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
-            ; name = Prelude_type.Constructor.name Some_
+          ( { Typed.Constructor_ref.type_name =
+                Prelude_type.canonical_name Option
+            ; name = Prelude_type.Constructor.canonical_name Some_
             ; index = 1
             ; views = []
             }

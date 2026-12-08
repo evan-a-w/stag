@@ -374,5 +374,5 @@ end = struct
 end
 |};
   [%expect
-    {| ((Signature_module_alias_mismatch (name J) (expected M.I)) @ t.stag:7:2-14) |}]
+    {| ((Signature_module_alias_mismatch (name J) (expected <M.I>)) @ t.stag:7:2-14) |}]
 ;;

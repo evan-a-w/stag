@@ -12,7 +12,7 @@ type t
 val builtins : Syntax.Type_decl.t list
 
 (** The canonical names of [builtins]. *)
-val builtin_names : String.Set.t
+val builtin_names : Canonical_name.Set.t
 
 (** With [record_references], [references] are recorded. [evaluate_splice]
     evaluates a type splice [.~e] at [loc], in the scope it is written in, to
@@ -30,7 +30,7 @@ val create
         -> Syntax.Expr.t
         -> loc:Loc.t
         -> (Syntax.Type_expr.t, Typecheck_error.t) Result.t)
-  -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
+  -> on_type_decl:(name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit)
   -> t
 
 (** Declares [decl], a member of [module_], whose parameters are distinct. Types
@@ -61,14 +61,17 @@ val declare_exception
 (** The checked declaration of the type of canonical name [name]. Its error, the
     first time, is given to [create]'s [report], and [Already_reported]
     returned. *)
-val check : t -> string -> (Signature.Type_decl.t, Typecheck_error.t) Result.t
+val check
+  :  t
+  -> Canonical_name.t
+  -> (Signature.Type_decl.t, Typecheck_error.t) Result.t
 
 (** The parameters of the declaring type are [Generic] in [args] and [result],
     to be instantiated together on each use. *)
 module Constructor : sig
   type t =
-    { name : string
-    ; type_name : string
+    { name : Canonical_name.t
+    ; type_name : Canonical_name.t
     ; index : int
     ; args : Type.ty list
     ; result : Type.ty
@@ -89,8 +92,7 @@ module Field : sig
     }
   [@@deriving sexp_of]
 
-  (** Canonical. *)
-  val name : t -> string
+  val name : t -> Canonical_name.t
 end
 
 (** As seen from the module (see [view_constructor]); an exception's arguments
@@ -116,18 +118,25 @@ val find_field
   -> (Field.t, Typecheck_error.t) Result.t
 
 (** The exception of canonical name [name], checking it. *)
-val has_exception : t -> string -> bool
+val has_exception : t -> Canonical_name.t -> bool
 
-val check_exception : t -> string -> (Constructor.t, Typecheck_error.t) Result.t
+val check_exception
+  :  t
+  -> Canonical_name.t
+  -> (Constructor.t, Typecheck_error.t) Result.t
 
 (** By canonical name, erring at [loc]. *)
 val constructor
   :  t
-  -> string
+  -> Canonical_name.t
   -> loc:Loc.t
   -> (Constructor.t, Typecheck_error.t) Result.t
 
-val field : t -> string -> loc:Loc.t -> (Field.t, Typecheck_error.t) Result.t
+val field
+  :  t
+  -> Canonical_name.t
+  -> loc:Loc.t
+  -> (Field.t, Typecheck_error.t) Result.t
 
 (** A member as seen from a module through [views] (none by default): unbound if
     a seal hides it, its types keeping the abstract types of the seals crossed
@@ -152,24 +161,27 @@ val view_field
     nominal record, checking its declaration. *)
 val record_fields
   :  t
-  -> string
+  -> Canonical_name.t
   -> (Field.t list option, Typecheck_error.t) Result.t
 
 (** The record type of canonical name [name], which must be a nominal record. *)
 val record_type
   :  t
-  -> string
+  -> Canonical_name.t
   -> (Typed.Record_type.t, Typecheck_error.t) Result.t
 
 (** Likewise, its constructors if it is a variant. *)
 val variant_constructors
   :  t
-  -> string
+  -> Canonical_name.t
   -> (Constructor.t list option, Typecheck_error.t) Result.t
 
 (** Whether the type of canonical name [name] is a variant with no constructors,
     checking its declaration. *)
-val is_empty_variant : t -> string -> (bool, Typecheck_error.t) Result.t
+val is_empty_variant
+  :  t
+  -> Canonical_name.t
+  -> (bool, Typecheck_error.t) Result.t
 
 (** The type and row variables of the annotations of one toplevel definition:
     each name stands for the same variable throughout. *)
@@ -246,7 +258,7 @@ val elaborate_declared
     then as before. *)
 val set_definition
   :  t
-  -> string
+  -> Canonical_name.t
   -> Syntax.Type_decl.Kind.t
   -> wrap_error:(Typecheck_error.t -> Typecheck_error.t)
   -> loc:Loc.t
@@ -262,7 +274,7 @@ val reflect
   -> (Reflected_decl.t option, Typecheck_error.t) Result.t
 
 (** Of the field of canonical name [name], in a record of type [record]. *)
-val field_modality : t -> string -> record:Type.ty -> Modality.t
+val field_modality : t -> Canonical_name.t -> record:Type.ty -> Modality.t
 
 (** A member's modality, in a value of type [of_]. *)
 val modality : Member_modality.t -> of_:Type.ty -> Modality.t
@@ -274,7 +286,7 @@ val modality : Member_modality.t -> of_:Type.ty -> Modality.t
 val record_member_reference
   :  t
   -> module_:Module_scope.t
-  -> string
+  -> Canonical_name.t
   -> loc:Loc.t
   -> unit
 
@@ -298,7 +310,7 @@ val viewpoint_path : t -> Module_scope.t -> Module_path.t
     treated as having pointers, except hidden types satisfied by [generated]. *)
 val layout_of
   :  ?viewpoint:Module_scope.t
-  -> ?generated:(string -> bool)
+  -> ?generated:(Canonical_name.t -> bool)
   -> t
   -> Type.ty
   -> Var_layout.Layout_of.t
@@ -308,7 +320,7 @@ val layout_of
     unknown variables and types abstract or hidden from [viewpoint]. *)
 val reaches_no_cell
   :  ?viewpoint:Module_scope.t
-  -> ?generated:(string -> bool)
+  -> ?generated:(Canonical_name.t -> bool)
   -> t
   -> Type.ty
   -> bool
@@ -321,7 +333,7 @@ val mode_crossing : ?viewpoint:Module_scope.t -> t -> Type.ty -> Mode.Crossing.t
     [reaches_no_cell]. *)
 val crosses_access
   :  ?viewpoint:Module_scope.t
-  -> ?generated:(string -> bool)
+  -> ?generated:(Canonical_name.t -> bool)
   -> t
   -> Type.ty
   -> bool
@@ -333,11 +345,16 @@ val layouts : t -> Var_layout.t
     declarations reachable from its definition) if it is not currently being
     checked and does not require evaluating a splice, so [on_type_decl] has been
     called for all of them. *)
-val ensure_decl : t -> string -> unit
+val ensure_decl : t -> Canonical_name.t -> unit
 
 (** The type [name] applied to [args], as [viewpoint] sees it: an alias expanded
     unless a seal it is outside of makes it abstract. *)
-val con : t -> viewpoint:Module_scope.t -> string -> Type.arg list -> Type.ty
+val con
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Canonical_name.t
+  -> Type.arg list
+  -> Type.ty
 
 (** As [ensure_decl] for every declared type reachable from [ty]. *)
 val ensure_types : t -> Type.ty -> unit
@@ -378,7 +395,7 @@ val elaborate_viewed_declared
 
 (** The parameters of the declaration of canonical [name], [Generic], shared
     with the kind of every view of it. *)
-val params : t -> string -> Type.arg list option
+val params : t -> Canonical_name.t -> Type.arg list option
 
 (** [import module_] adds what declares the module [module_] and its members, if
     of a unit of the prelude not added yet (see [Prelude_units]), telling
@@ -392,25 +409,25 @@ module Slice : sig
 end
 
 (** Of the names [own] holds. *)
-val slice : t -> own:(string -> bool) -> Slice.t
+val slice : t -> own:(Canonical_name.t -> bool) -> Slice.t
 
 (** Declares what [slice] has, as checked in the [t] it is of. *)
 val add_slice : t -> Slice.t -> unit
 
 (** Called with each name found by a lookup of a declaration, constructor, field
     or exception. *)
-val set_found : t -> (string -> unit) -> unit
+val set_found : t -> (Canonical_name.t -> unit) -> unit
 
 module Attribute : sig
   (** [within name f] runs [f], checking the declaration of type [name]. *)
-  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+  type t = { within : 'a. Canonical_name.t -> (unit -> 'a) -> 'a }
 end
 
 (** Runs the checking of each type declaration under it. *)
 val set_attribute : t -> Attribute.t -> unit
 
 (** The type declaring [name], a type, constructor or field, or [name]. *)
-val owner_decl : t -> string -> string
+val owner_decl : t -> Canonical_name.t -> Canonical_name.t
 
 (** Fills what checking [slice]'s declarations leaves to compute on demand, so
     that nothing using them later changes them. *)

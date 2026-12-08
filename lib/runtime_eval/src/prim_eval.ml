@@ -14,7 +14,7 @@ let store_prim_exn ~state ~dst_p (exn : Prim.Exception.t) =
     let desc =
       Runtime_objects.Exn_table.intern
         exn_table
-        ~name:(Prelude_path.canonical "Division_by_zero")
+        ~name:(Canonical_name.prelude [] "Division_by_zero")
         ~arg_tys:[||]
         ~payload_layout:Slot.unit_layout
     in
@@ -27,7 +27,8 @@ let store_prim_exn ~state ~dst_p (exn : Prim.Exception.t) =
     Memory.store_addr dst_p addr
   | (Invalid_argument msg | Failure msg | Sys_error msg) as exn ->
     let name =
-      Prelude_path.canonical
+      Canonical_name.prelude
+        []
         (match exn with
          | Invalid_argument _ -> "Invalid_argument"
          | Failure _ -> "Failure"
@@ -239,7 +240,7 @@ let eval_prim_op
 ;;
 
 let decode_string_list ~runtime_types ~src_s ~src_p =
-  let list_name = Prelude_type.name List in
+  let list_name = Prelude_type.canonical_name List in
   let resolver = Runtime_types.resolver runtime_types in
   let decl =
     Runtime_types.Resolver.find resolver list_name |> Option.value_exn
@@ -286,7 +287,7 @@ let decode_string_list ~runtime_types ~src_s ~src_p =
 ;;
 
 let decode_string_option ~runtime_types ~src_s ~src_p =
-  let option_name = Prelude_type.name Option in
+  let option_name = Prelude_type.canonical_name Option in
   let resolver = Runtime_types.resolver runtime_types in
   let decl =
     Runtime_types.Resolver.find resolver option_name |> Option.value_exn

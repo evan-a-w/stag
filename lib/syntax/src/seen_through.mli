@@ -11,12 +11,6 @@ val canonical
   -> Decl_name.View.t list
   -> Decl_name.t
 
-val name
-  :  ?own:Decl_name.View.t list
-  -> string
-  -> Decl_name.View.t list
-  -> Decl_name.t
-
 val decl_path : Decl_name.View.t list -> Decl_path.t -> Decl_path.t
 
 (** With [decl_path] applied to each of its [Resolved] paths. *)

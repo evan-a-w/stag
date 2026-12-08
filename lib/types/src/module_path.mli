@@ -65,8 +65,8 @@ val of_names : Root.t -> string list -> t
 val to_string : t -> string
 
 (** The inverse of [to_string]: reads the canonical form of a module path, as
-    [Type.TCon]'s and values' canonical names (which are strings) carry it.
-    Raises on what [to_string] never gives. *)
+    values' canonical names (still strings: see docs/plans.md) carry it. Raises
+    on what [to_string] never gives. *)
 val of_string : string -> t
 
 (** As [of_string], [None] for what [to_string] never gives. *)

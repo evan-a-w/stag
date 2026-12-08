@@ -35,7 +35,7 @@ type ('a, 'bound) var = private
 (** A type alias applied to [args]: [Printer] can print a [Link] with one by
     name rather than as its target. *)
 and abbreviation =
-  { name : string
+  { name : Canonical_name.t
   ; args : arg list
   }
 
@@ -49,7 +49,7 @@ and 'a frontier =
   | Not_only_variables of 'a
 
 and ty =
-  | TCon of string * arg list
+  | TCon of Canonical_name.t * arg list
   | TArrow of ty * ty * Arrow_modes.t
   | TTuple of ty list
   | TCode of
@@ -163,12 +163,12 @@ and unification_error =
   | Bound_var of Mode.Error.t
 
 and type_mismatch_reason =
-  | Base_types_not_equal of string * string
+  | Base_types_not_equal of Canonical_name.t * Canonical_name.t
   | Args_length_mismatch of int * int
   | Mismatch_arg_kind of arg * arg
   | Structural_mismatch
   | Modes of Mode.Error.t
-  | Unknown_variances of string * Mode.Error.t
+  | Unknown_variances of Canonical_name.t * Mode.Error.t
 
 and row_mismatch_reason =
   | Missing_label of string
@@ -256,7 +256,7 @@ val unit : ty
 (** The extensible type of exceptions, declared by [exception]. *)
 val exn : ty
 
-val exn_name : string
+val exn_name : Canonical_name.t
 
 (** The type of what did not check, which unifies with any type, binding its
     variables to [error], so that what uses it is not in error too. *)
@@ -268,10 +268,10 @@ val arrow : ty -> ty -> ty
 (** With the mode of a code type in a declaration. *)
 val code : inner:ty -> context:row -> ty
 
-val error_name : string
+val error_name : Canonical_name.t
 val is_error : ty -> bool
 val contains_error : ty -> bool
-val ptr_name : string
+val ptr_name : Canonical_name.t
 
 (** [ptr[pointee @@ held]], by default [ptr[pointee]], whose cell holds only
     values of provenance at most [held] ([gc] by default). *)
@@ -280,9 +280,9 @@ val ptr : ?held:Mode_arg.t -> ty -> ty
 (** Of a pointer type, with what it points to. *)
 val of_ptr : ty -> (ty * Mode_arg.t) option
 
-val box_name : string
-val array_name : string
-val raw_ptr_name : string
+val box_name : Canonical_name.t
+val array_name : Canonical_name.t
+val raw_ptr_name : Canonical_name.t
 val raw_ptr : ty
 
 (** [box[contents]]: an immutable block holding [contents], read as a part of
@@ -290,10 +290,10 @@ val raw_ptr : ty
 val box : ty -> ty
 
 val of_box : ty -> ty option
-val offset_name : string
+val offset_name : Canonical_name.t
 
 (** [Stag.Type.t]'s canonical name. *)
-val stag_type_name : string
+val stag_type_name : Canonical_name.t
 
 (** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
     it, through fields whose modalities compose to [modality] ([Const.top], the
@@ -412,8 +412,8 @@ val map_row : Mapper.t -> row -> row
     [map_ty] copies, its variables kept. *)
 val rename_cons
   :  ty
-  -> rename:(string -> string option)
-  -> con:(string -> arg list -> ty)
+  -> rename:(Canonical_name.t -> Canonical_name.t option)
+  -> con:(Canonical_name.t -> arg list -> ty)
   -> id:(unit -> Id.t)
   -> ty
 
@@ -483,12 +483,12 @@ module Printer : sig
       back as [regional], so variables constrained below them print their
       implied [regional] upper bound. *)
   val create
-    :  ?type_name:(string -> string)
+    :  ?type_name:(Canonical_name.t -> string)
     -> ?modes:bool
     -> ?signature:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
-    -> ?abbreviations:(string -> bool)
+    -> ?abbreviations:(Canonical_name.t -> bool)
     -> ?crosses:(ty -> bool)
     -> ?name_modes:bool
     -> ?crosses_access:(ty -> bool)
@@ -503,7 +503,7 @@ module Printer : sig
   val mode_arg : t -> Mode_arg.t -> string
 
   (** The head of a type's declaration, as [cell['a, 'm0 : mode]]. *)
-  val declaration : t -> string -> arg list -> string
+  val declaration : t -> Canonical_name.t -> arg list -> string
 
   (** Renders [row] as the context of a code type. *)
   val context : t -> row -> string

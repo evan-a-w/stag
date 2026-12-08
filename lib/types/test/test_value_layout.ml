@@ -1,6 +1,6 @@
 open! Import
 
-let ptr ty = Type.TCon ("ptr", [ ATy ty ])
+let ptr ty = Type.TCon (Type.ptr_name, [ ATy ty ])
 let var fresh = Type.TVar (Fresh.var fresh ~rank:1)
 
 let bind fresh f =

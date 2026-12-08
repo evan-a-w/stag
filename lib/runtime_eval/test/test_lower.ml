@@ -231,7 +231,7 @@ module Pretty = struct
     | Construct_exn { name; payload_layout; args } ->
       [%sexp
         Construct_exn
-          { name : string
+          { name : Canonical_name.t
           ; payload : Sexp.t = layout_size payload_layout
           ; args : Sexp.t array =
               Array.map args ~f:(fun (p, pat) ->
@@ -482,7 +482,7 @@ module Pretty = struct
     | Construct_exn { name; payload_layout; args; arg_tys } ->
       [%sexp
         Construct_exn
-          { name : string
+          { name : Canonical_name.t
           ; payload : Sexp.t = layout_size payload_layout
           ; arg_tys : Mono_type.Mono_ty.t array
           ; args : Sexp.t array =

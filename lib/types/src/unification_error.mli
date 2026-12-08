@@ -2,12 +2,12 @@ open! Import
 
 module Type_mismatch_reason : sig
   type t = Type.type_mismatch_reason =
-    | Base_types_not_equal of string * string
+    | Base_types_not_equal of Canonical_name.t * Canonical_name.t
     | Args_length_mismatch of int * int
     | Mismatch_arg_kind of Type.arg * Type.arg
     | Structural_mismatch
     | Modes of Mode.Error.t
-    | Unknown_variances of string * Mode.Error.t
+    | Unknown_variances of Canonical_name.t * Mode.Error.t
     (** The arguments of a type whose definition is not known yet, so are
         equated, have different modes. *)
   [@@deriving sexp_of]

@@ -209,7 +209,7 @@ val add_unit
   -> shared:bool
   -> toplevels:(string * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
-  -> type_decls:(string * Signature.Type_decl.t) list
+  -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list

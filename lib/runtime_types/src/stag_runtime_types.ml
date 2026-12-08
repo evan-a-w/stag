@@ -46,7 +46,7 @@ module Path = struct
   module Step = struct
     type t =
       | Declaration of
-          { name : string
+          { name : Canonical_name.t
           ; args : Type.arg list
           }
       | Record of Type.Id.t * Type.row
@@ -57,7 +57,7 @@ module Path = struct
 
   let name (step : Step.t) =
     match step with
-    | Declaration { name; _ } -> name
+    | Declaration { name; _ } -> Canonical_name.to_string name
     | Record (id, _) -> sprintf "record %d" id
     | Variant (id, _) -> sprintf "variant %d" id
   ;;
@@ -79,7 +79,7 @@ module Path = struct
   let same (step : Step.t) (step' : Step.t) =
     match step, step' with
     | Declaration { name; args }, Declaration { name = name'; args = args' } ->
-      String.equal name name' && same_arguments args args'
+      Canonical_name.equal name name' && same_arguments args args'
     | Record (id, row), Record (id', row')
     | Variant (id, row), Variant (id', row') ->
       Int.equal id id' && Type.same_row row row'
@@ -114,9 +114,9 @@ module Cache = struct
       }
   end
 
-  type t = Entry.t list String.Table.t
+  type t = Entry.t list Canonical_name.Table.t
 
-  let create () = String.Table.create ()
+  let create () = Canonical_name.Table.create ()
 
   let find t ~name ~args =
     Option.bind (Hashtbl.find t name) ~f:(fun entries ->
@@ -155,7 +155,7 @@ let max_work = 100_000
 
 type t =
   { mutable resolver : Resolver.t
-  ; ptr_name : string
+  ; ptr_name : Canonical_name.t
   ; cache : Cache.t
   ; layouts : Layout.t Or_error.t Shape.Table.t
   ; ids : int ref
@@ -497,7 +497,7 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
          record t { context with resolving = Set.add context.resolving id } row
      | None -> Error (Error.Unresolved_ty id))
   | TCon (name, args) ->
-    if String.equal name t.ptr_name
+    if Canonical_name.equal name t.ptr_name
     then (
       let args =
         List.filter args ~f:(function

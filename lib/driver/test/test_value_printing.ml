@@ -28,14 +28,16 @@ let%expect_test "pointers expose values, not object identities" =
 
 let%expect_test "shared trees have a finite printing budget" =
   let node =
-    { Typed.Constructor_ref.type_name = "tree"
-    ; name = "Node"
+    { Typed.Constructor_ref.type_name = Canonical_name.toplevel "tree"
+    ; name = Canonical_name.toplevel "Node"
     ; index = 1
     ; views = []
     }
   in
   let value =
-    ref (Value.Construct ({ node with name = "Leaf"; index = 0 }, []))
+    ref
+      (Value.Construct
+         ({ node with name = Canonical_name.toplevel "Leaf"; index = 0 }, []))
   in
   for _ = 1 to 60 do
     value := Construct (node, [ ptr (ref (Tuple [ !value; !value ])) ])

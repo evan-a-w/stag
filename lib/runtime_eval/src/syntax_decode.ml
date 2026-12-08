@@ -115,12 +115,8 @@ let decode
     | _ -> None
   in
   let constructor ty (cursor : Cursor.t) =
-    let expected_type = Canonical_name.of_string (Prelude_path.canonical ty) in
     match expand_ty runtime_types cursor.ty with
-    | TCon (type_name', args)
-      when Canonical_name.equal
-             expected_type
-             (Canonical_name.of_string type_name') ->
+    | TCon (type_name', args) when Canonical_name.equal ty type_name' ->
       let decl =
         Runtime_types.Resolver.find resolver type_name' |> Option.value_exn
       in
@@ -136,14 +132,14 @@ let decode
          in
          let ctor = List.nth_exn constructors case in
          let canon_name = qualify_member ~type_name:type_name' ctor.name in
-         let hum_name = Canonical_name.string_hum canon_name in
+         let hum_name = Canonical_name.to_string_hum canon_name in
          let arg_cursors =
            List.mapi ctor.args ~f:(fun j arg_ty ->
              let place = Layout.place cursor.layout [ Case case; Field j ] in
              Cursor.sub cursor ~ty:(subst arg_ty) ~place)
          in
          let values =
-           match Lift.indirect_arity hum_name, arg_cursors with
+           match Lift.indirect_arity canon_name, arg_cursors with
            | None, _ -> Array.of_list arg_cursors
            | Some arity, [ ptr_cursor ] ->
              (match deref_block ~expected:Ptr ptr_cursor with
@@ -165,8 +161,9 @@ let decode
              unexpected ~expected:"an indirect constructor's pointer" cursor
          in
          ctor.name, hum_name, values
-       | Record _ | Alias _ | Abstract -> unexpected ~expected:ty cursor)
-    | _ -> unexpected ~expected:ty cursor
+       | Record _ | Alias _ | Abstract ->
+         unexpected ~expected:(Canonical_name.to_string_hum ty) cursor)
+    | _ -> unexpected ~expected:(Canonical_name.to_string_hum ty) cursor
   in
   let variant ty cursor ~f =
     let name, hum_name, values = constructor ty cursor in
@@ -179,7 +176,7 @@ let decode
   in
   let list f cursor =
     let rec loop i acc cursor =
-      match constructor "list" cursor with
+      match constructor (Canonical_name.prelude [] "list") cursor with
       | "Nil", _, [||] -> List.rev acc
       | "Cons", _, [| box_cursor |] ->
         (match deref_block ~expected:Box box_cursor with
@@ -210,7 +207,7 @@ let decode
     loop 0 [] cursor
   in
   let option f cursor =
-    match constructor "option" cursor with
+    match constructor (Canonical_name.prelude [] "option") cursor with
     | "None", _, [||] -> None
     | "Some", _, [| x |] -> Some (f x)
     | _, hum_name, _ ->
@@ -303,7 +300,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Path.t"
+         (Canonical_name.prelude [ "Stag"; "Path" ] "t")
          cursor
          ~f:(fun ctor constructor values : Decl_path.t ->
            let arg i read = read_arg ~constructor values i read in
@@ -351,15 +348,18 @@ let decode
     | fields -> fields
   in
   let lit cursor =
-    variant "Stag.Lit.t" cursor ~f:(fun ctor constructor values : Lit.t ->
-      let arg i read = read_arg ~constructor values i read in
-      match ctor, args_count values with
-      | "Int", 1 -> Int (arg 0 int)
-      | "Bool", 1 -> Bool (arg 0 bool)
-      | "String", 1 -> String (arg 0 string)
-      | "Char", 1 -> Char (arg 0 char)
-      | "Unit", 0 -> Unit
-      | _ -> raise Bad_arguments)
+    variant
+      (Canonical_name.prelude [ "Stag"; "Lit" ] "t")
+      cursor
+      ~f:(fun ctor constructor values : Lit.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Int", 1 -> Int (arg 0 int)
+        | "Bool", 1 -> Bool (arg 0 bool)
+        | "String", 1 -> String (arg 0 string)
+        | "Char", 1 -> Char (arg 0 char)
+        | "Unit", 0 -> Unit
+        | _ -> raise Bad_arguments)
   in
   let open Ident_kind in
   let rec type_expr
@@ -371,7 +371,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Type_expr.t"
+         (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t")
          cursor
          ~f:(fun ctor constructor values : Type_expr.desc ->
            let arg i read = read_arg ~constructor values i read in
@@ -414,7 +414,9 @@ let decode
                 let constraint_ cursor : Mode_expr.Constraint.t =
                   let constraint_ =
                     variant
-                      "Stag.Mode_expr.Constraint.t"
+                      (Canonical_name.prelude
+                         [ "Stag"; "Mode_expr"; "Constraint" ]
+                         "t")
                       cursor
                       ~f:
                         (fun
@@ -459,7 +461,7 @@ let decode
            | _ -> raise Bad_arguments))
   and mode_axis cursor : Mode_expr.Axis.t =
     variant
-      "Stag.Mode_expr.Axis.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Axis" ] "t")
       cursor
       ~f:(fun ctor _constructor values : Mode_expr.Axis.t ->
         match ctor, args_count values with
@@ -470,7 +472,7 @@ let decode
         | _ -> raise Bad_arguments)
   and mode_atom cursor : Mode_expr.Atom.t =
     variant
-      "Stag.Mode_expr.Atom.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Atom" ] "t")
       cursor
       ~f:(fun ctor _constructor values : Mode_expr.Atom.t ->
         match args_count values with
@@ -478,7 +480,7 @@ let decode
         | _ -> raise Bad_arguments)
   and mode_term cursor : Mode_expr.Term.t =
     variant
-      "Stag.Mode_expr.Term.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Term" ] "t")
       cursor
       ~f:(fun ctor constructor values : Mode_expr.Term.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -493,7 +495,7 @@ let decode
         | _ -> raise Bad_arguments)
   and mode_var cursor : Mode_expr.Var_name.t =
     variant
-      "Stag.Mode_expr.Var_name.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Var_name" ] "t")
       cursor
       ~f:(fun ctor constructor values : Mode_expr.Var_name.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -503,7 +505,7 @@ let decode
         | _ -> raise Bad_arguments)
   and layout_var cursor : Mode_expr.Layout_var.t =
     variant
-      "Stag.Mode_expr.Layout_var.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Layout_var" ] "t")
       cursor
       ~f:(fun ctor constructor values : Mode_expr.Layout_var.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -515,7 +517,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Mode_expr.t"
+         (Canonical_name.prelude [ "Stag"; "Mode_expr" ] "t")
          cursor
          ~f:(fun ctor constructor values : Mode_expr.desc ->
            let arg i read = read_arg ~constructor values i read in
@@ -547,7 +549,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Type_expr.Row.t"
+         (Canonical_name.prelude [ "Stag"; "Type_expr"; "Row" ] "t")
          cursor
          ~f:(fun ctor constructor values : Type_expr.row_desc ->
            let arg i read = read_arg ~constructor values i read in
@@ -560,7 +562,7 @@ let decode
            | _ -> raise Bad_arguments))
   and type_arg cursor =
     variant
-      "Stag.Type_expr.Arg.t"
+      (Canonical_name.prelude [ "Stag"; "Type_expr"; "Arg" ] "t")
       cursor
       ~f:(fun ctor constructor values : Type_expr.arg ->
         let arg i read = read_arg ~constructor values i read in
@@ -574,7 +576,7 @@ let decode
       Located.create
         ~loc
         (variant
-           "Stag.Type_decl.Param.t"
+           (Canonical_name.prelude [ "Stag"; "Type_decl"; "Param" ] "t")
            cursor
            ~f:(fun ctor constructor values : Type_decl.Param.t ->
              let arg i read = read_arg ~constructor values i read in
@@ -591,7 +593,7 @@ let decode
     }
   and type_decl_kind cursor : Type_decl.Kind.t =
     variant
-      "Stag.Type_decl.Kind.t"
+      (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t")
       cursor
       ~f:(fun ctor constructor values : Type_decl.Kind.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -617,7 +619,7 @@ let decode
     }
   and offset_step cursor : Offset_step.t =
     variant
-      "Stag.Offset_step.t"
+      (Canonical_name.prelude [ "Stag"; "Offset_step" ] "t")
       cursor
       ~f:(fun ctor constructor values : Offset_step.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -629,7 +631,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Pattern.t"
+         (Canonical_name.prelude [ "Stag"; "Pattern" ] "t")
          cursor
          ~f:(fun ctor constructor values : Pattern.desc ->
            let arg i read = read_arg ~constructor values i read in
@@ -663,7 +665,7 @@ let decode
            | _ -> raise Bad_arguments))
   and rest cursor =
     variant
-      "Stag.Pattern.Rest.t"
+      (Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t")
       cursor
       ~f:(fun ctor constructor values : Pattern.Rest.t ->
         let arg i read = read_arg ~constructor values i read in
@@ -677,7 +679,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Expr.t"
+         (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
          cursor
          ~f:(fun ctor constructor values : Expr.desc ->
            let arg i read = read_arg ~constructor values i read in
@@ -799,7 +801,7 @@ let decode
     Located.create
       ~loc
       (variant
-         "Stag.Toplevel.t"
+         (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t")
          cursor
          ~f:(fun ctor constructor values : Toplevel.desc ->
            let arg i read = read_arg ~constructor values i read in

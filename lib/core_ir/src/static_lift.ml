@@ -5,7 +5,7 @@ open Lower_ctx
 module Node = struct
   module T = struct
     type t =
-      | Con of string * t list
+      | Con of Canonical_name.t * t list
       | Int of int64
       | Bool of bool
       | String of string
@@ -46,9 +46,15 @@ module Node_lift = Syntax_lift_maker.Make (struct
 
     let rec append (xs : Node.t) ys =
       match xs with
-      | Node.Con ("Cons", [ Box (Tuple [ x; rest ]) ]) ->
-        Node.Con ("Cons", [ Box (Tuple [ x; append rest ys ]) ])
-      | Con ("Nil", []) -> ys
+      | Node.Con (name, [ Box (Tuple [ x; rest ]) ])
+        when [%equal: Prelude_type.Constructor.t option]
+               (Prelude_type.Constructor.find name)
+               (Some Cons) ->
+        Node.Con (name, [ Box (Tuple [ x; append rest ys ]) ])
+      | Con (name, [])
+        when [%equal: Prelude_type.Constructor.t option]
+               (Prelude_type.Constructor.find name)
+               (Some Nil) -> ys
       | _ -> raise_s [%message "Static_lift.append: not a list" (xs : Node.t)]
     ;;
   end)
@@ -88,9 +94,13 @@ module Bin_writer = struct
   ;;
 end
 
-let type_expr_name = Prelude_path.canonical "Stag.Type_expr.t"
-let expr_name = Prelude_path.canonical "Stag.Expr.t"
-let type_ref_path_name = Prelude_path.canonical "Stag.Type_ref.Path.t"
+let type_expr_name = Canonical_name.prelude [ "Stag"; "Type_expr" ] "t"
+let expr_name = Canonical_name.prelude [ "Stag"; "Expr" ] "t"
+
+let type_ref_path_name =
+  Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "t"
+;;
+
 let type_expr_ty = Type.TCon (type_expr_name, [])
 let expr_ty = Type.TCon (expr_name, [])
 let type_ref_path_ty = Type.TCon (type_ref_path_name, [])
@@ -239,11 +249,15 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
               match Decl_ref.root_path ref_ with
               | `Prelude path ->
                 Node.Con
-                  ( "Stag.Type_ref.Path.Prelude"
+                  ( Canonical_name.prelude
+                      [ "Stag"; "Type_ref"; "Path" ]
+                      "Prelude"
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
               | `Program path ->
                 Node.Con
-                  ( "Stag.Type_ref.Path.Program"
+                  ( Canonical_name.prelude
+                      [ "Stag"; "Type_ref"; "Path" ]
+                      "Program"
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
             in
             let path_box_sid =
@@ -405,17 +419,17 @@ and emit_node_into
            raise_s
              [%message
                "Static_lift: unknown type"
-                 (type_name : string)
-                 (ctor_name : string)]
+                 (type_name : Canonical_name.t)
+                 (ctor_name : Canonical_name.t)]
        in
        let subst = Type_layout_util.subst_decl_params decl args in
        (match decl.kind with
         | Variant constructors ->
-          let canon_ctor = Prelude_path.canonical ctor_name in
+          let canon_ctor = ctor_name in
           let case, ctor =
             match
               List.findi constructors ~f:(fun _ (c : Signature.Constructor.t) ->
-                String.equal
+                Canonical_name.equal
                   (Type_layout_util.qualify_member ~type_name c.name)
                   canon_ctor)
             with
@@ -424,8 +438,8 @@ and emit_node_into
               raise_s
                 [%message
                   "Static_lift: unknown constructor"
-                    (type_name : string)
-                    (ctor_name : string)]
+                    (type_name : Canonical_name.t)
+                    (ctor_name : Canonical_name.t)]
           in
           let arg_tys = List.map ctor.args ~f:subst in
           if List.length arg_tys <> List.length arg_nodes
@@ -433,7 +447,7 @@ and emit_node_into
             raise_s
               [%message
                 "Static_lift: constructor arity mismatch"
-                  (ctor_name : string)
+                  (ctor_name : Canonical_name.t)
                   ~expected:(List.length arg_tys : int)
                   ~got:(List.length arg_nodes : int)];
           let plan = Layout.write_plan layout [] ~case in
@@ -470,13 +484,13 @@ and emit_node_into
           raise_s
             [%message
               "Static_lift: expected variant type"
-                (type_name : string)
-                (ctor_name : string)])
+                (type_name : Canonical_name.t)
+                (ctor_name : Canonical_name.t)])
      | expanded ->
        raise_s
          [%message
            "Static_lift: expected variant TCon"
-             (ctor_name : string)
+             (ctor_name : Canonical_name.t)
              ~ty:(Type.to_string_hum expanded : string)])
 ;;
 
@@ -559,13 +573,7 @@ let emit_quote_template
     | Unit -> Bin_writer.write_u8 w 4
   in
   let emit_ref ?(views = []) kind name =
-    let sid =
-      emit_decl_ref
-        t
-        { Decl_ref.kind
-        ; name = { name = Canonical_name.of_string name; views }
-        }
-    in
+    let sid = emit_decl_ref t { Decl_ref.kind; name = { name; views } } in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
   let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
@@ -577,7 +585,7 @@ let emit_quote_template
       emit_ident ident
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
-      emit_ref ~views Value ident.name;
+      emit_ref ~views Value (Typed.toplevel_name ident.name);
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
@@ -588,10 +596,10 @@ let emit_quote_template
       emit_ref Value (Prim.canonical_name prim);
       Ok ()
     | Intrinsic intrinsic ->
-      (match Intrinsic.erasable_public_name intrinsic with
+      (match Intrinsic.erasable_name intrinsic with
        | Some name ->
          Bin_writer.write_u8 w 4;
-         emit_ref Value (Prelude_path.canonical name);
+         emit_ref Value name;
          Ok ()
        | None ->
          Bin_writer.write_u8 w 5;
@@ -694,7 +702,7 @@ let emit_quote_template
         | Local (Toplevel ident) ->
           Bin_writer.write_u8 w 0;
           Bin_writer.write_u8 w (if Context_label.is_toplevel key then 1 else 0);
-          emit_ref Value ident.name;
+          emit_ref Value (Typed.toplevel_name ident.name);
           Ok ()
         | Outside_quote ->
           Bin_writer.write_u8 w 2;
@@ -989,21 +997,23 @@ let emit_quote_template
 ;;
 
 let expected_prelude_constructors =
-  String.Map.of_alist_exn
-    [ ( Prelude_type.name List
+  Canonical_name.Map.of_alist_exn
+    [ ( Prelude_type.canonical_name List
       , [ (Prelude_type.Constructor.canonical_name Nil).name
         ; (Prelude_type.Constructor.canonical_name Cons).name
         ] )
-    ; ( Prelude_type.name Option
+    ; ( Prelude_type.canonical_name Option
       , [ (Prelude_type.Constructor.canonical_name None_).name
         ; (Prelude_type.Constructor.canonical_name Some_).name
         ] )
-    ; Prelude_path.canonical "Stag.Path.t", [ "Name"; "Ref" ]
-    ; ( Prelude_path.canonical "Stag.Lit.t"
+    ; Canonical_name.prelude [ "Stag"; "Path" ] "t", [ "Name"; "Ref" ]
+    ; ( Canonical_name.prelude [ "Stag"; "Lit" ] "t"
       , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
-    ; Prelude_path.canonical "Stag.Pattern.Rest.t", [ "Closed"; "Open"; "Bind" ]
-    ; Prelude_path.canonical "Stag.Offset_step.t", [ "Field"; "Poly_field" ]
-    ; ( Prelude_path.canonical "Stag.Pattern.t"
+    ; ( Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t"
+      , [ "Closed"; "Open"; "Bind" ] )
+    ; ( Canonical_name.prelude [ "Stag"; "Offset_step" ] "t"
+      , [ "Field"; "Poly_field" ] )
+    ; ( Canonical_name.prelude [ "Stag"; "Pattern" ] "t"
       , [ "Any"
         ; "Var"
         ; "Lit"
@@ -1017,7 +1027,7 @@ let expected_prelude_constructors =
         ; "Exception"
         ; "Or"
         ] )
-    ; ( Prelude_path.canonical "Stag.Expr.t"
+    ; ( Canonical_name.prelude [ "Stag"; "Expr" ] "t"
       , [ "Lit"
         ; "Var"
         ; "App"
@@ -1079,7 +1089,7 @@ let check_prelude_variant_order
         [%message
           "Static_lift.emit_erase_layout_desc: prelude variant constructor \
            order drifted from c_runtime/stag_quote.h"
-            (type_name : string)
+            (type_name : Canonical_name.t)
             (expected : string list)
             (actual : string list)]
 ;;
@@ -1087,7 +1097,7 @@ let check_prelude_variant_order
 let rec expand_ty_for_erase rt_types ty =
   match Type.canonical_ty ty with
   | Type.TCon (name, args) as ty ->
-    if String.equal name type_expr_name
+    if Canonical_name.equal name type_expr_name
        || Prelude_type.is_ref_name name
        || Option.equal
             Prelude_type.equal
@@ -1171,7 +1181,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
             [%message
               "Static_lift.emit_erase_layout_desc: missing Stag.Expr.t \
                declaration"
-                (expr_name : string)]
+                (expr_name : Canonical_name.t)]
       in
       let annot_key = Mono_type.Subst.key_of_concrete_ty annot_ty in
       let key_to_id : int Mono_type.Key.Table.t =
@@ -1255,7 +1265,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                         [%message
                           "Static_lift.emit_erase_layout_desc: malformed \
                            box/ptr"
-                            (type_name : string)]
+                            (type_name : Canonical_name.t)]
                   in
                   let%bind elem_layout =
                     Type_layout_util.layout_of_ty rt_types elem_ty
@@ -1307,7 +1317,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                              (Prelude_type.find type_name)
                              (Some Sealed_expr)
                    then Ok Lift_ty_desc.Sealed_expr
-                   else if String.equal type_name type_expr_name
+                   else if Canonical_name.equal type_name type_expr_name
                            && List.is_empty args
                    then
                      Ok
@@ -1323,7 +1333,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                          Or_error.error_s
                            [%message
                              "Static_lift.emit_erase_layout_desc: unknown type"
-                               (type_name : string)]
+                               (type_name : Canonical_name.t)]
                      in
                      let subst = Type_layout_util.subst_decl_params decl args in
                      match decl.kind with
@@ -1410,7 +1420,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                          [%message
                            "Static_lift.emit_erase_layout_desc: unexpected \
                             decl kind"
-                             (type_name : string)]))
+                             (type_name : Canonical_name.t)]))
               | other ->
                 Or_error.error_s
                   [%message

@@ -48,7 +48,7 @@ module Mode_sugar = struct
 end
 
 type t =
-  { name : string
+  { name : Canonical_name.t
   ; kind : Kind.t
   ; declared : Param.t list option
   ; layout : Layout.t
@@ -61,18 +61,18 @@ type t =
 
 let name (kind : Kind.t) =
   match kind with
-  | Int -> "int"
-  | Bool -> "bool"
-  | Char -> "char"
-  | Unit -> "unit"
-  | String -> "string"
-  | Exn -> "exn"
-  | Error -> "<error>"
-  | Ptr -> "ptr"
-  | Array -> "array"
-  | Box -> Prelude_path.canonical "box"
-  | Offset -> Prelude_path.canonical "offset"
-  | Raw_ptr -> Prelude_path.canonical "Unsafe.Raw_ptr.t"
+  | Int -> Canonical_name.toplevel "int"
+  | Bool -> Canonical_name.toplevel "bool"
+  | Char -> Canonical_name.toplevel "char"
+  | Unit -> Canonical_name.toplevel "unit"
+  | String -> Canonical_name.toplevel "string"
+  | Exn -> Canonical_name.toplevel "exn"
+  | Error -> Canonical_name.toplevel "<error>"
+  | Ptr -> Canonical_name.toplevel "ptr"
+  | Array -> Canonical_name.toplevel "array"
+  | Box -> Canonical_name.prelude [] "box"
+  | Offset -> Canonical_name.prelude [] "offset"
+  | Raw_ptr -> Canonical_name.prelude [ "Unsafe"; "Raw_ptr" ] "t"
 ;;
 
 let scalar kind =
@@ -171,7 +171,11 @@ let all =
 ;;
 
 let declared = List.filter all ~f:(fun t -> Option.is_some t.declared)
-let by_name = String.Map.of_alist_exn (List.map all ~f:(fun t -> t.name, t))
+
+let by_name =
+  Canonical_name.Map.of_alist_exn (List.map all ~f:(fun t -> t.name, t))
+;;
+
 let find name = Map.find by_name name
 let find_kind name = Option.map (find name) ~f:(fun t -> t.kind)
 

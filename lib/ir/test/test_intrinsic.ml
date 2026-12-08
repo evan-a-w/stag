@@ -4,25 +4,21 @@ let%expect_test "every erasable intrinsic has a valid prelude public name" =
   let invalid =
     List.filter_map Intrinsic.all ~f:(fun intrinsic ->
       let public = Intrinsic.public_name intrinsic in
-      let canonical = Prelude_path.canonical public in
-      let parsed = Canonical_name.of_string canonical in
-      let ok_canonical =
-        Module_path.Root.equal parsed.module_.root Prelude
-        && String.equal (Canonical_name.to_string parsed) canonical
-        && not (String.is_empty parsed.name)
-      in
       let ok_erasable =
-        match Intrinsic.erasable_public_name intrinsic with
+        match Intrinsic.erasable_name intrinsic with
         | None -> true
-        | Some name -> String.equal name public
+        | Some name ->
+          Module_path.Root.equal name.module_.root Prelude
+          && (not (String.is_empty name.name))
+          && String.equal (Canonical_name.to_string_hum name) public
       in
-      Option.some_if (not (ok_canonical && ok_erasable)) (intrinsic, public))
+      Option.some_if (not ok_erasable) (intrinsic, public))
   in
   print_s [%message (invalid : (Intrinsic.t * string) list)];
   List.iter Intrinsic.all ~f:(fun intrinsic ->
     let status =
-      match Intrinsic.erasable_public_name intrinsic with
-      | Some name -> sprintf "erasable %s" name
+      match Intrinsic.erasable_name intrinsic with
+      | Some name -> sprintf "erasable %s" (Canonical_name.to_string_hum name)
       | None -> sprintf "internal (%s)" (Intrinsic.public_name intrinsic)
     in
     printf "%s -> %s\n" (Sexp.to_string (Intrinsic.sexp_of_t intrinsic)) status);
@@ -102,8 +98,8 @@ let%expect_test "compile-time C calls policy parses structured canonical names" 
   in
   List.iter policies ~f:(fun (name, t) ->
     List.iter
-      [ Prelude_path.canonical "labs"
-      ; Prelude_path.canonical "Core.Int.labs"
+      [ "prelude.labs"
+      ; "prelude.Core.Int.labs"
       ; "Foo.labs"
       ; "Foo.Sub.labs"
       ; "Foo.F(Bar).labs"

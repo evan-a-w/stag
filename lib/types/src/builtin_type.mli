@@ -59,7 +59,7 @@ module Mode_sugar : sig
 end
 
 type t =
-  { name : string
+  { name : Canonical_name.t
   ; kind : Kind.t
   ; declared : Param.t list option
   (** The checker declares it, with these parameters; [None]: the prelude does. *)
@@ -78,7 +78,7 @@ val all : t list
 (** The ones the checker declares. *)
 val declared : t list
 
-val name : Kind.t -> string
-val find : string -> t option
-val find_kind : string -> Kind.t option
-val by_value_indirection : string -> bool
+val name : Kind.t -> Canonical_name.t
+val find : Canonical_name.t -> t option
+val find_kind : Canonical_name.t -> Kind.t option
+val by_value_indirection : Canonical_name.t -> bool

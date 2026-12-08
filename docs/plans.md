@@ -761,9 +761,8 @@ Decisions, with the answers assumed for now:
 1. Naming a signature's own types: `Type.TCon` names a type by a string,
    which can't carry a self binder without encoding it in the string.
    *Assumed:* first move `TCon` (and `Type_env`'s keys) to
-   `Canonical_name.t` (about 180 non-test and 470 test sites, mechanical;
-   see the path-strings gap at the end of this file), then add the `Self`
-   root.
+   `Canonical_name.t` (done: stage 1, branch `tcon-canonical-name`; see the
+   path-strings gap at the end of this file), then add the `Self` root.
 2. Instantiation: parameters, seals and stubs declare already elaborated
    declarations into `Type_env` and `Module_scope` directly, keeping the
    viewpoint and seal identities (`Decl_name.View`, `Seal_check`) that
@@ -1451,36 +1450,32 @@ values at run time) are a possible future extension.
 ### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
 
 `Module_path.t` and `Canonical_name.t` are used for refs, views, quote
-viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, and `Module_scope`
-path/view lookups. Remaining compiler-internal canonical names still stored
-as dot-joined `string`s (queued for a follow-up mechanical refactor):
-- `Type.TCon` names and `Signature.Type_decl.t` / `Constructor.t` / `Field.t`
-  names (`lib/types/src/type.ml`, `signature.ml`, `prelude_path.ml`).
-- `Typed.Ident.name`, `Typed.Constructor_ref.{type_name; name}`,
-  `Typed.Record_type.{name; fields}` (`lib/ir/src/typed.ml`).
-- `Type_env` tables keyed by canonical `string` (`types`, `constructors`,
-  `fields`, `exceptions`, `viewed_kinds`) and `Program_env.toplevels`
-  (`lib/typecheck/src/type_env.ml`, `program_env.ml`, `seal_check.ml`,
-  `imports.ml`, `exception_views.ml`).
-- `Module_scope.canonical_name` return type and `Module_scope.module_.path`
-  internal segment lists (`lib/typecheck/src/module_scope.ml`).
-- `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
-  keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
+viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, `Module_scope`
+path/view lookups, and (since stage 1 of "Compiled signatures") for types,
+constructors and fields: `Type.TCon` and abbreviation names, `Type_env`'s
+tables and `Name_reference`s, `Typed.Constructor_ref.{type_name; name}`,
+`Typed.Record_type.{name; fields}`, `Builtin_type.name`, `Prim` and
+`Intrinsic` names, `Lift`'s constructors, `Runtime_types.Resolver` and
+`Mono_type` keys, and the typecheck errors carrying a type's or member's
+canonical name. Builtins are `Canonical_name.toplevel` (the program root, no
+segments); a future `Self` root goes in `Module_path.Root`.
+`Signature.Type_decl.t` / `Constructor.t` / `Field.t` names stay plain
+member names.
 
-The prelude-unit import hook (`Type_env`/`Program_env`/`Imports`/
-`Module_scope` `import`) takes the `Module_path.t` of the module whose unit to
-add, `Seal_check.enclosing` a `Canonical_name.t`, and
-`Decl_path.resolved_source` a `Canonical_name.t` (prims via
-`Canonical_name.public`). Because the names above are still strings, their
-callers still parse them (`Canonical_name.of_string`) at that boundary:
-`Type_env.find`, `Program_env.find_toplevel`, `Imports.report_used`,
-`Signature.Scope.relative_name` and `declares_type` (via `Type.Printer`
-callbacks), and the `Module_scope` instance-renaming functions (`in_body`,
-`through_param`, `rename_in_instance`, `instance_origin`, `body_names`,
-`map_name`/`map_full`), which take and return canonical strings that
-`Type_env.reflect` converts back to `Decl_name.t`. These go away with
-`TCon` and the `Type_env` keys carrying `Canonical_name.t`; that change is
-large (about 180 non-test and 470 test `TCon` sites) and mechanical.
+Toplevel values are still named by dot-joined strings: `Typed.Ident.name`,
+`Var_ref.Free`, `Program_env.toplevels` (and `find_toplevel`/`toplevel`),
+`Toplevel_binding`, `Compile_time_c_calls`' externals, `Context_label`, and
+`Source`'s value names. Every parse of one goes through
+`Typed.toplevel_name` (or `Canonical_name.of_string` in `lib/types` and
+`Compile_time_c_calls`, which can't see `Typed`), and `Prelude_path.relative`
+/ `short_name` take them apart; `Lsp.Index` labels and `Core_ir` symbol
+names are display strings made from them. Converting values is the next
+mechanical step: `Typed.Ident` gains a `Canonical_name.t` for toplevels (its
+locals keep plain names), and `Program_env.toplevels` is keyed by it.
+`Type_decl_check`'s `~type_name` and the `Duplicate_*` and other display-only
+error payloads (`Unknown_variances` aside) also stay strings.
+`Lift.Module_alias`'s target and row labels (`Type.RExtend`) are strings by
+design (written names, not canonical ones).
 
 `Round_trip.without_resolved` (a test-only comparison of printed syntax
 sexps) still strips the prim module from `Decl_name.to_string_hum` text, as the

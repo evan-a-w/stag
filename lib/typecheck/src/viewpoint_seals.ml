@@ -37,9 +37,7 @@ let normalize_for_viewpoint
         Option.is_none (Builtin_type.find_kind name)
         && (not (Set.mem expanding name))
         && Module_scope.Type_visibility.equal
-             (Module_scope.type_visibility
-                viewpoint
-                (Canonical_name.of_string name))
+             (Module_scope.type_visibility viewpoint name)
              Transparent
       in
       if not can_expand
@@ -47,7 +45,7 @@ let normalize_for_viewpoint
       else (
         let expanded = Type_env.con type_env ~viewpoint name args' in
         match expanded with
-        | TCon (name', _) when String.equal name' name -> expanded
+        | TCon (name', _) when Canonical_name.equal name' name -> expanded
         | _ -> go_ty ~expanding:(Set.add expanding name) expanded)
     | TArrow (a, r, m) -> TArrow (go_ty ~expanding a, go_ty ~expanding r, m)
     | TTuple ts -> TTuple (List.map ts ~f:(go_ty ~expanding))
@@ -83,7 +81,7 @@ let normalize_for_viewpoint
     | RExtend (l, p, s, a, t, rest) ->
       RExtend (l, p, s, a, go_ty ~expanding t, go_row ~expanding rest)
   in
-  go_ty ~expanding:String.Set.empty ty
+  go_ty ~expanding:Canonical_name.Set.empty ty
 ;;
 
 let normalize_sealed_ty type_env (root : Module_scope.t) ~caller_vp ty =

@@ -24,9 +24,6 @@ type t =
 (** Seen through no view. *)
 val of_canonical : Canonical_name.t -> t
 
-val canonical : string -> t
-val canonical_string : t -> string
-
 (** Whether the declaration [name] is in [module_] or a module within it. *)
 val within : Canonical_name.t -> module_:Module_path.t -> bool
 

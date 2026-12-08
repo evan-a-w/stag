@@ -6,10 +6,8 @@ module type S = Syntax_value_intf.S with type value := Value.t
    refs the typechecker makes. *)
 let constructor_refs =
   lazy
-    (let refs = String.Table.create () in
-     let qualify module_ name =
-       Canonical_name.create module_ name |> Canonical_name.to_string
-     in
+    (let refs = Canonical_name.Table.create () in
+     let qualify = Canonical_name.create in
      let rec add ~(module_ : Module_path.t) (item : Syntax.Toplevel.t) =
        match item.txt with
        | Module (name, items) | Sealed_module (name, _, items) ->
@@ -50,9 +48,7 @@ let constructor_refs =
 
 module To_value = struct
   let con name args =
-    Value.Construct
-      ( Hashtbl.find_exn (force constructor_refs) (Prelude_path.canonical name)
-      , args )
+    Value.Construct (Hashtbl.find_exn (force constructor_refs) name, args)
   ;;
 
   include Lift.Make (struct
@@ -76,7 +72,10 @@ module To_value = struct
           when Option.equal
                  Prelude_type.Constructor.equal
                  (Prelude_type.Constructor.find name)
-                 (Some Cons) -> con "Cons" [ box (tuple [ x; append rest ys ]) ]
+                 (Some Cons) ->
+          con
+            (Prelude_type.Constructor.canonical_name Cons)
+            [ box (tuple [ x; append rest ys ]) ]
         | Construct ({ name; _ }, [])
           when Option.equal
                  Prelude_type.Constructor.equal
@@ -96,13 +95,16 @@ module To_value = struct
           match kind with
           | Variant constructors ->
             con
-              "Stag.Type.Kind.Variant"
+              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Variant")
               [ list (pair (ref_ Constructor) (list type_expr)) constructors ]
           | Record fields ->
             con
-              "Stag.Type.Kind.Record"
+              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Record")
               [ list (pair (ref_ Field) type_expr) fields ]
-          | Alias ty -> con "Stag.Type.Kind.Alias" [ type_expr ty ]
+          | Alias ty ->
+            con
+              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Alias")
+              [ type_expr ty ]
         in
         Value.Record (decl_type, [| list type_param params; kind |]))
       decl
@@ -189,13 +191,10 @@ module Of_value = struct
   (** The constructor of [value], of the prelude's type [ty], by its name
       relative to its type's module. *)
   let constructor ty value =
-    let expected_type = Canonical_name.of_string (Prelude_path.canonical ty) in
+    let expected_type = ty in
     match (value : Value.t) with
-    | Construct ({ type_name = type_name'; name; index = _ }, args)
-      when Canonical_name.equal
-             expected_type
-             (Canonical_name.of_string type_name') ->
-      let ctor = Canonical_name.of_string name in
+    | Construct ({ type_name = type_name'; name = ctor; index = _ }, args)
+      when Canonical_name.equal expected_type type_name' ->
       if not (Module_path.equal ctor.module_ expected_type.module_)
       then
         raise_s
@@ -205,7 +204,7 @@ module Of_value = struct
               (ctor : Canonical_name.t)];
       let hum_name = Canonical_name.to_string_hum ctor in
       let args =
-        match Lift.indirect_arity hum_name, args with
+        match Lift.indirect_arity ctor, args with
         | None, _ -> args
         | Some arity, [ (Ptr { cell; path } as pointer) ] ->
           let contents =
@@ -224,7 +223,7 @@ module Of_value = struct
           unexpected ~expected:"an indirect constructor's pointer" value
       in
       ctor.name, { Args.constructor = hum_name; values = Array.of_list args }
-    | _ -> unexpected ~expected:ty value
+    | _ -> unexpected ~expected:(Canonical_name.to_string_hum ty) value
   ;;
 
   let variant ty value ~f =
@@ -239,7 +238,7 @@ module Of_value = struct
 
   let list f value =
     let rec loop i acc value =
-      match constructor "list" value with
+      match constructor (Canonical_name.prelude [] "list") value with
       | "Nil", { values = [||]; _ } -> List.rev acc
       | "Cons", { values = [| Box cell |]; _ } ->
         (match cell with
@@ -255,7 +254,7 @@ module Of_value = struct
   ;;
 
   let option f value =
-    match constructor "option" value with
+    match constructor (Canonical_name.prelude [] "option") value with
     | "None", { values = [||]; _ } -> None
     | "Some", { values = [| x |]; _ } -> Some (f x)
     | _, { constructor; _ } ->
@@ -324,16 +323,19 @@ module Of_value = struct
   let decl_path kind value ~loc =
     Located.create
       ~loc
-      (variant "Stag.Path.t" value ~f:(fun constructor args : Decl_path.t ->
-         let arg i read = Args.read args i read in
-         match constructor, Args.count args with
-         | "Name", 1 -> arg 0 (path kind)
-         | "Ref", 1 ->
-           arg 0 (fun (value : Value.t) : Decl_path.t ->
-             match value with
-             | Ref { name; kind = _ } -> Resolved name
-             | _ -> unexpected ~expected:"a ref" value)
-         | _ -> raise Bad_arguments))
+      (variant
+         (Canonical_name.prelude [ "Stag"; "Path" ] "t")
+         value
+         ~f:(fun constructor args : Decl_path.t ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Name", 1 -> arg 0 (path kind)
+           | "Ref", 1 ->
+             arg 0 (fun (value : Value.t) : Decl_path.t ->
+               match value with
+               | Ref { name; kind = _ } -> Resolved name
+               | _ -> unexpected ~expected:"a ref" value)
+           | _ -> raise Bad_arguments))
   ;;
 
   (* [Tuple []] is the type [()], but [Lit Unit] in patterns and expressions. *)
@@ -365,15 +367,18 @@ module Of_value = struct
   open Ident_kind
 
   let lit value =
-    variant "Stag.Lit.t" value ~f:(fun constructor args : Lit.t ->
-      let arg i read = Args.read args i read in
-      match constructor, Args.count args with
-      | "Int", 1 -> Int (arg 0 int)
-      | "Bool", 1 -> Bool (arg 0 bool)
-      | "String", 1 -> String (arg 0 string)
-      | "Char", 1 -> Char (arg 0 char)
-      | "Unit", 0 -> Unit
-      | _ -> raise Bad_arguments)
+    variant
+      (Canonical_name.prelude [ "Stag"; "Lit" ] "t")
+      value
+      ~f:(fun constructor args : Lit.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Int", 1 -> Int (arg 0 int)
+        | "Bool", 1 -> Bool (arg 0 bool)
+        | "String", 1 -> String (arg 0 string)
+        | "Char", 1 -> Char (arg 0 char)
+        | "Unit", 0 -> Unit
+        | _ -> raise Bad_arguments)
   ;;
 
   (* Where a type is, so which of [t @ m], [t @@ m] and [t with ...] it may be,
@@ -391,7 +396,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         "Stag.Type_expr.t"
+         (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t")
          value
          ~f:(fun constructor args : Type_expr.desc ->
            let arg i read = Args.read args i read in
@@ -439,7 +444,9 @@ module Of_value = struct
                 let constraint_ value : Mode_expr.Constraint.t =
                   let constraint_ =
                     variant
-                      "Stag.Mode_expr.Constraint.t"
+                      (Canonical_name.prelude
+                         [ "Stag"; "Mode_expr"; "Constraint" ]
+                         "t")
                       value
                       ~f:(fun constructor args : Mode_expr.Constraint.t ->
                         let arg i read = Args.read args i read in
@@ -486,7 +493,7 @@ module Of_value = struct
 
   and mode_axis value : Mode_expr.Axis.t =
     variant
-      "Stag.Mode_expr.Axis.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Axis" ] "t")
       value
       ~f:(fun constructor args : Mode_expr.Axis.t ->
         match constructor, Args.count args with
@@ -498,7 +505,7 @@ module Of_value = struct
 
   and mode_atom value : Mode_expr.Atom.t =
     variant
-      "Stag.Mode_expr.Atom.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Atom" ] "t")
       value
       ~f:(fun constructor args : Mode_expr.Atom.t ->
         match Args.count args with
@@ -507,7 +514,7 @@ module Of_value = struct
 
   and mode_term value ~loc : Mode_expr.Term.t =
     variant
-      "Stag.Mode_expr.Term.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Term" ] "t")
       value
       ~f:(fun constructor args : Mode_expr.Term.t ->
         let arg i read = Args.read args i read in
@@ -524,7 +531,7 @@ module Of_value = struct
 
   and mode_var value : Mode_expr.Var_name.t =
     variant
-      "Stag.Mode_expr.Var_name.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Var_name" ] "t")
       value
       ~f:(fun constructor args : Mode_expr.Var_name.t ->
         let arg i read = Args.read args i read in
@@ -535,7 +542,7 @@ module Of_value = struct
 
   and layout_var value : Mode_expr.Layout_var.t =
     variant
-      "Stag.Mode_expr.Layout_var.t"
+      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Layout_var" ] "t")
       value
       ~f:(fun constructor args : Mode_expr.Layout_var.t ->
         let arg i read = Args.read args i read in
@@ -548,7 +555,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         "Stag.Mode_expr.t"
+         (Canonical_name.prelude [ "Stag"; "Mode_expr" ] "t")
          value
          ~f:(fun constructor args : Mode_expr.desc ->
            let arg i read = Args.read args i read in
@@ -583,7 +590,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         "Stag.Type_expr.Row.t"
+         (Canonical_name.prelude [ "Stag"; "Type_expr"; "Row" ] "t")
          value
          ~f:(fun constructor args : Type_expr.row_desc ->
            let arg i read = Args.read args i read in
@@ -601,7 +608,7 @@ module Of_value = struct
 
   and type_arg value ~loc =
     variant
-      "Stag.Type_expr.Arg.t"
+      (Canonical_name.prelude [ "Stag"; "Type_expr"; "Arg" ] "t")
       value
       ~f:(fun constructor args : Type_expr.arg ->
         let arg i read = Args.read args i read in
@@ -616,7 +623,7 @@ module Of_value = struct
       Located.create
         ~loc
         (variant
-           "Stag.Type_decl.Param.t"
+           (Canonical_name.prelude [ "Stag"; "Type_decl"; "Param" ] "t")
            value
            ~f:(fun constructor args : Type_decl.Param.t ->
              let arg i read = Args.read args i read in
@@ -634,7 +641,7 @@ module Of_value = struct
 
   and type_decl_kind value ~loc : Type_decl.Kind.t =
     variant
-      "Stag.Type_decl.Kind.t"
+      (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t")
       value
       ~f:(fun constructor args : Type_decl.Kind.t ->
         let arg i read = Args.read args i read in
@@ -670,7 +677,7 @@ module Of_value = struct
 
   and offset_step value ~loc : Offset_step.t =
     variant
-      "Stag.Offset_step.t"
+      (Canonical_name.prelude [ "Stag"; "Offset_step" ] "t")
       value
       ~f:(fun constructor args : Offset_step.t ->
         let arg i read = Args.read args i read in
@@ -682,43 +689,49 @@ module Of_value = struct
   and pattern value ~loc : Pattern.t =
     Located.create
       ~loc
-      (variant "Stag.Pattern.t" value ~f:(fun constructor args : Pattern.desc ->
-         let arg i read = Args.read args i read in
-         match constructor, Args.count args with
-         | "Any", 0 -> Any
-         | "Var", 1 -> Var (arg 0 (ident Lower))
-         | "Lit", 1 -> Lit (arg 0 lit)
-         | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (pattern ~loc)))
-         | "Array", 1 ->
-           arg 0 (fun record : Pattern.desc ->
-             Array
-               { items = field "items" (list (pattern ~loc)) record
-               ; open_ = field "open_" bool record
-               })
-         | "Deref", 1 -> Deref (arg 0 (pattern ~loc))
-         | "Construct", 2 ->
-           Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (pattern ~loc)))
-         | "Record", 1 ->
-           Record (arg 0 (fields (pair (decl_path Lower ~loc) (pattern ~loc))))
-         | "Poly_variant", 2 ->
-           Poly_variant (arg 0 (name Label ~loc), arg 1 (option (pattern ~loc)))
-         | "Poly_record", 1 ->
-           arg 0 (fun record : Pattern.desc ->
-             Poly_record
-               { fields =
-                   field
-                     "fields"
-                     (list (pair (name Label ~loc) (pattern ~loc)))
-                     record
-               ; rest = field "rest" (rest ~loc) record
-               })
-         | "Exception", 1 -> Exception (arg 0 (pattern ~loc))
-         | "Or", 2 -> Or (arg 0 (pattern ~loc), arg 1 (pattern ~loc))
-         | _ -> raise Bad_arguments))
+      (variant
+         (Canonical_name.prelude [ "Stag"; "Pattern" ] "t")
+         value
+         ~f:(fun constructor args : Pattern.desc ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Any", 0 -> Any
+           | "Var", 1 -> Var (arg 0 (ident Lower))
+           | "Lit", 1 -> Lit (arg 0 lit)
+           | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (pattern ~loc)))
+           | "Array", 1 ->
+             arg 0 (fun record : Pattern.desc ->
+               Array
+                 { items = field "items" (list (pattern ~loc)) record
+                 ; open_ = field "open_" bool record
+                 })
+           | "Deref", 1 -> Deref (arg 0 (pattern ~loc))
+           | "Construct", 2 ->
+             Construct
+               (arg 0 (decl_path Upper ~loc), arg 1 (list (pattern ~loc)))
+           | "Record", 1 ->
+             Record
+               (arg 0 (fields (pair (decl_path Lower ~loc) (pattern ~loc))))
+           | "Poly_variant", 2 ->
+             Poly_variant
+               (arg 0 (name Label ~loc), arg 1 (option (pattern ~loc)))
+           | "Poly_record", 1 ->
+             arg 0 (fun record : Pattern.desc ->
+               Poly_record
+                 { fields =
+                     field
+                       "fields"
+                       (list (pair (name Label ~loc) (pattern ~loc)))
+                       record
+                 ; rest = field "rest" (rest ~loc) record
+                 })
+           | "Exception", 1 -> Exception (arg 0 (pattern ~loc))
+           | "Or", 2 -> Or (arg 0 (pattern ~loc), arg 1 (pattern ~loc))
+           | _ -> raise Bad_arguments))
 
   and rest value ~loc =
     variant
-      "Stag.Pattern.Rest.t"
+      (Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t")
       value
       ~f:(fun constructor args : Pattern.Rest.t ->
         let arg i read = Args.read args i read in
@@ -732,106 +745,111 @@ module Of_value = struct
     let labelled = list (pair (name Label ~loc) (expr ~loc)) in
     Located.create
       ~loc
-      (variant "Stag.Expr.t" value ~f:(fun constructor args : Expr.desc ->
-         let arg i read = Args.read args i read in
-         match constructor, Args.count args with
-         | "Lit", 1 -> Lit (arg 0 lit)
-         | "Var", 2 ->
-           Var
-             ( arg 0 (fun value -> (decl_path Lower value ~loc).txt)
-             , arg 1 (annot ~loc) )
-         | "App", 2 -> App (arg 0 (expr ~loc), arg 1 (expr ~loc))
-         | "Seq", 2 -> Seq (arg 0 (expr ~loc), arg 1 (expr ~loc))
-         | "Let", 5 ->
-           Let
-             ( arg 0 (binder ~loc)
-             , arg 1 (list (binding ~loc))
-             , arg 2 (annot ~loc)
-             , arg 3 (expr ~loc)
-             , arg 4 (expr ~loc) )
-         | "Let_nonrec", 5 ->
-           Let_nonrec
-             ( arg 0 (binder ~loc)
-             , arg 1 (list (binding ~loc))
-             , arg 2 (annot ~loc)
-             , arg 3 (expr ~loc)
-             , arg 4 (expr ~loc) )
-         | "Let_mut", 4 ->
-           Let_mut
-             ( arg 0 (binder ~loc)
-             , arg 1 (annot ~loc)
-             , arg 2 (expr ~loc)
-             , arg 3 (expr ~loc) )
-         | "Assign", 2 ->
-           Assign (arg 0 (decl_path Lower ~loc), arg 1 (expr ~loc))
-         | "Store", 2 -> Store (arg 0 (expr ~loc), arg 1 (expr ~loc))
-         | "Fun", 2 -> Fun (arg 0 (params (binding ~loc)), arg 1 (expr ~loc))
-         | "Splice", 1 ->
-           arg 0 (fun splice : Expr.desc ->
-             Splice
-               { expr = field "expr" (expr ~loc) splice
-               ; subs =
-                   field
-                     "subs"
-                     (option
-                        (list (pair (name Lower ~loc) (option (expr ~loc)))))
-                     splice
-               })
-         | "Quote", 1 -> Quote (arg 0 (expr ~loc))
-         | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (expr ~loc)))
-         | "Array", 1 -> Array (arg 0 (list (expr ~loc)))
-         | "Index", 2 -> Index (arg 0 (expr ~loc), arg 1 (expr ~loc))
-         | "Index_set", 3 ->
-           Index_set (arg 0 (expr ~loc), arg 1 (expr ~loc), arg 2 (expr ~loc))
-         | "Deref", 1 -> Deref (arg 0 (expr ~loc))
-         | "Addr", 1 -> Addr (arg 0 (expr ~loc))
-         | "Construct", 2 ->
-           Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (expr ~loc)))
-         | "Record", 1 ->
-           Record (arg 0 (fields (pair (decl_path Lower ~loc) (expr ~loc))))
-         | "Field", 2 -> Field (arg 0 (expr ~loc), arg 1 (decl_path Lower ~loc))
-         | "Record_update", 2 ->
-           Record_update
-             ( arg 0 (expr ~loc)
-             , arg 1 (fields (pair (decl_path Lower ~loc) (expr ~loc))) )
-         | "Type", 1 -> Type (arg 0 (type_expr ~loc))
-         | "Match", 2 ->
-           Match
-             (arg 0 (expr ~loc), arg 1 (list (pair (pattern ~loc) (expr ~loc))))
-         | "Poly_record", 1 -> Poly_record (arg 0 labelled)
-         | "Poly_field", 2 ->
-           Poly_field (arg 0 (expr ~loc), arg 1 (name Label ~loc))
-         | "Offset", 1 -> Offset (arg 0 (list (offset_step ~loc)))
-         | "At_offset", 2 -> At_offset (arg 0 (expr ~loc), arg 1 (expr ~loc))
-         | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 (expr ~loc))
-         | "Poly_restrict", 2 ->
-           Poly_restrict (arg 0 (expr ~loc), arg 1 (name Label ~loc))
-         | "Poly_update", 2 -> Poly_update (arg 0 (expr ~loc), arg 1 labelled)
-         | "Poly_variant", 2 ->
-           Poly_variant (arg 0 (name Label ~loc), arg 1 (option (expr ~loc)))
-         | "Expect", 1 -> Expect (Located.create ~loc (arg 0 string))
-         | "Struct_quote", 1 -> Struct_quote (arg 0 (list (toplevel ~loc)))
-         | "Stack", 1 -> Stack (arg 0 (expr ~loc))
-         | "Exclave", 1 -> Exclave (arg 0 (expr ~loc))
-         | "Region", 1 -> Region (arg 0 (expr ~loc))
-         | "Nontail", 1 ->
-           (match arg 0 (expr ~loc) with
-            | { txt = App _; _ } as app -> Nontail app
-            | _ -> unexpected ~expected:"an application under Nontail" value)
-         | "Annotated", 2 ->
-           Expr.annotated (arg 0 (expr ~loc)) (arg 1 (annot ~loc))
-         | "Forget", 2 ->
-           Forget (arg 0 (list (name Binder ~loc)), arg 1 (expr ~loc))
-         | "Attributed", 2 ->
-           Attributed
-             ( arg 0 (expr ~loc)
-             , arg 1 (attribute ~loc ~position:Attribute.Position.Expr) )
-         | "Sealed", 1 ->
-           In_viewpoint
-             (arg 0 (function
-               | Value.Sealed_expr sealed -> sealed
-               | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
-         | _ -> raise Bad_arguments))
+      (variant
+         (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
+         value
+         ~f:(fun constructor args : Expr.desc ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Lit", 1 -> Lit (arg 0 lit)
+           | "Var", 2 ->
+             Var
+               ( arg 0 (fun value -> (decl_path Lower value ~loc).txt)
+               , arg 1 (annot ~loc) )
+           | "App", 2 -> App (arg 0 (expr ~loc), arg 1 (expr ~loc))
+           | "Seq", 2 -> Seq (arg 0 (expr ~loc), arg 1 (expr ~loc))
+           | "Let", 5 ->
+             Let
+               ( arg 0 (binder ~loc)
+               , arg 1 (list (binding ~loc))
+               , arg 2 (annot ~loc)
+               , arg 3 (expr ~loc)
+               , arg 4 (expr ~loc) )
+           | "Let_nonrec", 5 ->
+             Let_nonrec
+               ( arg 0 (binder ~loc)
+               , arg 1 (list (binding ~loc))
+               , arg 2 (annot ~loc)
+               , arg 3 (expr ~loc)
+               , arg 4 (expr ~loc) )
+           | "Let_mut", 4 ->
+             Let_mut
+               ( arg 0 (binder ~loc)
+               , arg 1 (annot ~loc)
+               , arg 2 (expr ~loc)
+               , arg 3 (expr ~loc) )
+           | "Assign", 2 ->
+             Assign (arg 0 (decl_path Lower ~loc), arg 1 (expr ~loc))
+           | "Store", 2 -> Store (arg 0 (expr ~loc), arg 1 (expr ~loc))
+           | "Fun", 2 -> Fun (arg 0 (params (binding ~loc)), arg 1 (expr ~loc))
+           | "Splice", 1 ->
+             arg 0 (fun splice : Expr.desc ->
+               Splice
+                 { expr = field "expr" (expr ~loc) splice
+                 ; subs =
+                     field
+                       "subs"
+                       (option
+                          (list (pair (name Lower ~loc) (option (expr ~loc)))))
+                       splice
+                 })
+           | "Quote", 1 -> Quote (arg 0 (expr ~loc))
+           | "Tuple", 1 -> Tuple (arg 0 (components ~min:2 (expr ~loc)))
+           | "Array", 1 -> Array (arg 0 (list (expr ~loc)))
+           | "Index", 2 -> Index (arg 0 (expr ~loc), arg 1 (expr ~loc))
+           | "Index_set", 3 ->
+             Index_set (arg 0 (expr ~loc), arg 1 (expr ~loc), arg 2 (expr ~loc))
+           | "Deref", 1 -> Deref (arg 0 (expr ~loc))
+           | "Addr", 1 -> Addr (arg 0 (expr ~loc))
+           | "Construct", 2 ->
+             Construct (arg 0 (decl_path Upper ~loc), arg 1 (list (expr ~loc)))
+           | "Record", 1 ->
+             Record (arg 0 (fields (pair (decl_path Lower ~loc) (expr ~loc))))
+           | "Field", 2 ->
+             Field (arg 0 (expr ~loc), arg 1 (decl_path Lower ~loc))
+           | "Record_update", 2 ->
+             Record_update
+               ( arg 0 (expr ~loc)
+               , arg 1 (fields (pair (decl_path Lower ~loc) (expr ~loc))) )
+           | "Type", 1 -> Type (arg 0 (type_expr ~loc))
+           | "Match", 2 ->
+             Match
+               ( arg 0 (expr ~loc)
+               , arg 1 (list (pair (pattern ~loc) (expr ~loc))) )
+           | "Poly_record", 1 -> Poly_record (arg 0 labelled)
+           | "Poly_field", 2 ->
+             Poly_field (arg 0 (expr ~loc), arg 1 (name Label ~loc))
+           | "Offset", 1 -> Offset (arg 0 (list (offset_step ~loc)))
+           | "At_offset", 2 -> At_offset (arg 0 (expr ~loc), arg 1 (expr ~loc))
+           | "Poly_extend", 2 -> Poly_extend (arg 0 labelled, arg 1 (expr ~loc))
+           | "Poly_restrict", 2 ->
+             Poly_restrict (arg 0 (expr ~loc), arg 1 (name Label ~loc))
+           | "Poly_update", 2 -> Poly_update (arg 0 (expr ~loc), arg 1 labelled)
+           | "Poly_variant", 2 ->
+             Poly_variant (arg 0 (name Label ~loc), arg 1 (option (expr ~loc)))
+           | "Expect", 1 -> Expect (Located.create ~loc (arg 0 string))
+           | "Struct_quote", 1 -> Struct_quote (arg 0 (list (toplevel ~loc)))
+           | "Stack", 1 -> Stack (arg 0 (expr ~loc))
+           | "Exclave", 1 -> Exclave (arg 0 (expr ~loc))
+           | "Region", 1 -> Region (arg 0 (expr ~loc))
+           | "Nontail", 1 ->
+             (match arg 0 (expr ~loc) with
+              | { txt = App _; _ } as app -> Nontail app
+              | _ -> unexpected ~expected:"an application under Nontail" value)
+           | "Annotated", 2 ->
+             Expr.annotated (arg 0 (expr ~loc)) (arg 1 (annot ~loc))
+           | "Forget", 2 ->
+             Forget (arg 0 (list (name Binder ~loc)), arg 1 (expr ~loc))
+           | "Attributed", 2 ->
+             Attributed
+               ( arg 0 (expr ~loc)
+               , arg 1 (attribute ~loc ~position:Attribute.Position.Expr) )
+           | "Sealed", 1 ->
+             In_viewpoint
+               (arg 0 (function
+                 | Value.Sealed_expr sealed -> sealed
+                 | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
+           | _ -> raise Bad_arguments))
 
   and attribute value ~loc ~position : Attribute.t =
     let attribute : Attribute.t =
@@ -857,7 +875,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         "Stag.Toplevel.t"
+         (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t")
          value
          ~f:(fun constructor args : Toplevel.desc ->
            let arg i read = Args.read args i read in
@@ -984,8 +1002,14 @@ end
 let type_ref_path path =
   let names = To_value.list (fun s -> Value.String s) in
   match path with
-  | `Prelude path -> To_value.con "Stag.Type_ref.Path.Prelude" [ names path ]
-  | `Program path -> To_value.con "Stag.Type_ref.Path.Program" [ names path ]
+  | `Prelude path ->
+    To_value.con
+      (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Prelude")
+      [ names path ]
+  | `Program path ->
+    To_value.con
+      (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Program")
+      [ names path ]
 ;;
 
 let of_prim : Prim.Value.t -> Value.t = function
@@ -995,8 +1019,14 @@ let of_prim : Prim.Value.t -> Value.t = function
   | Char c -> Char c
   | Unit -> Unit
   | String_list strings ->
-    List.fold_right strings ~init:(To_value.con "Nil" []) ~f:(fun s rest ->
-      To_value.con "Cons" [ Box (Tuple [ String s; rest ]) ])
-  | String_option None -> To_value.con "None" []
-  | String_option (Some s) -> To_value.con "Some" [ String s ]
+    List.fold_right
+      strings
+      ~init:(To_value.con (Canonical_name.prelude [] "Nil") [])
+      ~f:(fun s rest ->
+        To_value.con
+          (Canonical_name.prelude [] "Cons")
+          [ Box (Tuple [ String s; rest ]) ])
+  | String_option None -> To_value.con (Canonical_name.prelude [] "None") []
+  | String_option (Some s) ->
+    To_value.con (Canonical_name.prelude [] "Some") [ String s ]
 ;;

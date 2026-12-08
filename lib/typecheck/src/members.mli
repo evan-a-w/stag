@@ -4,7 +4,7 @@ open! Import
     be of, by its canonical name, and its members. *)
 module Known : sig
   type 'member t =
-    { type_name : string
+    { type_name : Canonical_name.t
     ; members : 'member list
     }
 

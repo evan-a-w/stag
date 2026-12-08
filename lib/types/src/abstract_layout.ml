@@ -2,7 +2,7 @@ open! Import
 
 (* Per parameter, whether it is stored by value. *)
 let builtins =
-  String.Map.of_alist_exn
+  Canonical_name.Map.of_alist_exn
     [ Type.ptr_name, [ false; false ]
     ; Type.box_name, [ false ]
     ; Type.array_name, [ false ]

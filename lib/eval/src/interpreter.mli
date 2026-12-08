@@ -13,7 +13,11 @@ module Value : sig
 
   (** [Interpreter_intf.Value.same], false of values of different kinds of
       interpreter. *)
-  val same : t -> t -> same_name:(string -> string -> bool) -> bool
+  val same
+    :  t
+    -> t
+    -> same_name:(Module_path.t -> Module_path.t -> bool)
+    -> bool
 end
 
 val create : (module Interpreter_intf.S) -> stamps:Stamp_counter.t -> t
@@ -37,7 +41,13 @@ val set_check_code
 val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
 val set_fresh_type_id : t -> (unit -> Type.Id.t) -> unit
 val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
-val add_type_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
+
+val add_type_decl
+  :  t
+  -> name:Canonical_name.t
+  -> decl:Signature.Type_decl.t
+  -> unit
+
 val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 
 val splice

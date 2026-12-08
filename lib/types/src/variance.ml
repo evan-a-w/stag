@@ -27,4 +27,4 @@ let join a b =
   | Contravariant, Covariant -> Invariant
 ;;
 
-type of_con = string -> t list option
+type of_con = Canonical_name.t -> t list option

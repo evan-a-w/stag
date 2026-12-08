@@ -16,7 +16,7 @@ let compress vars ~canonical ~var ~sexp_of_var ~sexp_of =
 ;;
 
 let%expect_test "canonical_ty" =
-  let c = Var.create 2 (Link (TCon ("int", []))) in
+  let c = Var.create 2 (Link Type.int) in
   let b = Var.create 1 (Link (TVar c)) in
   let a = Var.create 0 (Link (TVar b)) in
   compress

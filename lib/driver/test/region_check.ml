@@ -763,8 +763,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_none =
       Construct
-        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-          ; name = Prelude_path.canonical "None"
+        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
+          ; name = Canonical_name.prelude [] "None"
           ; index = 0
           ; views = []
           }
@@ -772,8 +772,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_some v =
       Construct
-        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-          ; name = Prelude_path.canonical "Some"
+        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
+          ; name = Canonical_name.prelude [] "Some"
           ; index = 1
           ; views = []
           }
@@ -1331,7 +1331,7 @@ and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
     live obj ~what:"a match";
     matches env pattern value
   | Construct (constructor, patterns), Construct (constructor', values) ->
-    if String.equal constructor.name constructor'.name
+    if Canonical_name.equal constructor.name constructor'.name
     then all env patterns values
     else None
   | Record fields, Record values ->

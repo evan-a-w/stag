@@ -20,17 +20,17 @@ module Resolver : module type of Resolver
 
     [ptr] is checked before the builtins, so [~ptr_name:"int"] makes [int]
     [ptr]. *)
-val ptr_name : string
+val ptr_name : Canonical_name.t
 
 (** Keeps the shapes of the declarations it has expanded, for its later calls. *)
 type t
 
-val create : ?ptr_name:string -> Resolver.t -> t
+val create : ?ptr_name:Canonical_name.t -> Resolver.t -> t
 
 (** Adds [decl] under canonical [name], as [Resolver.add_decl] (first-added
     wins). Previously cached shapes remain valid: only successful expansions are
     cached, and first-added-wins never replaces an existing declaration. *)
-val add_decl : t -> name:string -> decl:Signature.Type_decl.t -> unit
+val add_decl : t -> name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit
 
 val resolver : t -> Resolver.t
 

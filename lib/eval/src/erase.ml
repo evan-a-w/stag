@@ -137,9 +137,10 @@ module Names = struct
 end
 
 let resolved ?(views = []) name : Syntax.Decl_path.t =
-  Resolved (Seen_through.name name views)
+  Resolved (Seen_through.canonical name views)
 ;;
 
+let toplevel_name (ident : Typed.Ident.t) = Typed.toplevel_name ident.name
 let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
 
 let constructor_path (c : Typed.Constructor_ref.t) =
@@ -198,12 +199,12 @@ let expr_or_error
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Ok (resolved ident.name)
-    | Free name -> Ok (Syntax.Decl_path.of_canonical name)
+      Ok (resolved (toplevel_name ident))
+    | Free name -> Ok (Syntax.Decl_path.of_canonical (Typed.toplevel_name name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic intrinsic ->
-      (match Intrinsic.erasable_public_name intrinsic with
-       | Some name -> Ok (resolved (Prelude_path.canonical name))
+      (match Intrinsic.erasable_name intrinsic with
+       | Some name -> Ok (resolved name)
        | None ->
          Or_error.error_s
            [%message
@@ -318,7 +319,8 @@ let expr_or_error
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
             | `Toplevel _ when Context_label.is_toplevel key -> None
-            | `Toplevel (ident : Typed.Ident.t) -> Some (resolved ident.name)
+            | `Toplevel (ident : Typed.Ident.t) ->
+              Some (resolved (toplevel_name ident))
           in
           if not renamed
           then Ok None

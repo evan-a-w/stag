@@ -749,7 +749,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       |> Option.value_exn
     in
     let list_str_ty =
-      Type.TCon (Prelude_path.canonical "list", [ ATy Type.string ])
+      Type.TCon (Canonical_name.prelude [] "list", [ ATy Type.string ])
     in
     let list_layout =
       Runtime_types.layout rt list_str_ty |> Result.ok |> Option.value_exn

@@ -45,15 +45,13 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
   in
   let invalid_canon =
     List.map
-      [ ""
-      ; "prelude"
-      ; "prelude."
-      ; "prelude.Prim"
-      ; "prelude.Prim."
-      ; "prelude.Int.add"
-      ; "Int.add"
-      ; "prelude.Prim.Unknown"
-      ; "prelude.Prim.Int.unknown"
+      [ Canonical_name.prelude [] "Prim"
+      ; Canonical_name.prelude [ "Int" ] "add"
+      ; Canonical_name.create
+          (Module_path.of_names Program [ "Prim"; "Int" ])
+          "add"
+      ; Canonical_name.prelude [ "Prim" ] "Unknown"
+      ; Canonical_name.prelude [ "Prim"; "Int" ] "unknown"
       ]
       ~f:(fun name -> name, Prim.of_canonical_name name)
   in
@@ -67,7 +65,7 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
         ~fast_op_count:(List.length fast_ops : int)
         (slow_prims : (Prim.Kind.t * string) list)
         (modules : string list)
-        (invalid_canon : (string * Prim.t option) list)];
+        (invalid_canon : (Canonical_name.t * Prim.t option) list)];
   [%expect
     {|
     ((count_kinds 47) (count_prims 47) (kind_bijection true)
@@ -84,21 +82,23 @@ let%expect_test "Prim.Kind exhaustiveness and round-trip" =
        (Char_to_string Char.to_string)))
      (modules (Int String Char Bool))
      (invalid_canon
-      (("" ()) (prelude ()) (prelude. ()) (prelude.Prim ()) (prelude.Prim. ())
-       (prelude.Int.add ()) (Int.add ()) (prelude.Prim.Unknown ())
-       (prelude.Prim.Int.unknown ()))))
+      ((prelude.Prim ()) (prelude.Int.add ()) (Prim.Int.add ())
+       (prelude.Prim.Unknown ()) (prelude.Prim.Int.unknown ()))))
     |}]
 ;;
 
 let%expect_test "Type_layout_util.qualify_member structural resolution" =
   let cases =
-    [ "t", "A"
-    ; "M.t", "A"
-    ; "A.B.C.t", "Mk"
-    ; Prelude_type.name List, "Cons"
-    ; Prelude_type.name Option, "Some"
-    ; Prelude_type.name Stag_type, "expr"
-    ; Prelude_path.canonical "Stag.Type.Kind.t", "Variant"
+    [ Canonical_name.toplevel "t", "A"
+    ; Canonical_name.create (Module_path.of_names Program [ "M" ]) "t", "A"
+    ; ( Canonical_name.create
+          (Module_path.of_names Program [ "A"; "B"; "C" ])
+          "t"
+      , "Mk" )
+    ; Prelude_type.canonical_name List, "Cons"
+    ; Prelude_type.canonical_name Option, "Some"
+    ; Prelude_type.canonical_name Stag_type, "expr"
+    ; Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "t", "Variant"
     ]
   in
   let results =
@@ -107,7 +107,8 @@ let%expect_test "Type_layout_util.qualify_member structural resolution" =
       , member_name
       , Type_layout_util.qualify_member ~type_name member_name ))
   in
-  print_s [%message (results : (string * string * string) list)];
+  print_s
+    [%message (results : (Canonical_name.t * string * Canonical_name.t) list)];
   [%expect
     {|
     (results
@@ -122,14 +123,14 @@ let%expect_test "Type_layout_util.is_unit_ty" =
   let resolver =
     Runtime_types.Resolver.empty
     |> Runtime_types.Resolver.add_decl
-         ~name:"unit_alias"
+         ~name:(Canonical_name.toplevel "unit_alias")
          ~decl:
            { Signature.Type_decl.name = "unit_alias"
            ; params = []
            ; kind = Alias Type.unit
            }
     |> Runtime_types.Resolver.add_decl
-         ~name:"int_alias"
+         ~name:(Canonical_name.toplevel "int_alias")
          ~decl:
            { Signature.Type_decl.name = "int_alias"
            ; params = []
@@ -145,8 +146,8 @@ let%expect_test "Type_layout_util.is_unit_ty" =
     ; "int", Type.int
     ; "bool", Type.bool
     ; "string", Type.string
-    ; "unit_alias", Type.TCon ("unit_alias", [])
-    ; "int_alias", Type.TCon ("int_alias", [])
+    ; "unit_alias", Type.TCon (Canonical_name.toplevel "unit_alias", [])
+    ; "int_alias", Type.TCon (Canonical_name.toplevel "int_alias", [])
     ; "tvar", tvar
     ]
   in

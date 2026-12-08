@@ -118,7 +118,7 @@ end
 module Key = struct
   module T = struct
     type t =
-      | Con of string * arg list
+      | Con of Canonical_name.t * arg list
       | Arrow of t * t
       | Tuple of t list
       | Code of
@@ -148,7 +148,7 @@ end
    de Bruijn indices. *)
 module Raw_key = struct
   type t =
-    | Con of string * arg list
+    | Con of Canonical_name.t * arg list
     | Arrow of t * t
     | Tuple of t list
     | Code of
@@ -343,7 +343,7 @@ let instance_mode_vars ~resolver ~fresh_id ~scheme ~ty =
     | TTuple tys, TTuple tys' when List.length tys = List.length tys' ->
       List.iter2_exn tys tys' ~f:walk
     | TCon (n1, args), TCon (n2, args')
-      when String.equal n1 n2 && List.length args = List.length args' ->
+      when Canonical_name.equal n1 n2 && List.length args = List.length args' ->
       List.iter2_exn args args' ~f:(fun (arg : Type.arg) (arg' : Type.arg) ->
         match arg, arg' with
         | ATy ty, ATy ty' -> walk ty ty'
@@ -621,7 +621,7 @@ module Subst = struct
     let rec to_raw ancestors (ty : Type.ty) : Raw_key.t =
       match Type.canonical_ty ty with
       | TVar { id; state = Unbound _; _ } when preserve_weak -> Raw_key.Weak id
-      | TVar _ -> Raw_key.Con ("unit", [])
+      | TVar _ -> Raw_key.Con (Builtin_type.name Unit, [])
       | TCon (name, args) ->
         let args =
           List.filter_map args ~f:(function
@@ -909,7 +909,8 @@ module Subst = struct
         | TTuple ss, TTuple is when List.length ss = List.length is ->
           List.iter2_exn ss is ~f:match_ty
         | TCon (sn, sargs), TCon (in_, iargs)
-          when String.equal sn in_ && List.length sargs = List.length iargs ->
+          when Canonical_name.equal sn in_
+               && List.length sargs = List.length iargs ->
           List.iter2_exn sargs iargs ~f:(fun sa ia ->
             match sa, ia with
             | ATy st, ATy it -> match_ty st it

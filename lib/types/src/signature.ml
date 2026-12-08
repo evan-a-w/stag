@@ -185,9 +185,7 @@ module Scope = struct
     }
   ;;
 
-  let canonical_name t name =
-    Canonical_name.to_string (Canonical_name.create t.path name)
-  ;;
+  let canonical_name t name = Canonical_name.create t.path name
 
   (* Whether [written], resolved lexically from the innermost of [enclosing],
      names the type declared in module [target]. The type exists, so a walk
@@ -378,7 +376,7 @@ module Scope = struct
   ;;
 
   let relative_name ~of_prelude enclosing canonical_name =
-    let path = Canonical_name.path (Canonical_name.of_string canonical_name) in
+    let path = Canonical_name.path canonical_name in
     match path.root with
     | Prelude when of_prelude -> program_name enclosing (within_prelude path)
     | Prelude when in_printed_prelude enclosing path ->
@@ -618,7 +616,7 @@ let declares_type t name =
         | _ -> false)
     | (Apply _ | Struct_arg _ | Sig_stub _) :: _ -> false
   in
-  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+  let { Canonical_name.module_; name } = name in
   match module_.root with
   | Prelude -> true
   | Program -> declares t module_.segments name

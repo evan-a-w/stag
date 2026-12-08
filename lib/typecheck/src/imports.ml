@@ -4,7 +4,7 @@ module Attribution = struct
   module T = struct
     type t =
       | Toplevel of Typed.Ident.t
-      | Decl of string
+      | Decl of Canonical_name.t
       | Seal of Seal_check.t
     [@@deriving sexp_of, compare, hash]
   end
@@ -190,9 +190,13 @@ and report_used t attribution ~report ~add_scc =
   then (
     t.reported <- Set.add t.reported attribution;
     (match attribution with
-     | Toplevel { name; _ } | Decl name ->
+     | Toplevel { name; _ } ->
        List.iter
-         (seals t (lazy (Seal_check.enclosing (Canonical_name.of_string name))))
+         (seals t (lazy (Seal_check.enclosing (Typed.toplevel_name name))))
+         ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
+     | Decl name ->
+       List.iter
+         (seals t (lazy (Seal_check.enclosing name)))
          ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
      | Seal _ -> ());
     report_items

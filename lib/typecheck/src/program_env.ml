@@ -426,7 +426,9 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
         Option.map decl ~f:(fun decl ->
           Reflected_decl.seen_through decl name.views)
       in
-      let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
+      let decl_type_name =
+        Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "t"
+      in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
       in
@@ -444,10 +446,8 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
           Decl_ref.root_path
             { ref_ with
               name =
-                Syntax.Decl_name.canonical
-                  (Module_scope.body_relative
-                     viewpoint
-                     (Syntax.Decl_name.canonical_string ref_.name))
+                Syntax.Decl_name.of_canonical
+                  (Module_scope.body_relative viewpoint ref_.name.name)
             })
     }
   in

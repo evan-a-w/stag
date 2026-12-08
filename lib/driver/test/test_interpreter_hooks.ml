@@ -7,7 +7,7 @@ module Recording = struct
   module Event = struct
     type t =
       | Type_decl of
-          { name : string
+          { name : Canonical_name.t
           ; decl : Signature.Type_decl.t
           }
       | Scc of
@@ -20,7 +20,7 @@ module Recording = struct
 
   module Log_entry = struct
     type t =
-      | Type_decl of string
+      | Type_decl of Canonical_name.t
       | Scc of string list
       | Run
       | Splice
@@ -109,20 +109,24 @@ module Recording = struct
   let log t = Queue.to_list t.events |> List.map ~f:Log_entry.of_event
 
   let builtin_names =
-    String.Set.of_list
-      [ "int"; "bool"; "string"; "char"; "unit"; "exn"; "ptr"; "<error>" ]
+    Canonical_name.Set.of_list
+      (List.map
+         [ "int"; "bool"; "string"; "char"; "unit"; "exn"; "ptr"; "<error>" ]
+         ~f:Canonical_name.toplevel)
   ;;
 
   let assert_invariants t =
-    let seen = String.Hash_set.create () in
+    let seen = Canonical_name.Hash_set.create () in
     List.iter (type_decls t) ~f:(fun (name, _) ->
       if Set.mem builtin_names name
-      then raise_s [%message "Builtin type was pushed" (name : string)];
+      then
+        raise_s [%message "Builtin type was pushed" (name : Canonical_name.t)];
       match Hash_set.strict_add seen name with
       | Ok -> ()
       | Duplicate ->
         raise_s
-          [%message "Type declaration pushed more than once" (name : string)])
+          [%message
+            "Type declaration pushed more than once" (name : Canonical_name.t)])
   ;;
 end
 
@@ -192,7 +196,7 @@ let use
       in
       name, decl.name, kind)
   in
-  print_s [%sexp (decls : (string * string * string) list)];
+  print_s [%sexp (decls : (Canonical_name.t * string * string) list)];
   print_s [%sexp (Recording.log state : Recording.Log_entry.t list)];
   [%expect
     {|

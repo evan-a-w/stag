@@ -103,8 +103,9 @@ module Base_type = struct
     | String -> Type.string
     | Char -> Type.char
     | Unit -> Type.unit
-    | String_list -> TCon (Prelude_type.name List, [ ATy Type.string ])
-    | String_option -> TCon (Prelude_type.name Option, [ ATy Type.string ])
+    | String_list -> TCon (Prelude_type.canonical_name List, [ ATy Type.string ])
+    | String_option ->
+      TCon (Prelude_type.canonical_name Option, [ ATy Type.string ])
   ;;
 end
 
@@ -536,11 +537,11 @@ let canonical_name t =
     | None -> [ "Prim" ]
   in
   Canonical_name.create (Module_path.of_names Prelude segments) t.short_name
-  |> Canonical_name.to_string
 ;;
 
 let by_canonical_name =
-  String.Map.of_alist_exn (List.map all ~f:(fun t -> canonical_name t, t))
+  Canonical_name.Map.of_alist_exn
+    (List.map all ~f:(fun t -> canonical_name t, t))
 ;;
 
 let of_canonical_name name = Map.find by_canonical_name name

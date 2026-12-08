@@ -107,6 +107,8 @@ module Ident = struct
   ;;
 end
 
+let toplevel_name = Canonical_name.of_string
+
 module Binder = struct
   type t =
     | Local of Ident.t
@@ -162,8 +164,8 @@ end
 
 module Constructor_ref = struct
   type t =
-    { type_name : string
-    ; name : string
+    { type_name : Canonical_name.t
+    ; name : Canonical_name.t
     ; index : int
     ; views : Syntax.Decl_name.View.t list [@sexp.list]
     }
@@ -180,11 +182,11 @@ end
 
 module Record_type = struct
   type t =
-    { name : string
-    ; fields : string array
+    { name : Canonical_name.t
+    ; fields : Canonical_name.t array
     }
 
-  let sexp_of_t t = Sexp.Atom t.name
+  let sexp_of_t t = Canonical_name.sexp_of_t t.name
 end
 
 module Field_ref = struct
@@ -197,8 +199,8 @@ module Field_ref = struct
 
   let sexp_of_t t =
     [%sexp
-      { type_name : string = t.record.name
-      ; name : string = name t
+      { type_name : Canonical_name.t = t.record.name
+      ; name : Canonical_name.t = name t
       ; index : int = t.index
       }]
   ;;

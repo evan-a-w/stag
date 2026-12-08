@@ -83,7 +83,7 @@ type check =
   -> first_id:int
   -> stamps:Stamp_counter.t
   -> interpreter:Interpreter.t
-  -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
+  -> on_type_decl:(name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
   -> Program_env.t * Fresh.t
 

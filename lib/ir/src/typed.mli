@@ -33,6 +33,11 @@ module Ident : sig
   val fresh_wildcard : Stamp_counter.t -> t
 end
 
+(** The canonical name a toplevel value is named by, as [Ident.name] and
+    [Var_ref.Free] write it. Values' canonical names are still strings there:
+    see docs/plans.md. *)
+val toplevel_name : string -> Canonical_name.t
+
 module Binder : sig
   type t =
     | Local of Ident.t
@@ -87,8 +92,8 @@ end
     declaration. Names are canonical. *)
 module Constructor_ref : sig
   type t =
-    { type_name : string
-    ; name : string
+    { type_name : Canonical_name.t
+    ; name : Canonical_name.t
     ; index : int
     ; views : Syntax.Decl_name.View.t list
     (** The views it was named through, as [Expr.t]'s [views]. *)
@@ -97,7 +102,7 @@ module Constructor_ref : sig
 
   (** The exception [name], a canonical name. Exceptions are of type [exn] and
       share an index, so are told apart by name. *)
-  val exception_ : string -> t
+  val exception_ : Canonical_name.t -> t
 
   val is_exception : t -> bool
 end
@@ -106,8 +111,8 @@ end
     by index. One per declaration, shared by its fields' refs and its values. *)
 module Record_type : sig
   type t =
-    { name : string
-    ; fields : string array
+    { name : Canonical_name.t
+    ; fields : Canonical_name.t array
     }
 
   (** As its name. *)
@@ -120,7 +125,7 @@ module Field_ref : sig
     ; index : int
     }
 
-  val name : t -> string
+  val name : t -> Canonical_name.t
 
   (** As [((type_name T) (name f) (index i))]. *)
   val sexp_of_t : t -> Sexp.t

@@ -77,8 +77,7 @@ let generated_concrete_types ~path items =
   let rec go ~module_path =
     List.concat_map ~f:(function
       | Signature.Item.Type { name; kind = Alias _ | Record _ | Variant _; _ }
-        ->
-        [ Canonical_name.create module_path name |> Canonical_name.to_string ]
+        -> [ Canonical_name.create module_path name ]
       | Module { name; implementation; items = inner } ->
         let sub =
           Option.value
@@ -98,12 +97,13 @@ let generated_concrete_types ~path items =
       | Type { kind = Abstract; _ }
       | Value _ | Exception _ | Module_alias _ | Module_type _ -> [])
   in
-  String.Set.of_list (go ~module_path:(Module_path.of_names Program path) items)
+  Canonical_name.Set.of_list
+    (go ~module_path:(Module_path.of_names Program path) items)
 ;;
 
 let correction
   ~(interface_crossing :
-      ?generated:(string -> bool)
+      ?generated:(Canonical_name.t -> bool)
       -> path:string list
       -> unit
       -> (Type.ty -> bool) * (Type.ty -> bool))
@@ -146,10 +146,7 @@ let correction
               (List.map generated ~f:Signature.declared_name))
        in
        let prefix = Module_path.of_names Program path in
-       let abbreviation canonical =
-         let { Canonical_name.module_; name } =
-           Canonical_name.of_string canonical
-         in
+       let abbreviation { Canonical_name.module_; name } =
          match Module_path.chop_prefix module_ ~prefix with
          | Some [] -> Set.mem declared (Type, name)
          | Some (Name sub :: _) -> Set.mem declared (Module, sub)

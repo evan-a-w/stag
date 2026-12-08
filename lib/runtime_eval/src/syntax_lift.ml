@@ -19,7 +19,7 @@ let expect_prim_ty runtime_types ty (expected : Builtin_type.Kind.t) =
 
 module Node = struct
   type t =
-    | Con of string * t list
+    | Con of Canonical_name.t * t list
     | Int of int64
     | Bool of bool
     | String of string
@@ -52,9 +52,15 @@ module Node_lift = Lift.Make (struct
 
     let rec append (xs : Node.t) ys =
       match xs with
-      | Node.Con ("Cons", [ Box (Tuple [ x; rest ]) ]) ->
-        Node.Con ("Cons", [ Box (Tuple [ x; append rest ys ]) ])
-      | Con ("Nil", []) -> ys
+      | Node.Con (name, [ Box (Tuple [ x; rest ]) ])
+        when [%equal: Prelude_type.Constructor.t option]
+               (Prelude_type.Constructor.find name)
+               (Some Cons) ->
+        Node.Con (name, [ Box (Tuple [ x; append rest ys ]) ])
+      | Con (name, [])
+        when [%equal: Prelude_type.Constructor.t option]
+               (Prelude_type.Constructor.find name)
+               (Some Nil) -> ys
       | _ -> raise_s [%message "Syntax_lift.append: not a list" (xs : Node.t)]
     ;;
   end)
@@ -189,7 +195,7 @@ let rec emit_node
           raise_s
             [%message
               "Syntax_lift: expected nominal record declaration"
-                (type_name : string)])
+                (type_name : Canonical_name.t)])
      | expanded ->
        raise_s
          [%message
@@ -238,25 +244,27 @@ let rec emit_node
            raise_s
              [%message
                "Syntax_lift: unknown type"
-                 (type_name : string)
-                 (ctor_name : string)]
+                 (type_name : Canonical_name.t)
+                 (ctor_name : Canonical_name.t)]
        in
        let subst = subst_decl_params decl args in
        (match decl.kind with
         | Variant constructors ->
-          let canon_ctor = Prelude_path.canonical ctor_name in
+          let canon_ctor = ctor_name in
           let case, ctor =
             match
               List.findi constructors ~f:(fun _ (c : Signature.Constructor.t) ->
-                String.equal (qualify_member ~type_name c.name) canon_ctor)
+                Canonical_name.equal
+                  (qualify_member ~type_name c.name)
+                  canon_ctor)
             with
             | Some found -> found
             | None ->
               raise_s
                 [%message
                   "Syntax_lift: unknown constructor"
-                    (type_name : string)
-                    (ctor_name : string)]
+                    (type_name : Canonical_name.t)
+                    (ctor_name : Canonical_name.t)]
           in
           let arg_tys = List.map ctor.args ~f:subst in
           if List.length arg_tys <> List.length arg_nodes
@@ -264,7 +272,7 @@ let rec emit_node
             raise_s
               [%message
                 "Syntax_lift: constructor arity mismatch"
-                  (ctor_name : string)
+                  (ctor_name : Canonical_name.t)
                   ~expected:(List.length arg_tys : int)
                   ~got:(List.length arg_nodes : int)];
           let plan = Layout.write_plan layout [] ~case in
@@ -286,13 +294,13 @@ let rec emit_node
           raise_s
             [%message
               "Syntax_lift: expected variant type"
-                (type_name : string)
-                (ctor_name : string)])
+                (type_name : Canonical_name.t)
+                (ctor_name : Canonical_name.t)])
      | expanded ->
        raise_s
          [%message
            "Syntax_lift: expected variant TCon"
-             (ctor_name : string)
+             (ctor_name : Canonical_name.t)
              ~ty:(Type.to_string_hum expanded : string)])
 ;;
 
@@ -309,16 +317,41 @@ let lift_node ~state ~runtime_types ~ty node =
     Value.of_memory ~state ~runtime_types ~ty ~layout ~src_s:scalars ~src_p:ptrs)
 ;;
 
-let prelude_con name args = Type.TCon (Prelude_path.canonical name, args)
-let type_expr_ty = prelude_con "Stag.Type_expr.t" []
-let type_decl_kind_ty = prelude_con "Stag.Type_decl.Kind.t" []
-let pattern_ty = prelude_con "Stag.Pattern.t" []
-let expr_ty = prelude_con "Stag.Expr.t" []
-let toplevel_ty = prelude_con "Stag.Toplevel.t" []
-let program_ty = prelude_con "list" [ Type.ATy toplevel_ty ]
-let type_ref_path_ty = prelude_con "Stag.Type_ref.Path.t" []
-let string_list_ty = prelude_con "list" [ Type.ATy Type.string ]
-let string_option_ty = prelude_con "option" [ Type.ATy Type.string ]
+let prelude_con name args = Type.TCon (name, args)
+
+let type_expr_ty =
+  prelude_con (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t") []
+;;
+
+let type_decl_kind_ty =
+  prelude_con (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t") []
+;;
+
+let pattern_ty =
+  prelude_con (Canonical_name.prelude [ "Stag"; "Pattern" ] "t") []
+;;
+
+let expr_ty = prelude_con (Canonical_name.prelude [ "Stag"; "Expr" ] "t") []
+
+let toplevel_ty =
+  prelude_con (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t") []
+;;
+
+let program_ty =
+  prelude_con (Canonical_name.prelude [] "list") [ Type.ATy toplevel_ty ]
+;;
+
+let type_ref_path_ty =
+  prelude_con (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "t") []
+;;
+
+let string_list_ty =
+  prelude_con (Canonical_name.prelude [] "list") [ Type.ATy Type.string ]
+;;
+
+let string_option_ty =
+  prelude_con (Canonical_name.prelude [] "option") [ Type.ATy Type.string ]
+;;
 
 let write_type_expr ~state ~runtime_types ~dst_s ~dst_p t =
   write_node
@@ -405,11 +438,11 @@ let program ~state ~runtime_types t =
 let type_ref_path_node = function
   | `Prelude path ->
     Node.Con
-      ( "Stag.Type_ref.Path.Prelude"
+      ( Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Prelude"
       , [ Node_lift.list (fun s -> Node.String s) path ] )
   | `Program path ->
     Node.Con
-      ( "Stag.Type_ref.Path.Program"
+      ( Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Program"
       , [ Node_lift.list (fun s -> Node.String s) path ] )
 ;;
 
@@ -436,25 +469,29 @@ let reflected_decl_node (decl : Reflected_decl.t option) =
         match kind with
         | Variant constructors ->
           Node.Con
-            ( "Stag.Type.Kind.Variant"
+            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Variant"
             , [ Node_lift.list
                   (pair (ref_ Constructor) (Node_lift.list Node_lift.type_expr))
                   constructors
               ] )
         | Record fields ->
           Node.Con
-            ( "Stag.Type.Kind.Record"
+            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Record"
             , [ Node_lift.list (pair (ref_ Field) Node_lift.type_expr) fields ]
             )
         | Alias ty ->
-          Node.Con ("Stag.Type.Kind.Alias", [ Node_lift.type_expr ty ])
+          Node.Con
+            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Alias"
+            , [ Node_lift.type_expr ty ] )
       in
       Node.Nominal_record [| Node_lift.list Node_lift.type_param params; kind |])
     decl
 ;;
 
 let reflected_decl_ty (decl_type : Typed.Record_type.t) =
-  prelude_con "option" [ Type.ATy (Type.TCon (decl_type.name, [])) ]
+  prelude_con
+    (Canonical_name.prelude [] "option")
+    [ Type.ATy (Type.TCon (decl_type.name, [])) ]
 ;;
 
 let write_reflected_decl ~state ~runtime_types ~decl_type ~dst_s ~dst_p decl =

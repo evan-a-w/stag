@@ -9,11 +9,11 @@ type t =
   (** An open row, so a structural record or variant that may have more entries. *)
   | Unresolved_presence of Type.Id.t
   | Recursive_row of Type.Id.t (** A row variable that expands to itself. *)
-  | Unknown_type of string
+  | Unknown_type of Canonical_name.t
   (** A [TCon] no [Resolver] declares, by canonical name. *)
-  | Abstract_type of string
+  | Abstract_type of Canonical_name.t
   | Wrong_arity of
-      { name : string
+      { name : Canonical_name.t
       ; expected : int
       ; got : int
       }

@@ -7,13 +7,13 @@ open! Import
 val same_type_expr
   :  Syntax.Type_expr.t
   -> Syntax.Type_expr.t
-  -> same_name:(string -> string -> bool)
+  -> same_name:(Module_path.t -> Module_path.t -> bool)
   -> bool
 
 val same_decl_ref
   :  Decl_ref.t
   -> Decl_ref.t
-  -> same_name:(string -> string -> bool)
+  -> same_name:(Module_path.t -> Module_path.t -> bool)
   -> bool
 
 (** Structural shape of a [Type.ty] with module-resolved constructor names
@@ -24,11 +24,11 @@ val same_decl_ref
 module Ty_shape : sig
   type t [@@deriving equal]
 
-  val of_ty : Type.ty -> record_name:(string -> unit) -> t
+  val of_ty : Type.ty -> record_name:(Canonical_name.t -> unit) -> t
 end
 
 val same_sealed_expr
   :  Syntax.Sealed_expr.t
   -> Syntax.Sealed_expr.t
-  -> same_name:(string -> string -> bool)
+  -> same_name:(Module_path.t -> Module_path.t -> bool)
   -> bool

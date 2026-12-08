@@ -5,7 +5,7 @@ open Source_helpers
 module T = struct
   open Type
 
-  let int = TCon ("int", [])
+  let int = Type.int
   let tvar fresh = TVar (Fresh.var fresh ~rank:1)
   let rvar fresh = RVar (Fresh.var fresh ~rank:1)
 
@@ -16,7 +16,7 @@ module T = struct
 
   let variant fresh ?tail entries = Fresh.variant fresh (row ?tail entries)
   let record fresh ?tail entries = Fresh.record fresh (row ?tail entries)
-  let ptr ty = TCon ("ptr", [ ATy ty ])
+  let ptr ty = TCon (Type.ptr_name, [ ATy ty ])
 
   (* [(f 'a as 'a)] *)
   let fix fresh f =
@@ -200,7 +200,7 @@ let%expect_test "occurs check fails for unguarded cycles" =
   in
   check (fun a -> Type.arrow a int);
   check (fun a -> TTuple [ a; int ]);
-  check (fun a -> TCon ("list", [ ATy a ]));
+  check (fun a -> TCon (Canonical_name.toplevel "list", [ ATy a ]));
   check (fun a -> Type.code ~inner:int ~context:(row [ "x", a ]));
   check (fun a -> Type.code ~inner:a ~context:REmpty);
   check (fun a -> Type.arrow (record fresh [ "x", a ]) a);
@@ -216,7 +216,8 @@ let%expect_test "occurs check fails for unguarded cycles" =
   in
   check_row (fun r -> row [ "x", int ] ~tail:r);
   check_row (fun r -> row [ "x", Type.code ~inner:int ~context:r ]);
-  check_row (fun r -> row [ "x", TCon ("t", [ ARow r ]) ]);
+  check_row (fun r ->
+    row [ "x", TCon (Canonical_name.toplevel "t", [ ARow r ]) ]);
   (* Through a variable already bound to an unguarded cycle's part. *)
   let a = tvar fresh in
   let b = tvar fresh in
@@ -249,7 +250,8 @@ let%expect_test "guarded cycles" =
     print a
   in
   check (fun a -> variant fresh [ "A", ptr a ]);
-  check (fun a -> record fresh [ "x", TCon ("list", [ ATy (ptr a) ]) ]);
+  check (fun a ->
+    record fresh [ "x", TCon (Canonical_name.toplevel "list", [ ATy (ptr a) ]) ]);
   check (fun a -> variant fresh [ "A", Type.arrow (ptr a) int ]);
   check (fun a ->
     Type.code ~inner:int ~context:(row [ "x", record fresh [ "y", ptr a ] ]));
@@ -395,7 +397,12 @@ let%expect_test "mismatching cyclic types" =
     fix fresh (fun s ->
       record
         fresh
-        [ "x", ptr (record fresh [ "x", ptr s; "y", TCon ("bool", []) ])
+        [ ( "x"
+          , ptr
+              (record
+                 fresh
+                 [ "x", ptr s; "y", TCon (Canonical_name.toplevel "bool", []) ])
+          )
         ; "y", int
         ])
   in
@@ -465,7 +472,7 @@ let%expect_test "generalization and instantiation of cyclic types" =
   (match ints, bools with
    | TTuple [ i; _ ], TTuple [ b; _ ] ->
      unify fresh i (cons int);
-     unify fresh b (cons (TCon ("bool", [])))
+     unify fresh b (cons (TCon (Canonical_name.toplevel "bool", [])))
    | _ -> assert false);
   print (TTuple [ ints; bools; ty ]);
   [%expect
@@ -1309,7 +1316,7 @@ let%expect_test "instantiation shares cycles without generic variables" =
   same "outer next" (field instance1 "next") (field instance2 "next");
   let pointee ty =
     match Type.canonical_ty ty with
-    | TCon ("ptr", [ ATy ty ]) -> ty
+    | TCon (name, [ ATy ty ]) when Canonical_name.equal name Type.ptr_name -> ty
     | _ -> assert false
   in
   same "instance1 next" (pointee (field instance1 "next")) instance1;

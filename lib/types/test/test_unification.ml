@@ -1,10 +1,10 @@
 open! Import
 open Type
 
-let int = TCon ("int", [])
-let bool = TCon ("bool", [])
-let string = TCon ("string", [])
-let con ?(args = []) name = TCon (name, args)
+let int = Type.int
+let bool = Type.bool
+let string = Type.string
+let con ?(args = []) name = TCon (Canonical_name.toplevel name, args)
 let code ?(inner = int) context = Type.code ~inner ~context
 let tvar fresh ~rank = TVar (Fresh.var fresh ~rank)
 let rvar fresh ~rank = RVar (Fresh.var fresh ~rank)
@@ -2205,7 +2205,8 @@ let%expect_test "a nominal type's arguments of unknown variances are equated; \
     fresh
     { value_parameters = (fun _ -> None)
     ; variances =
-        (function
+        (fun (name : Canonical_name.t) ->
+          match name.name with
           | "box1" -> Some [ Covariant ]
           | "box2" -> Some [ Covariant; Covariant ]
           | _ -> None)

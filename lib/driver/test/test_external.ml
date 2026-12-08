@@ -392,11 +392,7 @@ let%expect_test "the prelude's and core's externals may always be called at \
   in
   List.iter policies ~f:(fun (name, t) ->
     List.iter
-      [ Prelude_path.canonical "labs"
-      ; Prelude_path.canonical "Core.Int.labs"
-      ; "Foo.labs"
-      ; "Bar.labs"
-      ]
+      [ "prelude.labs"; "prelude.Core.Int.labs"; "Foo.labs"; "Bar.labs" ]
       ~f:(fun external_ ->
         let policy = Compile_time_c_calls.policy t ~external_ in
         print_s

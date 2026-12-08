@@ -26,7 +26,7 @@ type ('a, 'bound) var =
   }
 
 and abbreviation =
-  { name : string
+  { name : Canonical_name.t
   ; args : arg list
   }
 
@@ -40,7 +40,7 @@ and 'a frontier =
   | Not_only_variables of 'a
 
 and ty =
-  | TCon of string * arg list
+  | TCon of Canonical_name.t * arg list
   | TArrow of ty * ty * Arrow_modes.t
   | TTuple of ty list
   | TCode of
@@ -127,12 +127,12 @@ and unification_error =
   | Bound_var of Mode.Error.t
 
 and type_mismatch_reason =
-  | Base_types_not_equal of string * string
+  | Base_types_not_equal of Canonical_name.t * Canonical_name.t
   | Args_length_mismatch of int * int
   | Mismatch_arg_kind of arg * arg
   | Structural_mismatch
   | Modes of Mode.Error.t
-  | Unknown_variances of string * Mode.Error.t
+  | Unknown_variances of Canonical_name.t * Mode.Error.t
 
 and row_mismatch_reason =
   | Missing_label of string
@@ -306,7 +306,7 @@ let[@zero_alloc] rec canonical_presence presence =
 
 let is_error ty =
   match canonical_ty ty with
-  | TCon (name, []) -> String.equal name error_name
+  | TCon (name, []) -> Canonical_name.equal name error_name
   | _ -> false
 ;;
 
@@ -318,8 +318,8 @@ let ptr ?(held = Mode_arg.gc) pointee =
 
 let of_ptr ty =
   match canonical_ty ty with
-  | TCon (name, [ ATy pointee; AMode held ]) when String.equal name ptr_name ->
-    Some (pointee, held)
+  | TCon (name, [ ATy pointee; AMode held ])
+    when Canonical_name.equal name ptr_name -> Some (pointee, held)
   | _ -> None
 ;;
 
@@ -331,13 +331,13 @@ let box contents = TCon (box_name, [ ATy contents ])
 
 let of_box ty =
   match canonical_ty ty with
-  | TCon (name, [ ATy contents ]) when String.equal name box_name ->
+  | TCon (name, [ ATy contents ]) when Canonical_name.equal name box_name ->
     Some contents
   | _ -> None
 ;;
 
 let offset_name = Builtin_type.name Offset
-let stag_type_name = Prelude_type.name Stag_type
+let stag_type_name = Prelude_type.canonical_name Stag_type
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
   TCon (offset_name, [ ATy whole; ATy part; AMode modality ])
@@ -346,7 +346,7 @@ let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
 let of_offset ty =
   match canonical_ty ty with
   | TCon (name, [ ATy whole; ATy part; AMode modality ])
-    when String.equal name offset_name -> Some (whole, part, modality)
+    when Canonical_name.equal name offset_name -> Some (whole, part, modality)
   | _ -> None
 ;;
 
@@ -354,7 +354,8 @@ let array elem = TCon (array_name, [ ATy elem ])
 
 let of_array ty =
   match canonical_ty ty with
-  | TCon (name, [ ATy elem ]) when String.equal name array_name -> Some elem
+  | TCon (name, [ ATy elem ]) when Canonical_name.equal name array_name ->
+    Some elem
   | _ -> None
 ;;
 
@@ -584,7 +585,8 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
      | TVar var1, TVar var2 ->
        same_var_ids ~generic:comparison.generic var1 var2
      | TCon (name1, args1), TCon (name2, args2) ->
-       String.equal name1 name2 && List.equal (same_arg comparison) args1 args2
+       Canonical_name.equal name1 name2
+       && List.equal (same_arg comparison) args1 args2
      | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
        Arrow_modes.same ~same_var:comparison.same_var m1 m2
        && same_ty' comparison a1 a2
@@ -757,7 +759,7 @@ let compare_ty ty1 ty2 =
         match left, right with
         | TVar v1, TVar v2 -> Int.compare v1.id v2.id
         | TCon (n1, args1), TCon (n2, args2) ->
-          let c = String.compare n1 n2 in
+          let c = Canonical_name.compare n1 n2 in
           if c <> 0 then c else List.compare go_arg args1 args2
         | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
           let c = compare_arrow_modes m1 m2 in
@@ -1096,7 +1098,7 @@ let contains_error ty =
       Visited.enter_link visited ~id:var.id ~guarded:true && has_ty target
     | TVar _ -> false
     | TCon (name, args) ->
-      String.equal name error_name || List.exists args ~f:has_arg
+      Canonical_name.equal name error_name || List.exists args ~f:has_arg
     | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
     | TTuple tys -> List.exists tys ~f:has_ty
     | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
@@ -1153,7 +1155,7 @@ module Changes = struct
     { keeps : 'a 'bound. ('a, 'bound) Var.t -> bool
     ; mode : Mode.Var.t -> Mode.Var.t
     ; renames : bool
-    ; renamed : string -> bool
+    ; renamed : Canonical_name.t -> bool
     ; tys : State.t Int.Table.t
     ; rows : State.t Int.Table.t
     ; nodes : State.t Int.Table.t
@@ -1599,7 +1601,11 @@ module Sexper = struct
   let rec ty t ty' : Sexp.t =
     match ty' with
     | TCon (name, args) ->
-      List [ Atom "TCon"; Atom name; List (List.map args ~f:(arg t)) ]
+      List
+        [ Atom "TCon"
+        ; Canonical_name.sexp_of_t name
+        ; List (List.map args ~f:(arg t))
+        ]
     | TArrow (ty1, ty2, modes) ->
       Sexp.List
         ([ Sexp.Atom "TArrow"; ty t ty1; ty t ty2 ] @ sexp_of_modes modes)
@@ -1704,7 +1710,7 @@ module Printer = struct
   end
 
   type t =
-    { type_name : string -> string
+    { type_name : Canonical_name.t -> string
     ; names : int Int.Table.t
     ; mutable next_index : int
     ; cycle_names : string Int.Table.t
@@ -1739,7 +1745,7 @@ module Printer = struct
     ; declaration : bool
         (* Whether this prints a declaration, whose mode variables are its
            parameters. *)
-    ; abbreviations : string -> bool
+    ; abbreviations : Canonical_name.t -> bool
     ; crosses : ty -> bool
         (* Whether a type crosses every mode axis: a side of it written without
            a mode reads back as general as a fresh variable. *)
@@ -1754,7 +1760,7 @@ module Printer = struct
     }
 
   let create
-    ?(type_name = fun name -> Canonical_name.string_hum name)
+    ?(type_name = fun name -> Canonical_name.to_string_hum name)
     ?(modes = false)
     ?(signature = false)
     ?(name_mode_args = false)

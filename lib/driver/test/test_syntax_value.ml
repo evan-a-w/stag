@@ -578,7 +578,7 @@ let%expect_test "the prelude's signature" =
 let rec constructors_of (value : Treewalk.Value.t) =
   let union values =
     List.map values ~f:constructors_of
-    |> List.fold ~init:String.Map.empty ~f:(fun acc refs ->
+    |> List.fold ~init:Canonical_name.Map.empty ~f:(fun acc refs ->
       Map.merge_skewed acc refs ~combine:(fun ~key:_ ref _ -> ref))
   in
   match value with
@@ -588,7 +588,7 @@ let rec constructors_of (value : Treewalk.Value.t) =
   | Ptr { cell; path } ->
     constructors_of (Treewalk.Value.load ~cell ~path |> ok_exn)
   | Box value -> constructors_of value
-  | _ -> String.Map.empty
+  | _ -> Canonical_name.Map.empty
 ;;
 
 let round_trip_sources =
@@ -752,7 +752,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
               | Construct (ref, _) -> ref.name, ref
               | _ -> raise_s [%message "Not a constructor pattern"])
           | _ -> []))
-      |> String.Map.of_alist_exn
+      |> Canonical_name.Map.of_alist_exn
   in
   (* Those not made from source are made only by reflection. *)
   let sexp_of_ref = [%sexp_of: Typed.Constructor_ref.t] in
@@ -764,7 +764,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
     [%message
       ""
         ~constructors:(Map.length typechecker : int)
-        (reflected : string list)
+        (reflected : Canonical_name.t list)
         ~others_same_as_to_value:
           (Map.for_alli round_trip_constructors ~f:(fun ~key ~data ->
              Option.exists (Map.find typechecker key) ~f:(fun ref ->
@@ -779,6 +779,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
        prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+       prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Var_at
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
@@ -787,11 +788,11 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Constraint.Pointer_free
        prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
-       prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Term.Axis
+       prelude.Stag.Mode_expr.Term.Axis
        prelude.Stag.Mode_expr.Term.Const_if_static
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
-       prelude.Stag.Mode_expr.Term.Static_if_const prelude.Stag.Mode_expr.Var_at
+       prelude.Stag.Mode_expr.Term.Static_if_const
        prelude.Stag.Mode_expr.Var_name.Anonymous prelude.Stag.Pattern.Array
        prelude.Stag.Pattern.Deref prelude.Stag.Pattern.Or
        prelude.Stag.Toplevel.Attribute prelude.Stag.Toplevel.Attributed
@@ -799,9 +800,9 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Toplevel.Module_alias prelude.Stag.Toplevel.Type_nonrec
        prelude.Stag.Type.Kind.Alias prelude.Stag.Type.Kind.Record
        prelude.Stag.Type.Kind.Variant prelude.Stag.Type_decl.Param.Mode
-       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Maybe_mut
-       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Recursive
-       prelude.Stag.Type_expr.Row.Absent prelude.Stag.Type_expr.Write_mode
+       prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
+       prelude.Stag.Type_expr.Recursive prelude.Stag.Type_expr.Write_mode
+       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Row.Absent
        prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
@@ -850,7 +851,12 @@ let%expect_test "an update of fields by ref round trips" =
     expr
       (Record_update
          ( expr (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
-         , [ at (Syntax.Decl_path.resolved "A.N.x"), expr (Lit (Int 1L))
+         , [ ( at
+                 (Syntax.Decl_path.resolved
+                    (Canonical_name.create
+                       (Module_path.of_names Program [ "A"; "N" ])
+                       "x"))
+             , expr (Lit (Int 1L)) )
            ; at (Syntax.Decl_path.Path (Syntax.Path.name "y")), expr (Lit Unit)
            ] ))
   in
@@ -1084,7 +1090,8 @@ let other = Mine.Some 1
   let other = values "Other.other" in
   let rec replace_none (value : Treewalk.Value.t) : Treewalk.Value.t =
     match value with
-    | Construct ({ name = "prelude.None"; _ }, []) -> other
+    | Construct ({ name; _ }, [])
+      when Canonical_name.equal name (Canonical_name.prelude [] "None") -> other
     | Construct (ref, args) -> Construct (ref, List.map args ~f:replace_none)
     | value -> value
   in
@@ -1111,7 +1118,8 @@ let%expect_test "malformed values made otherwise" =
   (* [f] applied to the first constructor named [name] in [value]. *)
   let rec edit (value : Treewalk.Value.t) ~name ~f : Treewalk.Value.t =
     match value with
-    | Construct (ref, args) when String.equal ref.name name -> f ref args
+    | Construct (ref, args) when Canonical_name.equal ref.name name ->
+      f ref args
     | Construct (ref, args) -> Construct (ref, List.map args ~f:(edit ~name ~f))
     | Tuple values -> Tuple (List.map values ~f:(edit ~name ~f))
     | Poly_record fields -> Poly_record (Map.map fields ~f:(edit ~name ~f))
@@ -1130,24 +1138,29 @@ let%expect_test "malformed values made otherwise" =
   in
   (* Wrong arity. *)
   print_expr
-    (edit (expr "f (g x)") ~name:"prelude.Stag.Expr.App" ~f:(fun ref args ->
-       match payload args ~default:(Tuple []) with
-       | Tuple [ fn; _ ] ->
-         Construct (ref, [ Treewalk.Value.ptr (Tuple [ fn ]) ])
-       | _ -> assert false));
+    (edit
+       (expr "f (g x)")
+       ~name:(Canonical_name.prelude [ "Stag"; "Expr" ] "App")
+       ~f:(fun ref args ->
+         match payload args ~default:(Tuple []) with
+         | Tuple [ fn; _ ] ->
+           Construct (ref, [ Treewalk.Value.ptr (Tuple [ fn ]) ])
+         | _ -> assert false));
   [%expect
     {| Malformed syntax: expected an indirect constructor's tuple, got (Stag.Expr.Var (Stag.Path.Name "f", {`mode = None; `ty = None})) |}];
   (* A wrong payload. *)
   print_expr
-    (edit (expr "(1, 2)") ~name:"prelude.Stag.Lit.Int" ~f:(fun ref _ ->
-       Construct (ref, [ String "1" ])));
+    (edit
+       (expr "(1, 2)")
+       ~name:(Canonical_name.prelude [ "Stag"; "Lit" ] "Int")
+       ~f:(fun ref _ -> Construct (ref, [ String "1" ])));
   [%expect
     {| Malformed syntax: expected an int, got "1", within Stag.Expr.Tuple > element 0 > Stag.Expr.Lit > Stag.Lit.Int |}];
   (* A missing record field. *)
   print_expr
     (edit
        (expr ".< .~e >.")
-       ~name:"prelude.Stag.Expr.Splice"
+       ~name:(Canonical_name.prelude [ "Stag"; "Expr" ] "Splice")
        ~f:(fun ref args ->
          match payload args ~default:Unit with
          | Poly_record fields ->
@@ -1162,7 +1175,7 @@ let%expect_test "malformed values made otherwise" =
   print_expr
     (edit
        (expr "let f x (y : int) = x in f")
-       ~name:"prelude.Cons"
+       ~name:(Canonical_name.prelude [] "Cons")
        ~f:(fun ref args ->
          match payload args ~default:Unit with
          | Tuple [ name; rest ] ->
@@ -1171,7 +1184,11 @@ let%expect_test "malformed values made otherwise" =
   [%expect
     {| Malformed syntax: expected a list cell's pair, got (("x", {`mode = None; `ty = None}), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil))), within Stag.Expr.Let argument 1 |}];
   (* A list ending in something else. *)
-  print_expr (edit (expr "(a, b, c)") ~name:"prelude.Nil" ~f:(fun _ _ -> Unit));
+  print_expr
+    (edit
+       (expr "(a, b, c)")
+       ~name:(Canonical_name.prelude [] "Nil")
+       ~f:(fun _ _ -> Unit));
   [%expect
     {| Malformed syntax: expected list, got (), within Stag.Expr.Tuple |}]
 ;;
@@ -1693,7 +1710,8 @@ let decls =
   let each of_value sexp_of name =
     let rec elements (value : Treewalk.Value.t) =
       match value with
-      | Construct ({ name = "prelude.Cons"; _ }, [ Box cell ]) ->
+      | Construct ({ name; _ }, [ Box cell ])
+        when Canonical_name.equal name (Canonical_name.prelude [] "Cons") ->
         (match cell with
          | Tuple [ x; rest ] -> x :: elements rest
          | _ -> [])

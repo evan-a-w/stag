@@ -35,7 +35,7 @@ module Kind : sig
         reported when checking it. *)
     | Exited of int (** [exit], with its code. *)
     | Abstract_type of
-        { name : string
+        { name : Canonical_name.t
         ; detail : Sexp.t
         }
     (** Lowering or evaluating a type without a concrete definition, eg. from a

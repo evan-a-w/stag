@@ -239,7 +239,7 @@ end
 module Exn_desc = struct
   type t =
     { id : int
-    ; name : string
+    ; name : Canonical_name.t
     ; arg_tys : Mono_type.Mono_ty.t array
     ; payload_layout : Layout.t
     }
@@ -249,7 +249,7 @@ end
 module Exn_key = struct
   module T = struct
     type t =
-      { name : string
+      { name : Canonical_name.t
       ; arg_keys : Mono_type.Key.t list
       }
     [@@deriving compare, equal, hash, sexp_of]

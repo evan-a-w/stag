@@ -6,11 +6,8 @@ open! Import
 
 val root : string
 
-(** [canonical "Stag.Expr.t"] is the canonical name of the prelude's
-    [Stag.Expr.t]. *)
-val canonical : string -> string
-
-(** The path within the prelude of a canonical name, if it is the prelude's. *)
+(** The path within the prelude of a value's canonical name (still a string: see
+    docs/plans.md), if it is the prelude's. *)
 val relative : string -> string option
 
 (** Prims' canonical names are the prelude's under its module [prim_module]. *)
@@ -19,5 +16,6 @@ val prim_module : string
 (** The prelude's module of intrinsics, named only within the prelude. *)
 val intrinsic_module : string
 
-(** The last name of a canonical name, as declared: [x] of [M.N.x]. *)
+(** The last name of a value's canonical name (still a string: see
+    docs/plans.md), as declared: [x] of [M.N.x]. *)
 val short_name : string -> string

@@ -68,11 +68,11 @@ module Error_key = struct
       | Unbound_constructor of Syntax.Decl_path.t
       | Unbound_field of Syntax.Decl_path.t
       | No_such_constructor of
-          { type_name : string
+          { type_name : Canonical_name.t
           ; constructor : string
           }
       | No_such_field of
-          { type_name : string
+          { type_name : Canonical_name.t
           ; field : string
           }
       | Type_arity_mismatch of
@@ -84,9 +84,9 @@ module Error_key = struct
           { type_name : Syntax.Decl_path.t
           ; param : Param_key.t
           }
-      | Cyclic_type_alias of string
-      | Infinite_type_layout of string
-      | Non_regular_recursive_alias of string
+      | Cyclic_type_alias of Canonical_name.t
+      | Infinite_type_layout of Canonical_name.t
+      | Non_regular_recursive_alias of Canonical_name.t
       | Duplicate_module of string
       | Unbound_module_type of Syntax.Decl_path.t
       | Invalid_constraint of string
@@ -130,13 +130,13 @@ module Error_key = struct
           }
       | Signature_module_alias_mismatch of
           { name : string
-          ; expected : string
+          ; expected : Syntax.Decl_path.t
           }
       | Module_alias_cycle of string
       | Module_type_cycle of string
       | Splice_in_signature
       | Functor_as_module of string
-      | Functor_instantiated_infinitely of string
+      | Functor_instantiated_infinitely of Canonical_name.t
       | Functor_applications_too_deep of int
       | Functor_argument_cut of string
       | Struct_argument_named of
@@ -144,12 +144,12 @@ module Error_key = struct
           ; functor_ : string
           }
       | Splice_differs_in_instance of
-          { instance : string
-          ; functor_ : string
+          { instance : Module_path.t
+          ; functor_ : Module_path.t
           }
       | Splice_incomparable_in_instance of
-          { instance : string
-          ; functor_ : string
+          { instance : Module_path.t
+          ; functor_ : Module_path.t
           }
       | Functor_application_in_value_path of string
       | Not_a_functor of string
@@ -196,15 +196,15 @@ module Error_key = struct
       | Duplicate_field of string
       | Repeated_field of string
       | Constructor_arity_mismatch of
-          { constructor : string
+          { constructor : Canonical_name.t
           ; expected : int
           ; got : int
           }
-      | Missing_field of string
+      | Missing_field of Canonical_name.t
       | Fields_of_different_types of
-          { field : string
-          ; expected_type : string
-          ; actual_type : string
+          { field : Canonical_name.t
+          ; expected_type : Canonical_name.t
+          ; actual_type : Canonical_name.t
           }
       | Empty_record
       | Misplaced_exception_pattern
@@ -300,7 +300,7 @@ module Error_key = struct
       | Type_splice_cycle
       | Nested_type_splice
       | Type_definition_cycle of
-          { name : string
+          { name : Canonical_name.t
           ; splice : Loc.t
           }
       | Declaration_splice_cycle of

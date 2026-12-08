@@ -27,14 +27,16 @@ end
     not a variant. Counterexamples name constructors and fields [name] of their
     canonical names. *)
 val check_match
-  :  variant_constructors:(string -> (Typed.Constructor_ref.t * int) list option)
-  -> name:(string -> string)
+  :  variant_constructors:
+       (Canonical_name.t -> (Typed.Constructor_ref.t * int) list option)
+  -> name:(Canonical_name.t -> string)
   -> scrutinee:Type.ty
   -> Typed.Pattern.t list
   -> Result.t
 
 (** The indices of the redundant cases [exception p], given each [p]. *)
 val check_exception_arms
-  :  variant_constructors:(string -> (Typed.Constructor_ref.t * int) list option)
+  :  variant_constructors:
+       (Canonical_name.t -> (Typed.Constructor_ref.t * int) list option)
   -> Typed.Pattern.t list
   -> int list

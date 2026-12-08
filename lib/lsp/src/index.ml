@@ -277,9 +277,7 @@ let last_name (path : Syntax.Decl_path.t) =
 
 (* The written field of [fields] that is [field]. *)
 let field_path fields (field : Typed.Field_ref.t) =
-  let short_name =
-    (Canonical_name.of_string (Typed.Field_ref.name field)).name
-  in
+  let short_name = (Typed.Field_ref.name field).name in
   List.find fields ~f:(fun (path : Syntax.Decl_path.t Located.t) ->
     String.equal (last_name path.txt) short_name)
 ;;
@@ -319,7 +317,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
       add
         t
         { loc = path.loc
-        ; label = Some (Label.Value constructor.name)
+        ; label = Some (Label.Value (Canonical_name.to_string constructor.name))
         ; ty = Some p.ty
         ; target = Syntax_at.declaration syntax path.loc
         });
@@ -332,7 +330,10 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
         add
           t
           { loc = path.loc
-          ; label = Some (Label.Value (Typed.Field_ref.name field))
+          ; label =
+              Some
+                (Label.Value
+                   (Canonical_name.to_string (Typed.Field_ref.name field)))
           ; ty = Some p.ty
           ; target = Syntax_at.declaration syntax path.loc
           });
@@ -366,7 +367,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
           add
             t
             { loc = path.loc
-            ; label = Some (Label.Value (Typed.Field_ref.name field))
+            ; label =
+                Some
+                  (Label.Value
+                     (Canonical_name.to_string (Typed.Field_ref.name field)))
             ; ty = Some value.ty
             ; target = Syntax_at.declaration syntax path.loc
             }))
@@ -376,9 +380,9 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
       (match binder with
        | Local ident -> ident.name, Some (Target.Local ident)
        | Toplevel ident ->
-         ident.name, Some (Value (Canonical_name.of_string ident.name)))
+         ident.name, Some (Value (Typed.toplevel_name ident.name)))
     | By_symbol ident ->
-      ident.name, Some (Value (Canonical_name.of_string ident.name))
+      ident.name, Some (Value (Typed.toplevel_name ident.name))
     | Free name -> name, None
     | Prim prim -> Sexp.to_string (Prim.sexp_of_t prim), None
     | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
@@ -421,7 +425,8 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
        add
          t
          { loc = path.loc
-         ; label = Some (Label.Value constructor.name)
+         ; label =
+             Some (Label.Value (Canonical_name.to_string constructor.name))
          ; ty = Some e.ty
          ; target = Syntax_at.declaration syntax path.loc
          })
@@ -436,7 +441,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          add
            t
            { loc = path.loc
-           ; label = Some (Label.Value (Typed.Field_ref.name field))
+           ; label =
+               Some
+                 (Label.Value
+                    (Canonical_name.to_string (Typed.Field_ref.name field)))
            ; ty = Some e.ty
            ; target = Syntax_at.declaration syntax path.loc
            }))
@@ -860,7 +868,7 @@ let create
             else
               Option.map
                 (Hashtbl.find syntax.references (Span.of_loc loc))
-                ~f:(fun reference -> Canonical_name.of_string reference.name)
+                ~f:(fun reference -> reference.name)
           in
           let type_name =
             match target with
@@ -890,7 +898,7 @@ let create
         | Pattern_var -> ()));
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun { ident; kind; scheme; body; partials = _ } ->
-      let canonical = Canonical_name.of_string ident.name in
+      let canonical = Typed.toplevel_name ident.name in
       if at_splice t body.loc
       then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
       if not (has_apply canonical.module_)
@@ -995,7 +1003,13 @@ let hover t ~file ~offset =
   in
   let ty ty =
     let printer =
-      Type.Printer.create ?type_name:(Option.some_if t.of_prelude name) ()
+      Type.Printer.create
+        ?type_name:
+          (Option.some_if t.of_prelude (fun (type_name : Canonical_name.t) ->
+             let module_ = type_name.module_ in
+             Canonical_name.to_string
+               { type_name with module_ = { module_ with root = Program } }))
+        ()
     in
     Type.Printer.ty printer ty ^ Type.Printer.where printer
   in

@@ -65,7 +65,8 @@ let captured_at_unknown_type captures ~loc =
 
 let is_syntax ty =
   match Type.canonical_ty ty with
-  | TCon (name, []) -> String.equal name (Prelude_path.canonical "Stag.Expr.t")
+  | TCon (name, []) ->
+    Canonical_name.equal name (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
   | _ -> false
 ;;
 
@@ -107,7 +108,7 @@ let shadows (scope : Scope.t) ~name =
     (match
        Module_scope.find_value
          scope.module_
-         (Syntax.Decl_path.of_canonical name)
+         (Syntax.Decl_path.Path (Syntax.Path.name name))
          ~loc:Loc.none
      with
      | Ok (Toplevel _ | Prim _ | Intrinsic _) -> true
@@ -225,11 +226,12 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some (generic, rename) when not (Module_scope.runs scope.module_) ->
           (* Code that doesn't run needs no instance: it sees the value as the
              functor's body has it. *)
+          let generic_name = Canonical_name.to_string generic in
           let%bind.Result (generic_entry : Env.Entry.t) =
             toplevel_entry
               t
               scope
-              (Program_env.toplevel scope.program generic)
+              (Program_env.toplevel scope.program generic_name)
               ~loc
           in
           unnamed
@@ -237,11 +239,11 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
                t
                scope
                ~at
-               ~name:generic
+               ~name:generic_name
                ~loc
                (Resolution.of_entry
                   scope
-                  ~name:generic
+                  ~name:generic_name
                   (Some
                      { generic_entry with
                        scheme =
@@ -276,7 +278,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
            t
            scope
            ~at
-           (Program_env.toplevel scope.program name)
+           (Program_env.toplevel scope.program (Canonical_name.to_string name))
            ~seals
            ~loc
        in
@@ -416,9 +418,10 @@ and resolved_value_type
   (decl : Syntax.Decl_name.t)
   ~loc
   =
-  let name = Syntax.Decl_name.canonical_string decl in
+  let name = decl.name in
   match
-    Prim.of_canonical_name name, Program_env.find_toplevel scope.program name
+    ( Prim.of_canonical_name name
+    , Program_env.find_toplevel scope.program (Canonical_name.to_string name) )
   with
   | Some prim, _ -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
   | None, Some toplevel ->
@@ -432,7 +435,9 @@ and resolved_value_type
     in
     let toplevel =
       Option.value
-        (Program_env.find_toplevel scope.program found)
+        (Program_env.find_toplevel
+           scope.program
+           (Canonical_name.to_string found))
         ~default:toplevel
     in
     seen_toplevel_type ?static t scope ~at toplevel ~seals ~loc
@@ -463,7 +468,9 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       ty
   in
   let not_in_scope name =
-    error ~loc (Not_in_scope (Syntax.Decl_path.of_canonical name))
+    error
+      ~loc
+      (Not_in_scope (Syntax.Decl_path.of_canonical (Typed.toplevel_name name)))
   in
   match var_ref with
   | Prim prim -> Ok (Prim_types.prim_type scope prim, var_ref)
@@ -486,7 +493,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       t
       scope
       ~at
-      { name = Canonical_name.of_string ident.name; views }
+      { name = Typed.toplevel_name ident.name; views }
       ~loc
   | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
     (match Env.find_binder scope.locals binder ~name:ident.name with
@@ -534,7 +541,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   Deferred_seals.use
     scope.program.deferred_seals
-    (Seal_check.enclosing (Canonical_name.of_string toplevel.ident.name));
+    (Seal_check.enclosing (Typed.toplevel_name toplevel.ident.name));
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -991,7 +998,8 @@ and expr_type
      | Ok (elaborated, resolved) ->
        node
          (Type resolved)
-         (TCon (Prelude_path.canonical "Stag.Type.t", [ ATy elaborated ])))
+         (TCon
+            (Canonical_name.prelude [ "Stag"; "Type" ] "t", [ ATy elaborated ])))
   | Var (Path (path, annot)) ->
     (match
        Mode_rules.annotated_use
@@ -2277,7 +2285,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
           | By_symbol ident )
         , _ ) -> ident.name
     | Ref (Free name, _) -> name
-    | Ref (Prim prim, _) -> Prim.canonical_name prim
+    | Ref (Prim prim, _) -> Canonical_name.to_string (Prim.canonical_name prim)
     | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
   in
   let assignable : Typed.Var_ref.t -> _ = function
@@ -2296,8 +2304,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
           sealed_immutable
             scope
             binder
-            ~path:
-              (Resolved { name = Canonical_name.of_string ident.name; views })
+            ~path:(Resolved { name = Typed.toplevel_name ident.name; views })
             ~loc
       in
       if sealed_immutable
@@ -2869,8 +2876,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
     | Error (_ : Typecheck_error.t) -> None
   in
   (* Relative to the innermost enclosing module that has it. *)
-  let name canonical =
-    let decl = Canonical_name.of_string canonical in
+  let name (decl : Canonical_name.t) =
     match decl.module_.root with
     | Prelude -> Canonical_name.to_string_hum decl
     | Program ->
@@ -3122,9 +3128,15 @@ and ensure_body_toplevels t (scope : Scope.t) =
       if Module_scope.in_instance toplevel.module_
       then (
         let body_name =
-          Module_scope.body_relative toplevel.module_ toplevel.ident.name
+          Module_scope.body_relative
+            toplevel.module_
+            (Typed.toplevel_name toplevel.ident.name)
         in
-        match Program_env.find_toplevel scope.program body_name with
+        match
+          Program_env.find_toplevel
+            scope.program
+            (Canonical_name.to_string body_name)
+        with
         | Some ({ state = Unchecked; _ } as body_toplevel) ->
           ignore (check_toplevel t scope.program body_toplevel : Scc_frame.t)
         | Some _ | None -> ())))
@@ -3810,7 +3822,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
                 t
                 scope
                 ~at:(Mode_rules.Splice.entry entry_mode)
-                ~path:(Syntax.Decl_path.of_canonical name)
+                ~path:(Syntax.Decl_path.of_canonical (Typed.toplevel_name name))
                 ~loc:name_loc
             in
             ( { Typed.Expr.desc = Var (var_ref, views)
@@ -3850,7 +3862,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           t
           scope
           ~at:(Mode_rules.Splice.entry entry_mode)
-          (Syntax.Decl_name.canonical name)
+          (Syntax.Decl_name.of_canonical (Typed.toplevel_name name))
           ~loc
       in
       ( name
@@ -3970,7 +3982,7 @@ and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
        (sealed_immutable
           scope
           binder
-          ~path:(Resolved { name = Canonical_name.of_string ident.name; views })
+          ~path:(Resolved { name = Typed.toplevel_name ident.name; views })
           ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [binder] through, named by [path],
@@ -4043,7 +4055,7 @@ module Checked = struct
     ; warnings : Typecheck_error.t list
     ; crosses : Type.ty -> bool
     ; interface_crossing :
-        ?generated:(string -> bool)
+        ?generated:(Canonical_name.t -> bool)
         -> path:string list
         -> unit
         -> (Type.ty -> bool) * (Type.ty -> bool)
@@ -4269,8 +4281,8 @@ let check_run_code
 
 let declarations_type =
   Type.TCon
-    ( Prelude_path.canonical "list"
-    , [ ATy (TCon (Prelude_path.canonical "Stag.Toplevel.t", [])) ] )
+    ( Canonical_name.prelude [] "list"
+    , [ ATy (TCon (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t", [])) ] )
 ;;
 
 (* The expansion of [splice], if it has one, and whether it is [generated]. *)
@@ -4308,7 +4320,9 @@ let expansions root =
   |> List.sort ~compare:(fun (a : Expansion.t) b -> Loc.compare a.loc b.loc)
 ;;
 
-let stag_type name = Type.TCon (Prelude_path.canonical name, [])
+let stag_type modules =
+  Type.TCon (Canonical_name.prelude ("Stag" :: modules) "t", [])
+;;
 
 (* Checks [expr], written in [scope], and runs it at compile time, unless it did
    not check. *)
@@ -4393,7 +4407,7 @@ let evaluate_type_splice t program module_ expr ~loc =
       program
       scope
       ~expr
-      ~ty:(stag_type "Stag.Type_expr.t")
+      ~ty:(stag_type [ "Type_expr" ])
       ~loc
       ~ensure_body:(fun () ->
         Option.iter (Module_scope.body_scope module_) ~f:(fun body_module ->
@@ -4460,7 +4474,7 @@ let define_type t (program : Program_env.t) splice =
         program
         scope
         ~expr:(Module_scope.Splice.expr splice)
-        ~ty:(stag_type "Stag.Type_decl.Kind.t")
+        ~ty:(stag_type [ "Type_decl"; "Kind" ])
         ~loc
         ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
         ~error:(fun error ->
@@ -4716,7 +4730,9 @@ let declare
     let scope =
       if nonrec_ then Module_scope.without module_ Value name.txt else module_
     in
-    let name = Module_scope.canonical_name module_ name.txt in
+    let name =
+      Canonical_name.to_string (Module_scope.canonical_name module_ name.txt)
+    in
     let decl_loc = toplevel.loc in
     let toplevel =
       lazy
@@ -4842,7 +4858,9 @@ let declare
     let at_compile_time =
       Compile_time_c_calls.policy
         program.compile_time_c_calls
-        ~external_:(Module_scope.canonical_name module_ name.txt)
+        ~external_:
+          (Canonical_name.to_string
+             (Module_scope.canonical_name module_ name.txt))
     in
     add_toplevel
       (External { ty; symbol; at_compile_time })
@@ -6011,10 +6029,7 @@ let rec match_items
               (Module_scope.followed_path viewpoint (Module_scope.path target))
               ~default:(Module_scope.path target)
           in
-          let canonical =
-            Canonical_name.to_string
-              (Canonical_name.create resolved_target item_name.txt)
-          in
+          let canonical = Canonical_name.create resolved_target item_name.txt in
           Some
             (canonical, Module_scope.member_seals viewpoint target item_name.txt)
         | Some path ->
@@ -6031,7 +6046,9 @@ let rec match_items
          ( Seen.value view item_name.txt
          , Option.bind found ~f:(fun (canonical, seals) ->
              Option.map
-               (Program_env.find_toplevel program canonical)
+               (Program_env.find_toplevel
+                  program
+                  (Canonical_name.to_string canonical))
                ~f:(fun toplevel -> toplevel, seals)) )
        with
        | Some (_, (), defined_at), Some (toplevel, seals) ->
@@ -6279,10 +6296,10 @@ let rec match_items
         | Resolved decl -> Some (Canonical_name.path decl.name)
         | Path _ | Root _ -> None
       in
-      let expected =
+      let expected : Syntax.Decl_path.t =
         match expected_path with
-        | Some path -> Module_path.to_string path
-        | None -> Syntax.Decl_path.to_string expected
+        | Some path -> Resolved_module path
+        | None -> expected
       in
       let expected_resolved =
         Option.bind expected_path ~f:(fun path ->
@@ -6525,7 +6542,6 @@ let rec sealed_signature
            let canonical_name =
              Canonical_name.create (Module_scope.path sealed) sig_decl.name.txt
            in
-           let canonical = Canonical_name.to_string canonical_name in
            (match sig_decl.kind with
             | Abstract -> Some (Type { decl with kind = Abstract })
             | _
@@ -6533,7 +6549,10 @@ let rec sealed_signature
                      (Module_scope.type_visibility outside canonical_name)
                      Abstract ->
               Some
-                (Type { decl with kind = Alias (TCon (canonical, decl.params)) })
+                (Type
+                   { decl with
+                     kind = Alias (TCon (canonical_name, decl.params))
+                   })
             | _ ->
               (match
                  sig_viewed_decl program_env ~sealed ~outside sig_decl decl
@@ -6747,7 +6766,11 @@ and signature t (program_env : Program_env.t) module_ ~complete =
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)
       | External { name = { txt = name; loc = _ }; _ } ->
-        let toplevel = Program_env.toplevel program_env (canonical_name name) in
+        let toplevel =
+          Program_env.toplevel
+            program_env
+            (Canonical_name.to_string (canonical_name name))
+        in
         (match toplevel.state with
          | Done { entry = { scheme; mode; held; _ }; _ } ->
            let stage, provenance, access = value_mode ~mode ~held in
@@ -7051,7 +7074,8 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       let toplevel =
         Program_env.toplevel
           program
-          (Module_scope.canonical_name module_ name.txt)
+          (Canonical_name.to_string
+             (Module_scope.canonical_name module_ name.txt))
       in
       (match toplevel.state with
        | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
@@ -7132,9 +7156,7 @@ let check_pending_applications
             | Abstract ->
               Module_scope.strengthened
                 defined
-                ~name:
-                  (Canonical_name.to_string
-                     (Canonical_name.create target_path decl.name.txt))
+                ~name:(Canonical_name.create target_path decl.name.txt)
             | _ -> defined
           in
           let rank =
@@ -7294,7 +7316,7 @@ let rec items (program_env : Program_env.t) module_ =
       | External { name = { txt = name; loc = _ }; _ } ->
         Program_env.find_toplevel
           program_env
-          (Module_scope.canonical_name module_ name)
+          (Canonical_name.to_string (Module_scope.canonical_name module_ name))
         |> Option.map ~f:(fun (toplevel : Toplevel_binding.t) ->
           Typed.Program.Item.Toplevel toplevel.ident)
       | Module ({ txt = name; loc = _ }, _)
@@ -7347,7 +7369,7 @@ let invalid_prelude error =
 let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
   let builtins =
     Module_scope.create_root
-      ~types:(Set.to_list Type_env.builtin_names)
+      ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
       ~declare:(fun _ _ ~generated_by:_ -> ())
       ~force:Prelude_units.no_splices
       ~report:invalid_prelude
@@ -7518,7 +7540,7 @@ let root ?made t program_env ~enclosing ~warnings =
     ?made
     ~enclosing
     ~warnings
-    ~types:(Set.to_list Type_env.builtin_names)
+    ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
     ~declare:(declare program_env ~in_prelude:false)
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
@@ -7787,9 +7809,7 @@ let typecheck ({ fresh; stamps; interpreter; _ } as t) ~program =
       Type_env.set_found program_env.type_env (fun name ->
         Deferred_seals.use
           program_env.deferred_seals
-          (Seal_check.enclosing
-             (Canonical_name.of_string
-                (Type_env.owner_decl program_env.type_env name))));
+          (Seal_check.enclosing (Type_env.owner_decl program_env.type_env name)));
       ( snd
           (prelude_and_root
              t

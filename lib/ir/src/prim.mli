@@ -144,9 +144,9 @@ val find : Syntax.Path.t -> t option
 
 (** The name of [t] as a resolved value ([Syntax.Decl_path.Resolved]):
     [Prim.<prim>] in the prelude, as the prelude itself writes it. *)
-val canonical_name : t -> string
+val canonical_name : t -> Canonical_name.t
 
-val of_canonical_name : string -> t option
+val of_canonical_name : Canonical_name.t -> t option
 
 (** Whether [name] is a built-in module, eg. [Int]. *)
 val is_module : string -> bool

@@ -136,9 +136,13 @@ let layout_exn rt ty =
 ;;
 
 let shape_layout_exn shape = Layout.of_shape shape |> Or_error.ok_exn
-let prelude_con name args = Type.TCon (Prelude_path.canonical name, args)
-let option_ty a = prelude_con "option" [ Type.ATy a ]
-let list_ty a = prelude_con "list" [ Type.ATy a ]
+let prelude_con name args = Type.TCon (name, args)
+
+let option_ty a =
+  prelude_con (Canonical_name.prelude [] "option") [ Type.ATy a ]
+;;
+
+let list_ty a = prelude_con (Canonical_name.prelude [] "list") [ Type.ATy a ]
 let ptr_ty a = Type.TCon (Runtime_types.ptr_name, [ Type.ATy a ])
 let box_ty a = Type.TCon (Type.box_name, [ Type.ATy a ])
 
@@ -1071,21 +1075,21 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     let e0 =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"Failure"
+        ~name:(Canonical_name.toplevel "Failure")
         ~arg_tys:[| Type.string |]
         ~payload_layout:str_layout
     in
     let e0_dup =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"Failure"
+        ~name:(Canonical_name.toplevel "Failure")
         ~arg_tys:[| Type.string |]
         ~payload_layout:str_layout
     in
     let e1 =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"Failure"
+        ~name:(Canonical_name.toplevel "Failure")
         ~arg_tys:[| Type.int |]
         ~payload_layout:int_layout
     in
@@ -1135,7 +1139,11 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Decl_ref_val.handle_kind
-        { Decl_ref.kind = Type; name = Syntax.Decl_name.canonical "M.t" }
+        { Decl_ref.kind = Type
+        ; name =
+            Syntax.Decl_name.of_canonical
+              (Canonical_name.create (Module_path.of_names Program [ "M" ]) "t")
+        }
     in
     let h_intr =
       Runtime_state.alloc_handle
@@ -1255,7 +1263,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
              : int * int)
           (partial_readback : int * int * int * string)
           ~exn_dedup:(e0.id = e0_dup.id && e0.id <> e1.id : bool)
-          (exn_readback : int * string * string * bool * bool)
+          (exn_readback : int * Canonical_name.t * string * bool * bool)
           (strings_ok : bool * bool * bool * bool * string)
           (handles_ok
            : bool
@@ -2408,7 +2416,7 @@ type node = { tag : int; next : option[ptr[node]] }
 |} in
   let rt, _, _, _ = check_program source in
   with_state (fun state ->
-    let node_ty = Type.TCon ("node", []) in
+    let node_ty = Type.TCon (Canonical_name.toplevel "node", []) in
     let node_layout = layout_exn rt node_ty in
     let opt_ptr_node_ty = option_ty (ptr_ty node_ty) in
     let p_node = ptr_ty node_ty in
@@ -2456,7 +2464,7 @@ type node = { tag : int; next : option[ptr[node]] }
     let e0 =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"E0"
+        ~name:(Canonical_name.toplevel "E0")
         ~arg_tys:[||]
         ~payload_layout:e0_layout
     in
@@ -2464,7 +2472,7 @@ type node = { tag : int; next : option[ptr[node]] }
     let e1 =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"E1"
+        ~name:(Canonical_name.toplevel "E1")
         ~arg_tys:[| Type.int |]
         ~payload_layout:e1_layout
     in
@@ -2472,11 +2480,11 @@ type node = { tag : int; next : option[ptr[node]] }
     let e2 =
       Runtime_objects.Exn_table.intern
         et
-        ~name:"E2"
+        ~name:(Canonical_name.toplevel "E2")
         ~arg_tys:[| Type.int; Type.string |]
         ~payload_layout:e2_layout
     in
-    let exn_ty = Type.TCon ("exn", []) in
+    let exn_ty = Type.exn in
     let mk_exn_val desc fill =
       make_value state rt exn_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
         let blk =
@@ -2628,7 +2636,11 @@ type node = { tag : int; next : option[ptr[node]] }
       Parser.type_expr ~file:"t" "int" |> Result.ok |> Option.value_exn
     in
     let type_expr = Located.create ~loc:Loc.none type_expr.txt in
-    let stag_type_ty = prelude_con "Stag.Type.t" [ Type.ATy Type.int ] in
+    let stag_type_ty =
+      prelude_con
+        (Canonical_name.prelude [ "Stag"; "Type" ] "t")
+        [ Type.ATy Type.int ]
+    in
     let v_type =
       make_value state rt stag_type_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
         let h =
@@ -2650,21 +2662,31 @@ type node = { tag : int; next : option[ptr[node]] }
       make_value
         state
         rt
-        (prelude_con "Stag.Type_ref.t" [])
+        (prelude_con (Canonical_name.prelude [ "Stag"; "Type_ref" ] "t") [])
         ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let h =
             Runtime_state.alloc_handle
               state
               Runtime_objects.Decl_ref_val.handle_kind
               { Decl_ref.kind = Type
-              ; name = Syntax.Decl_name.canonical "Foo.bar"
+              ; name =
+                  Syntax.Decl_name.of_canonical
+                    (Canonical_name.create
+                       (Module_path.of_names Program [ "Foo" ])
+                       "bar")
               }
           in
           Memory.store_addr dst_p h)
     in
     let tv_ref =
       Treewalk.Value.Ref
-        { kind = Type; name = Syntax.Decl_name.canonical "Foo.bar" }
+        { kind = Type
+        ; name =
+            Syntax.Decl_name.of_canonical
+              (Canonical_name.create
+                 (Module_path.of_names Program [ "Foo" ])
+                 "bar")
+        }
     in
     let ref_parity =
       Sexp.equal (Value.sexp_of_t v_ref) (Treewalk.Value.sexp_of_t tv_ref)
@@ -2813,7 +2835,13 @@ let%expect_test "Syntax_lift & Value.to_syntax: Type_expr, Type_decl.Kind, \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "M.t"), []))
+           ( Located.create
+               ~loc:Loc.none
+               (Syntax.Decl_path.resolved
+                  (Canonical_name.create
+                     (Module_path.of_names Program [ "M" ])
+                     "t"))
+           , [] ))
     in
     let resolved_te_sexp =
       check_syntax_parity
@@ -3102,10 +3130,10 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
             (Treewalk.Syntax_value.type_ref_path p))
     in
     let decl_type : Typed.Record_type.t =
-      { name = Prelude_path.canonical "Stag.Type.Decl.t"
+      { name = Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "t"
       ; fields =
-          [| Prelude_path.canonical "Stag.Type.Decl.params"
-           ; Prelude_path.canonical "Stag.Type.Decl.kind"
+          [| Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "params"
+           ; Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "kind"
           |]
       }
     in
@@ -3113,13 +3141,18 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           (Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "int"), []))
+           ( Located.create
+               ~loc:Loc.none
+               (Syntax.Decl_path.resolved (Canonical_name.toplevel "int"))
+           , [] ))
     in
     let te_str =
       Located.create
         ~loc:Loc.none
         (Syntax.Type_expr.Con
-           ( Located.create ~loc:Loc.none (Syntax.Decl_path.resolved "string")
+           ( Located.create
+               ~loc:Loc.none
+               (Syntax.Decl_path.resolved (Canonical_name.toplevel "string"))
            , [] ))
     in
     let param_a =
@@ -3132,8 +3165,16 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
             { Reflected_decl.params = [ param_a ]
             ; kind =
                 Variant
-                  [ Syntax.Decl_name.canonical "M.A", []
-                  ; Syntax.Decl_name.canonical "M.B", [ te_int; te_str ]
+                  [ ( Syntax.Decl_name.of_canonical
+                        (Canonical_name.create
+                           (Module_path.of_names Program [ "M" ])
+                           "A")
+                    , [] )
+                  ; ( Syntax.Decl_name.of_canonical
+                        (Canonical_name.create
+                           (Module_path.of_names Program [ "M" ])
+                           "B")
+                    , [ te_int; te_str ] )
                   ]
             } )
       ; ( "record"
@@ -3141,8 +3182,16 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
             { Reflected_decl.params = []
             ; kind =
                 Record
-                  [ Syntax.Decl_name.canonical "M.x", te_int
-                  ; Syntax.Decl_name.canonical "M.y", te_str
+                  [ ( Syntax.Decl_name.of_canonical
+                        (Canonical_name.create
+                           (Module_path.of_names Program [ "M" ])
+                           "x")
+                    , te_int )
+                  ; ( Syntax.Decl_name.of_canonical
+                        (Canonical_name.create
+                           (Module_path.of_names Program [ "M" ])
+                           "y")
+                    , te_str )
                   ]
             } )
       ; "alias", Some { Reflected_decl.params = []; kind = Alias te_int }
@@ -3204,7 +3253,9 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
         ok)
     in
     let write_expr_ok =
-      let expr_ty = prelude_con "Stag.Expr.t" [] in
+      let expr_ty =
+        prelude_con (Canonical_name.prelude [ "Stag"; "Expr" ] "t") []
+      in
       let expr_layout = layout_exn rt expr_ty in
       let e =
         Parser.expr ~file:"t" "(1, \"ok\")" |> Result.ok |> Option.value_exn

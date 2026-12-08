@@ -38,3 +38,5 @@ module Mode = Stag_mode
 module Warning = Stag_syntax.Warning
 module Work = Stag_common.Work
 module Captures = Stag_eval.Captures
+module Canonical_name = Stag_types.Canonical_name
+module Module_path = Stag_types.Module_path

@@ -32,9 +32,10 @@ let name = function
   | Size_t -> "size_t"
 ;;
 
+let type_name t = Canonical_name.prelude [ "C" ] (name t)
+
 let by_type_name =
-  String.Map.of_alist_exn
-    (List.map all ~f:(fun t -> Prelude_path.canonical ("C." ^ name t), t))
+  Canonical_name.Map.of_alist_exn (List.map all ~f:(fun t -> type_name t, t))
 ;;
 
 let of_type_name = Map.find by_type_name

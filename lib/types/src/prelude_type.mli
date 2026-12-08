@@ -14,13 +14,12 @@ type t =
 [@@deriving compare, equal, hash, sexp_of, enumerate]
 
 val canonical_name : t -> Canonical_name.t
-val name : t -> string
-val find : string -> t option
+val find : Canonical_name.t -> t option
 
 (** Whether [t] is one of the four [Stag.*_ref.t] handle types. *)
 val is_ref : t -> bool
 
-val is_ref_name : string -> bool
+val is_ref_name : Canonical_name.t -> bool
 
 module Constructor : sig
   type t =
@@ -31,6 +30,5 @@ module Constructor : sig
   [@@deriving compare, equal, hash, sexp_of, enumerate]
 
   val canonical_name : t -> Canonical_name.t
-  val name : t -> string
-  val find : string -> t option
+  val find : Canonical_name.t -> t option
 end
