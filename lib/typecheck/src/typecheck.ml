@@ -3567,12 +3567,13 @@ and resolve_spliced_entry
     Resolution.of_entry ~spliced:true scope ~name:(Local name) (Some entry)
 
 (* The entry of the toplevel the module's scope names [name] by, as a name
-   written here: only looked up while the code may use [name], as that may add a
-   dependency on its toplevel. *)
+   written here: only looked up once the code uses [name], as that may add a
+   dependency on its toplevel (one being checked, for maybe-used entries of
+   compile-time code). *)
 and module_entry t (scope : Scope.t) ~name ~presence ~loc =
   match Type.canonical_presence presence with
-  | Absent -> Ok None
-  | Present | PVar _ ->
+  | Absent | PVar _ -> Ok None
+  | Present ->
     (match
        Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
      with

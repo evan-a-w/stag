@@ -200,7 +200,7 @@ let used = .~M.inner
        : int)))
     (used 5)
     |}];
-  (* One the quote can't embed is an error, if the code uses it. *)
+  (* One the quote can't embed is referred to by symbol, as when written. *)
   run
     {|
 let code = forget n in .< n.* >.
@@ -209,7 +209,27 @@ module M = struct
   let inner = .< .~code >.
 end
 |};
-  [%expect {| ((Not_embeddable (name n) (why Nonportable)) @ t.stag:5:17-23) |}]
+  [%expect
+    {|
+    val code : <'a>{n : ptr['a]; ..'b}
+    module M : sig
+      val n : ptr[int]
+      val inner : <int>{..'a}
+    end
+    -- evaluated at compile time
+    -- evaluated
+    (code (Code (Deref (Var (Free n) : ptr['a]) : 'a)))
+    (M.n (Ptr 1))
+    (M.inner
+     (Code
+      (In_viewpoint (viewpoint "") (sealed_ty int)
+       (expr
+        (Deref
+         (In_viewpoint (viewpoint M)
+          (expr (Var (Bound (Toplevel M.n/5)) : ptr['a])) : ptr['a])
+         : 'a))
+       : int)))
+    |}]
 ;;
 
 (* The code [GO.c] is quoted in the viewpoint of [G(O)], an application, which
@@ -398,5 +418,21 @@ let via_wrap = .~(M.wrap code)
 let via_direct = .~M.direct
 let via_annotated = .~(M.annotated code)
 |};
-  [%expect {| |}]
+  [%expect
+    {|
+    module A : sig
+      val code : <'a>{n : 'a; ..'b}
+      module M : sig
+        val n : int
+        val wrap : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+        val direct : <int>{..'a}
+        val annotated : <int>{n : immut int} -> <int>{..'a}
+      end
+      val n : string
+      val via_wrap : string
+      val via_direct : int
+      val via_annotated : int
+    end
+    --- output ---
+    |}]
 ;;
