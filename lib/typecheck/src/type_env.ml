@@ -116,26 +116,24 @@ module Attribute = struct
   type t = { within : 'a. Canonical_name.t -> (unit -> 'a) -> 'a }
 end
 
-(* The type variables made from a scope's [first_id] on, whose cached links are
-   forgotten when it ends. *)
+(* The links cached while a scope runs, forgotten when it ends: they may refer
+   to what the scope makes. *)
 module Forgetting = struct
-  module Scope = struct
-    type t =
-      { first_id : int
-      ; ids : Int.Hash_set.t
-      }
-  end
-
-  type t = { mutable scopes : Scope.t list (** Innermost first. *) }
+  type t =
+    { mutable scopes : (unit -> unit) Stack.t list (** Innermost first. *) }
 
   let create () = { scopes = [] }
 
-  let note t id =
-    match
-      List.find t.scopes ~f:(fun (scope : Scope.t) -> scope.first_id <= id)
-    with
-    | Some scope -> Hash_set.add scope.ids id
-    | None -> ()
+  let set t table ~key ~data =
+    (match t.scopes with
+     | [] -> ()
+     | restores :: _ ->
+       let old = Hashtbl.find table key in
+       Stack.push restores (fun () ->
+         match old with
+         | Some old -> Hashtbl.set table ~key ~data:old
+         | None -> Hashtbl.remove table key));
+    Hashtbl.set table ~key ~data
   ;;
 end
 
@@ -158,14 +156,13 @@ module Link_layout = struct
 
   (* With undo, as the structure between [target] and [frontier] may be. *)
   let set table ~forgetting (var : (Type.ty, Nothing.t) Type.Var.t) t =
-    Forgetting.note forgetting var.id;
     let old = Hashtbl.find table var.id in
     Mode.Private.Undo.change
       ~undo:(fun () ->
         match old with
         | Some old -> Hashtbl.set table ~key:var.id ~data:old
         | None -> Hashtbl.remove table var.id)
-      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+      (fun () -> Forgetting.set forgetting table ~key:var.id ~data:t)
   ;;
 
   let find
@@ -195,14 +192,13 @@ module Link_no_cell = struct
     }
 
   let set table ~forgetting (var : (Type.ty, Nothing.t) Type.Var.t) t =
-    Forgetting.note forgetting var.id;
     let old = Hashtbl.find table var.id in
     Mode.Private.Undo.change
       ~undo:(fun () ->
         match old with
         | Some old -> Hashtbl.set table ~key:var.id ~data:old
         | None -> Hashtbl.remove table var.id)
-      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+      (fun () -> Forgetting.set forgetting table ~key:var.id ~data:t)
   ;;
 
   let find
@@ -4101,16 +4097,9 @@ let freeze t (slice : Slice.t) =
 ;;
 
 let forgetting_new_variables t ~f =
-  let scope =
-    { Forgetting.Scope.first_id = Fresh.peek_id t.fresh
-    ; ids = Int.Hash_set.create ()
-    }
-  in
-  t.forgetting.scopes <- scope :: t.forgetting.scopes;
+  let restores = Stack.create () in
+  t.forgetting.scopes <- restores :: t.forgetting.scopes;
   Exn.protect ~f ~finally:(fun () ->
     t.forgetting.scopes <- List.tl_exn t.forgetting.scopes;
-    Hash_set.iter scope.ids ~f:(fun id ->
-      Hashtbl.remove t.link_layouts id;
-      Hashtbl.remove t.link_no_cell_strict id;
-      Hashtbl.remove t.link_no_cell_optimistic id))
+    Stack.until_empty restores (fun restore -> restore ()))
 ;;

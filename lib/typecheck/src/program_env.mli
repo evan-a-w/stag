@@ -11,6 +11,10 @@ module Sinks : sig
   type t
 end
 
+module Run_check : sig
+  type t
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -46,6 +50,8 @@ type t = private
   ; parameter_modes : Mode.Var.t Int.Table.t
   (** Of every function, by id, until their stage is fixed: each use of a
       function not generalized raises them, also once it is checked. *)
+  ; mutable run_checks : Run_check.t list
+  (** The [checking_run_code]s running, innermost first. *)
   ; checking : Scc_frame.t Stack.t
   (** The frames of the toplevels being checked, innermost first. *)
   ; allocations : Typed.Allocation.t Queue.t
@@ -153,6 +159,22 @@ val note_explained
   -> loc:Loc.t
   -> Error_sink.Reported.t
   -> unit
+
+(** Adds a function's parameter mode to [parameter_modes]. *)
+val add_parameter_mode : t -> Mode.Var.t -> unit
+
+(** [f], checking code [Stag.Code.run] runs, which nothing checks again:
+    afterwards, forgets what is kept of the mode variables it makes (their
+    [parameter_modes]) and of its type variables (see
+    [Type_env.forgetting_new_variables]). *)
+val checking_run_code : t -> f:(unit -> 'a) -> 'a
+
+(** [mode], as the code [checking_run_code] checks uses it: a mode variable made
+    before, of the program the code runs in, is used through a snapshot of it
+    (one per check, see [Mode.Var.snapshot]), so that the check neither changes
+    the program nor is kept alive by it; unless its bounds may still change,
+    when the check must constrain it. *)
+val outer_mode : t -> Binding.t -> Binding.t
 
 (** Runs [f], then forgets the errors and warnings it reported but those
     [report_declaration]'s, returning the errors, and the infos it added to

@@ -4244,7 +4244,7 @@ let check_run_code
   ~ty
   ~level
   =
-  Type_env.forgetting_new_variables program.type_env ~f:(fun () ->
+  Program_env.checking_run_code program ~f:(fun () ->
     let ty =
       Option.value_or_thunk ty ~default:(fun () ->
         Type.TVar (Fresh.var t ~rank:0))

@@ -433,6 +433,7 @@ val owner_decl : t -> Canonical_name.t -> Canonical_name.t
     that nothing using them later changes them. *)
 val freeze : t -> Slice.t -> unit
 
-(** [f], forgetting afterwards what is cached of the type variables it makes:
-    those of a check whose types are not checked again, as [Stag.Code.run]'s. *)
+(** [f], forgetting afterwards what it caches of type variables, which may refer
+    to what it makes: for a check whose types are not checked again, as
+    [Stag.Code.run]'s. *)
 val forgetting_new_variables : t -> f:(unit -> 'a) -> 'a

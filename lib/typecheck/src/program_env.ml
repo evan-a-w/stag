@@ -14,6 +14,15 @@ module Report = struct
     }
 end
 
+module Run_check = struct
+  type t =
+    { parameter_modes : Int.Hash_set.t
+    ; snapshots : Binding.t Int.Table.t
+    (** Of the outer modes used, by their ids, see [outer_mode]. *)
+    ; first_id : int (** Of the mode variables the check makes. *)
+    }
+end
+
 module Muted = struct
   type t =
     { error : Typecheck_error.t
@@ -50,6 +59,7 @@ type t =
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
   ; parameter_modes : Mode.Var.t Int.Table.t
+  ; mutable run_checks : Run_check.t list
   ; checking : Scc_frame.t Stack.t
   ; allocations : Typed.Allocation.t Queue.t
   ; mutable allocation_ids : int
@@ -340,6 +350,41 @@ let merge_infos infos added =
   Map.merge_skewed infos added ~combine:(fun ~key:_ _ info -> info)
 ;;
 
+let add_parameter_mode t mode =
+  let id = Mode.Var.id mode in
+  Hashtbl.set t.parameter_modes ~key:id ~data:mode;
+  match t.run_checks with
+  | [] -> ()
+  | check :: _ -> Hash_set.add check.parameter_modes id
+;;
+
+let checking_run_code t ~f =
+  let check =
+    { Run_check.parameter_modes = Int.Hash_set.create ()
+    ; snapshots = Int.Table.create ()
+    ; first_id = Mode.Id_source.peek t.modes
+    }
+  in
+  t.run_checks <- check :: t.run_checks;
+  Exn.protect
+    ~f:(fun () -> Type_env.forgetting_new_variables t.type_env ~f)
+    ~finally:(fun () ->
+      t.run_checks <- List.tl_exn t.run_checks;
+      Hash_set.iter check.parameter_modes ~f:(Hashtbl.remove t.parameter_modes))
+;;
+
+let outer_mode t (mode : Binding.t) =
+  match t.run_checks with
+  | [] -> mode
+  | check :: _ ->
+    let var = (mode :> Mode.Var.t) in
+    if Mode.Var.id var >= check.first_id || not (Mode.Var.can_snapshot var)
+    then mode
+    else
+      Hashtbl.find_or_add check.snapshots (Mode.Var.id var) ~default:(fun () ->
+        Binding.of_mode (Mode.Var.snapshot t.modes var))
+;;
+
 let isolated t ~f =
   let warnings = t.warnings
   and ident_info = t.ident_info
@@ -533,6 +578,7 @@ let create
       ; const_toplevels
       ; compile_time_c_calls
       ; parameter_modes = Int.Table.create ()
+      ; run_checks = []
       ; checking = Stack.create ()
       ; imports = Imports.create ()
       ; deferred_seals = Deferred_seals.create ()

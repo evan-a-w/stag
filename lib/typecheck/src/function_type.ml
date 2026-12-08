@@ -94,10 +94,7 @@ let create
     List.map args ~f:(fun (binder, (annot : Syntax.Annot.t)) ->
       let ty, resolved, c_int = annot_type annot.ty in
       let mode = moded annot.mode in
-      Hashtbl.set
-        scope.program.parameter_modes
-        ~key:(Mode.Var.id mode)
-        ~data:mode;
+      Program_env.add_parameter_mode scope.program mode;
       (binder, ty, { annot with ty = resolved }, mode), c_int)
   in
   let args = List.map args_with_c ~f:fst in

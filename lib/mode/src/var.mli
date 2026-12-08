@@ -17,6 +17,10 @@ val of_const : Id_source.t -> rank:int -> Const.t -> (t, Mode_error.t) Result.t
     toplevel of another check without changing it. See [Graph.snapshot]. *)
 val snapshot : Id_source.t -> t -> t
 
+(** Whether [snapshot] can copy [t]: none of its bounds may still change but
+    through what constrains it. *)
+val can_snapshot : t -> bool
+
 val id : t -> int
 val lower : t -> Const.t
 val upper : t -> Const.t

@@ -10,11 +10,20 @@ type t =
   | By_symbol of Env.Entry.t
   | Unusable of Typecheck_error.Kind.t
 
+(* What is made before a run check is used through snapshots of its modes. *)
+let outer (scope : Scope.t) (entry : Env.Entry.t) =
+  { entry with
+    mode = Program_env.outer_mode scope.program entry.mode
+  ; held = Option.map entry.held ~f:(Program_env.outer_mode scope.program)
+  }
+;;
+
 let of_static
   (scope : Scope.t)
   (static : Typed.Static_resolution.t)
   (entry : Env.Entry.t)
   =
+  let entry = outer scope entry in
   match static, scope.quote with
   | Local, _ -> Local entry
   | Embedded, Some quote ->
@@ -31,6 +40,7 @@ let of_entry
   ~name
   (entry : Env.Entry.t option)
   =
+  let entry = Option.map entry ~f:(outer scope) in
   (* Referred to by symbol, as is the variable code assigns. *)
   let is_mutable_toplevel (entry : Env.Entry.t) =
     match entry.binder with
