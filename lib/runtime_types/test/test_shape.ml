@@ -940,7 +940,7 @@ let%expect_test "which bound is hit does not depend on the cache" =
 ;;
 
 let%expect_test "prelude meta types" =
-  let stag_type = Canonical_name.prelude [ "Stag"; "Type" ] "t" in
+  let stag_type = Prelude_name.Stag.Type.t in
   let refs =
     List.map
       [ "Type_ref"; "Constructor_ref"; "Field_ref"; "Value_ref"; "Sealed_expr" ]
@@ -1006,7 +1006,7 @@ let%expect_test "prelude meta types" =
   show
     "Stag.Type_ref.t[@gc]"
     (Type.TCon
-       ( Canonical_name.prelude [ "Stag"; "Type_ref" ] "t"
+       ( Prelude_name.Stag.Type_ref.t
        , [ Type.AMode Mode_arg.gc ] ));
   List.iter refs ~f:(fun name ->
     show (Canonical_name.to_string name ^ "[int]") (con name [ int ]));
@@ -1016,7 +1016,7 @@ let%expect_test "prelude meta types" =
     t
     (tycon
        "option"
-       [ con (Canonical_name.prelude [ "Stag"; "Type_ref" ] "t") [] ]);
+       [ con (Prelude_name.Stag.Type_ref.t) [] ]);
   [%expect
     {|
     (Stag.Type.t[int] (Ok Ptr))

@@ -755,7 +755,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       |> Option.value_exn
     in
     let list_str_ty =
-      Type.TCon (Canonical_name.prelude [] "list", [ ATy Type.string ])
+      Type.TCon (Prelude_name.list, [ ATy Type.string ])
     in
     let list_layout =
       Runtime_types.layout rt list_str_ty |> Result.ok |> Option.value_exn
@@ -1340,12 +1340,14 @@ let caller (u : unit) =
   in
   let counter_globals =
     Lower.globals cap.lower
-    |> List.filter ~f:(fun g -> String.equal g.name "counter")
+    |> List.filter ~f:(fun g ->
+      Typed.Ident.equal g.ident (Typed.Toplevel_ident.to_ident (find_top "counter")))
     |> List.length
   in
   let mono_val_globals =
     Lower.globals cap.lower
-    |> List.filter ~f:(fun g -> String.equal g.name "mono_val")
+    |> List.filter ~f:(fun g ->
+      Typed.Ident.equal g.ident (Typed.Toplevel_ident.to_ident (find_top "mono_val")))
     |> List.length
   in
   (* Also test Poly_fn called from inside a generic local function with

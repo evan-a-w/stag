@@ -27,6 +27,8 @@ module Label = struct
     | Value of Value_name.t
     | Member of Canonical_name.t (** A constructor or field. *)
     | Type of Canonical_name.t
+    | Written_type of string list
+    (** A type of no declaration found (eg. within a quote), as written. *)
     | Builtin of string (** A prim or intrinsic, as written. *)
 end
 
@@ -851,23 +853,21 @@ let create
                 (Hashtbl.find syntax.references (Span.of_loc loc))
                 ~f:(fun reference -> reference.name)
           in
-          let type_name =
+          let label : Label.t =
             match target with
             | Some target
               when (not (Module_path.Root.equal target.module_.root Prelude))
                    || t.of_prelude ->
-              Option.value_exn
-                (Canonical_name.of_path
-                   (Module_path.as_written (Canonical_name.path target)))
-            | Some _ | None ->
-              Canonical_name.create
-                (Module_path.of_names Program (List.drop_last_exn path))
-                (List.last_exn path)
+              Type
+                (Option.value_exn
+                   (Canonical_name.of_path
+                      (Module_path.as_written (Canonical_name.path target))))
+            | Some _ | None -> Written_type path
           in
           add
             t
             { loc
-            ; label = Some (Label.Type type_name)
+            ; label = Some label
             ; ty = None
             ; target =
                 (if quoted then None else Syntax_at.declaration syntax loc)
@@ -991,6 +991,7 @@ let hover t ~file ~offset =
   let label =
     Option.map entry.label ~f:(function
       | Label.Type type_ -> "type " ^ name type_
+      | Written_type path -> "type " ^ String.concat ~sep:"." path
       | Value (Toplevel value) | Member value -> name value
       | Value (Local local) -> local
       | Builtin builtin -> builtin)

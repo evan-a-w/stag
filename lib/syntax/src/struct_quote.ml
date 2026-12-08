@@ -20,12 +20,12 @@ module Bound = struct
     match kind with
     | Item ->
       con
-        (Canonical_name.prelude [] "list")
-        ~args:[ Ty (con (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t")) ]
-    | Type_expr -> con (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t")
+        (Prelude_name.list)
+        ~args:[ Ty (con (Prelude_name.Stag.Toplevel.t)) ]
+    | Type_expr -> con (Prelude_name.Stag.Type_expr.t)
     | Type_kind ->
-      con (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t")
-    | Expr -> con (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
+      con (Prelude_name.Stag.Type_decl.Kind.t)
+    | Expr -> con (Prelude_name.Stag.Expr.t)
   ;;
 
   let referenced_value_names antiquotes =
@@ -199,7 +199,7 @@ let expand_exn toplevels ~loc =
           (Expr.App
              ( node
                  (Expr.Var
-                    ( resolved (Canonical_name.prelude [ "Ptr" ] "make")
+                    ( resolved (Prelude_name.Ptr.make)
                     , Annot.none ))
              , e ))
       ;;
@@ -209,7 +209,7 @@ let expand_exn toplevels ~loc =
           (Expr.App
              ( node
                  (Expr.Var
-                    ( resolved (Canonical_name.prelude [ "Box" ] "make")
+                    ( resolved (Prelude_name.Box.make)
                     , Annot.none ))
              , e ))
       ;;
@@ -237,7 +237,7 @@ let expand_exn toplevels ~loc =
         let append =
           node
             (Expr.Var
-               ( resolved (Canonical_name.prelude [ "Stag" ] "append")
+               ( resolved (Prelude_name.Stag.append)
                , Annot.none ))
         in
         node (Expr.App (node (Expr.App (append, a)), b))

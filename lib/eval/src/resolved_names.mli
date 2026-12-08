@@ -27,6 +27,15 @@ module Ty_shape : sig
   val of_ty : Type.ty -> record_name:(Canonical_name.t -> unit) -> t
 end
 
+(** Maps each name resolved in syntax to the root module, reporting it to
+    [record_name] in traversal order, and each [In_viewpoint]'s sealed type to
+    none, reporting its shape to [record_sealed_ty]: syntax the same but for
+    its resolved names maps to the same. *)
+val blanking_visitor
+  :  record_name:(Module_path.t -> unit)
+  -> record_sealed_ty:(Ty_shape.t option -> unit)
+  -> unit Traverse.Visitor.t
+
 val same_sealed_expr
   :  Syntax.Sealed_expr.t
   -> Syntax.Sealed_expr.t

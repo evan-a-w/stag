@@ -1101,7 +1101,7 @@ let other = Mine.Some 1
   let rec replace_none (value : Treewalk.Value.t) : Treewalk.Value.t =
     match value with
     | Construct ({ name; _ }, [])
-      when Canonical_name.equal name (Canonical_name.prelude [] "None") -> other
+      when Canonical_name.equal name (Prelude_name.none) -> other
     | Construct (ref, args) -> Construct (ref, List.map args ~f:replace_none)
     | value -> value
   in
@@ -1185,7 +1185,7 @@ let%expect_test "malformed values made otherwise" =
   print_expr
     (edit
        (expr "let f x (y : int) = x in f")
-       ~name:(Canonical_name.prelude [] "Cons")
+       ~name:(Prelude_name.cons)
        ~f:(fun ref args ->
          match payload args ~default:Unit with
          | Tuple [ name; rest ] ->
@@ -1197,7 +1197,7 @@ let%expect_test "malformed values made otherwise" =
   print_expr
     (edit
        (expr "(a, b, c)")
-       ~name:(Canonical_name.prelude [] "Nil")
+       ~name:(Prelude_name.nil)
        ~f:(fun _ _ -> Unit));
   [%expect
     {| Malformed syntax: expected list, got (), within Stag.Expr.Tuple |}]
@@ -1721,7 +1721,7 @@ let decls =
     let rec elements (value : Treewalk.Value.t) =
       match value with
       | Construct ({ name; _ }, [ Box cell ])
-        when Canonical_name.equal name (Canonical_name.prelude [] "Cons") ->
+        when Canonical_name.equal name (Prelude_name.cons) ->
         (match cell with
          | Tuple [ x; rest ] -> x :: elements rest
          | _ -> [])

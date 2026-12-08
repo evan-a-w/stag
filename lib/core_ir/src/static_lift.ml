@@ -142,11 +142,11 @@ module Label_key = struct
   ;;
 end
 
-let type_expr_name = Canonical_name.prelude [ "Stag"; "Type_expr" ] "t"
-let expr_name = Canonical_name.prelude [ "Stag"; "Expr" ] "t"
+let type_expr_name = Prelude_name.Stag.Type_expr.t
+let expr_name = Prelude_name.Stag.Expr.t
 
 let type_ref_path_name =
-  Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "t"
+  Prelude_name.Stag.Type_ref.Path.t
 ;;
 
 let type_expr_ty = Type.TCon (type_expr_name, [])
@@ -297,15 +297,11 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
               match Decl_ref.root_path ref_ with
               | `Prelude path ->
                 Node.Con
-                  ( Canonical_name.prelude
-                      [ "Stag"; "Type_ref"; "Path" ]
-                      "Prelude"
+                  ( Prelude_name.Stag.Type_ref.Path.prelude
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
               | `Program path ->
                 Node.Con
-                  ( Canonical_name.prelude
-                      [ "Stag"; "Type_ref"; "Path" ]
-                      "Program"
+                  ( Prelude_name.Stag.Type_ref.Path.program
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
             in
             let path_box_sid =
@@ -1068,14 +1064,14 @@ let expected_prelude_constructors =
       , [ (Prelude_type.Constructor.canonical_name None_).name
         ; (Prelude_type.Constructor.canonical_name Some_).name
         ] )
-    ; Canonical_name.prelude [ "Stag"; "Path" ] "t", [ "Name"; "Ref" ]
-    ; ( Canonical_name.prelude [ "Stag"; "Lit" ] "t"
+    ; Prelude_name.Stag.Path.t, [ "Name"; "Ref" ]
+    ; ( Prelude_name.Stag.Lit.t
       , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t"
+    ; ( Prelude_name.Stag.Pattern.Rest.t
       , [ "Closed"; "Open"; "Bind" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Offset_step" ] "t"
+    ; ( Prelude_name.Stag.Offset_step.t
       , [ "Field"; "Poly_field" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Pattern" ] "t"
+    ; ( Prelude_name.Stag.Pattern.t
       , [ "Any"
         ; "Var"
         ; "Lit"
@@ -1089,7 +1085,7 @@ let expected_prelude_constructors =
         ; "Exception"
         ; "Or"
         ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Expr" ] "t"
+    ; ( Prelude_name.Stag.Expr.t
       , [ "Lit"
         ; "Var"
         ; "App"

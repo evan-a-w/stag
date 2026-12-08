@@ -95,15 +95,15 @@ module To_value = struct
           match kind with
           | Variant constructors ->
             con
-              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Variant")
+              (Prelude_name.Stag.Type.Kind.variant)
               [ list (pair (ref_ Constructor) (list type_expr)) constructors ]
           | Record fields ->
             con
-              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Record")
+              (Prelude_name.Stag.Type.Kind.record)
               [ list (pair (ref_ Field) type_expr) fields ]
           | Alias ty ->
             con
-              (Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Alias")
+              (Prelude_name.Stag.Type.Kind.alias)
               [ type_expr ty ]
         in
         Value.Record (decl_type, [| list type_param params; kind |]))
@@ -238,7 +238,7 @@ module Of_value = struct
 
   let list f value =
     let rec loop i acc value =
-      match constructor (Canonical_name.prelude [] "list") value with
+      match constructor (Prelude_name.list) value with
       | "Nil", { values = [||]; _ } -> List.rev acc
       | "Cons", { values = [| Box cell |]; _ } ->
         (match cell with
@@ -254,7 +254,7 @@ module Of_value = struct
   ;;
 
   let option f value =
-    match constructor (Canonical_name.prelude [] "option") value with
+    match constructor (Prelude_name.option) value with
     | "None", { values = [||]; _ } -> None
     | "Some", { values = [| x |]; _ } -> Some (f x)
     | _, { constructor; _ } ->
@@ -324,7 +324,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Path" ] "t")
+         (Prelude_name.Stag.Path.t)
          value
          ~f:(fun constructor args : Decl_path.t ->
            let arg i read = Args.read args i read in
@@ -368,7 +368,7 @@ module Of_value = struct
 
   let lit value =
     variant
-      (Canonical_name.prelude [ "Stag"; "Lit" ] "t")
+      (Prelude_name.Stag.Lit.t)
       value
       ~f:(fun constructor args : Lit.t ->
         let arg i read = Args.read args i read in
@@ -396,7 +396,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t")
+         (Prelude_name.Stag.Type_expr.t)
          value
          ~f:(fun constructor args : Type_expr.desc ->
            let arg i read = Args.read args i read in
@@ -444,9 +444,7 @@ module Of_value = struct
                 let constraint_ value : Mode_expr.Constraint.t =
                   let constraint_ =
                     variant
-                      (Canonical_name.prelude
-                         [ "Stag"; "Mode_expr"; "Constraint" ]
-                         "t")
+                      (Prelude_name.Stag.Mode_expr.Constraint.t)
                       value
                       ~f:(fun constructor args : Mode_expr.Constraint.t ->
                         let arg i read = Args.read args i read in
@@ -493,7 +491,7 @@ module Of_value = struct
 
   and mode_axis value : Mode_expr.Axis.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Axis" ] "t")
+      (Prelude_name.Stag.Mode_expr.Axis.t)
       value
       ~f:(fun constructor args : Mode_expr.Axis.t ->
         match constructor, Args.count args with
@@ -505,7 +503,7 @@ module Of_value = struct
 
   and mode_atom value : Mode_expr.Atom.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Atom" ] "t")
+      (Prelude_name.Stag.Mode_expr.Atom.t)
       value
       ~f:(fun constructor args : Mode_expr.Atom.t ->
         match Args.count args with
@@ -514,7 +512,7 @@ module Of_value = struct
 
   and mode_term value ~loc : Mode_expr.Term.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Term" ] "t")
+      (Prelude_name.Stag.Mode_expr.Term.t)
       value
       ~f:(fun constructor args : Mode_expr.Term.t ->
         let arg i read = Args.read args i read in
@@ -531,7 +529,7 @@ module Of_value = struct
 
   and mode_var value : Mode_expr.Var_name.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Var_name" ] "t")
+      (Prelude_name.Stag.Mode_expr.Var_name.t)
       value
       ~f:(fun constructor args : Mode_expr.Var_name.t ->
         let arg i read = Args.read args i read in
@@ -542,7 +540,7 @@ module Of_value = struct
 
   and layout_var value : Mode_expr.Layout_var.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Mode_expr"; "Layout_var" ] "t")
+      (Prelude_name.Stag.Mode_expr.Layout_var.t)
       value
       ~f:(fun constructor args : Mode_expr.Layout_var.t ->
         let arg i read = Args.read args i read in
@@ -555,7 +553,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Mode_expr" ] "t")
+         (Prelude_name.Stag.Mode_expr.t)
          value
          ~f:(fun constructor args : Mode_expr.desc ->
            let arg i read = Args.read args i read in
@@ -590,7 +588,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Type_expr"; "Row" ] "t")
+         (Prelude_name.Stag.Type_expr.Row.t)
          value
          ~f:(fun constructor args : Type_expr.row_desc ->
            let arg i read = Args.read args i read in
@@ -608,7 +606,7 @@ module Of_value = struct
 
   and type_arg value ~loc =
     variant
-      (Canonical_name.prelude [ "Stag"; "Type_expr"; "Arg" ] "t")
+      (Prelude_name.Stag.Type_expr.Arg.t)
       value
       ~f:(fun constructor args : Type_expr.arg ->
         let arg i read = Args.read args i read in
@@ -623,7 +621,7 @@ module Of_value = struct
       Located.create
         ~loc
         (variant
-           (Canonical_name.prelude [ "Stag"; "Type_decl"; "Param" ] "t")
+           (Prelude_name.Stag.Type_decl.Param.t)
            value
            ~f:(fun constructor args : Type_decl.Param.t ->
              let arg i read = Args.read args i read in
@@ -641,7 +639,7 @@ module Of_value = struct
 
   and type_decl_kind value ~loc : Type_decl.Kind.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t")
+      (Prelude_name.Stag.Type_decl.Kind.t)
       value
       ~f:(fun constructor args : Type_decl.Kind.t ->
         let arg i read = Args.read args i read in
@@ -677,7 +675,7 @@ module Of_value = struct
 
   and offset_step value ~loc : Offset_step.t =
     variant
-      (Canonical_name.prelude [ "Stag"; "Offset_step" ] "t")
+      (Prelude_name.Stag.Offset_step.t)
       value
       ~f:(fun constructor args : Offset_step.t ->
         let arg i read = Args.read args i read in
@@ -690,7 +688,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Pattern" ] "t")
+         (Prelude_name.Stag.Pattern.t)
          value
          ~f:(fun constructor args : Pattern.desc ->
            let arg i read = Args.read args i read in
@@ -731,7 +729,7 @@ module Of_value = struct
 
   and rest value ~loc =
     variant
-      (Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t")
+      (Prelude_name.Stag.Pattern.Rest.t)
       value
       ~f:(fun constructor args : Pattern.Rest.t ->
         let arg i read = Args.read args i read in
@@ -746,7 +744,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
+         (Prelude_name.Stag.Expr.t)
          value
          ~f:(fun constructor args : Expr.desc ->
            let arg i read = Args.read args i read in
@@ -875,7 +873,7 @@ module Of_value = struct
     Located.create
       ~loc
       (variant
-         (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t")
+         (Prelude_name.Stag.Toplevel.t)
          value
          ~f:(fun constructor args : Toplevel.desc ->
            let arg i read = Args.read args i read in
@@ -1004,11 +1002,11 @@ let type_ref_path path =
   match path with
   | `Prelude path ->
     To_value.con
-      (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Prelude")
+      (Prelude_name.Stag.Type_ref.Path.prelude)
       [ names path ]
   | `Program path ->
     To_value.con
-      (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Program")
+      (Prelude_name.Stag.Type_ref.Path.program)
       [ names path ]
 ;;
 
@@ -1021,12 +1019,12 @@ let of_prim : Prim.Value.t -> Value.t = function
   | String_list strings ->
     List.fold_right
       strings
-      ~init:(To_value.con (Canonical_name.prelude [] "Nil") [])
+      ~init:(To_value.con (Prelude_name.nil) [])
       ~f:(fun s rest ->
         To_value.con
-          (Canonical_name.prelude [] "Cons")
+          (Prelude_name.cons)
           [ Box (Tuple [ String s; rest ]) ])
-  | String_option None -> To_value.con (Canonical_name.prelude [] "None") []
+  | String_option None -> To_value.con (Prelude_name.none) []
   | String_option (Some s) ->
-    To_value.con (Canonical_name.prelude [] "Some") [ String s ]
+    To_value.con (Prelude_name.some) [ String s ]
 ;;

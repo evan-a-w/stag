@@ -121,48 +121,50 @@ module Ty_shape = struct
   ;;
 end
 
-let blanked_expr expr =
-  let names = Queue.create () in
-  let sealed_tys = Queue.create () in
-  let record_name name = Queue.enqueue names name in
+let blanking_visitor ~record_name ~record_sealed_ty =
   let record_type name = record_name (Canonical_name.path name) in
   let default_visitor =
     Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
   in
+  { default_visitor with
+    expr =
+      (fun v () child (expr : Syntax.Expr.t) ->
+        let expr = default_visitor.expr v () child expr in
+        match expr.txt with
+        | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
+          record_name viewpoint;
+          record_sealed_ty
+            (Option.map sealed_ty ~f:(Ty_shape.of_ty ~record_name:record_type));
+          { expr with
+            txt =
+              In_viewpoint
+                { viewpoint = Stag_types.Module_path.program []
+                ; sealed_ty = None
+                ; expr = inner
+                }
+          }
+        | _ -> expr)
+  ; decl_path =
+      (fun () _ (path : Syntax.Decl_path.t Located.t) ->
+        match path.txt with
+        | Resolved decl ->
+          record_type decl.Syntax.Decl_name.name;
+          { path with
+            txt = Resolved_module (Stag_types.Module_path.program [])
+          }
+        | Path _ | Root _ | Resolved_module _ -> path)
+  }
+;;
+
+let blanked_expr expr =
+  let names = Queue.create () in
+  let sealed_tys = Queue.create () in
   let visitor =
-    { default_visitor with
-      expr =
-        (fun v () child (expr : Syntax.Expr.t) ->
-          let expr = default_visitor.expr v () child expr in
-          match expr.txt with
-          | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-            record_name viewpoint;
-            Queue.enqueue
-              sealed_tys
-              (Option.map
-                 sealed_ty
-                 ~f:(Ty_shape.of_ty ~record_name:record_type));
-            { expr with
-              txt =
-                In_viewpoint
-                  { viewpoint = Stag_types.Module_path.program []
-                  ; sealed_ty = None
-                  ; expr = inner
-                  }
-            }
-          | _ -> expr)
-    ; decl_path =
-        (fun () _ (path : Syntax.Decl_path.t Located.t) ->
-          match path.txt with
-          | Resolved decl ->
-            record_type decl.Syntax.Decl_name.name;
-            { path with
-              txt = Resolved_module (Stag_types.Module_path.program [])
-            }
-          | Path _ | Root _ | Resolved_module _ -> path)
-    }
+    blanking_visitor
+      ~record_name:(Queue.enqueue names)
+      ~record_sealed_ty:(Queue.enqueue sealed_tys)
   in
-  let expr = Traverse.expr visitor () expr in
+  let expr = Traverse.Root.expr visitor () expr in
   expr, Queue.to_list sealed_tys, Queue.to_list names
 ;;
 

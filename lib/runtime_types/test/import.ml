@@ -5,6 +5,7 @@ module Signature = Stag_types.Signature
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
+module Prelude_name = Stag_types.Prelude_name
 module Mode_arg = Stag_types.Mode_arg
 module Shape = Stag_runtime.Shape
 module Layout = Stag_runtime.Layout

@@ -278,14 +278,14 @@ module Allocation : sig
         | Type_arg of int (** Of a type constructor, from 0, as printed. *)
         | Field of Value_name.t (** Of a structural record, or a variant's tag. *)
         | Code (** What the code computes. *)
-      [@@deriving sexp_of, compare, equal]
+      [@@deriving sexp_of, compare, equal, hash]
     end
 
     type t =
       { steps : Step.t list
       ; side : [ `Arg | `Res ]
       }
-    [@@deriving sexp_of, compare, equal]
+    [@@deriving sexp_of, compare, equal, hash]
 
     (** As [res], [arg.res], [component 0.res]: the steps, then the side. *)
     val to_string : t -> string

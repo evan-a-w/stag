@@ -223,7 +223,7 @@ let set_global t id g =
 let register_synthetic_persistent t ~name entry =
   let stamp = t.next_synthetic_stamp in
   t.next_synthetic_stamp <- stamp - 1;
-  let ident = Typed.Ident.create ~name ~stamp in
+  let ident = { Typed.Ident.name; stamp; wildcard = false } in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
   Option.iter t.active_tx ~f:(fun tx ->
     tx.added_persistent <- ident :: tx.added_persistent);
@@ -1535,7 +1535,7 @@ and bind_persistent_captures
       let persistent_ident =
         register_synthetic_persistent
           t
-          ~name:(Typed.Ident.to_string cap_ident)
+          ~name:cap_ident.name
           entry
       in
       Map.set
@@ -2926,7 +2926,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:(Typed.Ident.to_string memo_ident)
+                ~name:memo_ident.name
                 (Poly_fn
                    { ident = self
                    ; params
@@ -2957,7 +2957,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:(Typed.Ident.to_string memo_ident)
+                ~name:memo_ident.name
                 (Poly_value
                    { body
                    ; scheme

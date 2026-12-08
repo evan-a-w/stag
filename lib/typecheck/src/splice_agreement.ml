@@ -34,51 +34,19 @@ module Shape = struct
   let of_expansion (expansion : Expansion.t) ~f =
     let names = Queue.create () in
     let sealed_tys = Queue.create () in
-    let record_name name = Queue.enqueue names (f name) in
-    let default_visitor =
-      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
-    in
     let visitor =
-      { default_visitor with
-        expr =
-          (fun v () child (expr : Syntax.Expr.t) ->
-            let expr = default_visitor.expr v () child expr in
-            match expr.txt with
-            | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-              record_name viewpoint;
-              Queue.enqueue
-                sealed_tys
-                (Option.map
-                   sealed_ty
-                   ~f:
-                     (Resolved_names.Ty_shape.of_ty ~record_name:(fun name ->
-                        record_name (Canonical_name.path name))));
-              { expr with
-                txt =
-                  In_viewpoint
-                    { viewpoint = Module_path.program []
-                    ; sealed_ty = None
-                    ; expr = inner
-                    }
-              }
-            | _ -> expr)
-      ; decl_path =
-          (fun () _ (path : Syntax.Decl_path.t Located.t) ->
-            match path.txt with
-            | Resolved decl ->
-              record_name (Canonical_name.path decl.name);
-              { path with txt = Resolved_module (Module_path.program []) }
-            | Path _ | Root _ | Resolved_module _ -> path)
-      }
+      Resolved_names.blanking_visitor
+        ~record_name:(fun name -> Queue.enqueue names (f name))
+        ~record_sealed_ty:(Queue.enqueue sealed_tys)
     in
     let syntax, values =
       match expansion with
-      | Expr expr -> Syntax_shape.Expr (Traverse.expr visitor () expr), []
-      | Type_expr ty -> Type_expr (Traverse.type_expr visitor () ty), []
+      | Expr expr -> Syntax_shape.Expr (Traverse.Root.expr visitor () expr), []
+      | Type_expr ty -> Type_expr (Traverse.Root.type_expr visitor () ty), []
       | Toplevels toplevels ->
-        Toplevels (List.map toplevels ~f:(Traverse.toplevel visitor ())), []
+        Toplevels (List.map toplevels ~f:(Traverse.Root.toplevel visitor ())), []
       | Embedding { expr; values } ->
-        Embedding (Traverse.expr visitor () expr), values
+        Embedding (Traverse.Root.expr visitor () expr), values
     in
     { syntax
     ; sealed_tys = Queue.to_list sealed_tys

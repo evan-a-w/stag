@@ -78,18 +78,18 @@ module Make (B : Builder) = struct
   ;;
 
   let con_in modules name args = con (stag modules name) args
-  let cons x xs = con (prelude "Cons") [ B.box (B.tuple [ x; xs ]) ]
+  let cons x xs = con Prelude_name.cons [ B.box (B.tuple [ x; xs ]) ]
 
   let list f xs =
     List.fold_right
       xs
-      ~init:(con (prelude "Nil") [])
+      ~init:(con Prelude_name.nil [])
       ~f:(fun x tail -> cons (f x) tail)
   ;;
 
   let option f = function
-    | None -> con (prelude "None") []
-    | Some x -> con (prelude "Some") [ f x ]
+    | None -> con Prelude_name.none []
+    | Some x -> con Prelude_name.some [ f x ]
   ;;
 
   let name (name : Name.t) = B.string name.txt
@@ -457,7 +457,7 @@ module Make (B : Builder) = struct
 
     and program (toplevels : Toplevel.t list) =
       match toplevels with
-      | [] -> con (prelude "Nil") []
+      | [] -> con Prelude_name.nil []
       | item :: rest ->
         let antiquoted =
           match item.txt with

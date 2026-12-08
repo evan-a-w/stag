@@ -773,14 +773,14 @@ let%expect_test "only binders of the enclosing quote capture" =
   check
     {|
 let outer_persistent c = let g v = v in .<.~c>.
-let add_free add = forget add in .<add>.
+let add_free unbound = forget unbound in .<unbound>.
 let not_toplevel = .<.~(add_free 1)>.
 |};
   [%expect
     {|
     val outer_persistent : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
-    val add_free : 'a -> <'b>{add : 'b; ..'c}
-    val not_toplevel : <'_a>{add : mut?'_b '_a; ..'_c} where '_d <= '_b
+    val add_free : 'a -> <'b>{unbound : 'b; ..'c}
+    val not_toplevel : <'_a>{unbound : mut?'_b '_a; ..'_c} where '_d <= '_b
     |}]
 ;;
 

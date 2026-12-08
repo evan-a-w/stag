@@ -844,7 +844,7 @@ end
     val implicit : string
     val local_does_not_provide : bool -> string
     (Unused_substitution M.n)
-    (Unused_substitution M.n)
+    (Not_in_scope M.n)
     ((Unused_substitution n) @ t.stag:4:28-29)
     |}]
 ;;

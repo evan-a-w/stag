@@ -70,9 +70,9 @@ let name (kind : Kind.t) =
   | Error -> Canonical_name.toplevel "<error>"
   | Ptr -> Canonical_name.toplevel "ptr"
   | Array -> Canonical_name.toplevel "array"
-  | Box -> Canonical_name.prelude [] "box"
-  | Offset -> Canonical_name.prelude [] "offset"
-  | Raw_ptr -> Canonical_name.prelude [ "Unsafe"; "Raw_ptr" ] "t"
+  | Box -> Prelude_name.box
+  | Offset -> Prelude_name.offset
+  | Raw_ptr -> Prelude_name.Unsafe.Raw_ptr.t
 ;;
 
 let scalar kind =

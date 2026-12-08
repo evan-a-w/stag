@@ -395,14 +395,14 @@ module Allocation = struct
         | Type_arg of int
         | Field of Value_name.t
         | Code
-      [@@deriving sexp_of, compare, equal]
+      [@@deriving sexp_of, compare, equal, hash]
     end
 
     type t =
       { steps : Step.t list
       ; side : [ `Arg | `Res ]
       }
-    [@@deriving sexp_of, compare, equal]
+    [@@deriving sexp_of, compare, equal, hash]
 
     let to_string { steps; side } =
       let step : Step.t -> string = function

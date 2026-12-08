@@ -14,7 +14,7 @@ let store_prim_exn ~state ~dst_p (exn : Prim.Exception.t) =
     let desc =
       Runtime_objects.Exn_table.intern
         exn_table
-        ~name:(Canonical_name.prelude [] "Division_by_zero")
+        ~name:(Prelude_name.division_by_zero)
         ~arg_tys:[||]
         ~payload_layout:Slot.unit_layout
     in

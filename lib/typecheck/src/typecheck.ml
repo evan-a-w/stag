@@ -66,7 +66,7 @@ let captured_at_unknown_type captures ~loc =
 let is_syntax ty =
   match Type.canonical_ty ty with
   | TCon (name, []) ->
-    Canonical_name.equal name (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
+    Canonical_name.equal name (Prelude_name.Stag.Expr.t)
   | _ -> false
 ;;
 
@@ -1000,7 +1000,7 @@ and expr_type
        node
          (Type resolved)
          (TCon
-            (Canonical_name.prelude [ "Stag"; "Type" ] "t", [ ATy elaborated ])))
+            (Prelude_name.Stag.Type.t, [ ATy elaborated ])))
   | Var (Path (path, annot)) ->
     (match
        Mode_rules.annotated_use
@@ -3581,47 +3581,63 @@ and substitute_entry
     | Local local -> Env.lookup scope.locals local ~level:scope.level
     | Toplevel _ -> Unbound
   in
+  (* The toplevel [name] names, found as a name written here is: a local's
+     name in the scope of the module, a toplevel by its canonical name. Only
+     for an entry the code uses: providing one it may not use could add a
+     dependency on its toplevel, and would depend on whether that is checked
+     yet. *)
+  let module_entry () =
+    match Type.canonical_presence presence with
+    | Absent | PVar _ -> Ok None
+    | Present ->
+      (match name with
+       | Toplevel canonical ->
+         (match Program_env.find_toplevel scope.program canonical with
+          | Some toplevel ->
+            toplevel_entry t scope toplevel ~loc |> Result.map ~f:Option.some
+          | None -> Ok None)
+       | Local local ->
+         (match
+            Module_scope.find_value
+              scope.module_
+              (Path (Syntax.Path.name local))
+              ~loc
+          with
+          | Ok (Toplevel { name; seals; views = _ }) ->
+            seen_toplevel_entry
+              t
+              scope
+              (Program_env.toplevel scope.program name)
+              ~seals
+              ~loc
+            |> Result.map ~f:Option.some
+          | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok None))
+  in
   let%bind.Result resolution =
-    match local, scope.quote with
-    | Bound entry, _ -> Ok (resolve_spliced_entry scope ~providers ~name entry)
-    | Forgotten, None -> Ok (Resolution.Unusable (Forgotten shown))
-    (* Within a quote, a name no local binds stays a free variable of it. *)
-    | (Forgotten | Unbound), Some _ ->
+    match local, scope.quote, name with
+    | Bound entry, _, _ ->
+      Ok (resolve_spliced_entry scope ~providers ~name entry)
+    | Forgotten, None, _ -> Ok (Resolution.Unusable (Forgotten shown))
+    (* Within a quote, a name of the code's that no local binds is the
+       module's toplevel it names, which the code refers to directly, else
+       stays a free variable of the quote. A toplevel's name is free until
+       spliced outside any quote. *)
+    | Forgotten, Some _, _ | Unbound, Some _, Toplevel _ ->
       Ok (Resolution.of_entry ~spliced:true scope ~name None)
-    | Unbound, None ->
-      (* The code is checked and runs now, so if it may use [name], it doesn't.
-         Providing it anyway could add a dependency on its toplevel, and would
-         depend on whether that is checked yet. *)
-      let%map.Result entry =
-        match Type.canonical_presence presence with
-        | Absent | PVar _ -> Ok None
-        | Present ->
-          (* Found as a name written here is: a local's name in the scope of
-             the module, a toplevel by its canonical name. *)
-          (match name with
-           | Toplevel canonical ->
-             (match Program_env.find_toplevel scope.program canonical with
-              | Some toplevel ->
-                toplevel_entry t scope toplevel ~loc
-                |> Result.map ~f:Option.some
-              | None -> Ok None)
-           | Local local ->
-             (match
-                Module_scope.find_value
-                  scope.module_
-                  (Path (Syntax.Path.name local))
-                  ~loc
-              with
-              | Ok (Toplevel { name; seals; views = _ }) ->
-                seen_toplevel_entry
-                  t
-                  scope
-                  (Program_env.toplevel scope.program name)
-                  ~seals
-                  ~loc
-                |> Result.map ~f:Option.some
-              | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok None))
-      in
+    | Unbound, Some _, Local _ ->
+      let%map.Result entry = module_entry () in
+      (match Resolution.of_entry ~spliced:true scope ~name entry, entry with
+       | Outside_quote { usable = Some entry; _ }, _ -> Resolution.Local entry
+       | Outside_quote { usable = None; unusable = Some _; _ }, Some entry ->
+         Unusable
+           (Not_embeddable
+              { name = shown
+              ; why = (if entry.defining then Defining else Nonportable)
+              })
+       | resolution, _ -> resolution)
+    | Unbound, None, _ ->
+      (* The code is checked and runs now, so if it may use [name], it doesn't. *)
+      let%map.Result entry = module_entry () in
       Resolution.of_entry ~spliced:true scope ~name entry
   in
   match resolution with
@@ -4320,8 +4336,8 @@ let check_run_code
 
 let declarations_type =
   Type.TCon
-    ( Canonical_name.prelude [] "list"
-    , [ ATy (TCon (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t", [])) ] )
+    ( Prelude_name.list
+    , [ ATy (TCon (Prelude_name.Stag.Toplevel.t, [])) ] )
 ;;
 
 (* The expansion of [splice], if it has one, and whether it is [generated]. *)

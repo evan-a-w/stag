@@ -31,6 +31,7 @@ module Runtime_error = Stag_eval.Runtime_error
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
+module Prelude_name = Stag_types.Prelude_name
 module Value_name = Stag_types.Value_name
 module Builtin_type = Stag_types.Builtin_type
 module Prelude = Stag_eval.Prelude
