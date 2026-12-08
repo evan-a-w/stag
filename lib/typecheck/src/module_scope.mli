@@ -44,6 +44,7 @@ end
 module Force_error : sig
   type t =
     | Failed of Typecheck_error.t
+    (** Reported by [force] unless [Already_reported]. *)
     | Uses_unfinished
 end
 

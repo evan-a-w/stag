@@ -1267,7 +1267,10 @@ let seen_decl (decl : Decl.t) ~viewpoint =
   | Some _ | None -> decl
 ;;
 
-(* The error a declaration failed with, unless reported already. *)
+(* The error a declaration failed with, unless reported already. Reporting
+   checks nothing (the seals it uses are run later, [Deferred_seals]), so the
+   declaration's [failed] can be set from the witness after: nothing checks it
+   again in between. *)
 let report_failed t ~wrap_error (error : Typecheck_error.t) =
   Typecheck_error.report_wrapped error ~report:t.report ~wrap:wrap_error
 ;;

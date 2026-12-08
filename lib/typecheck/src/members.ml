@@ -295,11 +295,13 @@ let resolve_record_fields (scope : Scope.t) fields ~all_required ~expected ~loc 
   let complete =
     match List.find known.members ~f:(Fn.non (is_given fields)) with
     | Some member when all_required ->
-      Scope.report
-        scope
-        (Typecheck_error.create
-           ~loc
-           (Missing_field (Type_env.Field.name member)));
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create
+              ~loc
+              (Missing_field (Type_env.Field.name member)))
+         : Error_sink.Reported.t);
       false
     | Some _ | None -> true
   in

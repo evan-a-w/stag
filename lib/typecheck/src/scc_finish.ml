@@ -299,7 +299,9 @@ let check_export_signature
           | None -> error
           | Some generated -> Generated.wrap_error generated error
         in
-        Program_env.report program (Module_scope.within member.module_ error);
+        ignore
+          (Program_env.report program (Module_scope.within member.module_ error)
+           : Error_sink.Reported.t);
         None
       in
       if has_poly_var ty
@@ -452,15 +454,21 @@ let finish_scc
          ~holds:(fun ~loc -> function
            | Ok () -> true
            | Error error ->
-             Program_env.report
-               program
-               (Module_scope.within
-                  member.module_
-                  (Typecheck_error.create ~loc (Mode_error error)));
+             ignore
+               (Program_env.report
+                  program
+                  (Module_scope.within
+                     member.module_
+                     (Typecheck_error.create ~loc (Mode_error error)))
+                : Error_sink.Reported.t);
              false)
          ~crossing:(fun _ -> Mode.Crossing.none)
          ~report:(fun error ->
-           Program_env.report program (Module_scope.within member.module_ error))
+           ignore
+             (Program_env.report
+                program
+                (Module_scope.within member.module_ error)
+              : Error_sink.Reported.t))
          ~allocated:(fun _ -> None)
          ~locks:[])
       (init_mode member)
@@ -514,13 +522,15 @@ let finish_scc
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
       List.iter (settle_joins ty) ~f:(fun error ->
-        Program_env.report
-          program
-          (Module_scope.within
-             member.module_
-             (Typecheck_error.unification_error
-                ~loc:(Toplevel_binding.error_loc member)
-                error)))));
+        ignore
+          (Program_env.report
+             program
+             (Module_scope.within
+                member.module_
+                (Typecheck_error.unification_error
+                   ~loc:(Toplevel_binding.error_loc member)
+                   error))
+           : Error_sink.Reported.t))));
   List.iter others ~f:(fun (use : Quoted_use.t) ->
     Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
       List.iter (settle_joins use.ty) ~f:(fun error ->
@@ -552,13 +562,15 @@ let finish_scc
      List.iter
        (Var_layout.decide ?except layouts ~rank:0 ~finality:Final)
        ~f:(fun error ->
-         Program_env.report
-           program
-           (Module_scope.within
-              first.module_
-              (Typecheck_error.create
-                 ~loc:(Toplevel_binding.error_loc first)
-                 (Mode_error error)))));
+         ignore
+           (Program_env.report
+              program
+              (Module_scope.within
+                 first.module_
+                 (Typecheck_error.create
+                    ~loc:(Toplevel_binding.error_loc first)
+                    (Mode_error error)))
+            : Error_sink.Reported.t)));
   (* Ensure reachable non-splice declarations before mutating SCC state. *)
   List.map2_exn members tys ~f:(fun member ty ->
     match member.state with

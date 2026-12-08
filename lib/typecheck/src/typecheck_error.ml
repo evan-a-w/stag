@@ -407,14 +407,15 @@ let already_reported reported = create ~loc:Loc.none (Already_reported reported)
 let reported t =
   match t.kind with
   | Already_reported reported -> Some reported
+  | Alias_unresolvable _ -> Some (Error_sink.Reported.assume Alias_check)
   | _ -> None
 ;;
 
-let is_already_reported t =
-  match t.kind with
-  | Already_reported _ | Alias_unresolvable _ -> true
-  | _ -> false
+let explained_by reason (_ : t) =
+  ignore (Error_sink.Reported.assume reason : Error_sink.Reported.t)
 ;;
+
+let is_already_reported t = Option.is_some (reported t)
 
 let report_wrapped t ~report ~wrap =
   match t.kind with

@@ -584,7 +584,9 @@ let%expect_test "declarations' errors outlive [isolated]" =
   in
   let (_ : Stag_typecheck.Error_sink.Reported.t), isolated =
     Program_env.isolated program ~f:(fun () ->
-      Program_env.report program (error "of the isolated code");
+      ignore
+        (Program_env.report program (error "of the isolated code")
+         : Stag_typecheck.Error_sink.Reported.t);
       Program_env.report_declaration program (error "of a declaration"))
   in
   print_s

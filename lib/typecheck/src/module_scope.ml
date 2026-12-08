@@ -1213,7 +1213,11 @@ let force (splice : splice) : Forced.t =
      | Error Uses_unfinished ->
        splice.state <- Pending;
        Uses_unfinished
-     | Error (Failed error) -> failed (in_module.program.report error)
+     | Error (Failed error) ->
+       failed
+         (match Typecheck_error.reported error with
+          | Some reported -> reported
+          | None -> in_module.program.report error)
      | Ok toplevels ->
        let dropped = ref None in
        let report error =
@@ -4634,7 +4638,7 @@ and elaborate_path
       ~owner
       ~self
       ~outer
-      ~report:(Error_sink.explained_by Signature_check)
+      ~report:(Typecheck_error.explained_by Signature_check)
   | path ->
     (match named_sig scope path ~loc with
      | Error error ->
@@ -4660,7 +4664,7 @@ and elaborate_path
                    ~owner
                    ~self
                    ~outer:Outer.empty
-                   ~report:(Error_sink.explained_by Signature_check)))
+                   ~report:(Typecheck_error.explained_by Signature_check)))
            with
            | Some (mty, dropped) ->
              Hashtbl.set expansions ~key:{ name; self } ~data:(mty, dropped);
@@ -4854,7 +4858,7 @@ and elaborate_items
                        ~owner
                        ~self:path
                        ~outer
-                       ~report:(Error_sink.explained_by Signature_check)))
+                       ~report:(Typecheck_error.explained_by Signature_check)))
               with
               | { txt = Sig items; _ } -> items
               | { txt = Functor _ | Path _ | With _; _ } -> []))
@@ -5893,7 +5897,7 @@ let () =
              ~owner:(viewer_of scope)
              ~self:module_.path
              ~outer
-             ~report:(Error_sink.explained_by Signature_check)
+             ~report:(Typecheck_error.explained_by Signature_check)
          in
          match module_.param, module_.functor_, module_.instance with
          | None, None, None when is_instance_param module_ ->
@@ -5933,7 +5937,7 @@ let () =
                   declared
                   ~owner:(viewer_of scope)
                   ~path:(fun name -> child functor_ (Name name))
-                  ~report:(Error_sink.explained_by Signature_check))
+                  ~report:(Typecheck_error.explained_by Signature_check))
          | None, Some { params; _ }, _ ->
            elaborate
              ~outer:
@@ -5943,7 +5947,7 @@ let () =
                   scope
                   ~owner:(viewer_of scope)
                   ~path:(fun name -> child module_ (Name name))
-                  ~report:(Error_sink.explained_by Signature_check))
+                  ~report:(Typecheck_error.explained_by Signature_check))
          | None, None, Some { functor_; args } ->
            let { params; _ } = Option.value_exn functor_.functor_ in
            let args =
@@ -5969,7 +5973,7 @@ let () =
              scope
              ~owner:(viewer_of scope)
              ~self:module_.path
-             ~report:(Error_sink.explained_by Signature_check)
+             ~report:(Typecheck_error.explained_by Signature_check)
              ~outer:
                (params_outer params ~path:(fun name ->
                   (List.Assoc.find_exn args name ~equal:String.equal).path))
@@ -6061,7 +6065,7 @@ let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
         ~owner:(viewer_of viewer)
         ~self:(List.nth_exn args i).path
         ~outer:(outer (List.take params i))
-        ~report:(Error_sink.explained_by Signature_check) ))
+        ~report:(Typecheck_error.explained_by Signature_check) ))
 ;;
 
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
@@ -7148,7 +7152,7 @@ let sig_functor ~viewer t name mty ~self =
            ~path:(Module_path.child holder.path stub)
            param_members
            body
-           ~report:(Error_sink.explained_by Signature_check)
+           ~report:(Typecheck_error.explained_by Signature_check)
        in
        let functor_ =
          functor_module

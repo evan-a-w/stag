@@ -461,11 +461,14 @@ val error : loc:Loc.t -> Kind.t -> ('a, t) Result.t
 
 val already_reported : Error_sink.Reported.t -> t
 
-(** The witness of an [Already_reported]. *)
+(** The witness of an [Already_reported], or of an [Alias_unresolvable]: not
+    shown, as reported already. *)
 val reported : t -> Error_sink.Reported.t option
 
-(** [Already_reported], or [Alias_unresolvable]: not shown. *)
 val is_already_reported : t -> bool
+
+(** Drops an error that [reason] reports. *)
+val explained_by : Error_sink.Reported.Assume.t -> t -> unit
 
 (** Reports [t], unless it is [Already_reported]: as [wrap t], or as is if
     [Alias_unresolvable], which the alias's check explains, and which reporting

@@ -46,9 +46,11 @@ module Alternative = struct
   let bind t (scope : Scope.t) name ~ty ~loc ~fresh =
     match Map.find t.left name with
     | None ->
-      Scope.report
-        scope
-        (Typecheck_error.create ~loc (Or_pattern_variable_missing name));
+      ignore
+        (Scope.report
+           scope
+           (Typecheck_error.create ~loc (Or_pattern_variable_missing name))
+         : Error_sink.Reported.t);
       fresh ()
     | Some (left : Pattern_var.t) ->
       Hashtbl.set t.matched ~key:name ~data:(ty, loc);
@@ -62,20 +64,24 @@ module Alternative = struct
     Map.iteri t.left ~f:(fun ~key:name ~data:(left : Pattern_var.t) ->
       match Hashtbl.find t.matched name with
       | None ->
-        Scope.report
-          scope
-          (Typecheck_error.create
-             ~loc:left.loc
-             (Or_pattern_variable_missing name))
+        ignore
+          (Scope.report
+             scope
+             (Typecheck_error.create
+                ~loc:left.loc
+                (Or_pattern_variable_missing name))
+           : Error_sink.Reported.t)
       | Some _ when not types -> ()
       | Some (ty, loc) ->
         Unify.unify_ty fresh_ty ~ty1:left.ty ~ty2:ty
         |> Result.iter_error ~f:(fun error ->
-          Scope.report
-            scope
-            (Typecheck_error.create
-               ~loc
-               (Or_pattern_variable_type { name; error }))))
+          ignore
+            (Scope.report
+               scope
+               (Typecheck_error.create
+                  ~loc
+                  (Or_pattern_variable_type { name; error }))
+             : Error_sink.Reported.t)))
   ;;
 end
 
@@ -134,7 +140,7 @@ let rec pattern_type'
   (* What did not check binds its variables still, so that their uses are not
      errors too. *)
   let fail error patterns =
-    Scope.report scope error;
+    ignore (Scope.report scope error : Error_sink.Reported.t);
     let patterns, bindings =
       sub_patterns
         (List.map patterns ~f:(fun pattern -> pattern, Scope.fresh_ty t scope))

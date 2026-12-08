@@ -36,6 +36,15 @@ module Reported : sig
       | Cut_instance
       (** By the application of a functor that makes an instance cut (see
           [Module_scope.is_cut]), or the binding of a sealed alias of one. *)
+      | Instance_code
+      (** By the check of the functor body an instance's code is of, whose
+          errors are muted (see [Program_env.with_muted]). *)
+      | Prelude_check
+      (** By the check of the whole prelude, which reports the errors of
+          declaring its names (see [Prelude_units.prepare]). *)
+      | Alias_check
+      (** By the check of a module alias that names nothing
+          ([Typecheck_error.Alias_unresolvable]). *)
       | Signature_check
       (** By the check of the signature where it is written (a module type's
           declaration, a seal's or a functor's), which elaborates it as each use
@@ -44,35 +53,38 @@ module Reported : sig
   end
 
   val assume : Assume.t -> t
+
+  (** The entry of the sink it was reported to, if it was. *)
+  val id : t -> int option
 end
 
-(** Drops an error that [Assume.t] reports. *)
-val explained_by : Reported.Assume.t -> _ -> unit
-
-(** Of an error, whether it is reported. *)
-module Speculation : sig
-  type t =
-    | Report
-    | Trial
-    (** Only whether there is an error is asked: errors are not reported, but
-        decide the result, which the caller must not take to have been
-        explained. *)
-end
-
+(** Only [Program_env] creates one: it is what checks the witnesses it makes
+    (see [dropped]). *)
 type 'a t
 
 val create : unit -> 'a t
+
+(** Adds an entry, numbered after those before it. *)
 val report : 'a t -> 'a -> Reported.t
 
-(** How many were reported, including those dropped since. *)
-val count : _ t -> int
+module Mark : sig
+  type t
+end
 
-(** That one was reported since [count] was [since]. *)
-val reported_since : _ t -> since:int -> Reported.t option
+val mark : _ t -> Mark.t
 
-(** Those not dropped, latest first. *)
-val to_list : 'a t -> 'a list
+(** The witness of the latest entry kept since [since]. *)
+val reported_since : _ t -> since:Mark.t -> Reported.t option
 
-(** Drops those [f] doesn't keep: errors which some other report explains, or of
-    code whose checking was abandoned. *)
-val filter_inplace : 'a t -> f:('a -> bool) -> unit
+(** Those kept, latest first, with their witnesses. *)
+val to_list : 'a t -> (Reported.t * 'a) list
+
+(** Those of [to_list] since [since]. *)
+val since : 'a t -> since:Mark.t -> (Reported.t * 'a) list
+
+(** Drops those since [since] that [f] doesn't keep: their witnesses are
+    [dropped] from then on. *)
+val retain : 'a t -> since:Mark.t -> f:('a -> bool) -> unit
+
+(** Whether [reported] is of an entry since dropped. *)
+val dropped : _ t -> Reported.t -> bool

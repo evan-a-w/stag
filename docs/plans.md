@@ -1282,21 +1282,30 @@ ergonomics.
 
 ### Error_sink: remaining gaps
 
-`Error_sink.Reported.t` witnesses now back `Already_reported`, failed
-components, failed splices, failed declarations and quoted uses. What is
-still trusted rather than checked:
+`Error_sink.Reported.t` witnesses (a report's id, or a named
+`Reported.Assume` reason) back `Already_reported`, failed components,
+failed splices, failed declarations and quoted uses. A report suppressed as
+explained by a witness whose report was later dropped (`retract`,
+`isolated`) or abandoned is turned into an internal error at the end of the
+check (`Program_env.dangling_explanations`). Still trusted rather than
+checked:
 
-- `Error_sink.Reported.Assume` reasons (`Seal_check`, `Seal_match`,
-  `Cut_instance`, `Signature_check`, `Splice_error`, ...): each names a
-  check elsewhere that reports. `Splice_error` is the weakest: a splice's
-  failure is recorded for instances (`Splice_agreement.record_failure`)
-  before its error is reported a few frames up, so if that report were
-  dropped (abandoned component) instances would skip it silently. Redesign:
-  report at the failure site, with the wrappers (`Module_scope.within`,
-  `Generated.wrap_error`) applied there.
-- Module lookups return `Typecheck_error.t` both for "absent" and real
+- `Reported.Assume` reasons each name a check elsewhere that reports
+  (`Seal_check`, `Seal_match`, `Cut_instance`, `Signature_check`,
+  `Instance_code`, `Prelude_check`, `Alias_check`, `Splice_error`, ...).
+  `Splice_error` is the weakest: a splice's failure is recorded for
+  instances (`Splice_agreement.record_failure`) before its error is
+  reported a few frames up. Redesign: report at the failure site with the
+  wrappers (`Module_scope.within`, `Generated.wrap_error`) applied there.
+- Only witnesses that reach `Program_env.report` (as `Already_reported`)
+  are checked for dangling. Witnesses consumed elsewhere (a component
+  failed, a splice `Failed`, a caller dropping `is_already_reported` errors)
+  are not; checking them means recording each use with `Program_env`.
+- Module lookups return `Typecheck_error.t` for both "absent" and real
   errors, and many callers match `Error _ -> None` as "absent". A lookup
   result type separating the two would let those sites be audited by type.
 - Elaboration callbacks (`~report : Typecheck_error.t -> unit` in
   `Module_scope`) don't return witnesses; drops there go through
-  `Error_sink.explained_by`, which is grep-able but not enforced.
+  `Typecheck_error.explained_by`, typed and grep-able but not enforced.
+- `Error_sink.create` is public within the library; only `Program_env`
+  calls it, by convention.

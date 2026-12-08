@@ -188,11 +188,13 @@ let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
                     true
                   | `Wait -> false
                   | `No ->
-                    Scope.report
-                      scope
-                      (Typecheck_error.create
-                         ~loc
-                         (Not_embeddable { name; why = Unknown }));
+                    ignore
+                      (Scope.report
+                         scope
+                         (Typecheck_error.create
+                            ~loc
+                            (Not_embeddable { name; why = Unknown }))
+                       : Error_sink.Reported.t);
                     true)))
     | Local _ | Toplevel _ -> None)
 ;;

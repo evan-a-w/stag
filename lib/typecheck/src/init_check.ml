@@ -449,5 +449,5 @@ let check_initialization_cycles
         Some
           (if in_instance
            then Program_env.report_unmuted ~once program error
-           else Program_env.report_reported ~once program error)))
+           else Program_env.report ~once program error)))
 ;;
