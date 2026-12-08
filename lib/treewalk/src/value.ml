@@ -122,7 +122,7 @@ type t =
 and code =
   { expr : Typed.Expr.t
   ; persistent : captured Typed.Ident.Map.t
-  ; mutable checked : checked list
+  ; type_subst : Type_subst.t
   ; level : int
   ; viewpoint : Module_path.t
   }
@@ -130,12 +130,6 @@ and code =
 and captured =
   { value : t
   ; entry : Captures.Entry.t
-  }
-
-and checked =
-  { compile_time : bool
-  ; expr : Typed.Expr.t
-  ; run_level : int
   }
 
 and cell =
@@ -388,7 +382,7 @@ let sexp_of_t value =
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
         List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
-      | Code { expr; persistent; level = _; viewpoint = _; checked = _ } ->
+      | Code { expr; persistent; level = _; viewpoint = _; type_subst = _ } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr

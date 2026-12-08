@@ -239,7 +239,7 @@ module Intrinsic_info : sig
   type t =
     | Array of Array_info.t
     | Run of { result_ty : Mono_type.Mono_ty.t }
-    (** The concrete type the code is run at. *)
+    (** The type the code is run at, with its weak variables. *)
     | Erase of
         { inner_ty : Mono_type.Mono_ty.t option
         ; caller_viewpoint : Module_path.t option

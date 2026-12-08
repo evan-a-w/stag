@@ -923,7 +923,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
         })
   , partials )
 
-and with_monomorphic_bindings (scope : Scope.t) bindings ~f =
+and with_bindings (scope : Scope.t) bindings ~f =
   Env.with_bindings
     scope.locals
     (List.map bindings ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
@@ -3341,7 +3341,7 @@ and expand
                (Unused_substitution name))
   in
   let expansion =
-    with_monomorphic_bindings
+    with_bindings
       scope
       (List.map
          bindings
@@ -4233,10 +4233,10 @@ let check_run_code
               | Typed expr -> Generated expr
               | Decoded expr -> Decoded expr
             in
-            with_monomorphic_bindings
+            with_bindings
               scope
               (List.map
-                 (Captures.bound captures)
+                 (Captures.bindings captures)
                  ~f:(fun ((ident : Typed.Ident.t), ty) ->
                    ( ident
                    , ty

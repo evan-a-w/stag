@@ -11,7 +11,8 @@ module Entry : sig
   type t =
     | Plain of Type.ty (** A value, at its type. *)
     | Polymorphic of
-        { ty : Type.ty (** Its scheme, at the quote's instance. *)
+        { ty : Type.ty
+        (** Its scheme, at the quote's instance: generic in its own variables. *)
         ; reaches : (Typed.Ident.t * t) list
         (** The locals its definition refers to (see [free_locals]). *)
         }
@@ -49,8 +50,10 @@ val of_bound : (Typed.Ident.t * Type.ty) list -> t
 
 val to_list : t -> Capture.t list
 
-(** The [Bound] captures, in order, at their types. *)
-val bound : t -> (Typed.Ident.t * Type.ty) list
+(** What the code is checked with: its [Bound] captures at their types, and its
+    [Polymorphic] ones at their schemes (generic where they are polymorphic), in
+    order. *)
+val bindings : t -> (Typed.Ident.t * Type.ty) list
 
 (** The capture, of those at a type that still has unknown (weak) type
     variables, whose name is first: such code was made at another type than it
@@ -66,8 +69,22 @@ val free_locals
   -> Typed.Expr.t
   -> Typed.Ident.t list
 
-(** Whether a generalized local of type [ty] has instances of its own: [ty] has
-    a generic type, row or presence variable, or a mode it may be both [local]
-    and [global] at. Its instances may be made anew (as Runtime_eval specialises
-    them), so what it refers to is reached. *)
-val is_polymorphic : Type.ty -> bool
+(** What an instance of a polymorphic definition has fixed of it. *)
+module Instance : sig
+  type t =
+    { fixes : Type.Id.t -> bool
+    (** Of its generic type, row and presence variables. *)
+    ; locality_bounds : Stag_mode.Var.Node.t -> int * int
+    (** The bounds of a locality node, as the instance has them. *)
+    }
+
+  (** Fixes nothing. *)
+  val none : t
+end
+
+(** Whether a generalized local of type [ty], within [instance], has instances
+    of its own, which both engines make anew where it is used: it is [followed]
+    (allocations follow its mode), or [ty] has a generic type, row or presence
+    variable [instance] does not fix, or a mode it may be both [local] and
+    [global] at. So what it refers to is reached by code embedding it. *)
+val is_polymorphic : ?instance:Instance.t -> followed:bool -> Type.ty -> bool

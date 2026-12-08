@@ -52,11 +52,11 @@ let of_bound bound =
 
 let to_list t = t
 
-let bound t =
+let bindings t =
   List.filter_map t ~f:(fun ({ ident; ty; kind } : Capture.t) ->
     match kind with
-    | Bound -> Some (ident, ty)
-    | Polymorphic | Reached -> None)
+    | Bound | Polymorphic -> Some (ident, ty)
+    | Reached -> None)
 ;;
 
 let at_unknown_type t =
@@ -87,11 +87,28 @@ let free_locals ~bound ~in_scope body =
   Queue.to_list order
 ;;
 
-let is_polymorphic ty =
+module Instance = struct
+  type t =
+    { fixes : Type.Id.t -> bool
+    ; locality_bounds : Stag_mode.Var.Node.t -> int * int
+    }
+
+  let none =
+    { fixes = (fun _ -> false)
+    ; locality_bounds =
+        (fun node ->
+          Stag_mode.Var.Node.lower node, Stag_mode.Var.Node.upper node)
+    }
+  ;;
+end
+
+let is_polymorphic ?(instance = Instance.none) ~followed ty =
+  followed
+  ||
   let generic (var : _ Type.Var.t) =
     match var.state with
-    | Generic -> Error ()
-    | Unbound _ | Link _ -> Ok ()
+    | Generic when not (instance.fixes var.id) -> Error ()
+    | Generic | Unbound _ | Link _ -> Ok ()
   in
   Result.is_error
     (Type.iter_ty
@@ -100,10 +117,10 @@ let is_polymorphic ty =
        ; presence = (fun ~guarded:_ var -> generic var)
        ; mode =
            (fun var ->
-             let node = Stag_mode.Var.node var Locality in
-             if Stag_mode.Var.Node.lower node < Stag_mode.Var.Node.upper node
-             then Error ()
-             else Ok ())
+             let lower, upper =
+               instance.locality_bounds (Stag_mode.Var.node var Locality)
+             in
+             if lower < upper then Error () else Ok ())
        }
        ty)
 ;;

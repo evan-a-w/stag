@@ -642,9 +642,20 @@ let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
          ; pop_plan = Some { none_plan; some_plan }
          })
   | Run ->
-    let%bind _, result_ty = unwrap_arrow fn_ty in
-    let%map result_ty, _ = layout_of_ty t subst result_ty in
-    Some (Compiled.Intrinsic_info.Run { result_ty })
+    (* With its weak variables, so code embedding a value at an unknown type is
+       caught: defaulting them would make the type known. *)
+    let instance =
+      Mono_type.Subst.instantiate_concrete subst ~fresh_id:(fresh_id t) fn_ty
+      |> Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t)
+    in
+    (match instance with
+     | TArrow (_, result_ty, _) ->
+       Ok (Some (Compiled.Intrinsic_info.Run { result_ty }))
+     | other ->
+       Or_error.error_s
+         [%message
+           "Lower: expected function type for Stag.Code.run"
+             ~ty:(Type.to_string_hum other : string)])
   | Erase ->
     let concrete =
       Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) fn_ty

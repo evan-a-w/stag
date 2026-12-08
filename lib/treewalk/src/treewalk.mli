@@ -25,3 +25,7 @@ val captures
   -> args:Typed.Ident.t list
   -> body:Typed.Expr.t
   -> Typed.Ident.Hash_set.t
+
+(** The number of entries of each table that grows as code is built and run, for
+    tests that what running code adds is freed after it. *)
+val table_sizes : t -> (string * int) list

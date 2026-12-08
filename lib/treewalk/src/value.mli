@@ -91,8 +91,9 @@ and code =
   { expr : Typed.Expr.t
   ; persistent : captured Typed.Ident.Map.t
   (** The persistent binders [expr] embeds. *)
-  ; mutable checked : checked list
-  (** As [Stag.Code.run] checked it, in each phase it ran in. *)
+  ; type_subst : Type_subst.t
+  (** Of the generic type variables of [expr]'s types, as where it was built:
+      [Stag.Code.run] extends it with the type the code runs at. *)
   ; level : int (** Of [expr]: one above where the quote was built. *)
   ; viewpoint : Module_path.t
   }
@@ -101,13 +102,6 @@ and code =
 and captured =
   { value : t
   ; entry : Captures.Entry.t
-  }
-
-(** A copy of a [Code]'s [expr], with fresh binders, checked where it runs. *)
-and checked =
-  { compile_time : bool
-  ; expr : Typed.Expr.t
-  ; run_level : int
   }
 
 (** What a pointer points into. *)
