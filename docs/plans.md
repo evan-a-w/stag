@@ -1260,6 +1260,13 @@ callbacks), and the `Module_scope` instance-renaming functions (`in_body`,
 `TCon` and the `Type_env` keys carrying `Canonical_name.t`; that change is
 large (about 180 non-test and 470 test `TCon` sites) and mechanical.
 
+`Round_trip.without_resolved` (a test-only comparison of printed syntax
+sexps) still strips the prim module from `Decl_name.to_string_hum` text, as the
+sexp of a `Decl_path.Resolved` has no root: comparing syntax structurally,
+relating a `Resolved` to the `Root` path `Printer` prints for it, would remove
+it. `Expansion.status` also still renders an unnameable declaration as a
+`Path.name "<...>"`.
+
 ## Open questions
 
 - `&` through constructor payloads (see section 1).

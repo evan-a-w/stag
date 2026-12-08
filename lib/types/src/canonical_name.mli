@@ -25,6 +25,9 @@ val to_string : t -> string
 (** The inverse of [to_string] (see [Module_path.of_string]). *)
 val of_string : string -> t
 
+(** As [of_string], [None] for what isn't a canonical name. *)
+val of_string_opt : string -> t option
+
 (** As [Module_path.to_string_hum] of [path]. *)
 val to_string_hum
   :  ?shadowed:([ `Type | `Module ] -> string -> bool)

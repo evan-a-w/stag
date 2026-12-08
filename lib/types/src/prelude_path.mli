@@ -16,7 +16,8 @@ val relative : string -> string option
 (** Prims' canonical names are the prelude's under its module [prim_module]. *)
 val prim_module : string
 
-val prim_prefix : string
+(** The prelude's module of intrinsics, named only within the prelude. *)
+val intrinsic_module : string
 
 (** The last name of a canonical name, as declared: [x] of [M.N.x]. *)
 val short_name : string -> string

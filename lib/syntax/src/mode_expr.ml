@@ -234,7 +234,7 @@ module Layout_var = struct
   type t =
     | Ty of string
     | Row of string
-  [@@deriving sexp_of, compare, equal]
+  [@@deriving sexp_of, compare, equal, hash]
 
   let to_string = function
     | Ty name -> "'" ^ name

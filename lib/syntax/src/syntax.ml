@@ -175,29 +175,44 @@ module Decl_path = struct
   let sexp_of_t t = Sexp.Atom (to_string t)
 
   (** The source naming the declaration of canonical name [name] from anywhere,
-      given the program's root modules: its root path, unless the first name of
-      a prelude path is a root module (or it is an intrinsic, named only within
-      the prelude), where nothing names it, so as [<prelude.P>], which does not
-      parse, [P] its public path. *)
+      given the program's root modules: its root path, functors' arguments by
+      theirs ([.F(.A).t]). Unless nothing names it: where the first module of a
+      prelude path in it is a root module, or the prelude's intrinsics (named
+      only within the prelude), or a module no source names (a [struct]
+      argument's or a signature's stub) is in it. Then it is [<prelude.P>],
+      which does not parse, [P] its public path. *)
   let resolved_source ~root_modules name =
-    let (({ module_; name = short } : Canonical_name.t) as name) =
-      Canonical_name.public name
+    let name = Canonical_name.public name in
+    let rec named (path : Module_path.t) =
+      (match path with
+       | { root = Prelude; segments = first :: _ } ->
+         let first = Module_path.Segment.name first in
+         not
+           (Set.mem root_modules first
+            || String.equal first Prelude_path.intrinsic_module)
+       | { root = Prelude | Program; segments = _ } -> true)
+      && List.for_all path.segments ~f:named_segment
+    and named_segment : Module_path.segment -> bool = function
+      | Name _ -> true
+      | Apply (functor_, args) ->
+        named_segment functor_
+        && List.for_all args ~f:(fun arg -> named (Module_path.public arg))
+      | Struct_arg _ | Sig_stub _ -> false
     in
-    let unnamed =
-      match module_ with
-      | { root = Prelude; segments = first :: _ } ->
-        let first = Module_path.Segment.name first in
-        Set.mem root_modules first || String.equal first "Intrinsic"
-      | { root = Prelude | Program; segments = _ } -> false
+    let rec source segments =
+      String.concat ~sep:"." (List.map segments ~f:segment_source)
+    and segment_source : Module_path.segment -> string = function
+      | Apply (functor_, args) ->
+        segment_source functor_
+        ^ String.concat
+            (List.map args ~f:(fun arg ->
+               "(." ^ source (Module_path.public arg).segments ^ ")"))
+      | (Name _ | Struct_arg _ | Sig_stub _) as segment ->
+        Module_path.Segment.to_string segment
     in
-    if unnamed
-    then sprintf "<%s>" (Canonical_name.to_string name)
-    else
-      "."
-      ^ String.concat
-          ~sep:"."
-          (List.map module_.segments ~f:Module_path.Segment.to_string
-           @ [ short ])
+    if named name.module_
+    then "." ^ source (Canonical_name.path name).segments
+    else sprintf "<%s>" (Canonical_name.to_string name)
   ;;
 end
 

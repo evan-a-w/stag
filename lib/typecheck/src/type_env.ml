@@ -422,7 +422,8 @@ let find t table name =
     match Hashtbl.find table name with
     | Some _ as found -> found
     | None ->
-      if t.import (Canonical_name.of_string name).module_
+      if Option.exists (Canonical_name.of_string_opt name) ~f:(fun name ->
+           t.import name.module_)
       then Hashtbl.find table name
       else None
   in
@@ -969,14 +970,25 @@ module Vars = struct
            (Invalid_mode "a constraint on one axis relates two mode variables"))
   ;;
 
-  (* Of ['a] or [..'r]. *)
-  let layout vars (var : Syntax.Mode_expr.Layout_var.t) ~loc =
+  (* Of ['a] or [..'r], bound by the annotation. *)
+  let layout
+    (vars : Annotation_vars.t)
+    (var : Syntax.Mode_expr.Layout_var.t)
+    ~loc
+    =
+    let unbound ~other_kind =
+      error ~loc (Unbound_constrained_variable { var; other_kind })
+    in
     let%map.Result ty =
       match var with
       | Row name ->
-        let%map.Result row = Annotation_vars.row vars name ~loc in
-        Type.TRecord { id = -1; row }
-      | Ty name -> Annotation_vars.ty vars name ~loc
+        (match Hashtbl.find vars.rows name with
+         | Some row -> Ok (Type.TRecord { id = -1; row })
+         | None -> unbound ~other_kind:(Hashtbl.mem vars.tys name))
+      | Ty name ->
+        (match Hashtbl.find vars.tys name with
+         | Some ty -> Ok ty
+         | None -> unbound ~other_kind:(Hashtbl.mem vars.rows name))
     in
     Var_layout.layout_of vars.layouts ty
   ;;
@@ -998,8 +1010,7 @@ module Vars = struct
         Typecheck_error.create ~loc (Mode_error error))
     in
     match t, constraint_ with
-    | Params _, Pointer_free (Ty name | Row name) ->
-      error ~loc (Mode_variable_in_declaration (Named name))
+    | Params _, Pointer_free var -> error ~loc (Pointer_free_in_declaration var)
     | Annotation vars, Pointer_free var ->
       (match%bind.Result layout vars var ~loc with
        | Pointer_free -> Ok ()

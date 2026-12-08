@@ -37,6 +37,9 @@ let%expect_test "a resolved declaration's source, from the root scope" =
   in
   show instance "t";
   show ~root_modules:[ "Make" ] instance "t";
+  (* Or by a functor argument's, or a module no source names. *)
+  show ~root_modules:[ "Core" ] instance "t";
+  show (Module_path.prelude [ Struct_arg ("M", 0) ]) "t";
   [%expect
     {|
     (M.x (public M.x) (source .M.x))
@@ -55,9 +58,13 @@ let%expect_test "a resolved declaration's source, from the root scope" =
      (source <prelude.Intrinsic.f>))
     ("prelude.Make(prelude.Core.Int).Inner.t"
      (public "prelude.Make(prelude.Core.Int).Inner.t")
-     (source ".Make(prelude.Core.Int).Inner.t"))
+     (source ".Make(.Core.Int).Inner.t"))
     ("prelude.Make(prelude.Core.Int).Inner.t"
      (public "prelude.Make(prelude.Core.Int).Inner.t")
      (source "<prelude.Make(prelude.Core.Int).Inner.t>"))
+    ("prelude.Make(prelude.Core.Int).Inner.t"
+     (public "prelude.Make(prelude.Core.Int).Inner.t")
+     (source "<prelude.Make(prelude.Core.Int).Inner.t>"))
+    (prelude.M#1.t (public prelude.M#1.t) (source <prelude.M#1.t>))
     |}]
 ;;

@@ -260,6 +260,11 @@ module Kind = struct
     | Relative_locality_modality
     | Writable_modality
     | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
+    | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t
+    | Unbound_constrained_variable of
+        { var : Syntax.Mode_expr.Layout_var.t
+        ; other_kind : bool
+        }
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
     | Invalid_external of
@@ -542,6 +547,8 @@ let splice_evaluation_error t =
     | Relative_locality_modality
     | Writable_modality
     | Mode_variable_in_declaration _
+    | Pointer_free_in_declaration _
+    | Unbound_constrained_variable _
     | Anonymous_mode_in_constraint
     | Invalid_mode _
     | Invalid_external _
@@ -1247,6 +1254,30 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
        parameter declared ['%s : mode]: its arrows have fixed modes"
       var
       var
+  | Pointer_free_in_declaration var ->
+    sprintf
+      "The constraint %s : pointer_free is not allowed in a declaration: its \
+       layouts are those of its parameters"
+      (Syntax.Mode_expr.Layout_var.to_string var)
+  | Unbound_constrained_variable { var; other_kind } ->
+    let shown = Syntax.Mode_expr.Layout_var.to_string var in
+    (match var, other_kind with
+     | Ty name, true ->
+       sprintf
+         "The constrained variable %s is not in the type: ..'%s is a row \
+          variable, constrained as ..'%s : pointer_free"
+         shown
+         name
+         name
+     | Row name, true ->
+       sprintf
+         "The constrained variable %s is not in the type: '%s is a type \
+          variable, constrained as '%s : pointer_free"
+         shown
+         name
+         name
+     | (Ty _ | Row _), false ->
+       sprintf "The constrained variable %s is not in the type" shown)
   | Invalid_mode why -> sprintf "This mode is invalid: %s" why
   | Invalid_external { symbol; problem } ->
     let printer =

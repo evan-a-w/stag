@@ -12,7 +12,7 @@ module Settings = struct
     { shared : bool
     ; id_block : int option
     }
-  [@@deriving equal, sexp_of]
+  [@@deriving sexp_of]
 
   let default = { shared = true; id_block = None }
 end
@@ -355,9 +355,10 @@ let rec checked t unit ~session ~(check : check) =
                  ~stamps
                  ~interpreter
                  ~on_type_decl:(fun ~name ~decl ->
-                   if Module_path.Root.equal
-                        (Canonical_name.of_string name).module_.root
-                        Prelude
+                   if Option.exists
+                        (Canonical_name.of_string_opt name)
+                        ~f:(fun name ->
+                          Module_path.Root.equal name.module_.root Prelude)
                    then Queue.enqueue type_decls (name, decl))
                  (List.concat_map own ~f:(fun member ->
                     Queue.to_list (Hashtbl.find_exn t.items member)))

@@ -26,10 +26,10 @@ module Settings : sig
     (** Whether [find] shares. If not, each call gives a [t] of its own, so a
         check checks the units it uses itself. *)
     ; id_block : int option
-    (** Makes the blocks of ids of the units, and of a program, of this many
-        ids, if smaller than they would be: to test running out. *)
+    (** For tests of running out of ids: makes the blocks of ids of the units,
+        and of a program, of this many ids, if smaller than they would be. *)
     }
-  [@@deriving equal, sexp_of]
+  [@@deriving sexp_of]
 
   (** Shared, with blocks as large as they can be. *)
   val default : t

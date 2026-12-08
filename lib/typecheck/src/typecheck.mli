@@ -9,7 +9,8 @@ module Prelude_checking : sig
   type t =
     | Units of Prelude_units.Settings.t (** In [Prelude_units]. *)
     | With_program
-    (** As [check_prelude] does, with the program: to compare with [Units]. *)
+    (** For tests: as [check_prelude] does, with the program, to compare with
+        [Units]. *)
   [@@deriving sexp_of]
 
   (** [Units] of [Prelude_units.Settings.default]. *)

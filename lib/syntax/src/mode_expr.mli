@@ -92,7 +92,7 @@ module Layout_var : sig
   type t =
     | Ty of string
     | Row of string
-  [@@deriving sexp_of, compare, equal]
+  [@@deriving sexp_of, compare, equal, hash]
 
   val to_string : t -> string
 end

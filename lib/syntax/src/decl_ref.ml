@@ -39,10 +39,7 @@ let short_name t = t.name.name.name
 
 (* Its names from the root scope: the prelude's within it, prims by their public
    path. *)
-let unrooted (path : Module_path.t) =
-  match path.root, path.segments with
-  | Prelude, Name "Prim" :: segments | _, segments -> segments
-;;
+let unrooted path = (Module_path.public path).segments
 
 (* As written, its applications' arguments from the root. *)
 let rec segment_text : Module_path.segment -> string = function

@@ -264,6 +264,11 @@ module Error_key = struct
       | Locality_in_mode_argument
       | Relative_locality_modality
       | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
+      | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t
+      | Unbound_constrained_variable of
+          { var : Syntax.Mode_expr.Layout_var.t
+          ; other_kind : bool
+          }
       | Anonymous_mode_in_constraint
       | Invalid_mode of string
       | Invalid_external of
@@ -487,6 +492,9 @@ module Error_key = struct
       | Locality_in_mode_argument -> Locality_in_mode_argument
       | Relative_locality_modality -> Relative_locality_modality
       | Mode_variable_in_declaration s -> Mode_variable_in_declaration s
+      | Pointer_free_in_declaration var -> Pointer_free_in_declaration var
+      | Unbound_constrained_variable { var; other_kind } ->
+        Unbound_constrained_variable { var; other_kind }
       | Anonymous_mode_in_constraint -> Anonymous_mode_in_constraint
       | Invalid_mode s -> Invalid_mode s
       | Invalid_external { symbol; problem } ->

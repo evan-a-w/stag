@@ -373,7 +373,8 @@ let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
    | Some _ as found -> found
    | None ->
-     if Imports.import t.imports (Canonical_name.of_string name).module_
+     if Option.exists (Canonical_name.of_string_opt name) ~f:(fun name ->
+          Imports.import t.imports name.module_)
      then Hashtbl.find t.toplevels name
      else None)
   |> Option.map ~f:force

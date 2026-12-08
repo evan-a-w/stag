@@ -6,8 +6,11 @@ let rec strip_locs : Sexp.t -> Sexp.t = function
   | Atom _ as atom -> atom
 ;;
 
-(* [Decl_path.Resolved]s are rendered as [<name>], where [Printer] prints the
-   root path naming [name], which parses as a [Decl_path.Root]. *)
+(* [Decl_path.Resolved]s are rendered as [<name>], [name] as
+   [Canonical_name.to_string_hum] gives it, where [Printer] prints the root path
+   naming [name]'s [Canonical_name.public], which parses as a [Decl_path.Root].
+   The rendering has no root, so the prim module is stripped from its text, not
+   its path: a gap of this test-only comparison of sexps (see docs/plans.md). *)
 let rec without_resolved : Sexp.t -> Sexp.t = function
   | Atom a when String.is_prefix a ~prefix:"<" && String.is_suffix a ~suffix:">"
     ->
@@ -15,7 +18,7 @@ let rec without_resolved : Sexp.t -> Sexp.t = function
     Atom
       ("."
        ^ Option.value
-           (String.chop_prefix name ~prefix:Prelude_path.prim_prefix)
+           (String.chop_prefix name ~prefix:(Prelude_path.prim_module ^ "."))
            ~default:name)
   | Atom _ as atom -> atom
   | List sexps -> List (List.map sexps ~f:without_resolved)
