@@ -11,6 +11,9 @@ module M = struct
 end
 
 let n = "root"
+
+(* [M.wrap] runs at compile time before [code] reaches its splice. *)
+let early : int = .~(M.wrap .< 1 >.)
 let via_wrap : int = .~(M.wrap code)
 
 let%expect_test "a module's toplevel provides code spliced in it" =
@@ -18,7 +21,8 @@ let%expect_test "a module's toplevel provides code spliced in it" =
   print_int (Stag.Code.run (M.annotated code));
   print_int (Stag.Code.run (M.wrap code));
   print_int via_wrap;
-  [%expect {| 5555 |}]
+  print_int early;
+  [%expect {| 55551 |}]
 
 (* A toplevel the quote can't embed is referred to by symbol, as when written. *)
 let cell = Ptr.make 41

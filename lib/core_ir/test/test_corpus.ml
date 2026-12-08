@@ -107,7 +107,7 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
        (interfaces.stag "Ok (12 fns)") (list_literals.stag "Ok (207 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (55 fns)")
        (splice_scope.stag
-        "ERROR: splice_scope.stag:13:12-36: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"))))
+        "ERROR: splice_scope.stag:20:12-36: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"))))
     |}]
 ;;
 
