@@ -1,0 +1,1 @@
+module type S = functor (X : sig type t end) -> functor (X2 : sig type t = X.t end) -> sig type r = X2.t val f : r -> X.t end

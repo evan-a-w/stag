@@ -1,0 +1,2 @@
+module type S = sig type t exception E of t val raise_it : t -> 'a end
+module type T = sig module M : S val v : M.t end

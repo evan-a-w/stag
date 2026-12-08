@@ -1,0 +1,2 @@
+module type O = sig module S : sig type u = int end module type S = sig type t val x : S.u val y : t end end
+module type P = functor (X : O) -> sig module type Q = X.S end

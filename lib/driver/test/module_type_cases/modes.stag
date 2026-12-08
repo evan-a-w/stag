@@ -1,0 +1,1 @@
+module type S = sig val f : 'a @ local -> unit with 'a : pointer_free end

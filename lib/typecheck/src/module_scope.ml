@@ -4638,37 +4638,70 @@ and elaborate_path
       ~outer
       ~report:(Typecheck_error.explained_by Signature_check)
   | path ->
-    (match named_sig scope path ~loc with
-     | Error error ->
-       report error;
-       dropped ()
-     | Ok (name, mty, at) ->
-       Elab.note_named elab name;
-       if Hash_set.mem owner.expanding name then raise (Module_type_cycle name);
-       let expansions = owner.expansions in
-       (match Hashtbl.find expansions { name; self } with
-        | Some (mty, dropped) ->
-          Elab.note_dropped elab dropped;
-          mty
-        | None ->
-          (match
-             expanding_named ~owner name ~loc ~report (fun () ->
-               Elab.collecting_dropped elab (fun elab ->
-                 elaborate_mty
-                   ~elab
-                   ~is_module:false
-                   mty
-                   at
-                   ~owner
-                   ~self
-                   ~outer:Outer.empty
-                   ~report:(Typecheck_error.explained_by Signature_check)))
-           with
+    let in_outer =
+      match path with
+      | Path segments -> outer_module_type scope segments ~outer ~loc
+      | Root _ | Resolved _ | Resolved_module _ -> None
+    in
+    (match in_outer with
+     | Some mty -> mty
+     | None ->
+       (match named_sig scope path ~loc with
+        | Error error ->
+          report error;
+          dropped ()
+        | Ok (name, mty, at) ->
+          Elab.note_named elab name;
+          if Hash_set.mem owner.expanding name
+          then raise (Module_type_cycle name);
+          let expansions = owner.expansions in
+          (match Hashtbl.find expansions { name; self } with
            | Some (mty, dropped) ->
-             Hashtbl.set expansions ~key:{ name; self } ~data:(mty, dropped);
              Elab.note_dropped elab dropped;
              mty
-           | None -> dropped ())))
+           | None ->
+             (match
+                expanding_named ~owner name ~loc ~report (fun () ->
+                  Elab.collecting_dropped elab (fun elab ->
+                    elaborate_mty
+                      ~elab
+                      ~is_module:false
+                      mty
+                      at
+                      ~owner
+                      ~self
+                      ~outer:Outer.empty
+                      ~report:(Typecheck_error.explained_by Signature_check)))
+              with
+              | Some (mty, dropped) ->
+                Hashtbl.set expansions ~key:{ name; self } ~data:(mty, dropped);
+                Elab.note_dropped elab dropped;
+                mty
+              | None -> dropped ()))))
+
+(* The module type [segments] names in a module of an enclosing signature, as
+   [sig_alias] resolves its module: of that signature's items, already
+   elaborated with them. *)
+and outer_module_type scope segments ~outer ~loc =
+  match List.rev segments with
+  | (Name name : Path.Segment.t) :: (_ :: _ as rev_module) ->
+    (match
+       sig_alias
+         scope
+         (Located.create ~loc (Decl_path.Path (List.rev rev_module)))
+         ~outer
+     with
+     | Ok (Declared path) ->
+       (match Outer.find_module_items outer path with
+        | Items (_, items) ->
+          List.find_map items ~f:(fun (item : Module_type.Item.t) ->
+            match item.txt with
+            | Module_type (name', mty) when String.equal name'.txt name ->
+              Some mty
+            | _ -> None)
+        | Alias _ | Missing_in_items | Not_in_outer -> None)
+     | Ok (Module _) | Error _ -> None)
+  | _ -> None
 
 (* [mty] elaborated as [elaborate_sig]'s items, or a functor type, whose
    parameters' signatures are elaborated describing modules of [self], and its
@@ -5576,219 +5609,217 @@ and constrain
             (sprintf "The signature has no module %s" name.txt));
        items
      | Some sub_items ->
-       let target_alias = sig_alias scope target ~outer in
-       let target_module =
-         match target_alias with
-         | Ok alias -> Some (Sig_alias.canonical alias)
-         | Error _ -> None
-       in
-       let resolve_target path =
-         match Outer.find_module_items outer path with
-         | Items (canonical, items) -> `Items (canonical, items)
-         | Alias (base, rest) ->
-           (match resolve_real_module scope base rest ~loc with
-            | Some module_ -> `Module module_
-            | None -> `Missing)
-         | Missing_in_items -> `Missing
-         | Not_in_outer ->
-           (match target_module with
-            | Some base ->
-              let rest =
-                Option.value
-                  (Module_path.chop_prefix path ~prefix:base)
-                  ~default:[]
-              in
+       (match sig_alias scope target ~outer with
+        | Error error ->
+          report error;
+          items
+        | Ok target_alias ->
+          let target_module = Sig_alias.canonical target_alias in
+          let resolve_target path =
+            match Outer.find_module_items outer path with
+            | Items (canonical, items) -> `Items (canonical, items)
+            | Alias (base, rest) ->
               (match resolve_real_module scope base rest ~loc with
                | Some module_ -> `Module module_
                | None -> `Missing)
-            | None ->
-              (match resolve_real_module scope path [] ~loc with
+            | Missing_in_items -> `Missing
+            | Not_in_outer ->
+              let rest =
+                Option.value
+                  (Module_path.chop_prefix path ~prefix:target_module)
+                  ~default:[]
+              in
+              (match resolve_real_module scope target_module rest ~loc with
                | Some module_ -> `Module module_
-               | None -> `Missing))
-       in
-       let declared_target =
-         match target_alias with
-         | Ok (Declared target_mod) ->
-           (match resolve_target target_mod with
-            | `Items _ | `Module _ -> Some target_mod
-            | `Missing -> None)
-         | Ok (Module _) | Error _ -> None
-       in
-       let rec strengthen items ~prefix =
-         List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
-           match item.txt with
-           | Type decl ->
-             let resolve_written () =
-               let path =
-                 let more = prefix @ [ decl.name.txt ] in
-                 match target.txt with
-                 | Path segments ->
-                   Decl_path.Path (segments @ Path.of_list_exn more)
-                 | Root segments -> Root (segments @ Path.of_list_exn more)
-                 | Resolved_module target ->
-                   Resolved
-                     (Decl_name.of_canonical
-                        (Canonical_name.create
-                           (Module_path.append target (names_segments prefix))
-                           decl.name.txt))
-                 | Resolved target ->
-                   Resolved
-                     { target with
-                       name =
-                         Canonical_name.create
-                           (Module_path.append
-                              (Canonical_name.path target.name)
-                              (names_segments prefix))
-                           decl.name.txt
-                     }
-               in
-               match resolve { target with txt = path } with
-               | exception Unresolved_sig_path -> None
-               | path -> Some path
-             in
-             let resolved_type_path target_path =
-               Located.create
-                 ~loc:target.loc
-                 (Decl_path.Resolved
-                    (Decl_name.of_canonical
-                       (Canonical_name.create target_path decl.name.txt)))
-             in
-             (match decl.kind with
-              | Abstract ->
-                let path =
-                  match declared_target with
-                  | None -> resolve_written ()
-                  | Some target_mod ->
-                    let cur_target =
-                      Module_path.append target_mod (names_segments prefix)
-                    in
-                    let check_type ~canonical found =
-                      match found with
-                      | None ->
-                        report
-                          (Typecheck_error.create
-                             ~loc
-                             (Signature_missing
-                                { kind = "type"; name = decl.name.txt }));
-                        None
-                      | Some (defined, defined_at)
-                        when not (Type_decl.same_param_kinds decl defined) ->
-                        report
-                          (Typecheck_error.create
-                             ~loc
-                             (Signature_type_mismatch
-                                { name = decl.name.txt; defined_at }));
-                        None
-                      | Some _ -> Some (resolved_type_path canonical)
-                    in
-                    (match resolve_target cur_target with
-                     | `Missing -> None
-                     | `Items (canonical, cur_items) ->
-                       let found =
-                         List.find_map
-                           cur_items
-                           ~f:(fun (item : Module_type.Item.t) ->
-                             match item.txt with
-                             | Type d when String.equal d.name.txt decl.name.txt
-                               -> Some (d, item.loc)
-                             | _ -> None)
-                       in
-                       check_type ~canonical found
-                     | `Module m ->
-                       check_type
-                         ~canonical:m.path
-                         (type_in_real_module scope m decl.name.txt))
-                in
-                Option.map path ~f:(fun path ->
-                  let args =
-                    List.map decl.params ~f:(fun param ->
-                      match param.txt with
-                      | Ty name -> Type_expr.Ty { param with txt = Var name }
-                      | Row name ->
-                        Type_expr.Row
-                          { param with txt = Var { param with txt = name } }
-                      | Mode name ->
-                        Type_expr.Mode { param with txt = Var (Named name) })
+               | None -> `Missing)
+          in
+          let declared_target =
+            match target_alias with
+            | Declared target_mod ->
+              (match resolve_target target_mod with
+               | `Items _ | `Module _ -> Some target_mod
+               | `Missing -> None)
+            | Module _ -> None
+          in
+          let rec strengthen items ~prefix =
+            List.filter_map items ~f:(fun (item : Module_type.Item.t) ->
+              match item.txt with
+              | Type decl ->
+                let resolve_written () =
+                  let path =
+                    let more = prefix @ [ decl.name.txt ] in
+                    match target.txt with
+                    | Path segments ->
+                      Decl_path.Path (segments @ Path.of_list_exn more)
+                    | Root segments -> Root (segments @ Path.of_list_exn more)
+                    | Resolved_module target ->
+                      Resolved
+                        (Decl_name.of_canonical
+                           (Canonical_name.create
+                              (Module_path.append
+                                 target
+                                 (names_segments prefix))
+                              decl.name.txt))
+                    | Resolved target ->
+                      Resolved
+                        { target with
+                          name =
+                            Canonical_name.create
+                              (Module_path.append
+                                 (Canonical_name.path target.name)
+                                 (names_segments prefix))
+                              decl.name.txt
+                        }
                   in
-                  Located.create
-                    ~loc
-                    (Module_type.Item.Type
-                       { decl with
-                         kind = Alias { path with txt = Con (path, args) }
-                       }))
-              | Alias _ | Variant _ | Record _ | Splice _ | Malformed _ ->
-                let ok =
-                  match declared_target with
-                  | Some _ -> true
-                  | None -> Option.is_some (resolve_written ())
+                  match resolve { target with txt = path } with
+                  | exception Unresolved_sig_path -> None
+                  | path -> Some path
                 in
-                if not ok
+                let resolved_type_path target_path =
+                  Located.create
+                    ~loc:target.loc
+                    (Decl_path.Resolved
+                       (Decl_name.of_canonical
+                          (Canonical_name.create target_path decl.name.txt)))
+                in
+                (match decl.kind with
+                 | Abstract ->
+                   let path =
+                     match declared_target with
+                     | None -> resolve_written ()
+                     | Some target_mod ->
+                       let cur_target =
+                         Module_path.append target_mod (names_segments prefix)
+                       in
+                       let check_type ~canonical found =
+                         match found with
+                         | None ->
+                           report
+                             (Typecheck_error.create
+                                ~loc
+                                (Signature_missing
+                                   { kind = "type"; name = decl.name.txt }));
+                           None
+                         | Some (defined, defined_at)
+                           when not (Type_decl.same_param_kinds decl defined) ->
+                           report
+                             (Typecheck_error.create
+                                ~loc
+                                (Signature_type_mismatch
+                                   { name = decl.name.txt; defined_at }));
+                           None
+                         | Some _ -> Some (resolved_type_path canonical)
+                       in
+                       (match resolve_target cur_target with
+                        | `Missing -> None
+                        | `Items (canonical, cur_items) ->
+                          let found =
+                            List.find_map
+                              cur_items
+                              ~f:(fun (item : Module_type.Item.t) ->
+                                match item.txt with
+                                | Type d
+                                  when String.equal d.name.txt decl.name.txt ->
+                                  Some (d, item.loc)
+                                | _ -> None)
+                          in
+                          check_type ~canonical found
+                        | `Module m ->
+                          check_type
+                            ~canonical:m.path
+                            (type_in_real_module scope m decl.name.txt))
+                   in
+                   Option.map path ~f:(fun path ->
+                     let args =
+                       List.map decl.params ~f:(fun param ->
+                         match param.txt with
+                         | Ty name -> Type_expr.Ty { param with txt = Var name }
+                         | Row name ->
+                           Type_expr.Row
+                             { param with txt = Var { param with txt = name } }
+                         | Mode name ->
+                           Type_expr.Mode { param with txt = Var (Named name) })
+                     in
+                     Located.create
+                       ~loc
+                       (Module_type.Item.Type
+                          { decl with
+                            kind = Alias { path with txt = Con (path, args) }
+                          }))
+                 | Alias _ | Variant _ | Record _ | Splice _ | Malformed _ ->
+                   let ok =
+                     match declared_target with
+                     | Some _ -> true
+                     | None -> Option.is_some (resolve_written ())
+                   in
+                   if not ok
+                   then None
+                   else (
+                     (let target_mod = target_module in
+                      let raw_target =
+                        Module_path.append target_mod (names_segments prefix)
+                      in
+                      let target, target_items =
+                        match resolve_target raw_target with
+                        | `Module m -> m.path, None
+                        | `Items (canonical, items) -> canonical, Some items
+                        | `Missing -> raw_target, None
+                      in
+                      let key : With_module_key.t =
+                        { target; type_name = decl.name.txt; loc }
+                      in
+                      if not (Hash_set.mem owner.with_module_checked key)
+                      then (
+                        Hash_set.add owner.with_module_checked key;
+                        Queue.enqueue
+                          owner.with_module_checks
+                          { viewpoint = scope; target; target_items; decl; loc }));
+                     Some item))
+              | Module (sub, ({ txt = Sig sub_items; _ } as mty)) ->
+                let sub_prefix = prefix @ [ sub.txt ] in
+                let missing_sub =
+                  match declared_target with
+                  | None -> false
+                  | Some target_mod ->
+                    let sub_target =
+                      Module_path.append target_mod (names_segments sub_prefix)
+                    in
+                    (match resolve_target sub_target with
+                     | `Missing ->
+                       report
+                         (Typecheck_error.create
+                            ~loc
+                            (Signature_missing
+                               { kind = "module"; name = sub.txt }));
+                       true
+                     | `Items _ | `Module _ -> false)
+                in
+                if missing_sub
                 then None
-                else (
-                  Option.iter target_module ~f:(fun target_mod ->
-                    let raw_target =
-                      Module_path.append target_mod (names_segments prefix)
-                    in
-                    let target, target_items =
-                      match resolve_target raw_target with
-                      | `Module m -> m.path, None
-                      | `Items (canonical, items) -> canonical, Some items
-                      | `Missing -> raw_target, None
-                    in
-                    let key : With_module_key.t =
-                      { target; type_name = decl.name.txt; loc }
-                    in
-                    if not (Hash_set.mem owner.with_module_checked key)
-                    then (
-                      Hash_set.add owner.with_module_checked key;
-                      Queue.enqueue
-                        owner.with_module_checks
-                        { viewpoint = scope; target; target_items; decl; loc }));
-                  Some item))
-           | Module (sub, ({ txt = Sig sub_items; _ } as mty)) ->
-             let sub_prefix = prefix @ [ sub.txt ] in
-             let missing_sub =
-               match declared_target with
-               | None -> false
-               | Some target_mod ->
-                 let sub_target =
-                   Module_path.append target_mod (names_segments sub_prefix)
-                 in
-                 (match resolve_target sub_target with
-                  | `Missing ->
-                    report
-                      (Typecheck_error.create
-                         ~loc
-                         (Signature_missing { kind = "module"; name = sub.txt }));
-                    true
-                  | `Items _ | `Module _ -> false)
-             in
-             if missing_sub
-             then None
-             else
-               Some
-                 { item with
-                   txt =
-                     Module_type.Item.Module
-                       ( sub
-                       , { mty with
-                           txt =
-                             Module_type.Sig
-                               (strengthen sub_items ~prefix:sub_prefix)
-                         } )
-                 }
-           | _ -> Some item)
-       in
-       let strengthened = strengthen sub_items ~prefix:[] in
-       List.map items ~f:(fun (item : Module_type.Item.t) ->
-         match item.txt with
-         | Module (sub, mty) when String.equal sub.txt name.txt ->
-           { item with
-             txt =
-               Module_type.Item.Module
-                 (sub, { mty with txt = Module_type.Sig strengthened })
-           }
-         | _ -> item))
+                else
+                  Some
+                    { item with
+                      txt =
+                        Module_type.Item.Module
+                          ( sub
+                          , { mty with
+                              txt =
+                                Module_type.Sig
+                                  (strengthen sub_items ~prefix:sub_prefix)
+                            } )
+                    }
+              | _ -> Some item)
+          in
+          let strengthened = strengthen sub_items ~prefix:[] in
+          List.map items ~f:(fun (item : Module_type.Item.t) ->
+            match item.txt with
+            | Module (sub, mty) when String.equal sub.txt name.txt ->
+              { item with
+                txt =
+                  Module_type.Item.Module
+                    (sub, { mty with txt = Module_type.Sig strengthened })
+              }
+            | _ -> item)))
 ;;
 
 (* What a functor's parameters [params] name in its signatures: the modules
@@ -6928,6 +6959,12 @@ let followed_path t path =
 let functor_params ?viewer t name =
   let viewer = viewer_of (Option.value viewer ~default:t) in
   Option.bind (find_sub ~viewer t.module_ name) ~f:(fun module_ ->
+    (* A view's member may be an alias of the functor. *)
+    let module_ =
+      match functor_view module_ with
+      | Some _ -> module_
+      | None -> final ~viewer module_
+    in
     match module_.functor_, functor_view module_ with
     | Some { params; _ }, _ ->
       Some (List.map params ~f:(fun ((param : Name.t), _) -> param.txt))

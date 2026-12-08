@@ -1,0 +1,3 @@
+module type T = sig type t = int end
+module type U = functor (X : sig end) -> T with type t = bool
+module L : sig module G : U end = struct module G (X : sig end) = struct type t = int end end

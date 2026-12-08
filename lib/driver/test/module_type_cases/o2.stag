@@ -1,0 +1,9 @@
+module type O = sig module type S = sig type t val y : t end end
+module type T = sig module N : O module type Q = N.S module M : Q val w : M.t end
+module K : T = struct
+  module N = struct module type S = sig type t val y : t end end
+  module type Q = N.S
+  module M = struct type t = int let y = 1 end
+  let w = M.y
+end
+let k : K.M.t = K.w

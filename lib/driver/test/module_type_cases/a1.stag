@@ -1,0 +1,2 @@
+module L = struct module G (X : sig type u end) (Y : sig end) = struct let v = 1 end end
+module L3 : sig module N : sig module G (X : sig type u end) : sig val v : int end end end = struct module N = L end

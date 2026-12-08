@@ -1,0 +1,5 @@
+module L : sig module G (X : sig type u end) : sig type a = X.u module type U = sig type t val x : t -> a val y : X.u end module type V = functor (Y : U) -> sig val z : Y.t -> a end end end = struct module G (X : sig type u end) = struct type a = X.u module type U = sig type t val x : t -> a val y : X.u end module type V = functor (Y : U) -> sig val z : Y.t -> a end end end
+module H = L.G(struct type u = int end)
+module K : H.U = struct type t = bool let x (b : t) = 3 let y = 3 end
+module P = struct module type U = sig type q end end
+module Q : sig module R (Z : P.U) : sig module type W = sig type w = Z.q val k : w end end end = struct module R (Z : P.U) = struct module type W = sig type w = Z.q val k : w end end end

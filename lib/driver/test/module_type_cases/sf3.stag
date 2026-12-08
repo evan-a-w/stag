@@ -1,0 +1,4 @@
+module type Outer = sig module G (X : sig type u end) : sig module type U = sig type t val x : t end end end
+module L : Outer = struct module G (X : sig type u end) = struct module type U = sig type t val x : t end end end
+module type O2 = sig module N : Outer end
+module L2 : O2 = struct module N = L end

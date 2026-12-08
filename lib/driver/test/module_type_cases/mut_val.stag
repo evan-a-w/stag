@@ -1,0 +1,2 @@
+module type S = sig val mut c : int end
+module M : S = struct let mut c = 1 end

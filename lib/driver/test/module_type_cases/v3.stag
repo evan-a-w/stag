@@ -1,0 +1,4 @@
+module F (X : sig type t end) = struct type u = list[X.t] end
+module A = struct type t = int end
+module type S = sig val x : F(A).u val y : F(A).u -> int end
+module type T = functor (Z : sig type t end) -> sig val x : F(Z).u end

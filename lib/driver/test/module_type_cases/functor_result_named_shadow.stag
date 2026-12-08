@@ -1,0 +1,2 @@
+module type T = sig type t end
+module type S = functor (X : T) -> sig type t = X.t module type T = sig val y : t end end

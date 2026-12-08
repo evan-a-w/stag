@@ -1,0 +1,1 @@
+module type S = sig module F : functor (X : sig type t end) -> sig val x : X.t[int] end end

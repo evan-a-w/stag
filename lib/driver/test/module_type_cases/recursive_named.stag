@@ -1,0 +1,2 @@
+module type S = sig type t = A | B of t val f : t -> t end
+module M : S = struct type t = A | B of t let f x = x end

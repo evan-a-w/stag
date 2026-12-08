@@ -1,0 +1,5 @@
+module type S = sig val f : int with 'm <= _ end
+module type T = sig include S end
+module type U = S
+module F (X : S) = struct end
+module type V = functor (X : S) -> S

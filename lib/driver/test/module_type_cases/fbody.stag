@@ -1,0 +1,2 @@
+module F (X : sig type t end) = struct module type S = sig val x : X.t[int] end end
+module A = F(struct type t = int end)

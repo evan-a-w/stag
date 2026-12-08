@@ -1,0 +1,2 @@
+module type S = sig type t exception E of t * int end
+module M : S = struct type t = bool exception E of t * int end

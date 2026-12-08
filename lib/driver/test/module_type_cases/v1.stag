@@ -1,0 +1,5 @@
+module M : sig type t val mk : int -> t module type S = sig val x : t val f : t -> t with 'a : pointer_free end end = struct
+  type t = int let mk x = x
+  module type S = sig val x : t val f : t -> t end
+end
+module N : M.S = struct let x = M.mk 1 let f y = y end

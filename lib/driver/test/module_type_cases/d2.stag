@@ -1,0 +1,4 @@
+module type T = sig type t end
+module type U = T with type q = bool
+module A : U = struct type t = int end
+module F (X : U) = struct end
