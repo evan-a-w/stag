@@ -591,6 +591,17 @@ let escape _ =
     |}]
 ;;
 
+(* No test tells apart, by output, the two readings of a locality an instance
+   leaves open at a boundary (its lower bound, global, which both engines take,
+   or its upper bound, local): a side left open is one no checked use
+   constrains. Code is generic in the type variables it is instantiated at, so
+   its run check constrains values of those types only through their binding's
+   mode, never through the modes inside the types that instantiate them (it
+   can't apply a value of type ['a]); the binding's mode was linked to the
+   quote's embedded variable by the first check, which so already fixed what
+   the run check needs. Both readings thus check the same programs and compute
+   the same values: they differ only in where a closure is allocated (stack or
+   heap), which no Stag program can observe. *)
 let%expect_test "C6: mode instances on the locality axis are checked apart" =
   both
     {|
