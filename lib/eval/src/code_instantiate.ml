@@ -274,66 +274,27 @@ let toplevel_splice ctx code ~code_viewpoint ~splice_viewpoint ~entry =
   else in_viewpoint ~viewpoint:code_viewpoint instantiated
 ;;
 
-module Binders = struct
-  type t =
-    | Keep
-    | Remove
-
-  let rec has_quote (expr : Typed.Expr.t) =
-    match expr.desc with
-    | Quote _ -> true
-    | _ ->
-      Typed.Expr.fold_children expr ~init:false ~f:(fun found _ child ->
-        found || has_quote child)
-  ;;
-
-  let after_run checked = if has_quote checked then Keep else Remove
-end
-
-let with_run_copy
-  (ctx : Ctx.t)
-  code
-  ~viewpoint
-  ~level
-  ~compile_time
-  ~remove_ident_info
-  ~f
-  =
+let with_run_copy (ctx : Ctx.t) code ~viewpoint ~level ~compile_time ~f =
   let run_level =
     if compile_time then Int.min (-1) (level - 1) else level - 1
   in
   let delta = level - run_level in
-  let binders = Queue.create () in
   let ctx =
     { ctx with
       add_ident_info =
         (fun ~ident ~(info : Typed.Ident_info.t) ->
-          Queue.enqueue binders ident;
           ctx.add_ident_info
             ~ident
             ~info:{ info with level = info.level - delta })
     }
   in
-  let remove () = Queue.iter binders ~f:remove_ident_info in
-  match
-    let%bind copy =
-      instantiate
-        ctx
-        code
-        ~code_viewpoint:viewpoint
-        ~splice_viewpoint:viewpoint
-        ~entry:(fun _ -> None)
-    in
-    f (in_viewpoint ~viewpoint copy) ~run_level
-  with
-  | exception exn ->
-    remove ();
-    raise exn
-  | Ok (result, Binders.Keep) -> Ok result
-  | Ok (result, Remove) ->
-    remove ();
-    Ok result
-  | Error _ as error ->
-    remove ();
-    error
+  let%bind copy =
+    instantiate
+      ctx
+      code
+      ~code_viewpoint:viewpoint
+      ~splice_viewpoint:viewpoint
+      ~entry:(fun _ -> None)
+  in
+  f (in_viewpoint ~viewpoint copy) ~run_level
 ;;

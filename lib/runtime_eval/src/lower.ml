@@ -116,6 +116,10 @@ end
 type t =
   { runtime_types : Runtime_types.t
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
+  ; held : Typed.Ident.Hash_set.t
+  (** Those of [ident_info] held only while the runs that use them run: of run
+      copies, and of the code values they run. What lowering them makes that
+      outlives the run (the quotes it builds code with) keeps their infos. *)
   ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
   ; exported_toplevels : Typed.Ident.t Queue.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
@@ -140,6 +144,7 @@ type t =
 let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; ident_info = Typed.Ident.Table.create ()
+  ; held = Typed.Ident.Hash_set.create ()
   ; toplevels = Typed.Ident.Table.create ()
   ; exported_toplevels = Queue.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
@@ -173,10 +178,30 @@ let add_type_decl t ~name ~decl =
 ;;
 
 let add_ident_info t ~ident ~info =
-  Hashtbl.set t.ident_info ~key:ident ~data:info
+  Hashtbl.set t.ident_info ~key:ident ~data:info;
+  Hash_set.remove t.held ident
 ;;
 
-let remove_ident_info t ident = Hashtbl.remove t.ident_info ident
+let ident_info t ident = Hashtbl.find t.ident_info ident
+
+let holding_infos t ~f =
+  let added = Queue.create () in
+  let hold ~ident ~info =
+    if not (Hashtbl.mem t.ident_info ident)
+    then (
+      Hash_set.add t.held ident;
+      Queue.enqueue added ident);
+    Hashtbl.set t.ident_info ~key:ident ~data:info
+  in
+  Exn.protect
+    ~f:(fun () -> f ~hold)
+    ~finally:(fun () ->
+      Queue.iter added ~f:(fun ident ->
+        if Hash_set.mem t.held ident
+        then (
+          Hash_set.remove t.held ident;
+          Hashtbl.remove t.ident_info ident)))
+;;
 
 let add_persistent t ~ident ~entry =
   Hashtbl.set t.persistent ~key:ident ~data:entry
@@ -3158,8 +3183,20 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
   in
   let%map () = walk ~depth:1 body in
   let placement = placement_of_made t ctx.subst expr.made.made in
+  let held_infos =
+    if Hash_set.is_empty t.held
+    then Typed.Ident.Map.empty
+    else
+      Typed.Expr.locals body
+      |> Hash_set.fold ~init:Typed.Ident.Map.empty ~f:(fun infos ident ->
+        if Hash_set.mem t.held ident
+        then
+          Map.set infos ~key:ident ~data:(Hashtbl.find_exn t.ident_info ident)
+        else infos)
+  in
   Compiled.Expr.Quote
     { body
+    ; held_infos
     ; viewpoint
     ; splices = Queue.to_array splices
     ; captures = Queue.to_array captures

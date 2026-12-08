@@ -1206,7 +1206,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
              ~stamps
              ~budget
              ~find_ident_info
-             ~add_ident_info
+             ~held_infos:Typed.Ident.Map.empty
              ~find_persistent:(fun _ -> None)
              ~frame_s:(Addr.null ())
              ~frame_p:fp
@@ -1227,6 +1227,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; persistent = Typed.Ident.Map.empty
                    ; level = 1
                    ; viewpoint = Module_path.program []
+                   ; infos = Typed.Ident.Map.empty
                    }
                in
                Memory.store_addr dst_p h;

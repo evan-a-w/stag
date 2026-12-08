@@ -574,6 +574,9 @@ module Expr : sig
         }
     | Quote of
         { body : Typed.Expr.t
+        ; held_infos : Typed.Ident_info.t Typed.Ident.Map.t
+        (** Of the binders of [body] whose infos a run holds only while it runs
+            ([Lower.holding_infos]): the code built keeps them. *)
         ; viewpoint : Module_path.t
         ; splices : (t * Slot.t * Type.ty) array
         ; captures : Quote_capture.t array

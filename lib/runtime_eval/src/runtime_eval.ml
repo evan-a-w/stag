@@ -239,7 +239,9 @@ type t =
   ; budget : Budget.t
   ; c_functions : C_call.t
   ; stamps : Stamp_counter.t
-  ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
+  ; mutable checking_run :
+      (ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit) option
+  (** Where the infos the typechecker adds go while it checks a run copy. *)
   ; known_toplevels : Typed.Ident.Hash_set.t
   ; default_global_ids : Compiled.Global_id.t Typed.Ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
@@ -265,7 +267,7 @@ let create_with_config ?gc_config ~stamps () =
   ; budget = Budget.create Limits.unlimited
   ; c_functions = C_call.create ()
   ; stamps
-  ; ident_info = Typed.Ident.Table.create ()
+  ; checking_run = None
   ; known_toplevels = Typed.Ident.Hash_set.create ()
   ; default_global_ids = Typed.Ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
@@ -310,9 +312,12 @@ let set_viewpoint_seal t seal = Lower.set_viewpoint_seal t.lower seal
 let set_fresh_type_id t f = Lower.set_fresh_type_id t.lower f
 
 let add_ident_info t ~ident ~info =
-  Hashtbl.set t.ident_info ~key:ident ~data:info;
-  Lower.add_ident_info t.lower ~ident ~info
+  match t.checking_run with
+  | Some hold -> hold ~ident ~info
+  | None -> Lower.add_ident_info t.lower ~ident ~info
 ;;
+
+let find_ident_info t ident = Option.value_exn (Lower.ident_info t.lower ident)
 
 let add_type_decl t ~name ~decl =
   Lower.add_type_decl t.lower ~name ~decl;
@@ -340,7 +345,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 let global_info t ~ident =
   if Hash_set.mem t.known_toplevels ident
      || Option.is_some (Lower.persistent_entry t.lower ident)
-  then Hashtbl.find t.ident_info ident
+  then Lower.ident_info t.lower ident
   else None
 ;;
 
@@ -1736,7 +1741,9 @@ let rec eval_expr
         (match matched_body with
          | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
          | None -> raise (Stag_raised raised_loc)))
-  | Quote { body; viewpoint; splices; captures; placement = _; level } ->
+  | Quote
+      { body; held_infos; viewpoint; splices; captures; placement = _; level }
+    ->
     let run_quote ~self_closure : Step_result.t =
       let eval_splice idx ~dst_p:splice_dst_p =
         let splice_expr, _splice_slot, _sealed_ty = splices.(idx) in
@@ -1760,8 +1767,8 @@ let rec eval_expr
           ~runtime_types:(Lower.runtime_types t.lower)
           ~stamps:t.stamps
           ~budget:t.budget
-          ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
-          ~add_ident_info:(fun ~ident ~info -> add_ident_info t ~ident ~info)
+          ~find_ident_info:(find_ident_info t)
+          ~held_infos
           ~find_persistent:(Lower.persistent_entry t.lower)
           ~frame_s:frame.frame_s
           ~frame_p:frame.frame_p
@@ -2580,10 +2587,16 @@ and eval_in_fresh_frame
    entries, as a splice's do. *)
 and run_code
   t
-  ({ expr; persistent; level; viewpoint } : Runtime_objects.Code.t)
+  ({ expr; persistent; level; viewpoint; infos } : Runtime_objects.Code.t)
   ~result_ty
   ~dst_s
   ~dst_p
+  =
+  Lower.holding_infos t.lower ~f:(fun ~hold:add ->
+    Map.iteri infos ~f:(fun ~key ~data -> add ~ident:key ~info:data);
+    run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add)
+
+and run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add
   =
   let%bind check_code =
     match t.check_code with
@@ -2619,27 +2632,26 @@ and run_code
     Code_instantiate.with_run_copy
       { stamps = t.stamps
       ; budget = t.budget
-      ; find_ident_info = Hashtbl.find_exn t.ident_info
-      ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
+      ; find_ident_info = find_ident_info t
+      ; add_ident_info = add
       }
       expr
       ~viewpoint
       ~level
       ~compile_time:(Phase.is_compile_time t.phase)
-      ~remove_ident_info:(fun ident ->
-        Hashtbl.remove t.ident_info ident;
-        Lower.remove_ident_info t.lower ident)
       ~f:(fun copy ~run_level ->
+        let checking_run = t.checking_run in
+        t.checking_run <- Some add;
         let%bind expr =
-          check_code
-            { Run_code.expr = Typed copy; captures = embedded_captures }
-            ~ty:(Some result_ty)
-            ~level:run_level
+          Exn.protect
+            ~finally:(fun () -> t.checking_run <- checking_run)
+            ~f:(fun () ->
+              check_code
+                { Run_code.expr = Typed copy; captures = embedded_captures }
+                ~ty:(Some result_ty)
+                ~level:run_level)
         in
-        let%map unit =
-          Lower.compile_expr t.lower ~level:run_level ~bindings expr
-        in
-        unit, Code_instantiate.Binders.after_run expr)
+        Lower.compile_expr t.lower ~level:run_level ~bindings expr)
   in
   let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame
@@ -2868,7 +2880,10 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 ; persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
+                ; infos
                 } ->
+              Map.iteri infos ~f:(fun ~key ~data ->
+                Lower.add_ident_info t.lower ~ident:key ~info:data);
               let embedded_captures =
                 Runtime_objects.Persistent_entry.captures
                   ~fresh_id:(Lower.fresh_type_id t.lower)
@@ -2883,7 +2898,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
         Code_instantiate.toplevel_splice
           { stamps = t.stamps
           ; budget = t.budget
-          ; find_ident_info = Hashtbl.find_exn t.ident_info
+          ; find_ident_info = find_ident_info t
           ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
           }
           code_expr
@@ -3012,6 +3027,6 @@ let stamps t = t.stamps
 let add_embedded t ~name ~ty =
   let ident = Typed.Ident.fresh t.stamps name in
   let info = { Typed.Ident_info.ty; level = 0; mode = None } in
-  add_ident_info t ~ident ~info;
+  Lower.add_ident_info t.lower ~ident ~info;
   ident
 ;;

@@ -817,6 +817,20 @@ module Expr = struct
     | _ -> ()
   ;;
 
+  let locals t =
+    let found = Ident.Hash_set.create () in
+    let rec go t =
+      iter_own_refs t ~f:(function
+        | Binder (Local ident) -> Hash_set.add found ident
+        | Binder (Toplevel _) | Free _ -> ());
+      iter_children t ~f:(fun child t ->
+        List.iter child.binds ~f:(Hash_set.add found);
+        go t)
+    in
+    go t;
+    found
+  ;;
+
   let rec refers_to t ~(local_ f) =
     let found = ref false in
     iter_own_refs t ~f:(function

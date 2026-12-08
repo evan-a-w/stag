@@ -1246,6 +1246,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
                  })
         ; level = 1
         ; viewpoint = Module_path.program []
+        ; infos = Typed.Ident.Map.empty
         }
     in
     let niche_root =
@@ -1472,6 +1473,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         ; persistent
         ; level = 1
         ; viewpoint = Module_path.program []
+        ; infos = Typed.Ident.Map.empty
         }
     in
     let h_prim =
@@ -2586,6 +2588,7 @@ type node = { tag : int; next : option[ptr[node]] }
             ; persistent = Typed.Ident.Map.empty
             ; level = 1
             ; viewpoint = Module_path.program []
+            ; infos = Typed.Ident.Map.empty
             }
         in
         Memory.store_addr dst_p h)
@@ -2664,6 +2667,7 @@ type node = { tag : int; next : option[ptr[node]] }
               ; persistent
               ; level = 1
               ; viewpoint = Module_path.program []
+              ; infos = Typed.Ident.Map.empty
               }
           in
           Memory.store_addr dst_p h)

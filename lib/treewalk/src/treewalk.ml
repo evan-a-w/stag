@@ -1216,7 +1216,6 @@ and check_run t (code : Value.code) ~run_ty ~modes
       ~viewpoint:code.viewpoint
       ~level:code.level
       ~compile_time:(Phase.is_compile_time t.phase)
-      ~remove_ident_info:ignore
       ~f:(fun copy ~run_level ->
         let checking = t.checking in
         t.checking <- scope;
@@ -1230,7 +1229,7 @@ and check_run t (code : Value.code) ~run_ty ~modes
                 ~level:run_level)
         in
         (* [scope], dropped with what the run makes, has the copy's infos. *)
-        (checked, run_level, scope), Code_instantiate.Binders.Keep)
+        checked, run_level, scope)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand (ty : Type.ty) =
