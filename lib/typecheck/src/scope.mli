@@ -107,6 +107,12 @@ val splices : t -> bool
 val reporter : t -> Reporter.t
 val report : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
 
+val report_reported
+  :  ?once:Once_key.t
+  -> t
+  -> Typecheck_error.t
+  -> Error_sink.Reported.t
+
 (** Reports [warning], of the warning [name], as [t.warnings] say: not at all,
     as a warning, or as an error. *)
 val warning : t -> Warning.Name.t -> Typecheck_error.t -> unit

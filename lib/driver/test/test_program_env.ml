@@ -37,11 +37,42 @@ let%expect_test "[retract] drops only errors reported or muted since the mark" =
   print_s
     [%sexp
       { reported : Typecheck_error.t list = Program_env.errors program
-      ; muted : Typecheck_error.t list = List.map program.muted_errors ~f:snd
+      ; muted : Typecheck_error.t list = Program_env.muted_errors program
       }];
   [%expect
     {|
     ((reported ((Duplicate_toplevel "reported before")))
      (muted ((Duplicate_toplevel "muted before"))))
+    |}]
+;;
+
+let%expect_test "reporting gives a witness, which [Already_reported] carries" =
+  let program = program () in
+  let mark = Program_env.mark program in
+  let nothing = Program_env.reported_since program ~since:mark in
+  let muted =
+    Program_env.with_muted program true ~f:(fun () ->
+      Program_env.report_reported program (error "muted"))
+  in
+  let after_muted = Program_env.reported_since program ~since:mark in
+  let reported = Program_env.report_reported program (error "reported") in
+  let already = Typecheck_error.already_reported reported in
+  Program_env.report program already;
+  print_s
+    [%sexp
+      { nothing : Stag_typecheck.Error_sink.Reported.t option
+      ; muted : Stag_typecheck.Error_sink.Reported.t
+      ; after_muted : Stag_typecheck.Error_sink.Reported.t option
+      ; since : Stag_typecheck.Error_sink.Reported.t option =
+          Program_env.reported_since program ~since:mark
+      ; already : Typecheck_error.t
+      ; shown : Typecheck_error.t list = Program_env.errors program
+      ; muted_shown : Typecheck_error.t list = Program_env.muted_errors program
+      }];
+  [%expect {|
+    ((nothing ()) (muted Reported) (after_muted ()) (since (Reported))
+     (already (Already_reported Reported))
+     (shown ((Duplicate_toplevel reported)))
+     (muted_shown ((Duplicate_toplevel muted))))
     |}]
 ;;

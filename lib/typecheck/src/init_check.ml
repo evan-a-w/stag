@@ -390,8 +390,8 @@ let check_initialization_cycles
       done;
       !found)
   in
-  List.fold members ~init:false ~f:(fun failed (toplevel : Typed.Toplevel.t) ->
-    if failed || is_function toplevel
+  List.fold members ~init:None ~f:(fun failed (toplevel : Typed.Toplevel.t) ->
+    if Option.is_some failed || is_function toplevel
     then failed
     else (
       let start = Init_need.Value toplevel.ident in
@@ -446,8 +446,8 @@ let check_initialization_cycles
           Typecheck_error.create ~loc (Toplevel_initialization_cycle names)
         in
         let once = Once_key.Initialization_cycle loc in
-        if in_instance
-        then Program_env.report_unmuted ~once program error
-        else Program_env.report ~once program error;
-        true))
+        Some
+          (if in_instance
+           then Program_env.report_unmuted ~once program error
+           else Program_env.report_reported ~once program error)))
 ;;

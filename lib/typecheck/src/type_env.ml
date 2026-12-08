@@ -66,7 +66,8 @@ module Decl = struct
     ; mutable value_parameters : Int.Set.t option
     ; mutable checked : Signature.Type_decl.t option
     ; mutable checking : bool
-    ; mutable failed : bool (** Checking it reported an error. *)
+    ; mutable failed : Error_sink.Reported.t option
+    (** Checking it reported an error. *)
     ; mutable reflected : Reflected_decl.t option
     (** Once checked, unless abstract. *)
     }
@@ -84,7 +85,8 @@ end
 module Exception_decl = struct
   type t =
     { args : Type_expr.t list
-    ; mutable failed : bool (** Malformed, or checking it reported an error. *)
+    ; mutable failed : Error_sink.Reported.t option
+    (** Malformed, or checking it reported an error. *)
     ; module_ : Module_scope.t
     ; wrap_error : Typecheck_error.t -> Typecheck_error.t
     ; mutable checked : Constructor.t option
@@ -218,7 +220,7 @@ type t =
   ; declared_members : Loc.t String.Table.t
   (** Constructors and fields, whose names differ by case. *)
   ; references : Name_reference.t Loc.Table.t option
-  ; report : Typecheck_error.t -> unit
+  ; report : Typecheck_error.t -> Error_sink.Reported.t
   ; on_type_decl : name:string -> decl:Signature.Type_decl.t -> unit
   ; ensured_types : String.Hash_set.t
   ; layouts : Var_layout.t Set_once.t
@@ -1265,14 +1267,9 @@ let seen_decl (decl : Decl.t) ~viewpoint =
   | Some _ | None -> decl
 ;;
 
-(* The error a declaration failed with, unless reported already. An
-   [Alias_unresolvable] reports nothing, but uses the alias's check. *)
+(* The error a declaration failed with, unless reported already. *)
 let report_failed t ~wrap_error (error : Typecheck_error.t) =
-  match error.kind with
-  | Alias_unresolvable _ -> t.report error
-  | _ ->
-    if not (Typecheck_error.is_already_reported error)
-    then t.report (wrap_error error)
+  Typecheck_error.report_wrapped error ~report:t.report ~wrap:wrap_error
 ;;
 
 (* Each elaborates to the type and the syntax with each type it names by its
@@ -1783,7 +1780,9 @@ and elaborate_con
   let error ~loc kind = Error (Typecheck_error.create ~loc kind) in
   let%bind.Result decl, reflected = find_type t module_ path ~loc:path_loc in
   let%bind.Result () =
-    if decl.failed then Error Typecheck_error.already_reported else Ok ()
+    match decl.failed with
+    | Some reported -> Error (Typecheck_error.already_reported reported)
+    | None -> Ok ()
   in
   let args, sugar =
     match
@@ -1887,12 +1886,13 @@ and definition (decl : Decl.t) ~loc =
     let%bind.Result () =
       Module_scope.force_definition decl.module_ decl.decl.name.txt ~loc
       |> Result.map_error ~f:(fun error ->
-        if Typecheck_error.is_already_reported error then decl.failed <- true;
+        Option.iter (Typecheck_error.reported error) ~f:(fun reported ->
+          decl.failed <- Some reported);
         error)
     in
-    if decl.failed
-    then Error Typecheck_error.already_reported
-    else Ok decl.decl.kind
+    (match decl.failed with
+     | Some reported -> Error (Typecheck_error.already_reported reported)
+     | None -> Ok decl.decl.kind)
   | Variant _ | Record _ | Alias _ | Abstract | Malformed _ -> Ok decl.decl.kind
 
 and expand t (decl : Decl.t) ~args ~expansions body =
@@ -2011,8 +2011,8 @@ let declare
       ; checking = false
       ; failed =
           (match decl.kind with
-           | Malformed _ -> true
-           | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> false)
+           | Malformed _ -> Some (Error_sink.Reported.assume Syntax_error)
+           | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> None)
       ; reflected = None
       };
   declare_members t module_ decl ~name
@@ -2022,8 +2022,8 @@ let declare
 let set_definition t name (kind : Type_decl.Kind.t) ~wrap_error ~loc =
   let decl = find_exn t t.types name in
   let error kind =
-    decl.failed <- true;
-    t.report (decl.wrap_error (Typecheck_error.create ~loc kind))
+    decl.failed
+    <- Some (t.report (decl.wrap_error (Typecheck_error.create ~loc kind)))
   in
   match kind with
   | Alias _ when decl.used_while_defined ->
@@ -2050,7 +2050,8 @@ let declare_exception
     ~key
     ~data:
       { Exception_decl.args
-      ; failed = malformed
+      ; failed =
+          Option.some_if malformed (Error_sink.Reported.assume Syntax_error)
       ; module_
       ; wrap_error
       ; checked = None
@@ -2063,18 +2064,18 @@ let has_exception t name = mem t t.exceptions name
    reported as [check]'s are. *)
 let check_exception t name =
   let decl = find_exn t t.exceptions name in
-  match decl.checked with
-  | Some checked -> Ok checked
-  | None when decl.failed -> Error Typecheck_error.already_reported
-  | None ->
+  match decl.checked, decl.failed with
+  | Some checked, _ -> Ok checked
+  | None, Some reported -> Error (Typecheck_error.already_reported reported)
+  | None, None ->
     t.attribute.within name
     @@ fun () ->
     Undo.permanent
     @@ fun () ->
     Result.map_error ~f:(fun error ->
-      decl.failed <- true;
-      report_failed t ~wrap_error:decl.wrap_error error;
-      Typecheck_error.already_reported)
+      let reported = report_failed t ~wrap_error:decl.wrap_error error in
+      decl.failed <- Some reported;
+      Typecheck_error.already_reported reported)
     @@
     let%map.Result args =
       viewed t ~viewpoint:decl.module_ (fun () ->
@@ -2310,7 +2311,7 @@ let value_parameters ?viewpoint t (root : Decl.t) =
                 ~con:(fun name ->
                   match find t t.types name with
                   | None -> Ok None
-                  | Some target when target.failed -> Ok None
+                  | Some { failed = Some _; _ } -> Ok None
                   | Some target ->
                     visit target ~viewpoint:(Some inner_viewpoint))
                 ~var:(fun id ->
@@ -2843,16 +2844,18 @@ let decide_pending t (decl : Decl.t) ~check =
     |> List.iter ~f:(function
       | Ok () -> ()
       | Error error ->
-        t.report
-          (Typecheck_error.create ~loc:decl.decl.name.loc (Mode_error error))))
+        ignore
+          (t.report
+             (Typecheck_error.create ~loc:decl.decl.name.loc (Mode_error error))
+           : Error_sink.Reported.t)))
 ;;
 
 let rec check t name =
   let decl = find_exn t t.types name in
-  match decl.checked with
-  | Some checked -> Ok checked
-  | None when decl.failed -> Error Typecheck_error.already_reported
-  | None ->
+  match decl.checked, decl.failed with
+  | Some checked, _ -> Ok checked
+  | None, Some reported -> Error (Typecheck_error.already_reported reported)
+  | None, None ->
     t.attribute.within name
     @@ fun () ->
     Undo.permanent
@@ -2871,17 +2874,19 @@ let rec check t name =
            |> Result.map_error ~f:decl.wrap_error
          | Variant _ | Record _ | Alias _ | Abstract | Malformed _ -> Ok ())
         |> Result.bind ~f:(fun () ->
-          if decl.failed then Error Typecheck_error.already_reported else Ok ())
+          match decl.failed with
+          | Some reported -> Error (Typecheck_error.already_reported reported)
+          | None -> Ok ())
         |> Result.bind ~f:(fun () -> define t decl)
         |> Result.map ~f:(fun checked ->
           decide_pending t decl ~check:(check t);
           checked)
         |> Result.map_error ~f:(fun error ->
-          decl.failed <- true;
           (* Reported here, as the code that first used the declaration may be
              abandoned, and later uses are [Already_reported]. *)
-          report_failed t ~wrap_error:decl.wrap_error error;
-          Typecheck_error.already_reported))
+          let reported = report_failed t ~wrap_error:decl.wrap_error error in
+          decl.failed <- Some reported;
+          Typecheck_error.already_reported reported))
 ;;
 
 (* Whether checking [root] could evaluate a splice (directly, or through an
@@ -2889,7 +2894,7 @@ let rec check t name =
 let decl_reaches_splice t root =
   let seen = String.Hash_set.create () in
   let rec visit_decl (decl : Decl.t) =
-    if Option.is_some decl.checked || decl.failed
+    if Option.is_some decl.checked || Option.is_some decl.failed
     then false
     else if decl.checking
     then true
@@ -3028,7 +3033,8 @@ let ensure_with t ~visited =
          | Some checked ->
            Hash_set.add t.ensured_types name;
            walk_kind checked.kind
-         | None -> if decl.failed then Hash_set.add t.ensured_types name))
+         | None ->
+           if Option.is_some decl.failed then Hash_set.add t.ensured_types name))
   and walk_kind (kind : Signature.Type_decl.Kind.t) =
     match kind with
     | Abstract -> ()

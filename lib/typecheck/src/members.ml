@@ -26,7 +26,9 @@ module Known = struct
     match Option.map ty ~f:Type.canonical_ty with
     | Some ty when Type.is_error ty ->
       (* What did not check has no members, nor any errors from them. *)
-      Error Typecheck_error.already_reported
+      Error
+        (Typecheck_error.already_reported
+           (Error_sink.Reported.assume Error_type))
     | Some (TCon (type_name, _)) ->
       let%map.Result members = members scope.program.type_env type_name in
       Option.map members ~f:(fun members -> { type_name; members })

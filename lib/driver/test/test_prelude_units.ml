@@ -582,7 +582,7 @@ let%expect_test "declarations' errors outlive [isolated]" =
   let error name =
     Typecheck_error.create ~loc:Loc.none (Duplicate_toplevel name)
   in
-  let (), isolated =
+  let (_ : Stag_typecheck.Error_sink.Reported.t), isolated =
     Program_env.isolated program ~f:(fun () ->
       Program_env.report program (error "of the isolated code");
       Program_env.report_declaration program (error "of a declaration"))

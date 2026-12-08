@@ -64,7 +64,7 @@ let is_finished (toplevel : Toplevel_binding.t) =
 let has_failed (toplevel : Toplevel_binding.t) =
   match toplevel.state with
   | Done { component; _ } -> Component.failed component
-  | Unchecked | In_progress _ -> false
+  | Unchecked | In_progress _ -> None
 ;;
 
 (* Relates [ty], the type of the toplevel [use] is of, to [use]'s type by
@@ -74,15 +74,22 @@ let has_failed (toplevel : Toplevel_binding.t) =
 let relate_use t (program : Program_env.t) (use : Quoted_use.t) ~ty =
   Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
     match Unify.sub_ty t ~lower:ty ~upper:use.ty with
-    | Ok () -> true
+    | Ok () -> None
     | Error error ->
-      Quoted_use.fail use;
-      if Quoted_use.template_failed use
-         || List.exists use.via ~f:(fun via ->
-           has_failed (Program_env.toplevel program via.toplevel))
-      then Component.fail use.reporter.component
-      else Program_env.report_use program use error;
-      false)
+      let reported =
+        match
+          Option.first_some
+            (Quoted_use.template_failed use)
+            (List.find_map use.via ~f:(fun via ->
+               has_failed (Program_env.toplevel program via.toplevel)))
+        with
+        | Some reported ->
+          Component.fail use.reporter.component reported;
+          reported
+        | None -> Program_env.report_use program use error
+      in
+      Quoted_use.fail use reported;
+      Some reported)
 ;;
 
 (* [awaiting] has uses of [toplevel], which is not finished: it is refined once
@@ -154,8 +161,9 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
   List.iter remaining ~f:(fun use ->
     if not (List.mem (awaited use).awaited_by awaiting ~equal:phys_equal)
     then raise_s [%message "refine: a use not awaited" (use : Quoted_use.t)]);
-  if not (List.is_empty finished)
-  then (
+  match finished with
+  | [] -> ()
+  | first :: _ ->
     let schemes =
       List.map awaiting.schemes ~f:snd @ List.map awaiting.locals ~f:snd
     in
@@ -168,9 +176,8 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
      with
      | Ok () -> ()
      | Error error ->
-       (match finished with
-        | use :: _ -> Program_env.report_use program use error
-        | [] -> ()));
+       ignore
+         (Program_env.report_use program first error : Error_sink.Reported.t));
     let added = ref [] in
     List.iter finished ~f:(fun use ->
       let ty =
@@ -182,12 +189,12 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
           ~rank:Scc_frame.toplevel_rank
           ~on_use:(fun added_use -> added := added_use :: !added)
       in
-      ignore (relate_use t program use ~ty : bool));
+      ignore (relate_use t program use ~ty : Error_sink.Reported.t option));
     let uses = remaining @ List.rev !added in
     let report_errors errors =
-      match finished with
-      | use :: _ -> List.iter errors ~f:(Program_env.report_use program use)
-      | [] -> ()
+      List.iter errors ~f:(fun error ->
+        ignore
+          (Program_env.report_use program first error : Error_sink.Reported.t))
     in
     List.iter awaiting.schemes ~f:(fun (name, ty) ->
       let member = Program_env.toplevel program name in
@@ -200,7 +207,9 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
       Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
         List.iter
           (Scheme.generalize_watchers t ~rank:0 [ use.ty ])
-          ~f:(Program_env.report_use program use)));
+          ~f:(fun error ->
+            ignore
+              (Program_env.report_use program use error : Error_sink.Reported.t))));
     Scheme.generalize
       t
       ~rank:0
@@ -211,7 +220,7 @@ let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
         default_mode_args t ty ~name));
     List.iter schemes ~f:(Type_env.ensure_types program.type_env);
     awaiting.uses <- uses;
-    List.iter uses ~f:(fun use -> await awaiting (awaited use)))
+    List.iter uses ~f:(fun use -> await awaiting (awaited use))
 ;;
 
 let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
@@ -228,7 +237,7 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
               let awaited = Program_env.toplevel program added.awaited.name in
               Toplevel_binding.add_pending_use awaited added)
           in
-          ignore (relate_use t program use ~ty : bool);
+          ignore (relate_use t program use ~ty : Error_sink.Reported.t option);
           Type_env.ensure_types program.type_env use.ty)))
 ;;
 
@@ -388,11 +397,13 @@ let finish_scc
   let own, others = List.partition_tf (List.rev quoting) ~f:is_member in
   let own_instances, own = List.partition_tf own ~f:Quoted_use.in_instance in
   List.iter own_instances ~f:pend;
-  let recursive_uses_unified =
-    List.fold own ~init:true ~f:(fun unified (use : Quoted_use.t) ->
+  let recursive_uses_failed =
+    List.fold own ~init:None ~f:(fun failed (use : Quoted_use.t) ->
       let quoted = Program_env.toplevel program use.awaited.name in
       match quoted.state with
-      | In_progress { ty; _ } -> relate_use t program use ~ty && unified
+      | In_progress { ty; _ } ->
+        let use_failed = relate_use t program use ~ty in
+        Option.first_some failed use_failed
       | Unchecked | Done _ ->
         raise_s
           [%message
@@ -400,26 +411,29 @@ let finish_scc
               (quoted : Toplevel_binding.t)])
   in
   let failed =
-    Component.failed component
-    || (not recursive_uses_unified)
-    || Init_check.check_initialization_cycles
-         ~in_instance:
-           (List.exists members ~f:(fun (member : Toplevel_binding.t) ->
-              Module_scope.in_instance member.module_))
-         program
-         (List.filter_map members ~f:(fun member ->
-            match member.state with
-            | In_progress { ty; args; body = Some body; partials; _ } ->
-              Some
-                { Typed.Toplevel.ident = member.ident
-                ; kind = kind member ~args
-                ; scheme = ty
-                ; body
-                ; partials
-                ; export = None
-                ; viewpoint = Module_scope.path member.module_
-                }
-            | In_progress { body = None; _ } | Unchecked | Done _ -> None))
+    match
+      Option.first_some (Component.failed component) recursive_uses_failed
+    with
+    | Some _ as failed -> failed
+    | None ->
+      Init_check.check_initialization_cycles
+        ~in_instance:
+          (List.exists members ~f:(fun (member : Toplevel_binding.t) ->
+             Module_scope.in_instance member.module_))
+        program
+        (List.filter_map members ~f:(fun member ->
+           match member.state with
+           | In_progress { ty; args; body = Some body; partials; _ } ->
+             Some
+               { Typed.Toplevel.ident = member.ident
+               ; kind = kind member ~args
+               ; scheme = ty
+               ; body
+               ; partials
+               ; export = None
+               ; viewpoint = Module_scope.path member.module_
+               }
+           | In_progress { body = None; _ } | Unchecked | Done _ -> None))
   in
   let runtime_only = runtime_only program members in
   let init_mode (member : Toplevel_binding.t) =
@@ -509,16 +523,19 @@ let finish_scc
                 error)))));
   List.iter others ~f:(fun (use : Quoted_use.t) ->
     Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
-      List.iter (settle_joins use.ty) ~f:(Program_env.report_use program use)));
+      List.iter (settle_joins use.ty) ~f:(fun error ->
+        ignore
+          (Program_env.report_use program use error : Error_sink.Reported.t))));
   List.iter reopened ~f:(fun (local : Local_uses.Generalized.t) ->
     let template = Nonempty_list.hd local.templates in
     Type_env.with_viewpoint
       program.type_env
       template.reporter.module_
       (fun () ->
-         List.iter
-           (settle_joins local.scheme)
-           ~f:(Program_env.report_use program template)));
+         List.iter (settle_joins local.scheme) ~f:(fun error ->
+           ignore
+             (Program_env.report_use program template error
+              : Error_sink.Reported.t))));
   (* The layouts of what its types reach but it doesn't generalize are decided
      where they are bound. *)
   let except =
@@ -598,7 +615,7 @@ let finish_scc
       List.iter reopened_tys ~f:(Unify.lower_ty ~rank:0);
       None)
   in
-  if failed then Component.fail component;
+  Option.iter failed ~f:(Component.fail component);
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
@@ -618,7 +635,13 @@ let finish_scc
           } ->
         Program_env.add_info program member.ident ~ty ~level:0;
         let export =
-          check_export_signature program member ~args ~export_c_ints ~ty ~failed
+          check_export_signature
+            program
+            member
+            ~args
+            ~export_c_ints
+            ~ty
+            ~failed:(Option.is_some failed)
         in
         let typed =
           { Typed.Toplevel.ident = member.ident

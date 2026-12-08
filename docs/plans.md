@@ -1279,3 +1279,24 @@ The checked-in `stdlib/core/*.stagi` interface files are currently overly
 complicated (heavy with verbose mode and curry annotations) and should be
 revisited in the future to simplify both the files themselves and signature
 ergonomics.
+
+### Error_sink: remaining gaps
+
+`Error_sink.Reported.t` witnesses now back `Already_reported`, failed
+components, failed splices, failed declarations and quoted uses. What is
+still trusted rather than checked:
+
+- `Error_sink.Reported.Assume` reasons (`Seal_check`, `Seal_match`,
+  `Cut_instance`, `Signature_check`, `Splice_error`, ...): each names a
+  check elsewhere that reports. `Splice_error` is the weakest: a splice's
+  failure is recorded for instances (`Splice_agreement.record_failure`)
+  before its error is reported a few frames up, so if that report were
+  dropped (abandoned component) instances would skip it silently. Redesign:
+  report at the failure site, with the wrappers (`Module_scope.within`,
+  `Generated.wrap_error`) applied there.
+- Module lookups return `Typecheck_error.t` both for "absent" and real
+  errors, and many callers match `Error _ -> None` as "absent". A lookup
+  result type separating the two would let those sites be audited by type.
+- Elaboration callbacks (`~report : Typecheck_error.t -> unit` in
+  `Module_scope`) don't return witnesses; drops there go through
+  `Error_sink.explained_by`, which is grep-able but not enforced.

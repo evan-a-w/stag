@@ -170,8 +170,12 @@ let reporter t =
   }
 ;;
 
-let report ?once t (error : Typecheck_error.t) =
-  Program_env.report_by t.program (reporter t) ?once error
+let report_reported ?once t (error : Typecheck_error.t) =
+  Program_env.report_by_reported t.program (reporter t) ?once error
+;;
+
+let report ?once t error =
+  ignore (report_reported ?once t error : Error_sink.Reported.t)
 ;;
 
 let warning t name (warning : Typecheck_error.t) =

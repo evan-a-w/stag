@@ -13,8 +13,8 @@ type t =
   ; loc : Loc.t
   ; via : Via.t list
   ; reporter : Reporter.t
-  ; failed : bool ref
-  ; templates : bool ref list
+  ; failed : Error_sink.Reported.t option ref
+  ; templates : Error_sink.Reported.t option ref list
   }
 
 let sexp_of_t { awaited; loc; _ } =
@@ -22,7 +22,7 @@ let sexp_of_t { awaited; loc; _ } =
 ;;
 
 let create ~awaited ~ty ~loc ~reporter =
-  { awaited; ty; loc; via = []; reporter; failed = ref false; templates = [] }
+  { awaited; ty; loc; via = []; reporter; failed = ref None; templates = [] }
 ;;
 
 let in_instance t = not (List.is_empty t.via)
@@ -33,7 +33,7 @@ let instance t ~toplevel ~ty ~loc ~via ~reporter =
   ; loc
   ; reporter
   ; via = via @ ({ Via.toplevel; loc = t.loc } :: t.via)
-  ; failed = ref false
+  ; failed = ref None
   }
 ;;
 
@@ -42,13 +42,13 @@ let local_instance t ~ty ~loc ~reporter =
     ty
   ; loc
   ; reporter
-  ; failed = ref false
+  ; failed = ref None
   ; templates = t.failed :: t.templates
   }
 ;;
 
-let fail t = t.failed := true
-let template_failed t = List.exists t.templates ~f:( ! )
+let fail t reported = t.failed := Some reported
+let template_failed t = List.find_map t.templates ~f:( ! )
 
 let error t error =
   let error = Typecheck_error.unification_error ~loc:t.loc error in

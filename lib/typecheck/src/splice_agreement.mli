@@ -46,6 +46,7 @@ val record_failure
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
+  -> Error_sink.Reported.t
   -> unit
 
 (** Whether the splice of [code] at [loc] has already been checked in the
@@ -55,7 +56,7 @@ val body_status
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
-  -> [ `Expanded | `Failed | `Unchecked ]
+  -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]
 
 (** The splices expanded in an instance, with the instance, whose body's
     expansion was never recorded. *)

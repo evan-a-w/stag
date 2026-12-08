@@ -3,13 +3,23 @@ open! Import
 module Report = struct
   type t =
     { error : Typecheck_error.t
+    ; explained : bool
+    (** Not shown: [Already_reported], or reported by another check. *)
     ; component : Component.t option
     (** Of the code it is in, if its checking may be abandoned. *)
     ; once : Once_key.t option
     (** Only the first error reported with this key is shown. *)
     ; fallback : bool (** Shown only if no other error of [component] is. *)
-    ; seq : int (** [reported] once it was. *)
+    ; seq : int (** [Error_sink.count] once it was. *)
     ; declaration : bool (** Kept by [isolated]. *)
+    }
+end
+
+module Muted = struct
+  type t =
+    { error : Typecheck_error.t
+    ; explained : bool
+    ; seq : int (** [Error_sink.count] once it was. *)
     }
 end
 
@@ -22,14 +32,11 @@ type t =
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
-  ; mutable reports : Report.t list
+  ; reports : Report.t Error_sink.t
   ; mutable warnings : Report.t list
-  ; mutable reported : int
   ; mutable syntax_errors : bool
   ; mutable muted : bool
-  ; mutable muted_errors : (int * Typecheck_error.t) list
-      (* Of instances' code, by [muted_count] once muted. *)
-  ; mutable muted_count : int
+  ; muted_errors : Muted.t Error_sink.t (* Of instances' code. *)
   ; splice_starts : int Stack.t
   ; compile_time_viewpoints : Module_scope.t Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
@@ -61,40 +68,33 @@ let add_scc t ((_, allocations) as entry) =
 ;;
 
 let rec report_as ~declaration ?component ?once ?(fallback = false) t error =
-  let error =
+  let explained =
     match
       error.Typecheck_error.kind, Typecheck_error.hidden_by_signature error
     with
     | Alias_unresolvable module_, _ ->
       (* The alias's check reports why. *)
       use_seals t (Seal_check.Module module_);
-      error
-    | _, None -> error
+      true
+    | _, None -> Typecheck_error.is_already_reported error
     | _, Some (module_, erroneous) ->
       use_seals t (Seal_check.Module module_);
       (* The seal's check reports why its declaration failed. *)
-      if erroneous
-      then { error with Typecheck_error.kind = Already_reported }
-      else error
+      erroneous || Typecheck_error.is_already_reported error
   in
   if t.muted
   then (
-    if not (Typecheck_error.is_already_reported error)
-    then (
-      t.muted_count <- t.muted_count + 1;
-      t.muted_errors <- (t.muted_count, error) :: t.muted_errors))
+    let seq = Error_sink.count t.muted_errors + 1 in
+    Error_sink.report t.muted_errors { Muted.error; explained; seq })
   else (
-    t.reported <- t.reported + 1;
-    t.reports
-    <- { Report.error
-       ; component
-       ; once
-       ; fallback
-       ; seq = t.reported
-       ; declaration
-       }
-       :: t.reports;
-    Imports.record_error t.imports ~seq:t.reported)
+    let seq = Error_sink.count t.reports + 1 in
+    let reported =
+      Error_sink.report
+        t.reports
+        { Report.error; explained; component; once; fallback; seq; declaration }
+    in
+    Imports.record_error t.imports ~seq;
+    reported)
 
 and use_seals t check =
   Deferred_seals.use t.deferred_seals (Seal_check.with_enclosing check);
@@ -104,12 +104,19 @@ and use_seals t check =
     t.imports
     check
     ~report:(fun { error; component; once; fallback } ->
-      report_as ~declaration:false ?component ?once ~fallback t error)
+      ignore
+        (report_as ~declaration:false ?component ?once ~fallback t error
+         : Error_sink.Reported.t))
     ~add_scc:(add_scc t)
 ;;
 
-let report ?component ?once ?fallback t error =
+let report_reported ?component ?once ?fallback t error =
   report_as ~declaration:false ?component ?once ?fallback t error
+;;
+
+let report ?component ?once ?fallback t error =
+  ignore
+    (report_reported ?component ?once ?fallback t error : Error_sink.Reported.t)
 ;;
 
 module Mark = struct
@@ -119,51 +126,70 @@ module Mark = struct
     }
 end
 
-let mark t = { Mark.reported = t.reported; muted = t.muted_count }
+let mark t =
+  { Mark.reported = Error_sink.count t.reports
+  ; muted = Error_sink.count t.muted_errors
+  }
+;;
+
+let reported_since t ~(since : Mark.t) =
+  Error_sink.reported_since t.reports ~since:since.reported
+;;
 
 let retract t ~(since : Mark.t) ~f =
-  let recent, older =
-    List.split_while t.reports ~f:(fun { Report.seq; _ } ->
-      seq > since.reported)
-  in
-  t.reports
-  <- List.filter recent ~f:(fun { Report.error; _ } -> not (f error)) @ older;
-  t.muted_errors
-  <- List.filter t.muted_errors ~f:(fun (seq, error) ->
-       seq <= since.muted || not (f error))
+  Error_sink.filter_inplace t.reports ~f:(fun { Report.seq; error; _ } ->
+    seq <= since.reported || not (f error));
+  Error_sink.filter_inplace t.muted_errors ~f:(fun { Muted.seq; error; _ } ->
+    seq <= since.muted || not (f error))
 ;;
 
 let report_imported t ({ error; component; once; fallback } : Imports.Report.t) =
   report ?component ?once ~fallback t error
 ;;
 
-let report_by ?fallback t (reporter : Reporter.t) ?once error =
+let report_by_reported ?fallback t (reporter : Reporter.t) ?once error =
   let component = reporter.component in
   if Typecheck_error.is_already_reported error
-  then report ?fallback t error ~component
-  else report ?fallback t ?once ~component (Reporter.wrap_error reporter error)
+  then report_reported ?fallback t error ~component
+  else
+    report_reported
+      ?fallback
+      t
+      ?once
+      ~component
+      (Reporter.wrap_error reporter error)
+;;
+
+let report_by ?fallback t reporter ?once error =
+  ignore
+    (report_by_reported ?fallback t reporter ?once error
+     : Error_sink.Reported.t)
 ;;
 
 let report_use t (use : Quoted_use.t) error =
   let error = Quoted_use.error use error in
-  report_by
-    ~fallback:use.reporter.expansion
-    t
-    use.reporter
-    ~once:
-      (Quoted_use
-         { loc = use.loc
-         ; error =
-             Once_key.Error_key.of_error
-               (Reporter.wrap_error use.reporter error)
-         })
-    error;
-  Component.fail use.reporter.component
+  let reported =
+    report_by_reported
+      ~fallback:use.reporter.expansion
+      t
+      use.reporter
+      ~once:
+        (Quoted_use
+           { loc = use.loc
+           ; error =
+               Once_key.Error_key.of_error
+                 (Reporter.wrap_error use.reporter error)
+           })
+      error
+  in
+  Component.fail use.reporter.component reported;
+  reported
 ;;
 
 let warn t (reporter : Reporter.t) ?once warning =
   t.warnings
   <- { Report.error = Reporter.wrap_error reporter warning
+     ; explained = false
      ; component = Some reporter.component
      ; once
      ; fallback = false
@@ -179,19 +205,19 @@ let shown reports =
     |> List.filter ~f:(fun { Report.component; _ } ->
       not (Option.exists component ~f:Component.is_abandoned))
   in
-  let explained =
-    List.filter_map reports ~f:(fun { Report.error; component; fallback; _ } ->
-      if fallback || Typecheck_error.is_already_reported error
-      then None
-      else component)
+  let shown_components =
+    List.filter_map
+      reports
+      ~f:(fun { Report.explained; component; fallback; _ } ->
+        if fallback || explained then None else component)
   in
   let shown = Once_key.Hash_set.create () in
   reports
-  |> List.filter ~f:(fun { Report.error; component; once; fallback; _ } ->
-    (not (Typecheck_error.is_already_reported error))
+  |> List.filter ~f:(fun { Report.explained; component; once; fallback; _ } ->
+    (not explained)
     && ((not fallback)
         || Option.for_all component ~f:(fun component ->
-          not (List.exists explained ~f:(Component.same component))))
+          not (List.exists shown_components ~f:(Component.same component))))
     && Option.for_all once ~f:(fun key ->
       Hash_set.strict_add shown key |> Hash_set.Ok_or_duplicate.is_ok))
   |> List.map ~f:(fun (report : Report.t) ->
@@ -218,15 +244,32 @@ let errors_of reports =
   List.map (shown reports) ~f:(fun { Report.error; _ } -> error)
 ;;
 
-let errors t = errors_of t.reports
+let errors t = errors_of (Error_sink.to_list t.reports)
+
+let muted_errors t =
+  List.rev_filter_map
+    (Error_sink.to_list t.muted_errors)
+    ~f:(fun { Muted.error; explained; seq = _ } ->
+      Option.some_if (not explained) error)
+;;
 
 let imported_uses t ~drop =
   let reports = Int.Table.create () in
   List.iter
-    t.reports
-    ~f:(fun { Report.error; component; once; fallback; seq; declaration = _ } ->
+    (Error_sink.to_list t.reports)
+    ~f:
+      (fun
+        { Report.error
+        ; explained
+        ; component
+        ; once
+        ; fallback
+        ; seq
+        ; declaration = _
+        }
+      ->
       if not
-           (Typecheck_error.is_already_reported error
+           (explained
             || Option.exists component ~f:Component.is_abandoned
             || drop error)
       then
@@ -242,10 +285,9 @@ let merge_infos infos added =
 ;;
 
 let isolated t ~f =
-  let reports = t.reports
-  and warnings = t.warnings
+  let warnings = t.warnings
   and ident_info = t.ident_info
-  and since = t.reported
+  and since = Error_sink.count t.reports
   and added = Queue.length t.added
   and reported = Imports.reported t.imports in
   Exn.protect
@@ -253,16 +295,14 @@ let isolated t ~f =
       let result = f () in
       ( result
       , errors_of
-          (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
-      ))
+          (List.take_while (Error_sink.to_list t.reports) ~f:(fun report ->
+             report.seq > since)) ))
     ~finally:(fun () ->
       (* A declaration's error is reported once, by whatever first checks it
          ([Type_env.check]), which caches its failure: so it is kept. *)
-      t.reports
-      <- List.filter
-           (List.take_while t.reports ~f:(fun { Report.seq; _ } -> seq > since))
-           ~f:(fun { Report.declaration; _ } -> declaration)
-         @ reports;
+      Error_sink.filter_inplace
+        t.reports
+        ~f:(fun { Report.seq; declaration; _ } -> seq <= since || declaration);
       t.warnings <- warnings;
       t.ident_info <- ident_info;
       Imports.restore_reported t.imports reported;
@@ -368,7 +408,9 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
         (match !reflection_failed, Runtime_error.of_error runtime_error with
          | Some reflection_error, _ -> Error reflection_error
          | None, Some { kind = Reached_error; loc = _ } ->
-           Error Typecheck_error.already_reported
+           Error
+             (Typecheck_error.already_reported
+                (Error_sink.Reported.assume Reached_error))
          | ( None
            , ( Some
                  { kind = Message _ | Raised _ | Exited _ | Abstract_type _
@@ -409,13 +451,11 @@ let create
       ; exports = String.Table.create ()
       ; externals = String.Table.create ()
       ; unfinished = Stack.create ()
-      ; reports = []
+      ; reports = Error_sink.create ()
       ; warnings = []
-      ; reported = 0
       ; syntax_errors = false
       ; muted = false
-      ; muted_errors = []
-      ; muted_count = 0
+      ; muted_errors = Error_sink.create ()
       ; splice_starts = Stack.create ()
       ; compile_time_viewpoints = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
@@ -518,17 +558,22 @@ let with_muted t muted ~f =
 ;;
 
 let report_unmuted ?once t error =
-  with_muted t false ~f:(fun () -> report ?once t error)
+  with_muted t false ~f:(fun () -> report_reported ?once t error)
 ;;
 
 let record_splice t ~viewpoint ~loc ~code expansion =
   Option.iter
     (Splice_agreement.record t.splice_agreement ~viewpoint ~loc ~code expansion)
-    ~f:(report_unmuted t)
+    ~f:(fun error -> ignore (report_unmuted t error : Error_sink.Reported.t))
 ;;
 
-let record_splice_failure t ~viewpoint ~loc ~code =
-  Splice_agreement.record_failure t.splice_agreement ~viewpoint ~loc ~code
+let record_splice_failure t ~viewpoint ~loc ~code reported =
+  Splice_agreement.record_failure
+    t.splice_agreement
+    ~viewpoint
+    ~loc
+    ~code
+    reported
 ;;
 
 let splice_body_status t ~viewpoint ~loc ~code =

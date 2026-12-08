@@ -6,6 +6,11 @@ module Report : sig
   type t
 end
 
+(** An error of a functor instance's code, whose errors are muted. *)
+module Muted : sig
+  type t
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t String.Table.t
@@ -21,19 +26,13 @@ type t = private
       Code checked later can reach them, so once their component is finished,
       the variables not generalized are lowered to rank 0, so that later
       components don't generalize them. *)
-  ; mutable reports : Report.t list (** Latest first. *)
-  ; mutable warnings : Report.t list
-  (** Latest first. Not counted by [reported]. *)
-  ; mutable reported : int
-  (** How many errors were reported, [Already_reported] and forgotten ones
-      included. *)
+  ; reports : Report.t Error_sink.t
+  ; mutable warnings : Report.t list (** Latest first. *)
   ; mutable syntax_errors : bool
   (** Whether the program has code that did not parse, reported by the parser. *)
   ; mutable muted : bool
   (** Errors are not reported: of a functor instance's code. *)
-  ; mutable muted_errors : (int * Typecheck_error.t) list
-  (** The errors muted, latest first, each with [muted_count] once it was. *)
-  ; mutable muted_count : int (** How many errors were muted. *)
+  ; muted_errors : Muted.t Error_sink.t
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)
@@ -79,6 +78,15 @@ val create
 val mark_syntax_errors : t -> unit
 val allocation_id : t -> Typed.Allocation.Id.t
 
+(** Reports [error], or, from an instance, mutes it. *)
+val report_reported
+  :  ?component:Component.t
+  -> ?once:Once_key.t
+  -> ?fallback:bool
+  -> t
+  -> Typecheck_error.t
+  -> Error_sink.Reported.t
+
 val report
   :  ?component:Component.t
   -> ?once:Once_key.t
@@ -92,11 +100,11 @@ val report
     units ([Imports.use_seals]), or, with the prelude checked with the program,
     has them run ([Deferred_seals]). Reporting an error a seal hides with
     ([Hidden_by_signature]) uses it, and one its signature declares erroneously
-    is reported as [Already_reported]. *)
+    is not shown. *)
 val use_seals : t -> Seal_check.t -> unit
 
 (** An error of a declaration, which reports it only once. *)
-val report_declaration : t -> Typecheck_error.t -> unit
+val report_declaration : t -> Typecheck_error.t -> Error_sink.Reported.t
 
 (** When some errors were reported or muted, to [retract] those since. *)
 module Mark : sig
@@ -105,11 +113,22 @@ end
 
 val mark : t -> Mark.t
 
+(** That an error was reported since [since], not muted. *)
+val reported_since : t -> since:Mark.t -> Error_sink.Reported.t option
+
 (** Drops the errors [f] holds of among those reported or muted since [since]:
     consequences of an error reported instead. *)
 val retract : t -> since:Mark.t -> f:(Typecheck_error.t -> bool) -> unit
 
 (** A [fallback] error is shown only if no other of the component is. *)
+val report_by_reported
+  :  ?fallback:bool
+  -> t
+  -> Reporter.t
+  -> ?once:Once_key.t
+  -> Typecheck_error.t
+  -> Error_sink.Reported.t
+
 val report_by
   :  ?fallback:bool
   -> t
@@ -122,13 +141,21 @@ val report_by
     however many instances of the quoting code have it, and in an expansion,
     only as a fallback (see [Reporter.expansion]). The code using it did not
     check. *)
-val report_use : t -> Quoted_use.t -> Unification_error.t -> unit
+val report_use
+  :  t
+  -> Quoted_use.t
+  -> Unification_error.t
+  -> Error_sink.Reported.t
 
 val errors : t -> Typecheck_error.t list
 
+(** Those [muted], in order, but those not shown. *)
+val muted_errors : t -> Typecheck_error.t list
+
 (** Runs [f], then forgets the errors and warnings it reported but those
     [report_declaration]'s, returning the errors, and the infos it added to
-    [ident_info]. *)
+    [ident_info]. The witnesses of the errors it forgets are of those it
+    returns, which the caller reports or decides on. *)
 val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by
@@ -199,7 +226,11 @@ val imported_uses : t -> drop:(Typecheck_error.t -> bool) -> Imports.Uses.t
 val with_muted : t -> bool -> f:(unit -> 'a) -> 'a
 
 (** [report], even from an instance, whose errors are muted. *)
-val report_unmuted : ?once:Once_key.t -> t -> Typecheck_error.t -> unit
+val report_unmuted
+  :  ?once:Once_key.t
+  -> t
+  -> Typecheck_error.t
+  -> Error_sink.Reported.t
 
 (** [Splice_agreement.record], reporting its error even from an instance. *)
 val record_splice
@@ -216,6 +247,7 @@ val record_splice_failure
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
+  -> Error_sink.Reported.t
   -> unit
 
 (** [Splice_agreement.body_status]. *)
@@ -224,4 +256,4 @@ val splice_body_status
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
-  -> [ `Expanded | `Failed | `Unchecked ]
+  -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]

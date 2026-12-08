@@ -62,7 +62,8 @@ type t =
   (** Of each unit using another that uses it, the first unit of their group,
       checked as one. *)
   ; externals : (string * Loc.t) Queue.t
-  ; errors : Typecheck_error.t Queue.t
+  ; errors : Typecheck_error.t Error_sink.t
+  (** Of declaring its names: reported by the check of the whole prelude. *)
   ; shared : Checked_unit.t String.Table.t
   ; deps : Checked_unit.t Queue.t String.Table.t
   (** Of the units being checked, those added so far. *)
@@ -134,7 +135,7 @@ let create toplevels ~const_toplevels ~interpreter =
   let items = String.Table.create () in
   let index = String.Table.create () in
   let externals = Queue.create () in
-  let errors = Queue.create () in
+  let errors = Error_sink.create () in
   let declare module_ (toplevel : Syntax.Toplevel.t) ~generated_by:_ =
     let unit = unit_of_declaration module_ toplevel in
     if not (Hashtbl.mem index unit)
@@ -154,7 +155,7 @@ let create toplevels ~const_toplevels ~interpreter =
       ~types:[]
       ~declare
       ~force:no_splices
-      ~report:(Queue.enqueue errors)
+      ~report:(Error_sink.report errors)
       ~shared:true
       ()
   in
@@ -390,7 +391,10 @@ let prepare t (env : Program_env.t) ~session ?own ~made ~check () =
   let units = Imports.units env.imports in
   let added = Queue.create () in
   (match own with
-   | None -> Queue.iter t.errors ~f:(Program_env.report env)
+   | None ->
+     List.iter
+       (List.rev (Error_sink.to_list t.errors))
+       ~f:(Program_env.report env)
    | Some own ->
      List.iter (members t own) ~f:(Hash_set.add units);
      Hashtbl.set t.deps ~key:own ~data:added;

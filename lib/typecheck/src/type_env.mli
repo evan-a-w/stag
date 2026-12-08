@@ -24,7 +24,7 @@ val create
   :  ?record_references:bool
   -> ?first_layout_id:int
   -> Fresh.t
-  -> report:(Typecheck_error.t -> unit)
+  -> report:(Typecheck_error.t -> Error_sink.Reported.t)
   -> evaluate_splice:
        (Module_scope.t
         -> Syntax.Expr.t

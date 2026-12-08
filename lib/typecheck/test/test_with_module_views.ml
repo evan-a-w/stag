@@ -7,7 +7,8 @@ let%expect_test "With_module preserves target.views on Resolved targets" =
       ~types:[]
       ~declare:(fun _ _ ~generated_by:_ -> ())
       ~force:(fun _ -> Ok [])
-      ~report:ignore
+      ~report:
+        (Stag_typecheck.Error_sink.report (Stag_typecheck.Error_sink.create ()))
       ()
   in
   let loc = Loc.none in

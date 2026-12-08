@@ -41,8 +41,14 @@ let code_checked t (scope : Scope.t) =
       | Ok () -> ()
       | Error error ->
         (* Each instance is wrong as its template is. *)
-        Nonempty_list.iter templates ~f:Quoted_use.fail;
-        Program_env.report_use scope.program (Nonempty_list.hd templates) error)
+        let reported =
+          Program_env.report_use
+            scope.program
+            (Nonempty_list.hd templates)
+            error
+        in
+        Nonempty_list.iter templates ~f:(fun use ->
+          Quoted_use.fail use reported))
 ;;
 
 let quoted_use t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
