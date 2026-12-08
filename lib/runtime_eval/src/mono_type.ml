@@ -193,59 +193,11 @@ let side_of (ty : Type.ty) (side : Typed.Allocation.Side.t)
 ;;
 
 let expand_alias_once (resolver : Runtime_types.Resolver.t) ~fresh_id name args =
-  match Runtime_types.Resolver.find resolver name with
-  | Some ({ params; kind = Alias body; _ } : Signature.Type_decl.t)
-    when List.length params = List.length args ->
-    let ty_bindings = ref Int.Map.empty in
-    let row_bindings = ref Int.Map.empty in
-    List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-      match param, arg with
-      | ATy param_ty, ATy arg_ty ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings := Map.set !ty_bindings ~key:id ~data:arg_ty
-         | _ -> ())
-      | ATy param_ty, ARow arg_row ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings
-           := Map.set
-                !ty_bindings
-                ~key:id
-                ~data:(Type.TRecord { id = fresh_id (); row = arg_row })
-         | _ -> ())
-      | ARow param_row, ARow arg_row ->
-        (match Type.canonical_row param_row with
-         | RVar { id; _ } ->
-           row_bindings := Map.set !row_bindings ~key:id ~data:arg_row
-         | _ -> ())
-      | _, AMode _ | AMode _, _ | ARow _, ATy _ -> ());
-    let ty_map = !ty_bindings in
-    let row_map = !row_bindings in
-    if Map.is_empty ty_map && Map.is_empty row_map
-    then Some body
-    else
-      Some
-        (Type.map_ty
-           { keeps =
-               (fun var ->
-                 (not (Map.mem ty_map var.id)) && not (Map.mem row_map var.id))
-           ; ty =
-               (fun var ->
-                 match Map.find ty_map var.id with
-                 | Some ty -> ty
-                 | None -> TVar var)
-           ; row =
-               (fun var ->
-                 match Map.find row_map var.id with
-                 | Some row -> row
-                 | None -> RVar var)
-           ; presence = (fun var -> PVar var)
-           ; mode = Fn.id
-           ; id = fresh_id
-           }
-           body)
-  | Some _ | None -> None
+  Alias_expansion.expand_once
+    ~find:(Runtime_types.Resolver.find resolver)
+    ~fresh_id
+    name
+    args
 ;;
 
 let expand_aliases (resolver : Runtime_types.Resolver.t) ~fresh_id ty =

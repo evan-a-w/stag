@@ -1120,8 +1120,14 @@ with it.
      value may be). `bounds` reads a node's bounds assuming the pins.
      Runtime_eval's `Mono_type.Subst` and Treewalk's `Type_subst` each carry
      one, so both engines resolve modes by one rule, and
-     `Captures.is_polymorphic` gets the same instance from both (Treewalk
-     makes no copies, so its instances always observe every axis).
+     `Captures.is_polymorphic` gets the same instance from both. Both read
+     open locality at the lower bound at the same boundaries: toplevels,
+     splices and run copies (`Mode_instance.empty_global`,
+     `Type_subst.empty_global`). Treewalk makes no copies, but fixes the
+     same axes as Runtime_eval's copies: all four only in instances of
+     definitions that observe modes (below), else locality. Both expand
+     aliases with `Alias_expansion` (type, row and mode parameters, a fixed
+     mode argument as the checker elaborates it).
    - Resolution of a mode variable at an instance, per axis: its point if
      its bounds (assuming the pins) meet; otherwise, for a generic variable
      (one of a polymorphic capture's own scheme), left as it is, to be
@@ -1141,7 +1147,11 @@ with it.
      atoms: those whose body, or anything it statically specialises (the
      locals and toplevels it refers to, transitively, and the captures of
      persistent polymorphic entries), has a quote or a `Stag.Code.run`
-     (`Lower.observes_modes`, memoised per definition). This is exact, not a
+     (`Observes_modes`, memoised per definition; both engines search the
+     same definitions: toplevels, then polymorphic locals, which are the
+     generalized `let`s in scope and the polymorphic entries captured into
+     code; a local generic function's instance no longer inherits its
+     caller's answer in Runtime_eval). This is exact, not a
      heuristic: a copy's modes are read only by its layout (locality, keyed
      in every copy as before) and by the captures of the quotes it builds and
      the run checks it makes, directly or through the copies it specialises,
@@ -1169,16 +1179,38 @@ with it.
    - Treewalk now runs the checked run copy, at the run's level, as
      Runtime_eval does (it ran the original one level too high, so a
      `Stag.Code.run` inside run code was checked one level too high: masked
-     while modes were off). Gap: Treewalk keeps every run copy's binders
-     (their infos are read while the copy runs, after `with_run_copy`
-     returns), so ident info grows per run; Runtime_eval keeps them only for
-     copies that build code. Redesign with per-copy tables owned by the code
-     value (the stage-1 review's memory item).
-   - Gap: alias expansion substitutes only type and row parameters, not mode
-     parameters (`Type.Mapper.mode` maps variables to variables), so a mode
-     argument fixed in an alias use is lost when matching through an
-     expansion. Both sides are compared unexpanded when they name the same
-     alias, which covers the cases seen so far.
+     while modes were off).
+   - What a run copy adds is owned by the copy. Treewalk: each tree's
+     binders have their infos, generic lets, closure captures and observes
+     memo in a `Scope.t` (the root's for the program, a child's per run
+     copy), held by the envs, closures and code values made from it, so a
+     run's tables die with what it made. Runtime_eval: the infos of a run
+     copy (and of the code it runs) are held only while it runs
+     (`Lower.holding_infos`); a quote lowered meanwhile takes those of its
+     body into its `Compiled.Expr.Quote` (`held_infos`), and the code values
+     it builds carry them (`Runtime_objects.Code.infos`). The checker's
+     per-variable layout caches drop the run check's variables after it
+     (`Type_env.forgetting_new_variables`). The engines' growth per run is
+     tested (`test_code_run.ml`, "running code adds nothing to the engines'
+     tables per run").
+   - Gap: Runtime_eval's compiled functions of run code are never freed
+     (`Lower.fns`, `fn_memo`: one per run of a copy that has functions, on
+     main too). They keep the run check's typed tree and its mode graph:
+     live heap per run, measured with 250 vs 50 runs: Runtime_eval
+     `.< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >.` about
+     17 KB (main 13 KB), `.< let id x = x in ... >.` about 18 KB (main
+     19 KB). Freeing them needs the runtime's GC to say which closures of
+     them survive (functions are named by id in run-time memory), or a
+     per-run function table released when none does.
+   - Gap: the run check links the mode graph of the code value's original
+     tree (shared with each copy: `Code_instantiate` copies binders, not
+     types) and some prelude nodes to each run's nodes (edges from points,
+     dormant constraints on undecided layouts), which keeps part of each
+     run's graph alive: Treewalk about 12 KB per run on the `id` case (main
+     16 KB), 4–5 KB on the building case (main 7 KB). Fix: give the copy its
+     own mode variables (snapshots at the same bounds) so the check never
+     reaches the original's.
+
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
    row, capture table with types) in one format the C runtime, the JIT and

@@ -79,42 +79,7 @@ module Int_pair = struct
 end
 
 let expand_alias_once aliases ~fresh_id name args =
-  match Hashtbl.find aliases name with
-  | Some ({ params; kind = Alias body; _ } : Signature.Type_decl.t)
-    when List.length params = List.length args ->
-    let ty_bindings = ref Int.Map.empty in
-    let row_bindings = ref Int.Map.empty in
-    List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-      match param, arg with
-      | ATy param_ty, ATy arg_ty ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings := Map.set !ty_bindings ~key:id ~data:arg_ty
-         | _ -> ())
-      | ATy param_ty, ARow arg_row ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings
-           := Map.set
-                !ty_bindings
-                ~key:id
-                ~data:(Type.TRecord { id = fresh_id (); row = arg_row })
-         | _ -> ())
-      | ARow param_row, ARow arg_row ->
-        (match Type.canonical_row param_row with
-         | RVar { id; _ } ->
-           row_bindings := Map.set !row_bindings ~key:id ~data:arg_row
-         | _ -> ())
-      | _, AMode _ | AMode _, _ | ARow _, ATy _ -> ());
-    let subst =
-      { ty_map = !ty_bindings
-      ; row_map = !row_bindings
-      ; pres_map = Int.Map.empty
-      ; modes = Mode_instance.empty
-      }
-    in
-    Some (apply subst ~fresh_id body)
-  | Some _ | None -> None
+  Alias_expansion.expand_once ~find:(Hashtbl.find aliases) ~fresh_id name args
 ;;
 
 let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance =

@@ -43,3 +43,4 @@ module Signature = Stag_types.Signature
 module Value_name = Stag_types.Value_name
 module Mode_instance = Stag_eval.Mode_instance
 module Observes_modes = Stag_eval.Observes_modes
+module Alias_expansion = Stag_eval.Alias_expansion

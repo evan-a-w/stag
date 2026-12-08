@@ -321,12 +321,10 @@ let observes_modes t ~scope ident ~body =
     ident
     ~body
     ~context:()
-    ~definition:(fun ident () ->
-      match Hashtbl.find t.toplevel_bodies ident with
-      | Some body -> Some (body, ())
-      | None ->
-        Scope.generic_let scope ident
-        |> Option.map ~f:(fun ({ body; _ } : Scope.Generic_let.t) -> body, ()))
+    ~toplevel:(Hashtbl.find t.toplevel_bodies)
+    ~local:(fun ident () ->
+      Scope.generic_let scope ident
+      |> Option.map ~f:(fun ({ body; _ } : Scope.Generic_let.t) -> body, ()))
 ;;
 
 (* Copying code whose binders' infos are in [from] into a tree whose are in

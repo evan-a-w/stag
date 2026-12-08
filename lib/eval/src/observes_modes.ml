@@ -23,7 +23,12 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes ~memo ident ~body ~context ~definition =
+let observes ~memo ident ~body ~context ~toplevel ~local =
+  let definition ident context =
+    match toplevel ident with
+    | Some body -> Some (body, context)
+    | None -> local ident context
+  in
   let find ident = Hashtbl.find (memo ident) ident in
   let set ident observes = Hashtbl.set (memo ident) ~key:ident ~data:observes in
   match find ident with
@@ -53,4 +58,5 @@ let observes ~memo ident ~body ~context ~definition =
     observes
 ;;
 
+let forget = Hashtbl.remove
 let length = Hashtbl.length

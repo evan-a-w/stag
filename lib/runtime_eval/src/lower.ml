@@ -200,7 +200,8 @@ let holding_infos t ~f =
         if Hash_set.mem t.held ident
         then (
           Hash_set.remove t.held ident;
-          Hashtbl.remove t.ident_info ident)))
+          Hashtbl.remove t.ident_info ident;
+          Observes_modes.forget t.observes ident)))
 ;;
 
 let add_persistent t ~ident ~entry =
@@ -1185,20 +1186,24 @@ let is_generalized scheme =
   |> Result.is_error
 ;;
 
-(* Whether the definition [ident], of [body] (with the compile-time [captures]
-   it refers to), builds code or runs it, itself or through the toplevels and
-   compile-time polymorphic locals it refers to, transitively: whether anything
+(* Whether the definition [ident], of [body] (in [env], with the compile-time
+   [captures] it refers to), builds code or runs it, itself or through the
+   toplevels and polymorphic locals it refers to, transitively: whether anything
    of its instances reads their modes on other axes than locality. *)
-let observes_modes t ident ~body ~captures =
+let observes_modes t ident ~body ~env ~captures =
   Observes_modes.observes
     ~memo:(fun _ -> t.observes)
     ident
     ~body
     ~context:captures
-    ~definition:(fun ident captures ->
-      match Hashtbl.find t.toplevels ident with
-      | Some (top : Typed.Toplevel.t) -> Some (top.body, [])
-      | None ->
+    ~toplevel:(fun ident ->
+      Hashtbl.find t.toplevels ident
+      |> Option.map ~f:(fun (top : Typed.Toplevel.t) -> top.body))
+    ~local:(fun ident captures ->
+      match (Map.find env ident : Binding.t option) with
+      | Some (Generic_fn { body; _ } | Generic_value { body; _ }) ->
+        Some (body, captures)
+      | _ ->
         (match
            List.Assoc.find captures ident ~equal:Typed.Ident.equal
            |> Option.first_some (Hashtbl.find t.persistent ident)
@@ -1216,7 +1221,14 @@ let rec specialize_toplevel_fn
   ~instance_ty
   =
   let owner = toplevel_owner top in
-  let observed = observes_modes t top.ident ~body:top.body ~captures:[] in
+  let observed =
+    observes_modes
+      t
+      top.ident
+      ~body:top.body
+      ~env:Typed.Ident.Map.empty
+      ~captures:[]
+  in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -1309,7 +1321,14 @@ and specialize_toplevel_global
     | Function _ -> false
   in
   let instance_ty = if is_canonical_single then None else instance_ty in
-  let observed = observes_modes t top.ident ~body:top.body ~captures:[] in
+  let observed =
+    observes_modes
+      t
+      top.ident
+      ~body:top.body
+      ~env:Typed.Ident.Map.empty
+      ~captures:[]
+  in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -1495,7 +1514,7 @@ and specialize_generic_fn
       ~owner
       ~owner_sides:(owner_sides t)
       ~caller:ctx.subst
-      ~observed:(Mono_type.Subst.observed ctx.subst)
+      ~observed:(observes_modes t ident ~body ~env ~captures:[])
       ~parent:ctx.subst
       ~scheme
       ~instance:instance_ty
@@ -1758,7 +1777,8 @@ and specialize_persistent_poly_fn
       ~owner:None
       ~owner_sides:(owner_sides t)
       ~caller:ctx.subst
-      ~observed:(observes_modes t memo_ident ~body ~captures)
+      ~observed:
+        (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
       ~parent:parent_subst
       ~scheme
       ~instance:exact_instance
@@ -1859,7 +1879,8 @@ and specialize_persistent_poly_value
       ~owner:None
       ~owner_sides:(owner_sides t)
       ~caller:ctx.subst
-      ~observed:(observes_modes t memo_ident ~body ~captures)
+      ~observed:
+        (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
       ~parent:parent_subst
       ~scheme
       ~instance:exact_instance
@@ -2366,7 +2387,7 @@ and lower_var
              ~owner:gv.owner
              ~owner_sides:(owner_sides t)
              ~caller:ctx.subst
-             ~observed:(Mono_type.Subst.observed ctx.subst)
+             ~observed:(observes_modes t ident ~body:gv.body ~env ~captures:[])
              ~parent:ctx.subst
              ~scheme:gv.scheme
              ~instance:expr.ty
