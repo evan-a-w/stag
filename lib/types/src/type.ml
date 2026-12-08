@@ -493,6 +493,8 @@ module Records = struct
     | By_entries of ty Link_pairs.t
 end
 
+let never_generic (_ : Id.t) (_ : Id.t) = false
+
 module Comparison = struct
   type t =
     { tys : ty Link_pairs.t
@@ -505,7 +507,7 @@ module Comparison = struct
 
   let create
     ?(same_var = Arrow_modes.same_var)
-    ?(generic = fun _ _ -> false)
+    ?(generic = never_generic)
     ?decide
     ?(by_entries = false)
     ()
@@ -521,16 +523,19 @@ module Comparison = struct
   ;;
 end
 
-let same_var_ids
-  (comparison : Comparison.t)
-  (var1 : (_, _) var)
-  (var2 : (_, _) var)
-  =
+let same_var_ids ~generic (var1 : (_, _) var) (var2 : (_, _) var) =
   var1.id = var2.id
   ||
   match var1.state, var2.state with
-  | Generic, Generic -> comparison.generic var1.id var2.id
+  | Generic, Generic -> generic var1.id var2.id
   | (Unbound _ | Generic | Link _), _ -> false
+;;
+
+let same_presence_vars ~generic p1 p2 =
+  match canonical_presence p1, canonical_presence p2 with
+  | Present, Present | Absent, Absent -> true
+  | PVar var1, PVar var2 -> same_var_ids ~generic var1 var2
+  | (Present | Absent | PVar _), _ -> false
 ;;
 
 (* The entries of a record's or variant's row that count, each label's first, by
@@ -576,7 +581,8 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
   | Some same -> same
   | None ->
     (match left, right with
-     | TVar var1, TVar var2 -> same_var_ids comparison var1 var2
+     | TVar var1, TVar var2 ->
+       same_var_ids ~generic:comparison.generic var1 var2
      | TCon (name1, args1), TCon (name2, args2) ->
        String.equal name1 name2 && List.equal (same_arg comparison) args1 args2
      | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
@@ -627,9 +633,12 @@ and same_row' (comparison : Comparison.t) row1 row2 =
   | By_node -> same_row_nodes comparison row1 row2
 
 and same_row_nodes (comparison : Comparison.t) row1 row2 =
+  phys_equal row1 row2
+  || Link_pairs.row comparison.rows row1 row2
+  ||
   match canonical_row row1, canonical_row row2 with
   | REmpty, REmpty -> true
-  | RVar var1, RVar var2 -> same_var_ids comparison var1 var2
+  | RVar var1, RVar var2 -> same_var_ids ~generic:comparison.generic var1 var2
   | ( RExtend (name1, p1, a1, m1, ty1, rest1)
     , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
     String.equal name1 name2
@@ -641,10 +650,7 @@ and same_row_nodes (comparison : Comparison.t) row1 row2 =
   | (REmpty | RVar _ | RExtend _), _ -> false
 
 and same_presence' (comparison : Comparison.t) p1 p2 =
-  match canonical_presence p1, canonical_presence p2 with
-  | Present, Present | Absent, Absent -> true
-  | PVar var1, PVar var2 -> same_var_ids comparison var1 var2
-  | (Present | Absent | PVar _), _ -> false
+  same_presence_vars ~generic:comparison.generic p1 p2
 
 and same_arg (comparison : Comparison.t) arg1 arg2 =
   match arg1, arg2 with
@@ -663,7 +669,7 @@ let same_row ?same_var row1 row2 =
   same_row' (Comparison.create ?same_var ()) row1 row2
 ;;
 
-let same_presence p1 p2 = same_presence' (Comparison.create ()) p1 p2
+let same_presence p1 p2 = same_presence_vars ~generic:never_generic p1 p2
 
 let same_ty_structurally ?same_var ?generic ?decide ty1 ty2 =
   same_ty'

@@ -341,3 +341,178 @@ let%expect_test "row arg order" =
   views "<int>{x : int; y : int}" "<int>{y : int; x : int}";
   [%expect {| ok |}]
 ;;
+
+let%expect_test "layouts reached through other variables" =
+  mt
+    "val id : 'a -> 'b -> 'a with 'a : pointer_free"
+    "val id : 'a -> 'b -> 'a with 'b : pointer_free";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-72)) @
+     t.stag:3:2-72)
+    |}];
+  mt
+    "val id : 'a -> 'b -> 'a with 'b : pointer_free"
+    "val id : 'a -> 'b -> 'a with 'a : pointer_free";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-72)) @
+     t.stag:3:2-72)
+    |}];
+  mt "val id : 'a -> 'b -> 'a" "val id : 'a -> 'b -> 'a with 'b : pointer_free";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-72)) @
+     t.stag:3:2-49)
+    |}];
+  mt "val id : 'a -> 'b -> 'a with 'b : pointer_free" "val id : 'a -> 'b -> 'a";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-49)) @
+     t.stag:3:2-72)
+    |}];
+  mt
+    "val id : 'a -> 'b -> unit with 'a : pointer_free"
+    "val id : 'a -> 'b -> unit with 'b : pointer_free";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-74)) @
+     t.stag:3:2-74)
+    |}];
+  mt "val id : 'a -> 'a -> 'a with 'a : pointer_free" "val id : 'a -> 'a -> 'a";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-49)) @
+     t.stag:3:2-72)
+    |}]
+;;
+
+let%expect_test "a value against its signature, layouts reached through other \
+                 variables"
+  =
+  agree
+    {|
+module M : sig val id : 'a -> 'b -> 'a with 'a : pointer_free end = struct
+  let id (x : 'a) (y : 'b) = let a = [| y |] in let p = &a.[0] in x
+end
+|};
+  [%expect
+    {|
+    ((Signature_value_mismatch (name id)
+      (got
+       "'a @ 'm0 -> @('m1) 'b @ _ -> 'a @ 'm2 with 'b : pointer_free and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm1 and nonportable <= 'm2")
+      (expected "'a -> 'b -> 'a with 'a : pointer_free")
+      (defined_at t.stag:3:2-67))
+     @ t.stag:2:15-61)
+    |}];
+  agree
+    {|
+module M : sig val id : 'a -> 'b -> 'a end = struct
+  let id (x : 'a) (y : 'b) = let a = [| y |] in let p = &a.[0] in x
+end
+|};
+  [%expect
+    {|
+    ((Signature_value_mismatch (name id)
+      (got
+       "'a @ 'm0 -> @('m1) 'b @ _ -> 'a @ 'm2 with 'b : pointer_free and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm1 and nonportable <= 'm2")
+      (expected "'a -> 'b -> 'a") (defined_at t.stag:3:2-67))
+     @ t.stag:2:15-38)
+    |}]
+;;
+
+(* Both views match the module, so only the comparison of the views can reject:
+   [a] is abstract in [I] and [int] in [J], wherever it is in the argument. *)
+let abstract_in_one_view arg =
+  agree
+    (sprintf
+       {|
+module M : sig
+  module I : sig type a exception E of %s end
+  module J : sig type a = int exception E of %s end
+end = struct
+  module I = struct type a = int exception E of %s end
+  module J = I
+end
+|}
+       arg
+       arg
+       arg)
+;;
+
+let%expect_test "exception views differing only by an abstract type" =
+  abstract_in_one_view "a";
+  abstract_in_one_view "{`x : a}";
+  abstract_in_one_view "[`A of a | `B]";
+  abstract_in_one_view "list[{`x : a}]";
+  abstract_in_one_view "<a>{}";
+  abstract_in_one_view "<int>{x : a}";
+  abstract_in_one_view "array[a]";
+  [%expect
+    {|
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    |}]
+;;
+
+(* As above, with an abbreviation on one side so that the types are compared
+   elaborated rather than as written. *)
+let%expect_test "layouts reached through other variables, elaborated" =
+  let pre = "type l['a] = 'a" in
+  mt
+    ~pre
+    "val id : 'a -> 'b -> 'a with 'a : pointer_free"
+    "val id : l['a] -> 'b -> 'a with 'b : pointer_free";
+  mt
+    ~pre
+    "val id : 'a -> 'b -> 'a with 'b : pointer_free"
+    "val id : l['a] -> 'b -> 'a with 'a : pointer_free";
+  mt
+    ~pre
+    "val id : 'a -> 'b -> unit with 'a : pointer_free"
+    "val id : l['a] -> 'b -> unit with 'b : pointer_free";
+  mt
+    ~pre
+    "val id : 'a -> 'b -> unit with 'b : pointer_free"
+    "val id : l['a] -> 'b -> unit with 'a : pointer_free";
+  mt
+    ~pre
+    "val id : 'a -> 'b -> unit with 'b : pointer_free"
+    "val id : l['a] -> 'b -> unit with 'b : pointer_free";
+  mt
+    ~pre
+    "val f : {..'r} -> unit with ..'r : pointer_free"
+    "val f : l[{..'s}] -> unit with ..'s : pointer_free";
+  [%expect
+    {|
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-75)) @
+     t.stag:3:2-72)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-75)) @
+     t.stag:3:2-72)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-77)) @
+     t.stag:3:2-74)
+    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-77)) @
+     t.stag:3:2-74)
+    ok
+    ok
+    |}]
+;;
