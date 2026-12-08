@@ -2197,7 +2197,7 @@ static void test_quote_build_and_erase(void) {
     qbuf_u8(&outer, STAG_SUBS_IMPLICIT);
     qbuf_u32(&outer, 2U);
     qbuf_str(&outer, "a"); qbuf_u8(&outer, 1U); qbuf_ident(&outer, 10ULL, "a", 1);
-    qbuf_str(&outer, "g"); qbuf_u8(&outer, 0U); qbuf_u8(&outer, 0U); qbuf_u32(&outer, 7U);
+    qbuf_str(&outer, "g"); qbuf_u8(&outer, 0U); qbuf_u32(&outer, 7U);
 
     void *splices[] = { roots[0] };
     roots[1] = stag_rt_quote_build(rt, outer.data, outer.len, static_ptrs, splices, 1U, 0);

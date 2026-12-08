@@ -66,6 +66,18 @@ module With_module_key = struct
   include functor Hashable.Make_plain
 end
 
+(* A signature's item [mty] declaring the functor [name] of [module_]. *)
+module Sig_functor_key = struct
+  type t =
+    { module_ : Module_path.t
+    ; name : string
+    ; mty : Module_type.t
+    }
+  [@@deriving sexp_of, compare]
+
+  include functor Comparable.Make_plain
+end
+
 (* The k-th entry of a module is at [At [k]], the j-th an include at [At p]
    generates at [At (p @ [j])]. Lists compare lexicographically, a prefix first,
    so an include is before what it generates. *)
@@ -237,7 +249,8 @@ and program =
   ; applications : application Queue.t (* Not yet checked. *)
   ; with_module_checks : with_module_check Queue.t (* Not yet checked. *)
   ; with_module_checked : With_module_key.Hash_set.t (* Already queued. *)
-  ; sig_functors : (module_ * Module_type.Item.t list) String.Table.t
+  ; mutable sig_functors :
+      (module_ * Module_type.Item.t list) Sig_functor_key.Map.t
       (* By [sig_functor]'s key: the functor, and its result's items. *)
   ; unvisited : module_ Queue.t
       (* Hidden modules made since [iter_declarations] last visited them. *)
@@ -387,7 +400,7 @@ let create_layer (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; foreign = made
   ; import
   ; expanding = Canonical_name.Hash_set.create ()
-  ; sig_functors = String.Table.create ()
+  ; sig_functors = Sig_functor_key.Map.empty
   ; instances = Queue.create ()
   ; applications
   ; with_module_checks
@@ -490,7 +503,7 @@ let create_root
     ; applications = Queue.create ()
     ; with_module_checks = Queue.create ()
     ; with_module_checked = With_module_key.Hash_set.create ()
-    ; sig_functors = String.Table.create ()
+    ; sig_functors = Sig_functor_key.Map.empty
     ; unvisited = Queue.create ()
     ; top = None
     ; shared
@@ -7090,23 +7103,17 @@ let check_with_modules t ~f =
   !checked
 ;;
 
-let sig_functor_key t name mty =
-  Sexp.to_string
-    [%sexp
-      (t.module_.path : Module_path.t), (name : string), (mty : Module_type.t)]
-;;
-
 (* The functor that a signature's item [mty] (elaborated) declares as the member
    [name] of [t]'s module, when [self] is the module's path in the signature: a
    hidden module of [t]'s, made once, with the signature's parameters, and of
    stubs of its result, which it is sealed by. *)
 let sig_functor ~viewer t name mty ~self =
   let program = viewer_of viewer in
-  let key = sig_functor_key t name mty in
+  let key = { Sig_functor_key.module_ = t.module_.path; name; mty } in
   match
     Option.first_some
-      (Hashtbl.find program.sig_functors key)
-      (Hashtbl.find t.module_.program.sig_functors key)
+      (Map.find program.sig_functors key)
+      (Map.find t.module_.program.sig_functors key)
   with
   | Some found -> Some found
   | None ->
@@ -7203,7 +7210,8 @@ let sig_functor ~viewer t name mty ~self =
          | Path _ | With _ | Functor _ -> ());
        List.iter params ~f:(fun ((param : Name.t), _) ->
          populate_param (Hashtbl.find_exn functor_.modules (Name param.txt)));
-       Hashtbl.set program.sig_functors ~key ~data:(functor_, result);
+       program.sig_functors
+       <- Map.set program.sig_functors ~key ~data:(functor_, result);
        Queue.enqueue program.unvisited functor_;
        Some (functor_, result)
      | _ -> None)

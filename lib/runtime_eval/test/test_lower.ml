@@ -2299,7 +2299,10 @@ let%expect_test "Mono_type.Key handles equi-recursive cycles canonically" =
   [%expect
     {|
     ("cyclic keys"
-     (k1 (Mu (Record ((next (Con ptr ((Ty (Var 0))))) (v (Con int ()))))))
+     (k1
+      (Mu
+       (Record
+        (((Field next) (Con ptr ((Ty (Var 0))))) ((Field v) (Con int ()))))))
      (equal true) (same_hash true))
     |}]
 ;;

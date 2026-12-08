@@ -1,35 +1,5 @@
 open! Import
 
-(* [ty] with its resolved names blanked, and the names in order. *)
-let blanked ty =
-  let names = Queue.create () in
-  let visitor =
-    { (Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true) with
-      decl_path =
-        (fun () _ (path : Syntax.Decl_path.t Located.t) ->
-          match path.txt with
-          | Resolved decl ->
-            Queue.enqueue names (Canonical_name.path decl.Syntax.Decl_name.name);
-            { path with
-              txt = Resolved_module (Stag_types.Module_path.program [])
-            }
-          | Path _ | Root _ | Resolved_module _ -> path)
-    }
-  in
-  let ty = Traverse.type_expr visitor () ty in
-  ty, Queue.to_list names
-;;
-
-let same_type_expr a b ~same_name =
-  let a, a_names = blanked a in
-  let b, b_names = blanked b in
-  Syntax.Type_expr.equal a b
-  &&
-  match List.for_all2 a_names b_names ~f:same_name with
-  | Ok same -> same
-  | Unequal_lengths -> false
-;;
-
 let same_decl_ref (a : Decl_ref.t) (b : Decl_ref.t) ~same_name =
   Decl_ref.Kind.equal a.kind b.kind
   && same_name
@@ -156,7 +126,9 @@ let blanking_visitor ~record_name ~record_sealed_ty =
   }
 ;;
 
-let blanked_expr expr =
+(* [x] with its resolved names blanked, its sealed types, and its names, in
+   order. *)
+let blanked traverse x =
   let names = Queue.create () in
   let sealed_tys = Queue.create () in
   let visitor =
@@ -164,8 +136,19 @@ let blanked_expr expr =
       ~record_name:(Queue.enqueue names)
       ~record_sealed_ty:(Queue.enqueue sealed_tys)
   in
-  let expr = Traverse.Root.expr visitor () expr in
-  expr, Queue.to_list sealed_tys, Queue.to_list names
+  let x = traverse visitor () x in
+  x, Queue.to_list sealed_tys, Queue.to_list names
+;;
+
+let same_type_expr a b ~same_name =
+  let a, a_tys, a_names = blanked Traverse.type_expr a in
+  let b, b_tys, b_names = blanked Traverse.type_expr b in
+  Syntax.Type_expr.equal a b
+  && List.equal (Option.equal Ty_shape.equal) a_tys b_tys
+  &&
+  match List.for_all2 a_names b_names ~f:same_name with
+  | Ok same -> same
+  | Unequal_lengths -> false
 ;;
 
 let same_sealed_expr
@@ -199,8 +182,8 @@ let same_sealed_expr
   Option.equal Ty_shape.equal a_ty b_ty
   && names_match (Queue.to_list a_ty_names) (Queue.to_list b_ty_names)
   &&
-  let a_expr, a_tys, a_names = blanked_expr a.expr in
-  let b_expr, b_tys, b_names = blanked_expr b.expr in
+  let a_expr, a_tys, a_names = blanked Traverse.Root.expr a.expr in
+  let b_expr, b_tys, b_names = blanked Traverse.Root.expr b.expr in
   Syntax.Expr.equal a_expr b_expr
   && List.equal (Option.equal Ty_shape.equal) a_tys b_tys
   && names_match a_names b_names

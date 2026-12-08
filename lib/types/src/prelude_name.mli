@@ -150,3 +150,6 @@ module Unsafe : sig
     val t : Canonical_name.t
   end
 end
+
+(** Every name above. *)
+val all : Canonical_name.t list
