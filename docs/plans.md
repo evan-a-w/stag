@@ -1048,6 +1048,137 @@ compile-time functions and polymorphic values become scheme entries in
 the table, and code stored in data (`Persistent_lift`) carries its table
 with it.
 
+**Where things are rebuilt today** (code values across the backends):
+
+| Concern | Where |
+|---|---|
+| Capture collection | `Captures.of_entries` (stage 1) from Treewalk `build_step`'s entries; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
+| Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
+| Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
+| Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
+| Splicing (`instantiate`, `splice_code`) | `Stag_eval.Code_instantiate` for both interpreters (stage 1); `stag_quote.c`, and the toplevel splice's entry map in `typecheck.ml` |
+| Running | every engine checks the code where it runs (stage 1); Treewalk then runs the unchecked tree, Runtime_eval and the JIT the checked one |
+
+**Staged plan.**
+
+1. *One closed value in the interpreters (no wire change). Done.*
+   - `Stag_eval.Captures`: the capture table, made by one rule
+     (`Captures.of_entries`) from what the quote embeds, as each
+     interpreter holds it (`Captures.Entry.t`): a plain local is `Bound` at
+     its type; a polymorphic local is `Polymorphic` at its instance, and
+     the locals its definition refers to (`Captures.free_locals`, from the
+     typed tree, not run-time environments) are `Reached`, recursively.
+     Computed closures and code values are opaque: what they hold was laid
+     out when they were made and is never instantiated again. A local is
+     polymorphic when bound by a generalized `let` that allocations follow,
+     or whose type, within the instance it is in, is polymorphic in types or
+     in locality: one function, `Captures.is_polymorphic`, which Runtime_eval
+     also specialises by (`Mono_type.Subst.is_monomorphic`). The instance
+     differs: Runtime_eval's fixes the variables and pins the modes it has
+     specialised, Treewalk's none, so inside an instance that pins a mode
+     Treewalk can count a `let` polymorphic that Runtime_eval does not
+     (stage 2's mode schemes give Treewalk the instance too). `Run_code.t`
+     carries the table, and one function of it finds a capture at an
+     unknown type (the first by name), for both the toplevel splice and
+     `Stag.Code.run`.
+   - Treewalk and Runtime_eval share `instantiate`/`splice_code` and the
+     copy `Stag.Code.run` checks and runs (`Stag_eval.Code_instantiate`:
+     fresh binders, a level below, removed after unless kept), and the
+     evaluation budget.
+   - `Stag.Code.run` checks a copy at the type it runs at, anew on each run,
+     in every phase and both interpreters (as the JIT does), binding `Bound`
+     captures at their types and `Polymorphic` ones at their schemes
+     (`Captures.bindings`), so the checker needs nothing from the
+     interpreter about them. A checked copy can't be kept for later runs:
+     checking unifies it with the run's type, which quotes built while it
+     runs then embed. Runtime_eval runs the checked copy; Treewalk drops it
+     and runs the code itself, with the code's generic variables instantiated
+     at the run type (as it runs a polymorphic function), so code it builds
+     embeds values at the run's types. The run type keeps its weak variables
+     in both (Runtime_eval had defaulted them, so code running code that
+     embeds a value at an unknown type ran). Treewalk had run code embedding
+     a value at an unknown type at run time, which Runtime_eval and native
+     code reject.
+2. *Capture modes.* `check_run_code` checks with modes on, the captures at
+   their modes. **Blocked on a decision (below).**
+
+   Findings, re-running the experiment (modes on in `check_run_code`) on top
+   of stage 1, across `lib/driver/test`, `lib/runtime_eval/test`,
+   `lib/llvm/test` and `lib/treewalk`:
+   - The level-check failures earlier came from Treewalk running the
+     unchecked tree at a wrong level; stage 1 fixed them. None remain.
+   - Only C6 fails ("mode-polymorphic code run under JIT" in
+     `build_runtime_codegen.t`, and its `test_code_run.ml` twin), and only in
+     Runtime_eval and native code. Treewalk passes it.
+   - The cause is not re-inference from annotations (the earlier diagnosis,
+     on which "carry mode schemes in `Typed`" rested). Typed trees already
+     carry mode variables in their types: `Type.TArrow`'s `Arrow_modes`, and
+     `Ident_info` schemes, whose generic mode variables `Scheme.instantiate`
+     instantiates. The cause is that Runtime_eval monomorphises modulo
+     modes: `wrap` is lowered once for `wrap f_global` and `wrap f_local`,
+     and a capture's type is `Mono_type.Subst.instantiate` of the instance's
+     substitution, made once per instance. So `f_local`'s capture has
+     `f_global`'s arrow modes (`global`), and `g p` with a stack `p` is
+     rejected. Treewalk substitutes per call (`Type_subst`) and gets exact
+     modes. Native code takes its capture types from Runtime_eval's
+     lowering, so it fails the same way.
+   - Run code's allocation sites are not registered with the lowering
+     (`check_run_code` records no `Typed.Allocation`s), so all of it is heap
+     allocated: the run check's modes don't affect safety today, which
+     rests on the quote's own check of the same tree.
+
+   Options:
+   - (a) Capture types with their non-fixed modes generalised: each
+     `Arrow_modes.Side.Var` in a capture's type, and its binding mode,
+     becomes a generic mode variable that `check_run_code` instantiates
+     fresh. Every engine can build it (it needs no per-call mode
+     information), and it is as strong as the quote's own check, which
+     holds for every instance of the enclosing function's modes. But it
+     drops constraints between those modes, so the run check is weaker than
+     the quote's check where the instance did fix them, and it can never be
+     used to place run code's allocations on the stack.
+   - (b) Exact capture modes: Runtime_eval and native code know, per call,
+     the modes the enclosing function was instantiated at, by
+     monomorphising on modes too (more instances) or by passing mode
+     instances at run time. Needed only if run code is ever to get stack
+     allocation from the run check's inference.
+   - (c) Keep modes off in the run check (as now) and state that run code is
+     heap allocated and its mode safety comes from the quote's check,
+     dropping stage 2.
+
+   Independent of this, the "is polymorphic" rule can be exact without mode
+   schemes in `Typed`: Runtime_eval specialises a `generalized` let when
+   `Mono_type.Subst.is_monomorphic` fails (a generic type, row or presence
+   variable the instance does not fix, a locality its local-side pins leave
+   open, or allocations that follow it). Treewalk lacks those pins, as it
+   does not track which owner sides an instance made local; sharing the
+   rule means giving Treewalk's `Type_subst` the same local-side pins.
+3. *One wire format* (needs decisions first, below). Serialise the closed
+   value (tree with static resolutions and providers, viewpoint, context
+   row, capture table with types) in one format the C runtime, the JIT and
+   `Persistent_lift` read, replacing the JIT's re-lowering for capture types
+   and `stag_capture__%d` names; then polymorphic and compile-time-function
+   captures become scheme entries of the table under `-runtime-codegen`.
+4. *Context labels* as `Context_label.t` in `Type.row` (below).
+
+`Embedded_at_unknown_type` carries the capture's type as a printed string.
+Carrying the `Type.ty` instead prints it later, after later unification
+(eg. with `<error>`) has changed it, so it needs a snapshot of the type at
+report time first.
+
+Open decisions for stage 3:
+
+- Types in the wire format: serialise `Type.ty` (with type declarations by
+  canonical name, needing a decoder in the JIT session against the
+  program's environment), or keep indices into tables the compiled program
+  embeds (smaller, but the table must then be emitted for every type a
+  capture may be instantiated at, including those only known at run time,
+  as a polymorphic function's captures are).
+- Whether the C quote templates and the run-time AST (`Code_erase_run`,
+  read by `Ast_decode`) become one format, which changes `stag_quote.c`,
+  `stag_quote.h`, `Static_lift`, `Persistent_lift` and `Ast_decode`
+  together, and the `-runtime stag` runtime with them.
+
 Gaps the closed value removes, as of merging the modules and modes audits:
 
 - **Decoded toplevel references** (`Run_code.Decoded`, the JIT's tree) are

@@ -178,10 +178,10 @@ module Persistent_entry : sig
         }
   [@@deriving sexp_of]
 
-  val collect_embedded_types
-    :  fresh_id:(unit -> int)
-    -> t Typed.Ident.Map.t
-    -> (Typed.Ident.t * Type.ty) list
+  (** The captures of code embedding [persistent]: its [Value]s [Bound], its
+      polymorphic entries [Polymorphic] at their instances, and what those
+      capture [Reached]. *)
+  val captures : fresh_id:(unit -> int) -> t Typed.Ident.Map.t -> Captures.t
 end
 
 module Code : sig

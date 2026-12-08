@@ -9,6 +9,9 @@ module Value : sig
 
   val type_id : t Type_equal.Id.t
   val to_syntax : 'a Generated_syntax.t -> t -> loc:Loc.t -> 'a Or_error.t
+
+  (** What code embedding [persistent] embeds. *)
+  val captures : captured Typed.Ident.Map.t -> Captures.t
 end
 
 include Interpreter_intf.S with module Value := Value
@@ -22,3 +25,7 @@ val captures
   -> args:Typed.Ident.t list
   -> body:Typed.Expr.t
   -> Typed.Ident.Hash_set.t
+
+(** The number of entries of each table that grows as code is built and run, for
+    tests that what running code adds is freed after it. *)
+val table_sizes : t -> (string * int) list

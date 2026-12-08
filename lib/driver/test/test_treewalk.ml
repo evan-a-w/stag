@@ -412,8 +412,8 @@ let%expect_test "t" = [%expect {|first|}]; [%expect {|second|}]
       |}]
 ;;
 
-let%expect_test "collect_transitive_captures traverses Ptr and cyclic Ptr \
-                 without looping"
+let%expect_test "code embedding a pointer to a closure, or a cyclic one, \
+                 captures only the pointer"
   =
   let contents =
     {|
@@ -472,9 +472,11 @@ let build_cyclic =
       in
       let expr = { tl.body with desc = Let { let_ with in_ = quoted_var } } in
       (match Treewalk.eval_expr tw expr |> ok_exn with
-       | Code { embedded_types; _ } ->
+       | Code code ->
          let names =
-           List.map embedded_types ~f:(fun (id, _) -> id.name)
+           List.map
+             (Captures.to_list (Treewalk.Value.captures code.persistent))
+             ~f:(fun { ident; _ } -> ident.name)
            |> List.sort ~compare:String.compare
          in
          print_s [%message name (names : string list)]
@@ -483,10 +485,9 @@ let build_cyclic =
   in
   quote_local_let "build_ptr";
   quote_local_let "build_cyclic";
-  [%expect
-    {|
-    (build_ptr (names (n p)))
-    (build_cyclic (names (c k)))
+  [%expect {|
+    (build_ptr (names (p)))
+    (build_cyclic (names (c)))
     |}]
 ;;
 
@@ -610,11 +611,13 @@ let c = make_code { `a = 1 }
   in
   let record_id_of_code (value : Treewalk.Value.t) =
     match value with
-    | Code { embedded_types; _ } ->
-      List.find_map_exn embedded_types ~f:(fun (_, ty) ->
-        match Type.canonical_ty ty with
-        | TRecord { id; _ } -> Some (id, ty)
-        | _ -> None)
+    | Code code ->
+      List.find_map_exn
+        (Captures.to_list (Treewalk.Value.captures code.persistent))
+        ~f:(fun { ty; _ } ->
+          match Type.canonical_ty ty with
+          | TRecord { id; _ } -> Some (id, ty)
+          | _ -> None)
     | other -> raise_s [%message "Expected Code" (other : Treewalk.Value.t)]
   in
   let eval_on_fresh_treewalk ~first_id =

@@ -47,7 +47,7 @@ val splice
   -> viewpoint:Module_path.t
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> reflect:Reflector.t
-  -> (Typed.Expr.t * (Typed.Ident.t * Type.ty) list) Or_error.t
+  -> (Typed.Expr.t * Captures.t) Or_error.t
 
 val run
   :  t

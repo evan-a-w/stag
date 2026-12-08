@@ -2605,7 +2605,7 @@ and run_code
       | Poly_fn _ | Poly_value _ -> None)
   in
   let embedded_captures =
-    Runtime_objects.Persistent_entry.collect_embedded_types
+    Runtime_objects.Persistent_entry.captures
       ~fresh_id:(Lower.fresh_type_id t.lower)
       persistent
   in
@@ -2623,60 +2623,35 @@ and run_code
          ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
            ident, snap.ty)
   in
-  let run_level =
-    if Phase.is_compile_time t.phase
-    then Int.min (-1) (level - 1)
-    else level - 1
-  in
-  let delta = level - run_level in
-  let binders = Queue.create () in
   let%map unit =
-    Exn.protect
-      ~f:(fun () ->
-        let%bind expr =
-          Quote_eval.instantiate
-            ~stamps:t.stamps
-            ~budget:t.budget
-            ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
-            ~add_ident_info:(fun ~ident ~(info : Typed.Ident_info.t) ->
-              Queue.enqueue binders ident;
-              (* The code runs a level below the one it was built for, and at
-                 compile time always below level 0. *)
-              add_ident_info
-                t
-                ~ident
-                ~info:{ info with level = info.level - delta })
-            ~code_viewpoint:viewpoint
-            ~splice_viewpoint:viewpoint
-            expr
-            ~entry:(fun _ -> None)
-        in
-        let expr : Typed.Expr.t =
-          { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }
-          ; ty = expr.ty
-          ; loc = expr.loc
-          ; made = Typed.Expr.Made.none
-          }
-        in
+    Code_instantiate.with_run_copy
+      { stamps = t.stamps
+      ; budget = t.budget
+      ; find_ident_info = Hashtbl.find_exn t.ident_info
+      ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
+      }
+      expr
+      ~viewpoint
+      ~level
+      ~compile_time:(Phase.is_compile_time t.phase)
+      ~remove_ident_info:(fun ident ->
+        Hashtbl.remove t.ident_info ident;
+        Lower.remove_ident_info t.lower ident)
+      ~f:(fun copy ~run_level ->
         let%bind expr =
           check_code
-            { Run_code.expr = Typed expr
-            ; embedded =
-                Map.to_alist embedded
-                |> List.map ~f:(fun (ident, (_, capture_ty)) ->
-                  ident, capture_ty)
-            ; captured = embedded_captures
-            }
+            { Run_code.expr = Typed copy; captures = embedded_captures }
             ~ty:(Some result_ty)
             ~level:run_level
         in
+        let%map unit =
+          Lower.compile_expr t.lower ~level:run_level ~bindings expr
+        in
         (* Code built while it runs instantiates the binders of its quotes. *)
-        if has_quote expr then Queue.clear binders;
-        Lower.compile_expr t.lower ~level:run_level ~bindings expr)
-      ~finally:(fun () ->
-        Queue.iter binders ~f:(fun ident ->
-          Hashtbl.remove t.ident_info ident;
-          Lower.remove_ident_info t.lower ident))
+        ( unit
+        , if has_quote expr
+          then Code_instantiate.Binders.Keep
+          else Code_instantiate.Binders.Remove ))
   in
   let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame
@@ -2907,7 +2882,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 ; viewpoint = code_viewpoint
                 } ->
               let embedded_captures =
-                Runtime_objects.Persistent_entry.collect_embedded_types
+                Runtime_objects.Persistent_entry.captures
                   ~fresh_id:(Lower.fresh_type_id t.lower)
                   persistent
               in
@@ -2916,31 +2891,17 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 Lower.add_persistent t.lower ~ident ~entry:p_entry);
               Ok (code_expr, code_viewpoint, embedded_captures))
       in
-      let%map instantiated =
-        Quote_eval.instantiate
-          ~stamps:t.stamps
-          ~budget:t.budget
-          ~find_ident_info:(fun ident -> Hashtbl.find_exn t.ident_info ident)
-          ~add_ident_info:(fun ~ident ~info -> add_ident_info t ~ident ~info)
+      let%map expr =
+        Code_instantiate.toplevel_splice
+          { stamps = t.stamps
+          ; budget = t.budget
+          ; find_ident_info = Hashtbl.find_exn t.ident_info
+          ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
+          }
+          code_expr
           ~code_viewpoint
           ~splice_viewpoint:viewpoint
-          code_expr
           ~entry
-      in
-      let expr =
-        if Module_path.equal code_viewpoint viewpoint
-        then instantiated
-        else
-          { Typed.Expr.desc =
-              In_viewpoint
-                { viewpoint = code_viewpoint
-                ; sealed_ty = None
-                ; expr = instantiated
-                }
-          ; ty = instantiated.ty
-          ; loc = instantiated.loc
-          ; made = Typed.Expr.Made.none
-          }
       in
       expr, embedded_captures)
 ;;

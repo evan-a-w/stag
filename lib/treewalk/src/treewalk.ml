@@ -8,6 +8,13 @@ module Value = struct
 
   let type_id = Type_equal.Id.create ~name:"Treewalk.Value" sexp_of_t
 
+  let captures (persistent : captured Typed.Ident.Map.t) =
+    Captures.of_entries
+      (Map.to_alist persistent
+       |> List.map ~f:(fun (ident, ({ entry; value = _ } : captured)) ->
+         ident, entry))
+  ;;
+
   let to_syntax : type a. a Generated_syntax.t -> t -> loc:Loc.t -> a Or_error.t
     =
     fun syntax value ~loc ->
@@ -24,19 +31,16 @@ end
 module Embedded = struct
   type t =
     { renames : Typed.Ident.t Typed.Ident.Table.t
-    ; mutable values : Value.t Typed.Ident.Map.t
-    ; mutable types : (Typed.Ident.t * Type.ty) list
+    ; mutable values : Value.captured Typed.Ident.Map.t
     }
 
   let create () =
-    { renames = Typed.Ident.Table.create ()
-    ; values = Typed.Ident.Map.empty
-    ; types = []
-    }
+    { renames = Typed.Ident.Table.create (); values = Typed.Ident.Map.empty }
   ;;
 
-  let add t ~ident ~value = t.values <- Map.set t.values ~key:ident ~data:value
-  let add_type t ~ident ~ty = t.types <- (ident, ty) :: t.types
+  let add t ~ident ~captured =
+    t.values <- Map.set t.values ~key:ident ~data:captured
+  ;;
 end
 
 (* A place that a [Store] writes to: a pointer's cell, and the fields of the
@@ -101,17 +105,30 @@ module Phase = struct
   ;;
 end
 
+(* A generalized local [let] of the trees evaluated. *)
+type generic_let =
+  { args : Typed.Ident.t list
+  ; body : Typed.Expr.t
+  ; owns : Typed.Allocation.Id.t option
+  }
+
 type t =
   { toplevels : Toplevel_state.t Typed.Ident.Table.t
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
   ; type_decls : Signature.Type_decl.t String.Table.t
-  ; closure_captures : Typed.Ident.Hash_set.t Typed.Ident.Table.t
+  ; closure_captures :
+      (Typed.Expr.t * Typed.Ident.Hash_set.t) Typed.Ident.Table.t
+  (** By the closure's first parameter, for the body it was found for: code
+      values of one quote share its binders, but each embeds its own locals. *)
+  ; generic_lets : generic_let Typed.Ident.Table.t
+  ; followed_lets : Typed.Allocation.Id.Hash_set.t
+  (** The [let]s whose instances make some allocation differently. *)
   ; mutable env : Value.t Env.t
   ; stamps : Stamp_counter.t
   ; mutable fresh_type_id : unit -> Type.Id.t
-  ; mutable budget : Budget.t
+  ; budget : Budget.t
   ; mutable output : string -> unit
   ; mutable argv : string list
   ; mutable phase : Phase.t
@@ -166,6 +183,8 @@ let create ~stamps () =
   ; ident_info = Typed.Ident.Table.create ()
   ; type_decls = String.Table.create ()
   ; closure_captures = Typed.Ident.Table.create ()
+  ; generic_lets = Typed.Ident.Table.create ()
+  ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
   ; env = Env.create ()
   ; stamps
   ; fresh_type_id
@@ -189,7 +208,7 @@ let with_output t output ~f =
   Exn.protect ~f ~finally:(fun () -> t.output <- previous)
 ;;
 
-let set_limits t limits = t.budget <- Budget.create limits
+let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
@@ -200,7 +219,23 @@ let add_ident_info t ~ident ~info =
 
 let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
 
-let add_scc t (scc : Typed.Scc.t) ~allocations:_ =
+let rec index_generic_lets t (expr : Typed.Expr.t) =
+  (match expr.desc with
+   | Let { ident; args; body; generalized = true; _ } ->
+     Hashtbl.set
+       t.generic_lets
+       ~key:ident
+       ~data:{ args; body; owns = expr.made.owns }
+   | _ -> ());
+  Typed.Expr.iter_children expr ~f:(fun _ child -> index_generic_lets t child)
+;;
+
+let add_scc t (scc : Typed.Scc.t) ~allocations =
+  List.iter scc.members ~f:(fun { body; _ } -> index_generic_lets t body);
+  List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
+    Option.iter allocation.follows ~f:(fun { owner; _ } ->
+      Option.iter (List.last owner.lets) ~f:(fun let_ ->
+        Hash_set.add t.followed_lets let_.id)));
   List.iter scc.members ~f:(fun { ident; _ } ->
     match Hashtbl.find t.toplevels ident with
     | Some (Evaluating | Evaluated) ->
@@ -257,224 +292,42 @@ let fresh_like t (ident : Typed.Ident.t) ~info =
   fresh
 ;;
 
-(* A copy of [code] with fresh binders, so copies spliced into one program are
-   distinct, and the entries of its context resolved by [entry]. *)
-let instantiate t (code : Typed.Expr.t) ~code_viewpoint ~splice_viewpoint ~entry
-  =
-  let renames = Typed.Ident.Table.create () in
-  (* An or-pattern binds each of its idents on both sides. *)
-  let fresh ident =
-    Hashtbl.find_or_add renames ident ~default:(fun () ->
-      fresh_like t ident ~info:(Hashtbl.find_exn t.ident_info ident))
+(* [ident], a local in [env] the quote being built embeds, as [Captures] sees
+   it: a polymorphic local reaches the locals its definition refers to. *)
+let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
+  let ty =
+    Type_subst.apply
+      type_subst
+      ~fresh_id:t.fresh_type_id
+      (Hashtbl.find_exn t.ident_info ident).ty
   in
-  (* A persistent local the code does not bind is one embedded in it, bound
-     outside it to its value; any other is bound in the code. *)
-  let rename_binder ~persistent : Typed.Binder.t -> Typed.Binder.t = function
-    | Local ident ->
-      (match Hashtbl.find renames ident with
-       | Some ident -> Local ident
-       | None when persistent -> Local ident
-       | None ->
-         raise_s
-           [%message
-             "Treewalk.instantiate: a local the code does not bind"
-               (ident : Typed.Ident.t)])
-    | Toplevel _ as binder -> binder
-  in
-  let rename_annots =
-    List.map ~f:(fun (ident, annot) -> Hashtbl.find_exn renames ident, annot)
-  in
-  let rec pattern ({ desc; _ } as node : Typed.Pattern.t) =
-    let desc : Typed.Pattern.t Typed.Pattern.Desc.t =
-      match desc with
-      | (Any | Lit _) as desc -> desc
-      | Var ident -> Var (fresh ident)
-      | Tuple patterns -> Tuple (List.map patterns ~f:pattern)
-      | Array { items; open_ } ->
-        Array { items = List.map items ~f:pattern; open_ }
-      | Deref inner -> Deref (pattern inner)
-      | Error patterns -> Error (List.map patterns ~f:pattern)
-      | Or (left, right) -> Or (pattern left, pattern right)
-      | Construct (constructor, patterns) ->
-        Construct (constructor, List.map patterns ~f:pattern)
-      | Record fields ->
-        Record (List.map fields ~f:(fun (field, p) -> field, pattern p))
-      | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:pattern)
-      | Poly_record { fields; rest } ->
-        let fields = List.map fields ~f:(fun (label, p) -> label, pattern p) in
-        let rest : Typed.Pattern.Rest.t =
-          match rest with
-          | (Closed | Open) as rest -> rest
-          | Bind ident -> Bind (fresh ident)
-        in
-        Poly_record { fields; rest }
-    in
-    { node with desc }
-  in
-  let rec go ~depth (expr : Typed.Expr.t) =
-    Budget.step t.budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
-    [@nontail]
-  and go_step ~depth (expr : Typed.Expr.t) =
-    match expr.desc with
-    | Var (Free name, _) when depth = 0 ->
-      (match entry name with
-       | Some (var_ref, views) ->
-         let replaced = { expr with desc = Var (var_ref, views) } in
-         if Module_path.equal code_viewpoint splice_viewpoint
-         then Ok replaced
-         else
-           Ok
-             { expr with
-               desc =
-                 In_viewpoint
-                   { viewpoint = splice_viewpoint
-                   ; sealed_ty = None
-                   ; expr = replaced
-                   }
-             }
-       | None -> Ok expr)
-    | _ ->
-      let desc : Typed.Expr.t Typed.Expr.Desc.t =
-        match expr.desc with
-        | Assign (Free name, views, value) when depth = 0 ->
-          let var_ref, views =
-            Option.value (entry name) ~default:(Typed.Var_ref.Free name, views)
-          in
-          Assign (var_ref, views, value)
-        | Var (Bound binder, views) ->
-          Var (Bound (rename_binder ~persistent:false binder), views)
-        | Var (Persistent binder, views) ->
-          Var (Persistent (rename_binder ~persistent:true binder), views)
-        | Assign (Bound binder, views, value) ->
-          Assign (Bound (rename_binder ~persistent:false binder), views, value)
-        | Assign (Persistent binder, views, value) ->
-          Assign
-            (Persistent (rename_binder ~persistent:true binder), views, value)
-        | Let_mut let_ -> Let_mut { let_ with ident = fresh let_.ident }
-        | Let let_ ->
-          let ident = fresh let_.ident in
-          let args = List.map let_.args ~f:fresh in
-          Let { let_ with ident; args; annots = rename_annots let_.annots }
-        | Fun fun_ ->
-          let args = Nonempty_list.map fun_.args ~f:fresh in
-          Fun { fun_ with args; annots = rename_annots fun_.annots }
-        | Match { scrutinee; cases; exception_cases } ->
-          let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
-          Match
-            { scrutinee
-            ; cases = rename cases
-            ; exception_cases = rename exception_cases
-            }
-        | Splice { code; subs = Implicit providers } ->
-          Splice
-            { code
-            ; subs =
-                Implicit
-                  (Map.map
-                     providers
-                     ~f:
-                       (Typed.Provider.map_binder
-                          ~f:(rename_binder ~persistent:false)))
-            }
-        | desc -> desc
-      in
-      map_children ~depth { expr with desc } ~f:go
-  in
-  go ~depth:0 code
+  match Hashtbl.find t.generic_lets ident with
+  | Some { args; body; owns }
+    when Captures.is_polymorphic
+           ty
+           ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
+         && not (Set.mem visiting ident) ->
+    let visiting = Set.add visiting ident in
+    Polymorphic
+      { ty
+      ; reaches =
+          Captures.free_locals
+            ~bound:(Typed.Ident.Set.of_list (ident :: args))
+            ~in_scope:(Env.mem env)
+            body
+          |> List.map ~f:(fun reached ->
+            reached, capture_entry t ~env ~type_subst ~visiting reached)
+      }
+  | Some _ | None -> Plain ty
 ;;
 
-(* [code], spliced at [level] with [subs]. *)
-let splice_code
-  t
-  (code : Typed.Expr.t)
-  ~code_viewpoint
-  ~splice_viewpoint
-  ~sealed_ty
-  ~loc
-  ~(subs : Typed.Expr.t Typed.Expr.Subs.t)
-  ~level
-  =
-  let wrap instantiated =
-    if Module_path.equal code_viewpoint splice_viewpoint
-    then instantiated
-    else
-      { Typed.Expr.desc =
-          In_viewpoint
-            { viewpoint = code_viewpoint
-            ; sealed_ty = Some sealed_ty
-            ; expr = instantiated
-            }
-      ; ty = sealed_ty
-      ; loc
-      ; made = Typed.Expr.Made.none
-      }
-  in
-  match subs with
-  | Implicit providers ->
-    let%map code =
-      instantiate t code ~code_viewpoint ~splice_viewpoint ~entry:(fun name ->
-        Map.find providers name
-        |> Option.bind ~f:Typed.Provider.binder
-        |> Option.map ~f:(fun binder -> Typed.Var_ref.Bound binder, []))
-    in
-    wrap code
-  | Explicit subs ->
-    (* A variable is substituted as itself, so that the code assigns it if it is
-       mutable, and reads its value when it does. *)
-    let subs =
-      List.map subs ~f:(fun (name, (sub : Typed.Expr.t)) ->
-        match sub.desc with
-        | Var (((Bound _ | Persistent _ | By_symbol _) as var_ref), views) ->
-          name, First (var_ref, views)
-        | _ ->
-          ( name
-          , Second
-              ( fresh_like
-                  t
-                  (Typed.Ident.create ~name ~stamp:0)
-                  ~info:{ Typed.Ident_info.ty = sub.ty; level }
-              , sub ) ))
-    in
-    let entries =
-      String.Map.of_alist_reduce
-        (List.map subs ~f:(fun (name, sub) ->
-           ( name
-           , match sub with
-             | First entry -> entry
-             | Second ((ident : Typed.Ident.t), _) ->
-               Typed.Var_ref.Bound (Local ident), [] )))
-        ~f:(fun first _ -> first)
-    in
-    let%map code =
-      instantiate
-        t
-        code
-        ~code_viewpoint
-        ~splice_viewpoint
-        ~entry:(Map.find entries)
-    in
-    let code = wrap code in
-    let subs =
-      List.filter_map subs ~f:(fun (name, sub) ->
-        Either.Second.to_option sub
-        |> Option.map ~f:(fun (ident, sub) -> name, ident, sub))
-    in
-    List.fold_right subs ~init:code ~f:(fun (_, ident, sub) in_ ->
-      { Typed.Expr.desc =
-          Let
-            { ident
-            ; args = []
-            ; annots = []
-            ; result_annot = None
-            ; mode = None
-            ; generalized = false
-            ; body = sub
-            ; in_
-            }
-      ; ty = in_.ty
-      ; loc = in_.loc
-      ; made = Typed.Expr.Made.none
-      })
+let instantiate_ctx t : Code_instantiate.Ctx.t =
+  { stamps = t.stamps
+  ; budget = t.budget
+  ; find_ident_info = Hashtbl.find_exn t.ident_info
+  ; add_ident_info =
+      (fun ~ident ~info -> Hashtbl.set t.ident_info ~key:ident ~data:info)
+  }
 ;;
 
 let runtime_error ~loc message = exclave_
@@ -640,79 +493,14 @@ let poly_field fields label : Value.t Eval_result.t @ local = exclave_
 ;;
 
 let code_of_value (value : Value.t)
-  : (Typed.Expr.t
-    * Value.t Typed.Ident.Map.t
-    * (Typed.Ident.t * Type.ty) list
-    * Module_path.t)
+  : (Typed.Expr.t * Value.captured Typed.Ident.Map.t * Module_path.t)
       Eval_result.t @ local
   = exclave_
   match value with
-  | Code { expr; persistent; embedded_types; level = _; viewpoint } ->
-    Eval_result.return (expr, persistent, embedded_types, viewpoint)
+  | Code { expr; persistent; level = _; viewpoint; type_subst = _ } ->
+    Eval_result.return (expr, persistent, viewpoint)
   | _ ->
     Eval_result.error_s [%message "Spliced a non-code value" (value : Value.t)]
-;;
-
-let collect_transitive_captures t (embedded : Embedded.t) (value : Value.t) =
-  let seen_idents = Typed.Ident.Hash_set.create () in
-  let seen_ptrs = ref [] in
-  let seen_arrays = ref [] in
-  let rec walk_val (v : Value.t) =
-    match v with
-    | Function { env; type_subst; _ } ->
-      Env.iter env ~f:(fun ~ident ~value ->
-        if (not (Hashtbl.mem t.toplevels ident))
-           && not (Hash_set.mem seen_idents ident)
-        then (
-          Hash_set.add seen_idents ident;
-          (match Hashtbl.find t.ident_info ident with
-           | Some info ->
-             let ty =
-               Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty
-             in
-             Embedded.add_type embedded ~ident ~ty
-           | None -> ());
-          walk_val value))
-    | Tuple vs
-    | Construct (_, vs)
-    | Prim { applied = vs; _ }
-    | External { applied = vs; _ }
-    | Intrinsic { applied = vs; _ } -> List.iter vs ~f:walk_val
-    | Box v | Poly_variant (_, v) -> walk_val v
-    | Record (_, arr) -> Array.iter arr ~f:walk_val
-    | Poly_record m -> Map.iter m ~f:walk_val
-    | Array buf ->
-      if not (List.exists !seen_arrays ~f:(phys_equal buf))
-      then (
-        seen_arrays := buf :: !seen_arrays;
-        for i = 0 to buf.length - 1 do
-          walk_val buf.data.(i)
-        done)
-    | Ptr { cell; path } ->
-      if not
-           (List.exists !seen_ptrs ~f:(fun (c, p) ->
-              Value.same_cell c cell && Value.Field_path.equal p path))
-      then (
-        seen_ptrs := (cell, path) :: !seen_ptrs;
-        match Value.load ~cell ~path with
-        | Ok target -> walk_val target
-        | Error _ -> ())
-    | Code { persistent; embedded_types; _ } ->
-      List.iter embedded_types ~f:(fun (ident, ty) ->
-        Embedded.add_type embedded ~ident ~ty);
-      Map.iter persistent ~f:walk_val
-    | Int _
-    | Bool _
-    | String _
-    | Char _
-    | Unit
-    | Raw_ptr _
-    | Offset _
-    | Type _
-    | Ref _
-    | Sealed_expr _ -> ()
-  in
-  walk_val value
 ;;
 
 (* Toplevels are evaluated on first use, so compile time evaluation only runs
@@ -952,7 +740,7 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
   | In_viewpoint { viewpoint; sealed_ty = _; expr } ->
     t.viewpoint <- Some viewpoint;
     exclave_ Eval { env; level; type_subst; expr }
-  | Let { ident; args; body; in_; _ } ->
+  | Let { ident; args; body; in_; generalized = _; _ } ->
     (match bind_let t ~env ~level ~type_subst ~ident ~args ~body with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = () } ->
@@ -1106,7 +894,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
          (Value.Code
             { expr
             ; persistent = embedded.values
-            ; embedded_types = List.rev embedded.types
+            ; type_subst
             ; level = level + 1
             ; viewpoint
             })
@@ -1369,14 +1157,47 @@ and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
   : Value.t Eval_result.t @ local
   = exclave_
   let captures =
-    Hashtbl.find_or_add t.closure_captures ident ~default:(fun () ->
-      captures t ~ident ~args ~body)
+    match Hashtbl.find t.closure_captures ident with
+    | Some (found_for, captures) when phys_equal found_for body -> captures
+    | Some _ | None ->
+      let captures = captures t ~ident ~args ~body in
+      Hashtbl.set t.closure_captures ~key:ident ~data:(body, captures);
+      captures
   in
   match Env.of_captures env ~fallback:t.env ~captures with
   | Ok env ->
     Eval_result.return
       (Value.Function { args; body; env; level; type_subst; viewpoint })
   | Error error -> Eval_result.error error
+
+(* Checks [code] as [Stag.Code.run] runs it: a copy with fresh binders, checked
+   at [run_ty] where it runs, then dropped, as each run checks it anew. [code]
+   itself runs, with its generic variables instantiated as in [run_ty]. A
+   [run_ty] that is still a scheme is not checked against: the copy would keep
+   its variables after the check. *)
+and check_run t (code : Value.code) ~run_ty : unit Or_error.t =
+  match t.check_code with
+  | None -> Ok ()
+  | Some check_code ->
+    let captures = Value.captures code.persistent in
+    let ty =
+      Option.filter run_ty ~f:(fun ty -> not (Type.has_generic_variable ty))
+    in
+    Code_instantiate.with_run_copy
+      (instantiate_ctx t)
+      code.expr
+      ~viewpoint:code.viewpoint
+      ~level:code.level
+      ~compile_time:(Phase.is_compile_time t.phase)
+      ~remove_ident_info:(Hashtbl.remove t.ident_info)
+      ~f:(fun copy ~run_level ->
+        let%map (_ : Typed.Expr.t) =
+          check_code
+            { Run_code.expr = Typed copy; captures }
+            ~ty
+            ~level:run_level
+        in
+        (), Code_instantiate.Binders.Remove)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand (ty : Type.ty) =
@@ -1413,50 +1234,28 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
        Value (Function { args; body; env; level; type_subst; viewpoint }))
   | Intrinsic { intrinsic = Run; applied = []; viewpoint = _ } ->
     (match arg with
-     | Code { expr; persistent; embedded_types; level; viewpoint } ->
-       let checked =
-         match t.check_code with
-         | Some check_code when Phase.is_compile_time t.phase ->
-           let run_level = Int.min (-1) (level - 1) in
-           let%bind instantiated =
-             instantiate
-               t
-               expr
-               ~code_viewpoint:viewpoint
-               ~splice_viewpoint:viewpoint
-               ~entry:(fun _ -> None)
-           in
-           let wrapped : Typed.Expr.t =
-             { desc =
-                 In_viewpoint
-                   { viewpoint; sealed_ty = None; expr = instantiated }
-             ; ty = instantiated.ty
-             ; loc = instantiated.loc
-             ; made = Typed.Expr.Made.none
-             }
-           in
-           let embedded =
-             Map.to_alist persistent
-             |> List.map ~f:(fun (ident, _) ->
-               ident, (Hashtbl.find_exn t.ident_info ident).ty)
-           in
-           check_code
-             { Run_code.expr = Typed wrapped
-             ; embedded
-             ; captured = embedded_types
-             }
-             ~ty:None
-             ~level:run_level
-           |> Or_error.ignore_m
-         | Some _ | None -> Ok ()
-       in
-       (match checked with
+     | Code ({ expr; persistent; level; _ } as code) ->
+       let run_ty = code_inner_ty t ~type_subst arg_ty in
+       (match check_run t code ~run_ty with
         | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
         | Ok () ->
+          index_generic_lets t expr;
           let env = Env.create () in
-          Map.iteri persistent ~f:(fun ~key ~data ->
-            Env.set env ~ident:key ~value:data);
-          exclave_ Eval { env; level; type_subst = Type_subst.empty; expr })
+          Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
+            Env.set env ~ident:key ~value);
+          let type_subst =
+            match run_ty with
+            | None -> code.type_subst
+            | Some instance ->
+              Type_subst.match_scheme
+                ~aliases:t.type_decls
+                ~fresh_id:t.fresh_type_id
+                ~parent:code.type_subst
+                ~caller:Type_subst.empty
+                ~scheme:expr.ty
+                ~instance
+          in
+          exclave_ Eval { env; level; type_subst; expr })
      | _ ->
        raise_s
          [%message "Intrinsic applied to an ill-typed argument" (arg : Value.t)])
@@ -1694,10 +1493,7 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           (sprintf
              "%s is only supported in native compilation"
              (Intrinsic.public_name intrinsic))
-      | ( Erase
-        , [ Code
-              { expr; persistent = _; embedded_types = _; level = _; viewpoint }
-          ] ) ->
+      | Erase, [ Code { expr; viewpoint; _ } ] ->
         let sealed_ty = code_inner_ty t ~type_subst arg_ty in
         let caller_vp = Option.first_some intrinsic_vp t.viewpoint in
         (match
@@ -1794,22 +1590,32 @@ and build_step
         (match lookup t env ident ~loc:expr.loc with
          | Error { global = error } -> Error error
          | Ok { global = value } ->
-           let orig_info = Hashtbl.find_exn t.ident_info ident in
-           let capture_ty =
-             Type_subst.apply type_subst ~fresh_id:t.fresh_type_id orig_info.ty
+           let entry =
+             capture_entry
+               t
+               ~env
+               ~type_subst
+               ~visiting:Typed.Ident.Set.empty
+               ident
+           in
+           let capture_ty : Type.ty =
+             match entry with
+             | Plain ty | Polymorphic { ty; reaches = _ } -> ty
            in
            let renamed =
-             fresh_like t ident ~info:{ orig_info with ty = capture_ty }
+             fresh_like
+               t
+               ident
+               ~info:
+                 { (Hashtbl.find_exn t.ident_info ident) with ty = capture_ty }
            in
            Hashtbl.set embedded.renames ~key:ident ~data:renamed;
-           Embedded.add embedded ~ident:renamed ~value;
-           collect_transitive_captures t embedded value;
-           Embedded.add_type embedded ~ident:renamed ~ty:capture_ty;
+           Embedded.add embedded ~ident:renamed ~captured:{ value; entry };
            Ok renamed)
     in
     { expr with desc = Var (Persistent (Local renamed), views) }
   | Splice { code; subs } when depth = 1 ->
-    let%bind code_expr, values, code_embedded_types, code_viewpoint =
+    let%bind code_expr, values, code_viewpoint =
       eval_code t ~env ~level ~type_subst code
     in
     let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =
@@ -1824,11 +1630,9 @@ and build_step
       | Implicit _ -> Ok subs
     in
     Map.iteri values ~f:(fun ~key ~data ->
-      Embedded.add embedded ~ident:key ~value:data);
-    List.iter code_embedded_types ~f:(fun (ident, ty) ->
-      Embedded.add_type embedded ~ident ~ty);
-    splice_code
-      t
+      Embedded.add embedded ~ident:key ~captured:data);
+    Code_instantiate.splice_code
+      (instantiate_ctx t)
       code_expr
       ~code_viewpoint
       ~splice_viewpoint:viewpoint
@@ -1891,7 +1695,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
     Exn.protect
       ~finally:(fun () -> t.viewpoint <- outer_vp)
       ~f:(fun () ->
-        let%bind code_expr, embedded, embedded_types, code_viewpoint =
+        let%bind code_expr, embedded, code_viewpoint =
           eval_code
             t
             ~env:(Env.create ())
@@ -1899,35 +1703,23 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
             ~type_subst:Type_subst.empty
             code
         in
-        Map.iteri embedded ~f:(fun ~key ~data ->
-          Env.set t.env ~ident:key ~value:data);
-        let%map instantiated =
-          instantiate
-            t
+        Map.iteri
+          embedded
+          ~f:(fun ~key ~data:({ value; entry = _ } : Value.captured) ->
+            Env.set t.env ~ident:key ~value);
+        let%map expr =
+          Code_instantiate.toplevel_splice
+            (instantiate_ctx t)
             code_expr
             ~code_viewpoint
             ~splice_viewpoint:viewpoint
             ~entry
         in
-        let expr =
-          if Module_path.equal code_viewpoint viewpoint
-          then instantiated
-          else
-            { Typed.Expr.desc =
-                In_viewpoint
-                  { viewpoint = code_viewpoint
-                  ; sealed_ty = None
-                  ; expr = instantiated
-                  }
-            ; ty = instantiated.ty
-            ; loc = instantiated.loc
-            ; made = Typed.Expr.Made.none
-            }
-        in
-        expr, embedded_types))
+        expr, Value.captures embedded))
 ;;
 
 let eval_global t ~env ~level expr =
+  index_generic_lets t expr;
   Eval_result.to_or_error
     (eval t ~env ~level ~type_subst:Type_subst.empty expr) [@nontail]
 ;;
@@ -1960,4 +1752,12 @@ let find t ~ident = Env.lookup t.env ~ident
 let eval_toplevel t ~ident =
   Budget.protect_depth t.budget ~f:(fun () ->
     Eval_result.to_or_error (force t ident) [@nontail])
+;;
+
+let table_sizes t =
+  [ "ident_info", Hashtbl.length t.ident_info
+  ; "closure_captures", Hashtbl.length t.closure_captures
+  ; "generic_lets", Hashtbl.length t.generic_lets
+  ; "followed_lets", Hash_set.length t.followed_lets
+  ]
 ;;

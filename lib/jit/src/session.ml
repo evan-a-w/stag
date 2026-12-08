@@ -154,7 +154,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       in
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded expr; embedded; captured = embedded }
+        { Run_code.expr = Decoded expr; captures = Captures.of_bound embedded }
         ~ty
         ~level:0
     in

@@ -145,6 +145,5 @@ end
 
 type t =
   { expr : Expr.t
-  ; embedded : (Typed.Ident.t * Type.ty) list
-  ; captured : (Typed.Ident.t * Type.ty) list
+  ; captures : Captures.t
   }

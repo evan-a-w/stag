@@ -570,6 +570,23 @@ module Subst = struct
         ty
   ;;
 
+  let instantiate_concrete t ~fresh_id ty =
+    let generic (var : (_, _) Type.Var.t) =
+      match var.state with
+      | Generic -> true
+      | Unbound _ | Link _ -> false
+    in
+    Type.map_ty
+      { keeps = (fun var -> not (generic var))
+      ; ty = (fun var -> if generic var then Type.unit else TVar var)
+      ; row = (fun var -> if generic var then REmpty else RVar var)
+      ; presence = (fun var -> if generic var then Absent else PVar var)
+      ; mode = Fn.id
+      ; id = fresh_id
+      }
+      (instantiate t ~fresh_id ty)
+  ;;
+
   let unconstrained t ty =
     match Type.canonical_ty ty with
     | TVar { id; state = Unbound _; _ } ->
@@ -732,41 +749,22 @@ module Subst = struct
   let expand_aliases = expand_aliases
 
   let is_monomorphic t ~scheme ~owner ~owner_sides =
-    let has_owner_sides =
-      match owner with
-      | None -> false
-      | Some owner ->
-        not (List.is_empty (owner_sides (Owner_key.of_owner owner)))
-    in
-    if has_owner_sides
-    then false
-    else (
-      let result =
-        Type.iter_ty
-          { ty =
-              (fun ~guarded:_ var ->
-                match var.state with
-                | Generic when not (Map.mem t.ty_map var.id) -> Error ()
-                | Generic | Unbound _ | Link _ -> Ok ())
-          ; row =
-              (fun ~guarded:_ var ->
-                match var.state with
-                | Generic when not (Map.mem t.row_map var.id) -> Error ()
-                | Generic | Unbound _ | Link _ -> Ok ())
-          ; presence =
-              (fun ~guarded:_ var ->
-                match var.state with
-                | Generic when not (Map.mem t.pres_map var.id) -> Error ()
-                | Generic | Unbound _ | Link _ -> Ok ())
-          ; mode =
-              (fun var ->
-                let node = Mode.Var.node var Locality in
-                let lower, upper = bounds t.pins node in
-                if lower < upper then Error () else Ok ())
-          }
-          scheme
-      in
-      Result.is_ok result)
+    not
+      (Captures.is_polymorphic
+         scheme
+         ~instance:
+           { fixes =
+               (fun id ->
+                 Map.mem t.ty_map id
+                 || Map.mem t.row_map id
+                 || Map.mem t.pres_map id)
+           ; locality_bounds = bounds t.pins
+           }
+         ~followed:
+           (match owner with
+            | None -> false
+            | Some owner ->
+              not (List.is_empty (owner_sides (Owner_key.of_owner owner)))))
   ;;
 
   let compute_local_sides

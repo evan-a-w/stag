@@ -3054,3 +3054,19 @@ module Snapshot = struct
     | AMode _ as mode -> mode
   ;;
 end
+
+let has_generic_variable ty =
+  let generic ~guarded:_ (var : (_, _) Var.t) =
+    match var.state with
+    | Generic -> Error ()
+    | Unbound _ | Link _ -> Ok ()
+  in
+  Result.is_error
+    (iter_ty
+       { ty = generic
+       ; row = generic
+       ; presence = generic
+       ; mode = (fun _ -> Ok ())
+       }
+       ty)
+;;

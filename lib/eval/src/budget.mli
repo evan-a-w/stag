@@ -1,7 +1,7 @@
 open! Import
 
-(** Evaluation step, call depth, and wall-clock budget matching
-    [Treewalk.Budget]. *)
+(** What is left of [Limits.t] in a phase of evaluation: steps, call depth and
+    time. *)
 type t
 
 (** The time limit counts from now. *)

@@ -448,6 +448,10 @@ val iter_row : 'e Iter.t @ local -> row -> (unit, 'e) Result.t
     Whether a context's entry is assigned is not a type: it is not looked at. *)
 val has_weak_variable : ty -> bool
 
+(** Whether [ty] reaches a [Generic] type, row or presence variable: whether it
+    is still a scheme. *)
+val has_generic_variable : ty -> bool
+
 (** Renders types for humans. Variables are named in order of appearance,
     consistently across the types one printer renders; weak (unbound) ones are
     prefixed with [_]. A cyclic type is written [(t as 'a)], with ['a] in [t]

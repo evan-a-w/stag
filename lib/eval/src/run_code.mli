@@ -149,10 +149,7 @@ end
     compiled code holds it, decoded. *)
 type t =
   { expr : Expr.t
-  ; embedded : (Typed.Ident.t * Type.ty) list
-  (** Binds the plain values it embeds, each by its ident, at its type where it
-      was captured. *)
-  ; captured : (Typed.Ident.t * Type.ty) list
-  (** Everything it embeds, also within the functions it embeds, at its type
-      where it was captured, which must have no unknown type variables. *)
+  ; captures : Captures.t
+  (** Its [Bound] captures are bound around it, and none may be at an unknown
+      type. *)
   }

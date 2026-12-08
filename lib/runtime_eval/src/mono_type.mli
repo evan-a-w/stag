@@ -89,6 +89,10 @@ module Subst : sig
       [Generic] variables without defaulting them. *)
   val instantiate : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
+  (** [instantiate], with the [Generic] variables it leaves defaulted as
+      [concretize] defaults them: weak ones are kept. *)
+  val instantiate_concrete : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
+
   (** Structural key preserving weak ([Unbound]) type, row, and presence
       variables and their positions in [instantiate t ~fresh_id ty], or [None]
       when there are no weak variables. *)

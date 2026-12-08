@@ -543,7 +543,8 @@ let%expect_test "row and presence layouts, elaborated" =
     ~pre
     "val f : ('a * 'b) -> unit with 'a : pointer_free"
     "val f : (l['a] * 'b) -> unit with 'b : pointer_free";
-  [%expect {|
+  [%expect
+    {|
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-51)) @
      t.stag:3:2-73)
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-76)) @
@@ -578,7 +579,8 @@ module M : sig val f : {..'r} -> unit end = struct
   let f (x : {..'r} with ..'r : pointer_free) = ()
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Signature_value_mismatch (name f)
       (got "{..'a} @ _ -> unit @ _ with ..'a : pointer_free")
       (expected "{..'a} -> unit") (defined_at t.stag:3:2-50))

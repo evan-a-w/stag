@@ -54,6 +54,15 @@ let create
 let lift = Typecheck_error.lift
 let error = Typecheck_error.error
 
+let captured_at_unknown_type captures ~loc =
+  Captures.at_unknown_type captures
+  |> Option.map ~f:(fun ({ ident; ty; kind = _ } : Captures.Capture.t) ->
+    Typecheck_error.create
+      ~loc
+      (Embedded_at_unknown_type
+         { name = ident.name; ty = Type.to_string_hum ty }))
+;;
+
 let is_syntax ty =
   match Type.canonical_ty ty with
   | TCon (name, []) -> String.equal name (Prelude_path.canonical "Stag.Expr.t")
@@ -914,7 +923,7 @@ and check_body t (scope : Scope.t) ~closure ~(fn : Function_type.t) ~loc =
         })
   , partials )
 
-and with_monomorphic_bindings (scope : Scope.t) bindings ~f =
+and with_bindings (scope : Scope.t) bindings ~f =
   Env.with_bindings
     scope.locals
     (List.map bindings ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
@@ -3307,15 +3316,9 @@ and expand
       Typecheck_error.already_reported reported)
   in
   let%bind.Result () =
-    match
-      List.find embedded_captures ~f:(fun (_, ty) -> Type.has_weak_variable ty)
-    with
+    match captured_at_unknown_type embedded_captures ~loc with
     | None -> Ok ()
-    | Some (ident, ty) ->
-      error
-        ~loc
-        (Embedded_at_unknown_type
-           { name = ident.name; ty = Type.to_string_hum ty })
+    | Some error -> Error error
   in
   Option.iter (splice_expansion program generated) ~f:(fun expansion ->
     Program_env.record_splice
@@ -3338,7 +3341,7 @@ and expand
                (Unused_substitution name))
   in
   let expansion =
-    with_monomorphic_bindings
+    with_bindings
       scope
       (List.map
          bindings
@@ -4196,7 +4199,7 @@ let check_run_code
   t
   (program : Program_env.t)
   module_
-  ({ expr; embedded; captured } : Run_code.t)
+  ({ expr; captures } : Run_code.t)
   ~ty
   ~level
   =
@@ -4220,18 +4223,9 @@ let check_run_code
         let at = Mode_rules.Expected.fresh (Scope.modes scope) in
         let loc = Run_code.Expr.loc expr in
         checking_code t scope (fun () ->
-          match
-            List.find captured ~f:(fun (_, ty) -> Type.has_weak_variable ty)
-          with
-          | Some (ident, capture_ty) ->
-            ignore
-              (Scope.report
-                 scope
-                 (Typecheck_error.create
-                    ~loc
-                    (Embedded_at_unknown_type
-                       { name = ident.name; ty = Type.to_string_hum capture_ty }))
-               : Error_sink.Reported.t);
+          match captured_at_unknown_type captures ~loc with
+          | Some error ->
+            ignore (Scope.report scope error : Error_sink.Reported.t);
             { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
           | None ->
             let expr : Source.Expr.t =
@@ -4239,15 +4233,17 @@ let check_run_code
               | Typed expr -> Generated expr
               | Decoded expr -> Decoded expr
             in
-            with_monomorphic_bindings
+            with_bindings
               scope
-              (List.map embedded ~f:(fun ((ident : Typed.Ident.t), ty) ->
-                 ( ident
-                 , ty
-                 , Mode_rules.Binding.embedded
-                     (Scope.modes scope)
-                     ~name:ident.name
-                     ~loc:Loc.none )))
+              (List.map
+                 (Captures.bindings captures)
+                 ~f:(fun ((ident : Typed.Ident.t), ty) ->
+                   ( ident
+                   , ty
+                   , Mode_rules.Binding.embedded
+                       (Scope.modes scope)
+                       ~name:ident.name
+                       ~loc:Loc.none )))
               ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
   in
   while Stack.length program.unfinished > unfinished do
