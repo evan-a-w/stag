@@ -10,8 +10,8 @@ val is_empty : t -> bool
 (** What the instance fixes of its scheme's modes. *)
 val modes : t -> Mode_instance.t
 
-(** Whether [a] and [b] instantiate alike: the same type maps, fixing the same
-    modes. *)
+(** Whether [a] and [b] instantiate alike: substituting the same types, fixing
+    the same modes. *)
 val same : t -> t -> bool
 
 val apply : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty

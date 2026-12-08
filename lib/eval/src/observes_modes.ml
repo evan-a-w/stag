@@ -23,8 +23,10 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes t ident ~body ~context ~definition =
-  match Hashtbl.find t ident with
+let observes ~memo ident ~body ~context ~definition =
+  let find ident = Hashtbl.find (memo ident) ident in
+  let set ident observes = Hashtbl.set (memo ident) ~key:ident ~data:observes in
+  match find ident with
   | Some observes -> observes
   | None ->
     let visited = Typed.Ident.Hash_set.create () in
@@ -32,7 +34,7 @@ let observes t ident ~body ~context ~definition =
       let builds, refs = builds_code_and_refs body in
       builds
       || List.exists refs ~f:(fun ident ->
-        match Hashtbl.find t ident with
+        match find ident with
         | Some observes -> observes
         | None ->
           (not (Hash_set.mem visited ident))
@@ -46,9 +48,7 @@ let observes t ident ~body ~context ~definition =
     let observes = reaches body ~context in
     (* Unless found, all that [ident] reaches was searched, in vain. *)
     if observes
-    then Hashtbl.set t ~key:ident ~data:true
-    else
-      Hash_set.iter visited ~f:(fun ident ->
-        Hashtbl.set t ~key:ident ~data:false);
+    then set ident true
+    else Hash_set.iter visited ~f:(fun ident -> set ident false);
     observes
 ;;

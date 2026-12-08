@@ -1,5 +1,6 @@
 open! Import
 module Env = Env
+module Scope = Scope
 module Syntax_value = Syntax_value
 
 module Value : sig

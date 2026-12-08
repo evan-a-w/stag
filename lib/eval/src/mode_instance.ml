@@ -414,6 +414,16 @@ let key t =
   Map.to_alist t.pins |> List.map ~f:(fun (pin, { point; _ }) -> pin, point)
 ;;
 
+let equal a b =
+  let same_points =
+    Map.equal (fun (a : Point.t) (b : Point.t) -> a.point = b.point)
+  in
+  phys_equal a b
+  || (Bool.equal a.unpinned_to_lower b.unpinned_to_lower
+      && same_points a.pins b.pins
+      && same_points a.context b.context)
+;;
+
 module Resolved = struct
   type t =
     | Point of int
@@ -507,4 +517,11 @@ let binding t mode =
   match mode with
   | Some var -> assuming (points t) ~f:(fun () -> least_const var)
   | None -> Mode.Const.min
+;;
+
+let close t ty ~id =
+  let fixed = fixed t ty ~polymorphic:false in
+  if Map.is_empty fixed
+  then ty
+  else Type.fix_modes ty ~id ~fix:(fun var -> Map.find fixed (Mode.Var.id var))
 ;;

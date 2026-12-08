@@ -1797,11 +1797,11 @@ let main = loop %d
       ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
     ~run:"Stag.Code.run code";
   [%expect
-    {| ((ident_info 196) (closure_captures 98) (generic_lets 98) (followed_lets 0)) |}];
+    {| ((ident_info 0) (generic_lets 0) (closure_captures 0) (followed_lets 0)) |}];
   (* Each quote built while the code runs embeds its own copy of [x]. *)
   growth
     ~code:".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
     ~run:"Stag.Code.run code 1";
   [%expect
-    {| ((ident_info 98) (closure_captures 49) (generic_lets 0) (followed_lets 0)) |}]
+    {| ((ident_info 0) (generic_lets 0) (closure_captures 0) (followed_lets 0)) |}]
 ;;

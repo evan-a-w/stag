@@ -653,6 +653,12 @@ let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
     in
     (match instance with
      | TArrow (_, result_ty, _) ->
+       let result_ty =
+         Mode_instance.close
+           (Mono_type.Subst.modes subst)
+           result_ty
+           ~id:(fresh_id t)
+       in
        Ok (Some (Compiled.Intrinsic_info.Run { result_ty }))
      | other ->
        Or_error.error_s
@@ -1160,7 +1166,7 @@ let is_generalized scheme =
    of its instances reads their modes on other axes than locality. *)
 let observes_modes t ident ~body ~captures =
   Observes_modes.observes
-    t.observes
+    ~memo:(fun _ -> t.observes)
     ident
     ~body
     ~context:captures

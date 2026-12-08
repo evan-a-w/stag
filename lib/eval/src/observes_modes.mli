@@ -10,12 +10,13 @@ type t
 
 val create : unit -> t
 
-(** Whether the definition [ident], of [body], observes modes. [definition]
-    finds the body of a definition it refers to, in the [context] it is reached
-    in (where engine-specific definitions are found), if there is one to search:
-    a toplevel's, or a polymorphic local's not within [body]. *)
+(** Whether the definition [ident], of [body], observes modes, as memoised in
+    [memo ident] for each definition [ident] (by its binder). [definition] finds
+    the body of a definition it refers to, in the [context] it is reached in
+    (where engine-specific definitions are found), if there is one to search: a
+    toplevel's, or a polymorphic local's not within [body]. *)
 val observes
-  :  t
+  :  memo:(Typed.Ident.t -> t)
   -> Typed.Ident.t
   -> body:Typed.Expr.t
   -> context:'context

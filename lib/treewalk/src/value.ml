@@ -125,6 +125,7 @@ and code =
   ; type_subst : Type_subst.t
   ; level : int
   ; viewpoint : Module_path.t
+  ; scope : Scope.t
   }
 
 and captured =
@@ -393,7 +394,14 @@ let sexp_of_t value =
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
         List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
-      | Code { expr; persistent; level = _; viewpoint = _; type_subst = _ } ->
+      | Code
+          { expr
+          ; persistent
+          ; level = _
+          ; viewpoint = _
+          ; type_subst = _
+          ; scope = _
+          } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr

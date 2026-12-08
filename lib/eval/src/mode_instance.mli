@@ -60,6 +60,10 @@ end
 
 val key : t -> Key.t
 
+(** Whether [a] and [b] fix the same points, of their schemes' variables and of
+    their callers'. *)
+val equal : t -> t -> bool
+
 (** What a mode variable is at, on one axis, in [t]: the point its bounds meet
     at; else, for a generic variable, open, to be instantiated where it is used;
     else its lower bound, the least solution. *)
@@ -89,3 +93,8 @@ val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
 (** The mode a binder of mode [mode] binds at in [t], its least solution:
     without one, a value computed at compile time, the least mode. *)
 val binding : t -> Mode.Var.t option -> Mode.Const.t
+
+(** [ty] with each of its mode variables fixed as [fixed] has it, not
+    [polymorphic]: the type [Stag.Code.run] checks its code at, which leaves
+    none of the program's modes open for the run to constrain. *)
+val close : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty

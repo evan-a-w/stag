@@ -219,40 +219,41 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance 
     walk_scheme String.Set.empty s_row
   in
   match_ty scheme inst;
-  if not observed
-  then
-    if phys_equal !ty_map parent.ty_map
-       && phys_equal !row_map parent.row_map
-       && phys_equal !pres_map parent.pres_map
-    then parent
-    else
-      { ty_map = !ty_map
-      ; row_map = !row_map
-      ; pres_map = !pres_map
-      ; modes = Mode_instance.empty
-      }
+  let same_maps =
+    phys_equal !ty_map parent.ty_map
+    && phys_equal !row_map parent.row_map
+    && phys_equal !pres_map parent.pres_map
+  in
+  let modes =
+    if observed
+    then
+      Mode_instance.match_
+        ~expand:(expand_alias_once aliases ~fresh_id)
+        ~parent:parent.modes
+        ~caller:caller.modes
+        ~nested:true
+        ~observed:true
+        ~scheme
+        ~instance:inst
+    else parent.modes
+  in
+  if same_maps && Mode_instance.equal modes parent.modes
+  then parent
   else
     { ty_map = !ty_map
     ; row_map = !row_map
     ; pres_map = !pres_map
-    ; modes =
-        Mode_instance.match_
-          ~expand:(expand_alias_once aliases ~fresh_id)
-          ~parent:parent.modes
-          ~caller:caller.modes
-          ~nested:true
-          ~observed:true
-          ~scheme
-          ~instance:inst
+    ; modes = (if observed then modes else Mode_instance.empty)
     }
 ;;
 
+(* The mode variables of the types substituted are those of the trees the
+   instances were made from: what the instance fixes of them is in [modes]. *)
 let same a b =
+  let same_var _ _ = true in
   phys_equal a b
-  || (phys_equal a.ty_map b.ty_map
-      && phys_equal a.row_map b.row_map
-      && phys_equal a.pres_map b.pres_map
-      && Mode_instance.Key.equal
-           (Mode_instance.key a.modes)
-           (Mode_instance.key b.modes))
+  || (Map.equal (Type.same_ty_structurally ~same_var) a.ty_map b.ty_map
+      && Map.equal (Type.same_row ~same_var) a.row_map b.row_map
+      && Map.equal Type.same_presence a.pres_map b.pres_map
+      && Mode_instance.equal a.modes b.modes)
 ;;
