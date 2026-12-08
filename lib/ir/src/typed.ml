@@ -197,6 +197,24 @@ module Provider = struct
   ;;
 end
 
+module Implicit = struct
+  type t =
+    { providers : Provider.t String.Map.t
+    ; captured : Toplevel_ident.t String.Table.t
+    }
+
+  let create ?(captured = String.Table.create ()) providers =
+    { providers; captured }
+  ;;
+
+  let providers t =
+    Hashtbl.fold t.captured ~init:t.providers ~f:(fun ~key ~data providers ->
+      Map.set providers ~key ~data:(Provider.Local (Toplevel data)))
+  ;;
+
+  let sexp_of_t t = [%sexp (providers t : Provider.t String.Map.t)]
+end
+
 module Var_ref = struct
   type t =
     | Bound of Binder.t
@@ -479,7 +497,7 @@ module Expr = struct
   module Subs = struct
     type 'e t =
       | Explicit of (string * 'e) list
-      | Implicit of Provider.t String.Map.t
+      | Implicit of Implicit.t
     [@@deriving sexp_of]
   end
 
@@ -842,8 +860,8 @@ module Expr = struct
     in
     match t.desc with
     | Var (var_ref, _) | Assign (var_ref, _, _) -> var var_ref [@nontail]
-    | Splice { subs = Implicit providers; _ } ->
-      Map.iter providers ~f:(fun provider ->
+    | Splice { subs = Implicit implicit; _ } ->
+      Map.iter (Implicit.providers implicit) ~f:(fun provider ->
         match provider with
         | Local binder -> f (Binder binder)
         | Outside_quote -> ())

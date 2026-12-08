@@ -3263,7 +3263,8 @@ and expand
   let program = scope.program in
   let bindings, entry =
     match (subs : Typed.Expr.t Typed.Expr.Subs.t) with
-    | Implicit providers ->
+    | Implicit implicit ->
+      let providers = Typed.Implicit.providers implicit in
       ( []
       , fun name ->
           Map.find providers name
@@ -3438,6 +3439,7 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
 (* Returns the binder each entry that may be captured is captured by: entries
    bound in the quote may be captured by their binders if [providers] allows. *)
 and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
+  let toplevels = ref None in
   let rec go context ~seen ~captures =
     match Type.canonical_row context with
     | REmpty -> Ok captures
@@ -3472,13 +3474,14 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
          in
          captures
        | Some quote ->
-         let%map.Result captured =
+         let%map.Result captured, captured_toplevels =
            substitute_tail t scope ~at quote ~tail ~seen ~loc ~providers
          in
+         toplevels := Some captured_toplevels;
          captured @ captures)
   in
   let%map.Result captures = go context ~seen:String.Set.empty ~captures:[] in
-  String.Map.of_alist_exn captures
+  Typed.Implicit.create ?captured:!toplevels (String.Map.of_alist_exn captures)
 
 (* [providers]: the static resolutions of the entries of code checked again,
    whose binders alone may capture them. *)
@@ -3566,26 +3569,43 @@ and resolve_spliced_entry
   | Some _ | None ->
     Resolution.of_entry ~spliced:true scope ~name:(Local name) (Some entry)
 
-(* The entry of the toplevel the module's scope names [name] by, as a name
-   written here: only looked up once the code uses [name], as that may add a
-   dependency on its toplevel (one being checked, for maybe-used entries of
-   compile-time code). *)
-and module_entry t (scope : Scope.t) ~name ~presence ~loc =
-  match Type.canonical_presence presence with
-  | Absent | PVar _ -> Ok None
-  | Present ->
-    (match
-       Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
-     with
-     | Ok (Toplevel { name; seals; views = _ }) ->
-       seen_toplevel_entry
-         t
-         scope
-         (Program_env.toplevel scope.program name)
-         ~seals
-         ~loc
-       |> Result.map ~f:Option.some
-     | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok None)
+(* Spliced code's entry [name], no local's here, resolved as the name written
+   here: by the toplevel the module's scope names it by, if any. Code that may
+   not use it can't if that toplevel can't be used here, as when written (eg.
+   one being checked, from compile-time code). Code spliced outside quotes is
+   checked and runs now, so if it may use [name], it doesn't: providing it
+   anyway could add a dependency on its toplevel, and would depend on whether
+   that is checked yet. *)
+and spliced_toplevel_resolution t (scope : Scope.t) ~name ~presence ~loc =
+  let%map.Result entry =
+    match
+      Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
+    with
+    | Ok (Toplevel _)
+      when Option.is_none scope.quote
+           &&
+           match Type.canonical_presence presence with
+           | Present -> false
+           | Absent | PVar _ -> true -> Ok (Ok None)
+    | Ok (Toplevel { name; seals; views = _ }) ->
+      (match
+         seen_toplevel_entry
+           t
+           scope
+           (Program_env.toplevel scope.program name)
+           ~seals
+           ~loc
+       with
+       | Ok entry -> Ok (Ok (Some entry))
+       | Error (error : Typecheck_error.t) ->
+         (match Type.canonical_presence presence with
+          | Present -> Error error
+          | Absent | PVar _ -> Ok (Error error.kind)))
+    | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok (Ok None)
+  in
+  match entry with
+  | Ok entry -> Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
+  | Error kind -> Resolution.Unusable kind
 
 (* [entry] provides spliced code's entry [name], read at [read_mode] and written
    at [write_mode]. *)
@@ -3658,7 +3678,6 @@ and substitute_entry
   ~loc
   ~providers
   =
-  let may_capture = may_capture ~providers in
   let%bind.Result resolution =
     match Env.lookup scope.locals name ~level:scope.level, scope.quote with
     | Bound entry, _ ->
@@ -3672,10 +3691,37 @@ and substitute_entry
     | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
     | Forgotten, Some _ ->
       Ok (Resolution.of_entry ~spliced:true scope ~name:(Local name) None)
-    | Unbound, _ ->
-      let%map.Result entry = module_entry t scope ~name ~presence ~loc in
-      Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
+    | Unbound, _ -> spliced_toplevel_resolution t scope ~name ~presence ~loc
   in
+  resolved_entry
+    t
+    scope
+    ~at
+    ~name
+    ~presence
+    ~assigned
+    ~mode
+    ~ty
+    ~loc
+    ~providers
+    resolution
+
+(* Spliced code's entry [name], resolved as [resolution]: the binder that
+   provides it, if any. *)
+and resolved_entry
+  t
+  (scope : Scope.t)
+  ~at
+  ~name
+  ~presence
+  ~assigned
+  ~mode
+  ~ty
+  ~loc
+  ~providers
+  (resolution : Resolution.t)
+  =
+  let may_capture = may_capture ~providers in
   let provide ~by_symbol entry =
     (* Whether the code uses it may not be known yet: assume it does. *)
     let read_mode, write_mode =
@@ -3838,10 +3884,66 @@ and substitute_tail
              Type.RExtend (name, presence, assigned, mode, ty, rest)))
     |> lift ~loc
   in
+  let locals =
+    String.Set.of_list
+      (List.map (Env.visible scope.locals ~level:scope.level) ~f:fst)
+  in
+  let toplevels = String.Table.create () in
+  (* The rest of the code's entries are known only as they reach [rest]: one the
+     name of a toplevel here names is that toplevel's, as written here. *)
+  let capture ~name ~presence ~assigned ~mode ~ty =
+    (not (Set.mem locals name))
+    &&
+    match
+      let%bind.Result resolution =
+        spliced_toplevel_resolution t scope ~name ~presence ~loc
+      in
+      match resolution with
+      | Free _ -> Ok None
+      | Local _ | Embedded _ | By_symbol _ | Unusable _ ->
+        let%map.Result provider =
+          resolved_entry
+            t
+            scope
+            ~at
+            ~name
+            ~presence
+            ~assigned
+            ~mode
+            ~ty
+            ~loc
+            ~providers
+            resolution
+        in
+        Some provider
+    with
+    | Ok None -> false
+    | Ok (Some (Some (Typed.Provider.Local (Toplevel ident)))) ->
+      Hashtbl.set toplevels ~key:name ~data:ident;
+      true
+    | Ok (Some (Some (Local (Local _) | Outside_quote) | None)) -> true
+    | Error error ->
+      ignore (Program_env.report scope.program error : Error_sink.Reported.t);
+      true
+  in
+  (* Splices with the same locals in scope resolve names alike: their bounds are
+     the same, kept once, so they share the toplevels captured. *)
+  let create () =
+    { Splice_site.site = { site_id = Fresh.id t; capture }
+    ; captured = toplevels
+    }
+  in
+  let (site : Splice_site.t) =
+    match providers with
+    | Some _ -> create ()
+    | None ->
+      Program_env.splice_site scope.program { quote = quote.id; locals } ~create
+  in
   let%map.Result () =
     Unify.constrain_row
       ~locks:(Mode_rules.row_locks scope.locks)
       ~loc
+      ~site:site.site
       t
       ~row:rest
       ~bound:quote.context
@@ -3850,9 +3952,10 @@ and substitute_tail
            Set.add seen name))
     |> lift ~loc
   in
-  outside_quote
-  @ List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
-    Option.map provider ~f:(fun provider -> name, provider))
+  ( outside_quote
+    @ List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
+      Option.map provider ~f:(fun provider -> name, provider))
+  , site.captured )
 
 and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let%bind.Result () =

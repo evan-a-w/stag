@@ -906,9 +906,9 @@ let rejected = unknown assigns
     ((Unification_error
       (Row_mismatch
        (RExtend x (PVar (Link Present)) (TVar (Link (TCon int ())))
-        (RVar (Unbound 52 1)))
+        (RVar (Unbound 53 1)))
        (RExtend x (PVar (Link Present)) Assigned (TVar (Link (TCon int ())))
-        (RVar (Unbound 57 1)))
+        (RVar (Unbound 58 1)))
        (Assigned x)))
      @ t.stag:4:17-24)
     ((Unification_error

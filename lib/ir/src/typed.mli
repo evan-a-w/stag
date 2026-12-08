@@ -101,6 +101,21 @@ module Provider : sig
   val map_binder : t -> f:(Binder.t -> Binder.t) -> t
 end
 
+(** The substitution of an implicit splice: its [providers], and the toplevels
+    that provided entries of a context not known yet at the splice, as names
+    reached it ([captured], filled while checking goes on). *)
+module Implicit : sig
+  type t [@@deriving sexp_of]
+
+  val create
+    :  ?captured:Toplevel_ident.t String.Table.t
+    -> Provider.t String.Map.t
+    -> t
+
+  (** The binders that may provide each entry, as known so far. *)
+  val providers : t -> Provider.t String.Map.t
+end
+
 (** What a variable refers to. *)
 module Var_ref : sig
   type t =
@@ -355,7 +370,7 @@ module Expr : sig
       | Explicit of (string * 'e) list
       (** Each entry, by name, is the code it is bound to, at the splice's
           level. A substitution without an expression is a [Var]. *)
-      | Implicit of Provider.t String.Map.t
+      | Implicit of Implicit.t
       (** The static resolutions of names at the splice: [Local binder] for
           binders that may provide the code's entries of their name, and
           [Outside_quote] for entries that stayed free of the enclosing quote. *)

@@ -396,12 +396,10 @@ module I = F (A)
     |}]
 ;;
 
-(* Gap (docs/plans.md, "Toplevels for spliced code of unknown context"): where
-   the code's context isn't known at the splice, its free variables that aren't
-   locals there flow on to the quote's context, so [via_wrap] finds the root's
-   [n] where [via_direct] and [via_annotated] find [M.n]. *)
-let%expect_test "a module's toplevel isn't yet captured by code of unknown \
-                 context"
+(* Where the code's context isn't known at the splice, a name reaching it later
+   is still resolved there: all three find [M.n]. *)
+let%expect_test "a module's toplevel provides code of a context unknown at the \
+                 splice"
   =
   File_check.check
     ~run:true
@@ -429,7 +427,7 @@ let via_annotated = .~(M.annotated code)
         val annotated : <int>{n : immut int} -> <int>{..'a}
       end
       val n : string
-      val via_wrap : string
+      val via_wrap : int
       val via_direct : int
       val via_annotated : int
     end

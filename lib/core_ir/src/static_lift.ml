@@ -681,7 +681,8 @@ let emit_quote_template
       List.fold_result entries ~init:() ~f:(fun () (name, sub) ->
         Bin_writer.write_string w name;
         emit_expr ~depth sub)
-    | Implicit providers ->
+    | Implicit implicit ->
+      let providers = Typed.Implicit.providers implicit in
       Bin_writer.write_u8 w 1;
       let entries = Map.to_alist providers in
       Bin_writer.write_u32 w (List.length entries);

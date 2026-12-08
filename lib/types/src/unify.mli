@@ -78,6 +78,7 @@ val constrain_row
   :  ?locks:Mode.Lock_chain.Lock.t list
   -> ?loc:Loc.t
   -> ?viewpoint:Module_path.t option
+  -> ?site:Type.splice_site
   -> Fresh.t
   -> row:Type.row
   -> bound:Type.row

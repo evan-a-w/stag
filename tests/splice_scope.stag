@@ -5,14 +5,20 @@ let code = forget n in .< n >.
 
 module M = struct
   let n = 5
+  let wrap c = .< .~c >.
   let direct = .< .~code >.
   let annotated (c : <int>{n : int}) = .< .~c >.
 end
 
+let n = "root"
+let via_wrap : int = .~(M.wrap code)
+
 let%expect_test "a module's toplevel provides code spliced in it" =
   print_int (Stag.Code.run M.direct);
   print_int (Stag.Code.run (M.annotated code));
-  [%expect {| 55 |}]
+  print_int (Stag.Code.run (M.wrap code));
+  print_int via_wrap;
+  [%expect {| 5555 |}]
 
 (* A toplevel the quote can't embed is referred to by symbol, as when written. *)
 let cell = Ptr.make 41

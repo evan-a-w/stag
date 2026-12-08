@@ -680,7 +680,8 @@ and bind_rvar state (var : _ Type.Var.t) row =
       ~shadowed:bound.shadowed
       ~locks:bound.locks
       ~loc:bound.loc
-      ~viewpoint:bound.viewpoint)
+      ~viewpoint:bound.viewpoint
+      ~site:bound.site)
 
 and in_record' state row ~whole =
   match Type.canonical_row row with
@@ -838,14 +839,20 @@ and rewrite
     in
     px, ax, mx, Some tx, rest
 
-and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint =
+and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint ~site =
   match Type.canonical_row row with
   | REmpty -> Ok ()
   | RExtend (name, presence, assigned, mode, ty, rest) ->
+    let captured () =
+      match (site : Type.splice_site option) with
+      | Some site -> site.capture ~name ~presence ~assigned ~mode ~ty
+      | None -> false
+    in
     let%bind.Result () =
       match Type.canonical_presence presence with
       | _ when Set.mem shadowed name -> Ok ()
       | Absent -> Ok ()
+      | (Present | PVar _) when captured () -> Ok ()
       | Present | PVar _ ->
         let%bind.Result ( bound_presence
                         , bound_assigned
@@ -916,6 +923,7 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint =
       ~locks
       ~loc
       ~viewpoint
+      ~site
   | RVar var ->
     (match Type.canonical_row bound with
      | RVar var' when phys_equal var var' && List.is_empty locks -> Ok ()
@@ -925,11 +933,13 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint =
               Option.equal Module_path.equal bound'.viewpoint viewpoint
               && Type.same_bound
                    ~same_entry_ty:equal_if_present
-                   { row = bound; shadowed; locks; loc; viewpoint }
+                   { row = bound; shadowed; locks; loc; viewpoint; site }
                    bound') -> Ok ()
      | _ ->
        record_in_bounds_of (fun iter -> Type.iter_row iter bound) (Row_var var);
-       Type.Var.add_bound var { row = bound; shadowed; locks; loc; viewpoint };
+       Type.Var.add_bound
+         var
+         { row = bound; shadowed; locks; loc; viewpoint; site };
        Ok ())
 
 (* Binding a variable passes its bounds on to what it is bound to. *)
@@ -1493,6 +1503,7 @@ let constrain_row
   ?(locks = [])
   ?(loc = Loc.none)
   ?viewpoint
+  ?site
   fresh
   ~row
   ~bound
@@ -1511,6 +1522,7 @@ let constrain_row
     ~locks
     ~loc
     ~viewpoint
+    ~site
 ;;
 
 let constrain_if_assigned fresh ~assigned assign =
