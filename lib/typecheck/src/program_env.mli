@@ -167,14 +167,34 @@ val add_parameter_mode : t -> Mode.Var.t -> unit
     afterwards, forgets what is kept of the mode variables it makes (their
     [parameter_modes]) and of its type variables (see
     [Type_env.forgetting_new_variables]). *)
-val checking_run_code : t -> f:(unit -> 'a) -> 'a
+val checking_run_code
+  :  t
+  -> id:(unit -> Type.Id.t)
+  -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+  -> f:(unit -> 'a)
+  -> 'a
 
-(** [mode], as the code [checking_run_code] checks uses it: a mode variable made
-    before, of the program the code runs in, is used through a snapshot of it
-    (one per check, see [Mode.Var.snapshot]), so that the check neither changes
-    the program nor is kept alive by it; unless its bounds may still change,
-    when the check must constrain it. *)
+(** [mode], as the code [checking_run_code] checks uses it. Once the program is
+    checked (when the check begins, no toplevel is being checked or unfinished),
+    a mode variable made before, of the program, is used through a snapshot of
+    it (one per check, see [Mode.Var.snapshot]), so that the check neither
+    changes the program nor is kept alive by it; unless its bounds may still
+    change, when the check must constrain it. A snapshot has the bounds of its
+    variable but not its edges to others: what the program runs with is the
+    least solution of its constraints, each variable at its lower bound, which
+    the checked program does not change, and which satisfies whatever the check
+    requires of a variable's upper bound exactly when the snapshot does; what it
+    requires of a lower bound (that a value be at least a mode) it requires of
+    the snapshot only, which is conservative. While the program is being checked
+    (a [Stag.Code.run] in a toplevel splice), later toplevels may still
+    constrain its variables, so the check constrains them directly. *)
 val outer_mode : t -> Binding.t -> Binding.t
+
+(** [ty] with each of its mode variables as [outer_mode] uses it. *)
+val outer_type : t -> Type.ty -> Type.ty
+
+(** [shape] with each of its mode variables as [outer_mode] uses it. *)
+val outer_shape : t -> Mode_shape.t -> Mode_shape.t
 
 (** Runs [f], then forgets the errors and warnings it reported but those
     [report_declaration]'s, returning the errors, and the infos it added to

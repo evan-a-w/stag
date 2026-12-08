@@ -33,7 +33,7 @@ let eval_quote
   ~runtime_types
   ~stamps
   ~budget
-  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t)
+  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t)
   ~held_infos
   ~find_persistent
   ~frame_s
@@ -201,7 +201,7 @@ let eval_quote
   in
   let find_ident_info ident =
     match Map.find !infos ident with
-    | Some info -> info
+    | Some info -> Ok info
     | None -> find_ident_info ident
   in
   let persistent = ref Typed.Ident.Map.empty in
@@ -215,32 +215,34 @@ let eval_quote
     [@nontail]
   and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
-    | Var (Persistent (Local ident), views)
-      when (find_ident_info ident).level <= level ->
-      let%map renamed =
-        match Hashtbl.find renames ident with
-        | Some renamed -> Ok renamed
-        | None ->
-          let%map entry = lookup_persistent_entry ident in
-          let orig_info = find_ident_info ident in
-          let info =
-            match entry with
-            | Value { snap = _; capture_ty; capture_modes = _ } ->
-              { orig_info with ty = capture_ty }
-            | Poly_fn { scheme; parent_subst; _ }
-            | Poly_value { scheme; parent_subst; _ } ->
-              let ty =
-                Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
-              in
-              { orig_info with ty }
-          in
-          let renamed = Typed.Ident.refresh stamps ident in
-          add_ident_info ~ident:renamed ~info;
-          Hashtbl.set renames ~key:ident ~data:renamed;
-          add_persistent_entry ~ident:renamed ~entry;
-          renamed
-      in
-      { expr with desc = Var (Persistent (Local renamed), views) }
+    | Var (Persistent (Local ident), views) ->
+      let%bind orig_info = find_ident_info ident in
+      if orig_info.level > level
+      then Ok expr
+      else (
+        let%map renamed =
+          match Hashtbl.find renames ident with
+          | Some renamed -> Ok renamed
+          | None ->
+            let%map entry = lookup_persistent_entry ident in
+            let info =
+              match entry with
+              | Value { snap = _; capture_ty; capture_modes = _ } ->
+                { orig_info with ty = capture_ty }
+              | Poly_fn { scheme; parent_subst; _ }
+              | Poly_value { scheme; parent_subst; _ } ->
+                let ty =
+                  Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+                in
+                { orig_info with ty }
+            in
+            let renamed = Typed.Ident.refresh stamps ident in
+            add_ident_info ~ident:renamed ~info;
+            Hashtbl.set renames ~key:ident ~data:renamed;
+            add_persistent_entry ~ident:renamed ~entry;
+            renamed
+        in
+        { expr with desc = Var (Persistent (Local renamed), views) })
     | Splice { code = _; subs } when depth = 1 ->
       let idx = !splice_idx in
       incr splice_idx;

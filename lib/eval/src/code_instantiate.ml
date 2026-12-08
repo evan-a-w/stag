@@ -5,7 +5,7 @@ module Ctx = struct
   type t =
     { stamps : Stamp_counter.t
     ; budget : Budget.t
-    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t
+    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t
     ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
     }
 end
@@ -42,10 +42,13 @@ let instantiate
   ~entry
   =
   let renames = Typed.Ident.Table.create () in
+  let exception Missing_info of Error.t in
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
     Hashtbl.find_or_add renames ident ~default:(fun () ->
-      fresh_like ctx ident ~info:(ctx.find_ident_info ident))
+      match ctx.find_ident_info ident with
+      | Ok info -> fresh_like ctx ident ~info
+      | Error error -> raise (Missing_info error))
   in
   (* A persistent local the code does not bind is one embedded in it, bound
      outside it to its value; any other is bound in the code. *)
@@ -160,7 +163,8 @@ let instantiate
       in
       map_children ~depth { expr with desc } ~f:go
   in
-  go ~depth:0 code
+  try go ~depth:0 code with
+  | Missing_info error -> Error error
 ;;
 
 (* [code], spliced at [level] with [subs]. *)

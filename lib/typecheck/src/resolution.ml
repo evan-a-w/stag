@@ -13,8 +13,10 @@ type t =
 (* What is made before a run check is used through snapshots of its modes. *)
 let outer (scope : Scope.t) (entry : Env.Entry.t) =
   { entry with
-    mode = Program_env.outer_mode scope.program entry.mode
+    scheme = Program_env.outer_type scope.program entry.scheme
+  ; mode = Program_env.outer_mode scope.program entry.mode
   ; held = Option.map entry.held ~f:(Program_env.outer_mode scope.program)
+  ; shape = Option.map entry.shape ~f:(Program_env.outer_shape scope.program)
   }
 ;;
 

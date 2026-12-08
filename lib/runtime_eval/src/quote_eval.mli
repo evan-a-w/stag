@@ -13,7 +13,7 @@ val eval_quote
   -> runtime_types:Runtime_types.t
   -> stamps:Stamp_counter.t
   -> budget:Budget.t
-  -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
+  -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t Or_error.t)
   -> held_infos:Typed.Ident_info.t Typed.Ident.Map.t
   -> find_persistent:
        (Typed.Ident.t -> Runtime_objects.Persistent_entry.t option)

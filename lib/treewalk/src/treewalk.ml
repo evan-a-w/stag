@@ -116,8 +116,6 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; root : Scope.t (** Of the program's binders. *)
-  ; mutable checking : Scope.t
-  (** Where the infos the typechecker adds go: the run copy being checked's. *)
   ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
   ; toplevel_bodies : Typed.Expr.t Typed.Ident.Table.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
@@ -130,7 +128,12 @@ type t =
   ; mutable argv : string list
   ; mutable phase : Phase.t
   ; mutable check_code :
-      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
+      (Run_code.t
+       -> add_ident_info:
+            (ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+       -> ty:Type.ty option
+       -> level:int
+       -> Typed.Expr.t Or_error.t)
         option
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable viewpoint : Module_path.t option
@@ -177,7 +180,6 @@ let create ~stamps () =
   let root = Scope.root () in
   { toplevels = Typed.Ident.Table.create ()
   ; root
-  ; checking = root
   ; type_decls = Canonical_name.Table.create ()
   ; toplevel_bodies = Typed.Ident.Table.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
@@ -208,7 +210,7 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
-let add_ident_info t ~ident ~info = Scope.add_info t.checking ~ident ~info
+let add_ident_info t ~ident ~info = Scope.add_info t.root ~ident ~info
 let captures t ~ident ~args ~body = captures_in t.root ~ident ~args ~body
 let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
 
@@ -332,7 +334,7 @@ let observes_modes t ~scope ident ~body =
 let instantiate_ctx t ~from ~into : Code_instantiate.Ctx.t =
   { stamps = t.stamps
   ; budget = t.budget
-  ; find_ident_info = Scope.info_exn from
+  ; find_ident_info = Scope.find_info from
   ; add_ident_info = Scope.add_info into
   }
 ;;
@@ -1215,16 +1217,12 @@ and check_run t (code : Value.code) ~run_ty ~modes
       ~level:code.level
       ~compile_time:(Phase.is_compile_time t.phase)
       ~f:(fun copy ~run_level ->
-        let checking = t.checking in
-        t.checking <- scope;
         let%map checked =
-          Exn.protect
-            ~finally:(fun () -> t.checking <- checking)
-            ~f:(fun () ->
-              check_code
-                { Run_code.expr = Typed copy; captures }
-                ~ty
-                ~level:run_level)
+          check_code
+            { Run_code.expr = Typed copy; captures }
+            ~add_ident_info:(Scope.add_info scope)
+            ~ty
+            ~level:run_level
         in
         (* [scope], dropped with what the run makes, has the copy's infos. *)
         checked, run_level, scope)
@@ -1742,10 +1740,10 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
           code.persistent
           ~f:(fun ~key ~data:({ value; entry = _ } : Value.captured) ->
             Env.set t.env ~ident:key ~value);
-        add_embedded_infos code ~into:t.checking;
+        add_embedded_infos code ~into:t.root;
         let%map expr =
           Code_instantiate.toplevel_splice
-            (instantiate_ctx t ~from:code.scope ~into:t.checking)
+            (instantiate_ctx t ~from:code.scope ~into:t.root)
             code.expr
             ~code_viewpoint:code.viewpoint
             ~splice_viewpoint:viewpoint

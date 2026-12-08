@@ -47,6 +47,12 @@ let rec info t ident =
      | This parent -> info parent ident)
 ;;
 
+let find_info t ident =
+  match info t ident with
+  | Some info -> Ok info
+  | None -> Or_error.error_s [%message "Scope: no info" (ident : Typed.Ident.t)]
+;;
+
 let info_exn t ident =
   match info t ident with
   | Some info -> info

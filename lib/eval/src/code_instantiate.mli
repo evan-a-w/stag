@@ -7,7 +7,7 @@ module Ctx : sig
   type t =
     { stamps : Stamp_counter.t
     ; budget : Budget.t (** Charged a step per node copied. *)
-    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t
+    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t
     ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
     (** Registers each fresh binder. *)
     }

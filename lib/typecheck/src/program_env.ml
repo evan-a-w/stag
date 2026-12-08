@@ -17,9 +17,16 @@ end
 module Run_check = struct
   type t =
     { parameter_modes : Int.Hash_set.t
-    ; snapshots : Binding.t Int.Table.t
-    (** Of the outer modes used, by their ids, see [outer_mode]. *)
+    ; snapshots : Mode.Var.t Int.Table.t
+    (** Of the outer mode variables used, by their ids, see [outer_mode]. *)
     ; first_id : int (** Of the mode variables the check makes. *)
+    ; snapshotting : bool
+    (** The program was checked when the check began: see [outer_mode]. *)
+    ; id : unit -> Type.Id.t
+    ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
+    (** Where the infos of the binders it adds go. *)
+    ; added : Typed.Ident.Hash_set.t
+    (** Those binders, forgotten after it (as [mutable_idents]). *)
     }
 end
 
@@ -358,11 +365,15 @@ let add_parameter_mode t mode =
   | check :: _ -> Hash_set.add check.parameter_modes id
 ;;
 
-let checking_run_code t ~f =
+let checking_run_code t ~id ~add_ident_info ~f =
   let check =
     { Run_check.parameter_modes = Int.Hash_set.create ()
     ; snapshots = Int.Table.create ()
     ; first_id = Mode.Id_source.peek t.modes
+    ; snapshotting = Stack.is_empty t.checking && Stack.is_empty t.unfinished
+    ; id
+    ; add_ident_info
+    ; added = Typed.Ident.Hash_set.create ()
     }
   in
   t.run_checks <- check :: t.run_checks;
@@ -370,19 +381,48 @@ let checking_run_code t ~f =
     ~f:(fun () -> Type_env.forgetting_new_variables t.type_env ~f)
     ~finally:(fun () ->
       t.run_checks <- List.tl_exn t.run_checks;
-      Hash_set.iter check.parameter_modes ~f:(Hashtbl.remove t.parameter_modes))
+      Hash_set.iter check.parameter_modes ~f:(Hashtbl.remove t.parameter_modes);
+      Hash_set.iter check.added ~f:(Hash_set.remove t.mutable_idents))
+;;
+
+let outer_var t var =
+  match t.run_checks with
+  | check :: _
+    when check.snapshotting
+         && Mode.Var.id var < check.first_id
+         && Mode.Var.can_snapshot var ->
+    Hashtbl.find_or_add check.snapshots (Mode.Var.id var) ~default:(fun () ->
+      Mode.Var.snapshot t.modes var)
+  | _ -> var
 ;;
 
 let outer_mode t (mode : Binding.t) =
+  let var = (mode :> Mode.Var.t) in
+  let var' = outer_var t var in
+  if phys_equal var var' then mode else Binding.of_mode var'
+;;
+
+let outer_type t ty =
   match t.run_checks with
-  | [] -> mode
-  | check :: _ ->
-    let var = (mode :> Mode.Var.t) in
-    if Mode.Var.id var >= check.first_id || not (Mode.Var.can_snapshot var)
-    then mode
-    else
-      Hashtbl.find_or_add check.snapshots (Mode.Var.id var) ~default:(fun () ->
-        Binding.of_mode (Mode.Var.snapshot t.modes var))
+  | check :: _ when check.snapshotting ->
+    Type.map_ty
+      { keeps = (fun _ -> true)
+      ; ty = (fun var -> TVar var)
+      ; row = (fun var -> RVar var)
+      ; presence = (fun var -> PVar var)
+      ; id = check.id
+      ; mode = outer_var t
+      }
+      ty
+  | _ -> ty
+;;
+
+let outer_shape t shape =
+  match t.run_checks with
+  | check :: _ when check.snapshotting ->
+    let ({ whole; _ } : Mode_shape.t) = shape in
+    Mode_shape.map shape ~whole:(outer_var t whole) ~component:(outer_var t)
+  | _ -> shape
 ;;
 
 let isolated t ~f =
@@ -435,10 +475,16 @@ let toplevel t name =
 
 let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
 
+(* A binder a run check adds is the checked copy's, its info held by what runs
+   it. *)
 let add_info t ident ~ty ~level =
   let info = { Typed.Ident_info.ty; level; mode = None } in
   t.ident_info <- Map.add_exn t.ident_info ~key:ident ~data:info;
-  Interpreter.add_ident_info t.interpreter ~ident ~info
+  match t.run_checks with
+  | check :: _ ->
+    Hash_set.add check.added ident;
+    check.add_ident_info ~ident ~info
+  | [] -> Interpreter.add_ident_info t.interpreter ~ident ~info
 ;;
 
 let bind t (binder : Source.Binder.t) ty ~level =
@@ -459,7 +505,12 @@ let set_mode t ident mode =
   | Some info ->
     let info = { info with Typed.Ident_info.mode = Some mode } in
     t.ident_info <- Map.set t.ident_info ~key:ident ~data:info;
-    Interpreter.add_ident_info t.interpreter ~ident ~info
+    (match
+       List.find t.run_checks ~f:(fun (check : Run_check.t) ->
+         Hash_set.mem check.added ident)
+     with
+     | Some check -> check.add_ident_info ~ident ~info
+     | None -> Interpreter.add_ident_info t.interpreter ~ident ~info)
 ;;
 
 let embedded t ident =

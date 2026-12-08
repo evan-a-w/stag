@@ -1191,11 +1191,20 @@ with it.
      it builds carry them (`Runtime_objects.Code.infos`). The engines' growth per run is
      tested (`test_code_run.ml`, "running code adds nothing to the engines'
      tables per run").
-   - A run check neither changes the program's mode graph nor is kept alive
-     by it: a mode variable made before the check (a toplevel's, a
-     prelude's) is used through a snapshot of it at its bounds, one per
-     check (`Program_env.checking_run_code`, `outer_mode`, applied where a
-     name resolves: `Resolution`), unless its bounds may still change; the
+   - Once the program is checked, a run check neither changes its mode graph
+     nor is kept alive by it: each mode variable made before the check (a
+     toplevel's, a prelude's), of a name's binding, its shape, or within its
+     type (an arrow's sides, a cell's contents), is used through a
+     snapshot of it at its bounds, one per check (`Program_env.checking_run_code`,
+     `outer_mode`, `outer_type`, applied where a name resolves:
+     `Resolution`), unless its bounds may still change. Snapshots keep
+     bounds, not edges: the program runs with its least solution (each
+     variable at its lower bound), which the check's upper-bound requirements
+     hold of exactly when they hold of the snapshot, and lower-bound
+     requirements (a value at least some mode) of the snapshot only are
+     conservative. While the program is still being checked (a run in a
+     toplevel splice), later toplevels may constrain its variables, so the
+     check constrains them directly; the
      checker's function parameter modes (`parameter_modes`) and the link
      caches it sets while checking are forgotten after it (caches are
      restored to their values before the check, whatever variables they

@@ -3171,7 +3171,17 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
       | Typed.Provider.Local (Local ident) -> record_capture ident
       | Local (Toplevel _) | Outside_quote -> Ok ())
   in
+  (* The held binders the body binds or refers to, as [Typed.Expr.locals]. *)
+  let held = Typed.Ident.Hash_set.create () in
+  let hold ident = if Hash_set.mem t.held ident then Hash_set.add held ident in
   let rec walk ~depth (e : Typed.Expr.t) =
+    if not (Hash_set.is_empty t.held)
+    then (
+      Typed.Expr.iter_own_refs e ~f:(function
+        | Binder (Local ident) -> hold ident
+        | Binder (Toplevel _) | Free _ -> ());
+      Typed.Expr.iter_children e ~f:(fun child _ ->
+        List.iter child.binds ~f:hold));
     match e.desc with
     | Splice { code; subs } when depth = 1 ->
       let%bind compiled_code = lower_expr t ctx env code ~tail:false in
@@ -3205,15 +3215,8 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
   let%map () = walk ~depth:1 body in
   let placement = placement_of_made t ctx.subst expr.made.made in
   let held_infos =
-    if Hash_set.is_empty t.held
-    then Typed.Ident.Map.empty
-    else
-      Typed.Expr.locals body
-      |> Hash_set.fold ~init:Typed.Ident.Map.empty ~f:(fun infos ident ->
-        if Hash_set.mem t.held ident
-        then
-          Map.set infos ~key:ident ~data:(Hashtbl.find_exn t.ident_info ident)
-        else infos)
+    Hash_set.fold held ~init:Typed.Ident.Map.empty ~f:(fun infos ident ->
+      Map.set infos ~key:ident ~data:(Hashtbl.find_exn t.ident_info ident))
   in
   Compiled.Expr.Quote
     { body

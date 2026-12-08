@@ -21,6 +21,7 @@ end
 val root : unit -> t
 val child : t -> t
 val info : t -> Typed.Ident.t -> Typed.Ident_info.t option
+val find_info : t -> Typed.Ident.t -> Typed.Ident_info.t Or_error.t
 val info_exn : t -> Typed.Ident.t -> Typed.Ident_info.t
 val add_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
 

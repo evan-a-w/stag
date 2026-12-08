@@ -598,9 +598,9 @@ let escape _ =
    its run check constrains values of those types only through their binding's
    mode, never through the modes inside the types that instantiate them (it
    can't apply a value of type ['a]); the binding's mode was linked to the
-   quote's embedded variable by the first check, which so already fixed what
-   the run check needs. Both readings thus check the same programs and compute
-   the same values: they differ only in where a closure is allocated (stack or
+   quote's embedded variable by the first check, which so already fixed what the
+   run check needs. Both readings thus check the same programs and compute the
+   same values: they differ only in where a closure is allocated (stack or
    heap), which no Stag program can observe. *)
 let%expect_test "C6: mode instances on the locality axis are checked apart" =
   both
@@ -1835,4 +1835,98 @@ let main = loop %d
   [%expect {| ((treewalk ()) (runtime_eval ((fns 49)))) |}];
   growth ~code:".< Int.add 1 2 >." ~run:"Stag.Code.run code";
   [%expect {| ((treewalk ()) (runtime_eval ())) |}]
+;;
+
+(* The live heap after [Gc.compact], with the program run [few] and [many]
+   times: what each run keeps, in bytes, if more than a word or so per run
+   (tables that grow by doubling and level off keep nothing per run). *)
+let%expect_test "running code keeps no memory per run" =
+  let live ~interpreter ~defs ~code ~run runs =
+    let source =
+      sprintf
+        {|
+%s
+let code = %s
+let loop n =
+  match n with
+  | 0 -> ()
+  | _ -> let _ = %s in loop (Int.sub n 1)
+let main = loop %d
+|}
+        defs
+        code
+        run
+        runs
+    in
+    match
+      Driver.check_files
+        ~interpreter
+        [ { Source_file.path = "a.stag"; contents = source } ]
+    with
+    | Error errors ->
+      raise_s [%message "did not check" (errors : Driver.Error.t list)]
+    | Ok driver ->
+      ok_exn (Driver.eval driver);
+      Gc.compact ();
+      let words = (Gc.stat ()).live_words in
+      ignore (Sys.opaque_identity driver : Driver.t);
+      words
+  in
+  let few = 100
+  and many = 400 in
+  let kept ~defs ~code ~run =
+    List.map
+      [ "treewalk", Treewalk.interpreter
+      ; "runtime_eval", Stag_runtime_eval.interpreter
+      ]
+      ~f:(fun (engine, interpreter) ->
+        let bytes_per_run =
+          (live ~interpreter ~defs ~code ~run many
+           - live ~interpreter ~defs ~code ~run few)
+          * 8
+          / (many - few)
+        in
+        engine, if bytes_per_run < 16 then "nothing" else "some")
+  in
+  let cases =
+    [ ( "polymorphic local"
+      , ""
+      , ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
+      , "Stag.Code.run code" )
+    ; ( "building code"
+      , ""
+      , ".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
+      , "Stag.Code.run code 1" )
+    ; "plain", "", ".< Int.add 1 2 >.", "Stag.Code.run code"
+    ; ( "a toplevel function of a mode not generalized"
+      , "let f = let k = Ptr.make 0 in fun (x : int) -> Int.add x k.*"
+      , ".< f 1 >."
+      , "Stag.Code.run code" )
+    ; ( "a toplevel cell of a function"
+      , "let cell = Ptr.make (fun (x : int) -> x)"
+      , ".< (cell.*) 1 >."
+      , "Stag.Code.run code" )
+    ; ( "a toplevel function given a function"
+      , "let g = let k = Ptr.make 0 in fun (h : int -> int) -> h k.*"
+      , ".< g (fun y -> Int.add y 1) >."
+      , "Stag.Code.run code" )
+    ]
+  in
+  print_s
+    [%sexp
+      (List.map cases ~f:(fun (name, defs, code, run) ->
+         name, kept ~defs ~code ~run)
+       : (string * (string * string) list) list)];
+  [%expect
+    {|
+    (("polymorphic local" ((treewalk nothing) (runtime_eval some)))
+     ("building code" ((treewalk nothing) (runtime_eval some)))
+     (plain ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel function of a mode not generalized"
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel cell of a function"
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel function given a function"
+      ((treewalk nothing) (runtime_eval some))))
+    |}]
 ;;

@@ -1108,7 +1108,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
     let stamps = Stamp_counter.create () in
     let budget = Budget.create Limits.unlimited in
     let ident_info = Typed.Ident.Table.create () in
-    let find_ident_info id = Hashtbl.find_exn ident_info id in
+    let find_ident_info id = Ok (Hashtbl.find_exn ident_info id) in
     let add_ident_info ~ident ~(info : Typed.Ident_info.t) =
       Hashtbl.set ident_info ~key:ident ~data:info
     in
