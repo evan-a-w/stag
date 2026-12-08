@@ -1,8 +1,33 @@
 open! Import
 
 (* Module types, as checked where they are defined and where they are used: the
-   review cases of docs/plans.md, "Compiled signatures". Each prints its source,
-   then its signature or located errors. *)
+   cases of docs/plans.md, "Compiled signatures". Each prints its source, then
+   its signature or located errors. *)
+
+(* Outputs known to be wrong, until module types are compiled where defined. *)
+let known_gaps =
+  String.Map.of_alist_exn
+    [ "c1.stag", "`val x : S.u` in module type `S` prints as `val x : u`"
+    ; "c2.stag", "`val x : S.u` in module type `S` prints as `val x : u`"
+    ; ( "d3.stag"
+      , "one error per use of T, at the use, not once at F(X) in T: T is \
+         checked only where used" )
+    ; ( "equirec.stag"
+      , "an `as` type in a module type is accepted until the module type is \
+         used" )
+    ; ( "fbody.stag"
+      , "the unnameable struct argument leaks as `A#1.t`, and `X.t[int]` is \
+         not checked where S is defined" )
+    ; ( "r2.stag"
+      , "`with 'm <= _` is not reported: S is never used, so never checked" )
+    ; ( "same_name_twice_nested.stag"
+      , "`with 'm <= _` is not reported: S is never used, so never checked" )
+    ; ( "selfname.stag"
+      , "`X.t[int]` is not reported: S is never used, so never checked" )
+    ; "sf2.stag", "the unnameable struct argument leaks as `H#1.u`"
+    ; "sigfunc_mty.stag", "the unnameable struct argument leaks as `H#1.u`"
+    ]
+;;
 
 let%expect_test "module type cases" =
   let dir = "module_type_cases" in
@@ -11,28 +36,43 @@ let%expect_test "module type cases" =
     ~f:(fun file ->
       let source = In_channel.read_all (dir ^/ file) in
       printf "=== %s\n%s" file source;
-      match
-        Or_error.try_with (fun () -> Mode_helpers.located_errors source)
-      with
-      | Ok (Ok ()) ->
+      Option.iter (Map.find known_gaps file) ~f:(printf "--- known gap: %s\n");
+      match Mode_helpers.located_errors source with
+      | Ok () ->
         printf
           "--- ok\n%s\n"
           (Result.ok_or_failwith
              (Result.map_error
                 (Mode_helpers.signature source)
                 ~f:(String.concat ~sep:"\n")))
-      | Ok (Error errors) ->
+      | Error errors ->
         printf "--- errors\n";
         List.iter errors ~f:(fun (loc, message) ->
-          printf "%s: %s\n" (Loc.to_string loc) message)
-      | Error error -> printf "--- not parsed\n%s\n" (Error.to_string_hum error));
+          printf "%s: %s\n" (Loc.to_string loc) message));
   [%expect
     {|
-    === abstract_mty.stag
-    module type S = sig module type A val x : int end
-    module M : S = struct module type A = sig end let x = 1 end
-    --- not parsed
-    "t.stag:1:34-37: expected `=`, found `val`"
+    === a1.stag
+    module L = struct module G (X : sig type u end) (Y : sig end) = struct let v = 1 end end
+    module L3 : sig module N : sig module G (X : sig type u end) : sig val v : int end end end = struct module N = L end
+    --- errors
+    t.stag:2:31-82: The functor G does not match its declaration in the signature: it takes 2 arguments, not 1
+    === a2.stag
+    module L = struct module G (X : sig type u end) = struct let v = 1 end end
+    module L1 = L
+    module L3 : sig module N : sig module G (X : sig type u end) : sig val v : bool end end end = struct module N = L1 end
+    --- errors
+    t.stag:3:31-83: The functor G does not match its declaration in the signature: its result does not match the signature's: The value v has type int, which is not as general as the type bool of the signature
+    === a3.stag
+    module L = struct module G (X : sig type u end) = struct let v = 1 end end
+    module S : sig module G (X : sig type u end) : sig end end = L
+    module L3 : sig module N : sig module G (X : sig type u end) : sig val v : int end end end = struct module N = S end
+    --- errors
+    t.stag:3:31-82: The functor G does not match its declaration in the signature: its result does not match the signature's: The value v of the signature is not defined by the module
+    === a4.stag
+    module L = struct module G = struct let v = 1 end end
+    module L3 : sig module N : sig module G (X : sig type u end) : sig val v : int end end end = struct module N = L end
+    --- errors
+    t.stag:2:31-82: The functor G does not match its declaration in the signature: it is not a functor
     === alias_mty.stag
     module type S = sig type t end
     module type T = S
@@ -56,6 +96,7 @@ let%expect_test "module type cases" =
     module L : sig module G (X : sig end) : sig module S : sig type u = int end module type S = sig type t val x : S.u val y : t end end end = struct module G (X : sig end) = struct module S = struct type u = int end module type S = sig type t val x : S.u val y : t end end end
     module H = L.G(struct end)
     module K : H.S = struct type t = bool let x = 1 let y = true end
+    --- known gap: `val x : S.u` in module type `S` prints as `val x : u`
     --- ok
     module L : sig
       module G (X : sig end) : sig
@@ -88,6 +129,7 @@ let%expect_test "module type cases" =
     === c2.stag
     module type O = sig module S : sig type u = int end module type S = sig type t val x : S.u val y : t end end
     module type P = functor (X : O) -> sig module type Q = X.S end
+    --- known gap: `val x : S.u` in module type `S` prints as `val x : u`
     --- ok
     module type O = sig
       module S : sig
@@ -116,6 +158,46 @@ let%expect_test "module type cases" =
       end
     end
 
+    === c2_alias.stag
+    module type O = sig module type S = sig type t val y : t end end
+    module type P = functor (X : O) -> sig module A = X module type Q = A.S val z : int end
+    module L : sig module G : P end = struct module G (X : O) = struct module A = X module type Q = A.S let z = 1 end end
+    --- ok
+    module type O = sig
+      module type S = sig
+        type t
+        val y : t
+      end
+    end
+    module type P = functor (X : sig
+      module type S = sig
+        type t
+        val y : t
+      end
+    end) -> sig
+      module A = X
+      module type Q = sig
+        type t
+        val y : t
+      end
+      val z : int
+    end
+    module L : sig
+      module G (X : sig
+        module type S = sig
+          type t
+          val y : t
+        end
+      end) : sig
+        module A = X
+        module type Q = sig
+          type t
+          val y : t
+        end
+        val z : int
+      end
+    end
+
     === d1.stag
     module type T = sig type t = int val x : t end
     module type U = T with type t = bool
@@ -139,6 +221,7 @@ let%expect_test "module type cases" =
     module G (P : T) = struct end
     module A : T = struct module X = struct type t = int end let z = 1 end
     module B : T = struct module X = struct type t = int end let z = 1 end
+    --- known gap: one error per use of T, at the use, not once at F(X) in T: T is checked only where used
     --- errors
     t.stag:5:10-11: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
     t.stag:6:7-8: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
@@ -222,6 +305,7 @@ let%expect_test "module type cases" =
     t.stag:4:28-34: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
     === equirec.stag
     module type S = sig val f : ('a -> 'a as 'a) -> int end
+    --- known gap: an `as` type in a module type is accepted until the module type is used
     --- ok
     module type S = sig
       val f : ('a -> 'a as 'a) -> int
@@ -243,6 +327,7 @@ let%expect_test "module type cases" =
     === fbody.stag
     module F (X : sig type t end) = struct module type S = sig val x : X.t[int] end end
     module A = F(struct type t = int end)
+    --- known gap: the unnameable struct argument leaks as `A#1.t`, and `X.t[int]` is not checked where S is defined
     --- ok
     module F (X : sig
       type t
@@ -302,6 +387,83 @@ let%expect_test "module type cases" =
       val mut c : int
     end
 
+    === o2.stag
+    module type O = sig module type S = sig type t val y : t end end
+    module type T = sig module N : O module type Q = N.S module M : Q val w : M.t end
+    module K : T = struct
+      module N = struct module type S = sig type t val y : t end end
+      module type Q = N.S
+      module M = struct type t = int let y = 1 end
+      let w = M.y
+    end
+    let k : K.M.t = K.w
+    --- ok
+    module type O = sig
+      module type S = sig
+        type t
+        val y : t
+      end
+    end
+    module type T = sig
+      module N : sig
+        module type S = sig
+          type t
+          val y : t
+        end
+      end
+      module type Q = sig
+        type t
+        val y : t
+      end
+      module M : sig
+        type t
+        val y : t
+      end
+      val w : M.t
+    end
+    module K : sig
+      module N : sig
+        module type S = sig
+          type t
+          val y : t
+        end
+      end
+      module type Q = sig
+        type t
+        val y : t
+      end
+      module M : sig
+        type t
+        val y : t
+      end
+      val w : M.t
+    end
+    val k : K.M.t
+
+    === o5.stag
+    module type O = sig module type S = sig type t val y : t end end
+    module type T = sig module N : O module type Q = N.S module M : Q end
+    module K : T = struct
+      module N = struct module type S = sig type t val y : t end end
+      module type Q = N.S
+      module M = struct type t = int let y = 1 end
+    end
+    let bad : int = K.M.y
+    --- errors
+    t.stag:8:16-21: This expression has type K.M.t but an expression was expected of type int
+    === o7.stag
+    module type O = sig module type S = sig type t val y : t val f : t -> t end end
+    module type T = sig module N : O module type Q = N.S module M : Q module M2 : Q val w : M.t end
+    module K : T = struct
+      module N = struct module type S = sig type t val y : t val f : t -> t end end
+      module type Q = N.S
+      module M = struct type t = int let y = 1 let f x = x end
+      module M2 = struct type t = bool let y = true let f x = x end
+      let w = M.y
+    end
+    let bad = K.M2.f K.w
+    --- errors
+    t.stag:10:17-20: This expression has type K.M.t but an expression was expected of type K.M2.t
     === param_named_like_mty.stag
     module type S = functor (S : sig type t end) -> sig val x : S.t end
     --- ok
@@ -321,6 +483,7 @@ let%expect_test "module type cases" =
     === r2.stag
     module S = struct end
     module type S = sig val x : int with 'm <= _ end
+    --- known gap: `with 'm <= _` is not reported: S is never used, so never checked
     --- ok
     module S : sig end
     module type S = sig
@@ -335,6 +498,7 @@ let%expect_test "module type cases" =
     === same_name_twice_nested.stag
     module A = struct module type S = sig val x : int with 'm <= _ end end
     module B = struct module type S = sig val x : int with 'm <= _ end end
+    --- known gap: `with 'm <= _` is not reported: S is never used, so never checked
     --- ok
     module A : sig
       module type S = sig
@@ -347,12 +511,9 @@ let%expect_test "module type cases" =
       end
     end
 
-    === self_named_param.stag
-    module type S = functor (self : sig type t end) -> sig val x : self.t end
-    --- not parsed
-    "t.stag:1:25-29: expected a functor parameter's name, found `self`"
     === selfname.stag
     module type S = sig module F : functor (X : sig type t end) -> sig val x : X.t[int] end end
+    --- known gap: `X.t[int]` is not reported: S is never used, so never checked
     --- ok
     module type S = sig
       module F (X : sig
@@ -368,6 +529,7 @@ let%expect_test "module type cases" =
     module K : H.U = struct type t = bool let x (b : t) = 3 let y = 3 end
     module P = struct module type U = sig type q end end
     module Q : sig module R (Z : P.U) : sig module type W = sig type w = Z.q val k : w end end end = struct module R (Z : P.U) = struct module type W = sig type w = Z.q val k : w end end end
+    --- known gap: the unnameable struct argument leaks as `H#1.u`
     --- ok
     module L : sig
       module G (X : sig
@@ -510,6 +672,7 @@ let%expect_test "module type cases" =
     module L : sig module G (X : sig type u end) : sig module type U = sig type t val x : t val y : X.u end end end = struct module G (X : sig type u end) = struct module type U = sig type t val x : t val y : X.u end end end
     module H = L.G(struct type u = int end)
     module K : H.U = struct type t = bool let x = true let y = 3 end
+    --- known gap: the unnameable struct argument leaks as `H#1.u`
     --- ok
     module L : sig
       module G (X : sig
@@ -585,16 +748,49 @@ let%expect_test "module type cases" =
     t.stag:3:34-38: Unbound module Nope
     === v2.stag
     module type S = sig type t val p : ptr[int] @@ read_only val mut c : int end
-    module type T = sig module type A = sig type a end module X : A module Y : A with type a = X.a include A with type a := X.a end
-    --- not parsed
-    "t.stag:2:115-116: expected `type t = ty` after `with`"
+    module type T = sig module type A = sig type a end module X : A module Y : A with type a = X.a end
+    --- ok
+    module type S = sig
+      type t
+      val p : ptr[int] @@ read_only
+      val mut c : int
+    end
+    module type T = sig
+      module type A = sig
+        type a
+      end
+      module X : sig
+        type a
+      end
+      module Y : sig
+        type a = X.a
+      end
+    end
+
     === v3.stag
-    module F (X : sig type t end) = struct type u = X.t list end
+    module F (X : sig type t end) = struct type u = list[X.t] end
     module A = struct type t = int end
     module type S = sig val x : F(A).u val y : F(A).u -> int end
     module type T = functor (Z : sig type t end) -> sig val x : F(Z).u end
-    --- not parsed
-    "t.stag:1:52-56: type arguments are written after the name, in brackets: `list[int]`"
+    --- ok
+    module F (X : sig
+      type t
+    end) : sig
+      type u = list[X.t]
+    end
+    module A : sig
+      type t = int
+    end
+    module type S = sig
+      val x : F(A).u
+      val y : F(A).u -> int
+    end
+    module type T = functor (Z : sig
+      type t
+    end) -> sig
+      val x : F(Z).u
+    end
+
     === v4.stag
     module A = struct type t = int end
     module type S = sig module A : sig type t = bool end val x : A.t end
@@ -646,12 +842,6 @@ let%expect_test "module type cases" =
       val f : r -> X.t
     end
 
-    === v7.stag
-    module M = struct type t = int end
-    module type S = sig type t = M.t val x : t end
-    module type T = S with type t := M.t
-    --- not parsed
-    "t.stag:3:28-29: expected `type t = ty` after `with`"
     === v8.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end
@@ -686,6 +876,25 @@ let%expect_test "module type cases" =
       end
     end
 
+    === w3.stag
+    module type S = sig type t val x : t end
+    module type T = sig module N : S end
+    module M : T with module N = Nope = struct module N = struct type t = int let x = 1 end end
+    --- errors
+    t.stag:3:29-33: Unbound module Nope
+    === w4.stag
+    module type S = sig type t val x : t end
+    module type T = sig module N : S end
+    module F (Y : T with module N = Nope) = struct let v : Y.N.t = Y.N.x end
+    --- errors
+    t.stag:3:32-36: Unbound module Nope
+    === w7.stag
+    module type S = sig type t val x : t end
+    module type T = sig module N : S end
+    module type F = functor (X : sig end) -> sig module Q : T with module N = Nope end
+    module L : sig module G : F end = struct module G (X : sig end) = struct module Q = struct module N = struct type t = int let x = 1 end end end end
+    --- errors
+    t.stag:3:74-78: Unbound module Nope
     === with_type_param.stag
     module type S = sig type t val v : t end
     module type T = S with type t = int

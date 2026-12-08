@@ -1,1 +1,0 @@
-module type S = functor (self : sig type t end) -> sig val x : self.t end

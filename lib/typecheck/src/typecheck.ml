@@ -3195,10 +3195,7 @@ and splice_syntax
     ~loc
     ~code:code_syntax
     (Expr generated);
-  Hashtbl.set
-    program.syntax_splices
-    ~key:loc
-    ~data:{ splice = loc; generated };
+  Hashtbl.set program.syntax_splices ~key:loc ~data:{ splice = loc; generated };
   let scope = { scope with syntax_splice = Some { splice = loc; generated } } in
   let expr = Source.Expr.Syntax generated in
   match expected with
@@ -6382,9 +6379,7 @@ let check_argument
           ignore
             (Program_env.report
                program
-               (match
-                  Hashtbl.find program.syntax_splices loc
-                with
+               (match Hashtbl.find program.syntax_splices loc with
                 | Some splice -> Syntax_splice.wrap_error splice error
                 | None -> error)
              : Error_sink.Reported.t)))

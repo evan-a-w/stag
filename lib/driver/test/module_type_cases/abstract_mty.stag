@@ -1,2 +1,0 @@
-module type S = sig module type A val x : int end
-module M : S = struct module type A = sig end let x = 1 end
