@@ -1048,6 +1048,57 @@ compile-time functions and polymorphic values become scheme entries in
 the table, and code stored in data (`Persistent_lift`) carries its table
 with it.
 
+**Where things are rebuilt today** (code values across the backends):
+
+| Concern | Where |
+|---|---|
+| Capture collection | Treewalk `build_step` and `collect_transitive_captures`; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
+| Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
+| Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
+| Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
+| Splicing (`instantiate`, `splice_code`) | one copy each in Treewalk, `Quote_eval` and `stag_quote.c`, plus the toplevel splice's entry map in `typecheck.ml` |
+| Running | Treewalk checks the code again only at compile time, and runs the unchecked tree; Runtime_eval and the JIT always check and run the checked tree |
+
+**Staged plan.**
+
+1. *One closed value in the interpreters (no wire change).*
+   - `Stag_eval.Captures`: the capture table, built when a quote is
+     evaluated and closed transitively (captures of embedded functions and
+     code included), each capture with its exact instantiated type and
+     whether it is bound as a plain value of the code or reached through a
+     polymorphic persistent entry. `Run_code.t` carries it, and one
+     function of it finds a capture at an unknown type, for both the
+     toplevel splice and `Stag.Code.run`.
+   - Treewalk and Runtime_eval share `instantiate`/`splice_code`
+     (`Stag_eval.Code_instantiate`) and the evaluation budget.
+   - `Stag.Code.run` checks the code at the type it runs at in every phase,
+     in both interpreters (as the JIT does), and binds the plain captures at
+     their capture types: Treewalk ran code embedding a value at an unknown
+     type at run time, which Runtime_eval and native code reject.
+2. *Capture modes.* The table records each capture's mode where the quote
+   captured it, and `check_run_code` checks with modes against them instead
+   of `Binding.embedded` with modes off.
+3. *One wire format* (needs decisions first, below). Serialise the closed
+   value (tree with static resolutions and providers, viewpoint, context
+   row, capture table with types) in one format the C runtime, the JIT and
+   `Persistent_lift` read, replacing the JIT's re-lowering for capture types
+   and `stag_capture__%d` names; then polymorphic and compile-time-function
+   captures become scheme entries of the table under `-runtime-codegen`.
+4. *Context labels* as `Context_label.t` in `Type.row` (below).
+
+Open decisions for stage 3:
+
+- Types in the wire format: serialise `Type.ty` (with type declarations by
+  canonical name, needing a decoder in the JIT session against the
+  program's environment), or keep indices into tables the compiled program
+  embeds (smaller, but the table must then be emitted for every type a
+  capture may be instantiated at, including those only known at run time,
+  as a polymorphic function's captures are).
+- Whether the C quote templates and the run-time AST (`Code_erase_run`,
+  read by `Ast_decode`) become one format, which changes `stag_quote.c`,
+  `stag_quote.h`, `Static_lift`, `Persistent_lift` and `Ast_decode`
+  together, and the `-runtime stag` runtime with them.
+
 Gaps the closed value removes, as of merging the modules and modes audits:
 
 - **Decoded toplevel references** (`Run_code.Decoded`, the JIT's tree) are
