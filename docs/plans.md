@@ -28,6 +28,28 @@ Closed code values (section 4, "Closed code values") come with step 1:
 most bugs found in generated code so far trace back to its parts being
 re-derived at each stage.
 
+Equivalence so far: types elaborated separately (manifest types and `val`
+types of module types) are compared by `Type_equivalence.equivalent`: each
+side in turn is checked at least as general as the other, as `match_value`
+checks a signature's `val` (variables still distinct, `Seal_bounds`,
+`Layout_generality`, mode generality), unification undone after. An
+exception's views are compared by `Type.same_ty_structurally` (records,
+variants and rows by their entries; distinct nominal types by their
+declarations, coinductively), since two views' types are distinct nominal
+types that unification can't relate. Left:
+- The item walk of `equivalent_module_types` is syntactic
+  (`Syntax.Module_type.t`, its structural pass alpha-renaming written
+  names); it should compare `Compiled_sig.t`s semantically once those exist
+  (step 3).
+- `match_value` shares the pieces of `Type_equivalence` but not its driver:
+  it checks one direction, with subtyping (`sub_value`) and its own error
+  reporting. Once errors carry the reason a check failed, both should be one
+  `at_least_as_general`.
+- Exception views could become `Type_equivalence` too if the view types
+  were first substituted by what they stand for (declaration comparison
+  becoming expansion); this needs nominal types to be expandable to their
+  declarations, which they aren't (variants and records are nominal).
+
 ## 1. Places and offsets
 
 ### Background
@@ -403,9 +425,9 @@ together, shipping as two PRs (functors first):
      the modules and aliases declared before it (as in OCaml), but all of the
      signature's types; a signature's own type paths see all its items. A
      `.stagi` is elaborated in its own order and matched against the `.stag`
-     as a whole. Module types are compared item by item, manifest types and
-     closed `val` types up to abbreviations (as unification decides); a `val`
-     with type variables, and other items, still compare as printed.
+     as a whole. Module types are compared item by item, manifest types,
+     `val` types and exception arguments up to abbreviations and renaming of
+     variables (as unification decides), other items structurally.
    - A printed module type names a path a later item shadows by its
      canonical name (`M.A.t`) rather than its shortest unambiguous one; a
      shadowed prelude module is printed as its root path (`.C`), which module

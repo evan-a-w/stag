@@ -344,6 +344,21 @@ val frontier : (ty, Nothing.t) Var.t -> (ty, Nothing.t) Var.t list option
     are the same if [same_var] says so: by default, if they are the same. *)
 val same_ty : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> ty -> ty -> bool
 
+(** As [same_ty], but records and variants are the same if their entries are
+    (coinductively, the entries of a closed row that are [Absent] left out),
+    distinct [Generic] type, row or presence variables are the same if [generic]
+    says their ids are (by default never), and [decide] has the first say on
+    each pair of canonical types that are not the same node, given the
+    comparison of arguments within this one. Mode variables are the same if
+    [same_var] says so, as for [same_ty]. *)
+val same_ty_structurally
+  :  ?same_var:(Mode.Var.t -> Mode.Var.t -> bool)
+  -> ?generic:(Id.t -> Id.t -> bool)
+  -> ?decide:((arg -> arg -> bool) -> ty -> ty -> bool option)
+  -> ty
+  -> ty
+  -> bool
+
 val compare_ty : ty -> ty -> int
 
 val same_row

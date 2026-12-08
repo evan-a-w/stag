@@ -8,10 +8,7 @@ module Route = struct
     ; exceptions : Syntax.Name.t list (** As its signature declares them. *)
     }
 
-  let show t exn =
-    Canonical_name.to_string
-      (Canonical_name.create (Module_scope.path t.module_) exn)
-  ;;
+  let name t exn = Canonical_name.create (Module_scope.path t.module_) exn
 
   let owns t ~viewpoint =
     match t.owner with
@@ -46,12 +43,21 @@ let equivalent
   (* Each declaration's parameters by position, for a pair's members, which
      share them. *)
   let positions = Int.Table.create () in
+  let mode_positions = Int.Table.create () in
   let add_positions name =
     Option.iter (Type_env.params type_env name) ~f:(fun params ->
       List.iteri params ~f:(fun index (param : Type.arg) ->
         match param with
         | ATy (TVar var) -> Hashtbl.set positions ~key:var.id ~data:index
-        | ATy _ | ARow _ | AMode _ -> ()))
+        | ARow (RVar var) -> Hashtbl.set positions ~key:var.id ~data:index
+        | AMode (Var var) ->
+          Hashtbl.set mode_positions ~key:(Mode.Var.id var) ~data:index
+        | ATy _ | ARow _ | AMode (Fixed _) -> ()))
+  in
+  let same_position table a b =
+    match Hashtbl.find table a, Hashtbl.find table b with
+    | Some a, Some b -> a = b
+    | _ -> false
   in
   let constructors name =
     match Type_env.variant_constructors type_env name with
@@ -84,33 +90,16 @@ let equivalent
       (Module_scope.type_visibility viewpoint (Canonical_name.of_string name))
       Abstract
   in
-  let rec ty a b =
-    Type.same_ty a b
-    ||
-    match Type.canonical_ty a, Type.canonical_ty b with
-    | TCon (name_a, _), _ when stands_for name_a && is_abstract name_a -> true
-    | TVar ({ state = Generic; _ } as a), TVar ({ state = Generic; _ } as b) ->
-      (match Hashtbl.find positions a.id, Hashtbl.find positions b.id with
-       | Some a, Some b -> a = b
-       | _ -> false)
-    | TCon (name_a, args_a), TCon (name_b, args_b) ->
-      List.length args_a = List.length args_b
-      && List.for_all2_exn args_a args_b ~f:arg
-      && declarations name_a name_b
-    | TArrow (param_a, result_a, modes_a), TArrow (param_b, result_b, modes_b)
-      ->
-      Arrow_modes.same modes_a modes_b
-      && ty param_a param_b
-      && ty result_a result_b
-    | TTuple tys_a, TTuple tys_b -> List.equal ty tys_a tys_b
-    | _ -> false
-  and arg (a : Type.arg) (b : Type.arg) =
+  let rec decide same (a : Type.ty) (b : Type.ty) =
     match a, b with
-    | ATy a, ATy b -> ty a b
-    | ARow a, ARow b -> Type.same_row a b
-    | AMode a, AMode b -> Mode_arg.same a b
-    | (ATy _ | ARow _ | AMode _), _ -> false
-  and declarations name_a name_b =
+    | TCon (name_a, _), _ when stands_for name_a && is_abstract name_a ->
+      Some true
+    | TCon (name_a, args_a), TCon (name_b, args_b) ->
+      Some
+        (List.equal same args_a args_b
+         && (String.equal name_a name_b || declarations same name_a name_b))
+    | _ -> None
+  and declarations same name_a name_b =
     Hash_set.mem assumed (name_a, name_b)
     || ((not (is_abstract name_a || is_abstract name_b))
         &&
@@ -118,26 +107,33 @@ let equivalent
          add_positions name_a;
          add_positions name_b;
          match constructors name_a, constructors name_b with
-         | Some a, Some b -> members a b
+         | Some a, Some b -> members same a b
          | None, None ->
            (match fields name_a, fields name_b with
-            | Some a, Some b -> members a b
+            | Some a, Some b -> members same a b
             | _ -> false)
          | _ -> false))
-  and members a b =
+  and members same a b =
     List.equal
       (fun a b ->
         match a, b with
         | ( Some (index_a, args_a, modalities_a)
           , Some (index_b, args_b, modalities_b) ) ->
           index_a = index_b
-          && List.equal ty args_a args_b
+          && List.equal (fun a b -> same (Type.ATy a) (ATy b)) args_a args_b
           && List.equal Member_modality.equal modalities_a modalities_b
         | _ -> false)
       a
       b
   in
-  ty a b
+  Type.same_ty_structurally
+    ~generic:(same_position positions)
+    ~same_var:(fun a b ->
+      Mode.Var.id a = Mode.Var.id b
+      || same_position mode_positions (Mode.Var.id a) (Mode.Var.id b))
+    ~decide
+    a
+    b
 ;;
 
 let check_exception
@@ -174,12 +170,9 @@ let check_exception
       (Typecheck_error.create
          ~loc:(loc route)
          (Exception_views_differ
-            { name = Route.show route exn.txt
-            ; other = Route.show other exn.txt
-            ; viewpoint =
-                (match Module_scope.path viewpoint with
-                 | { segments = []; _ } -> "the root"
-                 | path -> Module_path.to_string path)
+            { name = Route.name route exn.txt
+            ; other = Route.name other exn.txt
+            ; viewpoint = Module_scope.path viewpoint
             ; described = route.described
             }))
   in

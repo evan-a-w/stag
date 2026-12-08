@@ -105,9 +105,9 @@ module Kind = struct
         ; defined_at : Loc.t
         }
     | Exception_views_differ of
-        { name : string
-        ; other : string
-        ; viewpoint : string
+        { name : Canonical_name.t
+        ; other : Canonical_name.t
+        ; viewpoint : Module_path.t
         ; described : bool
         }
     | Signature_module_type_mismatch of
@@ -925,7 +925,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The exception %s does not match its declaration in the signature"
       name
   | Exception_views_differ { name; other; viewpoint; described } ->
-    let module_ name = (Canonical_name.of_string name).module_.segments in
+    let module_ (name : Canonical_name.t) = name.module_.segments in
     let rec relative a b =
       match a, b with
       | x :: (_ :: _ as a), y :: (_ :: _ as b)
@@ -940,9 +940,11 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The exception %s takes other arguments than %s, the same exception, as \
        seen from %s: one would make values of the other's types. To share the \
        types, %s `module %s = %s`%s"
-      name
-      other
-      viewpoint
+      (Canonical_name.to_string name)
+      (Canonical_name.to_string other)
+      (match viewpoint with
+       | { segments = []; _ } -> "the root"
+       | path -> Module_path.to_string path)
       (if described then "declare" else "define")
       (show alias)
       (show target)
