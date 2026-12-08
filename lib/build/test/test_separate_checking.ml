@@ -697,3 +697,27 @@ let ans : int = R.res|}
     (the same as the whole program)
     |}]
 ;;
+
+let%expect_test "an interface's module types are checked where it defines them" =
+  let files =
+    [ "lib/stag", "(library (name lib))"
+    ; "lib/ops.stag", {|module type S = sig val f : int end|}
+    ; ( "lib/lib.stagi"
+      , {|module Ops : sig
+  module type S = sig val f : int with 'm <= _ end
+end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let x = 1|}
+    ]
+  in
+  check ~whole:false files ~target:"main";
+  [%expect
+    {|
+    (lib/ops.stag)
+    File "lib/lib.stagi", line 2, characters 39-46:
+    2 |   module type S = sig val f : int with 'm <= _ end
+                                               ^^^^^^^
+    Error: The anonymous mode _ can't be constrained: name a mode variable like 'm instead
+    |}]
+;;

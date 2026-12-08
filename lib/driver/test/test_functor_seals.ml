@@ -461,7 +461,7 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m112) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Impl.F(O).p mode read_only" t.stag:2:40-49)
@@ -471,7 +471,7 @@ end
           t.stag:5:60-68)))))
      @ t.stag:5:60-68)
     ((Mode_error
-      ("Mode mismatch" (var m116) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m126) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives F.S.p mode read_only" t.stag:2:40-49)
@@ -708,6 +708,9 @@ end
 |};
   [%expect
     {|
+    ((Functor_argument_mismatch (functor_ F) (param O)
+      (error (Signature_missing (kind value) (name x))))
+     @ t.stag:4:12-13)
     ((Functor_argument_mismatch (functor_ F) (param O)
       (error (Signature_missing (kind value) (name x))))
      @ t.stag:8:7-8)

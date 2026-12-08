@@ -25,7 +25,8 @@ and segment =
       [module name = F (struct ... end)], which no written path names. *)
   | Sig_stub of string * int
   (** The [i]th (from 1) hidden functor made of a signature's functor item
-      [name], to match a functor against it. *)
+      [name], to match a functor against it, or of the module type [name], to
+      check it where it is defined. *)
 [@@deriving compare, equal, hash, sexp_of]
 
 module Segment : sig

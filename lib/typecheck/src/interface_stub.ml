@@ -84,6 +84,9 @@ let rec items ~module_types (sig_items : Syntax.Module_type.Item.t list) =
     in
     let declared desc = Some [ mark (Located.create ~loc:item.loc desc) ] in
     match item.txt with
+    | Type ({ kind = Splice _; _ } as decl) ->
+      (* A signature is not evaluated: its splice is reported as an error. *)
+      toplevel (Syntax.Toplevel.Type { decl with kind = Abstract })
     | Type decl -> toplevel (Syntax.Toplevel.Type decl)
     | Val { name; mut_ = false; ty } ->
       let annot, expr = val_ ~loc:item.loc ~mut_:false ty in

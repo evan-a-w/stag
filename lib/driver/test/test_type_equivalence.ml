@@ -78,11 +78,15 @@ let%expect_test "vars" =
     |}];
   mt "val f : {`x : int; -`y} -> int" "val f : {`x : int} -> int";
   [%expect {| ok |}];
-  (* Types are not equi-recursive: an [as] type is an error where it is used
-     (["occurs inside its own definition"]), here only the written forms are
-     compared. *)
+  (* Types are not equi-recursive: an [as] type is an error where a module type
+     is defined, as the structure's here; the signature's is only compared by
+     its written form. *)
   mt "val f : ('a -> 'a as 'a) -> int" "val f : ('b -> 'b as 'b) -> int";
-  [%expect {| ok |}];
+  [%expect
+    {|
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 23 1))))) @
+     t.stag:5:30-46)
+    |}];
   mt
     "val f : ('a -> 'a as 'a) -> int"
     "val f : (('a -> 'a) -> ('a -> 'a) as 'a) -> int";
@@ -90,6 +94,8 @@ let%expect_test "vars" =
     {|
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-73)) @
      t.stag:3:2-57)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 23 1))))) @
+     t.stag:5:30-62)
     |}];
   mt "val f : 'a @ 'm -> 'a @ 'n" "val f : 'a @ 'm -> 'a @ 'm";
   [%expect
@@ -543,7 +549,8 @@ let%expect_test "row and presence layouts, elaborated" =
     ~pre
     "val f : ('a * 'b) -> unit with 'a : pointer_free"
     "val f : (l['a] * 'b) -> unit with 'b : pointer_free";
-  [%expect {|
+  [%expect
+    {|
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-51)) @
      t.stag:3:2-73)
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-76)) @
@@ -578,7 +585,8 @@ module M : sig val f : {..'r} -> unit end = struct
   let f (x : {..'r} with ..'r : pointer_free) = ()
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Signature_value_mismatch (name f)
       (got "{..'a} @ _ -> unit @ _ with ..'a : pointer_free")
       (expected "{..'a} -> unit") (defined_at t.stag:3:2-50))

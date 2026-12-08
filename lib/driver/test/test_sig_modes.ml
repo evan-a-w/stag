@@ -480,9 +480,7 @@ let%expect_test "a pointer_free constraint names a variable of its type" =
     The constrained variable 'a is not in the type: ..'a is a row variable, constrained as ..'a : pointer_free
     The constrained variable 'b is not in the type
     val f : 'a @ 'm0 -> ('b @ 'm2 -> 'b @ 'm3) @ 'm1 with 'a : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
-    module type S = sig
-      val f : 'a -> 'a with ..'a : pointer_free
-    end
+    The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     |}]
 ;;

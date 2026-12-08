@@ -1289,14 +1289,6 @@ relating a `Resolved` to the `Root` path `Printer` prints for it, would remove
 it. `Expansion.status` also still renders an unnameable declaration as a
 `Path.name "<...>"`.
 
-The `with` constraints of a signature's value items are checked only when
-the signature is used (sealing, matching), not where the module type is
-defined: `module type S = sig val f : 'a -> 'a with ..'a : pointer_free end`
-and `sig val f : int with 'm <= _ end` are accepted until a module is
-sealed with them, while an unbound type there is reported at once. The
-same constraint check should run on value items when a signature is
-elaborated, for every constraint kind at once.
-
 ## Open questions
 
 - `&` through constructor payloads (see section 1).

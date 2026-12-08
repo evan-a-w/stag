@@ -109,7 +109,8 @@ let%expect_test "a module type is expanded once, however often it is included" =
     {|
     (growth
      ((allocated_words Quadratic) (syntax.format Linear)
-      (typecheck.module_types Quadratic)))
+      (typecheck.module_types Quadratic) (typecheck.types Linear)
+      (types.traversal Linear) (types.unify Linear)))
     |}]
 ;;
 
