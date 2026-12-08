@@ -375,3 +375,28 @@ module I = F (A)
     end
     |}]
 ;;
+
+(* Gap (docs/plans.md, "Toplevels for spliced code of unknown context"): where
+   the code's context isn't known at the splice, its free variables that aren't
+   locals there flow on to the quote's context, so [via_wrap] finds the root's
+   [n] where [via_direct] and [via_annotated] find [M.n]. *)
+let%expect_test "a module's toplevel isn't yet captured by code of unknown \
+                 context"
+  =
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< n >.
+module M = struct
+  let n = 5
+  let wrap c = .< .~c >.
+  let direct = .< .~code >.
+  let annotated (c : <int>{n : int}) = .< .~c >.
+end
+let n = "root"
+let via_wrap = .~(M.wrap code)
+let via_direct = .~M.direct
+let via_annotated = .~(M.annotated code)
+|};
+  [%expect {| |}]
+;;

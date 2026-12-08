@@ -3571,8 +3571,8 @@ and resolve_spliced_entry
    dependency on its toplevel. *)
 and module_entry t (scope : Scope.t) ~name ~presence ~loc =
   match Type.canonical_presence presence with
-  | Absent | PVar _ -> Ok None
-  | Present ->
+  | Absent -> Ok None
+  | Present | PVar _ ->
     (match
        Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
      with
@@ -3673,14 +3673,7 @@ and substitute_entry
       Ok (Resolution.of_entry ~spliced:true scope ~name:(Local name) None)
     | Unbound, _ ->
       let%map.Result entry = module_entry t scope ~name ~presence ~loc in
-      (match
-         Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
-       with
-       | By_symbol entry ->
-         Resolution.Unusable
-           (Not_embeddable
-              { name; why = (if entry.defining then Defining else Nonportable) })
-       | resolution -> resolution)
+      Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
   in
   let provide ~by_symbol entry =
     (* Whether the code uses it may not be known yet: assume it does. *)

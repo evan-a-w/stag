@@ -1158,19 +1158,18 @@ with it.
    `Persistent_lift` read, replacing the JIT's re-lowering for capture types
    and `stag_capture__%d` names; then polymorphic and compile-time-function
    captures become scheme entries of the table under `-runtime-codegen`.
-4. *Context labels as `Value_name.t`. Done.* A `Type.RExtend` label is a
-   `Value_name.t`: a record field, variant tag or local free variable is a
-   `Local` written name, a toplevel's free variable its `Toplevel` canonical
-   name. `Typed.Var_ref.Free`, substitutions, providers, `Compiled.Free_var`
-   and `Mono_type`'s keys carry it, and the wire format tags it (`stag_quote.h`:
-   a local's name, or a toplevel's injective `Static_lift.canonical_name_key`
-   and its declaration ref), so nothing decides local vs toplevel from a
-   printed form. Spliced code's free variables are resolved where it is
-   spliced, as names written there are: a local, else (outside a quote, or
-   inside one for a usable toplevel) the module's toplevel the name finds in
-   `Module_scope`; a `Toplevel` label is its toplevel. A qualified name unbound
-   in a quote is an error (`Unbound value M.n`): only a single name can be
-   bound where code is spliced.
+4. *Context labels. Done.* A `Type.RExtend` label is a written name: a
+   record field, variant tag or free variable of code. Free variables of code
+   are only ever locals' names: a toplevel a quote uses is embedded or
+   referred to by symbol (`Typed.Var_ref.Persistent` / `By_symbol`), never a
+   context entry. Spliced code's free variables are resolved where it is
+   spliced, as the same name written there is: the closest local (one of an
+   earlier level that can't provide it stays a free variable of the quote),
+   else the toplevel the module's scope names it by, embedded or by symbol as
+   when written (`Typed.Provider.Local (Toplevel _)`, a declaration ref on the
+   wire). A qualified name unbound in a quote is an error (`Unbound value
+   M.n`): only a single name can be bound where code is spliced. Gap below:
+   *Toplevels for spliced code of unknown context*.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
@@ -1470,7 +1469,7 @@ references, `Program_env.toplevels` keyed by `Canonical_name.t`), and so are
 naming a toplevel, type or member. The prelude's names the compiler refers to
 are `Prelude_name`'s. Builtins are `Canonical_name.toplevel` (the program
 root, no segments); a future `Self` root goes in `Module_path.Root`. Labels of
-code types' contexts are `Value_name.t` (see *Context labels* above). Only
+code types' contexts are written names (see *Context labels* above). Only
 tests read canonical forms back (`Stag_types_test_support.Canonical_form`).
 
 Display-only strings that remain: `Duplicate_type_parameter.type_name` and
@@ -1572,3 +1571,35 @@ witness (`Error_sink.replace`). Still trusted rather than checked:
   `Typecheck_error.explained_by`, typed and grep-able but not enforced.
 - `Error_sink.create` is public within the library; only `Program_env`
   calls it, by convention.
+
+### Toplevels for spliced code of unknown context
+
+Spliced code's free variables resolve where it is spliced as the same names
+written there would, but only when the code's context is known at the splice
+(`substitute_entry`). Where it isn't (`let wrap c = .< .~c >.`),
+`substitute_tail` captures the visible locals as explicit entries and passes
+everything else on to the quote's context, so a module toplevel there doesn't
+provide it: in `module M = struct let n = 5 let wrap c = .< .~c >. end`,
+`.~(M.wrap code)` resolves `code`'s `n` at the outer splice, where
+`.< .~code >.` in `M` gives `M.n` (`test_splice_scope.ml`, the unknown-context
+test). Capturing every visible toplevel explicitly would put the prelude's
+and the module's whole scope into every such code type, so the capture must
+be deferred to when a label arrives:
+
+- `Type.bound` gets `site : splice_site option` (an id and a `capture`
+  closure the typechecker makes at the splice); `Unify.constrain_row'`, for a
+  `Present`/`PVar` entry not shadowed, asks `site.capture` first and passes
+  the entry on only if it isn't captured. `same_bound` and `Scheme`'s bound
+  comparisons (subsumption, empty-bound pruning, kept bounds) compare site
+  ids; instantiation copies the site.
+- `capture` resolves the name in the splice site's `Module_scope` as
+  `substitute_entry` does (embedded or by symbol), constrains the entry's
+  type, modes and assignment to the toplevel's, records the use in the scope
+  being checked when the label arrives (the instantiating toplevel depends on
+  the captured toplevel), and reports its errors there.
+- `Typed.Expr.Subs.Implicit` carries, beside its providers, the site's
+  captures (name to `Toplevel_ident.t`), filled as labels arrive and read
+  through one `providers` function by `Static_lift`, `Code_instantiate`,
+  `Erase`, the interpreters and `Lower`. Captures are a pure function of the
+  name at the site, so a capture whose unification is later rolled back
+  (`atomically`) only leaves an unused provider.

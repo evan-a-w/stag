@@ -1,0 +1,59 @@
+(* Spliced code's free variables resolve where the code is spliced, as the same
+   names written there do. *)
+
+let code = forget n in .< n >.
+
+module M = struct
+  let n = 5
+  let direct = .< .~code >.
+  let annotated (c : <int>{n : int}) = .< .~c >.
+end
+
+let%expect_test "a module's toplevel provides code spliced in it" =
+  print_int (Stag.Code.run M.direct);
+  print_int (Stag.Code.run (M.annotated code));
+  [%expect {| 55 |}]
+
+(* A toplevel the quote can't embed is referred to by symbol, as when written. *)
+let cell = Ptr.make 41
+let read_cell = forget cell in .< Core.Int.add cell.* 1 >.
+let written = .< Core.Int.add cell.* 1 >.
+let spliced = .< .~read_cell >.
+
+let%expect_test "a toplevel spliced code reaches by symbol" =
+  print_int (Stag.Code.run spliced);
+  print_int (Stag.Code.run written);
+  [%expect {| 4242 |}]
+
+(* A toplevel later in the module is in scope, as when written. *)
+module Forward = struct
+  let early = .< .~code >.
+  let n = 7
+end
+
+let%expect_test "a later toplevel provides code spliced earlier" =
+  print_int (Stag.Code.run Forward.early);
+  [%expect {| 7 |}]
+
+module type Num = sig
+  val n : int
+end
+
+(* In a functor's body, a local shadows the module's toplevel, and the module's
+   toplevel the parameter's member. *)
+module Shadow (P : Num) = struct
+  let n = Core.Int.add P.n 100
+  let from_module = .< .~code >.
+  let from_local = .< let n = P.n in .~code >.
+end
+
+module Shadow_three = Shadow (struct let n = 3 end)
+
+let%expect_test "functor bodies resolve spliced code's names as written names" =
+  print_int (Stag.Code.run Shadow_three.from_module);
+  print_endline "";
+  print_int (Stag.Code.run Shadow_three.from_local);
+  [%expect {|
+    103
+    3
+    |}]
