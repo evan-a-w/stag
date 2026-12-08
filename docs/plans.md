@@ -1078,6 +1078,26 @@ with it.
 2. *Capture modes.* The table records each capture's mode where the quote
    captured it, and `check_run_code` checks with modes against them instead
    of `Binding.embedded` with modes off.
+
+   Turning modes on in `check_run_code` as it is (an experiment, not kept)
+   breaks three ways, so this needs modes in the closed value first:
+   - Mode-polymorphic code run at a mode instance (`build_runtime_codegen.t`,
+     "C6: mode-polymorphic code run under JIT"; `test_code_run.ml`) fails:
+     re-inferring the tree fixes the modes of its arrows from their
+     annotations (`global`), where the quote's check had generalised them, so
+     `ptr[int] -> int` no longer matches `ptr[int] @ local -> int`.
+   - Level checks reject toplevels the code refers to ("A.p is bound at run
+     time (level 0) but used inside 1 quote"), because run code is checked
+     at the run level as if it were source.
+   - Captures have no mode beyond `Binding.embedded`'s constant.
+
+   So the closed value should carry the modes the quote's check inferred:
+   the typed tree's arrows and lets with their generalised mode schemes, and
+   each capture with its mode, which `check_run_code` instantiates rather
+   than re-infers (as it does types, through the capture table). That makes
+   `Typed` carry modes, which it doesn't today: a design decision for the
+   typechecker (what a mode scheme in `Typed` is, and how it is
+   instantiated across stages), to settle before stage 2.
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
    row, capture table with types) in one format the C runtime, the JIT and
