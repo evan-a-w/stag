@@ -298,7 +298,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
         (summaries : (string * (int * int) Or_error.t) list)];
   [%expect
     {|
-    ("tests/*.stag differential" (files 24)
+    ("tests/*.stag differential" (files 25)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
        (code_run.stag (Ok (14 17))) (core_basics.stag (Ok (6 4)))
@@ -311,7 +311,8 @@ let%expect_test "differential corpus: all tests/*.stag" =
        (functor_interfaces.stag (Ok (1 6))) (functor_signatures.stag (Ok (1 6)))
        (functor_splices.stag (Ok (5 75))) (functors.stag (Ok (9 46)))
        (interfaces.stag (Ok (1 6))) (list_literals.stag (Ok (4 3)))
-       (places.stag (Ok (23 9))) (sealing.stag (Ok (4 15))))))
+       (places.stag (Ok (23 9))) (sealing.stag (Ok (4 15)))
+       (splice_scope.stag (Ok (4 14))))))
     |}]
 ;;
 
