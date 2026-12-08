@@ -6125,80 +6125,95 @@ let rec match_items
       (match Seen.module_ view module_name.txt with
        | None -> missing ~kind:"module" module_name
        | Some _ ->
-         let rec arity (mty : Syntax.Module_type.t) =
-           match mty.txt with
-           | Functor (_, result) -> 1 + arity result
-           | Path _ | Sig _ | With _ -> 0
-         in
-         let expected = arity spec in
-         let reason =
-           match Module_scope.functor_params target (Name module_name.txt) with
-           | Some params when List.length params = expected -> None
-           | Some params ->
-             Some
-               (sprintf
-                  "it takes %d arguments, not %d"
-                  (List.length params)
-                  expected)
-           | None -> Some "it is not a functor"
-         in
-         (match reason with
-          | Some reason ->
-            mismatch
-              ~loc:item.loc
-              (Functor_signature_mismatch { name = module_name.txt; reason })
-          | None ->
-            Option.iter
-              (Module_scope.functor_match
-                 ~viewer:viewpoint
-                 target
-                 module_name.txt
-                 spec
-                 ~self)
-              ~f:(fun { stub = _; params; result = instance, result } ->
-                let failed = ref false in
-                let nested ~kind _ (error : Typecheck_error.t) =
-                  failed := true;
-                  match Typecheck_error.reported error with
-                  | Some reported ->
-                    Program_env.note_explained program ~loc:item.loc reported
-                  | None -> mismatch ~loc:item.loc (kind error.kind)
-                in
-                List.iter params ~f:(fun (param, impl_param, module_, items) ->
-                  (* Its values are stubs: errors of their modes too are the
-                     parameter's. *)
-                  let reported = Queue.create () in
-                  let (), errors =
-                    Program_env.isolated program ~f:(fun () ->
-                      match_items
-                        ~report:(fun _ error -> Queue.enqueue reported error)
-                        t
-                        program
-                        ~viewpoint
-                        ~path:None
-                        module_
-                        ~items)
-                  in
-                  List.iter
-                    (Queue.to_list reported @ errors)
-                    ~f:
-                      (nested program ~kind:(fun error ->
-                         Functor_signature_param_mismatch
-                           { name = module_name.txt; param; impl_param; error })));
-                (* Its body may not check against parameters it doesn't accept. *)
-                if not !failed
-                then
-                  match_items
-                    ~report:
-                      (nested ~kind:(fun error ->
-                         Functor_signature_result_mismatch
-                           { name = module_name.txt; error }))
-                    t
-                    program
-                    ~viewpoint
-                    ~path:None
-                    instance
-                    ~items:result)))
+         (* As below, an alias that fails to resolve is reported by its
+            declaration. *)
+         (match Module_scope.resolve_alias target module_name.txt with
+          | Error _ -> ()
+          | Ok _ ->
+            let rec arity (mty : Syntax.Module_type.t) =
+              match mty.txt with
+              | Functor (_, result) -> 1 + arity result
+              | Path _ | Sig _ | With _ -> 0
+            in
+            let expected = arity spec in
+            let reason =
+              match
+                Module_scope.functor_params target (Name module_name.txt)
+              with
+              | Some params when List.length params = expected -> None
+              | Some params ->
+                Some
+                  (sprintf
+                     "it takes %d arguments, not %d"
+                     (List.length params)
+                     expected)
+              | None -> Some "it is not a functor"
+            in
+            (match reason with
+             | Some reason ->
+               mismatch
+                 ~loc:item.loc
+                 (Functor_signature_mismatch { name = module_name.txt; reason })
+             | None ->
+               Option.iter
+                 (Module_scope.functor_match
+                    ~viewer:viewpoint
+                    target
+                    module_name.txt
+                    spec
+                    ~self)
+                 ~f:(fun { stub = _; params; result = instance, result } ->
+                   let failed = ref false in
+                   let nested ~kind _ (error : Typecheck_error.t) =
+                     failed := true;
+                     match Typecheck_error.reported error with
+                     | Some reported ->
+                       Program_env.note_explained program ~loc:item.loc reported
+                     | None -> mismatch ~loc:item.loc (kind error.kind)
+                   in
+                   List.iter
+                     params
+                     ~f:(fun (param, impl_param, module_, items) ->
+                       (* Its values are stubs: errors of their modes too are
+                          the parameter's. *)
+                       let reported = Queue.create () in
+                       let (), errors =
+                         Program_env.isolated program ~f:(fun () ->
+                           match_items
+                             ~report:(fun _ error ->
+                               Queue.enqueue reported error)
+                             t
+                             program
+                             ~viewpoint
+                             ~path:None
+                             module_
+                             ~items)
+                       in
+                       List.iter
+                         (Queue.to_list reported @ errors)
+                         ~f:
+                           (nested program ~kind:(fun error ->
+                              Functor_signature_param_mismatch
+                                { name = module_name.txt
+                                ; param
+                                ; impl_param
+                                ; error
+                                })));
+                   (* Its body may not check against parameters it doesn't
+                      accept. *)
+                   if not !failed
+                   then
+                     match_items
+                       ~report:
+                         (nested ~kind:(fun error ->
+                            Functor_signature_result_mismatch
+                              { name = module_name.txt; error }))
+                       t
+                       program
+                       ~viewpoint
+                       ~path:None
+                       instance
+                       ~items:result))))
     | Module (module_name, { txt = sub_items; _ }) ->
       (match Seen.module_ view module_name.txt with
        | None -> missing ~kind:"module" module_name

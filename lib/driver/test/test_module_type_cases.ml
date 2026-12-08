@@ -88,8 +88,34 @@ let%expect_test "module type cases" =
     === c2.stag
     module type O = sig module S : sig type u = int end module type S = sig type t val x : S.u val y : t end end
     module type P = functor (X : O) -> sig module type Q = X.S end
-    --- errors
-    t.stag:2:55-56: Unbound module X
+    --- ok
+    module type O = sig
+      module S : sig
+        type u = int
+      end
+      module type S = sig
+        type t
+        val x : u
+        val y : t
+      end
+    end
+    module type P = functor (X : sig
+      module S : sig
+        type u = int
+      end
+      module type S = sig
+        type t
+        val x : u
+        val y : t
+      end
+    end) -> sig
+      module type Q = sig
+        type t
+        val x : X.S.u
+        val y : t
+      end
+    end
+
     === d1.stag
     module type T = sig type t = int val x : t end
     module type U = T with type t = bool
@@ -135,7 +161,6 @@ let%expect_test "module type cases" =
     module Mk (X : S) (Y : S with type t = X.t) = struct let both = (X.v, Y.v) end
     module L : sig module M : F end = struct module M = Mk end
     --- errors
-    t.stag:4:15-27: The functor M does not match its declaration in the signature: it is not a functor
     t.stag:4:52-54: Mk is a functor: apply it, as in Mk(M)
     === dup_include.stag
     module type S = sig val f : int with 'm <= _ end
@@ -487,7 +512,6 @@ let%expect_test "module type cases" =
     module type U = T with module N = Nope
     module F (Y : U) = struct end
     --- errors
-    t.stag:1:35-36: Unbound type t
     t.stag:3:34-38: Unbound module Nope
     === v2.stag
     module type S = sig type t val p : ptr[int] @@ read_only val mut c : int end
