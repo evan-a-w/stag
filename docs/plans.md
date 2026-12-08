@@ -1301,6 +1301,10 @@ witness (`Error_sink.replace`). Still trusted rather than checked:
   instances (`Splice_agreement.record_failure`) before its error is
   reported a few frames up. Redesign: report at the failure site with the
   wrappers (`Module_scope.within`, `Generated.wrap_error`) applied there.
+- `isolated` returns errors without their witnesses, so code that reports
+  them again (the nested functor-signature mismatches of `match_items`,
+  `check_run_code`) can't `Error_sink.replace` the dropped witness; it
+  notes or reports anew instead.
 - `Component.fail`'s witness, and callers that drop `is_already_reported`
   errors without reporting or noting them.
 - Module lookups return `Typecheck_error.t` for both "absent" and real

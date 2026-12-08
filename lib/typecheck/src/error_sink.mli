@@ -93,7 +93,8 @@ val since : 'a t -> since:Mark.t -> (Reported.t * 'a) list
 val retain : 'a t -> since:Mark.t -> f:('a -> bool) -> unit
 
 (** Records that the error [old] witnesses was reported again, as [by]: as of
-    code checked again once abandoned. *)
+    code checked again once abandoned. Mapped to what replaced [by], so none
+    forms a cycle. *)
 val replace : _ t -> old:Reported.t -> by:Reported.t -> unit
 
 (** [reported], or what replaced it, transitively. *)

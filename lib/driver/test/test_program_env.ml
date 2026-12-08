@@ -189,3 +189,17 @@ let%expect_test "a witness dropped, then replaced by a report again, is not" =
       }];
   [%expect {| ((dropped true) (resolved (Report 2)) (dropped_after false)) |}]
 ;;
+
+let%expect_test "replacing in both directions forms no cycle" =
+  let sink = Error_sink.create () in
+  let x = Error_sink.report sink "x" in
+  let y = Error_sink.report sink "y" in
+  Error_sink.replace sink ~old:x ~by:y;
+  Error_sink.replace sink ~old:y ~by:x;
+  print_s
+    [%sexp
+      { x : Error_sink.Reported.t = Error_sink.resolve sink x
+      ; y : Error_sink.Reported.t = Error_sink.resolve sink y
+      }];
+  [%expect {| ((x (Report 2)) (y (Report 2))) |}]
+;;

@@ -95,16 +95,17 @@ let retain t ~since ~f =
         false))
 ;;
 
-let replace t ~old ~by =
-  match id t old, id t by with
-  | Some old, Some by when old <> by -> Hashtbl.set t.replaced ~key:old ~data:by
-  | _ -> ()
-;;
-
 let rec resolve t reported =
   match Option.bind (id t reported) ~f:(Hashtbl.find t.replaced) with
   | Some by -> resolve t (witness t by)
   | None -> reported
+;;
+
+(* Each maps to one not replaced, so none forms a cycle. *)
+let replace t ~old ~by =
+  match id t old, id t (resolve t by) with
+  | Some old, Some by when old <> by -> Hashtbl.set t.replaced ~key:old ~data:by
+  | _ -> ()
 ;;
 
 let dropped t reported =
