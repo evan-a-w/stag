@@ -199,8 +199,11 @@ let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
     | Local _ | Toplevel _ -> None)
 ;;
 
-let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
-  = function
+let resolution_type ?shown t (scope : Scope.t) ~at ~name:label ~loc
+  : Resolution.t -> _
+  =
+  let name = Option.value shown ~default:(Value_name.to_string label) in
+  function
   | Local entry ->
     let embedding = embedding scope entry ~name ~loc in
     use_entry ?embedding scope ~at entry ~name ~loc;
@@ -221,7 +224,11 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
     (* Only a local bound in another quote of this level: a toplevel is referred
        to by symbol. *)
     let%map.Result ty, (entry_modes : Entry_modes.t) =
-      Unify.present_entry t ~row:quote.context ~name ~rank:quote.outside.rank
+      Unify.present_entry
+        t
+        ~row:quote.context
+        ~name:label
+        ~rank:quote.outside.rank
       |> Typecheck_error.lift ~loc
     in
     let entry_mode =
@@ -234,8 +241,8 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
     Option.iter unusable ~f:(fun entry ->
       Unusable_in_quotes.record
         ~entry:ty
-        ~name
+        ~name:label
         { loc; var_level = entry.level; used_at = scope.level });
-    ty, Typed.Var_ref.Free name
+    ty, Typed.Var_ref.Free label
   | Unusable kind -> Typecheck_error.error ~loc kind
 ;;

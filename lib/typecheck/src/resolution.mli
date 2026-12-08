@@ -23,7 +23,7 @@ type t =
 val of_entry
   :  ?spliced:bool
   -> Scope.t
-  -> name:string
+  -> name:Value_name.t
   -> Env.Entry.t option
   -> t
 

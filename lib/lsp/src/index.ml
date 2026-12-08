@@ -373,7 +373,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          Label.Value (Toplevel ident.name), Some (Value ident.name))
     | By_symbol ident ->
       Label.Value (Toplevel ident.name), Some (Value ident.name)
-    | Free name -> Label.Value (Value_name.of_label name), None
+    | Free name -> Label.Value name, None
     | Prim prim -> Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None
     | Intrinsic intrinsic ->
       Label.Builtin (Intrinsic.public_name intrinsic), None

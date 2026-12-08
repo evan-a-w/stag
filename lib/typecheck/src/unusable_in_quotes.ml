@@ -3,7 +3,7 @@ open! Import
 (* Kept on the entry's type variable, so that its instances and what it is bound
    to keep it too. By name, so that entries of other names unified with it don't
    find it. *)
-let key : Typecheck_error.Unusable_in_quote.t String.Map.t Type_equal.Id.t =
+let key : Typecheck_error.Unusable_in_quote.t Value_name.Map.t Type_equal.Id.t =
   Type_equal.Id.create ~name:"unusable_in_quote" sexp_of_opaque
 ;;
 
@@ -30,7 +30,7 @@ and record ~entry ~name unusable =
     in
     let by_name =
       match by_name with
-      | [] -> String.Map.singleton name unusable
+      | [] -> Value_name.Map.singleton name unusable
       | by_name :: _ ->
         Map.update by_name name ~f:(function
           | Some kept -> kept

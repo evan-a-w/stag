@@ -73,12 +73,14 @@ val use_free_entry
 val generalizes : Scope.t -> Mode.Var.t -> is_function:bool -> loc:Loc.t -> bool
 
 (** [name] is the context entry the variable is provided as, if it becomes a
-    free variable of the quote. *)
+    free variable of the quote. It is shown as [shown], by default
+    [Value_name.to_string name]. *)
 val resolution_type
-  :  Fresh.t
+  :  ?shown:string
+  -> Fresh.t
   -> Scope.t
   -> at:Mode_rules.Expected.t
-  -> name:string
+  -> name:Value_name.t
   -> loc:Loc.t
   -> Resolution.t
   -> (Type.ty * Typed.Var_ref.t, Typecheck_error.t) Result.t

@@ -6,7 +6,7 @@ module Decoded = struct
       | Local of Typed.Ident.t
       | Persistent_local of Typed.Ident.t
       | Toplevel of Syntax.Decl_name.t
-      | Free of string
+      | Free of Value_name.t
       | Prim of Prim.t
       | Intrinsic of Intrinsic.t
     [@@deriving sexp_of]
@@ -51,8 +51,8 @@ module Decoded = struct
 
   module Subs = struct
     type 'e t =
-      | Explicit of (string * 'e) list
-      | Implicit of Provider.t String.Map.t
+      | Explicit of (Value_name.t * 'e) list
+      | Implicit of Provider.t Value_name.Map.t
     [@@deriving sexp_of]
   end
 

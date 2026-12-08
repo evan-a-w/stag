@@ -10,12 +10,12 @@ open! Import
     is not a variable gets none. *)
 val record
   :  entry:Type.ty
-  -> name:string
+  -> name:Value_name.t
   -> Typecheck_error.Unusable_in_quote.t
   -> unit
 
 (** Of the context entry of type [entry] of spliced code, for [name]. *)
 val find
   :  entry:Type.ty
-  -> name:string
+  -> name:Value_name.t
   -> Typecheck_error.Unusable_in_quote.t option

@@ -111,6 +111,16 @@ let decode
     let read_decl_name () : Syntax.Decl_name.t =
       (find_ref (Reader.read_ptr r)).name
     in
+    (* A toplevel's label carries its key, which only the runtime reads, then its
+       name. *)
+    let read_label () : Value_name.t =
+      match Reader.read_u8 r with
+      | 0 -> Local (Reader.read_string r)
+      | 1 ->
+        let (_ : string) = Reader.read_string r in
+        Toplevel (read_decl_name ()).name
+      | tag -> raise_s [%message "Ast_decode: invalid label tag" (tag : int)]
+    in
     let read_annot () =
       let is_none = Reader.read_u8 r <> 0 in
       if is_none
@@ -173,7 +183,7 @@ let decode
           Persistent_local captures.(idx))
         else Persistent_local (read_ident ())
       | 2 -> Toplevel (read_decl_name ())
-      | 3 -> Free (Reader.read_string r)
+      | 3 -> Free (read_label ())
       | 4 ->
         let decl_name = read_decl_name () in
         (match Prim.of_canonical_name decl_name.name with
@@ -247,13 +257,13 @@ let decode
         let count = Reader.read_u32 r in
         Explicit
           (read_list count (fun () ->
-             let name = Reader.read_string r in
+             let name = read_label () in
              name, read_expr ()))
       | 1 ->
         let count = Reader.read_u32 r in
         let entries =
           read_list count (fun () ->
-            let key = Reader.read_string r in
+            let key = read_label () in
             let provider : Decoded.Provider.t =
               match Reader.read_u8 r with
               | 0 -> Toplevel (read_decl_name ()).name
@@ -265,7 +275,8 @@ let decode
             in
             key, provider)
         in
-        Implicit (String.Map.of_alist_reduce entries ~f:(fun first _ -> first))
+        Implicit
+          (Value_name.Map.of_alist_reduce entries ~f:(fun first _ -> first))
       | tag -> raise_s [%message "Ast_decode: invalid subs tag" (tag : int)]
     and read_expr () : Decoded.Expr.t =
       match Reader.read_u8 r with

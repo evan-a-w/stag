@@ -113,7 +113,7 @@ module Var_ref : sig
     | By_symbol of Toplevel_ident.t
     (** A toplevel from outside the enclosing quote whose value is not embedded:
         the code refers to the toplevel itself, by symbol. *)
-    | Free of string
+    | Free of Value_name.t
     (** A free variable of the enclosing quote: its context entry of this name. *)
     | Prim of Prim.t (** Usable at any level, like a persistent toplevel. *)
     | Intrinsic of Intrinsic.t (** As [Prim]. *)
@@ -276,7 +276,7 @@ module Allocation : sig
         | Res
         | Component of int (** Of a tuple, from 0, as printed. *)
         | Type_arg of int (** Of a type constructor, from 0, as printed. *)
-        | Field of string (** Of a structural record, or a variant's tag. *)
+        | Field of Value_name.t (** Of a structural record, or a variant's tag. *)
         | Code (** What the code computes. *)
       [@@deriving sexp_of, compare, equal]
     end
@@ -352,10 +352,10 @@ end
 module Expr : sig
   module Subs : sig
     type 'e t =
-      | Explicit of (string * 'e) list
+      | Explicit of (Value_name.t * 'e) list
       (** Each entry, by name, is the code it is bound to, at the splice's
           level. A substitution without an expression is a [Var]. *)
-      | Implicit of Provider.t String.Map.t
+      | Implicit of Provider.t Value_name.Map.t
       (** The static resolutions of names at the splice: [Local binder] for
           binders that may provide the code's entries of their name, and
           [Outside_quote] for entries that stayed free of the enclosing quote. *)
@@ -540,7 +540,7 @@ module Expr : sig
   module Ref : sig
     type t =
       | Binder of Binder.t
-      | Free of string
+      | Free of Value_name.t
   end
 
   (** What [t] itself, not its children, refers to: the variable it reads or

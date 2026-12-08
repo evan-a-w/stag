@@ -831,7 +831,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        in
        Eval_result.return v)
   | Var (Free name, _) ->
-    Eval_result.error_s [%message "Free variable of code evaluated" name]
+    Eval_result.error_s [%message "Free variable of code evaluated" (name : Value_name.t)]
   | Var (Prim prim, _) -> Eval_result.return (Value.Prim { prim; applied = [] })
   | External { symbol; signature; at_compile_time } ->
     Eval_result.return

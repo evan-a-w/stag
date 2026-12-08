@@ -105,7 +105,7 @@ let variant ?(open_ = false) ?(presence = []) ?(args = []) tags =
           List.Assoc.find args tag ~equal:String.equal
           |> Option.value ~default:Type.unit
         in
-        Type.RExtend (tag, presence, Absent, None, ty, rest))
+        Type.RExtend (Local tag, presence, Absent, None, ty, rest))
   in
   Type.TVariant { id = fresh_id (); row }
 ;;
@@ -366,12 +366,12 @@ let%expect_test "polymorphic variants" =
       { id = fresh_id ()
       ; row =
           RExtend
-            ( "A"
+            ( Local "A"
             , Absent
             , Absent
             , None
             , Type.unit
-            , RExtend ("A", Present, Absent, None, Type.unit, REmpty) )
+            , RExtend (Local "A", Present, Absent, None, Type.unit, REmpty) )
       }
   in
   check [ tag shadowed_absent_present "A" None ];
@@ -380,12 +380,12 @@ let%expect_test "polymorphic variants" =
       { id = fresh_id ()
       ; row =
           RExtend
-            ( "A"
+            ( Local "A"
             , Present
             , Absent
             , None
             , Type.int
-            , RExtend ("A", Present, Absent, None, Type.bool, REmpty) )
+            , RExtend (Local "A", Present, Absent, None, Type.bool, REmpty) )
       }
   in
   check [ tag shadowed_present_present "A" (Some any) ];
@@ -395,12 +395,12 @@ let%expect_test "polymorphic variants" =
       { id = fresh_id ()
       ; row =
           RExtend
-            ( "A"
+            ( Local "A"
             , Present
             , Absent
             , None
             , Type.int
-            , RExtend ("A", Absent, Absent, None, Type.bool, REmpty) )
+            , RExtend (Local "A", Absent, Absent, None, Type.bool, REmpty) )
       }
   in
   check [ tag shadowed_present_absent "A" (Some any) ];

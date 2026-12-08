@@ -121,7 +121,7 @@ module type S = sig
     -> code:Typed.Expr.t
     -> level:int
     -> viewpoint:Module_path.t
-    -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
+    -> entry:(Value_name.t -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
     -> reflect:Reflector.t
     -> (Typed.Expr.t * Captures.t) Or_error.t
 

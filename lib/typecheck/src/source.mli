@@ -123,7 +123,7 @@ module Expr : sig
       (** As [Syntax.Expr.Splice]'s, where a name without an expression is a
           variable. *)
       | Implicit (** Each entry is provided by the binder in scope, if any. *)
-      | Providers of Provider.t String.Map.t
+      | Providers of Provider.t Value_name.Map.t
       (** Generated code's: the static resolutions of entries when the code was
           first inferred: the binders that provided entries, which provide
           exactly those entries again, and the entries that stayed free of the

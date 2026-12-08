@@ -338,7 +338,7 @@ module Expr = struct
         ; loc : Loc.t
         }
     | Free_var of
-        { name : string
+        { name : Value_name.t
         ; loc : Loc.t
         }
     | Make_closure of

@@ -69,7 +69,7 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of string * presence * presence * Entry_modes.t option * ty * row
+  | RExtend of Value_name.t * presence * presence * Entry_modes.t option * ty * row
   (** [RExtend (name, presence, assigned, mode, ty, rest)]. Labels are scoped:
       the first entry for a name shadows later ones. [assigned] is [Present] for
       an entry of a context the code assigns, which only a mutable variable can
@@ -87,7 +87,7 @@ and presence =
   | PVar of (presence, presence_bound) var
 
 and assign_constraint =
-  { name : string
+  { name : Value_name.t
   ; ty : ty
   ; outer : Arrow_modes.Side.t
   ; inner : Arrow_modes.Side.t
@@ -122,7 +122,7 @@ and arg =
     outer quote root and the splice site where the bound arose. *)
 and bound =
   { row : row
-  ; shadowed : String.Set.t
+  ; shadowed : Value_name.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
   ; viewpoint : Module_path.t option
@@ -159,7 +159,7 @@ and unification_error =
   | Type_mismatch of ty * ty * type_mismatch_reason
   | Row_mismatch of row * row * row_mismatch_reason
   | Occurs_check_failed of arg
-  | Assigned_in_record of string * row
+  | Assigned_in_record of Value_name.t * row
   | Bound_var of Mode.Error.t
 
 and type_mismatch_reason =
@@ -171,10 +171,10 @@ and type_mismatch_reason =
   | Unknown_variances of Canonical_name.t * Mode.Error.t
 
 and row_mismatch_reason =
-  | Missing_label of string
-  | Presence_mismatch of string
-  | Assigned of string
-  | Modes of string * Mode.Error.t
+  | Missing_label of Value_name.t
+  | Presence_mismatch of Value_name.t
+  | Assigned of Value_name.t
+  | Modes of Value_name.t * Mode.Error.t
   | Cyclic_row
 
 val kept_id : kept -> Id.t

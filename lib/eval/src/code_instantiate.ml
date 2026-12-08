@@ -211,12 +211,13 @@ let splice_code
           , Second
               ( fresh_like
                   ctx
-                  (Typed.Ident.create ~name ~stamp:0)
+                  (* Only a variable can be a toplevel's. *)
+                  (Typed.Ident.create ~name:(Value_name.local_exn name) ~stamp:0)
                   ~info:{ Typed.Ident_info.ty = sub.ty; level }
               , sub ) ))
     in
     let entries =
-      String.Map.of_alist_reduce
+      Value_name.Map.of_alist_reduce
         (List.map subs ~f:(fun (name, sub) ->
            ( name
            , match sub with

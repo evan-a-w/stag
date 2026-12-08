@@ -269,7 +269,7 @@ and entries t context row =
         | Ok `Absent -> go seen_labels seen_vars acc rest
         | Ok `Present -> go seen_labels seen_vars ((label, entry) :: acc) rest)
   in
-  go String.Set.empty Int.Set.empty [] row
+  go Value_name.Set.empty Int.Set.empty [] row
 
 and presence_of p : ([ `Present | `Absent ], Error.t) Result.t =
   match Type.canonical_presence p with
@@ -282,7 +282,7 @@ and presence_of p : ([ `Present | `Absent ], Error.t) Result.t =
 and sorted_entries t context row =
   let%map.Result entries = entries t context row in
   List.sort entries ~compare:(fun (label1, _) (label2, _) ->
-    String.compare label1 label2)
+    Value_name.compare label1 label2)
 
 and record t context row =
   let%bind.Result entries = sorted_entries t context row in

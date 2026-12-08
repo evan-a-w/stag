@@ -202,7 +202,7 @@ module Var_ref = struct
     | Bound of Binder.t
     | Persistent of Binder.t
     | By_symbol of Toplevel_ident.t
-    | Free of string
+    | Free of Value_name.t
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
   [@@deriving sexp_of]
@@ -393,7 +393,7 @@ module Allocation = struct
         | Res
         | Component of int
         | Type_arg of int
-        | Field of string
+        | Field of Value_name.t
         | Code
       [@@deriving sexp_of, compare, equal]
     end
@@ -410,7 +410,7 @@ module Allocation = struct
         | Res -> "res"
         | Component i -> sprintf "component %d" i
         | Type_arg i -> sprintf "type arg %d" i
-        | Field name -> name
+        | Field name -> Value_name.to_string name
         | Code -> "code"
       in
       String.concat
@@ -478,8 +478,8 @@ end
 module Expr = struct
   module Subs = struct
     type 'e t =
-      | Explicit of (string * 'e) list
-      | Implicit of Provider.t String.Map.t
+      | Explicit of (Value_name.t * 'e) list
+      | Implicit of Provider.t Value_name.Map.t
     [@@deriving sexp_of]
   end
 
@@ -830,7 +830,7 @@ module Expr = struct
   module Ref = struct
     type t =
       | Binder of Binder.t
-      | Free of string
+      | Free of Value_name.t
   end
 
   let iter_own_refs t ~(f @ local) =

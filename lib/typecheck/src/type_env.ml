@@ -1561,7 +1561,7 @@ and elaborate_row
       | Absent (({ txt = name; loc = _ } as label), rest) ->
         let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
         (* The type of an absent entry never matters. *)
-        ( Type.RExtend (name, Absent, Absent, None, TTuple [], rest)
+        ( Type.RExtend (Local name, Absent, Absent, None, TTuple [], rest)
         , Type_expr.Absent (label, rest_syntax) )
       | Extend (({ txt = name; loc = _ } as label), entry, rest) ->
         let elaborate_entry (inner : Type_expr.t) =
@@ -1648,7 +1648,7 @@ and elaborate_row
             , ty_syntax )
         in
         let%map.Result rest, rest_syntax = go rest ~seen:(Set.add seen name) in
-        ( Type.RExtend (name, presence, assigned, mode, ty, rest)
+        ( Type.RExtend (Local name, presence, assigned, mode, ty, rest)
         , Type_expr.Extend (label, present ty_syntax, rest_syntax) )
       | Var { txt = name; loc } ->
         let%map.Result var = Vars.row vars name ~loc in
@@ -1722,8 +1722,8 @@ and elaborate_bound
           ~row:lower_row
           ~bound:upper_row
           ~shadowed:
-            (String.Set.of_list
-               (List.map except ~f:(fun (name : Syntax.Name.t) -> name.txt)))
+            (Value_name.Set.of_list
+               (List.map except ~f:(fun (name : Syntax.Name.t) -> Value_name.Local name.txt)))
         |> unification
       in
       Type_expr.Bound.Row_bound { lower; upper; except; locks }
@@ -1769,7 +1769,7 @@ and elaborate_bound
         Unify.constrain_if_assigned
           t.fresh
           ~assigned
-          { name = name.txt
+          { name = Local name.txt
           ; ty = elaborated_ty
           ; outer = outer_side
           ; inner = inner_side

@@ -266,7 +266,7 @@ module Pretty = struct
     | Capture p -> List [ Atom "Capture"; place p ]
     | Self_closure -> Atom "Self_closure"
     | Global { id; loc = _ } -> [%sexp Global (id : Compiled.Global_id.t)]
-    | Free_var { name; loc = _ } -> [%sexp Free_var (name : string)]
+    | Free_var { name; loc = _ } -> [%sexp Free_var (name : Value_name.t)]
     | Make_closure { fn; placement; env_layout; captures } ->
       [%sexp
         Make_closure
@@ -2267,13 +2267,13 @@ let%expect_test "Mono_type.Key handles equi-recursive cycles canonically" =
         { id = id2
         ; row =
             Type.RExtend
-              ( "next"
+              ( Value_name.Local "next"
               , Type.Present
               , Type.Absent
               , None
               , Type.ptr (Type.TVar r)
               , Type.RExtend
-                  ("v", Type.Present, Type.Absent, None, Type.int, Type.REmpty)
+                  (Local "v", Type.Present, Type.Absent, None, Type.int, Type.REmpty)
               )
         }
     in

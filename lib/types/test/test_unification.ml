@@ -11,7 +11,7 @@ let rvar fresh ~rank = RVar (Fresh.var fresh ~rank)
 let pvar fresh ~rank = PVar (Fresh.var fresh ~rank)
 
 let ext ?(presence = Present) ?(assigned = Absent) name ty rest =
-  RExtend (name, presence, assigned, None, ty, rest)
+  RExtend (Value_name.Local name, presence, assigned, None, ty, rest)
 ;;
 
 (** Present entries, in order, before [tail]. *)
@@ -32,7 +32,7 @@ let unify_row fresh ~row1 ~row2 =
 
 let constrain fresh ~row ~bound =
   let result =
-    Unify.constrain_row fresh ~row ~bound ~shadowed:String.Set.empty
+    Unify.constrain_row fresh ~row ~bound ~shadowed:Value_name.Set.empty
   in
   print_s [%sexp (result : (unit, Unification_error.t) Result.t)]
 ;;
@@ -1137,7 +1137,7 @@ let in_every_order steps =
           fresh
           ~row:(ext "x" int REmpty ~presence:p)
           ~bound:(ext "x" int REmpty ~presence:q)
-          ~shadowed:String.Set.empty
+          ~shadowed:Value_name.Set.empty
         |> Result.ignore_m
         |> Result.map_error ~f:ignore
       | `P to_ ->
@@ -1432,7 +1432,7 @@ let%expect_test "bounds are kept by generalization and instantiation" =
   let r = rvar fresh ~rank:2 in
   let bound = rvar fresh ~rank:2 in
   ignore
-    (Unify.constrain_row fresh ~row:r ~bound ~shadowed:String.Set.empty
+    (Unify.constrain_row fresh ~row:r ~bound ~shadowed:Value_name.Set.empty
      : _ Result.t);
   let ty = Type.arrow (code r) (code bound) in
   let print ty = print_endline (Type.to_string_hum ty) in
@@ -1451,7 +1451,7 @@ let%expect_test "bounds don't lower ranks" =
   let r = rvar fresh ~rank:2 in
   let bound = rvar fresh ~rank:2 in
   ignore
-    (Unify.constrain_row fresh ~row:r ~bound ~shadowed:String.Set.empty
+    (Unify.constrain_row fresh ~row:r ~bound ~shadowed:Value_name.Set.empty
      : _ Result.t);
   unify_row fresh ~row1:r ~row2:(rvar fresh ~rank:1);
   print_row r;
@@ -1767,7 +1767,7 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
   let record = Fresh.record fresh (row [ "x", int ]) in
   let bound ?(shadowed = []) row =
     { row
-    ; shadowed = String.Set.of_list shadowed
+    ; shadowed = Value_name.Set.of_list (List.map shadowed ~f:(fun name -> Value_name.Local name))
     ; locks = []
     ; loc = Loc.none
     ; viewpoint = None

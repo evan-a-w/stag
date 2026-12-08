@@ -31,6 +31,8 @@ let of_entry
   ~name
   (entry : Env.Entry.t option)
   =
+  let label = name in
+  let name = Value_name.to_string name in
   (* Referred to by symbol, as is the variable code assigns. *)
   let is_mutable_toplevel (entry : Env.Entry.t) =
     match entry.binder with
@@ -126,5 +128,5 @@ let of_entry
          { name; var_level = entry.level; used_at = scope.level })
   | None, None ->
     Unusable
-      (Not_in_scope (Syntax.Decl_path.of_value_name (Value_name.of_label name)))
+      (Not_in_scope (Syntax.Decl_path.of_value_name label))
 ;;

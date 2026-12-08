@@ -31,7 +31,7 @@ type t =
   | Struct_cycle of int
 
 and row =
-  { entries : (string * Presence.t * Presence.t * t) list
+  { entries : (Value_name.t * Presence.t * Presence.t * t) list
   ; tail : row_tail
   }
 
@@ -142,7 +142,7 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
       result)
 
 and row (ctx : Ctx.t) (r : Type.row) : row =
-  let seen = String.Hash_set.create () in
+  let seen = Value_name.Hash_set.create () in
   let entries = Queue.create () in
   let rec walk (r : Type.row) : row_tail =
     match r with
@@ -173,7 +173,7 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
   let tail = walk r in
   let entries =
     Queue.to_list entries
-    |> List.sort ~compare:(fun (a, _, _, _) (b, _, _, _) -> String.compare a b)
+    |> List.sort ~compare:(fun (a, _, _, _) (b, _, _, _) -> Value_name.compare a b)
   in
   { entries; tail }
 ;;
@@ -204,10 +204,10 @@ module Unification_error_key = struct
 
   module Row_mismatch_reason = struct
     type t =
-      | Missing_label of string
-      | Presence_mismatch of string
-      | Assigned of string
-      | Modes of string * Mode.Error.t
+      | Missing_label of Value_name.t
+      | Presence_mismatch of Value_name.t
+      | Assigned of Value_name.t
+      | Modes of Value_name.t * Mode.Error.t
       | Cyclic_row
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -225,7 +225,7 @@ module Unification_error_key = struct
     | Type_mismatch of t * t * Type_mismatch_reason.t
     | Row_mismatch of row * row * Row_mismatch_reason.t
     | Occurs_check_failed of arg
-    | Assigned_in_record of string * row
+    | Assigned_in_record of Value_name.t * row
     | Bound_var of Mode.Error.t
   [@@deriving compare, equal, hash, sexp_of]
 

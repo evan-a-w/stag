@@ -10,7 +10,7 @@ let row_entry (expected : Type.ty option) kind ~label =
   let rec find (row : Type.row) =
     match Type.canonical_row row with
     | RExtend (label', _, _, _, ty, rest) ->
-      if String.equal label label' then Some ty else find rest
+      if Value_name.equal (Local label) label' then Some ty else find rest
     | REmpty | RVar _ -> None
   in
   match Option.map expected ~f:Type.canonical_ty, kind with

@@ -60,7 +60,7 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of string * presence * presence * Entry_modes.t option * ty * row
+  | RExtend of Value_name.t * presence * presence * Entry_modes.t option * ty * row
   | RVar of (row, bound) var
 
 and presence =
@@ -69,7 +69,7 @@ and presence =
   | PVar of (presence, presence_bound) var
 
 and assign_constraint =
-  { name : string
+  { name : Value_name.t
   ; ty : ty
   ; outer : Arrow_modes.Side.t
   ; inner : Arrow_modes.Side.t
@@ -91,7 +91,7 @@ and arg =
 
 and bound =
   { row : row
-  ; shadowed : String.Set.t
+  ; shadowed : Value_name.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
   ; viewpoint : Module_path.t option
@@ -123,7 +123,7 @@ and unification_error =
   | Type_mismatch of ty * ty * type_mismatch_reason
   | Row_mismatch of row * row * row_mismatch_reason
   | Occurs_check_failed of arg
-  | Assigned_in_record of string * row
+  | Assigned_in_record of Value_name.t * row
   | Bound_var of Mode.Error.t
 
 and type_mismatch_reason =
@@ -135,10 +135,10 @@ and type_mismatch_reason =
   | Unknown_variances of Canonical_name.t * Mode.Error.t
 
 and row_mismatch_reason =
-  | Missing_label of string
-  | Presence_mismatch of string
-  | Assigned of string
-  | Modes of string * Mode.Error.t
+  | Missing_label of Value_name.t
+  | Presence_mismatch of Value_name.t
+  | Assigned of Value_name.t
+  | Modes of Value_name.t * Mode.Error.t
   | Cyclic_row
 
 let kept_id = function
@@ -553,7 +553,7 @@ let row_entries row =
       go entries rest
     | (REmpty | RVar _) as tail -> entries, tail
   in
-  let entries, tail = go String.Map.empty row in
+  let entries, tail = go Value_name.Map.empty row in
   match tail with
   | REmpty ->
     ( Map.filter entries ~f:(fun (presence, _, _, _) ->
@@ -643,7 +643,7 @@ and same_row_nodes (comparison : Comparison.t) row1 row2 =
   | RVar var1, RVar var2 -> same_var_ids ~generic:comparison.generic var1 var2
   | ( RExtend (name1, p1, a1, m1, ty1, rest1)
     , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
-    String.equal name1 name2
+    Value_name.equal name1 name2
     && same_presence' comparison p1 p2
     && same_presence' comparison a1 a2
     && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
@@ -800,7 +800,7 @@ let compare_ty ty1 ty2 =
       | REmpty, REmpty -> 0
       | RVar v1, RVar v2 -> Int.compare v1.id v2.id
       | RExtend (n1, p1, a1, m1, t1, r1), RExtend (n2, p2, a2, m2, t2, r2) ->
-        let c = String.compare n1 n2 in
+        let c = Value_name.compare n1 n2 in
         if c <> 0
         then c
         else (
@@ -848,7 +848,7 @@ let same_assign_constraint
   (a : assign_constraint)
   (b : assign_constraint)
   =
-  String.equal a.name b.name
+  Value_name.equal a.name b.name
   && same_ty ~same_var a.ty b.ty
   && Arrow_modes.same_side ~same_var a.outer b.outer
   && Arrow_modes.same_side ~same_var a.inner b.inner
@@ -865,7 +865,7 @@ let same_bound
     match canonical_row row1, canonical_row row2 with
     | ( RExtend (name1, p1, a1, m1, ty1, rest1)
       , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
-      String.equal name1 name2
+      Value_name.equal name1 name2
       && same_presence p1 p2
       && same_presence a1 a2
       && Option.equal (Entry_modes.same ~same_var) m1 m2
@@ -1653,7 +1653,7 @@ module Sexper = struct
           else sexp_of_side "write" write
       in
       Sexp.List
-        ([ Sexp.Atom "RExtend"; Atom name; presence p ]
+        ([ Sexp.Atom "RExtend"; Value_name.sexp_of_t name; presence p ]
          @ assigned
          @ mode
          @ [ ty t ty'; row t rest ])
@@ -1693,13 +1693,13 @@ let sexp_of_presence_bound = function
   | If_assigned
       { name; ty; outer = _; inner = _; locks; loc = _; viewpoint = _ } ->
     [%sexp
-      If_assigned (name : string)
+      If_assigned (name : Value_name.t)
       , (ty : ty)
       , (locks : Mode.Lock_chain.Lock.t list)]
 ;;
 
 let sexp_of_bound { row; shadowed; locks = _; loc = _; viewpoint = _ } =
-  [%sexp { row : row; shadowed : String.Set.t }]
+  [%sexp { row : row; shadowed : Value_name.Set.t }]
 ;;
 
 module Printer = struct
@@ -1874,7 +1874,7 @@ module Printer = struct
        | Absent
          when not
                 (List.exists rest ~f:(fun (name', _, _, _, _) ->
-                   String.equal name name')) -> rest'
+                   Value_name.equal name name')) -> rest'
        | Present | Absent | PVar _ -> entry :: rest')
   ;;
 
@@ -1909,9 +1909,9 @@ module Printer = struct
        | None -> drop_implied_absent entries
        | Some _ -> entries)
       |> List.stable_sort ~compare:(fun (a, _, _, _, _) (b, _, _, _, _) ->
-        String.compare a b)
+        String.compare (Value_name.to_string a) (Value_name.to_string b))
       |> List.map ~f:(fun (name, presence, assigned, mode, ty) ->
-        let name = label name in
+        let name = label (Value_name.to_string name) in
         let entry name ty =
           let assigned_presence = canonical_presence assigned in
           entry
@@ -2685,7 +2685,7 @@ module Printer = struct
       (match guard with
        | None -> ""
        | Some guard -> guard ^ " => ")
-      assign.name
+      (Value_name.to_string assign.name)
       ty
       inner
       outer
@@ -2698,7 +2698,7 @@ module Printer = struct
       else
         sprintf
           " except [%s]"
-          (String.concat ~sep:"; " (Set.to_list bound.shadowed))
+          (String.concat ~sep:"; " (List.map (Set.to_list bound.shadowed) ~f:Value_name.to_string))
     in
     sprintf
       "%s <= %s%s%s"

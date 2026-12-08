@@ -28,7 +28,7 @@ end
    others. *)
 module Variant_row = struct
   type t =
-    { tags : (string * Type.ty) list
+    { tags : (Value_name.t * Type.ty) list
     ; open_ : bool
     }
 
@@ -48,12 +48,12 @@ module Variant_row = struct
            | false, (Present | PVar _) ->
              loop rest ~seen ~tags:((tag, ty) :: tags) ~open_)
       in
-      loop row ~seen:String.Set.empty ~tags:[] ~open_:false
+      loop row ~seen:Value_name.Set.empty ~tags:[] ~open_:false
     | _ -> { tags = []; open_ = true }
   ;;
 
   let has_unit_arg t tag =
-    match List.Assoc.find t.tags tag ~equal:String.equal with
+    match List.Assoc.find t.tags tag ~equal:Value_name.equal with
     | Some ty -> Type.same_ty ty Type.unit
     | None -> false
   ;;
@@ -71,7 +71,7 @@ module Head = struct
     | Deref
     | Record of Typed.Record_type.t
     | Poly_variant of
-        { tag : string
+        { tag : Value_name.t
         ; ty : Type.ty
         }
     | Poly_record of string list
@@ -84,7 +84,7 @@ module Head = struct
     | Constructor a, Constructor b ->
       Canonical_name.equal a.constructor.name b.constructor.name
     | Lit a, Lit b -> Syntax.Lit.equal a b
-    | Poly_variant a, Poly_variant b -> String.equal a.tag b.tag
+    | Poly_variant a, Poly_variant b -> Value_name.equal a.tag b.tag
     | Array_exact a, Array_exact b -> Int.equal a b
     | Array_at_least a, Array_at_least b -> Int.equal a b
     | Tuple _, Tuple _
@@ -134,7 +134,7 @@ module Head = struct
         | Any when Variant_row.has_unit_arg (Variant_row.of_ty ty) tag -> None
         | _ -> Some arg
       in
-      Counterexample.make (Poly_variant (Located.create tag, arg))
+      Counterexample.make (Poly_variant (Located.create (Value_name.to_string tag), arg))
     | Record record, args ->
       (match
          relevant
@@ -197,7 +197,7 @@ module Pattern = struct
       Con (Record field.record, Array.to_list args)
     | Poly_variant (tag, arg) ->
       Con
-        ( Poly_variant { tag; ty }
+        ( Poly_variant { tag = Local tag; ty }
         , [ Option.value_map arg ~default:(Con (Lit Unit, [])) ~f:of_typed ] )
     | Poly_record { fields; rest = _ } ->
       Poly_record (List.map fields ~f:(fun (label, p) -> label, of_typed p))

@@ -71,7 +71,7 @@ let is_closed_variant scrutinee =
          | _, PVar _ | true, Present -> false
          | _, Absent | false, Present -> loop seen rest)
     in
-    loop String.Set.empty row
+    loop Value_name.Set.empty row
   | _ -> false
 ;;
 

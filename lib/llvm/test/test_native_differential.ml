@@ -912,7 +912,7 @@ let%expect_test "native fatal runtime errors: Type.decl, erase outer local, \
      rewriting a placeholder Var inside .< ext_placeholder >. into External. *)
   let rec rewrite_placeholder_to_external (e : Typed.Expr.t) : Typed.Expr.t =
     match e.desc with
-    | Var (Free "ext_placeholder", _) ->
+    | Var (Free (Local "ext_placeholder"), _) ->
       { e with
         desc =
           External
@@ -1459,7 +1459,7 @@ let%expect_test "dup_keys" =
       | Splice { code; subs = Explicit entries } ->
         let entries =
           List.map entries ~f:(fun (k, v) ->
-            (if String.equal k "dup_x" then "x" else k), v)
+            (if Value_name.equal k (Local "dup_x") then Value_name.Local "x" else k), v)
         in
         { e with desc = Splice { code; subs = Explicit entries } }
       | _ -> e

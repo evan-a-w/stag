@@ -38,6 +38,11 @@ extern "C" {
  *               Static_data block holding Stag.Annot.t)
  *   lit     := u8 stag_lit_tag_t, payload
  *   var_ref := u8 stag_var_ref_tag_t, payload
+ *   label   := u8 0, string local_name
+ *            | u8 1, string key, u32 decl_ref_ptr_idx
+ *              (a code's free variable: a local's name as written, or a
+ *               toplevel's canonical name, [key] identifying it and the
+ *               static Decl_ref, without views, naming it)
  *   marker  := u8 stag_marker_tag_t
  *   pattern := u8 stag_pat_tag_t, payload
  *   subs    := u8 stag_subs_tag_t, payload
@@ -56,7 +61,7 @@ typedef enum stag_var_ref_tag {
   STAG_VAR_BOUND_LOCAL             = 0, /* ident */
   STAG_VAR_PERSISTENT_LOCAL        = 1, /* ident */
   STAG_VAR_TOPLEVEL                = 2, /* u32 ref_ptr_idx (Bound/Persistent Toplevel) */
-  STAG_VAR_FREE                    = 3, /* string name */
+  STAG_VAR_FREE                    = 3, /* label */
   STAG_VAR_RESOLVED                = 4, /* u32 ref_ptr_idx (Prim / expressible Intrinsic) */
   STAG_VAR_INEXPRESSIBLE_INTRINSIC = 5  /* string intrinsic_name */
 } stag_var_ref_tag_t;
@@ -90,16 +95,17 @@ typedef enum stag_pat_tag {
 } stag_pat_tag_t;
 
 typedef enum stag_provider_tag {
-  STAG_PROVIDER_TOPLEVEL      = 0, /* u8 key_has_dot, u32 ref_ptr_idx */
+  STAG_PROVIDER_TOPLEVEL      = 0, /* u32 ref_ptr_idx */
   STAG_PROVIDER_LOCAL         = 1, /* ident */
   STAG_PROVIDER_OUTSIDE_QUOTE = 2  /* (no payload) */
 } stag_provider_tag_t;
 
 typedef enum stag_subs_tag {
-  STAG_SUBS_EXPLICIT = 0, /* u32 count, { string name, expr }[count] */
-  /* Entries MUST be sorted in ascending lexicographic `key` order:
-   *   u32 count, { string key, u8 stag_provider_tag_t,
-   *                (TOPLEVEL: u8 key_has_dot, u32 ref_ptr_idx
+  STAG_SUBS_EXPLICIT = 0, /* u32 count, { label name, expr }[count] */
+  /* Entries MUST be sorted by key: locals' before toplevels', each in
+   * ascending bytewise order of the label's string:
+   *   u32 count, { label key, u8 stag_provider_tag_t,
+   *                (TOPLEVEL: u32 ref_ptr_idx
    *                 LOCAL: ident
    *                 OUTSIDE_QUOTE: no payload) }[count] */
   STAG_SUBS_IMPLICIT = 1
