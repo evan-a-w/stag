@@ -63,7 +63,7 @@ module To_value = struct
       let ptr = Value.ptr
       let box v = Value.Box v
       let record fields = Value.Poly_record (String.Map.of_alist_exn fields)
-      let ref_ kind name = Value.Ref { kind; name }
+      let ref_ ref_ = Value.Ref ref_
       let sealed_expr sealed = Value.Sealed_expr sealed
 
       let rec append (xs : Value.t) ys =
@@ -89,7 +89,7 @@ module To_value = struct
   let reflected_decl decl ~decl_type =
     option
       (fun ({ params; kind } : Reflected_decl.t) ->
-        let ref_ kind name = Value.Ref { kind; name } in
+        let ref_ kind name = Value.Ref (Decl { kind; name }) in
         let pair f g (a, b) = Value.Tuple [ f a; g b ] in
         let kind =
           match kind with
@@ -330,7 +330,8 @@ module Of_value = struct
            | "Ref", 1 ->
              arg 0 (fun (value : Value.t) : Decl_path.t ->
                match value with
-               | Ref { name; kind = _ } -> Resolved name
+               | Ref (Decl { name; kind = _ }) -> Resolved name
+               | Ref (Module path) -> Resolved_module path
                | _ -> unexpected ~expected:"a ref" value)
            | _ -> raise Bad_arguments))
   ;;
@@ -904,9 +905,7 @@ module Of_value = struct
              Module (arg 0 (name Upper ~loc), arg 1 (list (toplevel ~loc)))
            | "Module_alias", 2 ->
              Module_alias
-               ( arg 0 (name Upper ~loc)
-               , None
-               , Located.create ~loc (arg 1 (path Upper)) )
+               (arg 0 (name Upper ~loc), None, arg 1 (decl_path Upper ~loc))
            | "Module_splice", 2 ->
              Module_splice (arg 0 (name Upper ~loc), arg 1 (expr ~loc), None)
            | "Include", 1 -> Include (arg 0 (expr ~loc), None)

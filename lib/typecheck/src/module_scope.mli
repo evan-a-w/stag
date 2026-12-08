@@ -741,6 +741,9 @@ val body_relative : t -> Canonical_name.t -> Canonical_name.t
     is the argument of (an instance can't tell which the body wrote). *)
 val body_paths : t -> Module_path.t -> Module_path.Set.t
 
+(** [path] as [body_relative] gives names. *)
+val body_relative_path : t -> Module_path.t -> Module_path.t
+
 (** [t]'s module's path as [body_relative] gives names. *)
 val body_relative_module : t -> Module_path.t
 

@@ -7757,9 +7757,8 @@ let body_relative t name =
   map_full name ~f:(unsubstituted (instance_levels t.module_))
 ;;
 
-let body_relative_module t =
-  unsubstituted (instance_levels t.module_) t.module_.path
-;;
+let body_relative_path t path = unsubstituted (instance_levels t.module_) path
+let body_relative_module t = body_relative_path t t.module_.path
 
 let body_paths t path =
   List.fold (instance_levels t.module_) ~init:[ path ] ~f:(fun paths level ->

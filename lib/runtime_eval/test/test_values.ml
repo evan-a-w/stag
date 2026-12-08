@@ -1143,11 +1143,14 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Decl_ref_val.handle_kind
-        { Decl_ref.kind = Type
-        ; name =
-            Syntax.Decl_name.of_canonical
-              (Canonical_name.create (Module_path.of_names Program [ "M" ]) "t")
-        }
+        (Decl
+           { kind = Type
+           ; name =
+               Syntax.Decl_name.of_canonical
+                 (Canonical_name.create
+                    (Module_path.of_names Program [ "M" ])
+                    "t")
+           })
     in
     let h_intr =
       Runtime_state.alloc_handle
@@ -2670,25 +2673,27 @@ type node = { tag : int; next : option[ptr[node]] }
             Runtime_state.alloc_handle
               state
               Runtime_objects.Decl_ref_val.handle_kind
-              { Decl_ref.kind = Type
-              ; name =
-                  Syntax.Decl_name.of_canonical
-                    (Canonical_name.create
-                       (Module_path.of_names Program [ "Foo" ])
-                       "bar")
-              }
+              (Decl
+                 { kind = Type
+                 ; name =
+                     Syntax.Decl_name.of_canonical
+                       (Canonical_name.create
+                          (Module_path.of_names Program [ "Foo" ])
+                          "bar")
+                 })
           in
           Memory.store_addr dst_p h)
     in
     let tv_ref =
       Treewalk.Value.Ref
-        { kind = Type
-        ; name =
-            Syntax.Decl_name.of_canonical
-              (Canonical_name.create
-                 (Module_path.of_names Program [ "Foo" ])
-                 "bar")
-        }
+        (Decl
+           { kind = Type
+           ; name =
+               Syntax.Decl_name.of_canonical
+                 (Canonical_name.create
+                    (Module_path.of_names Program [ "Foo" ])
+                    "bar")
+           })
     in
     let ref_parity =
       Sexp.equal (Value.sexp_of_t v_ref) (Treewalk.Value.sexp_of_t tv_ref)

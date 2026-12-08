@@ -20,8 +20,8 @@ module type Builder = sig
   (** A polymorphic record. *)
   val record : (string * t) list -> t
 
-  (** A [Stag.Path.Ref]'s ref, of the declaration of canonical name [name]. *)
-  val ref_ : Decl_ref.Kind.t -> Decl_name.t -> t
+  (** A [Stag.Path.Ref]'s ref. *)
+  val ref_ : Decl_ref.t -> t
 
   (** A [Stag.Sealed_expr.t] payload of [Stag.Expr.Sealed]. *)
   val sealed_expr : Syntax.Sealed_expr.t -> t

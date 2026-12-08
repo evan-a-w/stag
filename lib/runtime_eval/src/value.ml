@@ -280,7 +280,9 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                 |> Option.value_exn
               in
               List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty_expr ]
-            | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+            | Some
+                (Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref)
+              ->
               let addr = Memory.load_addr src_p in
               let ref_ =
                 Runtime_state.get_handle
@@ -493,6 +495,7 @@ let to_string_hum_mem
               | Constructor_ref
               | Field_ref
               | Value_ref
+              | Module_ref
               | Sealed_expr ) -> false
           | Some (List | Option) | None ->
             (match Runtime_types.Resolver.find resolver name with
@@ -678,7 +681,9 @@ let to_string_hum_mem
          , args ) ->
          (match Prelude_type.find name with
           | Some Stag_type -> add "<type>"
-          | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+          | Some
+              (Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref)
+            ->
             let addr = Memory.load_addr src_p in
             let ref_ =
               Runtime_state.get_handle
@@ -827,6 +832,7 @@ let is_builtin_or_prelude_special name =
       | Constructor_ref
       | Field_ref
       | Value_ref
+      | Module_ref
       | Sealed_expr ) -> true
   | Some (List | Option) | None -> false
 ;;
@@ -942,7 +948,9 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                (type_expr a)
                (type_expr b)
                ~same_name
-           | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+           | Some
+               (Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref)
+             ->
              let decl_ref (place : Place.t) =
                Runtime_state.get_handle
                  state

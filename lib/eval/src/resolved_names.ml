@@ -1,10 +1,12 @@
 open! Import
 
 let same_decl_ref (a : Decl_ref.t) (b : Decl_ref.t) ~same_name =
-  Decl_ref.Kind.equal a.kind b.kind
-  && same_name
-       (Canonical_name.path a.name.name)
-       (Canonical_name.path b.name.name)
+  match a, b with
+  | Decl a', Decl b' ->
+    Decl_ref.Kind.equal a'.kind b'.kind
+    && same_name (Decl_ref.path a) (Decl_ref.path b)
+  | Module _, Module _ -> same_name (Decl_ref.path a) (Decl_ref.path b)
+  | Decl _, Module _ | Module _, Decl _ -> false
 ;;
 
 module Ty_shape = struct

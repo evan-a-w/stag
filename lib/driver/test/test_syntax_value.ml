@@ -142,6 +142,9 @@ let%expect_test "the prelude's signature" =
         type t
         val name : t -> string
       end
+      module Module_ref : sig
+        type t
+      end
       module Sealed_expr : sig
         type t
       end
@@ -235,7 +238,7 @@ let%expect_test "the prelude's signature" =
         val let_ : string -> list[string] -> t -> t -> t
       end
       module Toplevel : sig
-        type t = Let of string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * string | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
+        type t = Let of string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * Path.t[Module_ref.t] | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
         val let_ : string -> list[string] -> Expr.t -> t
       end
       module Program : sig

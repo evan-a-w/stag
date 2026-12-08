@@ -45,6 +45,10 @@ module Stag = struct
     let t = name [ "Stag"; "Lit" ] "t"
   end
 
+  module Module_ref = struct
+    let t = name [ "Stag"; "Module_ref" ] "t"
+  end
+
   module Mode_expr = struct
     let t = name [ "Stag"; "Mode_expr" ] "t"
 

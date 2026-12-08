@@ -1479,15 +1479,6 @@ canonical one), and `Compiled.Global.name` (the symbol base, from
 `Typed.Ident.to_string`). Row labels of records and variants are written
 names.
 
-`Lift.Module_alias`'s target is still a string: `Stag.Toplevel.Module_alias
-of string * string` has no ref, so `Lift` prints a resolved target
-(`Canonical_name.to_string`, a root path as `"." ^ path`) and
-`Syntax_decode` / `Syntax_value` parse it back as a written path, which the
-splice site then resolves again. Give the prelude a module ref (as
-`Type_ref`, a `Module_path.t` the interpreters and `stag_quote.c` carry) and
-make the target a `Path.t[Module_ref.t]`, so a resolved target stays
-resolved.
-
 `Round_trip.without_resolved` (a test-only comparison of printed syntax
 sexps) still strips the prim module from `Decl_name.to_string_hum` text, as the
 sexp of a `Decl_path.Resolved` has no root: comparing syntax structurally,

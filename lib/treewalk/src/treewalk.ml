@@ -1530,7 +1530,7 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
                 "%s: %s"
                 (Intrinsic.public_name intrinsic)
                 (Error.to_string_hum error)))
-      | Type_decl, [ Ref { kind = Type; name } ] ->
+      | Type_decl, [ Ref (Decl { kind = Type; name }) ] ->
         (match t.phase with
          | Compile_time { reflect; _ } -> Eval_result.of_or_error (reflect name)
          | Run_time | Expect_test _ ->

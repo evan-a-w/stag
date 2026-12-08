@@ -209,13 +209,13 @@ let expand_exn toplevels ~loc =
              (List.map fields ~f:(fun (name, e) -> Located.create ~loc name, e)))
       ;;
 
-      let ref_ (_ : Decl_ref.Kind.t) name =
+      let ref_ ref_ =
         raise
           (Error
              ( loc
              , sprintf
                  "A struct quote can't hold the resolved reference %s"
-                 (Decl_name.to_string_hum name) ))
+                 (Decl_ref.to_string_hum ref_) ))
       ;;
 
       let sealed_expr (_ : Syntax.Sealed_expr.t) =

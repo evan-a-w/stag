@@ -47,7 +47,7 @@ module Node_lift = Lift.Make (struct
     let ptr v = Node.Ptr v
     let box v = Node.Box v
     let record fields = Node.Poly_record fields
-    let ref_ kind name = Node.Ref { kind; name }
+    let ref_ ref_ = Node.Ref ref_
     let sealed_expr sealed = Node.Sealed_expr sealed
 
     let rec append (xs : Node.t) ys =
@@ -437,7 +437,7 @@ let type_ref_path ~state ~runtime_types path =
 let reflected_decl_node (decl : Reflected_decl.t option) =
   Node_lift.option
     (fun ({ params; kind } : Reflected_decl.t) ->
-      let ref_ kind name = Node.Ref { kind; name } in
+      let ref_ kind name = Node.Ref (Decl { kind; name }) in
       let pair f g (a, b) = Node.Tuple [ f a; g b ] in
       let kind =
         match kind with

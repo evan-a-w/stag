@@ -6,6 +6,7 @@ type t =
   | Constructor_ref
   | Field_ref
   | Value_ref
+  | Module_ref
   | Sealed_expr
   | List
   | Option
@@ -17,6 +18,7 @@ let canonical_name = function
   | Constructor_ref -> Prelude_name.Stag.Constructor_ref.t
   | Field_ref -> Prelude_name.Stag.Field_ref.t
   | Value_ref -> Prelude_name.Stag.Value_ref.t
+  | Module_ref -> Prelude_name.Stag.Module_ref.t
   | Sealed_expr -> Prelude_name.Stag.Sealed_expr.t
   | List -> Prelude_name.list
   | Option -> Prelude_name.option
@@ -30,7 +32,7 @@ let by_name =
 let find name = Map.find by_name name
 
 let is_ref = function
-  | Type_ref | Constructor_ref | Field_ref | Value_ref -> true
+  | Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref -> true
   | Stag_type | Sealed_expr | List | Option -> false
 ;;
 

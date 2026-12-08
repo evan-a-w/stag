@@ -109,7 +109,13 @@ let decode
           [%message "Ast_decode: unknown static Decl_ref" (addr : Nativeint.t)]
     in
     let read_decl_name () : Syntax.Decl_name.t =
-      (find_ref (Reader.read_ptr r)).name
+      match find_ref (Reader.read_ptr r) with
+      | Decl { name; kind = _ } -> name
+      | Module path ->
+        raise_s
+          [%message
+            "Ast_decode: a module's ref where a declaration's is expected"
+              (path : Module_path.t)]
     in
     let read_annot () =
       let is_none = Reader.read_u8 r <> 0 in

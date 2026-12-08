@@ -448,11 +448,16 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
     ; type_path =
         (fun ref_ ->
           Decl_ref.root_path
-            { ref_ with
-              name =
-                Syntax.Decl_name.of_canonical
-                  (Module_scope.body_relative viewpoint ref_.name.name)
-            })
+            (match ref_ with
+             | Decl decl ->
+               Decl
+                 { decl with
+                   name =
+                     Syntax.Decl_name.of_canonical
+                       (Module_scope.body_relative viewpoint decl.name.name)
+                 }
+             | Module path ->
+               Module (Module_scope.body_relative_path viewpoint path)))
     }
   in
   Stack.push program.compile_time_viewpoints viewpoint;

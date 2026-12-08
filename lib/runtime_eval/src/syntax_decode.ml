@@ -320,7 +320,8 @@ let decode
                         Runtime_objects.Decl_ref_val.handle_kind
                         addr
                   with
-                  | Some { name; kind = _ } -> Resolved name
+                  | Some (Decl { name; kind = _ }) -> Resolved name
+                  | Some (Module path) -> Resolved_module path
                   | None -> unexpected ~expected:"a ref" c)
                | _ -> unexpected ~expected:"a ref" c)
            | _ -> raise Bad_arguments))
@@ -832,10 +833,7 @@ let decode
                  })
            | "Module", 2 -> Module (arg 0 (name Upper), arg 1 (list toplevel))
            | "Module_alias", 2 ->
-             Module_alias
-               ( arg 0 (name Upper)
-               , None
-               , Located.create ~loc (arg 1 (path Upper)) )
+             Module_alias (arg 0 (name Upper), None, arg 1 (decl_path Upper))
            | "Module_splice", 2 ->
              Module_splice (arg 0 (name Upper), arg 1 expr, None)
            | "Include", 1 -> Include (arg 0 expr, None)

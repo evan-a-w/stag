@@ -18,24 +18,27 @@ end
 
 module T = struct
   type t =
-    { kind : Kind.t
-    ; name : Decl_name.t
-    }
+    | Decl of
+        { kind : Kind.t
+        ; name : Decl_name.t
+        }
+    | Module of Module_path.t
   [@@deriving compare, equal, hash]
 
-  let sexp_of_t { kind; name } =
-    Sexp.List
-      (Atom (Kind.to_string kind)
-       :: Atom (Canonical_name.to_string_hum name.name)
-       :: List.map name.views ~f:(fun (view : Decl_name.View.t) ->
-         Sexp.Atom (Module_path.to_string view.path)))
+  let sexp_of_t = function
+    | Decl { kind; name } ->
+      Sexp.List
+        (Atom (Kind.to_string kind)
+         :: Atom (Canonical_name.to_string_hum name.name)
+         :: List.map name.views ~f:(fun (view : Decl_name.View.t) ->
+           Sexp.Atom (Module_path.to_string view.path)))
+    | Module path ->
+      Sexp.List [ Atom "module"; Atom (Module_path.to_string path) ]
   ;;
 end
 
 include T
 include Hashable.Make_plain (T)
-
-let short_name t = t.name.name.name
 
 (* Its names from the root scope: the prelude's within it, prims by their public
    path. *)
@@ -54,17 +57,38 @@ let rec segment_text : Module_path.segment -> string = function
            ^ ")"))
 ;;
 
-let root_path t =
-  let path = Canonical_name.path t.name.name in
-  let names = List.map (unrooted path) ~f:segment_text in
-  match path.root, t.name.name.module_.segments with
-  | Prelude, _ | Program, [] -> `Prelude names
-  | Program, _ :: _ -> `Program names
+let short_name = function
+  | Decl { name; _ } -> name.name.name
+  | Module path ->
+    (match List.last path.segments with
+     | Some segment -> segment_text segment
+     | None -> "")
 ;;
 
-let to_string_hum { kind; name } =
-  sprintf
-    "<%s %s>"
-    (Kind.to_string kind)
-    (Canonical_name.to_string_hum name.name)
+let path = function
+  | Decl { name; _ } -> Canonical_name.path name.name
+  | Module path -> path
+;;
+
+let root_path t =
+  let path = path t in
+  let names = List.map (unrooted path) ~f:segment_text in
+  (* Builtins are toplevels of the program's root module, no file's. *)
+  let builtin =
+    match t with
+    | Decl { name; _ } -> List.is_empty name.name.module_.segments
+    | Module _ -> false
+  in
+  match path.root, builtin with
+  | Prelude, _ | Program, true -> `Prelude names
+  | Program, false -> `Program names
+;;
+
+let to_string_hum = function
+  | Decl { kind; name } ->
+    sprintf
+      "<%s %s>"
+      (Kind.to_string kind)
+      (Canonical_name.to_string_hum name.name)
+  | Module path -> sprintf "<%s>" (Module_path.to_string_hum ~kind:`Module path)
 ;;

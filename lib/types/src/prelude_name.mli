@@ -42,6 +42,10 @@ module Stag : sig
     val t : Canonical_name.t
   end
 
+  module Module_ref : sig
+    val t : Canonical_name.t
+  end
+
   module Mode_expr : sig
     val t : Canonical_name.t
 

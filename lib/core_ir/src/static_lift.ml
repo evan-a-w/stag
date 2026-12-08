@@ -35,7 +35,7 @@ module Node_lift = Syntax_lift_maker.Make (struct
     let ptr v = Node.Ptr v
     let box v = Node.Box v
     let record fields = Node.Poly_record fields
-    let ref_ kind name = Node.Ref { kind; name }
+    let ref_ ref_ = Node.Ref ref_
 
     let sealed_expr (_ : Syntax.Sealed_expr.t) =
       raise_s
@@ -236,8 +236,8 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
       Prog_ctx.intern_bytes t.prog (Decl_ref.short_name ref_)
     in
     let ptr_words =
-      match ref_.kind with
-      | Type ->
+      match ref_ with
+      | Decl { kind = Type; _ } ->
         let path_word =
           if has_decl (runtime_types t) type_ref_path_name
           then (
@@ -259,7 +259,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
           else Static_data.Ptr_word.Null
         in
         [| Static_data.Ptr_word.Static_addr short_name_sid; path_word |]
-      | Constructor | Field | Value ->
+      | Decl { kind = Constructor | Field | Value; _ } | Module _ ->
         [| Static_data.Ptr_word.Static_addr short_name_sid |]
     in
     let sid =
@@ -565,7 +565,7 @@ let emit_quote_template
     | Unit -> Bin_writer.write_u8 w 4
   in
   let emit_ref ?(views = []) kind name =
-    let sid = emit_decl_ref t { Decl_ref.kind; name = { name; views } } in
+    let sid = emit_decl_ref t (Decl { kind; name = { name; views } }) in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
   let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
