@@ -2,7 +2,7 @@ open! Import
 
 (* Module types, as checked where they are defined and where they are used: the
    review cases of docs/plans.md, "Compiled signatures". Each prints its source,
-   then its signature or errors. *)
+   then its signature or located errors. *)
 
 let%expect_test "module type cases" =
   let dir = "module_type_cases" in
@@ -11,11 +11,20 @@ let%expect_test "module type cases" =
     ~f:(fun file ->
       let source = In_channel.read_all (dir ^/ file) in
       printf "=== %s\n%s" file source;
-      match Or_error.try_with (fun () -> Mode_helpers.signature source) with
-      | Ok (Ok signature) -> printf "--- ok\n%s\n" signature
+      match
+        Or_error.try_with (fun () -> Mode_helpers.located_errors source)
+      with
+      | Ok (Ok ()) ->
+        printf
+          "--- ok\n%s\n"
+          (Result.ok_or_failwith
+             (Result.map_error
+                (Mode_helpers.signature source)
+                ~f:(String.concat ~sep:"\n")))
       | Ok (Error errors) ->
         printf "--- errors\n";
-        List.iter errors ~f:print_endline
+        List.iter errors ~f:(fun (loc, message) ->
+          printf "%s: %s\n" (Loc.to_string loc) message)
       | Error error -> printf "--- not parsed\n%s\n" (Error.to_string_hum error));
   [%expect
     {|
@@ -80,7 +89,7 @@ let%expect_test "module type cases" =
     module type O = sig module S : sig type u = int end module type S = sig type t val x : S.u val y : t end end
     module type P = functor (X : O) -> sig module type Q = X.S end
     --- errors
-    Unbound module X
+    t.stag:2:55-56: Unbound module X
     === d1.stag
     module type T = sig type t = int val x : t end
     module type U = T with type t = bool
@@ -88,14 +97,14 @@ let%expect_test "module type cases" =
     module F (X : U) = struct end
     module B = F(A)
     --- errors
-    The type t can't be constrained: the signature already defines it
+    t.stag:2:16-36: The type t can't be constrained: the signature already defines it
     === d2.stag
     module type T = sig type t end
     module type U = T with type q = bool
     module A : U = struct type t = int end
     module F (X : U) = struct end
     --- errors
-    The signature has no type q
+    t.stag:2:16-36: The signature has no type q
     === d3.stag
     module type S = sig type t val x : t end
     module F (O : S) = struct type u = O.t end
@@ -105,29 +114,29 @@ let%expect_test "module type cases" =
     module A : T = struct module X = struct type t = int end let z = 1 end
     module B : T = struct module X = struct type t = int end let z = 1 end
     --- errors
-    The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
-    The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
-    The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
+    t.stag:5:10-11: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
+    t.stag:6:7-8: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
+    t.stag:7:7-8: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
     === d4.stag
     module type S = sig val f : int -> int with 'm <= _ end
     module type T = functor (X : S) -> S
     module F (X : S) : S = struct let f x = x end
     --- errors
-    The anonymous mode _ can't be constrained: name a mode variable like 'm instead
+    t.stag:1:44-51: The anonymous mode _ can't be constrained: name a mode variable like 'm instead
     === d5.stag
     module type T = sig type t = int end
     module type U = functor (X : sig end) -> T with type t = bool
     module L : sig module G : U end = struct module G (X : sig end) = struct type t = int end end
     --- errors
-    The type t can't be constrained: the signature already defines it
+    t.stag:2:41-61: The type t can't be constrained: the signature already defines it
     === dep_params.stag
     module type S = sig type t val v : t end
     module type F = functor (X : S) -> functor (Y : S with type t = X.t) -> sig val both : X.t * Y.t end
     module Mk (X : S) (Y : S with type t = X.t) = struct let both = (X.v, Y.v) end
     module L : sig module M : F end = struct module M = Mk end
     --- errors
-    The functor M does not match its declaration in the signature: it is not a functor
-    Mk is a functor: apply it, as in Mk(M)
+    t.stag:4:15-27: The functor M does not match its declaration in the signature: it is not a functor
+    t.stag:4:52-54: Mk is a functor: apply it, as in Mk(M)
     === dup_include.stag
     module type S = sig val f : int with 'm <= _ end
     module type T = sig include S end
@@ -135,7 +144,7 @@ let%expect_test "module type cases" =
     module F (X : S) = struct end
     module type V = functor (X : S) -> S
     --- errors
-    The anonymous mode _ can't be constrained: name a mode variable like 'm instead
+    t.stag:1:37-44: The anonymous mode _ can't be constrained: name a mode variable like 'm instead
     === dup_use.stag
     module type S = sig type t  val x : t end
     module F (O : S) = struct type u = O.t end
@@ -148,14 +157,14 @@ let%expect_test "module type cases" =
       let z = 1
     end
     --- errors
-    The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
+    t.stag:7:7-8: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
     === dup_use2.stag
     module type S = sig type t  val x : t end
     module F (O : S) = struct type u = O.t end
     module X = struct type t = int end
     module type T = sig val z : F(X).u end
     --- errors
-    The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
+    t.stag:4:28-34: The argument for the parameter O of F does not match its signature: The value x of the signature is not defined by the module
     === equirec.stag
     module type S = sig val f : ('a -> 'a as 'a) -> int end
     --- ok
@@ -252,8 +261,8 @@ let%expect_test "module type cases" =
     module type S = sig val x : int with 'm <= _ end
     module type S = sig val y : bool end
     --- errors
-    The module S is defined more than once
-    The module S is defined more than once
+    t.stag:2:12-13: The module S is defined more than once
+    t.stag:3:12-13: The module S is defined more than once
     === r2.stag
     module S = struct end
     module type S = sig val x : int with 'm <= _ end
@@ -267,7 +276,7 @@ let%expect_test "module type cases" =
     module type S = sig type t = A | B of t val f : t -> t end
     module M : S = struct type t = A | B of t let f x = x end
     --- errors
-    The type M.t contains itself by value; break the cycle with ptr
+    t.stag:2:27-28: The type M.t contains itself by value; break the cycle with ptr
     === same_name_twice_nested.stag
     module A = struct module type S = sig val x : int with 'm <= _ end end
     module B = struct module type S = sig val x : int with 'm <= _ end end
@@ -434,7 +443,7 @@ let%expect_test "module type cases" =
     === sigfunc_mty_err.stag
     module L : sig module G (X : sig type u end) : sig module type U = sig val y : X.u[int] end end end = struct module G (X : sig type u end) = struct module type U = sig val y : X.u end end end
     --- errors
-    The functor G does not match its declaration in the signature: its result does not match the signature's: The module type U does not match its declaration in the signature
+    t.stag:1:15-95: The functor G does not match its declaration in the signature: its result does not match the signature's: The module type U does not match its declaration in the signature
     === v1.stag
     module M : sig type t val mk : int -> t module type S = sig val x : t val f : t -> t with 'a : pointer_free end end = struct
       type t = int let mk x = x
@@ -442,44 +451,44 @@ let%expect_test "module type cases" =
     end
     module N : M.S = struct let x = M.mk 1 let f y = y end
     --- errors
-    The module type S does not match its declaration in the signature
+    t.stag:1:40-111: The module type S does not match its declaration in the signature
     === v10.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end
     module type U = T with module N = Nope
     --- errors
-    Unbound module Nope
+    t.stag:3:34-38: Unbound module Nope
     === v11.stag
     module type S = sig type t val x : t end
     module type U = S with type t = Nope.t
     --- errors
-    Unbound module Nope
+    t.stag:2:32-36: Unbound module Nope
     === v12.stag
     module type S = sig type t val x : t end
     module type U = sig include S val y : Nope.t end
     --- errors
-    Unbound module Nope
+    t.stag:2:38-42: Unbound module Nope
     === v13.stag
     module type S = sig type t val x : t end
     module F (X : S) = struct end
     module type U = sig module N : S with type t = Nope.t end
     --- errors
-    Unbound module Nope
+    t.stag:3:47-51: Unbound module Nope
     === v14.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end
     module type U = T with module N = Nope
     module X : U = struct module N = struct type t = int let x = 1 end end
     --- errors
-    Unbound module Nope
+    t.stag:3:34-38: Unbound module Nope
     === v15.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end
     module type U = T with module N = Nope
     module F (Y : U) = struct end
     --- errors
-    Unbound type t
-    Unbound module Nope
+    t.stag:1:35-36: Unbound type t
+    t.stag:3:34-38: Unbound module Nope
     === v2.stag
     module type S = sig type t val p : ptr[int] @@ read_only val mut c : int end
     module type T = sig module type A = sig type a end module X : A module Y : A with type a = X.a include A with type a := X.a end
@@ -555,7 +564,7 @@ let%expect_test "module type cases" =
     module type U = T with module N = M
     module M = struct type t = int let x = 1 end
     --- errors
-    Unbound module M
+    t.stag:3:34-35: Unbound module M
     === v9.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end
