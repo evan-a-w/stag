@@ -99,7 +99,7 @@ end
 module Exn_desc : sig
   type t =
     { id : int
-    ; name : string
+    ; name : Canonical_name.t
     ; arg_tys : Mono_type.Mono_ty.t array
     ; payload_layout : Layout.t
     }
@@ -113,7 +113,7 @@ module Exn_table : sig
 
   val intern
     :  t
-    -> name:string
+    -> name:Canonical_name.t
     -> arg_tys:Type.ty array
     -> payload_layout:Layout.t
     -> Exn_desc.t

@@ -1952,7 +1952,7 @@ let leak_ty : B.Sub.t = 1
 |};
   [%expect
     {|
-    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+    ((Signature_module_alias_mismatch (name Sub) (expected <Real>)) @
      t.stag:9:15-32)
     ((Hidden_by_signature (error (Not_in_scope B.Sub.secret)) (module_ A.Sub)) @
      t.stag:10:15-27)
@@ -1977,7 +1977,7 @@ let leak_ty : B.Sub.t = 1
 |};
   [%expect
     {|
-    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+    ((Signature_module_alias_mismatch (name Sub) (expected <Real>)) @
      t.stag:9:15-32)
     ((Hidden_by_signature (error (Not_in_scope B.Sub.secret)) (module_ A.Sub)) @
      t.stag:10:15-27)
@@ -2004,7 +2004,7 @@ module R = F (A)
 |};
   [%expect
     {|
-    ((Signature_module_alias_mismatch (name Sub) (expected Real)) @
+    ((Signature_module_alias_mismatch (name Sub) (expected <Real>)) @
      t.stag:9:18-35)
     |}];
   (* Hidden submodule in A: B fails signature match and cannot leak Real.secret *)

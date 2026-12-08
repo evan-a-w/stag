@@ -62,7 +62,7 @@ let bindings t =
 let at_unknown_type t =
   List.filter t ~f:(fun ({ ty; _ } : Capture.t) -> Type.has_weak_variable ty)
   |> List.stable_sort ~compare:(fun (a : Capture.t) (b : Capture.t) ->
-    String.compare a.ident.name b.ident.name)
+    Value_name.compare a.ident.name b.ident.name)
   |> List.hd
 ;;
 

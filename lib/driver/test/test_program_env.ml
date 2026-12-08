@@ -22,7 +22,11 @@ let program () =
     (Interpreter.create Stag_runtime_eval.interpreter ~stamps)
 ;;
 
-let error name = Typecheck_error.create ~loc:Loc.none (Duplicate_toplevel name)
+let error name =
+  Typecheck_error.create
+    ~loc:Loc.none
+    (Duplicate_toplevel (Canonical_name.toplevel name))
+;;
 
 let%expect_test "[retract] drops only errors reported or muted since the mark" =
   let program = program () in

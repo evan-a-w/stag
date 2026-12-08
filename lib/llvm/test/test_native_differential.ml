@@ -1333,7 +1333,10 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let lower = Runtime_eval.lower rt in
       let all_toplevels = Driver.eval_order rt_driver in
       let is_persisted (ident : Typed.Ident.t) =
-        String.is_prefix ident.name ~prefix:"p_"
+        match ident.name with
+        | Toplevel { module_ = { root = Program; segments = [] }; name } ->
+          String.is_prefix name ~prefix:"p_"
+        | Toplevel _ | Local _ -> false
       in
       let p_idents, non_p_idents =
         List.partition_tf all_toplevels ~f:is_persisted
@@ -3407,7 +3410,8 @@ let%expect_test "native parity: global init cycles, assign-during-init, and \
            | Raised _ -> "Raised"
            | Reached_error -> "Reached_error"
            | Exited code -> sprintf "Exited(%d)" code
-           | Abstract_type { name; _ } -> sprintf "Abstract_type(%s)" name
+           | Abstract_type { name; _ } ->
+             sprintf "Abstract_type(%s)" (Canonical_name.to_string name)
          in
          sprintf "%s: %s" kind (Runtime_error.message re)
        | None -> sprintf "Other: %s" (Error.to_string_hum err))

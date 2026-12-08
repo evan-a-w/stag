@@ -20,7 +20,7 @@ end
 
 module Runtime_only = struct
   type t =
-    | Mutable of string
+    | Mutable of Canonical_name.t
     | Param of Module_path.t
   [@@deriving sexp_of]
 end
@@ -140,5 +140,5 @@ let shown_name t =
   Canonical_name.to_string
     (Canonical_name.create
        (Module_path.as_written (Module_scope.path t.module_))
-       (Prelude_path.short_name t.ident.name))
+       (Typed.Ident.canonical_exn t.ident).name)
 ;;

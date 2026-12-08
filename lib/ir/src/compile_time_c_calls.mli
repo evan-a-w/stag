@@ -8,14 +8,14 @@ module Policy : sig
   type t =
     | Allowed
     | Denied of
-        { external_ : string (** Its canonical name. *)
+        { external_ : Canonical_name.t
         ; library : string option
         (** The library declaring it, if it is in a project. *)
         }
   [@@deriving sexp_of, equal]
 
   (** Why a call at compile time of an external [Denied] it fails. *)
-  val denial : external_:string -> library:string option -> string
+  val denial : external_:Canonical_name.t -> library:string option -> string
 end
 
 module Library : sig
@@ -36,5 +36,4 @@ val all : t
     [Foo.f] or [Foo.M.f]) of [libraries] as its library says. *)
 val of_libraries : Library.t String.Map.t -> t
 
-(** Of the external of canonical name [external_]. *)
-val policy : t -> external_:string -> Policy.t
+val policy : t -> external_:Canonical_name.t -> Policy.t

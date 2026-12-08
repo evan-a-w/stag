@@ -176,9 +176,7 @@ let decode
       | 3 -> Free (Reader.read_string r)
       | 4 ->
         let decl_name = read_decl_name () in
-        (match
-           Prim.of_canonical_name (Canonical_name.to_string decl_name.name)
-         with
+        (match Prim.of_canonical_name decl_name.name with
          | Some prim -> Prim prim
          | None -> Toplevel decl_name)
       | 5 ->

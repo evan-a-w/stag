@@ -64,7 +64,7 @@ end
 
 module Ident = struct
   type t =
-    { name : string
+    { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
     }
@@ -89,21 +89,43 @@ module Ident = struct
 
   (* The prelude's toplevels are unique by name within a check, and their stamps
      depend on how the prelude is split into units. *)
+  let to_string t = Value_name.to_string t.name
+
   let sexp_of_t t =
-    if Option.is_some (Stag_types.Prelude_path.relative t.name)
-       && Prelude_toplevels.mem prelude_toplevels t
-    then Sexp.Atom t.name
-    else Sexp.Atom [%string "%{t.name}/%{t.stamp#Int}"]
+    match t.name with
+    | Toplevel { module_ = { root = Prelude; _ }; _ }
+      when Prelude_toplevels.mem prelude_toplevels t -> Sexp.Atom (to_string t)
+    | Local _ | Toplevel _ ->
+      Sexp.Atom [%string "%{to_string t}/%{t.stamp#Int}"]
   ;;
 
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ~name ~stamp = { name; stamp; wildcard = false }
+  let create ~name ~stamp = { name = Local name; stamp; wildcard = false }
+
+  let create_toplevel ~name ~stamp =
+    { name = Toplevel name; stamp; wildcard = false }
+  ;;
+
   let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
 
+  let fresh_toplevel stamps name =
+    create_toplevel ~name ~stamp:(Stamp_counter.next stamps)
+  ;;
+
+  let refresh stamps t =
+    { name = t.name; stamp = Stamp_counter.next stamps; wildcard = false }
+  ;;
+
   let fresh_wildcard stamps =
-    { name = "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+    { name = Local "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  ;;
+
+  let canonical_exn t =
+    match t.name with
+    | Toplevel name -> name
+    | Local _ -> raise_s [%message "Typed.Ident.canonical_exn: a local" (t : t)]
   ;;
 end
 
@@ -162,8 +184,8 @@ end
 
 module Constructor_ref = struct
   type t =
-    { type_name : string
-    ; name : string
+    { type_name : Canonical_name.t
+    ; name : Canonical_name.t
     ; index : int
     ; views : Syntax.Decl_name.View.t list [@sexp.list]
     }
@@ -180,11 +202,11 @@ end
 
 module Record_type = struct
   type t =
-    { name : string
-    ; fields : string array
+    { name : Canonical_name.t
+    ; fields : Canonical_name.t array
     }
 
-  let sexp_of_t t = Sexp.Atom t.name
+  let sexp_of_t t = Canonical_name.sexp_of_t t.name
 end
 
 module Field_ref = struct
@@ -197,8 +219,8 @@ module Field_ref = struct
 
   let sexp_of_t t =
     [%sexp
-      { type_name : string = t.record.name
-      ; name : string = name t
+      { type_name : Canonical_name.t = t.record.name
+      ; name : Canonical_name.t = name t
       ; index : int = t.index
       }]
   ;;
@@ -394,7 +416,8 @@ module Allocation = struct
     let to_string { toplevel; lets } =
       String.concat
         ~sep:"."
-        (toplevel.name :: List.map lets ~f:(fun (l : Let.t) -> l.name))
+        (Ident.to_string toplevel
+         :: List.map lets ~f:(fun (l : Let.t) -> l.name))
     ;;
   end
 

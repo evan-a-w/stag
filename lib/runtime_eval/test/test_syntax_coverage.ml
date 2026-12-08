@@ -100,7 +100,7 @@ let parse source =
 let resolved : Syntax.Program.t =
   let at txt = Located.create ~loc:Loc.none txt in
   let resolved name =
-    at (Syntax.Decl_path.Resolved (Syntax.Decl_name.canonical name))
+    at (Syntax.Decl_path.Resolved (Syntax.Decl_name.of_canonical name))
   in
   let expr desc : Syntax.Expr.t = at desc in
   [ at
@@ -112,15 +112,36 @@ let resolved : Syntax.Program.t =
              (Tuple
                 [ expr
                     (Var
-                       ( Resolved (Syntax.Decl_name.canonical "A.x")
+                       ( Resolved
+                           (Syntax.Decl_name.of_canonical
+                              (Canonical_name.create
+                                 (Module_path.of_names Program [ "A" ])
+                                 "x"))
                        , Syntax.Annot.none ))
-                ; expr (Construct (resolved "A.C", []))
+                ; expr
+                    (Construct
+                       ( resolved
+                           (Canonical_name.create
+                              (Module_path.of_names Program [ "A" ])
+                              "C")
+                       , [] ))
                 ; expr
                     (Field
                        ( expr
                            (Var (Path (Syntax.Path.name "v"), Syntax.Annot.none))
-                       , resolved "A.f" ))
-                ; expr (Type (at (Syntax.Type_expr.Con (resolved "A.t", []))))
+                       , resolved
+                           (Canonical_name.create
+                              (Module_path.of_names Program [ "A" ])
+                              "f") ))
+                ; expr
+                    (Type
+                       (at
+                          (Syntax.Type_expr.Con
+                             ( resolved
+                                 (Canonical_name.create
+                                    (Module_path.of_names Program [ "A" ])
+                                    "t")
+                             , [] ))))
                 ; expr
                     (In_viewpoint
                        { viewpoint = Module_path.of_names Program [ "A" ]
@@ -136,7 +157,7 @@ let programs = List.map sources ~f:parse @ [ resolved ]
 (* The constructors [value] uses, by name. *)
 let rec constructors_of (value : Treewalk.Value.t) =
   let union values =
-    List.map values ~f:constructors_of |> String.Set.union_list
+    List.map values ~f:constructors_of |> Canonical_name.Set.union_list
   in
   match value with
   | Construct (ref, args) -> Set.add (union args) ref.name
@@ -145,7 +166,7 @@ let rec constructors_of (value : Treewalk.Value.t) =
   | Ptr { cell; path } ->
     constructors_of (Treewalk.Value.load ~cell ~path |> Or_error.ok_exn)
   | Box value -> constructors_of value
-  | _ -> String.Set.empty
+  | _ -> Canonical_name.Set.empty
 ;;
 
 (* The constructors of the prelude's syntax types: those of [Stag] but its
@@ -169,10 +190,10 @@ let syntax_constructors =
          | Type { kind = Variant constructors; _ }
            when List.is_prefix path ~prefix:[ "Stag" ] ~equal:String.equal ->
            List.map constructors ~f:(fun { name; _ } ->
-             String.concat ~sep:"." ("prelude" :: (path @ [ name ])))
+             Canonical_name.prelude path name)
          | _ -> [])
      in
-     go [] signature |> String.Set.of_list)
+     go [] signature |> Canonical_name.Set.of_list)
 ;;
 
 let%expect_test "every syntax constructor round trips in every runtime" =
@@ -198,14 +219,18 @@ let%expect_test "every syntax constructor round trips in every runtime" =
           [%message
             (treewalk : bool Or_error.t) (runtime_eval : bool Or_error.t)];
         constructors_of value)
-      |> String.Set.union_list)
+      |> Canonical_name.Set.union_list)
   in
   let unused = Set.diff (force syntax_constructors) used in
   let unknown =
-    Set.filter used ~f:(String.is_prefix ~prefix:"prelude.Stag.")
+    Set.filter used ~f:(fun (name : Canonical_name.t) ->
+      match name.module_ with
+      | { root = Prelude; segments = Name "Stag" :: _ } -> true
+      | _ -> false)
     |> Fn.flip Set.diff (force syntax_constructors)
   in
-  print_s [%message (unused : String.Set.t) (unknown : String.Set.t)];
+  print_s
+    [%message (unused : Canonical_name.Set.t) (unknown : Canonical_name.Set.t)];
   [%expect
     {|
     ((treewalk (Ok true)) (runtime_eval (Ok true)))

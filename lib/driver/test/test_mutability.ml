@@ -735,11 +735,14 @@ let run_values source =
      | Ok () -> ()
      | Error error -> print_s [%sexp (error : Error.t)]);
     List.iter (members t) ~f:(fun { ident; _ } ->
-      if String.is_suffix ident.name ~suffix:"_value"
+      if String.is_suffix
+           (Typed.Ident.canonical_exn ident).name
+           ~suffix:"_value"
       then (
         match Interpreter.find (Driver.interpreter (driver t)) ~ident with
         | Ok value ->
-          print_s [%sexp (ident.name : string), (value : Interpreter.Value.t)]
+          print_s
+            [%sexp (ident.name : Value_name.t), (value : Interpreter.Value.t)]
         | Error _ -> ())))
 ;;
 

@@ -1,6 +1,6 @@
 open! Import
 
 type t =
-  { name : string
+  { name : Canonical_name.t
   ; declaration : Loc.t
   }

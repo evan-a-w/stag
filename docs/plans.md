@@ -761,9 +761,8 @@ Decisions, with the answers assumed for now:
 1. Naming a signature's own types: `Type.TCon` names a type by a string,
    which can't carry a self binder without encoding it in the string.
    *Assumed:* first move `TCon` (and `Type_env`'s keys) to
-   `Canonical_name.t` (about 180 non-test and 470 test sites, mechanical;
-   see the path-strings gap at the end of this file), then add the `Self`
-   root.
+   `Canonical_name.t` (done: stage 1, branch `tcon-canonical-name`; see the
+   path-strings gap at the end of this file), then add the `Self` root.
 2. Instantiation: parameters, seals and stubs declare already elaborated
    declarations into `Type_env` and `Module_scope` directly, keeping the
    viewpoint and seal identities (`Decl_name.View`, `Seal_check`) that
@@ -1159,7 +1158,7 @@ with it.
    `Persistent_lift` read, replacing the JIT's re-lowering for capture types
    and `stag_capture__%d` names; then polymorphic and compile-time-function
    captures become scheme entries of the table under `-runtime-codegen`.
-4. *Context labels* as `Context_label.t` in `Type.row` (below).
+4. *Context labels* as `Value_name.t` in `Type.row` (below).
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
@@ -1191,8 +1190,8 @@ Gaps the closed value removes, as of merging the modules and modes audits:
   provider (a tag in `stag_quote.c`'s implicit entries).
 - **Context labels are strings**: whether a code type's context entry is a
   toplevel (free by canonical name) or a local is decided by whether its label
-  has a `.` (`Context_label.of_label`). Make `Type.row` labels of contexts a
-  `Context_label.t`, which unification, printing and keys would carry.
+  has a `.` (`Value_name.of_label`). Make `Type.row` labels of contexts a
+  `Value_name.t`, which unification, printing and keys would carry.
 
 ## 5. Compiler performance
 
@@ -1448,39 +1447,35 @@ spliced. If the two-views erased-code case ever matters in practice, static
 views in code types (tracked at type-checking time rather than attached to
 values at run time) are a possible future extension.
 
-### Converting remaining canonical-name strings to `Canonical_name.t` / `Module_path.t`
+### Canonical names are structured; context labels remain strings
 
-`Module_path.t` and `Canonical_name.t` are used for refs, views, quote
-viewpoints, `Decl_name`, `Decl_ref`, `Ambiguous_view`, and `Module_scope`
-path/view lookups. Remaining compiler-internal canonical names still stored
-as dot-joined `string`s (queued for a follow-up mechanical refactor):
-- `Type.TCon` names and `Signature.Type_decl.t` / `Constructor.t` / `Field.t`
-  names (`lib/types/src/type.ml`, `signature.ml`, `prelude_path.ml`).
-- `Typed.Ident.name`, `Typed.Constructor_ref.{type_name; name}`,
-  `Typed.Record_type.{name; fields}` (`lib/ir/src/typed.ml`).
-- `Type_env` tables keyed by canonical `string` (`types`, `constructors`,
-  `fields`, `exceptions`, `viewed_kinds`) and `Program_env.toplevels`
-  (`lib/typecheck/src/type_env.ml`, `program_env.ml`, `seal_check.ml`,
-  `imports.ml`, `exception_views.ml`).
-- `Module_scope.canonical_name` return type and `Module_scope.module_.path`
-  internal segment lists (`lib/typecheck/src/module_scope.ml`).
-- `Runtime_types.Resolver`, `Core_ir` symbol/global names, and `Lsp.Index`
-  keys (`lib/runtime_types/`, `lib/core_ir/`, `lib/lsp/`).
+`Module_path.t` and `Canonical_name.t` name everything canonical: refs,
+views, quote viewpoints, `Decl_name`, `Decl_ref`, `Module_scope` lookups,
+types, constructors and fields (`Type.TCon`, `Type_env`'s tables,
+`Typed.Constructor_ref` / `Record_type` / `Field_ref`, `Builtin_type`, `Prim`
+and `Intrinsic` names, `Lift`, `Runtime_types.Resolver`, `Mono_type` keys),
+and toplevel values: `Typed.Ident.name` is a `Value_name.t` (a local's
+written name or a toplevel's `Canonical_name.t`), `Program_env.toplevels` is
+keyed by `Canonical_name.t`, and so are `Compile_time_c_calls`' externals,
+`Lsp.Index` labels and the typecheck errors naming a toplevel, type or
+member. Builtins are `Canonical_name.toplevel` (the program root, no
+segments); a future `Self` root goes in `Module_path.Root`.
 
-The prelude-unit import hook (`Type_env`/`Program_env`/`Imports`/
-`Module_scope` `import`) takes the `Module_path.t` of the module whose unit to
-add, `Seal_check.enclosing` a `Canonical_name.t`, and
-`Decl_path.resolved_source` a `Canonical_name.t` (prims via
-`Canonical_name.public`). Because the names above are still strings, their
-callers still parse them (`Canonical_name.of_string`) at that boundary:
-`Type_env.find`, `Program_env.find_toplevel`, `Imports.report_used`,
-`Signature.Scope.relative_name` and `declares_type` (via `Type.Printer`
-callbacks), and the `Module_scope` instance-renaming functions (`in_body`,
-`through_param`, `rename_in_instance`, `instance_origin`, `body_names`,
-`map_name`/`map_full`), which take and return canonical strings that
-`Type_env.reflect` converts back to `Decl_name.t`. These go away with
-`TCon` and the `Type_env` keys carrying `Canonical_name.t`; that change is
-large (about 180 non-test and 470 test `TCon` sites) and mechanical.
+The one remaining string form is a label of a code type's context
+(`Type.RExtend` of a context row, `Typed.Var_ref.Free`, substitution and
+provider names): a local's name, or a toplevel's `Canonical_name.to_string`,
+decoded by `Value_name.of_label` (which parses with `Canonical_name.of_string`,
+deciding local vs toplevel by whether the label has a `.`, so a toplevel of
+the program's root module reads as a local: `substitute_entry` looks
+it up as a toplevel too, but `Erase`'s and `Static_lift`'s
+`Value_name.is_toplevel` and the substitution of toplevels free by canonical
+name don't see it as one). Making context
+rows carry `Value_name.t` labels removes it (see *Context labels* above).
+Display-only strings that remain: `Duplicate_type_parameter.type_name` and
+`Type_decl_check ~type_name` (a `with type` constraint's written name, else a
+canonical one), and `Compiled.Global.name` (the symbol base, from
+`Typed.Ident.to_string`). `Lift.Module_alias`'s target and other row labels
+are written names, strings by design.
 
 `Round_trip.without_resolved` (a test-only comparison of printed syntax
 sexps) still strips the prim module from `Decl_name.to_string_hum` text, as the

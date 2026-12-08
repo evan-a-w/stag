@@ -14,14 +14,14 @@ let field_ref (field : Type_env.Field.t) =
 
 module Known = struct
   type 'member t =
-    { type_name : string
+    { type_name : Canonical_name.t
     ; members : 'member list
     }
 
   let find
     (scope : Scope.t)
     (ty : Type.ty option)
-    ~(members : Type_env.t -> string -> ('m list option, _) Result.t)
+    ~(members : Type_env.t -> Canonical_name.t -> ('m list option, _) Result.t)
     =
     match Option.map ty ~f:Type.canonical_ty with
     | Some ty when Type.is_error ty ->
@@ -55,13 +55,13 @@ module Known = struct
 
   let has t name ~member_name =
     List.exists t.members ~f:(fun member ->
-      String.equal (Prelude_path.short_name (member_name member)) name)
+      String.equal (member_name member).Canonical_name.name name)
   ;;
 
   let member t ~name ~member_name ~loc ~missing =
     match
       List.find t.members ~f:(fun member ->
-        String.equal (Prelude_path.short_name (member_name member)) name)
+        String.equal (member_name member).Canonical_name.name name)
     with
     | Some member -> Ok member
     | None -> Typecheck_error.error ~loc (missing ~type_name:t.type_name name)
@@ -101,10 +101,7 @@ let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
     Type_env.find_named_constructor
       scope.program.type_env
       scope.module_
-      (Located.create
-         ~loc
-         (Syntax.Decl_path.Resolved
-            { name = Canonical_name.of_string name; views }))
+      (Located.create ~loc (Syntax.Decl_path.Resolved { name; views }))
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -143,15 +140,13 @@ let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
       (Located.create
          ~loc
          (Syntax.Decl_path.Resolved
-            { name = Canonical_name.of_string (Typed.Field_ref.name field)
-            ; views = []
-            }))
+            { name = Typed.Field_ref.name field; views = [] }))
 ;;
 
 let unify_known t ~expected ty ~loc =
   match Option.map expected ~f:Type.canonical_ty, Type.canonical_ty ty with
   | Some (TCon (known, _) as expected), TCon (name, _)
-    when String.equal known name ->
+    when Canonical_name.equal known name ->
     Unify.unify_ty t ~ty1:ty ~ty2:expected |> Typecheck_error.lift ~loc
   | _ -> Ok ()
 ;;
@@ -262,7 +257,7 @@ let resolve_record_fields (scope : Scope.t) fields ~all_required ~expected ~loc 
       find_field scope field ~loc ~known:(Some known)
     in
     let loc = field_loc field ~loc in
-    if String.equal found.record_type.name known.type_name
+    if Canonical_name.equal found.record_type.name known.type_name
     then Ok (found, loc, x)
     else
       Typecheck_error.error
@@ -287,9 +282,7 @@ let resolve_record_fields (scope : Scope.t) fields ~all_required ~expected ~loc 
   let%bind.Result () =
     Duplicates.check
       (List.map fields ~f:(fun (field, loc, _) ->
-         { Located.txt = Prelude_path.short_name (Type_env.Field.name field)
-         ; loc
-         }))
+         { Located.txt = (Type_env.Field.name field).name; loc }))
       ~error:(fun name -> Repeated_field name)
   in
   let complete =

@@ -33,7 +33,7 @@ module Kind = struct
     | Reached_error
     | Exited of int
     | Abstract_type of
-        { name : string
+        { name : Canonical_name.t
         ; detail : Sexp.t
         }
   [@@deriving sexp_of]

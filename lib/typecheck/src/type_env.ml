@@ -5,8 +5,8 @@ module Abstract_layout = Stag_types.Abstract_layout
 
 module Constructor = struct
   type t =
-    { name : string
-    ; type_name : string
+    { name : Canonical_name.t
+    ; type_name : Canonical_name.t
     ; index : int
     ; args : Type.ty list
     ; result : Type.ty
@@ -31,7 +31,7 @@ end
 module Viewed_key = struct
   module T = struct
     type t =
-      { decl : string
+      { decl : Canonical_name.t
       ; viewpoint : Module_path.t
       }
     [@@deriving compare, hash, sexp_of]
@@ -54,7 +54,7 @@ end
 module Decl = struct
   type t =
     { mutable decl : Type_decl.t (* Its definition once computed, if spliced. *)
-    ; name : string
+    ; name : Canonical_name.t
     ; module_ : Module_scope.t
     ; params : Type.arg list Lazy.t
     ; mutable wrap_error : Typecheck_error.t -> Typecheck_error.t
@@ -113,7 +113,7 @@ end
    depends on are the same until the frontier is, or a variable of it is
    generalized, or made unbound again. *)
 module Attribute = struct
-  type t = { within : 'a. string -> (unit -> 'a) -> 'a }
+  type t = { within : 'a. Canonical_name.t -> (unit -> 'a) -> 'a }
 end
 
 module Link_layout = struct
@@ -208,21 +208,21 @@ type t =
   ; type_splices : Type_splice.t list Loc.Table.t
       (* By location, then physically and by module: each splice is evaluated
          once per module it is in. *)
-  ; types : Decl.t String.Table.t
-  ; exceptions : Exception_decl.t String.Table.t
-  ; constructors : Constructor.t String.Table.t
-  ; fields : Field.t String.Table.t
-  ; constructor_types : string String.Table.t
-  ; field_types : string String.Table.t
+  ; types : Decl.t Canonical_name.Table.t
+  ; exceptions : Exception_decl.t Canonical_name.Table.t
+  ; constructors : Constructor.t Canonical_name.Table.t
+  ; fields : Field.t Canonical_name.Table.t
+  ; constructor_types : Canonical_name.t Canonical_name.Table.t
+  ; field_types : Canonical_name.t Canonical_name.Table.t
   (** The type declaring each constructor and field, whose entry in
       [constructors] or [fields] is added once it is checked. *)
-  ; declared_types : Loc.t String.Table.t
-  ; declared_members : Loc.t String.Table.t
+  ; declared_types : Loc.t Canonical_name.Table.t
+  ; declared_members : Loc.t Canonical_name.Table.t
   (** Constructors and fields, whose names differ by case. *)
   ; references : Name_reference.t Loc.Table.t option
   ; report : Typecheck_error.t -> Error_sink.Reported.t
-  ; on_type_decl : name:string -> decl:Signature.Type_decl.t -> unit
-  ; ensured_types : String.Hash_set.t
+  ; on_type_decl : name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit
+  ; ensured_types : Canonical_name.Hash_set.t
   ; layouts : Var_layout.t Set_once.t
   (** Set by [create]: what a layout is depends on the types declared. *)
   ; link_layouts : Link_layout.t Int.Table.t
@@ -241,7 +241,7 @@ type t =
   ; variances : Variance.t list Viewed_key.Table.t
   (** Variances of declarations, by declaration and viewpoint. *)
   ; mutable import : Module_path.t -> bool
-  ; mutable found : (string -> unit) option
+  ; mutable found : (Canonical_name.t -> unit) option
   ; mutable attribute : Attribute.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
@@ -259,15 +259,15 @@ let create_tables
   ; type_splices = Loc.Table.create ()
   ; report
   ; on_type_decl
-  ; ensured_types = String.Hash_set.create ()
-  ; types = String.Table.create ()
-  ; exceptions = String.Table.create ()
-  ; constructors = String.Table.create ()
-  ; fields = String.Table.create ()
-  ; constructor_types = String.Table.create ()
-  ; field_types = String.Table.create ()
-  ; declared_types = String.Table.create ()
-  ; declared_members = String.Table.create ()
+  ; ensured_types = Canonical_name.Hash_set.create ()
+  ; types = Canonical_name.Table.create ()
+  ; exceptions = Canonical_name.Table.create ()
+  ; constructors = Canonical_name.Table.create ()
+  ; fields = Canonical_name.Table.create ()
+  ; constructor_types = Canonical_name.Table.create ()
+  ; field_types = Canonical_name.Table.create ()
+  ; declared_types = Canonical_name.Table.create ()
+  ; declared_members = Canonical_name.Table.create ()
   ; references = Option.some_if record_references (Loc.Table.create ())
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
@@ -286,7 +286,7 @@ let create_tables
 let builtins =
   List.filter_map Builtin_type.declared ~f:(fun builtin ->
     let%map.Option params = builtin.declared in
-    { Type_decl.name = Located.create builtin.name
+    { Type_decl.name = Located.create builtin.name.name
     ; params =
         List.map params ~f:(fun (param : Builtin_type.Param.t) ->
           Located.create
@@ -299,8 +299,8 @@ let builtins =
 ;;
 
 let builtin_names =
-  List.map builtins ~f:(fun (decl : Type_decl.t) -> decl.name.txt)
-  |> String.Set.of_list
+  List.map Builtin_type.declared ~f:(fun builtin -> builtin.name)
+  |> Canonical_name.Set.of_list
 ;;
 
 let find_resolved t module_ namespace path ~loc ~unbound ~find =
@@ -422,8 +422,7 @@ let find t table name =
     match Hashtbl.find table name with
     | Some _ as found -> found
     | None ->
-      if Option.exists (Canonical_name.of_string_opt name) ~f:(fun name ->
-           t.import name.module_)
+      if t.import name.Canonical_name.module_
       then Hashtbl.find table name
       else None
   in
@@ -448,7 +447,7 @@ let owner_decl t name =
 let find_exn t table name =
   match find t table name with
   | Some found -> found
-  | None -> raise_s [%message "Type_env: not found" (name : string)]
+  | None -> raise_s [%message "Type_env: not found" (name : Canonical_name.t)]
 ;;
 
 let mem t table name = Option.is_some (find t table name)
@@ -1211,7 +1210,7 @@ let mode_args_at_floors (decl : Decl.t) args ~loc =
                   (Invalid_mode
                      (sprintf
                         "this mode argument of %s must be at least %s"
-                        decl.name
+                        (Canonical_name.to_string decl.name)
                         (List.filter_opt
                            [ Option.some_if
                                (not
@@ -1233,7 +1232,9 @@ let mode_args_at_floors (decl : Decl.t) args ~loc =
            let reason =
              Mode.Reason.create
                ~loc
-               (sprintf "it is a mode argument of %s" decl.name)
+               (sprintf
+                  "it is a mode argument of %s"
+                  (Canonical_name.to_string decl.name))
            in
            (let%bind.Result () =
               Mode.Var.at_least var Stage floor.stage reason
@@ -1855,9 +1856,7 @@ and elaborate_con
     | Alias body ->
       let viewpoint = Option.value t.viewpoint ~default:module_ in
       if Module_scope.Type_visibility.equal
-           (Module_scope.type_visibility
-              viewpoint
-              (Canonical_name.of_string decl.name))
+           (Module_scope.type_visibility viewpoint decl.name)
            Abstract
       then Ok (Type.TCon (decl.name, args))
       else (
@@ -1930,7 +1929,7 @@ and expand t (decl : Decl.t) ~args ~expansions body =
   let reaches_unguarded ?through_structure () =
     Value_layout.reaches_unguarded
       ?through_structure
-      ~con:(fun (_ : string) -> Some Int.Set.empty)
+      ~con:(fun (_ : Canonical_name.t) -> Some Int.Set.empty)
       ~needs_structure:true
       ~var:knot.id
       [ ATy body ]
@@ -1956,7 +1955,7 @@ let elaborate t module_ vars expr ~splices =
     module_
     (Annotation vars)
     ~splices
-    ~expansions:(String.Table.create ())
+    ~expansions:(Canonical_name.Table.create ())
     expr
 ;;
 
@@ -1966,7 +1965,7 @@ let elaborate_declared t module_ expr =
     module_
     (Params String.Map.empty)
     ~splices:true
-    ~expansions:(String.Table.create ())
+    ~expansions:(Canonical_name.Table.create ())
     expr
   |> Result.map ~f:fst
 ;;
@@ -2100,7 +2099,7 @@ let check_exception t name =
             decl.module_
             (Params String.Map.empty)
             ~splices:true
-            ~expansions:(String.Table.create ())
+            ~expansions:(Canonical_name.Table.create ())
             arg
           |> Result.map ~f:fst))
     in
@@ -2126,9 +2125,7 @@ let con t ~viewpoint name args =
   | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
     when not
            (Module_scope.Type_visibility.equal
-              (Module_scope.type_visibility
-                 viewpoint
-                 (Canonical_name.of_string name))
+              (Module_scope.type_visibility viewpoint name)
               Abstract) ->
     let decl, body =
       match seen_decl decl ~viewpoint with
@@ -2137,7 +2134,7 @@ let con t ~viewpoint name args =
     in
     (match
        viewed t ~viewpoint (fun () ->
-         expand t decl ~args ~expansions:(String.Table.create ()) body)
+         expand t decl ~args ~expansions:(Canonical_name.Table.create ()) body)
      with
      | Ok (target, _) -> target
      | Error _ -> unexpanded)
@@ -2145,7 +2142,7 @@ let con t ~viewpoint name args =
 ;;
 
 let prepare_kind t (decl : Decl.t) =
-  let expansions = String.Table.create () in
+  let expansions = Canonical_name.Table.create () in
   let elaborate =
     elaborate'
       t
@@ -2176,16 +2173,20 @@ let prepare_kind t (decl : Decl.t) =
     Signature.Type_decl.Kind.Alias body, Some (Reflected_decl.Kind.Alias syntax)
   | Abstract -> Ok (Signature.Type_decl.Kind.Abstract, None)
   | Splice _ ->
-    raise_s [%message "Type_env.define: definition not computed" decl.name]
+    raise_s
+      [%message
+        "Type_env.define: definition not computed"
+          (decl.name : Canonical_name.t)]
   | Malformed _ ->
-    raise_s [%message "Type_env.define: malformed" (decl.name : string)]
+    raise_s
+      [%message "Type_env.define: malformed" (decl.name : Canonical_name.t)]
   | Variant constructors ->
     let%map.Result constructors =
       map_result constructors ~f:(fun ((name : Name.t), args) ->
         let%map.Result args = map_result args ~f:member in
         let args, syntax, modalities = List.unzip3 args in
         ( { Signature.Constructor.name = name.txt; args; modalities }
-        , (Syntax.Decl_name.canonical (canonical_name name.txt), syntax) ))
+        , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
     in
     let constructors, reflected = List.unzip constructors in
     ( Signature.Type_decl.Kind.Variant constructors
@@ -2195,7 +2196,7 @@ let prepare_kind t (decl : Decl.t) =
       map_result fields ~f:(fun ((name : Name.t), ty) ->
         let%map.Result ty, syntax, modality = member ty in
         ( { Signature.Field.name = name.txt; ty; modality }
-        , (Syntax.Decl_name.canonical (canonical_name name.txt), syntax) ))
+        , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
     in
     let fields, reflected = List.unzip fields in
     ( Signature.Type_decl.Kind.Record fields
@@ -2243,7 +2244,7 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
 let value_parameters ?viewpoint t (root : Decl.t) =
   Undo.permanent
   @@ fun () ->
-  let visiting = String.Hash_set.create () in
+  let visiting = Canonical_name.Hash_set.create () in
   (* A generated definition that is being evaluated is still opaque. Do not
      cache any summaries that could depend (even indirectly) on its layout. *)
   let complete = ref true in
@@ -2254,9 +2255,7 @@ let value_parameters ?viewpoint t (root : Decl.t) =
       match viewpoint with
       | Some viewpoint
         when Module_scope.Type_visibility.equal
-               (Module_scope.type_visibility
-                  viewpoint
-                  (Canonical_name.of_string decl.name))
+               (Module_scope.type_visibility viewpoint decl.name)
                Abstract -> `Sealed_abstract
       | Some viewpoint ->
         (match Module_scope.sig_manifest viewpoint decl.name with
@@ -2352,9 +2351,7 @@ let effective_viewpoint ~viewpoint (decl : Decl.t) =
 ;;
 
 let decl_is_opaque ~viewpoint ?generated (decl : Decl.t) =
-  match
-    Module_scope.type_visibility viewpoint (Canonical_name.of_string decl.name)
-  with
+  match Module_scope.type_visibility viewpoint decl.name with
   | Transparent -> false
   | Abstract -> true
   | Hidden -> not (Option.exists generated ~f:(fun g -> g decl.name))
@@ -2366,7 +2363,7 @@ let decl_is_opaque ~viewpoint ?generated (decl : Decl.t) =
    isn't known: what depends on it takes it to be invariant, and isn't cached. *)
 let variances ?viewpoint t name =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
-  let assumed = String.Table.create () in
+  let assumed = Canonical_name.Table.create () in
   let complete = ref true in
   let rec lookup name =
     match Builtin_type.find name with
@@ -2505,7 +2502,7 @@ let work = Work.create "typecheck.types"
    pointer-free or not. *)
 module Nominal_key = struct
   module T = struct
-    type t = string * bool list [@@deriving compare, hash, sexp_of]
+    type t = Canonical_name.t * bool list [@@deriving compare, hash, sexp_of]
   end
 
   include T
@@ -2563,7 +2560,7 @@ let pointer_free' ~viewpoint ?generated t ~check root =
     collected := outer;
     result, mine
   in
-  let visiting = String.Hash_set.create () in
+  let visiting = Canonical_name.Hash_set.create () in
   let visiting_ids = Int.Hash_set.create () in
   (* Shared aliases and nodes are visited once: a DAG of them is linear. *)
   let nominals = Nominal_key.Table.create () in
@@ -2907,7 +2904,7 @@ let rec check t name =
 (* Whether checking [root] could evaluate a splice (directly, or through an
    unchecked declaration whose definition or by-value layout it would force). *)
 let decl_reaches_splice t root =
-  let seen = String.Hash_set.create () in
+  let seen = Canonical_name.Hash_set.create () in
   let rec visit_decl (decl : Decl.t) =
     if Option.is_some decl.checked || Option.is_some decl.failed
     then false
@@ -3096,7 +3093,7 @@ let ensure_expr_types t root =
        List.iter exception_cases ~f:(fun (pattern, _) -> walk_pattern pattern)
      (* Compiled, [run] erases the code it runs. *)
      | Var (Intrinsic Run, _) ->
-       ensure_con (Prelude_path.canonical "Stag.Expr.t")
+       ensure_con (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
      | _ -> ());
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk_expr child)
   in
@@ -3126,7 +3123,7 @@ let record_type t type_name =
   match fields with
   | Some (field :: _) -> field.record_type
   | Some [] | None ->
-    raise_s [%message "Not a record type" (type_name : string)]
+    raise_s [%message "Not a record type" (type_name : Canonical_name.t)]
 ;;
 
 let variant_constructors t type_name =
@@ -3206,13 +3203,8 @@ let view_member
   match seals with
   | Some seals -> Ok (view_member_with_seals t module_ ~type_name ~seals ~f)
   | None ->
-    let%map.Result (_ : string), seals =
-      Module_scope.resolved_seen
-        module_
-        { name = Canonical_name.of_string name; views }
-        namespace
-        ~loc
-        ~unbound
+    let%map.Result (_ : Canonical_name.t), seals =
+      Module_scope.resolved_seen module_ { name; views } namespace ~loc ~unbound
     in
     view_member_with_seals t module_ ~type_name ~seals ~f
 ;;
@@ -3220,15 +3212,12 @@ let view_member
 let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   =
   let needs_open_con name =
-    let cn = Canonical_name.of_string name in
-    match Module_scope.unview_for_viewpoint viewpoint cn with
-    | Some target_cn ->
-      let target_name = Canonical_name.to_string target_cn in
-      Option.is_some (find t t.types target_name)
+    match Module_scope.unview_for_viewpoint viewpoint name with
+    | Some target_cn -> Option.is_some (find t t.types target_cn)
     | None ->
-      Module_scope.seen_through_own_seal viewpoint cn
+      Module_scope.seen_through_own_seal viewpoint name
       && Module_scope.Type_visibility.equal
-           (Module_scope.type_visibility viewpoint cn)
+           (Module_scope.type_visibility viewpoint name)
            Transparent
       &&
         (match find t t.types name with
@@ -3279,7 +3268,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   else (
     let visited_ty = Int.Table.create () in
     let visited_row = Int.Table.create () in
-    let expanded_con = String.Table.create () in
+    let expanded_con = Canonical_name.Table.create () in
     let rec go_ty ~expanding (ty : Type.ty) : Type.ty =
       match ty with
       | TVar { state = Link target; id; _ } ->
@@ -3307,18 +3296,14 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
         let args_changed =
           List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
         in
-        let cn = Canonical_name.of_string name in
-        let cn', name', name_changed =
-          match Module_scope.unview_for_viewpoint viewpoint cn with
-          | Some target_cn ->
-            let target_name = Canonical_name.to_string target_cn in
-            if Option.is_some (find t t.types target_name)
-            then target_cn, target_name, true
-            else cn, name, false
-          | None -> cn, name, false
+        let name_changed, name' =
+          match Module_scope.unview_for_viewpoint viewpoint name with
+          | Some target when Option.is_some (find t t.types target) ->
+            true, target
+          | Some _ | None -> false, name
         in
         let expanded =
-          if (name_changed || Module_scope.seen_through_own_seal viewpoint cn')
+          if (name_changed || Module_scope.seen_through_own_seal viewpoint name')
              && not (Set.mem expanding name')
           then (
             match args' with
@@ -3326,7 +3311,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
               Hashtbl.find_exn expanded_con name'
             | _ ->
               let res =
-                match Module_scope.type_visibility viewpoint cn' with
+                match Module_scope.type_visibility viewpoint name' with
                 | Transparent ->
                   (match find t t.types name' with
                    | Some decl ->
@@ -3339,7 +3324,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
                                t
                                seen
                                ~args:args'
-                               ~expansions:(String.Table.create ())
+                               ~expansions:(Canonical_name.Table.create ())
                                body)
                          with
                          | Ok (expanded_ty, _) ->
@@ -3465,7 +3450,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
         then row
         else RExtend (l, p, a, m, t', rest')
     in
-    go_ty ~expanding:String.Set.empty ty)
+    go_ty ~expanding:Canonical_name.Set.empty ty)
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
@@ -3523,7 +3508,7 @@ let elaborate_viewed_declared
       module_
       (Params params)
       ~splices:false
-      ~expansions:(String.Table.create ())
+      ~expansions:(Canonical_name.Table.create ())
       expr)
   |> Result.map ~f:fst
 ;;
@@ -3615,12 +3600,7 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
-    let views =
-      Decl_name.add_views
-        (Canonical_name.of_string constructor.name)
-        []
-        ~added:decl.views
-    in
+    let views = Decl_name.add_views constructor.name [] ~added:decl.views in
     constructor, views
   | Path _ | Root _ | Resolved_module _ ->
     let%bind.Result name, seals, views =
@@ -3636,12 +3616,7 @@ let find_named_constructor
     let%map.Result constructor =
       view_seen_constructor ~seals t module_ constructor ~loc
     in
-    let views =
-      Decl_name.add_views
-        (Canonical_name.of_string constructor.name)
-        []
-        ~added:views
-    in
+    let views = Decl_name.add_views constructor.name [] ~added:views in
     constructor, views
 ;;
 
@@ -3662,10 +3637,10 @@ let view_field ?views t module_ (field : Field.t) ~loc =
    instance's: as in the body, whatever the argument is. *)
 let rename_reflected
   (reflected : Reflected_decl.t option)
-  ~(rename : Module_scope.Namespace.t -> string -> string)
+  ~(rename : Module_scope.Namespace.t -> Canonical_name.t -> Canonical_name.t)
   =
   let renamed namespace name =
-    Decl_name.canonical (rename namespace (Decl_name.canonical_string name))
+    Decl_name.of_canonical (rename namespace name.Decl_name.name)
   in
   let ty =
     Module_scope.map_type_paths ~f:(fun path ->
@@ -3697,13 +3672,13 @@ let rename_reflected
 let rec reflect t (decl : Decl_name.t) ~viewpoint =
   match
     let%bind.Option body_name, body, rename =
-      Module_scope.in_body viewpoint (Decl_name.canonical_string decl)
+      Module_scope.in_body viewpoint decl.name
     in
     let%map.Option reflected =
       Result.ok
         (reflect_outside_instance
            t
-           (Decl_name.canonical body_name)
+           (Decl_name.of_canonical body_name)
            ~viewpoint:body)
     in
     rename_reflected reflected ~rename:(fun _ name -> rename name)
@@ -3712,12 +3687,10 @@ let rec reflect t (decl : Decl_name.t) ~viewpoint =
   | None -> reflect_outside_instance t decl ~viewpoint
 
 and reflect_outside_instance t decl ~viewpoint =
-  match
-    Module_scope.through_param viewpoint (Decl_name.canonical_string decl)
-  with
+  match Module_scope.through_param viewpoint decl.name with
   | Some { generic; instance; functor_; canonical = _ } ->
     let%map.Result reflected =
-      reflect t (Decl_name.canonical generic) ~viewpoint:functor_
+      reflect t (Decl_name.of_canonical generic) ~viewpoint:functor_
     in
     rename_reflected reflected ~rename:(fun namespace name ->
       Option.value
@@ -4045,14 +4018,14 @@ let params t name = Option.map (find t t.types name) ~f:Decl.params
 
 module Slice = struct
   type t =
-    { types : (string * Decl.t) list
-    ; exceptions : (string * Exception_decl.t) list
-    ; constructors : (string * Constructor.t) list
-    ; fields : (string * Field.t) list
-    ; constructor_types : (string * string) list
-    ; field_types : (string * string) list
-    ; declared_types : (string * Loc.t) list
-    ; declared_members : (string * Loc.t) list
+    { types : (Canonical_name.t * Decl.t) list
+    ; exceptions : (Canonical_name.t * Exception_decl.t) list
+    ; constructors : (Canonical_name.t * Constructor.t) list
+    ; fields : (Canonical_name.t * Field.t) list
+    ; constructor_types : (Canonical_name.t * Canonical_name.t) list
+    ; field_types : (Canonical_name.t * Canonical_name.t) list
+    ; declared_types : (Canonical_name.t * Loc.t) list
+    ; declared_members : (Canonical_name.t * Loc.t) list
     }
 end
 

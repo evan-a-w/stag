@@ -134,7 +134,7 @@ val interface_to_string_hum
     expanded. *)
 val interface_lines
   :  ?only:(Item.t -> bool)
-  -> ?abbreviation:(string -> bool)
+  -> ?abbreviation:(Canonical_name.t -> bool)
   -> ?of_prelude:bool
   -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)

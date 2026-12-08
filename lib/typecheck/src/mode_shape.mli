@@ -8,8 +8,8 @@ open! Import
 module Step : sig
   type t =
     | Index of int (** Of a tuple. *)
-    | Field of string (** Of a nominal record. *)
-    | Arg of string * int (** Of a constructor's arguments. *)
+    | Field of Canonical_name.t (** Of a nominal record. *)
+    | Arg of Canonical_name.t * int (** Of a constructor's arguments. *)
     | Label of string (** Of a polymorphic record. *)
     | Tag of string (** The argument of a polymorphic variant. *)
   [@@deriving sexp_of, equal]

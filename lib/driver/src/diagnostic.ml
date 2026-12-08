@@ -106,7 +106,10 @@ let of_typecheck_error ?warning (error : Typecheck_error.t) =
     | Via_quote { toplevel; quote; error } ->
       notes error
       @ [ { Note.loc = quote
-          ; message = sprintf "The use in %s's quote is here" toplevel
+          ; message =
+              sprintf
+                "The use in %s's quote is here"
+                (Canonical_name.to_string toplevel)
           }
         ]
     | Generated_after_include { error; include_; splice_kind } ->

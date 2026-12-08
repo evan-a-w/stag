@@ -866,8 +866,14 @@ let%expect_test "Resolved_names.same_sealed_expr and Splice_agreement compare \
       ~loc:Stag_common.Loc.none
       (Stag_syntax.Syntax.Expr.Lit (Int 42L))
   in
-  let ty_s1 = Stag_types.Type.TCon ("A.S1.t", []) in
-  let ty_s2 = Stag_types.Type.TCon ("A.S2.t", []) in
+  let s1 =
+    Canonical_name.create (Module_path.of_names Program [ "A"; "S1" ]) "t"
+  in
+  let s2 =
+    Canonical_name.create (Module_path.of_names Program [ "A"; "S2" ]) "t"
+  in
+  let ty_s1 = Stag_types.Type.TCon (s1, []) in
+  let ty_s2 = Stag_types.Type.TCon (s2, []) in
   let mk sealed_ty : Stag_syntax.Syntax.Sealed_expr.t =
     { viewpoint = vp; sealed_ty; expr = lit42 }
   in
@@ -875,21 +881,51 @@ let%expect_test "Resolved_names.same_sealed_expr and Splice_agreement compare \
     Stag_eval.Resolved_names.same_sealed_expr a b ~same_name
   in
   let same_ty =
-    same (mk (Some ty_s1)) (mk (Some ty_s1)) ~same_name:String.equal
+    same (mk (Some ty_s1)) (mk (Some ty_s1)) ~same_name:Module_path.equal
   in
   let diff_ty =
-    same (mk (Some ty_s1)) (mk (Some ty_s2)) ~same_name:String.equal
+    same (mk (Some ty_s1)) (mk (Some ty_s2)) ~same_name:Module_path.equal
   in
-  let some_vs_none = same (mk (Some ty_s1)) (mk None) ~same_name:String.equal in
+  let some_vs_none =
+    same (mk (Some ty_s1)) (mk None) ~same_name:Module_path.equal
+  in
   let diff_tuple =
     same
       (mk (Some (Stag_types.Type.TTuple [ Stag_types.Type.int; ty_s1 ])))
       (mk (Some (Stag_types.Type.TTuple [ Stag_types.Type.string; ty_s1 ])))
-      ~same_name:String.equal
+      ~same_name:Module_path.equal
+  in
+  let renamed ~from ~to_ a b =
+    Module_path.equal a b
+    || [%equal: Module_path.t * Module_path.t] (a, b) (from, to_)
   in
   let mapped_functor_param =
-    same (mk (Some ty_s1)) (mk (Some ty_s2)) ~same_name:(fun a b ->
-      String.equal a b || (String.equal a "A.S1.t" && String.equal b "A.S2.t"))
+    same
+      (mk (Some ty_s1))
+      (mk (Some ty_s2))
+      ~same_name:
+        (renamed ~from:(Canonical_name.path s1) ~to_:(Canonical_name.path s2))
+  in
+  (* Viewpoints that are instances, not names: [F(X)] in the body, [F(A)] in the
+     instance. *)
+  let instance arg =
+    Module_path.program
+      [ Apply (Name "F", [ Module_path.of_names Program [ arg ] ]) ]
+  in
+  let at viewpoint : Stag_syntax.Syntax.Sealed_expr.t =
+    { viewpoint; sealed_ty = None; expr = lit42 }
+  in
+  let instance_viewpoints =
+    same
+      (at (instance "X"))
+      (at (instance "A"))
+      ~same_name:(renamed ~from:(instance "X") ~to_:(instance "A"))
+  in
+  let other_instance_viewpoints =
+    same
+      (at (instance "X"))
+      (at (instance "B"))
+      ~same_name:(renamed ~from:(instance "X") ~to_:(instance "A"))
   in
   print_s
     [%message
@@ -897,11 +933,14 @@ let%expect_test "Resolved_names.same_sealed_expr and Splice_agreement compare \
         (diff_ty : bool)
         (some_vs_none : bool)
         (diff_tuple : bool)
-        (mapped_functor_param : bool)];
+        (mapped_functor_param : bool)
+        (instance_viewpoints : bool)
+        (other_instance_viewpoints : bool)];
   [%expect
     {|
     ((same_ty true) (diff_ty false) (some_vs_none false) (diff_tuple false)
-     (mapped_functor_param true))
+     (mapped_functor_param true) (instance_viewpoints true)
+     (other_instance_viewpoints false))
     |}];
   (* Should-fix 6: Splice_agreement rejects functor splice whose sealed_ty
      differs between functor body and instance (same viewpoint M and expr 42,

@@ -82,7 +82,7 @@ module Head = struct
   let equal a b =
     match a, b with
     | Constructor a, Constructor b ->
-      String.equal a.constructor.name b.constructor.name
+      Canonical_name.equal a.constructor.name b.constructor.name
     | Lit a, Lit b -> Syntax.Lit.equal a b
     | Poly_variant a, Poly_variant b -> String.equal a.tag b.tag
     | Array_exact a, Array_exact b -> Int.equal a b
@@ -385,8 +385,8 @@ end
 module Context = struct
   type t =
     { variant_constructors :
-        string -> (Typed.Constructor_ref.t * int) list option
-    ; name : string -> string
+        Canonical_name.t -> (Typed.Constructor_ref.t * int) list option
+    ; name : Canonical_name.t -> string
     }
 
   let column (rows : Matrix.t) = List.filter_map rows ~f:List.hd
@@ -501,5 +501,7 @@ let check_match ~variant_constructors ~name ~scrutinee patterns =
 ;;
 
 let check_exception_arms ~variant_constructors patterns =
-  Context.unused { variant_constructors; name = Fn.id } patterns
+  Context.unused
+    { variant_constructors; name = Canonical_name.to_string }
+    patterns
 ;;

@@ -6,11 +6,8 @@ let fresh_id () = Stdlib.Atomic.fetch_and_add next_synthetic_id (-1)
 let addr_to_nativeint addr = Nativeint_u.to_nativeint (Addr.to_word addr)
 let addr_of_nativeint word = Addr.of_word (Nativeint_u.of_nativeint word)
 
-let qualify_member ~type_name member_name =
-  let { Canonical_name.module_; name = _ } =
-    Canonical_name.of_string type_name
-  in
-  Canonical_name.create module_ member_name |> Canonical_name.to_string
+let qualify_member ~(type_name : Canonical_name.t) member_name =
+  Canonical_name.create type_name.module_ member_name
 ;;
 
 let expand_ty runtime_types ty =

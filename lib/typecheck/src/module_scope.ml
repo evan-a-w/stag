@@ -47,7 +47,7 @@ end
 (* A named module type's elaboration describing the module [self]. *)
 module Expansion = struct
   type t =
-    { name : string (* Canonical. *)
+    { name : Canonical_name.t
     ; self : Module_path.t
     }
   [@@deriving sexp_of, compare, hash]
@@ -230,7 +230,7 @@ and program =
       (* Even from an instance, whose errors are muted. *)
   ; outside : t option (* The root's enclosing scope. *)
   ; expansions : (Module_type.t * Dropped.t list) Expansion.Table.t
-  ; expanding : String.Hash_set.t
+  ; expanding : Canonical_name.Hash_set.t
       (* Module types currently being expanded, by canonical name: one met again
          is defined in terms of itself, raising [Module_type_cycle]. *)
   ; instances : module_ Queue.t (* Made, in order. *)
@@ -322,11 +322,7 @@ module Made = struct
 end
 
 let sexp_of_t t = Module_path.sexp_of_t t.module_.path
-
-let member_string path name =
-  Canonical_name.to_string (Canonical_name.create path name)
-;;
-
+let member_string path name = Canonical_name.create path name
 let member_name (module_ : module_) name = member_string module_.path name
 let canonical_name t name = member_name t.module_ name
 let child (module_ : module_) segment = Module_path.child module_.path segment
@@ -342,7 +338,7 @@ let path t = t.module_.path
 let expansion_count t = Hashtbl.length t.module_.program.expansions
 
 let encloses t name =
-  Module_path.is_prefix (Canonical_name.of_string name).module_ ~prefix:(path t)
+  Module_path.is_prefix name.Canonical_name.module_ ~prefix:(path t)
 ;;
 
 module Layer = struct
@@ -390,7 +386,7 @@ let create_layer (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; shared = false
   ; foreign = made
   ; import
-  ; expanding = String.Hash_set.create ()
+  ; expanding = Canonical_name.Hash_set.create ()
   ; sig_functors = String.Table.create ()
   ; instances = Queue.create ()
   ; applications
@@ -489,7 +485,7 @@ let create_root
     ; report_always
     ; outside = enclosing
     ; expansions = Expansion.Table.create ()
-    ; expanding = String.Hash_set.create ()
+    ; expanding = Canonical_name.Hash_set.create ()
     ; instances = Queue.create ()
     ; applications = Queue.create ()
     ; with_module_checks = Queue.create ()
@@ -589,7 +585,8 @@ let rec unique_among ~path taken toplevels ~report =
       | Type decl ->
         (match
            Type_decl_check.duplicate_param
-             ~type_name:(member_string path decl.name.txt)
+             ~type_name:
+               (Canonical_name.to_string (member_string path decl.name.txt))
              decl
          with
          | Some duplicate ->
@@ -1473,7 +1470,7 @@ let elaborate_seal
 module Elab = struct
   type t =
     { dropped : Dropped.t Queue.t option
-    ; named_used : String.Hash_set.t option
+    ; named_used : Canonical_name.Hash_set.t option
     }
 
   let empty = { dropped = None; named_used = None }
@@ -2773,7 +2770,7 @@ let member_seals t (module_ : t) name =
 ;;
 
 let crossed_seals t canonical =
-  let { Canonical_name.module_; name } = Canonical_name.of_string canonical in
+  let { Canonical_name.module_; name } = canonical in
   match module_at t module_ with
   | None when List.is_empty module_.segments ->
     (* A builtin, outside every module. *)
@@ -2782,7 +2779,7 @@ let crossed_seals t canonical =
     raise_s
       [%message
         "Module_scope.crossed_seals: unknown module"
-          canonical
+          (canonical : Canonical_name.t)
           ~viewpoint:(t.module_.path : Module_path.t)]
   | Some module_ -> member_seals t (at_end ~viewer:(viewer_of t) module_) name
 ;;
@@ -2836,7 +2833,7 @@ let is_direct_path ?path through =
 ;;
 
 let sealed_hiding ?direct ?through t name namespace =
-  let { Canonical_name.module_; name } = Canonical_name.of_string name in
+  let { Canonical_name.module_; name } = name in
   match module_at t module_ with
   | None -> None
   | Some module_ ->
@@ -3419,7 +3416,7 @@ module Generated = struct
 
   module Found = struct
     type t =
-      | Found of string
+      | Found of Canonical_name.t
       | Absent (* Its first name is not declared. *)
       | Unbound
       | Through_alias (* Found through an alias, once added. *)
@@ -3653,7 +3650,7 @@ let with_prelude_hint found ~head ~rest namespace (error : Typecheck_error.t) =
 
 module Resolved = struct
   type t =
-    | Found of string
+    | Found of Canonical_name.t
     | Unbound (* Its first name is not found. *)
 end
 
@@ -3840,9 +3837,7 @@ let seen_through_own_seal (viewpoint : t) (cn : Canonical_name.t) =
    signature writes it, in the scope of the signature's module: the outermost
    such seal. *)
 let sig_manifest t name =
-  let { Canonical_name.module_; name = type_name } =
-    Canonical_name.of_string name
-  in
+  let { Canonical_name.module_; name = type_name } = name in
   match module_at t module_ with
   | None -> None
   | Some module_ ->
@@ -3870,9 +3865,7 @@ let rec through_strengthened t namespace name =
   match (namespace : Namespace.t) with
   | Value | Module_type -> name
   | Type | Constructor | Field ->
-    let { Canonical_name.module_ = path; name = member } =
-      Canonical_name.of_string name
-    in
+    let { Canonical_name.module_ = path; name = member } = name in
     (match module_at t path with
      | Some module_ when is_strengthened module_ ->
        let target = followed module_ in
@@ -3921,7 +3914,7 @@ let find_path
      | Some module_
        when Option.is_some
               (Hashtbl.find module_.members (Member namespace, decl.name.name))
-       -> sealed_check (Decl_name.canonical_string decl) ~blocked:None
+       -> sealed_check decl.name ~blocked:None
      | Some _ | None -> Ok (Resolved.Unbound, None))
   | Path _ | Root _ ->
     let t, segments = start t path in
@@ -4014,7 +4007,7 @@ let unbound_head t namespace (path : Decl_path.t) ~loc ~unbound ~blocked =
 
 module Peek = struct
   type t =
-    | Found of string
+    | Found of Canonical_name.t
     | Needs_splice
     | Not_found
 end
@@ -4087,7 +4080,7 @@ let rec find_member_unforced (module_ : module_) namespace names =
 
 let peek t namespace (path : Decl_path.t) : Peek.t =
   match path with
-  | Resolved decl -> Found (Decl_name.canonical_string decl)
+  | Resolved decl -> Found decl.name
   | Resolved_module _ -> Not_found
   | Path _ | Root _ ->
     let t, segments = start t path in
@@ -4145,9 +4138,7 @@ let named_sig scope (path : Decl_path.t) ~loc =
     find scope Module_type path ~loc ~unbound:(fun path ->
       Typecheck_error.Kind.Unbound_module_type path)
   in
-  let { Canonical_name.module_; name = mty_name } =
-    Canonical_name.of_string name
-  in
+  let { Canonical_name.module_; name = mty_name } = name in
   match
     Option.bind (module_at scope module_) ~f:(fun module_ ->
       Hashtbl.find module_.module_types mty_name)
@@ -4186,7 +4177,7 @@ module Outer = struct
     }
 
   type t =
-    { types : string String.Map.t
+    { types : Canonical_name.t String.Map.t
     ; modules : Module_path.t String.Map.t
     ; aliases : Sig_alias.t String.Map.t
     ; selves : self_module String.Map.t
@@ -4498,7 +4489,7 @@ let included_at (item : Module_type.Item.t) ~(loc : Loc.t) : Module_type.Item.t 
 
 let work = Work.create "typecheck.module_types"
 
-exception Module_type_cycle of string
+exception Module_type_cycle of Canonical_name.t
 
 let drop_all ~elab ~self =
   Elab.note_dropped elab [ { Dropped.self; item = None } ];
@@ -4518,7 +4509,7 @@ let expanding_named ~(owner : program) name ~loc ~report f =
     report
       (Typecheck_error.create
          ~loc
-         (Module_type_cycle (Canonical_name.string_hum name)));
+         (Module_type_cycle (Canonical_name.to_string_hum name)));
     None
 ;;
 
@@ -4838,7 +4829,8 @@ and elaborate_items
     | Type decl ->
       (match
          Type_decl_check.error
-           ~type_name:(member_string self decl.name.txt)
+           ~type_name:
+             (Canonical_name.to_string (member_string self decl.name.txt))
            decl
        with
        | Some error ->
@@ -5060,9 +5052,7 @@ and elaborate_items
          (match rest with
           | [ Name ty ] when List.mem types ty ~equal:String.equal ->
             { path with
-              txt =
-                Decl_path.resolved
-                  (Canonical_name.to_string (Canonical_name.create self ty))
+              txt = Decl_path.resolved (Canonical_name.create self ty)
             }
           | Name sub :: (_ :: _ as more) when is_module_item sub ->
             (match Path.names more with
@@ -6026,7 +6016,7 @@ end
 let elaborate_signature ?(is_module = false) t mty ~self ~report
   : Elaborated_signature.t
   =
-  let used = String.Hash_set.create () in
+  let used = Canonical_name.Hash_set.create () in
   let mty, dropped =
     Elab.collecting_dropped
       { Elab.empty with named_used = Some used }
@@ -6042,7 +6032,8 @@ let elaborate_signature ?(is_module = false) t mty ~self ~report
            ~report)
   in
   { mty
-  ; module_types = List.map (Hash_set.to_list used) ~f:Canonical_name.of_string
+  ; module_types =
+      Hash_set.to_list used |> List.sort ~compare:Canonical_name.compare
   ; complete = List.is_empty dropped
   }
 ;;
@@ -6062,7 +6053,7 @@ let dropped_within (t : t) self =
 module Value = struct
   type t =
     | Toplevel of
-        { name : string
+        { name : Canonical_name.t
         ; seals : Seal.t list
         ; views : Decl_name.View.t list
         }
@@ -6100,9 +6091,7 @@ let param_signatures ~(viewer : t) (functor_ : module_) (args : module_ list) =
 (* The seals crossed to reach [name] along the path [crossed] records, outermost
    first. *)
 let path_seals ?path t name ~(crossed : Crossed.t) =
-  let { Canonical_name.module_; name = member } =
-    Canonical_name.of_string name
-  in
+  let { Canonical_name.module_; name = member } = name in
   let through = Crossed.modules crossed in
   let direct = is_direct_path ?path through in
   match module_at t module_ with
@@ -6144,7 +6133,7 @@ let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
   let path = Decl_path.Resolved_module full in
   let crossed = Crossed.create () in
   let unbound_error () =
-    Typecheck_error.create ~loc (unbound (Decl_path.of_canonical_name seen))
+    Typecheck_error.create ~loc (unbound (Decl_path.of_canonical seen))
   in
   let member_of module_ member rest ~written =
     let%bind.Result name =
@@ -6168,7 +6157,7 @@ let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
         (Typecheck_error.create
            ~loc
            (Hidden_by_signature
-              { error = unbound (Decl_path.of_canonical_name seen)
+              { error = unbound (Decl_path.of_canonical seen)
               ; module_
               ; erroneous
               }))
@@ -6257,7 +6246,7 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
   match Decl_name.through_view decl with
   | Some _ -> find_through_view t namespace decl ~loc ~unbound
   | None ->
-    let canonical = Decl_name.canonical_string decl in
+    let canonical = decl.name in
     (match hiding_seal t canonical namespace with
      | None -> Ok (canonical, crossed_seals t canonical)
      | Some (sealed, erroneous) ->
@@ -6297,7 +6286,7 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
                   }))
         | (_, first) :: others ->
           if List.for_all others ~f:(fun (_, other) ->
-               [%equal: string * (Module_path.t * string) list]
+               [%equal: Canonical_name.t * (Module_path.t * string) list]
                  (key first)
                  (key other))
           then Ok first
@@ -6593,13 +6582,14 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
   in
   let%bind.Option name, through_view =
     match (path : Decl_path.t) with
-    | Resolved decl ->
-      Some (Decl_name.canonical_string decl, Decl_name.through_view decl)
+    | Resolved decl -> Some (decl.name, Decl_name.through_view decl)
     | Path _ | Root _ -> Option.map (resolve path) ~f:(fun name -> name, None)
     | Resolved_module _ -> None
   in
   let resolves path =
-    Option.some_if (Option.equal String.equal (resolve path) (Some name)) path
+    Option.some_if
+      (Option.equal Canonical_name.equal (resolve path) (Some name))
+      path
   in
   (* Through a view, the path names the view, which sees it through it. *)
   let full, shortest =
@@ -6613,7 +6603,7 @@ let path_from_splice splice toplevels namespace ~modules ~locals path =
         | Resolved { views = []; _ } | Path _ | Root _ | Resolved_module _ -> 1
       in
       full, view_depth
-    | None -> Canonical_name.path (Canonical_name.of_string name), 1
+    | None -> Canonical_name.path name, 1
   in
   let%bind.Option segments =
     Path.written_segments full ~arg:Decl_path.of_module_path
@@ -7370,9 +7360,8 @@ let in_instance t =
 ;;
 
 (* The canonical name [name] with its module's path mapped by [f]. *)
-let map_name name ~f =
-  let name = Canonical_name.of_string name in
-  Canonical_name.to_string { name with module_ = f name.module_ }
+let map_name (name : Canonical_name.t) ~f =
+  { name with module_ = f name.module_ }
 ;;
 
 (* The modules along [path] from its root, innermost last, with [viewer]'s
@@ -7391,8 +7380,7 @@ let modules_along t (path : Module_path.t) =
     go root (Option.value_exn (Module_path.chop_prefix path ~prefix:root.path))
 ;;
 
-let instance_origin t name =
-  let canonical = Canonical_name.of_string name in
+let instance_origin t (canonical : Canonical_name.t) =
   let%map.Option module_, { functor_; args; _ }, rest =
     List.rev (modules_along t canonical.module_)
     |> List.find_map ~f:(fun ((module_ : module_), rest) ->
@@ -7404,13 +7392,12 @@ let instance_origin t name =
       child functor_ (Name param.txt), arg.path)
     @ [ functor_.path, module_.path ]
   in
-  ( Canonical_name.to_string
-      { canonical with module_ = Module_path.append functor_.path rest }
+  ( { canonical with module_ = Module_path.append functor_.path rest }
   , fun con ->
       let renamed =
         map_name con ~f:(fun path -> Module_path.substitute path substitution)
       in
-      Option.some_if (not (String.equal renamed con)) renamed )
+      Option.some_if (not (Canonical_name.equal renamed con)) renamed )
 ;;
 
 let is_cut t =
@@ -7421,7 +7408,7 @@ let is_cut t =
 
 let in_cut_instance t name =
   List.exists
-    (modules_along t (Canonical_name.of_string name).module_)
+    (modules_along t name.Canonical_name.module_)
     ~f:(fun ((module_ : module_), _) ->
       match module_.instance with
       | Some { cut; _ } -> cut
@@ -7509,12 +7496,9 @@ let find_type t path ~loc ~unbound =
              if is_instance_param module_ && within_enclosing t module_
              then
                Option.map (Path.names rest) ~f:(fun names ->
-                 Canonical_name.to_string
-                   (Option.value_exn
-                      (Canonical_name.of_path
-                         (Module_path.append
-                            module_.path
-                            (names_segments names)))))
+                 Option.value_exn
+                   (Canonical_name.of_path
+                      (Module_path.append module_.path (names_segments names))))
              else None))
           ~default:name )
   | Found _, Some splice -> Error (cycle splice ~name:path ~loc)
@@ -7523,15 +7507,15 @@ let find_type t path ~loc ~unbound =
 
 module Param_type = struct
   type nonrec t =
-    { canonical : string
-    ; generic : string
+    { canonical : Canonical_name.t
+    ; generic : Canonical_name.t
     ; instance : t
     ; functor_ : t
     }
 end
 
 let rename_in_instance ~functor_ ~instance namespace name =
-  let full = Canonical_name.path (Canonical_name.of_string name) in
+  let full = Canonical_name.path name in
   let%bind.Option rest =
     Module_path.chop_prefix full ~prefix:functor_.module_.path
   in
@@ -7554,7 +7538,7 @@ let rename_in_instance ~functor_ ~instance namespace name =
 ;;
 
 let through_param t name =
-  let full = Canonical_name.path (Canonical_name.of_string name) in
+  let full = Canonical_name.path name in
   let segments = full.segments in
   let rec go i =
     if i >= List.length segments
@@ -7758,12 +7742,7 @@ let unsubstituted levels path =
 
 (* As a full path, whose last segment is the member's name. *)
 let map_full name ~f =
-  Canonical_name.of_string name
-  |> Canonical_name.path
-  |> f
-  |> Canonical_name.of_path
-  |> Option.value_exn
-  |> Canonical_name.to_string
+  Canonical_name.path name |> f |> Canonical_name.of_path |> Option.value_exn
 ;;
 
 let body_relative t name =
@@ -7774,16 +7753,11 @@ let body_relative_module t =
   unsubstituted (instance_levels t.module_) t.module_.path
 ;;
 
-let body_names t name =
-  List.fold
-    (instance_levels t.module_)
-    ~init:[ Canonical_name.path (Canonical_name.of_string name) ]
-    ~f:(fun paths level ->
-      List.concat_map paths ~f:(unsubstituted_paths level)
-      |> List.dedup_and_sort ~compare:Module_path.compare)
-  |> List.filter_map ~f:Canonical_name.of_path
-  |> List.map ~f:Canonical_name.to_string
-  |> String.Set.of_list
+let body_paths t path =
+  List.fold (instance_levels t.module_) ~init:[ path ] ~f:(fun paths level ->
+    List.concat_map paths ~f:(unsubstituted_paths level)
+    |> List.dedup_and_sort ~compare:Module_path.compare)
+  |> Module_path.Set.of_list
 ;;
 
 let in_body t name =

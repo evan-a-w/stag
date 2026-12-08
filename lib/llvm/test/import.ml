@@ -13,3 +13,6 @@ module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir
 module Llvm = Stag_llvm
 module Stag_runtime_archive = Stag_runtime_archive
+module Canonical_name = Stag_types.Canonical_name
+module Value_name = Stag_types.Value_name
+module Module_path = Stag_types.Module_path

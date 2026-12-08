@@ -70,7 +70,15 @@ let%expect_test "relocating" =
                   Alias
                     { ty with
                       txt =
-                        Con ({ path with txt = Decl_path.resolved "M.t" }, [])
+                        Con
+                          ( { path with
+                              txt =
+                                Decl_path.resolved
+                                  (Canonical_name.create
+                                     (Module_path.of_names Program [ "M" ])
+                                     "t")
+                            }
+                          , [] )
                     }
               }
         }

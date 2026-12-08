@@ -35,11 +35,11 @@ module Checked_unit = struct
         unit that isn't shared. *)
     ; deps : t list
     (** The units it uses, transitively, each after those it uses. *)
-    ; toplevels : (string * Toplevel_binding.t) list
+    ; toplevels : (Canonical_name.t * Toplevel_binding.t) list
     ; types : Type_env.Slice.t
     ; made : Module_scope.Made.t
     (** The instances its check made in its modules, which [types] declares. *)
-    ; type_decls : (string * Signature.Type_decl.t) list
+    ; type_decls : (Canonical_name.t * Signature.Type_decl.t) list
     ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
     ; mutable_idents : Typed.Ident.t list
@@ -86,7 +86,7 @@ type check =
   -> first_id:int
   -> stamps:Stamp_counter.t
   -> interpreter:Interpreter.t
-  -> on_type_decl:(name:string -> decl:Signature.Type_decl.t -> unit)
+  -> on_type_decl:(name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit)
   -> (Module_scope.t * Syntax.Toplevel.t) list
   -> Program_env.t * Fresh.t
 
@@ -132,7 +132,7 @@ let unit_of_module (path : Module_path.t) =
 let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
   let builtins =
     Module_scope.create_root
-      ~types:(Set.to_list Type_env.builtin_names)
+      ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
       ~declare:(fun _ _ ~generated_by:_ -> ())
       ~force:no_splices
       ~report:(fun error ->
@@ -266,7 +266,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
     | Prelude -> String.equal (group t (unit_of_path path)) name
     | Program -> false
   in
-  let own_name key = own_path (Canonical_name.of_string key).module_ in
+  let own_name (name : Canonical_name.t) = own_path name.module_ in
   let own_ident (ident : Typed.Ident.t) =
     ident.stamp >= first_id && ident.stamp < first_id + t.id_block
   in
@@ -280,6 +280,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   let toplevels =
     Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
     |> Hashtbl.to_alist
+    |> List.sort ~compare:(fun (a, _) (b, _) -> Canonical_name.compare a b)
     |> List.map ~f:(fun (key, toplevel) -> key, force toplevel)
   in
   let changeable (toplevel : Toplevel_binding.t) =
@@ -355,10 +356,7 @@ let rec checked t unit ~session ~(check : check) =
                  ~stamps
                  ~interpreter
                  ~on_type_decl:(fun ~name ~decl ->
-                   if Option.exists
-                        (Canonical_name.of_string_opt name)
-                        ~f:(fun name ->
-                          Module_path.Root.equal name.module_.root Prelude)
+                   if Module_path.Root.equal name.module_.root Prelude
                    then Queue.enqueue type_decls (name, decl))
                  (List.concat_map own ~f:(fun member ->
                     Queue.to_list (Hashtbl.find_exn t.items member)))

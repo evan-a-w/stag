@@ -1,12 +1,8 @@
 open! Import
 
-type t = Signature.Type_decl.t String.Map.t
+type t = Signature.Type_decl.t Canonical_name.Map.t
 
-let empty = String.Map.empty
-
-let join prefix name =
-  if String.is_empty prefix then name else prefix ^ "." ^ name
-;;
+let empty = Canonical_name.Map.empty
 
 let add_decl t ~name ~decl =
   match Map.find t name with
@@ -14,7 +10,7 @@ let add_decl t ~name ~decl =
   | None -> Map.set t ~key:name ~data:decl
 ;;
 
-let rec add_items declarations ~prefix items =
+let rec add_items declarations ~module_ items =
   List.fold
     items
     ~init:declarations
@@ -25,17 +21,20 @@ let rec add_items declarations ~prefix items =
       | Type declaration ->
         add_decl
           declarations
-          ~name:(join prefix declaration.name)
+          ~name:(Canonical_name.create module_ declaration.name)
           ~decl:declaration
       | Module { name; items } ->
-        add_items declarations ~prefix:(join prefix name) items)
+        add_items
+          declarations
+          ~module_:(Module_path.child module_ (Name name))
+          items)
 ;;
 
-let add t ~prefix signature = add_items t ~prefix signature
+let add t ~module_ signature = add_items t ~module_ signature
 
 let of_signatures signatures =
-  List.fold signatures ~init:empty ~f:(fun t (prefix, signature) ->
-    add t ~prefix signature)
+  List.fold signatures ~init:empty ~f:(fun t (module_, signature) ->
+    add t ~module_ signature)
 ;;
 
 let find t name = Map.find t name

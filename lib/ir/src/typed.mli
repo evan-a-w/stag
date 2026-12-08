@@ -13,7 +13,7 @@ module Ident : sig
   (** A binder, local or toplevel. Stamps are unique among the idents made by
       one [Stamp_counter.t]. *)
   type t =
-    { name : string
+    { name : Value_name.t
     ; stamp : int
     ; wildcard : bool
     }
@@ -28,9 +28,26 @@ module Ident : sig
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
 
+  (** A local. *)
   val create : name:string -> stamp:int -> t
+
+  val create_toplevel : name:Canonical_name.t -> stamp:int -> t
+
+  (** A local. *)
   val fresh : Stamp_counter.t -> string -> t
+
+  val fresh_toplevel : Stamp_counter.t -> Canonical_name.t -> t
+
+  (** Of [t]'s name. *)
+  val refresh : Stamp_counter.t -> t -> t
+
   val fresh_wildcard : Stamp_counter.t -> t
+
+  (** [Value_name.to_string] of its name. *)
+  val to_string : t -> string
+
+  (** The canonical name of a toplevel's ident. Raises for a local's. *)
+  val canonical_exn : t -> Canonical_name.t
 end
 
 module Binder : sig
@@ -87,8 +104,8 @@ end
     declaration. Names are canonical. *)
 module Constructor_ref : sig
   type t =
-    { type_name : string
-    ; name : string
+    { type_name : Canonical_name.t
+    ; name : Canonical_name.t
     ; index : int
     ; views : Syntax.Decl_name.View.t list
     (** The views it was named through, as [Expr.t]'s [views]. *)
@@ -97,7 +114,7 @@ module Constructor_ref : sig
 
   (** The exception [name], a canonical name. Exceptions are of type [exn] and
       share an index, so are told apart by name. *)
-  val exception_ : string -> t
+  val exception_ : Canonical_name.t -> t
 
   val is_exception : t -> bool
 end
@@ -106,8 +123,8 @@ end
     by index. One per declaration, shared by its fields' refs and its values. *)
 module Record_type : sig
   type t =
-    { name : string
-    ; fields : string array
+    { name : Canonical_name.t
+    ; fields : Canonical_name.t array
     }
 
   (** As its name. *)
@@ -120,7 +137,7 @@ module Field_ref : sig
     ; index : int
     }
 
-  val name : t -> string
+  val name : t -> Canonical_name.t
 
   (** As [((type_name T) (name f) (index i))]. *)
   val sexp_of_t : t -> Sexp.t

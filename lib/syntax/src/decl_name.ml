@@ -25,8 +25,6 @@ let sexp_of_t { name; views } =
 ;;
 
 let of_canonical name = { name; views = [] }
-let canonical name = of_canonical (Canonical_name.of_string name)
-let canonical_string t = Canonical_name.to_string t.name
 let within name ~module_ = Canonical_name.within name ~module_
 
 let apply_views (module_ : Module_path.t) (views : View.t list) =

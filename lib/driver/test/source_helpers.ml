@@ -114,7 +114,10 @@ let check_files ?(limits = limits) files =
    first. The real prelude's are named within it. *)
 let is_prelude t (ident : Typed.Ident.t) =
   ident.stamp < List.length t.prelude
-  || Option.is_some (Prelude_path.relative ident.name)
+  ||
+  match ident.name with
+  | Toplevel { module_ = { root = Prelude; _ }; _ } -> true
+  | Toplevel _ | Local _ -> false
 ;;
 
 let members t =
@@ -132,7 +135,10 @@ let print_signature t =
 let print_bodies ?only t =
   List.iter (members t) ~f:(fun { ident; body; _ } ->
     if Option.for_all only ~f:(fun only ->
-         List.mem only ident.name ~equal:String.equal)
+         List.mem
+           (List.map only ~f:Canonical_name.of_string)
+           (Typed.Ident.canonical_exn ident)
+           ~equal:Canonical_name.equal)
     then print_s [%sexp (ident : Typed.Ident.t), (body : Typed.Expr.t)])
 ;;
 
@@ -140,7 +146,7 @@ let print_values t =
   List.iter (members t) ~f:(fun { ident; _ } ->
     match Interpreter.find (Driver.interpreter t.driver) ~ident with
     | Ok value ->
-      print_s [%sexp (ident.name : string), (value : Interpreter.Value.t)]
+      print_s [%sexp (ident.name : Value_name.t), (value : Interpreter.Value.t)]
     | Error _ -> ())
 ;;
 

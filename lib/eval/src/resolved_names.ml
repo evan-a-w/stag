@@ -9,7 +9,7 @@ let blanked ty =
         (fun () _ (path : Syntax.Decl_path.t Located.t) ->
           match path.txt with
           | Resolved decl ->
-            Queue.enqueue names (Syntax.Decl_name.canonical_string decl);
+            Queue.enqueue names (Canonical_name.path decl.Syntax.Decl_name.name);
             { path with
               txt = Resolved_module (Stag_types.Module_path.program [])
             }
@@ -33,8 +33,8 @@ let same_type_expr a b ~same_name =
 let same_decl_ref (a : Decl_ref.t) (b : Decl_ref.t) ~same_name =
   Decl_ref.Kind.equal a.kind b.kind
   && same_name
-       (Syntax.Decl_name.canonical_string a.name)
-       (Syntax.Decl_name.canonical_string b.name)
+       (Canonical_name.path a.name.name)
+       (Canonical_name.path b.name.name)
 ;;
 
 module Ty_shape = struct
@@ -125,6 +125,7 @@ let blanked_expr expr =
   let names = Queue.create () in
   let sealed_tys = Queue.create () in
   let record_name name = Queue.enqueue names name in
+  let record_type name = record_name (Canonical_name.path name) in
   let default_visitor =
     Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
   in
@@ -135,10 +136,12 @@ let blanked_expr expr =
           let expr = default_visitor.expr v () child expr in
           match expr.txt with
           | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-            record_name (Stag_types.Module_path.to_string viewpoint);
+            record_name viewpoint;
             Queue.enqueue
               sealed_tys
-              (Option.map sealed_ty ~f:(Ty_shape.of_ty ~record_name));
+              (Option.map
+                 sealed_ty
+                 ~f:(Ty_shape.of_ty ~record_name:record_type));
             { expr with
               txt =
                 In_viewpoint
@@ -152,7 +155,7 @@ let blanked_expr expr =
         (fun () _ (path : Syntax.Decl_path.t Located.t) ->
           match path.txt with
           | Resolved decl ->
-            record_name (Syntax.Decl_name.canonical_string decl);
+            record_type decl.Syntax.Decl_name.name;
             { path with
               txt = Resolved_module (Stag_types.Module_path.program [])
             }
@@ -168,21 +171,23 @@ let same_sealed_expr
   (b : Syntax.Sealed_expr.t)
   ~same_name
   =
-  same_name
-    (Stag_types.Module_path.to_string a.viewpoint)
-    (Stag_types.Module_path.to_string b.viewpoint)
+  same_name a.viewpoint b.viewpoint
   &&
   let a_ty_names = Queue.create () in
   let b_ty_names = Queue.create () in
   let a_ty =
     Option.map
       a.sealed_ty
-      ~f:(Ty_shape.of_ty ~record_name:(Queue.enqueue a_ty_names))
+      ~f:
+        (Ty_shape.of_ty ~record_name:(fun name ->
+           Queue.enqueue a_ty_names (Canonical_name.path name)))
   in
   let b_ty =
     Option.map
       b.sealed_ty
-      ~f:(Ty_shape.of_ty ~record_name:(Queue.enqueue b_ty_names))
+      ~f:
+        (Ty_shape.of_ty ~record_name:(fun name ->
+           Queue.enqueue b_ty_names (Canonical_name.path name)))
   in
   let names_match xs ys =
     match List.for_all2 xs ys ~f:same_name with

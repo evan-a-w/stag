@@ -27,7 +27,7 @@ end
     argument is only known per application). *)
 module Runtime_only : sig
   type t =
-    | Mutable of string
+    | Mutable of Canonical_name.t
     | Param of Module_path.t
   [@@deriving sexp_of]
 end

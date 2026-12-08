@@ -37,7 +37,7 @@ module Kind : sig
   type t =
     | Unification_error of Unification_error.t
     | Not_in_scope of Syntax.Decl_path.t
-    | Duplicate_toplevel of string
+    | Duplicate_toplevel of Canonical_name.t
     | Duplicate_substitution of string
     | Unused_substitution of string
     (** An explicit substitution of a name that the spliced code doesn't have as
@@ -59,7 +59,7 @@ module Kind : sig
         ; why : Not_embeddable_why.t
         }
     | Embedded_at_unknown_type of
-        { name : string
+        { name : Value_name.t
         ; ty : string
         }
     (** The code a splice gave embeds [name], of type [ty], whose layout depends
@@ -73,11 +73,11 @@ module Kind : sig
     | Unbound_constructor of Syntax.Decl_path.t
     | Unbound_field of Syntax.Decl_path.t
     | No_such_constructor of
-        { type_name : string
+        { type_name : Canonical_name.t
         ; constructor : string
         }
     | No_such_field of
-        { type_name : string
+        { type_name : Canonical_name.t
         ; field : string
         }
     | Type_arity_mismatch of
@@ -89,10 +89,10 @@ module Kind : sig
         { type_name : Syntax.Decl_path.t
         ; param : Syntax.Type_decl.Param.t
         }
-    | Cyclic_type_alias of string
-    | Infinite_type_layout of string
-    | Non_regular_recursive_alias of string
-    | Duplicate_module of string
+    | Cyclic_type_alias of Canonical_name.t
+    | Infinite_type_layout of Canonical_name.t
+    | Non_regular_recursive_alias of Canonical_name.t
+    | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
@@ -137,11 +137,11 @@ module Kind : sig
         }
     | Signature_module_alias_mismatch of
         { name : string
-        ; expected : string
+        ; expected : Syntax.Decl_path.t
         }
     | Module_alias_cycle of string
     | Functor_as_module of string
-    | Functor_instantiated_infinitely of string
+    | Functor_instantiated_infinitely of Canonical_name.t
     | Functor_applications_too_deep of int
     | Functor_argument_cut of string
     | Struct_argument_named of
@@ -149,12 +149,12 @@ module Kind : sig
         ; functor_ : string
         }
     | Splice_differs_in_instance of
-        { instance : string
-        ; functor_ : string
+        { instance : Module_path.t
+        ; functor_ : Module_path.t
         }
     | Splice_incomparable_in_instance of
-        { instance : string
-        ; functor_ : string
+        { instance : Module_path.t
+        ; functor_ : Module_path.t
         }
     | Functor_application_in_value_path of string
     | Not_a_functor of string
@@ -191,24 +191,24 @@ module Kind : sig
         }
     (** A canonical ref a seal hides, that several views expose through
         different seals. *)
-    | Duplicate_type of string
+    | Duplicate_type of Canonical_name.t
     | Duplicate_type_parameter of
         { type_name : string
         ; param : string
         }
-    | Duplicate_constructor of string
-    | Duplicate_field of string
+    | Duplicate_constructor of Canonical_name.t
+    | Duplicate_field of Canonical_name.t
     | Repeated_field of string (** In a record expression or pattern. *)
     | Constructor_arity_mismatch of
-        { constructor : string
+        { constructor : Canonical_name.t
         ; expected : int
         ; got : int
         }
-    | Missing_field of string
+    | Missing_field of Canonical_name.t
     | Fields_of_different_types of
-        { field : string
-        ; expected_type : string
-        ; actual_type : string
+        { field : Canonical_name.t
+        ; expected_type : Canonical_name.t
+        ; actual_type : Canonical_name.t
         }
     | Empty_record
     | Misplaced_exception_pattern
@@ -234,13 +234,13 @@ module Kind : sig
     (** [exclave_ e] other than as the result of a function body. *)
     | Stack_not_on_allocation (** [stack_ e] where [e] allocates nothing. *)
     | Compile_time_use_of_mutable of
-        { toplevel : string
-        ; mutable_ : string
+        { toplevel : Canonical_name.t
+        ; mutable_ : Canonical_name.t
         }
     (** Of [toplevel], which may use the mutable toplevel [mutable_] when run:
         mutable toplevels have only a runtime instance. *)
     | Compile_time_use_of_param of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; param : Module_path.t
         ; direct : bool
         }
@@ -256,12 +256,12 @@ module Kind : sig
         }
     (** A [let mut] local used in a quote or at compile time, outside the code
         that binds it. *)
-    | Toplevel_initialization_cycle of string list
+    | Toplevel_initialization_cycle of Canonical_name.t list
     | Used_before_defined of
         { name : string
         ; shadows : bool (** It is also bound outside its definition. *)
         } (** A local value used in computing itself. *)
-    | Compile_time_use_of_toplevel_being_checked of string
+    | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
     (** It can't be evaluated yet. *)
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
@@ -356,7 +356,7 @@ module Kind : sig
         ; error : t
         } (** An error in the type [generated] the type splice here gave. *)
     | Via_quote of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; quote : Loc.t
         ; error : t
         }
@@ -368,7 +368,7 @@ module Kind : sig
     | Nested_type_splice
     (** A type splice gave a type or definition containing a type splice. *)
     | Type_definition_cycle of
-        { name : string
+        { name : Canonical_name.t
         ; splice : Loc.t
         }
     (** The type [name] is needed here while the splice at [splice] computes its

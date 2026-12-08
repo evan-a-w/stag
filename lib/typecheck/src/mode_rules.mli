@@ -630,7 +630,7 @@ val prim : Ctx.t -> args:Type.ty list -> Arrow_modes.t list
 val default_mode_arg
   :  Mode.Var.t
   -> Mode_arg_position.t option
-  -> name:string
+  -> name:Canonical_name.t
   -> unit
 
 (** Where a site is made, as locally as its mode's upper bound allows: in the

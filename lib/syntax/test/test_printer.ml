@@ -839,9 +839,12 @@ let%expect_test "resolved paths are printed as root paths" =
   let at txt = Located.create txt in
   let resolved name = at (Syntax.Decl_path.resolved name) in
   let ty name args = at (Syntax.Type_expr.Con (resolved name, args)) in
-  let int = ty "prelude.int" [] in
-  let option = ty "prelude.option" [ Ty int ] in
-  let t = ty "Gen.M.t" [] in
+  let int = ty (Canonical_name.prelude [] "int") [] in
+  let option = ty (Canonical_name.prelude [] "option") [ Ty int ] in
+  let gen =
+    Canonical_name.create (Module_path.of_names Program [ "Gen"; "M" ])
+  in
+  let t = ty (gen "t") [] in
   let x =
     at (Syntax.Expr.Var (Path (Syntax.Path.name "x"), Syntax.Annot.none))
   in
@@ -853,19 +856,19 @@ let%expect_test "resolved paths are printed as root paths" =
            , { ty = Some t; mode = None }
            , at
                (Syntax.Expr.Match
-                  ( at (Syntax.Expr.Field (x, resolved "Gen.M.field"))
+                  ( at (Syntax.Expr.Field (x, resolved (gen "field")))
                   , [ ( at
                           (Syntax.Pattern.Construct
-                             ( resolved "prelude.Some"
+                             ( resolved (Canonical_name.prelude [] "Some")
                              , [ at
                                    (Syntax.Pattern.Record
-                                      [ ( resolved "Gen.M.x"
+                                      [ ( resolved (gen "x")
                                         , at Syntax.Pattern.Any )
                                       ])
                                ] ))
                       , at
                           (Syntax.Expr.Construct
-                             (resolved "Gen.M.A", [ at (Syntax.Expr.Type t) ]))
+                             (resolved (gen "A"), [ at (Syntax.Expr.Type t) ]))
                       )
                     ] )) ))
     ]
@@ -885,16 +888,16 @@ let%expect_test "resolved paths with no root path" =
       (Syntax.Expr.Var (Syntax.Decl_path.resolved name, Syntax.Annot.none))
   in
   List.iter
-    [ "prelude.Core.Int.to_string"
-    ; "prelude.Prim.String.length"
-    ; "prelude.raise"
-    ; "prelude.Intrinsic.raise"
-    ; "Core.x"
+    [ Canonical_name.prelude [ "Core"; "Int" ] "to_string"
+    ; Canonical_name.prelude [ "Prim"; "String" ] "length"
+    ; Canonical_name.prelude [] "raise"
+    ; Canonical_name.prelude [ "Intrinsic" ] "raise"
+    ; Canonical_name.create (Module_path.of_names Program [ "Core" ]) "x"
     ]
     ~f:(fun name ->
       printf
         "%s: %s, %s\n"
-        name
+        (Canonical_name.to_string name)
         (Printer.expr (var name))
         (Printer.expr
            ~root_modules:(String.Set.of_list [ "Core"; "String" ])

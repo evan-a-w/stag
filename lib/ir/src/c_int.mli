@@ -22,5 +22,8 @@ type t =
 (** Its name in the prelude's module [C], eg. [int32]. *)
 val name : t -> string
 
-(** Of the canonical name of a type, eg. of [Prelude_path.canonical "C.int"]. *)
-val of_type_name : string -> t option
+(** Its canonical name, the prelude's [C.int] etc. *)
+val type_name : t -> Canonical_name.t
+
+(** Of the canonical name of a type, eg. of the prelude's [C.int]. *)
+val of_type_name : Canonical_name.t -> t option

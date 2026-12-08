@@ -18,7 +18,7 @@ let of_code (program : Program_env.t) (scc : Scc_frame.t) =
       | Toplevel -> Scc_frame.add_quoting scc use
       | Code _ ->
         Toplevel_binding.add_pending_use
-          (Program_env.toplevel program use.awaited.name)
+          (Program_env.toplevel_of_ident program use.awaited)
           use)
 ;;
 
@@ -82,7 +82,7 @@ let instantiate_entry t (scope : Scope.t) (entry : Env.Entry.t) ~loc =
     then instantiate entry.scheme
     else
       instance
-        (Program_env.toplevel scope.program ident.name)
+        (Program_env.toplevel_of_ident scope.program ident)
         ~scheme:entry.scheme
         ~instantiate
         ~on_use:(fun use ~ty ->
@@ -90,7 +90,7 @@ let instantiate_entry t (scope : Scope.t) (entry : Env.Entry.t) ~loc =
             scope.uses
             (Quoted_use.instance
                use
-               ~toplevel:ident.name
+               ~toplevel:(Typed.Ident.canonical_exn ident)
                ~ty
                ~loc
                ~via:[]

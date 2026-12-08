@@ -7,11 +7,11 @@ module Recording = struct
   module Event = struct
     type t =
       | Type_decl of
-          { name : string
+          { name : Canonical_name.t
           ; decl : Signature.Type_decl.t
           }
       | Scc of
-          { members : string list
+          { members : Value_name.t list
           ; allocations : Typed.Allocation.t list
           }
       | Run
@@ -20,8 +20,8 @@ module Recording = struct
 
   module Log_entry = struct
     type t =
-      | Type_decl of string
-      | Scc of string list
+      | Type_decl of Canonical_name.t
+      | Scc of Value_name.t list
       | Run
       | Splice
     [@@deriving sexp_of]
@@ -109,20 +109,24 @@ module Recording = struct
   let log t = Queue.to_list t.events |> List.map ~f:Log_entry.of_event
 
   let builtin_names =
-    String.Set.of_list
-      [ "int"; "bool"; "string"; "char"; "unit"; "exn"; "ptr"; "<error>" ]
+    Canonical_name.Set.of_list
+      (List.map
+         [ "int"; "bool"; "string"; "char"; "unit"; "exn"; "ptr"; "<error>" ]
+         ~f:Canonical_name.toplevel)
   ;;
 
   let assert_invariants t =
-    let seen = String.Hash_set.create () in
+    let seen = Canonical_name.Hash_set.create () in
     List.iter (type_decls t) ~f:(fun (name, _) ->
       if Set.mem builtin_names name
-      then raise_s [%message "Builtin type was pushed" (name : string)];
+      then
+        raise_s [%message "Builtin type was pushed" (name : Canonical_name.t)];
       match Hash_set.strict_add seen name with
       | Ok -> ()
       | Duplicate ->
         raise_s
-          [%message "Type declaration pushed more than once" (name : string)])
+          [%message
+            "Type declaration pushed more than once" (name : Canonical_name.t)])
   ;;
 end
 
@@ -192,7 +196,7 @@ let use
       in
       name, decl.name, kind)
   in
-  print_s [%sexp (decls : (string * string * string) list)];
+  print_s [%sexp (decls : (Canonical_name.t * string * string) list)];
   print_s [%sexp (Recording.log state : Recording.Log_entry.t list)];
   [%expect
     {|
@@ -517,7 +521,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   let program_idents =
     List.concat_map checked.program.sccs ~f:(fun scc ->
       List.map scc.members ~f:(fun member -> member.ident.name))
-    |> String.Set.of_list
+    |> Value_name.Set.of_list
   in
   (* The interpreter is given the components of the prelude's units it uses
      whole and first, the program only those of the toplevels it uses, as it
@@ -540,7 +544,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
     in
     print_s
       [%sexp
-        (members : string list)
+        (members : Value_name.t list)
         , (kinds
            : (Typed.Allocation.Kind.t * Typed.Allocation.Placement.t) list)]);
   [%expect

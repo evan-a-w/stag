@@ -23,8 +23,8 @@ module Mode_arg_key : sig
 end
 
 type t =
-  | Con of string * arg list
-  | Abbrev of string * arg list
+  | Con of Canonical_name.t * arg list
+  | Abbrev of Canonical_name.t * arg list
   | Arrow of t * t
   | Tuple of t list
   | Code of t * row
@@ -55,12 +55,12 @@ val of_ty : Type.ty -> t
 module Unification_error_key : sig
   module Type_mismatch_reason : sig
     type t =
-      | Base_types_not_equal of string * string
+      | Base_types_not_equal of Canonical_name.t * Canonical_name.t
       | Args_length_mismatch of int * int
       | Mismatch_arg_kind of arg * arg
       | Structural_mismatch
       | Modes of Mode.Error.t
-      | Unknown_variances of string * Mode.Error.t
+      | Unknown_variances of Canonical_name.t * Mode.Error.t
     [@@deriving compare, equal, hash, sexp_of]
   end
 

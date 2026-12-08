@@ -191,8 +191,9 @@ let make_toplevel_reaches_run
   (members : Typed.Toplevel.t list)
   =
   let member_by_name =
-    List.map members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name, m)
-    |> String.Table.of_alist_exn
+    List.map members ~f:(fun (m : Typed.Toplevel.t) ->
+      Typed.Ident.canonical_exn m.ident, m)
+    |> Canonical_name.Table.of_alist_exn
   in
   let classify name =
     match Hashtbl.find member_by_name name with
@@ -207,7 +208,7 @@ let make_toplevel_reaches_run
        | Some { state = Done { typed; _ }; _ } -> `Body typed.body
        | Some _ | None -> `Unknown)
   in
-  let cache = String.Table.create () in
+  let cache = Canonical_name.Table.create () in
   let rec expr_reaches_run ~visiting ~visited (expr : Typed.Expr.t) =
     let found = ref false in
     let hit_cycle = ref false in
@@ -235,7 +236,10 @@ let make_toplevel_reaches_run
              , _ )
            when depth = 0 ->
            let reaches, cycle =
-             toplevel_reaches_run ~visiting ~visited ident.name
+             toplevel_reaches_run
+               ~visiting
+               ~visited
+               (Typed.Ident.canonical_exn ident)
            in
            if reaches then found := true else if cycle then hit_cycle := true
          | _ -> ());
@@ -271,9 +275,9 @@ let make_toplevel_reaches_run
     match Hashtbl.find cache name with
     | Some result -> result
     | None ->
-      let visited = String.Hash_set.create () in
+      let visited = Canonical_name.Hash_set.create () in
       let result, _ =
-        toplevel_reaches_run ~visiting:String.Set.empty ~visited name
+        toplevel_reaches_run ~visiting:Canonical_name.Set.empty ~visited name
       in
       Hashtbl.set cache ~key:name ~data:result;
       result
@@ -377,9 +381,11 @@ let check_initialization_cycles
                  match binder with
                  | Local _ -> ()
                  | Toplevel used ->
-                   if called && reaches_run used.name then found := true)
+                   if called && reaches_run (Typed.Ident.canonical_exn used)
+                   then found := true)
              |> (ignore : Typed.Ident.Set.t -> unit)
-         | Call ident -> if reaches_run ident.name then found := true);
+         | Call ident ->
+           if reaches_run (Typed.Ident.canonical_exn ident) then found := true);
         if not !found
         then
           List.iter (needs ~can_run:false current) ~f:(fun (next, _) ->
@@ -430,9 +436,10 @@ let check_initialization_cycles
         in
         let names =
           List.remove_consecutive_duplicates
-            (List.map chain ~f:(fun need -> (Init_need.ident need).name)
-             @ [ toplevel.ident.name ])
-            ~equal:String.equal
+            (List.map chain ~f:(fun need ->
+               Typed.Ident.canonical_exn (Init_need.ident need))
+             @ [ Typed.Ident.canonical_exn toplevel.ident ])
+            ~equal:Canonical_name.equal
         in
         let names =
           match names with

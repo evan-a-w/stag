@@ -13,7 +13,7 @@ end
 
 type t = private
   { type_env : Type_env.t
-  ; toplevels : Toplevel_binding.t Lazy.t String.Table.t
+  ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
   (** By canonical name. Those of a unit of the prelude are added with it. *)
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
@@ -166,8 +166,13 @@ val warn : t -> Reporter.t -> ?once:Once_key.t -> Typecheck_error.t -> unit
 
 val warnings : t -> Typecheck_error.t list
 val fresh_ident : t -> string -> Typed.Ident.t
-val find_toplevel : t -> string -> Toplevel_binding.t option
-val toplevel : t -> string -> Toplevel_binding.t
+val fresh_toplevel_ident : t -> Canonical_name.t -> Typed.Ident.t
+val find_toplevel : t -> Canonical_name.t -> Toplevel_binding.t option
+val toplevel : t -> Canonical_name.t -> Toplevel_binding.t
+
+(** Of a toplevel's ident. *)
+val toplevel_of_ident : t -> Typed.Ident.t -> Toplevel_binding.t
+
 val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 
 (** Generated code's binders keep their idents, but get their info anew. *)
@@ -207,9 +212,9 @@ val add_unit
   -> name:string
   -> members:string list
   -> shared:bool
-  -> toplevels:(string * Toplevel_binding.t) list
+  -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
-  -> type_decls:(string * Signature.Type_decl.t) list
+  -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list

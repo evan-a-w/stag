@@ -46,7 +46,7 @@ let g a b =
     {|
     (g/5 (add/0 k/4))
     (f/17 (a/14 add/0))
-    (h/20 (add/0 f/17 k/4))
+    (h/20 (f/17 add/0 k/4))
     |}]
 ;;
 
@@ -80,7 +80,7 @@ let f p c =
   [%expect
     {|
     (f/4 (add/0))
-    (g/16 (add/0 c/14))
+    (g/16 (c/14 add/0))
     (h/19 (p/13))
     (v/23 (c/14))
     |}]
@@ -111,7 +111,7 @@ let explicit c d = let e x = .<.~c.{y = .~d}>. in 0
   [%expect
     {|
     (q/4 ())
-    (inner/19 (add/0 inner/19))
+    (inner/19 (inner/19 add/0))
     (h/5 ())
     (build/6 ())
     (mk/24 (c/22))
@@ -130,7 +130,7 @@ let f x = let g y = .~(.<add x y>.) in 0
 |};
   [%expect {|
     (f/5 (add/0))
-    (g/16 (add/0 x/14))
+    (g/16 (x/14 add/0))
     |}]
 ;;
 
@@ -277,8 +277,8 @@ let%expect_test "a shared stamp counter" =
   print_s [%sexp (idents (parse_exn "let g y = y") : Typed.Ident.t list)];
   print_s [%sexp (Typed.Ident.fresh stamps "minted" : Typed.Ident.t)];
   [%expect {|
-    (f/0 x/1)
-    (g/2 y/3)
+    (x/1 f/0)
+    (y/3 g/2)
     minted/4
     |}]
 ;;
@@ -333,7 +333,9 @@ let y = x
   let interpreter = Driver.interpreter (driver t) in
   let ident name =
     List.find_map_exn (members t) ~f:(fun { ident; _ } ->
-      Option.some_if (String.equal ident.name name) ident)
+      Option.some_if
+        (Value_name.equal ident.name (Toplevel (Canonical_name.toplevel name)))
+        ident)
   in
   let y = ident "y" in
   let use_y =
@@ -457,7 +459,7 @@ let build_cyclic =
   let quote_local_let name =
     let tl =
       List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-        String.is_suffix tl.ident.name ~suffix:("." ^ name))
+        String.equal (Typed.Ident.canonical_exn tl.ident).name name)
     in
     match tl.body.desc with
     | Let ({ ident; in_; _ } as let_) ->
@@ -477,9 +479,9 @@ let build_cyclic =
            List.map
              (Captures.to_list (Treewalk.Value.captures code.persistent))
              ~f:(fun { ident; _ } -> ident.name)
-           |> List.sort ~compare:String.compare
+           |> List.sort ~compare:Value_name.compare
          in
-         print_s [%message name (names : string list)]
+         print_s [%message name (names : Value_name.t list)]
        | other -> raise_s [%message "Expected Code" (other : Treewalk.Value.t)])
     | _ -> raise_s [%message "Expected Let" (tl.body : Typed.Expr.t)]
   in
@@ -563,7 +565,7 @@ let run_places =
       in
       let tl =
         List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-          String.is_suffix tl.ident.name ~suffix:".run_places")
+          String.equal (Typed.Ident.canonical_exn tl.ident).name "run_places")
       in
       let wrapped = wrap_places tl.body in
       let v =
@@ -607,7 +609,7 @@ let c = make_code { `a = 1 }
   let c_tl =
     List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
     |> List.find_exn ~f:(fun (tl : Typed.Toplevel.t) ->
-      String.is_suffix tl.ident.name ~suffix:".c")
+      String.equal (Typed.Ident.canonical_exn tl.ident).name "c")
   in
   let record_id_of_code (value : Treewalk.Value.t) =
     match value with

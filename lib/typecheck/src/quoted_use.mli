@@ -8,7 +8,7 @@ open! Import
     scheme. *)
 module Via : sig
   type t =
-    { toplevel : string
+    { toplevel : Canonical_name.t
     ; loc : Loc.t
     }
 end
@@ -44,7 +44,7 @@ val in_instance : t -> bool
     (itself [via] quotes) by code [reporter] reports in. *)
 val instance
   :  t
-  -> toplevel:string
+  -> toplevel:Canonical_name.t
   -> ty:Type.ty
   -> loc:Loc.t
   -> via:Via.t list

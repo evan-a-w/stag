@@ -124,7 +124,8 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
     | TTuple ss, TTuple is when List.length ss = List.length is ->
       List.iter2_exn ss is ~f:match_ty
     | TCon (sn, sargs), TCon (in_, iargs)
-      when String.equal sn in_ && List.length sargs = List.length iargs ->
+      when Canonical_name.equal sn in_ && List.length sargs = List.length iargs
+      ->
       List.iter2_exn sargs iargs ~f:(fun sa ia ->
         match sa, ia with
         | ATy st, ATy it -> match_ty st it

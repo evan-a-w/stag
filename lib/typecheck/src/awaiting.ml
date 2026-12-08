@@ -1,7 +1,7 @@
 open! Import
 
 type t =
-  { schemes : (string * Type.ty) list
+  { schemes : (Canonical_name.t * Type.ty) list
   ; locals : (Module_scope.t * Type.ty) list
   ; mutable uses : Quoted_use.t list
   }

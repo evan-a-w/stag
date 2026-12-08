@@ -2,69 +2,70 @@ open! Import
 open Syntax
 include Lift_intf
 
+let stag modules name = Canonical_name.prelude ("Stag" :: modules) name
+let prelude name = Canonical_name.prelude [] name
+
 let indirect_constructors =
-  List.map
-    ~f:(fun (name, arity) -> "Stag." ^ name, arity)
-    [ "Type_expr.Arrow", 2
-    ; "Type_expr.Code", 1
-    ; "Type_expr.Mut", 1
-    ; "Type_expr.Immut", 1
-    ; "Type_expr.Maybe_mut", 2
-    ; "Type_expr.Maybe_present", 2
-    ; "Type_expr.Recursive", 2
-    ; "Type_expr.Splice", 1
-    ; "Type_expr.Moded", 2
-    ; "Type_expr.Write_mode", 2
-    ; "Type_expr.Constrained", 2
-    ; "Type_expr.Modality", 2
-    ; "Type_expr.Row.Extend", 3
-    ; "Type_expr.Row.Absent", 2
-    ; "Mode_expr.Term.Meet", 2
-    ; "Mode_expr.Term.Meet_terms", 2
-    ; "Mode_expr.Term.Release", 1
-    ; "Mode_expr.Term.Static_if_const", 1
-    ; "Mode_expr.Term.Const_if_static", 1
-    ; "Mode_expr.Constraint.Submode", 2
-    ; "Pattern.Deref", 1
-    ; "Pattern.Poly_variant", 2
-    ; "Pattern.Exception", 1
-    ; "Pattern.Or", 2
-    ; "Expr.App", 2
-    ; "Expr.Let", 5
-    ; "Expr.Let_nonrec", 5
-    ; "Expr.Seq", 2
-    ; "Expr.Let_mut", 4
-    ; "Expr.Assign", 2
-    ; "Expr.Store", 2
-    ; "Expr.Fun", 2
-    ; "Expr.Splice", 1
-    ; "Expr.Quote", 1
-    ; "Expr.Deref", 1
-    ; "Expr.Addr", 1
-    ; "Expr.At_offset", 2
-    ; "Expr.Index", 2
-    ; "Expr.Index_set", 3
-    ; "Expr.Field", 2
-    ; "Expr.Record_update", 2
-    ; "Expr.Match", 2
-    ; "Expr.Poly_field", 2
-    ; "Expr.Poly_extend", 2
-    ; "Expr.Poly_restrict", 2
-    ; "Expr.Poly_update", 2
-    ; "Expr.Poly_variant", 2
-    ; "Expr.Stack", 1
-    ; "Expr.Exclave", 1
-    ; "Expr.Region", 1
-    ; "Expr.Nontail", 1
-    ; "Expr.Annotated", 2
-    ; "Expr.Forget", 2
-    ; "Expr.Attributed", 2
-    ; "Toplevel.Attributed", 2
-    ]
+  [ stag [ "Type_expr" ] "Arrow", 2
+  ; stag [ "Type_expr" ] "Code", 1
+  ; stag [ "Type_expr" ] "Mut", 1
+  ; stag [ "Type_expr" ] "Immut", 1
+  ; stag [ "Type_expr" ] "Maybe_mut", 2
+  ; stag [ "Type_expr" ] "Maybe_present", 2
+  ; stag [ "Type_expr" ] "Recursive", 2
+  ; stag [ "Type_expr" ] "Splice", 1
+  ; stag [ "Type_expr" ] "Moded", 2
+  ; stag [ "Type_expr" ] "Write_mode", 2
+  ; stag [ "Type_expr" ] "Constrained", 2
+  ; stag [ "Type_expr" ] "Modality", 2
+  ; stag [ "Type_expr"; "Row" ] "Extend", 3
+  ; stag [ "Type_expr"; "Row" ] "Absent", 2
+  ; stag [ "Mode_expr"; "Term" ] "Meet", 2
+  ; stag [ "Mode_expr"; "Term" ] "Meet_terms", 2
+  ; stag [ "Mode_expr"; "Term" ] "Release", 1
+  ; stag [ "Mode_expr"; "Term" ] "Static_if_const", 1
+  ; stag [ "Mode_expr"; "Term" ] "Const_if_static", 1
+  ; stag [ "Mode_expr"; "Constraint" ] "Submode", 2
+  ; stag [ "Pattern" ] "Deref", 1
+  ; stag [ "Pattern" ] "Poly_variant", 2
+  ; stag [ "Pattern" ] "Exception", 1
+  ; stag [ "Pattern" ] "Or", 2
+  ; stag [ "Expr" ] "App", 2
+  ; stag [ "Expr" ] "Let", 5
+  ; stag [ "Expr" ] "Let_nonrec", 5
+  ; stag [ "Expr" ] "Seq", 2
+  ; stag [ "Expr" ] "Let_mut", 4
+  ; stag [ "Expr" ] "Assign", 2
+  ; stag [ "Expr" ] "Store", 2
+  ; stag [ "Expr" ] "Fun", 2
+  ; stag [ "Expr" ] "Splice", 1
+  ; stag [ "Expr" ] "Quote", 1
+  ; stag [ "Expr" ] "Deref", 1
+  ; stag [ "Expr" ] "Addr", 1
+  ; stag [ "Expr" ] "At_offset", 2
+  ; stag [ "Expr" ] "Index", 2
+  ; stag [ "Expr" ] "Index_set", 3
+  ; stag [ "Expr" ] "Field", 2
+  ; stag [ "Expr" ] "Record_update", 2
+  ; stag [ "Expr" ] "Match", 2
+  ; stag [ "Expr" ] "Poly_field", 2
+  ; stag [ "Expr" ] "Poly_extend", 2
+  ; stag [ "Expr" ] "Poly_restrict", 2
+  ; stag [ "Expr" ] "Poly_update", 2
+  ; stag [ "Expr" ] "Poly_variant", 2
+  ; stag [ "Expr" ] "Stack", 1
+  ; stag [ "Expr" ] "Exclave", 1
+  ; stag [ "Expr" ] "Region", 1
+  ; stag [ "Expr" ] "Nontail", 1
+  ; stag [ "Expr" ] "Annotated", 2
+  ; stag [ "Expr" ] "Forget", 2
+  ; stag [ "Expr" ] "Attributed", 2
+  ; stag [ "Toplevel" ] "Attributed", 2
+  ]
 ;;
 
 let indirect_arity =
-  let table = String.Table.of_alist_exn indirect_constructors in
+  let table = Canonical_name.Table.of_alist_exn indirect_constructors in
   fun name -> Hashtbl.find table name
 ;;
 
@@ -76,24 +77,29 @@ module Make (B : Builder) = struct
     | Some _, _ -> B.con name [ B.ptr (B.tuple args) ]
   ;;
 
-  let cons x xs = con "Cons" [ B.box (B.tuple [ x; xs ]) ]
+  let con_in modules name args = con (stag modules name) args
+  let cons x xs = con (prelude "Cons") [ B.box (B.tuple [ x; xs ]) ]
 
   let list f xs =
-    List.fold_right xs ~init:(con "Nil" []) ~f:(fun x tail -> cons (f x) tail)
+    List.fold_right
+      xs
+      ~init:(con (prelude "Nil") [])
+      ~f:(fun x tail -> cons (f x) tail)
   ;;
 
   let option f = function
-    | None -> con "None" []
-    | Some x -> con "Some" [ f x ]
+    | None -> con (prelude "None") []
+    | Some x -> con (prelude "Some") [ f x ]
   ;;
 
   let name (name : Name.t) = B.string name.txt
   let pair f g (a, b) = B.tuple [ f a; g b ]
 
   let decl_path_txt kind : Decl_path.t -> B.t = function
-    | Path p -> con "Stag.Path.Name" [ B.string (Path.to_string p) ]
-    | Root p -> con "Stag.Path.Name" [ B.string ("." ^ Path.to_string p) ]
-    | Resolved name -> con "Stag.Path.Ref" [ B.ref_ kind name ]
+    | Path p -> con (stag [ "Path" ] "Name") [ B.string (Path.to_string p) ]
+    | Root p ->
+      con (stag [ "Path" ] "Name") [ B.string ("." ^ Path.to_string p) ]
+    | Resolved name -> con (stag [ "Path" ] "Ref") [ B.ref_ kind name ]
     | Resolved_module _ ->
       raise_s [%message "Lift: a module's path is not a declaration's"]
   ;;
@@ -110,44 +116,49 @@ module Make (B : Builder) = struct
   ;;
 
   let lit : Lit.t -> B.t = function
-    | Int n -> con "Stag.Lit.Int" [ B.int n ]
-    | Bool b -> con "Stag.Lit.Bool" [ B.bool b ]
-    | String s -> con "Stag.Lit.String" [ B.string s ]
-    | Char c -> con "Stag.Lit.Char" [ B.char c ]
-    | Unit -> con "Stag.Lit.Unit" []
+    | Int n -> con (stag [ "Lit" ] "Int") [ B.int n ]
+    | Bool b -> con (stag [ "Lit" ] "Bool") [ B.bool b ]
+    | String s -> con (stag [ "Lit" ] "String") [ B.string s ]
+    | Char c -> con (stag [ "Lit" ] "Char") [ B.char c ]
+    | Unit -> con (stag [ "Lit" ] "Unit") []
   ;;
 
   let no_antiquote _ _ = None
 
   let mode_atom atom =
     con
-      ("Stag.Mode_expr.Atom." ^ Sexp.to_string (Mode_expr.Atom.sexp_of_t atom))
+      (stag
+         [ "Mode_expr"; "Atom" ]
+         (Sexp.to_string (Mode_expr.Atom.sexp_of_t atom)))
       []
   ;;
 
   let mode_var : Mode_expr.Var_name.t -> _ = function
-    | Named name -> con "Stag.Mode_expr.Var_name.Named" [ B.string name ]
-    | Anonymous -> con "Stag.Mode_expr.Var_name.Anonymous" []
+    | Named name ->
+      con (stag [ "Mode_expr"; "Var_name" ] "Named") [ B.string name ]
+    | Anonymous -> con (stag [ "Mode_expr"; "Var_name" ] "Anonymous") []
   ;;
 
   let mode_expr ({ txt; loc = _ } : Mode_expr.t) =
     match txt with
-    | Var var -> con "Stag.Mode_expr.Var" [ mode_var var ]
-    | Atoms atoms -> con "Stag.Mode_expr.Atoms" [ list mode_atom atoms ]
+    | Var var -> con (stag [ "Mode_expr" ] "Var") [ mode_var var ]
+    | Atoms atoms -> con (stag [ "Mode_expr" ] "Atoms") [ list mode_atom atoms ]
     | Var_at (locality, var) ->
-      con "Stag.Mode_expr.Var_at" [ mode_atom locality; mode_var var ]
+      con (stag [ "Mode_expr" ] "Var_at") [ mode_atom locality; mode_var var ]
     | Meet_vars (a, b) ->
-      con "Stag.Mode_expr.Meet_vars" [ mode_var a; mode_var b ]
+      con (stag [ "Mode_expr" ] "Meet_vars") [ mode_var a; mode_var b ]
   ;;
 
   let mode_axis (axis : Mode_expr.Axis.t) =
     con
-      ("Stag.Mode_expr.Axis." ^ Sexp.to_string (Mode_expr.Axis.sexp_of_t axis))
+      (stag
+         [ "Mode_expr"; "Axis" ]
+         (Sexp.to_string (Mode_expr.Axis.sexp_of_t axis)))
       []
   ;;
 
   let rec mode_term (term : Mode_expr.Term.t) =
-    let con name = con ("Stag.Mode_expr.Term." ^ name) in
+    let con = con_in [ "Mode_expr"; "Term" ] in
     match term with
     | Mode m -> con "Mode" [ mode_expr m ]
     | Axis (axis, m) -> con "Axis" [ mode_axis axis; mode_expr m ]
@@ -161,26 +172,28 @@ module Make (B : Builder) = struct
   let mode_constraint : Mode_expr.Constraint.t -> _ = function
     | Submode { lower; upper } ->
       con
-        "Stag.Mode_expr.Constraint.Submode"
+        (stag [ "Mode_expr"; "Constraint" ] "Submode")
         [ mode_term lower; mode_term upper ]
     | Pointer_free var ->
       con
-        "Stag.Mode_expr.Constraint.Pointer_free"
+        (stag [ "Mode_expr"; "Constraint" ] "Pointer_free")
         [ (match var with
-           | Ty name -> con "Stag.Mode_expr.Layout_var.Ty" [ B.string name ]
-           | Row name -> con "Stag.Mode_expr.Layout_var.Row" [ B.string name ])
+           | Ty name ->
+             con (stag [ "Mode_expr"; "Layout_var" ] "Ty") [ B.string name ]
+           | Row name ->
+             con (stag [ "Mode_expr"; "Layout_var" ] "Row") [ B.string name ])
         ]
   ;;
 
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =
     match txt with
-    | Ty var -> con "Stag.Type_decl.Param.Ty" [ B.string var ]
-    | Row var -> con "Stag.Type_decl.Param.Row" [ B.string var ]
-    | Mode var -> con "Stag.Type_decl.Param.Mode" [ B.string var ]
+    | Ty var -> con (stag [ "Type_decl"; "Param" ] "Ty") [ B.string var ]
+    | Row var -> con (stag [ "Type_decl"; "Param" ] "Row") [ B.string var ]
+    | Mode var -> con (stag [ "Type_decl"; "Param" ] "Mode") [ B.string var ]
   ;;
 
   let rec pattern ({ txt; loc = _ } : Pattern.t) =
-    let con name = con ("Stag.Pattern." ^ name) in
+    let con = con_in [ "Pattern" ] in
     match txt with
     | Any -> con "Any" []
     | Var var -> con "Var" [ B.string var ]
@@ -199,9 +212,9 @@ module Make (B : Builder) = struct
       con "Poly_variant" [ name tag; option pattern arg ]
     | Poly_record { fields; rest } ->
       let rest_value : Pattern.Rest.t -> B.t = function
-        | Closed -> con "Rest.Closed" []
-        | Open -> con "Rest.Open" []
-        | Bind var -> con "Rest.Bind" [ name var ]
+        | Closed -> con_in [ "Pattern"; "Rest" ] "Closed" []
+        | Open -> con_in [ "Pattern"; "Rest" ] "Open" []
+        | Bind var -> con_in [ "Pattern"; "Rest" ] "Bind" [ name var ]
       in
       con
         "Poly_record"
@@ -221,7 +234,7 @@ module Make (B : Builder) = struct
     end) =
   struct
     let rec type_expr ({ txt; loc = _ } : Type_expr.t) =
-      let con name = con ("Stag.Type_expr." ^ name) in
+      let con = con_in [ "Type_expr" ] in
       match txt with
       | Var var -> con "Var" [ B.string var ]
       | Con (p, args) -> con "Con" [ decl_path Type p; list type_arg args ]
@@ -251,7 +264,7 @@ module Make (B : Builder) = struct
          | None -> con "Splice" [ expr e ])
 
     and row ({ txt; loc = _ } : Type_expr.row) =
-      let con name = con ("Stag.Type_expr.Row." ^ name) in
+      let con = con_in [ "Type_expr"; "Row" ] in
       match txt with
       | Empty -> con "Empty" []
       | Extend (label, ty, rest) ->
@@ -260,9 +273,9 @@ module Make (B : Builder) = struct
       | Var var -> con "Var" [ name var ]
 
     and type_arg : Type_expr.arg -> B.t = function
-      | Ty ty -> con "Stag.Type_expr.Arg.Ty" [ type_expr ty ]
-      | Row r -> con "Stag.Type_expr.Arg.Row" [ row r ]
-      | Mode m -> con "Stag.Type_expr.Arg.Mode" [ mode_expr m ]
+      | Ty ty -> con (stag [ "Type_expr"; "Arg" ] "Ty") [ type_expr ty ]
+      | Row r -> con (stag [ "Type_expr"; "Arg" ] "Row") [ row r ]
+      | Mode m -> con (stag [ "Type_expr"; "Arg" ] "Mode") [ mode_expr m ]
 
     and type_decl
       ({ name = decl_name; params; kind; nonrec_ = _ } : Type_decl.t)
@@ -276,21 +289,24 @@ module Make (B : Builder) = struct
     and type_decl_kind : Type_decl.Kind.t -> B.t = function
       | Variant constructors ->
         con
-          "Stag.Type_decl.Kind.Variant"
+          (stag [ "Type_decl"; "Kind" ] "Variant")
           [ list (pair name (list type_expr)) constructors ]
       | Record fields ->
-        con "Stag.Type_decl.Kind.Record" [ list (pair name type_expr) fields ]
-      | Alias ty -> con "Stag.Type_decl.Kind.Alias" [ type_expr ty ]
-      | Abstract -> con "Stag.Type_decl.Kind.Abstract" []
+        con
+          (stag [ "Type_decl"; "Kind" ] "Record")
+          [ list (pair name type_expr) fields ]
+      | Alias ty -> con (stag [ "Type_decl"; "Kind" ] "Alias") [ type_expr ty ]
+      | Abstract -> con (stag [ "Type_decl"; "Kind" ] "Abstract") []
       | Malformed kind -> type_decl_kind kind
       | Splice { txt = e; loc = _ } ->
         (match A.antiquote Type_kind e with
          | Some lifted -> lifted
-         | None -> con "Stag.Type_decl.Kind.Splice" [ expr e ])
+         | None -> con (stag [ "Type_decl"; "Kind" ] "Splice") [ expr e ])
 
     and offset_step : Offset_step.t -> B.t = function
-      | Field p -> B.con "Stag.Offset_step.Field" [ decl_path Field p ]
-      | Poly_field label -> B.con "Stag.Offset_step.Poly_field" [ name label ]
+      | Field p -> B.con (stag [ "Offset_step" ] "Field") [ decl_path Field p ]
+      | Poly_field label ->
+        B.con (stag [ "Offset_step" ] "Poly_field") [ name label ]
 
     and binder (b : Binder.t) = B.string (Binder.to_string b)
     and binding b = pair binder annot b
@@ -299,7 +315,7 @@ module Make (B : Builder) = struct
       B.record [ "ty", option type_expr ty; "mode", option mode_expr mode ]
 
     and expr ({ txt; loc = _ } : Expr.t) =
-      let con name = con ("Stag.Expr." ^ name) in
+      let con = con_in [ "Expr" ] in
       let fields = list (pair name expr) in
       match txt with
       | Lit l -> con "Lit" [ lit l ]
@@ -375,7 +391,7 @@ module Make (B : Builder) = struct
       | Error -> raise_s [%message "Lift: an expression that did not parse"]
 
     and toplevel ({ txt; loc = _ } : Toplevel.t) =
-      let con name = con ("Stag.Toplevel." ^ name) in
+      let con = con_in [ "Toplevel" ] in
       match txt with
       | Let (var, bindings, a, body) ->
         con "Let" [ name var; list binding bindings; annot a; expr body ]
@@ -402,7 +418,7 @@ module Make (B : Builder) = struct
           match target.txt with
           | Path p -> Path.to_string p
           | Root p -> "." ^ Path.to_string p
-          | Resolved decl -> Decl_name.canonical_string decl
+          | Resolved decl -> Canonical_name.to_string decl.name
           | Resolved_module path -> Module_path.to_string path
         in
         con "Module_alias" [ name alias_name; B.string target ]
@@ -441,7 +457,7 @@ module Make (B : Builder) = struct
 
     and program (toplevels : Toplevel.t list) =
       match toplevels with
-      | [] -> con "Nil" []
+      | [] -> con (prelude "Nil") []
       | item :: rest ->
         let antiquoted =
           match item.txt with

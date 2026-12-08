@@ -5,7 +5,8 @@ open! Import
 
 let fresh = Fresh.conservative ()
 let var () = Fresh.var fresh ~rank:1
-let tycon name args = Type.TCon (name, List.map args ~f:(fun ty -> Type.ATy ty))
+let con name args = Type.TCon (name, List.map args ~f:(fun ty -> Type.ATy ty))
+let tycon name args = con (Canonical_name.toplevel name) args
 let int = tycon "int" []
 let bool = tycon "bool" []
 let decl ?(params = []) ~name kind = { Signature.Type_decl.name; params; kind }
@@ -34,7 +35,7 @@ let absent label rest =
 
 let resolver declarations =
   Resolver.of_signatures
-    [ ( ""
+    [ ( Module_path.program []
       , List.map declarations ~f:(fun declaration ->
           Signature.Item.Type declaration) )
     ]
@@ -315,7 +316,7 @@ let%expect_test "modules" =
   let t =
     Runtime_types.create
       (Resolver.of_signatures
-         [ ( ""
+         [ ( Module_path.program []
            , [ Signature.Item.Module
                  { name = "M"
                  ; implementation = None
@@ -324,7 +325,10 @@ let%expect_test "modules" =
              ] )
          ])
   in
-  shape t (tycon "M.t" []);
+  shape
+    t
+    (Type.TCon
+       (Canonical_name.create (Module_path.of_names Program [ "M" ]) "t", []));
   shape t (tycon "t" []);
   [%expect
     {|
@@ -756,7 +760,9 @@ let%expect_test "a parameter bound to different rows" =
     [ u; box ]
   in
   let box_of field_ty =
-    Type.TCon ("box", [ Type.ARow (present "x" field_ty Type.REmpty) ])
+    Type.TCon
+      ( Canonical_name.toplevel "box"
+      , [ Type.ARow (present "x" field_ty Type.REmpty) ] )
   in
   let field_scalar t ty =
     let rec go (shape : Shape.t) =
@@ -934,16 +940,11 @@ let%expect_test "which bound is hit does not depend on the cache" =
 ;;
 
 let%expect_test "prelude meta types" =
-  let stag_type = Prelude_path.canonical "Stag.Type.t" in
+  let stag_type = Canonical_name.prelude [ "Stag"; "Type" ] "t" in
   let refs =
     List.map
-      [ "Stag.Type_ref.t"
-      ; "Stag.Constructor_ref.t"
-      ; "Stag.Field_ref.t"
-      ; "Stag.Value_ref.t"
-      ; "Stag.Sealed_expr.t"
-      ]
-      ~f:Prelude_path.canonical
+      [ "Type_ref"; "Constructor_ref"; "Field_ref"; "Value_ref"; "Sealed_expr" ]
+      ~f:(fun module_ -> Canonical_name.prelude [ "Stag"; module_ ] "t")
   in
   let option_param = var () in
   let option_decl =
@@ -961,8 +962,12 @@ let%expect_test "prelude meta types" =
       refs
       ~init:
         (Resolver.empty
-         |> Resolver.add_decl ~name:"option" ~decl:option_decl
-         |> Resolver.add_decl ~name:"abstract" ~decl:abstract_decl
+         |> Resolver.add_decl
+              ~name:(Canonical_name.toplevel "option")
+              ~decl:option_decl
+         |> Resolver.add_decl
+              ~name:(Canonical_name.toplevel "abstract")
+              ~decl:abstract_decl
          |> Resolver.add_decl
               ~name:stag_type
               ~decl:
@@ -983,30 +988,35 @@ let%expect_test "prelude meta types" =
         (label : string)
         , (Runtime_types.shape t ty : (Shape.t, Error.t) Result.t)]
   in
-  show "Stag.Type.t[int]" (tycon stag_type [ int ]);
-  show "Stag.Type.t[abstract]" (tycon stag_type [ tycon "abstract" [] ]);
-  show "Stag.Type.t['a]" (tycon stag_type [ Type.TVar (var ()) ]);
-  show "Stag.Type.t[missing]" (tycon stag_type [ tycon "missing" [] ]);
+  show "Stag.Type.t[int]" (con stag_type [ int ]);
+  show "Stag.Type.t[abstract]" (con stag_type [ tycon "abstract" [] ]);
+  show "Stag.Type.t['a]" (con stag_type [ Type.TVar (var ()) ]);
+  show "Stag.Type.t[missing]" (con stag_type [ tycon "missing" [] ]);
   show
     "Stag.Type.t[row]"
     (Type.TCon (stag_type, [ Type.ARow (present "a" int Type.REmpty) ]));
-  List.iter refs ~f:(fun name -> show name (tycon name []));
+  List.iter refs ~f:(fun name ->
+    show (Canonical_name.to_string name) (con name []));
   (* Arity errors, including unexpected mode arguments. *)
-  show "Stag.Type.t[]" (tycon stag_type []);
-  show "Stag.Type.t[int, bool]" (tycon stag_type [ int; bool ]);
+  show "Stag.Type.t[]" (con stag_type []);
+  show "Stag.Type.t[int, bool]" (con stag_type [ int; bool ]);
   show
     "Stag.Type.t[int, @gc]"
     (Type.TCon (stag_type, [ Type.ATy int; Type.AMode Mode_arg.gc ]));
   show
     "Stag.Type_ref.t[@gc]"
     (Type.TCon
-       (Prelude_path.canonical "Stag.Type_ref.t", [ Type.AMode Mode_arg.gc ]));
-  List.iter refs ~f:(fun name -> show (name ^ "[int]") (tycon name [ int ]));
+       ( Canonical_name.prelude [ "Stag"; "Type_ref" ] "t"
+       , [ Type.AMode Mode_arg.gc ] ));
+  List.iter refs ~f:(fun name ->
+    show (Canonical_name.to_string name ^ "[int]") (con name [ int ]));
   (* Niche optimization: [option[Stag.Type.t[int]]] fits in one pointer word. *)
-  layout t (tycon "option" [ tycon stag_type [ int ] ]);
+  layout t (tycon "option" [ con stag_type [ int ] ]);
   layout
     t
-    (tycon "option" [ tycon (Prelude_path.canonical "Stag.Type_ref.t") [] ]);
+    (tycon
+       "option"
+       [ con (Canonical_name.prelude [ "Stag"; "Type_ref" ] "t") [] ]);
   [%expect
     {|
     (Stag.Type.t[int] (Ok Ptr))
@@ -1051,43 +1061,56 @@ let%expect_test "incremental add_decl" =
   let kind_of r name = Option.map (Resolver.find r name) ~f:(fun d -> d.kind) in
   let r =
     Resolver.empty
-    |> Resolver.add_decl ~name:"t" ~decl:(decl ~name:"t" (alias int))
-    |> Resolver.add_decl ~name:"t" ~decl:(decl ~name:"t" (alias bool))
+    |> Resolver.add_decl
+         ~name:(Canonical_name.toplevel "t")
+         ~decl:(decl ~name:"t" (alias int))
+    |> Resolver.add_decl
+         ~name:(Canonical_name.toplevel "t")
+         ~decl:(decl ~name:"t" (alias bool))
   in
-  print_s [%sexp (kind_of r "t" : Signature.Type_decl.Kind.t option)];
+  print_s
+    [%sexp
+      (kind_of r (Canonical_name.toplevel "t")
+       : Signature.Type_decl.Kind.t option)];
   let t = Runtime_types.create Resolver.empty in
   shape t (tycon "a" []);
-  Runtime_types.add_decl t ~name:"a" ~decl:(decl ~name:"a" (alias int));
+  Runtime_types.add_decl
+    t
+    ~name:(Canonical_name.toplevel "a")
+    ~decl:(decl ~name:"a" (alias int));
   shape t (tycon "a" []);
   (* First-added wins: duplicate [add_decl] keeps the first declaration. *)
-  Runtime_types.add_decl t ~name:"a" ~decl:(decl ~name:"a" (alias bool));
+  Runtime_types.add_decl
+    t
+    ~name:(Canonical_name.toplevel "a")
+    ~decl:(decl ~name:"a" (alias bool));
   shape t (tycon "a" []);
   print_s
     [%sexp
-      (kind_of (Runtime_types.resolver t) "a"
+      (kind_of (Runtime_types.resolver t) (Canonical_name.toplevel "a")
        : Signature.Type_decl.Kind.t option)];
   (* An [Abstract] declaration stays [Abstract_type] even if a concrete one is
      added later under the same name. *)
   Runtime_types.add_decl
     t
-    ~name:"opaque"
+    ~name:(Canonical_name.toplevel "opaque")
     ~decl:(decl ~name:"opaque" Signature.Type_decl.Kind.Abstract);
   shape t (tycon "opaque" []);
   Runtime_types.add_decl
     t
-    ~name:"opaque"
+    ~name:(Canonical_name.toplevel "opaque")
     ~decl:(decl ~name:"opaque" (alias int));
   shape t (tycon "opaque" []);
   (* Incremental registration of mutually referencing declarations: [first]
      references [second] by value and [second] references [ptr[first]]. *)
   Runtime_types.add_decl
     t
-    ~name:"first"
+    ~name:(Canonical_name.toplevel "first")
     ~decl:(decl ~name:"first" (variant [ ctor "F" [ tycon "second" [] ] ]));
   shape t (tycon "first" []);
   Runtime_types.add_decl
     t
-    ~name:"second"
+    ~name:(Canonical_name.toplevel "second")
     ~decl:
       (decl
          ~name:"second"
@@ -1098,7 +1121,7 @@ let%expect_test "incremental add_decl" =
   (* A new declaration referencing already-cached [first]. *)
   Runtime_types.add_decl
     t
-    ~name:"wrap"
+    ~name:(Canonical_name.toplevel "wrap")
     ~decl:(decl ~name:"wrap" (alias (Type.TTuple [ tycon "first" []; bool ])));
   shape t (tycon "wrap" []);
   (* Verify cached results agree with a fresh uncached instance from the same

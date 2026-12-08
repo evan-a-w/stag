@@ -1,12 +1,12 @@
 open! Import
 
 (** [None] conservatively means all parameters are stored by value. *)
-type parameters = string -> Int.Set.t option
+type parameters = Canonical_name.t -> Int.Set.t option
 
 (** Follow only by-value edges. Calls [con] for nominal types (other than
     [ptr]), and uses the returned parameter summary to visit their arguments. *)
 val iter
-  :  con:(string -> (Int.Set.t option, 'e) Result.t)
+  :  con:(Canonical_name.t -> (Int.Set.t option, 'e) Result.t)
   -> var:(Type.Id.t -> (unit, 'e) Result.t)
   -> cycle:(unit -> (unit, 'e) Result.t)
   -> Type.arg list
@@ -20,7 +20,7 @@ val iter
     count. *)
 val reaches_unguarded
   :  ?through_structure:bool
-  -> con:(string -> Int.Set.t option)
+  -> con:(Canonical_name.t -> Int.Set.t option)
   -> needs_structure:bool
   -> var:Type.Id.t
   -> Type.arg list

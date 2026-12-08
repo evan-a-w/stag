@@ -8,3 +8,4 @@ module Canonical_name = Stag_types.Canonical_name
 module Work = Stag_common.Work
 module Item_namespace = Stag_types.Item_namespace
 module Timings = Stag_common.Timings
+module Value_name = Stag_types.Value_name

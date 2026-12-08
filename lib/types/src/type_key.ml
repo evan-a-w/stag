@@ -19,8 +19,8 @@ module Mode_arg_key = struct
 end
 
 type t =
-  | Con of string * arg list
-  | Abbrev of string * arg list
+  | Con of Canonical_name.t * arg list
+  | Abbrev of Canonical_name.t * arg list
   | Arrow of t * t
   | Tuple of t list
   | Code of t * row
@@ -183,12 +183,12 @@ let of_ty t = ty (Ctx.create ()) t
 module Unification_error_key = struct
   module Type_mismatch_reason = struct
     type t =
-      | Base_types_not_equal of string * string
+      | Base_types_not_equal of Canonical_name.t * Canonical_name.t
       | Args_length_mismatch of int * int
       | Mismatch_arg_kind of arg * arg
       | Structural_mismatch
       | Modes of Mode.Error.t
-      | Unknown_variances of string * Mode.Error.t
+      | Unknown_variances of Canonical_name.t * Mode.Error.t
     [@@deriving compare, equal, hash, sexp_of]
 
     let of_reason ctx (r : Unification_error.Type_mismatch_reason.t) : t =

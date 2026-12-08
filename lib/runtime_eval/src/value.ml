@@ -212,7 +212,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                     (Addr.add p_s place.scalar_offset)
                     (Addr.add p_p (place.ptr_index * 8))))
            in
-           List (Atom (Canonical_name.string_hum desc.name) :: args)
+           List (Atom (Canonical_name.to_string_hum desc.name) :: args)
          | Some Ptr, args ->
            let addr = Memory.load_addr src_p in
            let word = addr_to_nativeint addr in
@@ -304,7 +304,8 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
               (match Runtime_types.Resolver.find resolver name with
                | None ->
                  raise_s
-                   [%message "Value.sexp_of_t: unknown type" (name : string)]
+                   [%message
+                     "Value.sexp_of_t: unknown type" (name : Canonical_name.t)]
                | Some decl ->
                  let subst = subst_decl_params decl args in
                  (match decl.kind with
@@ -388,7 +389,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                           List [ Atom "Cons"; sub ~ty:box_ty ~place ])
                      | _ ->
                        List
-                         (Atom (Canonical_name.string_hum canon_name)
+                         (Atom (Canonical_name.to_string_hum canon_name)
                           :: List.mapi arg_tys ~f:(fun j arg_ty ->
                             sub
                               ~ty:arg_ty
@@ -396,7 +397,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                                 (Layout.place layout [ Case case; Field j ]))))
                   | Record fields ->
                     List
-                      (Atom (Canonical_name.string_hum name)
+                      (Atom (Canonical_name.to_string_hum name)
                        :: List.mapi
                             fields
                             ~f:(fun i (field : Signature.Field.t) ->
@@ -408,7 +409,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                     raise_s
                       [%message
                         "Value.sexp_of_t: unexpected declaration kind"
-                          (name : string)])))))
+                          (name : Canonical_name.t)])))))
   and sexp_persistent
     depth
     pointers
@@ -613,7 +614,7 @@ let to_string_hum_mem
          let p_s = Runtime_objects.exn_payload_scalars addr in
          let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
          print_ctor
-           ~hum_name:(Canonical_name.string_hum desc.name)
+           ~hum_name:(Canonical_name.to_string_hum desc.name)
            ~arg_tys:(Array.to_list desc.arg_tys)
            ~arg_place:(fun j -> Layout.place desc.payload_layout [ Field j ])
            ~base_s:p_s
@@ -692,7 +693,8 @@ let to_string_hum_mem
             (match Runtime_types.Resolver.find resolver name with
              | None ->
                raise_s
-                 [%message "Value.to_string_hum: unknown type" (name : string)]
+                 [%message
+                   "Value.to_string_hum: unknown type" (name : Canonical_name.t)]
              | Some decl ->
                let subst = subst_decl_params decl args in
                (match decl.kind with
@@ -702,7 +704,7 @@ let to_string_hum_mem
                   let ctor = List.nth_exn constructors case in
                   let canon_name = qualify_member ~type_name:name ctor.name in
                   print_ctor
-                    ~hum_name:(Canonical_name.string_hum canon_name)
+                    ~hum_name:(Canonical_name.to_string_hum canon_name)
                     ~arg_tys:(List.map ctor.args ~f:subst)
                     ~arg_place:(fun j ->
                       Layout.place layout [ Case case; Field j ])
@@ -715,7 +717,7 @@ let to_string_hum_mem
                     let field_label =
                       if index = 0
                       then
-                        Canonical_name.string_hum
+                        Canonical_name.to_string_hum
                           (qualify_member ~type_name:name field.name)
                       else field.name
                     in
@@ -731,7 +733,7 @@ let to_string_hum_mem
                   raise_s
                     [%message
                       "Value.to_string_hum: unexpected declaration kind"
-                        (name : string)]))))
+                        (name : Canonical_name.t)]))))
   and argument ty layout src_s src_p =
     if needs_parens ty layout src_s src_p
     then (
@@ -881,7 +883,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
     | TCon (a_name, a_args), TCon (b_name, b_args)
       when is_builtin_or_prelude_special a_name
            || is_builtin_or_prelude_special b_name ->
-      String.equal a_name b_name
+      Canonical_name.equal a_name b_name
       &&
         (match Builtin_type.find_kind a_name with
         | Some Unit -> true
@@ -908,7 +910,9 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
           in
           let a_desc, a_payload = payload a in
           let b_desc, b_payload = payload b in
-          same_name a_desc.name b_desc.name
+          same_name
+            (Canonical_name.path a_desc.name)
+            (Canonical_name.path b_desc.name)
           &&
           let a_tys = Array.to_list a_desc.arg_tys in
           let b_tys = Array.to_list b_desc.arg_tys in
@@ -976,14 +980,16 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
             let b_ctor = List.nth_exn b_constructors b_case in
             a_case = b_case
             && same_name
-                 (qualify_member ~type_name:a_name a_ctor.name)
-                 (qualify_member ~type_name:b_name b_ctor.name)
+                 (Canonical_name.path
+                    (qualify_member ~type_name:a_name a_ctor.name))
+                 (Canonical_name.path
+                    (qualify_member ~type_name:b_name b_ctor.name))
             && fields
                  (List.map a_ctor.args ~f:a_subst)
                  (List.map b_ctor.args ~f:b_subst)
                  ~path:(fun j -> [ Case a_case; Field j ])
           | Record a_fields, Record b_fields ->
-            same_name a_name b_name
+            same_name (Canonical_name.path a_name) (Canonical_name.path b_name)
             && fields
                  (List.map a_fields ~f:(fun field -> a_subst field.ty))
                  (List.map b_fields ~f:(fun field -> b_subst field.ty))

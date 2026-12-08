@@ -33,3 +33,4 @@ module Pipeline_config = Stag_build.Pipeline_config
 module Name_reference = Stag_typecheck.Name_reference
 module Work = Stag_common.Work
 module Signature = Stag_types.Signature
+module Value_name = Stag_types.Value_name

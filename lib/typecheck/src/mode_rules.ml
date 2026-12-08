@@ -2004,12 +2004,12 @@ let default_mode_arg var (position : Mode_arg_position.t option) ~name =
            sprintf
              "%s is not generalized, so what its cells hold is fixed by its \
               definition (nonportable gc by default)"
-             name
+             (Canonical_name.to_string name)
          | Some (Covariant | Contravariant) ->
            sprintf
              "%s is not generalized, so its type's mode arguments are fixed by \
               its definition"
-             name)
+             (Canonical_name.to_string name))
     in
     (let%bind.Result () = fix Stage ~default:default.stage reason in
      fix Provenance ~default:default.provenance reason)

@@ -11,7 +11,7 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
     match Module_scope.param_of member.module_ with
     | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
     | None when Toplevel_binding.is_mut member ->
-      Some (Mutable member.ident.name)
+      Some (Mutable (Typed.Ident.canonical_exn member.ident))
     | None ->
       (match member.state with
        | In_progress { body = Some body; _ } ->
@@ -19,7 +19,7 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
            Init_check.run_toplevels body ~depth:0 ~f:(fun ident views ->
              if not (in_component ident)
              then (
-               match (Program_env.toplevel program ident.name).state with
+               match (Program_env.toplevel_of_ident program ident).state with
                | Done { runtime_only = Some (Param param as why); _ } ->
                  (match Module_scope.instance_of_param member.module_ param with
                   | None -> return (Some why)
@@ -131,7 +131,7 @@ let instance_for_use
         on_use
           (Quoted_use.instance
              added
-             ~toplevel:awaited.ident.name
+             ~toplevel:(Typed.Ident.canonical_exn awaited.ident)
              ~ty
              ~loc:use.loc
              ~via:use.via
@@ -158,7 +158,7 @@ let default_mode_args t ty ~name =
 (* Refines [awaiting]'s schemes by the finished toplevels it uses. *)
 let refine t (program : Program_env.t) (awaiting : Awaiting.t) =
   let awaited (use : Quoted_use.t) =
-    Program_env.toplevel program use.awaited.name
+    Program_env.toplevel_of_ident program use.awaited
   in
   let finished, remaining =
     List.partition_tf awaiting.uses ~f:(fun use -> is_finished (awaited use))
@@ -239,7 +239,9 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
         then (
           let ty =
             instance_for_use t program member use ~rank:0 ~on_use:(fun added ->
-              let awaited = Program_env.toplevel program added.awaited.name in
+              let awaited =
+                Program_env.toplevel_of_ident program added.awaited
+              in
               Toplevel_binding.add_pending_use awaited added)
           in
           ignore (relate_use t program use ~ty : Error_sink.Reported.t option);
@@ -324,9 +326,7 @@ let check_export_signature
         match Type.canonical_ty ret_ty with
         | TArrow _ -> report "exported functions cannot return a function"
         | _ ->
-          let c_int_ty ci =
-            Type.TCon (Prelude_path.canonical ("C." ^ C_int.name ci), [])
-          in
+          let c_int_ty ci = Type.TCon (C_int.type_name ci, []) in
           let c_arg_tys, c_ret_ty =
             match export_c_ints with
             | Some (arg_c_ints, res_c_int)
@@ -398,7 +398,7 @@ let finish_scc
   in
   let pend (use : Quoted_use.t) =
     Unify.lower_ty ~rank:0 use.ty;
-    let awaited = Program_env.toplevel program use.awaited.name in
+    let awaited = Program_env.toplevel_of_ident program use.awaited in
     Toplevel_binding.add_pending_use awaited use
   in
   let own, others = List.partition_tf (List.rev quoting) ~f:is_member in
@@ -406,7 +406,7 @@ let finish_scc
   List.iter own_instances ~f:pend;
   let recursive_uses_failed =
     List.fold own ~init:None ~f:(fun failed (use : Quoted_use.t) ->
-      let quoted = Program_env.toplevel program use.awaited.name in
+      let quoted = Program_env.toplevel_of_ident program use.awaited in
       match quoted.state with
       | In_progress { ty; _ } ->
         let use_failed = relate_use t program use ~ty in
@@ -478,7 +478,7 @@ let finish_scc
          ~locks:[])
       (init_mode member)
       ~loc:(Toplevel_binding.error_loc member)
-      ~why:(why member.ident.name)
+      ~why:(why (Typed.Ident.to_string member.ident))
   in
   if program.const_toplevels
   then
@@ -616,7 +616,7 @@ let finish_scc
                 members
                 tys
                 ~f:(fun (member : Toplevel_binding.t) ty ->
-                  member.ident.name, ty)
+                  Typed.Ident.canonical_exn member.ident, ty)
           ; locals =
               List.map reopened ~f:(fun (local : Local_uses.Generalized.t) ->
                 ( (Nonempty_list.hd local.templates).reporter.module_
@@ -625,7 +625,7 @@ let finish_scc
           }
         in
         List.iter others ~f:(fun use ->
-          await awaiting (Program_env.toplevel program use.awaited.name));
+          await awaiting (Program_env.toplevel_of_ident program use.awaited));
         Some awaiting)
     else (
       List.iter others ~f:pend;
@@ -636,7 +636,7 @@ let finish_scc
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
-      default_mode_args t ty ~name:member.ident.name));
+      default_mode_args t ty ~name:(Typed.Ident.canonical_exn member.ident)));
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with

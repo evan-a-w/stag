@@ -138,7 +138,7 @@ let rec match_pattern
     let desc =
       Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
     in
-    if not (String.equal desc.name name)
+    if not (Canonical_name.equal desc.name name)
     then Ok false
     else (
       let p_s = Runtime_objects.exn_payload_scalars blk in

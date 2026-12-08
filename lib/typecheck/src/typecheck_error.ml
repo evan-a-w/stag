@@ -28,7 +28,7 @@ module Kind = struct
   type t =
     | Unification_error of Unification_error.t
     | Not_in_scope of Syntax.Decl_path.t
-    | Duplicate_toplevel of string
+    | Duplicate_toplevel of Canonical_name.t
     | Duplicate_substitution of string
     | Unused_substitution of string
     | Variable_used_at_wrong_level of
@@ -45,7 +45,7 @@ module Kind = struct
         ; why : Not_embeddable_why.t
         }
     | Embedded_at_unknown_type of
-        { name : string
+        { name : Value_name.t
         ; ty : string
         }
     | Forgotten of string
@@ -57,11 +57,11 @@ module Kind = struct
     | Unbound_constructor of Syntax.Decl_path.t
     | Unbound_field of Syntax.Decl_path.t
     | No_such_constructor of
-        { type_name : string
+        { type_name : Canonical_name.t
         ; constructor : string
         }
     | No_such_field of
-        { type_name : string
+        { type_name : Canonical_name.t
         ; field : string
         }
     | Type_arity_mismatch of
@@ -73,10 +73,10 @@ module Kind = struct
         { type_name : Syntax.Decl_path.t
         ; param : Syntax.Type_decl.Param.t
         }
-    | Cyclic_type_alias of string
-    | Infinite_type_layout of string
-    | Non_regular_recursive_alias of string
-    | Duplicate_module of string
+    | Cyclic_type_alias of Canonical_name.t
+    | Infinite_type_layout of Canonical_name.t
+    | Non_regular_recursive_alias of Canonical_name.t
+    | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
@@ -120,11 +120,11 @@ module Kind = struct
         }
     | Signature_module_alias_mismatch of
         { name : string
-        ; expected : string
+        ; expected : Syntax.Decl_path.t
         }
     | Module_alias_cycle of string
     | Functor_as_module of string
-    | Functor_instantiated_infinitely of string
+    | Functor_instantiated_infinitely of Canonical_name.t
     | Functor_applications_too_deep of int
     | Functor_argument_cut of string
     | Struct_argument_named of
@@ -132,12 +132,12 @@ module Kind = struct
         ; functor_ : string
         }
     | Splice_differs_in_instance of
-        { instance : string
-        ; functor_ : string
+        { instance : Module_path.t
+        ; functor_ : Module_path.t
         }
     | Splice_incomparable_in_instance of
-        { instance : string
-        ; functor_ : string
+        { instance : Module_path.t
+        ; functor_ : Module_path.t
         }
     | Functor_application_in_value_path of string
     | Not_a_functor of string
@@ -171,24 +171,24 @@ module Kind = struct
         { name : Canonical_name.t
         ; views : Module_path.t list
         }
-    | Duplicate_type of string
+    | Duplicate_type of Canonical_name.t
     | Duplicate_type_parameter of
         { type_name : string
         ; param : string
         }
-    | Duplicate_constructor of string
-    | Duplicate_field of string
+    | Duplicate_constructor of Canonical_name.t
+    | Duplicate_field of Canonical_name.t
     | Repeated_field of string
     | Constructor_arity_mismatch of
-        { constructor : string
+        { constructor : Canonical_name.t
         ; expected : int
         ; got : int
         }
-    | Missing_field of string
+    | Missing_field of Canonical_name.t
     | Fields_of_different_types of
-        { field : string
-        ; expected_type : string
-        ; actual_type : string
+        { field : Canonical_name.t
+        ; expected_type : Canonical_name.t
+        ; actual_type : Canonical_name.t
         }
     | Empty_record
     | Misplaced_exception_pattern
@@ -213,11 +213,11 @@ module Kind = struct
     (** [exclave_ e] other than as the result of a function body. *)
     | Stack_not_on_allocation (** [stack_ e] where [e] allocates nothing. *)
     | Compile_time_use_of_mutable of
-        { toplevel : string
-        ; mutable_ : string
+        { toplevel : Canonical_name.t
+        ; mutable_ : Canonical_name.t
         }
     | Compile_time_use_of_param of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; param : Module_path.t
         ; direct : bool
         }
@@ -227,12 +227,12 @@ module Kind = struct
         ; var_level : Env.Level.t
         ; used_at : Env.Level.t
         }
-    | Toplevel_initialization_cycle of string list
+    | Toplevel_initialization_cycle of Canonical_name.t list
     | Used_before_defined of
         { name : string
         ; shadows : bool
         }
-    | Compile_time_use_of_toplevel_being_checked of string
+    | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t
@@ -292,14 +292,14 @@ module Kind = struct
         ; error : t
         }
     | Via_quote of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; quote : Loc.t
         ; error : t
         }
     | Type_splice_cycle
     | Nested_type_splice
     | Type_definition_cycle of
-        { name : string
+        { name : Canonical_name.t
         ; splice : Loc.t
         }
     | Declaration_splice_cycle of
@@ -704,7 +704,7 @@ let unification_message (error : Unification_error.t) ~show_type =
              The definition of %s is not known yet, as its splice is still \
              being run, so its arguments must be equal, but their modes \
              differ: %s"
-            name
+            (Canonical_name.to_string name)
             (mode_message error)
       in
       sprintf
@@ -761,17 +761,21 @@ let unification_message (error : Unification_error.t) ~show_type =
   message ^ Type.Printer.where printer
 ;;
 
-let rec kind_message (kind : Kind.t) ~show_type ~show_module =
+let rec kind_message (kind : Kind.t) ~show =
+  let show_type name = show ~kind:`Type (Canonical_name.path name) in
+  let show_module = show ~kind:`Module in
   let decl_path : Syntax.Decl_path.t -> string = function
     | (Path _ | Root _) as path -> Syntax.Decl_path.to_string path
-    | Resolved name -> show_type (Syntax.Decl_name.canonical_string name)
-    | Resolved_module path -> show_module (Module_path.to_string path)
+    | Resolved name -> show_type name.name
+    | Resolved_module path -> show_module path
   in
   match kind with
   | Unification_error error -> unification_message error ~show_type
   | Not_in_scope path -> sprintf "Unbound value %s" (decl_path path)
   | Duplicate_toplevel name ->
-    sprintf "The value %s is defined more than once in this module" name
+    sprintf
+      "The value %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Unused_substitution name ->
     sprintf
       "%s is substituted, but the spliced code has no free variable %s"
@@ -824,9 +828,9 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The code embeds %s, of type %s, whose type variables were not known \
        when the splice ran, so it was made at another type than it may be used \
        at. Annotate %s's type"
-      name
+      (Value_name.to_string name)
       ty
-      name
+      (Value_name.to_string name)
   | Duplicate_forget name -> sprintf "%s is forgotten twice" name
   | Forgotten name ->
     sprintf
@@ -868,18 +872,21 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       (Syntax.Type_decl.Param.name param)
       (decl_path type_name)
       expected
-  | Cyclic_type_alias name -> sprintf "The type abbreviation %s is cyclic" name
+  | Cyclic_type_alias name ->
+    sprintf "The type abbreviation %s is cyclic" (Canonical_name.to_string name)
   | Non_regular_recursive_alias name ->
     sprintf
       "The recursive type abbreviation %s is used with different arguments in \
        its definition"
-      name
+      (Canonical_name.to_string name)
   | Infinite_type_layout name ->
     sprintf
       "The type %s contains itself by value; break the cycle with ptr"
-      name
+      (Canonical_name.to_string name)
   | Duplicate_module name ->
-    sprintf "The module %s is defined more than once" name
+    sprintf
+      "The module %s is defined more than once"
+      (Canonical_name.to_string name)
   | Unbound_module_type path ->
     sprintf "Unbound module type %s" (decl_path path)
   | Invalid_constraint message -> message
@@ -963,7 +970,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The module %s does not match its declaration in the signature: it must \
        be an alias of %s"
       name
-      (show_module expected)
+      (decl_path expected)
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name
@@ -971,16 +978,16 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "This splice expands differently in the instance %s than in %s's body: a \
        functor's splices must give the same code for every argument"
-      (Canonical_name.string_hum instance)
-      (Canonical_name.string_hum functor_)
+      (Module_path.to_string_hum instance)
+      (Module_path.to_string_hum functor_)
   | Splice_incomparable_in_instance { instance; functor_ } ->
     sprintf
       "This splice's code can't be compared between %s's body and its instance \
        %s: it embeds a local value of compile-time code that the interpreter \
        can't compare, such as a function or a polymorphic value; a functor's \
        splices must give the same code for every argument"
-      (Canonical_name.string_hum functor_)
-      (Canonical_name.string_hum instance)
+      (Module_path.to_string_hum functor_)
+      (Module_path.to_string_hum instance)
   | Struct_argument_named { argument; functor_ } ->
     sprintf
       "%s is a [struct] argument written in an application: it can only be \
@@ -998,7 +1005,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "The value %s is in an instance of a functor that applies it to ever \
        larger arguments, so its code would need infinitely many instances"
-      name
+      (Canonical_name.to_string name)
   | Functor_application_in_value_path name ->
     sprintf
       "The functor %s can't be applied in a value's path: bind its instance, \
@@ -1018,7 +1025,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The argument for the parameter %s of %s does not match its signature: %s"
       param
       functor_
-      (kind_message error ~show_type ~show_module)
+      (kind_message error ~show)
   | Functor_signature_param_mismatch { name; param; impl_param; error } ->
     sprintf
       "The functor %s does not match its declaration in the signature: its \
@@ -1029,13 +1036,13 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       param
       param
       impl_param
-      (kind_message error ~show_type ~show_module)
+      (kind_message error ~show)
   | Functor_signature_result_mismatch { name; error } ->
     sprintf
       "The functor %s does not match its declaration in the signature: its \
        result does not match the signature's: %s"
       name
-      (kind_message error ~show_type ~show_module)
+      (kind_message error ~show)
   | Functor_signature_mismatch { name; reason } ->
     sprintf
       "The functor %s does not match its declaration in the signature: %s"
@@ -1048,23 +1055,27 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "The reference to %s, which a signature hides here, is ambiguous: the \
        views %s each expose it differently, and nothing says which it is seen \
        through"
-      (show_type (Canonical_name.to_string name))
-      (String.concat
-         ~sep:", "
-         (List.map views ~f:(fun v -> show_module (Module_path.to_string v))))
+      (show_type name)
+      (String.concat ~sep:", " (List.map views ~f:show_module))
   | Signature_immutable name ->
     sprintf
       "The variable %s is not mutable outside its module: its signature has \
        [val], not [val mut]"
       name
   | Duplicate_type name ->
-    sprintf "The type %s is defined more than once in this module" name
+    sprintf
+      "The type %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Duplicate_type_parameter { type_name; param } ->
     sprintf "The parameter %s occurs more than once in type %s" param type_name
   | Duplicate_constructor name ->
-    sprintf "The constructor %s is defined more than once in this module" name
+    sprintf
+      "The constructor %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Duplicate_field name ->
-    sprintf "The record field %s is defined more than once in this module" name
+    sprintf
+      "The record field %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Repeated_field name ->
     sprintf "The field %s is given more than once in this record" name
   | Constructor_arity_mismatch { constructor; expected; got } ->
@@ -1073,12 +1084,15 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       (show_type constructor)
       expected
       got
-  | Missing_field name -> sprintf "Some record fields are undefined: %s" name
+  | Missing_field name ->
+    sprintf
+      "Some record fields are undefined: %s"
+      (Canonical_name.to_string name)
   | Fields_of_different_types { field; expected_type; actual_type } ->
     sprintf
       "The record field %s belongs to the type %s but is mixed here with \
        fields of type %s"
-      field
+      (Canonical_name.to_string field)
       (show_type actual_type)
       (show_type expected_type)
   | Empty_record -> "A record must have at least one field"
@@ -1123,6 +1137,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       (level_name var_level)
       (level_name used_at)
   | Compile_time_use_of_param { toplevel; param; direct } ->
+    let toplevel = Canonical_name.to_string toplevel in
     let reason =
       "a functor's parameters' values are only known per application"
     in
@@ -1146,7 +1161,10 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
          | None -> "the parameter " ^ Module_path.to_string_hum param)
         reason
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
-    if String.equal toplevel mutable_
+    let same = Canonical_name.equal toplevel mutable_ in
+    let toplevel = Canonical_name.to_string toplevel in
+    let mutable_ = Canonical_name.to_string mutable_ in
+    if same
     then
       sprintf
         "The mutable toplevel %s is used at compile time: mutable toplevels \
@@ -1194,6 +1212,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
            name
        else "")
   | Toplevel_initialization_cycle cycle ->
+    let cycle = List.map cycle ~f:Canonical_name.to_string in
     sprintf
       "The value of %s may be needed to compute itself: %s"
       (List.hd_exn cycle)
@@ -1202,7 +1221,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "The toplevel %s is used at compile time before it is fully checked (it \
        is in the same recursive group as this splice)"
-      name
+      (Canonical_name.to_string name)
   | Expect_outside_expect_test ->
     "[%expect] is only allowed in the body of a let%expect_test where it runs \
      with the test: not in a quote's code nor in a toplevel splice"
@@ -1229,9 +1248,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       ty
       (Type.Printer.where printer)
   | In_syntax_splice { generated = _; error } ->
-    sprintf
-      "In the expression this splice gave: %s"
-      (kind_message error ~show_type ~show_module)
+    sprintf "In the expression this splice gave: %s" (kind_message error ~show)
   | Declaration_splice_failed error ->
     sprintf
       "This declaration splice failed at compile time: %s"
@@ -1373,14 +1390,12 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       "This type splice gave malformed syntax: %s"
       (Error.to_string_hum error)
   | In_type_splice { generated = _; error } ->
-    sprintf
-      "In the type this type splice gave: %s"
-      (kind_message error ~show_type ~show_module)
+    sprintf "In the type this type splice gave: %s" (kind_message error ~show)
   | Via_quote { toplevel; quote = _; error } ->
     sprintf
       "In this instance of %s, a use in its quote is wrong: %s"
-      toplevel
-      (kind_message error ~show_type ~show_module)
+      (Canonical_name.to_string toplevel)
+      (kind_message error ~show)
   | Type_splice_cycle ->
     "This type splice's expression depends on the splice itself (eg. it uses \
      the declaration the splice is in), so it can't be evaluated"
@@ -1391,7 +1406,7 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
     sprintf
       "The type %s is needed here while its definition is being computed by \
        the type splice at %s, whose expression uses this code"
-      name
+      (Canonical_name.to_string name)
       (Loc.to_string splice)
   | Malformed_declarations error ->
     sprintf
@@ -1423,25 +1438,24 @@ let rec kind_message (kind : Kind.t) ~show_type ~show_module =
       module_
       (Loc.to_string splice)
   | Generated_after_include { error; _ }
-  | Maybe_generated_by_running_include { error; _ } ->
-    kind_message error ~show_type ~show_module
+  | Maybe_generated_by_running_include { error; _ } -> kind_message error ~show
   | Hidden_by_signature { error; module_; erroneous } ->
     sprintf
       "%s (the signature of %s %s)"
-      (kind_message error ~show_type ~show_module)
-      (show_type (Module_path.to_string module_))
+      (kind_message error ~show)
+      (show ~kind:`Type module_)
       (if erroneous then "declares it erroneously" else "hides it")
   | Shadowed_prelude_module { error; module_; shadowed_by = _ } ->
     sprintf
       "%s (the prelude's module %s is shadowed by the program's %s)"
-      (kind_message error ~show_type ~show_module)
+      (kind_message error ~show)
       module_
       module_
   | In_generated_declaration { declaration; generated = _; error } ->
     sprintf
       "In the declaration `%s` generated by this splice: %s"
       declaration
-      (kind_message error ~show_type ~show_module)
+      (kind_message error ~show)
   | Already_reported _ | Alias_unresolvable _ -> "An error reported already"
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
@@ -1456,17 +1470,12 @@ let message { kind; loc = _; in_scope } =
         [%message
           "Typecheck_error.message: not within a module" (kind : Kind.t)]
   in
-  let show ~kind name =
-    Canonical_name.string_hum
-      name
+  kind_message kind ~show:(fun ~kind path ->
+    Module_path.to_string_hum
+      path
       ~shadowed:(In_scope.shadows in_scope)
       ~root_modules:in_scope.root_modules
-      ~kind
-  in
-  kind_message
-    kind
-    ~show_type:(show ~kind:`Type)
-    ~show_module:(show ~kind:`Module)
+      ~kind)
 ;;
 
 let lift ~loc result = Result.map_error result ~f:(unification_error ~loc)

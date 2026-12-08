@@ -119,7 +119,7 @@ and cell =
 val same_cell : cell -> cell -> bool
 
 (** As [Interpreter_intf.Value.same]. *)
-val same : t -> t -> same_name:(string -> string -> bool) -> bool
+val same : t -> t -> same_name:(Module_path.t -> Module_path.t -> bool) -> bool
 
 (** A pointer to a new cell holding [value]. *)
 val ptr : t -> t

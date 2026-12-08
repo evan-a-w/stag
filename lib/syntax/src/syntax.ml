@@ -132,7 +132,7 @@ module Decl_path = struct
     | Resolved_module of Module_path.t
   [@@deriving compare, equal, hash]
 
-  let resolved name = Resolved (Decl_name.canonical name)
+  let resolved name = Resolved (Decl_name.of_canonical name)
 
   (** A path naming the module of canonical path [path] from anywhere: its root
       path, if the program's and written, else [Resolved_module]. *)
@@ -142,10 +142,10 @@ module Decl_path = struct
     | Program, (Some [] | None) | Prelude, _ -> Resolved_module path
   ;;
 
-  (** A path naming the member of canonical name [string], for messages about
+  (** A path naming the member of canonical name [name], for messages about
       names that are not found: as written from the root (the prelude's from its
       root module), unless not written. *)
-  let of_canonical_name (name : Canonical_name.t) =
+  let of_canonical (name : Canonical_name.t) =
     match Path.written_segments name.module_ ~arg:of_module_path with
     | Some segments ->
       Path
@@ -157,7 +157,11 @@ module Decl_path = struct
     | None -> Resolved (Decl_name.of_canonical name)
   ;;
 
-  let of_canonical string = of_canonical_name (Canonical_name.of_string string)
+  (** As [of_canonical], for a local's name too. *)
+  let of_value_name : Value_name.t -> t = function
+    | Toplevel name -> of_canonical name
+    | Local name -> Path [ Name name ]
+  ;;
 
   (** The path from the root of member [name] of the program's module [path], if
       written. *)

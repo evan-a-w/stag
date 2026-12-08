@@ -117,7 +117,7 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Table.t
-  ; type_decls : Signature.Type_decl.t String.Table.t
+  ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
   ; closure_captures :
       (Typed.Expr.t * Typed.Ident.Hash_set.t) Typed.Ident.Table.t
   (** By the closure's first parameter, for the body it was found for: code
@@ -181,7 +181,7 @@ let create ~stamps () =
   in
   { toplevels = Typed.Ident.Table.create ()
   ; ident_info = Typed.Ident.Table.create ()
-  ; type_decls = String.Table.create ()
+  ; type_decls = Canonical_name.Table.create ()
   ; closure_captures = Typed.Ident.Table.create ()
   ; generic_lets = Typed.Ident.Table.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
@@ -287,7 +287,7 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
 ;;
 
 let fresh_like t (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.fresh t.stamps ident.name in
+  let fresh = Typed.Ident.refresh t.stamps ident in
   Hashtbl.set t.ident_info ~key:fresh ~data:info;
   fresh
 ;;
@@ -339,7 +339,7 @@ let raise_exn ~loc exn = exclave_
 ;;
 
 let prelude_exception name : Typed.Constructor_ref.t =
-  Typed.Constructor_ref.exception_ (Prelude_path.canonical name)
+  Typed.Constructor_ref.exception_ (Canonical_name.prelude [] name)
 ;;
 
 let prim_exception : Prim.Exception.t -> Value.t = function
@@ -397,7 +397,7 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
   | Construct (constructor, patterns), Construct (constructor', values) ->
     if constructor.index = constructor'.index
        && ((not (Typed.Constructor_ref.is_exception constructor))
-           || String.equal constructor.name constructor'.name)
+           || Canonical_name.equal constructor.name constructor'.name)
     then match_all env pattern patterns values
     else Eval_result.return false
   | Record fields, Record (_, values) ->
@@ -514,7 +514,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Some (Component scc) ->
     let%bindl.Local_result { global = () } = bind_functions t scc in
     force t ident
@@ -550,7 +550,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
                 ~loc
                 (sprintf
                    "Initialization of %s raised %s"
-                   ident.name
+                   (Typed.Ident.to_string ident)
                    (Runtime_error.Raised.to_string_for_message exn)))
          | Some
              { kind = Message _ | Reached_error | Exited _ | Abstract_type _
@@ -570,7 +570,7 @@ and ensure_toplevel_ready t ident ~loc : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Some (Failed { uncatchable; error = _ }) -> Eval_result.error uncatchable
   | Some (Component _ | Unevaluated _) ->
     (match force t ident with
@@ -598,7 +598,7 @@ and lookup_forcing t env ident ~loc : Value.t Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Null -> Eval_result.of_or_error (Env.lookup env ~fallback:t.env ~ident)
 
 (* Making closures reads nothing, so a component's functions are all bound at
@@ -851,7 +851,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
             (sprintf
                "%s is used before its value is defined (a value may not depend \
                 on itself)"
-               ident.name)
+               (Typed.Ident.to_string ident))
         | This slot ->
           slot.value <- This value;
           Eval_result.return Value.Unit
@@ -1321,8 +1321,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       let args = List.rev applied in
       let option_none =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
-            ; name = Prelude_type.Constructor.name None_
+          ( { Typed.Constructor_ref.type_name =
+                Prelude_type.canonical_name Option
+            ; name = Prelude_type.Constructor.canonical_name None_
             ; index = 0
             ; views = []
             }
@@ -1330,8 +1331,9 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       in
       let option_some v =
         Value.Construct
-          ( { Typed.Constructor_ref.type_name = Prelude_type.name Option
-            ; name = Prelude_type.Constructor.name Some_
+          ( { Typed.Constructor_ref.type_name =
+                Prelude_type.canonical_name Option
+            ; name = Prelude_type.Constructor.canonical_name Some_
             ; index = 1
             ; views = []
             }

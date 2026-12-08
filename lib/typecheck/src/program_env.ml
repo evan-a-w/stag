@@ -32,7 +32,7 @@ end
 
 type t =
   { type_env : Type_env.t
-  ; toplevels : Toplevel_binding.t Lazy.t String.Table.t
+  ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
   ; mutable ident_info : Typed.Ident_info.t Typed.Ident.Map.t
@@ -368,13 +368,13 @@ let isolated t ~f =
 
 let warnings t = errors_of t.warnings
 let fresh_ident t name = Typed.Ident.fresh t.stamps name
+let fresh_toplevel_ident t name = Typed.Ident.fresh_toplevel t.stamps name
 
 let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
    | Some _ as found -> found
    | None ->
-     if Option.exists (Canonical_name.of_string_opt name) ~f:(fun name ->
-          Imports.import t.imports name.module_)
+     if Imports.import t.imports name.Canonical_name.module_
      then Hashtbl.find t.toplevels name
      else None)
   |> Option.map ~f:force
@@ -383,8 +383,12 @@ let find_toplevel t name =
 let toplevel t name =
   match find_toplevel t name with
   | Some toplevel -> toplevel
-  | None -> raise_s [%message "Program_env.toplevel: not found" (name : string)]
+  | None ->
+    raise_s
+      [%message "Program_env.toplevel: not found" (name : Canonical_name.t)]
 ;;
+
+let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
 
 let add_info t ident ~ty ~level =
   let info = { Typed.Ident_info.ty; level } in
@@ -426,7 +430,9 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
         Option.map decl ~f:(fun decl ->
           Reflected_decl.seen_through decl name.views)
       in
-      let decl_type_name = Prelude_path.canonical "Stag.Type.Decl.t" in
+      let decl_type_name =
+        Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "t"
+      in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
       in
@@ -444,10 +450,8 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
           Decl_ref.root_path
             { ref_ with
               name =
-                Syntax.Decl_name.canonical
-                  (Module_scope.body_relative
-                     viewpoint
-                     (Syntax.Decl_name.canonical_string ref_.name))
+                Syntax.Decl_name.of_canonical
+                  (Module_scope.body_relative viewpoint ref_.name.name)
             })
     }
   in
@@ -494,7 +498,7 @@ let create
   let rec t =
     lazy
       { type_env = type_env t
-      ; toplevels = String.Table.create ()
+      ; toplevels = Canonical_name.Table.create ()
       ; stamps
       ; interpreter
       ; ident_info = Typed.Ident.Map.empty

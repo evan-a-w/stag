@@ -11,8 +11,6 @@ let canonical ?(own = []) name views =
   }
 ;;
 
-let name ?own name views = canonical ?own (Canonical_name.of_string name) views
-
 let decl_path views (path : Decl_path.t) : Decl_path.t =
   match path with
   | Resolved decl -> Resolved (canonical decl.name views ~own:decl.views)

@@ -1890,7 +1890,7 @@ let lower_persistent_global
                      (String.concat
                         ~sep:", "
                         (List.map (Map.keys persistent) ~f:(fun ident ->
-                           ident.Typed.Ident.name))))
+                           Typed.Ident.to_string ident))))
               | Some { expr; persistent = _; level = _; viewpoint } ->
                 let wrapped : Typed.Expr.t =
                   { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }

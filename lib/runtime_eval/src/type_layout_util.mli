@@ -9,7 +9,10 @@ val fresh_id : unit -> int
 
 val addr_to_nativeint : Memory.Addr.t -> Nativeint.t
 val addr_of_nativeint : Nativeint.t -> Memory.Addr.t
-val qualify_member : type_name:string -> string -> string
+
+(** The member [name] of the module declaring [type_name]. *)
+val qualify_member : type_name:Canonical_name.t -> string -> Canonical_name.t
+
 val expand_ty : Runtime_types.t -> Type.ty -> Type.ty
 
 (** Substitutes [decl.params] with [args]. Raises if [decl.params] and [args]

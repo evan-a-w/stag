@@ -3,16 +3,19 @@ open! Import
 (* type option = None | Some of 'a type abc = A | B of de | C of int * int
    (declared in module M) type de = D | E type empty = | type point =
    [{ x : int; y : bool; z : int }] (declared in module M) *)
+let top = Canonical_name.toplevel
+let in_m = Canonical_name.create (Module_path.of_names Program [ "M" ])
+
 let declarations =
-  [ "option", [ "None", 0; "Some", 1 ]
-  ; "M.abc", [ "M.A", 0; "M.B", 1; "M.C", 2 ]
-  ; "de", [ "D", 0; "E", 0 ]
-  ; "empty", []
+  [ top "option", [ top "None", 0; top "Some", 1 ]
+  ; in_m "abc", [ in_m "A", 0; in_m "B", 1; in_m "C", 2 ]
+  ; top "de", [ top "D", 0; top "E", 0 ]
+  ; top "empty", []
   ]
 ;;
 
 let variant_constructors type_name =
-  List.Assoc.find declarations type_name ~equal:String.equal
+  List.Assoc.find declarations type_name ~equal:Canonical_name.equal
   |> Option.map
        ~f:
          (List.mapi ~f:(fun index (name, arity) ->
@@ -37,8 +40,8 @@ let error = make (Error [])
 
 let construct type_name name args =
   let index =
-    List.Assoc.find_exn declarations type_name ~equal:String.equal
-    |> List.findi_exn ~f:(fun _ (name', _) -> String.equal name name')
+    List.Assoc.find_exn declarations type_name ~equal:Canonical_name.equal
+    |> List.findi_exn ~f:(fun _ (name', _) -> Canonical_name.equal name name')
     |> fst
   in
   make
@@ -46,20 +49,24 @@ let construct type_name name args =
     (Construct ({ type_name; name; index; views = [] }, args))
 ;;
 
-let none = construct "option" "None" []
-let some p = construct "option" "Some" [ p ]
-let a = construct "M.abc" "M.A" []
-let b p = construct "M.abc" "M.B" [ p ]
-let c p q = construct "M.abc" "M.C" [ p; q ]
-let d = construct "de" "D" []
-let e = construct "de" "E" []
+let none = construct (top "option") (top "None") []
+let some p = construct (top "option") (top "Some") [ p ]
+let a = construct (in_m "abc") (in_m "A") []
+let b p = construct (in_m "abc") (in_m "B") [ p ]
+let c p q = construct (in_m "abc") (in_m "C") [ p; q ]
+let d = construct (top "de") (top "D") []
+let e = construct (top "de") (top "E") []
 
 let exn name args =
-  make ~ty:Type.exn (Construct (Typed.Constructor_ref.exception_ name, args))
+  make
+    ~ty:Type.exn
+    (Construct (Typed.Constructor_ref.exception_ (top name), args))
 ;;
 
 let point =
-  { Typed.Record_type.name = "M.point"; fields = [| "M.x"; "M.y"; "M.z" |] }
+  { Typed.Record_type.name = in_m "point"
+  ; fields = [| in_m "x"; in_m "y"; in_m "z" |]
+  }
 ;;
 
 let record fields =
@@ -69,7 +76,7 @@ let record fields =
        (List.map fields ~f:(fun (name, p) ->
           let index, _ =
             Array.findi_exn point.fields ~f:(fun _ field ->
-              String.equal field ("M." ^ name))
+              String.equal field.name name)
           in
           { Typed.Field_ref.record = point; index }, p)))
 ;;
@@ -114,7 +121,7 @@ let check ?(scrutinee = Type.error) patterns =
     [%sexp
       (Exhaustiveness.check_match
          ~variant_constructors
-         ~name:Prelude_path.short_name
+         ~name:(fun (name : Canonical_name.t) -> name.name)
          ~scrutinee
          patterns
        : Exhaustiveness.Result.t)]
@@ -156,8 +163,8 @@ let%expect_test "nested counterexamples" =
 ;;
 
 let%expect_test "empty types" =
-  check ~scrutinee:(TCon ("empty", [])) [];
-  check ~scrutinee:(TCon ("M.abc", [])) [];
+  check ~scrutinee:(TCon (top "empty", [])) [];
+  check ~scrutinee:(TCon (in_m "abc", [])) [];
   check ~scrutinee:Type.int [];
   [%expect
     {|
@@ -398,7 +405,7 @@ let%expect_test "polymorphic variants" =
   in
   check [ tag shadowed_present_absent "A" (Some any) ];
   check [ tag shadowed_present_absent "A" (Some any); any ];
-  let nested = variant [ "A"; "B" ] ~args:[ "A", TCon ("de", []) ] in
+  let nested = variant [ "A"; "B" ] ~args:[ "A", TCon (top "de", []) ] in
   check [ some (tag nested "A" (Some d)); some (tag nested "B" None); none ];
   check [ some (tag open_ "A" None); none ];
   [%expect
@@ -424,9 +431,11 @@ let%expect_test "polymorphic variants" =
 
 let%expect_test "many constructors" =
   let n = 300 in
-  let declarations = [ "big", List.init n ~f:(fun i -> sprintf "K%d" i, 1) ] in
+  let declarations =
+    [ top "big", List.init n ~f:(fun i -> top (sprintf "K%d" i), 1) ]
+  in
   let variant_constructors type_name =
-    List.Assoc.find declarations type_name ~equal:String.equal
+    List.Assoc.find declarations type_name ~equal:Canonical_name.equal
     |> Option.map
          ~f:
            (List.mapi ~f:(fun index (name, arity) ->
@@ -436,7 +445,11 @@ let%expect_test "many constructors" =
   let k i p =
     make
       (Construct
-         ( { type_name = "big"; name = sprintf "K%d" i; index = i; views = [] }
+         ( { type_name = top "big"
+           ; name = top (sprintf "K%d" i)
+           ; index = i
+           ; views = []
+           }
          , [ p ] ))
   in
   let patterns =
@@ -447,7 +460,7 @@ let%expect_test "many constructors" =
     [%sexp
       (Exhaustiveness.check_match
          ~variant_constructors
-         ~name:Prelude_path.short_name
+         ~name:(fun (name : Canonical_name.t) -> name.name)
          ~scrutinee:Type.error
          patterns
        : Exhaustiveness.Result.t)];

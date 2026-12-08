@@ -5,8 +5,8 @@ let work = Work.create "typecheck.types"
 module Step = struct
   type t =
     | Index of int
-    | Field of string
-    | Arg of string * int
+    | Field of Canonical_name.t
+    | Arg of Canonical_name.t * int
     | Label of string
     | Tag of string
   [@@deriving sexp_of, equal, compare]

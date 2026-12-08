@@ -45,12 +45,14 @@ module Shape = struct
             let expr = default_visitor.expr v () child expr in
             match expr.txt with
             | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-              record_name (Module_path.to_string viewpoint);
+              record_name viewpoint;
               Queue.enqueue
                 sealed_tys
                 (Option.map
                    sealed_ty
-                   ~f:(Resolved_names.Ty_shape.of_ty ~record_name));
+                   ~f:
+                     (Resolved_names.Ty_shape.of_ty ~record_name:(fun name ->
+                        record_name (Canonical_name.path name))));
               { expr with
                 txt =
                   In_viewpoint
@@ -64,7 +66,7 @@ module Shape = struct
           (fun () _ (path : Syntax.Decl_path.t Located.t) ->
             match path.txt with
             | Resolved decl ->
-              record_name (Syntax.Decl_name.canonical_string decl);
+              record_name (Canonical_name.path decl.name);
               { path with txt = Resolved_module (Module_path.program []) }
             | Path _ | Root _ | Resolved_module _ -> path)
       }
@@ -93,13 +95,13 @@ module Instance_expansion = struct
     { instance : Module_path.t
     ; functor_ : Module_path.t
     ; loc : Loc.t
-    ; expansion : String.Set.t Shape.t
+    ; expansion : Module_path.Set.t Shape.t
         (* Each name as the body may have written it: in an instance, an
            argument is also its parameter. *)
-    ; body_names : string -> String.Set.t
+    ; body_paths : Module_path.t -> Module_path.Set.t
     }
 
-  let agrees { expansion; body_names; _ } ~(body : string Shape.t) =
+  let agrees { expansion; body_paths; _ } ~(body : Module_path.t Shape.t) =
     let pairwise xs ys ~f =
       match List.for_all2 xs ys ~f with
       | Ok agree -> agree
@@ -118,14 +120,12 @@ module Instance_expansion = struct
         Interpreter.Value.same
           body_value
           value
-          ~same_name:(fun body_name name -> Set.mem (body_names name) body_name)
+          ~same_name:(fun body_name name -> Set.mem (body_paths name) body_name)
       | None, _ | _, None -> false)
   ;;
 
   let check ({ instance; functor_; loc; expansion; _ } as t) ~(body : _ Shape.t)
     =
-    let instance = Module_path.to_string instance
-    and functor_ = Module_path.to_string functor_ in
     if not (Shape.comparable body && Shape.comparable expansion)
     then
       Some
@@ -143,7 +143,7 @@ end
 
 module Splice = struct
   type t =
-    | Body of string Shape.t
+    | Body of Module_path.t Shape.t
     | Body_failed of Error_sink.Reported.t
     | Instances of Instance_expansion.t list
   (* Expanded in instances only, so far. *)
@@ -220,8 +220,8 @@ let record t ~viewpoint ~loc ~code expansion =
         ; functor_
         ; loc
         ; expansion =
-            Shape.of_expansion expansion ~f:(Module_scope.body_names viewpoint)
-        ; body_names = Module_scope.body_names viewpoint
+            Shape.of_expansion expansion ~f:(Module_scope.body_paths viewpoint)
+        ; body_paths = Module_scope.body_paths viewpoint
         }
       in
       (match Hashtbl.find t key with

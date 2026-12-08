@@ -18,4 +18,4 @@ val join : t -> t -> t
 
 (** The variances of a nominal type's parameters, in order. [None] for a type
     not known, whose parameters are taken to be invariant. *)
-type of_con = string -> t list option
+type of_con = Canonical_name.t -> t list option

@@ -312,7 +312,7 @@ module Pattern = struct
         ; args : (Layout.Place.t * t) array
         }
     | Construct_exn of
-        { name : string
+        { name : Canonical_name.t
         ; payload_layout : Layout.t
         ; args : (Layout.Place.t * t) array
         }
@@ -510,7 +510,7 @@ module Expr = struct
         ; args : (Layout.Place.t * Slot.t * t) array
         }
     | Construct_exn of
-        { name : string
+        { name : Canonical_name.t
         ; payload_layout : Layout.t
         ; args : (Layout.Place.t * Slot.t * t) array
         ; arg_tys : Mono_type.Mono_ty.t array

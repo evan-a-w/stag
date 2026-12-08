@@ -1,6 +1,6 @@
 open! Import
 
-type parameters = string -> Int.Set.t option
+type parameters = Canonical_name.t -> Int.Set.t option
 
 let iter ~con ~var ~cycle roots =
   let visited = Int.Table.create () in

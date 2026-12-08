@@ -22,7 +22,8 @@ end
 
 module Type_pair = struct
   module T = struct
-    type t = string * string [@@deriving compare, hash, sexp_of]
+    type t = Canonical_name.t * Canonical_name.t
+    [@@deriving compare, hash, sexp_of]
   end
 
   include T
@@ -87,7 +88,7 @@ let equivalent
   in
   let is_abstract name =
     Module_scope.Type_visibility.equal
-      (Module_scope.type_visibility viewpoint (Canonical_name.of_string name))
+      (Module_scope.type_visibility viewpoint name)
       Abstract
   in
   let rec decide same (a : Type.ty) (b : Type.ty) =
@@ -97,7 +98,8 @@ let equivalent
     | TCon (name_a, args_a), TCon (name_b, args_b) ->
       Some
         (List.equal same args_a args_b
-         && (String.equal name_a name_b || declarations same name_a name_b))
+         && (Canonical_name.equal name_a name_b
+             || declarations same name_a name_b))
     | _ -> None
   and declarations same name_a name_b =
     Hash_set.mem assumed (name_a, name_b)
@@ -194,11 +196,7 @@ let check_exception
            standing for the target's types they abstract. *)
         List.iter seen ~f:(fun ((route : Route.t), constructor) ->
           let view_path = Module_scope.path route.module_ in
-          let stands_for name =
-            Canonical_name.within
-              (Canonical_name.of_string name)
-              ~module_:view_path
-          in
+          let stands_for name = Canonical_name.within name ~module_:view_path in
           if not
                (Route.owns route ~viewpoint
                 || List.equal

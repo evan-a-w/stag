@@ -101,7 +101,7 @@ module Prog_ctx = struct
     ; globals : Global.t Queue.t
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
-    ; exn_id_map : int String.Table.t
+    ; exn_id_map : int Canonical_name.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t option array
@@ -138,11 +138,10 @@ module Prog_ctx = struct
     eval_lower
     =
     let exn_names = Queue.create () in
-    let exn_id_map = String.Table.create () in
-    let register_builtin idx short_name =
-      Queue.enqueue exn_names short_name;
-      Hashtbl.set exn_id_map ~key:(Prelude_path.canonical short_name) ~data:idx;
-      Hashtbl.set exn_id_map ~key:short_name ~data:idx
+    let exn_id_map = Canonical_name.Table.create () in
+    let register_builtin idx name =
+      Queue.enqueue exn_names name;
+      Hashtbl.set exn_id_map ~key:(Canonical_name.prelude [] name) ~data:idx
     in
     if not freestanding
     then (
@@ -399,8 +398,7 @@ module Prog_ctx = struct
   let intern_exn t name =
     Hashtbl.find_or_add t.exn_id_map name ~default:(fun () ->
       let id = Queue.length t.exn_names in
-      let display = Option.value (Prelude_path.relative name) ~default:name in
-      Queue.enqueue t.exn_names display;
+      Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
       id)
   ;;
 

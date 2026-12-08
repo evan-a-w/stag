@@ -169,73 +169,81 @@ let name = function
 ;;
 
 let public_info =
-  let erasable name = true, name in
-  let internal name = false, name in
+  let erasable modules name = true, (modules, name) in
+  let internal modules name = false, (modules, name) in
   function
-  | Type_expr -> internal "Stag.Type.expr"
-  | Type_ref_name -> internal "Stag.Type_ref.name"
-  | Type_ref_path -> internal "Stag.Type_ref.path"
-  | Constructor_ref_name -> internal "Stag.Constructor_ref.name"
-  | Field_ref_name -> internal "Stag.Field_ref.name"
-  | Type_decl -> internal "Stag.Type.decl"
-  | Value_ref_name -> internal "Stag.Value_ref.name"
-  | Erase -> internal "Stag.Code.erase"
-  | Run -> internal "Stag.Code.run"
-  | Raise -> internal "raise"
-  | Exit -> internal "exit"
-  | Ptr_make -> erasable "Ptr.make"
-  | Box_make -> erasable "Box.make"
-  | Assume_global -> erasable "Unsafe.assume_global"
-  | Transmute -> erasable "Unsafe.transmute"
-  | Opaque_identity -> erasable "Sys.opaque_identity"
-  | Array_length -> erasable "Array.length"
-  | Array_get -> erasable "Array.get"
-  | Array_set -> erasable "Array.set"
-  | Array_make -> erasable "Array.make"
-  | Array_push -> erasable "Array.push"
-  | Array_pop -> erasable "Array.pop"
-  | Array_clear -> erasable "Array.clear"
-  | Array_copy -> erasable "Array.copy"
-  | Int_lsl -> erasable "Unsafe.Int.lsl"
-  | Int_lsr -> erasable "Unsafe.Int.lsr"
-  | Int_asr -> erasable "Unsafe.Int.asr"
-  | Int_udiv -> erasable "Unsafe.Int.udiv"
-  | Int_urem -> erasable "Unsafe.Int.urem"
-  | Int_sdiv -> erasable "Unsafe.Int.sdiv"
-  | Int_srem -> erasable "Unsafe.Int.srem"
-  | Raw_ptr_of_int -> erasable "Unsafe.Raw_ptr.of_int"
-  | Raw_ptr_to_int -> erasable "Unsafe.Raw_ptr.to_int"
-  | Raw_ptr_is_null -> erasable "Unsafe.Raw_ptr.is_null"
-  | Raw_ptr_equal -> erasable "Unsafe.Raw_ptr.equal"
-  | Raw_ptr_lt -> erasable "Unsafe.Raw_ptr.lt"
-  | Raw_ptr_le -> erasable "Unsafe.Raw_ptr.le"
-  | Raw_ptr_add -> erasable "Unsafe.Raw_ptr.add"
-  | Raw_ptr_sub -> erasable "Unsafe.Raw_ptr.sub"
-  | Offset_compose -> erasable "Offset.compose"
-  | Raw_ptr_load_u8 -> erasable "Unsafe.Raw_ptr.load_u8"
-  | Raw_ptr_store_u8 -> erasable "Unsafe.Raw_ptr.store_u8"
-  | Raw_ptr_load_u16 -> erasable "Unsafe.Raw_ptr.load_u16"
-  | Raw_ptr_store_u16 -> erasable "Unsafe.Raw_ptr.store_u16"
-  | Raw_ptr_load_u32 -> erasable "Unsafe.Raw_ptr.load_u32"
-  | Raw_ptr_store_u32 -> erasable "Unsafe.Raw_ptr.store_u32"
-  | Raw_ptr_load_i64 -> erasable "Unsafe.Raw_ptr.load_i64"
-  | Raw_ptr_store_i64 -> erasable "Unsafe.Raw_ptr.store_i64"
-  | Raw_ptr_load_ptr -> erasable "Unsafe.Raw_ptr.load_ptr"
-  | Raw_ptr_store_ptr -> erasable "Unsafe.Raw_ptr.store_ptr"
-  | Raw_ptr_memcpy -> erasable "Unsafe.Raw_ptr.memcpy"
-  | Raw_ptr_memzero -> erasable "Unsafe.Raw_ptr.memzero"
-  | Raw_ptr_static_buf -> erasable "Unsafe.Raw_ptr.static_buf"
+  | Type_expr -> internal [ "Stag"; "Type" ] "expr"
+  | Type_ref_name -> internal [ "Stag"; "Type_ref" ] "name"
+  | Type_ref_path -> internal [ "Stag"; "Type_ref" ] "path"
+  | Constructor_ref_name -> internal [ "Stag"; "Constructor_ref" ] "name"
+  | Field_ref_name -> internal [ "Stag"; "Field_ref" ] "name"
+  | Type_decl -> internal [ "Stag"; "Type" ] "decl"
+  | Value_ref_name -> internal [ "Stag"; "Value_ref" ] "name"
+  | Erase -> internal [ "Stag"; "Code" ] "erase"
+  | Run -> internal [ "Stag"; "Code" ] "run"
+  | Raise -> internal [] "raise"
+  | Exit -> internal [] "exit"
+  | Ptr_make -> erasable [ "Ptr" ] "make"
+  | Box_make -> erasable [ "Box" ] "make"
+  | Assume_global -> erasable [ "Unsafe" ] "assume_global"
+  | Transmute -> erasable [ "Unsafe" ] "transmute"
+  | Opaque_identity -> erasable [ "Sys" ] "opaque_identity"
+  | Array_length -> erasable [ "Array" ] "length"
+  | Array_get -> erasable [ "Array" ] "get"
+  | Array_set -> erasable [ "Array" ] "set"
+  | Array_make -> erasable [ "Array" ] "make"
+  | Array_push -> erasable [ "Array" ] "push"
+  | Array_pop -> erasable [ "Array" ] "pop"
+  | Array_clear -> erasable [ "Array" ] "clear"
+  | Array_copy -> erasable [ "Array" ] "copy"
+  | Int_lsl -> erasable [ "Unsafe"; "Int" ] "lsl"
+  | Int_lsr -> erasable [ "Unsafe"; "Int" ] "lsr"
+  | Int_asr -> erasable [ "Unsafe"; "Int" ] "asr"
+  | Int_udiv -> erasable [ "Unsafe"; "Int" ] "udiv"
+  | Int_urem -> erasable [ "Unsafe"; "Int" ] "urem"
+  | Int_sdiv -> erasable [ "Unsafe"; "Int" ] "sdiv"
+  | Int_srem -> erasable [ "Unsafe"; "Int" ] "srem"
+  | Raw_ptr_of_int -> erasable [ "Unsafe"; "Raw_ptr" ] "of_int"
+  | Raw_ptr_to_int -> erasable [ "Unsafe"; "Raw_ptr" ] "to_int"
+  | Raw_ptr_is_null -> erasable [ "Unsafe"; "Raw_ptr" ] "is_null"
+  | Raw_ptr_equal -> erasable [ "Unsafe"; "Raw_ptr" ] "equal"
+  | Raw_ptr_lt -> erasable [ "Unsafe"; "Raw_ptr" ] "lt"
+  | Raw_ptr_le -> erasable [ "Unsafe"; "Raw_ptr" ] "le"
+  | Raw_ptr_add -> erasable [ "Unsafe"; "Raw_ptr" ] "add"
+  | Raw_ptr_sub -> erasable [ "Unsafe"; "Raw_ptr" ] "sub"
+  | Offset_compose -> erasable [ "Offset" ] "compose"
+  | Raw_ptr_load_u8 -> erasable [ "Unsafe"; "Raw_ptr" ] "load_u8"
+  | Raw_ptr_store_u8 -> erasable [ "Unsafe"; "Raw_ptr" ] "store_u8"
+  | Raw_ptr_load_u16 -> erasable [ "Unsafe"; "Raw_ptr" ] "load_u16"
+  | Raw_ptr_store_u16 -> erasable [ "Unsafe"; "Raw_ptr" ] "store_u16"
+  | Raw_ptr_load_u32 -> erasable [ "Unsafe"; "Raw_ptr" ] "load_u32"
+  | Raw_ptr_store_u32 -> erasable [ "Unsafe"; "Raw_ptr" ] "store_u32"
+  | Raw_ptr_load_i64 -> erasable [ "Unsafe"; "Raw_ptr" ] "load_i64"
+  | Raw_ptr_store_i64 -> erasable [ "Unsafe"; "Raw_ptr" ] "store_i64"
+  | Raw_ptr_load_ptr -> erasable [ "Unsafe"; "Raw_ptr" ] "load_ptr"
+  | Raw_ptr_store_ptr -> erasable [ "Unsafe"; "Raw_ptr" ] "store_ptr"
+  | Raw_ptr_memcpy -> erasable [ "Unsafe"; "Raw_ptr" ] "memcpy"
+  | Raw_ptr_memzero -> erasable [ "Unsafe"; "Raw_ptr" ] "memzero"
+  | Raw_ptr_static_buf -> erasable [ "Unsafe"; "Raw_ptr" ] "static_buf"
 ;;
 
-let public_name t = snd (public_info t)
-
-let erasable_public_name t =
-  let erasable, name = public_info t in
-  Option.some_if erasable name
+let public_name t =
+  let modules, name = snd (public_info t) in
+  String.concat ~sep:"." (modules @ [ name ])
 ;;
 
-let prelude ?(args = []) name = Type.TCon (Prelude_path.canonical name, args)
-let prelude_type ?(args = []) ty = Type.TCon (Prelude_type.name ty, args)
+let erasable_name t =
+  let erasable, (modules, name) = public_info t in
+  Option.some_if erasable (Canonical_name.prelude modules name)
+;;
+
+let prelude ?(args = []) modules name =
+  Type.TCon (Canonical_name.prelude modules name, args)
+;;
+
+let prelude_type ?(args = []) ty =
+  Type.TCon (Prelude_type.canonical_name ty, args)
+;;
 
 let ty t ~var ~row ~mode =
   let name ref_ = Type.arrow (prelude_type ref_) Type.string in
@@ -243,21 +251,25 @@ let ty t ~var ~row ~mode =
   | Type_expr ->
     Type.arrow
       (prelude_type Stag_type ~args:[ ATy (var ()) ])
-      (prelude "Stag.Type_expr.t")
+      (prelude [ "Stag"; "Type_expr" ] "t")
   | Type_ref_name -> name Type_ref
   | Type_ref_path ->
-    Type.arrow (prelude_type Type_ref) (prelude "Stag.Type_ref.Path.t")
+    Type.arrow
+      (prelude_type Type_ref)
+      (prelude [ "Stag"; "Type_ref"; "Path" ] "t")
   | Constructor_ref_name -> name Constructor_ref
   | Field_ref_name -> name Field_ref
   | Type_decl ->
     Type.arrow
       (prelude_type Type_ref)
-      (prelude_type Option ~args:[ ATy (prelude "Stag.Type.Decl.t") ])
+      (prelude_type
+         Option
+         ~args:[ ATy (prelude [ "Stag"; "Type"; "Decl" ] "t") ])
   | Value_ref_name -> name Value_ref
   | Erase ->
     Type.arrow
       (TCode { inner = var (); context = row (); mode = Var (mode ()) })
-      (prelude "Stag.Expr.t")
+      (prelude [ "Stag"; "Expr" ] "t")
   | Run ->
     let inner = var () in
     let code = mode () in
@@ -320,7 +332,7 @@ let ty t ~var ~row ~mode =
     Type.arrow (Type.array elem) (Type.arrow elem Type.unit)
   | Array_pop ->
     let elem = var () in
-    Type.arrow (Type.array elem) (prelude "option" ~args:[ ATy elem ])
+    Type.arrow (Type.array elem) (prelude_type Option ~args:[ ATy elem ])
   | Array_clear ->
     let elem = var () in
     Type.arrow (Type.array elem) Type.unit

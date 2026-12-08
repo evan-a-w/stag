@@ -4,6 +4,6 @@ open! Import
     field, for tools to follow (eg. the language server's go to definition). *)
 
 type t =
-  { name : string (** Canonical. *)
+  { name : Canonical_name.t (** Canonical. *)
   ; declaration : Loc.t (** Of its declared name. *)
   }

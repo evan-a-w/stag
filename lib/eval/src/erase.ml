@@ -58,7 +58,9 @@ module Names = struct
 
   let create (expr : Typed.Expr.t) =
     let taken = String.Hash_set.create () in
-    let take (i : Typed.Ident.t) = Hash_set.add taken i.name in
+    let take (i : Typed.Ident.t) =
+      Hash_set.add taken (Typed.Ident.to_string i)
+    in
     let rec add (expr : Typed.Expr.t) =
       Typed.Expr.iter_own_refs expr ~f:(function
         | Free name -> Hash_set.add taken name
@@ -93,16 +95,17 @@ module Names = struct
       (* Each of [idents] is bound in a child of its binder
          ([Typed.Expr.Child.binds]), so has a scope. *)
       let scope = Hashtbl.find_exn t.scopes ident in
+      let ident_name = Typed.Ident.to_string ident in
       let captures =
-        Set.mem scope.free ident.name
-        || Map.find t.named ident.name
+        Set.mem scope.free ident_name
+        || Map.find t.named ident_name
            |> Option.value_map ~default:false ~f:(fun others ->
              Set.exists others ~f:(fun other ->
                (not (Typed.Ident.equal other ident))
                && Set.mem scope.idents other
                && not (List.mem idents other ~equal:Typed.Ident.equal)))
       in
-      let name = if captures then fresh t ident.name else ident.name in
+      let name = if captures then fresh t ident_name else ident_name in
       let named =
         match Map.find t.names ident with
         | None -> t.named
@@ -132,12 +135,12 @@ module Names = struct
         (sprintf
            "the code embeds %s, a local from outside it, which nothing names \
             where the code is spliced"
-           ident.name)
+           (Typed.Ident.to_string ident))
   ;;
 end
 
 let resolved ?(views = []) name : Syntax.Decl_path.t =
-  Resolved (Seen_through.name name views)
+  Resolved (Seen_through.canonical name views)
 ;;
 
 let ty_annot ty : Syntax.Annot.t = { ty; mode = None }
@@ -198,12 +201,13 @@ let expr_or_error
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Ok (resolved ident.name)
-    | Free name -> Ok (Syntax.Decl_path.of_canonical name)
+      Ok (resolved (Typed.Ident.canonical_exn ident))
+    | Free name ->
+      Ok (Syntax.Decl_path.of_value_name (Value_name.of_label name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic intrinsic ->
-      (match Intrinsic.erasable_public_name intrinsic with
-       | Some name -> Ok (resolved (Prelude_path.canonical name))
+      (match Intrinsic.erasable_name intrinsic with
+       | Some name -> Ok (resolved name)
        | None ->
          Or_error.error_s
            [%message
@@ -317,8 +321,9 @@ let expr_or_error
           let sub ~key = function
             | `Local name ->
               Some (Syntax.Decl_path.Path (Syntax.Path.name name))
-            | `Toplevel _ when Context_label.is_toplevel key -> None
-            | `Toplevel (ident : Typed.Ident.t) -> Some (resolved ident.name)
+            | `Toplevel _ when Value_name.is_toplevel key -> None
+            | `Toplevel (ident : Typed.Ident.t) ->
+              Some (resolved (Typed.Ident.canonical_exn ident))
           in
           if not renamed
           then Ok None

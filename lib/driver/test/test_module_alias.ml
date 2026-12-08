@@ -218,7 +218,7 @@ module X : sig module N = M end = struct
 end
 |};
   [%expect
-    {| ((Signature_module_alias_mismatch (name N) (expected M)) @ t.stag:4:15-27) |}];
+    {| ((Signature_module_alias_mismatch (name N) (expected <M>)) @ t.stag:4:15-27) |}];
   check
     {|
 module M = struct type t = int end
@@ -227,7 +227,7 @@ module X : sig module N = M end = struct
 end
 |};
   [%expect
-    {| ((Signature_module_alias_mismatch (name N) (expected M)) @ t.stag:3:15-27) |}];
+    {| ((Signature_module_alias_mismatch (name N) (expected <M>)) @ t.stag:3:15-27) |}];
   check
     {|
 module M = struct type t = int end

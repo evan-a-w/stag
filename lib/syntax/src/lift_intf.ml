@@ -4,8 +4,8 @@ open! Import
 module type Builder = sig
   type t
 
-  (** A constructor of the prelude, by its path in it, eg. ["Stag.Lit.Int"]. *)
-  val con : string -> t list -> t
+  (** A constructor of the prelude, by its canonical name. *)
+  val con : Canonical_name.t -> t list -> t
 
   val int : int64 -> t
   val bool : bool -> t

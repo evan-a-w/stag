@@ -52,3 +52,4 @@ module Run_code = Stag_eval.Run_code
 module Captures = Stag_eval.Captures
 module Budget = Stag_eval.Budget
 module Code_instantiate = Stag_eval.Code_instantiate
+module Value_name = Stag_types.Value_name

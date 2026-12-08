@@ -61,7 +61,7 @@ end
 let owner_key ({ toplevel; lets } : Allocation.Owner.t) =
   Sexp.to_string
     [%sexp
-      (toplevel.name : string)
+      (toplevel.name : Value_name.t)
       , (List.map lets ~f:(fun let_ -> let_.id) : Allocation.Id.t list)]
 ;;
 
@@ -154,7 +154,7 @@ open Value
 type t =
   { sites : Allocation.t Allocation.Id.Table.t
   ; sides : (string, Allocation.Side.t list) Hashtbl.t
-  ; toplevels : (string, Typed.Toplevel.t) Hashtbl.t
+  ; toplevels : Typed.Toplevel.t Value_name.Table.t
   ; values : (string, Value.t) Hashtbl.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
@@ -562,7 +562,7 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
   let (top : Typed.Toplevel.t) =
     match Hashtbl.find t.toplevels ident.name with
     | Some top -> top
-    | None -> unsupported "toplevel %s" ident.name
+    | None -> unsupported "toplevel %s" (Typed.Ident.to_string ident)
   in
   let owner = toplevel_owner top in
   let instance =
@@ -582,13 +582,13 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
   match top.kind with
   | Function args ->
     (match
-       memo ident.name ~f:(fun () ->
+       memo (Typed.Ident.to_string ident) ~f:(fun () ->
          t.next_id <- t.next_id + 1;
          let params, body = merged (Nonempty_list.to_list args) top.body in
          Obj
            { id = t.next_id
            ; region = Region.heap
-           ; site = "toplevel " ^ ident.name
+           ; site = "toplevel " ^ Typed.Ident.to_string ident
            ; payload =
                Closure
                  { params
@@ -611,12 +611,13 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
     memo
       (sprintf
          !"%s %{Sexp}"
-         ident.name
+         (Typed.Ident.to_string ident)
          [%sexp (List.map own ~f:snd : Allocation.Side.t list)])
       ~f:(fun () ->
         (* An initializer's region ends when it does. *)
         let region =
-          Region.create (sprintf "the initializer of %s" ident.name)
+          Region.create
+            (sprintf "the initializer of %s" (Typed.Ident.to_string ident))
         in
         let ctx =
           { region
@@ -657,7 +658,7 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
   | _, Some ({ kind = Box | Pointer; _ } as site) -> Allocator site
   | (Bound (Local ident) | Persistent (Local ident)), _ ->
     (match Map.find env ident with
-     | None -> unsupported "unbound %s" ident.name
+     | None -> unsupported "unbound %s" (Typed.Ident.to_string ident)
      | Some binding ->
        Option.iter ctx.running ~f:(fun (obj, captures) ->
          match Map.find captures ident with
@@ -671,7 +672,7 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
                (sprintf
                   "%s is used before its value is defined (a value may not \
                    depend on itself), at %s"
-                  ident.name
+                  (Typed.Ident.to_string ident)
                   (Loc.to_string expr.loc)))
         | Value (Obj ({ payload = Cell cell; _ } as obj)) ->
           live obj ~what:"a read";
@@ -763,8 +764,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_none =
       Construct
-        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-          ; name = Prelude_path.canonical "None"
+        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
+          ; name = Canonical_name.prelude [] "None"
           ; index = 0
           ; views = []
           }
@@ -772,8 +773,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_some v =
       Construct
-        ( { Typed.Constructor_ref.type_name = Prelude_path.canonical "option"
-          ; name = Prelude_path.canonical "Some"
+        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
+          ; name = Canonical_name.prelude [] "Some"
           ; index = 1
           ; views = []
           }
@@ -1083,7 +1084,9 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
       match expr.made.owns with
       | Some id ->
         { ctx.owner with
-          lets = ctx.owner.lets @ [ { id; name = ident.name; loc = expr.loc } ]
+          lets =
+            ctx.owner.lets
+            @ [ { id; name = Typed.Ident.to_string ident; loc = expr.loc } ]
         }
       | None -> unsupported "a generalized let owning no sites"
     in
@@ -1331,7 +1334,7 @@ and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
     live obj ~what:"a match";
     matches env pattern value
   | Construct (constructor, patterns), Construct (constructor', values) ->
-    if String.equal constructor.name constructor'.name
+    if Canonical_name.equal constructor.name constructor'.name
     then all env patterns values
     else None
   | Record fields, Record values ->
@@ -1382,7 +1385,7 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
     let t =
       { sites = Allocation.Id.Table.create ()
       ; sides = String.Table.create ()
-      ; toplevels = String.Table.create ()
+      ; toplevels = Value_name.Table.create ()
       ; values = String.Table.create ()
       ; ident_info = program.ident_info
       ; assumed_global = Int.Hash_set.create ()
@@ -1404,7 +1407,9 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
     List.iter program.sccs ~f:(fun scc ->
       List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
         Hashtbl.set t.toplevels ~key:top.ident.name ~data:top));
-    (match Hashtbl.find t.toplevels entry with
+    (match
+       Hashtbl.find t.toplevels (Toplevel (Canonical_name.toplevel entry))
+     with
      | None -> Outcome.Unsupported ("no toplevel " ^ entry)
      | Some top ->
        (try
