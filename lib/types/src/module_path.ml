@@ -120,9 +120,9 @@ let of_string_opt string =
         (String.lfindi string ~pos ~f:(fun _ c -> not (Char.is_digit c)))
         ~default:length
     in
-    if stop = pos
-    then fail ()
-    else Int.of_string (String.sub string ~pos ~len:(stop - pos)), stop
+    match Int.of_string_opt (String.sub string ~pos ~len:(stop - pos)) with
+    | Some i -> i, stop
+    | None -> fail ()
   and segment pos =
     let base_name, pos = name pos in
     let base, pos =
