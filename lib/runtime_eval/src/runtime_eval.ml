@@ -344,14 +344,6 @@ let global_info t ~ident =
   else None
 ;;
 
-let rec has_quote (expr : Typed.Expr.t) =
-  match expr.desc with
-  | Quote _ -> true
-  | _ ->
-    Typed.Expr.fold_children expr ~init:false ~f:(fun found _ child ->
-      found || has_quote child)
-;;
-
 let[@inline] slot_s frame_s (slot : Slot.t) =
   Addr.add frame_s slot.scalar_offset
 ;;
@@ -2647,11 +2639,7 @@ and run_code
         let%map unit =
           Lower.compile_expr t.lower ~level:run_level ~bindings expr
         in
-        (* Code built while it runs instantiates the binders of its quotes. *)
-        ( unit
-        , if has_quote expr
-          then Code_instantiate.Binders.Keep
-          else Code_instantiate.Binders.Remove ))
+        unit, Code_instantiate.Binders.after_run expr)
   in
   let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame
@@ -3023,7 +3011,7 @@ let stamps t = t.stamps
 
 let add_embedded t ~name ~ty =
   let ident = Typed.Ident.fresh t.stamps name in
-  let info = { Typed.Ident_info.ty; level = 0 } in
+  let info = { Typed.Ident_info.ty; level = 0; mode = None } in
   add_ident_info t ~ident ~info;
   ident
 ;;

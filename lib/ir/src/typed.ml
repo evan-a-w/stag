@@ -857,6 +857,7 @@ module Ident_info = struct
   type t =
     { ty : Hum.Ty.t
     ; level : int
+    ; mode : Mode.Var.t option [@sexp.option]
     }
   [@@deriving sexp_of]
 end

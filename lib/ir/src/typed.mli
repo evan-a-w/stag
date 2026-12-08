@@ -562,6 +562,9 @@ module Ident_info : sig
   type t =
     { ty : Type.ty
     ; level : int
+    ; mode : Mode.Var.t option
+    (** What it is bound at, if bound by a local binder: as its type's mode
+        variables, generic where it is generalised. *)
     }
   [@@deriving sexp_of]
 end

@@ -123,6 +123,8 @@ type t =
   (** By the closure's first parameter, for the body it was found for: code
       values of one quote share its binders, but each embeds its own locals. *)
   ; generic_lets : generic_let Typed.Ident.Table.t
+  ; toplevel_bodies : Typed.Expr.t Typed.Ident.Table.t
+  ; observes : Observes_modes.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
   (** The [let]s whose instances make some allocation differently. *)
   ; mutable env : Value.t Env.t
@@ -184,6 +186,8 @@ let create ~stamps () =
   ; type_decls = Canonical_name.Table.create ()
   ; closure_captures = Typed.Ident.Table.create ()
   ; generic_lets = Typed.Ident.Table.create ()
+  ; toplevel_bodies = Typed.Ident.Table.create ()
+  ; observes = Observes_modes.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
   ; env = Env.create ()
   ; stamps
@@ -231,7 +235,9 @@ let rec index_generic_lets t (expr : Typed.Expr.t) =
 ;;
 
 let add_scc t (scc : Typed.Scc.t) ~allocations =
-  List.iter scc.members ~f:(fun { body; _ } -> index_generic_lets t body);
+  List.iter scc.members ~f:(fun { ident; body; _ } ->
+    Hashtbl.set t.toplevel_bodies ~key:ident ~data:body;
+    index_generic_lets t body);
   List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
     Option.iter allocation.follows ~f:(fun { owner; _ } ->
       Option.iter (List.last owner.lets) ~f:(fun let_ ->
@@ -295,21 +301,28 @@ let fresh_like t (ident : Typed.Ident.t) ~info =
 (* [ident], a local in [env] the quote being built embeds, as [Captures] sees
    it: a polymorphic local reaches the locals its definition refers to. *)
 let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
-  let ty =
-    Type_subst.apply
-      type_subst
-      ~fresh_id:t.fresh_type_id
-      (Hashtbl.find_exn t.ident_info ident).ty
+  let info = Hashtbl.find_exn t.ident_info ident in
+  let modes = Type_subst.modes type_subst in
+  let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
+  let modes_of ~polymorphic =
+    { Captures.Modes.binding = Mode_instance.binding modes info.mode
+    ; fixed = Mode_instance.fixed modes ty ~polymorphic
+    }
   in
   match Hashtbl.find t.generic_lets ident with
   | Some { args; body; owns }
     when Captures.is_polymorphic
            ty
+           ~instance:
+             { fixes = (fun _ -> false)
+             ; locality_bounds = Mode_instance.bounds modes
+             }
            ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
          && not (Set.mem visiting ident) ->
     let visiting = Set.add visiting ident in
     Polymorphic
       { ty
+      ; modes = modes_of ~polymorphic:true
       ; reaches =
           Captures.free_locals
             ~bound:(Typed.Ident.Set.of_list (ident :: args))
@@ -318,7 +331,22 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
           |> List.map ~f:(fun reached ->
             reached, capture_entry t ~env ~type_subst ~visiting reached)
       }
-  | Some _ | None -> Plain ty
+  | Some _ | None -> Plain { ty; modes = modes_of ~polymorphic:false }
+;;
+
+(* As [Observes_modes.observes], of a function [ident] whose body is [body]. *)
+let observes_modes t ident ~body =
+  Observes_modes.observes
+    t.observes
+    ident
+    ~body
+    ~context:()
+    ~definition:(fun ident () ->
+      match Hashtbl.find t.toplevel_bodies ident with
+      | Some body -> Some (body, ())
+      | None ->
+        Hashtbl.find t.generic_lets ident
+        |> Option.map ~f:(fun ({ body; _ } : generic_let) -> body, ()))
 ;;
 
 let instantiate_ctx t : Code_instantiate.Ctx.t =
@@ -803,6 +831,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
                   ~fresh_id:t.fresh_type_id
                   ~parent:fn.type_subst
                   ~caller:type_subst
+                  ~observed:(observes_modes t ident ~body:fn.body)
                   ~scheme:info.ty
                   ~instance:expr.ty
               in
@@ -1170,14 +1199,16 @@ and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
       (Value.Function { args; body; env; level; type_subst; viewpoint })
   | Error error -> Eval_result.error error
 
-(* Checks [code] as [Stag.Code.run] runs it: a copy with fresh binders, checked
-   at [run_ty] where it runs, then dropped, as each run checks it anew. [code]
-   itself runs, with its generic variables instantiated as in [run_ty]. A
-   [run_ty] that is still a scheme is not checked against: the copy would keep
-   its variables after the check. *)
-and check_run t (code : Value.code) ~run_ty : unit Or_error.t =
+(* Checks [code] as [Stag.Code.run] runs it: a copy with fresh binders, a level
+   below the code's, checked at [run_ty] where it runs: what runs, at its level,
+   as each run checks it anew. A [run_ty] that is still a scheme is not checked
+   against: the copy would keep its variables after the check. Without a
+   checker, [code] itself runs. *)
+and check_run t (code : Value.code) ~run_ty
+  : (Typed.Expr.t * int) option Or_error.t
+  =
   match t.check_code with
-  | None -> Ok ()
+  | None -> Ok None
   | Some check_code ->
     let captures = Value.captures code.persistent in
     let ty =
@@ -1191,13 +1222,14 @@ and check_run t (code : Value.code) ~run_ty : unit Or_error.t =
       ~compile_time:(Phase.is_compile_time t.phase)
       ~remove_ident_info:(Hashtbl.remove t.ident_info)
       ~f:(fun copy ~run_level ->
-        let%map (_ : Typed.Expr.t) =
+        let%map checked =
           check_code
             { Run_code.expr = Typed copy; captures }
             ~ty
             ~level:run_level
         in
-        (), Code_instantiate.Binders.Remove)
+        (* The copy runs after this returns, reading its binders' info. *)
+        Some (checked, run_level), Code_instantiate.Binders.Keep)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand (ty : Type.ty) =
@@ -1238,7 +1270,8 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
        let run_ty = code_inner_ty t ~type_subst arg_ty in
        (match check_run t code ~run_ty with
         | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
-        | Ok () ->
+        | Ok checked ->
+          let expr, level = Option.value checked ~default:(expr, level) in
           index_generic_lets t expr;
           let env = Env.create () in
           Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
@@ -1252,6 +1285,7 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
                 ~fresh_id:t.fresh_type_id
                 ~parent:code.type_subst
                 ~caller:Type_subst.empty
+                ~observed:true
                 ~scheme:expr.ty
                 ~instance
           in
@@ -1602,7 +1636,8 @@ and build_step
            in
            let capture_ty : Type.ty =
              match entry with
-             | Plain ty | Polymorphic { ty; reaches = _ } -> ty
+             | Plain { ty; modes = _ }
+             | Polymorphic { ty; modes = _; reaches = _ } -> ty
            in
            let renamed =
              fresh_like

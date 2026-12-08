@@ -407,6 +407,15 @@ end
 val map_ty : Mapper.t -> ty -> ty
 val map_row : Mapper.t -> row -> row
 
+(** [ty] with each mode variable [fix] gives a point of fixed to it, where it is
+    an arrow's or a code type's side, a mode argument (on the axes it relates)
+    or a context entry's modes, copied as [map_ty] copies, its variables kept. *)
+val fix_modes
+  :  ty
+  -> fix:(Mode.Var.t -> Mode.Const.t option)
+  -> id:(unit -> Id.t)
+  -> ty
+
 (** [ty] with each type constructor [name] for which [rename name] is
     [Some name'] replaced by [con name' args] (its arguments renamed), copied as
     [map_ty] copies, its variables kept. *)

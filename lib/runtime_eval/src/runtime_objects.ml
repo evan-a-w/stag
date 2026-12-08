@@ -345,6 +345,7 @@ module Persistent_entry = struct
     | Value of
         { snap : Value_snapshot.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Poly_fn of
         { ident : Typed.Ident.t
@@ -353,6 +354,7 @@ module Persistent_entry = struct
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -360,6 +362,7 @@ module Persistent_entry = struct
     | Poly_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -375,11 +378,21 @@ module Persistent_entry = struct
   ;;
 
   let rec entry ~fresh_id : t -> Captures.Entry.t = function
-    | Value { snap = _; capture_ty } -> Plain capture_ty
-    | Poly_fn { scheme; captures; parent_subst; _ }
-    | Poly_value { scheme; captures; parent_subst; _ } ->
+    | Value { snap = _; capture_ty; capture_modes } ->
+      Plain { ty = capture_ty; modes = capture_modes }
+    | Poly_fn { scheme; mode; captures; parent_subst; _ }
+    | Poly_value { scheme; mode; captures; parent_subst; _ } ->
+      let ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme in
       Polymorphic
-        { ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+        { ty
+        ; modes =
+            { binding = mode
+            ; fixed =
+                Mode_instance.fixed
+                  (Mono_type.Subst.modes parent_subst)
+                  ty
+                  ~polymorphic:true
+            }
         ; reaches =
             List.map captures ~f:(fun (ident, captured) ->
               ident, entry ~fresh_id captured)

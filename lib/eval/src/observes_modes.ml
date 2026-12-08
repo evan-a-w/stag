@@ -1,0 +1,54 @@
+open! Import
+
+type t = bool Typed.Ident.Table.t
+
+let create () = Typed.Ident.Table.create ()
+
+(* Whether [body] builds code or runs it itself, and what it refers to. *)
+let builds_code_and_refs (body : Typed.Expr.t) =
+  let builds = ref false in
+  let refs = Queue.create () in
+  let rec scan (e : Typed.Expr.t) =
+    (match e.desc with
+     | Var (Intrinsic Run, _) -> builds := true
+     | _ -> ());
+    Typed.Expr.iter_own_refs e ~f:(function
+      | Binder (Toplevel ident | Local ident) -> Queue.enqueue refs ident
+      | Free _ -> ());
+    Typed.Expr.iter_children e ~f:(fun child sub ->
+      if child.depth > 0 then builds := true;
+      scan sub)
+  in
+  scan body;
+  !builds, Queue.to_list refs
+;;
+
+let observes t ident ~body ~context ~definition =
+  match Hashtbl.find t ident with
+  | Some observes -> observes
+  | None ->
+    let visited = Typed.Ident.Hash_set.create () in
+    let rec reaches body ~context =
+      let builds, refs = builds_code_and_refs body in
+      builds
+      || List.exists refs ~f:(fun ident ->
+        match Hashtbl.find t ident with
+        | Some observes -> observes
+        | None ->
+          (not (Hash_set.mem visited ident))
+          &&
+          (Hash_set.add visited ident;
+           match definition ident context with
+           | Some (body, context) -> reaches body ~context
+           | None -> false))
+    in
+    Hash_set.add visited ident;
+    let observes = reaches body ~context in
+    (* Unless found, all that [ident] reaches was searched, in vain. *)
+    if observes
+    then Hashtbl.set t ~key:ident ~data:true
+    else
+      Hash_set.iter visited ~f:(fun ident ->
+        Hashtbl.set t ~key:ident ~data:false);
+    observes
+;;

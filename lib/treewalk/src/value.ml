@@ -173,6 +173,14 @@ let rec same a b ~same_name =
     Resolved_names.same_sealed_expr a b ~same_name
   | Ptr a, Ptr b -> same_cell a.cell b.cell && Field_path.equal a.path b.path
   | Array a, Array b -> phys_equal a b
+  | Function a', Function b' ->
+    (* An instance of one function: the same function where it is the same
+       instance. *)
+    phys_equal a b
+    || (phys_equal a'.body b'.body
+        && phys_equal a'.env b'.env
+        && List.equal Typed.Ident.equal a'.args b'.args
+        && Type_subst.same a'.type_subst b'.type_subst)
   | (Function _ | Code _ | Prim _ | External _ | Intrinsic _), _ ->
     phys_equal a b
   | ( ( Int _

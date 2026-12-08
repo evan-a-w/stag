@@ -212,7 +212,7 @@ let splice_code
               ( fresh_like
                   ctx
                   (Typed.Ident.create ~name ~stamp:0)
-                  ~info:{ Typed.Ident_info.ty = sub.ty; level }
+                  ~info:{ Typed.Ident_info.ty = sub.ty; level; mode = None }
               , sub ) ))
     in
     let entries =
@@ -278,6 +278,16 @@ module Binders = struct
   type t =
     | Keep
     | Remove
+
+  let rec has_quote (expr : Typed.Expr.t) =
+    match expr.desc with
+    | Quote _ -> true
+    | _ ->
+      Typed.Expr.fold_children expr ~init:false ~f:(fun found _ child ->
+        found || has_quote child)
+  ;;
+
+  let after_run checked = if has_quote checked then Keep else Remove
 end
 
 let with_run_copy

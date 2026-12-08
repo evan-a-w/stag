@@ -1053,7 +1053,7 @@ with it.
 |---|---|
 | Capture collection | `Captures.of_entries` (stage 1) from Treewalk `build_step`'s entries; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
 | Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
-| Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
+| Capture modes | `Captures.Modes` per capture (binding mode and the points of its type's mode variables, resolved at the instance by `Mode_instance`); `check_run_code` checks with modes on |
 | Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
 | Splicing (`instantiate`, `splice_code`) | `Stag_eval.Code_instantiate` for both interpreters (stage 1); `stag_quote.c`, and the toplevel splice's entry map in `typecheck.ml` |
 | Running | every engine checks the code where it runs (stage 1); Treewalk then runs the unchecked tree, Runtime_eval and the JIT the checked one |
@@ -1114,37 +1114,55 @@ with it.
      its instance (one walk, alias expansion given by the engine) pins each
      of the scheme's mode variables to a point on each axis: the instance
      side's, read through the parent instance; for a side the parent leaves
-     open, its upper bound, or its lower bound at a boundary whose values
-     escape to the heap (Runtime_eval's existing rule for locality, now the
-     rule for every axis and both engines). `bounds` reads a node's bounds
-     assuming the pins. Runtime_eval's `Mono_type.Subst` and Treewalk's
-     `Type_subst` each carry one, so both engines resolve modes by one rule,
-     and `Captures.is_polymorphic` gets the same instance from both.
+     open, its least solution (its lower bound), but on locality its upper
+     bound unless at a boundary whose values escape to the heap
+     (Runtime_eval's existing rule: code is laid out for the most local a
+     value may be). `bounds` reads a node's bounds assuming the pins.
+     Runtime_eval's `Mono_type.Subst` and Treewalk's `Type_subst` each carry
+     one, so both engines resolve modes by one rule, and
+     `Captures.is_polymorphic` gets the same instance from both (Treewalk
+     makes no copies, so its instances always observe every axis).
    - Resolution of a mode variable at an instance, per axis: its point if
      its bounds (assuming the pins) meet; otherwise, for a generic variable
      (one of a polymorphic capture's own scheme), left as it is, to be
      instantiated where the code uses it; otherwise its lower bound, the
      least solution of the constraints (`Mode.Var.default_to_lower`'s
      default), which every checked use satisfies.
-   - The specialisation key (`Mono_key`) gains the resolution of every mode
-     position of the instantiated scheme (`Mode_instance.Atoms`: per arrow
-     side, code type, context entry and mode argument, a point per axis or a
-     generic variable numbered by first occurrence), next to `mode_pins`,
-     now on all axes. A capture's type and mode are functions of these (the
-     copy's types, the pins, and variables shared by all copies), so equal
-     keys mean equal capture tables: the key is exact for captures. It is
-     not restricted to copies that build quotes or run code: an exact
-     restriction (the copy, or anything it statically specialises, has a
-     quote or a `Stag.Code.run`) is possible, but the copy counts below show
-     no need for it.
-   - The capture table carries each capture's binding mode (the mode its
-     binder was checked at, recorded by the checker in `Ident_info.mode`),
-     resolved at the instance, and the resolution of the mode variables of
-     its type. `check_run_code` checks with modes on, binding each capture
-     at its mode with its type's variables fixed as resolved (fresh fixed
-     variables: the program's own are never constrained by a run), in place
-     of `Binding.embedded` with modes off. Native code carries the same
-     resolution with each capture type it emits for the JIT.
+   - The specialisation key (`Mono_key`) gains `Mode_instance.Atoms`: the
+     resolution of every mode position (arrow side, code type, context
+     entry, mode argument; a point per axis, or a generic variable numbered
+     by first occurrence) of the types and rows the copy substitutes for its
+     scheme's type and row variables, next to `mode_pins` (the points of the
+     scheme's own mode variables), now on all axes. A capture's type and
+     modes are functions of these (the copy's types, the pins, and variables
+     shared by all copies), so equal keys mean equal capture tables: the key
+     is exact for captures.
+   - Only copies that observe modes fix more than locality and key on the
+     atoms: those whose body, or anything it statically specialises (the
+     locals and toplevels it refers to, transitively, and the captures of
+     persistent polymorphic entries), has a quote or a `Stag.Code.run`
+     (`Lower.observes_modes`, memoised per definition). This is exact, not a
+     heuristic: a copy's modes are read only by its layout (locality, keyed
+     in every copy as before) and by the captures of the quotes it builds and
+     the run checks it makes, directly or through the copies it specialises,
+     which take their instance from it. A copy reached only dynamically (a
+     closure called through a value) was specialised where it was referred
+     to, which is in an observing copy if it builds code. Without the
+     restriction, copies grew 45% on the test corpus (4491 to 6498); with it,
+     0.6% (4520), all in files that build code.
+   - The capture table carries each capture's `Captures.Modes`: the mode its
+     binder was checked at (recorded by the checker in `Ident_info.mode`,
+     set where `Scope.entry` makes a local's entry), resolved at the
+     instance, and the points of its type's mode variables, by id
+     (`Mode_instance.fixed`: for a plain capture every variable, at its
+     point or least solution; for a polymorphic one only those the instance
+     fixes, the others instantiated where the code uses it).
+     `check_run_code` checks with modes on, binding each capture at exactly
+     its binding mode, its type with those points fixed (`Type.fix_modes`,
+     a copy: the program's own variables are never constrained by a run),
+     in place of `Binding.embedded` with modes off. Native code carries the
+     same modes with each capture type it emits for the JIT. The type as the
+     program has it stays the capture's `ty`, so errors print it as written.
    - Run code's allocations are still all on the heap: the run check's
      modes make it agree with the quote's check per instance; they are not
      yet used to place run code's allocations.

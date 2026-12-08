@@ -157,6 +157,7 @@ module Persistent_entry : sig
     | Value of
         { snap : Value_snapshot.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Poly_fn of
         { ident : Typed.Ident.t
@@ -165,6 +166,7 @@ module Persistent_entry : sig
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -172,6 +174,7 @@ module Persistent_entry : sig
     | Poly_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int

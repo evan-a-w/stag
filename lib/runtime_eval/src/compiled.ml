@@ -179,11 +179,13 @@ module Quote_capture = struct
         ; is_cell : bool
         ; ty : Mono_type.Mono_ty.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Fn of
         { fn_id : Fn_id.t
         ; ty : Mono_type.Mono_ty.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Generic_fn of
         { params : Typed.Ident.t list
@@ -191,12 +193,14 @@ module Quote_capture = struct
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
         }
     | Generic_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
         }
@@ -205,6 +209,7 @@ module Quote_capture = struct
         { persistent_ident : Typed.Ident.t
         ; global : Global_id.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
   [@@deriving sexp_of]
 
@@ -217,11 +222,13 @@ module Quote_capture = struct
           ; is_cell : bool
           ; ty : Mono_type.Mono_ty.t
           ; capture_ty : Mono_type.Mono_ty.t
+          ; capture_modes : Captures.Modes.t
           }
       | Fn of
           { fn_id : Fn_id.t
           ; ty : Mono_type.Mono_ty.t
           ; capture_ty : Mono_type.Mono_ty.t
+          ; capture_modes : Captures.Modes.t
           }
       | Generic_fn of
           { params : Typed.Ident.t list
@@ -229,12 +236,14 @@ module Quote_capture = struct
           ; partials : Typed.Allocation.Id.t list
           ; made : Typed.Allocation.Id.t option
           ; scheme : Mono_type.Mono_ty.t
+          ; mode : Mode.Const.t
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
           }
       | Generic_value of
           { body : Typed.Expr.t
           ; scheme : Mono_type.Mono_ty.t
+          ; mode : Mode.Const.t
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
           }
@@ -243,6 +252,7 @@ module Quote_capture = struct
           { persistent_ident : Typed.Ident.t
           ; global : Global_id.t
           ; capture_ty : Mono_type.Mono_ty.t
+          ; capture_modes : Captures.Modes.t
           }
     [@@deriving sexp_of]
   end

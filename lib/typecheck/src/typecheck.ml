@@ -4251,41 +4251,35 @@ let check_run_code
   let unfinished = Stack.length program.unfinished in
   let checked, errors =
     Program_env.isolated program ~f:(fun () ->
-      Fresh.ignoring_modes t (fun () ->
-        let scope =
-          toplevel_scope
-            ~check_modes:false
-            t
-            program
-            module_
-            ~level
-            ~in_expect_test:false
-        in
-        let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-        let loc = Run_code.Expr.loc expr in
-        checking_code t scope (fun () ->
-          match captured_at_unknown_type captures ~loc with
-          | Some error ->
-            ignore (Scope.report scope error : Error_sink.Reported.t);
-            { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
-          | None ->
-            let expr : Source.Expr.t =
-              match expr with
-              | Typed expr -> Generated expr
-              | Decoded expr -> Decoded expr
-            in
-            with_bindings
-              scope
-              (List.map
-                 (Captures.bindings captures)
-                 ~f:(fun ((ident : Typed.Ident.t), ty) ->
-                   ( ident
-                   , ty
-                   , Mode_rules.Binding.embedded
-                       (Scope.modes scope)
-                       ~name:(Typed.Ident.to_string ident)
-                       ~loc:Loc.none )))
-              ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
+      let scope =
+        toplevel_scope t program module_ ~level ~in_expect_test:false
+      in
+      let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+      let loc = Run_code.Expr.loc expr in
+      checking_code t scope (fun () ->
+        match captured_at_unknown_type captures ~loc with
+        | Some error ->
+          ignore (Scope.report scope error : Error_sink.Reported.t);
+          { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
+        | None ->
+          let expr : Source.Expr.t =
+            match expr with
+            | Typed expr -> Generated expr
+            | Decoded expr -> Decoded expr
+          in
+          with_bindings
+            scope
+            (List.map
+               (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+               ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
+                 ( ident
+                 , ty
+                 , Mode_rules.Binding.exact
+                     (Scope.modes scope)
+                     mode
+                     ~name:(Typed.Ident.to_string ident)
+                     ~loc:Loc.none )))
+            ~f:(fun () -> check_expr t scope ~at ~expr ~ty)))
   in
   while Stack.length program.unfinished > unfinished do
     Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

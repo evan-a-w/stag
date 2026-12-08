@@ -4,11 +4,18 @@ type t =
   { ty_map : Type.ty Int.Map.t
   ; row_map : Type.row Int.Map.t
   ; pres_map : Type.presence Int.Map.t
+  ; modes : Mode_instance.t
   }
 
 let empty =
-  { ty_map = Int.Map.empty; row_map = Int.Map.empty; pres_map = Int.Map.empty }
+  { ty_map = Int.Map.empty
+  ; row_map = Int.Map.empty
+  ; pres_map = Int.Map.empty
+  ; modes = Mode_instance.empty
+  }
 ;;
+
+let modes t = t.modes
 
 let is_empty t =
   Map.is_empty t.ty_map && Map.is_empty t.row_map && Map.is_empty t.pres_map
@@ -101,13 +108,14 @@ let expand_alias_once aliases ~fresh_id name args =
       { ty_map = !ty_bindings
       ; row_map = !row_bindings
       ; pres_map = Int.Map.empty
+      ; modes = Mode_instance.empty
       }
     in
     Some (apply subst ~fresh_id body)
   | Some _ | None -> None
 ;;
 
-let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
+let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance =
   let inst = apply caller ~fresh_id instance in
   let ty_map = ref parent.ty_map in
   let row_map = ref parent.row_map in
@@ -211,9 +219,40 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
     walk_scheme String.Set.empty s_row
   in
   match_ty scheme inst;
-  if phys_equal !ty_map parent.ty_map
-     && phys_equal !row_map parent.row_map
-     && phys_equal !pres_map parent.pres_map
-  then parent
-  else { ty_map = !ty_map; row_map = !row_map; pres_map = !pres_map }
+  if not observed
+  then
+    if phys_equal !ty_map parent.ty_map
+       && phys_equal !row_map parent.row_map
+       && phys_equal !pres_map parent.pres_map
+    then parent
+    else
+      { ty_map = !ty_map
+      ; row_map = !row_map
+      ; pres_map = !pres_map
+      ; modes = Mode_instance.empty
+      }
+  else
+    { ty_map = !ty_map
+    ; row_map = !row_map
+    ; pres_map = !pres_map
+    ; modes =
+        Mode_instance.match_
+          ~expand:(expand_alias_once aliases ~fresh_id)
+          ~parent:parent.modes
+          ~caller:caller.modes
+          ~nested:true
+          ~observed:true
+          ~scheme
+          ~instance:inst
+    }
+;;
+
+let same a b =
+  phys_equal a b
+  || (phys_equal a.ty_map b.ty_map
+      && phys_equal a.row_map b.row_map
+      && phys_equal a.pres_map b.pres_map
+      && Mode_instance.Key.equal
+           (Mode_instance.key a.modes)
+           (Mode_instance.key b.modes))
 ;;

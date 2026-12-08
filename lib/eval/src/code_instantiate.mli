@@ -55,6 +55,10 @@ module Binders : sig
   type t =
     | Keep
     | Remove
+
+  (** Of a copy that has run, as [checked]: kept if it builds code, whose quotes
+      instantiate its binders. *)
+  val after_run : Typed.Expr.t -> t
 end
 
 (** [f] of a copy of [code], built at [level] at [viewpoint], as [Stag.Code.run]

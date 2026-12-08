@@ -80,7 +80,7 @@ let eval_quote
     : Runtime_objects.Persistent_entry.t Or_error.t
     =
     match cap.kind with
-    | Value { src; is_cell; ty; capture_ty } ->
+    | Value { src; is_cell; ty; capture_ty; capture_modes } ->
       let snap =
         match src, is_cell with
         | Self_closure, false ->
@@ -125,8 +125,10 @@ let eval_quote
             ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
       in
       root_ptrs snap.ptrs;
-      Ok (Runtime_objects.Persistent_entry.Value { snap; capture_ty })
-    | Fn { fn_id; ty; capture_ty } ->
+      Ok
+        (Runtime_objects.Persistent_entry.Value
+           { snap; capture_ty; capture_modes })
+    | Fn { fn_id; ty; capture_ty; capture_modes } ->
       let block =
         Runtime_state.alloc_closure_block
           state
@@ -144,9 +146,11 @@ let eval_quote
                ; ptrs = [| block |]
                }
            ; capture_ty
+           ; capture_modes
            })
     | Generic_fn
-        { params; body; partials; made; scheme; captures; parent_subst } ->
+        { params; body; partials; made; scheme; mode; captures; parent_subst }
+      ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -161,11 +165,12 @@ let eval_quote
         ; partials
         ; made
         ; scheme
+        ; mode
         ; captures
         ; parent_subst
         ; level
         }
-    | Generic_value { body; scheme; captures; parent_subst } ->
+    | Generic_value { body; scheme; mode; captures; parent_subst } ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -174,7 +179,7 @@ let eval_quote
         >>| List.rev
       in
       Runtime_objects.Persistent_entry.Poly_value
-        { body; scheme; captures; parent_subst; level }
+        { body; scheme; mode; captures; parent_subst; level }
     | Persistent persistent_ident | Persistent_value { persistent_ident; _ } ->
       (match find_persistent persistent_ident with
        | Some entry -> Ok entry
@@ -217,7 +222,7 @@ let eval_quote
           let orig_info = find_ident_info ident in
           let info =
             match entry with
-            | Value { snap = _; capture_ty } ->
+            | Value { snap = _; capture_ty; capture_modes = _ } ->
               { orig_info with ty = capture_ty }
             | Poly_fn { scheme; parent_subst; _ }
             | Poly_value { scheme; parent_subst; _ } ->

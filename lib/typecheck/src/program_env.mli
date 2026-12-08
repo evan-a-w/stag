@@ -178,6 +178,9 @@ val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 (** Generated code's binders keep their idents, but get their info anew. *)
 val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
 
+(** Records the mode [ident], bound by a local binder, binds at. *)
+val set_mode : t -> Typed.Ident.t -> Mode.Var.t -> unit
+
 (** Values a toplevel splice's code embedded in its code. *)
 val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option
 

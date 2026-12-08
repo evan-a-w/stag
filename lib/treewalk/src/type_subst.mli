@@ -6,6 +6,14 @@ type t
 
 val empty : t
 val is_empty : t -> bool
+
+(** What the instance fixes of its scheme's modes. *)
+val modes : t -> Mode_instance.t
+
+(** Whether [a] and [b] instantiate alike: the same type maps, fixing the same
+    modes. *)
+val same : t -> t -> bool
+
 val apply : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
 val expand_alias_once
@@ -15,11 +23,15 @@ val expand_alias_once
   -> Type.arg list
   -> Type.ty option
 
+(** [scheme] matched against [instance], as [caller] has it, nested in [parent].
+    Unless [observed] (the instance builds or runs code: [Observes_modes]), its
+    modes are not read, so not fixed. *)
 val match_scheme
   :  aliases:Signature.Type_decl.t Canonical_name.Table.t
   -> fresh_id:(unit -> int)
   -> parent:t
   -> caller:t
+  -> observed:bool
   -> scheme:Type.ty
   -> instance:Type.ty
   -> t

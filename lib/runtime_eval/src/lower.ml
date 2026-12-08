@@ -9,7 +9,8 @@ module Mono_key = struct
       ; key : Mono_type.Key.t
       ; weak_key : Mono_type.Key.t option
       ; local_sides : Mono_type.Local_sides.t
-      ; mode_pins : Mono_type.Mode_pins.t
+      ; mode_pins : Mode_instance.Key.t
+      ; mode_atoms : Mode_instance.Atoms.t
       }
     [@@deriving compare, equal, hash, sexp_of]
   end
@@ -120,6 +121,7 @@ type t =
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
   ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
+  ; observes : Observes_modes.t
   ; fn_memo : (Compiled.Fn_id.t * int) Mono_key.Table.t
   ; global_memo : Compiled.Global_id.t Mono_key.Table.t
   ; fns : Compiled.Fn.t Compiled.Fn_id.Table.t
@@ -145,6 +147,7 @@ let create () =
   ; persistent = Typed.Ident.Table.create ()
   ; fn_memo = Mono_key.Table.create ()
   ; global_memo = Mono_key.Table.create ()
+  ; observes = Observes_modes.create ()
   ; fns = Compiled.Fn_id.Table.create ()
   ; globals = Compiled.Global_id.Table.create ()
   ; layout_cache = Mono_type.Key.Table.create ()
@@ -1151,6 +1154,30 @@ let is_generalized scheme =
   |> Result.is_error
 ;;
 
+(* Whether the definition [ident], of [body] (with the compile-time [captures]
+   it refers to), builds code or runs it, itself or through the toplevels and
+   compile-time polymorphic locals it refers to, transitively: whether anything
+   of its instances reads their modes on other axes than locality. *)
+let observes_modes t ident ~body ~captures =
+  Observes_modes.observes
+    t.observes
+    ident
+    ~body
+    ~context:captures
+    ~definition:(fun ident captures ->
+      match Hashtbl.find t.toplevels ident with
+      | Some (top : Typed.Toplevel.t) -> Some (top.body, [])
+      | None ->
+        (match
+           List.Assoc.find captures ident ~equal:Typed.Ident.equal
+           |> Option.first_some (Hashtbl.find t.persistent ident)
+         with
+         | Some
+             ( Runtime_objects.Persistent_entry.Poly_fn { body; captures; _ }
+             | Poly_value { body; captures; _ } ) -> Some (body, captures)
+         | Some (Value _) | None -> None))
+;;
+
 let rec specialize_toplevel_fn
   t
   ~parent_subst
@@ -1158,6 +1185,7 @@ let rec specialize_toplevel_fn
   ~instance_ty
   =
   let owner = toplevel_owner top in
+  let observed = observes_modes t top.ident ~body:top.body ~captures:[] in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -1168,6 +1196,8 @@ let rec specialize_toplevel_fn
         ~inherit_pins:false
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
+        ~caller:parent_subst
+        ~observed
         ~parent:parent_subst
         ~scheme:top.scheme
         ~instance
@@ -1175,6 +1205,7 @@ let rec specialize_toplevel_fn
       Mono_type.Subst.least_instance
         ~owner
         ~owner_sides:(owner_sides t)
+        ~observed
         ~scheme:top.scheme
   in
   let key =
@@ -1185,6 +1216,7 @@ let rec specialize_toplevel_fn
   in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
     { Mono_key.scope_id = 0
     ; ident = top.ident
@@ -1192,6 +1224,7 @@ let rec specialize_toplevel_fn
     ; weak_key
     ; local_sides
     ; mode_pins
+    ; mode_atoms
     }
   in
   match Hashtbl.find t.fn_memo mono_key with
@@ -1245,6 +1278,7 @@ and specialize_toplevel_global
     | Function _ -> false
   in
   let instance_ty = if is_canonical_single then None else instance_ty in
+  let observed = observes_modes t top.ident ~body:top.body ~captures:[] in
   let child_subst =
     match instance_ty with
     | Some instance ->
@@ -1255,6 +1289,8 @@ and specialize_toplevel_global
         ~inherit_pins:false
         ~owner:(Some owner)
         ~owner_sides:(owner_sides t)
+        ~caller:parent_subst
+        ~observed
         ~parent:parent_subst
         ~scheme:top.scheme
         ~instance
@@ -1262,6 +1298,7 @@ and specialize_toplevel_global
       Mono_type.Subst.least_instance
         ~owner
         ~owner_sides:(owner_sides t)
+        ~observed
         ~scheme:top.scheme
   in
   let key =
@@ -1272,6 +1309,7 @@ and specialize_toplevel_global
   in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
     { Mono_key.scope_id = 0
     ; ident = top.ident
@@ -1279,6 +1317,7 @@ and specialize_toplevel_global
     ; weak_key
     ; local_sides
     ; mode_pins
+    ; mode_atoms
     }
   in
   match Hashtbl.find t.global_memo mono_key with
@@ -1424,6 +1463,8 @@ and specialize_generic_fn
       ~inherit_pins:true
       ~owner
       ~owner_sides:(owner_sides t)
+      ~caller:ctx.subst
+      ~observed:(Mono_type.Subst.observed ctx.subst)
       ~parent:ctx.subst
       ~scheme
       ~instance:instance_ty
@@ -1437,8 +1478,16 @@ and specialize_generic_fn
   in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id; ident; key; weak_key; local_sides; mode_pins }
+    { Mono_key.scope_id
+    ; ident
+    ; key
+    ; weak_key
+    ; local_sides
+    ; mode_pins
+    ; mode_atoms
+    }
   in
   let cap_idents =
     collect_capture_idents ~env ~params ~self:(Some ident) body
@@ -1608,7 +1657,8 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
     ; key
     ; weak_key = None
     ; local_sides = Mono_type.Local_sides.empty
-    ; mode_pins = Mono_type.Mode_pins.empty
+    ; mode_pins = Mode_instance.Key.empty
+    ; mode_atoms = Mode_instance.Atoms.empty
     }
   in
   let gid =
@@ -1635,13 +1685,13 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
    polymorphic one is only named. *)
 and persistent_capture t ~subst ~persistent_ident =
   match Hashtbl.find t.persistent persistent_ident with
-  | Some (Value { snap; capture_ty }) ->
+  | Some (Value { snap; capture_ty; capture_modes }) ->
     let%map global =
       persistent_value_global t ~subst ~persistent_ident ~ty:snap.ty
     in
     Some
       (Compiled.Quote_capture.Kind.Persistent_value
-         { persistent_ident; global; capture_ty })
+         { persistent_ident; global; capture_ty; capture_modes })
   | Some (Poly_fn _ | Poly_value _) -> Ok (Some (Persistent persistent_ident))
   | None ->
     Or_error.error_s
@@ -1676,6 +1726,8 @@ and specialize_persistent_poly_fn
       ~inherit_pins:true
       ~owner:None
       ~owner_sides:(owner_sides t)
+      ~caller:ctx.subst
+      ~observed:(observes_modes t memo_ident ~body ~captures)
       ~parent:parent_subst
       ~scheme
       ~instance:exact_instance
@@ -1689,6 +1741,7 @@ and specialize_persistent_poly_fn
   in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
     { Mono_key.scope_id
     ; ident = memo_ident
@@ -1696,6 +1749,7 @@ and specialize_persistent_poly_fn
     ; weak_key
     ; local_sides
     ; mode_pins
+    ; mode_atoms
     }
   in
   let placement = placement_of_made t child_subst made in
@@ -1773,6 +1827,8 @@ and specialize_persistent_poly_value
       ~inherit_pins:true
       ~owner:None
       ~owner_sides:(owner_sides t)
+      ~caller:ctx.subst
+      ~observed:(observes_modes t memo_ident ~body ~captures)
       ~parent:parent_subst
       ~scheme
       ~instance:exact_instance
@@ -1786,6 +1842,7 @@ and specialize_persistent_poly_value
   in
   let local_sides = Mono_type.Subst.local_sides child_subst in
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
+  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
     { Mono_key.scope_id
     ; ident = memo_ident
@@ -1793,6 +1850,7 @@ and specialize_persistent_poly_value
     ; weak_key
     ; local_sides
     ; mode_pins
+    ; mode_atoms
     }
   in
   match Hashtbl.find t.global_memo mono_key with
@@ -2276,6 +2334,8 @@ and lower_var
              ~inherit_pins:true
              ~owner:gv.owner
              ~owner_sides:(owner_sides t)
+             ~caller:ctx.subst
+             ~observed:(Mono_type.Subst.observed ctx.subst)
              ~parent:ctx.subst
              ~scheme:gv.scheme
              ~instance:expr.ty
@@ -2854,6 +2914,11 @@ and lower_match_cases
   >>| List.rev
   >>| Array.of_list
 
+and binding_mode t subst ident =
+  Mono_type.Subst.binding_mode
+    subst
+    (Option.bind (Hashtbl.find t.ident_info ident) ~f:(fun info -> info.mode))
+
 and capture_quote_ident
   t
   ~(env : Binding.t Typed.Ident.Map.t)
@@ -2866,10 +2931,17 @@ and capture_quote_ident
   then Ok None
   else (
     let capture_ty_of fallback_ty =
-      match Hashtbl.find t.ident_info ident with
-      | Some info ->
-        Mono_type.Subst.instantiate subst ~fresh_id:(fresh_id t) info.ty
-      | None -> fallback_ty
+      let ty, mode =
+        match Hashtbl.find t.ident_info ident with
+        | Some info -> info.ty, info.mode
+        | None -> fallback_ty, None
+      in
+      Mono_type.Subst.capture
+        subst
+        ~fresh_id:(fresh_id t)
+        ty
+        ~polymorphic:false
+        ~binding:mode
     in
     let%map kind =
       ((match find_binding t env ident with
@@ -2880,7 +2952,8 @@ and capture_quote_ident
                   { src = Local slot
                   ; is_cell
                   ; ty
-                  ; capture_ty = capture_ty_of ty
+                  ; capture_ty = fst (capture_ty_of ty)
+                  ; capture_modes = snd (capture_ty_of ty)
                   }))
         | Some (Capture { place; is_cell; ty }) ->
           Ok
@@ -2889,7 +2962,8 @@ and capture_quote_ident
                   { src = Outer_capture place
                   ; is_cell
                   ; ty
-                  ; capture_ty = capture_ty_of ty
+                  ; capture_ty = fst (capture_ty_of ty)
+                  ; capture_modes = snd (capture_ty_of ty)
                   }))
         | Some (Self_fn { has_captures = true; ty; _ }) ->
           Ok
@@ -2898,11 +2972,13 @@ and capture_quote_ident
                   { src = Self_closure
                   ; is_cell = false
                   ; ty
-                  ; capture_ty = capture_ty_of ty
+                  ; capture_ty = fst (capture_ty_of ty)
+                  ; capture_modes = snd (capture_ty_of ty)
                   }))
         | Some (Known_fn { fn_id; ty; _ })
         | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
-          Ok (Some (Fn { fn_id; ty; capture_ty = capture_ty_of ty }))
+          let capture_ty, capture_modes = capture_ty_of ty in
+          Ok (Some (Fn { fn_id; ty; capture_ty; capture_modes }))
         | Some (Persistent_value { persistent_ident; _ }) ->
           persistent_capture t ~subst ~persistent_ident
         | Some
@@ -2933,6 +3009,7 @@ and capture_quote_ident
                    ; partials
                    ; made
                    ; scheme
+                   ; mode = binding_mode t subst memo_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower parent_subst
@@ -2960,6 +3037,7 @@ and capture_quote_ident
                 (Poly_value
                    { body
                    ; scheme
+                   ; mode = binding_mode t subst memo_ident
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower parent_subst
@@ -2986,6 +3064,7 @@ and capture_quote_ident
                   ; partials = gf.partials
                   ; made = gf.made
                   ; scheme = gf.scheme
+                  ; mode = binding_mode t subst ident
                   ; captures
                   ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
                   }))
@@ -3005,6 +3084,7 @@ and capture_quote_ident
                (Compiled.Quote_capture.Kind.Generic_value
                   { body = gv.body
                   ; scheme = gv.scheme
+                  ; mode = binding_mode t subst ident
                   ; captures
                   ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
                   }))

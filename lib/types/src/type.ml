@@ -1154,6 +1154,7 @@ module Changes = struct
   type t =
     { keeps : 'a 'bound. ('a, 'bound) Var.t -> bool
     ; mode : Mode.Var.t -> Mode.Var.t
+    ; fixes : Mode.Var.t -> bool
     ; renames : bool
     ; renamed : Canonical_name.t -> bool
     ; tys : State.t Int.Table.t
@@ -1163,9 +1164,10 @@ module Changes = struct
     ; mutable next_index : int
     }
 
-  let create (f : Mapper.t) ~renamed ~renames =
+  let create (f : Mapper.t) ~fixes ~renamed ~renames =
     { keeps = f.keeps
     ; mode = f.mode
+    ; fixes
     ; renames
     ; renamed
     ; tys = Int.Table.create ()
@@ -1185,6 +1187,7 @@ module Changes = struct
   ;;
 
   let var t var = t.keeps var |> not, Int.max_value
+  let mode_changes t var = (not (phys_equal (t.mode var) var)) || t.fixes var
 
   let vertex t table id ~target =
     match Hashtbl.find table id with
@@ -1236,16 +1239,14 @@ module Changes = struct
     | TCon (name, args) -> con t name args
     | TArrow (ty1, ty2, modes) ->
       let changes =
-        Arrow_modes.exists modes ~f:(fun var ->
-          not (phys_equal (t.mode var) var))
+        Arrow_modes.exists modes ~f:(fun var -> mode_changes t var)
       in
       both (changes, Int.max_value) (both (ty t ty1) (ty t ty2))
     | TTuple tys ->
       List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ty'))
     | TCode { inner; context; mode } ->
       let changes =
-        Arrow_modes.exists_side mode ~f:(fun var ->
-          not (phys_equal (t.mode var) var))
+        Arrow_modes.exists_side mode ~f:(fun var -> mode_changes t var)
       in
       both (changes, Int.max_value) (both (ty t inner) (row t context))
     | TRecord { id; row = row' } | TVariant { id; row = row' } ->
@@ -1261,8 +1262,7 @@ module Changes = struct
         | AMode mode ->
           both
             acc
-            ( Mode_arg.exists mode ~f:(fun var ->
-                not (phys_equal (t.mode var) var))
+            ( Mode_arg.exists mode ~f:(fun var -> mode_changes t var)
             , Int.max_value ))
 
   and row t row' =
@@ -1278,8 +1278,7 @@ module Changes = struct
         match mode with
         | None -> false
         | Some mode ->
-          Entry_modes.exists mode ~f:(fun var ->
-            not (phys_equal (t.mode var) var))
+          Entry_modes.exists mode ~f:(fun var -> mode_changes t var)
       in
       both
         (mode_changes, Int.max_value)
@@ -1323,7 +1322,7 @@ module Copy = struct
   ;;
 end
 
-let mapper ?rename (f : Mapper.t) =
+let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
   let renames = Option.is_some rename in
   let rename, con =
     match rename with
@@ -1336,8 +1335,46 @@ let mapper ?rename (f : Mapper.t) =
   let changes =
     Changes.create
       f
+      ~fixes:(fun var -> Option.is_some (fix var))
       ~renamed:(fun name -> Option.is_some (rename name))
       ~renames
+  in
+  let fix_side (side : Arrow_modes.Side.t) : Arrow_modes.Side.t =
+    match side with
+    | Fixed _ -> side
+    | Var var ->
+      (match fix var with
+       | Some const -> Fixed const
+       | None -> side)
+    | Var_at { var; locality; why = _ } ->
+      (match fix var with
+       | Some const -> Fixed { const with locality }
+       | None -> side)
+  in
+  let fix_modes (modes : Arrow_modes.t) =
+    let arg = fix_side modes.arg in
+    let res = fix_side modes.res in
+    let curry = fix_side modes.curry in
+    if phys_equal arg modes.arg
+       && phys_equal res modes.res
+       && phys_equal curry modes.curry
+    then modes
+    else { Arrow_modes.arg; res; curry }
+  in
+  let fix_mode_arg (mode : Mode_arg.t) : Mode_arg.t =
+    match mode with
+    | Fixed _ -> mode
+    | Var var ->
+      (match fix var with
+       | Some { stage; provenance; _ } -> Fixed { stage; provenance }
+       | None -> mode)
+  in
+  let fix_entry_modes ({ read; write } as modes : Entry_modes.t) =
+    let read' = fix_side read in
+    let write' = fix_side write in
+    if phys_equal read read' && phys_equal write write'
+    then modes
+    else Entry_modes.create ~read:read' ~write:write'
   in
   (* A changed [Link] is copied to a new [Link], created before its target is
      copied, so the copy shares through it, and closes cycles. *)
@@ -1390,7 +1427,7 @@ let mapper ?rename (f : Mapper.t) =
     | TArrow (ty1, ty2, modes) ->
       let ty1' = map_ty ty1 in
       let ty2' = map_ty ty2 in
-      let modes' = Arrow_modes.map modes ~f:f.mode in
+      let modes' = fix_modes (Arrow_modes.map modes ~f:f.mode) in
       if phys_equal ty1 ty1' && phys_equal ty2 ty2' && phys_equal modes modes'
       then ty
       else TArrow (ty1', ty2', modes')
@@ -1400,7 +1437,7 @@ let mapper ?rename (f : Mapper.t) =
     | TCode { inner; context; mode } ->
       let inner' = map_ty inner in
       let context' = map_row context in
-      let mode' = Arrow_modes.map_side mode ~f:f.mode in
+      let mode' = fix_side (Arrow_modes.map_side mode ~f:f.mode) in
       if phys_equal inner inner'
          && phys_equal context context'
          && phys_equal mode mode'
@@ -1424,7 +1461,7 @@ let mapper ?rename (f : Mapper.t) =
       let row' = map_row row in
       if phys_equal row row' then arg else ARow row'
     | AMode mode ->
-      let mode' = Mode_arg.map mode ~f:f.mode in
+      let mode' = fix_mode_arg (Mode_arg.map mode ~f:f.mode) in
       if phys_equal mode mode' then arg else AMode mode'
   and map_row row =
     match row with
@@ -1436,7 +1473,9 @@ let mapper ?rename (f : Mapper.t) =
         match mode with
         | None -> mode
         | Some entry_modes ->
-          let entry_modes' = Entry_modes.map entry_modes ~f:f.mode in
+          let entry_modes' =
+            fix_entry_modes (Entry_modes.map entry_modes ~f:f.mode)
+          in
           if phys_equal entry_modes entry_modes'
           then mode
           else Some entry_modes'
@@ -1469,6 +1508,20 @@ let mapper ?rename (f : Mapper.t) =
 
 let map_ty f ty = fst (mapper f) ty
 let map_row f row = snd (mapper f) row
+
+let fix_modes ty ~fix ~id =
+  fst
+    (mapper
+       ~fix
+       { ty = (fun var -> TVar var)
+       ; row = (fun var -> RVar var)
+       ; presence = (fun var -> PVar var)
+       ; keeps = (fun _ -> true)
+       ; id
+       ; mode = Fn.id
+       })
+    ty
+;;
 
 let rename_cons ty ~rename ~con ~id =
   fst

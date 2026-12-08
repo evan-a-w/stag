@@ -391,7 +391,7 @@ let toplevel t name =
 let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
 
 let add_info t ident ~ty ~level =
-  let info = { Typed.Ident_info.ty; level } in
+  let info = { Typed.Ident_info.ty; level; mode = None } in
   t.ident_info <- Map.add_exn t.ident_info ~key:ident ~data:info;
   Interpreter.add_ident_info t.interpreter ~ident ~info
 ;;
@@ -406,6 +406,15 @@ let bind t (binder : Source.Binder.t) ty ~level =
   add_info t ident ~ty ~level;
   Stack.push t.unfinished ty;
   ident
+;;
+
+let set_mode t ident mode =
+  match Map.find t.ident_info ident with
+  | None -> ()
+  | Some info ->
+    let info = { info with Typed.Ident_info.mode = Some mode } in
+    t.ident_info <- Map.set t.ident_info ~key:ident ~data:info;
+    Interpreter.add_ident_info t.interpreter ~ident ~info
 ;;
 
 let embedded t ident =

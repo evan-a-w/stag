@@ -2925,18 +2925,37 @@ let lower_expr
                      (Typed.Ident.to_string cap.ident))
               in
               match cap.kind with
-              | Value { src = Local slot; is_cell = false; ty = _; capture_ty }
-                -> value (Compiled.Expr.Local slot) capture_ty slot.layout
+              | Value
+                  { src = Local slot
+                  ; is_cell = false
+                  ; ty = _
+                  ; capture_ty
+                  ; capture_modes
+                  } ->
+                value
+                  (Compiled.Expr.Local slot)
+                  (capture_ty, capture_modes)
+                  slot.layout
               | Value
                   { src = Outer_capture place
                   ; is_cell = false
                   ; ty = _
                   ; capture_ty
-                  } -> value (Capture place) capture_ty place.layout
+                  ; capture_modes
+                  } ->
+                value (Capture place) (capture_ty, capture_modes) place.layout
               | Value
-                  { src = Self_closure; is_cell = false; ty = _; capture_ty } ->
-                value Self_closure capture_ty Eval_slot.ptr_layout
-              | Fn { fn_id; ty = _; capture_ty } ->
+                  { src = Self_closure
+                  ; is_cell = false
+                  ; ty = _
+                  ; capture_ty
+                  ; capture_modes
+                  } ->
+                value
+                  Self_closure
+                  (capture_ty, capture_modes)
+                  Eval_slot.ptr_layout
+              | Fn { fn_id; ty = _; capture_ty; capture_modes } ->
                 value
                   (Make_closure
                      { fn = fn_id
@@ -2944,16 +2963,17 @@ let lower_expr
                      ; env_layout = Eval_slot.unit_layout
                      ; captures = [||]
                      })
-                  capture_ty
+                  (capture_ty, capture_modes)
                   Eval_slot.ptr_layout
               | Value { is_cell = true; _ } ->
                 unsupported "the mutable variable"
               | Generic_fn _ | Generic_value _ ->
                 unsupported "the polymorphic local"
-              | Persistent_value { global; capture_ty; persistent_ident = _ } ->
+              | Persistent_value
+                  { global; capture_ty; capture_modes; persistent_ident = _ } ->
                 value
                   (Global { id = global; loc = body.loc })
-                  capture_ty
+                  (capture_ty, capture_modes)
                   (Eval_lower.global ctx.prog.eval_lower global).layout
               | Persistent _ ->
                 unsupported "the compile-time function or polymorphic value")

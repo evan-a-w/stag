@@ -591,9 +591,7 @@ let escape _ =
     |}]
 ;;
 
-let%expect_test "C6: run-time code elaboration does not re-check modes against \
-                 erased snapshots"
-  =
+let%expect_test "C6: mode instances on the locality axis are checked apart" =
   both
     {|
 let wrap (x : 'a @ portable) = .< x >.
@@ -602,6 +600,111 @@ let main =
   let f_local (p : ptr[int] @ local) = p.* in
   let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
   let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 42) in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+(* One copy of [wrap] per mode instance on each axis: code made by [wrap f_a]
+   embeds [f_a] at its own modes, which the run checks, so [c2], valid only at
+   [f_b]'s modes, runs. *)
+let%expect_test "mode instances on the stage axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_portable (h : (unit -> int) @ portable) = h () in
+  let f_nonportable (h : (unit -> int) @ nonportable) = h () in
+  let c1 = .< let g = .~(wrap f_portable) in g (fun _ -> 1) >. in
+  let c2 = .< let g = .~(wrap f_nonportable) in let r = Ptr.make 42 in g (fun _ -> r.*) >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+let%expect_test "mode instances on the provenance axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_gc (p : ptr[int] @ gc) = p.* in
+  let f_external (p : ptr[int] @ external) = p.* in
+  let c1 = .< let g = .~(wrap f_gc) in g (Ptr.make 1) >. in
+  let c2 = .< let g = .~(wrap f_external) in let p @ external = Ptr.make 42 in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+let%expect_test "mode instances on the access axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_writable (p : ptr[int] @ writable) = p.* in
+  let f_read_only (p : ptr[int] @ read_only) = p.* in
+  let c1 = .< let g = .~(wrap f_writable) in g (Ptr.make 1) >. in
+  let c2 = .< let g = .~(wrap f_read_only) in let p @ read_only = Ptr.make 42 in g p >. in
   print_endline (Int.to_string (Stag.Code.run c1));
   print_endline (Int.to_string (Stag.Code.run c2))
 |};
@@ -1694,11 +1797,11 @@ let main = loop %d
       ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
     ~run:"Stag.Code.run code";
   [%expect
-    {| ((ident_info 0) (closure_captures 0) (generic_lets 0) (followed_lets 0)) |}];
+    {| ((ident_info 196) (closure_captures 98) (generic_lets 98) (followed_lets 0)) |}];
   (* Each quote built while the code runs embeds its own copy of [x]. *)
   growth
     ~code:".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
     ~run:"Stag.Code.run code 1";
   [%expect
-    {| ((ident_info 49) (closure_captures 0) (generic_lets 0) (followed_lets 0)) |}]
+    {| ((ident_info 98) (closure_captures 49) (generic_lets 0) (followed_lets 0)) |}]
 ;;

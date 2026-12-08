@@ -1362,7 +1362,12 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           Runtime_eval.Lower.add_persistent
             lower
             ~ident:fresh
-            ~entry:(Value { snap; capture_ty = snap.ty });
+            ~entry:
+              (Value
+                 { snap
+                 ; capture_ty = snap.ty
+                 ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                 });
           v)
       in
       let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =

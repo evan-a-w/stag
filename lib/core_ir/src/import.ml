@@ -36,3 +36,4 @@ module Runtime_objects = Stag_runtime_eval.Runtime_objects
 module Runtime_state = Stag_runtime_eval.Runtime_state
 module Viewpoint_seal = Stag_eval.Viewpoint_seal
 module Timings = Stag_common.Timings
+module Mode = Stag_mode
