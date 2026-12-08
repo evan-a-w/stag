@@ -1,0 +1,3 @@
+module type S = sig type t val v : t end
+module type F = functor (X : S) -> functor (Y : S with type t = X.t) -> sig val both : X.t * Y.t end
+module L : sig module M : F end = struct module M (X : S) (Y : S with type t = X.t) = struct let both = (X.v, Y.v) end end

@@ -13,6 +13,20 @@ let%expect_test "With_module preserves target.views on Resolved targets" =
   in
   let loc = Loc.none in
   let located txt = Located.create ~loc txt in
+  Module_scope.add
+    scope
+    [ located
+        (Toplevel.Module
+           ( located "M"
+           , [ located
+                 (Toplevel.Type
+                    { name = located "t"
+                    ; params = []
+                    ; kind = Abstract
+                    ; nonrec_ = false
+                    })
+             ] ))
+    ];
   let target_mod = Module_path.of_names Program [ "M" ] in
   let view_path = Module_path.of_names Program [ "V" ] in
   let view : Decl_name.View.t = { path = view_path; target = target_mod } in

@@ -6979,7 +6979,19 @@ let functor_params ?viewer t name =
     | None, Some (_, mty) ->
       Option.map (functor_parts mty) ~f:(fun (params, _) ->
         List.map params ~f:(fun ((param : Name.t), _) -> param.txt))
-    | None, None -> None)
+    | None, None ->
+      (* An alias, as a view's member, of a functor. *)
+      let rec aliased (module_ : module_) =
+        match module_.functor_, module_.alias with
+        | Some { params; _ }, _ -> Some params
+        | None, Some _ ->
+          let next = followed module_ in
+          if phys_equal next module_ then None else aliased next
+        | None, None -> None
+      in
+      Option.map
+        (aliased module_)
+        ~f:(List.map ~f:(fun ((param : Name.t), _) -> param.txt)))
 ;;
 
 let check_functor_signature declared name ~params ~result ~report =

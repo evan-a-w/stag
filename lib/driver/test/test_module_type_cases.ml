@@ -162,6 +162,36 @@ let%expect_test "module type cases" =
     module L : sig module M : F end = struct module M = Mk end
     --- errors
     t.stag:4:52-54: Mk is a functor: apply it, as in Mk(M)
+    === dep_params_valid.stag
+    module type S = sig type t val v : t end
+    module type F = functor (X : S) -> functor (Y : S with type t = X.t) -> sig val both : X.t * Y.t end
+    module L : sig module M : F end = struct module M (X : S) (Y : S with type t = X.t) = struct let both = (X.v, Y.v) end end
+    --- ok
+    module type S = sig
+      type t
+      val v : t
+    end
+    module type F = functor (X : sig
+      type t
+      val v : t
+    end) (Y : sig
+      type t = X.t
+      val v : t
+    end) -> sig
+      val both : X.t * Y.t
+    end
+    module L : sig
+      module M (X : sig
+        type t
+        val v : t
+      end) (Y : sig
+        type t = X.t
+        val v : X.t
+      end) : sig
+        val both : X.t * X.t
+      end
+    end
+
     === dup_include.stag
     module type S = sig val f : int with 'm <= _ end
     module type T = sig include S end
@@ -433,7 +463,47 @@ let%expect_test "module type cases" =
       end
     end
     module L2 : sig
-      module N : sig end
+      module N : sig
+        module G (X : sig
+          type u
+        end) : sig
+          module type U = sig
+            type t
+            val x : t
+          end
+        end
+      end
+    end
+
+    === sf3_alias_view.stag
+    module L = struct module G (X : sig type u end) = struct let v = 1 end end
+    module L3 : sig module N : sig module G (X : sig type u end) : sig val v : int end end end = struct module N = L end
+    module Z = L3.N.G(struct type u = int end)
+    let w = Z.v
+    module A = struct module N = L end
+    --- ok
+    module L : sig
+      module G (X : sig
+        type u
+      end) : sig
+        val v : int
+      end
+    end
+    module L3 : sig
+      module N : sig
+        module G (X : sig
+          type u
+        end) : sig
+          val v : int
+        end
+      end
+    end
+    module Z : sig
+      val v : int
+    end
+    val w : int
+    module A : sig
+      module N = L
     end
 
     === sigfunc_mty.stag
