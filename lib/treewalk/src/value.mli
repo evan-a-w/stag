@@ -61,14 +61,7 @@ type t =
       ; type_subst : Type_subst.t
       ; viewpoint : Module_path.t option
       }
-  | Code of
-      { expr : Typed.Expr.t
-      ; persistent : t Typed.Ident.Map.t
-      (** The values of the persistent binders [expr] embeds. *)
-      ; captures : Captures.t
-      ; level : int (** Of [expr]: one above where the quote was built. *)
-      ; viewpoint : Module_path.t
-      }
+  | Code of code
   | Prim of
       { prim : Prim.t
       ; applied : t list (** Fewer than its arity, latest first. *)
@@ -93,6 +86,29 @@ type t =
       [Stag.Value_ref.t]. *)
   | Sealed_expr of Syntax.Sealed_expr.t
   (** A [Stag.Sealed_expr.t], opaque to user code. *)
+
+and code =
+  { expr : Typed.Expr.t
+  ; persistent : captured Typed.Ident.Map.t
+  (** The persistent binders [expr] embeds. *)
+  ; mutable checked : checked list
+  (** As [Stag.Code.run] checked it, in each phase it ran in. *)
+  ; level : int (** Of [expr]: one above where the quote was built. *)
+  ; viewpoint : Module_path.t
+  }
+
+(** A value code embeds, and what [Captures] makes of it. *)
+and captured =
+  { value : t
+  ; entry : Captures.Entry.t
+  }
+
+(** A copy of a [Code]'s [expr], with fresh binders, checked where it runs. *)
+and checked =
+  { compile_time : bool
+  ; expr : Typed.Expr.t
+  ; run_level : int
+  }
 
 (** What a pointer points into. *)
 and cell =

@@ -154,12 +154,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       in
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded expr
-        ; captures =
-            Captures.of_list
-              (List.map embedded ~f:(fun (ident, ty) ->
-                 { Captures.Capture.ident; ty; kind = Bound }))
-        }
+        { Run_code.expr = Decoded expr; captures = Captures.of_bound embedded }
         ~ty
         ~level:0
     in

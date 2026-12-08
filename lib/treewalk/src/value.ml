@@ -99,13 +99,7 @@ type t =
       ; type_subst : Type_subst.t
       ; viewpoint : Module_path.t option
       }
-  | Code of
-      { expr : Typed.Expr.t
-      ; persistent : t Typed.Ident.Map.t
-      ; captures : Captures.t
-      ; level : int
-      ; viewpoint : Module_path.t
-      }
+  | Code of code
   | Prim of
       { prim : Prim.t
       ; applied : t list
@@ -124,6 +118,25 @@ type t =
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t
   | Sealed_expr of Syntax.Sealed_expr.t
+
+and code =
+  { expr : Typed.Expr.t
+  ; persistent : captured Typed.Ident.Map.t
+  ; mutable checked : checked list
+  ; level : int
+  ; viewpoint : Module_path.t
+  }
+
+and captured =
+  { value : t
+  ; entry : Captures.Entry.t
+  }
+
+and checked =
+  { compile_time : bool
+  ; expr : Typed.Expr.t
+  ; run_level : int
+  }
 
 and cell =
   | Slot of t Env.Slot.t
@@ -375,7 +388,7 @@ let sexp_of_t value =
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
         List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
-      | Code { expr; persistent; level = _; viewpoint = _ } ->
+      | Code { expr; persistent; level = _; viewpoint = _; checked = _ } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr
@@ -384,7 +397,9 @@ let sexp_of_t value =
             then []
             else
               [ [%sexp
-                  (Map.map persistent ~f:sexp_of_t : Sexp.t Typed.Ident.Map.t)]
+                  (Map.map persistent ~f:(fun { value; entry = _ } ->
+                     sexp_of_t value)
+                   : Sexp.t Typed.Ident.Map.t)]
               ])))
   in
   sexp 0 [] [] value

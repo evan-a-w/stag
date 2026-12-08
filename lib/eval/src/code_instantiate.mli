@@ -48,9 +48,26 @@ val toplevel_splice
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> Typed.Expr.t Or_error.t
 
-(** [code], built at [viewpoint], as [Stag.Code.run] checks it. *)
-val for_run
+module Binders : sig
+  (** What becomes of a run copy's binders once [with_run_copy]'s [f] returns:
+      kept while something may still refer to them (the copy runs later, or code
+      built while it runs instantiates them), else removed. *)
+  type t =
+    | Keep
+    | Remove
+end
+
+(** [f] of a copy of [code], built at [level] at [viewpoint], as [Stag.Code.run]
+    checks and runs it: with fresh binders, one level below [level], and at
+    compile time below level 0, which is [f]'s [run_level]. The copy's binders
+    are removed with [remove_ident_info] after [f] unless it says to keep them,
+    or raises or fails. *)
+val with_run_copy
   :  Ctx.t
   -> Typed.Expr.t
   -> viewpoint:Module_path.t
-  -> Typed.Expr.t Or_error.t
+  -> level:int
+  -> compile_time:bool
+  -> remove_ident_info:(Typed.Ident.t -> unit)
+  -> f:(Typed.Expr.t -> run_level:int -> ('a * Binders.t) Or_error.t)
+  -> 'a Or_error.t

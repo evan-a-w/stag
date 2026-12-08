@@ -1335,8 +1335,6 @@ let main = print_int (Stag.Code.run (wrap 4)); print_endline ""
     |}]
 ;;
 
-(* The engines still disagree here: see "Open decision (all engines)" in
-   docs/plans.md, section 4. *)
 let%expect_test "running code embedding closures that hold a value at an \
                  unknown type"
   =
@@ -1354,8 +1352,8 @@ let main = print_int (Stag.Code.run (wrap 1 None)); print_endline ""
       val wrap : 'a @ portable -> 'b @ portable -> <int>{..'c}
       val main : unit
     end
-    Error: a.stag:3:98-119: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
     --- output ---
+    2
 
     == runtime_eval
     module A : sig
@@ -1365,5 +1363,164 @@ let main = print_int (Stag.Code.run (wrap 1 None)); print_endline ""
     end
     --- output ---
     2
+    |}]
+;;
+
+let%expect_test "running code embedding a computed closure, in data, whose \
+                 environment holds a value at an unknown type"
+  =
+  both
+    {|
+let wrap (y @ portable) =
+  let mk x = fun (u : unit) -> let _ = Box.make x in 1 in
+  let p = (mk y, 0) in
+  .< match p with (g, _) -> g () >.
+let main = print_int (Stag.Code.run (wrap None)); print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    |}]
+;;
+
+let%expect_test "running code embedding a function that runs embedded code \
+                 holding a value at an unknown type"
+  =
+  both
+    {|
+let wrap (y @ portable) =
+  let inner = .< let _ = Box.make y in 1 >. in
+  let f (u : unit) = Stag.Code.run inner in
+  .< match false with | true -> f () | false -> 7 >.
+let main = print_int (Stag.Code.run (wrap None)); print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    7
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    7
+    |}]
+;;
+
+let%expect_test "running code embedding closures made at a known and an \
+                 unknown type, either way round"
+  =
+  both
+    {|
+let mk (x @ portable) = fun (u : unit) -> let _ = Box.make x in 1
+let wrap (a @ portable) (b @ portable) =
+  let f @ portable = mk a in
+  let g @ portable = mk b in
+  .< Int.add (f ()) (g ()) >.
+let main =
+  print_int (Stag.Code.run (wrap 1 None));
+  print_int (Stag.Code.run (wrap None 1));
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mk : 'a @ portable -> unit -> int
+      val wrap : 'a @ portable -> 'b @ portable -> <int>{..'c}
+      val main : unit
+    end
+    --- output ---
+    22
+
+    == runtime_eval
+    module A : sig
+      val mk : 'a @ portable -> unit -> int
+      val wrap : 'a @ portable -> 'b @ portable -> <int>{..'c}
+      val main : unit
+    end
+    --- output ---
+    22
+    |}]
+;;
+
+let%expect_test "running two instances of one quote" =
+  both
+    {|
+let gen n = .< fun x -> Int.add x n >.
+let a = Stag.Code.run (gen 1) 1
+let b = Stag.Code.run (gen 2) 1
+let main = print_int (Int.add a b); print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val gen : int -> <int -> int>{..'a}
+      val a : int
+      val b : int
+      val main : unit
+    end
+    --- output ---
+    5
+
+    == runtime_eval
+    module A : sig
+      val gen : int -> <int -> int>{..'a}
+      val a : int
+      val b : int
+      val main : unit
+    end
+    --- output ---
+    5
+    |}]
+;;
+
+let%expect_test "running code embedding a local that is polymorphic only in \
+                 its modes, which reaches a value at an unknown type"
+  =
+  both
+    {|
+let mk _ = fun z -> z
+let q_and_h =
+  let f = mk () in
+  let h (_ : 'b) = let _ = Box.make f in 42 in
+  (f, .< h 1 >.)
+let a = .~(match q_and_h with (_, q) -> q)
+|};
+  [%expect
+    {|
+    == treewalk
+    File "a.stag", line 7, characters 8-42:
+    7 | let a = .~(match q_and_h with (_, q) -> q)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The code embeds f, of type '_a -> '_a, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
+
+    == runtime_eval
+    File "a.stag", line 7, characters 8-42:
+    7 | let a = .~(match q_and_h with (_, q) -> q)
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The code embeds f, of type '_a -> '_a, whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate f's type
     |}]
 ;;

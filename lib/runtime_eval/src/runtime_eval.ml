@@ -2623,47 +2623,35 @@ and run_code
          ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
            ident, snap.ty)
   in
-  let run_level =
-    if Phase.is_compile_time t.phase
-    then Int.min (-1) (level - 1)
-    else level - 1
-  in
-  let delta = level - run_level in
-  let binders = Queue.create () in
   let%map unit =
-    Exn.protect
-      ~f:(fun () ->
-        let%bind expr =
-          Code_instantiate.for_run
-            { stamps = t.stamps
-            ; budget = t.budget
-            ; find_ident_info = Hashtbl.find_exn t.ident_info
-            ; add_ident_info =
-                (fun ~ident ~(info : Typed.Ident_info.t) ->
-                  Queue.enqueue binders ident;
-                  (* The code runs a level below the one it was built for, and
-                     at compile time always below level 0. *)
-                  add_ident_info
-                    t
-                    ~ident
-                    ~info:{ info with level = info.level - delta })
-            }
-            expr
-            ~viewpoint
-        in
+    Code_instantiate.with_run_copy
+      { stamps = t.stamps
+      ; budget = t.budget
+      ; find_ident_info = Hashtbl.find_exn t.ident_info
+      ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
+      }
+      expr
+      ~viewpoint
+      ~level
+      ~compile_time:(Phase.is_compile_time t.phase)
+      ~remove_ident_info:(fun ident ->
+        Hashtbl.remove t.ident_info ident;
+        Lower.remove_ident_info t.lower ident)
+      ~f:(fun copy ~run_level ->
         let%bind expr =
           check_code
-            { Run_code.expr = Typed expr; captures = embedded_captures }
+            { Run_code.expr = Typed copy; captures = embedded_captures }
             ~ty:(Some result_ty)
             ~level:run_level
         in
+        let%map unit =
+          Lower.compile_expr t.lower ~level:run_level ~bindings expr
+        in
         (* Code built while it runs instantiates the binders of its quotes. *)
-        if has_quote expr then Queue.clear binders;
-        Lower.compile_expr t.lower ~level:run_level ~bindings expr)
-      ~finally:(fun () ->
-        Queue.iter binders ~f:(fun ident ->
-          Hashtbl.remove t.ident_info ident;
-          Lower.remove_ident_info t.lower ident))
+        ( unit
+        , if has_quote expr
+          then Code_instantiate.Binders.Keep
+          else Code_instantiate.Binders.Remove ))
   in
   let snaps = Map.data embedded |> List.map ~f:fst in
   eval_in_fresh_frame

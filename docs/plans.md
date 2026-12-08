@@ -1052,7 +1052,7 @@ with it.
 
 | Concern | Where |
 |---|---|
-| Capture collection | Treewalk `build_step` and `collect_transitive_captures`; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
+| Capture collection | `Captures.of_entries` (stage 1) from Treewalk `build_step`'s entries; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
 | Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
 | Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
 | Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
@@ -1062,19 +1062,39 @@ with it.
 **Staged plan.**
 
 1. *One closed value in the interpreters (no wire change). Done.*
-   - `Stag_eval.Captures`: the capture table, built when a quote is
-     evaluated and closed transitively (captures of embedded functions and
-     code included), each capture with its exact instantiated type and
-     whether it is bound as a plain value of the code or reached through a
-     polymorphic persistent entry. `Run_code.t` carries it, and one
-     function of it finds a capture at an unknown type, for both the
-     toplevel splice and `Stag.Code.run`.
-   - Treewalk and Runtime_eval share `instantiate`/`splice_code`
-     (`Stag_eval.Code_instantiate`) and the evaluation budget.
-   - `Stag.Code.run` checks the code at the type it runs at in every phase,
-     in both interpreters (as the JIT does), and binds the plain captures at
-     their capture types: Treewalk ran code embedding a value at an unknown
-     type at run time, which Runtime_eval and native code reject.
+   - `Stag_eval.Captures`: the capture table, made by one rule
+     (`Captures.of_entries`) from what the quote embeds, as each
+     interpreter holds it (`Captures.Entry.t`): a plain local is `Bound` at
+     its type; a polymorphic local is `Polymorphic` at its instance, and
+     the locals its definition refers to (`Captures.free_locals`, from the
+     typed tree, not run-time environments) are `Reached`, recursively.
+     Computed closures and code values are opaque: what they hold was laid
+     out when they were made and is never instantiated again. A local is
+     polymorphic when bound by a generalized `let` whose type, after the
+     instance it is in, is polymorphic in types or in locality
+     (`Captures.is_polymorphic`): Runtime_eval specialises such lets,
+     laying out again what they refer to. Runtime_eval decides by its own
+     specialisation (which also sees the modes its instance pins and the
+     allocations that follow the `let`); Treewalk by
+     `Captures.is_polymorphic` and the allocations, which is at least as
+     strict: inside an instance that pins a mode, Treewalk can still count
+     a `let` polymorphic that Runtime_eval does not. `Run_code.t`
+     carries the table, and one function of it finds a capture at an
+     unknown type (the first by name), for both the toplevel splice and
+     `Stag.Code.run`.
+   - Treewalk and Runtime_eval share `instantiate`/`splice_code` and the
+     copy `Stag.Code.run` checks and runs (`Stag_eval.Code_instantiate`:
+     fresh binders, a level below, removed after unless kept), and the
+     evaluation budget.
+   - `Stag.Code.run` checks the copy at the type it runs at in every phase,
+     in both interpreters (as the JIT does), binding `Bound` captures at
+     their types and `Polymorphic` ones as polymorphic entries, and runs the
+     checked copy. Treewalk ran code embedding a value at an unknown type at
+     run time, which Runtime_eval and native code reject; and ran the
+     unchecked tree, whose binders two code values of one quote share, so
+     running both failed. Treewalk keeps the checked copy in the code value,
+     for each phase: the check depends only on the code, its captures'
+     types and the phase, and the run type only instantiates the code's.
 2. *Capture modes.* The table records each capture's mode where the quote
    captured it, and `check_run_code` checks with modes against them instead
    of `Binding.embedded` with modes off.
@@ -1105,17 +1125,6 @@ with it.
    and `stag_capture__%d` names; then polymorphic and compile-time-function
    captures become scheme entries of the table under `-runtime-codegen`.
 4. *Context labels* as `Context_label.t` in `Type.row` (below).
-
-Open decision (all engines): whether a value reached only through an
-embedded closure (a closure value, not a polymorphic local) must be at a
-known type. Treewalk walks closure environments and rejects it; Runtime_eval
-snapshots the closure and checks only the captures of polymorphic entries,
-so it runs the code (`test_code_run.ml`, "running code embedding closures
-that hold a value at an unknown type"). Such a value was laid out when the
-closure was made and is never re-instantiated, which suggests only `Bound`
-and `Polymorphic` captures (and what polymorphic entries capture) need
-known types; Treewalk would then need to tell polymorphic locals from
-closure values, as Runtime_eval does.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

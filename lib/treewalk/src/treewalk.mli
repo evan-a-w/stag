@@ -9,6 +9,9 @@ module Value : sig
 
   val type_id : t Type_equal.Id.t
   val to_syntax : 'a Generated_syntax.t -> t -> loc:Loc.t -> 'a Or_error.t
+
+  (** What code embedding [persistent] embeds. *)
+  val captures : captured Typed.Ident.Map.t -> Captures.t
 end
 
 include Interpreter_intf.S with module Value := Value

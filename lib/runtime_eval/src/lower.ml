@@ -2837,30 +2837,6 @@ and lower_match_cases
   >>| List.rev
   >>| Array.of_list
 
-and collect_quote_ref_idents
-  ~(env : Binding.t Typed.Ident.Map.t)
-  ~bound
-  (body : Typed.Expr.t)
-  =
-  let order = Queue.create () in
-  let seen = Typed.Ident.Hash_set.create () in
-  let rec scan bound (e : Typed.Expr.t) =
-    Typed.Expr.iter_own_refs e ~f:(function
-      | Free _ | Binder (Toplevel _) -> ()
-      | Binder (Local ident) ->
-        if (not (Set.mem bound ident))
-           && Map.mem env ident
-           && not (Hash_set.mem seen ident)
-        then (
-          Hash_set.add seen ident;
-          Queue.enqueue order ident));
-    Typed.Expr.iter_children e ~f:(fun child sub ->
-      let bound = List.fold child.binds ~init:bound ~f:Set.add in
-      scan bound sub)
-  in
-  scan bound body;
-  Queue.to_list order
-
 and capture_quote_ident
   t
   ~(env : Binding.t Typed.Ident.Map.t)
@@ -2976,7 +2952,9 @@ and capture_quote_ident
           Ok (Some (Persistent persistent_ident))
         | Some (Generic_fn gf) ->
           let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
-          let ref_idents = collect_quote_ref_idents ~env ~bound gf.body in
+          let ref_idents =
+            Captures.free_locals ~bound ~in_scope:(Map.mem env) gf.body
+          in
           let visiting = Set.add visiting ident in
           let%bind captures =
             List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)
@@ -2996,7 +2974,9 @@ and capture_quote_ident
                   }))
         | Some (Generic_value gv) ->
           let bound = Typed.Ident.Set.singleton ident in
-          let ref_idents = collect_quote_ref_idents ~env ~bound gv.body in
+          let ref_idents =
+            Captures.free_locals ~bound ~in_scope:(Map.mem env) gv.body
+          in
           let visiting = Set.add visiting ident in
           let%bind captures =
             List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)

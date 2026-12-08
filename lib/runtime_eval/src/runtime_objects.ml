@@ -374,32 +374,23 @@ module Persistent_entry = struct
         collect_arrays acc entry)
   ;;
 
+  let rec entry ~fresh_id : t -> Captures.Entry.t = function
+    | Value { snap = _; capture_ty } -> Plain capture_ty
+    | Poly_fn { scheme; captures; parent_subst; _ }
+    | Poly_value { scheme; captures; parent_subst; _ } ->
+      Polymorphic
+        { ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+        ; reaches =
+            List.map captures ~f:(fun (ident, captured) ->
+              ident, entry ~fresh_id captured)
+        }
+  ;;
+
   let captures ~fresh_id persistent =
-    let rec walk acc ident entry ~(kind : Captures.Capture.Kind.t) =
-      match entry with
-      | Value { snap = _; capture_ty } ->
-        Captures.add acc { ident; ty = capture_ty; kind }
-      | Poly_fn { scheme; captures; parent_subst; _ }
-      | Poly_value { scheme; captures; parent_subst; _ } ->
-        let acc =
-          List.fold captures ~init:acc ~f:(fun acc (cap_ident, entry) ->
-            walk acc cap_ident entry ~kind:Reached)
-        in
-        let ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme in
-        Captures.add
-          acc
-          { ident
-          ; ty
-          ; kind =
-              (match kind with
-               | Bound -> Polymorphic
-               | (Polymorphic | Reached) as kind -> kind)
-          }
-    in
-    Map.fold
-      persistent
-      ~init:Captures.empty
-      ~f:(fun ~key:ident ~data:entry acc -> walk acc ident entry ~kind:Bound)
+    Captures.of_entries
+      (Map.to_alist persistent
+       |> List.map ~f:(fun (ident, captured) -> ident, entry ~fresh_id captured)
+      )
   ;;
 end
 
