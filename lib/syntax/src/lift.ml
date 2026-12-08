@@ -164,7 +164,12 @@ module Make (B : Builder) = struct
         "Stag.Mode_expr.Constraint.Submode"
         [ mode_term lower; mode_term upper ]
     | Pointer_free var ->
-      con "Stag.Mode_expr.Constraint.Pointer_free" [ B.string var ]
+      con
+        "Stag.Mode_expr.Constraint.Pointer_free"
+        [ (match var with
+           | Ty name -> con "Stag.Mode_expr.Layout_var.Ty" [ B.string name ]
+           | Row name -> con "Stag.Mode_expr.Layout_var.Row" [ B.string name ])
+        ]
   ;;
 
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =

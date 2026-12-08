@@ -18,7 +18,7 @@ let modules_along (path : Module_path.t) =
     Module { path with segments = List.take path.segments (length + 1) })
 ;;
 
-let enclosing name = modules_along (Canonical_name.of_string name).module_
+let enclosing (name : Canonical_name.t) = modules_along name.module_
 
 let with_enclosing t =
   match t with
@@ -26,7 +26,7 @@ let with_enclosing t =
   | Module_type name -> modules_along name.module_ @ [ t ]
 ;;
 
-let name = function
-  | Module path -> Module_path.to_string path
-  | Module_type name -> Canonical_name.to_string name
+let path = function
+  | Module path -> path
+  | Module_type name -> Canonical_name.path name
 ;;

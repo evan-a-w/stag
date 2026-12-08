@@ -2969,7 +2969,7 @@ f 0
             { lower = Mode m_var
             ; upper = Mode (l (Syntax.Mode_expr.Atoms [ Local; Const ]))
             }
-        ; Pointer_free "a"
+        ; Pointer_free (Ty "a")
         ]
       in
       let te =

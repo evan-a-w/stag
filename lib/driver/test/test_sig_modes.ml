@@ -405,3 +405,84 @@ end
     Error: This is local, because it is annotated local (at t.stag:2:19-24), then a partial application holds it (at t.stag:2:2-48), then the partial application is made (at t.stag:2:2-48), but must be at most global, because it is annotated global (at t.stag:2:30-36)
     |}]
 ;;
+
+let%expect_test "equivalent module types relate pointer_free constraints by \
+                 their variables"
+  =
+  show
+    {|
+module M : sig
+  module type S = sig val f : 'a -> 'b -> 'a with 'a : pointer_free end
+end = struct
+  module type S = sig val f : 'c -> 'd -> 'c with 'c : pointer_free end
+end
+|};
+  show
+    {|
+module M : sig
+  module type S = sig val f : 'a -> 'b -> 'a with 'a : pointer_free end
+end = struct
+  module type S = sig val f : 'a -> 'b -> 'a with 'b : pointer_free end
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      module type S = sig
+        val f : 'a -> 'b -> 'a with 'a : pointer_free
+      end
+    end
+    The module type S does not match its declaration in the signature
+    |}]
+;;
+
+let%expect_test "equivalent module types relate pointer_free row variables, \
+                 apart from type variables"
+  =
+  show
+    {|
+module M : sig
+  module type S = sig val f : {..'r} -> {..'r} with ..'r : pointer_free end
+end = struct
+  module type S = sig val f : {..'s} -> {..'s} with ..'s : pointer_free end
+end
+|};
+  show
+    {|
+module M : sig
+  module type S = sig val f : <'a>{..'a} -> 'a with 'a : pointer_free end
+end = struct
+  module type S = sig val f : <'a>{..'a} -> 'a with ..'a : pointer_free end
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      module type S = sig
+        val f : {..'r} -> {..'r} with ..'r : pointer_free
+      end
+    end
+    The module type S does not match its declaration in the signature
+    |}]
+;;
+
+let%expect_test "a pointer_free constraint names a variable of its type" =
+  show {| let f (x : 'a with ..'a : pointer_free) = x |};
+  show {| let f (x : {..'a} with 'a : pointer_free) = x |};
+  show {| let f (x : 'a with 'b : pointer_free) = x |};
+  show {| let f (x : 'a) (y : 'b with 'a : pointer_free) = y |};
+  show {| module type S = sig val f : 'a -> 'a with ..'a : pointer_free end |};
+  show
+    {| module M : sig val f : 'a -> 'a with ..'a : pointer_free end = struct let f x = x end |};
+  [%expect
+    {|
+    The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
+    The constrained variable 'a is not in the type: ..'a is a row variable, constrained as ..'a : pointer_free
+    The constrained variable 'b is not in the type
+    val f : 'a @ 'm0 -> ('b @ 'm2 -> 'b @ 'm3) @ 'm1 with 'a : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    module type S = sig
+      val f : 'a -> 'a with ..'a : pointer_free
+    end
+    The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
+    |}]
+;;

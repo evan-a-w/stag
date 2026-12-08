@@ -171,8 +171,11 @@ let%expect_test "the prelude's signature" =
         module Term : sig
           type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
+        module Layout_var : sig
+          type t = Ty of string | Row of string
+        end
         module Constraint : sig
-          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of string
+          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of Layout_var.t
         end
       end
       module Type_expr : sig
@@ -769,7 +772,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 152)
+    ((constructors 154)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
@@ -783,6 +786,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Axis.Locality
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Constraint.Pointer_free
+       prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
        prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Term.Axis
        prelude.Stag.Mode_expr.Term.Const_if_static
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms

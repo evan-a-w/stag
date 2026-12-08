@@ -4,6 +4,19 @@ open! Import
     was done with the [t]. *)
 type t
 
+(** How a program's check checks the prelude. *)
+module Prelude_checking : sig
+  type t =
+    | Units of Prelude_units.Settings.t (** In [Prelude_units]. *)
+    | With_program
+    (** For tests: as [check_prelude] does, with the program, to compare with
+        [Units]. *)
+  [@@deriving sexp_of]
+
+  (** [Units] of [Prelude_units.Settings.default]. *)
+  val default : t
+end
+
 (** Toplevel splices are run by [interpreter] while checking, which also gets
     every checked toplevel, to evaluate those used at compile time on demand,
     and the rest when it is [Interpreter.eval]ed. Idents are made by [stamps],
@@ -19,7 +32,8 @@ type t
     default only the prelude's. With [record_references] (default false),
     [Checked.references] are recorded. Warnings are reported as [warnings] say
     ([Warning.Settings.default] by default), changed by [warning] attributes;
-    the prelude's only by [check_prelude]. *)
+    the prelude's only by [check_prelude]. Programs' checks check the prelude as
+    [prelude_checking] says, by default [Prelude_checking.default]. *)
 val create
   :  stamps:Stamp_counter.t
   -> interpreter:Interpreter.t
@@ -28,6 +42,7 @@ val create
   -> ?record_references:bool
   -> ?warnings:Warning.Settings.t
   -> ?prelude:Syntax.Toplevel.t list
+  -> ?prelude_checking:Prelude_checking.t
   -> unit
   -> t
 
@@ -110,9 +125,3 @@ val check_prelude : t -> (Checked.t, Failed.t) Result.t
 
 (** The signature of the prelude ([Prelude]), which every program sees. *)
 val prelude_signature : t -> Signature.t
-
-module Private : sig
-  (** Makes [typecheck] check the prelude as [check_prelude] does, with the
-      program, rather than in units ([Prelude_units]): to compare them. *)
-  val set_single_env : bool -> unit
-end

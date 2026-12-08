@@ -68,7 +68,7 @@ type t =
   { units : String.Hash_set.t
   ; toplevels : bool Typed.Ident.Table.t (** Whether of a unit shared. *)
   ; entries : Env.Entry.t Typed.Ident.Table.t
-  ; mutable import : string -> bool
+  ; mutable import : Module_path.t -> bool
   ; mutable within : Attribution.t list
   ; recorded : Recorded.t Attribution.Table.t
   ; unattributed : Recorded.t
@@ -98,7 +98,7 @@ let create () =
 ;;
 
 let units t = t.units
-let import t name = t.import name
+let import t module_ = t.import module_
 let set_import t import = t.import <- import
 
 let within t attribution ~f =
@@ -192,7 +192,7 @@ and report_used t attribution ~report ~add_scc =
     (match attribution with
      | Toplevel { name; _ } | Decl name ->
        List.iter
-         (seals t (lazy (Seal_check.enclosing name)))
+         (seals t (lazy (Seal_check.enclosing (Canonical_name.of_string name))))
          ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
      | Seal _ -> ());
     report_items

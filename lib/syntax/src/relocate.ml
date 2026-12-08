@@ -241,8 +241,8 @@ and mode_constraint
     let* lower = mode_term lower lower' in
     let+ upper = mode_term upper upper' in
     Mode_expr.Constraint.Submode { lower; upper }
-  | Pointer_free var, Pointer_free var' when String.equal var var' ->
-    Some generated
+  | Pointer_free var, Pointer_free var' when Mode_expr.Layout_var.equal var var'
+    -> Some generated
   | (Submode _ | Pointer_free _), _ -> None
 
 and annot ({ ty; mode } : Annot.t) ({ ty = ty'; mode = mode' } : Annot.t) =

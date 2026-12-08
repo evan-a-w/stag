@@ -78,7 +78,7 @@ let%expect_test "With_module preserves target.views on Resolved targets" =
     |}]
 ;;
 
-let%expect_test "Type_decl_check validates Pointer_free prefixes and Assign \
+let%expect_test "Type_decl_check validates Pointer_free variables and Assign \
                  locks"
   =
   let loc = Loc.none in
@@ -98,14 +98,16 @@ let%expect_test "Type_decl_check validates Pointer_free prefixes and Assign \
   in
   let int_ty = located (Type_expr.Tuple []) in
   let pf var = Type_expr.Constrained (int_ty, [ Pointer_free var ]) in
-  (* Leading "'" on type param: accepted when bound, rejected when unbound or row. *)
-  check [ Type_decl.Param.Ty "a" ] (pf "'a");
-  check [ Type_decl.Param.Ty "a" ] (pf "'b");
-  check [ Type_decl.Param.Row "r" ] (pf "'r");
-  (* Leading "..'" on row param: accepted when row, rejected when unbound or type. *)
-  check [ Type_decl.Param.Row "r" ] (pf "..'r");
-  check [ Type_decl.Param.Row "r" ] (pf "..'s");
-  check [ Type_decl.Param.Ty "a" ] (pf "..'a");
+  (* A type variable: accepted when a type param, rejected when unbound or a row
+     param. *)
+  check [ Type_decl.Param.Ty "a" ] (pf (Ty "a"));
+  check [ Type_decl.Param.Ty "a" ] (pf (Ty "b"));
+  check [ Type_decl.Param.Row "r" ] (pf (Ty "r"));
+  (* A row variable: accepted when a row param, rejected when unbound or a type
+     param. *)
+  check [ Type_decl.Param.Row "r" ] (pf (Row "r"));
+  check [ Type_decl.Param.Row "r" ] (pf (Row "s"));
+  check [ Type_decl.Param.Ty "a" ] (pf (Row "a"));
   (* Assign lock with Closure mode var: rejected when unbound, accepted when
      mode param, rejected when kind-mismatched. *)
   let assign_with_lock mode_name =

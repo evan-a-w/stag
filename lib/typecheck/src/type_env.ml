@@ -240,7 +240,7 @@ type t =
       viewpoint. *)
   ; variances : Variance.t list Viewed_key.Table.t
   (** Variances of declarations, by declaration and viewpoint. *)
-  ; mutable import : string -> bool
+  ; mutable import : Module_path.t -> bool
   ; mutable found : (string -> unit) option
   ; mutable attribute : Attribute.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
@@ -421,7 +421,11 @@ let find t table name =
   let found =
     match Hashtbl.find table name with
     | Some _ as found -> found
-    | None -> if t.import name then Hashtbl.find table name else None
+    | None ->
+      if Option.exists (Canonical_name.of_string_opt name) ~f:(fun name ->
+           t.import name.module_)
+      then Hashtbl.find table name
+      else None
   in
   (match t.found, found with
    | Some on_found, Some _ -> on_found name
@@ -966,18 +970,25 @@ module Vars = struct
            (Invalid_mode "a constraint on one axis relates two mode variables"))
   ;;
 
-  (* Of ['a] or [..'r]. *)
-  let layout vars name ~loc =
+  (* Of ['a] or [..'r], bound by the annotation. *)
+  let layout
+    (vars : Annotation_vars.t)
+    (var : Syntax.Mode_expr.Layout_var.t)
+    ~loc
+    =
+    let unbound ~other_kind =
+      error ~loc (Unbound_constrained_variable { var; other_kind })
+    in
     let%map.Result ty =
-      match String.chop_prefix name ~prefix:"..'" with
-      | Some name ->
-        let%map.Result row = Annotation_vars.row vars name ~loc in
-        Type.TRecord { id = -1; row }
-      | None ->
-        Annotation_vars.ty
-          vars
-          (String.chop_prefix_if_exists name ~prefix:"'")
-          ~loc
+      match var with
+      | Row name ->
+        (match Hashtbl.find vars.rows name with
+         | Some row -> Ok (Type.TRecord { id = -1; row })
+         | None -> unbound ~other_kind:(Hashtbl.mem vars.tys name))
+      | Ty name ->
+        (match Hashtbl.find vars.tys name with
+         | Some ty -> Ok ty
+         | None -> unbound ~other_kind:(Hashtbl.mem vars.rows name))
     in
     Var_layout.layout_of vars.layouts ty
   ;;
@@ -999,16 +1010,17 @@ module Vars = struct
         Typecheck_error.create ~loc (Mode_error error))
     in
     match t, constraint_ with
-    | Params _, Pointer_free name ->
-      error ~loc (Mode_variable_in_declaration (Named name))
-    | Annotation vars, Pointer_free name ->
-      (match%bind.Result layout vars name ~loc with
+    | Params _, Pointer_free var -> error ~loc (Pointer_free_in_declaration var)
+    | Annotation vars, Pointer_free var ->
+      (match%bind.Result layout vars var ~loc with
        | Pointer_free -> Ok ()
        | Has_pointers ->
          error
            ~loc
            (Invalid_mode
-              (sprintf "%s has pointers, so is not pointer_free" name))
+              (sprintf
+                 "%s has pointers, so is not pointer_free"
+                 (Syntax.Mode_expr.Layout_var.to_string var)))
        | Depends layouts ->
          checked
            (List.fold_result layouts ~init:() ~f:(fun () layout ->

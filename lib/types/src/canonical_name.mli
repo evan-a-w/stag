@@ -25,6 +25,9 @@ val to_string : t -> string
 (** The inverse of [to_string] (see [Module_path.of_string]). *)
 val of_string : string -> t
 
+(** As [of_string], [None] for what isn't a canonical name. *)
+val of_string_opt : string -> t option
+
 (** As [Module_path.to_string_hum] of [path]. *)
 val to_string_hum
   :  ?shadowed:([ `Type | `Module ] -> string -> bool)
@@ -41,6 +44,11 @@ val string_hum
   -> ?kind:[ `Type | `Module ]
   -> string
   -> string
+
+(** As named from the root scope: a prim by its public name, without the
+    prelude's module [Prelude_path.prim_module] ([prelude.Prim.String.length] is
+    [prelude.String.length]), others as they are. *)
+val public : t -> t
 
 (** Whether [t] is declared in [module_] or a module within it. *)
 val within : t -> module_:Module_path.t -> bool

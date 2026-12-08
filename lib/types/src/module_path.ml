@@ -83,9 +83,10 @@ let of_names root names =
 (* A recursive descent over [string] from [pos]: segments separated by [.], each
    a name, then [#k] or [#sigk], then parenthesized paths. A name is all up to
    one of [.()#]. *)
-let of_string string =
+let of_string_opt string =
+  let exception Malformed in
   let length = String.length string in
-  let fail () = raise_s [%message "Module_path.of_string" string] in
+  let fail () = raise Malformed in
   let rec path pos ~closing =
     let rec segments pos acc =
       let segment, pos = segment pos in
@@ -119,9 +120,9 @@ let of_string string =
         (String.lfindi string ~pos ~f:(fun _ c -> not (Char.is_digit c)))
         ~default:length
     in
-    if stop = pos
-    then fail ()
-    else Int.of_string (String.sub string ~pos ~len:(stop - pos)), stop
+    match Int.of_string_opt (String.sub string ~pos ~len:(stop - pos)) with
+    | Some i -> i, stop
+    | None -> fail ()
   and segment pos =
     let base_name, pos = name pos in
     let base, pos =
@@ -153,9 +154,16 @@ let of_string string =
        | Name _ | Sig_stub _ -> Apply (base, args), pos
        | Struct_arg _ | Apply _ -> fail ())
   in
-  let t, pos = path 0 ~closing:false in
-  if pos <> length then fail ();
-  t
+  match path 0 ~closing:false with
+  | t, pos when pos = length -> Some t
+  | _ -> None
+  | exception Malformed -> None
+;;
+
+let of_string string =
+  match of_string_opt string with
+  | Some t -> t
+  | None -> raise_s [%message "Module_path.of_string" string]
 ;;
 
 (* Within the functor a signature's functor item declares, its parameters are
@@ -281,3 +289,10 @@ and segment_is_source_path = function
 
 include Hashable.Make_plain (T)
 include Comparable.Make_plain (T)
+
+let public t =
+  match t with
+  | { root = Prelude; segments = Name prim :: segments }
+    when String.equal prim Prelude_path.prim_module -> prelude segments
+  | _ -> t
+;;

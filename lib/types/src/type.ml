@@ -2481,12 +2481,13 @@ module Printer = struct
     | "", Some tail -> "[" ^ tail ^ "]"
     | entries, Some tail -> "[" ^ entries ^ "; " ^ tail ^ "]"
 
-  and mode_atom_string t side ~ty =
+  (* [ty] is the type of what has the mode, if any. *)
+  and mode_atom_string t side ~(ty : ty option) =
     match effective t side with
     | Fixed const ->
       (match
          side_atoms
-           ~access:(not (crosses_access t ty))
+           ~access:(not (Option.exists ty ~f:(crosses_access t)))
            ~curried:Arrow_modes.default_const
            const
        with
@@ -2500,7 +2501,7 @@ module Printer = struct
            modes
            var
            ~side:`Arg
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
          "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2516,7 +2517,7 @@ module Printer = struct
            modes
            var
            ~side:`Mode_arg
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2524,7 +2525,7 @@ module Printer = struct
           | `Name name -> at name
           | `Atoms _ -> assert false))
 
-  and locks_suffix t ~ty locks =
+  and locks_suffix t ?ty locks =
     match locks with
     | [] -> ""
     | locks ->
@@ -2543,8 +2544,8 @@ module Printer = struct
   (* [guard] is [None] for an assignment made whatever the presences. *)
   and assign_to_string t guard (assign : assign_constraint) =
     let ty = ty_to_string t ~prec:1 assign.ty in
-    let inner = mode_atom_string t assign.inner ~ty:assign.ty in
-    let outer = mode_atom_string t assign.outer ~ty:assign.ty in
+    let inner = mode_atom_string t assign.inner ~ty:(Some assign.ty) in
+    let outer = mode_atom_string t assign.outer ~ty:(Some assign.ty) in
     let locks = locks_suffix t ~ty:assign.ty assign.locks in
     sprintf
       "%sassign(%s : %s @ %s <= %s%s)"
@@ -2571,7 +2572,7 @@ module Printer = struct
       lower
       (row_to_string t bound.row ~label:Fn.id ~context:true)
       except
-      (locks_suffix t ~ty:(TCon ("", [])) bound.locks)
+      (locks_suffix t bound.locks)
 
   and row_var_name t var =
     bounded_var_name t var ~prefix:".." ~bounds:(fun name ->

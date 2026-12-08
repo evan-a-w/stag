@@ -250,7 +250,7 @@ and program =
          the module they are in, then name: not in that module's [modules],
          which other programs may share. Also those of the roots around it that
          aren't [shared], checked with it. *)
-  ; import : string -> unit
+  ; import : Module_path.t -> unit
   (* Adds what declares the canonical name, if outside the program. *)
   }
 
@@ -2091,7 +2091,7 @@ let find_made ~maker ~(functor_ : module_) (container : module_) name =
     (match find_sub ~viewer:maker container name with
      | Some _ as found -> found
      | None ->
-       maker.import (Module_path.to_string functor_.path);
+       maker.import functor_.path;
        find_sub ~viewer:maker container name)
 ;;
 

@@ -365,7 +365,8 @@ let ty t ~var ~row ~mode =
 
 let find path =
   match Syntax.Path.names path with
-  | Some [ "Intrinsic"; member ] ->
+  | Some [ module_; member ]
+    when String.equal module_ Stag_types.Prelude_path.intrinsic_module ->
     List.find all ~f:(fun t -> String.equal (name t) member)
   | _ -> None
 ;;

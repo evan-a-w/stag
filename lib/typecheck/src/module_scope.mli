@@ -85,9 +85,9 @@ end
     An instance that code of the root makes of a functor outside it (of the
     prelude) is the root's own: only the root sees it, through the functor's
     paths, and its declarations are [declare]d. Before making one, [import] is
-    told the functor's canonical name, to add what may already have made it.
-    Unless [shared] (by default), by the roots within it, they are seen from it
-    too, as checked with them. They are kept in [made] if given. *)
+    told the functor's path, to add what may already have made it. Unless
+    [shared] (by default), by the roots within it, they are seen from it too, as
+    checked with them. They are kept in [made] if given. *)
 val create_root
   :  ?enclosing:t
   -> ?path:Module_path.t
@@ -97,7 +97,7 @@ val create_root
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
   -> report:(Typecheck_error.t -> Error_sink.Reported.t)
   -> ?report_always:(Typecheck_error.t -> Error_sink.Reported.t)
-  -> ?import:(string -> unit)
+  -> ?import:(Module_path.t -> unit)
   -> ?shared:bool
   -> ?made:Made.t
   -> unit
@@ -637,15 +637,15 @@ end
     what the checker makes in the root's modules through scopes in this layer
     (instances, the functors of signatures' functor items) is the layer's own,
     as a program's is, declared by [declare], and kept in [made]. [import] adds
-    what declares a canonical name, before an instance of that name is made. The
-    applications made in the root before that are of the layer if [owns] their
-    viewpoint's path: the layer's too, checked as its own are. *)
+    what declares a functor, before an instance of it is made. The applications
+    made in the root before that are of the layer if [owns] their viewpoint's
+    path: the layer's too, checked as its own are. *)
 val create_layer
   :  t
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> owns:(Module_path.t -> bool)
   -> made:Made.t
-  -> import:(string -> unit)
+  -> import:(Module_path.t -> unit)
   -> Layer.t
 
 (** [t] checked within [layer]: operations on it and scopes derived from it use

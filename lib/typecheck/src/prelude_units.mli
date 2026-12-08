@@ -20,19 +20,31 @@ open! Import
     a unit gives doesn't depend on the check that first used it. *)
 type t
 
+module Settings : sig
+  type t =
+    { shared : bool
+    (** Whether [find] shares. If not, each call gives a [t] of its own, so a
+        check checks the units it uses itself. *)
+    ; id_block : int option
+    (** For tests of running out of ids: makes the blocks of ids of the units,
+        and of a program, of this many ids, if smaller than they would be. *)
+    }
+  [@@deriving sexp_of]
+
+  (** Shared, with blocks as large as they can be. *)
+  val default : t
+end
+
 (** Of [toplevels], with [const_toplevels], whose compile-time code runs in
-    interpreters of [interpreter]'s kind: shared by every call with the same
-    [toplevels] (physically), [const_toplevels] and kind of interpreter, while
-    [toplevels] is reachable, unless sharing is off. *)
+    interpreters of [interpreter]'s kind: if [settings] say so, shared by every
+    call with the same [toplevels] (physically), [const_toplevels], kind of
+    interpreter and [id_block], while [toplevels] is reachable. *)
 val find
   :  Syntax.Toplevel.t list
   -> const_toplevels:bool
   -> interpreter:Interpreter.t
+  -> settings:Settings.t
   -> t
-
-(** Whether [find] shares: on by default. Off, each call gives a [t] of its own,
-    so a check checks the units it uses itself. *)
-val set_sharing : bool -> unit
 
 (** Forgets the [t]s shared so far. *)
 val clear_shared : unit -> unit
@@ -97,10 +109,6 @@ val prepare
 val check_program_ids : t -> Program_env.t -> fresh:Fresh.t -> unit
 
 module Private : sig
-  (** Makes the blocks of ids of the units made after, and of a program, of
-      [size] ids, if smaller than they would be, to test running out. *)
-  val set_id_block : int option -> unit
-
   (** How many expansions of named module types the prelude keeps. *)
   val expansion_count : t -> int
 end

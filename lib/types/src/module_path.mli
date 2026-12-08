@@ -69,6 +69,14 @@ val to_string : t -> string
     Raises on what [to_string] never gives. *)
 val of_string : string -> t
 
+(** As [of_string], [None] for what [to_string] never gives. *)
+val of_string_opt : string -> t option
+
+(** As named from the root scope: within the prelude's module
+    [Prelude_path.prim_module], without it, as prims are named from anywhere
+    ([prelude.Prim.String] is [prelude.String]); others as they are. *)
+val public : t -> t
+
 (** For humans, as the user writes it: the prelude's without its root, unless
     [shadowed] (by default never: [shadowed kind name] tells whether the program
     has a type or module of that name in scope) shadows its first name (that of
