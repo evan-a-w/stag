@@ -27,14 +27,11 @@ val path : t -> Module_path.t
 val of_path : Module_path.t -> t option
 
 (** The canonical form, [Module_path.to_string]'s followed by [.name]: what
-    values' names (still strings: see docs/plans.md) carry. *)
+    labels of code types' contexts carry (see [Value_name.to_label]). *)
 val to_string : t -> string
 
 (** The inverse of [to_string] (see [Module_path.of_string]). *)
 val of_string : string -> t
-
-(** As [of_string], [None] for what isn't a canonical name. *)
-val of_string_opt : string -> t option
 
 (** As [Module_path.to_string_hum] of [path]. *)
 val to_string_hum

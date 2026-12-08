@@ -544,7 +544,7 @@ let emit_quote_template
   let emit_ident (ident : Typed.Ident.t) =
     let%map info = Eval_lower.find_ident_info t.prog.eval_lower ident in
     Bin_writer.write_u64 w (Int64.of_int ident.stamp);
-    Bin_writer.write_string w ident.name;
+    Bin_writer.write_string w (Typed.Ident.to_string ident);
     Bin_writer.write_i32 w info.level
   in
   let emit_annot (annot : Syntax.Annot.t) =
@@ -585,7 +585,7 @@ let emit_quote_template
       emit_ident ident
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
-      emit_ref ~views Value (Typed.toplevel_name ident.name);
+      emit_ref ~views Value (Typed.Ident.canonical_exn ident);
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
@@ -701,8 +701,8 @@ let emit_quote_template
           emit_ident ident
         | Local (Toplevel ident) ->
           Bin_writer.write_u8 w 0;
-          Bin_writer.write_u8 w (if Context_label.is_toplevel key then 1 else 0);
-          emit_ref Value (Typed.toplevel_name ident.name);
+          Bin_writer.write_u8 w (if Value_name.is_toplevel key then 1 else 0);
+          emit_ref Value (Typed.Ident.canonical_exn ident);
           Ok ()
         | Outside_quote ->
           Bin_writer.write_u8 w 2;

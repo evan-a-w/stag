@@ -57,11 +57,14 @@ let run
        let { Typecheck.Checked.program; _ } = Driver.checked driver in
        List.iter program.sccs ~f:(fun scc ->
          List.iter scc.members ~f:(fun { ident; _ } ->
-           if List.mem show ident.name ~equal:String.equal
+           if List.mem
+                (List.map show ~f:Canonical_name.toplevel)
+                (Typed.Ident.canonical_exn ident)
+                ~equal:Canonical_name.equal
            then
              print_s
                [%sexp
-                 (ident.name : string)
+                 (ident.name : Value_name.t)
                  , (Interpreter.find (Driver.interpreter driver) ~ident
                     |> ok_exn
                     : Interpreter.Value.t)])))

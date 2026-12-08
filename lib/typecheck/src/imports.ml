@@ -190,9 +190,11 @@ and report_used t attribution ~report ~add_scc =
   then (
     t.reported <- Set.add t.reported attribution;
     (match attribution with
-     | Toplevel { name; _ } ->
+     | Toplevel ident ->
        List.iter
-         (seals t (lazy (Seal_check.enclosing (Typed.toplevel_name name))))
+         (seals
+            t
+            (lazy (Seal_check.enclosing (Typed.Ident.canonical_exn ident))))
          ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
      | Decl name ->
        List.iter

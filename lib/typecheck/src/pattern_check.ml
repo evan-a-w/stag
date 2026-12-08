@@ -37,7 +37,8 @@ module Alternative = struct
   let create left =
     { left =
         String.Map.of_alist_reduce
-          (List.map left ~f:(fun (var : Pattern_var.t) -> var.ident.name, var))
+          (List.map left ~f:(fun (var : Pattern_var.t) ->
+             Typed.Ident.to_string var.ident, var))
           ~f:(fun first _ -> first)
     ; matched = String.Table.create ()
     }

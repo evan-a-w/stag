@@ -2922,7 +2922,7 @@ let lower_expr
                       code generation"
                      (Loc.to_string body.loc)
                      what
-                     cap.ident.name)
+                     (Typed.Ident.to_string cap.ident))
               in
               match cap.kind with
               | Value { src = Local slot; is_cell = false; ty = _; capture_ty }

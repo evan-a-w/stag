@@ -967,7 +967,8 @@ let%expect_test "splices of code from a generator with presence bounds" =
         ~f:(fun t ->
           print_s
             [%sexp
-              (List.map (members t) ~f:(fun m -> m.ident.name) : string list)
+              (List.map (members t) ~f:(fun m -> m.ident.name)
+               : Value_name.t list)
               , (Driver.eval ~limits (driver t) : unit Or_error.t)]));
   [%expect
     {|

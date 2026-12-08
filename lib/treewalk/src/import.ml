@@ -40,3 +40,4 @@ module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Shared_c_call = Stag_c_call.C_call
 module Type = Stag_types.Type
 module Signature = Stag_types.Signature
+module Value_name = Stag_types.Value_name

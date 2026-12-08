@@ -89,7 +89,11 @@ let check_and_lower source =
   let find_top name =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
-        Option.some_if (String.equal top.ident.name name) top.ident))
+        Option.some_if
+          (Value_name.equal
+             top.ident.name
+             (Toplevel (Canonical_name.toplevel name)))
+          top.ident))
   in
   state.lower, find_top, checked
 ;;
@@ -154,7 +158,7 @@ module Pretty = struct
           } ->
         [%sexp
           Generic_fn
-            { params : string list = List.map params ~f:(fun p -> p.name)
+            { params : Value_name.t list = List.map params ~f:(fun p -> p.name)
             ; scheme : Mono_type.Mono_ty.t
             ; captures : Sexp.t array = Array.map captures ~f:quote_capture
             }]
@@ -165,11 +169,11 @@ module Pretty = struct
             ; captures : Sexp.t array = Array.map captures ~f:quote_capture
             }]
       | Persistent persistent_ident ->
-        [%sexp Persistent (persistent_ident.name : string)]
+        [%sexp Persistent (persistent_ident.name : Value_name.t)]
       | Persistent_value { persistent_ident; global = _; capture_ty = _ } ->
-        [%sexp Persistent_value (persistent_ident.name : string)]
+        [%sexp Persistent_value (persistent_ident.name : Value_name.t)]
     in
-    [%sexp { name : string = ident.name; kind : Sexp.t = kind_sexp }]
+    [%sexp { name : Value_name.t = ident.name; kind : Sexp.t = kind_sexp }]
   ;;
 
   let rec pattern : Compiled.Pattern.t -> Sexp.t = function
@@ -604,7 +608,7 @@ module Pretty = struct
             ; init : Sexp.t = expr init
             }]
       | Persistent persistent_ident ->
-        [%sexp Persistent (persistent_ident.name : string)]
+        [%sexp Persistent (persistent_ident.name : Value_name.t)]
     in
     [%sexp
       { id : Compiled.Global_id.t = g.id
@@ -2119,7 +2123,10 @@ let test_apps =
   (* Also test [compile_expr] on a toplevel's body with explicit bindings. *)
   let add2_top =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
-      List.find scc.members ~f:(fun top -> String.equal top.ident.name "add2"))
+      List.find scc.members ~f:(fun top ->
+        Value_name.equal
+          top.ident.name
+          (Toplevel (Canonical_name.toplevel "add2"))))
   in
   let params =
     match add2_top.kind with
@@ -2135,7 +2142,7 @@ let test_apps =
       "compile_expr"
         ~bindings:
           (Array.map unit.bindings ~f:(fun (id, s) -> id.name, Pretty.slot s)
-           : (string * Sexp.t) array)
+           : (Value_name.t * Sexp.t) array)
         ~frame:(unit.frame : Frame_layout.t)
         ~result:(Pretty.layout_size unit.result_layout : Sexp.t)
         ~body:(Pretty.expr unit.body : Sexp.t)];

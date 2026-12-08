@@ -29,7 +29,7 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
 ;;
 
 let fresh_like (ctx : Ctx.t) (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.fresh ctx.stamps ident.name in
+  let fresh = Typed.Ident.refresh ctx.stamps ident in
   ctx.add_ident_info ~ident:fresh ~info;
   fresh
 ;;

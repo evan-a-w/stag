@@ -287,7 +287,7 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
 ;;
 
 let fresh_like t (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.fresh t.stamps ident.name in
+  let fresh = Typed.Ident.refresh t.stamps ident in
   Hashtbl.set t.ident_info ~key:fresh ~data:info;
   fresh
 ;;
@@ -514,7 +514,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Some (Component scc) ->
     let%bindl.Local_result { global = () } = bind_functions t scc in
     force t ident
@@ -550,7 +550,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
                 ~loc
                 (sprintf
                    "Initialization of %s raised %s"
-                   ident.name
+                   (Typed.Ident.to_string ident)
                    (Runtime_error.Raised.to_string_for_message exn)))
          | Some
              { kind = Message _ | Reached_error | Exited _ | Abstract_type _
@@ -570,7 +570,7 @@ and ensure_toplevel_ready t ident ~loc : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Some (Failed { uncatchable; error = _ }) -> Eval_result.error uncatchable
   | Some (Component _ | Unevaluated _) ->
     (match force t ident with
@@ -598,7 +598,7 @@ and lookup_forcing t env ident ~loc : Value.t Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         ident.name)
+         (Typed.Ident.to_string ident))
   | Null -> Eval_result.of_or_error (Env.lookup env ~fallback:t.env ~ident)
 
 (* Making closures reads nothing, so a component's functions are all bound at
@@ -851,7 +851,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
             (sprintf
                "%s is used before its value is defined (a value may not depend \
                 on itself)"
-               ident.name)
+               (Typed.Ident.to_string ident))
         | This slot ->
           slot.value <- This value;
           Eval_result.return Value.Unit

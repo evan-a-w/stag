@@ -24,8 +24,10 @@ end
 
 module Label = struct
   type t =
-    | Value of string
-    | Type of string
+    | Value of Value_name.t
+    | Member of Canonical_name.t (** A constructor or field. *)
+    | Type of Canonical_name.t
+    | Builtin of string (** A prim or intrinsic, as written. *)
 end
 
 module Entry = struct
@@ -292,7 +294,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
   | Var ident ->
     add_binder
       t
-      (Located.create ~loc:p.loc ident.name)
+      (Located.create ~loc:p.loc (Typed.Ident.to_string ident))
       ~label:ident.name
       ~ty:p.ty
       ~ident:(Some ident)
@@ -317,7 +319,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
       add
         t
         { loc = path.loc
-        ; label = Some (Label.Value (Canonical_name.to_string constructor.name))
+        ; label = Some (Label.Member constructor.name)
         ; ty = Some p.ty
         ; target = Syntax_at.declaration syntax path.loc
         });
@@ -330,10 +332,7 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
         add
           t
           { loc = path.loc
-          ; label =
-              Some
-                (Label.Value
-                   (Canonical_name.to_string (Typed.Field_ref.name field)))
+          ; label = Some (Label.Member (Typed.Field_ref.name field))
           ; ty = Some p.ty
           ; target = Syntax_at.declaration syntax path.loc
           });
@@ -351,13 +350,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   let recurse = expr t ~syntax ~program in
   let at table = Hashtbl.find table (Span.of_loc e.loc) in
   let typed ?label ?target () =
-    add
-      t
-      { loc = e.loc
-      ; label = Option.map label ~f:(fun l -> Label.Value l)
-      ; ty = Some e.ty
-      ; target
-      }
+    add t { loc = e.loc; label; ty = Some e.ty; target }
   in
   let fields paths fields =
     List.iter
@@ -367,10 +360,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
           add
             t
             { loc = path.loc
-            ; label =
-                Some
-                  (Label.Value
-                     (Canonical_name.to_string (Typed.Field_ref.name field)))
+            ; label = Some (Label.Member (Typed.Field_ref.name field))
             ; ty = Some value.ty
             ; target = Syntax_at.declaration syntax path.loc
             }))
@@ -378,14 +368,15 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   let var_target : Typed.Var_ref.t -> _ = function
     | Bound binder | Persistent binder ->
       (match binder with
-       | Local ident -> ident.name, Some (Target.Local ident)
+       | Local ident -> Label.Value ident.name, Some (Target.Local ident)
        | Toplevel ident ->
-         ident.name, Some (Value (Typed.toplevel_name ident.name)))
+         Label.Value ident.name, Some (Value (Typed.Ident.canonical_exn ident)))
     | By_symbol ident ->
-      ident.name, Some (Value (Typed.toplevel_name ident.name))
-    | Free name -> name, None
-    | Prim prim -> Sexp.to_string (Prim.sexp_of_t prim), None
-    | Intrinsic intrinsic -> Intrinsic.public_name intrinsic, None
+      Label.Value ident.name, Some (Value (Typed.Ident.canonical_exn ident))
+    | Free name -> Label.Value (Value_name.of_label name), None
+    | Prim prim -> Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None
+    | Intrinsic intrinsic ->
+      Label.Builtin (Intrinsic.public_name intrinsic), None
   in
   (match e.desc with
    | Var (var, _) ->
@@ -404,13 +395,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      Option.iter (at syntax.assigned) ~f:(fun path ->
        let label, target = var_target var in
-       add
-         t
-         { loc = path.loc
-         ; label = Some (Label.Value label)
-         ; ty = Some value.ty
-         ; target
-         })
+       add t { loc = path.loc; label = Some label; ty = Some value.ty; target })
    | Fun { args; _ } ->
      typed ();
      Option.iter (at syntax.funs) ~f:(fun bindings ->
@@ -425,8 +410,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
        add
          t
          { loc = path.loc
-         ; label =
-             Some (Label.Value (Canonical_name.to_string constructor.name))
+         ; label = Some (Label.Member constructor.name)
          ; ty = Some e.ty
          ; target = Syntax_at.declaration syntax path.loc
          })
@@ -441,10 +425,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          add
            t
            { loc = path.loc
-           ; label =
-               Some
-                 (Label.Value
-                    (Canonical_name.to_string (Typed.Field_ref.name field)))
+           ; label = Some (Label.Member (Typed.Field_ref.name field))
            ; ty = Some e.ty
            ; target = Syntax_at.declaration syntax path.loc
            }))
@@ -656,7 +637,7 @@ and sig_items t ~(signature : Signature.t) ~prefix items =
       add
         t
         { loc = name.loc
-        ; label = Some (Label.Value (Canonical_name.to_string canonical))
+        ; label = Some (Label.Value (Toplevel canonical))
         ; ty = find_value signature canonical
         ; target = Some (Value canonical)
         }
@@ -875,9 +856,13 @@ let create
             | Some target
               when (not (Module_path.Root.equal target.module_.root Prelude))
                    || t.of_prelude ->
-              Module_path.to_string
-                (Module_path.as_written (Canonical_name.path target))
-            | Some _ | None -> Module_path.(to_string (of_names Program path))
+              Option.value_exn
+                (Canonical_name.of_path
+                   (Module_path.as_written (Canonical_name.path target)))
+            | Some _ | None ->
+              Canonical_name.create
+                (Module_path.of_names Program (List.drop_last_exn path))
+                (List.last_exn path)
           in
           add
             t
@@ -898,7 +883,7 @@ let create
         | Pattern_var -> ()));
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun { ident; kind; scheme; body; partials = _ } ->
-      let canonical = Typed.toplevel_name ident.name in
+      let canonical = Typed.Ident.canonical_exn ident in
       if at_splice t body.loc
       then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
       if not (has_apply canonical.module_)
@@ -991,25 +976,23 @@ let entry_at t ~file ~offset =
 let hover t ~file ~offset =
   let%bind.Option entry = entry_at t ~file ~offset in
   (* In the prelude's own sources, its names are relative to it. *)
-  let name name =
-    if t.of_prelude
-    then Option.value (Prelude_path.relative name) ~default:name
-    else name
+  let name (name : Canonical_name.t) =
+    match name.module_.root with
+    | Prelude when t.of_prelude ->
+      Canonical_name.to_string
+        { name with module_ = { name.module_ with root = Program } }
+    | Prelude | Program -> Canonical_name.to_string name
   in
   let label =
     Option.map entry.label ~f:(function
       | Label.Type type_ -> "type " ^ name type_
-      | Label.Value label -> name label)
+      | Value (Toplevel value) | Member value -> name value
+      | Value (Local local) -> local
+      | Builtin builtin -> builtin)
   in
   let ty ty =
     let printer =
-      Type.Printer.create
-        ?type_name:
-          (Option.some_if t.of_prelude (fun (type_name : Canonical_name.t) ->
-             let module_ = type_name.module_ in
-             Canonical_name.to_string
-               { type_name with module_ = { module_ with root = Program } }))
-        ()
+      Type.Printer.create ?type_name:(Option.some_if t.of_prelude name) ()
     in
     Type.Printer.ty printer ty ^ Type.Printer.where printer
   in

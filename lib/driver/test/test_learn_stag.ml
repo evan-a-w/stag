@@ -81,27 +81,31 @@ let values driver signature =
   let idents =
     List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
     |> List.map ~f:(fun (member : Typed.Toplevel.t) ->
-      member.ident.name, member.ident)
-    |> String.Map.of_alist_reduce ~f:(fun a _ -> a)
+      Typed.Ident.canonical_exn member.ident, member.ident)
+    |> Canonical_name.Map.of_alist_reduce ~f:(fun a _ -> a)
   in
-  let rec walk prefix (items : Signature.Item.t list) =
+  let rec walk modules (items : Signature.Item.t list) =
     List.concat_map items ~f:(function
       | Value { name; _ } ->
-        let name = prefix ^ name in
+        let name =
+          Canonical_name.create
+            (Module_path.of_names Program (List.rev modules))
+            name
+        in
         (match Map.find idents name with
          | None -> []
          | Some ident ->
            (match Interpreter.find (Driver.interpreter driver) ~ident with
             | Ok value ->
-              [ name
+              [ Canonical_name.to_string name
                 ^ " = "
                 ^ Interpreter.Value.to_string_hum ~max_length:300 value
               ]
             | Error _ -> []))
-      | Module { name; items = inner } -> walk (prefix ^ name ^ ".") inner
+      | Module { name; items = inner } -> walk (name :: modules) inner
       | Type _ | Exception _ | Module_alias _ | Module_type _ | Functor _ -> [])
   in
-  walk "" signature
+  walk [] signature
 ;;
 
 let failed_tests driver =

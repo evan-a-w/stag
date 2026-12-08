@@ -122,13 +122,13 @@ let check_self_uses (scope : Scope.t) ~since ~body ~(ident : Typed.Ident.t) =
   | [] -> ()
   | first :: _ as uses ->
     Program_env.retract scope.program ~since ~f:(caused_by_self_use ~uses);
-    let shadows = shadows scope ~name:ident.name in
+    let shadows = shadows scope ~name:(Typed.Ident.to_string ident) in
     ignore
       (Scope.report
          scope
          (Typecheck_error.create
             ~loc:first
-            (Used_before_defined { name = ident.name; shadows }))
+            (Used_before_defined { name = Typed.Ident.to_string ident; shadows }))
        : Error_sink.Reported.t)
 ;;
 
@@ -143,7 +143,7 @@ let splice_expansion (program : Program_env.t) code =
       Queue.enqueue
         values
         (Result.ok (Interpreter.find program.interpreter ~ident));
-      ident.name
+      Typed.Ident.to_string ident
     in
     (match Erase.expr code ~embedded with
      | Ok expr -> Some (Embedding { expr; values = Queue.to_list values })
@@ -226,12 +226,11 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
         | Some (generic, rename) when not (Module_scope.runs scope.module_) ->
           (* Code that doesn't run needs no instance: it sees the value as the
              functor's body has it. *)
-          let generic_name = Canonical_name.to_string generic in
           let%bind.Result (generic_entry : Env.Entry.t) =
             toplevel_entry
               t
               scope
-              (Program_env.toplevel scope.program generic_name)
+              (Program_env.toplevel scope.program generic)
               ~loc
           in
           unnamed
@@ -239,11 +238,11 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
                t
                scope
                ~at
-               ~name:generic_name
+               ~name:(Value_name.to_label (Toplevel generic))
                ~loc
                (Resolution.of_entry
                   scope
-                  ~name:generic_name
+                  ~name:(Value_name.to_label (Toplevel generic))
                   (Some
                      { generic_entry with
                        scheme =
@@ -278,7 +277,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
            t
            scope
            ~at
-           (Program_env.toplevel scope.program (Canonical_name.to_string name))
+           (Program_env.toplevel scope.program name)
            ~seals
            ~loc
        in
@@ -368,7 +367,10 @@ and seen_toplevel_entry
     error
       ~loc
       (Compile_time_use_of_param
-         { toplevel = toplevel.ident.name; param; direct = true })
+         { toplevel = Typed.Ident.canonical_exn toplevel.ident
+         ; param
+         ; direct = true
+         })
   | None ->
     let%bind.Result (entry : Env.Entry.t) =
       toplevel_entry t scope toplevel ~loc
@@ -405,7 +407,8 @@ and toplevel_resolution ?static (scope : Scope.t) ~name entry =
   match static with
   | Some static when not scope.check_modes ->
     Resolution.of_static scope static entry
-  | Some _ | None -> Resolution.of_entry scope ~name (Some entry)
+  | Some _ | None ->
+    Resolution.of_entry scope ~name:(Value_name.to_label name) (Some entry)
 
 (* A [Stag.Value_ref.t]'s declaration, resolved where the code it was erased
    from was checked, so not looked up in [scope], but seen from it through its
@@ -420,8 +423,7 @@ and resolved_value_type
   =
   let name = decl.name in
   match
-    ( Prim.of_canonical_name name
-    , Program_env.find_toplevel scope.program (Canonical_name.to_string name) )
+    Prim.of_canonical_name name, Program_env.find_toplevel scope.program name
   with
   | Some prim, _ -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
   | None, Some toplevel ->
@@ -435,9 +437,7 @@ and resolved_value_type
     in
     let toplevel =
       Option.value
-        (Program_env.find_toplevel
-           scope.program
-           (Canonical_name.to_string found))
+        (Program_env.find_toplevel scope.program found)
         ~default:toplevel
     in
     seen_toplevel_type ?static t scope ~at toplevel ~seals ~loc
@@ -470,7 +470,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
   let not_in_scope name =
     error
       ~loc
-      (Not_in_scope (Syntax.Decl_path.of_canonical (Typed.toplevel_name name)))
+      (Not_in_scope (Syntax.Decl_path.of_value_name (Value_name.of_label name)))
   in
   match var_ref with
   | Prim prim -> Ok (Prim_types.prim_type scope prim, var_ref)
@@ -493,12 +493,16 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       t
       scope
       ~at
-      { name = Typed.toplevel_name ident.name; views }
+      { name = Typed.Ident.canonical_exn ident; views }
       ~loc
   | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
-    (match Env.find_binder scope.locals binder ~name:ident.name with
+    (match
+       Env.find_binder scope.locals binder ~name:(Typed.Ident.to_string ident)
+     with
      | Some entry ->
-       let%map.Result ty, var_ref = resolve ~name:ident.name entry in
+       let%map.Result ty, var_ref =
+         resolve ~name:(Typed.Ident.to_string ident) entry
+       in
        open_ty ty, var_ref
      | None ->
        (match Program_env.embedded scope.program ident with
@@ -519,7 +523,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; mode =
                 Mode_rules.Binding.embedded
                   (Scope.modes scope)
-                  ~name:ident.name
+                  ~name:(Typed.Ident.to_string ident)
                   ~loc
             ; held = None
             ; shape = None
@@ -528,12 +532,12 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; defining = false
             ; sealed = false
             }
-            ~name:ident.name
+            ~name:(Typed.Ident.to_string ident)
             ~loc;
           Ok
             ( open_ty (Scope.instantiate ~at:loc t scope info.ty)
             , Typed.Var_ref.Persistent binder )
-        | None -> not_in_scope ident.name))
+        | None -> not_in_scope (Value_name.to_label ident.name)))
 
 (* Toplevels may be used from code run at compile time, as if bound at its
    level, once they can be evaluated. *)
@@ -541,7 +545,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   Deferred_seals.use
     scope.program.deferred_seals
-    (Seal_check.enclosing (Typed.toplevel_name toplevel.ident.name));
+    (Seal_check.enclosing (Typed.Ident.canonical_exn toplevel.ident));
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -561,7 +565,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_param
-            { toplevel = toplevel.ident.name
+            { toplevel = Typed.Ident.canonical_exn toplevel.ident
             ; param
             ; direct = Option.is_some (Module_scope.param_of toplevel.module_)
             })
@@ -569,7 +573,9 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_mutable
-            { toplevel = toplevel.ident.name; mutable_ = global })
+            { toplevel = Typed.Ident.canonical_exn toplevel.ident
+            ; mutable_ = global
+            })
      | (Some _ | None), _ -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
@@ -614,7 +620,8 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
         | Some _ | None ->
           error
             ~loc
-            (Compile_time_use_of_toplevel_being_checked toplevel.ident.name))
+            (Compile_time_use_of_toplevel_being_checked
+               (Typed.Ident.canonical_exn toplevel.ident)))
      | Some _ | None ->
        (* [toplevel] is in the component being checked, so this is a recursive
           reference. A function captures nothing (toplevels are referred to by
@@ -934,7 +941,7 @@ and with_bindings (scope : Scope.t) bindings ~f =
   Env.with_bindings
     scope.locals
     (List.map bindings ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
-       ident.name, Scope.entry scope ~ident ~scheme:ty ~mode))
+       Typed.Ident.to_string ident, Scope.entry scope ~ident ~scheme:ty ~mode))
     ~f
 
 (* What fails to check is reported, and becomes [Error] of its parts that did,
@@ -2214,8 +2221,11 @@ and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
        | _ -> None)
     | Var (Ref (Bound (Local ident as binder), _)) ->
       Option.map
-        (Env.find_binder scope.locals binder ~name:ident.name)
-        ~f:(fun entry -> ident.name, entry)
+        (Env.find_binder
+           scope.locals
+           binder
+           ~name:(Typed.Ident.to_string ident))
+        ~f:(fun entry -> Typed.Ident.to_string ident, entry)
     | _ -> None
   in
   match entry with
@@ -2283,7 +2293,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         ( ( Bound (Local ident | Toplevel ident)
           | Persistent (Local ident | Toplevel ident)
           | By_symbol ident )
-        , _ ) -> ident.name
+        , _ ) -> Typed.Ident.to_string ident
     | Ref (Free name, _) -> name
     | Ref (Prim prim, _) -> Canonical_name.to_string (Prim.canonical_name prim)
     | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
@@ -2299,12 +2309,15 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
       let (Local ident | Toplevel ident) = binder in
       let sealed_immutable =
         match var with
-        | Path (path, _) -> sealed_immutable scope binder ~path ~loc
+        | Path (path, _) ->
+          sealed_immutable scope binder ~path:(Lazy.from_val path) ~loc
         | Ref (_, views) ->
           sealed_immutable
             scope
             binder
-            ~path:(Resolved { name = Typed.toplevel_name ident.name; views })
+            ~path:
+              (lazy
+                (Resolved { name = Typed.Ident.canonical_exn ident; views }))
             ~loc
       in
       if sealed_immutable
@@ -2344,16 +2357,22 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
     let assigned, (held, crossed) =
       match var_ref with
       | Bound (Local ident) | Persistent (Local ident) ->
-        (match Env.find_binder scope.locals (Local ident) ~name:ident.name with
+        (match
+           Env.find_binder
+             scope.locals
+             (Local ident)
+             ~name:(Typed.Ident.to_string ident)
+         with
          | Some entry ->
-           ident.name, (entry.held, Env.Entry.crossed entry ~locks:scope.locks)
+           ( Typed.Ident.to_string ident
+           , (entry.held, Env.Entry.crossed entry ~locks:scope.locks) )
          | None ->
            raise_s
              [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
       | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident
         ->
-        ( ident.name
-        , ( (let toplevel = Program_env.toplevel scope.program ident.name in
+        ( Typed.Ident.to_string ident
+        , ( (let toplevel = Program_env.toplevel_of_ident scope.program ident in
              match toplevel.state with
              | In_progress { held; _ } -> held
              | Done { entry; _ } ->
@@ -2952,7 +2971,7 @@ and match_type
         Duplicates.report
           scope
           (List.map bindings ~f:(fun (var : Pattern_var.t) ->
-             { Located.txt = var.ident.name; loc = var.loc }))
+             { Located.txt = Typed.Ident.to_string var.ident; loc = var.loc }))
           ~error:(fun name -> Duplicate_pattern_variable name);
         let unified =
           Scope.unifies t scope ~ty1:ty ~ty2:pattern.ty ~loc:pattern.loc
@@ -2971,7 +2990,7 @@ and match_type
            let mode, shape =
              Mode_rules.Binding.component modes shape var.paths ~loc:var.loc
            in
-           ( var.ident.name
+           ( Typed.Ident.to_string var.ident
            , Scope.entry scope ~ident:var.ident ~scheme:var.ty ?shape ~mode )))
         ~f:(fun () ->
           (* Typed on its own, as the expected type would make it the result's,
@@ -3130,13 +3149,9 @@ and ensure_body_toplevels t (scope : Scope.t) =
         let body_name =
           Module_scope.body_relative
             toplevel.module_
-            (Typed.toplevel_name toplevel.ident.name)
+            (Typed.Ident.canonical_exn toplevel.ident)
         in
-        match
-          Program_env.find_toplevel
-            scope.program
-            (Canonical_name.to_string body_name)
-        with
+        match Program_env.find_toplevel scope.program body_name with
         | Some ({ state = Unchecked; _ } as body_toplevel) ->
           ignore (check_toplevel t scope.program body_toplevel : Scc_frame.t)
         | Some _ | None -> ())))
@@ -3358,7 +3373,7 @@ and expand
       (List.map
          bindings
          ~f:(fun ((ident : Typed.Ident.t), (sub : Typed.Expr.t)) ->
-           ident, sub.ty, Map.find_exn modes ident.name))
+           ident, sub.ty, Map.find_exn modes (Typed.Ident.to_string ident)))
       ~f:(fun () ->
         (* Each expansion's annotations name their own type variables. *)
         let scope =
@@ -3581,7 +3596,13 @@ and substitute_entry
          depend on whether that is checked yet. *)
       let%map.Result entry =
         match
-          ( Program_env.find_toplevel scope.program name
+          ( Program_env.find_toplevel
+              scope.program
+              (match Value_name.of_label name with
+               | Toplevel name -> name
+               (* A toplevel of the program's root module is labelled by its
+                  bare name too. *)
+               | Local name -> Canonical_name.toplevel name)
           , Type.canonical_presence presence )
         with
         | Some toplevel, Present ->
@@ -3822,7 +3843,8 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
                 t
                 scope
                 ~at:(Mode_rules.Splice.entry entry_mode)
-                ~path:(Syntax.Decl_path.of_canonical (Typed.toplevel_name name))
+                ~path:
+                  (Syntax.Decl_path.of_value_name (Value_name.of_label name))
                 ~loc:name_loc
             in
             ( { Typed.Expr.desc = Var (var_ref, views)
@@ -3848,31 +3870,34 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let rec toplevels (row : Type.row) =
     match Type.canonical_row row with
     | RExtend (name, presence, _, _, _, rest) ->
-      (match Type.canonical_presence presence with
-       | (Present | PVar _) when Context_label.is_toplevel name ->
-         name :: toplevels rest
-       | Present | PVar _ | Absent -> toplevels rest)
+      (match Type.canonical_presence presence, Value_name.of_label name with
+       | (Present | PVar _), Toplevel canonical ->
+         (name, canonical) :: toplevels rest
+       | (Present | PVar _ | Absent), (Local _ | Toplevel _) -> toplevels rest)
     | REmpty | RVar _ -> []
   in
   let%bind.Result provided =
-    List.fold_result (toplevels context) ~init:provided ~f:(fun acc name ->
-      let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-      let%map.Result ty, var_ref =
-        resolved_value_type
-          t
-          scope
-          ~at:(Mode_rules.Splice.entry entry_mode)
-          (Syntax.Decl_name.of_canonical (Typed.toplevel_name name))
-          ~loc
-      in
-      ( name
-      , { Typed.Expr.desc = Var (var_ref, [])
-        ; ty
-        ; loc
-        ; made = Typed.Expr.Made.none
-        }
-      , entry_mode )
-      :: acc)
+    List.fold_result
+      (toplevels context)
+      ~init:provided
+      ~f:(fun acc (name, canonical) ->
+        let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+        let%map.Result ty, var_ref =
+          resolved_value_type
+            t
+            scope
+            ~at:(Mode_rules.Splice.entry entry_mode)
+            (Syntax.Decl_name.of_canonical canonical)
+            ~loc
+        in
+        ( name
+        , { Typed.Expr.desc = Var (var_ref, [])
+          ; ty
+          ; loc
+          ; made = Typed.Expr.Made.none
+          }
+        , entry_mode )
+        :: acc)
   in
   (* Only a variable that is mutable can be assigned, as itself. *)
   let assigned (expr : Typed.Expr.t) : Type.presence =
@@ -3927,7 +3952,10 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
       | ( Var ((Bound (Local ident) | Persistent (Local ident)), _)
         , (Present | PVar _) ) ->
         Option.iter
-          (Env.find_binder scope.locals (Local ident) ~name:ident.name)
+          (Env.find_binder
+             scope.locals
+             (Local ident)
+             ~name:(Typed.Ident.to_string ident))
           ~f:(fun entry ->
             Option.iter entry.held ~f:(fun held ->
               Mode_rules.Splice.uses_mutable
@@ -3949,7 +3977,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
               | By_symbol ident )
             , _ )
         , (Present | PVar _) ) ->
-        let toplevel = Program_env.toplevel scope.program ident.name in
+        let toplevel = Program_env.toplevel_of_ident scope.program ident in
         let held =
           match toplevel.state with
           | In_progress { held; _ } -> held
@@ -3982,13 +4010,14 @@ and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
        (sealed_immutable
           scope
           binder
-          ~path:(Resolved { name = Typed.toplevel_name ident.name; views })
+          ~path:
+            (lazy (Resolved { name = Typed.Ident.canonical_exn ident; views }))
           ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [binder] through, named by [path],
    declares it [val], not [val mut], or hides it. *)
 and sealed_immutable
-  ~(path : Syntax.Decl_path.t)
+  ~(path : Syntax.Decl_path.t Lazy.t)
   (scope : Scope.t)
   (binder : Typed.Binder.t)
   ~loc
@@ -3997,7 +4026,7 @@ and sealed_immutable
   | Local _ -> false
   | Toplevel _ ->
     let seals =
-      match path with
+      match force path with
       | (Path _ | Root _ | Resolved_module _) as path ->
         (match Module_scope.find_value scope.module_ path ~loc with
          | Ok (Toplevel { seals; _ }) -> Some seals
@@ -4254,7 +4283,7 @@ let check_run_code
                    , ty
                    , Mode_rules.Binding.embedded
                        (Scope.modes scope)
-                       ~name:ident.name
+                       ~name:(Typed.Ident.to_string ident)
                        ~loc:Loc.none )))
               ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
   in
@@ -4730,13 +4759,11 @@ let declare
     let scope =
       if nonrec_ then Module_scope.without module_ Value name.txt else module_
     in
-    let name =
-      Canonical_name.to_string (Module_scope.canonical_name module_ name.txt)
-    in
+    let name = Module_scope.canonical_name module_ name.txt in
     let decl_loc = toplevel.loc in
     let toplevel =
       lazy
-        (let ident = Program_env.fresh_ident program name in
+        (let ident = Program_env.fresh_toplevel_ident program name in
          if in_prelude then Typed.Ident.mark_prelude_toplevel ident;
          (match kind with
           | Mut -> Hash_set.add program.mutable_idents ident
@@ -4858,9 +4885,7 @@ let declare
     let at_compile_time =
       Compile_time_c_calls.policy
         program.compile_time_c_calls
-        ~external_:
-          (Canonical_name.to_string
-             (Module_scope.canonical_name module_ name.txt))
+        ~external_:(Module_scope.canonical_name module_ name.txt)
     in
     add_toplevel
       (External { ty; symbol; at_compile_time })
@@ -6046,9 +6071,7 @@ let rec match_items
          ( Seen.value view item_name.txt
          , Option.bind found ~f:(fun (canonical, seals) ->
              Option.map
-               (Program_env.find_toplevel
-                  program
-                  (Canonical_name.to_string canonical))
+               (Program_env.find_toplevel program canonical)
                ~f:(fun toplevel -> toplevel, seals)) )
        with
        | Some (_, (), defined_at), Some (toplevel, seals) ->
@@ -6766,11 +6789,7 @@ and signature t (program_env : Program_env.t) module_ ~complete =
       | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)
       | External { name = { txt = name; loc = _ }; _ } ->
-        let toplevel =
-          Program_env.toplevel
-            program_env
-            (Canonical_name.to_string (canonical_name name))
-        in
+        let toplevel = Program_env.toplevel program_env (canonical_name name) in
         (match toplevel.state with
          | Done { entry = { scheme; mode; held; _ }; _ } ->
            let stage, provenance, access = value_mode ~mode ~held in
@@ -7074,8 +7093,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       let toplevel =
         Program_env.toplevel
           program
-          (Canonical_name.to_string
-             (Module_scope.canonical_name module_ name.txt))
+          (Module_scope.canonical_name module_ name.txt)
       in
       (match toplevel.state with
        | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
@@ -7316,7 +7334,7 @@ let rec items (program_env : Program_env.t) module_ =
       | External { name = { txt = name; loc = _ }; _ } ->
         Program_env.find_toplevel
           program_env
-          (Canonical_name.to_string (Module_scope.canonical_name module_ name))
+          (Module_scope.canonical_name module_ name)
         |> Option.map ~f:(fun (toplevel : Toplevel_binding.t) ->
           Typed.Program.Item.Toplevel toplevel.ident)
       | Module ({ txt = name; loc = _ }, _)

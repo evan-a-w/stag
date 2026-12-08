@@ -29,7 +29,7 @@ let map_fields fields ~(f @ local) =
 ;;
 
 let fresh_like ~stamps ~add_ident_info (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.fresh stamps ident.name in
+  let fresh = Typed.Ident.refresh stamps ident in
   add_ident_info ~ident:fresh ~info;
   fresh
 ;;

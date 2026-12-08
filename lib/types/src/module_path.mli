@@ -65,12 +65,9 @@ val of_names : Root.t -> string list -> t
 val to_string : t -> string
 
 (** The inverse of [to_string]: reads the canonical form of a module path, as
-    values' canonical names (still strings: see docs/plans.md) carry it. Raises
+    labels of code types' contexts carry it (see [Value_name.to_label]). Raises
     on what [to_string] never gives. *)
 val of_string : string -> t
-
-(** As [of_string], [None] for what [to_string] never gives. *)
-val of_string_opt : string -> t option
 
 (** As named from the root scope: within the prelude's module
     [Prelude_path.prim_module], without it, as prims are named from anywhere

@@ -13,7 +13,7 @@ module Ident : sig
   (** A binder, local or toplevel. Stamps are unique among the idents made by
       one [Stamp_counter.t]. *)
   type t =
-    { name : string
+    { name : Value_name.t
     ; stamp : int
     ; wildcard : bool
     }
@@ -28,15 +28,27 @@ module Ident : sig
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
 
+  (** A local. *)
   val create : name:string -> stamp:int -> t
-  val fresh : Stamp_counter.t -> string -> t
-  val fresh_wildcard : Stamp_counter.t -> t
-end
 
-(** The canonical name a toplevel value is named by, as [Ident.name] and
-    [Var_ref.Free] write it. Values' canonical names are still strings there:
-    see docs/plans.md. *)
-val toplevel_name : string -> Canonical_name.t
+  val create_toplevel : name:Canonical_name.t -> stamp:int -> t
+
+  (** A local. *)
+  val fresh : Stamp_counter.t -> string -> t
+
+  val fresh_toplevel : Stamp_counter.t -> Canonical_name.t -> t
+
+  (** Of [t]'s name. *)
+  val refresh : Stamp_counter.t -> t -> t
+
+  val fresh_wildcard : Stamp_counter.t -> t
+
+  (** [Value_name.to_string] of its name. *)
+  val to_string : t -> string
+
+  (** The canonical name of a toplevel's ident. Raises for a local's. *)
+  val canonical_exn : t -> Canonical_name.t
+end
 
 module Binder : sig
   type t =

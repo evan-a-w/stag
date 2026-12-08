@@ -28,7 +28,7 @@ module Kind = struct
   type t =
     | Unification_error of Unification_error.t
     | Not_in_scope of Syntax.Decl_path.t
-    | Duplicate_toplevel of string
+    | Duplicate_toplevel of Canonical_name.t
     | Duplicate_substitution of string
     | Unused_substitution of string
     | Variable_used_at_wrong_level of
@@ -45,7 +45,7 @@ module Kind = struct
         ; why : Not_embeddable_why.t
         }
     | Embedded_at_unknown_type of
-        { name : string
+        { name : Value_name.t
         ; ty : string
         }
     | Forgotten of string
@@ -76,7 +76,7 @@ module Kind = struct
     | Cyclic_type_alias of Canonical_name.t
     | Infinite_type_layout of Canonical_name.t
     | Non_regular_recursive_alias of Canonical_name.t
-    | Duplicate_module of string
+    | Duplicate_module of Canonical_name.t
     | Unbound_module_type of Syntax.Decl_path.t
     | Invalid_constraint of string
     | Duplicate_signature_item of Item_namespace.Name.t
@@ -171,13 +171,13 @@ module Kind = struct
         { name : Canonical_name.t
         ; views : Module_path.t list
         }
-    | Duplicate_type of string
+    | Duplicate_type of Canonical_name.t
     | Duplicate_type_parameter of
         { type_name : string
         ; param : string
         }
-    | Duplicate_constructor of string
-    | Duplicate_field of string
+    | Duplicate_constructor of Canonical_name.t
+    | Duplicate_field of Canonical_name.t
     | Repeated_field of string
     | Constructor_arity_mismatch of
         { constructor : Canonical_name.t
@@ -213,11 +213,11 @@ module Kind = struct
     (** [exclave_ e] other than as the result of a function body. *)
     | Stack_not_on_allocation (** [stack_ e] where [e] allocates nothing. *)
     | Compile_time_use_of_mutable of
-        { toplevel : string
-        ; mutable_ : string
+        { toplevel : Canonical_name.t
+        ; mutable_ : Canonical_name.t
         }
     | Compile_time_use_of_param of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; param : Module_path.t
         ; direct : bool
         }
@@ -227,12 +227,12 @@ module Kind = struct
         ; var_level : Env.Level.t
         ; used_at : Env.Level.t
         }
-    | Toplevel_initialization_cycle of string list
+    | Toplevel_initialization_cycle of Canonical_name.t list
     | Used_before_defined of
         { name : string
         ; shadows : bool
         }
-    | Compile_time_use_of_toplevel_being_checked of string
+    | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
     | Expect_outside_expect_test
     | Splice_evaluation_failed of
         { code : Typed.Expr.t
@@ -292,7 +292,7 @@ module Kind = struct
         ; error : t
         }
     | Via_quote of
-        { toplevel : string
+        { toplevel : Canonical_name.t
         ; quote : Loc.t
         ; error : t
         }
@@ -773,7 +773,9 @@ let rec kind_message (kind : Kind.t) ~show =
   | Unification_error error -> unification_message error ~show_type
   | Not_in_scope path -> sprintf "Unbound value %s" (decl_path path)
   | Duplicate_toplevel name ->
-    sprintf "The value %s is defined more than once in this module" name
+    sprintf
+      "The value %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Unused_substitution name ->
     sprintf
       "%s is substituted, but the spliced code has no free variable %s"
@@ -826,9 +828,9 @@ let rec kind_message (kind : Kind.t) ~show =
       "The code embeds %s, of type %s, whose type variables were not known \
        when the splice ran, so it was made at another type than it may be used \
        at. Annotate %s's type"
-      name
+      (Value_name.to_string name)
       ty
-      name
+      (Value_name.to_string name)
   | Duplicate_forget name -> sprintf "%s is forgotten twice" name
   | Forgotten name ->
     sprintf
@@ -882,7 +884,9 @@ let rec kind_message (kind : Kind.t) ~show =
       "The type %s contains itself by value; break the cycle with ptr"
       (Canonical_name.to_string name)
   | Duplicate_module name ->
-    sprintf "The module %s is defined more than once" name
+    sprintf
+      "The module %s is defined more than once"
+      (Canonical_name.to_string name)
   | Unbound_module_type path ->
     sprintf "Unbound module type %s" (decl_path path)
   | Invalid_constraint message -> message
@@ -1059,13 +1063,19 @@ let rec kind_message (kind : Kind.t) ~show =
        [val], not [val mut]"
       name
   | Duplicate_type name ->
-    sprintf "The type %s is defined more than once in this module" name
+    sprintf
+      "The type %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Duplicate_type_parameter { type_name; param } ->
     sprintf "The parameter %s occurs more than once in type %s" param type_name
   | Duplicate_constructor name ->
-    sprintf "The constructor %s is defined more than once in this module" name
+    sprintf
+      "The constructor %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Duplicate_field name ->
-    sprintf "The record field %s is defined more than once in this module" name
+    sprintf
+      "The record field %s is defined more than once in this module"
+      (Canonical_name.to_string name)
   | Repeated_field name ->
     sprintf "The field %s is given more than once in this record" name
   | Constructor_arity_mismatch { constructor; expected; got } ->
@@ -1127,6 +1137,7 @@ let rec kind_message (kind : Kind.t) ~show =
       (level_name var_level)
       (level_name used_at)
   | Compile_time_use_of_param { toplevel; param; direct } ->
+    let toplevel = Canonical_name.to_string toplevel in
     let reason =
       "a functor's parameters' values are only known per application"
     in
@@ -1150,7 +1161,10 @@ let rec kind_message (kind : Kind.t) ~show =
          | None -> "the parameter " ^ Module_path.to_string_hum param)
         reason
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
-    if String.equal toplevel mutable_
+    let same = Canonical_name.equal toplevel mutable_ in
+    let toplevel = Canonical_name.to_string toplevel in
+    let mutable_ = Canonical_name.to_string mutable_ in
+    if same
     then
       sprintf
         "The mutable toplevel %s is used at compile time: mutable toplevels \
@@ -1198,6 +1212,7 @@ let rec kind_message (kind : Kind.t) ~show =
            name
        else "")
   | Toplevel_initialization_cycle cycle ->
+    let cycle = List.map cycle ~f:Canonical_name.to_string in
     sprintf
       "The value of %s may be needed to compute itself: %s"
       (List.hd_exn cycle)
@@ -1206,7 +1221,7 @@ let rec kind_message (kind : Kind.t) ~show =
     sprintf
       "The toplevel %s is used at compile time before it is fully checked (it \
        is in the same recursive group as this splice)"
-      name
+      (Canonical_name.to_string name)
   | Expect_outside_expect_test ->
     "[%expect] is only allowed in the body of a let%expect_test where it runs \
      with the test: not in a quote's code nor in a toplevel splice"
@@ -1379,7 +1394,7 @@ let rec kind_message (kind : Kind.t) ~show =
   | Via_quote { toplevel; quote = _; error } ->
     sprintf
       "In this instance of %s, a use in its quote is wrong: %s"
-      toplevel
+      (Canonical_name.to_string toplevel)
       (kind_message error ~show)
   | Type_splice_cycle ->
     "This type splice's expression depends on the splice itself (eg. it uses \

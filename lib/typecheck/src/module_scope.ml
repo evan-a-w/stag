@@ -19,7 +19,6 @@ module Member_kind = struct
   [@@deriving sexp_of, compare, equal, hash]
 
   let duplicate t name : Typecheck_error.Kind.t =
-    let name = Canonical_name.to_string name in
     match t with
     | Member Value -> Duplicate_toplevel name
     | Member Type -> Duplicate_type name
@@ -6033,7 +6032,8 @@ let elaborate_signature ?(is_module = false) t mty ~self ~report
            ~report)
   in
   { mty
-  ; module_types = Hash_set.to_list used
+  ; module_types =
+      Hash_set.to_list used |> List.sort ~compare:Canonical_name.compare
   ; complete = List.is_empty dropped
   }
 ;;

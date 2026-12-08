@@ -35,10 +35,6 @@ let of_path (path : Module_path.t) =
   | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
 ;;
 
-let of_string_opt string =
-  Option.bind (Module_path.of_string_opt string) ~f:of_path
-;;
-
 let of_string string =
   match of_path (Module_path.of_string string) with
   | Some t -> t

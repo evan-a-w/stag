@@ -157,6 +157,12 @@ module Decl_path = struct
     | None -> Resolved (Decl_name.of_canonical name)
   ;;
 
+  (** As [of_canonical], for a local's name too. *)
+  let of_value_name : Value_name.t -> t = function
+    | Toplevel name -> of_canonical name
+    | Local name -> Path [ Name name ]
+  ;;
+
   (** The path from the root of member [name] of the program's module [path], if
       written. *)
   let program_member (path : Module_path.t) name =

@@ -17,7 +17,11 @@ let run ?(runtime = limits) ~show source =
          let ident =
            List.find_map_exn program.sccs ~f:(fun scc ->
              List.find_map scc.members ~f:(fun { ident; _ } ->
-               Option.some_if (String.equal ident.name name) ident))
+               Option.some_if
+                 (Value_name.equal
+                    ident.name
+                    (Toplevel (Canonical_name.toplevel name)))
+                 ident))
          in
          print_s
            [%sexp

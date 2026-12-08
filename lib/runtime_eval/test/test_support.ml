@@ -350,7 +350,13 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         ~res_kind:(C_int Int)
         ~is_compile_time:true
         ~at_compile_time:
-          (Denied { external_ = "Foo.abs"; library = Some "foo" })
+          (Denied
+             { external_ =
+                 Canonical_name.create
+                   (Module_path.of_names Program [ "Foo" ])
+                   "abs"
+             ; library = Some "foo"
+             })
         (-1L)
     in
     let missing =
@@ -1050,7 +1056,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
     [%message
       "persistent_lowering"
         ~fn_count:(List.length (Lower.fns lower) : int)
-        (persistent_globals : (Compiled.Global_id.t * string * int) list)
+        (persistent_globals : (Compiled.Global_id.t * Value_name.t * int) list)
         (pv_globals : (Compiled.Global_id.t * string) list)
         (quote_level : int)];
   [%expect
@@ -1206,7 +1212,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
           |> List.map ~f:(fun (id, entry) ->
             match entry with
             | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
-              if String.equal id.name "x_cell"
+              if Value_name.equal id.name x_cell_id.name
               then id.name, Runtime_state.read_string snap.ptrs.(0)
               else
                 ( id.name
@@ -1217,7 +1223,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
         print_s
           [%message
             "quote_eval_result"
-              (entries : (string * string) list)
+              (entries : (Value_name.t * string) list)
               ~invariants:
                 (Runtime_state.check_invariants state : unit Or_error.t)]));
   [%expect
@@ -1316,7 +1322,11 @@ let caller (u : unit) =
   let find_top name =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
-        Option.some_if (String.equal top.ident.name name) top.ident))
+        Option.some_if
+          (Value_name.equal
+             top.ident.name
+             (Toplevel (Canonical_name.toplevel name)))
+          top.ident))
   in
   let _ =
     Lower.specialize_toplevel cap.lower ~ident:(find_top "caller") ()

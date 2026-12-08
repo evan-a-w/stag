@@ -486,10 +486,11 @@ let%expect_test "an exception whose arguments don't check" =
 
 let%expect_test "only the prelude's toplevels print without their stamps" =
   let stamps = Stamp_counter.create () in
-  let local = Typed.Ident.fresh stamps "prelude.Core.Bad.succ" in
-  let toplevel = Typed.Ident.fresh stamps "prelude.Core.Bad.succ" in
+  let name = Canonical_name.prelude [ "Core"; "Bad" ] "succ" in
+  let unmarked = Typed.Ident.fresh_toplevel stamps name in
+  let toplevel = Typed.Ident.fresh_toplevel stamps name in
   Typed.Ident.mark_prelude_toplevel toplevel;
-  print_s [%sexp (local : Typed.Ident.t), (toplevel : Typed.Ident.t)];
+  print_s [%sexp (unmarked : Typed.Ident.t), (toplevel : Typed.Ident.t)];
   [%expect {| (prelude.Core.Bad.succ/0 prelude.Core.Bad.succ) |}]
 ;;
 
@@ -582,7 +583,9 @@ let%expect_test "declarations' errors outlive [isolated]" =
       (Interpreter.create Stag_runtime_eval.interpreter ~stamps)
   in
   let error name =
-    Typecheck_error.create ~loc:Loc.none (Duplicate_toplevel name)
+    Typecheck_error.create
+      ~loc:Loc.none
+      (Duplicate_toplevel (Canonical_name.toplevel name))
   in
   let (_ : Stag_typecheck.Error_sink.Reported.t), isolated =
     Program_env.isolated program ~f:(fun () ->

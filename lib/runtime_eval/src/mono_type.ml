@@ -3,7 +3,7 @@ open! Import
 module Owner_key = struct
   module T = struct
     type t =
-      { toplevel : string
+      { toplevel : Canonical_name.t
       ; lets : Typed.Allocation.Id.t list
       }
     [@@deriving compare, equal, hash, sexp_of]
@@ -14,7 +14,7 @@ module Owner_key = struct
   include Hashable.Make_plain (T)
 
   let of_owner ({ toplevel; lets } : Typed.Allocation.Owner.t) =
-    { toplevel = toplevel.name
+    { toplevel = Typed.Ident.canonical_exn toplevel
     ; lets = List.map lets ~f:(fun (l : Typed.Allocation.Owner.Let.t) -> l.id)
     }
   ;;

@@ -26,7 +26,9 @@ let non_prelude_toplevels (driver : Driver.t) =
   List.concat_map (Driver.checked driver).program.sccs ~f:(fun scc ->
     scc.members)
   |> List.filter ~f:(fun (top : Typed.Toplevel.t) ->
-    Option.is_none (Prelude_path.relative top.ident.name))
+    match top.ident.name with
+    | Toplevel { module_ = { root = Prelude; _ }; _ } -> false
+    | Toplevel _ | Local _ -> true)
 ;;
 
 let error_summary err =
@@ -86,14 +88,14 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
   let rt_tops = non_prelude_toplevels rt_driver in
   let tw_names = List.map tw_tops ~f:(fun t -> t.ident.name) in
   let rt_names = List.map rt_tops ~f:(fun t -> t.ident.name) in
-  if not ([%equal: string list] tw_names rt_names)
+  if not ([%equal: Value_name.t list] tw_names rt_names)
   then
     raise_s
       [%message
         "Toplevel list mismatch"
           (file : string)
-          (tw_names : string list)
-          (rt_names : string list)];
+          (tw_names : Value_name.t list)
+          (rt_names : Value_name.t list)];
   let tw_interp = Driver.interpreter tw_driver in
   let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
   let compared = ref 0 in
@@ -115,7 +117,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
               [%message
                 "Toplevel to_string_hum mismatch"
                   (file : string)
-                  ~name:(tw_top.ident.name : string)
+                  ~name:(tw_top.ident.name : Value_name.t)
                   (tw_hum : string)
                   (rt_hum : string)];
           let tw_sexp = Interpreter.Value.sexp_of_t tw_val in
@@ -126,7 +128,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
               [%message
                 "Toplevel sexp_of_t mismatch"
                   (file : string)
-                  ~name:(tw_top.ident.name : string)
+                  ~name:(tw_top.ident.name : Value_name.t)
                   (tw_sexp : Sexp.t)
                   (rt_sexp : Sexp.t)])
     | Ok tw_val, Error err ->
@@ -134,7 +136,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
         [%message
           "Runtime_eval missing evaluated toplevel"
             (file : string)
-            ~name:(tw_top.ident.name : string)
+            ~name:(tw_top.ident.name : Value_name.t)
             ~tw:(Interpreter.Value.to_string_hum tw_val : string)
             (err : Error.t)]
     | Error err, Ok rt_val ->
@@ -144,7 +146,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
         [%message
           "Treewalk missing evaluated toplevel"
             (file : string)
-            ~name:(rt_top.ident.name : string)
+            ~name:(rt_top.ident.name : Value_name.t)
             (rt_hum : string)
             (err : Error.t)]);
   !compared
@@ -797,7 +799,11 @@ let run_gc_stress_source ~name ~tops source =
           let find_in d =
             List.find_map_exn (Driver.checked d).program.sccs ~f:(fun scc ->
               List.find_map scc.members ~f:(fun m ->
-                Option.some_if (String.equal m.ident.name top_name) m.ident))
+                Option.some_if
+                  (Value_name.equal
+                     m.ident.name
+                     (Toplevel (Canonical_name.toplevel top_name)))
+                  m.ident))
           in
           let tw_v =
             Interpreter.find
@@ -1381,7 +1387,10 @@ let r8 = catch_int (fun _ -> c_strnlen "a\000b" (-1))
       let checked = Driver.checked tw_driver in
       List.iter checked.program.sccs ~f:(fun scc ->
         List.iter scc.members ~f:(fun member ->
-          if String.is_prefix member.ident.name ~prefix:"r"
+          if match member.ident.name with
+             | Toplevel { module_ = { root = Program; segments = [] }; name } ->
+               String.is_prefix name ~prefix:"r"
+             | Toplevel _ | Local _ -> false
           then (
             let tw_v =
               Interpreter.find
@@ -1402,10 +1411,11 @@ let r8 = catch_int (fun _ -> c_strnlen "a\000b" (-1))
               raise_s
                 [%message
                   "Treewalk vs Runtime_eval mismatch"
-                    (member.ident.name : string)
+                    (member.ident.name : Value_name.t)
                     (tw_s : string)
                     (rt_s : string)];
-            print_s [%message (member.ident.name : string) (tw_s : string)]))));
+            print_s
+              [%message (member.ident.name : Value_name.t) (tw_s : string)]))));
   [%expect
     {|
     (("(member.ident).name" r1)

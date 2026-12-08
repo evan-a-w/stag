@@ -9,7 +9,8 @@ open! Import
     generalized anew, so the code, whose types share the variables, is refined
     too. *)
 type t =
-  { schemes : (string * Type.ty) list (** Each member's name and type. *)
+  { schemes : (Canonical_name.t * Type.ty) list
+  (** Each member's name and type. *)
   ; locals : (Module_scope.t * Type.ty) list
   (** The types of the locals of the members' code generalized with uses (see
       [Local_uses]), with each local's module viewpoint, which share variables

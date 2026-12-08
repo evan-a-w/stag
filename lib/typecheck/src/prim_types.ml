@@ -15,8 +15,12 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
     match var with
     | Intrinsic intrinsic -> Some intrinsic
     | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-      when not (List.mem seen ident.name ~equal:String.equal) ->
-      (match Program_env.find_toplevel scope.program ident.name with
+      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      (match
+         Program_env.find_toplevel
+           scope.program
+           (Typed.Ident.canonical_exn ident)
+       with
        | Some
            { state =
                Done
@@ -25,7 +29,7 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
                  ; _
                  }
            ; _
-           } -> go var ~seen:(ident.name :: seen)
+           } -> go var ~seen:(ident :: seen)
        | Some _ | None -> None)
     | Bound _ | Persistent _ | By_symbol _ | Free _ | Prim _ -> None
   in

@@ -39,7 +39,7 @@ module Error_key = struct
     type t =
       | Unification_error of Type_key.Unification_error_key.t
       | Not_in_scope of Syntax.Decl_path.t
-      | Duplicate_toplevel of string
+      | Duplicate_toplevel of Canonical_name.t
       | Duplicate_substitution of string
       | Unused_substitution of string
       | Variable_used_at_wrong_level of
@@ -56,7 +56,7 @@ module Error_key = struct
           ; why : Typecheck_error.Not_embeddable_why.t
           }
       | Embedded_at_unknown_type of
-          { name : string
+          { name : Value_name.t
           ; ty : string
           }
       | Forgotten of string
@@ -87,7 +87,7 @@ module Error_key = struct
       | Cyclic_type_alias of Canonical_name.t
       | Infinite_type_layout of Canonical_name.t
       | Non_regular_recursive_alias of Canonical_name.t
-      | Duplicate_module of string
+      | Duplicate_module of Canonical_name.t
       | Unbound_module_type of Syntax.Decl_path.t
       | Invalid_constraint of string
       | Duplicate_signature_item of Item_namespace.Name.t
@@ -178,7 +178,7 @@ module Error_key = struct
           ; error : t
           }
       | Compile_time_use_of_param of
-          { toplevel : string
+          { toplevel : Canonical_name.t
           ; param : Module_path.t
           ; direct : bool
           }
@@ -187,13 +187,13 @@ module Error_key = struct
           { name : Canonical_name.t
           ; views : Module_path.t list
           }
-      | Duplicate_type of string
+      | Duplicate_type of Canonical_name.t
       | Duplicate_type_parameter of
           { type_name : string
           ; param : string
           }
-      | Duplicate_constructor of string
-      | Duplicate_field of string
+      | Duplicate_constructor of Canonical_name.t
+      | Duplicate_field of Canonical_name.t
       | Repeated_field of string
       | Constructor_arity_mismatch of
           { constructor : Canonical_name.t
@@ -227,8 +227,8 @@ module Error_key = struct
       | Exclave_not_in_tail_position
       | Stack_not_on_allocation
       | Compile_time_use_of_mutable of
-          { toplevel : string
-          ; mutable_ : string
+          { toplevel : Canonical_name.t
+          ; mutable_ : Canonical_name.t
           }
       | Mode_error of Mode.Error.t
       | Mutable_used_outside_its_code of
@@ -236,12 +236,12 @@ module Error_key = struct
           ; var_level : Env.Level.t
           ; used_at : Env.Level.t
           }
-      | Toplevel_initialization_cycle of string list
+      | Toplevel_initialization_cycle of Canonical_name.t list
       | Used_before_defined of
           { name : string
           ; shadows : bool
           }
-      | Compile_time_use_of_toplevel_being_checked of string
+      | Compile_time_use_of_toplevel_being_checked of Canonical_name.t
       | Expect_outside_expect_test
       | Splice_evaluation_failed of
           { code_loc : Loc.t
@@ -293,7 +293,7 @@ module Error_key = struct
       | Malformed_type_splice of string
       | In_type_splice of t
       | Via_quote of
-          { toplevel : string
+          { toplevel : Canonical_name.t
           ; quote : Loc.t
           ; error : t
           }

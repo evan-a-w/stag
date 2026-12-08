@@ -35,7 +35,7 @@ module Checked_unit = struct
         unit that isn't shared. *)
     ; deps : t list
     (** The units it uses, transitively, each after those it uses. *)
-    ; toplevels : (string * Toplevel_binding.t) list
+    ; toplevels : (Canonical_name.t * Toplevel_binding.t) list
     ; types : Type_env.Slice.t
     ; made : Module_scope.Made.t
     (** The instances its check made in its modules, which [types] declares. *)
@@ -278,9 +278,9 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   in
   let types = Type_env.slice env.type_env ~own:own_name in
   let toplevels =
-    Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ ->
-      own_name (Typed.toplevel_name key))
+    Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
     |> Hashtbl.to_alist
+    |> List.sort ~compare:(fun (a, _) (b, _) -> Canonical_name.compare a b)
     |> List.map ~f:(fun (key, toplevel) -> key, force toplevel)
   in
   let changeable (toplevel : Toplevel_binding.t) =

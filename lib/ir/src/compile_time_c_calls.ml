@@ -4,7 +4,7 @@ module Policy = struct
   type t =
     | Allowed
     | Denied of
-        { external_ : string
+        { external_ : Canonical_name.t
         ; library : string option
         }
   [@@deriving sexp_of, equal]
@@ -16,13 +16,13 @@ module Policy = struct
         "The external %s can't be called at compile time: its library %s \
          doesn't allow C calls at compile time (add (compile_time_c_calls) to \
          its stanza)"
-        external_
+        (Canonical_name.to_string external_)
         library
     | None ->
       sprintf
         "The external %s can't be called at compile time: C calls at compile \
          time are only allowed in libraries that allow them"
-        external_
+        (Canonical_name.to_string external_)
   ;;
 end
 
@@ -45,7 +45,7 @@ let policy t ~external_ : Policy.t =
   match t with
   | All -> Allowed
   | Libraries libraries ->
-    (match (Canonical_name.of_string external_).module_ with
+    (match external_.Canonical_name.module_ with
      | { root = Prelude; _ } -> Allowed
      | { root = Program; segments = Name root :: _ } ->
        (match Map.find libraries root with

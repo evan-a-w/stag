@@ -27,3 +27,4 @@ module Typecheck = Stag_typecheck.Typecheck
 module Expect_test_runner = Stag_driver.Expect_test_runner
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Interface = Stag_syntax.Interface
+module Value_name = Stag_types.Value_name

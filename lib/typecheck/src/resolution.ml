@@ -126,5 +126,5 @@ let of_entry
          { name; var_level = entry.level; used_at = scope.level })
   | None, None ->
     Unusable
-      (Not_in_scope (Syntax.Decl_path.of_canonical (Typed.toplevel_name name)))
+      (Not_in_scope (Syntax.Decl_path.of_value_name (Value_name.of_label name)))
 ;;

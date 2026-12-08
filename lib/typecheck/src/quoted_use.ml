@@ -2,7 +2,7 @@ open! Import
 
 module Via = struct
   type t =
-    { toplevel : string
+    { toplevel : Canonical_name.t
     ; loc : Loc.t
     }
 end

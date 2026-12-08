@@ -110,7 +110,11 @@ let%expect_test "compile-time C calls policy parses structured canonical names" 
       ; "F(Foo).labs"
       ]
       ~f:(fun external_ ->
-        let policy = Compile_time_c_calls.policy t ~external_ in
+        let policy =
+          Compile_time_c_calls.policy
+            t
+            ~external_:(Canonical_name.of_string external_)
+        in
         print_s
           [%message name external_ (policy : Compile_time_c_calls.Policy.t)]));
   [%expect

@@ -394,7 +394,11 @@ let%expect_test "the prelude's and core's externals may always be called at \
     List.iter
       [ "prelude.labs"; "prelude.Core.Int.labs"; "Foo.labs"; "Bar.labs" ]
       ~f:(fun external_ ->
-        let policy = Compile_time_c_calls.policy t ~external_ in
+        let policy =
+          Compile_time_c_calls.policy
+            t
+            ~external_:(Canonical_name.of_string external_)
+        in
         print_s
           [%message name external_ (policy : Compile_time_c_calls.Policy.t)]));
   [%expect

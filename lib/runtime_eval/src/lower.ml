@@ -876,7 +876,10 @@ let extend_owner
   =
   match ctx.owner, owns with
   | Some owner, Some id ->
-    Some { owner with lets = owner.lets @ [ { id; name = ident.name; loc } ] }
+    Some
+      { owner with
+        lets = owner.lets @ [ { id; name = Typed.Ident.to_string ident; loc } ]
+      }
   | Some _, None | None, _ -> None
 ;;
 
@@ -1207,7 +1210,7 @@ let rec specialize_toplevel_fn
       compile_fn_body
         t
         ~fn_id
-        ~name:top.ident.name
+        ~name:(Typed.Ident.to_string top.ident)
         ~params
         ~body
         ~partials:top.partials
@@ -1297,7 +1300,7 @@ and specialize_toplevel_global
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = top.ident.name
+          ; name = Typed.Ident.to_string top.ident
           ; ident = top.ident
           ; layout = Slot.ptr_layout
           ; ty = concrete_ty
@@ -1335,7 +1338,7 @@ and specialize_toplevel_global
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = top.ident.name
+          ; name = Typed.Ident.to_string top.ident
           ; ident = top.ident
           ; layout
           ; ty = concrete_ty
@@ -1463,7 +1466,7 @@ and specialize_generic_fn
         t
         ~export:None
         ~fn_id
-        ~name:ident.name
+        ~name:(Typed.Ident.to_string ident)
         ~params
         ~body
         ~partials
@@ -1530,7 +1533,10 @@ and bind_persistent_captures
     match entry with
     | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let persistent_ident =
-        register_synthetic_persistent t ~name:cap_ident.name entry
+        register_synthetic_persistent
+          t
+          ~name:(Typed.Ident.to_string cap_ident)
+          entry
       in
       Map.set
         env
@@ -1613,7 +1619,7 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
       add_global_memo t mono_key gid;
       let global : Compiled.Global.t =
         { id = gid
-        ; name = persistent_ident.name
+        ; name = Typed.Ident.to_string persistent_ident
         ; ident = persistent_ident
         ; layout
         ; ty = concrete_ty
@@ -1728,7 +1734,7 @@ and specialize_persistent_poly_fn
         t
         ~export:None
         ~fn_id
-        ~name:memo_ident.name
+        ~name:(Typed.Ident.to_string memo_ident)
         ~params
         ~body
         ~partials
@@ -1812,7 +1818,7 @@ and specialize_persistent_poly_value
     let frame = Frame_layout.Builder.finalize builder in
     let global : Compiled.Global.t =
       { id = gid
-      ; name = memo_ident.name
+      ; name = Typed.Ident.to_string memo_ident
       ; ident = memo_ident
       ; layout
       ; ty = concrete_ty
@@ -2919,7 +2925,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:memo_ident.name
+                ~name:(Typed.Ident.to_string memo_ident)
                 (Poly_fn
                    { ident = self
                    ; params
@@ -2950,7 +2956,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:memo_ident.name
+                ~name:(Typed.Ident.to_string memo_ident)
                 (Poly_value
                    { body
                    ; scheme
@@ -3208,7 +3214,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           t
           ~export:None
           ~fn_id
-          ~name:ident.name
+          ~name:(Typed.Ident.to_string ident)
           ~params
           ~body
           ~partials:expr.made.partials

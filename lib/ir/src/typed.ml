@@ -64,7 +64,7 @@ end
 
 module Ident = struct
   type t =
-    { name : string
+    { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
     }
@@ -89,25 +89,45 @@ module Ident = struct
 
   (* The prelude's toplevels are unique by name within a check, and their stamps
      depend on how the prelude is split into units. *)
+  let to_string t = Value_name.to_string t.name
+
   let sexp_of_t t =
-    if Option.is_some (Stag_types.Prelude_path.relative t.name)
-       && Prelude_toplevels.mem prelude_toplevels t
-    then Sexp.Atom t.name
-    else Sexp.Atom [%string "%{t.name}/%{t.stamp#Int}"]
+    match t.name with
+    | Toplevel { module_ = { root = Prelude; _ }; _ }
+      when Prelude_toplevels.mem prelude_toplevels t -> Sexp.Atom (to_string t)
+    | Local _ | Toplevel _ ->
+      Sexp.Atom [%string "%{to_string t}/%{t.stamp#Int}"]
   ;;
 
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ~name ~stamp = { name; stamp; wildcard = false }
+  let create ~name ~stamp = { name = Local name; stamp; wildcard = false }
+
+  let create_toplevel ~name ~stamp =
+    { name = Toplevel name; stamp; wildcard = false }
+  ;;
+
   let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
 
+  let fresh_toplevel stamps name =
+    create_toplevel ~name ~stamp:(Stamp_counter.next stamps)
+  ;;
+
+  let refresh stamps t =
+    { name = t.name; stamp = Stamp_counter.next stamps; wildcard = false }
+  ;;
+
   let fresh_wildcard stamps =
-    { name = "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+    { name = Local "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  ;;
+
+  let canonical_exn t =
+    match t.name with
+    | Toplevel name -> name
+    | Local _ -> raise_s [%message "Typed.Ident.canonical_exn: a local" (t : t)]
   ;;
 end
-
-let toplevel_name = Canonical_name.of_string
 
 module Binder = struct
   type t =
@@ -396,7 +416,8 @@ module Allocation = struct
     let to_string { toplevel; lets } =
       String.concat
         ~sep:"."
-        (toplevel.name :: List.map lets ~f:(fun (l : Let.t) -> l.name))
+        (Ident.to_string toplevel
+         :: List.map lets ~f:(fun (l : Let.t) -> l.name))
     ;;
   end
 

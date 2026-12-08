@@ -272,7 +272,7 @@ module Elaborated_signature : sig
   type t =
     { mty : Syntax.Module_type.t
     ; module_types : Canonical_name.t list
-    (** The canonical names of the named module types expanded. *)
+    (** The canonical names of the named module types expanded, in order. *)
     ; complete : bool (** No item was left out. *)
     }
 

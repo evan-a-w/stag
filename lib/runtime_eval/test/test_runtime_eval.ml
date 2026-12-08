@@ -19,7 +19,11 @@ let find_top (driver : Driver.t) name =
   let checked = Driver.checked driver in
   List.find_map_exn checked.program.sccs ~f:(fun scc ->
     List.find_map scc.members ~f:(fun top ->
-      Option.some_if (String.equal top.ident.name name) top.ident))
+      Option.some_if
+        (Value_name.equal
+           top.ident.name
+           (Toplevel (Canonical_name.toplevel name)))
+        top.ident))
 ;;
 
 let format_eval_error err =

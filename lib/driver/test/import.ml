@@ -40,3 +40,4 @@ module Work = Stag_common.Work
 module Captures = Stag_eval.Captures
 module Canonical_name = Stag_types.Canonical_name
 module Module_path = Stag_types.Module_path
+module Value_name = Stag_types.Value_name
