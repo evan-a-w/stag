@@ -1075,11 +1075,6 @@ with it.
      in both interpreters (as the JIT does), and binds the plain captures at
      their capture types: Treewalk ran code embedding a value at an unknown
      type at run time, which Runtime_eval and native code reject.
-   - Left: Treewalk's `collect_transitive_captures` visits each environment
-     ident once, so an ident two embedded closures hold at different types
-     (two instances of one polymorphic function) is checked at the first
-     only. The capture table should key reached captures by value and type,
-     not ident.
 2. *Capture modes.* The table records each capture's mode where the quote
    captured it, and `check_run_code` checks with modes against them instead
    of `Binding.embedded` with modes off.
@@ -1090,6 +1085,22 @@ with it.
    and `stag_capture__%d` names; then polymorphic and compile-time-function
    captures become scheme entries of the table under `-runtime-codegen`.
 4. *Context labels* as `Context_label.t` in `Type.row` (below).
+
+Open decision (all engines): whether a value reached only through an
+embedded closure (a closure value, not a polymorphic local) must be at a
+known type. Treewalk walks closure environments and rejects it; Runtime_eval
+snapshots the closure and checks only the captures of polymorphic entries,
+so it runs the code (`test_code_run.ml`, "running code embedding closures
+that hold a value at an unknown type"). Such a value was laid out when the
+closure was made and is never re-instantiated, which suggests only `Bound`
+and `Polymorphic` captures (and what polymorphic entries capture) need
+known types; Treewalk would then need to tell polymorphic locals from
+closure values, as Runtime_eval does.
+
+`Embedded_at_unknown_type` carries the capture's type as a printed string.
+Carrying the `Type.ty` instead prints it later, after later unification
+(eg. with `<error>`) has changed it, so it needs a snapshot of the type at
+report time first.
 
 Open decisions for stage 3:
 
