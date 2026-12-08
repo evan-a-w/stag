@@ -1247,3 +1247,87 @@ let main =
     15 25
     |}]
 ;;
+
+(* Each interpreter builds the same capture table when a quote is evaluated,
+   and checks it when the code runs, at compile time and at run time alike. *)
+
+let%expect_test "running code that embeds a value at an unknown type, at run \
+                 time"
+  =
+  both
+    {|
+let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
+let main =
+  print_int (Stag.Code.run (wrap None));
+  print_endline ""
+|};
+  [%expect {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    Error: a.stag:2:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+    --- output ---
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    Error: a.stag:2:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+    --- output ---
+    |}]
+;;
+
+let%expect_test "running code whose embedded function captures a value at an \
+                 unknown type, at run time"
+  =
+  both
+    {|
+let wrap (x @ portable) = let f (u : unit) = let _ = Box.make x in 1 in .< f () >.
+let main = print_int (Stag.Code.run (wrap None)); print_endline ""
+|};
+  [%expect {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    Error: a.stag:2:75-79: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+    --- output ---
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    Error: a.stag:2:75-79: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+    --- output ---
+    |}]
+;;
+
+let%expect_test "running code that embeds a polymorphic local, at run time" =
+  both
+    {|
+let wrap (x @ portable) = let id y = let _ = Box.make x in y in .< match (id 1, id true) with (a, _) -> a >.
+let main = print_int (Stag.Code.run (wrap 4)); print_endline ""
+|};
+  [%expect {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    |}]
+;;

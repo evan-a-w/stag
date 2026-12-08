@@ -65,7 +65,7 @@ type t =
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
       (** The values of the persistent binders [expr] embeds. *)
-      ; embedded_types : (Typed.Ident.t * Type.ty) list
+      ; captures : Captures.t
       ; level : int (** Of [expr]: one above where the quote was built. *)
       ; viewpoint : Module_path.t
       }

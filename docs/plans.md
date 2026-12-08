@@ -1056,12 +1056,12 @@ with it.
 | Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
 | Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
 | Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
-| Splicing (`instantiate`, `splice_code`) | one copy each in Treewalk, `Quote_eval` and `stag_quote.c`, plus the toplevel splice's entry map in `typecheck.ml` |
-| Running | Treewalk checks the code again only at compile time, and runs the unchecked tree; Runtime_eval and the JIT always check and run the checked tree |
+| Splicing (`instantiate`, `splice_code`) | `Stag_eval.Code_instantiate` for both interpreters (stage 1); `stag_quote.c`, and the toplevel splice's entry map in `typecheck.ml` |
+| Running | every engine checks the code where it runs (stage 1); Treewalk then runs the unchecked tree, Runtime_eval and the JIT the checked one |
 
 **Staged plan.**
 
-1. *One closed value in the interpreters (no wire change).*
+1. *One closed value in the interpreters (no wire change). Done.*
    - `Stag_eval.Captures`: the capture table, built when a quote is
      evaluated and closed transitively (captures of embedded functions and
      code included), each capture with its exact instantiated type and
@@ -1075,6 +1075,11 @@ with it.
      in both interpreters (as the JIT does), and binds the plain captures at
      their capture types: Treewalk ran code embedding a value at an unknown
      type at run time, which Runtime_eval and native code reject.
+   - Left: Treewalk's `collect_transitive_captures` visits each environment
+     ident once, so an ident two embedded closures hold at different types
+     (two instances of one polymorphic function) is checked at the first
+     only. The capture table should key reached captures by value and type,
+     not ident.
 2. *Capture modes.* The table records each capture's mode where the quote
    captured it, and `check_run_code` checks with modes against them instead
    of `Binding.embedded` with modes off.

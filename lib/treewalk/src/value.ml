@@ -102,7 +102,7 @@ type t =
   | Code of
       { expr : Typed.Expr.t
       ; persistent : t Typed.Ident.Map.t
-      ; embedded_types : (Typed.Ident.t * Type.ty) list
+      ; captures : Captures.t
       ; level : int
       ; viewpoint : Module_path.t
       }

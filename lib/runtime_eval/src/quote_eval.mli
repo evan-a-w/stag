@@ -1,36 +1,6 @@
 open! Import
 
-(** Evaluation of [Compiled.Expr.Quote], code splicing, and AST instantiation
-    mirroring [Treewalk]'s staging semantics. *)
-
-(** Copies [code] with fresh binders (registering each via [add_ident_info]) and
-    resolves free variables at depth 0 using [entry]. Counts [Budget.step] per
-    AST node. *)
-val instantiate
-  :  stamps:Stamp_counter.t
-  -> budget:Budget.t
-  -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
-  -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
-  -> code_viewpoint:Module_path.t
-  -> splice_viewpoint:Module_path.t
-  -> Typed.Expr.t
-  -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
-  -> Typed.Expr.t Or_error.t
-
-(** Instantiates [code] spliced at [level] with [subs]. *)
-val splice_code
-  :  stamps:Stamp_counter.t
-  -> budget:Budget.t
-  -> find_ident_info:(Typed.Ident.t -> Typed.Ident_info.t)
-  -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
-  -> code_viewpoint:Module_path.t
-  -> splice_viewpoint:Module_path.t
-  -> sealed_ty:Type.ty
-  -> loc:Loc.t
-  -> Typed.Expr.t
-  -> subs:Typed.Expr.t Typed.Expr.Subs.t
-  -> level:int
-  -> Typed.Expr.t Or_error.t
+(** Evaluation of [Compiled.Expr.Quote], with [Treewalk]'s staging semantics. *)
 
 (** Evaluates a [Compiled.Expr.Quote], calling [eval_splice i] lazily as each
     depth-1 splice is encountered in AST traversal order, capturing persistent

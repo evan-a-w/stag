@@ -472,9 +472,10 @@ let build_cyclic =
       in
       let expr = { tl.body with desc = Let { let_ with in_ = quoted_var } } in
       (match Treewalk.eval_expr tw expr |> ok_exn with
-       | Code { embedded_types; _ } ->
+       | Code { captures; _ } ->
          let names =
-           List.map embedded_types ~f:(fun (id, _) -> id.name)
+           List.map (Captures.to_list captures) ~f:(fun { ident; _ } ->
+             ident.name)
            |> List.sort ~compare:String.compare
          in
          print_s [%message name (names : string list)]
@@ -610,8 +611,8 @@ let c = make_code { `a = 1 }
   in
   let record_id_of_code (value : Treewalk.Value.t) =
     match value with
-    | Code { embedded_types; _ } ->
-      List.find_map_exn embedded_types ~f:(fun (_, ty) ->
+    | Code { captures; _ } ->
+      List.find_map_exn (Captures.to_list captures) ~f:(fun { ty; _ } ->
         match Type.canonical_ty ty with
         | TRecord { id; _ } -> Some (id, ty)
         | _ -> None)
