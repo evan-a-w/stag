@@ -115,9 +115,9 @@ module Error_key = struct
           ; defined_at : Loc.t
           }
       | Exception_views_differ of
-          { name : string
-          ; other : string
-          ; viewpoint : string
+          { name : Canonical_name.t
+          ; other : Canonical_name.t
+          ; viewpoint : Module_path.t
           ; described : bool
           }
       | Signature_module_type_mismatch of

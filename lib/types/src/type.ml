@@ -485,7 +485,71 @@ module Link_pairs = struct
   ;;
 end
 
-let rec same_ty' ((tys, _, same_var) as pairs) ty1 ty2 =
+module Comparison = struct
+  type t =
+    { tys : ty Link_pairs.t
+    ; rows : row Link_pairs.t
+    ; same_var : Mode.Var.t -> Mode.Var.t -> bool
+    ; generic : Id.t -> Id.t -> bool
+    ; decide : ((arg -> arg -> bool) -> ty -> ty -> bool option) option
+    ; nodes : ty Link_pairs.t option
+    }
+
+  let create
+    ?(same_var = Arrow_modes.same_var)
+    ?(generic = fun _ _ -> false)
+    ?decide
+    ?(by_entries = false)
+    ()
+    =
+    { tys = Link_pairs.create ()
+    ; rows = Link_pairs.create ()
+    ; same_var
+    ; generic
+    ; decide
+    ; nodes = Option.some_if by_entries (Link_pairs.create ())
+    }
+  ;;
+end
+
+let same_var_ids
+  (comparison : Comparison.t)
+  (var1 : (_, _) var)
+  (var2 : (_, _) var)
+  =
+  var1.id = var2.id
+  ||
+  match var1.state, var2.state with
+  | Generic, Generic -> comparison.generic var1.id var2.id
+  | (Unbound _ | Generic | Link _), _ -> false
+;;
+
+(* The entries of a record's or variant's row that count, each label's first, by
+   label, and its tail: [Absent] entries of a closed row are as if not there. *)
+let row_entries row =
+  let rec go entries row =
+    match canonical_row row with
+    | RExtend (name, presence, assigned, modes, ty, rest) ->
+      let entries =
+        if Map.mem entries name
+        then entries
+        else Map.set entries ~key:name ~data:(presence, assigned, modes, ty)
+      in
+      go entries rest
+    | (REmpty | RVar _) as tail -> entries, tail
+  in
+  let entries, tail = go String.Map.empty row in
+  match tail with
+  | REmpty ->
+    ( Map.filter entries ~f:(fun (presence, _, _, _) ->
+        match canonical_presence presence with
+        | Absent -> false
+        | Present | PVar _ -> true)
+    , tail )
+  | RVar _ | RExtend _ -> entries, tail
+;;
+
+let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
   phys_equal ty1 ty2
   ||
   let left = canonical_ty ty1 in
@@ -493,63 +557,111 @@ let rec same_ty' ((tys, _, same_var) as pairs) ty1 ty2 =
   phys_equal left right
   || (match left, right with
       | TRecord _, TRecord _ | TVariant _, TVariant _ -> false
-      | _ -> Link_pairs.ty tys ty1 ty2)
+      | _ -> Link_pairs.ty comparison.tys ty1 ty2)
   ||
-  match left, right with
-  | TVar var1, TVar var2 -> var1.id = var2.id
-  | TCon (name1, args1), TCon (name2, args2) ->
-    String.equal name1 name2 && List.equal (same_arg pairs) args1 args2
-  | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
-    Arrow_modes.same ~same_var m1 m2
-    && same_ty' pairs a1 a2
-    && same_ty' pairs b1 b2
-  | TTuple tys1, TTuple tys2 -> List.equal (same_ty' pairs) tys1 tys2
-  | TCode c1, TCode c2 ->
-    Arrow_modes.same_side ~same_var c1.mode c2.mode
-    && same_ty' pairs c1.inner c2.inner
-    && same_row' pairs c1.context c2.context
-  | TRecord { id = id1; _ }, TRecord { id = id2; _ }
-  | TVariant { id = id1; _ }, TVariant { id = id2; _ } -> id1 = id2
-  | ( (TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _)
-    , _ ) -> false
+  match
+    match comparison.decide with
+    | None -> None
+    | Some decide -> decide (same_arg comparison) left right
+  with
+  | Some same -> same
+  | None ->
+    (match left, right with
+     | TVar var1, TVar var2 -> same_var_ids comparison var1 var2
+     | TCon (name1, args1), TCon (name2, args2) ->
+       String.equal name1 name2 && List.equal (same_arg comparison) args1 args2
+     | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
+       Arrow_modes.same ~same_var:comparison.same_var m1 m2
+       && same_ty' comparison a1 a2
+       && same_ty' comparison b1 b2
+     | TTuple tys1, TTuple tys2 -> List.equal (same_ty' comparison) tys1 tys2
+     | TCode c1, TCode c2 ->
+       Arrow_modes.same_side ~same_var:comparison.same_var c1.mode c2.mode
+       && same_ty' comparison c1.inner c2.inner
+       && same_row' comparison c1.context c2.context
+     | TRecord { id = id1; row = row1 }, TRecord { id = id2; row = row2 }
+     | TVariant { id = id1; row = row1 }, TVariant { id = id2; row = row2 } ->
+       id1 = id2
+       ||
+         (match comparison.nodes with
+         | None -> false
+         | Some nodes ->
+           Link_pairs.seen nodes id1 right || same_entries comparison row1 row2)
+     | ( ( TVar _
+         | TCon _
+         | TArrow _
+         | TTuple _
+         | TCode _
+         | TRecord _
+         | TVariant _ )
+       , _ ) -> false)
 
-and same_row' ((_, rows, same_var) as pairs) row1 row2 =
+and same_entries comparison row1 row2 =
+  let entries1, tail1 = row_entries row1 in
+  let entries2, tail2 = row_entries row2 in
+  Map.equal
+    (fun (p1, a1, m1, ty1) (p2, a2, m2, ty2) ->
+      same_presence' comparison p1 p2
+      && same_presence' comparison a1 a2
+      && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
+      && same_ty' comparison ty1 ty2)
+    entries1
+    entries2
+  && same_row' comparison tail1 tail2
+
+and same_row' (comparison : Comparison.t) row1 row2 =
   phys_equal row1 row2
-  || Link_pairs.row rows row1 row2
+  || Link_pairs.row comparison.rows row1 row2
   ||
   match canonical_row row1, canonical_row row2 with
   | REmpty, REmpty -> true
-  | RVar var1, RVar var2 -> var1.id = var2.id
+  | RVar var1, RVar var2 -> same_var_ids comparison var1 var2
   | ( RExtend (name1, p1, a1, m1, ty1, rest1)
     , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
     String.equal name1 name2
-    && same_presence p1 p2
-    && same_presence a1 a2
-    && Option.equal (Entry_modes.same ~same_var) m1 m2
-    && same_ty' pairs ty1 ty2
-    && same_row' pairs rest1 rest2
+    && same_presence' comparison p1 p2
+    && same_presence' comparison a1 a2
+    && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
+    && same_ty' comparison ty1 ty2
+    && same_row' comparison rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
 
-and same_presence p1 p2 =
+and same_presence' (comparison : Comparison.t) p1 p2 =
+  match canonical_presence p1, canonical_presence p2 with
+  | Present, Present | Absent, Absent -> true
+  | PVar var1, PVar var2 -> same_var_ids comparison var1 var2
+  | (Present | Absent | PVar _), _ -> false
+
+and same_arg (comparison : Comparison.t) arg1 arg2 =
+  match arg1, arg2 with
+  | ATy ty1, ATy ty2 -> same_ty' comparison ty1 ty2
+  | ARow row1, ARow row2 -> same_row' comparison row1 row2
+  | AMode mode1, AMode mode2 ->
+    Mode_arg.same ~same_var:comparison.same_var mode1 mode2
+  | (ATy _ | ARow _ | AMode _), _ -> false
+;;
+
+let same_ty ?same_var ty1 ty2 =
+  same_ty' (Comparison.create ?same_var ()) ty1 ty2
+;;
+
+let same_row ?same_var row1 row2 =
+  same_row' (Comparison.create ?same_var ()) row1 row2
+;;
+
+let same_presence p1 p2 =
   match canonical_presence p1, canonical_presence p2 with
   | Present, Present | Absent, Absent -> true
   | PVar var1, PVar var2 -> var1.id = var2.id
   | (Present | Absent | PVar _), _ -> false
-
-and same_arg ((_, _, same_var) as pairs) arg1 arg2 =
-  match arg1, arg2 with
-  | ATy ty1, ATy ty2 -> same_ty' pairs ty1 ty2
-  | ARow row1, ARow row2 -> same_row' pairs row1 row2
-  | AMode mode1, AMode mode2 -> Mode_arg.same ~same_var mode1 mode2
-  | (ATy _ | ARow _ | AMode _), _ -> false
 ;;
 
-let comparison ?(same_var = Arrow_modes.same_var) () =
-  Link_pairs.create (), Link_pairs.create (), same_var
+let same_ty_structurally ?same_var ?generic ?decide ty1 ty2 =
+  same_ty'
+    (Comparison.create ?same_var ?generic ?decide ~by_entries:true ())
+    ty1
+    ty2
 ;;
-
-let same_ty ?same_var ty1 ty2 = same_ty' (comparison ?same_var ()) ty1 ty2
-let same_row ?same_var row1 row2 = same_row' (comparison ?same_var ()) row1 row2
 
 let compare_mode_side (a : Arrow_modes.Side.t) (b : Arrow_modes.Side.t) =
   let tag = function

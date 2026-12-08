@@ -495,7 +495,7 @@ end
 |};
   [%expect
     {|
-    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "the root")
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
       (described true))
      @ t.stag:4:40-41)
     |}];
@@ -543,8 +543,71 @@ end
     |}]
 ;;
 
+let agree source =
+  Option.iter
+    (Source_helpers.typecheck source)
+    ~f:(fun (_ : Source_helpers.t) -> print_endline "ok")
+;;
+
+let%expect_test "an exception's views compare records, variants, code types \
+                 and declarations' row and mode parameters by their entries"
+  =
+  let views arg ~decls =
+    sprintf
+      {|
+module M : sig
+  module I : sig %s exception E of %s end
+  module J : sig %s exception E of %s end
+end = struct
+  module I = struct %s exception E of %s end
+  module J = I
+end
+|}
+      decls
+      arg
+      decls
+      arg
+      decls
+      arg
+  in
+  agree (views "{`x : int}" ~decls:"");
+  agree (views "[`A | `B]" ~decls:"");
+  agree (views "<int>{}" ~decls:"");
+  agree (views "{`y : int; `x : string}" ~decls:"");
+  agree (views "t" ~decls:"type t = { x : int }");
+  agree (views "t[{`x : int}]" ~decls:"type t[{..'r}] = A of {`a : int; ..'r}");
+  agree
+    (views "t[int, portable]" ~decls:"type t['a, 'm : mode] = A of 'a @@ 'm");
+  [%expect {|
+    ok
+    ok
+    ok
+    ok
+    ok
+    ok
+    ok
+    |}];
+  (* The same, with an abstract type in a record, is still a conversion. *)
+  agree
+    {|
+module M : sig
+  module I : sig type a exception E of {`x : a} end
+  module J : sig type a = int exception E of {`x : a} end
+end = struct
+  module I = struct type a = int exception E of {`x : a} end
+  module J = I
+end
+|};
+  [%expect
+    {|
+    ((Exception_views_differ (name M.J.E) (other M.I.E) (viewpoint "")
+      (described true))
+     @ t.stag:4:40-41)
+    |}]
+;;
+
 let%expect_test "an exception's views are checked from every enclosing module" =
-  check
+  agree
     {|
 module Outer : sig val x : int end = struct
   module M : sig

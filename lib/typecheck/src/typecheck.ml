@@ -4884,99 +4884,6 @@ let ty_vars (ty : Type.ty) =
   Queue.to_list vars
 ;;
 
-(* Whether the ids, of what were distinct variables before unification, are all
-   still of distinct variables. *)
-let distinct_vars ids =
-  List.for_all ids ~f:Option.is_some
-  && not (List.contains_dup (List.filter_opt ids) ~compare:Type.Id.compare)
-;;
-
-let unbound_ty_id ty =
-  match Type.canonical_ty ty with
-  | TVar { state = Unbound _; id; _ } -> Some id
-  | _ -> None
-;;
-
-let unbound_row_id row =
-  match Type.canonical_row row with
-  | RVar { state = Unbound _; id; _ } -> Some id
-  | _ -> None
-;;
-
-let unbound_presence_id presence =
-  match Type.canonical_presence presence with
-  | PVar { state = Unbound _; id; _ } -> Some id
-  | _ -> None
-;;
-
-let collect_free_vars ty =
-  let ty_seen = Int.Hash_set.create () in
-  let row_seen = Int.Hash_set.create () in
-  let pres_seen = Int.Hash_set.create () in
-  let tys = Queue.create () in
-  let rows = Queue.create () in
-  let presences = Queue.create () in
-  let modes = Queue.create () in
-  let add_ty ~guarded:_ (var : (Type.ty, Nothing.t) Type.Var.t) =
-    (match var.state with
-     | Unbound _
-       when Hash_set.strict_add ty_seen var.id |> Hash_set.Ok_or_duplicate.is_ok
-       -> Queue.enqueue tys (Type.TVar var)
-     | Unbound _ | Generic | Link _ -> ());
-    Ok ()
-  in
-  let add_row ~guarded:_ (var : (Type.row, Type.bound) Type.Var.t) =
-    (match var.state with
-     | Unbound _
-       when Hash_set.strict_add row_seen var.id
-            |> Hash_set.Ok_or_duplicate.is_ok ->
-       Queue.enqueue rows (Type.RVar var)
-     | Unbound _ | Generic | Link _ -> ());
-    Ok ()
-  in
-  let add_presence
-    ~guarded:_
-    (var : (Type.presence, Type.presence_bound) Type.Var.t)
-    =
-    (match var.state with
-     | Unbound _
-       when Hash_set.strict_add pres_seen var.id
-            |> Hash_set.Ok_or_duplicate.is_ok ->
-       Queue.enqueue presences (Type.PVar var)
-     | Unbound _ | Generic | Link _ -> ());
-    Ok ()
-  in
-  let add_mode (var : Mode.Var.t) =
-    Queue.enqueue modes var;
-    Ok ()
-  in
-  let iter : Nothing.t Type.Iter.t =
-    stack_
-      { ty = add_ty; row = add_row; presence = add_presence; mode = add_mode }
-  in
-  (match Type.iter_ty iter ty with
-   | Ok () -> ()
-   | Error _ -> .);
-  ( Queue.to_list tys
-  , Queue.to_list rows
-  , Queue.to_list presences
-  , Queue.to_list modes )
-;;
-
-let is_var_bijection ~id xs ys =
-  List.length xs = List.length ys
-  &&
-  let ids_x = List.map xs ~f:id in
-  let ids_y = List.map ys ~f:id in
-  distinct_vars ids_x
-  && distinct_vars ids_y
-  && Int.Set.equal
-       (Int.Set.of_list (List.filter_opt ids_x))
-       (Int.Set.of_list (List.filter_opt ids_y))
-;;
-
-let still_general tys = distinct_vars (List.map tys ~f:unbound_ty_id)
-
 (* Whether the type variables of [ty], a signature's, still allow any layout:
    [ty] is taken now, the result asked after unifying. *)
 let layouts_still_general (ty : Type.ty) =
@@ -5117,88 +5024,44 @@ let matches_type_decl
     Type_env.with_viewpoint program.type_env viewpoint
     @@ fun () ->
     let env = program.type_env in
-    let matched = ref false in
-    let reported_error = ref None in
     let make_params (params : Syntax.Type_decl.Param.t Located.t list) =
-      let map, vars =
-        List.fold
-          params
-          ~init:(String.Map.empty, [])
-          ~f:(fun (map, vars) { txt; loc = _ } ->
-            let name, arg, var =
-              match txt with
-              | Ty name ->
-                let ty = Type.TVar (Fresh.var t ~rank) in
-                name, Type.ATy ty, Type_env.Annotation_vars.Param_var.Ty ty
-              | Row name ->
-                let row = Type.RVar (Fresh.var t ~rank) in
-                name, Type.ARow row, Row row
-              | Mode name ->
-                let mode = Mode.Var.create (Fresh.modes t) ~rank in
-                name, Type.AMode (Var mode), Mode mode
-            in
-            Map.set map ~key:name ~data:arg, var :: vars)
-      in
-      map, List.rev vars
+      List.fold_map
+        params
+        ~init:String.Map.empty
+        ~f:(fun map { txt; loc = _ } ->
+          let name, arg =
+            match txt with
+            | Ty name -> name, Type.ATy (TVar (Fresh.var t ~rank))
+            | Row name -> name, Type.ARow (RVar (Fresh.var t ~rank))
+            | Mode name ->
+              name, Type.AMode (Var (Mode.Var.create (Fresh.modes t) ~rank))
+          in
+          Map.set map ~key:name ~data:arg, arg)
     in
-    ignore
-      (Mode.Private.Undo.atomically (fun () ->
-         let sig_map, sig_params = make_params decl.params in
-         let impl_map, impl_params = make_params defined.params in
-         let elaborate module_ params ty =
-           Type_env.elaborate_viewed_declared ~params env module_ ty ~viewpoint
-         in
-         (match
-            Queue.to_list pairs
-            |> List.map ~f:(fun (a, b) ->
-              let%bind.Result a = elaborate sig_module sig_map a in
-              let%map.Result b = elaborate impl_module impl_map b in
-              a, b)
-            |> Result.all
-          with
-          | Error error -> reported_error := Some error
-          | Ok pairs ->
-            let tys, rows, modes =
-              List.partition3_map sig_params ~f:(function
-                | Ty ty -> `Fst ty
-                | Row row -> `Snd row
-                | Mode mode -> `Trd mode)
-            in
-            let modes_general = Mode.Var.Generality.take modes ~rank in
-            let rows_general () =
-              distinct_vars (List.map rows ~f:unbound_row_id)
-            in
-            let relate_param
-              (a : Type_env.Annotation_vars.Param_var.t)
-              (b : Type_env.Annotation_vars.Param_var.t)
-              =
-              match a, b with
-              | Ty a, Ty b -> Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b)
-              | Row a, Row b -> Result.is_ok (Unify.unify_row t ~row1:a ~row2:b)
-              | Mode a, Mode b ->
-                Result.is_ok
-                  (Mode.Var.equate
-                     a
-                     b
-                     (Mode.Reason.create
-                        "matching type declaration mode parameter"))
-              | (Ty _ | Row _ | Mode _), _ -> false
-            in
-            matched
-            := List.for_all2_exn sig_params impl_params ~f:relate_param
-               && List.for_all pairs ~f:(fun (a, b) ->
-                 Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b))
-               && still_general tys
-               && rows_general ()
-               && Result.is_ok (Mode.Var.Generality.check modes_general));
-         Error ())
-       : (unit, unit) Result.t);
-    match !reported_error, errors with
-    | Some error, Report ->
-      ignore (Program_env.report program error : Error_sink.Reported.t);
-      true
-    | Some _, Trial -> false
-    | None, _ -> !matched
+    match
+      Type_equivalence.equivalent t ~rank (fun () ->
+        let sig_map, sig_params = make_params decl.params in
+        let impl_map, impl_params = make_params defined.params in
+        let elaborate module_ params ty =
+          Type_env.elaborate_viewed_declared ~params env module_ ty ~viewpoint
+        in
+        let%map.Result bodies =
+          Queue.to_list pairs
+          |> List.map ~f:(fun (a, b) ->
+            let%bind.Result a = elaborate sig_module sig_map a in
+            let%map.Result b = elaborate impl_module impl_map b in
+            Type.ATy a, Type.ATy b)
+          |> Result.all
+        in
+        List.zip_exn sig_params impl_params @ bodies)
+    with
+    | Ok matched -> matched
+    | Error error ->
+      (match errors with
+       | Report ->
+         ignore (Program_env.report program error : Error_sink.Reported.t);
+         true
+       | Trial -> false)
 ;;
 
 (* Whether [expected], a signature's type, bounds a curry on the result spine
@@ -5951,40 +5814,6 @@ let equivalent_module_types
              else None))
       | _ -> false)
   in
-  (* Without variables, which a [val]'s type quantifies. *)
-  let rec closed (ty : Syntax.Type_expr.t) =
-    match ty.txt with
-    | Var _
-    | Splice _
-    | Constrained _
-    | Bounded _
-    | Maybe_mut _
-    | Maybe_present _
-    | Recursive _ -> false
-    | Con (_, args) ->
-      List.for_all args ~f:(function
-        | Ty ty -> closed ty
-        | Row row -> closed_row row
-        | Mode mode -> closed_mode mode)
-    | Arrow (a, b) -> closed a && closed b
-    | Curried_arrow (a, mode, b) -> closed a && closed_mode mode && closed b
-    | Tuple tys -> List.for_all tys ~f:closed
-    | Code { inner; context } -> closed inner && closed_row context
-    | Record row | Variant row -> closed_row row
-    | Mut ty | Immut ty -> closed ty
-    | Moded (ty, mode) | Write_mode (ty, mode) | Modality (ty, mode) ->
-      closed ty && closed_mode mode
-  and closed_row (row : Syntax.Type_expr.row) =
-    match row.txt with
-    | Empty -> true
-    | Var _ -> false
-    | Extend (_, ty, rest) -> closed ty && closed_row rest
-    | Absent (_, rest) -> closed_row rest
-  and closed_mode (mode : Syntax.Mode_expr.t) =
-    match mode.txt with
-    | Atoms _ -> true
-    | Var _ | Var_at _ | Meet_vars _ -> false
-  in
   let same_decls (d : Syntax.Type_decl.t) (e : Syntax.Type_decl.t) =
     let matches ~sig_module ~impl_module d e =
       matches_type_decl
@@ -6079,57 +5908,28 @@ let equivalent_module_types
               }
           in
           let same_val_types () =
-            Type_env.with_viewpoint program.type_env viewpoint
-            @@ fun () ->
-            let matched = ref false in
-            ignore
-              (Mode.Private.Undo.atomically (fun () ->
-                 let env = program.type_env in
-                 let sig_vars =
-                   Type_env.Annotation_vars.create ~signature:true env ~rank
-                 in
-                 let impl_vars =
-                   Type_env.Annotation_vars.create ~signature:true env ~rank
-                 in
-                 (match
-                    let%bind.Result a, _ =
-                      Type_env.elaborate_viewed
-                        env
-                        sig_module
-                        sig_vars
-                        ty_a
-                        ~viewpoint
-                    in
-                    let%map.Result b, _ =
-                      Type_env.elaborate_viewed
-                        env
-                        impl_module
-                        impl_vars
-                        ty_b
-                        ~viewpoint
-                    in
-                    a, b
-                  with
-                  | Error _ -> ()
-                  | Ok (a, b) ->
-                    let tys_a, rows_a, pres_a, modes_a = collect_free_vars a in
-                    let tys_b, rows_b, pres_b, modes_b = collect_free_vars b in
-                    let gen_a = Mode.Var.Generality.take modes_a ~rank in
-                    let gen_b = Mode.Var.Generality.take modes_b ~rank in
-                    matched
-                    := Result.is_ok (Unify.unify_ty t ~ty1:a ~ty2:b)
-                       && is_var_bijection ~id:unbound_ty_id tys_a tys_b
-                       && is_var_bijection ~id:unbound_row_id rows_a rows_b
-                       && is_var_bijection ~id:unbound_presence_id pres_a pres_b
-                       && Result.is_ok (Mode.Var.Generality.check gen_a)
-                       && Result.is_ok (Mode.Var.Generality.check gen_b));
-                 Error ())
-               : (unit, unit) Result.t);
-            !matched
+            let env = program.type_env in
+            let elaborate module_ ty =
+              let%map.Result ty, _ =
+                Type_env.elaborate_viewed
+                  env
+                  module_
+                  (Type_env.Annotation_vars.create ~signature:true env ~rank)
+                  ty
+                  ~viewpoint
+              in
+              Type.ATy ty
+            in
+            match
+              Type_equivalence.equivalent t ~rank (fun () ->
+                let%bind.Result a = elaborate sig_module ty_a in
+                let%map.Result b = elaborate impl_module ty_b in
+                [ a, b ])
+            with
+            | Ok matched -> matched
+            | Error (_ : Typecheck_error.t) -> false
           in
           same_mod
-          && closed ty_a
-          && closed ty_b
           && all_resolved v.name ty_a
           && all_resolved w.name ty_b
           && same_val_types ()

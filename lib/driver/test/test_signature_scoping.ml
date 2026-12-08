@@ -448,6 +448,49 @@ end|};
     |}]
 ;;
 
+let%expect_test "values with type variables of module types compared up to \
+                 abbreviations"
+  =
+  File_check.check
+    {|module A = struct type l['a] = list['a]  type r[{..'r}] = {`a : int; ..'r} end
+module X : sig
+  module type Same = sig
+    val head : A.l['a] -> 'a
+    val get : A.r[{..'r}] -> {`a : int; ..'r}
+    val pair : 'a -> 'b -> 'a * A.l['b]
+  end
+  module type Merged = sig val head : A.l['a] -> 'b end
+  module type Swapped = sig val pair : 'a -> 'b -> 'a * A.l['b] end
+end = struct
+  module type Same = sig
+    val head : list['b] -> 'b
+    val get : {`a : int; ..'s} -> {`a : int; ..'s}
+    val pair : 'b -> 'a -> 'b * list['a]
+  end
+  module type Merged = sig val head : list['a] -> 'a end
+  module type Swapped = sig val pair : 'a -> 'b -> 'b * list['a] end
+end|};
+  [%expect
+    {|
+    File "a.stag", line 8, characters 2-55:
+    8 |   module type Merged = sig val head : A.l['a] -> 'b end
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Merged does not match its declaration in the signature
+    File "a.stag", line 16, characters 2-56:
+    16 |   module type Merged = sig val head : list['a] -> 'a end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stag", line 9, characters 2-67:
+    9 |   module type Swapped = sig val pair : 'a -> 'b -> 'a * A.l['b] end
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The module type Swapped does not match its declaration in the signature
+    File "a.stag", line 17, characters 2-68:
+    17 |   module type Swapped = sig val pair : 'a -> 'b -> 'b * list['a] end
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;
+
 let%expect_test "an alias of the prelude's module a later module shadows" =
   File_check.check_files
     [ ( "m.stag"
