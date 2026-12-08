@@ -485,6 +485,14 @@ module Link_pairs = struct
   ;;
 end
 
+(* How records, variants and rows compare: [By_entries] coinductively, with the
+   pairs of record and variant nodes assumed the same. *)
+module Records = struct
+  type t =
+    | By_node
+    | By_entries of ty Link_pairs.t
+end
+
 module Comparison = struct
   type t =
     { tys : ty Link_pairs.t
@@ -492,7 +500,7 @@ module Comparison = struct
     ; same_var : Mode.Var.t -> Mode.Var.t -> bool
     ; generic : Id.t -> Id.t -> bool
     ; decide : ((arg -> arg -> bool) -> ty -> ty -> bool option) option
-    ; nodes : ty Link_pairs.t option
+    ; records : Records.t
     }
 
   let create
@@ -507,7 +515,8 @@ module Comparison = struct
     ; same_var
     ; generic
     ; decide
-    ; nodes = Option.some_if by_entries (Link_pairs.create ())
+    ; records =
+        (if by_entries then By_entries (Link_pairs.create ()) else By_node)
     }
   ;;
 end
@@ -583,9 +592,9 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
      | TVariant { id = id1; row = row1 }, TVariant { id = id2; row = row2 } ->
        id1 = id2
        ||
-         (match comparison.nodes with
-         | None -> false
-         | Some nodes ->
+         (match comparison.records with
+         | By_node -> false
+         | By_entries nodes ->
            Link_pairs.seen nodes id1 right || same_entries comparison row1 row2)
      | ( ( TVar _
          | TCon _
@@ -607,12 +616,17 @@ and same_entries comparison row1 row2 =
       && same_ty' comparison ty1 ty2)
     entries1
     entries2
-  && same_row' comparison tail1 tail2
+  && same_row_nodes comparison tail1 tail2
 
 and same_row' (comparison : Comparison.t) row1 row2 =
   phys_equal row1 row2
   || Link_pairs.row comparison.rows row1 row2
   ||
+  match comparison.records with
+  | By_entries _ -> same_entries comparison row1 row2
+  | By_node -> same_row_nodes comparison row1 row2
+
+and same_row_nodes (comparison : Comparison.t) row1 row2 =
   match canonical_row row1, canonical_row row2 with
   | REmpty, REmpty -> true
   | RVar var1, RVar var2 -> same_var_ids comparison var1 var2
@@ -623,7 +637,7 @@ and same_row' (comparison : Comparison.t) row1 row2 =
     && same_presence' comparison a1 a2
     && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
     && same_ty' comparison ty1 ty2
-    && same_row' comparison rest1 rest2
+    && same_row_nodes comparison rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
 
 and same_presence' (comparison : Comparison.t) p1 p2 =
@@ -649,12 +663,7 @@ let same_row ?same_var row1 row2 =
   same_row' (Comparison.create ?same_var ()) row1 row2
 ;;
 
-let same_presence p1 p2 =
-  match canonical_presence p1, canonical_presence p2 with
-  | Present, Present | Absent, Absent -> true
-  | PVar var1, PVar var2 -> var1.id = var2.id
-  | (Present | Absent | PVar _), _ -> false
-;;
+let same_presence p1 p2 = same_presence' (Comparison.create ()) p1 p2
 
 let same_ty_structurally ?same_var ?generic ?decide ty1 ty2 =
   same_ty'

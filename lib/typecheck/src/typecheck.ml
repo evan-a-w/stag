@@ -4884,20 +4884,6 @@ let ty_vars (ty : Type.ty) =
   Queue.to_list vars
 ;;
 
-(* Whether the type variables of [ty], a signature's, still allow any layout:
-   [ty] is taken now, the result asked after unifying. *)
-let layouts_still_general (ty : Type.ty) =
-  let bounded var =
-    match Type.canonical_ty (TVar var) with
-    | TVar var ->
-      List.exists (Type.Var.layouts var) ~f:(fun (_, layout) ->
-        Option.is_some (Mode.Layout.bound layout))
-    | _ -> true
-  in
-  let free = List.filter (ty_vars ty) ~f:(fun var -> not (bounded var)) in
-  fun () -> not (List.exists free ~f:bounded)
-;;
-
 (* A toplevel's least stage, and the least provenance and access of what its
    uses see: of a [let mut], what it holds. *)
 let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
@@ -5315,16 +5301,16 @@ let match_value
             ~loc
             (Signature_value_returns_function { name; suggested; defined_at }))
      | true ->
-       let bounds = Seal_bounds.take t ~rank:scope.rank expected in
+       let bounds = Seal_bounds.take t ~rank:scope.rank [ expected ] in
        let modes_general =
          Mode.Var.Generality.take
            (Scheme.general_modes ~rank:scope.rank [ expected ])
            ~rank:scope.rank
        in
-       let layouts_general = layouts_still_general expected in
+       let layouts_general = Layout_generality.take [ expected ] in
        let types_general =
          Result.is_ok (sub_value t scope ~exact:sig_val.mut_ ~got ~expected)
-         && Seal_bounds.implied bounds ~implementation:got
+         && Seal_bounds.implied bounds ~implementation:[ got ]
        in
        let modes_result =
          if types_general

@@ -96,8 +96,8 @@ let equivalent
       Some true
     | TCon (name_a, args_a), TCon (name_b, args_b) ->
       Some
-        (Type.same_ty a b
-         || (List.equal same args_a args_b && declarations same name_a name_b))
+        (List.equal same args_a args_b
+         && (String.equal name_a name_b || declarations same name_a name_b))
     | _ -> None
   and declarations same name_a name_b =
     Hash_set.mem assumed (name_a, name_b)

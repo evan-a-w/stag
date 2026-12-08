@@ -17,11 +17,11 @@ type t =
   ; written : Written.t list
   }
 
-let take fresh ~rank ty =
+let take fresh ~rank tys =
   { fresh
   ; rank
   ; written =
-      List.map (Scheme.reached_vars ~rank [ ty ]) ~f:(function
+      List.map (Scheme.reached_vars ~rank tys) ~f:(function
         | Ty var -> Written.Ty var
         | Row var -> Row (var, var.bounds)
         | Presence var -> Presence (var, var.bounds))
@@ -566,7 +566,7 @@ let implied t ~implementation =
   | None -> false
   | Some universal ->
     let outer =
-      List.filter (Scheme.reached_vars ~rank:0 [ implementation ]) ~f:(function
+      List.filter (Scheme.reached_vars ~rank:0 implementation) ~f:(function
         | Scheme.Reached.Ty var ->
           Option.exists (unbound_rank var) ~f:(fun r -> r < t.rank)
         | Row var -> Option.exists (unbound_rank var) ~f:(fun r -> r < t.rank)

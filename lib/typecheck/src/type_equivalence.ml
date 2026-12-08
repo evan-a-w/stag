@@ -71,20 +71,15 @@ module Side = struct
     { vars; modes }
   ;;
 
-  (* The ids its variables have now, if each is still an unbound variable of the
-     rank it had, and distinct from the others. *)
-  let renamed t =
-    let ids =
-      Queue.to_list t.vars
-      |> List.map ~f:(fun (var : Var.t) ->
-        match var.now () with
-        | Some (id, rank) when Type.Rank.equal rank var.rank -> Some id
-        | Some _ | None -> None)
-      |> Option.all
-    in
-    Option.bind ids ~f:(fun ids ->
-      let set = Int.Set.of_list ids in
-      Option.some_if (Set.length set = List.length ids) set)
+  (* Whether each of its variables is still an unbound variable of the rank it
+     had, distinct from the others. *)
+  let still_general t =
+    let ids = Int.Hash_set.create () in
+    Queue.for_all t.vars ~f:(fun (var : Var.t) ->
+      match var.now () with
+      | Some (id, rank) when Type.Rank.equal rank var.rank ->
+        Hash_set.strict_add ids id |> Hash_set.Ok_or_duplicate.is_ok
+      | Some _ | None -> false)
   ;;
 end
 
@@ -96,29 +91,42 @@ let unify t (a : Type.arg) (b : Type.arg) =
   | (ATy _ | ARow _ | AMode _), _ -> false
 ;;
 
+let tys args =
+  List.filter_map args ~f:(fun (arg : Type.arg) ->
+    match arg with
+    | ATy ty -> Some ty
+    | ARow _ | AMode _ -> None)
+;;
+
+(* Whether [general], unified with [other], is still as general as it was. *)
+let at_least_as_general t ~rank ~general ~other =
+  let side = Side.collect general in
+  let bounds = Seal_bounds.take t ~rank (tys general) in
+  let layouts = Layout_generality.take (tys general) in
+  let modes = Mode.Var.Generality.take (Queue.to_list side.modes) ~rank in
+  List.for_all2_exn general other ~f:(unify t)
+  && Side.still_general side
+  && Seal_bounds.implied bounds ~implementation:(tys other)
+  && layouts ()
+  && Result.is_ok (Mode.Var.Generality.check modes)
+;;
+
 let equivalent t ~rank sides =
-  let result = ref (Ok false) in
-  let (_ : (unit, unit) Result.t) =
-    Mode.Private.Undo.atomically (fun () ->
-      (result
-       := match sides () with
-          | Error _ as error -> error
-          | Ok pairs ->
-            let a = Side.collect (List.map pairs ~f:fst) in
-            let b = Side.collect (List.map pairs ~f:snd) in
-            let general (side : Side.t) =
-              Mode.Var.Generality.take (Queue.to_list side.modes) ~rank
-            in
-            let general_a = general a in
-            let general_b = general b in
-            Ok
-              (List.for_all pairs ~f:(fun (x, y) -> unify t x y)
-               && (match Side.renamed a, Side.renamed b with
-                   | Some a, Some b -> Set.equal a b
-                   | _ -> false)
-               && Result.is_ok (Mode.Var.Generality.check general_a)
-               && Result.is_ok (Mode.Var.Generality.check general_b)));
-      Error ())
+  let direction ~general =
+    let result = ref (Ok false) in
+    let (_ : (unit, unit) Result.t) =
+      Mode.Private.Undo.atomically (fun () ->
+        (result
+         := let%map.Result pairs = sides () in
+            let a = List.map pairs ~f:fst in
+            let b = List.map pairs ~f:snd in
+            match general with
+            | `First -> at_least_as_general t ~rank ~general:a ~other:b
+            | `Second -> at_least_as_general t ~rank ~general:b ~other:a);
+        Error ())
+    in
+    !result
   in
-  !result
+  let%bind.Result first = direction ~general:`First in
+  if first then direction ~general:`Second else Ok false
 ;;
