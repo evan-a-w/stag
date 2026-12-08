@@ -1173,9 +1173,15 @@ with it.
    splice site (`Type.splice_site`): an entry reaching it later is resolved
    there as above (`Unify.constrain_row'` asks the site's `capture`), and the
    toplevels so captured are recorded on the splice's `Typed.Implicit`.
-   Maybe-used (`PVar`) entries are resolved alike: one whose toplevel can't be
-   used there (eg. being checked, from compile-time code) is made absent with
-   that error.
+   Splices in the same quote with the same locals share a site
+   (`Splice_site`), so their bounds are kept once. Maybe-used (`PVar`)
+   entries are resolved alike within quotes: one whose toplevel can't be used
+   there (eg. being checked, from compile-time code) is made absent with that
+   error. At a toplevel splice (outside quotes) the code runs now, so a
+   maybe-used entry is made absent rather than provided by a toplevel, as
+   before. Captures happen as entries reach the site, possibly after the
+   splice's toplevel was checked (and ran at compile time): the captured table
+   is read when the splice is lowered or evaluated.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
