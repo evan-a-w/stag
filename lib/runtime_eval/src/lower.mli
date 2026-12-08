@@ -74,3 +74,7 @@ val globals : t -> Compiled.Global.t list
 
 (** All toplevels registered via [add_scc] that carry [[@@export]]. *)
 val exported_toplevels : t -> Typed.Ident.t list
+
+(** The number of entries of each table that grows as code is lowered, for tests
+    that what running code adds is freed after it. *)
+val table_sizes : t -> (string * int) list

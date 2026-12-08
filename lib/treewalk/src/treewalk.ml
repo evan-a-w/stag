@@ -543,7 +543,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
          t
          ~env:(Env.create ~scope:t.root)
          ~level:0
-         ~type_subst:Type_subst.empty
+         ~type_subst:Type_subst.empty_global
          body
      with
      | exception exn ->
@@ -1276,17 +1276,18 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
           Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
             Env.set env ~ident:key ~value);
           let type_subst =
-            match run_ty with
-            | None -> code.type_subst
-            | Some instance ->
-              Type_subst.match_scheme
-                ~aliases:t.type_decls
-                ~fresh_id:t.fresh_type_id
-                ~parent:code.type_subst
-                ~caller:Type_subst.empty
-                ~observed:true
-                ~scheme:expr.ty
-                ~instance
+            Type_subst.global
+              (match run_ty with
+               | None -> code.type_subst
+               | Some instance ->
+                 Type_subst.match_scheme
+                   ~aliases:t.type_decls
+                   ~fresh_id:t.fresh_type_id
+                   ~parent:code.type_subst
+                   ~caller:Type_subst.empty_global
+                   ~observed:true
+                   ~scheme:expr.ty
+                   ~instance)
           in
           exclave_ Eval { env; level; type_subst; expr })
      | _ ->
@@ -1736,7 +1737,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
             t
             ~env:(Env.create ~scope:t.root)
             ~level
-            ~type_subst:Type_subst.empty
+            ~type_subst:Type_subst.empty_global
             code
         in
         Map.iteri
@@ -1758,7 +1759,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
 let eval_global t ~env ~level expr =
   Scope.index_generic_lets (Env.scope env) expr;
   Eval_result.to_or_error
-    (eval t ~env ~level ~type_subst:Type_subst.empty expr) [@nontail]
+    (eval t ~env ~level ~type_subst:Type_subst.empty_global expr) [@nontail]
 ;;
 
 let run t ?viewpoint expr ~level ~reflect =

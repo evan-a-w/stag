@@ -52,3 +52,5 @@ let observes ~memo ident ~body ~context ~definition =
     else Hash_set.iter visited ~f:(fun ident -> set ident false);
     observes
 ;;
+
+let length = Hashtbl.length

@@ -41,6 +41,10 @@ let empty =
 
 let empty_global = { empty with unpinned_to_lower = true }
 
+let to_lower_unpinned t =
+  if t.unpinned_to_lower then t else { t with unpinned_to_lower = true }
+;;
+
 let clear_unpinned_to_lower t =
   if t.unpinned_to_lower then { t with unpinned_to_lower = false } else t
 ;;

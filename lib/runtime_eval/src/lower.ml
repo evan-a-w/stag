@@ -4044,3 +4044,19 @@ let globals t =
 ;;
 
 let exported_toplevels t = Queue.to_list t.exported_toplevels
+
+let table_sizes t =
+  [ "ident_info", Hashtbl.length t.ident_info
+  ; "held", Hash_set.length t.held
+  ; "sites", Hashtbl.length t.sites
+  ; "owner_sides", Hashtbl.length t.owner_sides
+  ; "persistent", Hashtbl.length t.persistent
+  ; "observes", Observes_modes.length t.observes
+  ; "fn_memo", Hashtbl.length t.fn_memo
+  ; "global_memo", Hashtbl.length t.global_memo
+  ; "fns", Hashtbl.length t.fns
+  ; "globals", Hashtbl.length t.globals
+  ; "layout_cache", Hashtbl.length t.layout_cache
+  ; "shape_cache", Hashtbl.length t.shape_cache
+  ]
+;;

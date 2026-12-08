@@ -17,6 +17,9 @@ val empty : t
     to the heap. *)
 val empty_global : t
 
+(** [t], read at lower bounds, as [empty_global]. *)
+val to_lower_unpinned : t -> t
+
 (** [t], read by the instances it makes at upper bounds. *)
 val clear_unpinned_to_lower : t -> t
 

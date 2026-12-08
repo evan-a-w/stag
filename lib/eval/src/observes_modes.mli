@@ -22,3 +22,5 @@ val observes
   -> context:'context
   -> definition:(Typed.Ident.t -> 'context -> (Typed.Expr.t * 'context) option)
   -> bool
+
+val length : t -> int

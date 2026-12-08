@@ -16,6 +16,8 @@ let empty =
 ;;
 
 let modes t = t.modes
+let empty_global = { empty with modes = Mode_instance.empty_global }
+let global t = { t with modes = Mode_instance.to_lower_unpinned t.modes }
 
 let is_empty t =
   Map.is_empty t.ty_map && Map.is_empty t.row_map && Map.is_empty t.pres_map

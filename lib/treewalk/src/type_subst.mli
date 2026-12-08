@@ -5,6 +5,15 @@ open! Import
 type t
 
 val empty : t
+
+(** Of code at a boundary whose values escape to the heap (a toplevel, a splice,
+    code run): reading the locality it leaves open at its least solution, as
+    [Mode_instance.empty_global]. *)
+val empty_global : t
+
+(** [t] at such a boundary. *)
+val global : t -> t
+
 val is_empty : t -> bool
 
 (** What the instance fixes of its scheme's modes. *)

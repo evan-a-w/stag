@@ -1757,9 +1757,9 @@ let main = print_int (wrap None); print_endline ""
     |}]
 ;;
 
-let%expect_test "running code many times keeps nothing per run" =
+let%expect_test "running code adds nothing to the engines' tables per run" =
   let growth ~code ~run =
-    let sizes runs =
+    let sizes ~interpreter ~table_sizes runs =
       let source =
         sprintf
           {|
@@ -1776,32 +1776,52 @@ let main = loop %d
       in
       match
         Driver.check_files
-          ~interpreter:Treewalk.interpreter
+          ~interpreter
           [ { Source_file.path = "a.stag"; contents = source } ]
       with
       | Error errors ->
         raise_s [%message "did not check" (errors : Driver.Error.t list)]
       | Ok driver ->
         ok_exn (Driver.eval driver);
-        Treewalk.table_sizes
-          (Treewalk.of_interpreter (Driver.interpreter driver))
+        table_sizes (Driver.interpreter driver)
+    in
+    let growth ~interpreter ~table_sizes =
+      List.filter_map
+        (List.zip_exn
+           (sizes ~interpreter ~table_sizes 1)
+           (sizes ~interpreter ~table_sizes 50))
+        ~f:(fun ((name, one), (_, fifty)) ->
+          if fifty = one then None else Some (name, fifty - one))
     in
     print_s
       [%sexp
-        (List.map2_exn (sizes 1) (sizes 50) ~f:(fun (name, one) (_, fifty) ->
-           name, fifty - one)
-         : (string * int) list)]
+        { treewalk =
+            (growth
+               ~interpreter:Treewalk.interpreter
+               ~table_sizes:(fun interpreter ->
+                 Treewalk.table_sizes (Treewalk.of_interpreter interpreter))
+             : (string * int) list)
+        ; runtime_eval =
+            (growth
+               ~interpreter:Stag_runtime_eval.interpreter
+               ~table_sizes:(fun interpreter ->
+                 Stag_runtime_eval.Lower.table_sizes
+                   (Stag_runtime_eval.lower
+                      (Stag_runtime_eval.of_interpreter interpreter)))
+             : (string * int) list)
+        }]
   in
+  (* Runtime_eval compiles each run's copy anew and never frees what it compiles
+     (docs/plans.md, "Compiled functions of run code are never freed"). *)
   growth
     ~code:
       ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
     ~run:"Stag.Code.run code";
-  [%expect
-    {| ((ident_info 0) (generic_lets 0) (closure_captures 0) (followed_lets 0)) |}];
-  (* Each quote built while the code runs embeds its own copy of [x]. *)
+  [%expect {| ((treewalk ()) (runtime_eval ((fn_memo 147) (fns 147)))) |}];
   growth
     ~code:".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
     ~run:"Stag.Code.run code 1";
-  [%expect
-    {| ((ident_info 0) (generic_lets 0) (closure_captures 0) (followed_lets 0)) |}]
+  [%expect {| ((treewalk ()) (runtime_eval ((fns 49)))) |}];
+  growth ~code:".< Int.add 1 2 >." ~run:"Stag.Code.run code";
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}]
 ;;
