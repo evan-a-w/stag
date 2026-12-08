@@ -15,12 +15,12 @@ end
 
 module Row_mismatch_reason : sig
   type t = Type.row_mismatch_reason =
-    | Missing_label of Value_name.t
-    | Presence_mismatch of Value_name.t
+    | Missing_label of string
+    | Presence_mismatch of string
     (** Both rows have the name, but one has it [Absent]. *)
-    | Assigned of Value_name.t
+    | Assigned of string
     (** One code context assigns the name, which the other has as not assigned. *)
-    | Modes of Value_name.t * Mode.Error.t
+    | Modes of string * Mode.Error.t
     | Cyclic_row
   [@@deriving sexp_of]
 end
@@ -30,7 +30,7 @@ type t = Type.unification_error =
   | Row_mismatch of Type.row * Type.row * Row_mismatch_reason.t
   | Occurs_check_failed of Type.arg
   (** The variable that would occur in the type it is bound to. *)
-  | Assigned_in_record of Value_name.t * Type.row
+  | Assigned_in_record of string * Type.row
   (** The row has the name [assigned], but is also a record's or variant's,
       whose entries can't be. *)
   | Bound_var of Mode.Error.t

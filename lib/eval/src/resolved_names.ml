@@ -63,7 +63,7 @@ module Ty_shape = struct
   and row =
     | REmpty
     | RVar of int
-    | RExtend of Value_name.t * presence * presence * t * row
+    | RExtend of string * presence * presence * t * row
   [@@deriving equal]
 
   let of_ty (ty : Type.ty) ~record_name =

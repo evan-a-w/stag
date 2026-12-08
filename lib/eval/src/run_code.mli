@@ -11,7 +11,7 @@ module Decoded : sig
       | Local of Typed.Ident.t
       | Persistent_local of Typed.Ident.t
       | Toplevel of Syntax.Decl_name.t
-      | Free of Value_name.t
+      | Free of string
       | Prim of Prim.t
       | Intrinsic of Intrinsic.t
     [@@deriving sexp_of]
@@ -56,8 +56,8 @@ module Decoded : sig
 
   module Subs : sig
     type 'e t =
-      | Explicit of (Value_name.t * 'e) list
-      | Implicit of Provider.t Value_name.Map.t
+      | Explicit of (string * 'e) list
+      | Implicit of Provider.t String.Map.t
     [@@deriving sexp_of]
   end
 

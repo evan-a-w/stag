@@ -46,6 +46,15 @@ val use_entry
   -> loc:Loc.t
   -> unit
 
+(** For a local of an earlier level whose embeddability isn't known yet: given
+    the requirement of it, to run once it is embeddable. *)
+val embedding
+  :  Scope.t
+  -> Env.Entry.t
+  -> name:string
+  -> loc:Loc.t
+  -> ((unit -> unit) -> unit) option
+
 val field_modality
   :  Scope.t
   -> Typed.Field_ref.t
@@ -72,15 +81,12 @@ val use_free_entry
     values only when [const], which is then required of them. *)
 val generalizes : Scope.t -> Mode.Var.t -> is_function:bool -> loc:Loc.t -> bool
 
-(** [name] is the context entry the variable is provided as, if it becomes a
-    free variable of the quote. It is shown as [shown], by default
-    [Value_name.to_string name]. *)
+(** [name] is the variable as shown in errors. *)
 val resolution_type
-  :  ?shown:string
-  -> Fresh.t
+  :  Fresh.t
   -> Scope.t
   -> at:Mode_rules.Expected.t
-  -> name:Value_name.t
+  -> name:string
   -> loc:Loc.t
   -> Resolution.t
   -> (Type.ty * Typed.Var_ref.t, Typecheck_error.t) Result.t

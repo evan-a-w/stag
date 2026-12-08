@@ -243,7 +243,7 @@ let apply_lock_chain state ~assign (c : Type.assign_constraint) =
       ~rank
       ~crossing
       ~assign
-      ~name:(Value_name.to_string c.name)
+      ~name:c.name
       ?loc:(Option.some_if (not (Loc.is_none c.loc)) c.loc)
       c.locks
       ~outer
@@ -791,7 +791,7 @@ and rewrite
   match Type.canonical_row row with
   | REmpty -> Ok (Absent, Absent, None, None, REmpty)
   | RExtend (x, presence, assigned', mode', ty, rest) ->
-    (match Value_name.equal x name with
+    (match String.equal x name with
      | true -> Ok (presence, assigned', mode', Some ty, rest)
      | false ->
        let%map.Result presence', assigned'', mode'', ty', rest' =

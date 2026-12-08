@@ -184,51 +184,6 @@ static uint64_t ident_hash(const stag_ident_t *id) {
   return z ^ (z >> 31);
 }
 
-/* A code's free variable, as its context labels it (Value_name.t): a local's
- * name as written, or a toplevel's canonical name. */
-typedef struct {
-  bool toplevel;
-  stag_str_t name;  /* A local's name, or a toplevel's canonical name's key. */
-  void *ref_ptr;    /* A toplevel's: its static Decl_ref, without views. */
-} stag_label_t;
-
-static stag_label_t label_clone(const stag_label_t *l) {
-  stag_label_t out = *l;
-  out.name = str_clone(l->name);
-  return out;
-}
-
-static void label_free(stag_label_t *l) {
-  str_free(&l->name);
-  l->ref_ptr = NULL;
-}
-
-static bool label_equal(const stag_label_t *a, const stag_label_t *b) {
-  return a->toplevel == b->toplevel && str_equal(a->name, b->name);
-}
-
-/* Locals first, then by name, bytewise: as the compiler sorts them. */
-static int label_cmp(const stag_label_t *a, const stag_label_t *b) {
-  if (a->toplevel != b->toplevel) {
-    return a->toplevel ? 1 : -1;
-  }
-  uint32_t min_len = (a->name.len < b->name.len) ? a->name.len : b->name.len;
-  int cmp = (min_len > 0U)
-                ? memcmp(a->name.data, b->name.data, (size_t)min_len)
-                : 0;
-  if (cmp != 0) {
-    return cmp;
-  }
-  if (a->name.len != b->name.len) {
-    return (a->name.len < b->name.len) ? -1 : 1;
-  }
-  return 0;
-}
-
-static uint64_t label_hash(const stag_label_t *l) {
-  return str_hash(l->name) ^ (l->toplevel ? UINT64_C(0x9E3779B97F4A7C15) : 0U);
-}
-
 /* =========================================================================
  * Refcounted C AST Representation
  * ========================================================================= */
@@ -266,8 +221,7 @@ typedef struct {
   union {
     stag_ident_t ident;
     void *ref_ptr;
-    stag_str_t name;   /* INEXPRESSIBLE_INTRINSIC's. */
-    stag_label_t label; /* FREE's. */
+    stag_str_t name;
   } u;
   stag_capture_t *capture; /* Only of PERSISTENT_LOCAL; NULL if none. */
 } stag_var_ref_t;
@@ -278,7 +232,7 @@ typedef struct {
 } stag_arg_annot_t;
 
 typedef struct {
-  stag_label_t key;
+  stag_str_t key;
   stag_provider_tag_t provider;
   stag_ident_t ident;
   void *ref_ptr;
@@ -288,7 +242,7 @@ typedef struct {
   stag_subs_tag_t tag;
   union {
     struct {
-      stag_label_t *names;
+      stag_str_t *names;
       stag_ast_t **exprs;
       uint32_t count;
     } expl;
@@ -616,8 +570,6 @@ static void var_ref_free(stag_var_ref_t *vr) {
       ident_free(&vr->u.ident);
       break;
     case STAG_VAR_FREE:
-      label_free(&vr->u.label);
-      break;
     case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
       str_free(&vr->u.name);
       break;
@@ -636,8 +588,6 @@ static stag_var_ref_t var_ref_clone(const stag_var_ref_t *vr) {
       out.u.ident = ident_clone(&vr->u.ident);
       break;
     case STAG_VAR_FREE:
-      out.u.label = label_clone(&vr->u.label);
-      break;
     case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
       out.u.name = str_clone(vr->u.name);
       break;
@@ -733,14 +683,14 @@ static void stag_ast_unref(stag_ast_t *ast);
 static void subs_free(stag_subs_t *subs) {
   if (subs->tag == STAG_SUBS_EXPLICIT) {
     for (uint32_t i = 0; i < subs->u.expl.count; i++) {
-      label_free(&subs->u.expl.names[i]);
+      str_free(&subs->u.expl.names[i]);
       stag_ast_unref(subs->u.expl.exprs[i]);
     }
     free(subs->u.expl.names);
     free(subs->u.expl.exprs);
   } else {
     for (uint32_t i = 0; i < subs->u.impl.count; i++) {
-      label_free(&subs->u.impl.entries[i].key);
+      str_free(&subs->u.impl.entries[i].key);
       if (subs->u.impl.entries[i].provider == STAG_PROVIDER_LOCAL) {
         ident_free(&subs->u.impl.entries[i].ident);
       }
@@ -1088,7 +1038,7 @@ static void ident_rename_map_set(ident_rename_map_t *m,
 
 typedef struct {
   uint8_t state;
-  stag_label_t key;
+  stag_str_t key;
   stag_var_ref_t val;
 } str_var_slot_t;
 
@@ -1107,7 +1057,7 @@ static void str_var_map_init(str_var_map_t *m) {
 static void str_var_map_free(str_var_map_t *m) {
   for (size_t i = 0; i < m->cap; i++) {
     if (m->slots[i].state == SLOT_OCCUPIED) {
-      label_free(&m->slots[i].key);
+      str_free(&m->slots[i].key);
       var_ref_free(&m->slots[i].val);
     }
   }
@@ -1127,7 +1077,7 @@ static void str_var_map_grow(str_var_map_t *m) {
   size_t mask = new_cap - 1U;
   for (size_t i = 0; i < old_cap; i++) {
     if (old[i].state == SLOT_OCCUPIED) {
-      size_t idx = (size_t)(label_hash(&old[i].key) & mask);
+      size_t idx = (size_t)(str_hash(old[i].key) & mask);
       while (m->slots[idx].state == SLOT_OCCUPIED) {
         idx = (idx + 1U) & mask;
       }
@@ -1139,15 +1089,15 @@ static void str_var_map_grow(str_var_map_t *m) {
 }
 
 static const stag_var_ref_t *str_var_map_find(const str_var_map_t *m,
-                                              const stag_label_t *key) {
+                                              stag_str_t key) {
   if (m->cap == 0U) {
     return NULL;
   }
   size_t mask = m->cap - 1U;
-  size_t idx = (size_t)(label_hash(key) & mask);
+  size_t idx = (size_t)(str_hash(key) & mask);
   while (m->slots[idx].state != SLOT_EMPTY) {
     if (m->slots[idx].state == SLOT_OCCUPIED &&
-        label_equal(&m->slots[idx].key, key)) {
+        str_equal(m->slots[idx].key, key)) {
       return &m->slots[idx].val;
     }
     idx = (idx + 1U) & mask;
@@ -1157,21 +1107,21 @@ static const stag_var_ref_t *str_var_map_find(const str_var_map_t *m,
 
 /* Inserts only if not already present (first duplicate key wins). */
 static void str_var_map_insert_first(str_var_map_t *m,
-                                     const stag_label_t *key,
+                                     stag_str_t key,
                                      const stag_var_ref_t *val) {
   if (m->cap == 0U || (m->len + 1U) * 2U > m->cap) {
     str_var_map_grow(m);
   }
   size_t mask = m->cap - 1U;
-  size_t idx = (size_t)(label_hash(key) & mask);
+  size_t idx = (size_t)(str_hash(key) & mask);
   while (m->slots[idx].state == SLOT_OCCUPIED) {
-    if (label_equal(&m->slots[idx].key, key)) {
+    if (str_equal(m->slots[idx].key, key)) {
       return; /* First duplicate wins. */
     }
     idx = (idx + 1U) & mask;
   }
   m->slots[idx].state = SLOT_OCCUPIED;
-  m->slots[idx].key = label_clone(key);
+  m->slots[idx].key = str_clone(key);
   m->slots[idx].val = var_ref_clone(val);
   m->len++;
 }
@@ -1494,27 +1444,6 @@ static void *bin_static_ptr(bin_reader_t *r, const char *where) {
   return r->static_ptrs[idx];
 }
 
-/* label := u8 0, string name | u8 1, string key, u32 decl_ref_ptr_idx */
-static stag_label_t bin_label(bin_reader_t *r, const char *where) {
-  stag_label_t l;
-  memset(&l, 0, sizeof(l));
-  uint8_t tag = bin_u8(r, where);
-  switch (tag) {
-    case 0:
-      l.toplevel = false;
-      l.name = bin_str(r, where);
-      break;
-    case 1:
-      l.toplevel = true;
-      l.name = bin_str(r, where);
-      l.ref_ptr = bin_static_ptr(r, where);
-      break;
-    default:
-      stag_rt_fatal("%s: invalid label tag %u", where, (unsigned)tag);
-  }
-  return l;
-}
-
 static stag_annot_t bin_annot(bin_reader_t *r, const char *where) {
   stag_annot_t a;
   uint32_t idx = bin_u32(r, where);
@@ -1582,7 +1511,7 @@ static stag_var_ref_t bin_var_ref(bin_reader_t *r, const char *where) {
       break;
     case STAG_VAR_FREE:
       vr.tag = STAG_VAR_FREE;
-      vr.u.label = bin_label(r, where);
+      vr.u.name = bin_str(r, where);
       break;
     case STAG_VAR_RESOLVED:
       vr.tag = STAG_VAR_RESOLVED;
@@ -1738,16 +1667,25 @@ typedef struct {
 } entry_lookup_t;
 
 static bool lookup_entry(const entry_lookup_t *el,
-                         const stag_label_t *name,
+                         stag_str_t name,
                          stag_var_ref_t *out) {
   if (el->is_implicit) {
-    /* Implicit entries are sorted in ascending [label_cmp] key order. */
+    /* Implicit entries are sorted in ascending lexicographic key order. */
     const stag_implicit_entry_t *entries = el->implicit_subs->u.impl.entries;
     uint32_t lo = 0;
     uint32_t hi = el->implicit_subs->u.impl.count;
     while (lo < hi) {
       uint32_t mid = lo + (hi - lo) / 2U;
-      int cmp = label_cmp(name, &entries[mid].key);
+      stag_str_t k = entries[mid].key;
+      uint32_t min_len = (name.len < k.len) ? name.len : k.len;
+      int cmp = (min_len > 0U) ? memcmp(name.data, k.data, (size_t)min_len) : 0;
+      if (cmp == 0) {
+        if (name.len < k.len) {
+          cmp = -1;
+        } else if (name.len > k.len) {
+          cmp = 1;
+        }
+      }
       if (cmp == 0) {
         switch (entries[mid].provider) {
           case STAG_PROVIDER_LOCAL:
@@ -1933,7 +1871,7 @@ static stag_var_ref_t inst_var_ref(inst_ctx_t *ctx,
   memset(&out, 0, sizeof(out));
   switch (vr->tag) {
     case STAG_VAR_FREE:
-      if (depth == 0 && lookup_entry(ctx->entry, &vr->u.label, &out)) {
+      if (depth == 0 && lookup_entry(ctx->entry, vr->u.name, &out)) {
         return out;
       }
       return var_ref_clone(vr);
@@ -2054,7 +1992,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
           for (uint32_t i = 0; i < n; i++) {
             const stag_implicit_entry_t *src = &e->u.splice.subs.u.impl.entries[i];
             stag_implicit_entry_t *dst = &out->u.splice.subs.u.impl.entries[i];
-            dst->key = label_clone(&src->key);
+            dst->key = str_clone(src->key);
             dst->provider = src->provider;
             if (src->provider == STAG_PROVIDER_LOCAL) {
               dst->ident = inst_rename_local(ctx, false, &src->ident);
@@ -2071,12 +2009,12 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
         out->u.splice.subs.u.expl.count = n;
         if (n > 0U) {
           out->u.splice.subs.u.expl.names =
-              (stag_label_t *)xcalloc(n, sizeof(stag_label_t));
+              (stag_str_t *)xcalloc(n, sizeof(stag_str_t));
           out->u.splice.subs.u.expl.exprs =
               (stag_ast_t **)xcalloc(n, sizeof(stag_ast_t *));
           for (uint32_t i = 0; i < n; i++) {
             out->u.splice.subs.u.expl.names[i] =
-                label_clone(&e->u.splice.subs.u.expl.names[i]);
+                str_clone(e->u.splice.subs.u.expl.names[i]);
             out->u.splice.subs.u.expl.exprs[i] =
                 inst_expr(ctx, depth, e->u.splice.subs.u.expl.exprs[i]);
           }
@@ -2307,7 +2245,7 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
   str_var_map_init(&entries);
 
   for (uint32_t i = 0; i < n; i++) {
-    const stag_label_t *name = &subs->u.expl.names[i];
+    stag_str_t name = subs->u.expl.names[i];
     stag_ast_t *sub = subs->u.expl.exprs[i];
     if (sub->tag == STAG_EXPR_VAR &&
         (sub->u.var.tag == STAG_VAR_BOUND_LOCAL ||
@@ -2317,8 +2255,7 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
       str_var_map_insert_first(&entries, name, &sub->u.var);
     } else {
       infos[i].is_let = true;
-      /* Only a variable can be a toplevel's, so [name] is a local's. */
-      infos[i].ident = rt_fresh_ident(rt, name->name, (int32_t)level);
+      infos[i].ident = rt_fresh_ident(rt, name, (int32_t)level);
       infos[i].sub = sub;
       stag_var_ref_t vr;
       memset(&vr, 0, sizeof(vr));
@@ -2393,10 +2330,10 @@ static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where
     uint32_t count = bin_count(&ctx->r, where);
     subs.u.expl.count = count;
     if (count > 0U) {
-      subs.u.expl.names = (stag_label_t *)xcalloc(count, sizeof(stag_label_t));
+      subs.u.expl.names = (stag_str_t *)xcalloc(count, sizeof(stag_str_t));
       subs.u.expl.exprs = (stag_ast_t **)xcalloc(count, sizeof(stag_ast_t *));
       for (uint32_t i = 0; i < count; i++) {
-        subs.u.expl.names[i] = bin_label(&ctx->r, where);
+        subs.u.expl.names[i] = bin_str(&ctx->r, where);
         subs.u.expl.exprs[i] = parse_expr(ctx, depth);
       }
     }
@@ -2409,7 +2346,7 @@ static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where
           (stag_implicit_entry_t *)xcalloc(count, sizeof(stag_implicit_entry_t));
       for (uint32_t i = 0; i < count; i++) {
         stag_implicit_entry_t *e = &subs.u.impl.entries[i];
-        e->key = bin_label(&ctx->r, where);
+        e->key = bin_str(&ctx->r, where);
         uint8_t ptag = bin_u8(&ctx->r, where);
         if (ptag == STAG_PROVIDER_LOCAL) {
           e->provider = STAG_PROVIDER_LOCAL;
@@ -3830,13 +3767,12 @@ static void collect_own_refs_for_taken_and_uses(const stag_ast_t *e,
       if (uses != NULL) {
         ident_set_add(&uses->idents, &vr->u.ident);
       }
-    } else if (vr->tag == STAG_VAR_FREE && !vr->u.label.toplevel) {
-      /* No local captures a toplevel. */
+    } else if (vr->tag == STAG_VAR_FREE) {
       if (taken != NULL) {
-        str_set_add(taken, vr->u.label.name);
+        str_set_add(taken, vr->u.name);
       }
       if (uses != NULL) {
-        str_set_add(&uses->free, vr->u.label.name);
+        str_set_add(&uses->free, vr->u.name);
       }
     }
     return;
@@ -4280,8 +4216,7 @@ static lift_node_t *erase_var_path(erase_ctx_t *ctx, const stag_var_ref_t *vr) {
     case STAG_VAR_RESOLVED:
       return lift_path_ref(vr->u.ref_ptr);
     case STAG_VAR_FREE:
-      return vr->u.label.toplevel ? lift_path_ref(vr->u.label.ref_ptr)
-                                  : lift_path_name(vr->u.label.name);
+      return lift_path_name(vr->u.name);
     case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
       erase_set_inexpressible(
           ctx,
@@ -4765,7 +4700,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
               return NULL;
             }
             resolved_locals[i] = nm;
-            if (!ent->key.toplevel && !str_equal(*nm, ent->key.name)) {
+            if (!str_equal(*nm, ent->key)) {
               renamed = true;
             }
           }
@@ -4783,9 +4718,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
             const stag_implicit_entry_t *ent =
                 &e->u.splice.subs.u.impl.entries[i];
             lift_node_t *path = NULL;
-            if (ent->key.toplevel) {
-              continue; /* No substitution names a toplevel's entry. */
-            } else if (ent->provider == STAG_PROVIDER_LOCAL) {
+            if (ent->provider == STAG_PROVIDER_LOCAL) {
               path = lift_path_name(*resolved_locals[i]);
             } else if (ent->provider == STAG_PROVIDER_TOPLEVEL) {
               path = lift_path_ref(ent->ref_ptr);
@@ -4796,7 +4729,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
                 lift_var2(STAG_LIFT_EXPR_VAR, path, erase_annot_node(ctx, none));
             var_expr->u.var.var_annot_is_none = true;
             items[out_n++] =
-                lift_prod2(lift_str(ent->key.name), lift_option_some(var_expr));
+                lift_prod2(lift_str(ent->key), lift_option_some(var_expr));
           }
           free(resolved_locals);
           lift_node_t *lst = lift_list_from_array(items, out_n);
@@ -4807,25 +4740,20 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
         uint32_t n = e->u.splice.subs.u.expl.count;
         lift_node_t **items =
             (n > 0U) ? (lift_node_t **)xcalloc(n, sizeof(lift_node_t *)) : NULL;
-        uint32_t out_n = 0;
         for (uint32_t i = 0; i < n; i++) {
-          const stag_label_t *name = &e->u.splice.subs.u.expl.names[i];
-          if (name->toplevel) {
-            continue; /* Substituted as itself when checked again. */
-          }
           lift_node_t *sub_e = erase_expr(ctx, e->u.splice.subs.u.expl.exprs[i]);
           if (sub_e == NULL) {
-            for (uint32_t j = 0; j < out_n; j++) {
+            for (uint32_t j = 0; j < i; j++) {
               lift_node_free(items[j]);
             }
             free(items);
             lift_node_free(code);
             return NULL;
           }
-          items[out_n++] =
-              lift_prod2(lift_str(name->name), lift_option_some(sub_e));
+          items[i] = lift_prod2(lift_str(e->u.splice.subs.u.expl.names[i]),
+                                lift_option_some(sub_e));
         }
-        lift_node_t *lst = lift_list_from_array(items, out_n);
+        lift_node_t *lst = lift_list_from_array(items, n);
         free(items);
         subs_opt = lift_option_some(lst);
       }
@@ -5768,15 +5696,6 @@ static void ser_str(ser_ctx_t *ctx, stag_str_t s) {
   }
 }
 
-/* As [bin_label] reads, but with the toplevel's Decl_ref's address. */
-static void ser_label(ser_ctx_t *ctx, const stag_label_t *l) {
-  ser_u8(ctx, l->toplevel ? 1U : 0U);
-  ser_str(ctx, l->name);
-  if (l->toplevel) {
-    ser_ptr(ctx, l->ref_ptr);
-  }
-}
-
 static uint64_t ser_u64_hash(uint64_t v) {
   uint64_t z = v + UINT64_C(0x9E3779B97F4A7C15);
   z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
@@ -5932,8 +5851,6 @@ static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
       ser_ptr(ctx, vr->u.ref_ptr);
       break;
     case STAG_VAR_FREE:
-      ser_label(ctx, &vr->u.label);
-      break;
     case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
       ser_str(ctx, vr->u.name);
       break;
@@ -6020,7 +5937,7 @@ static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
     case STAG_SUBS_EXPLICIT:
       ser_u32(ctx, s->u.expl.count);
       for (uint32_t i = 0; i < s->u.expl.count; i++) {
-        ser_label(ctx, &s->u.expl.names[i]);
+        ser_str(ctx, s->u.expl.names[i]);
         if (!ser_expr(ctx, s->u.expl.exprs[i])) return false;
       }
       return true;
@@ -6028,7 +5945,7 @@ static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
       ser_u32(ctx, s->u.impl.count);
       for (uint32_t i = 0; i < s->u.impl.count; i++) {
         const stag_implicit_entry_t *ent = &s->u.impl.entries[i];
-        ser_label(ctx, &ent->key);
+        ser_str(ctx, ent->key);
         switch (ent->provider) {
           case STAG_PROVIDER_LOCAL:
             ser_u8(ctx, (uint8_t)STAG_PROVIDER_LOCAL);

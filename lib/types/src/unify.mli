@@ -81,7 +81,7 @@ val constrain_row
   -> Fresh.t
   -> row:Type.row
   -> bound:Type.row
-  -> shadowed:Value_name.Set.t
+  -> shadowed:String.Set.t
   -> (unit, Unification_error.t) Result.t
 
 (** Applies an assignment lock-chain constraint once [assigned] is or becomes
@@ -99,7 +99,7 @@ val present_entry
   :  ?assigned:bool
   -> Fresh.t
   -> row:Type.row
-  -> name:Value_name.t
+  -> name:string
   -> rank:Type.Rank.t
   -> (Type.ty * Entry_modes.t, Unification_error.t) Result.t
 

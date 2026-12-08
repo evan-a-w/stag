@@ -374,8 +374,8 @@ let side_of (ty : Type.ty) (side : Allocation.Side.t) =
   let rec field (row : Type.row) name =
     match Type.canonical_row row with
     | RExtend (name', _, _, _, ty, rest) ->
-      if Value_name.equal name name' then ty else field rest name
-    | REmpty | RVar _ -> unsupported "no field %s" (Value_name.to_string name)
+      if String.equal name name' then ty else field rest name
+    | REmpty | RVar _ -> unsupported "no field %s" name
   in
   let rec walk (at : [ `Ty of Type.ty | `Row of Type.row ]) steps =
     match steps, at with
@@ -492,7 +492,7 @@ let instance_vars ~scheme ~ty =
       let rec find (row' : Type.row) =
         match Type.canonical_row row' with
         | RExtend (name', _, _, _, ty', rest') ->
-          if Value_name.equal name name' then Some ty' else find rest'
+          if String.equal name name' then Some ty' else find rest'
         | REmpty | RVar _ -> None
       in
       Option.iter (find row') ~f:(walk ty);
@@ -727,7 +727,7 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
            | Intrinsic_partial _ -> assert false)))
   | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident), _
     -> with_made (toplevel t ctx.instance ident ~ty:expr.ty)
-  | Free name, _ -> unsupported "free %s" (Value_name.to_string name)
+  | Free name, _ -> unsupported "free %s" name
   | Intrinsic Assume_global, _ -> Assume_global
   | Intrinsic _, _ -> unsupported "an intrinsic not applied"
 

@@ -3031,7 +3031,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
         Hash_set.add seen_captures ident;
         Queue.enqueue captures cap))
   in
-  let record_implicit_providers (providers : Typed.Provider.t Value_name.Map.t) =
+  let record_implicit_providers (providers : Typed.Provider.t String.Map.t) =
     Map.data providers
     |> List.fold_result ~init:() ~f:(fun () -> function
       | Typed.Provider.Local (Local ident) -> record_capture ident

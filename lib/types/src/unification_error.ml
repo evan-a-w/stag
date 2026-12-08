@@ -15,11 +15,11 @@ end
 
 module Row_mismatch_reason = struct
   type t = Type.row_mismatch_reason =
-    | Missing_label of Value_name.t
-    | Presence_mismatch of Value_name.t
-    | Assigned of Value_name.t
+    | Missing_label of string
+    | Presence_mismatch of string
+    | Assigned of string
     (** One code context assigns the name, which the other has as not assigned. *)
-    | Modes of Value_name.t * Mode.Error.t
+    | Modes of string * Mode.Error.t
     | Cyclic_row
   [@@deriving sexp_of]
 end
@@ -28,7 +28,7 @@ type t = Type.unification_error =
   | Type_mismatch of Type.ty * Type.ty * Type_mismatch_reason.t
   | Row_mismatch of Type.row * Type.row * Row_mismatch_reason.t
   | Occurs_check_failed of Type.arg
-  | Assigned_in_record of Value_name.t * Type.row
+  | Assigned_in_record of string * Type.row
   | Bound_var of Mode.Error.t
 [@@deriving sexp_of]
 

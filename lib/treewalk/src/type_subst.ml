@@ -170,7 +170,7 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
           collect_inst seen (Map.set acc ~key:label ~data:(pres, ty)) rest)
     in
     let inst_entries, tail_row =
-      collect_inst Value_name.Set.empty Value_name.Map.empty i_row
+      collect_inst String.Set.empty String.Map.empty i_row
     in
     let rec walk_scheme consumed (row : Type.row) =
       match Type.canonical_row row with
@@ -208,7 +208,7 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
               | _ -> ()));
           walk_scheme consumed s_rest)
     in
-    walk_scheme Value_name.Set.empty s_row
+    walk_scheme String.Set.empty s_row
   in
   match_ty scheme inst;
   if phys_equal !ty_map parent.ty_map

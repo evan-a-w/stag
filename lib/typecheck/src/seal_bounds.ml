@@ -176,7 +176,7 @@ module Closure = struct
   let compose (c : Type.bound) (d : Type.bound) : Type.bound option =
     let first, _ = entries c.row in
     let names =
-      Value_name.Set.of_list (List.map first ~f:(fun (n, _, _, _, _) -> n))
+      String.Set.of_list (List.map first ~f:(fun (n, _, _, _, _) -> n))
     in
     let shadowed = Set.union c.shadowed (Set.diff d.shadowed names) in
     if List.is_empty c.locks && List.is_empty first
@@ -489,7 +489,7 @@ module Check = struct
     | If_assigned assign ->
       let candidates =
         List.filter c.closure.assigns ~f:(fun (written, written_assign) ->
-          Value_name.equal assign.name written_assign.name
+          String.equal assign.name written_assign.name
           && Closure.at_most c.closure guard written)
       in
       if List.exists candidates ~f:(fun (_, written) ->

@@ -35,7 +35,7 @@ type t =
   | Struct_cycle of int
 
 and row =
-  { entries : (Value_name.t * Presence.t * Presence.t * t) list
+  { entries : (string * Presence.t * Presence.t * t) list
   ; tail : row_tail
   }
 
@@ -66,10 +66,10 @@ module Unification_error_key : sig
 
   module Row_mismatch_reason : sig
     type t =
-      | Missing_label of Value_name.t
-      | Presence_mismatch of Value_name.t
-      | Assigned of Value_name.t
-      | Modes of Value_name.t * Mode.Error.t
+      | Missing_label of string
+      | Presence_mismatch of string
+      | Assigned of string
+      | Modes of string * Mode.Error.t
       | Cyclic_row
     [@@deriving compare, equal, hash, sexp_of]
   end
@@ -78,7 +78,7 @@ module Unification_error_key : sig
     | Type_mismatch of t * t * Type_mismatch_reason.t
     | Row_mismatch of row * row * Row_mismatch_reason.t
     | Occurs_check_failed of arg
-    | Assigned_in_record of Value_name.t * row
+    | Assigned_in_record of string * row
     | Bound_var of Mode.Error.t
   [@@deriving compare, equal, hash, sexp_of]
 

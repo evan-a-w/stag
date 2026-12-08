@@ -26,7 +26,7 @@ let hash_fold_step state (step : Typed.Allocation.Side.Step.t) =
   | Res -> Int.hash_fold_t state 1
   | Component i -> Int.hash_fold_t (Int.hash_fold_t state 2) i
   | Type_arg i -> Int.hash_fold_t (Int.hash_fold_t state 3) i
-  | Field name -> Value_name.hash_fold_t (Int.hash_fold_t state 4) name
+  | Field name -> String.hash_fold_t (Int.hash_fold_t state 4) name
   | Code -> Int.hash_fold_t state 5
 ;;
 
@@ -116,6 +116,14 @@ module Mode_pins = struct
 end
 
 module Key = struct
+  module Label = struct
+    (* [Weak_tail] labels an open row's weak tail. *)
+    type t =
+      | Field of string
+      | Weak_tail
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
   module T = struct
     type t =
       | Con of Canonical_name.t * arg list
@@ -123,10 +131,10 @@ module Key = struct
       | Tuple of t list
       | Code of
           { inner : t
-          ; context : (Value_name.t * t) list
+          ; context : (Label.t * t) list
           }
-      | Record of (Value_name.t * t) list
-      | Variant of (Value_name.t * t) list
+      | Record of (Label.t * t) list
+      | Variant of (Label.t * t) list
       | Mu of t
       | Var of int
       | Weak of int
@@ -135,7 +143,7 @@ module Key = struct
 
     and arg =
       | Ty of t
-      | Row of (Value_name.t * t) list
+      | Row of (Label.t * t) list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -147,23 +155,25 @@ end
 (* Intermediate key tree before resolving recursive structural node ids to exact
    de Bruijn indices. *)
 module Raw_key = struct
+  module Label = Key.Label
+
   type t =
     | Con of Canonical_name.t * arg list
     | Arrow of t * t
     | Tuple of t list
     | Code of
         { inner : t
-        ; context : (Value_name.t * t) list
+        ; context : (Label.t * t) list
         }
-    | Record of int * (Value_name.t * t) list
-    | Variant of int * (Value_name.t * t) list
+    | Record of int * (Label.t * t) list
+    | Variant of int * (Label.t * t) list
     | Ref of int
     | Weak of int
     | Weak_pres of int * t
 
   and arg =
     | Ty of t
-    | Row of (Value_name.t * t) list
+    | Row of (Label.t * t) list
 end
 
 let local_index = Mode.Locality.index Local
@@ -204,7 +214,7 @@ let side_of (ty : Type.ty) (side : Typed.Allocation.Side.t)
   let rec field (row : Type.row) name =
     match Type.canonical_row row with
     | RExtend (name', _, _, _, ty, rest) ->
-      if Value_name.equal name name' then Some ty else field rest name
+      if String.equal name name' then Some ty else field rest name
     | REmpty | RVar _ -> None
   in
   let rec walk (at : [ `Ty of Type.ty | `Row of Type.row ]) steps =
@@ -382,7 +392,7 @@ let instance_mode_vars ~resolver ~fresh_id ~scheme ~ty =
       let rec find (row' : Type.row) =
         match Type.canonical_row row' with
         | RExtend (name', pres', _, _, ty', rest') ->
-          if Value_name.equal name name'
+          if String.equal name name'
           then (
             match Type.canonical_presence pres' with
             | Absent -> None
@@ -599,7 +609,7 @@ module Subst = struct
     | _ -> false
   ;;
 
-  let sorted_concrete_entries (row : Type.row) =
+  let sorted_concrete_row_entries (row : Type.row) =
     let rec go seen acc (row : Type.row) =
       match Type.canonical_row row with
       | REmpty | RVar _ -> acc
@@ -612,13 +622,8 @@ module Subst = struct
           | Present -> go seen ((label, ty) :: acc) rest
           | Absent | PVar _ -> go seen acc rest)
     in
-    go Value_name.Set.empty [] row
-    |> List.sort ~compare:(fun (a, _) (b, _) -> Value_name.compare a b)
-  ;;
-
-  let sorted_concrete_row_entries row =
-    List.map (sorted_concrete_entries row) ~f:(fun (label, ty) ->
-      Value_name.local_exn label, ty)
+    go String.Set.empty [] row
+    |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
   ;;
 
   let key_of_ty_with ~preserve_weak ty =
@@ -658,14 +663,15 @@ module Subst = struct
     and row_to_raw ancestors row =
       if not preserve_weak
       then
-        sorted_concrete_entries row
-        |> List.map ~f:(fun (label, ty) -> label, to_raw ancestors ty)
+        sorted_concrete_row_entries row
+        |> List.map ~f:(fun (label, ty) ->
+          Key.Label.Field label, to_raw ancestors ty)
       else (
         let rec go seen acc (row : Type.row) =
           match Type.canonical_row row with
           | REmpty -> acc
           | RVar { id; state = Unbound _; _ } ->
-            (Value_name.Local "", Raw_key.Weak id) :: acc
+            (Key.Label.Weak_tail, Raw_key.Weak id) :: acc
           | RVar _ -> acc
           | RExtend (label, pres, _assigned, _mode, ty, rest) ->
             if Set.mem seen label
@@ -673,16 +679,22 @@ module Subst = struct
             else (
               let seen = Set.add seen label in
               match Type.canonical_presence pres with
-              | Present -> go seen ((label, to_raw ancestors ty) :: acc) rest
+              | Present ->
+                go
+                  seen
+                  ((Key.Label.Field label, to_raw ancestors ty) :: acc)
+                  rest
               | PVar { id; state = Unbound _; _ } ->
                 go
                   seen
-                  ((label, Raw_key.Weak_pres (id, to_raw ancestors ty)) :: acc)
+                  (( Key.Label.Field label
+                   , Raw_key.Weak_pres (id, to_raw ancestors ty) )
+                   :: acc)
                   rest
               | Absent | PVar _ -> go seen acc rest)
         in
-        go Value_name.Set.empty [] row
-        |> List.sort ~compare:(fun (a, _) (b, _) -> Value_name.compare a b))
+        go String.Set.empty [] row
+        |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b))
     in
     let raw = to_raw Int.Set.empty ty in
     let weak_ids = Int.Table.create () in
@@ -967,7 +979,7 @@ module Subst = struct
               collect_inst seen (Map.set acc ~key:label ~data:(pres, ty)) rest)
         in
         let inst_entries, tail_row =
-          collect_inst Value_name.Set.empty Value_name.Map.empty i_row
+          collect_inst String.Set.empty String.Map.empty i_row
         in
         let rec walk_scheme consumed (row : Type.row) =
           match Type.canonical_row row with
@@ -1006,7 +1018,7 @@ module Subst = struct
                   | _ -> ()));
               walk_scheme consumed s_rest)
         in
-        walk_scheme Value_name.Set.empty s_row
+        walk_scheme String.Set.empty s_row
       in
       match_ty scheme inst_ty
     in

@@ -240,7 +240,7 @@ module Expr = struct
     type nonrec t =
       | Explicit of (Syntax.Name.t * t option) list
       | Implicit
-      | Providers of Provider.t Value_name.Map.t
+      | Providers of Provider.t String.Map.t
   end
 
   module View = struct
@@ -483,11 +483,8 @@ module Expr = struct
         { code = sub code
         ; subs =
             Explicit
-              (* Toplevels are substituted as themselves again. *)
-              (List.filter_map subs ~f:(fun ((name : Value_name.t), expr) ->
-                 match name with
-                 | Local name -> Some (Located.create ~loc name, Some (sub expr))
-                 | Toplevel _ -> None))
+              (List.map subs ~f:(fun (name, expr) ->
+                 Located.create ~loc name, Some (sub expr)))
         }
     | Splice { code; subs = Implicit providers } ->
       Splice
@@ -600,11 +597,8 @@ module Expr = struct
         { code = sub code
         ; subs =
             Explicit
-              (* Toplevels are substituted as themselves again. *)
-              (List.filter_map subs ~f:(fun ((name : Value_name.t), expr) ->
-                 match name with
-                 | Local name -> Some (Located.create ~loc name, Some (sub expr))
-                 | Toplevel _ -> None))
+              (List.map subs ~f:(fun (name, expr) ->
+                 Located.create ~loc name, Some (sub expr)))
         }
     | Splice { code; subs = Implicit providers } ->
       Splice { code = sub code; subs = Providers providers }

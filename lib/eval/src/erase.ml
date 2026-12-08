@@ -26,9 +26,8 @@ module Uses = struct
     Typed.Expr.iter_own_refs expr ~f:(function
       | Binder (Local ident) ->
         uses := { !uses with idents = Set.add !uses.idents ident }
-      | Free (Local name) ->
-        uses := { !uses with free = Set.add !uses.free name }
-      | Free (Toplevel _) | Binder (Toplevel _) -> ());
+      | Free name -> uses := { !uses with free = Set.add !uses.free name }
+      | Binder (Toplevel _) -> ());
     !uses
   ;;
 
@@ -64,9 +63,9 @@ module Names = struct
     in
     let rec add (expr : Typed.Expr.t) =
       Typed.Expr.iter_own_refs expr ~f:(function
-        | Free (Local name) -> Hash_set.add taken name
+        | Free name -> Hash_set.add taken name
         | Binder (Local ident) -> take ident
-        | Free (Toplevel _) | Binder (Toplevel _) -> ());
+        | Binder (Toplevel _) -> ());
       Typed.Expr.iter_children expr ~f:(fun child expr ->
         List.iter child.binds ~f:take;
         add expr)
@@ -203,7 +202,7 @@ let expr_or_error
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Ok (resolved ident.name)
-    | Free name -> Ok (Syntax.Decl_path.of_value_name name)
+    | Free name -> Ok (Syntax.Decl_path.Path (Syntax.Path.name name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic intrinsic ->
       (match Intrinsic.erasable_name intrinsic with
@@ -313,19 +312,13 @@ let expr_or_error
           in
           let renamed =
             Map.existsi providers ~f:(fun ~key ~data ->
-              match data, (key : Value_name.t) with
-              | `Local name, Local key -> not (String.equal name key)
-              | `Local _, Toplevel _ | `Toplevel _, _ -> false)
+              match data with
+              | `Local name -> not (String.equal name key)
+              | `Toplevel _ -> false)
           in
-          (* Only an entry of a local's name can be named by a substitution:
-             toplevels free by canonical name are provided even so. *)
-          let sub ~(key : Value_name.t) binder =
-            match key, binder with
-            | Toplevel _, _ -> None
-            | Local key, `Local name ->
-              Some (key, Syntax.Decl_path.Path (Syntax.Path.name name))
-            | Local key, `Toplevel (ident : Typed.Toplevel_ident.t) ->
-              Some (key, resolved ident.name)
+          let sub = function
+            | `Local name -> Syntax.Decl_path.Path (Syntax.Path.name name)
+            | `Toplevel (ident : Typed.Toplevel_ident.t) -> resolved ident.name
           in
           if not renamed
           then Ok None
@@ -333,23 +326,15 @@ let expr_or_error
             Ok
               (Some
                  (Map.to_alist providers
-                  |> List.filter_map ~f:(fun (key, binder) ->
-                    let%map.Option key, path = sub ~key binder in
+                  |> List.map ~f:(fun (key, binder) ->
                     ( label key
                     , Some
                         (located
                            loc
-                           (Syntax.Expr.Var (path, Syntax.Annot.none))) ))))
+                           (Syntax.Expr.Var (sub binder, Syntax.Annot.none))) ))
+                 ))
         | Explicit subs ->
-          (* Toplevels are substituted as themselves when checked again. *)
-          let%map subs =
-            fields
-              (List.filter_map subs ~f:(fun ((name : Value_name.t), e) ->
-                 match name with
-                 | Local name -> Some (name, e)
-                 | Toplevel _ -> None))
-              ~key:label
-          in
+          let%map subs = fields subs ~key:label in
           Some (List.map subs ~f:(fun (name, e) -> name, Some e))
       in
       node (Splice { expr = code; subs })

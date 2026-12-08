@@ -94,54 +94,6 @@ module Bin_writer = struct
   ;;
 end
 
-(* An injective encoding of a canonical name: the runtime tells toplevels'
-   labels apart, and orders them, by it. *)
-let canonical_name_key (name : Canonical_name.t) =
-  let w = Bin_writer.create ~cap:32 () in
-  let rec module_path ({ root; segments } : Module_path.t) =
-    Bin_writer.write_u8
-      w
-      (match root with
-       | Prelude -> 0
-       | Program -> 1);
-    Bin_writer.write_u32 w (List.length segments);
-    List.iter segments ~f:segment
-  and segment : Module_path.Segment.t -> unit = function
-    | Name name ->
-      Bin_writer.write_u8 w 0;
-      Bin_writer.write_string w name
-    | Apply (functor_, args) ->
-      Bin_writer.write_u8 w 1;
-      segment functor_;
-      Bin_writer.write_u32 w (List.length args);
-      List.iter args ~f:module_path
-    | Struct_arg (name, i) ->
-      Bin_writer.write_u8 w 2;
-      Bin_writer.write_string w name;
-      Bin_writer.write_u32 w i
-    | Sig_stub (name, i) ->
-      Bin_writer.write_u8 w 3;
-      Bin_writer.write_string w name;
-      Bin_writer.write_u32 w i
-  in
-  module_path name.module_;
-  Bin_writer.write_string w name.name;
-  Bin_writer.contents w
-;;
-
-module Label_key = struct
-  (* As the runtime orders labels: locals first, each by its bytes. *)
-  type t =
-    | Local of string
-    | Toplevel of string
-  [@@deriving compare]
-
-  let of_value_name : Value_name.t -> t = function
-    | Local name -> Local name
-    | Toplevel name -> Toplevel (canonical_name_key name)
-  ;;
-end
-
 let type_expr_name = Prelude_name.Stag.Type_expr.t
 let expr_name = Prelude_name.Stag.Expr.t
 let type_ref_path_name = Prelude_name.Stag.Type_ref.Path.t
@@ -616,15 +568,6 @@ let emit_quote_template
     let sid = emit_decl_ref t { Decl_ref.kind; name = { name; views } } in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
-  let emit_label : Value_name.t -> unit = function
-    | Local name ->
-      Bin_writer.write_u8 w 0;
-      Bin_writer.write_string w name
-    | Toplevel name ->
-      Bin_writer.write_u8 w 1;
-      Bin_writer.write_string w (canonical_name_key name);
-      emit_ref Value name
-  in
   let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
     | Bound (Local ident) ->
       Bin_writer.write_u8 w 0;
@@ -638,7 +581,7 @@ let emit_quote_template
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
-      emit_label name;
+      Bin_writer.write_string w name;
       Ok ()
     | Prim prim ->
       Bin_writer.write_u8 w 4;
@@ -736,20 +679,14 @@ let emit_quote_template
       Bin_writer.write_u8 w 0;
       Bin_writer.write_u32 w (List.length entries);
       List.fold_result entries ~init:() ~f:(fun () (name, sub) ->
-        emit_label name;
+        Bin_writer.write_string w name;
         emit_expr ~depth sub)
     | Implicit providers ->
       Bin_writer.write_u8 w 1;
-      let entries =
-        Map.to_alist providers
-        |> List.sort ~compare:(fun (a, _) (b, _) ->
-          Label_key.compare
-            (Label_key.of_value_name a)
-            (Label_key.of_value_name b))
-      in
+      let entries = Map.to_alist providers in
       Bin_writer.write_u32 w (List.length entries);
       List.fold_result entries ~init:() ~f:(fun () (key, provider) ->
-        emit_label key;
+        Bin_writer.write_string w key;
         match provider with
         | Typed.Provider.Local (Local ident) ->
           Bin_writer.write_u8 w 1;

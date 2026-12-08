@@ -199,16 +199,13 @@ let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
     | Local _ | Toplevel _ -> None)
 ;;
 
-let resolution_type ?shown t (scope : Scope.t) ~at ~name:label ~loc
-  : Resolution.t -> _
-  =
-  let name = Option.value shown ~default:(Value_name.to_string label) in
-  function
+let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
+  = function
   | Local entry ->
     let embedding = embedding scope entry ~name ~loc in
     use_entry ?embedding scope ~at entry ~name ~loc;
     Ok (instantiate_entry t scope entry ~loc, Typed.Var_ref.Bound entry.binder)
-  | Outside_quote { usable = Some entry; _ } ->
+  | Embedded entry ->
     let embedding = embedding scope entry ~name ~loc in
     use_entry ?embedding scope ~at entry ~name ~loc;
     Ok (instantiate_entry t scope entry ~loc, Persistent entry.binder)
@@ -220,9 +217,7 @@ let resolution_type ?shown t (scope : Scope.t) ~at ~name:label ~loc
       | Local _ -> raise_s [%message "By_symbol on a local binder" name]
     in
     Ok (instantiate_entry t scope entry ~loc, Typed.Var_ref.By_symbol ident)
-  | Outside_quote { quote; usable = None; unusable } ->
-    (* Only a local bound in another quote of this level: a toplevel is referred
-       to by symbol. *)
+  | Free { quote; name = label; unusable } ->
     let%map.Result ty, (entry_modes : Entry_modes.t) =
       Unify.present_entry
         t

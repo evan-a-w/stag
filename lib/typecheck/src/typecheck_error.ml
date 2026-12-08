@@ -722,22 +722,18 @@ let unification_message (error : Unification_error.t) ~show_type =
       let expected = row expected in
       let actual = row actual in
       let reason =
-        match (reason : Unification_error.Row_mismatch_reason.t) with
-        | Missing_label label ->
-          sprintf "\nThe label %s is missing." (Value_name.to_string label)
+        match reason with
+        | Missing_label label -> sprintf "\nThe label %s is missing." label
         | Presence_mismatch label ->
           sprintf
             "\nThe label %s is present in one and absent in the other."
-            (Value_name.to_string label)
+            label
         | Assigned label ->
           sprintf
             "\nThe code of one assigns %s, which the other requires it not to."
-            (Value_name.to_string label)
+            label
         | Modes (label, error) ->
-          sprintf
-            "\nThe modes of %s don't match: %s"
-            (Value_name.to_string label)
-            (mode_message error)
+          sprintf "\nThe modes of %s don't match: %s" label (mode_message error)
         | Cyclic_row -> "\nThe row would be cyclic."
       in
       sprintf
@@ -759,7 +755,7 @@ let unification_message (error : Unification_error.t) ~show_type =
         "The row %s has %s assigned by code, but it is also the row of a \
          record or variant, whose entries can't be [mut]"
         (row assigned)
-        (Value_name.to_string name)
+        name
     | Bound_var error -> mode_message error
   in
   message ^ Type.Printer.where printer

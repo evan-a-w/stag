@@ -26,11 +26,11 @@ let field name ty =
 ;;
 
 let present label ty rest =
-  Type.RExtend (Local label, Type.Present, Type.Absent, None, ty, rest)
+  Type.RExtend (label, Type.Present, Type.Absent, None, ty, rest)
 ;;
 
 let absent label rest =
-  Type.RExtend (Local label, Type.Absent, Type.Absent, None, Type.unit, rest)
+  Type.RExtend (label, Type.Absent, Type.Absent, None, Type.unit, rest)
 ;;
 
 let resolver declarations =
@@ -223,7 +223,7 @@ let%expect_test "structural" =
        { id = 5
        ; row =
            Type.RExtend
-             (Local "x", Type.PVar (var ()), Type.Absent, None, int, Type.REmpty)
+             ("x", Type.PVar (var ()), Type.Absent, None, int, Type.REmpty)
        });
   [%expect
     {|

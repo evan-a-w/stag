@@ -1101,7 +1101,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; result_annot = None
            ; mode = None
            ; generalized = false
-           ; body = mk_expr (Var (Free (Local "a"), [])) Type.int
+           ; body = mk_expr (Var (Free "a", [])) Type.int
            ; in_ = mk_expr (Var (Bound (Local inner_param), [])) Type.int
            })
         Type.int
@@ -1117,8 +1117,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; mk_expr
                (Splice
                   { code = mk_expr (Lit Unit) Type.unit
-                  ; subs =
-                      Explicit [ Local "a", mk_expr (Lit (Int 42L)) Type.int ]
+                  ; subs = Explicit [ "a", mk_expr (Lit (Int 42L)) Type.int ]
                   })
                Type.int
            ])

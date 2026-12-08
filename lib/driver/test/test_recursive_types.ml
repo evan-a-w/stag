@@ -11,7 +11,7 @@ module T = struct
 
   let row ?(tail = REmpty) entries =
     List.fold_right entries ~init:tail ~f:(fun (name, ty) rest ->
-      RExtend (Value_name.Local name, Present, Absent, None, ty, rest))
+      RExtend (name, Present, Absent, None, ty, rest))
   ;;
 
   let variant fresh ?tail entries = Fresh.variant fresh (row ?tail entries)
@@ -794,7 +794,7 @@ let%expect_test "bounds with cyclic types" =
          fresh
          ~row:r
          ~bound:(row [ "x", list () ] ~tail:(rvar fresh))
-         ~shadowed:Value_name.Set.empty
+         ~shadowed:String.Set.empty
        : (unit, Unification_error.t) Result.t)];
   print (Fresh.record fresh r);
   let x = tvar fresh in
@@ -810,7 +810,7 @@ let%expect_test "bounds with cyclic types" =
        fresh
        ~row:s
        ~bound:(row [ "x", list () ])
-       ~shadowed:Value_name.Set.empty
+       ~shadowed:String.Set.empty
      : _ Result.t);
   unify
     fresh
@@ -1276,7 +1276,7 @@ let field ty name =
     let rec find row =
       match Type.canonical_row row with
       | Type.RExtend (name', _, _, _, ty, rest) ->
-        if Value_name.equal (Local name) name' then ty else find rest
+        if String.equal name name' then ty else find rest
       | REmpty | RVar _ -> raise_s [%message "no field" name]
     in
     find row
@@ -1353,12 +1353,12 @@ let%expect_test "instantiation copies generic presences and bounds" =
     (Fresh.record
        fresh
        (RExtend
-          ( Local "x"
+          ( "x"
           , PVar (generic ())
           , Absent
           , None
           , int
-          , RExtend (Local "self", Present, Absent, None, ptr knot, REmpty) )));
+          , RExtend ("self", Present, Absent, None, ptr knot, REmpty) )));
   (* [{..'r} where ..'r <= {x : 'g}] *)
   let r = generic () in
   print_s
@@ -1367,7 +1367,7 @@ let%expect_test "instantiation copies generic presences and bounds" =
          fresh
          ~row:(RVar r)
          ~bound:(row [ "x", TVar (generic ()) ])
-         ~shadowed:Value_name.Set.empty
+         ~shadowed:String.Set.empty
        : (unit, Unification_error.t) Result.t)];
   let ty = Type.TTuple [ knot; Fresh.record fresh (RVar r) ] in
   Scheme.generalize fresh ~rank:1 [ ty ];

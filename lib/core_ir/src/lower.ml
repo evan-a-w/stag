@@ -1854,7 +1854,7 @@ let lower_expr
         let msg_cstr =
           Prog_ctx.intern_cstr
             ctx.prog
-            ("Free variable of code evaluated: " ^ Value_name.to_string name)
+            ("Free variable of code evaluated: " ^ name)
         in
         let loc_ptr = Builder.emit_val b (Ptr Raw) (Static_addr loc_cstr) in
         let msg_ptr = Builder.emit_val b (Ptr Raw) (Static_addr msg_cstr) in

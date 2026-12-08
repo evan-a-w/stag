@@ -781,7 +781,7 @@ let outside_witnessed ~kept =
     match Type.canonical_row row, Type.canonical_row row' with
     | ( RExtend (label, presence, assigned, mode, ty, rest)
       , RExtend (label', presence', assigned', mode', ty', rest') ) ->
-      Value_name.equal label label'
+      String.equal label label'
       && match_presence presence presence'
       && match_presence assigned assigned'
       && match_mode mode mode'
@@ -1307,7 +1307,7 @@ let drop_witnessed_row_bounds
     match unshared_row row, Type.canonical_row row' with
     | ( RExtend (label, presence, assigned, mode, ty, rest)
       , RExtend (label', presence', assigned', mode', ty', rest') )
-      when Value_name.equal label label' ->
+      when String.equal label label' ->
       let%bind.Option modes =
         match mode, mode' with
         | Some (m : Entry_modes.t), Some (m' : Entry_modes.t) ->

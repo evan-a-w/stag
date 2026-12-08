@@ -21,8 +21,7 @@ val instantiate
   -> Typed.Expr.t
   -> code_viewpoint:Module_path.t
   -> splice_viewpoint:Module_path.t
-  -> entry:
-       (Value_name.t -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
+  -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> Typed.Expr.t Or_error.t
 
 (** [code], built at [code_viewpoint], spliced into a quote at
@@ -46,8 +45,7 @@ val toplevel_splice
   -> Typed.Expr.t
   -> code_viewpoint:Module_path.t
   -> splice_viewpoint:Module_path.t
-  -> entry:
-       (Value_name.t -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
+  -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> Typed.Expr.t Or_error.t
 
 module Binders : sig

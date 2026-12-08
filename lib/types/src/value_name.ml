@@ -17,10 +17,3 @@ end
 include T
 include Comparable.Make_plain (T)
 include Hashable.Make_plain (T)
-
-let local_exn = function
-  | Local name -> name
-  | Toplevel name ->
-    raise_s
-      [%message "Value_name.local_exn: a toplevel" (name : Canonical_name.t)]
-;;

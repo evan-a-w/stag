@@ -189,7 +189,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
     let%map.Result ty, var_ref = result in
     ty, var_ref, []
   in
-  let resolve ~name entry =
+  let resolve name entry =
     unnamed
     @@ Uses.resolution_type
          t
@@ -197,7 +197,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
          ~at
          ~name
          ~loc
-         (Resolution.of_entry scope ~name entry)
+         (Resolution.of_entry scope ~name:(Local name) entry)
   in
   let local : (string * Env.Lookup.t) option =
     match path with
@@ -209,10 +209,10 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
     | Root _ | Resolved _ | Resolved_module _ -> None
   in
   match local with
-  | Some (name, Bound entry) -> resolve ~name:(Local name) (Some entry)
+  | Some (name, Bound entry) -> resolve name (Some entry)
   | Some (name, Forgotten) ->
     (match scope.quote with
-     | Some _ -> resolve ~name:(Local name) None
+     | Some _ -> resolve name None
      | None -> error ~loc (Forgotten name))
   | Some (_, Unbound) | None ->
     (match%bind.Result Module_scope.find_value scope.module_ path ~loc with
@@ -237,7 +237,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
                t
                scope
                ~at
-               ~name:(Toplevel generic)
+               ~name:(Canonical_name.to_string generic)
                ~loc
                (Resolution.of_entry
                   scope
@@ -292,7 +292,7 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
        (* Only a name as written can be bound where the code is spliced: a path
           into a module is resolved here. *)
        (match scope.quote, path with
-        | Some _, Path [ Name name ] -> resolve ~name:(Local name) None
+        | Some _, Path [ Name name ] -> resolve name None
         | Some _, (Path _ | Root _ | Resolved _ | Resolved_module _) | None, _
           -> Error (Module_scope.unbound_value scope.module_ path ~loc)))
 
@@ -315,8 +315,7 @@ and seen_toplevel_type
       t
       scope
       ~at
-      ~shown:(Toplevel_binding.shown_name toplevel)
-      ~name:(Toplevel toplevel.ident.name)
+      ~name:(Toplevel_binding.shown_name toplevel)
       ~loc
       (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
   in
@@ -406,7 +405,7 @@ and seen_toplevel_entry
 and toplevel_resolution ?static (scope : Scope.t) ~name entry =
   match static with
   | Some static when not scope.check_modes ->
-    Resolution.of_static scope static entry
+    Resolution.of_static scope static ~name:(Toplevel name) entry
   | Some _ | None ->
     Resolution.of_entry scope ~name:(Toplevel name) (Some entry)
 
@@ -455,10 +454,17 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
         Resolution.of_static
           scope
           (Option.value_exn (Typed.Var_ref.static_resolution var_ref))
+          ~name
           entry
       else Resolution.of_entry scope ~name (Some entry)
     in
-    Uses.resolution_type t scope ~at ~name ~loc resolution
+    Uses.resolution_type
+      t
+      scope
+      ~at
+      ~name:(Value_name.to_string name)
+      ~loc
+      resolution
   in
   let open_ty ty =
     Type_env.open_type_for_viewpoint
@@ -483,8 +489,8 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
          ~at
          ~name
          ~loc
-         (Outside_quote { quote; usable = None; unusable = None })
-     | None -> not_in_scope name)
+         (Free { quote; name; unusable = None })
+     | None -> not_in_scope (Local name))
   | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
     resolved_value_type
       ?static:(Typed.Var_ref.static_resolution var_ref)
@@ -2288,7 +2294,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
           | Persistent (Toplevel ident)
           | By_symbol ident )
         , _ ) -> Typed.Toplevel_ident.to_string ident
-    | Ref (Free name, _) -> Value_name.to_string name
+    | Ref (Free name, _) -> name
     | Ref (Prim prim, _) -> Canonical_name.to_string (Prim.canonical_name prim)
     | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
   in
@@ -2718,11 +2724,11 @@ and splice_type
               let name_locs =
                 match source_subs with
                 | Explicit source_subs ->
-                  Value_name.Map.of_alist_reduce
+                  String.Map.of_alist_reduce
                     (List.map source_subs ~f:(fun ({ Located.txt; loc }, _) ->
-                       Value_name.Local txt, loc))
+                       txt, loc))
                     ~f:(fun first _ -> first)
-                | Implicit | Providers _ -> Value_name.Map.empty
+                | Implicit | Providers _ -> String.Map.empty
               in
               (match
                  expand
@@ -3231,7 +3237,7 @@ and splice_syntax
 (* The names [row] has an entry for that may be present. *)
 and listed_entries (row : Type.row) =
   match Type.canonical_row row with
-  | REmpty | RVar _ -> Value_name.Set.empty
+  | REmpty | RVar _ -> String.Set.empty
   | RExtend (name, presence, _, _, _, rest) ->
     (match Type.canonical_presence presence with
      | Present | PVar _ -> Set.add (listed_entries rest) name
@@ -3276,14 +3282,13 @@ and expand
             , Second
                 ( Program_env.bind
                     program
-                    (* Only a variable can be a toplevel's. *)
-                    (Name (Located.create ~loc (Value_name.local_exn name)))
+                    (Name (Located.create ~loc name))
                     sub.ty
                     ~level:scope.level
                 , sub ) ))
       in
       let entries =
-        Value_name.Map.of_alist_reduce
+        String.Map.of_alist_reduce
           (List.map subs ~f:(fun (name, sub) ->
              ( name
              , match sub with
@@ -3295,7 +3300,7 @@ and expand
       ( List.filter_map subs ~f:(fun (_, sub) -> Either.Second.to_option sub)
       , Map.find entries )
   in
-  let used = Value_name.Hash_set.create () in
+  let used = String.Hash_set.create () in
   let entry name =
     Hash_set.add used name;
     entry name
@@ -3355,7 +3360,7 @@ and expand
            ~f:(fun (name, (sub : Typed.Expr.t)) ->
              error
                ~loc:(Map.find name_locs name |> Option.value ~default:sub.loc)
-               (Unused_substitution (Value_name.to_string name)))
+               (Unused_substitution name))
   in
   let expansion =
     with_bindings
@@ -3472,10 +3477,8 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
          in
          captured @ captures)
   in
-  let%map.Result captures =
-    go context ~seen:Value_name.Set.empty ~captures:[]
-  in
-  Value_name.Map.of_alist_exn captures
+  let%map.Result captures = go context ~seen:String.Set.empty ~captures:[] in
+  String.Map.of_alist_exn captures
 
 (* [providers]: the static resolutions of the entries of code checked again,
    whose binders alone may capture them. *)
@@ -3487,7 +3490,7 @@ and constrain_assigned
   ~held
   ~crossed
   ~ty
-  ~(name : Value_name.t)
+  ~name
   ~assigned
   ~loc
   write_mode
@@ -3499,7 +3502,7 @@ and constrain_assigned
       ~held
       ~crossed
       ~ty
-      ~name:(Value_name.to_string name)
+      ~name
       ~loc
       write_mode
   | PVar _ ->
@@ -3527,7 +3530,7 @@ and constrain_assigned
   | Absent -> ()
 
 and may_capture
-  ~(providers : Source.Expr.Subs.Provider.t Value_name.Map.t option)
+  ~(providers : Source.Expr.Subs.Provider.t String.Map.t option)
   name
   binder
   =
@@ -3559,9 +3562,89 @@ and resolve_spliced_entry
            Outside_quote
          | Some _ | None -> Local)
     in
-    Resolution.of_static scope static entry
-  | Some _ | None -> Resolution.of_entry ~spliced:true scope ~name (Some entry)
+    Resolution.of_static scope static ~name:(Local name) entry
+  | Some _ | None ->
+    Resolution.of_entry ~spliced:true scope ~name:(Local name) (Some entry)
 
+(* The entry of the toplevel the module's scope names [name] by, as a name
+   written here: only looked up while the code may use [name], as that may add a
+   dependency on its toplevel. *)
+and module_entry t (scope : Scope.t) ~name ~presence ~loc =
+  match Type.canonical_presence presence with
+  | Absent | PVar _ -> Ok None
+  | Present ->
+    (match
+       Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
+     with
+     | Ok (Toplevel { name; seals; views = _ }) ->
+       seen_toplevel_entry
+         t
+         scope
+         (Program_env.toplevel scope.program name)
+         ~seals
+         ~loc
+       |> Result.map ~f:Option.some
+     | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok None)
+
+(* [entry] provides spliced code's entry [name], read at [read_mode] and written
+   at [write_mode]. *)
+and provide_entry
+  t
+  (scope : Scope.t)
+  ~at
+  ~name
+  ~by_symbol
+  (entry : Env.Entry.t)
+  ~presence
+  ~assigned
+  ~ty
+  ~read_mode
+  ~write_mode
+  ~loc
+  =
+  let embedding = Uses.embedding scope entry ~name ~loc in
+  Uses.use_entry
+    ?embedding
+    scope
+    ~by_symbol
+    ~at:(Mode_rules.Splice.entry read_mode)
+    entry
+    ~name
+    ~loc;
+  let%bind.Result () =
+    provides_assigned
+      t
+      ~name
+      ~assigned
+      ~mutable_:(binder_is_mutable ~views:[] scope entry.binder)
+      ~loc
+  in
+  let%map.Result () =
+    Unify.unify_if_present
+      t
+      ~presence
+      ~ty1:ty
+      ~ty2:(Uses.instantiate_entry t scope entry ~loc)
+    |> lift ~loc
+  in
+  (match entry.held with
+   | Some _ -> Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name ~loc
+   | None -> ());
+  Option.iter entry.held ~f:(fun held ->
+    constrain_assigned
+      t
+      scope
+      ~held
+      ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
+      ~ty
+      ~name
+      ~assigned
+      ~loc
+      write_mode);
+  Typed.Provider.Local entry.binder
+
+(* Resolves spliced code's entry [name] as the name written here would be: the
+   closest local, then the module's scope. *)
 and substitute_entry
   t
   (scope : Scope.t)
@@ -3575,89 +3658,31 @@ and substitute_entry
   ~providers
   =
   let may_capture = may_capture ~providers in
-  let shown = Value_name.to_string name in
-  let local : Env.Lookup.t =
-    match name with
-    | Local local -> Env.lookup scope.locals local ~level:scope.level
-    | Toplevel _ -> Unbound
-  in
-  (* The toplevel [name] names, found as a name written here is: a local's name
-     in the scope of the module, a toplevel by its canonical name. Only for an
-     entry the code uses: providing one it may not use could add a dependency on
-     its toplevel, and would depend on whether that is checked yet. *)
-  let module_entry () =
-    match Type.canonical_presence presence with
-    | Absent | PVar _ -> Ok None
-    | Present ->
-      (match name with
-       | Toplevel canonical ->
-         (match Program_env.find_toplevel scope.program canonical with
-          | Some toplevel ->
-            toplevel_entry t scope toplevel ~loc |> Result.map ~f:Option.some
-          | None -> Ok None)
-       | Local local ->
-         (match
-            Module_scope.find_value
-              scope.module_
-              (Path (Syntax.Path.name local))
-              ~loc
-          with
-          | Ok (Toplevel { name; seals; views = _ }) ->
-            seen_toplevel_entry
-              t
-              scope
-              (Program_env.toplevel scope.program name)
-              ~seals
-              ~loc
-            |> Result.map ~f:Option.some
-          | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok None))
-  in
   let%bind.Result resolution =
-    match local, scope.quote, name with
-    | Bound entry, _, _ ->
-      Ok (resolve_spliced_entry scope ~providers ~name entry)
-    | Forgotten, None, _ -> Ok (Resolution.Unusable (Forgotten shown))
-    (* Within a quote, a name of the code's that no local binds is the module's
-       toplevel it names, which the code refers to directly, else stays a free
-       variable of the quote. A toplevel's name is free until spliced outside
-       any quote. *)
-    | Forgotten, Some _, _ | Unbound, Some _, Toplevel _ ->
-      Ok (Resolution.of_entry ~spliced:true scope ~name None)
-    | Unbound, Some _, Local _ ->
-      let%map.Result entry = module_entry () in
-      (match Resolution.of_entry ~spliced:true scope ~name entry, entry with
-       | Outside_quote { usable = Some entry; _ }, _ -> Resolution.Local entry
-       | Outside_quote { usable = None; unusable = Some _; _ }, Some entry ->
-         Unusable
+    match Env.lookup scope.locals name ~level:scope.level, scope.quote with
+    | Bound entry, _ ->
+      Ok
+        (match
+           resolve_spliced_entry scope ~providers ~name entry, scope.quote
+         with
+         | Embedded _, Some quote ->
+           Resolution.Free { quote; name; unusable = None }
+         | resolution, _ -> resolution)
+    | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
+    | Forgotten, Some _ ->
+      Ok (Resolution.of_entry ~spliced:true scope ~name:(Local name) None)
+    | Unbound, _ ->
+      let%map.Result entry = module_entry t scope ~name ~presence ~loc in
+      (match
+         Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
+       with
+       | By_symbol entry ->
+         Resolution.Unusable
            (Not_embeddable
-              { name = shown
-              ; why = (if entry.defining then Defining else Nonportable)
-              })
-       | resolution, _ -> resolution)
-    | Unbound, None, _ ->
-      (* The code is checked and runs now, so if it may use [name], it doesn't. *)
-      let%map.Result entry = module_entry () in
-      Resolution.of_entry ~spliced:true scope ~name entry
+              { name; why = (if entry.defining then Defining else Nonportable) })
+       | resolution -> resolution)
   in
-  match resolution with
-  | By_symbol _ ->
-    raise_s
-      [%message "Spliced code's free variable by symbol" (name : Value_name.t)]
-  | Unusable kind ->
-    (* Code that may use [name] can't, so doesn't. *)
-    let kind : Typecheck_error.Kind.t =
-      match kind, scope.quote with
-      | Not_in_scope _, None ->
-        (match Unusable_in_quotes.find ~entry:ty ~name with
-         | Some unusable -> Free_in_spliced_code { name = shown; unusable }
-         | None -> kind)
-      | _ -> kind
-    in
-    let%map.Result () =
-      Unify.make_absent t presence ~error:(Typecheck_error.create ~loc kind)
-    in
-    None
-  | Local entry when may_capture name entry.binder ->
+  let provide ~by_symbol entry =
     (* Whether the code uses it may not be known yet: assume it does. *)
     let read_mode, write_mode =
       match mode with
@@ -3668,45 +3693,41 @@ and substitute_entry
         ( Mode_rules.arrow_mode (Scope.modes scope)
         , Mode_rules.arrow_mode (Scope.modes scope) )
     in
-    Uses.use_entry
+    provide_entry
+      t
       scope
-      ~at:(Mode_rules.Splice.entry read_mode)
+      ~at
+      ~name
+      ~by_symbol
       entry
-      ~name:shown
-      ~loc;
-    let%bind.Result () =
-      provides_assigned
-        t
-        ~name:shown
-        ~assigned
-        ~mutable_:(binder_is_mutable ~views:[] scope entry.binder)
-        ~loc
+      ~presence
+      ~assigned
+      ~ty
+      ~read_mode
+      ~write_mode
+      ~loc
+    |> Result.map ~f:Option.some
+  in
+  match resolution with
+  | Unusable kind ->
+    (* Code that may use [name] can't, so doesn't. *)
+    let kind : Typecheck_error.Kind.t =
+      match kind, scope.quote with
+      | Not_in_scope _, None ->
+        (match Unusable_in_quotes.find ~entry:ty ~name with
+         | Some unusable -> Free_in_spliced_code { name; unusable }
+         | None -> kind)
+      | _ -> kind
     in
     let%map.Result () =
-      Unify.unify_if_present
-        t
-        ~presence
-        ~ty1:ty
-        ~ty2:(Uses.instantiate_entry t scope entry ~loc)
-      |> lift ~loc
+      Unify.make_absent t presence ~error:(Typecheck_error.create ~loc kind)
     in
-    (match entry.held with
-     | Some _ ->
-       Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name:shown ~loc
-     | None -> ());
-    Option.iter entry.held ~f:(fun held ->
-      constrain_assigned
-        t
-        scope
-        ~held
-        ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-        ~ty
-        ~name
-        ~assigned
-        ~loc
-        write_mode);
-    Some (Typed.Provider.Local entry.binder)
-  | Local _ ->
+    None
+  | (Local entry | Embedded entry) when may_capture name entry.binder ->
+    provide ~by_symbol:false entry
+  | By_symbol entry when may_capture name entry.binder ->
+    provide ~by_symbol:true entry
+  | Local _ | Embedded _ | By_symbol _ ->
     let%map.Result () =
       Unify.unify_row
         t
@@ -3715,14 +3736,14 @@ and substitute_entry
       |> lift ~loc
     in
     None
-  | Outside_quote { quote; _ } ->
+  | Free { quote; _ } ->
     (match Type.canonical_presence presence with
      | Absent -> ()
      | Present | PVar _ ->
        Uses.use_free
          scope
          ~at
-         ~why:(sprintf "%s is a free variable of the quote" shown)
+         ~why:(sprintf "%s is a free variable of the quote" name)
          ~loc);
     let%map.Result () =
       Unify.constrain_row
@@ -3731,7 +3752,7 @@ and substitute_entry
         t
         ~row:(RExtend (name, presence, assigned, mode, ty, REmpty))
         ~bound:quote.context
-        ~shadowed:Value_name.Set.empty
+        ~shadowed:String.Set.empty
       |> lift ~loc
     in
     Some Typed.Provider.Outside_quote
@@ -3751,56 +3772,58 @@ and substitute_tail
   ~providers
   =
   let may_capture = may_capture ~providers in
+  let capture ~name ~by_symbol (entry : Env.Entry.t) =
+    (* Whether the code uses it is not known: assume it does. *)
+    let read_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+    let write_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+    let embedding = Uses.embedding scope entry ~name ~loc in
+    Uses.use_entry
+      ?embedding
+      scope
+      ~by_symbol
+      ~at:(Mode_rules.Splice.entry read_mode)
+      entry
+      ~name
+      ~loc;
+    let ty = Uses.instantiate_entry t scope entry ~loc in
+    let assigned = may_be_assigned ~views:[] t scope entry.binder in
+    Option.iter entry.held ~f:(fun held ->
+      constrain_assigned
+        t
+        scope
+        ~held
+        ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
+        ~ty
+        ~name
+        ~assigned
+        ~loc
+        write_mode);
+    First
+      ( name
+      , Scope.fresh_presence t scope
+      , assigned
+      , Some
+          (Entry_modes.create
+             ~read:(Arrow_modes.Side.Var read_mode)
+             ~write:(Arrow_modes.Side.Var write_mode))
+      , ty
+      , Some (Typed.Provider.Local entry.binder) )
+  in
   let captured, outside_quote =
     Env.visible scope.locals ~level:scope.level
-    |> List.filter_map ~f:(fun (shown, entry) ->
-      let name = Value_name.Local shown in
-      if Set.mem seen name
-      then None
-      else (
-        match resolve_spliced_entry scope ~providers ~name entry with
-        | Local entry when may_capture name entry.binder ->
-          (* Whether the code uses it is not known: assume it does. *)
-          let read_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-          let write_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-          Uses.use_entry
-            scope
-            ~at:(Mode_rules.Splice.entry read_mode)
-            entry
-            ~name:shown
-            ~loc;
-          let ty = Uses.instantiate_entry t scope entry ~loc in
-          let assigned = may_be_assigned ~views:[] t scope entry.binder in
-          Option.iter entry.held ~f:(fun held ->
-            constrain_assigned
-              t
-              scope
-              ~held
-              ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-              ~ty
-              ~name
-              ~assigned
-              ~loc
-              write_mode);
-          Some
-            (First
-               ( name
-               , Scope.fresh_presence t scope
-               , assigned
-               , Some
-                   (Entry_modes.create
-                      ~read:(Arrow_modes.Side.Var read_mode)
-                      ~write:(Arrow_modes.Side.Var write_mode))
-               , ty
-               , Some (Typed.Provider.Local entry.binder) ))
-        | Local _ | Unusable _ ->
-          Some
-            (First (name, Absent, Absent, None, Scope.fresh_ty t scope, None))
-        | Outside_quote _ -> Some (Second (name, Typed.Provider.Outside_quote))
-        | By_symbol _ ->
-          raise_s
-            [%message
-              "Spliced code's free variable by symbol" (name : Value_name.t)]))
+    |> List.filter_map ~f:(fun (name, entry) ->
+      Option.some_if
+        (not (Set.mem seen name))
+        (name, resolve_spliced_entry scope ~providers ~name entry))
+    |> List.map ~f:(fun (name, (resolution : Resolution.t)) ->
+      match resolution with
+      | Local entry when may_capture name entry.binder ->
+        capture ~name ~by_symbol:false entry
+      | By_symbol entry when may_capture name entry.binder ->
+        capture ~name ~by_symbol:true entry
+      | Local _ | By_symbol _ | Unusable _ ->
+        First (name, Absent, Absent, None, Scope.fresh_ty t scope, None)
+      | Embedded _ | Free _ -> Second (name, Typed.Provider.Outside_quote))
     |> List.partition_map ~f:Fn.id
   in
   let rest = Scope.fresh_row t scope in
@@ -3847,7 +3870,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
     | REmpty -> true
     | RVar _ -> false
     | RExtend (entry, presence, _, _, _, rest) ->
-      if Value_name.equal entry (Local name)
+      if String.equal entry name
       then (
         match Type.canonical_presence presence with
         | Absent -> true
@@ -3895,36 +3918,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
             bindings := Map.set !bindings ~key:name ~data:binding;
             Ok (expr, (binding :> Mode.Var.t))
         in
-        (Value_name.Local name, expr, entry_mode) :: acc)
-  in
-  (* Toplevels, free by canonical name, which no sub can name. *)
-  let rec toplevels (row : Type.row) =
-    match Type.canonical_row row with
-    | RExtend (name, presence, _, _, _, rest) ->
-      (match Type.canonical_presence presence, name with
-       | (Present | PVar _), Toplevel canonical -> canonical :: toplevels rest
-       | (Present | PVar _ | Absent), (Local _ | Toplevel _) -> toplevels rest)
-    | REmpty | RVar _ -> []
-  in
-  let%bind.Result provided =
-    List.fold_result (toplevels context) ~init:provided ~f:(fun acc canonical ->
-      let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-      let%map.Result ty, var_ref =
-        resolved_value_type
-          t
-          scope
-          ~at:(Mode_rules.Splice.entry entry_mode)
-          (Syntax.Decl_name.of_canonical canonical)
-          ~loc
-      in
-      ( Value_name.Toplevel canonical
-      , { Typed.Expr.desc = Var (var_ref, [])
-        ; ty
-        ; loc
-        ; made = Typed.Expr.Made.none
-        }
-      , entry_mode )
-      :: acc)
+        (name, expr, entry_mode) :: acc)
   in
   (* Only a variable that is mutable can be assigned, as itself. *)
   let assigned (expr : Typed.Expr.t) : Type.presence =
@@ -3968,9 +3962,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
     |> Result.map_error ~f:(fun (error : Unification_error.t) ->
       match error with
       | Row_mismatch (_, _, Assigned name) ->
-        Typecheck_error.create
-          ~loc
-          (Spliced_code_assigns_immutable (Value_name.to_string name))
+        Typecheck_error.create ~loc (Spliced_code_assigns_immutable name)
       | error -> Typecheck_error.unification_error ~loc error)
   in
   let constrain_assigned = constrain_assigned t scope in
@@ -3990,7 +3982,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
               Mode_rules.Splice.uses_mutable
                 (Scope.modes scope)
                 at
-                ~name:(Value_name.to_string name)
+                ~name
                 ~loc:expr.loc;
               constrain_assigned
                 ~held
@@ -4018,7 +4010,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
           Mode_rules.Splice.uses_mutable
             (Scope.modes scope)
             at
-            ~name:(Value_name.to_string name)
+            ~name
             ~loc:expr.loc;
           constrain_assigned
             ~held
@@ -5277,8 +5269,7 @@ let match_value
                   t
                   scope
                   ~at
-                  ~shown:(Toplevel_binding.shown_name toplevel)
-                  ~name:(Toplevel toplevel.ident.name)
+                  ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc
                   (toplevel_resolution scope ~name:toplevel.ident.name entry)
               in
