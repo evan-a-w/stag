@@ -338,7 +338,8 @@ let[@cold] drain_freed_handles_slow t =
     let freed_block = Addr.of_word (Nativeint_u.of_nativeint block_raw) in
     match Hashtbl.find t.handles id with
     | Some (Handle_entry.T entry) when Addr.equal entry.addr freed_block ->
-      Hashtbl.remove t.handles id
+      Hashtbl.remove t.handles id;
+      Handle_kind.on_free entry.kind entry.payload
     | Some _ | None -> ()
   done
 ;;

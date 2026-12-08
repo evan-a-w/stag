@@ -27,12 +27,18 @@ open! Import
 
 type 'a t
 
+(** [on_free payload] is called once the handle has been swept, when the runtime
+    next notices (at an allocation or a collection). It runs inside the runtime,
+    so it must not use it: it should only record that the payload is free, for
+    its owner to act on later. *)
 val create
-  :  name:string
+  :  ?on_free:('a -> unit)
+  -> name:string
   -> ('a -> Sexp.t)
   -> refs:('a -> Memory.Addr.t array)
   -> 'a t
 
 val name : _ t -> string
 val refs : 'a t -> 'a -> Memory.Addr.t array
+val on_free : 'a t -> 'a -> unit
 val same_witness : 'a t -> 'b t -> ('a, 'b) Type_equal.t option

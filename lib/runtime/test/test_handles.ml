@@ -666,3 +666,33 @@ let%expect_test "alloc rejects handle headers" =
     ok
     |}]
 ;;
+
+let%expect_test "a swept handle's payload is given to its kind's on_free" =
+  let freed = Queue.create () in
+  let kind =
+    Handle_kind.create
+      ~on_free:(Queue.enqueue freed)
+      ~name:"freed"
+      String.sexp_of_t
+      ~refs:(fun _ -> [||])
+  in
+  let rt = create_rt () in
+  let root = Rt.shadow_push rt ~slots:1 in
+  Memory.store_addr root (Rt.alloc_handle rt kind "kept");
+  let (_ : Addr.t) = Rt.alloc_handle rt kind "dropped" in
+  let collect () =
+    let (_ : Rt.Gc_stats.t) = Rt.gc_collect rt in
+    print_s [%sexp (Queue.to_list freed : string list)]
+  in
+  collect ();
+  Memory.store_addr root (Addr.null ());
+  collect ();
+  collect ();
+  Rt.shadow_pop_frame rt;
+  Rt.destroy rt;
+  [%expect {|
+    (dropped)
+    (dropped kept)
+    (dropped kept)
+    |}]
+;;
