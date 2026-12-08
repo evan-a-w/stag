@@ -1,0 +1,2 @@
+module S = struct end
+module type S = sig val x : int with 'm <= _ end

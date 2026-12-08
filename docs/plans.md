@@ -19,7 +19,8 @@ come first, in this order:
 2. *(done)* Performance quick wins: skip `guarded_implied` when no active
    dormant constraint is reachable; deduplicate `Graph.add_edge'`; build
    compiled tests at `-O0` against a cached runtime archive.
-3. After functors: `Compiled_sig.t`; one prelude pipeline; split
+3. After functors: `Compiled_sig.t` (section 2, "Compiled signatures");
+   one prelude pipeline; split
    `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
    reaches-cell table.
 4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
@@ -715,9 +716,7 @@ together, shipping as two PRs (functors first):
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
 (reinterpreting a layout is separate), the coroutine `'k` and lambda sets
 (static identity, unboxed), or section 4 (but they fit together: running a
-struct quote could give a package).
-
-## 3. Coroutines
+[omitted to save context: 128 lines, 7 KB]
 
 ### Type
 
@@ -1295,7 +1294,8 @@ defined: `module type S = sig val f : 'a -> 'a with ..'a : pointer_free end`
 and `sig val f : int with 'm <= _ end` are accepted until a module is
 sealed with them, while an unbound type there is reported at once. The
 same constraint check should run on value items when a signature is
-elaborated, for every constraint kind at once.
+elaborated, for every constraint kind at once: compiling each module type
+once where it is defined (section 2, "Compiled signatures") does this.
 
 ## Open questions
 

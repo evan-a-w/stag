@@ -1,0 +1,3 @@
+module type S = sig val x : int end
+module type S = sig val x : int with 'm <= _ end
+module type S = sig val y : bool end

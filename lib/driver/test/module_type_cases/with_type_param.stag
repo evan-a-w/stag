@@ -1,0 +1,4 @@
+module type S = sig type t val v : t end
+module type T = S with type t = int
+module type U = sig module A : S module B : S with type t = A.t end
+module M : U = struct module A = struct type t = int let v = 1 end module B = A end
