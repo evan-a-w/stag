@@ -136,7 +136,7 @@ let print_bodies ?only t =
   List.iter (members t) ~f:(fun { ident; body; _ } ->
     if Option.for_all only ~f:(fun only ->
          List.mem
-           (List.map only ~f:Canonical_name.of_string)
+           (List.map only ~f:Canonical_form.canonical_name)
            ident.name
            ~equal:Canonical_name.equal)
     then print_s [%sexp (ident : Typed.Toplevel_ident.t), (body : Typed.Expr.t)])

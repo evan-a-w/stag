@@ -81,10 +81,8 @@ module Make (B : Builder) = struct
   let cons x xs = con Prelude_name.cons [ B.box (B.tuple [ x; xs ]) ]
 
   let list f xs =
-    List.fold_right
-      xs
-      ~init:(con Prelude_name.nil [])
-      ~f:(fun x tail -> cons (f x) tail)
+    List.fold_right xs ~init:(con Prelude_name.nil []) ~f:(fun x tail ->
+      cons (f x) tail)
   ;;
 
   let option f = function

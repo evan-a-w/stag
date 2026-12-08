@@ -144,11 +144,7 @@ end
 
 let type_expr_name = Prelude_name.Stag.Type_expr.t
 let expr_name = Prelude_name.Stag.Expr.t
-
-let type_ref_path_name =
-  Prelude_name.Stag.Type_ref.Path.t
-;;
-
+let type_ref_path_name = Prelude_name.Stag.Type_ref.Path.t
 let type_expr_ty = Type.TCon (type_expr_name, [])
 let expr_ty = Type.TCon (expr_name, [])
 let type_ref_path_ty = Type.TCon (type_ref_path_name, [])
@@ -1065,12 +1061,9 @@ let expected_prelude_constructors =
         ; (Prelude_type.Constructor.canonical_name Some_).name
         ] )
     ; Prelude_name.Stag.Path.t, [ "Name"; "Ref" ]
-    ; ( Prelude_name.Stag.Lit.t
-      , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
-    ; ( Prelude_name.Stag.Pattern.Rest.t
-      , [ "Closed"; "Open"; "Bind" ] )
-    ; ( Prelude_name.Stag.Offset_step.t
-      , [ "Field"; "Poly_field" ] )
+    ; Prelude_name.Stag.Lit.t, [ "Int"; "Bool"; "String"; "Char"; "Unit" ]
+    ; Prelude_name.Stag.Pattern.Rest.t, [ "Closed"; "Open"; "Bind" ]
+    ; Prelude_name.Stag.Offset_step.t, [ "Field"; "Poly_field" ]
     ; ( Prelude_name.Stag.Pattern.t
       , [ "Any"
         ; "Var"

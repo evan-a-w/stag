@@ -432,9 +432,7 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
         Option.map decl ~f:(fun decl ->
           Reflected_decl.seen_through decl name.views)
       in
-      let decl_type_name =
-        Prelude_name.Stag.Type.Decl.t
-      in
+      let decl_type_name = Prelude_name.Stag.Type.Decl.t in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
       in

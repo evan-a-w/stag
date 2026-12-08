@@ -1723,7 +1723,8 @@ and elaborate_bound
           ~bound:upper_row
           ~shadowed:
             (Value_name.Set.of_list
-               (List.map except ~f:(fun (name : Syntax.Name.t) -> Value_name.Local name.txt)))
+               (List.map except ~f:(fun (name : Syntax.Name.t) ->
+                  Value_name.Local name.txt)))
         |> unification
       in
       Type_expr.Bound.Row_bound { lower; upper; except; locks }
@@ -3092,8 +3093,7 @@ let ensure_expr_types t root =
        List.iter cases ~f:(fun (pattern, _) -> walk_pattern pattern);
        List.iter exception_cases ~f:(fun (pattern, _) -> walk_pattern pattern)
      (* Compiled, [run] erases the code it runs. *)
-     | Var (Intrinsic Run, _) ->
-       ensure_con (Prelude_name.Stag.Expr.t)
+     | Var (Intrinsic Run, _) -> ensure_con Prelude_name.Stag.Expr.t
      | _ -> ());
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk_expr child)
   in

@@ -145,12 +145,8 @@ let layout_exn rt ty =
 
 let shape_layout_exn shape = Layout.of_shape shape |> Or_error.ok_exn
 let prelude_con name args = Type.TCon (name, args)
-
-let option_ty a =
-  prelude_con (Prelude_name.option) [ Type.ATy a ]
-;;
-
-let list_ty a = prelude_con (Prelude_name.list) [ Type.ATy a ]
+let option_ty a = prelude_con Prelude_name.option [ Type.ATy a ]
+let list_ty a = prelude_con Prelude_name.list [ Type.ATy a ]
 let ptr_ty a = Type.TCon (Runtime_types.ptr_name, [ Type.ATy a ])
 let box_ty a = Type.TCon (Type.box_name, [ Type.ATy a ])
 
@@ -2645,9 +2641,7 @@ type node = { tag : int; next : option[ptr[node]] }
     in
     let type_expr = Located.create ~loc:Loc.none type_expr.txt in
     let stag_type_ty =
-      prelude_con
-        (Prelude_name.Stag.Type.t)
-        [ Type.ATy Type.int ]
+      prelude_con Prelude_name.Stag.Type.t [ Type.ATy Type.int ]
     in
     let v_type =
       make_value state rt stag_type_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
@@ -2670,7 +2664,7 @@ type node = { tag : int; next : option[ptr[node]] }
       make_value
         state
         rt
-        (prelude_con (Prelude_name.Stag.Type_ref.t) [])
+        (prelude_con Prelude_name.Stag.Type_ref.t [])
         ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let h =
             Runtime_state.alloc_handle
@@ -3261,9 +3255,7 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
         ok)
     in
     let write_expr_ok =
-      let expr_ty =
-        prelude_con (Prelude_name.Stag.Expr.t) []
-      in
+      let expr_ty = prelude_con Prelude_name.Stag.Expr.t [] in
       let expr_layout = layout_exn rt expr_ty in
       let e =
         Parser.expr ~file:"t" "(1, \"ok\")" |> Result.ok |> Option.value_exn

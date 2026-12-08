@@ -111,8 +111,8 @@ let decode
     let read_decl_name () : Syntax.Decl_name.t =
       (find_ref (Reader.read_ptr r)).name
     in
-    (* A toplevel's label carries its key, which only the runtime reads, then its
-       name. *)
+    (* A toplevel's label carries its key, which only the runtime reads, then
+       its name. *)
     let read_label () : Value_name.t =
       match Reader.read_u8 r with
       | 0 -> Local (Reader.read_string r)

@@ -64,11 +64,6 @@ val of_names : Root.t -> string list -> t
     Injective. *)
 val to_string : t -> string
 
-(** The inverse of [to_string]: reads the canonical form of a module path, as
-    labels of code types' contexts carry it (see [Value_name.to_label]). Raises
-    on what [to_string] never gives. *)
-val of_string : string -> t
-
 (** As named from the root scope: within the prelude's module
     [Prelude_path.prim_module], without it, as prims are named from anywhere
     ([prelude.Prim.String] is [prelude.String]); others as they are. *)

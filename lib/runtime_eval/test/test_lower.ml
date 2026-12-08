@@ -2273,8 +2273,12 @@ let%expect_test "Mono_type.Key handles equi-recursive cycles canonically" =
               , None
               , Type.ptr (Type.TVar r)
               , Type.RExtend
-                  (Local "v", Type.Present, Type.Absent, None, Type.int, Type.REmpty)
-              )
+                  ( Local "v"
+                  , Type.Present
+                  , Type.Absent
+                  , None
+                  , Type.int
+                  , Type.REmpty ) )
         }
     in
     Type.Var.set_state r (Link rec_ty);

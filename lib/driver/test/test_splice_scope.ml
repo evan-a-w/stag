@@ -15,7 +15,8 @@ let main =
   match implicit true with
   | (a, b) -> print_endline a; print_endline (match b with true -> "true" | false -> "false")
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : string
       val code : <'a * 'b>{n : 'a; x : 'b; ..'c}
@@ -42,7 +43,8 @@ module M = struct
 end
 let applied = M.inner true
 |};
-  [%expect {|
+  [%expect
+    {|
     val n : int
     val code : <'a * 'b>{n : 'a; x : 'b; ..'c}
     module M : sig
@@ -80,7 +82,8 @@ module M = struct
 end
 let main = match M.inner true with (a, _) -> print_endline a
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : int
       val code : <'a * 'b>{n : 'a; x : 'b; ..'c}
@@ -104,7 +107,8 @@ let code = forget n in .<n>.
 let f (n : string) = .~code
 let main = print_endline (f "local")
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : int
       val code : <'a>{n : 'a; ..'b}
@@ -123,7 +127,8 @@ let%expect_test "a qualified name unbound in a quote is an error, not a free \
 module M = struct end
 let code = .<M.n>.
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 3, characters 13-16:
     3 | let code = .<M.n>.
                      ^^^
@@ -132,7 +137,8 @@ let code = .<M.n>.
   File_check.check {|
 let code = .<N.n>.
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 2, characters 13-14:
     2 | let code = .<N.n>.
                      ^
@@ -154,7 +160,8 @@ module M = struct
 end
 let used = .~M.inner
 |};
-  [%expect {|
+  [%expect
+    {|
     val n : string
     val code : <'a>{n : 'a; ..'b}
     module M : sig
@@ -225,7 +232,8 @@ end
 module I = F (A)
 let main = print_int (A.get (I.w (A.make 4)))
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module type S = sig
         type t
@@ -277,10 +285,12 @@ module F (O : S) = struct
   let w = .~GO.c
 end
 module I = F (A)
-|})
+|}
+      )
   in
   case {|let c = .< 1 >.|};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module type S = sig
         type t
@@ -308,7 +318,8 @@ module I = F (A)
     |}];
   (* Names of the instance's values and its parameter's are its own. *)
   case {|let k = 1 let c = .< k >.|};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module type S = sig
         type t
@@ -336,7 +347,8 @@ module I = F (A)
     end
     |}];
   case {|let c = .< Int.add X.n 1 >.|};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module type S = sig
         type t

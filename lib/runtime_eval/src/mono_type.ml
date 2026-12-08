@@ -664,7 +664,8 @@ module Subst = struct
         let rec go seen acc (row : Type.row) =
           match Type.canonical_row row with
           | REmpty -> acc
-          | RVar { id; state = Unbound _; _ } -> (Value_name.Local "", Raw_key.Weak id) :: acc
+          | RVar { id; state = Unbound _; _ } ->
+            (Value_name.Local "", Raw_key.Weak id) :: acc
           | RVar _ -> acc
           | RExtend (label, pres, _assigned, _mode, ty, rest) ->
             if Set.mem seen label

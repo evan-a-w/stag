@@ -134,7 +134,8 @@ module Head = struct
         | Any when Variant_row.has_unit_arg (Variant_row.of_ty ty) tag -> None
         | _ -> Some arg
       in
-      Counterexample.make (Poly_variant (Located.create (Value_name.to_string tag), arg))
+      Counterexample.make
+        (Poly_variant (Located.create (Value_name.to_string tag), arg))
     | Record record, args ->
       (match
          relevant

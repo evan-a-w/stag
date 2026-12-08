@@ -1005,18 +1005,12 @@ let%expect_test "prelude meta types" =
     (Type.TCon (stag_type, [ Type.ATy int; Type.AMode Mode_arg.gc ]));
   show
     "Stag.Type_ref.t[@gc]"
-    (Type.TCon
-       ( Prelude_name.Stag.Type_ref.t
-       , [ Type.AMode Mode_arg.gc ] ));
+    (Type.TCon (Prelude_name.Stag.Type_ref.t, [ Type.AMode Mode_arg.gc ]));
   List.iter refs ~f:(fun name ->
     show (Canonical_name.to_string name ^ "[int]") (con name [ int ]));
   (* Niche optimization: [option[Stag.Type.t[int]]] fits in one pointer word. *)
   layout t (tycon "option" [ con stag_type [ int ] ]);
-  layout
-    t
-    (tycon
-       "option"
-       [ con (Prelude_name.Stag.Type_ref.t) [] ]);
+  layout t (tycon "option" [ con Prelude_name.Stag.Type_ref.t [] ]);
   [%expect
     {|
     (Stag.Type.t[int] (Ok Ptr))

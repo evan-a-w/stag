@@ -276,7 +276,8 @@ module Allocation : sig
         | Res
         | Component of int (** Of a tuple, from 0, as printed. *)
         | Type_arg of int (** Of a type constructor, from 0, as printed. *)
-        | Field of Value_name.t (** Of a structural record, or a variant's tag. *)
+        | Field of Value_name.t
+        (** Of a structural record, or a variant's tag. *)
         | Code (** What the code computes. *)
       [@@deriving sexp_of, compare, equal, hash]
     end

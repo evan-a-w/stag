@@ -17,7 +17,9 @@ let show = function
 
 let%expect_test "structural occurs check visits every by-value path" =
   let fresh = Fresh.conservative () in
-  let field ty = Type.RExtend (Local "next", Present, Absent, None, ty, REmpty) in
+  let field ty =
+    Type.RExtend (Local "next", Present, Absent, None, ty, REmpty)
+  in
   show (bind fresh (fun t -> Fresh.record fresh (field t)));
   show (bind fresh (fun t -> Fresh.variant fresh (field t)));
   show (bind fresh (fun t -> Fresh.record fresh (field (ptr t))));

@@ -1459,7 +1459,10 @@ let%expect_test "dup_keys" =
       | Splice { code; subs = Explicit entries } ->
         let entries =
           List.map entries ~f:(fun (k, v) ->
-            (if Value_name.equal k (Local "dup_x") then Value_name.Local "x" else k), v)
+            ( (if Value_name.equal k (Local "dup_x")
+               then Value_name.Local "x"
+               else k)
+            , v ))
         in
         { e with desc = Splice { code; subs = Explicit entries } }
       | _ -> e

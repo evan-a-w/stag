@@ -65,8 +65,7 @@ let captured_at_unknown_type captures ~loc =
 
 let is_syntax ty =
   match Type.canonical_ty ty with
-  | TCon (name, []) ->
-    Canonical_name.equal name (Prelude_name.Stag.Expr.t)
+  | TCon (name, []) -> Canonical_name.equal name Prelude_name.Stag.Expr.t
   | _ -> false
 ;;
 
@@ -290,12 +289,12 @@ and named_var_type t (scope : Scope.t) ~at ~(path : Syntax.Decl_path.t) ~loc =
          , Typed.Var_ref.Intrinsic intrinsic
          , [] )
      | Unbound ->
-       (* Only a name as written can be bound where the code is spliced: a
-          path into a module is resolved here. *)
+       (* Only a name as written can be bound where the code is spliced: a path
+          into a module is resolved here. *)
        (match scope.quote, path with
         | Some _, Path [ Name name ] -> resolve ~name:(Local name) None
-        | Some _, (Path _ | Root _ | Resolved _ | Resolved_module _) | None, _ ->
-          Error (Module_scope.unbound_value scope.module_ path ~loc)))
+        | Some _, (Path _ | Root _ | Resolved _ | Resolved_module _) | None, _
+          -> Error (Module_scope.unbound_value scope.module_ path ~loc)))
 
 (* The type of [toplevel] seen through [seals], outermost first: the outermost
    signature's, as seen from [scope]. *)
@@ -999,8 +998,7 @@ and expr_type
      | Ok (elaborated, resolved) ->
        node
          (Type resolved)
-         (TCon
-            (Prelude_name.Stag.Type.t, [ ATy elaborated ])))
+         (TCon (Prelude_name.Stag.Type.t, [ ATy elaborated ])))
   | Var (Path (path, annot)) ->
     (match
        Mode_rules.annotated_use
@@ -3474,7 +3472,9 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
          in
          captured @ captures)
   in
-  let%map.Result captures = go context ~seen:Value_name.Set.empty ~captures:[] in
+  let%map.Result captures =
+    go context ~seen:Value_name.Set.empty ~captures:[]
+  in
   Value_name.Map.of_alist_exn captures
 
 (* [providers]: the static resolutions of the entries of code checked again,
@@ -3581,11 +3581,10 @@ and substitute_entry
     | Local local -> Env.lookup scope.locals local ~level:scope.level
     | Toplevel _ -> Unbound
   in
-  (* The toplevel [name] names, found as a name written here is: a local's
-     name in the scope of the module, a toplevel by its canonical name. Only
-     for an entry the code uses: providing one it may not use could add a
-     dependency on its toplevel, and would depend on whether that is checked
-     yet. *)
+  (* The toplevel [name] names, found as a name written here is: a local's name
+     in the scope of the module, a toplevel by its canonical name. Only for an
+     entry the code uses: providing one it may not use could add a dependency on
+     its toplevel, and would depend on whether that is checked yet. *)
   let module_entry () =
     match Type.canonical_presence presence with
     | Absent | PVar _ -> Ok None
@@ -3618,10 +3617,10 @@ and substitute_entry
     | Bound entry, _, _ ->
       Ok (resolve_spliced_entry scope ~providers ~name entry)
     | Forgotten, None, _ -> Ok (Resolution.Unusable (Forgotten shown))
-    (* Within a quote, a name of the code's that no local binds is the
-       module's toplevel it names, which the code refers to directly, else
-       stays a free variable of the quote. A toplevel's name is free until
-       spliced outside any quote. *)
+    (* Within a quote, a name of the code's that no local binds is the module's
+       toplevel it names, which the code refers to directly, else stays a free
+       variable of the quote. A toplevel's name is free until spliced outside
+       any quote. *)
     | Forgotten, Some _, _ | Unbound, Some _, Toplevel _ ->
       Ok (Resolution.of_entry ~spliced:true scope ~name None)
     | Unbound, Some _, Local _ ->
@@ -3908,27 +3907,24 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
     | REmpty | RVar _ -> []
   in
   let%bind.Result provided =
-    List.fold_result
-      (toplevels context)
-      ~init:provided
-      ~f:(fun acc canonical ->
-        let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-        let%map.Result ty, var_ref =
-          resolved_value_type
-            t
-            scope
-            ~at:(Mode_rules.Splice.entry entry_mode)
-            (Syntax.Decl_name.of_canonical canonical)
-            ~loc
-        in
-        ( Value_name.Toplevel canonical
-        , { Typed.Expr.desc = Var (var_ref, [])
-          ; ty
-          ; loc
-          ; made = Typed.Expr.Made.none
-          }
-        , entry_mode )
-        :: acc)
+    List.fold_result (toplevels context) ~init:provided ~f:(fun acc canonical ->
+      let entry_mode = Mode_rules.arrow_mode (Scope.modes scope) in
+      let%map.Result ty, var_ref =
+        resolved_value_type
+          t
+          scope
+          ~at:(Mode_rules.Splice.entry entry_mode)
+          (Syntax.Decl_name.of_canonical canonical)
+          ~loc
+      in
+      ( Value_name.Toplevel canonical
+      , { Typed.Expr.desc = Var (var_ref, [])
+        ; ty
+        ; loc
+        ; made = Typed.Expr.Made.none
+        }
+      , entry_mode )
+      :: acc)
   in
   (* Only a variable that is mutable can be assigned, as itself. *)
   let assigned (expr : Typed.Expr.t) : Type.presence =
@@ -4336,8 +4332,7 @@ let check_run_code
 
 let declarations_type =
   Type.TCon
-    ( Prelude_name.list
-    , [ ATy (TCon (Prelude_name.Stag.Toplevel.t, [])) ] )
+    (Prelude_name.list, [ ATy (TCon (Prelude_name.Stag.Toplevel.t, [])) ])
 ;;
 
 (* The expansion of [splice], if it has one, and whether it is [generated]. *)
@@ -5283,7 +5278,7 @@ let match_value
                   scope
                   ~at
                   ~shown:(Toplevel_binding.shown_name toplevel)
-      ~name:(Toplevel toplevel.ident.name)
+                  ~name:(Toplevel toplevel.ident.name)
                   ~loc
                   (toplevel_resolution scope ~name:toplevel.ident.name entry)
               in

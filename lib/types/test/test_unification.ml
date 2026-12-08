@@ -1767,7 +1767,9 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
   let record = Fresh.record fresh (row [ "x", int ]) in
   let bound ?(shadowed = []) row =
     { row
-    ; shadowed = Value_name.Set.of_list (List.map shadowed ~f:(fun name -> Value_name.Local name))
+    ; shadowed =
+        Value_name.Set.of_list
+          (List.map shadowed ~f:(fun name -> Value_name.Local name))
     ; locks = []
     ; loc = Loc.none
     ; viewpoint = None

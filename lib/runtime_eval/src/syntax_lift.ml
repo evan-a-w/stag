@@ -317,40 +317,15 @@ let lift_node ~state ~runtime_types ~ty node =
     Value.of_memory ~state ~runtime_types ~ty ~layout ~src_s:scalars ~src_p:ptrs)
 ;;
 
-
-let type_expr_ty =
-  Type.TCon (Prelude_name.Stag.Type_expr.t, [])
-;;
-
-let type_decl_kind_ty =
-  Type.TCon (Prelude_name.Stag.Type_decl.Kind.t, [])
-;;
-
-let pattern_ty =
-  Type.TCon (Prelude_name.Stag.Pattern.t, [])
-;;
-
+let type_expr_ty = Type.TCon (Prelude_name.Stag.Type_expr.t, [])
+let type_decl_kind_ty = Type.TCon (Prelude_name.Stag.Type_decl.Kind.t, [])
+let pattern_ty = Type.TCon (Prelude_name.Stag.Pattern.t, [])
 let expr_ty = Type.TCon (Prelude_name.Stag.Expr.t, [])
-
-let toplevel_ty =
-  Type.TCon (Prelude_name.Stag.Toplevel.t, [])
-;;
-
-let program_ty =
-  Type.TCon (Prelude_name.list, [ Type.ATy toplevel_ty ])
-;;
-
-let type_ref_path_ty =
-  Type.TCon (Prelude_name.Stag.Type_ref.Path.t, [])
-;;
-
-let string_list_ty =
-  Type.TCon (Prelude_name.list, [ Type.ATy Type.string ])
-;;
-
-let string_option_ty =
-  Type.TCon (Prelude_name.option, [ Type.ATy Type.string ])
-;;
+let toplevel_ty = Type.TCon (Prelude_name.Stag.Toplevel.t, [])
+let program_ty = Type.TCon (Prelude_name.list, [ Type.ATy toplevel_ty ])
+let type_ref_path_ty = Type.TCon (Prelude_name.Stag.Type_ref.Path.t, [])
+let string_list_ty = Type.TCon (Prelude_name.list, [ Type.ATy Type.string ])
+let string_option_ty = Type.TCon (Prelude_name.option, [ Type.ATy Type.string ])
 
 let write_type_expr ~state ~runtime_types ~dst_s ~dst_p t =
   write_node
@@ -480,8 +455,7 @@ let reflected_decl_node (decl : Reflected_decl.t option) =
             )
         | Alias ty ->
           Node.Con
-            ( Prelude_name.Stag.Type.Kind.alias
-            , [ Node_lift.type_expr ty ] )
+            (Prelude_name.Stag.Type.Kind.alias, [ Node_lift.type_expr ty ])
       in
       Node.Nominal_record [| Node_lift.list Node_lift.type_param params; kind |])
     decl

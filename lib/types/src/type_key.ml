@@ -173,7 +173,8 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
   let tail = walk r in
   let entries =
     Queue.to_list entries
-    |> List.sort ~compare:(fun (a, _, _, _) (b, _, _, _) -> Value_name.compare a b)
+    |> List.sort ~compare:(fun (a, _, _, _) (b, _, _, _) ->
+      Value_name.compare a b)
   in
   { entries; tail }
 ;;

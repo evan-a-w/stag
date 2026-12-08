@@ -13,8 +13,7 @@ let%expect_test "labels print as written, and compare by structure" =
         (name : Value_name.t)
         , (Value_name.to_string name : string)
         , (Value_name.equal name local_x : bool)]);
-  [%expect
-    {|
+  [%expect {|
     (x x true)
     (x x false)
     (M.x M.x false)

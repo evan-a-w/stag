@@ -1009,7 +1009,8 @@ let rec eval_expr
   | Free_var { name; loc = _ } ->
     raise
       (Eval_failed
-         (Error.create_s [%message "Free variable of code evaluated" (name : Value_name.t)]))
+         (Error.create_s
+            [%message "Free variable of code evaluated" (name : Value_name.t)]))
   | Make_closure { fn; placement; env_layout; captures } ->
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr = captures_have_data_stack t frame captures in

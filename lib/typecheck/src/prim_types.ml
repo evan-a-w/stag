@@ -187,9 +187,7 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       (Type.array elem, Type.int, Mode_rules.array_length (Scope.modes scope))
   | Array_pop ->
     let elem = Scope.fresh_ty t scope in
-    let option_elem =
-      Type.TCon (Prelude_name.option, [ ATy elem ])
-    in
+    let option_elem = Type.TCon (Prelude_name.option, [ ATy elem ]) in
     Type.TArrow
       (Type.array elem, option_elem, Mode_rules.array_pop (Scope.modes scope))
   | Array_clear ->

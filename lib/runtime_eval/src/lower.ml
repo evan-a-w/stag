@@ -1533,10 +1533,7 @@ and bind_persistent_captures
     match entry with
     | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let persistent_ident =
-        register_synthetic_persistent
-          t
-          ~name:cap_ident.name
-          entry
+        register_synthetic_persistent t ~name:cap_ident.name entry
       in
       Map.set
         env

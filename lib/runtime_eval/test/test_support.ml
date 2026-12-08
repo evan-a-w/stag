@@ -754,9 +754,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       Prim.find (Syntax.Path.of_list_exn [ "String"; "concat" ])
       |> Option.value_exn
     in
-    let list_str_ty =
-      Type.TCon (Prelude_name.list, [ ATy Type.string ])
-    in
+    let list_str_ty = Type.TCon (Prelude_name.list, [ ATy Type.string ]) in
     let list_layout =
       Runtime_types.layout rt list_str_ty |> Result.ok |> Option.value_exn
     in
@@ -1119,7 +1117,8 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; mk_expr
                (Splice
                   { code = mk_expr (Lit Unit) Type.unit
-                  ; subs = Explicit [ Local "a", mk_expr (Lit (Int 42L)) Type.int ]
+                  ; subs =
+                      Explicit [ Local "a", mk_expr (Lit (Int 42L)) Type.int ]
                   })
                Type.int
            ])
@@ -1341,13 +1340,17 @@ let caller (u : unit) =
   let counter_globals =
     Lower.globals cap.lower
     |> List.filter ~f:(fun g ->
-      Typed.Ident.equal g.ident (Typed.Toplevel_ident.to_ident (find_top "counter")))
+      Typed.Ident.equal
+        g.ident
+        (Typed.Toplevel_ident.to_ident (find_top "counter")))
     |> List.length
   in
   let mono_val_globals =
     Lower.globals cap.lower
     |> List.filter ~f:(fun g ->
-      Typed.Ident.equal g.ident (Typed.Toplevel_ident.to_ident (find_top "mono_val")))
+      Typed.Ident.equal
+        g.ident
+        (Typed.Toplevel_ident.to_ident (find_top "mono_val")))
     |> List.length
   in
   (* Also test Poly_fn called from inside a generic local function with

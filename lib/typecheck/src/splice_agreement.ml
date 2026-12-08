@@ -44,7 +44,8 @@ module Shape = struct
       | Expr expr -> Syntax_shape.Expr (Traverse.Root.expr visitor () expr), []
       | Type_expr ty -> Type_expr (Traverse.Root.type_expr visitor () ty), []
       | Toplevels toplevels ->
-        Toplevels (List.map toplevels ~f:(Traverse.Root.toplevel visitor ())), []
+        ( Toplevels (List.map toplevels ~f:(Traverse.Root.toplevel visitor ()))
+        , [] )
       | Embedding { expr; values } ->
         Embedding (Traverse.Root.expr visitor () expr), values
     in

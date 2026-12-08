@@ -60,7 +60,8 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of Value_name.t * presence * presence * Entry_modes.t option * ty * row
+  | RExtend of
+      Value_name.t * presence * presence * Entry_modes.t option * ty * row
   | RVar of (row, bound) var
 
 and presence =
@@ -2698,7 +2699,9 @@ module Printer = struct
       else
         sprintf
           " except [%s]"
-          (String.concat ~sep:"; " (List.map (Set.to_list bound.shadowed) ~f:Value_name.to_string))
+          (String.concat
+             ~sep:"; "
+             (List.map (Set.to_list bound.shadowed) ~f:Value_name.to_string))
     in
     sprintf
       "%s <= %s%s%s"

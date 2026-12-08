@@ -898,7 +898,7 @@ let eval_values ?(file = "gen.stag") source =
             Option.some_if
               (Canonical_name.equal
                  member.ident.name
-                 (Canonical_name.of_string name))
+                 (Canonical_form.canonical_name name))
               member.ident))
       in
       Treewalk.find
@@ -1101,7 +1101,7 @@ let other = Mine.Some 1
   let rec replace_none (value : Treewalk.Value.t) : Treewalk.Value.t =
     match value with
     | Construct ({ name; _ }, [])
-      when Canonical_name.equal name (Prelude_name.none) -> other
+      when Canonical_name.equal name Prelude_name.none -> other
     | Construct (ref, args) -> Construct (ref, List.map args ~f:replace_none)
     | value -> value
   in
@@ -1185,7 +1185,7 @@ let%expect_test "malformed values made otherwise" =
   print_expr
     (edit
        (expr "let f x (y : int) = x in f")
-       ~name:(Prelude_name.cons)
+       ~name:Prelude_name.cons
        ~f:(fun ref args ->
          match payload args ~default:Unit with
          | Tuple [ name; rest ] ->
@@ -1195,10 +1195,7 @@ let%expect_test "malformed values made otherwise" =
     {| Malformed syntax: expected a list cell's pair, got (("x", {`mode = None; `ty = None}), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil))), within Stag.Expr.Let argument 1 |}];
   (* A list ending in something else. *)
   print_expr
-    (edit
-       (expr "(a, b, c)")
-       ~name:(Prelude_name.nil)
-       ~f:(fun _ _ -> Unit));
+    (edit (expr "(a, b, c)") ~name:Prelude_name.nil ~f:(fun _ _ -> Unit));
   [%expect
     {| Malformed syntax: expected list, got (), within Stag.Expr.Tuple |}]
 ;;
@@ -1721,7 +1718,7 @@ let decls =
     let rec elements (value : Treewalk.Value.t) =
       match value with
       | Construct ({ name; _ }, [ Box cell ])
-        when Canonical_name.equal name (Prelude_name.cons) ->
+        when Canonical_name.equal name Prelude_name.cons ->
         (match cell with
          | Tuple [ x; rest ] -> x :: elements rest
          | _ -> [])

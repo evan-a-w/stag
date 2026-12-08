@@ -840,7 +840,7 @@ let%expect_test "resolved paths are printed as root paths" =
   let resolved name = at (Syntax.Decl_path.resolved name) in
   let ty name args = at (Syntax.Type_expr.Con (resolved name, args)) in
   let int = ty (Canonical_name.prelude [] "int") [] in
-  let option = ty (Prelude_name.option) [ Ty int ] in
+  let option = ty Prelude_name.option [ Ty int ] in
   let gen =
     Canonical_name.create (Module_path.of_names Program [ "Gen"; "M" ])
   in
@@ -859,7 +859,7 @@ let%expect_test "resolved paths are printed as root paths" =
                   ( at (Syntax.Expr.Field (x, resolved (gen "field")))
                   , [ ( at
                           (Syntax.Pattern.Construct
-                             ( resolved (Prelude_name.some)
+                             ( resolved Prelude_name.some
                              , [ at
                                    (Syntax.Pattern.Record
                                       [ ( resolved (gen "x")

@@ -723,7 +723,8 @@ let unification_message (error : Unification_error.t) ~show_type =
       let actual = row actual in
       let reason =
         match (reason : Unification_error.Row_mismatch_reason.t) with
-        | Missing_label label -> sprintf "\nThe label %s is missing." (Value_name.to_string label)
+        | Missing_label label ->
+          sprintf "\nThe label %s is missing." (Value_name.to_string label)
         | Presence_mismatch label ->
           sprintf
             "\nThe label %s is present in one and absent in the other."

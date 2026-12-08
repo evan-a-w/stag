@@ -69,7 +69,8 @@ and ty =
 
 and row =
   | REmpty
-  | RExtend of Value_name.t * presence * presence * Entry_modes.t option * ty * row
+  | RExtend of
+      Value_name.t * presence * presence * Entry_modes.t option * ty * row
   (** [RExtend (name, presence, assigned, mode, ty, rest)]. Labels are scoped:
       the first entry for a name shadows later ones. [assigned] is [Present] for
       an entry of a context the code assigns, which only a mutable variable can

@@ -1,0 +1,5 @@
+(library
+ (name stag_types_test_support)
+ (preprocess
+  (pps ppx_jane))
+ (libraries core stag_types))

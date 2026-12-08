@@ -223,8 +223,8 @@ let describe (allocation : Allocation.t) =
 let placement (ctx : ctx) (allocation : Allocation.t) =
   match allocation.follows with
   | Some { owner; side; if_local }
-    when Instance.is_local ctx.instance ~owner:(Owner_key.of_owner owner) ~side ->
-    if_local
+    when Instance.is_local ctx.instance ~owner:(Owner_key.of_owner owner) ~side
+    -> if_local
   | Some _ | None -> allocation.placement
 ;;
 
@@ -630,7 +630,8 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Toplevel_ident.t) 
   | (Value | Mut) as kind ->
     let key = Owner_key.of_owner owner in
     let own =
-      List.filter instance.local ~f:(fun (owner, _) -> Owner_key.equal owner key)
+      List.filter instance.local ~f:(fun (owner, _) ->
+        Owner_key.equal owner key)
     in
     memo
       (Value (ident, List.map own ~f:snd))
