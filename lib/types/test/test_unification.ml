@@ -1771,7 +1771,6 @@ let%expect_test "same_bound compares structure up to links, conservatively" =
     ; locks = []
     ; loc = Loc.none
     ; viewpoint = None
-    ; site = None
     }
   in
   let x_y ?(px = PVar p) ?(tx = int) ?(rest = tail) () =

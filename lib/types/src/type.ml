@@ -95,18 +95,6 @@ and bound =
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
   ; viewpoint : Module_path.t option
-  ; site : splice_site option
-  }
-
-and splice_site =
-  { site_id : Id.t
-  ; capture :
-      name:string
-      -> presence:presence
-      -> assigned:presence
-      -> mode:Entry_modes.t option
-      -> ty:ty
-      -> bool
   }
 
 and bounded =
@@ -867,14 +855,6 @@ let same_assign_constraint
   && List.equal (same_lock ~same_var) a.locks b.locks
 ;;
 
-let same_shadowing (bound1 : bound) (bound2 : bound) =
-  Set.equal bound1.shadowed bound2.shadowed
-  && Option.equal
-       (fun site1 site2 -> Id.equal site1.site_id site2.site_id)
-       bound1.site
-       bound2.site
-;;
-
 let same_bound
   ?(same_var = Arrow_modes.same_var)
   ?(same_entry_ty = fun (_ : presence) -> same_ty ~same_var)
@@ -894,7 +874,7 @@ let same_bound
     | row1, row2 -> same_row ~same_var row1 row2
   in
   same_rows bound1.row bound2.row
-  && same_shadowing bound1 bound2
+  && Set.equal bound1.shadowed bound2.shadowed
   && List.equal (same_lock ~same_var) bound1.locks bound2.locks
 ;;
 

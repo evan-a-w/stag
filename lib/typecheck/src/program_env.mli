@@ -35,8 +35,6 @@ type t = private
   ; splice_starts : int Stack.t
   (** The index each declaration splice being generated began at, innermost
       first. *)
-  ; mutable splice_sites : Splice_site.t Splice_site.Key.Map.t
-  (** See [splice_site]. *)
   ; compile_time_viewpoints : Module_scope.t Stack.t
   (** The viewpoint of each compile-time splice currently running, innermost
       first. *)
@@ -266,10 +264,3 @@ val splice_body_status
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
   -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]
-
-(** The site of [key]'s splices, made by [create] at the first. *)
-val splice_site
-  :  t
-  -> Splice_site.Key.t
-  -> create:(unit -> Splice_site.t)
-  -> Splice_site.t

@@ -299,8 +299,7 @@ let expr_or_error
       let%bind code = go names code in
       let%bind subs =
         match subs with
-        | Implicit implicit ->
-          let providers = Typed.Implicit.providers implicit in
+        | Implicit providers ->
           let%bind providers =
             Map.filter_map providers ~f:Typed.Provider.binder
             |> Map.map ~f:(fun (binder : Typed.Binder.t) ->

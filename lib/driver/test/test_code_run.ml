@@ -717,7 +717,7 @@ let%expect_test "R4.5: run-time code elaboration preserves static name \
 let read_x = .< forget x in x.* >.
 let prog = .<
   let x = Ptr.make 1 in
-  let c = .< .~read_x >. in
+  let c = .< forget x in .~read_x >. in
   Stag.Code.run .< let x = Ptr.make 99 in .~c >.
 >.
 let main = print_int (Stag.Code.run prog)

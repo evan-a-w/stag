@@ -24,6 +24,7 @@ type t =
   ; allocations : Allocation_sites.t option
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
+  ; pending_splices : Pending_splices.t
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; check_modes : bool
@@ -170,8 +171,8 @@ let reporter t =
   }
 ;;
 
-let report ?once t (error : Typecheck_error.t) =
-  Program_env.report_by t.program (reporter t) ?once error
+let report ?fallback ?once t (error : Typecheck_error.t) =
+  Program_env.report_by ?fallback t.program (reporter t) ?once error
 ;;
 
 let warning t name (warning : Typecheck_error.t) =

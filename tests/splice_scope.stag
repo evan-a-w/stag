@@ -1,5 +1,7 @@
 (* Spliced code's free variables resolve where the code is spliced, as the same
-   names written there do. *)
+   names written there do, once the context naming them is known. A splice of
+   code whose context is a type variable of its function passes the names it
+   doesn't bind through, as its type says, to wherever they are known. *)
 
 let code = forget n in .< n >.
 
@@ -14,15 +16,58 @@ let n = "root"
 
 (* [M.wrap] runs at compile time before [code] reaches its splice. *)
 let early : int = .~(M.wrap .< 1 >.)
-let via_wrap : int = .~(M.wrap code)
+let via_wrap : string = .~(M.wrap code)
 
 let%expect_test "a module's toplevel provides code spliced in it" =
   print_int (Stag.Code.run M.direct);
   print_int (Stag.Code.run (M.annotated code));
-  print_int (Stag.Code.run (M.wrap code));
-  print_int via_wrap;
+  print_int (Stag.Code.run .< let n = 9 in .~(M.wrap code) >.);
+  print_endline via_wrap;
   print_int early;
-  [%expect {| 55551 |}]
+  [%expect {|
+    559root
+    1
+    |}]
+
+(* Every call of a polymorphic function passes its code's names through alike,
+   whatever other calls of it passed. *)
+module Sealed : sig
+  val wrap : <int>{..'r} -> <int>{..'r}
+end = struct
+  let n = 5
+  let wrap c = .< .~c >.
+  let inside = .~(wrap (forget n in .< Core.Int.mul n 2 >.))
+end
+
+let plus_one = forget n in .< Core.Int.add n 1 >.
+
+let through_sealed =
+  let n = 42 in
+  .~(Sealed.wrap plus_one)
+
+(* A name forgotten at the splice stays free there. *)
+let n_int = 7
+let forgets c = .< forget n_int in .~c >.
+
+let through_forget =
+  let n_int = 42 in
+  .~(forgets (forget n_int in .< Core.Int.add n_int 1 >.))
+
+(* A local of an earlier stage provides it, as written there. *)
+let known (n @ portable) = .< .~plus_one >.
+let from_parameter = .~(known 100)
+
+let%expect_test "splices resolve their code's names parametrically" =
+  print_int through_sealed;
+  print_endline "";
+  print_int through_forget;
+  print_endline "";
+  print_int from_parameter;
+  [%expect {|
+    43
+    43
+    101
+    |}]
 
 (* A toplevel the quote can't embed is referred to by symbol, as when written. *)
 let cell = Ptr.make 41

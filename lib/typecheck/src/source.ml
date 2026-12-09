@@ -486,14 +486,10 @@ module Expr = struct
               (List.map subs ~f:(fun (name, expr) ->
                  Located.create ~loc name, Some (sub expr)))
         }
-    | Splice { code; subs = Implicit implicit } ->
+    | Splice { code; subs = Implicit providers } ->
       Splice
         { code = sub code
-        ; subs =
-            Providers
-              (Map.map
-                 (Typed.Implicit.providers implicit)
-                 ~f:Subs.Provider.of_typed)
+        ; subs = Providers (Map.map providers ~f:Subs.Provider.of_typed)
         }
     | Toplevel_splice _ ->
       raise_s [%message "Generated code has a toplevel splice"]

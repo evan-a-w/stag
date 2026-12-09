@@ -396,10 +396,12 @@ module I = F (A)
     |}]
 ;;
 
-(* Where the code's context isn't known at the splice, a name reaching it later
-   is still resolved there: all three find [M.n]. *)
-let%expect_test "a module's toplevel provides code of a context unknown at the \
-                 splice"
+(* [M.direct] and [M.annotated] know their code's context at the splice, so find
+   [M.n]. [M.wrap]'s splice is of code of the context of its parameter, which
+   its type generalizes: it passes [n] through, as its type says, to where its
+   result is spliced, which finds the root's [n]. *)
+let%expect_test "a splice of code of a generalized context passes its names \
+                 through"
   =
   File_check.check
     ~run:true
@@ -415,9 +417,9 @@ let n = "root"
 let via_wrap = .~(M.wrap code)
 let via_direct = .~M.direct
 let via_annotated = .~(M.annotated code)
+let main = print_endline via_wrap; print_int via_direct; print_int via_annotated
 |};
-  [%expect
-    {|
+  [%expect {|
     module A : sig
       val code : <'a>{n : 'a; ..'b}
       module M : sig
@@ -427,10 +429,282 @@ let via_annotated = .~(M.annotated code)
         val annotated : <int>{n : immut int} -> <int>{..'a}
       end
       val n : string
-      val via_wrap : int
+      val via_wrap : string
       val via_direct : int
       val via_annotated : int
+      val main : unit
     end
     --- output ---
+    root
+    55
+    |}]
+;;
+
+(* Each call of [M.wrap] is checked against its type, whatever another call
+   of it, in [M], passed: [n] is the caller's. *)
+let%expect_test "calls of a polymorphic function don't share what their \
+                 splices resolve"
+  =
+  let sealed ~inside =
+    sprintf
+      {|
+module M : sig val wrap : <int>{..'r} -> <int>{..'r} end = struct
+  let n = 5
+  let wrap c = .< .~c >.
+  %s
+end
+let code = forget n in .< Int.add n 1 >.
+let r = let n = 42 in .~(M.wrap code)
+let main = print_int r
+|}
+      (if inside then "let inside = .~(wrap (forget n in .< Int.mul n 2 >.))" else "")
+  in
+  File_check.check ~run:true (sealed ~inside:true);
+  [%expect {|
+    module A : sig
+      module M : sig
+        val wrap : <int>{..'a} -> <int>{..'a}
+      end
+      val code : <int>{n : int; ..'a}
+      val r : int
+      val main : unit
+    end
+    --- output ---
+    43
+    |}];
+  File_check.check ~run:true (sealed ~inside:false);
+  [%expect {|
+    module A : sig
+      module M : sig
+        val wrap : <int>{..'a} -> <int>{..'a}
+      end
+      val code : <int>{n : int; ..'a}
+      val r : int
+      val main : unit
+    end
+    --- output ---
+    43
+    |}]
+;;
+
+(* Checking [M] against its signature tries [wrap]'s type: only the real error,
+   of [bad], is reported, and [wrap]'s callers are unaffected. *)
+let%expect_test "checking a signature resolves nothing" =
+  File_check.check
+    ~run:true
+    {|
+module M : sig
+  val wrap : <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
+  val bad : <int>{..'a} -> <int>{}
+end = struct
+  let n = 5
+  let wrap c = .< .~c >.
+  let bad c = .< .~c >.
+end
+let code = forget n in .< Int.add n 1 >.
+let r = let n = 42 in .~(M.wrap code)
+let main = print_int r
+|};
+  [%expect {|
+    File "a.stag", line 4, characters 2-34:
+    4 |   val bad : <int>{..'a} -> <int>{}
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value bad has type <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}, which is not as general as the type <int>{..'a} -> <int>{} of the signature
+    File "a.stag", line 8, characters 2-23:
+    8 |   let bad c = .< .~c >.
+          ^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}];
+  File_check.check
+    ~run:true
+    {|
+module M : sig
+  val wrap : <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
+end = struct
+  let n = 5
+  let wrap c = .< .~c >.
+end
+let code = forget n in .< Int.add n 1 >.
+let r = let n = 42 in .~(M.wrap code)
+let main = print_int r
+|};
+  [%expect {|
+    module A : sig
+      module M : sig
+        val wrap : <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
+      end
+      val code : <int>{n : int; ..'a}
+      val r : int
+      val main : unit
+    end
+    --- output ---
+    43
+    |}]
+;;
+
+let%expect_test "a name forgotten at the splice stays free there" =
+  File_check.check
+    ~run:true
+    {|
+let n = 7
+let wrap c = .< forget n in .~c >.
+let known (c : <int>{n : int}) = .< forget n in .~c >.
+let code = forget n in .< Int.add n 1 >.
+let r = let n = 42 in .~(wrap code)
+let s = let n = 50 in .~(known code)
+let main = print_int r; print_endline ""; print_int s
+|};
+  [%expect {|
+    module A : sig
+      val n : int
+      val wrap : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+      val known : <int>{n : int} -> <int>{n : mut?'a int; ..'b} where 'c <= 'a
+      val code : <int>{n : int; ..'a}
+      val r : int
+      val s : int
+      val main : unit
+    end
+    --- output ---
+    43
+    51
+    |}];
+  (* Free in [known]'s result, [n] is the root's where that is spliced. *)
+  File_check.check
+    ~run:true
+    {|
+let n = 7
+let known (c : <int>{n : int}) = .< forget n in .~c >.
+let code = forget n in .< Int.add n 1 >.
+let s = .~(known code)
+let main = print_int s
+|};
+  [%expect {|
+    module A : sig
+      val n : int
+      val known : <int>{n : int} -> <int>{n : mut?'a int; ..'b} where 'c <= 'a
+      val code : <int>{n : int; ..'a}
+      val s : int
+      val main : unit
+    end
+    --- output ---
+    8
+    |}]
+;;
+
+let%expect_test "a local of an earlier stage provides code spliced in a quote" =
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
+let known (n @ portable) = .< .~code >.
+let n = 3
+let a = .~(known 100)
+let main = print_int a
+|};
+  [%expect {|
+    module A : sig
+      val code : <int>{n : int; ..'a}
+      val known : int @ portable -> <int>{..'a}
+      val n : int
+      val a : int
+      val main : unit
+    end
+    --- output ---
+    101
+    |}];
+  (* As when written there, it must be embeddable: forgetting it leaves the
+     name free. *)
+  File_check.check
+    ~run:true
+    {|
+let read_x = forget x in .< x.* >.
+let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
+|};
+  [%expect {|
+    File "a.stag", line 3, characters 55-63:
+    3 | let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
+                                                               ^^^^^^^^
+    Error: The quote can't embed x, as it isn't portable. Write [forget x in ...] to make x a free variable of the quote
+    |}];
+  File_check.check
+    ~run:true
+    {|
+let read_x = forget x in .< x.* >.
+let forgotten = .<
+  let x = Ptr.make 1 in
+  let c = .< forget x in .~read_x >. in
+  Stag.Code.run .< let x = Ptr.make 99 in .~c >.
+>.
+let main = print_int (Stag.Code.run forgotten)
+|};
+  [%expect {|
+    module A : sig
+      val read_x : <'a>{x : ptr['a]; ..'b}
+      val forgotten : <int>{..'a}
+      val main : unit
+    end
+    --- output ---
+    99
+    |}]
+;;
+
+let%expect_test "what a splice resolves doesn't depend on the order its \
+                 context is inferred in"
+  =
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
+let before (c : <int>{n : int}) =
+  let n @ portable = 10 in
+  let r = .< .~c >. in
+  r
+let after c =
+  let n @ portable = 20 in
+  let r = .< .~c >. in
+  let _ = (c : <int>{n : int}) in
+  r
+let n = 1000
+let a = .~(before code)
+let b = .~(after code)
+let main = print_int a; print_endline ""; print_int b
+|};
+  [%expect {|
+    module A : sig
+      val code : <int>{n : int; ..'a}
+      val before : <int>{n : immut int} -> <int>{..'a}
+      val after : <int>{n : immut int} -> <int>{..'a}
+      val n : int
+      val a : int
+      val b : int
+      val main : unit
+    end
+    --- output ---
+    11
+    21
+    |}]
+;;
+
+(* The error is at the splice whose names are unbound, not in [wrap]. *)
+let%expect_test "an unbound name of passed-through code is reported where it \
+                 is spliced"
+  =
+  File_check.check
+    {|
+let wrap c = .< .~c >.
+let code = forget m in .< Int.add m 1 >.
+let ok = let m = 1 in .~(wrap code)
+let bad = .~(wrap code)
+let also_bad = let n = 1 in .~(wrap code)
+|};
+  [%expect {|
+    File "a.stag", line 5, characters 10-23:
+    5 | let bad = .~(wrap code)
+                  ^^^^^^^^^^^^^
+    Error: Unbound value m
+    File "a.stag", line 6, characters 28-41:
+    6 | let also_bad = let n = 1 in .~(wrap code)
+                                    ^^^^^^^^^^^^^
+    Error: Unbound value m
     |}]
 ;;

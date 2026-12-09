@@ -44,7 +44,6 @@ type t =
   ; mutable syntax_errors : bool
   ; mutable muted : bool
   ; splice_starts : int Stack.t
-  ; mutable splice_sites : Splice_site.t Splice_site.Key.Map.t
   ; compile_time_viewpoints : Module_scope.t Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
   ; modes : Mode.Id_source.t
@@ -524,7 +523,6 @@ let create
       ; syntax_errors = false
       ; muted = false
       ; splice_starts = Stack.create ()
-      ; splice_sites = Splice_site.Key.Map.empty
       ; compile_time_viewpoints = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
       ; modes
@@ -649,13 +647,4 @@ let record_splice_failure t ~viewpoint ~loc ~code reported =
 
 let splice_body_status t ~viewpoint ~loc ~code =
   Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
-;;
-
-let splice_site t key ~create =
-  match Map.find t.splice_sites key with
-  | Some site -> site
-  | None ->
-    let site = create () in
-    t.splice_sites <- Map.set t.splice_sites ~key ~data:site;
-    site
 ;;

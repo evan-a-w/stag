@@ -84,6 +84,9 @@ type t [@@deriving sexp_of]
 
 val create : unit -> t
 
+(** The bindings as they are now, unchanged by later ones. *)
+val snapshot : t -> t
+
 (** The innermost binding of [name] seen at [level]. *)
 val lookup : t -> string -> level:int -> Lookup.t
 

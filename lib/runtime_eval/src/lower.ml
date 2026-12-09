@@ -3049,12 +3049,9 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
       (match subs with
        | Explicit subs ->
          List.fold_result subs ~init:() ~f:(fun () (_, sub) -> walk ~depth sub)
-       | Implicit implicit ->
-         record_implicit_providers (Typed.Implicit.providers implicit))
-    | Splice { code; subs = Implicit implicit } ->
-      let%bind () =
-        record_implicit_providers (Typed.Implicit.providers implicit)
-      in
+       | Implicit providers -> record_implicit_providers providers)
+    | Splice { code; subs = Implicit providers } ->
+      let%bind () = record_implicit_providers providers in
       walk ~depth:(depth - 1) code
     | Var (Persistent (Local ident), _) -> record_capture ident
     | Assign (Persistent (Local ident), _, _) ->

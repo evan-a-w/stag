@@ -691,6 +691,7 @@ and check_toplevel_in
     ; allocations = Some sites
     ; owner = None
     ; uses = Uses.of_code program scc
+    ; pending_splices = scc.splices
     ; expansion = false
     ; warnings = Module_scope.warnings toplevel.module_
     ; check_modes = true
@@ -788,6 +789,7 @@ and check_toplevel_in
         abandon program scc ~unfinished;
         raise Program_env.Uses_unfinished
     in
+    Pending_splices.resolve_known scope.pending_splices;
     Uses.code_checked t scope;
     Mode_rules.Toplevel.outlives modes rules ~ty ~name ~loc;
     Option.iter
@@ -799,6 +801,7 @@ and check_toplevel_in
        raise_s
          [%message
            "check_toplevel: not in progress" (toplevel : Toplevel_binding.t)]);
+    if scc.lowlink = index then settle_component_splices program scc ~index;
     if scc.lowlink = index
     then (
       let members = scc.pending in
@@ -816,6 +819,47 @@ and check_toplevel_in
       done;
       Scc_finish.settle t program members);
     scc
+
+(* Once the component of [scc], of root [index], is inferred: resolves the
+   entries known now of its pending splices, which may check toplevels, joining
+   them to it or making it part of an enclosing component, and settles them if
+   it is still a component of its own. *)
+and settle_component_splices program (scc : Scc_frame.t) ~index =
+  let mark = Program_env.mark program in
+  let rec resolve () =
+    let splices = Pending_splices.length scc.splices in
+    let members = List.length scc.pending in
+    Pending_splices.resolve_known scc.splices;
+    if scc.lowlink = index
+       && (Pending_splices.length scc.splices > splices
+           || List.length scc.pending > members)
+    then resolve ()
+  in
+  resolve ();
+  if scc.lowlink = index
+  then (
+    let not_checked (member : Toplevel_binding.t) =
+      raise_s
+        [%message
+          "settle_component_splices: member not checked"
+            (member : Toplevel_binding.t)]
+    in
+    let bodies =
+      Pending_splices.settle
+        scc.splices
+        (List.map scc.pending ~f:(fun (member : Toplevel_binding.t) ->
+           match member.state with
+           | In_progress { body = Some body; _ } -> body
+           | In_progress { body = None; _ } | Unchecked | Done _ ->
+             not_checked member))
+    in
+    List.iter2_exn scc.pending bodies ~f:(fun member body ->
+      match member.state with
+      | In_progress in_progress -> in_progress.body <- Some body
+      | Unchecked | Done _ -> not_checked member));
+  Option.iter
+    (Program_env.reported_since program ~since:mark)
+    ~f:(Component.fail scc.component)
 
 (* Its modes are as declared: C code is trusted to keep to them. *)
 and check_external
@@ -1718,7 +1762,11 @@ and let_type
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
   let inner =
-    { scope with rank = scope.rank + 1; uses = Local_uses.enter scope.uses }
+    { scope with
+      rank = scope.rank + 1
+    ; uses = Local_uses.enter scope.uses
+    ; pending_splices = Pending_splices.create ()
+    }
   in
   let is_function = not (List.is_empty args) in
   let name = Source.Binder.name binder in
@@ -1804,7 +1852,13 @@ and let_type
   let mode = shape.whole in
   let { Function_type.args = arg_types; annots; result_annot; ty; _ } = fn in
   let args = List.map arg_types ~f:fst in
+  (* Its splices' known entries may make its mode one not generalized. *)
+  Pending_splices.resolve_known inner.pending_splices;
   let generalized = Uses.generalizes scope mode ~is_function ~loc in
+  Pending_splices.finish
+    inner.pending_splices
+    ~enclosing:scope.pending_splices
+    ~generalized_above:(Option.some_if generalized scope.rank);
   let decided errors =
     List.iter errors ~f:(fun error ->
       ignore (Scope.mode_holds scope ~loc (Error error) : bool))
@@ -2562,10 +2616,15 @@ and splice_type
       ( { quote.outside with
           rank = scope.rank
         ; locks = { id = Fresh.id t; kind = Splice } :: scope.locks
+        ; pending_splices = scope.pending_splices
         }
       , fun check -> Mode_rules.Splice.code ~code:quote.mode check )
     | None ->
-      ( { scope with level = scope.level - 1 }
+      (* Run once checked, so of a binding group of its own. *)
+      ( { scope with
+          level = scope.level - 1
+        ; pending_splices = Pending_splices.create ()
+        }
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
   let mark = Program_env.mark scope.program in
@@ -2585,34 +2644,32 @@ and splice_type
     Mode_rules.Splice.value modes at ~code:code_mode ~ty:inner ~loc
   in
   let substitutions () =
+    let implicit providers =
+      let%map.Result captures, pending =
+        substitute_from_scope
+          t
+          scope
+          ~at:(Mode_rules.Splice.captured at)
+          ~context
+          ~loc
+          ~providers
+      in
+      ( Typed.Expr.Subs.Implicit
+          (String.Map.of_alist_exn
+             (List.map captures ~f:(fun (name, (provided : Provided.t)) ->
+                name, provided.provider)))
+      , List.map captures ~f:snd
+      , String.Map.empty
+      , pending )
+    in
     match subs with
-    | Implicit ->
-      let%map.Result captures =
-        substitute_from_scope
-          t
-          scope
-          ~at:(Mode_rules.Splice.captured at)
-          ~context
-          ~loc
-          ~providers:None
-      in
-      Typed.Expr.Subs.Implicit captures, String.Map.empty
-    | Providers providers ->
-      let%map.Result captures =
-        substitute_from_scope
-          t
-          scope
-          ~at:(Mode_rules.Splice.captured at)
-          ~context
-          ~loc
-          ~providers:(Some providers)
-      in
-      Typed.Expr.Subs.Implicit captures, String.Map.empty
+    | Implicit -> implicit None
+    | Providers providers -> implicit (Some providers)
     | Explicit subs ->
       let%map.Result subs, bindings =
         substitute_explicitly t scope ~at ~context ~subs ~loc
       in
-      Typed.Expr.Subs.Explicit subs, bindings
+      Typed.Expr.Subs.Explicit subs, [], bindings, None
   in
   let failed code =
     Var_layout.check_waiting (Type_env.layouts scope.program.type_env);
@@ -2639,8 +2696,10 @@ and splice_type
     spliced ();
     (match substitutions () with
      | Error error -> fail error ~children:[ code ]
-     | Ok (subs, (_ : Binding.t String.Map.t)) ->
-       node (Splice { code; subs }) inner)
+     | Ok (subs, provided, (_ : Binding.t String.Map.t), pending) ->
+       let splice = node (Splice { code; subs }) inner in
+       Option.iter pending ~f:(Pending_splices.add scope.pending_splices ~splice);
+       Provided.bind_around provided splice)
   | None ->
     let code =
       check_code (fun at ->
@@ -2651,6 +2710,7 @@ and splice_type
           ~expr:code
           ?expected:code_expected
           ~hint:(Code_hint hint))
+      |> Pending_splices.settle_one outside.pending_splices
     in
     if is_syntax code.ty
     then (
@@ -2702,7 +2762,9 @@ and splice_type
         let listed = listed_entries context in
         (match substitutions () with
          | Error error -> fail error ~children:[ code ]
-         | Ok (subs, bindings) ->
+         | Ok (_, _, _, Some _) ->
+           raise_s [%message "A toplevel splice's context left unknown"]
+         | Ok (subs, (_ : Provided.t list), bindings, None) ->
            (match failed code with
             | Some reported ->
               Program_env.record_splice_failure
@@ -3263,8 +3325,7 @@ and expand
   let program = scope.program in
   let bindings, entry =
     match (subs : Typed.Expr.t Typed.Expr.Subs.t) with
-    | Implicit implicit ->
-      let providers = Typed.Implicit.providers implicit in
+    | Implicit providers ->
       ( []
       , fun name ->
           Map.find providers name
@@ -3436,13 +3497,44 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     ; made = Typed.Expr.Made.none
     }
 
-(* Returns the binder each entry that may be captured is captured by: entries
-   bound in the quote may be captured by their binders if [providers] allows. *)
+(* Resolves the code's entries known here, giving the binder each that may be
+   captured is captured by and, if the rest of its context isn't known, what
+   settles it once the binding group is inferred (see [Pending_splices]).
+   [providers]: the static resolutions of the entries of code checked again,
+   whose binders alone may capture them. *)
 and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
-  let toplevels = ref None in
-  let rec go context ~seen ~captures =
-    match Type.canonical_row context with
-    | REmpty -> Ok captures
+  let%bind.Result captures, seen, tail =
+    substitute_entries
+      t
+      scope
+      ~at
+      ~row:context
+      ~seen:String.Set.empty
+      ~loc
+      ~providers
+  in
+  let captures = List.rev captures in
+  match tail, scope.quote with
+  | None, _ -> Ok (captures, None)
+  | Some tail, None ->
+    let%map.Result () =
+      Unify.unify_row t ~row1:tail ~row2:REmpty |> lift ~loc
+    in
+    captures, None
+  | Some tail, Some quote ->
+    let%map.Result tail_captures, pending =
+      pending_splice t scope ~at quote ~tail ~seen ~loc ~providers
+    in
+    captures @ tail_captures, Some pending
+
+(* Resolves the entries of [row] not [seen], giving the binder each that may be
+   captured is captured by, the names of [row] and [seen], and [row]'s tail, if
+   it has one. *)
+and substitute_entries t scope ~at ~row ~seen ~loc ~providers =
+  let rec go row ~seen ~captures =
+    match Type.canonical_row row with
+    | REmpty -> Ok (captures, seen, None)
+    | RVar _ as tail -> Ok (captures, seen, Some tail)
     | RExtend (name, presence, assigned, mode, ty, rest) ->
       let%bind.Result captured =
         match Type.canonical_presence presence with
@@ -3462,31 +3554,126 @@ and substitute_from_scope t (scope : Scope.t) ~at ~context ~loc ~providers =
             ~providers
       in
       let captures =
-        Option.fold captured ~init:captures ~f:(fun captures binder ->
-          (name, binder) :: captures)
+        Option.fold captured ~init:captures ~f:(fun captures provided ->
+          (name, provided) :: captures)
       in
       go rest ~seen:(Set.add seen name) ~captures
-    | RVar _ as tail ->
-      (match scope.quote with
-       | None ->
-         let%map.Result () =
-           Unify.unify_row t ~row1:tail ~row2:REmpty |> lift ~loc
-         in
-         captures
-       | Some quote ->
-         let%map.Result captured, captured_toplevels =
-           substitute_tail t scope ~at quote ~tail ~seen ~loc ~providers
-         in
-         toplevels := Some captured_toplevels;
-         captured @ captures)
   in
-  let%map.Result captures = go context ~seen:String.Set.empty ~captures:[] in
-  Typed.Implicit.create ?captured:!toplevels (String.Map.of_alist_exn captures)
+  go row ~seen ~captures:[]
 
-(* [providers]: the static resolutions of the entries of code checked again,
-   whose binders alone may capture them. *)
-(* A variable of mode [held] that code may assign ([assigned]) is assigned
-   values of [write_mode] through [crossed]. *)
+(* The splice, in [scope], of code whose context's [tail] isn't known there: the
+   locals of the quote's stage here that may capture its entries are given
+   explicit entries now ([capture_tail]). The rest is settled once the group
+   owning it is inferred: the entries known then are resolved as at the splice,
+   and the others pass through to the quote's context ([pass_through]).
+   [seen]: the entries resolved at the splice. *)
+and pending_splice
+  t
+  (scope : Scope.t)
+  ~at
+  (quote : Scope.quote)
+  ~tail
+  ~seen
+  ~loc
+  ~providers
+  =
+  let%map.Result tail_captures, rest, seen =
+    capture_tail t scope ~at ~tail ~seen ~loc ~providers
+  in
+  let scope = { scope with locals = Env.snapshot scope.locals } in
+  let expansion = scope.expansion in
+  let rest = ref (Some rest) in
+  let seen = ref seen in
+  let captures = ref [] in
+  let failed = ref None in
+  (* Settled once its group is: by then, it may be part of another. *)
+  let scope () = { scope with scc = Scc_frame.current scope.scc } in
+  let attempt f =
+    match !failed with
+    | Some _ -> ()
+    | None ->
+      (match f () with
+       | Ok () -> ()
+       | Error error ->
+         (* In an expansion, the code's type made these checks already. *)
+         failed := Some (Scope.report ~fallback:expansion (scope ()) error))
+  in
+  let resolve_known () =
+    attempt (fun () ->
+      match !rest with
+      | None -> Ok ()
+      | Some row ->
+        let%map.Result captured, now_seen, tail =
+          substitute_entries
+            t
+            (scope ())
+            ~at
+            ~row
+            ~seen:!seen
+            ~loc
+            ~providers
+        in
+        captures := captured @ !captures;
+        seen := now_seen;
+        rest := tail)
+  in
+  let settle () =
+    resolve_known ();
+    attempt (fun () ->
+      match !rest with
+      | None -> Ok ()
+      | Some tail ->
+        rest := None;
+        let%map.Result passed =
+          pass_through t (scope ()) quote ~tail ~seen:!seen ~loc ~providers
+        in
+        captures
+        := List.map passed ~f:(fun name ->
+             name, Provided.of_provider Outside_quote)
+           @ !captures)
+  in
+  let rewrite (splice : Typed.Expr.t) =
+    match !failed, splice.desc with
+    | Some _, Splice { code; _ } ->
+      { splice with desc = Error [ code ]; ty = Type.error }
+    | None, Splice { code; subs = Implicit providers } ->
+      Provided.bind_around
+        (List.map !captures ~f:snd)
+        { splice with
+          desc =
+            Splice
+              { code
+              ; subs =
+                  Implicit
+                    (List.fold
+                       !captures
+                       ~init:providers
+                       ~f:(fun providers (name, (provided : Provided.t)) ->
+                         Map.add_exn providers ~key:name ~data:provided.provider))
+              }
+        }
+    | _ -> raise_s [%message "pending_splice: not an implicit splice"]
+  in
+  (* Whether a group of [rank] generalizes the end of [row]. *)
+  let rec ends_above (row : Type.row) rank =
+    match Type.canonical_row row with
+    | RExtend (_, _, _, _, _, row) -> ends_above row rank
+    | RVar { state = Unbound var_rank; _ } -> var_rank > rank
+    | REmpty -> false
+    | RVar { state = Link _ | Generic; _ } ->
+      raise_s [%message "pending_splice: a row generalized before it is settled"]
+  in
+  (* Settled before either the rest or the quote's context it passes to is
+     generalized. *)
+  let generalized_above rank =
+    match !rest with
+    | None -> true
+    | Some row -> ends_above row rank || ends_above quote.context rank
+  in
+  ( tail_captures
+  , { Pending_splices.Pending.resolve_known; generalized_above; settle; rewrite }
+  )
+
 and constrain_assigned
   t
   (scope : Scope.t)
@@ -3567,7 +3754,7 @@ and resolve_spliced_entry
     in
     Resolution.of_static scope static ~name:(Local name) entry
   | Some _ | None ->
-    Resolution.of_entry ~spliced:true scope ~name:(Local name) (Some entry)
+    Resolution.of_entry scope ~name:(Local name) (Some entry)
 
 (* Spliced code's entry [name], no local's here, resolved as the name written
    here: by the toplevel the module's scope names it by, if any. Code that may
@@ -3604,17 +3791,18 @@ and spliced_toplevel_resolution t (scope : Scope.t) ~name ~presence ~loc =
     | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> Ok (Ok None)
   in
   match entry with
-  | Ok entry -> Resolution.of_entry ~spliced:true scope ~name:(Local name) entry
+  | Ok entry -> Resolution.of_entry scope ~name:(Local name) entry
   | Error kind -> Resolution.Unusable kind
 
 (* [entry] provides spliced code's entry [name], read at [read_mode] and written
-   at [write_mode]. *)
+   at [write_mode]: [embedded], as a written name would embed it. *)
 and provide_entry
   t
   (scope : Scope.t)
   ~at
   ~name
   ~by_symbol
+  ~embedded
   (entry : Env.Entry.t)
   ~presence
   ~assigned
@@ -3640,13 +3828,9 @@ and provide_entry
       ~mutable_:(binder_is_mutable ~views:[] scope entry.binder)
       ~loc
   in
+  let instance = Uses.instantiate_entry t scope entry ~loc in
   let%map.Result () =
-    Unify.unify_if_present
-      t
-      ~presence
-      ~ty1:ty
-      ~ty2:(Uses.instantiate_entry t scope entry ~loc)
-    |> lift ~loc
+    Unify.unify_if_present t ~presence ~ty1:ty ~ty2:instance |> lift ~loc
   in
   (match entry.held with
    | Some _ -> Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name ~loc
@@ -3662,7 +3846,22 @@ and provide_entry
       ~assigned
       ~loc
       write_mode);
-  Typed.Provider.Local entry.binder
+  match embedded, entry.binder with
+  | true, Local _ ->
+    (* Of an earlier stage: bound in the quote to the value it embeds. *)
+    let ident = Program_env.fresh_ident scope.program name in
+    Program_env.add_info scope.program ident ~ty:instance ~level:scope.level;
+    { Provided.provider = Local (Local ident)
+    ; binding =
+        Some
+          ( ident
+          , { Typed.Expr.desc = Var (Persistent entry.binder, [])
+            ; ty = instance
+            ; loc
+            ; made = Typed.Expr.Made.none
+            } )
+    }
+  | true, Toplevel _ | false, _ -> Provided.of_provider (Local entry.binder)
 
 (* Resolves spliced code's entry [name] as the name written here would be: the
    closest local, then the module's scope. *)
@@ -3680,17 +3879,10 @@ and substitute_entry
   =
   let%bind.Result resolution =
     match Env.lookup scope.locals name ~level:scope.level, scope.quote with
-    | Bound entry, _ ->
-      Ok
-        (match
-           resolve_spliced_entry scope ~providers ~name entry, scope.quote
-         with
-         | Embedded _, Some quote ->
-           Resolution.Free { quote; name; unusable = None }
-         | resolution, _ -> resolution)
+    | Bound entry, _ -> Ok (resolve_spliced_entry scope ~providers ~name entry)
     | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
     | Forgotten, Some _ ->
-      Ok (Resolution.of_entry ~spliced:true scope ~name:(Local name) None)
+      Ok (Resolution.of_entry scope ~name:(Local name) None)
     | Unbound, _ -> spliced_toplevel_resolution t scope ~name ~presence ~loc
   in
   resolved_entry
@@ -3722,7 +3914,7 @@ and resolved_entry
   (resolution : Resolution.t)
   =
   let may_capture = may_capture ~providers in
-  let provide ~by_symbol entry =
+  let provide ?(embedded = false) ~by_symbol entry =
     (* Whether the code uses it may not be known yet: assume it does. *)
     let read_mode, write_mode =
       match mode with
@@ -3739,6 +3931,7 @@ and resolved_entry
       ~at
       ~name
       ~by_symbol
+      ~embedded
       entry
       ~presence
       ~assigned
@@ -3763,8 +3956,10 @@ and resolved_entry
       Unify.make_absent t presence ~error:(Typecheck_error.create ~loc kind)
     in
     None
-  | (Local entry | Embedded entry) when may_capture name entry.binder ->
+  | Local entry when may_capture name entry.binder ->
     provide ~by_symbol:false entry
+  | Embedded entry when may_capture name entry.binder ->
+    provide ~embedded:true ~by_symbol:false entry
   | By_symbol entry when may_capture name entry.binder ->
     provide ~by_symbol:true entry
   | Local _ | Embedded _ | By_symbol _ ->
@@ -3795,22 +3990,14 @@ and resolved_entry
         ~shadowed:String.Set.empty
       |> lift ~loc
     in
-    Some Typed.Provider.Outside_quote
+    Some (Provided.of_provider Outside_quote)
 
-(* The code's remaining free variables are not known yet, so give the ones that
-   would be captured here explicit entries, absent unless [may_capture]. The
-   rest must be free variables of the quote. Returns the static resolutions of
-   captured and outer-quote entries. *)
-and substitute_tail
-  t
-  scope
-  ~at
-  (quote : Scope.quote)
-  ~tail
-  ~seen
-  ~loc
-  ~providers
-  =
+(* The rest of the code's context, [tail], is not known at the splice: as code
+   spliced here may yet be given a context naming them, the locals of the
+   quote's stage here that may capture its entries are given explicit entries,
+   absent unless [may_capture]. Returns their static resolutions, the rest of
+   the context after them, and the names of [seen] and theirs. *)
+and capture_tail t scope ~at ~tail ~seen ~loc ~providers =
   let may_capture = may_capture ~providers in
   let capture ~name ~by_symbol (entry : Env.Entry.t) =
     (* Whether the code uses it is not known: assume it does. *)
@@ -3838,7 +4025,7 @@ and substitute_tail
         ~assigned
         ~loc
         write_mode);
-    First
+    Some
       ( name
       , Scope.fresh_presence t scope
       , assigned
@@ -3849,30 +4036,28 @@ and substitute_tail
       , ty
       , Some (Typed.Provider.Local entry.binder) )
   in
-  let captured, outside_quote =
+  let captured =
     Env.visible scope.locals ~level:scope.level
-    |> List.filter_map ~f:(fun (name, entry) ->
-      Option.some_if
-        (not (Set.mem seen name))
-        (name, resolve_spliced_entry scope ~providers ~name entry))
-    |> List.map ~f:(fun (name, (resolution : Resolution.t)) ->
-      match resolution with
-      | Local entry when may_capture name entry.binder ->
-        capture ~name ~by_symbol:false entry
-      | By_symbol entry when may_capture name entry.binder ->
-        capture ~name ~by_symbol:true entry
-      | Local _ | By_symbol _ | Unusable _ ->
-        First (name, Absent, Absent, None, Scope.fresh_ty t scope, None)
-      | Embedded _ | Free _ -> Second (name, Typed.Provider.Outside_quote))
-    |> List.partition_map ~f:Fn.id
+    |> List.filter_map ~f:(fun (name, (entry : Env.Entry.t)) ->
+      if Set.mem seen name || entry.level < scope.level
+      then None
+      else (
+        match resolve_spliced_entry scope ~providers ~name entry with
+        | Local entry when may_capture name entry.binder ->
+          capture ~name ~by_symbol:false entry
+        | By_symbol entry when may_capture name entry.binder ->
+          capture ~name ~by_symbol:true entry
+        | Local _ | By_symbol _ | Unusable _ ->
+          Some (name, Absent, Absent, None, Scope.fresh_ty t scope, None)
+        | Embedded _ | Free _ -> None))
   in
-  let rest = Scope.fresh_row t scope in
   Uses.use_free
     scope
     ~at
     ~why:"the spliced code may use free variables of the quote"
     ~loc;
-  let%bind.Result () =
+  let rest = Scope.fresh_row t scope in
+  let%map.Result () =
     Unify.unify_row
       t
       ~row1:tail
@@ -3884,78 +4069,37 @@ and substitute_tail
              Type.RExtend (name, presence, assigned, mode, ty, rest)))
     |> lift ~loc
   in
-  let locals =
-    String.Set.of_list
-      (List.map (Env.visible scope.locals ~level:scope.level) ~f:fst)
-  in
-  let toplevels = String.Table.create () in
-  (* The rest of the code's entries are known only as they reach [rest]: one the
-     name of a toplevel here names is that toplevel's, as written here. *)
-  let capture ~name ~presence ~assigned ~mode ~ty =
-    (not (Set.mem locals name))
-    &&
-    match
-      let%bind.Result resolution =
-        spliced_toplevel_resolution t scope ~name ~presence ~loc
-      in
-      match resolution with
-      | Free _ -> Ok None
-      | Local _ | Embedded _ | By_symbol _ | Unusable _ ->
-        let%map.Result provider =
-          resolved_entry
-            t
-            scope
-            ~at
-            ~name
-            ~presence
-            ~assigned
-            ~mode
-            ~ty
-            ~loc
-            ~providers
-            resolution
-        in
-        Some provider
-    with
-    | Ok None -> false
-    | Ok (Some (Some (Typed.Provider.Local (Toplevel ident)))) ->
-      Hashtbl.set toplevels ~key:name ~data:ident;
-      true
-    | Ok (Some (Some (Local (Local _) | Outside_quote) | None)) -> true
-    | Error error ->
-      ignore (Program_env.report scope.program error : Error_sink.Reported.t);
-      true
-  in
-  (* Splices with the same locals in scope resolve names alike: their bounds are
-     the same, kept once, so they share the toplevels captured. *)
-  let create () =
-    { Splice_site.site = { site_id = Fresh.id t; capture }
-    ; captured = toplevels
-    }
-  in
-  let (site : Splice_site.t) =
-    match providers with
-    | Some _ -> create ()
-    | None ->
-      Program_env.splice_site scope.program { quote = quote.id; locals } ~create
-  in
+  ( List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
+      Option.map provider ~f:(fun provider ->
+        name, Provided.of_provider provider))
+  , rest
+  , List.fold captured ~init:seen ~f:(fun seen (name, _, _, _, _, _) ->
+      Set.add seen name) )
+
+(* The rest of the code's context, [tail], once the group owning it is
+   inferred: its entries must be free variables of the quote. Returns the names
+   of the locals here that don't bind them, as of earlier stages or quotes. *)
+and pass_through t (scope : Scope.t) (quote : Scope.quote) ~tail ~seen ~loc ~providers =
   let%map.Result () =
     Unify.constrain_row
       ~locks:(Mode_rules.row_locks scope.locks)
       ~loc
-      ~site:site.site
       t
-      ~row:rest
+      ~row:tail
       ~bound:quote.context
-      ~shadowed:
-        (List.fold captured ~init:seen ~f:(fun seen (name, _, _, _, _, _) ->
-           Set.add seen name))
+      ~shadowed:seen
     |> lift ~loc
   in
-  ( outside_quote
-    @ List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
-      Option.map provider ~f:(fun provider -> name, provider))
-  , site.captured )
+  Env.visible scope.locals ~level:scope.level
+  |> List.filter_map ~f:(fun (name, (entry : Env.Entry.t)) ->
+    Option.some_if
+      ((not (Set.mem seen name))
+       && (entry.level < scope.level
+           ||
+           match resolve_spliced_entry scope ~providers ~name entry with
+           | Embedded _ | Free _ -> true
+           | Local _ | By_symbol _ | Unusable _ -> false))
+      name)
 
 and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let%bind.Result () =
@@ -4236,7 +4380,22 @@ end
 let checking_code t (scope : Scope.t) f =
   (* Even if [f] raises: the uses it handed on are not left generalized. *)
   Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
-    Exn.protect ~f ~finally:(fun () -> Uses.code_checked t scope))
+    Exn.protect
+      ~f:(fun () ->
+        let result = f () in
+        if not (Pending_splices.is_empty scope.pending_splices)
+        then raise_s [%message "checking_code: splices left pending"];
+        result)
+      ~finally:(fun () -> Uses.code_checked t scope))
+;;
+
+(* The splices of [exprs], the code of [scope] checked on its own, settled. *)
+let settle_code (scope : Scope.t) exprs =
+  Pending_splices.settle scope.pending_splices exprs
+;;
+
+let settled_code (scope : Scope.t) expr =
+  Pending_splices.settle_one scope.pending_splices expr
 ;;
 
 let toplevel_scope
@@ -4270,6 +4429,7 @@ let toplevel_scope
   ; allocations = None
   ; owner = None
   ; uses = Uses.of_code program scc
+  ; pending_splices = Pending_splices.create ()
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; check_modes
@@ -4283,7 +4443,9 @@ let check_expect_test t program module_ ~name ~body ~loc ~generated =
   let at = Mode_rules.Expected.fresh (Scope.modes scope) in
   let body =
     checking_code t scope (fun () ->
-      check_expr t scope ~at ~expr:(Source.Expr.Syntax body) ~ty:Type.unit)
+      settled_code
+        scope
+        (check_expr t scope ~at ~expr:(Source.Expr.Syntax body) ~ty:Type.unit))
   in
   { Typed.Expect_test.name; body; loc; generated = Option.is_some generated }
 ;;
@@ -4304,6 +4466,7 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
         ~at
         ~expr:(Source.Expr.Syntax body)
         ~ty:(Scope.fresh_ty t scope)
+      |> settled_code scope
     in
     { Typed.Bench.name
     ; param = None
@@ -4334,6 +4497,11 @@ let check_bench t program module_ ~name ~param ~body ~loc ~generated =
       =
       Mode_rules.Alloc.closure (Scope.modes scope) at ~loc (fun closure ->
         check_body t scope ~closure ~fn ~loc)
+    in
+    let body, args =
+      match settle_code scope (body :: args) with
+      | body :: args -> body, args
+      | [] -> raise_s [%message "check_bench: no body"]
     in
     { Typed.Bench.name
     ; param = Some (ident, args)
@@ -4375,6 +4543,8 @@ let check_run_code
         let at = Mode_rules.Expected.fresh (Scope.modes scope) in
         let loc = Run_code.Expr.loc expr in
         checking_code t scope (fun () ->
+          settled_code scope
+          @@
           match captured_at_unknown_type captures ~loc with
           | Some error ->
             ignore (Scope.report scope error : Error_sink.Reported.t);
@@ -4484,7 +4654,8 @@ let run_at_compile_time
         scope
         ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
         ~expr:(Source.Expr.Syntax expr)
-        ~ty)
+        ~ty
+      |> settled_code scope)
   in
   Scc_frame.hand_over scope.Scope.scc;
   Var_layout.check_waiting (Type_env.layouts program.type_env);

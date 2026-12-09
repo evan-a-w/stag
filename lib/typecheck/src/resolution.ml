@@ -37,7 +37,6 @@ let of_static
 ;;
 
 let of_entry
-  ?(spliced = false)
   (scope : Scope.t)
   ~name
   (entry : Env.Entry.t option)
@@ -95,13 +94,6 @@ let of_entry
   | None, Some entry when usable entry -> Local entry
   | Some quote, Some entry
     when [%equal: int option] entry.quote_id (Some quote.id) -> Local entry
-  | Some quote, Some ({ binder = Local _; _ } as entry)
-    when spliced
-         && entry.level < scope.level
-         && (is_mutable_local entry || not (usable entry)) ->
-    (* Spliced code's free variable, which this local can't provide: it stays a
-       free variable of the quote. *)
-    outside_quote quote ~name:label (Some entry)
   | _, Some entry when is_mutable_local entry && entry.level <> scope.level ->
     Unusable
       (Mutable_used_outside_its_code

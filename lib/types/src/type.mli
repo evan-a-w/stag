@@ -119,29 +119,13 @@ and arg =
 (** An upper bound of a row variable: every entry the variable gets must also be
     an entry of [row], unless shadowed where the bound arose. The variables of
     [row] may have any ranks. [locks] are the locks (inner to outer) between the
-    outer quote root and the splice site where the bound arose. [site] is where
-    it arose, if at a splice whose context wasn't known. *)
+    outer quote root and the splice site where the bound arose. *)
 and bound =
   { row : row
   ; shadowed : String.Set.t
   ; locks : Mode.Lock_chain.Lock.t list
   ; loc : Loc.t
   ; viewpoint : Module_path.t option
-  ; site : splice_site option
-  }
-
-(** A splice of code whose context wasn't known: [capture] is whether an entry
-    the bound variable gets is provided there (as a toplevel the name written
-    there names, its errors reported there), and so not an entry of [row]. *)
-and splice_site =
-  { site_id : Id.t
-  ; capture :
-      name:string
-      -> presence:presence
-      -> assigned:presence
-      -> mode:Entry_modes.t option
-      -> ty:ty
-      -> bool
   }
 
 and bounded =
@@ -390,10 +374,6 @@ val same_assign_constraint
   -> assign_constraint
   -> assign_constraint
   -> bool
-
-(** Whether two bounds pass on the same entries: shadow the same names, and
-    arose at the same splice site if either did. *)
-val same_shadowing : bound -> bound -> bool
 
 (** Whether two bounds have the same entries, in order, and shadow the same
     names. Entries of types that are not the same are still the same if

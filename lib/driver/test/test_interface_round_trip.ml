@@ -134,7 +134,7 @@ let both = (c .< 1 >., c .< "s" >.)
 let%expect_test "forget 12" =
   round_trip
     {|
-let f (c : <int>{m : int}) = let mut m = 0 in .< .~c >.
+let f (c : <int>{m : int}) = let mut m = 0 in .< forget m in .~c >.
 let h c = let m = Int.to_string 0 in .< .~c >.
 let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};

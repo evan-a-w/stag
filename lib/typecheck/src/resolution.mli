@@ -18,12 +18,10 @@ type t =
       the code refers to the toplevel itself, by symbol. *)
   | Unusable of Typecheck_error.Kind.t (** The error if the name is used. *)
 
-(** [spliced]: [name] is a free variable of code spliced here, not written here.
-    Such code is of the quote's level, so a local of an earlier level doesn't
-    bind it, and it stays a free variable of the quote. *)
+(** Resolves [name] used here, as written here or as a free variable of code
+    spliced here. *)
 val of_entry
-  :  ?spliced:bool
-  -> Scope.t
+  :  Scope.t
   -> name:Value_name.t
   -> Env.Entry.t option
   -> t

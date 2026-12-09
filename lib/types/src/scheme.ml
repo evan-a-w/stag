@@ -38,7 +38,6 @@ let constrain_row_exn fresh ~row ~(bound : Type.bound) =
     ~locks:bound.locks
     ~loc:bound.loc
     ~viewpoint:bound.viewpoint
-    ?site:bound.site
     fresh
     ~row
     ~bound:bound.row
@@ -834,7 +833,7 @@ let outside_witnessed ~kept =
     List.for_all kept ~f:(function
       | Type.Row_bound { lower; bound; _ } ->
         List.exists lower.bounds ~f:(fun (bound' : Type.bound) ->
-          Type.same_shadowing bound bound'
+          Set.equal bound.shadowed bound'.shadowed
           && List.equal Mode.Lock_chain.Lock.equal bound.locks bound'.locks
           &&
           let snapshot table = Hashtbl.copy table in
@@ -903,13 +902,7 @@ let drop_subsumed_row_bounds (var : Row_var.t) =
       var
       (List.filter var.bounds ~f:(fun bound ->
          phys_equal bound empty
-         || (not (Set.is_subset empty.shadowed ~of_:bound.shadowed))
-         || not
-              (Option.equal
-                 (fun (a : Type.splice_site) (b : Type.splice_site) ->
-                   Type.Id.equal a.site_id b.site_id)
-                 empty.site
-                 bound.site)))
+         || not (Set.is_subset empty.shadowed ~of_:bound.shadowed)))
   | None -> ()
 ;;
 
@@ -1480,7 +1473,7 @@ let drop_witnessed_row_bounds
       let witness =
         List.find_map row.bounds ~f:(fun (other : Type.bound) ->
           if phys_equal other bound
-             || (not (Type.same_shadowing other bound))
+             || (not (Set.equal other.shadowed bound.shadowed))
              || not
                   (List.equal
                      Mode.Lock_chain.Lock.equal
@@ -1510,7 +1503,7 @@ let drop_witnessed_row_bounds
             when other.id <> id
                  && (not (Hash_set.mem dropped other.id))
                  && phys_equal other.lower lower
-                 && Type.same_shadowing other.bound bound
+                 && Set.equal other.bound.shadowed bound.shadowed
                  && List.equal
                       Mode.Lock_chain.Lock.equal
                       other.bound.locks
@@ -1698,7 +1691,6 @@ let reopen fresh ~rank tys =
             ~locks:bound.locks
             ~loc:bound.loc
             ~viewpoint:bound.viewpoint
-            ?site:bound.site
             fresh
             ~row:(RVar lower)
             ~bound:bound.row

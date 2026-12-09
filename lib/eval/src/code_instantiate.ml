@@ -145,17 +145,16 @@ let instantiate
             ; cases = rename cases
             ; exception_cases = rename exception_cases
             }
-        | Splice { code; subs = Implicit implicit } ->
+        | Splice { code; subs = Implicit providers } ->
           Splice
             { code
             ; subs =
                 Implicit
-                  (Typed.Implicit.create
-                   @@ Map.map
-                        (Typed.Implicit.providers implicit)
-                        ~f:
-                          (Typed.Provider.map_binder
-                             ~f:(rename_binder ~persistent:false)))
+                  (Map.map
+                     providers
+                     ~f:
+                       (Typed.Provider.map_binder
+                          ~f:(rename_binder ~persistent:false)))
             }
         | desc -> desc
       in
@@ -191,8 +190,7 @@ let splice_code
       }
   in
   match subs with
-  | Implicit implicit ->
-    let providers = Typed.Implicit.providers implicit in
+  | Implicit providers ->
     let%map code =
       instantiate ctx code ~code_viewpoint ~splice_viewpoint ~entry:(fun name ->
         Map.find providers name

@@ -874,9 +874,11 @@ let%expect_test "recursive local non-functions are not generalized" =
   print_local "x";
   print_local "x; Nil";
   print_local "match x with _ -> Nil";
-  (* The splices' providers are of the quote's level, so are never the binder. *)
+  (* A splice's code's [x] is the binder being defined, as when written there,
+     unless forgotten there. *)
   print_local ".<.~(.<Nil>.)>.";
   print_local ".<.~(forget x in .<x>.)>.";
+  print_local ".<forget x in .~(forget x in .<x>.)>.";
   print_local "Nil";
   print_local "let x = Nil in x";
   print_local "match Nil with x -> x";
@@ -889,6 +891,7 @@ let%expect_test "recursive local non-functions are not generalized" =
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:20-21)
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:26-27)
     val local : <list['a]>{..'b} * <list['c]>{..'d}
+    ((Not_embeddable (name x) (why Defining)) @ t.stag:2:22-43)
     val local : <'a>{x : 'a; ..'b} * <'c>{x : 'c; ..'d}
     val local : list['a] * list['b]
     val local : list['a] * list['b]
