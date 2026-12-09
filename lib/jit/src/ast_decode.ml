@@ -78,19 +78,26 @@ module Reader = struct
   ;;
 end
 
-let decode ~stamps ~refs ~annots ~type_vals ~vp_path ~sealed_ty ~captures bytes =
+let decode
+  ~stamps
+  ~owner
+  ~refs
+  ~annots
+  ~type_vals
+  ~vp_path
+  ~sealed_ty
+  ~captures
+  bytes
+  =
   Or_error.try_with (fun () ->
     let r = Reader.create bytes in
     let idents = Raw_ident.Table.create () in
     let read_ident () =
       let stamp = Reader.read_u64 r in
       let name = Reader.read_string r in
-      let level = Reader.read_i32 r in
+      let (_level : int) = Reader.read_i32 r in
       Hashtbl.find_or_add idents { Raw_ident.stamp; name } ~default:(fun () ->
-        Typed.Ident.fresh
-          stamps
-          name
-          ~info:{ Typed.Ident_info.ty = Type.unit; level; mode = None })
+        Typed.Ident.fresh ~owner stamps name)
     in
     let find_ref addr : Decl_ref.t =
       match Map.find refs addr with

@@ -1209,6 +1209,15 @@ with it.
      freed ("Lower: unbound local ident"). The engines' growth per run is
      tested (`test_code_run.ml`, "running code adds nothing to the engines'
      tables per run").
+   - A check gives info and modes only to the binders it owns
+     (`Typed.Ident.Owner`, fixed when the ident is made: the program's check,
+     or one run check's): `Typed.Ident.set_info` fails for another check's
+     binder or one that has its info, `set_mode` for another check's binder.
+     `Code_instantiate.with_run_copy` refreshes every binder of the copy, the
+     code's persistent captures included (keeping their info), and the
+     engines bind the captured values under the copy's idents, so a run's
+     check never writes into the code value's binders, which closures made
+     by earlier runs read.
 
    - Once the program is checked, a run check neither changes its mode graph
      nor is kept alive by it: each mode variable made before the check (a

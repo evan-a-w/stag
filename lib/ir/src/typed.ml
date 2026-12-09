@@ -72,10 +72,19 @@ module Ident_info = struct
 end
 
 module Ident = struct
+  module Owner = struct
+    type t = unit ref
+
+    let create () = ref ()
+    let sexp_of_t (_ : t) = Sexp.Atom "<owner>"
+  end
+
+
   type t =
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
+    ; owner : Owner.t option [@compare.ignore]
     ; mutable info : Ident_info.t option [@compare.ignore]
     ; mutable observes_modes : bool option [@compare.ignore]
     }
@@ -113,40 +122,49 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ?info ~name ~stamp () =
-    { name = Local name; stamp; wildcard = false; info; observes_modes = None }
-  ;;
-
-  let create_toplevel ?info ~name ~stamp () =
-    { name = Toplevel name
+  let create ?owner ?info ~name ~stamp () =
+    { name = Local name
     ; stamp
     ; wildcard = false
+    ; owner
     ; info
     ; observes_modes = None
     }
   ;;
 
-  let fresh ?info stamps name =
-    create ?info ~name ~stamp:(Stamp_counter.next stamps) ()
-  ;;
-
-  let fresh_toplevel ?info stamps name =
-    create_toplevel ?info ~name ~stamp:(Stamp_counter.next stamps) ()
-  ;;
-
-  let refresh stamps t ~info =
-    { name = t.name
-    ; stamp = Stamp_counter.next stamps
+  let create_toplevel ?owner ?info ~name ~stamp () =
+    { name = Toplevel name
+    ; stamp
     ; wildcard = false
-    ; info = Some info
+    ; owner
+    ; info
     ; observes_modes = None
     }
   ;;
 
-  let fresh_wildcard stamps =
+  let fresh ?owner ?info stamps name =
+    create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let fresh_toplevel ?owner ?info stamps name =
+    create_toplevel ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let refresh ?owner ?info stamps t =
+    { name = t.name
+    ; stamp = Stamp_counter.next stamps
+    ; wildcard = t.wildcard
+    ; owner
+    ; info
+    ; observes_modes = None
+    }
+  ;;
+
+  let fresh_wildcard ?owner stamps =
     { name = Local "_"
     ; stamp = Stamp_counter.next stamps
     ; wildcard = true
+    ; owner
     ; info = None
     ; observes_modes = None
     }
@@ -162,7 +180,30 @@ module Ident = struct
         [%message "Typed.Ident.info: a binder with no info" (t : t)]
   ;;
 
-  let set_info t info = t.info <- Some info
+  let check_owner t ~owner ~what =
+    match t.owner with
+    | Some owner' when phys_equal owner owner' -> ()
+    | Some _ | None ->
+      raise_s
+        [%message
+          (sprintf "Typed.Ident.%s: a binder another check made" what) (t : t)]
+  ;;
+
+  let set_info t ~owner info =
+    check_owner t ~owner ~what:"set_info";
+    match t.info with
+    | None -> t.info <- Some info
+    | Some _ ->
+      raise_s [%message "Typed.Ident.set_info: its info is set" (t : t)]
+  ;;
+
+  let set_mode t ~owner mode =
+    check_owner t ~owner ~what:"set_mode";
+    match t.info with
+    | Some info -> t.info <- Some { info with mode = Some mode }
+    | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
+  ;;
+
   let observes_modes t = t.observes_modes
   let set_observes_modes t observes = t.observes_modes <- Some observes
 

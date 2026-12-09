@@ -1165,13 +1165,12 @@ and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
    still a scheme is not checked against: the copy would keep its variables
    after the check. Without a checker, [code] itself runs. *)
 and check_run t (code : Value.code) ~run_ty ~modes
-  : (Typed.Expr.t * int * Scope.t) Or_error.t
+  : (Typed.Expr.t * int * Scope.t * Value.captured Typed.Ident.Map.t) Or_error.t
   =
   match t.check_code with
-  | None -> Ok (code.expr, code.level, code.scope)
+  | None -> Ok (code.expr, code.level, code.scope, code.persistent)
   | Some check_code ->
     let scope = Scope.child code.scope in
-    let captures = Value.captures code.persistent in
     let ty =
       Option.filter run_ty ~f:(fun ty -> not (Type.has_generic_variable ty))
       |> Option.map ~f:(Mode_instance.close modes ~id:t.fresh_type_id)
@@ -1179,17 +1178,27 @@ and check_run t (code : Value.code) ~run_ty ~modes
     Code_instantiate.with_run_copy
       (instantiate_ctx t)
       code.expr
+      ~captured:(Map.keys code.persistent)
       ~viewpoint:code.viewpoint
       ~level:code.level
       ~compile_time:(Phase.is_compile_time t.phase)
-      ~f:(fun copy ~run_level ->
+      ~f:(fun copy ~run_level ~owner ~captured ->
+        let persistent =
+          Map.to_alist code.persistent
+          |> List.map ~f:(fun (ident, value) ->
+            Map.find_exn captured ident, value)
+          |> Typed.Ident.Map.of_alist_exn
+        in
         let%map checked =
           check_code
-            { Run_code.expr = Typed copy; captures }
+            { Run_code.expr = Typed copy
+            ; captures = Value.captures persistent
+            ; owner
+            }
             ~ty
             ~level:run_level
         in
-        checked, run_level, scope)
+        checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand (ty : Type.ty) =
@@ -1226,11 +1235,11 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
        Value (Function { args; body; env; level; type_subst; viewpoint }))
   | Intrinsic { intrinsic = Run; applied = []; viewpoint = _ } ->
     (match arg with
-     | Code ({ expr; persistent; level; _ } as code) ->
+     | Code ({ expr; level; _ } as code) ->
        let run_ty = code_inner_ty t ~type_subst arg_ty in
        (match check_run t code ~run_ty ~modes:(Type_subst.modes type_subst) with
         | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
-        | Ok (expr, level, scope) ->
+        | Ok (expr, level, scope, persistent) ->
           Scope.index_generic_lets scope expr;
           let env = Env.create ~scope in
           Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
@@ -1682,7 +1691,7 @@ let at_compile_time t ~(reflect : Reflector.t) ~f =
     ~f
 ;;
 
-let splice t ~code ~level ~viewpoint ~entry ~reflect =
+let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
     let outer_vp = t.viewpoint in
     t.viewpoint <- Some viewpoint;
@@ -1705,6 +1714,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
           Code_instantiate.toplevel_splice
             (instantiate_ctx t)
             code.expr
+            ~owner
             ~code_viewpoint:code.viewpoint
             ~splice_viewpoint:viewpoint
             ~entry

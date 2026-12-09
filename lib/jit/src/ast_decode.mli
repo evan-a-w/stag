@@ -6,6 +6,7 @@ open! Import
     type expressions, and captured locals. *)
 val decode
   :  stamps:Stamp_counter.t
+  -> owner:Typed.Ident.Owner.t
   -> refs:Decl_ref.t Nativeint.Map.t
   -> annots:Syntax.Annot.t Nativeint.Map.t
   -> type_vals:Syntax.Type_expr.t Nativeint.Map.t

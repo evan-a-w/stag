@@ -2719,17 +2719,6 @@ and run_code
     | Some check_code -> Ok check_code
     | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
   in
-  let embedded =
-    Map.filter_map persistent ~f:(function
-      | Runtime_objects.Persistent_entry.Value { snap; capture_ty } ->
-        Some (snap, capture_ty)
-      | Poly_fn _ | Poly_value _ -> None)
-  in
-  let embedded_captures =
-    Runtime_objects.Persistent_entry.captures
-      ~fresh_id:(Lower.fresh_type_id t.lower)
-      persistent
-  in
   let owner = new_run_owner t in
   let owner_root =
     Runtime_state.register_root t.state [| Run_owner.handle owner |]
@@ -2737,38 +2726,62 @@ and run_code
   Exn.protect
     ~finally:(fun () -> Runtime_state.unregister_root t.state owner_root)
     ~f:(fun () ->
-      Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
-        match entry with
-        | Value _ -> ()
-        | Poly_fn _ | Poly_value _ -> use_persistent t owner ~ident ~entry);
-      let bindings =
-        Map.to_alist embedded
-        |> List.map
-             ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
-               ident, snap.ty)
-      in
-      let%map unit =
+      let%map unit, embedded =
         Code_instantiate.with_run_copy
           { stamps = t.stamps; budget = t.budget }
           expr
+          ~captured:(Map.keys persistent)
           ~viewpoint
           ~level
           ~compile_time:(Phase.is_compile_time t.phase)
-          ~f:(fun copy ~run_level ->
+          ~f:(fun copy ~run_level ~owner:ident_owner ~captured ->
+            (* The copy's, which only this run uses, so its polymorphic ones are
+               entries of the run. *)
+            let persistent =
+              Map.to_alist persistent
+              |> List.map ~f:(fun (ident, entry) ->
+                Map.find_exn captured ident, entry)
+              |> Typed.Ident.Map.of_alist_exn
+            in
+            Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+              match entry with
+              | Value _ -> ()
+              | Poly_fn _ | Poly_value _ -> use_persistent t owner ~ident ~entry);
+            let embedded =
+              Map.filter_map persistent ~f:(function
+                | Runtime_objects.Persistent_entry.Value
+                    { snap; capture_ty = _ } -> Some snap
+                | Poly_fn _ | Poly_value _ -> None)
+            in
             let%bind expr =
               check_code
-                { Run_code.expr = Typed copy; captures = embedded_captures }
+                { Run_code.expr = Typed copy
+                ; captures =
+                    Runtime_objects.Persistent_entry.captures
+                      ~fresh_id:(Lower.fresh_type_id t.lower)
+                      persistent
+                ; owner = ident_owner
+                }
                 ~ty:(Some result_ty)
                 ~level:run_level
             in
-            Lower.compile_expr
-              t.lower
-              ~run_owner:owner
-              ~level:run_level
-              ~bindings
-              expr)
+            let%map unit =
+              Lower.compile_expr
+                t.lower
+                ~run_owner:owner
+                ~level:run_level
+                ~bindings:
+                  (Map.to_alist embedded
+                   |> List.map
+                        ~f:
+                          (fun
+                            (ident, (snap : Runtime_objects.Value_snapshot.t))
+                          -> ident, snap.ty))
+                expr
+            in
+            unit, embedded)
       in
-      let snaps = Map.data embedded |> List.map ~f:fst in
+      let snaps = Map.data embedded in
       eval_in_fresh_frame
         t
         ~frame_layout:unit.frame
@@ -2955,7 +2968,7 @@ let eval_unit_to_value t ?(bindings = []) ~loc (unit : Compiled.Expr_unit.t)
         ~src_p:dst_p)
 ;;
 
-let splice t ~code ~level ~viewpoint ~entry ~reflect =
+let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
   in_phase
     t
     (Compile_time { reflect })
@@ -3017,6 +3030,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
         Code_instantiate.toplevel_splice
           { stamps = t.stamps; budget = t.budget }
           code_expr
+          ~owner
           ~code_viewpoint
           ~splice_viewpoint:viewpoint
           ~entry
@@ -3139,6 +3153,6 @@ let check_run_code t code ~ty ~level =
 
 let stamps t = t.stamps
 
-let add_embedded t ~name ~ty =
-  Typed.Ident.fresh t.stamps name ~info:{ ty; level = 0; mode = None }
+let add_embedded t ~owner ~name ~ty =
+  Typed.Ident.fresh ~owner t.stamps name ~info:{ ty; level = 0; mode = None }
 ;;

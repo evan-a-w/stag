@@ -794,8 +794,12 @@ let%expect_test "printing" =
   (* Now test eval_expr with bindings, called multiple times to hit cache *)
   let mult_ident = find_top d "mult" in
   let mult_val = Runtime_eval.find rt ~ident:mult_ident |> Or_error.ok_exn in
-  let x_ident = Typed.Ident.fresh (Stamp_counter.create ()) "x" in
-  Typed.Ident.set_info x_ident { ty = Type.int; level = 0; mode = None };
+  let x_ident =
+    Typed.Ident.fresh
+      (Stamp_counter.create ())
+      "x"
+      ~info:{ ty = Type.int; level = 0; mode = None }
+  in
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
   in

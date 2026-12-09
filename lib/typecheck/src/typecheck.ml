@@ -3325,6 +3325,7 @@ and expand
           Interpreter.splice
             program.interpreter
             ~code
+            ~owner:(Program_env.owner program)
             ~level:(scope.level - 1)
             ~viewpoint:(Module_scope.path scope.module_)
             ~entry
@@ -4240,12 +4241,13 @@ let check_run_code
   t
   (program : Program_env.t)
   module_
-  ({ expr; captures } : Run_code.t)
+  ({ expr; captures; owner } : Run_code.t)
   ~ty
   ~level
   =
   Program_env.checking_run_code
     program
+    ~owner
     ~id:(fun () -> Fresh.id t)
     ~f:(fun () ->
       let ty =

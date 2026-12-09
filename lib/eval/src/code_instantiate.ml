@@ -26,8 +26,17 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
   [@nontail]
 ;;
 
-let instantiate_shifted
-  ~level_shift
+(* How a copy's binders get their infos: from the code's, or from the check that
+   owns them, which checks the copy. *)
+module Binders = struct
+  type t =
+    | Copied
+    | Owned of Typed.Ident.Owner.t
+end
+
+let instantiate_with
+  ?(captured = Typed.Ident.Map.empty)
+  ~(binders : Binders.t)
   (ctx : Ctx.t)
   (code : Typed.Expr.t)
   ~code_viewpoint
@@ -39,21 +48,22 @@ let instantiate_shifted
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
     Hashtbl.find_or_add renames ident ~default:(fun () ->
-      match Typed.Ident.info ident with
-      | Ok (info : Typed.Ident_info.t) ->
-        Typed.Ident.refresh
-          ctx.stamps
-          ident
-          ~info:{ info with level = info.level - level_shift }
-      | Error error -> raise (Missing_info error))
+      match binders with
+      | Owned owner -> Typed.Ident.refresh ~owner ctx.stamps ident
+      | Copied ->
+        (match Typed.Ident.info ident with
+         | Ok info -> Typed.Ident.refresh ~info ctx.stamps ident
+         | Error error -> raise (Missing_info error)))
   in
   (* A persistent local the code does not bind is one embedded in it, bound
-     outside it to its value; any other is bound in the code. *)
+     outside it to its value, as [captured] renames it; any other is bound in
+     the code. *)
   let rename_binder ~persistent : Typed.Binder.t -> Typed.Binder.t = function
     | Local ident ->
       (match Hashtbl.find renames ident with
        | Some ident -> Local ident
-       | None when persistent -> Local ident
+       | None when persistent ->
+         Local (Option.value (Map.find captured ident) ~default:ident)
        | None ->
          raise_s
            [%message
@@ -164,7 +174,7 @@ let instantiate_shifted
   | Missing_info error -> Error error
 ;;
 
-let instantiate = instantiate_shifted ~level_shift:0
+let instantiate ctx code = instantiate_with ~binders:Copied ctx code
 
 (* [code], spliced at [level] with [subs]. *)
 let splice_code
@@ -268,27 +278,50 @@ let in_viewpoint ~viewpoint (expr : Typed.Expr.t) : Typed.Expr.t =
   }
 ;;
 
-let toplevel_splice ctx code ~code_viewpoint ~splice_viewpoint ~entry =
+let toplevel_splice ctx code ~owner ~code_viewpoint ~splice_viewpoint ~entry =
   let%map instantiated =
-    instantiate ctx code ~code_viewpoint ~splice_viewpoint ~entry
+    instantiate_with
+      ~binders:(Owned owner)
+      ctx
+      code
+      ~code_viewpoint
+      ~splice_viewpoint
+      ~entry
   in
   if Module_path.equal code_viewpoint splice_viewpoint
   then instantiated
   else in_viewpoint ~viewpoint:code_viewpoint instantiated
 ;;
 
-let with_run_copy (ctx : Ctx.t) code ~viewpoint ~level ~compile_time ~f =
+let with_run_copy
+  (ctx : Ctx.t)
+  code
+  ~captured
+  ~viewpoint
+  ~level
+  ~compile_time
+  ~f
+  =
   let run_level =
     if compile_time then Int.min (-1) (level - 1) else level - 1
   in
+  let owner = Typed.Ident.Owner.create () in
+  let%bind captured =
+    List.map captured ~f:(fun ident ->
+      let%map info = Typed.Ident.info ident in
+      ident, Typed.Ident.refresh ~owner ~info ctx.stamps ident)
+    |> Or_error.all
+    |> Or_error.map ~f:Typed.Ident.Map.of_alist_exn
+  in
   let%bind copy =
-    instantiate_shifted
-      ~level_shift:(level - run_level)
+    instantiate_with
+      ~captured
+      ~binders:(Owned owner)
       ctx
       code
       ~code_viewpoint:viewpoint
       ~splice_viewpoint:viewpoint
       ~entry:(fun _ -> None)
   in
-  f (in_viewpoint ~viewpoint copy) ~run_level
+  f (in_viewpoint ~viewpoint copy) ~run_level ~owner ~captured
 ;;

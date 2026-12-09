@@ -25,6 +25,7 @@ module Run_check = struct
     ; id : unit -> Type.Id.t
     ; added : Typed.Ident.Hash_set.t
     (** The binders it adds, forgotten after it (as [mutable_idents]). *)
+    ; owner : Typed.Ident.Owner.t
     }
 end
 
@@ -64,6 +65,7 @@ type t =
   ; compile_time_c_calls : Compile_time_c_calls.t
   ; parameter_modes : Mode.Var.t Int.Table.t
   ; mutable run_checks : Run_check.t list
+  ; owner : Typed.Ident.Owner.t
   ; checking : Scc_frame.t Stack.t
   ; allocations : Typed.Allocation.t Queue.t
   ; mutable allocation_ids : int
@@ -358,7 +360,7 @@ let add_parameter_mode t mode =
   | check :: _ -> Hash_set.add check.parameter_modes id
 ;;
 
-let checking_run_code t ~id ~f =
+let checking_run_code t ~owner ~id ~f =
   let check =
     { Run_check.parameter_modes = Int.Hash_set.create ()
     ; snapshots = Int.Table.create ()
@@ -366,6 +368,7 @@ let checking_run_code t ~id ~f =
     ; snapshotting = Stack.is_empty t.checking && Stack.is_empty t.unfinished
     ; id
     ; added = Typed.Ident.Hash_set.create ()
+    ; owner
     }
   in
   t.run_checks <- check :: t.run_checks;
@@ -439,8 +442,18 @@ let isolated t ~f =
 ;;
 
 let warnings t = errors_of t.warnings
-let fresh_ident t name = Typed.Ident.fresh t.stamps name
-let fresh_toplevel_ident t name = Typed.Ident.fresh_toplevel t.stamps name
+
+let owner t =
+  match t.run_checks with
+  | check :: _ -> check.owner
+  | [] -> t.owner
+;;
+
+let fresh_ident t name = Typed.Ident.fresh ~owner:(owner t) t.stamps name
+
+let fresh_toplevel_ident t name =
+  Typed.Ident.fresh_toplevel ~owner:(owner t) t.stamps name
+;;
 
 let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
@@ -463,7 +476,7 @@ let toplevel t name =
 let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
 
 let add_info t ident ~ty ~level =
-  Typed.Ident.set_info ident { ty; level; mode = None };
+  Typed.Ident.set_info ident ~owner:(owner t) { ty; level; mode = None };
   match t.run_checks with
   | check :: _ -> Hash_set.add check.added ident
   | [] -> ()
@@ -473,7 +486,7 @@ let bind t (binder : Source.Binder.t) ty ~level =
   let ident =
     match binder with
     | Name name -> fresh_ident t name.txt
-    | Wildcard _ -> Typed.Ident.fresh_wildcard t.stamps
+    | Wildcard _ -> Typed.Ident.fresh_wildcard ~owner:(owner t) t.stamps
     | Ident ident -> ident
   in
   add_info t ident ~ty ~level;
@@ -481,10 +494,7 @@ let bind t (binder : Source.Binder.t) ty ~level =
   ident
 ;;
 
-let set_mode (ident : Typed.Ident.t) mode =
-  Option.iter (Typed.Ident.find_info ident) ~f:(fun info ->
-    Typed.Ident.set_info ident { info with mode = Some mode })
-;;
+let set_mode t ident mode = Typed.Ident.set_mode ident ~owner:(owner t) mode
 
 let embedded t ident =
   if Interpreter.is_global t.interpreter ident
@@ -601,6 +611,7 @@ let create
       ; compile_time_c_calls
       ; parameter_modes = Int.Table.create ()
       ; run_checks = []
+      ; owner = Typed.Ident.Owner.create ()
       ; checking = Stack.create ()
       ; imports = Imports.create ()
       ; deferred_seals = Deferred_seals.create ()

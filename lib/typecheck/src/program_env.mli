@@ -51,6 +51,8 @@ type t = private
       function not generalized raises them, also once it is checked. *)
   ; mutable run_checks : Run_check.t list
   (** The [checking_run_code]s running, innermost first. *)
+  ; owner : Typed.Ident.Owner.t
+  (** Of the binders the program's check makes, see [owner]. *)
   ; checking : Scc_frame.t Stack.t
   (** The frames of the toplevels being checked, innermost first. *)
   ; allocations : Typed.Allocation.t Queue.t
@@ -166,7 +168,16 @@ val add_parameter_mode : t -> Mode.Var.t -> unit
     afterwards, forgets what is kept of the mode variables it makes (their
     [parameter_modes]) and of its type variables (see
     [Type_env.forgetting_new_variables]). *)
-val checking_run_code : t -> id:(unit -> Type.Id.t) -> f:(unit -> 'a) -> 'a
+val checking_run_code
+  :  t
+  -> owner:Typed.Ident.Owner.t
+  -> id:(unit -> Type.Id.t)
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** Of the binders the current check makes and gives infos: the innermost
+    [checking_run_code]'s, whose code's binders it owns, or the program's. *)
+val owner : t -> Typed.Ident.Owner.t
 
 (** [mode], as the code [checking_run_code] checks uses it. Once the program is
     checked (when the check begins, no toplevel is being checked or unfinished),
@@ -211,11 +222,12 @@ val toplevel_of_ident : t -> Typed.Ident.t -> Toplevel_binding.t
 (** Sets [ident]'s info. *)
 val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 
-(** Generated code's binders keep their idents, but get their info anew. *)
+(** Generated code's binders keep their idents, made without infos, and get them
+    here. *)
 val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
 
 (** Records the mode [ident], bound by a local binder, binds at. *)
-val set_mode : Typed.Ident.t -> Mode.Var.t -> unit
+val set_mode : t -> Typed.Ident.t -> Mode.Var.t -> unit
 
 (** Values a toplevel splice's code embedded in its code. *)
 val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option

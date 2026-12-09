@@ -68,9 +68,9 @@ module Recording = struct
     Treewalk.add_scc t.inner scc ~allocations
   ;;
 
-  let splice t ~code ~level ~viewpoint ~entry ~reflect =
+  let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
     Queue.enqueue t.events Splice;
-    Treewalk.splice t.inner ~code ~level ~viewpoint ~entry ~reflect
+    Treewalk.splice t.inner ~code ~owner ~level ~viewpoint ~entry ~reflect
   ;;
 
   let run t ?viewpoint expr ~level ~reflect =

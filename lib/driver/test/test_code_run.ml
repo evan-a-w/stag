@@ -1611,6 +1611,57 @@ let main = print_int (Int.add a b); print_endline ""
     |}]
 ;;
 
+let%expect_test "a run's check leaves the code value, and earlier runs, alone" =
+  (* Each run checks a copy owning every binder it hands the checker, the
+     captured ones included: checking the second run at another mode can't reach
+     the first run's closure or the code value. *)
+  both
+    {|
+let make (f @ portable) = .< fun (x : int) -> f x >.
+let code = make (fun x -> Int.add x 1)
+let first = Stag.Code.run code
+let second (u : unit) =
+  let h @ local = Stag.Code.run code in
+  let r = h 20 in
+  r
+let main =
+  print_int (first 1);
+  print_endline "";
+  print_int (second ());
+  print_endline "";
+  print_int (first 300);
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val make : (int -> 'a) @ portable -> <int -> 'a>{..'b}
+      val code : <int -> int>{}
+      val first : int -> int
+      val second : unit -> int
+      val main : unit
+    end
+    --- output ---
+    2
+    21
+    301
+
+    == runtime_eval
+    module A : sig
+      val make : (int -> 'a) @ portable -> <int -> 'a>{..'b}
+      val code : <int -> int>{}
+      val first : int -> int
+      val second : unit -> int
+      val main : unit
+    end
+    --- output ---
+    2
+    21
+    301
+    |}]
+;;
+
 let%expect_test "running code embedding a local that is polymorphic only in \
                  its modes, which reaches a value at an unknown type"
   =
@@ -1920,6 +1971,10 @@ let main = loop %d
       , "let g = let k = Ptr.make 0 in fun (h : int -> int) -> h k.*"
       , ".< g (fun y -> Int.add y 1) >."
       , "Stag.Code.run code" )
+    ; ( "a captured local"
+      , "let make (f @ portable) = .< fun (x : int) -> f x >."
+      , "make (fun x -> Int.add x 1)"
+      , "(Stag.Code.run code) 1" )
     ]
   in
   print_s
@@ -1937,7 +1992,8 @@ let main = loop %d
      ("a toplevel cell of a function"
       ((treewalk nothing) (runtime_eval nothing)))
      ("a toplevel function given a function"
-      ((treewalk nothing) (runtime_eval nothing))))
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a captured local" ((treewalk nothing) (runtime_eval nothing))))
     |}]
 ;;
 

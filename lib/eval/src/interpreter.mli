@@ -52,6 +52,7 @@ val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 val splice
   :  t
   -> code:Typed.Expr.t
+  -> owner:Typed.Ident.Owner.t
   -> level:int
   -> viewpoint:Module_path.t
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)

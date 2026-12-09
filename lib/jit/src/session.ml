@@ -222,9 +222,14 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         | Some ty -> Ok ty)
       |> Or_error.all
     in
+    let owner = Typed.Ident.Owner.create () in
     let embedded =
       List.mapi capture_tys ~f:(fun i (ty, modes) ->
-        ( Runtime_eval.add_embedded t.rt ~name:(sprintf "stag_capture__%d" i) ~ty
+        ( Runtime_eval.add_embedded
+            t.rt
+            ~owner
+            ~name:(sprintf "stag_capture__%d" i)
+            ~ty
         , ty
         , modes ))
     in
@@ -235,6 +240,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       let%bind expr =
         Ast_decode.decode
           ~stamps:(Runtime_eval.stamps t.rt)
+          ~owner
           ~refs:t.refs
           ~annots:t.annots
           ~type_vals:t.type_vals
@@ -245,7 +251,10 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       in
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded expr; captures = Captures.of_bound embedded }
+        { Run_code.expr = Decoded expr
+        ; captures = Captures.of_bound embedded
+        ; owner
+        }
         ~ty
         ~level:0
     in
