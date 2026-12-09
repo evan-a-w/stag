@@ -1233,10 +1233,13 @@ with it.
    Limitations: the local rule is conservative: code whose context reaches
    a splice only through monomorphic recursion or a later annotation is
    rejected even where every order would agree; the fix is an annotation or
-   a `forget` around the splice, as the error says. A sibling use in a
-   component with a quoted splice is related after the component is
-   inferred, so a mismatch there is reported at the use as a whole
-   (`f`), not at its argument.
+   a `forget` around the splice, as the error says. Where sibling uses have
+   types of their own, a member's uses of a sibling share one, so they
+   disagree at the argument, but one disagreeing with the sibling's own
+   definition is found once the component is inferred, and reported at the
+   use (`f`), not at its argument. Late-entry errors are reported at the
+   splice, not where the entry arrived (a watcher doesn't know where the
+   unification it is run by is).
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

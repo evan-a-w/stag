@@ -159,7 +159,10 @@ let%expect_test "nested splices of code with a free variable" =
 
 (* A late entry no toplevel of the splice's module names passes through, whether
    or not the module's includes are expanded when it arrives. *)
-let yy_decls = .< struct let yy = 1 end >.
+let yy_decls =
+  .< struct
+    let yy = 1
+  end >.
 
 module Includes = struct
   let h c =
