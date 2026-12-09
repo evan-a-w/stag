@@ -64,7 +64,7 @@ let require_array_info ~intrinsic
   : Compiled.Intrinsic_info.t option -> Compiled.Array_info.t
   = function
   | Some (Array info) -> info
-  | Some (Run _ | Erase _) | None ->
+  | Some (Run _ | Erase _ | Static_buf _) | None ->
     raise_s
       [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
 ;;
@@ -380,7 +380,7 @@ let eval
          match intrinsic_info with
          | Some (Erase { inner_ty; caller_viewpoint }) ->
            inner_ty, caller_viewpoint
-         | Some (Array _ | Run _) | None -> None, None
+         | Some (Array _ | Run _ | Static_buf _) | None -> None, None
        in
        (match
           Erase.code

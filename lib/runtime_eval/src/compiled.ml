@@ -274,6 +274,13 @@ module Array_info = struct
   [@@deriving sexp_of, compare, equal, hash]
 end
 
+module Static_buf_site = struct
+  type t =
+    | Program of int
+    | Run of int
+  [@@deriving sexp_of, compare, equal, hash]
+end
+
 module Intrinsic_info = struct
   type t =
     | Array of Array_info.t
@@ -282,6 +289,7 @@ module Intrinsic_info = struct
         { inner_ty : Mono_type.Mono_ty.t option
         ; caller_viewpoint : Module_path.t option
         }
+    | Static_buf of Static_buf_site.t
   [@@deriving sexp_of, compare, equal, hash]
 end
 

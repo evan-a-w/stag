@@ -6,16 +6,14 @@ let is_layout_empty layout =
   Layout.scalar_bytes layout = 0 && Layout.ptr_words layout = 0
 ;;
 
-let global_in_run_object (prog : Prog_ctx.t) gid =
-  Option.is_some prog.jit_run
-  && Option.is_some (Eval_lower.global_owner prog.eval_lower gid)
-;;
-
 module Const_scalar_eval = struct
   module Reloc = struct
     type t =
       | Existing of Static_data.Word.t
-      | Alloc_zero_buf of int
+      | Alloc_zero_buf of
+          { site : Compiled.Static_buf_site.t
+          ; bytes : int
+          }
   end
 
   module Cached = struct
@@ -250,7 +248,11 @@ module Const_scalar_eval = struct
       | Intrinsic_call { intrinsic = Assume_global; args = [| inner |]; _ } ->
         eval_into ~prog ~cache ~visiting ~buf ~relocs ~offset ~layout inner
       | Intrinsic_call
-          { intrinsic = Raw_ptr_static_buf; args = [| size_e |]; _ } ->
+          { intrinsic = Raw_ptr_static_buf
+          ; args = [| size_e |]
+          ; intrinsic_info = Some (Static_buf site)
+          ; _
+          } ->
         if offset % 8 <> 0
         then false
         else (
@@ -261,7 +263,7 @@ module Const_scalar_eval = struct
                Hashtbl.set
                  relocs
                  ~key:(offset / 8)
-                 ~data:(Reloc.Alloc_zero_buf len);
+                 ~data:(Reloc.Alloc_zero_buf { site; bytes = len });
                true
              | None -> false)
           | _ -> false)
@@ -347,7 +349,7 @@ module Const_scalar_eval = struct
          | _ -> false)
       | _ -> false)
 
-  and eval_and_commit ~prog ~cache ~visiting ~gid ~layout ~init =
+  and eval_and_commit ~prog ~cache ~visiting ~layout ~init =
     if Layout.ptr_words layout <> 0
     then None
     else (
@@ -365,13 +367,8 @@ module Const_scalar_eval = struct
           let word =
             match reloc with
             | Existing w -> w
-            | Alloc_zero_buf bytes ->
-              let sid =
-                Prog_ctx.static_buf
-                  prog
-                  ~in_run_object:(global_in_run_object prog gid)
-                  ~bytes
-              in
+            | Alloc_zero_buf { site; bytes } ->
+              let sid = Prog_ctx.static_buf prog ~site ~bytes in
               Static_data.Word.Static_addr sid
           in
           Hashtbl.set committed ~key:w_idx ~data:word);
@@ -390,7 +387,7 @@ module Const_scalar_eval = struct
         | Value { init; mutable_ = false; _ } ->
           Hash_set.add visiting gid;
           let res =
-            eval_and_commit ~prog ~cache ~visiting ~gid ~layout:g.layout ~init
+            eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
           in
           Hash_set.remove visiting gid;
           Hashtbl.set cache ~key:gid ~data:res;
@@ -427,8 +424,7 @@ module Const_scalar_eval = struct
     let visiting = Compiled.Global_id.Hash_set.create () in
     let cached =
       if mutable_
-      then
-        eval_and_commit ~prog ~cache ~visiting ~gid:g.id ~layout:g.layout ~init
+      then eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
       else eval_immutable_global ~prog ~cache ~visiting g.id
     in
     Option.map
@@ -469,7 +465,7 @@ let lower_intrinsic_saturated
   let require_array_info () =
     match intrinsic_info with
     | Some (Compiled.Intrinsic_info.Array info) -> Ok info
-    | Some (Run _ | Erase _) | None ->
+    | Some (Run _ | Erase _ | Static_buf _) | None ->
       Or_error.error_s
         [%message
           "Core_ir.Lower: missing array info for intrinsic"
@@ -533,7 +529,7 @@ let lower_intrinsic_saturated
              generation (the (runtime_codegen) stanza field, or stag compile \
              -runtime-codegen)"
             (if String.is_empty loc then "" else loc ^ ": "))
-     | Some _, (None | Some (Array _ | Erase _)) ->
+     | Some _, (None | Some (Array _ | Erase _ | Static_buf _)) ->
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
@@ -588,7 +584,7 @@ let lower_intrinsic_saturated
       match intrinsic_info with
       | Some (Compiled.Intrinsic_info.Erase { inner_ty; caller_viewpoint }) ->
         inner_ty, caller_viewpoint
-      | Some (Array _ | Run _) | None -> None, None
+      | Some (Array _ | Run _ | Static_buf _) | None -> None, None
     in
     let seal_table_sid, caller_vp_id =
       Prog_ctx.reserve_seal_table ctx.prog caller_vp
@@ -1003,15 +999,7 @@ let materialize_arg_to_loc b layout param =
   | `Indirect (s, p) -> { Lower_prim.Arg_loc.layout; s; p }
 ;;
 
-let make_simple_fn_ctx
-  ~prog
-  ~b
-  ~ret_layout
-  ~ret_out
-  ~alloc_ret_dst
-  ~in_run_object
-  : Fn_ctx.t
-  =
+let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   let ret_dst_s_slot, ret_dst_p_slot =
     if not alloc_ret_dst
     then None, None
@@ -1039,7 +1027,6 @@ let make_simple_fn_ctx
   ; ret_dst_s_slot
   ; ret_dst_p_slot
   ; opaque_constants = false
-  ; in_run_object
   }
 ;;
 
@@ -1323,7 +1310,6 @@ let build_callable_apply_chain
             ~ret_layout:result_layout
             ~ret_out
             ~alloc_ret_dst:true
-            ~in_run_object:false
         in
         let dst_s, dst_p = Fn_ctx.ret_dst fn_ctx in
         let%map () = emit_saturated fn_ctx ~args:all_args ~dst_s ~dst_p in
@@ -2004,19 +1990,19 @@ let lower_expr
             ~dst_p:blk_p;
           Ok ())
       | Intrinsic_call
-          { intrinsic = Raw_ptr_static_buf; args = [| size_expr |]; loc; _ } ->
+          { intrinsic = Raw_ptr_static_buf
+          ; args = [| size_expr |]
+          ; intrinsic_info = Some (Static_buf site)
+          ; loc
+          ; _
+          } ->
         (match
            Const_scalar_eval.eval_const_int
              ~eval_lower:ctx.prog.eval_lower
              size_expr
          with
          | Some bytes when bytes >= 0 ->
-           let sid =
-             Prog_ctx.static_buf
-               ctx.prog
-               ~in_run_object:ctx.in_run_object
-               ~bytes
-           in
+           let sid = Prog_ctx.static_buf ctx.prog ~site ~bytes in
            let p = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
            let v = Builder.emit_val b I64 (Ptr_to_int p) in
            Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64;
@@ -3078,7 +3064,6 @@ let lower_user_fn
     ; ret_dst_s_slot
     ; ret_dst_p_slot
     ; opaque_constants = false
-    ; in_run_object = Option.is_some info.owner_cell
     }
   in
   Builder.switch_to b entry_bb;
@@ -3188,7 +3173,6 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
           ~ret_layout:step_ret_layout
           ~ret_out
           ~alloc_ret_dst:false
-          ~in_run_object:(Option.is_some info.owner_cell)
       in
       let get_prev_env_and_args () =
         let prev_blk = Builder.emit_val b (Ptr Gc) (Shadow_load env_sh) in
@@ -3436,7 +3420,6 @@ let lower_global_init
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants = false
-    ; in_run_object = global_in_run_object prog g.id
     }
   in
   Builder.switch_to b entry_bb;
@@ -3585,7 +3568,6 @@ let lower_extra_unit
   ~(region_summary : Region_summary.t)
   ~name
   ?(opaque_constants = false)
-  ?(in_run_object = false)
   ?(params = [])
   ?(prologue = fun (_ : Fn_ctx.t) (_ : Vreg.t list) -> ())
   ?(epilogue = fun (_ : Fn_ctx.t) ~dst_s:(_ : Vreg.t) ~dst_p:(_ : Vreg.t) -> ())
@@ -3646,7 +3628,6 @@ let lower_extra_unit
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants
-    ; in_run_object
     }
   in
   Builder.switch_to b entry_bb;
@@ -4809,7 +4790,7 @@ module Jit = struct
         ~ptr_words:0
         ~mutable_:true
     in
-    let static_bufs = Static_bufs.Cursor.create static_bufs in
+    let static_bufs = Static_bufs.Lowering.create static_bufs in
     prog.jit_run <- Some { owner_cell; static_bufs };
     Exn.protect
       ~finally:(fun () -> prog.jit_run <- None)
@@ -4843,7 +4824,6 @@ module Jit = struct
             ~static_lift
             ~region_summary
             ~name:"jit_entry"
-            ~in_run_object:true
             ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
             ~prologue:(fun ctx params ->
               hold_owner ctx.b owner_cell;
@@ -4892,7 +4872,7 @@ module Jit = struct
               | _ -> assert false)
             unit_
         in
-        let%bind () = Static_bufs.Cursor.finish static_bufs in
+        Static_bufs.Lowering.finish static_bufs;
         let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
         Prog_ctx.finish_lowering prog;
         let run_fns, run_globals =

@@ -445,6 +445,39 @@ the program's [bump] its function reaches; the later ones, and the 80 of
   66
   3
 
+Each instance of run code has its own buffer: [count], a generic local, used
+at int and at string, counts each apart. A buffer of the program its code
+uses is the program's one:
+
+  $ cat > static_buf_instances.stag <<'EOF'
+  > let g = Unsafe.Raw_ptr.static_buf 8
+  > let bump_g (u : unit) =
+  >   let _ = Unsafe.Raw_ptr.store_i64 g 0 (Int.add (Unsafe.Raw_ptr.load_i64 g 0) 1) in
+  >   Unsafe.Raw_ptr.load_i64 g 0
+  > let two (u : unit) =
+  >   Stag.Code.run
+  >     .< let count x =
+  >          let b = Unsafe.Raw_ptr.static_buf 8 in
+  >          let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >          let _ = x in
+  >          Unsafe.Raw_ptr.load_i64 b 0
+  >        in
+  >        let a = count 1 in
+  >        let a = count 2 in
+  >        let c = count "s" in
+  >        Int.add (Int.mul 100 (bump_g ())) (Int.add (Int.mul 10 a) c) >.
+  > let main =
+  >   print_int (bump_g ()); print_string " ";
+  >   print_int (two ()); print_string " ";
+  >   print_int (two ()); print_endline ""
+  > EOF
+  $ for runtime in c stag; do
+  >   stag compile -runtime-codegen -runtime $runtime static_buf_instances.stag -o static_buf_instances_$runtime
+  >   ./static_buf_instances_$runtime
+  > done
+  1 221 342
+  1 221 342
+
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
 is unloaded as any other: each of the 30 outer pieces of code is compiled

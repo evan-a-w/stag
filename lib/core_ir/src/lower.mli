@@ -125,11 +125,11 @@ module Jit : sig
 
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
       [run_owner], given the block [stag_code_erase_run] returns for code of
-      [num_refs] references. The static buffers its run object's items call for
-      are [static_bufs]'s, which holds those of the code [unit_] was compiled
-      from, by call site: empty the first time, the same again when the code is
-      compiled again after its module is unloaded, so they live on with the
-      program. If it fails, [t] is not usable anymore. *)
+      [num_refs] references. The static buffers its run object's call sites
+      ([Compiled.Static_buf_site.Run]) have are [static_bufs]'s, which holds
+      those of the code [unit_] was compiled from: empty the first time, the
+      same again when the code is compiled again after its module is unloaded,
+      so they live on with the program. If it fails, [t] is not usable anymore. *)
   val add
     :  t
     -> Compiled.Expr_unit.t

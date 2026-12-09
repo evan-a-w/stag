@@ -441,17 +441,18 @@ module Moded = struct
   include Comparator.Make (T)
 
   (* Whether a generic variable of the type is in the bounds of a row or
-     presence variable the key has not reached: one outside the type, whose
-     bounds the key does not have. A [Link] is no variable anymore. *)
+     presence variable the key has not reached, once its links are followed: one
+     outside the type, whose bounds the key does not have. *)
   let bounded_from_outside (ctx : Ctx.t) (moded : Moded_ctx.t) =
-    let outside (var : _ Type.Var.t) table =
-      match var.state with
-      | Unbound _ | Generic -> not (Hashtbl.mem table var.id)
-      | Link _ -> false
-    in
     Queue.exists moded.bounded_by ~f:(function
-      | Row_var var -> outside var ctx.row_vars
-      | Presence_var var -> outside var ctx.pres_vars)
+      | Row_var var ->
+        (match Type.canonical_row (RVar var) with
+         | RVar var -> not (Hashtbl.mem ctx.row_vars var.id)
+         | REmpty | RExtend _ -> false)
+      | Presence_var var ->
+        (match Type.canonical_presence (PVar var) with
+         | PVar var -> not (Hashtbl.mem ctx.pres_vars var.id)
+         | Present | Absent -> false))
   ;;
 
   let of_ty ?fix t =
