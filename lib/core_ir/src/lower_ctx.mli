@@ -77,6 +77,16 @@ module Intrinsic_apply_key : sig
   include Hashable.S_plain with type t := t
 end
 
+(** An immutable scanned static, by content. *)
+module Scanned_constant : sig
+  type t =
+    { scalar_words : Static_data.Word.t array
+    ; ptr_words : Static_data.Ptr_word.t array
+    }
+
+  include Comparable.S_plain with type t := t
+end
+
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
@@ -86,6 +96,7 @@ module Prog_ctx : sig
     ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
+    ; mutable constant_memo : Static_id.t Scanned_constant.Map.t
     ; mutable globals : Global.t Global_id.Map.t
     ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
@@ -140,6 +151,14 @@ module Prog_ctx : sig
   val intern_cstr : t -> string -> Static_id.t
 
   val add_static_scanned
+    :  t
+    -> scalar_words:Static_data.Word.t array
+    -> ptr_words:Static_data.Ptr_word.t array
+    -> Static_id.t
+
+  (** As [add_static_scanned], of a block nothing writes to or compares by
+      address: one per content, as [intern_bytes]. *)
+  val intern_constant
     :  t
     -> scalar_words:Static_data.Word.t array
     -> ptr_words:Static_data.Ptr_word.t array

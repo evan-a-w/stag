@@ -1368,37 +1368,37 @@ with it.
      one of the interpreter's globals (`Interpreter.is_global`, for code
      embedding a value computed at compile time) stays the interpreter's
      question; its info is the ident's.
-   - *Statics of run code* (native). Exception names are not per run: an
-     exception is declared only in a module (a quote is an expression), so
-     run code only first reaches exceptions of the program, interned by
-     canonical name (`Prog_ctx.intern_exn`) and shared with every later
-     run; bounded by the program, they stay in program objects. Statics are
-     per piece of code (string and constant blocks, quote templates and
-     the `Decl_ref`/`Annot`/`Type_expr` blocks code values' ASTs point at),
-     so they are owned by the run whose lowering makes them
-     (`Eval_lower`'s owner, as for functions and globals) and emitted in its
-     run object:
-     - A run object registers its static data as an owned range
-       (`stag_register_owned_statics(owner, begin, end)`, unregistered by
-       its fini). Both collectors, visiting a word that is not in the heap,
-       look it up in the owned ranges (sorted, after a check against their
-       overall bounds) and visit the range's owner handle. Statics point
-       only at statics of their own object or of program objects (checked
-       by `iter_names` when the objects are built), so a value pointing at
-       one keeps its whole object, as a closure's owner word does.
-     - A code value's AST points at template statics, untraced. Its handle
-       block holds the owners of every object its AST points into: the
-       quote's own (found by its template's address in the owned ranges)
-       and those of the code values spliced into it (read from their
-       handles), as pointer words the collector traces; so an AST's
-       statics live as long as the handle, through the heap (no roots, so
-       no cycles through roots).
-     - The session's tables by static address (`decl_refs`, `annots`,
-       `type_vals`, read by `Ast_decode`) drop a run's entries when its
-       object is unloaded; nothing can then reach them.
-     What then stays per distinct piece of code is only its entries in the
-     run-site, capture-type, viewpoint and sealed-type tables (indices
-     baked into code).
+   - *Statics of run code* (native; done). Measured first
+     (`STAG_JIT_DEBUG` reports what each compilation adds to the program):
+     run code adds no exception names per run (an exception is declared
+     only in a module, so run code only reaches the program's, interned
+     by canonical name in `Prog_ctx.intern_exn`), and nearly all of its
+     statics are interned by content already (string literals, C strings,
+     decl refs, boxed syntax nodes). Owning statics by run objects would
+     break that sharing, and needs owned static ranges in both collectors
+     and owner words on code handles (an AST, shared by refcount across
+     handles, points at the statics of every template it was built from),
+     for nothing: interned statics are bounded by the program's distinct
+     content. What did grow per compilation was not interned: a quote
+     template's bytes held its binders' stamps, fresh in each run copy, and
+     its static pointer block and the sealed-expression placeholder were
+     made anew. Templates now number their binders
+     within the template (`Static_lift.Template.stamp`, used for capture
+     stamps too: building code renames what it splices in and the binders
+     it captures, and serialising code for the JIT renumbers them anyway),
+     and those blocks are interned by content
+     (`Prog_ctx.intern_constant`, for immutable blocks no table keys by
+     address). Tested in `lib/llvm/test/runtime_codegen_free.t`: 31
+     distinct pieces of code that raise and build and run code with
+     literals and annotations add 4 statics and 1 exception name in all,
+     on both runtimes. Remaining gap: a quote in run code that captures a
+     local adds a capture descriptor per compilation, as it names that
+     compilation's capture-type ids (`Prog_ctx.capture_tys`, appended per
+     lowering: the types hold the run copy's own mode variables, so equal
+     types aren't equal entries). Code values built by the run keep the ids,
+     so the entries can only go with the last code value naming them;
+     interning capture types (closing their mode variables over their fixed
+     points first) would bound both. The same test pins the gap.
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context

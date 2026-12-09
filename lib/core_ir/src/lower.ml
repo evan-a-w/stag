@@ -3058,11 +3058,16 @@ let lower_expr
                       ~dst_s:src_s
                       ~dst_p:src_p
                   in
-                  ident.stamp, ty, layout, src_s, src_p)
+                  ident, ty, layout, src_s, src_p)
               |> Or_error.all)
         in
         if_live (fun () ->
-          let%map tmpl_sid, tmpl_len, static_ptrs_opt =
+          let%map { Static_lift.Template.bytes = tmpl_sid
+                  ; length = tmpl_len
+                  ; static_ptrs = static_ptrs_opt
+                  ; stamp
+                  }
+            =
             Static_lift.emit_quote_template
               static_lift
               ~for_quote:true
@@ -3127,10 +3132,10 @@ let lower_expr
             | caps ->
               let n = List.length caps in
               let desc =
-                List.concat_map caps ~f:(fun (stamp, ty, layout, _, _) ->
+                List.concat_map caps ~f:(fun (ident, ty, layout, _, _) ->
                   let type_id = Queue.length ctx.prog.capture_tys in
                   Queue.enqueue ctx.prog.capture_tys ty;
-                  [ stamp
+                  [ stamp ident
                   ; type_id
                   ; Layout.scalar_bytes layout
                   ; Layout.ptr_words layout

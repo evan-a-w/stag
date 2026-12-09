@@ -11,13 +11,26 @@ val emit_sealed_expr : t -> Syntax.Sealed_expr.t -> Static_id.t
 val emit_type_val : t -> Syntax.Type_expr.t -> Static_id.t
 val emit_static_annot : t -> Syntax.Annot.t -> Static_id.t
 
+(** A quote's template: its bytes, and the block of the statics it points at.
+    Its binders are numbered from 1 in the order they appear ([stamp]), so equal
+    code has one template whatever stamps its binders have: building code from
+    it renames what it splices in and the binders it captures. *)
+module Template : sig
+  type t =
+    { bytes : Static_id.t
+    ; length : int
+    ; static_ptrs : Static_id.t option
+    ; stamp : Typed.Ident.t -> int (** Of a binder of the template. *)
+    }
+end
+
 val emit_quote_template
   :  t
   -> for_quote:bool
   -> ?viewpoint:Module_path.t
   -> ?splice_tys:Type.ty array
   -> Typed.Expr.t
-  -> (Static_id.t * int * Static_id.t option) Or_error.t
+  -> Template.t Or_error.t
 
 val emit_erase_layout_desc : t -> (Static_id.t * int * Static_id.t) Or_error.t
 

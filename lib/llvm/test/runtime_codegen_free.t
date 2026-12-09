@@ -136,3 +136,75 @@ code (where [direct] and [indirect] tail-call from):
   $ stag compile -O 0 -runtime-codegen tail.stag -o tail_o0
   $ ./tail_o0
   86 87
+
+What run code adds to the program (the objects that stay loaded) is
+interned: string literals and exception names by content and name, quote
+templates by content (their binders numbered within the template), and the
+syntax blocks code points at by content. So distinct pieces of code that
+raise, build code with literals and annotations, and run it, add nothing
+after the first:
+
+  $ cat > statics.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > exception Boom of string
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let c =
+  >       Stag.Code.run
+  >         .< let q = .< let t : string = "inner" in String.length t >. in
+  >            match raise (Boom "outer") with
+  >            | exception Boom m -> let _ = Int.add (String.length m) .~(build i) in q
+  >            | _ -> q >.
+  >     in
+  >     let _ = Stag.Code.run c in
+  >     churn_from (Int.add i 1) (Int.sub n 1)
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen statics.stag -o statics
+  $ STAG_JIT_DEBUG=1 ./statics 2> statics.log
+  0
+  $ stag compile -runtime-codegen -runtime stag statics.stag -o statics_stag_rt
+  $ STAG_JIT_DEBUG=1 ./statics_stag_rt 2> statics_stag_rt.log
+  0
+  $ for log in statics.log statics_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics and 0 exception names' $log
+  >   awk '/gained/ { s += $5; e += $8 } END { print s, e }' $log
+  > done
+  31
+  29
+  4 1
+  31
+  29
+  4 1
+
+A gap (docs/plans.md): a quote in run code that captures a local adds its
+capture descriptor, naming that compilation's capture types, to the program
+on each compilation:
+
+  $ cat > captures.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let c = Stag.Code.run .< fun (x @ portable) -> let _ = .~(build i) in .< Int.add x 1 >. >. in
+  >     let _ = Stag.Code.run (c 5) in
+  >     churn_from (Int.add i 1) (Int.sub n 1)
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen captures.stag -o captures
+  $ STAG_JIT_DEBUG=1 ./captures 2> captures.log
+  0
+  $ grep -c 'compiling' captures.log
+  60
+  $ awk '/gained/ { s += $5 } END { print s }' captures.log
+  31

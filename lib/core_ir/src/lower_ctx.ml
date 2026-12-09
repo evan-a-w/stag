@@ -94,6 +94,16 @@ module Intrinsic_apply_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Scanned_constant = struct
+  type t =
+    { scalar_words : Static_data.Word.t array
+    ; ptr_words : Static_data.Ptr_word.t array
+    }
+  [@@deriving sexp_of, compare]
+
+  include functor Comparable.Make_plain
+end
+
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
@@ -103,6 +113,7 @@ module Prog_ctx = struct
     ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
+    ; mutable constant_memo : Static_id.t Scanned_constant.Map.t
     ; mutable globals : Global.t Global_id.Map.t
     ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
@@ -165,6 +176,7 @@ module Prog_ctx = struct
     ; undefined_statics = Static_id.Hash_set.create ()
     ; bytes_memo = String.Table.create ()
     ; cstr_memo = String.Table.create ()
+    ; constant_memo = Scanned_constant.Map.empty
     ; globals = Global_id.Map.empty
     ; next_global_id = 0
     ; eval_global_map = Compiled.Global_id.Table.create ()
@@ -368,6 +380,16 @@ module Prog_ctx = struct
 
   let add_static_scanned t ~scalar_words ~ptr_words =
     add_static t (Static_data.Kind.Scanned { scalar_words; ptr_words })
+  ;;
+
+  let intern_constant t ~scalar_words ~ptr_words =
+    let key = { Scanned_constant.scalar_words; ptr_words } in
+    match Map.find t.constant_memo key with
+    | Some sid -> sid
+    | None ->
+      let sid = add_static_scanned t ~scalar_words ~ptr_words in
+      t.constant_memo <- Map.set t.constant_memo ~key ~data:sid;
+      sid
   ;;
 
   let add_global_with_init

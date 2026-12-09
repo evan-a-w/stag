@@ -278,7 +278,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
     sid
 
 and emit_sealed_expr t (_ : Syntax.Sealed_expr.t) : Static_id.t =
-  Prog_ctx.add_static_scanned
+  Prog_ctx.intern_constant
     t.prog
     ~scalar_words:[| Static_data.Word.Int64 0L |]
     ~ptr_words:[||]
@@ -293,7 +293,7 @@ and emit_boxed_node t ~ty (node : Node.t) : Static_id.t =
     Array.create ~len:(Layout.ptr_words layout) Static_data.Ptr_word.Null
   in
   emit_node_into t ~ty ~layout ~scalars ~scalar_off:0 ~ptrs ~ptr_off:0 node;
-  Prog_ctx.add_static_scanned
+  Prog_ctx.intern_constant
     t.prog
     ~scalar_words:(scalar_words_of_bytes scalars)
     ~ptr_words:ptrs
@@ -524,13 +524,22 @@ let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
   sid
 ;;
 
+module Template = struct
+  type t =
+    { bytes : Static_id.t
+    ; length : int
+    ; static_ptrs : Static_id.t option
+    ; stamp : Typed.Ident.t -> int
+    }
+end
+
 let emit_quote_template
   t
   ~for_quote
   ?viewpoint
   ?splice_tys
   (expr : Typed.Expr.t)
-  : (Static_id.t * int * Static_id.t option) Or_error.t
+  : Template.t Or_error.t
   =
   let w = Bin_writer.create () in
   let static_ptrs = Queue.create () in
@@ -541,9 +550,14 @@ let emit_quote_template
       Queue.enqueue static_ptrs sid;
       idx)
   in
+  let stamps = Typed.Ident.Table.create () in
+  let stamp ident =
+    Hashtbl.find_or_add stamps ident ~default:(fun () ->
+      Hashtbl.length stamps + 1)
+  in
   let emit_ident (ident : Typed.Ident.t) =
     let%map info = Typed.Ident.info ident in
-    Bin_writer.write_u64 w (Int64.of_int ident.stamp);
+    Bin_writer.write_u64 w (Int64.of_int (stamp ident));
     Bin_writer.write_string w (Typed.Ident.to_string ident);
     Bin_writer.write_i32 w info.level
   in
@@ -991,9 +1005,13 @@ let emit_quote_template
         Queue.to_array static_ptrs
         |> Array.map ~f:(fun sid -> Static_data.Ptr_word.Static_addr sid)
       in
-      Some (Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words))
+      Some (Prog_ctx.intern_constant t.prog ~scalar_words:[||] ~ptr_words))
   in
-  tmpl_sid, String.length bytes, static_ptrs_sid_opt
+  { Template.bytes = tmpl_sid
+  ; length = String.length bytes
+  ; static_ptrs = static_ptrs_sid_opt
+  ; stamp
+  }
 ;;
 
 let expected_prelude_constructors =
@@ -1487,7 +1505,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
       let desc_sid = Prog_ctx.intern_bytes t.prog bytes in
       let annot_none_sid = emit_static_annot t Syntax.Annot.none in
       let lsp_sid =
-        Prog_ctx.add_static_scanned
+        Prog_ctx.intern_constant
           t.prog
           ~scalar_words:[||]
           ~ptr_words:[| Static_data.Ptr_word.Static_addr annot_none_sid |]

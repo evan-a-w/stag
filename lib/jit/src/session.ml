@@ -277,6 +277,17 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
          + Map.length m.run_object.program.globals
          + Map.length m.run_object.program.statics)
         (Hashtbl.length t.entries + 1);
+    if debug
+    then (
+      let statics, exn_names =
+        match m.program_object with
+        | None -> 0, 0
+        | Some o -> Set.length o.statics, Array.length o.exn_names
+      in
+      eprintf
+        "stag_jit: the program gained %d statics and %d exception names\n%!"
+        statics
+        exn_names);
     (match load m with
      | Ok run_object ->
        if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;

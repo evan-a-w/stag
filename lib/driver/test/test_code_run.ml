@@ -2081,10 +2081,10 @@ let main =
 let%expect_test "code built by run code keeps its binders, however deep" =
   (* Each level's code refers to polymorphic locals of the runs that built it,
      which refer to others (in Runtime_eval, [twice] referring to the capture
-     [pair] was once looked up in the global persistent table, gone once the
-     run that added it was freed); and a closure a run returns keeps code that
-     uses them. All run after the runs that made them ended and many others
-     were freed. *)
+     [pair] was once looked up in the global persistent table, gone once the run
+     that added it was freed); and a closure a run returns keeps code that uses
+     them. All run after the runs that made them ended and many others were
+     freed. *)
   both
     {|
 let churn (n : int) =

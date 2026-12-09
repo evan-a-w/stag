@@ -1899,7 +1899,12 @@ let lower_persistent_global
                   ; made = Typed.Expr.Made.none
                   }
                 in
-                let%bind tmpl_sid, tmpl_len, static_ptrs_opt =
+                let%bind { Static_lift.Template.bytes = tmpl_sid
+                         ; length = tmpl_len
+                         ; static_ptrs = static_ptrs_opt
+                         ; stamp = _
+                         }
+                  =
                   Static_lift.emit_quote_template
                     static_lift
                     ~for_quote:false
