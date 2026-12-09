@@ -1347,6 +1347,59 @@ with it.
      objects are unloaded, under both runtimes, and the number of loaded
      run objects staying bounded; dropping either the closure word or the
      frame slot makes it fail (a crash, or a wrong result).
+   - *Binder infos in the typed tree* (replacing the side tables above).
+     A binder's info (its type, level and binding mode) is a field of its
+     `Typed.Ident.t`: a private record whose mutable `info` is ignored by
+     compare, hash and sexp, set by whoever makes the binder (the checker
+     in `Program_env.bind`, and its mode in `set_mode`; `Code_instantiate`
+     for the fresh binders of a copy, at the copy's level;
+     `Ast_decode`; `Runtime_eval.add_embedded`) and read with
+     `Typed.Ident.info : t -> Ident_info.t Or_error.t`. A tree refers to a
+     binder by the binder's own ident value, so whatever holds a tree holds
+     the infos of its binders, for exactly as long: what the side tables
+     approximated (`Program_env.ident_info`, `Lower.ident_info` with
+     `holding_infos`, `Compiled.Expr.Quote.held_infos`,
+     `Runtime_objects.Code.infos`, `Quote_eval`'s map, Treewalk's
+     `Scope.infos`, `Code_instantiate.Ctx.find_ident_info`/`add_ident_info`,
+     `Interpreter.add_ident_info` and the run check's routing of infos) is
+     gone, and with it the class of "missing ident_info" bugs: a binder can
+     be reached only through something that holds it. Only an ident made
+     apart from its binder (by name and stamp) has no info, which none of
+     the checker's trees, copies or decoded trees have. Whether a binder is
+     one of the interpreter's globals (`Interpreter.is_global`, for code
+     embedding a value computed at compile time) stays the interpreter's
+     question; its info is the ident's.
+   - *Statics of run code* (native). Exception names are not per run: an
+     exception is declared only in a module (a quote is an expression), so
+     run code only first reaches exceptions of the program, interned by
+     canonical name (`Prog_ctx.intern_exn`) and shared with every later
+     run; bounded by the program, they stay in program objects. Statics are
+     per piece of code (string and constant blocks, quote templates and
+     the `Decl_ref`/`Annot`/`Type_expr` blocks code values' ASTs point at),
+     so they are owned by the run whose lowering makes them
+     (`Eval_lower`'s owner, as for functions and globals) and emitted in its
+     run object:
+     - A run object registers its static data as an owned range
+       (`stag_register_owned_statics(owner, begin, end)`, unregistered by
+       its fini). Both collectors, visiting a word that is not in the heap,
+       look it up in the owned ranges (sorted, after a check against their
+       overall bounds) and visit the range's owner handle. Statics point
+       only at statics of their own object or of program objects (checked
+       by `iter_names` when the objects are built), so a value pointing at
+       one keeps its whole object, as a closure's owner word does.
+     - A code value's AST points at template statics, untraced. Its handle
+       block holds the owners of every object its AST points into: the
+       quote's own (found by its template's address in the owned ranges)
+       and those of the code values spliced into it (read from their
+       handles), as pointer words the collector traces; so an AST's
+       statics live as long as the handle, through the heap (no roots, so
+       no cycles through roots).
+     - The session's tables by static address (`decl_refs`, `annots`,
+       `type_vals`, read by `Ast_decode`) drop a run's entries when its
+       object is unloaded; nothing can then reach them.
+     What then stays per distinct piece of code is only its entries in the
+     run-site, capture-type, viewpoint and sealed-type tables (indices
+     baked into code).
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
