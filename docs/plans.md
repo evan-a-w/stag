@@ -1213,6 +1213,12 @@ with it.
    a splice only through monomorphic recursion or a later annotation is
    rejected even where every order would agree; the fix is an annotation or
    a `forget` around the splice, as the error says.
+   Gap: whether a toplevel at the splice would bind a late entry is asked of
+   the module's scope without forcing it (`Module_scope.peek`, as the seal
+   runs inside unification): a name an include not yet expanded may
+   generate counts as bound (an error), and once the include is expanded,
+   as what it generates. To make that timing-independent, decide the names
+   includes before the splice may generate when the splice settles.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

@@ -736,8 +736,9 @@ module Expr = struct
              let%bindl_fun e = same e in
              M.return (Desc.Settled_splice (Settled_splice.of_settled e))
            | `Unsettled code ->
-             let%bindl_fun code = f { Child.same with depth = -1 } code in
-             M.return (Desc.Settled_splice (Settled_splice.create ~code)))
+             (* Kept, as settling it writes the splice into this cell. *)
+             let%bindl_fun (_ : t) = f { Child.same with depth = -1 } code in
+             M.return (Desc.Settled_splice settled))
         | Splice { code; subs } ->
           let%bindl_fun code = f { Child.same with depth = -1 } code in
           let%bindl_fun (subs : t Subs.t) =

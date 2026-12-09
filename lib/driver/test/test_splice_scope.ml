@@ -700,7 +700,8 @@ let main = print_int b
       val main : unit
     end
     --- output ---
-    11File "a.stag", line 6, characters 10-30:
+    11
+    File "a.stag", line 6, characters 10-30:
     6 |   let _ = (c : <int>{n : int}) in
                   ^^^^^^^^^^^^^^^^^^^^
     Error: The code's free variable n reaches the code spliced at a.stag:5:13-16, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
@@ -814,7 +815,8 @@ let main = print_int .~x
       val main : unit
     end
     --- output ---
-    6File "a.stag", line 7, characters 12-32:
+    6
+    File "a.stag", line 7, characters 12-32:
     7 |     let _ = (c : <int>{n : int}) in
                     ^^^^^^^^^^^^^^^^^^^^
     Error: The code's free variable n reaches the code spliced at a.stag:5:30-33, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
