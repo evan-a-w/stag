@@ -1241,6 +1241,23 @@ with it.
      function whose closure is gone, each used after hundreds of other runs
      are freed; it fails if either the closure word or the frame slot is
      dropped), and the growth tests.
+   - Open (native, `-runtime-codegen`): the JIT caches a module per distinct
+     code (`Session.entries`), so running the same code again adds nothing,
+     but each new piece of code is `dlopen`ed for good. Freeing a module
+     needs a design decision first: `Core_ir.Lower.Jit.add` emits into the
+     module every function and global first reached by it, including
+     toplevels' specialisations (no owner), which later modules link to
+     through `RTLD_GLOBAL`, so a module can't be `dlclose`d alone. Either
+     (a) emit each compilation as two objects, the program's new functions
+     and globals (kept) and the run's own (freeable, linked against the
+     first), or (b) copy program functions into each module with local
+     linkage (still needing (a) for globals and exceptions, which must be
+     one). Then: an owner handle allocated by the host runtime per module,
+     held in a pointer word after the payload of the module's closures and
+     partial applications and a frame slot of its functions (as
+     Runtime_eval), its sweep queued by the heap's handle finaliser and acted
+     on by the JIT at its next compilation (drop the cache entry,
+     `Lower.free_run_owner`, `dlclose`).
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
