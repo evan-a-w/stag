@@ -113,9 +113,9 @@ let check_files ?(limits = limits) files =
 (* Toplevels get stamps in program order, from 0, so the test prelude's come
    first. The real prelude's are named within it. *)
 let is_prelude t (ident : Typed.Toplevel_ident.t) =
-  ident.stamp < List.length t.prelude
+  Typed.Toplevel_ident.stamp ident < List.length t.prelude
   ||
-  match ident.name.module_.root with
+  match (Typed.Toplevel_ident.name ident).module_.root with
   | Prelude -> true
   | Program -> false
 ;;
@@ -137,7 +137,7 @@ let print_bodies ?only t =
     if Option.for_all only ~f:(fun only ->
          List.mem
            (List.map only ~f:Canonical_form.canonical_name)
-           ident.name
+           (Typed.Toplevel_ident.name ident)
            ~equal:Canonical_name.equal)
     then print_s [%sexp (ident : Typed.Toplevel_ident.t), (body : Typed.Expr.t)])
 ;;
@@ -148,7 +148,8 @@ let print_values t =
     | Ok value ->
       print_s
         [%sexp
-          (Toplevel ident.name : Value_name.t), (value : Interpreter.Value.t)]
+          (Toplevel (Typed.Toplevel_ident.name ident) : Value_name.t)
+          , (value : Interpreter.Value.t)]
     | Error _ -> ())
 ;;
 

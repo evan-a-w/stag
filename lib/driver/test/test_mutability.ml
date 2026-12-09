@@ -735,7 +735,9 @@ let run_values source =
      | Ok () -> ()
      | Error error -> print_s [%sexp (error : Error.t)]);
     List.iter (members t) ~f:(fun { ident; _ } ->
-      if String.is_suffix ident.name.name ~suffix:"_value"
+      if String.is_suffix
+           (Typed.Toplevel_ident.name ident).name
+           ~suffix:"_value"
       then (
         match
           Interpreter.find_toplevel (Driver.interpreter (driver t)) ~ident
@@ -743,7 +745,7 @@ let run_values source =
         | Ok value ->
           print_s
             [%sexp
-              (Toplevel ident.name : Value_name.t)
+              (Toplevel (Typed.Toplevel_ident.name ident) : Value_name.t)
               , (value : Interpreter.Value.t)]
         | Error _ -> ())))
 ;;

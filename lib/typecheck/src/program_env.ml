@@ -474,7 +474,9 @@ let toplevel t name =
       [%message "Program_env.toplevel: not found" (name : Canonical_name.t)]
 ;;
 
-let toplevel_of_ident t (ident : Typed.Toplevel_ident.t) = toplevel t ident.name
+let toplevel_of_ident t (ident : Typed.Toplevel_ident.t) =
+  toplevel t (Typed.Toplevel_ident.name ident)
+;;
 
 let add_info t ident ~ty ~level =
   Typed.Ident.set_info ident ~owner:(owner t) { ty; level; mode = None };

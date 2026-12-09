@@ -372,9 +372,11 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
       (match binder with
        | Local ident -> Label.Value ident.name, Some (Target.Local ident)
        | Toplevel ident ->
-         Label.Value (Toplevel ident.name), Some (Value ident.name))
+         ( Label.Value (Toplevel (Typed.Toplevel_ident.name ident))
+         , Some (Value (Typed.Toplevel_ident.name ident)) ))
     | By_symbol ident ->
-      Label.Value (Toplevel ident.name), Some (Value ident.name)
+      ( Label.Value (Toplevel (Typed.Toplevel_ident.name ident))
+      , Some (Value (Typed.Toplevel_ident.name ident)) )
     | Free name -> Label.Value (Local name), None
     | Prim prim -> Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None
     | Intrinsic intrinsic ->
@@ -883,7 +885,7 @@ let create
         | Pattern_var -> ()));
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun { ident; kind; scheme; body; partials = _ } ->
-      let canonical = ident.name in
+      let canonical = Typed.Toplevel_ident.name ident in
       if at_splice t body.loc
       then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
       if not (has_apply canonical.module_)
@@ -898,7 +900,7 @@ let create
                 add_binder
                   t
                   name
-                  ~label:(Toplevel ident.name)
+                  ~label:(Toplevel (Typed.Toplevel_ident.name ident))
                   ~ty:scheme
                   ~ident:None;
                 local_binders

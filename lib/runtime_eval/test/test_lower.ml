@@ -84,7 +84,9 @@ let check_and_lower source =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
+          (Canonical_name.equal
+             (Typed.Toplevel_ident.name top.ident)
+             (Canonical_name.toplevel name))
           top.ident))
   in
   state.lower, find_top, checked
@@ -2116,7 +2118,9 @@ let test_apps =
   let add2_top =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find scc.members ~f:(fun top ->
-        Canonical_name.equal top.ident.name (Canonical_name.toplevel "add2")))
+        Canonical_name.equal
+          (Typed.Toplevel_ident.name top.ident)
+          (Canonical_name.toplevel "add2")))
   in
   let params =
     match add2_top.kind with

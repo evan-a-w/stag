@@ -601,7 +601,7 @@ let emit_quote_template
       emit_ident ident
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
-      emit_ref ~views Value ident.name;
+      emit_ref ~views Value (Typed.Toplevel_ident.name ident);
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
@@ -717,7 +717,7 @@ let emit_quote_template
           emit_ident ident
         | Local (Toplevel ident) ->
           Bin_writer.write_u8 w 0;
-          emit_ref Value ident.name;
+          emit_ref Value (Typed.Toplevel_ident.name ident);
           Ok ()
         | Outside_quote ->
           Bin_writer.write_u8 w 2;

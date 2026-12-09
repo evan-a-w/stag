@@ -159,7 +159,9 @@ type s = {x : bool}
     let%bind.Option t = typecheck (types ^ source) in
     let%bind.Option () = Driver.eval (driver t) |> Result.ok in
     List.find_map (members t) ~f:(fun { ident; _ } ->
-      if Canonical_name.equal ident.name (Canonical_name.toplevel "v")
+      if Canonical_name.equal
+           (Typed.Toplevel_ident.name ident)
+           (Canonical_name.toplevel "v")
       then
         Interpreter.find_toplevel (Driver.interpreter (driver t)) ~ident
         |> Result.ok

@@ -109,11 +109,11 @@ end
 (** A toplevel's binder: an [Ident.t] whose name is canonical. Stamps are shared
     with [Ident]s, and [to_ident] keeps them. *)
 module Toplevel_ident : sig
-  type t = private
-    { name : Canonical_name.t
-    ; stamp : int
-    ; ident : Ident.t (** Shared by its copies, so they carry its info. *)
-    }
+  (** An ident of a toplevel's name. *)
+  type t = private Ident.t
+
+  val name : t -> Canonical_name.t
+  val stamp : t -> int
 
   (** As [Ident.sexp_of_t] of [to_ident]. *)
   val sexp_of_t : t -> Sexp.t
@@ -140,7 +140,6 @@ module Toplevel_ident : sig
     -> Canonical_name.t
     -> t
 
-  (** [ident]. *)
   val to_ident : t -> Ident.t
 
   (** Of an ident of a toplevel's name. *)

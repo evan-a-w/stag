@@ -333,7 +333,9 @@ let y = x
   let ident name =
     List.find_map_exn (members t) ~f:(fun { ident; _ } ->
       Option.some_if
-        (Canonical_name.equal ident.name (Canonical_name.toplevel name))
+        (Canonical_name.equal
+           (Typed.Toplevel_ident.name ident)
+           (Canonical_name.toplevel name))
         ident)
   in
   let y = ident "y" in
@@ -458,7 +460,7 @@ let build_cyclic =
   let quote_local_let name =
     let tl =
       List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-        String.equal tl.ident.name.name name)
+        String.equal (Typed.Toplevel_ident.name tl.ident).name name)
     in
     match tl.body.desc with
     | Let ({ ident; in_; _ } as let_) ->
@@ -564,7 +566,7 @@ let run_places =
       in
       let tl =
         List.find_exn all_toplevels ~f:(fun (tl : Typed.Toplevel.t) ->
-          String.equal tl.ident.name.name "run_places")
+          String.equal (Typed.Toplevel_ident.name tl.ident).name "run_places")
       in
       let wrapped = wrap_places tl.body in
       let v =
@@ -608,7 +610,7 @@ let c = make_code { `a = 1 }
   let c_tl =
     List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
     |> List.find_exn ~f:(fun (tl : Typed.Toplevel.t) ->
-      String.equal tl.ident.name.name "c")
+      String.equal (Typed.Toplevel_ident.name tl.ident).name "c")
   in
   let record_id_of_code (value : Treewalk.Value.t) =
     match value with

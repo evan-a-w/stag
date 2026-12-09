@@ -226,7 +226,7 @@ module Expr = struct
 
       let of_typed : Typed.Provider.t -> t = function
         | Local (Local ident) -> Local ident
-        | Local (Toplevel ident) -> Toplevel ident.name
+        | Local (Toplevel ident) -> Toplevel (Typed.Toplevel_ident.name ident)
         | Outside_quote -> Outside_quote
         | Sealed -> Sealed
       ;;
@@ -234,7 +234,8 @@ module Expr = struct
       let matches_binder t (binder : Typed.Binder.t) =
         match t, binder with
         | Local a, Local b -> Typed.Ident.equal a b
-        | Toplevel a, Toplevel b -> Canonical_name.equal a b.name
+        | Toplevel a, Toplevel b ->
+          Canonical_name.equal a (Typed.Toplevel_ident.name b)
         | (Local _ | Toplevel _ | Outside_quote | Sealed), _ -> false
       ;;
     end

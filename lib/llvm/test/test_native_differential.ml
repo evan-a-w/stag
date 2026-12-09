@@ -1334,7 +1334,7 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let lower = Runtime_eval.lower rt in
       let all_toplevels = Driver.eval_order rt_driver in
       let is_persisted (ident : Typed.Toplevel_ident.t) =
-        match ident.name with
+        match Typed.Toplevel_ident.name ident with
         | { module_ = { root = Program; segments = [] }; name } ->
           String.is_prefix name ~prefix:"p_"
         | _ -> false

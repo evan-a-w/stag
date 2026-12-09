@@ -81,7 +81,7 @@ let values driver signature =
   let idents =
     List.concat_map checked.program.sccs ~f:(fun scc -> scc.members)
     |> List.map ~f:(fun (member : Typed.Toplevel.t) ->
-      member.ident.name, member.ident)
+      Typed.Toplevel_ident.name member.ident, member.ident)
     |> Canonical_name.Map.of_alist_reduce ~f:(fun a _ -> a)
   in
   let rec walk modules (items : Signature.Item.t list) =

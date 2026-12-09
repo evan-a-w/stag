@@ -19,7 +19,7 @@ let run ?(runtime = limits) ~show source =
              List.find_map scc.members ~f:(fun { ident; _ } ->
                Option.some_if
                  (Canonical_name.equal
-                    ident.name
+                    (Typed.Toplevel_ident.name ident)
                     (Canonical_name.toplevel name))
                  ident))
          in

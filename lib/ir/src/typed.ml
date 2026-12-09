@@ -187,39 +187,41 @@ module Ident = struct
 end
 
 module Toplevel_ident = struct
-  type t =
-    { name : Canonical_name.t
-    ; stamp : int
-    ; ident : Ident.t [@compare.ignore]
-    }
-  [@@deriving compare]
+  (* An ident of a toplevel's name, as [of_ident] and [create] make them. *)
+  type t = Ident.t
 
-  let hash_fold_t state t = Int.hash_fold_t state t.stamp
-  let hash t = Int.hash t.stamp
-  let to_ident t = t.ident
-  let sexp_of_t t = Ident.sexp_of_t t.ident
-
-  (* Its ident, which every copy of it shares and keeps alive. *)
-  let mark_prelude_toplevel t = Ident.mark_prelude_toplevel t.ident
+  let compare = Ident.compare
+  let hash_fold_t = Ident.hash_fold_t
+  let hash = Ident.hash
+  let to_ident t = t
+  let sexp_of_t = Ident.sexp_of_t
+  let mark_prelude_toplevel = Ident.mark_prelude_toplevel
 
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
+  let name (t : t) =
+    match t.name with
+    | Toplevel name -> name
+    | Local _ ->
+      raise_s [%message "Typed.Toplevel_ident: a local's ident" (t : Ident.t)]
+  ;;
+
+  let stamp (t : t) = t.stamp
+
   let of_ident (ident : Ident.t) =
     match ident.name with
-    | Toplevel name -> Some { name; stamp = ident.stamp; ident }
+    | Toplevel _ -> Some ident
     | Local _ -> None
   ;;
 
-  let create ?owner ?info ~name ~stamp () =
-    { name; stamp; ident = Ident.create_toplevel ?owner ?info ~name ~stamp () }
-  ;;
+  let create = Ident.create_toplevel
 
   let fresh ?owner ?info stamps name =
     create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
   ;;
 
-  let to_string t = Canonical_name.to_string t.name
+  let to_string t = Canonical_name.to_string (name t)
 end
 
 module Binder = struct

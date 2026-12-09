@@ -99,7 +99,9 @@ let check_program source =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
+          (Canonical_name.equal
+             (Typed.Toplevel_ident.name top.ident)
+             (Canonical_name.toplevel name))
           top.ident))
   in
   let eval_top name =

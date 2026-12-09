@@ -749,7 +749,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
         List.concat_map scc.members ~f:(fun (member : Typed.Toplevel.t) ->
           match member.body.desc with
           | Match { cases; _ }
-            when match member.ident.name with
+            when match Typed.Toplevel_ident.name member.ident with
                  | { module_ = { root = Program; segments = Name "Probe" :: _ }
                    ; _
                    } -> true
@@ -900,7 +900,7 @@ let eval_values ?(file = "gen.stag") source =
           List.find_map scc.members ~f:(fun (member : Typed.Toplevel.t) ->
             Option.some_if
               (Canonical_name.equal
-                 member.ident.name
+                 (Typed.Toplevel_ident.name member.ident)
                  (Canonical_form.canonical_name name))
               member.ident))
       in

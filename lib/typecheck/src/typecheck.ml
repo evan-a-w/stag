@@ -317,7 +317,11 @@ and seen_toplevel_type
       ~at
       ~name:(Toplevel_binding.shown_name toplevel)
       ~loc
-      (toplevel_resolution ?static scope ~name:toplevel.ident.name entry)
+      (toplevel_resolution
+         ?static
+         scope
+         ~name:(Typed.Toplevel_ident.name toplevel.ident)
+         entry)
   in
   ( Type_env.open_type_for_viewpoint
       t
@@ -369,7 +373,10 @@ and seen_toplevel_entry
     error
       ~loc
       (Compile_time_use_of_param
-         { toplevel = toplevel.ident.name; param; direct = true })
+         { toplevel = Typed.Toplevel_ident.name toplevel.ident
+         ; param
+         ; direct = true
+         })
   | None ->
     let%bind.Result (entry : Env.Entry.t) =
       toplevel_entry t scope toplevel ~loc
@@ -497,7 +504,7 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
       t
       scope
       ~at
-      { name = ident.name; views }
+      { name = Typed.Toplevel_ident.name ident; views }
       ~loc
   | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
     (match
@@ -547,7 +554,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
   Imports.record_use scope.program.imports (Toplevel toplevel.ident);
   Deferred_seals.use
     scope.program.deferred_seals
-    (Seal_check.enclosing toplevel.ident.name);
+    (Seal_check.enclosing (Typed.Toplevel_ident.name toplevel.ident));
   let at_scope_level (entry : Env.Entry.t) =
     { entry with level = Int.min entry.level scope.level }
   in
@@ -567,7 +574,7 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_param
-            { toplevel = toplevel.ident.name
+            { toplevel = Typed.Toplevel_ident.name toplevel.ident
             ; param
             ; direct = Option.is_some (Module_scope.param_of toplevel.module_)
             })
@@ -575,7 +582,9 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
        error
          ~loc
          (Compile_time_use_of_mutable
-            { toplevel = toplevel.ident.name; mutable_ = global })
+            { toplevel = Typed.Toplevel_ident.name toplevel.ident
+            ; mutable_ = global
+            })
      | (Some _ | None), _ -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
@@ -620,7 +629,8 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
         | Some _ | None ->
           error
             ~loc
-            (Compile_time_use_of_toplevel_being_checked toplevel.ident.name))
+            (Compile_time_use_of_toplevel_being_checked
+               (Typed.Toplevel_ident.name toplevel.ident)))
      | Some _ | None ->
        (* [toplevel] is in the component being checked, so this is a recursive
           reference. A function captures nothing (toplevels are referred to by
@@ -2342,7 +2352,7 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
         | Toplevel ident, Ref (_, views) ->
           sealed_immutable
             scope
-            ~path:(Resolved { name = ident.name; views })
+            ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
             ~loc
       in
       if sealed_immutable
@@ -3211,7 +3221,9 @@ and ensure_body_toplevels t (scope : Scope.t) =
       if Module_scope.in_instance toplevel.module_
       then (
         let body_name =
-          Module_scope.body_relative toplevel.module_ toplevel.ident.name
+          Module_scope.body_relative
+            toplevel.module_
+            (Typed.Toplevel_ident.name toplevel.ident)
         in
         match Program_env.find_toplevel scope.program body_name with
         | Some ({ state = Unchecked; _ } as body_toplevel) ->
@@ -4360,7 +4372,7 @@ and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
     not
       (sealed_immutable
          scope
-         ~path:(Resolved { name = ident.name; views })
+         ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
          ~loc:Loc.none)
 
 (* Whether a seal [scope] sees the toplevel [path] names through declares it
@@ -5609,7 +5621,10 @@ let match_value
                   ~at
                   ~name:(Toplevel_binding.shown_name toplevel)
                   ~loc
-                  (toplevel_resolution scope ~name:toplevel.ident.name entry)
+                  (toplevel_resolution
+                     scope
+                     ~name:(Typed.Toplevel_ident.name toplevel.ident)
+                     entry)
               in
               let ty =
                 Type_env.open_type_for_viewpoint

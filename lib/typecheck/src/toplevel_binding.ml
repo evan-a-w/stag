@@ -155,5 +155,5 @@ let shown_name t =
   Canonical_name.to_string
     (Canonical_name.create
        (Module_path.as_written (Module_scope.path t.module_))
-       t.ident.name.name)
+       (Typed.Toplevel_ident.name t.ident).name)
 ;;

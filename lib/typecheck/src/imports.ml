@@ -193,7 +193,9 @@ and report_used t attribution ~report ~add_scc =
     (match attribution with
      | Toplevel ident ->
        List.iter
-         (seals t (lazy (Seal_check.enclosing ident.name)))
+         (seals
+            t
+            (lazy (Seal_check.enclosing (Typed.Toplevel_ident.name ident))))
          ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
      | Decl name ->
        List.iter

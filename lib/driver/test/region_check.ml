@@ -54,7 +54,9 @@ module Owner_key = struct
   include Hashable.Make_plain (T)
 
   let of_owner ({ toplevel; lets } : Allocation.Owner.t) =
-    { toplevel = toplevel.name; lets = List.map lets ~f:(fun let_ -> let_.id) }
+    { toplevel = Typed.Toplevel_ident.name toplevel
+    ; lets = List.map lets ~f:(fun let_ -> let_.id)
+    }
   ;;
 end
 
@@ -583,7 +585,7 @@ let toplevel_owner (top : Typed.Toplevel.t) =
    are made). Without [ty], of its least instance, as the entry is. *)
 let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Toplevel_ident.t) =
   let (top : Typed.Toplevel.t) =
-    match Hashtbl.find t.toplevels ident.name with
+    match Hashtbl.find t.toplevels (Typed.Toplevel_ident.name ident) with
     | Some top -> top
     | None -> unsupported "toplevel %s" (Typed.Toplevel_ident.to_string ident)
   in
@@ -1430,7 +1432,10 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
         then Hashtbl.set t.sides ~key ~data:(sides @ [ side ])));
     List.iter program.sccs ~f:(fun scc ->
       List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
-        Hashtbl.set t.toplevels ~key:top.ident.name ~data:top));
+        Hashtbl.set
+          t.toplevels
+          ~key:(Typed.Toplevel_ident.name top.ident)
+          ~data:top));
     (match Hashtbl.find t.toplevels (Canonical_name.toplevel entry) with
      | None -> Outcome.Unsupported ("no toplevel " ^ entry)
      | Some top ->

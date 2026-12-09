@@ -62,7 +62,8 @@ module Recording = struct
 
   let add_scc t (scc : Typed.Scc.t) ~allocations =
     let members =
-      List.map scc.members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name)
+      List.map scc.members ~f:(fun (m : Typed.Toplevel.t) ->
+        Typed.Toplevel_ident.name m.ident)
     in
     Queue.enqueue t.events (Scc { members; allocations });
     Treewalk.add_scc t.inner scc ~allocations
@@ -516,7 +517,8 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   let scc_records = Recording.sccs state in
   let program_idents =
     List.concat_map checked.program.sccs ~f:(fun scc ->
-      List.map scc.members ~f:(fun member -> member.ident.name))
+      List.map scc.members ~f:(fun member ->
+        Typed.Toplevel_ident.name member.ident))
     |> Canonical_name.Set.of_list
   in
   (* The interpreter is given the components of the prelude's units it uses
