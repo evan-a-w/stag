@@ -364,7 +364,7 @@ let table_round_trips table =
         let ty =
           Type_table.Materialiser.ty materialiser index ~rank:Int.max_value
         in
-        ignore (ok_exn (Type_table.Builder.ty builder ty) : int)
+        ignore (Type_table.Builder.ty builder ty : int)
       | Row_empty | Row_extend _ | Row_var _ | Present | Absent | Presence_var _
         -> ());
   Type_table.equal
@@ -377,7 +377,7 @@ let table_round_trips table =
 let same_up_to_renaming a b =
   let table ty =
     let builder = Type_table.Builder.create () in
-    ignore (ok_exn (Type_table.Builder.ty builder ty) : int);
+    ignore (Type_table.Builder.ty builder ty : int);
     Type_table.Builder.finish builder ~fix:(fun _ -> Int.Map.empty)
   in
   Type_table.equal (table a) (table b)

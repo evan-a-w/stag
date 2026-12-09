@@ -588,7 +588,7 @@ module Writer = struct
       List.fold_result l ~init:() ~f:(fun () x -> f x)
     in
     let rec pat (p : Typed.Pattern.t) : unit Or_error.t =
-      let%bind entry = node_entry p.ty in
+      let entry = node_entry p.ty in
       let pat_tag tag =
         pat_tag tag;
         ty_ref entry
@@ -692,7 +692,7 @@ module Writer = struct
         Out.string w label;
         expr ~depth e)
     and expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
-      let%bind entry = node_entry e.ty in
+      let entry = node_entry e.ty in
       let tag tag =
         expr_tag tag;
         ty_ref entry
@@ -918,11 +918,10 @@ module Writer = struct
             ; box = { scalar_bytes; ptr_words }
             }
           ->
-           let%bind info = Typed.Ident.info i in
+           let%map info = Typed.Ident.info i in
            Out.string w (Typed.Ident.to_string i);
            Out.i32 w info.level;
-           let%map entry = Type_table.Builder.ty builder ty in
-           ty_ref entry;
+           ty_ref (Type_table.Builder.ty builder ty);
            Ty_wire.write_const w binding;
            Out.u32 w scalar_bytes;
            Out.u32 w ptr_words)
@@ -930,7 +929,7 @@ module Writer = struct
     let%map () =
       match viewpoint with
       | Some vp ->
-        let%bind entry = node_entry root.ty in
+        let entry = node_entry root.ty in
         expr_tag Viewpoint;
         ty_ref entry;
         Out.u32 w (statics.viewpoint vp);

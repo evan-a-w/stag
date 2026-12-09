@@ -69,9 +69,9 @@ type t [@@deriving equal, sexp_of]
 
 val entries : t -> Entry.t array
 
-(** An error unless each of [entries] makes a type, row or presence (as its kind
-    is): its references in range and of the kind it needs, a cycle only through
-    a record or variant. Of such a table, [Materialiser] never fails. *)
+(** An error unless each of [entries]' references is in range and to an entry of
+    the kind it needs: a table [Materialiser] makes any entry of, cycles
+    included. *)
 val of_entries : Entry.t array -> t Or_error.t
 
 (** Whether entry [index] is a type's. *)
@@ -83,16 +83,17 @@ module Builder : sig
 
   val create : unit -> t
 
-  (** The index of [ty]'s entry. An error for a type with a cycle through no
-      record or variant, which unification never makes. *)
-  val ty : t -> Type.ty -> int Or_error.t
+  (** The index of [ty]'s entry. A cycle (through a link or a record) refers
+      back to the index of the entry it reaches again. *)
+  val ty : t -> Type.ty -> int
 
   (** The table of what was added, each mode variable [fix] gives a point
       written as that point. *)
   val finish : t -> fix:(Mode.Var.t list -> Mode.Const.t Int.Map.t) -> table
 end
 
-(** Builds a table's types, with fresh variables. *)
+(** Builds a table's types, with fresh variables. An entry reached again while
+    it is made is a fresh variable, linked to the entry once made. *)
 module Materialiser : sig
   type table := t
   type t

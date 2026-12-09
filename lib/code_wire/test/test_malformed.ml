@@ -238,7 +238,7 @@ let%expect_test "malformed type tables are rejected when read" =
   List.iter
     [ "reference out of the table", [ tuple [ 1 ] ]
     ; "a row where a type is", [ tuple [ 1 ]; row_empty ]
-    ; "a cycle through no record", [ tuple [ 0 ] ]
+    ; "a cycle through a tuple (valid)", [ tuple [ 0 ] ]
     ]
     ~f:(fun (what, entries) ->
       print_s
@@ -257,16 +257,17 @@ let%expect_test "malformed type tables are rejected when read" =
     {|
     ("reference out of the table"
      (ocaml
-      (Error (Code_wire.Reader ("Type_table: no such entry" (index 1)) (pos 29)))))
+      (Error
+       (Code_wire.Reader ("Type_table: no such entry" (index 0) (child 1))
+        (pos 29)))))
     ("a row where a type is"
      (ocaml
       (Error
-       (Code_wire.Reader ("Type_table: an entry of another kind" (index 1) type)
+       (Code_wire.Reader
+        ("Type_table: an entry of another kind" (index 0) (child 1) (kind Row)
+         (expected Ty))
         (pos 30)))))
-    ("a cycle through no record"
-     (ocaml
-      (Error
-       (Code_wire.Reader ("Type_table: a cyclic entry" (index 0)) (pos 29)))))
+    ("a cycle through a tuple (valid)" (ocaml (Ok ())))
     ("a node typed by a row"
      (ocaml
       (Error (Code_wire.Reader "a type of an entry that is no type" (pos 34)))))
