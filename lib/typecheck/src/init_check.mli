@@ -5,7 +5,7 @@ open! Import
 val run_toplevels
   :  Typed.Expr.t
   -> depth:int
-  -> f:(Typed.Ident.t -> Syntax.Decl_name.View.t list -> unit)
+  -> f:(Typed.Toplevel_ident.t -> Syntax.Decl_name.View.t list -> unit)
   -> unit
 
 (** Where computing a local value, [body], may use the value itself, which is

@@ -1,0 +1,161 @@
+open! Import
+
+let registered = ref []
+
+let name modules short =
+  let name = Canonical_name.prelude modules short in
+  registered := name :: !registered;
+  name
+;;
+
+let cons = name [] "Cons"
+let division_by_zero = name [] "Division_by_zero"
+let nil = name [] "Nil"
+let none = name [] "None"
+let some = name [] "Some"
+let box = name [] "box"
+let list = name [] "list"
+let offset = name [] "offset"
+let option = name [] "option"
+
+module Box = struct
+  let make = name [ "Box" ] "make"
+end
+
+module Ptr = struct
+  let make = name [ "Ptr" ] "make"
+end
+
+module Stag = struct
+  let append = name [ "Stag" ] "append"
+
+  module Constructor_ref = struct
+    let t = name [ "Stag"; "Constructor_ref" ] "t"
+  end
+
+  module Expr = struct
+    let t = name [ "Stag"; "Expr" ] "t"
+  end
+
+  module Field_ref = struct
+    let t = name [ "Stag"; "Field_ref" ] "t"
+  end
+
+  module Lit = struct
+    let t = name [ "Stag"; "Lit" ] "t"
+  end
+
+  module Module_ref = struct
+    let t = name [ "Stag"; "Module_ref" ] "t"
+  end
+
+  module Mode_expr = struct
+    let t = name [ "Stag"; "Mode_expr" ] "t"
+
+    module Atom = struct
+      let t = name [ "Stag"; "Mode_expr"; "Atom" ] "t"
+    end
+
+    module Axis = struct
+      let t = name [ "Stag"; "Mode_expr"; "Axis" ] "t"
+    end
+
+    module Constraint = struct
+      let t = name [ "Stag"; "Mode_expr"; "Constraint" ] "t"
+    end
+
+    module Layout_var = struct
+      let t = name [ "Stag"; "Mode_expr"; "Layout_var" ] "t"
+    end
+
+    module Term = struct
+      let t = name [ "Stag"; "Mode_expr"; "Term" ] "t"
+    end
+
+    module Var_name = struct
+      let t = name [ "Stag"; "Mode_expr"; "Var_name" ] "t"
+    end
+  end
+
+  module Offset_step = struct
+    let t = name [ "Stag"; "Offset_step" ] "t"
+  end
+
+  module Path = struct
+    let t = name [ "Stag"; "Path" ] "t"
+  end
+
+  module Pattern = struct
+    let t = name [ "Stag"; "Pattern" ] "t"
+
+    module Rest = struct
+      let t = name [ "Stag"; "Pattern"; "Rest" ] "t"
+    end
+  end
+
+  module Sealed_expr = struct
+    let t = name [ "Stag"; "Sealed_expr" ] "t"
+  end
+
+  module Toplevel = struct
+    let t = name [ "Stag"; "Toplevel" ] "t"
+  end
+
+  module Type = struct
+    let t = name [ "Stag"; "Type" ] "t"
+
+    module Decl = struct
+      let t = name [ "Stag"; "Type"; "Decl" ] "t"
+    end
+
+    module Kind = struct
+      let alias = name [ "Stag"; "Type"; "Kind" ] "Alias"
+      let record = name [ "Stag"; "Type"; "Kind" ] "Record"
+      let variant = name [ "Stag"; "Type"; "Kind" ] "Variant"
+    end
+  end
+
+  module Type_decl = struct
+    module Kind = struct
+      let t = name [ "Stag"; "Type_decl"; "Kind" ] "t"
+    end
+
+    module Param = struct
+      let t = name [ "Stag"; "Type_decl"; "Param" ] "t"
+    end
+  end
+
+  module Type_expr = struct
+    let t = name [ "Stag"; "Type_expr" ] "t"
+
+    module Arg = struct
+      let t = name [ "Stag"; "Type_expr"; "Arg" ] "t"
+    end
+
+    module Row = struct
+      let t = name [ "Stag"; "Type_expr"; "Row" ] "t"
+    end
+  end
+
+  module Type_ref = struct
+    let t = name [ "Stag"; "Type_ref" ] "t"
+
+    module Path = struct
+      let prelude = name [ "Stag"; "Type_ref"; "Path" ] "Prelude"
+      let program = name [ "Stag"; "Type_ref"; "Path" ] "Program"
+      let t = name [ "Stag"; "Type_ref"; "Path" ] "t"
+    end
+  end
+
+  module Value_ref = struct
+    let t = name [ "Stag"; "Value_ref" ] "t"
+  end
+end
+
+module Unsafe = struct
+  module Raw_ptr = struct
+    let t = name [ "Unsafe"; "Raw_ptr" ] "t"
+  end
+end
+
+let all = List.rev !registered

@@ -183,9 +183,9 @@ let c2 (u : unit) = let x @ local = stack_ (Box.make 1) in a2 x 3 [@nontail]
 let forcing ?in_ kind placement (allocation : Typed.Allocation.t) =
   if Typed.Allocation.Kind.equal allocation.kind kind
      && Option.for_all in_ ~f:(fun in_ ->
-       Value_name.equal
+       Canonical_name.equal
          allocation.owner.toplevel.name
-         (Toplevel (Canonical_name.toplevel in_)))
+         (Canonical_name.toplevel in_))
   then { allocation with placement; follows = None }
   else allocation
 ;;

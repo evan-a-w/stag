@@ -99,19 +99,18 @@ let check_program source =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Value_name.equal
-             top.ident.name
-             (Toplevel (Canonical_name.toplevel name)))
+          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
           top.ident))
   in
   let eval_top name =
     let ident = find_top name in
     Treewalk.eval_toplevel state.inner ~ident |> Or_error.ok_exn;
-    Treewalk.find state.inner ~ident |> Or_error.ok_exn
+    Treewalk.find state.inner ~ident:(Typed.Toplevel_ident.to_ident ident)
+    |> Or_error.ok_exn
   in
   let top_ty name =
     let ident = find_top name in
-    (ok_exn (Typed.Ident.info ident)).ty
+    (ok_exn (Typed.Ident.info (Typed.Toplevel_ident.to_ident ident))).ty
   in
   Lower.runtime_types state.lower, eval_top, top_ty, checked
 ;;
@@ -135,12 +134,8 @@ let layout_exn rt ty =
 
 let shape_layout_exn shape = Layout.of_shape shape |> Or_error.ok_exn
 let prelude_con name args = Type.TCon (name, args)
-
-let option_ty a =
-  prelude_con (Canonical_name.prelude [] "option") [ Type.ATy a ]
-;;
-
-let list_ty a = prelude_con (Canonical_name.prelude [] "list") [ Type.ATy a ]
+let option_ty a = prelude_con Prelude_name.option [ Type.ATy a ]
+let list_ty a = prelude_con Prelude_name.list [ Type.ATy a ]
 let ptr_ty a = Type.TCon (Runtime_types.ptr_name, [ Type.ATy a ])
 let box_ty a = Type.TCon (Type.box_name, [ Type.ATy a ])
 
@@ -1137,11 +1132,14 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       Runtime_state.alloc_handle
         state
         Runtime_objects.Decl_ref_val.handle_kind
-        { Decl_ref.kind = Type
-        ; name =
-            Syntax.Decl_name.of_canonical
-              (Canonical_name.create (Module_path.of_names Program [ "M" ]) "t")
-        }
+        (Decl
+           { kind = Type
+           ; name =
+               Syntax.Decl_name.of_canonical
+                 (Canonical_name.create
+                    (Module_path.of_names Program [ "M" ])
+                    "t")
+           })
     in
     let h_intr =
       Runtime_state.alloc_handle
@@ -2671,9 +2669,7 @@ type node = { tag : int; next : option[ptr[node]] }
     in
     let type_expr = Located.create ~loc:Loc.none type_expr.txt in
     let stag_type_ty =
-      prelude_con
-        (Canonical_name.prelude [ "Stag"; "Type" ] "t")
-        [ Type.ATy Type.int ]
+      prelude_con Prelude_name.Stag.Type.t [ Type.ATy Type.int ]
     in
     let v_type =
       make_value state rt stag_type_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
@@ -2696,31 +2692,33 @@ type node = { tag : int; next : option[ptr[node]] }
       make_value
         state
         rt
-        (prelude_con (Canonical_name.prelude [ "Stag"; "Type_ref" ] "t") [])
+        (prelude_con Prelude_name.Stag.Type_ref.t [])
         ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let h =
             Runtime_state.alloc_handle
               state
               Runtime_objects.Decl_ref_val.handle_kind
-              { Decl_ref.kind = Type
-              ; name =
-                  Syntax.Decl_name.of_canonical
-                    (Canonical_name.create
-                       (Module_path.of_names Program [ "Foo" ])
-                       "bar")
-              }
+              (Decl
+                 { kind = Type
+                 ; name =
+                     Syntax.Decl_name.of_canonical
+                       (Canonical_name.create
+                          (Module_path.of_names Program [ "Foo" ])
+                          "bar")
+                 })
           in
           Memory.store_addr dst_p h)
     in
     let tv_ref =
       Treewalk.Value.Ref
-        { kind = Type
-        ; name =
-            Syntax.Decl_name.of_canonical
-              (Canonical_name.create
-                 (Module_path.of_names Program [ "Foo" ])
-                 "bar")
-        }
+        (Decl
+           { kind = Type
+           ; name =
+               Syntax.Decl_name.of_canonical
+                 (Canonical_name.create
+                    (Module_path.of_names Program [ "Foo" ])
+                    "bar")
+           })
     in
     let ref_parity =
       Sexp.equal (Value.sexp_of_t v_ref) (Treewalk.Value.sexp_of_t tv_ref)
@@ -3164,7 +3162,7 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
             (Treewalk.Syntax_value.type_ref_path p))
     in
     let decl_type : Typed.Record_type.t =
-      { name = Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "t"
+      { name = Prelude_name.Stag.Type.Decl.t
       ; fields =
           [| Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "params"
            ; Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "kind"
@@ -3287,9 +3285,7 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
         ok)
     in
     let write_expr_ok =
-      let expr_ty =
-        prelude_con (Canonical_name.prelude [ "Stag"; "Expr" ] "t") []
-      in
+      let expr_ty = prelude_con Prelude_name.Stag.Expr.t [] in
       let expr_layout = layout_exn rt expr_ty in
       let e =
         Parser.expr ~file:"t" "(1, \"ok\")" |> Result.ok |> Option.value_exn

@@ -108,8 +108,6 @@ module Ident = struct
     end)
 
   let prelude_toplevels = Prelude_toplevels.create 1024
-
-  (* Each copy, as that equal to it may be freed first. *)
   let mark_prelude_toplevel t = Prelude_toplevels.add prelude_toplevels t
 
   (* The prelude's toplevels are unique by name within a check, and their stamps
@@ -149,10 +147,6 @@ module Ident = struct
 
   let fresh ?owner ?info stamps name =
     create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
-  ;;
-
-  let fresh_toplevel ?owner ?info stamps name =
-    create_toplevel ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
   ;;
 
   let refresh ?owner ?info stamps t =
@@ -218,19 +212,54 @@ module Ident = struct
     <- (engine, observes)
        :: List.Assoc.remove t.observes_modes engine ~equal:phys_equal
   ;;
+end
 
-  let canonical_exn t =
-    match t.name with
-    | Toplevel name -> name
-    | Local _ -> raise_s [%message "Typed.Ident.canonical_exn: a local" (t : t)]
+module Toplevel_ident = struct
+  type t =
+    { name : Canonical_name.t
+    ; stamp : int
+    ; ident : Ident.t [@compare.ignore]
+    }
+  [@@deriving compare]
+
+  let hash_fold_t state t = Int.hash_fold_t state t.stamp
+  let hash t = Int.hash t.stamp
+  let to_ident t = t.ident
+  let sexp_of_t t = Ident.sexp_of_t t.ident
+
+  (* Its ident, which every copy of it shares and keeps alive. *)
+  let mark_prelude_toplevel t = Ident.mark_prelude_toplevel t.ident
+
+  include functor Comparable.Make_plain
+  include functor Hashable.Make_plain
+
+  let of_ident (ident : Ident.t) =
+    match ident.name with
+    | Toplevel name -> Some { name; stamp = ident.stamp; ident }
+    | Local _ -> None
   ;;
+
+  let create ?owner ?info ~name ~stamp () =
+    { name; stamp; ident = Ident.create_toplevel ?owner ?info ~name ~stamp () }
+  ;;
+
+  let fresh ?owner ?info stamps name =
+    create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let to_string t = Canonical_name.to_string t.name
 end
 
 module Binder = struct
   type t =
     | Local of Ident.t
-    | Toplevel of Ident.t
+    | Toplevel of Toplevel_ident.t
   [@@deriving sexp_of, equal]
+
+  let ident = function
+    | Local ident -> ident
+    | Toplevel ident -> Toplevel_ident.to_ident ident
+  ;;
 end
 
 module Static_resolution = struct
@@ -246,17 +275,19 @@ module Provider = struct
   type t =
     | Local of Binder.t
     | Outside_quote
+    | Sealed
   [@@deriving sexp_of, equal]
 
   let binder = function
     | Local binder -> Some binder
-    | Outside_quote -> None
+    | Outside_quote | Sealed -> None
   ;;
 
   let map_binder t ~f =
     match t with
     | Local binder -> Local (f binder)
     | Outside_quote -> Outside_quote
+    | Sealed -> Sealed
   ;;
 end
 
@@ -264,7 +295,7 @@ module Var_ref = struct
   type t =
     | Bound of Binder.t
     | Persistent of Binder.t
-    | By_symbol of Ident.t
+    | By_symbol of Toplevel_ident.t
     | Free of string
     | Prim of Prim.t
     | Intrinsic of Intrinsic.t
@@ -458,14 +489,14 @@ module Allocation = struct
         | Type_arg of int
         | Field of string
         | Code
-      [@@deriving sexp_of, compare, equal]
+      [@@deriving sexp_of, compare, equal, hash]
     end
 
     type t =
       { steps : Step.t list
       ; side : [ `Arg | `Res ]
       }
-    [@@deriving sexp_of, compare, equal]
+    [@@deriving sexp_of, compare, equal, hash]
 
     let to_string { steps; side } =
       let step : Step.t -> string = function
@@ -497,13 +528,13 @@ module Allocation = struct
     end
 
     type t =
-      { toplevel : Ident.t
+      { toplevel : Toplevel_ident.t
       ; lets : Let.t list
       }
     [@@deriving sexp_of]
 
     let equal a b =
-      Ident.equal a.toplevel b.toplevel
+      Toplevel_ident.equal a.toplevel b.toplevel
       && List.equal
            (fun (a : Let.t) (b : Let.t) -> Id.equal a.id b.id)
            a.lets
@@ -513,7 +544,7 @@ module Allocation = struct
     let to_string { toplevel; lets } =
       String.concat
         ~sep:"."
-        (Ident.to_string toplevel
+        (Toplevel_ident.to_string toplevel
          :: List.map lets ~f:(fun (l : Let.t) -> l.name))
     ;;
   end
@@ -544,6 +575,36 @@ module Expr = struct
       | Explicit of (string * 'e) list
       | Implicit of Provider.t String.Map.t
     [@@deriving sexp_of]
+  end
+
+  module Settled_splice = struct
+    type 'e state =
+      | Unsettled of 'e
+      | Settled of 'e
+    [@@deriving sexp_of]
+
+    type 'e t = { mutable state : 'e state } [@@deriving sexp_of]
+
+    let create ~code = { state = Unsettled code }
+    let of_settled e = { state = Settled e }
+
+    let settle t e =
+      match t.state with
+      | Unsettled _ -> t.state <- Settled e
+      | Settled _ -> raise_s [%message "Settled_splice.settle: already settled"]
+    ;;
+
+    let get t =
+      match t.state with
+      | Unsettled code -> `Unsettled code
+      | Settled e -> `Settled e
+    ;;
+
+    let settled_exn t =
+      match t.state with
+      | Settled e -> e
+      | Unsettled _ -> raise_s [%message "Settled_splice: not settled"]
+    ;;
   end
 
   module Desc = struct
@@ -581,6 +642,7 @@ module Expr = struct
           { code : 'e
           ; subs : 'e Subs.t
           }
+      | Settled_splice of 'e Settled_splice.t
       | Toplevel_splice of
           { code : 'e
           ; expansion : 'e
@@ -667,7 +729,16 @@ module Expr = struct
     ; made : Made.t
     }
 
-  let rec sexp_of_t' t = Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
+  let rec sexp_of_t' t =
+    match t.desc with
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled e -> sexp_of_t' e
+       | `Unsettled code ->
+         Sexp.List [ Atom "Unsettled_splice"; sexp_of_t' code ])
+    | _ -> Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
+  ;;
+
   let sexp_of_t t = Hum.scoped (fun () -> sexp_of_t' t)
 
   module Child = struct
@@ -753,6 +824,9 @@ module Expr = struct
         | Marked (marker, e) ->
           let%bindl_fun e = same e in
           M.return (Desc.Marked (marker, e))
+        | Settled_splice settled ->
+          let%bindl_fun e = same (Settled_splice.settled_exn settled) in
+          M.return (Desc.Settled_splice (Settled_splice.of_settled e))
         | Splice { code; subs } ->
           let%bindl_fun code = f { Child.same with depth = -1 } code in
           let%bindl_fun (subs : t Subs.t) =
@@ -856,11 +930,17 @@ module Expr = struct
   let map_children = Traverse_identity.map_children
 
   let iter_children t ~(f @ local) =
-    ignore
-      (map_children t ~f:(fun child e ->
-         f child e;
-         e)
-       : t)
+    match t.desc with
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled e -> f Child.same e
+       | `Unsettled code -> f { Child.same with depth = -1 } code)
+    | _ ->
+      ignore
+        (map_children t ~f:(fun child e ->
+           f child e;
+           e)
+         : t)
   ;;
 
   let fold_children t ~init ~(f @ local) =
@@ -874,6 +954,10 @@ module Expr = struct
     | Annotated (inner, _)
     | Marked (_, inner)
     | In_viewpoint { expr = inner; _ } -> unwrap inner
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled inner -> unwrap inner
+       | `Unsettled _ -> t)
     | _ -> t
   ;;
 
@@ -909,7 +993,7 @@ module Expr = struct
       Map.iter providers ~f:(fun provider ->
         match provider with
         | Local binder -> f (Binder binder)
-        | Outside_quote -> ())
+        | Outside_quote | Sealed -> ())
       [@nontail]
     | _ -> ()
   ;;
@@ -947,7 +1031,7 @@ module Toplevel = struct
   end
 
   type t =
-    { ident : Ident.t
+    { ident : Toplevel_ident.t
     ; kind : Kind.t
     ; scheme : Hum.Ty.t
     ; body : Expr.t
@@ -988,7 +1072,7 @@ end
 module Program = struct
   module Item = struct
     type t =
-      | Toplevel of Ident.t
+      | Toplevel of Toplevel_ident.t
       | Module of string * t list
     [@@deriving sexp_of]
 

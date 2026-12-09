@@ -753,9 +753,7 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
       Prim.find (Syntax.Path.of_list_exn [ "String"; "concat" ])
       |> Option.value_exn
     in
-    let list_str_ty =
-      Type.TCon (Canonical_name.prelude [] "list", [ ATy Type.string ])
-    in
+    let list_str_ty = Type.TCon (Prelude_name.list, [ ATy Type.string ]) in
     let list_layout =
       Runtime_types.layout rt list_str_ty |> Result.ok |> Option.value_exn
     in
@@ -1336,9 +1334,7 @@ let caller (u : unit) =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Value_name.equal
-             top.ident.name
-             (Toplevel (Canonical_name.toplevel name)))
+          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
           top.ident))
   in
   let _ =
@@ -1355,12 +1351,18 @@ let caller (u : unit) =
   in
   let counter_globals =
     Lower.globals cap.lower
-    |> List.filter ~f:(fun g -> String.equal g.name "counter")
+    |> List.filter ~f:(fun g ->
+      Typed.Ident.equal
+        g.ident
+        (Typed.Toplevel_ident.to_ident (find_top "counter")))
     |> List.length
   in
   let mono_val_globals =
     Lower.globals cap.lower
-    |> List.filter ~f:(fun g -> String.equal g.name "mono_val")
+    |> List.filter ~f:(fun g ->
+      Typed.Ident.equal
+        g.ident
+        (Typed.Toplevel_ident.to_ident (find_top "mono_val")))
     |> List.length
   in
   (* Also test Poly_fn called from inside a generic local function with

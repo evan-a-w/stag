@@ -84,9 +84,7 @@ let check_and_lower source =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Value_name.equal
-             top.ident.name
-             (Toplevel (Canonical_name.toplevel name)))
+          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
           top.ident))
   in
   state.lower, find_top, checked
@@ -2118,9 +2116,7 @@ let test_apps =
   let add2_top =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find scc.members ~f:(fun top ->
-        Value_name.equal
-          top.ident.name
-          (Toplevel (Canonical_name.toplevel "add2"))))
+        Canonical_name.equal top.ident.name (Canonical_name.toplevel "add2")))
   in
   let params =
     match add2_top.kind with
@@ -2297,7 +2293,10 @@ let%expect_test "Mono_type.Key handles equi-recursive cycles canonically" =
   [%expect
     {|
     ("cyclic keys"
-     (k1 (Mu (Record ((next (Con ptr ((Ty (Var 0))))) (v (Con int ()))))))
+     (k1
+      (Mu
+       (Record
+        (((Field next) (Con ptr ((Ty (Var 0))))) ((Field v) (Con int ()))))))
      (equal true) (same_hash true))
     |}]
 ;;
@@ -2905,7 +2904,7 @@ let calls_good (x : int) : int = good x
   let calls_good_top =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find scc.members ~f:(fun top ->
-        Typed.Ident.equal top.ident calls_good_ident))
+        Typed.Toplevel_ident.equal top.ident calls_good_ident))
   in
   let bogus_ident =
     Typed.Ident.create ~name:"unbound_bogus" ~stamp:999_999 ()

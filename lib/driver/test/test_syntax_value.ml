@@ -142,6 +142,9 @@ let%expect_test "the prelude's signature" =
         type t
         val name : t -> string
       end
+      module Module_ref : sig
+        type t
+      end
       module Sealed_expr : sig
         type t
       end
@@ -235,7 +238,7 @@ let%expect_test "the prelude's signature" =
         val let_ : string -> list[string] -> t -> t -> t
       end
       module Toplevel : sig
-        type t = Let of string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * string | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
+        type t = Let of string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * Path.t[Module_ref.t] | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
         val let_ : string -> list[string] -> Expr.t -> t
       end
       module Program : sig
@@ -747,12 +750,10 @@ let%expect_test "constructors are made as the typechecker resolves them" =
           match member.body.desc with
           | Match { cases; _ }
             when match member.ident.name with
-                 | Toplevel
-                     { module_ =
-                         { root = Program; segments = Name "Probe" :: _ }
-                     ; _
-                     } -> true
-                 | Toplevel _ | Local _ -> false ->
+                 | { module_ = { root = Program; segments = Name "Probe" :: _ }
+                   ; _
+                   } -> true
+                 | _ -> false ->
             List.map cases ~f:(fun ((pattern : Typed.Pattern.t), _) ->
               match pattern.desc with
               | Construct (ref, _) -> ref.name, ref
@@ -898,12 +899,14 @@ let eval_values ?(file = "gen.stag") source =
         List.find_map_exn (Driver.checked driver).program.sccs ~f:(fun scc ->
           List.find_map scc.members ~f:(fun (member : Typed.Toplevel.t) ->
             Option.some_if
-              (Value_name.equal
+              (Canonical_name.equal
                  member.ident.name
-                 (Toplevel (Canonical_name.of_string name)))
+                 (Canonical_form.canonical_name name))
               member.ident))
       in
-      Treewalk.find (Treewalk.of_interpreter (Driver.interpreter driver)) ~ident
+      Treewalk.find
+        (Treewalk.of_interpreter (Driver.interpreter driver))
+        ~ident:(Typed.Toplevel_ident.to_ident ident)
       |> ok_exn
 ;;
 
@@ -1101,7 +1104,7 @@ let other = Mine.Some 1
   let rec replace_none (value : Treewalk.Value.t) : Treewalk.Value.t =
     match value with
     | Construct ({ name; _ }, [])
-      when Canonical_name.equal name (Canonical_name.prelude [] "None") -> other
+      when Canonical_name.equal name Prelude_name.none -> other
     | Construct (ref, args) -> Construct (ref, List.map args ~f:replace_none)
     | value -> value
   in
@@ -1185,7 +1188,7 @@ let%expect_test "malformed values made otherwise" =
   print_expr
     (edit
        (expr "let f x (y : int) = x in f")
-       ~name:(Canonical_name.prelude [] "Cons")
+       ~name:Prelude_name.cons
        ~f:(fun ref args ->
          match payload args ~default:Unit with
          | Tuple [ name; rest ] ->
@@ -1195,10 +1198,7 @@ let%expect_test "malformed values made otherwise" =
     {| Malformed syntax: expected a list cell's pair, got (("x", {`mode = None; `ty = None}), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil))), within Stag.Expr.Let argument 1 |}];
   (* A list ending in something else. *)
   print_expr
-    (edit
-       (expr "(a, b, c)")
-       ~name:(Canonical_name.prelude [] "Nil")
-       ~f:(fun _ _ -> Unit));
+    (edit (expr "(a, b, c)") ~name:Prelude_name.nil ~f:(fun _ _ -> Unit));
   [%expect
     {| Malformed syntax: expected list, got (), within Stag.Expr.Tuple |}]
 ;;
@@ -1721,7 +1721,7 @@ let decls =
     let rec elements (value : Treewalk.Value.t) =
       match value with
       | Construct ({ name; _ }, [ Box cell ])
-        when Canonical_name.equal name (Canonical_name.prelude [] "Cons") ->
+        when Canonical_name.equal name Prelude_name.cons ->
         (match cell with
          | Tuple [ x; rest ] -> x :: elements rest
          | _ -> [])

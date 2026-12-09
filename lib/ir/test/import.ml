@@ -8,3 +8,4 @@ module Typed = Stag_ir.Typed
 module Type = Stag_types.Type
 module Mode = Stag_mode
 module Stamp_counter = Stag_common.Stamp_counter
+module Canonical_form = Stag_types_test_support.Canonical_form

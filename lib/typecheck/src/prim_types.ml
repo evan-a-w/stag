@@ -15,12 +15,8 @@ let intrinsic_of (scope : Scope.t) (var : Typed.Var_ref.t) =
     match var with
     | Intrinsic intrinsic -> Some intrinsic
     | (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
-      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
-      (match
-         Program_env.find_toplevel
-           scope.program
-           (Typed.Ident.canonical_exn ident)
-       with
+      when not (List.mem seen ident ~equal:Typed.Toplevel_ident.equal) ->
+      (match Program_env.find_toplevel scope.program ident.name with
        | Some
            { state =
                Done
@@ -191,9 +187,7 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
       (Type.array elem, Type.int, Mode_rules.array_length (Scope.modes scope))
   | Array_pop ->
     let elem = Scope.fresh_ty t scope in
-    let option_elem =
-      Type.TCon (Canonical_name.prelude [] "option", [ ATy elem ])
-    in
+    let option_elem = Type.TCon (Prelude_name.option, [ ATy elem ]) in
     Type.TArrow
       (Type.array elem, option_elem, Mode_rules.array_pop (Scope.modes scope))
   | Array_clear ->

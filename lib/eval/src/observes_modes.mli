@@ -17,6 +17,6 @@ val observes
   -> engine:Typed.Ident.Engine.t
   -> body:Typed.Expr.t
   -> context:'context
-  -> toplevel:(Typed.Ident.t -> Typed.Expr.t option)
+  -> toplevel:(Typed.Toplevel_ident.t -> Typed.Expr.t option)
   -> local:(Typed.Ident.t -> 'context -> (Typed.Expr.t * 'context) option)
   -> bool

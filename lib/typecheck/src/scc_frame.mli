@@ -8,7 +8,7 @@ open! Import
     is that of the frame's code. *)
 module Kind : sig
   type 'frame t =
-    | Toplevel
+    | Toplevel of Toplevel_binding.t (** Of this member of its component. *)
     | Code of { within : 'frame option }
 end
 
@@ -20,6 +20,8 @@ type t = private
   ; mutable pending : Toplevel_binding.t list
   ; mutable quoting : Quoted_use.t list
   (** The uses a toplevel's code made of toplevels being checked, latest first. *)
+  ; mutable own_siblings : Quoted_use.t list (** See [sibling_use]. *)
+  ; mutable siblings : Quoted_use.t list (** Of the frames it absorbed. *)
   ; mutable reopened : Local_uses.Generalized.t list
   (** The locals of a toplevel's code whose schemes were reopened (see
       [Uses.code_checked]), generalized with its component, if it is. *)
@@ -29,6 +31,19 @@ val create : int -> t Kind.t -> t
 val add_pending : t -> Toplevel_binding.t -> unit
 val add_quoting : t -> Quoted_use.t -> unit
 val add_reopened : t -> Local_uses.Generalized.t -> unit
+
+(** The type of the uses the code of [t], a member of a component being
+    inferred, makes of its member [sibling]: one of its own, the same for each
+    of them, made by [create] at the first, which [Scc_finish] unifies with
+    [sibling]'s once the component is inferred. *)
+val sibling_use
+  :  t
+  -> Toplevel_binding.t
+  -> create:(unit -> Quoted_use.t)
+  -> Type.ty
+
+(** The uses of members' siblings of [t] and the frames it absorbed. *)
+val siblings : t -> Quoted_use.t list
 
 (** Its component is finished or abandoned. *)
 val clear : t -> unit

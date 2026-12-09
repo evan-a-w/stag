@@ -96,7 +96,8 @@ let parse source =
   | Error error -> raise_s [%sexp (error : Parser.Error.t)]
 ;;
 
-(* [Decl_path.Resolved] isn't written in source: it's made by erasure. *)
+(* [Decl_path.Resolved] and [Resolved_module] aren't written in source: they're
+   made by erasure and generated code. *)
 let resolved : Syntax.Program.t =
   let at txt = Located.create ~loc:Loc.none txt in
   let resolved name =
@@ -149,6 +150,32 @@ let resolved : Syntax.Program.t =
                        ; expr = expr (Lit (Int 42L))
                        })
                 ]) ))
+  ; at
+      (Syntax.Toplevel.Module_alias
+         ( at "In_program"
+         , None
+         , at
+             (Syntax.Decl_path.Resolved_module
+                (Module_path.of_names Program [ "A"; "B" ])) ))
+  ; at
+      (Syntax.Toplevel.Module_alias
+         ( at "In_prelude"
+         , None
+         , at
+             (Syntax.Decl_path.Resolved_module
+                (Module_path.of_names Prelude [ "Stag" ])) ))
+  ; at
+      (Syntax.Toplevel.Module_alias
+         ( at "Applied"
+         , None
+         , at
+             (Syntax.Decl_path.Resolved_module
+                { root = Program
+                ; segments =
+                    [ Apply (Name "F", [ Module_path.of_names Program [ "A" ] ])
+                    ; Name "B"
+                    ]
+                }) ))
   ]
 ;;
 

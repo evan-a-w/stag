@@ -1,9 +1,9 @@
 open! Import
 open Syntax
 
-let cons = Decl_path.resolved (Canonical_name.prelude [] "Cons")
-let nil = Decl_path.resolved (Canonical_name.prelude [] "Nil")
-let box_make = Decl_path.resolved (Canonical_name.prelude [ "Box" ] "make")
+let cons = Decl_path.resolved Prelude_name.cons
+let nil = Decl_path.resolved Prelude_name.nil
+let box_make = Decl_path.resolved Prelude_name.Box.make
 
 module Node = struct
   type 'a t =

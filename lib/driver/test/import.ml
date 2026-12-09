@@ -39,5 +39,7 @@ module Warning = Stag_syntax.Warning
 module Work = Stag_common.Work
 module Captures = Stag_eval.Captures
 module Canonical_name = Stag_types.Canonical_name
+module Prelude_name = Stag_types.Prelude_name
 module Module_path = Stag_types.Module_path
 module Value_name = Stag_types.Value_name
+module Canonical_form = Stag_types_test_support.Canonical_form

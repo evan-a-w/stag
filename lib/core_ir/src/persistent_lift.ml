@@ -238,6 +238,7 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
                 | Constructor_ref
                 | Field_ref
                 | Value_ref
+                | Module_ref
                 | Sealed_expr ) -> f ~ty ~layout src_p
             | Some (List | Option) | None ->
               let decl =
@@ -516,6 +517,7 @@ let collect_reachable_fns
                   | Constructor_ref
                   | Field_ref
                   | Value_ref
+                  | Module_ref
                   | Sealed_expr ) -> Ok ()
               | Some (List | Option) | None ->
                 let decl =
@@ -785,6 +787,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                 | Constructor_ref
                 | Field_ref
                 | Value_ref
+                | Module_ref
                 | Sealed_expr ) -> true
             | Some (List | Option) | None ->
               let decl =
@@ -1195,7 +1198,12 @@ let lower_persistent_global
                     | None ->
                       Or_error.error_string
                         "Persistent_lift: expected Type_val handle")
-                 | Some (Type_ref | Constructor_ref | Field_ref | Value_ref) ->
+                 | Some
+                     ( Type_ref
+                     | Constructor_ref
+                     | Field_ref
+                     | Value_ref
+                     | Module_ref ) ->
                    (match
                       Runtime_state.get_handle
                         state
@@ -1602,6 +1610,7 @@ let lower_persistent_global
                     | Constructor_ref
                     | Field_ref
                     | Value_ref
+                    | Module_ref
                     | Sealed_expr ) -> emit_static_leaf ()
                 | Some (List | Option) | None ->
                   let decl =

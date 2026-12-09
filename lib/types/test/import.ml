@@ -13,3 +13,4 @@ module Unify = Stag_types.Unify
 module Loc = Stag_common.Loc
 module Mode = Stag_mode
 module Module_path = Stag_types.Module_path
+module Canonical_form = Stag_types_test_support.Canonical_form

@@ -64,7 +64,7 @@ module State : sig
 end
 
 type t = private
-  { ident : Typed.Ident.t
+  { ident : Typed.Toplevel_ident.t
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
@@ -76,6 +76,7 @@ type t = private
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
   (** Of code finished without generalizing them, or not of a toplevel, to unify
@@ -86,7 +87,7 @@ type t = private
 [@@deriving sexp_of]
 
 val create
-  :  ident:Typed.Ident.t
+  :  ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
   -> kind:Kind.t
   -> annot:Syntax.Type_expr.t option
@@ -99,6 +100,14 @@ val create
   -> t
 
 val set_state : t -> State.t -> unit
+
+(** Whether it is a member whose syntax, including the expansions known when its
+    group is checked, contains a splice inside a quote: only then may it have
+    splices that settle before it is generalized ([Typecheck.pending_splice]).
+    Decided from syntax, as it is asked at a sibling's first use, before the
+    member's splices are checked. *)
+val has_quoted_splice : t -> bool
+
 val add_pending_use : t -> Quoted_use.t -> unit
 
 (** Its [pending_uses], which it no longer has. *)

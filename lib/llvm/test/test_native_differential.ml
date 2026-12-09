@@ -185,7 +185,8 @@ let%expect_test "native differential parity: all tests/*.stag" =
        (functor_signatures.stag (Matched (1 5)))
        (functor_splices.stag (Matched (5 161))) (functors.stag (Matched (9 73)))
        (interfaces.stag (Matched (1 4))) (list_literals.stag (Matched (4 86)))
-       (places.stag (Matched (23 225))) (sealing.stag (Matched (4 14))))))
+       (places.stag (Matched (23 225))) (sealing.stag (Matched (4 14)))
+       (splice_scope.stag (Matched (8 37))))))
     |}]
 ;;
 
@@ -1332,11 +1333,11 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let checked = Driver.checked rt_driver in
       let lower = Runtime_eval.lower rt in
       let all_toplevels = Driver.eval_order rt_driver in
-      let is_persisted (ident : Typed.Ident.t) =
+      let is_persisted (ident : Typed.Toplevel_ident.t) =
         match ident.name with
-        | Toplevel { module_ = { root = Program; segments = [] }; name } ->
+        | { module_ = { root = Program; segments = [] }; name } ->
           String.is_prefix name ~prefix:"p_"
-        | Toplevel _ | Local _ -> false
+        | _ -> false
       in
       let p_idents, non_p_idents =
         List.partition_tf all_toplevels ~f:is_persisted
@@ -1347,20 +1348,26 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let persist_map =
         List.fold
           p_idents
-          ~init:(Map.empty (module Typed.Ident))
+          ~init:Typed.Toplevel_ident.Map.empty
           ~f:(fun acc ident ->
+            let toplevel = Typed.Toplevel_ident.to_ident ident in
             let fresh =
               Typed.Ident.refresh
                 stamps
-                ident
-                ~info:(ok_exn (Typed.Ident.info ident))
+                toplevel
+                ~info:(ok_exn (Typed.Ident.info toplevel))
             in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =
         List.map p_idents ~f:(fun ident ->
           let fresh = Map.find_exn persist_map ident in
-          let v = Or_error.ok_exn (Runtime_eval.find rt ~ident) in
+          let v =
+            Or_error.ok_exn
+              (Runtime_eval.find
+                 rt
+                 ~ident:(Typed.Toplevel_ident.to_ident ident))
+          in
           let snap = Runtime_eval.Value.snapshot v in
           Runtime_eval.Lower.add_persistent
             lower

@@ -1,9 +1,10 @@
 open! Import
 
 (** The value of a [Stag.Type_ref.t], [Stag.Constructor_ref.t],
-    [Stag.Field_ref.t] or [Stag.Value_ref.t]: a declared type, constructor,
-    field or value by its canonical name, as reflection and [Stag.Code.erase]
-    give. Programs can't make one otherwise. *)
+    [Stag.Field_ref.t], [Stag.Value_ref.t] or [Stag.Module_ref.t]: a declared
+    type, constructor, field or value by its canonical name, or a module by its
+    canonical path, as reflection, [Stag.Code.erase] and lifted syntax give.
+    Programs can't make one otherwise. *)
 
 module Kind : sig
   type t =
@@ -15,15 +16,21 @@ module Kind : sig
 end
 
 type t =
-  { kind : Kind.t
-  ; name : Decl_name.t
-  }
+  | Decl of
+      { kind : Kind.t
+      ; name : Decl_name.t
+      }
+  | Module of Module_path.t
 [@@deriving sexp_of, compare, equal, hash]
 
 include Hashable.S_plain with type t := t
 
-(** The last name of [name], as declared, eg. [C] of [M.C]. *)
+(** The last name of its path, as declared, eg. [C] of [M.C]. *)
 val short_name : t -> string
+
+(** The canonical path it names, a declaration's as a module path ending in its
+    name. *)
+val path : t -> Module_path.t
 
 (** The names of the path naming it from the root scope, as
     [Prelude_path.root_path]: the prelude's (and the builtin types') from the

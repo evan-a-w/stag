@@ -5,7 +5,7 @@ let none = Located.create
 let name : string -> Name.t = none
 
 (* Test sources name paths as dotted strings. *)
-let path name = Decl_path.of_canonical (Canonical_name.of_string name)
+let path name = Decl_path.of_canonical (Canonical_form.canonical_name name)
 let located_path name = none (path name)
 let labelled = List.map ~f:(fun (label, x) -> name label, x)
 

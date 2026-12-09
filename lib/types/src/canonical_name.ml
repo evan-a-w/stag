@@ -35,12 +35,6 @@ let of_path (path : Module_path.t) =
   | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
 ;;
 
-let of_string string =
-  match of_path (Module_path.of_string string) with
-  | Some t -> t
-  | None -> raise_s [%message "Canonical_name.of_string" string]
-;;
-
 let to_string_hum ?shadowed ?root_modules ?kind t =
   Module_path.to_string_hum ?shadowed ?root_modules ?kind (path t)
 ;;

@@ -68,6 +68,8 @@ type t = private
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   (** By the splice's location: what errors found later at it, of checks
       deferred (functor applications), are in. *)
+  ; late_splice_entries : Splice_seal.Late.t
+  (** Reported once every include of the program is expanded. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -212,12 +214,12 @@ val warn : t -> Reporter.t -> ?once:Once_key.t -> Typecheck_error.t -> unit
 
 val warnings : t -> Typecheck_error.t list
 val fresh_ident : t -> string -> Typed.Ident.t
-val fresh_toplevel_ident : t -> Canonical_name.t -> Typed.Ident.t
+val fresh_toplevel_ident : t -> Canonical_name.t -> Typed.Toplevel_ident.t
 val find_toplevel : t -> Canonical_name.t -> Toplevel_binding.t option
 val toplevel : t -> Canonical_name.t -> Toplevel_binding.t
 
 (** Of a toplevel's ident. *)
-val toplevel_of_ident : t -> Typed.Ident.t -> Toplevel_binding.t
+val toplevel_of_ident : t -> Typed.Toplevel_ident.t -> Toplevel_binding.t
 
 (** Sets [ident]'s info. *)
 val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
@@ -232,7 +234,7 @@ val set_mode : t -> Typed.Ident.t -> Mode.Var.t -> unit
 (** Values a toplevel splice's code embedded in its code. *)
 val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option
 
-val is_mutable : t -> Typed.Ident.t -> bool
+val is_mutable : t -> Typed.Binder.t -> bool
 
 (** Raised where code run at compile time by a declaration splice uses a
     toplevel whose checking was underway before the splice began, directly or

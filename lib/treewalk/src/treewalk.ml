@@ -107,12 +107,12 @@ module Phase = struct
 end
 
 type t =
-  { toplevels : Toplevel_state.t Typed.Ident.Table.t
+  { toplevels : Toplevel_state.t Typed.Toplevel_ident.Table.t
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; root : Scope.t (** Of the program's binders. *)
   ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
-  ; toplevel_bodies : Typed.Expr.t Typed.Ident.Table.t
+  ; toplevel_bodies : Typed.Expr.t Typed.Toplevel_ident.Table.t
   ; engine : Typed.Ident.Engine.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
   (** The [let]s whose instances make some allocation differently. *)
@@ -149,7 +149,8 @@ let captures ~ident ~args ~body =
       (* In a quote, a toplevel is referred to by symbol: only its value is
          captured, and it may still be being checked. *)
       | Binder (Toplevel ident) ->
-        if depth = 0 then use_at ~depth ident ~level:0
+        if depth = 0
+        then use_at ~depth (Typed.Toplevel_ident.to_ident ident) ~level:0
       | Binder (Local ident) -> use ~depth ident);
     Typed.Expr.iter_children expr ~f:(fun child expr ->
       List.iter child.binds ~f:(Hash_set.add defined);
@@ -169,10 +170,10 @@ let create ~stamps () =
     id
   in
   let root = Scope.root () in
-  { toplevels = Typed.Ident.Table.create ()
+  { toplevels = Typed.Toplevel_ident.Table.create ()
   ; root
   ; type_decls = Canonical_name.Table.create ()
-  ; toplevel_bodies = Typed.Ident.Table.create ()
+  ; toplevel_bodies = Typed.Toplevel_ident.Table.create ()
   ; engine = Typed.Ident.Engine.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
   ; env = Env.create ~scope:root
@@ -217,10 +218,12 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     | Some (Evaluating | Evaluated) ->
       raise_s
         [%message
-          "Treewalk.add_scc: toplevel already evaluated" (ident : Typed.Ident.t)]
+          "Treewalk.add_scc: toplevel already evaluated"
+            (ident : Typed.Toplevel_ident.t)]
     | Some (Component _ | Unevaluated _ | Failed _) | None -> ());
   List.iter scc.members ~f:(fun { ident; _ } ->
-    if not (Env.mem t.env ident) then Env.declare t.env ~ident;
+    let ident' = Typed.Toplevel_ident.to_ident ident in
+    if not (Env.mem t.env ident') then Env.declare t.env ~ident:ident';
     Hashtbl.set t.toplevels ~key:ident ~data:(Component scc))
 ;;
 
@@ -496,7 +499,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         (Typed.Ident.to_string ident))
+         (Typed.Toplevel_ident.to_string ident))
   | Some (Component scc) ->
     let%bindl.Local_result { global = () } = bind_functions t scc in
     force t ident
@@ -524,7 +527,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
        raise exn
      | Ok { global = value } ->
        t.viewpoint <- prev_vp;
-       Env.set t.env ~ident ~value;
+       Env.set t.env ~ident:(Typed.Toplevel_ident.to_ident ident) ~value;
        Hashtbl.set t.toplevels ~key:ident ~data:Evaluated;
        Eval_result.return ()
      | Error { global = error } ->
@@ -537,7 +540,7 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
                 ~loc
                 (sprintf
                    "Initialization of %s raised %s"
-                   (Typed.Ident.to_string ident)
+                   (Typed.Toplevel_ident.to_string ident)
                    (Runtime_error.Raised.to_string_for_message exn)))
          | Some
              { kind = Message _ | Reached_error | Exited _ | Abstract_type _
@@ -548,6 +551,12 @@ let rec force t ident : unit Eval_result.t @ local = exclave_
        Hashtbl.set t.toplevels ~key:ident ~data:(Failed { error; uncatchable });
        Eval_result.error error)
 
+and ensure_ready t (ident : Typed.Ident.t) ~loc : unit Eval_result.t @ local
+  = exclave_
+  match Typed.Toplevel_ident.of_ident ident with
+  | Some toplevel -> ensure_toplevel_ready t toplevel ~loc
+  | None -> Eval_result.return ()
+
 and ensure_toplevel_ready t ident ~loc : unit Eval_result.t @ local = exclave_
   match Hashtbl.find t.toplevels ident with
   | None | Some Evaluated -> Eval_result.return ()
@@ -557,7 +566,7 @@ and ensure_toplevel_ready t ident ~loc : unit Eval_result.t @ local = exclave_
       (sprintf
          "%s is used before its value is defined (a value may not depend on \
           itself)"
-         (Typed.Ident.to_string ident))
+         (Typed.Toplevel_ident.to_string ident))
   | Some (Failed { uncatchable; error = _ }) -> Eval_result.error uncatchable
   | Some (Component _ | Unevaluated _) ->
     (match force t ident with
@@ -576,7 +585,7 @@ and lookup t env ident ~loc : Value.t Eval_result.t @ local = exclave_
   | This { value = Null } | Null -> lookup_forcing t env ident ~loc
 
 and lookup_forcing t env ident ~loc : Value.t Eval_result.t @ local = exclave_
-  let%bindl.Local_result { global = () } = ensure_toplevel_ready t ident ~loc in
+  let%bindl.Local_result { global = () } = ensure_ready t ident ~loc in
   match Env.find_slot env ~fallback:t.env ident with
   | This { value = This value } -> Eval_result.return value
   | This { value = Null } ->
@@ -615,7 +624,7 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
           ~level:0
           ~type_subst:Type_subst.empty
           ~viewpoint:(Some viewpoint)
-          ~ident
+          ~ident:(Typed.Toplevel_ident.to_ident ident)
           ~args
           ~body)
   with
@@ -628,7 +637,7 @@ and bind_functions t ({ members } : Typed.Scc.t) : unit Eval_result.t @ local
     Eval_result.error error
   | Ok { global = closures } ->
     List.iter2_exn functions closures ~f:(fun ({ ident; _ }, _) value ->
-      Env.set t.env ~ident ~value;
+      Env.set t.env ~ident:(Typed.Toplevel_ident.to_ident ident) ~value;
       Hashtbl.set t.toplevels ~key:ident ~data:Evaluated);
     List.iter values ~f:(fun { ident; body; viewpoint; _ } ->
       Hashtbl.set t.toplevels ~key:ident ~data:(Unevaluated { body; viewpoint }));
@@ -724,6 +733,15 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
           exclave_ apply t f arg_val ~arg_ty:arg.ty ~type_subst ~loc:expr.loc))
   | Annotated (expr, _) | Marked (_, expr) ->
     exclave_ Eval { env; level; type_subst; expr }
+  | Settled_splice settled ->
+    (* Transparent, not a step of its own. *)
+    exclave_
+    step
+      t
+      ~env
+      ~level
+      ~type_subst
+      (Typed.Expr.Settled_splice.settled_exn settled)
   | In_viewpoint { viewpoint; sealed_ty = _; expr } ->
     t.viewpoint <- Some viewpoint;
     exclave_ Eval { env; level; type_subst; expr }
@@ -771,11 +789,13 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        Eval_result.return Value.Unit
      | Run_time | Compile_time _ ->
        Eval_result.error_s [%message "[%expect] outside a running expect test"])
-  | Var
-      ( ( Bound (Local ident | Toplevel ident)
-        | Persistent (Local ident | Toplevel ident)
-        | By_symbol ident )
-      , _ ) ->
+  | Var (((Bound _ | Persistent _ | By_symbol _) as var_ref), _) ->
+    let ident =
+      match var_ref with
+      | Bound binder | Persistent binder -> Typed.Binder.ident binder
+      | By_symbol ident -> Typed.Toplevel_ident.to_ident ident
+      | Free _ | Prim _ | Intrinsic _ -> assert false
+    in
     (match lookup t env ident ~loc:expr.loc with
      | Error _ as err -> err
      | Ok { global = v } ->
@@ -831,11 +851,15 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
       eval t ~env ~level ~type_subst value
     in
     (match var_ref with
-     | Bound (Local ident | Toplevel ident)
-     | Persistent (Local ident | Toplevel ident)
-     | By_symbol ident ->
+     | Bound _ | Persistent _ | By_symbol _ ->
+       let ident =
+         match var_ref with
+         | Bound binder | Persistent binder -> Typed.Binder.ident binder
+         | By_symbol ident -> Typed.Toplevel_ident.to_ident ident
+         | Free _ | Prim _ | Intrinsic _ -> assert false
+       in
        let%bindl.Local_result { global = () } =
-         ensure_toplevel_ready t ident ~loc:expr.loc
+         ensure_ready t ident ~loc:expr.loc
        in
        (match Env.find_slot env ~fallback:t.env ident with
         | This { value = Null } ->
@@ -858,6 +882,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Let _
   | Seq _
   | Let_mut _
+  | Settled_splice _
   | Annotated _
   | Marked _
   | In_viewpoint _
@@ -1521,7 +1546,7 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
                 "%s: %s"
                 (Intrinsic.public_name intrinsic)
                 (Error.to_string_hum error)))
-      | Type_decl, [ Ref { kind = Type; name } ] ->
+      | Type_decl, [ Ref (Decl { kind = Type; name }) ] ->
         (match t.phase with
          | Compile_time { reflect; _ } -> Eval_result.of_or_error (reflect name)
          | Run_time | Expect_test _ ->

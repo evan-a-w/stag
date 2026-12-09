@@ -15,7 +15,7 @@ module Frame = struct
 end
 
 type t =
-  { toplevel : Typed.Ident.t
+  { toplevel : Typed.Toplevel_ident.t
   ; fresh : unit -> Typed.Allocation.Id.t
   ; mutable sites :
       (Typed.Allocation.Id.t * Mode_rules.Site.t * Frame.t option) list

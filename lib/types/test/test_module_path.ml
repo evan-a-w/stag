@@ -12,7 +12,7 @@ let%expect_test "canonical strings round-trip" =
     ; "Impl.F#sig3(Impl.F#sig2.O)"
     ]
     ~f:(fun string ->
-      let path = Module_path.of_string string in
+      let path = Canonical_form.module_path string in
       print_s
         [%message
           string
@@ -38,7 +38,7 @@ let%expect_test "malformed" =
       [%message
         string
           ~parsed:
-            (Option.try_with (fun () -> Module_path.of_string string)
+            (Option.try_with (fun () -> Canonical_form.module_path string)
              : Module_path.t option)]);
   [%expect
     {|
@@ -50,7 +50,7 @@ let%expect_test "malformed" =
 ;;
 
 let%expect_test "substitute" =
-  let p = Module_path.of_string in
+  let p = Canonical_form.module_path in
   print_s
     [%sexp
       (Module_path.substitute

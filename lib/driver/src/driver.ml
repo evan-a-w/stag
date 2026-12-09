@@ -15,7 +15,7 @@ end
 type t =
   { checked : Typecheck.Checked.t
   ; interpreter : Interpreter.t
-  ; eval_order : Typed.Ident.t list
+  ; eval_order : Typed.Toplevel_ident.t list
   }
 [@@deriving fields ~getters]
 
@@ -162,7 +162,7 @@ end
 
 (* The toplevels each toplevel refers to. *)
 let references (program : Typed.Program.t) =
-  let references = Typed.Ident.Table.create () in
+  let references = Typed.Toplevel_ident.Table.create () in
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun member ->
       let to_ = Queue.create () in
@@ -195,7 +195,7 @@ let rec group_order
       |> Option.value ~default:[])
   in
   let member_toplevels = Array.map member_items ~f:toplevels in
-  let member_of = Typed.Ident.Table.create () in
+  let member_of = Typed.Toplevel_ident.Table.create () in
   Array.iteri member_toplevels ~f:(fun i toplevels ->
     List.iter toplevels ~f:(fun ident ->
       Hashtbl.set member_of ~key:ident ~data:i));

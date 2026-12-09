@@ -58,7 +58,7 @@ module Ident : sig
   val sexp_of_t : t -> Sexp.t
 
   (** Marks a toplevel of the prelude, whose name is unique among those of a
-      check. *)
+      check: its sexp is its name alone. *)
   val mark_prelude_toplevel : t -> unit
 
   include Comparable.S_plain with type t := t
@@ -87,13 +87,6 @@ module Ident : sig
     -> ?info:Ident_info.t
     -> Stamp_counter.t
     -> string
-    -> t
-
-  val fresh_toplevel
-    :  ?owner:Owner.t
-    -> ?info:Ident_info.t
-    -> Stamp_counter.t
-    -> Canonical_name.t
     -> t
 
   (** Of [t]'s name. *)
@@ -125,16 +118,60 @@ module Ident : sig
 
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string
+end
 
-  (** The canonical name of a toplevel's ident. Raises for a local's. *)
-  val canonical_exn : t -> Canonical_name.t
+(** A toplevel's binder: an [Ident.t] whose name is canonical. Stamps are shared
+    with [Ident]s, and [to_ident] keeps them. *)
+module Toplevel_ident : sig
+  type t = private
+    { name : Canonical_name.t
+    ; stamp : int
+    ; ident : Ident.t (** Shared by its copies, so they carry its info. *)
+    }
+
+  (** As [Ident.sexp_of_t] of [to_ident]. *)
+  val sexp_of_t : t -> Sexp.t
+
+  include Comparable.S_plain with type t := t
+  include Hashable.S_plain with type t := t
+
+  (** Marks a toplevel of the prelude, whose name is unique among those of a
+      check: its sexp is its name alone. *)
+  val mark_prelude_toplevel : t -> unit
+
+  val create
+    :  ?owner:Ident.Owner.t
+    -> ?info:Ident_info.t
+    -> name:Canonical_name.t
+    -> stamp:int
+    -> unit
+    -> t
+
+  val fresh
+    :  ?owner:Ident.Owner.t
+    -> ?info:Ident_info.t
+    -> Stamp_counter.t
+    -> Canonical_name.t
+    -> t
+
+  (** [ident]. *)
+  val to_ident : t -> Ident.t
+
+  (** Of an ident of a toplevel's name. *)
+  val of_ident : Ident.t -> t option
+
+  (** [Canonical_name.to_string] of its name. *)
+  val to_string : t -> string
 end
 
 module Binder : sig
   type t =
     | Local of Ident.t
-    | Toplevel of Ident.t (** Named by its canonical name. *)
+    | Toplevel of Toplevel_ident.t
   [@@deriving sexp_of, equal]
+
+  (** A toplevel's as [Toplevel_ident.to_ident]. *)
+  val ident : t -> Ident.t
 end
 
 (** Static resolution of a variable or splice provider recorded when code is
@@ -153,6 +190,11 @@ module Provider : sig
   type t =
     | Local of Binder.t
     | Outside_quote
+    | Sealed
+    (** Of a name a local at the splice binds that wasn't in the code's context
+        when the splice was settled: it passes through, as [Outside_quote], as
+        the splice's seal keeps it free ([Splice_seal]). Code checked again
+        rejects it if it reaches the splice ([Captured_late]). *)
   [@@deriving sexp_of, equal]
 
   val binder : t -> Binder.t option
@@ -168,7 +210,7 @@ module Var_ref : sig
     | Persistent of Binder.t
     (** A persistent binder from outside the enclosing quote: its value is
         embedded in the code. *)
-    | By_symbol of Ident.t
+    | By_symbol of Toplevel_ident.t
     (** A toplevel from outside the enclosing quote whose value is not embedded:
         the code refers to the toplevel itself, by symbol. *)
     | Free of string
@@ -336,14 +378,14 @@ module Allocation : sig
         | Type_arg of int (** Of a type constructor, from 0, as printed. *)
         | Field of string (** Of a structural record, or a variant's tag. *)
         | Code (** What the code computes. *)
-      [@@deriving sexp_of, compare, equal]
+      [@@deriving sexp_of, compare, equal, hash]
     end
 
     type t =
       { steps : Step.t list
       ; side : [ `Arg | `Res ]
       }
-    [@@deriving sexp_of, compare, equal]
+    [@@deriving sexp_of, compare, equal, hash]
 
     (** As [res], [arg.res], [component 0.res]: the steps, then the side. *)
     val to_string : t -> string
@@ -363,7 +405,7 @@ module Allocation : sig
     end
 
     type t =
-      { toplevel : Ident.t
+      { toplevel : Toplevel_ident.t
       ; lets : Let.t list (** Outermost first. *)
       }
     [@@deriving sexp_of]
@@ -416,8 +458,30 @@ module Expr : sig
       | Implicit of Provider.t String.Map.t
       (** The static resolutions of names at the splice: [Local binder] for
           binders that may provide the code's entries of their name, and
-          [Outside_quote] for entries that stayed free of the enclosing quote. *)
+          [Outside_quote] for entries that stayed free of the enclosing quote,
+          and [Sealed] for the locals at the splice that its seal keeps free. *)
     [@@deriving sexp_of]
+  end
+
+  (** A splice within a quote whose code's context was not all known where it
+      was checked, settled once the definition it is in is inferred: to the
+      [Splice] within [Let]s binding the values it embeds. Written once. *)
+  module Settled_splice : sig
+    type 'e t [@@deriving sexp_of]
+
+    (** Of the splice of [code], not settled yet. *)
+    val create : code:'e -> 'e t
+
+    val of_settled : 'e -> 'e t
+
+    (** Raises if [t] is settled. *)
+    val settle : 'e t -> 'e -> unit
+
+    (** What [t] is settled to, else the code it splices. *)
+    val get : 'e t -> [ `Settled of 'e | `Unsettled of 'e ]
+
+    (** Raises if [t] is not settled: after checking, every one is. *)
+    val settled_exn : 'e t -> 'e
   end
 
   module Desc : sig
@@ -461,6 +525,8 @@ module Expr : sig
           { code : 'e (** At the level outside the splice. *)
           ; subs : 'e Subs.t
           } (** Within a quote. *)
+      | Settled_splice of 'e Settled_splice.t
+      (** Transparent, as [Marked], once settled. *)
       | Toplevel_splice of
           { code : 'e (** At the level below, evaluated while checking. *)
           ; expansion : 'e
@@ -575,18 +641,23 @@ module Expr : sig
   (** The one enumeration of an expression's children, which every walker over
       expressions shares. The children are what the expression evaluates, in the
       order it does: not a [Toplevel_splice]'s [code], which ran while checking,
-      so is no part of what it means. *)
+      so is no part of what it means. A [Settled_splice]'s is what it is settled
+      to: mapping one not settled yet raises, as what it maps would be lost once
+      it settles. *)
   module Traverse (M : Local_monad.S) : sig
     (** [t] with [f] applied to each of its children, in order. *)
     val map_children : t -> f:(Child.t -> t -> t M.t) @ local -> t M.t
   end
 
   val map_children : t -> f:(Child.t -> t -> t) @ local -> t
+
+  (** Of a [Settled_splice] not settled yet, the child is its code. *)
   val iter_children : t -> f:(Child.t -> t -> unit) @ local -> unit
+
   val fold_children : t -> init:'a -> f:('a -> Child.t -> t -> 'a) @ local -> 'a
 
   (** Strips transparent expression wrappers ([Annotated], [Marked],
-      [In_viewpoint]). *)
+      [In_viewpoint], a settled [Settled_splice]). *)
   val unwrap : t -> t
 
   (** The children of [t], in order. *)
@@ -623,7 +694,7 @@ module Toplevel : sig
   end
 
   type t =
-    { ident : Ident.t
+    { ident : Toplevel_ident.t
     ; kind : Kind.t
     ; scheme : Type.ty
     ; body : Expr.t
@@ -667,12 +738,12 @@ end
 module Program : sig
   module Item : sig
     type t =
-      | Toplevel of Ident.t
+      | Toplevel of Toplevel_ident.t
       | Module of string * t list
     [@@deriving sexp_of]
 
     (** In order. *)
-    val toplevels : t -> Ident.t list
+    val toplevels : t -> Toplevel_ident.t list
   end
 
   type t =

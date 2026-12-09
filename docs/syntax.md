@@ -241,6 +241,53 @@ let argument x = forget x in .< x >. (* a free x: 'a -> <'b>{x : 'b; ..'c} *)
 let embedded (x @ portable) = .< x >. (* x's value: 'a -> <'a>{..'b} *)
 ```
 
+An implicit splice `.~c` provides each free variable of `c` as the same name
+written at the splice would be: a local there (of any level, embedded as
+above), else a toplevel in scope; a name forgotten there stays free. What
+the splice binds is decided by the definition it is in alone (the `let`'s
+definition, or the toplevel's), whatever order that is inferred in: entries
+of a context only known once the definition is inferred are resolved then.
+A context the definition is polymorphic in passes through untouched, as its
+type says, to be resolved where the result is spliced. An entry that only
+reaches the splice later, from outside the definition (code given to a
+function its definition doesn't generalize, an annotation after the
+definition, a recursive sibling), is an error if the name written at the
+splice would be bound there (by a local, or by a toplevel of the module,
+wherever in it that is defined, even by an include after the splice),
+rather than bound or passed through depending on what was known when:
+annotate the code's context so that it names it
+before the splice, or write `forget n in .~c` to keep it free:
+
+```ocaml
+let code = forget n in .< Int.add n 1 >.
+let wrap c = let n = 5 in .< .~c >.   (* polymorphic: n passes through *)
+let r = let n = 42 in .~(wrap code)   (* 43 *)
+let known (n @ portable) = .< .~code >.
+let a = .~(known 100)                  (* 101 *)
+let late = (fun c -> let g (n @ portable) = .< .~c >. in g 5) code
+                                       (* error: n reaches g's splice late *)
+let early =
+  (fun (c : <int>{n : int}) -> let g (n @ portable) = .< .~c >. in g 5) code
+                                       (* 6 *)
+```
+
+Breaking changes: a local of an earlier level sharing a name with a free
+variable of the spliced code is now embedded where the code's context is
+known at the splice (as the name written there would be), where it
+used to be an error or left free. A recursive sibling's use no longer
+decides what a splice binds, so code reaching a splice only through a
+sibling, of a name a toplevel binds there, is now rejected, where it used
+to be bound for every caller:
+
+```ocaml
+let n = 5
+let f c = match g with _ -> .< .~c >.
+let g u = match u with _ -> f (forget n in .< Int.add n 1 >.)
+let code = forget n in .< Int.mul n 2 >.
+let a = let n = 100 in .~(f code)  (* error: n reaches f's splice late;
+                                      used to be 200 *)
+```
+
 A toplevel splice's code runs before the code it generates is checked where
 it is spliced, so a value it embeds is made at the types it has when the
 splice has run: a weak variable (type, row or presence) not known then is

@@ -222,18 +222,20 @@ module Expr = struct
         | Local of Typed.Ident.t
         | Toplevel of Canonical_name.t
         | Outside_quote
+        | Sealed
 
       let of_typed : Typed.Provider.t -> t = function
         | Local (Local ident) -> Local ident
-        | Local (Toplevel ident) -> Toplevel (Typed.Ident.canonical_exn ident)
+        | Local (Toplevel ident) -> Toplevel ident.name
         | Outside_quote -> Outside_quote
+        | Sealed -> Sealed
       ;;
 
       let matches_binder t (binder : Typed.Binder.t) =
         match t, binder with
         | Local a, Local b -> Typed.Ident.equal a b
-        | Toplevel a, Toplevel b -> Value_name.equal (Toplevel a) b.name
-        | (Local _ | Toplevel _ | Outside_quote), _ -> false
+        | Toplevel a, Toplevel b -> Canonical_name.equal a b.name
+        | (Local _ | Toplevel _ | Outside_quote | Sealed), _ -> false
       ;;
     end
 
@@ -454,6 +456,8 @@ module Expr = struct
     | Var (var_ref, views) -> Var (Ref (var_ref, views))
     | App (f, x) -> App (sub f, sub x)
     | Annotated (expr, annot) -> Annotated (sub expr, annot)
+    | Settled_splice settled ->
+      generated_view (Typed.Expr.Settled_splice.settled_exn settled)
     | Marked (marker, expr) -> Marked (marker, sub expr)
     | Let
         { ident; args; annots; result_annot; mode; generalized = _; body; in_ }

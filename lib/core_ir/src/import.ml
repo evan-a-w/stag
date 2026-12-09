@@ -10,6 +10,7 @@ module Signature = Stag_types.Signature
 module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
+module Prelude_name = Stag_types.Prelude_name
 module Value_name = Stag_types.Value_name
 module Syntax = Stag_syntax.Syntax
 module Decl_ref = Stag_syntax.Decl_ref

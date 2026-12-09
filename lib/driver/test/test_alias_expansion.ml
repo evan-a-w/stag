@@ -48,7 +48,8 @@ type g['a, 'p : mode] = 'a @ local 'p -> 'a
   expand ~decls "f" [ mode_arg Portable Gc ];
   expand ~decls "c" [ mode_arg Portable Gc ];
   expand ~decls "g" [ ATy Stag_types.Type.int; mode_arg Portable External ];
-  [%expect {|
+  [%expect
+    {|
     int @ portable -> int
     ptr[int @@ portable]
     int @ local portable external -> int

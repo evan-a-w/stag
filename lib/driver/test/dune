@@ -12,6 +12,7 @@
  (libraries
   stag_measure
   core
+  stag_types_test_support
   core_unix
   core_unix.filename_unix
   core_unix.sys_unix

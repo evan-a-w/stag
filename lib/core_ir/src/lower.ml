@@ -3862,7 +3862,7 @@ let collect_reachable_new
 ;;
 
 let dedup_idents idents =
-  let seen = Typed.Ident.Hash_set.create () in
+  let seen = Typed.Toplevel_ident.Hash_set.create () in
   List.filter idents ~f:(fun ident ->
     if Hash_set.mem seen ident
     then false
@@ -4402,7 +4402,7 @@ let lower_program
   (eval_lower : Eval_lower.t)
   ~(state : Runtime_state.t option)
   ~freestanding
-  ~(toplevels : Typed.Ident.t list)
+  ~(toplevels : Typed.Toplevel_ident.t list)
   ~extra_exprs
   ~(harness : Harness.t option)
   ?runtime_codegen

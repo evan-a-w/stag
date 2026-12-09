@@ -50,10 +50,10 @@ Stag.Code.run code, compiling it at run time against the program.
   > 
   > let read_x = .< forget x in x.* >.
   > 
-  > let%expect_test "R4.5: nested splice keeps nonportable outer local free" =
+  > let%expect_test "R4.5: nested splice keeps a forgotten nonportable outer local free" =
   >   let prog = .<
   >     let x = Ptr.make 1 in
-  >     let c = .< .~read_x >. in
+  >     let c = .< forget x in .~read_x >. in
   >     Stag.Code.run .< let x = Ptr.make 99 in .~c >.
   >   >. in
   >   print_endline (Int.to_string (Stag.Code.run prog));

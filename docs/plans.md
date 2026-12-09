@@ -1467,7 +1467,113 @@ with it.
    `Persistent_lift` read, replacing the JIT's re-lowering for capture types
    and `stag_capture__%d` names; then polymorphic and compile-time-function
    captures become scheme entries of the table under `-runtime-codegen`.
-4. *Context labels* as `Value_name.t` in `Type.row` (below).
+4. *Context labels. Done.* A `Type.RExtend` label is a written name: a
+   record field, variant tag or free variable of code. Free variables of code
+   are only ever locals' names: a toplevel a quote uses is embedded or
+   referred to by symbol (`Typed.Var_ref.Persistent` / `By_symbol`), never a
+   context entry. Spliced code's free variables are resolved where it is
+   spliced exactly as the same name written there is, by the one lookup
+   (`substitute_entry`, `Resolution.of_entry`): the closest local,
+   including one of an earlier level, embedded as a written name would be
+   (bound around the splice by `Provided`), or an error where a written name
+   would be one (a `let mut` local, one being defined, one that can't be
+   embedded); a name `forget`ten at the splice stays a free variable of the
+   quote; else the toplevel the module's scope names it by, embedded or by
+   symbol as when written (`Typed.Provider.Local (Toplevel _)`, a
+   declaration ref on the wire). A qualified name unbound in a quote is an
+   error (`Unbound value M.n`): only a single name can be bound where code is
+   spliced.
+   Where the code's context isn't all known at the splice, what the splice
+   binds is decided by its enclosing definition alone (*local rule*): the
+   `let`'s definition, a toplevel, or code checked on its own
+   (`Pending_splices`, settled once the definition is inferred, before it
+   is generalized). The locals of the quote's stage get explicit entries at
+   once (`capture_tail`); entries known when the definition is inferred are
+   resolved as names written at the splice; the rest passes through to the
+   quote's context, *sealed* (`Splice_seal`, a watcher on the rest's row
+   variable): an entry that reaches it later, whose name a local of an
+   earlier stage or a toplevel at the splice would bind, is an error
+   (`Captured_late`), never a silent capture or pass-through. Names nothing
+   binds there pass through. The seal only records each entry reaching it
+   (`Splice_seal.Late`, undone with the unification that brought it); the
+   entries are judged when the check they arrived in ends, every include
+   expanded: each check (of the prelude, of a unit's modules, of code
+   `Stag.Code.run` runs, at compile or run time) runs in its own frame
+   (`Late.within`), whose entries are judged when it ends (a nested one's
+   pass to the check it is in), and recording outside any raises, so no
+   check can forget them and none outlives its check. Whether a toplevel
+   binds the name is the module's final scope (`late_entry_error`: the name
+   as written at the splice, so an include generating it after the splice
+   gives that error, `Unbound value` with its note), not what had been
+   expanded when the entry arrived, and no
+   scope is looked up during unification. So whether an entry is bound at a
+   splice depends neither on the order the definition is inferred in (what
+   is known at its end is what its own constraints imply) nor on annotation
+   position or anything outside it: what arrives later is an error or a
+   pass-through decided by the name and the splice's scope alone, not by
+   timing. A generalized rest is not outside information: the seal is not
+   copied to instances, so a polymorphic function's callers' entries pass
+   through, as `<_>{..'r} -> <_>{..'r}` promises; a local's scheme reopened
+   in place keeps it. A recursive sibling is not either: where a member or
+   the sibling it uses splices code into a quote
+   (`Toplevel_binding.has_quoted_splice`), a toplevel's uses of the sibling
+   have a type of their own (one per member and sibling), unified with the
+   sibling's once the component is inferred (`Scc_frame.sibling_use`), so
+   no sibling's constraints reach a definition before its splices settle.
+   Elsewhere, where no splice can settle early, uses share the sibling's
+   type at once, so type errors are reported where they are made. Each
+   splice node that settles later is a `Typed.Expr.Settled_splice`, a
+   write-once cell filled with the splice (and the `let`s embedding what it
+   captures) when it settles: no rewrite pass; mapping one not settled
+   raises, and evaluators see through it (no step of its own). Code checked again (an expansion) has
+   its entries resolved by the binders recorded when it was first checked
+   (`Subs.Providers`), as when it runs, not by looking names up again, and
+   its unrecorded entries pass through. At a toplevel splice (outside
+   quotes) the code runs now, so a maybe-used entry is made absent rather
+   than provided by a toplevel, as before. The names a settled splice passed
+   through are recorded too (`Provider.Sealed`): code checked again (as
+   `Stag.Code.run` does) rejects such an entry if it reaches the splice
+   and a local or toplevel binds it there, as the first check would have;
+   the rest of a splice checked again is sealed for those names alone,
+   judged as when they are known at the splice, and other names reaching it
+   later pass through, as unrecorded names known at the splice do: so code
+   checked again resolves an entry the same whether it reaches the splice
+   before or after the splice is checked.
+   Breaking changes (vs main): a local of an earlier stage sharing a name
+   with a free variable of spliced code is embedded where the code's
+   context is known at the splice, where main rejected it or left it free.
+   A recursive sibling's use no longer decides what a member's splice binds,
+   so a program whose code reaches a splice only through a sibling and
+   whose name a toplevel binds there is now rejected (`Captured_late`),
+   where main bound it for every caller, eg.
+   `let n = 5  let f c = match g with _ -> .< .~c >.  let g u = match u
+   with _ -> f (forget n in .< Int.add n 1 >.)  let code = forget n in
+   .< Int.mul n 2 >.  let a = let n = 100 in .~(f code)` (main: 200). A name
+   an include generates after a splice is an error there, as written there
+   it would be (`Module_scope.generated_after_value`, also judged by
+   `Late.report`; main: the name passed through).
+   Limitations: the local rule is conservative: code whose context reaches
+   a splice only through monomorphic recursion or a later annotation is
+   rejected even where every order would agree; the fix is an annotation or
+   a `forget` around the splice, as the error says. Where sibling uses have
+   types of their own, a member's uses of a sibling share one, so they
+   disagree at the argument, but one disagreeing with the sibling's own
+   definition is found once the component is inferred, and reported at the
+   use (`f`), not at its argument. Late-entry errors are reported at the
+   splice, not where the entry arrived (a watcher doesn't know where the
+   unification it is run by is). Whether sibling uses get types of their own
+   is decided from syntax (`Toplevel_binding.has_quoted_splice`: a splice
+   inside a quote in a member, including the expansions known when the
+   group is checked), as it is asked at a sibling's first use, before the
+   member's splices are checked; deciding by whether a splice settles with
+   an open context would mean splitting every recursive group's uses (losing
+   errors at the use) or checking again. So a member whose quoted splice
+   comes from an expansion only known as it is checked (`let f = .~(gen
+   ())`, `gen` returning the quote of `f` above) shares its siblings'
+   types. That doesn't decide its splice, which settled in `gen`, generalized
+   there: unrecorded, `n` passes through when `f`'s code is checked again,
+   in either order of `f` and `g`, so the example above prints 200 where
+   the literal `f` is rejected (`Captured_late`).
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
@@ -1497,10 +1603,6 @@ Gaps the closed value removes, as of merging the modules and modes audits:
   (only `Local` and `Toplevel` binders are serialised), so decoded code falls
   back to whether an entry's binder is in the enclosing quote. Serialise the
   provider (a tag in `stag_quote.c`'s implicit entries).
-- **Context labels are strings**: whether a code type's context entry is a
-  toplevel (free by canonical name) or a local is decided by whether its label
-  has a `.` (`Value_name.of_label`). Make `Type.row` labels of contexts a
-  `Value_name.t`, which unification, printing and keys would carry.
 
 ## 5. Compiler performance
 
@@ -1756,7 +1858,7 @@ spliced. If the two-views erased-code case ever matters in practice, static
 views in code types (tracked at type-checking time rather than attached to
 values at run time) are a possible future extension.
 
-### Canonical names are structured; context labels remain strings
+### Canonical names are structured, and so are context labels
 
 `Module_path.t` and `Canonical_name.t` name everything canonical: refs,
 views, quote viewpoints, `Decl_name`, `Decl_ref`, `Module_scope` lookups,
@@ -1764,27 +1866,21 @@ types, constructors and fields (`Type.TCon`, `Type_env`'s tables,
 `Typed.Constructor_ref` / `Record_type` / `Field_ref`, `Builtin_type`, `Prim`
 and `Intrinsic` names, `Lift`, `Runtime_types.Resolver`, `Mono_type` keys),
 and toplevel values: `Typed.Ident.name` is a `Value_name.t` (a local's
-written name or a toplevel's `Canonical_name.t`), `Program_env.toplevels` is
-keyed by `Canonical_name.t`, and so are `Compile_time_c_calls`' externals,
-`Lsp.Index` labels and the typecheck errors naming a toplevel, type or
-member. Builtins are `Canonical_name.toplevel` (the program root, no
-segments); a future `Self` root goes in `Module_path.Root`.
+written name or a toplevel's `Canonical_name.t`), a toplevel's ident is a
+`Typed.Toplevel_ident.t` (a `Canonical_name.t` and a stamp: binders, by-symbol
+references, `Program_env.toplevels` keyed by `Canonical_name.t`), and so are
+`Compile_time_c_calls`' externals, `Lsp.Index` labels and the typecheck errors
+naming a toplevel, type or member. The prelude's names the compiler refers to
+are `Prelude_name`'s. Builtins are `Canonical_name.toplevel` (the program
+root, no segments); a future `Self` root goes in `Module_path.Root`. Labels of
+code types' contexts are written names (see *Context labels* above). Only
+tests read canonical forms back (`Stag_types_test_support.Canonical_form`).
 
-The one remaining string form is a label of a code type's context
-(`Type.RExtend` of a context row, `Typed.Var_ref.Free`, substitution and
-provider names): a local's name, or a toplevel's `Canonical_name.to_string`,
-decoded by `Value_name.of_label` (which parses with `Canonical_name.of_string`,
-deciding local vs toplevel by whether the label has a `.`, so a toplevel of
-the program's root module reads as a local: `substitute_entry` looks
-it up as a toplevel too, but `Erase`'s and `Static_lift`'s
-`Value_name.is_toplevel` and the substitution of toplevels free by canonical
-name don't see it as one). Making context
-rows carry `Value_name.t` labels removes it (see *Context labels* above).
 Display-only strings that remain: `Duplicate_type_parameter.type_name` and
 `Type_decl_check ~type_name` (a `with type` constraint's written name, else a
 canonical one), and `Compiled.Global.name` (the symbol base, from
-`Typed.Ident.to_string`). `Lift.Module_alias`'s target and other row labels
-are written names, strings by design.
+`Typed.Ident.to_string`). Row labels of records and variants are written
+names.
 
 `Round_trip.without_resolved` (a test-only comparison of printed syntax
 sexps) still strips the prim module from `Decl_name.to_string_hum` text, as the
@@ -1879,3 +1975,4 @@ witness (`Error_sink.replace`). Still trusted rather than checked:
   `Typecheck_error.explained_by`, typed and grep-able but not enforced.
 - `Error_sink.create` is public within the library; only `Program_env`
   calls it, by convention.
+

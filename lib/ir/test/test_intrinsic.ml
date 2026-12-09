@@ -113,7 +113,7 @@ let%expect_test "compile-time C calls policy parses structured canonical names" 
         let policy =
           Compile_time_c_calls.policy
             t
-            ~external_:(Canonical_name.of_string external_)
+            ~external_:(Canonical_form.canonical_name external_)
         in
         print_s
           [%message name external_ (policy : Compile_time_c_calls.Policy.t)]));

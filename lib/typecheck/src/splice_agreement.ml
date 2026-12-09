@@ -34,51 +34,20 @@ module Shape = struct
   let of_expansion (expansion : Expansion.t) ~f =
     let names = Queue.create () in
     let sealed_tys = Queue.create () in
-    let record_name name = Queue.enqueue names (f name) in
-    let default_visitor =
-      Traverse.Visitor.default ~enter:(fun () _ -> ()) ~into_expansions:true
-    in
     let visitor =
-      { default_visitor with
-        expr =
-          (fun v () child (expr : Syntax.Expr.t) ->
-            let expr = default_visitor.expr v () child expr in
-            match expr.txt with
-            | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-              record_name viewpoint;
-              Queue.enqueue
-                sealed_tys
-                (Option.map
-                   sealed_ty
-                   ~f:
-                     (Resolved_names.Ty_shape.of_ty ~record_name:(fun name ->
-                        record_name (Canonical_name.path name))));
-              { expr with
-                txt =
-                  In_viewpoint
-                    { viewpoint = Module_path.program []
-                    ; sealed_ty = None
-                    ; expr = inner
-                    }
-              }
-            | _ -> expr)
-      ; decl_path =
-          (fun () _ (path : Syntax.Decl_path.t Located.t) ->
-            match path.txt with
-            | Resolved decl ->
-              record_name (Canonical_name.path decl.name);
-              { path with txt = Resolved_module (Module_path.program []) }
-            | Path _ | Root _ | Resolved_module _ -> path)
-      }
+      Resolved_names.blanking_visitor
+        ~record_name:(fun name -> Queue.enqueue names (f name))
+        ~record_sealed_ty:(Queue.enqueue sealed_tys)
     in
     let syntax, values =
       match expansion with
-      | Expr expr -> Syntax_shape.Expr (Traverse.expr visitor () expr), []
-      | Type_expr ty -> Type_expr (Traverse.type_expr visitor () ty), []
+      | Expr expr -> Syntax_shape.Expr (Traverse.Root.expr visitor () expr), []
+      | Type_expr ty -> Type_expr (Traverse.Root.type_expr visitor () ty), []
       | Toplevels toplevels ->
-        Toplevels (List.map toplevels ~f:(Traverse.toplevel visitor ())), []
+        ( Toplevels (List.map toplevels ~f:(Traverse.Root.toplevel visitor ()))
+        , [] )
       | Embedding { expr; values } ->
-        Embedding (Traverse.expr visitor () expr), values
+        Embedding (Traverse.Root.expr visitor () expr), values
     in
     { syntax
     ; sealed_tys = Queue.to_list sealed_tys
@@ -149,27 +118,33 @@ module Splice = struct
   (* Expanded in instances only, so far. *)
 end
 
-type t = Splice.t String.Table.t
+module Key = struct
+  module T = struct
+    (* Splices a splice generates have its location, but other code. *)
+    type t =
+      { module_ : Module_path.t
+      ; loc : Loc.t
+      ; code : Syntax.Expr.t option
+      }
+    [@@deriving compare, sexp_of]
+  end
 
-let create () = String.Table.create ()
+  include T
+  include Comparable.Make_plain (T)
+end
 
-let splice_key ~viewpoint ~loc ~code =
-  (* Splices a splice generates have its location, but other code. *)
+type t = Splice.t Key.Map.t ref
+
+let create () = ref Key.Map.empty
+
+let splice_key ~viewpoint ~loc ~code : Key.t =
   let code =
-    Option.map code ~f:(fun code ->
-      (Shape.of_expansion (Expr code) ~f:ignore).syntax)
+    Option.bind code ~f:(fun code ->
+      match (Shape.of_expansion (Expr code) ~f:ignore).syntax with
+      | Syntax_shape.Expr code -> Some code
+      | Type_expr _ | Toplevels _ | Embedding _ -> None)
   in
-  Sexp.to_string
-    [%sexp
-      (Module_scope.body_relative_module viewpoint : Module_path.t)
-      , (loc : Loc.t)
-      , (Md5.digest_string
-           (Sexp.to_string
-              (match code with
-               | Some (Syntax_shape.Expr code) -> [%sexp (code : Syntax.Expr.t)]
-               | Some (Type_expr _ | Toplevels _ | Embedding _) | None ->
-                 [%sexp ()]))
-         : Md5.t)]
+  { module_ = Module_scope.body_relative_module viewpoint; loc; code }
 ;;
 
 let record_failure t ~viewpoint ~loc ~code reported =
@@ -177,20 +152,20 @@ let record_failure t ~viewpoint ~loc ~code reported =
      && Module_scope.in_functor_body viewpoint
   then (
     let key = splice_key ~viewpoint ~loc ~code in
-    match Hashtbl.find t key with
+    match Map.find !t key with
     | Some (Splice.Body _) -> None
     | Some (Body_failed before) ->
-      Hashtbl.set t ~key ~data:(Body_failed reported);
+      t := Map.set !t ~key ~data:(Body_failed reported);
       Some before
     | Some (Instances _) | None ->
-      Hashtbl.set t ~key ~data:(Body_failed reported);
+      t := Map.set !t ~key ~data:(Body_failed reported);
       None)
   else None
 ;;
 
 let body_status t ~viewpoint ~loc ~code =
   let key = splice_key ~viewpoint ~loc ~code in
-  match Hashtbl.find t key with
+  match Map.find !t key with
   | Some (Splice.Body _) -> `Expanded
   | Some (Body_failed reported) -> `Failed reported
   | Some (Instances _) | None -> `Unchecked
@@ -205,14 +180,14 @@ let record t ~viewpoint ~loc ~code expansion =
     match in_instance with
     | None ->
       let body = Shape.of_expansion expansion ~f:Fn.id in
-      (match Hashtbl.find t key with
+      (match Map.find !t key with
        | Some (Splice.Body _) -> None
        | Some (Instances instances) ->
-         Hashtbl.set t ~key ~data:(Body body);
+         t := Map.set !t ~key ~data:(Body body);
          List.find_map (List.rev instances) ~f:(fun instance ->
            Instance_expansion.check instance ~body)
        | Some (Body_failed _) | None ->
-         Hashtbl.set t ~key ~data:(Body body);
+         t := Map.set !t ~key ~data:(Body body);
          None)
     | Some (instance, functor_) ->
       let instance =
@@ -224,19 +199,19 @@ let record t ~viewpoint ~loc ~code expansion =
         ; body_paths = Module_scope.body_paths viewpoint
         }
       in
-      (match Hashtbl.find t key with
+      (match Map.find !t key with
        | Some (Splice.Body body) -> Instance_expansion.check instance ~body
        | Some (Body_failed _) -> None
        | Some (Instances instances) ->
-         Hashtbl.set t ~key ~data:(Instances (instance :: instances));
+         t := Map.set !t ~key ~data:(Instances (instance :: instances));
          None
        | None ->
-         Hashtbl.set t ~key ~data:(Instances [ instance ]);
+         t := Map.set !t ~key ~data:(Instances [ instance ]);
          None))
 ;;
 
 let unmatched t =
-  Hashtbl.data t
+  Map.data !t
   |> List.concat_map ~f:(function
     | Splice.Body _ | Body_failed _ -> []
     | Instances instances ->

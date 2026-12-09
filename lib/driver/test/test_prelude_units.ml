@@ -487,11 +487,16 @@ let%expect_test "an exception whose arguments don't check" =
 let%expect_test "only the prelude's toplevels print without their stamps" =
   let stamps = Stamp_counter.create () in
   let name = Canonical_name.prelude [ "Core"; "Bad" ] "succ" in
-  let unmarked = Typed.Ident.fresh_toplevel stamps name in
-  let toplevel = Typed.Ident.fresh_toplevel stamps name in
-  Typed.Ident.mark_prelude_toplevel toplevel;
-  print_s [%sexp (unmarked : Typed.Ident.t), (toplevel : Typed.Ident.t)];
-  [%expect {| (prelude.Core.Bad.succ/0 prelude.Core.Bad.succ) |}]
+  let unmarked = Typed.Toplevel_ident.fresh stamps name in
+  let toplevel = Typed.Toplevel_ident.fresh stamps name in
+  Typed.Toplevel_ident.mark_prelude_toplevel toplevel;
+  print_s
+    [%sexp
+      (unmarked : Typed.Toplevel_ident.t)
+      , (toplevel : Typed.Toplevel_ident.t)
+      , (Typed.Toplevel_ident.to_ident toplevel : Typed.Ident.t)];
+  [%expect
+    {| (prelude.Core.Bad.succ/0 prelude.Core.Bad.succ prelude.Core.Bad.succ) |}]
 ;;
 
 let%expect_test "the prelude's splices run once, their output dropped" =

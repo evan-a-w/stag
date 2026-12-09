@@ -19,13 +19,10 @@ module Bound = struct
     in
     match kind with
     | Item ->
-      con
-        (Canonical_name.prelude [] "list")
-        ~args:[ Ty (con (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t")) ]
-    | Type_expr -> con (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t")
-    | Type_kind ->
-      con (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t")
-    | Expr -> con (Canonical_name.prelude [ "Stag"; "Expr" ] "t")
+      con Prelude_name.list ~args:[ Ty (con Prelude_name.Stag.Toplevel.t) ]
+    | Type_expr -> con Prelude_name.Stag.Type_expr.t
+    | Type_kind -> con Prelude_name.Stag.Type_decl.Kind.t
+    | Expr -> con Prelude_name.Stag.Expr.t
   ;;
 
   let referenced_value_names antiquotes =
@@ -197,21 +194,13 @@ let expand_exn toplevels ~loc =
       let ptr e =
         node
           (Expr.App
-             ( node
-                 (Expr.Var
-                    ( resolved (Canonical_name.prelude [ "Ptr" ] "make")
-                    , Annot.none ))
-             , e ))
+             (node (Expr.Var (resolved Prelude_name.Ptr.make, Annot.none)), e))
       ;;
 
       let box e =
         node
           (Expr.App
-             ( node
-                 (Expr.Var
-                    ( resolved (Canonical_name.prelude [ "Box" ] "make")
-                    , Annot.none ))
-             , e ))
+             (node (Expr.Var (resolved Prelude_name.Box.make, Annot.none)), e))
       ;;
 
       let record fields =
@@ -220,13 +209,13 @@ let expand_exn toplevels ~loc =
              (List.map fields ~f:(fun (name, e) -> Located.create ~loc name, e)))
       ;;
 
-      let ref_ (_ : Decl_ref.Kind.t) name =
+      let ref_ ref_ =
         raise
           (Error
              ( loc
              , sprintf
                  "A struct quote can't hold the resolved reference %s"
-                 (Decl_name.to_string_hum name) ))
+                 (Decl_ref.to_string_hum ref_) ))
       ;;
 
       let sealed_expr (_ : Syntax.Sealed_expr.t) =
@@ -235,10 +224,7 @@ let expand_exn toplevels ~loc =
 
       let append a b =
         let append =
-          node
-            (Expr.Var
-               ( resolved (Canonical_name.prelude [ "Stag" ] "append")
-               , Annot.none ))
+          node (Expr.Var (resolved Prelude_name.Stag.append, Annot.none))
         in
         node (Expr.App (node (Expr.App (append, a)), b))
       ;;

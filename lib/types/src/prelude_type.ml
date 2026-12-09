@@ -6,36 +6,22 @@ type t =
   | Constructor_ref
   | Field_ref
   | Value_ref
+  | Module_ref
   | Sealed_expr
   | List
   | Option
 [@@deriving compare, equal, hash, sexp_of, enumerate]
 
 let canonical_name = function
-  | Stag_type ->
-    Canonical_name.create (Module_path.of_names Prelude [ "Stag"; "Type" ]) "t"
-  | Type_ref ->
-    Canonical_name.create
-      (Module_path.of_names Prelude [ "Stag"; "Type_ref" ])
-      "t"
-  | Constructor_ref ->
-    Canonical_name.create
-      (Module_path.of_names Prelude [ "Stag"; "Constructor_ref" ])
-      "t"
-  | Field_ref ->
-    Canonical_name.create
-      (Module_path.of_names Prelude [ "Stag"; "Field_ref" ])
-      "t"
-  | Value_ref ->
-    Canonical_name.create
-      (Module_path.of_names Prelude [ "Stag"; "Value_ref" ])
-      "t"
-  | Sealed_expr ->
-    Canonical_name.create
-      (Module_path.of_names Prelude [ "Stag"; "Sealed_expr" ])
-      "t"
-  | List -> Canonical_name.create (Module_path.prelude []) "list"
-  | Option -> Canonical_name.create (Module_path.prelude []) "option"
+  | Stag_type -> Prelude_name.Stag.Type.t
+  | Type_ref -> Prelude_name.Stag.Type_ref.t
+  | Constructor_ref -> Prelude_name.Stag.Constructor_ref.t
+  | Field_ref -> Prelude_name.Stag.Field_ref.t
+  | Value_ref -> Prelude_name.Stag.Value_ref.t
+  | Module_ref -> Prelude_name.Stag.Module_ref.t
+  | Sealed_expr -> Prelude_name.Stag.Sealed_expr.t
+  | List -> Prelude_name.list
+  | Option -> Prelude_name.option
 ;;
 
 let by_name =
@@ -46,7 +32,7 @@ let by_name =
 let find name = Map.find by_name name
 
 let is_ref = function
-  | Type_ref | Constructor_ref | Field_ref | Value_ref -> true
+  | Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref -> true
   | Stag_type | Sealed_expr | List | Option -> false
 ;;
 
@@ -61,10 +47,10 @@ module Constructor = struct
   [@@deriving compare, equal, hash, sexp_of, enumerate]
 
   let canonical_name = function
-    | Nil -> Canonical_name.prelude [] "Nil"
-    | Cons -> Canonical_name.prelude [] "Cons"
-    | None_ -> Canonical_name.prelude [] "None"
-    | Some_ -> Canonical_name.prelude [] "Some"
+    | Nil -> Prelude_name.nil
+    | Cons -> Prelude_name.cons
+    | None_ -> Prelude_name.none
+    | Some_ -> Prelude_name.some
   ;;
 
   let by_name =

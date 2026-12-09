@@ -24,6 +24,7 @@ type t =
   ; allocations : Allocation_sites.t option
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
+  ; pending_splices : Pending_splices.t
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; check_modes : bool

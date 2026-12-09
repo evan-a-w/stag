@@ -389,11 +389,11 @@ let%expect_test "a recursive group is generalized at once, in any order" =
     "let g c y = cond true (f c) .< let x = .~y in .~c >.";
   [%expect
     {|
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'a>{..'e} where 'b => 'c = int, ..'d <= {..'e} except [x]
-    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => 'c = int, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
-    ---
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> <'a>{..'g} where 'b => int = 'd, ..'c <= {..'g} except [x], ..'f <= {..'g} except [x]
     val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => int = 'e, ..'c <= {..'d} except [x]
+    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => int = 'c, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
+    ---
+    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => 'c = int, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
+    val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => 'e = int, ..'c <= {..'d} except [x]
     |}]
 ;;
 
@@ -773,14 +773,14 @@ let%expect_test "only binders of the enclosing quote capture" =
   check
     {|
 let outer_persistent c = let g v = v in .<.~c>.
-let add_free add = forget add in .<add>.
+let add_free unbound = forget unbound in .<unbound>.
 let not_toplevel = .<.~(add_free 1)>.
 |};
   [%expect
     {|
     val outer_persistent : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
-    val add_free : 'a -> <'b>{add : 'b; ..'c}
-    val not_toplevel : <'_a>{add : mut?'_b '_a; ..'_c} where '_d <= '_b
+    val add_free : 'a -> <'b>{unbound : 'b; ..'c}
+    val not_toplevel : <'_a>{unbound : mut?'_b '_a; ..'_c} where '_d <= '_b
     |}]
 ;;
 
@@ -870,7 +870,7 @@ let pong n c = .<add .~(ping (add n -1) c) y>.
     ((Unification_error
       (Row_mismatch REmpty
        (RExtend y (PVar (Link Present)) (TVar (Link (TCon int ())))
-        (RVar (Unbound 101 1)))
+        (RVar (Unbound 107 1)))
        (Missing_label y)))
      @ t.stag:4:33-45)
     |}]

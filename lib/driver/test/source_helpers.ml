@@ -112,12 +112,12 @@ let check_files ?(limits = limits) files =
 
 (* Toplevels get stamps in program order, from 0, so the test prelude's come
    first. The real prelude's are named within it. *)
-let is_prelude t (ident : Typed.Ident.t) =
+let is_prelude t (ident : Typed.Toplevel_ident.t) =
   ident.stamp < List.length t.prelude
   ||
-  match ident.name with
-  | Toplevel { module_ = { root = Prelude; _ }; _ } -> true
-  | Toplevel _ | Local _ -> false
+  match ident.name.module_.root with
+  | Prelude -> true
+  | Program -> false
 ;;
 
 let members t =
@@ -136,17 +136,19 @@ let print_bodies ?only t =
   List.iter (members t) ~f:(fun { ident; body; _ } ->
     if Option.for_all only ~f:(fun only ->
          List.mem
-           (List.map only ~f:Canonical_name.of_string)
-           (Typed.Ident.canonical_exn ident)
+           (List.map only ~f:Canonical_form.canonical_name)
+           ident.name
            ~equal:Canonical_name.equal)
-    then print_s [%sexp (ident : Typed.Ident.t), (body : Typed.Expr.t)])
+    then print_s [%sexp (ident : Typed.Toplevel_ident.t), (body : Typed.Expr.t)])
 ;;
 
 let print_values t =
   List.iter (members t) ~f:(fun { ident; _ } ->
-    match Interpreter.find (Driver.interpreter t.driver) ~ident with
+    match Interpreter.find_toplevel (Driver.interpreter t.driver) ~ident with
     | Ok value ->
-      print_s [%sexp (ident.name : Value_name.t), (value : Interpreter.Value.t)]
+      print_s
+        [%sexp
+          (Toplevel ident.name : Value_name.t), (value : Interpreter.Value.t)]
     | Error _ -> ())
 ;;
 
@@ -175,7 +177,7 @@ let program_infos ~bodies (sccs : Typed.Scc.t list) =
   let members = List.concat_map sccs ~f:(fun scc -> scc.members) in
   let binders =
     List.concat_map members ~f:(fun member ->
-      member.ident
+      Typed.Toplevel_ident.to_ident member.ident
       ::
       (match member.kind with
        | Function args -> Nonempty_list.to_list args

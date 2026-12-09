@@ -27,6 +27,8 @@ module Label = struct
     | Value of Value_name.t
     | Member of Canonical_name.t (** A constructor or field. *)
     | Type of Canonical_name.t
+    | Written_type of string list
+    (** A type of no declaration found (eg. within a quote), as written. *)
     | Builtin of string (** A prim or intrinsic, as written. *)
 end
 
@@ -370,10 +372,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
       (match binder with
        | Local ident -> Label.Value ident.name, Some (Target.Local ident)
        | Toplevel ident ->
-         Label.Value ident.name, Some (Value (Typed.Ident.canonical_exn ident)))
+         Label.Value (Toplevel ident.name), Some (Value ident.name))
     | By_symbol ident ->
-      Label.Value ident.name, Some (Value (Typed.Ident.canonical_exn ident))
-    | Free name -> Label.Value (Value_name.of_label name), None
+      Label.Value (Toplevel ident.name), Some (Value ident.name)
+    | Free name -> Label.Value (Local name), None
     | Prim prim -> Label.Builtin (Sexp.to_string (Prim.sexp_of_t prim)), None
     | Intrinsic intrinsic ->
       Label.Builtin (Intrinsic.public_name intrinsic), None
@@ -433,7 +435,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
-   | Annotated _ | Marked _ | In_viewpoint _ -> ()
+   | Annotated _ | Marked _ | Settled_splice _ | In_viewpoint _ -> ()
    | Lit _
    | Store _
    | Seq _
@@ -851,23 +853,21 @@ let create
                 (Hashtbl.find syntax.references (Span.of_loc loc))
                 ~f:(fun reference -> reference.name)
           in
-          let type_name =
+          let label : Label.t =
             match target with
             | Some target
               when (not (Module_path.Root.equal target.module_.root Prelude))
                    || t.of_prelude ->
-              Option.value_exn
-                (Canonical_name.of_path
-                   (Module_path.as_written (Canonical_name.path target)))
-            | Some _ | None ->
-              Canonical_name.create
-                (Module_path.of_names Program (List.drop_last_exn path))
-                (List.last_exn path)
+              Type
+                (Option.value_exn
+                   (Canonical_name.of_path
+                      (Module_path.as_written (Canonical_name.path target))))
+            | Some _ | None -> Written_type path
           in
           add
             t
             { loc
-            ; label = Some (Label.Type type_name)
+            ; label = Some label
             ; ty = None
             ; target =
                 (if quoted then None else Syntax_at.declaration syntax loc)
@@ -883,7 +883,7 @@ let create
         | Pattern_var -> ()));
   List.iter program.sccs ~f:(fun scc ->
     List.iter scc.members ~f:(fun { ident; kind; scheme; body; partials = _ } ->
-      let canonical = Typed.Ident.canonical_exn ident in
+      let canonical = ident.name in
       if at_splice t body.loc
       then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
       if not (has_apply canonical.module_)
@@ -895,7 +895,12 @@ let create
             ~f:(fun (name, bindings, (written : Syntax.Expr.t)) ->
               if Span.equal (Span.of_loc written.loc) (Span.of_loc body.loc)
               then (
-                add_binder t name ~label:ident.name ~ty:scheme ~ident:None;
+                add_binder
+                  t
+                  name
+                  ~label:(Toplevel ident.name)
+                  ~ty:scheme
+                  ~ident:None;
                 local_binders
                   t
                   program
@@ -986,6 +991,7 @@ let hover t ~file ~offset =
   let label =
     Option.map entry.label ~f:(function
       | Label.Type type_ -> "type " ^ name type_
+      | Written_type path -> "type " ^ String.concat ~sep:"." path
       | Value (Toplevel value) | Member value -> name value
       | Value (Local local) -> local
       | Builtin builtin -> builtin)

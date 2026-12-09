@@ -26,12 +26,14 @@ let iter_erased source ~f =
      | Ok () ->
        List.iter (Driver.checked driver).program.sccs ~f:(fun scc ->
          List.iter scc.members ~f:(fun (member : Typed.Toplevel.t) ->
-           let name = (Typed.Ident.canonical_exn member.ident).name in
+           let name = member.ident.name.name in
            if String.is_prefix name ~prefix:"e_"
            then
              f
                name
-               (Interpreter.find (Driver.interpreter driver) ~ident:member.ident
+               (Interpreter.find_toplevel
+                  (Driver.interpreter driver)
+                  ~ident:member.ident
                 |> ok_exn))))
 ;;
 

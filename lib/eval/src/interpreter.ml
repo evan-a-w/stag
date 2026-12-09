@@ -70,3 +70,4 @@ let state (type a) (T ((module I), t)) (id : a Type_equal.Id.t) : a option =
 
 let creator (T ((module I), _)) ~stamps = create (module I) ~stamps
 let kind (T ((module I), _)) = Type_equal.Id.uid I.type_id
+let find_toplevel t ~ident = find t ~ident:(Typed.Toplevel_ident.to_ident ident)

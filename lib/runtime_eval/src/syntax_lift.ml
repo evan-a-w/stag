@@ -47,7 +47,7 @@ module Node_lift = Lift.Make (struct
     let ptr v = Node.Ptr v
     let box v = Node.Box v
     let record fields = Node.Poly_record fields
-    let ref_ kind name = Node.Ref { kind; name }
+    let ref_ ref_ = Node.Ref ref_
     let sealed_expr sealed = Node.Sealed_expr sealed
 
     let rec append (xs : Node.t) ys =
@@ -317,41 +317,15 @@ let lift_node ~state ~runtime_types ~ty node =
     Value.of_memory ~state ~runtime_types ~ty ~layout ~src_s:scalars ~src_p:ptrs)
 ;;
 
-let prelude_con name args = Type.TCon (name, args)
-
-let type_expr_ty =
-  prelude_con (Canonical_name.prelude [ "Stag"; "Type_expr" ] "t") []
-;;
-
-let type_decl_kind_ty =
-  prelude_con (Canonical_name.prelude [ "Stag"; "Type_decl"; "Kind" ] "t") []
-;;
-
-let pattern_ty =
-  prelude_con (Canonical_name.prelude [ "Stag"; "Pattern" ] "t") []
-;;
-
-let expr_ty = prelude_con (Canonical_name.prelude [ "Stag"; "Expr" ] "t") []
-
-let toplevel_ty =
-  prelude_con (Canonical_name.prelude [ "Stag"; "Toplevel" ] "t") []
-;;
-
-let program_ty =
-  prelude_con (Canonical_name.prelude [] "list") [ Type.ATy toplevel_ty ]
-;;
-
-let type_ref_path_ty =
-  prelude_con (Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "t") []
-;;
-
-let string_list_ty =
-  prelude_con (Canonical_name.prelude [] "list") [ Type.ATy Type.string ]
-;;
-
-let string_option_ty =
-  prelude_con (Canonical_name.prelude [] "option") [ Type.ATy Type.string ]
-;;
+let type_expr_ty = Type.TCon (Prelude_name.Stag.Type_expr.t, [])
+let type_decl_kind_ty = Type.TCon (Prelude_name.Stag.Type_decl.Kind.t, [])
+let pattern_ty = Type.TCon (Prelude_name.Stag.Pattern.t, [])
+let expr_ty = Type.TCon (Prelude_name.Stag.Expr.t, [])
+let toplevel_ty = Type.TCon (Prelude_name.Stag.Toplevel.t, [])
+let program_ty = Type.TCon (Prelude_name.list, [ Type.ATy toplevel_ty ])
+let type_ref_path_ty = Type.TCon (Prelude_name.Stag.Type_ref.Path.t, [])
+let string_list_ty = Type.TCon (Prelude_name.list, [ Type.ATy Type.string ])
+let string_option_ty = Type.TCon (Prelude_name.option, [ Type.ATy Type.string ])
 
 let write_type_expr ~state ~runtime_types ~dst_s ~dst_p t =
   write_node
@@ -438,11 +412,11 @@ let program ~state ~runtime_types t =
 let type_ref_path_node = function
   | `Prelude path ->
     Node.Con
-      ( Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Prelude"
+      ( Prelude_name.Stag.Type_ref.Path.prelude
       , [ Node_lift.list (fun s -> Node.String s) path ] )
   | `Program path ->
     Node.Con
-      ( Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "Program"
+      ( Prelude_name.Stag.Type_ref.Path.program
       , [ Node_lift.list (fun s -> Node.String s) path ] )
 ;;
 
@@ -463,35 +437,32 @@ let type_ref_path ~state ~runtime_types path =
 let reflected_decl_node (decl : Reflected_decl.t option) =
   Node_lift.option
     (fun ({ params; kind } : Reflected_decl.t) ->
-      let ref_ kind name = Node.Ref { kind; name } in
+      let ref_ kind name = Node.Ref (Decl { kind; name }) in
       let pair f g (a, b) = Node.Tuple [ f a; g b ] in
       let kind =
         match kind with
         | Variant constructors ->
           Node.Con
-            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Variant"
+            ( Prelude_name.Stag.Type.Kind.variant
             , [ Node_lift.list
                   (pair (ref_ Constructor) (Node_lift.list Node_lift.type_expr))
                   constructors
               ] )
         | Record fields ->
           Node.Con
-            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Record"
+            ( Prelude_name.Stag.Type.Kind.record
             , [ Node_lift.list (pair (ref_ Field) Node_lift.type_expr) fields ]
             )
         | Alias ty ->
           Node.Con
-            ( Canonical_name.prelude [ "Stag"; "Type"; "Kind" ] "Alias"
-            , [ Node_lift.type_expr ty ] )
+            (Prelude_name.Stag.Type.Kind.alias, [ Node_lift.type_expr ty ])
       in
       Node.Nominal_record [| Node_lift.list Node_lift.type_param params; kind |])
     decl
 ;;
 
 let reflected_decl_ty (decl_type : Typed.Record_type.t) =
-  prelude_con
-    (Canonical_name.prelude [] "option")
-    [ Type.ATy (Type.TCon (decl_type.name, [])) ]
+  Type.TCon (Prelude_name.option, [ Type.ATy (Type.TCon (decl_type.name, [])) ])
 ;;
 
 let write_reflected_decl ~state ~runtime_types ~decl_type ~dst_s ~dst_p decl =
