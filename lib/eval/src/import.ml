@@ -28,3 +28,4 @@ module Mode = Stag_mode
 module Arrow_modes = Stag_types.Arrow_modes
 module Mode_arg = Stag_types.Mode_arg
 module Entry_modes = Stag_types.Entry_modes
+module Type_table = Stag_types.Type_table

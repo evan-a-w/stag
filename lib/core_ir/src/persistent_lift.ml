@@ -1901,23 +1901,17 @@ let lower_persistent_global
                         (List.map (Map.keys persistent) ~f:(fun ident ->
                            Typed.Ident.to_string ident))))
               | Some { expr; persistent = _; level = _; viewpoint } ->
-                let wrapped : Typed.Expr.t =
-                  { desc = In_viewpoint { viewpoint; sealed_ty = None; expr }
-                  ; ty = expr.ty
-                  ; loc = expr.loc
-                  ; made = Typed.Expr.Made.none
-                  }
-                in
                 let%bind { Static_lift.Template.bytes = tmpl_sid
                          ; length = tmpl_len
                          ; static_ptrs = static_ptrs_opt
-                         ; stamps = _
                          }
                   =
                   Static_lift.emit_quote_template
                     static_lift
                     ~for_quote:false
-                    wrapped
+                    ~types:Code_wire.Writer.Types.as_they_are
+                    ~viewpoint
+                    expr
                 in
                 with_dyn_node ~node_key (fun nb ~node_slot ->
                   let tmpl_ptr =

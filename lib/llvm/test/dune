@@ -27,7 +27,9 @@
   stag_core_ir
   stag_llvm
   stag_runtime_archive
-  stag_jit))
+  stag_jit
+  stag_code_wire
+  stag_mode))
 
 (cram
  (applies_to compile)

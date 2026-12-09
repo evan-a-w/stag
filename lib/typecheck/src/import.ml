@@ -55,3 +55,4 @@ module Item_namespace = Stag_types.Item_namespace
 module Timings = Stag_common.Timings
 module Decl_ref = Stag_syntax.Decl_ref
 module Traverse = Stag_syntax.Traverse
+module Type_table = Stag_types.Type_table

@@ -101,10 +101,6 @@ module Jit : sig
   (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
   val run_site_ty : t -> int -> Type.ty option
 
-  (** The type of the value captured with the type id [id] (of
-      [Runtime_fn.Quote_build_captured]). *)
-  val capture_ty : t -> int -> (Type.ty * Stag_eval.Captures.Modes.t) option
-
   (** The static blocks of refs, which compiled code refers to. *)
   val decl_refs : t -> (Static_id.t * Decl_ref.t) list
 
@@ -117,17 +113,19 @@ module Jit : sig
   (** Viewpoint path recorded for [vp_id]. *)
   val vp_path : t -> int -> Module_path.t option
 
-  (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
+  (** Sealed type recorded for [ty_id] ([Code_wire.Tags.no_sealed_ty] for none:
+      [None]). *)
   val sealed_ty : t -> int -> Type.ty option
 
-  (** How many types [run_site_ty], [capture_ty], [vp_path] and [sealed_ty] hold
-      in all: what compiling code adds to them is kept for the program's life. *)
+  (** How many types [run_site_ty], [vp_path] and [sealed_ty] hold in all: what
+      compiling code adds to them is kept for the program's life. *)
   val type_table_entries : t -> int
 
   module Static_bufs = Static_bufs
 
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
-      [run_owner]. The static buffers its run object's call sites
+      [run_owner], given the block [stag_code_erase_run] returns for code of
+      [num_refs] references. The static buffers its run object's call sites
       ([Compiled.Static_buf_site.Run]) have are [static_bufs]'s, which holds
       those of the code [unit_] was compiled from: empty the first time, the
       same again when the code is compiled again after its module is unloaded,
@@ -135,6 +133,7 @@ module Jit : sig
   val add
     :  t
     -> Compiled.Expr_unit.t
+    -> num_refs:int
     -> run_owner:Run_owner.t
     -> static_bufs:Static_bufs.t
     -> Module.t Or_error.t

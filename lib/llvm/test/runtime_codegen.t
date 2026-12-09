@@ -266,8 +266,8 @@ Embedded values with unresolved weak type variables are rejected at run time:
   >   print_endline ""
   > EOF
   $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
-  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds stag_capture__0, of type option\['_a\]"
-  Stag.Code.run: _none_: The code embeds stag_capture__0, of type option['_a]
+  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: weak_capture.stag:1:29-52: The code embeds x, of type option\['_a\]"
+  Stag.Code.run: weak_capture.stag:1:29-52: The code embeds x, of type option['_a]
 
 Records, variants, offsets, and nested quotes with implicit providers
 decode and run cleanly under -runtime-codegen:
@@ -425,7 +425,7 @@ by the host program):
   [2]
 
 Nested quotes with Outside_quote implicit splice providers round-trip through
-runtime code generation and Ast_decode:
+runtime code generation and the code wire format:
 
   $ cat > outside_quote.stag <<'EOF'
   > let mk_fn =
@@ -442,6 +442,86 @@ runtime code generation and Ast_decode:
   $ stag compile -runtime-codegen outside_quote.stag -o outside_quote
   $ ./outside_quote
   41
+
+A generalised code value spliced twice, at two types, has each splice's
+types its own (they share no type variables):
+
+  $ cat > two_types.stag <<'EOF'
+  > let c = .< fun x -> x >.
+  > let mk (u : unit) =
+  >   .< Int.add ((.~c) 1) (Core.String.length ((.~c) "ab")) >.
+  > let main =
+  >   print_int (Stag.Code.run (mk ())); print_endline ""
+  > EOF
+  $ stag run two_types.stag
+  3
+  $ stag compile -runtime-codegen two_types.stag -o two_types
+  $ ./two_types
+  3
+  $ stag compile -runtime-codegen -runtime stag two_types.stag -o two_types_stag_rt
+  $ ./two_types_stag_rt
+  3
+
+Code whose types are cyclic (a tuple whose record refers back to it) carries
+them in its type table:
+
+  $ cat > cyclic_types.stag <<'EOF'
+  > let c =
+  >   .< fun p -> match p with (r, n) -> let _ = [[p]; r.`next] in n >.
+  > let main = print_int (Stag.Code.run c ({`next = []}, 5)); print_endline ""
+  > EOF
+  $ stag run cyclic_types.stag
+  5
+  $ stag compile -runtime-codegen cyclic_types.stag -o cyclic_types
+  $ ./cyclic_types
+  5
+  $ stag compile -runtime-codegen -runtime stag cyclic_types.stag -o cyclic_types_stag_rt
+  $ ./cyclic_types_stag_rt
+  5
+
+Code built in a sealed module is typed as the module sees it, so splicing it
+types it as the splice site sees it (here, the abstract `M.t`), in every form:
+
+  $ cat > sealed_splice.stag <<'EOF'
+  > module M : sig
+  >   type t
+  >   val c : <t>{x : int}
+  >   val d : <t>{}
+  >   val show : t -> int
+  > end = struct
+  >   type t = int
+  >   let c = .< Int.add x 1 >.
+  >   let d = .< 7 >.
+  >   let show (v : t) = v
+  > end
+  > let p v = print_int (M.show v); print_endline ""
+  > let main =
+  >   p (Stag.Code.run .< .~M.c.{x = 3} >.);
+  >   p (Stag.Code.run .< let x = 4 in .~M.c >.);
+  >   p (Stag.Code.run .< let y = 5 in .~M.c.{x = y} >.);
+  >   p (Stag.Code.run M.d);
+  >   p (Stag.Code.run .< .~M.d >.)
+  > EOF
+  $ stag run sealed_splice.stag
+  4
+  5
+  6
+  7
+  7
+  $ stag compile -runtime-codegen sealed_splice.stag -o sealed_splice
+  $ ./sealed_splice
+  4
+  5
+  6
+  7
+  7
+  $ stag compile -runtime-codegen -runtime stag sealed_splice.stag -o sealed_splice_stag_rt
+  $ ./sealed_splice_stag_rt
+  4
+  5
+  6
+  7
+  7
 
 Offsets, pointer-level Ptr.at / .@, and place-level place.@o / &place.@o
 round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
@@ -738,3 +818,46 @@ side by side and nested, when spliced together, erased and run:
   46
   46
   13
+
+Code embedding a value at a type not known when the code was built is
+rejected when it runs, as on the interpreters: the capture's type in the
+code's capture table still has the variable, and the error is at the code's
+location, as on the interpreter:
+
+  $ cat > unknown_type.stag <<'EOF'
+  > let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag run unknown_type.stag 2>&1 | grep Error
+  Error: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+  $ stag compile -runtime-codegen unknown_type.stag -o unknown_type
+  $ (./unknown_type) 2>&1 | grep "fatal error"
+  stag runtime fatal error: Stag.Code.run: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+  $ stag compile -runtime-codegen -runtime stag unknown_type.stag -o unknown_type_stag_rt
+  $ (./unknown_type_stag_rt) 2>&1 | grep "fatal error"
+  stag runtime fatal error: Stag.Code.run: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+
+Annotated, it runs:
+
+  $ cat > known_type.stag <<'EOF'
+  > let wrap (x : option[int] @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen known_type.stag -o known_type
+  $ ./known_type
+  1
+
+A function the code embeds that holds such a value is rejected when the
+program is compiled (a polymorphic local can't be captured):
+
+  $ cat > unknown_type_fn.stag <<'EOF'
+  > let wrap (x @ portable) = let f (u : unit) = let _ = Box.make x in 1 in .< f () >.
+  > let main = print_int (Stag.Code.run (wrap None)); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen unknown_type_fn.stag -o unknown_type_fn
+  Error: unknown_type_fn.stag:1:75-79: code capturing the polymorphic local f can't be compiled with run-time code generation
+  [1]

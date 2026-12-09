@@ -3337,9 +3337,14 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
   in
   let%map () = walk ~depth:1 body in
   let placement = placement_of_made t ctx.subst expr.made.made in
+  let types : Instance_types.t =
+    { instantiate = Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t)
+    }
+  in
   Compiled.Expr.Quote
     { body
     ; viewpoint
+    ; types
     ; splices = Queue.to_array splices
     ; captures = Queue.to_array captures
     ; placement

@@ -14,6 +14,7 @@
   stag_runtime_eval
   stag_core_ir
   stag_llvm
+  stag_code_wire
   core
   core_unix
   core_unix.sys_unix

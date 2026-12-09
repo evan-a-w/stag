@@ -1648,7 +1648,7 @@ let _ =
        \nApp(App(Var(Ref(mul)),Let(x[]=Int(4);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(2))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
-       \nlive_asts=18\
+       \nlive_asts=15\
        \n")
       (stderr "")))
     |}]
@@ -2030,7 +2030,7 @@ let%expect_test "gc_stress_init_persistent" =
     (native_gc
      ((exit_code 0)
       (stdout
-       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=12\n")
+       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=10\n")
       (stderr "")))
     |}]
 ;;
@@ -3075,6 +3075,7 @@ let%expect_test "b" = print_string p_b.*
         (Core_ir.Lower.Jit.add
            jit
            unit_
+           ~num_refs:0
            ~run_owner
            ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
          |> Or_error.map ~f:ignore
@@ -3246,6 +3247,46 @@ let _ =
 let%expect_test "native parity: runtime shutdown/re-init resets counters, \
                  capture roots, and append-only registrations"
   =
+  (* The code [x], embedding one capture, a string. *)
+  let captured_x_template =
+    let x =
+      Typed.Ident.fresh
+        ~info:{ ty = Type.string; level = 0; mode = None }
+        (Stamp_counter.create ())
+        "x"
+    in
+    let written =
+      Code_wire.Writer.write
+        ~statics:
+          { decl_ref = (fun _ -> assert false)
+          ; annot = (fun _ -> assert false)
+          ; type_expr = (fun _ -> assert false)
+          ; viewpoint = (fun _ -> assert false)
+          ; sealed_ty = (fun _ -> assert false)
+          }
+        ~holes:None_
+        ~types:Code_wire.Writer.Types.as_they_are
+        ~captures:
+          [ { ident = x
+            ; ty = Type.string, Int.Map.empty
+            ; binding = Mode.Const.min
+            ; box = { scalar_bytes = 0; ptr_words = 1 }
+            }
+          ]
+        ~viewpoint:None
+        { desc = Var (Persistent (Local x), [])
+        ; ty = Type.string
+        ; loc = Loc.none
+        ; made = Typed.Expr.Made.none
+        }
+      |> ok_exn
+    in
+    sprintf
+      "  uint8_t tmpl[] = {%s};\n"
+      (String.to_list written.bytes
+       |> List.map ~f:(fun c -> Int.to_string (Char.to_int c))
+       |> String.concat ~sep:", ")
+  in
   let c_driver =
     {|
 #include <stdint.h>
@@ -3274,7 +3315,6 @@ extern void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len
                                        const void *static_ptrs,
                                        void *const *splices, uint64_t num_splices,
                                        int64_t level,
-                                       const int64_t *capture_desc,
                                        void *const *capture_srcs,
                                        uint64_t num_captures);
 extern void *stag_code_erase_run(void *code_handle, const char *loc, void **dst_ast_bytes_p);
@@ -3301,19 +3341,14 @@ int main(void) {
          c1[0] > 0, c1[1] > 0, c1[2] > 0);
 
   /* Also build & drop a captured quote in run 1 to populate free list */
-  uint8_t tmpl[2 + 8 + 4 + 1 + 4] = {
-    1, /* STAG_EXPR_VAR */
-    1, /* STAG_VAR_PERSISTENT_LOCAL */
-    77, 0, 0, 0, 0, 0, 0, 0, /* stamp = 77 */
-    1, 0, 0, 0, 'x',         /* name = "x" */
-    0, 0, 0, 0               /* level = 0 */
-  };
+|}
+    ^ captured_x_template
+    ^ {|
   void **r1 = stag_shadow_push(2U);
   r1[0] = stag_string_alloc("first", 5U);
-  int64_t desc1[4] = {77, 1, 0, 1};
   void *srcs1[2] = {NULL, &r1[0]};
   r1[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
-                                    desc1, srcs1, 1U);
+                                    srcs1, 1U);
   r1[0] = NULL;
   stag_shadow_pop(2U);
   stag_gc_collect();
@@ -3328,10 +3363,9 @@ int main(void) {
   /* 2. Capture root pool after re-init keeps captured string alive across GC */
   void **r2 = stag_shadow_push(3U);
   r2[0] = stag_string_alloc("reinit-ok", 9U);
-  int64_t desc2[4] = {77, 2, 0, 1};
   void *srcs2[2] = {NULL, &r2[0]};
   r2[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
-                                    desc2, srcs2, 1U);
+                                    srcs2, 1U);
   r2[0] = NULL;
   for (int i = 0; i < 3; i++) {
     (void)stag_string_alloc("garbage", 7U);
@@ -3339,7 +3373,7 @@ int main(void) {
   }
   const char *inv = stag_gc_check_invariants();
   void *caps = stag_code_erase_run(r2[1], "t.stag:1", &r2[2]);
-  void *box = ((void **)caps)[2];
+  void *box = ((void **)caps)[1];
   void *str = ((void **)box)[0];
   printf("capture_after_reinit: inv=%s str=%.*s\n",
          inv == NULL ? "ok" : inv,

@@ -183,12 +183,10 @@ after the first:
   29
   4 1 0
 
-A quote in run code that captures locals names their types by index in the
-program's table of capture types, which holds each type once: a type with its
-modes fixed (no mode variables left) and only generic variables, keyed
-structurally. So its capture descriptor is shared by content too, and distinct
-pieces of code capturing an int, a string and a tuple add nothing
-after the first:
+A quote in run code that captures locals carries their types in its own
+capture table (each with its name and exact type, written in the code's type
+tables), not in a table of the program's, so distinct pieces of code capturing
+an int, a string and a tuple add no type table entries:
 
   $ cat > captures.stag <<'EOF'
   > let build (n : int) =
@@ -223,10 +221,10 @@ after the first:
   > done
   60
   58
-  5 0 1
+  4 0 0
   60
   58
-  5 0 1
+  4 0 0
 
 Run sites are numbered by their type in the same way, so a [Stag.Code.run]
 in run code adds no run site, and code it runs at a type an earlier
@@ -591,8 +589,8 @@ what each emits doesn't grow:
   31
   14
   17
-  12
+  10
   31
   14
   17
-  12
+  10

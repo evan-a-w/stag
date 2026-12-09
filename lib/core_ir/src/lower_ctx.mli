@@ -53,18 +53,6 @@ module Sealed_ty_key : sig
   include Comparator.S with type t := t
 end
 
-(** A capture type, its modes fixed, that has no variables but generic ones:
-    captures with equal keys are interchangeable. *)
-module Closed_ty_key : sig
-  type t =
-    { ty : Type_key.Moded.t
-    ; binding : Mode.Const.t
-    }
-  [@@deriving compare, sexp_of]
-
-  include Comparator.S with type t := t
-end
-
 module Extern_key : sig
   type t =
     { symbol : string
@@ -140,16 +128,12 @@ module Prog_ctx : sig
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
     ; mutable run_site_memo : int Map.M(Type_key.Moded).t
-    ; capture_tys : (Type.ty * Stag_eval.Captures.Modes.t) Queue.t
-    (** The type of each value code captures, by the index it passes
-        [Runtime_fn.Quote_build_captured]. *)
-    ; mutable capture_ty_memo : int Map.M(Closed_ty_key).t
     ; vp_paths : Module_path.t Queue.t
     (** Deduplicated module viewpoint paths, indexed by [vp_id >= 0]. *)
     ; vp_path_memo : int Module_path.Table.t
     ; sealed_tys : Type.ty Queue.t
-    (** Deduplicated sealed types, indexed by [ty_id - 1] ([ty_id = 0] means
-        [None]). *)
+    (** Deduplicated sealed types, the one of id [ty_id] at
+        [ty_id - Code_wire.Tags.no_sealed_ty - 1]. *)
     ; mutable sealed_ty_memo : int Map.M(Sealed_ty_key).t
     ; mutable pending_seal_tables : (Module_path.t option * Static_id.t) list
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
@@ -219,10 +203,6 @@ module Prog_ctx : sig
   val intern_exn : t -> Canonical_name.t -> int
   val intern_vp_path : t -> Module_path.t -> int
   val intern_sealed_ty : t -> Type.ty option -> int
-
-  (** The index of a capture at [ty] and [modes] in [capture_tys]: shared with
-      every interchangeable one ([Closed_ty_key]). *)
-  val intern_capture_ty : t -> Type.ty -> Stag_eval.Captures.Modes.t -> int
 
   (** The index of a run site at [ty] in [run_sites]: shared with every one at
       an interchangeable type ([Type_key.Moded.is_closed]). *)

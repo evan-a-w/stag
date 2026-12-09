@@ -18,7 +18,11 @@
 
 (rule
  (target stag_quote_standalone.o)
- (deps ../c_runtime/stag_quote.c ../c_runtime/stag_quote.h ../c_runtime/stag_rt.h)
+ (deps
+  ../c_runtime/stag_quote.c
+  ../c_runtime/stag_quote.h
+  ../c_runtime/stag_code_wire.h
+  ../c_runtime/stag_rt.h)
  (action
   (run
    cc

@@ -5,6 +5,7 @@
  (foreign_stubs
   (language c)
   (names stag_rt_stubs)
+  (extra_deps ../../../c_runtime/stag_code_wire.h)
   (include_dirs ../../../c_runtime)
   (flags
    (:standard -std=c11 -Wall -Wextra -Werror -O2)))

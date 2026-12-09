@@ -46,12 +46,23 @@ module Offset_step : sig
     | Label of string
 end
 
+(** The types decoded code recorded of its nodes, built afresh for one check
+    ([Type_table.Materialiser]). *)
+module Recorded : sig
+  type t
+
+  val create : Run_code.Decoded.Code.t -> Fresh.t -> t
+
+  (** At [rank] where its variables are first met. *)
+  val ty : t -> Run_code.Decoded.Recorded.t -> rank:Type.Rank.t -> Type.ty
+end
+
 (** Names in views of generated code are located at the node they are in. *)
 module Pattern : sig
   type t =
     | Syntax of Syntax.Pattern.t
     | Generated of Typed.Pattern.t
-    | Decoded of Run_code.Decoded.Pattern.t
+    | Decoded of Run_code.Decoded.Pattern.t * Recorded.t
 
   module Rest : sig
     type t =
@@ -86,6 +97,10 @@ module Pattern : sig
   val view : t -> View.t
   val loc : t -> Loc.t
 
+  (** The type decoded code recorded of it, at [rank] where its variables are
+      first met. *)
+  val recorded : t -> rank:Type.Rank.t -> Type.ty option
+
   (** The tuple of [ts], of at least two written ones: generated nodes are
       typed, so have their constructor's arity. *)
   val tuple : t list -> t
@@ -95,7 +110,10 @@ module Expr : sig
   type t =
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
-    | Decoded of Run_code.Decoded.Expr.t
+    | Decoded of Run_code.Decoded.Expr.t * Recorded.t
+    | Within_viewpoint of Module_path.t * t
+    (** Within the viewpoint decoded code was built in: no node of the code, so
+        it has no recorded type. *)
 
   module Var : sig
     type t =
@@ -211,6 +229,9 @@ module Expr : sig
   val view : t -> View.t
 
   val loc : t -> Loc.t
+
+  (** As [Pattern.recorded]. *)
+  val recorded : t -> rank:Type.Rank.t -> Type.ty option
 
   (** A written binder, without its mode, which is not checked yet. *)
   val binding : Syntax.Binding.t -> Binder.t * Syntax.Annot.t

@@ -16,3 +16,7 @@ module Stag_runtime_archive = Stag_runtime_archive
 module Canonical_name = Stag_types.Canonical_name
 module Value_name = Stag_types.Value_name
 module Module_path = Stag_types.Module_path
+module Code_wire = Stag_code_wire.Code_wire
+module Stamp_counter = Stag_common.Stamp_counter
+module Type = Stag_types.Type
+module Mode = Stag_mode

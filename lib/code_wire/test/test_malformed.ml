@@ -1,0 +1,311 @@
+open! Import
+module Tags = Code_wire.Tags
+
+external c_reads : string -> int -> unit = "stag_code_wire_test_c_reads"
+
+(* Code written byte by byte, to make code no writer makes. *)
+module Bytes_out = struct
+  let u8 b n = Buffer.add_char b (Char.of_int_exn (n land 0xff))
+
+  let u16 b n =
+    u8 b n;
+    u8 b (n lsr 8)
+  ;;
+
+  let u32 b n =
+    u16 b n;
+    u16 b (n lsr 16)
+  ;;
+
+  let u64 b n =
+    u32 b n;
+    u32 b (n asr 32)
+  ;;
+
+  let string b s =
+    u32 b (String.length s);
+    Buffer.add_string b s
+  ;;
+
+  let build f =
+    let b = Buffer.create 64 in
+    f b;
+    Buffer.contents b
+  ;;
+end
+
+open Bytes_out
+
+let ty_var n b =
+  u8 b (Tags.Ty_entry.to_int Ty_var);
+  u32 b n
+;;
+
+let row_empty b = u8 b (Tags.Ty_entry.to_int Row_empty)
+let present b = u8 b (Tags.Ty_entry.to_int Present)
+
+let record row b =
+  u8 b (Tags.Ty_entry.to_int Record);
+  u32 b row
+;;
+
+let row_extend ~presence ~ty ~rest b =
+  u8 b (Tags.Ty_entry.to_int Row_extend);
+  string b "a";
+  u32 b presence;
+  u32 b presence;
+  u8 b 0;
+  u32 b ty;
+  u32 b rest
+;;
+
+let tuple entries b =
+  u8 b (Tags.Ty_entry.to_int Tuple);
+  u32 b (List.length entries);
+  List.iter entries ~f:(u32 b)
+;;
+
+let table entries =
+  build (fun b ->
+    let body =
+      build (fun b ->
+        u32 b (List.length entries);
+        List.iter entries ~f:(fun entry -> entry b))
+    in
+    u32 b (String.length body);
+    Buffer.add_string b body)
+;;
+
+let ty_ref ?(instance = 0) entry b =
+  u32 b instance;
+  u32 b entry
+;;
+
+let int_lit ?(ty = ty_ref 0) n b =
+  u8 b (Tags.Expr.to_int Lit);
+  ty b;
+  u8 b (Tags.Lit.to_int Int);
+  u64 b n
+;;
+
+let var ?(ty = ty_ref 0) (var_ref : Tags.Var_ref.t) payload b =
+  u8 b (Tags.Expr.to_int Var);
+  ty b;
+  u8 b (Tags.Var_ref.to_int var_ref);
+  payload b
+;;
+
+(* A capture of an int-sized box, at entry 0. *)
+let capture name b =
+  string b name;
+  u32 b 0;
+  ty_ref 0 b;
+  List.iter [ 0; 0; 0; 0 ] ~f:(u8 b);
+  u32 b 8;
+  u32 b 0
+;;
+
+let code
+  ?(magic = Tags.magic)
+  ?(version = Tags.version)
+  ?(tables = [ table [ ty_var 0 ] ])
+  ?(captures = [])
+  ?(viewpoint = Tags.no_viewpoint)
+  expr
+  =
+  build (fun b ->
+    Buffer.add_string b magic;
+    u16 b version;
+    u16 b 0;
+    u32 b (List.length tables);
+    List.iter tables ~f:(Buffer.add_string b);
+    u32 b (List.length captures);
+    List.iter captures ~f:(fun c -> c b);
+    u32 b viewpoint;
+    string b "t.stag";
+    List.iter [ 1; 0; 0; 1; 1; 1 ] ~f:(u32 b);
+    expr b)
+;;
+
+let ocaml_reads bytes =
+  Code_wire.Reader.read
+    ~statics:
+      { decl_ref = (fun _ -> None)
+      ; annot = (fun _ -> None)
+      ; type_expr = (fun _ -> None)
+      ; viewpoint = (fun _ -> None)
+      ; sealed_ty = (fun _ -> None)
+      }
+    ~stamps:(Stamp_counter.create ())
+    ~owner:(Typed.Ident.Owner.create ())
+    bytes
+  |> Or_error.ignore_m
+;;
+
+(* The C reader in a child, as rejecting code is fatal there: what it says on
+   stderr, or that it accepted the code. *)
+let c_says bytes ~num_captures =
+  let read_fd, write_fd = Core_unix.pipe () in
+  match Core_unix.fork () with
+  | `In_the_child ->
+    Core_unix.close read_fd;
+    Core_unix.dup2 ~src:write_fd ~dst:Core_unix.stderr ();
+    c_reads bytes num_captures;
+    Out_channel.output_string stderr "accepted";
+    Out_channel.flush stderr;
+    Core_unix.exit_immediately 0
+  | `In_the_parent child ->
+    Core_unix.close write_fd;
+    let said = In_channel.input_all (Core_unix.in_channel_of_descr read_fd) in
+    Core_unix.close read_fd;
+    ignore (Core_unix.waitpid child : Core_unix.Exit_or_signal.t);
+    String.strip said
+;;
+
+let both ?(num_captures = 0) bytes =
+  print_s
+    [%message
+      ""
+        ~ocaml:(ocaml_reads bytes : unit Or_error.t)
+        ~c:(c_says bytes ~num_captures : string)]
+;;
+
+let%expect_test "well-formed code is read by both" =
+  both (code (int_lit 1));
+  both
+    ~num_captures:1
+    (code ~captures:[ capture "x" ] (var Capture (fun b -> u32 b 0)));
+  [%expect
+    {|
+    ((ocaml (Ok ())) (c accepted))
+    ((ocaml (Ok ())) (c accepted))
+    |}]
+;;
+
+let%expect_test "malformed code is rejected by both" =
+  List.iter
+    [ "bad magic", code ~magic:"XXXX" (int_lit 1)
+    ; "other version", code ~version:(Tags.version + 1) (int_lit 1)
+    ; "truncated", String.drop_suffix (code (int_lit 1)) 1
+    ; "trailing byte", code (int_lit 1) ^ "\000"
+    ; ( "unknown expr tag"
+      , code (fun b ->
+          u8 b 0xff;
+          ty_ref 0 b) )
+    ; "type of no instance", code (int_lit ~ty:(ty_ref ~instance:1 0) 1)
+    ; "type of no entry", code (int_lit ~ty:(ty_ref 1) 1)
+    ; ( "intrinsic of no index"
+      , code
+          (var Inexpressible_intrinsic (fun b ->
+             u32 b (List.length Intrinsic.all))) )
+      (* C can't know the program's viewpoints (see [parse_code_prefix]). *)
+    ; "viewpoint of no static", code ~viewpoint:0 (int_lit 1)
+    ; ( "type table shorter than its count"
+      , code ~tables:[ build (fun b -> u32 b 2) ] (int_lit 1) )
+    ]
+    ~f:(fun (what, bytes) ->
+      print_endline what;
+      both bytes);
+  [%expect
+    {|
+    bad magic
+    ((ocaml (Error (Code_wire.Reader "not code (bad magic)" (pos 0))))
+     (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
+    other version
+    ((ocaml
+      (Error ("Code_wire.Reader: unsupported version" (version 6) (expected 5))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: code of version 6 (flags 0), expected 5"))
+    truncated
+    ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: unexpected EOF at offset 77 (need 8, len 84)"))
+    trailing byte
+    ((ocaml (Error (Code_wire.Reader "trailing bytes" (pos 85))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: trailing bytes (85 of 86)"))
+    unknown expr tag
+    ((ocaml (Error (Code_wire.Reader "invalid expression tag" (pos 68))))
+     (c "stag runtime fatal error: stag_rt_quote_build: invalid expr tag 255"))
+    type of no instance
+    ((ocaml (Error (Code_wire.Reader "a type of no instance" (pos 76))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: a type of instance 1 of 1"))
+    type of no entry
+    ((ocaml
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 76))))
+     (c "stag runtime fatal error: stag_rt_quote_build: type 1 of 1"))
+    intrinsic of no index
+    ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 81))))
+     (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 53 of 53"))
+    viewpoint of no static
+    ((ocaml (Error (Code_wire.Reader "unknown viewpoint" (pos 33))))
+     (c accepted))
+    type table shorter than its count
+    ((ocaml (Error (Code_wire.Reader "a type table of another length" (pos 20))))
+     (c "stag runtime fatal error: stag_rt_quote_build: a type table of 2 bytes"))
+    |}];
+  print_endline "capture of no index";
+  both
+    ~num_captures:1
+    (code ~captures:[ capture "x" ] (var Capture (fun b -> u32 b 1)));
+  [%expect
+    {|
+    capture of no index
+    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 110))))
+     (c "stag runtime fatal error: stag_rt_quote_build: capture 1 of 1"))
+    |}]
+;;
+
+(* C keeps type tables as it reads them, so only OCaml checks them; their
+   malformations are rejected as the code is read, before any check. *)
+let%expect_test "malformed type tables are rejected when read" =
+  List.iter
+    [ "reference out of the table", [ tuple [ 1 ] ]
+    ; "a row where a type is", [ tuple [ 1 ]; row_empty ]
+    ; "a cycle through only a tuple", [ tuple [ 0 ] ]
+    ; ( "a cycle through only a row's rest"
+      , [ record 1; row_extend ~presence:2 ~ty:0 ~rest:1; present ] )
+    ]
+    ~f:(fun (what, entries) ->
+      print_s
+        [%message
+          what
+            ~ocaml:
+              (ocaml_reads (code ~tables:[ table entries ] (int_lit 1))
+               : unit Or_error.t)]);
+  print_s
+    [%message
+      "a node typed by a row"
+        ~ocaml:
+          (ocaml_reads (code ~tables:[ table [ row_empty ] ] (int_lit 1))
+           : unit Or_error.t)];
+  [%expect
+    {|
+    ("reference out of the table"
+     (ocaml
+      (Error
+       (Code_wire.Reader ("Type_table: no such entry" (index 0) (child 1))
+        (pos 29)))))
+    ("a row where a type is"
+     (ocaml
+      (Error
+       (Code_wire.Reader
+        ("Type_table: an entry of another kind" (index 0) (child 1) (kind Row)
+         (expected Ty))
+        (pos 30)))))
+    ("a cycle through only a tuple"
+     (ocaml
+      (Error
+       (Code_wire.Reader
+        ("Type_table: a cycle through no type constructor" (index 0)) (pos 29)))))
+    ("a cycle through only a row's rest"
+     (ocaml
+      (Error
+       (Code_wire.Reader
+        ("Type_table: a cycle through no type constructor" (index 1)) (pos 49)))))
+    ("a node typed by a row"
+     (ocaml
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 72)))))
+    |}]
+;;

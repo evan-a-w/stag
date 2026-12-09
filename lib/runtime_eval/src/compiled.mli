@@ -592,6 +592,8 @@ module Expr : sig
     | Quote of
         { body : Typed.Expr.t
         ; viewpoint : Module_path.t
+        ; types : Instance_types.t
+        (** Of [body]'s nodes, as the instance making the code has them. *)
         ; splices : (t * Slot.t * Type.ty) array
         ; captures : Quote_capture.t array
         ; placement : Placement.t

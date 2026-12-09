@@ -100,7 +100,6 @@ let type_ref_path_name = Prelude_name.Stag.Type_ref.Path.t
 let type_expr_ty = Type.TCon (type_expr_name, [])
 let expr_ty = Type.TCon (expr_name, [])
 let type_ref_path_ty = Type.TCon (type_ref_path_name, [])
-let static_ptr_none = 0xFFFF_FFFF
 let write_bytes_u8 buf off n = Bytes.set buf off (Char.of_int_exn (n land 0xff))
 
 let write_bytes_u16_le buf off n =
@@ -521,18 +520,7 @@ module Template = struct
     { bytes : Static_id.t
     ; length : int
     ; static_ptrs : Static_id.t option
-    ; stamps : int Typed.Ident.Map.t
     }
-
-  let stamp t ident =
-    match Map.find t.stamps ident with
-    | Some stamp -> Ok stamp
-    | None ->
-      Or_error.error_s
-        [%message
-          "Static_lift.Template.stamp: not a binder of the template"
-            (ident : Typed.Ident.t)]
-  ;;
 end
 
 let emit_quote_template
@@ -540,10 +528,11 @@ let emit_quote_template
   ~for_quote
   ?viewpoint
   ?splice_tys
+  ~types
+  ?(captures = [])
   (expr : Typed.Expr.t)
   : Template.t Or_error.t
   =
-  let w = Bin_writer.create () in
   let static_ptrs = Queue.create () in
   let static_ptr_memo = Static_id.Table.create () in
   let intern_static_ptr sid =
@@ -552,466 +541,39 @@ let emit_quote_template
       Queue.enqueue static_ptrs sid;
       idx)
   in
-  let stamps = Typed.Ident.Table.create () in
-  let stamp ident =
-    let stamp =
-      Hashtbl.find_or_add stamps ident ~default:(fun () ->
-        Hashtbl.length stamps + 1)
-    in
-    if stamp < Stag_runtime.Rt.initial_quote_stamp
-    then Ok stamp
-    else
-      Or_error.error_s
-        [%message
-          "Static_lift.emit_quote_template: more binders than templates number"
-            (ident : Typed.Ident.t)]
+  let statics : Code_wire.Writer.Statics.t =
+    { decl_ref = (fun ref -> intern_static_ptr (emit_decl_ref t ref))
+    ; annot = (fun annot -> intern_static_ptr (emit_static_annot t annot))
+    ; type_expr = (fun ty -> intern_static_ptr (emit_type_val t ty))
+    ; viewpoint = Prog_ctx.intern_vp_path t.prog
+    ; sealed_ty = (fun ty -> Prog_ctx.intern_sealed_ty t.prog (Some ty))
+    }
   in
-  let emit_ident (ident : Typed.Ident.t) =
-    let%bind info = Typed.Ident.info ident in
-    let%map stamp = stamp ident in
-    Bin_writer.write_u64 w (Int64.of_int stamp);
-    Bin_writer.write_string w (Typed.Ident.to_string ident);
-    Bin_writer.write_i32 w info.level
+  let holes : Code_wire.Writer.Holes.t =
+    if for_quote
+    then
+      Of_quote
+        { sealed_ty =
+            (fun ~index (e : Typed.Expr.t) ->
+              match splice_tys with
+              | Some tys when index < Array.length tys -> tys.(index)
+              | _ -> e.ty)
+        }
+    else None_
   in
-  let emit_annot (annot : Syntax.Annot.t) =
-    if Syntax.Annot.is_none annot
-    then (
-      Bin_writer.write_u32 w static_ptr_none;
-      Bin_writer.write_u8 w 1)
-    else (
-      let sid = emit_static_annot t annot in
-      Bin_writer.write_u32 w (intern_static_ptr sid);
-      Bin_writer.write_u8 w 0)
-  in
-  let emit_lit : Syntax.Lit.t -> unit = function
-    | Int n ->
-      Bin_writer.write_u8 w 0;
-      Bin_writer.write_i64 w n
-    | Bool b ->
-      Bin_writer.write_u8 w 1;
-      Bin_writer.write_u8 w (if b then 1 else 0)
-    | String s ->
-      Bin_writer.write_u8 w 2;
-      Bin_writer.write_string w s
-    | Char c ->
-      Bin_writer.write_u8 w 3;
-      Bin_writer.write_u8 w (Char.to_int c)
-    | Unit -> Bin_writer.write_u8 w 4
-  in
-  let emit_ref ?(views = []) kind name =
-    let sid = emit_decl_ref t (Decl { kind; name = { name; views } }) in
-    Bin_writer.write_u32 w (intern_static_ptr sid)
-  in
-  let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
-    | Bound (Local ident) ->
-      Bin_writer.write_u8 w 0;
-      emit_ident ident
-    | Persistent (Local ident) ->
-      Bin_writer.write_u8 w 1;
-      emit_ident ident
-    | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Bin_writer.write_u8 w 2;
-      emit_ref ~views Value (Typed.Toplevel_ident.name ident);
-      Ok ()
-    | Free name ->
-      Bin_writer.write_u8 w 3;
-      Bin_writer.write_string w name;
-      Ok ()
-    | Prim prim ->
-      Bin_writer.write_u8 w 4;
-      emit_ref Value (Prim.canonical_name prim);
-      Ok ()
-    | Intrinsic intrinsic ->
-      (match Intrinsic.erasable_name intrinsic with
-       | Some name ->
-         Bin_writer.write_u8 w 4;
-         emit_ref Value name;
-         Ok ()
-       | None ->
-         Bin_writer.write_u8 w 5;
-         Bin_writer.write_string
-           w
-           (Sexp.to_string_mach (Intrinsic.sexp_of_t intrinsic));
-         Ok ())
-  in
-  let rec emit_pat (p : Typed.Pattern.t) : unit Or_error.t =
-    match p.desc with
-    | Any ->
-      Bin_writer.write_u8 w 0;
-      Ok ()
-    | Var ident ->
-      Bin_writer.write_u8 w 1;
-      emit_ident ident
-    | Lit lit ->
-      Bin_writer.write_u8 w 2;
-      emit_lit lit;
-      Ok ()
-    | Tuple ps ->
-      Bin_writer.write_u8 w 3;
-      Bin_writer.write_u32 w (List.length ps);
-      List.fold_result ps ~init:() ~f:(fun () p -> emit_pat p)
-    | Array { items; open_ } ->
-      Bin_writer.write_u8 w 4;
-      Bin_writer.write_u8 w (if open_ then 1 else 0);
-      Bin_writer.write_u32 w (List.length items);
-      List.fold_result items ~init:() ~f:(fun () p -> emit_pat p)
-    | Deref inner ->
-      Bin_writer.write_u8 w 5;
-      emit_pat inner
-    | Construct (ctor, ps) ->
-      Bin_writer.write_u8 w 6;
-      emit_ref ~views:ctor.views Constructor ctor.name;
-      Bin_writer.write_u32 w (List.length ps);
-      List.fold_result ps ~init:() ~f:(fun () p -> emit_pat p)
-    | Record fields ->
-      Bin_writer.write_u8 w 7;
-      Bin_writer.write_u32 w (List.length fields);
-      List.fold_result fields ~init:() ~f:(fun () (field, p) ->
-        emit_ref Field (Typed.Field_ref.name field);
-        emit_pat p)
-    | Poly_variant (tag, arg) ->
-      Bin_writer.write_u8 w 8;
-      Bin_writer.write_string w tag;
-      (match arg with
-       | None ->
-         Bin_writer.write_u8 w 0;
-         Ok ()
-       | Some p ->
-         Bin_writer.write_u8 w 1;
-         emit_pat p)
-    | Poly_record { fields; rest } ->
-      Bin_writer.write_u8 w 9;
-      Bin_writer.write_u32 w (List.length fields);
-      let%bind () =
-        List.fold_result fields ~init:() ~f:(fun () (label, p) ->
-          Bin_writer.write_string w label;
-          emit_pat p)
-      in
-      (match rest with
-       | Closed ->
-         Bin_writer.write_u8 w 0;
-         Ok ()
-       | Open ->
-         Bin_writer.write_u8 w 1;
-         Ok ()
-       | Bind ident ->
-         Bin_writer.write_u8 w 2;
-         emit_ident ident)
-    | Or (left, right) ->
-      Bin_writer.write_u8 w 10;
-      let%bind () = emit_pat left in
-      emit_pat right
-    | Error ps ->
-      Bin_writer.write_u8 w 11;
-      Bin_writer.write_u32 w (List.length ps);
-      List.fold_result ps ~init:() ~f:(fun () p -> emit_pat p)
-  in
-  let next_splice_idx = ref 0 in
-  let rec emit_subs ~depth (subs : Typed.Expr.t Typed.Expr.Subs.t) =
-    match subs with
-    | Explicit entries ->
-      Bin_writer.write_u8 w 0;
-      Bin_writer.write_u32 w (List.length entries);
-      List.fold_result entries ~init:() ~f:(fun () (name, sub) ->
-        Bin_writer.write_string w name;
-        emit_expr ~depth sub)
-    | Implicit providers ->
-      Bin_writer.write_u8 w 1;
-      let entries = Map.to_alist providers in
-      Bin_writer.write_u32 w (List.length entries);
-      List.fold_result entries ~init:() ~f:(fun () (key, provider) ->
-        Bin_writer.write_string w key;
-        match provider with
-        | Typed.Provider.Local (Local ident) ->
-          Bin_writer.write_u8 w 1;
-          emit_ident ident
-        | Local (Toplevel ident) ->
-          Bin_writer.write_u8 w 0;
-          emit_ref Value (Typed.Toplevel_ident.name ident);
-          Ok ()
-        | Outside_quote ->
-          Bin_writer.write_u8 w 2;
-          Ok ()
-        | Sealed ->
-          Bin_writer.write_u8 w 3;
-          Ok ())
-  and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
-    match e.desc with
-    | Toplevel_splice { expansion; code = _ } -> emit_expr ~depth expansion
-    | Settled_splice settled ->
-      emit_expr ~depth (Typed.Expr.Settled_splice.settled_exn settled)
-    | Lit lit ->
-      Bin_writer.write_u8 w 0;
-      emit_lit lit;
-      Ok ()
-    | Var (vr, views) ->
-      Bin_writer.write_u8 w 1;
-      emit_var_ref ~views vr
-    | App (fn, arg) ->
-      Bin_writer.write_u8 w 2;
-      let%bind () = emit_expr ~depth fn in
-      emit_expr ~depth arg
-    | Let
-        { ident; args; annots; result_annot; mode; body; in_; generalized = _ }
-      ->
-      Bin_writer.write_u8 w 3;
-      let%bind () = emit_ident ident in
-      Bin_writer.write_u32 w (List.length args);
-      let%bind () =
-        List.fold_result args ~init:() ~f:(fun () arg -> emit_ident arg)
-      in
-      Bin_writer.write_u32 w (List.length annots);
-      let%bind () =
-        List.fold_result annots ~init:() ~f:(fun () (arg, annot) ->
-          let%map () = emit_ident arg in
-          emit_annot annot)
-      in
-      emit_annot { Syntax.Annot.ty = result_annot; mode };
-      let%bind () = emit_expr ~depth body in
-      emit_expr ~depth in_
-    | Seq (first, second) ->
-      Bin_writer.write_u8 w 4;
-      let%bind () = emit_expr ~depth first in
-      emit_expr ~depth second
-    | Let_mut { ident; annot; mode; body; in_ } ->
-      Bin_writer.write_u8 w 5;
-      let%bind () = emit_ident ident in
-      emit_annot { Syntax.Annot.ty = annot; mode };
-      let%bind () = emit_expr ~depth body in
-      emit_expr ~depth in_
-    | Assign (vr, views, value) ->
-      Bin_writer.write_u8 w 6;
-      let%bind () = emit_var_ref ~views vr in
-      emit_expr ~depth value
-    | Fun { args; annots; body } ->
-      Bin_writer.write_u8 w 7;
-      let args = Nonempty_list.to_list args in
-      Bin_writer.write_u32 w (List.length args);
-      let%bind () =
-        List.fold_result args ~init:() ~f:(fun () arg -> emit_ident arg)
-      in
-      Bin_writer.write_u32 w (List.length annots);
-      let%bind () =
-        List.fold_result annots ~init:() ~f:(fun () (arg, annot) ->
-          let%map () = emit_ident arg in
-          emit_annot annot)
-      in
-      emit_expr ~depth body
-    | Annotated (inner, annot) ->
-      Bin_writer.write_u8 w 8;
-      let%map () = emit_expr ~depth inner in
-      emit_annot annot
-    | Marked (marker, inner) ->
-      Bin_writer.write_u8 w 9;
-      let m =
-        match marker with
-        | Stack -> 0
-        | Exclave -> 1
-        | Region -> 2
-        | Nontail -> 3
-      in
-      Bin_writer.write_u8 w m;
-      emit_expr ~depth inner
-    | Splice { code; subs } ->
-      Bin_writer.write_u8 w 10;
-      if for_quote && depth = 1
-      then (
-        let idx = !next_splice_idx in
-        incr next_splice_idx;
-        let splice_ty_id =
-          match splice_tys with
-          | Some tys when idx < Array.length tys ->
-            Prog_ctx.intern_sealed_ty t.prog (Some tys.(idx))
-          | _ -> Prog_ctx.intern_sealed_ty t.prog (Some e.ty)
-        in
-        Bin_writer.write_u8 w 0;
-        Bin_writer.write_u32 w idx;
-        Bin_writer.write_u32 w splice_ty_id;
-        emit_subs ~depth subs)
-      else (
-        Bin_writer.write_u8 w 1;
-        let%bind () =
-          emit_expr ~depth:(if for_quote then depth - 1 else 0) code
-        in
-        emit_subs ~depth subs)
-    | Quote { body; viewpoint } ->
-      Bin_writer.write_u8 w 11;
-      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
-      Bin_writer.write_u32 w vp_id;
-      emit_expr ~depth:(if for_quote then depth + 1 else 0) body
-    | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
-      Bin_writer.write_u8 w 36;
-      let vp_id = Prog_ctx.intern_vp_path t.prog viewpoint in
-      let ty_id = Prog_ctx.intern_sealed_ty t.prog sealed_ty in
-      Bin_writer.write_u32 w vp_id;
-      Bin_writer.write_u32 w ty_id;
-      emit_expr ~depth inner
-    | Tuple es ->
-      Bin_writer.write_u8 w 12;
-      Bin_writer.write_u32 w (List.length es);
-      List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
-    | Array es ->
-      Bin_writer.write_u8 w 13;
-      Bin_writer.write_u32 w (List.length es);
-      List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
-    | Index (arr, idx) ->
-      Bin_writer.write_u8 w 14;
-      let%bind () = emit_expr ~depth arr in
-      emit_expr ~depth idx
-    | Index_set (arr, idx, value) ->
-      Bin_writer.write_u8 w 15;
-      let%bind () = emit_expr ~depth arr in
-      let%bind () = emit_expr ~depth idx in
-      emit_expr ~depth value
-    | Deref inner ->
-      Bin_writer.write_u8 w 16;
-      emit_expr ~depth inner
-    | Addr inner ->
-      Bin_writer.write_u8 w 33;
-      emit_expr ~depth inner
-    | Offset path ->
-      let rec steps (e : Typed.Expr.t) acc =
-        match e.desc with
-        | Field (inner, field) -> steps inner (`Field field :: acc)
-        | Poly_field (inner, label) -> steps inner (`Poly_field label :: acc)
-        | _ -> acc
-      in
-      let steps = steps path [] in
-      Bin_writer.write_u8 w 34;
-      Bin_writer.write_u32 w (List.length steps);
-      List.iter steps ~f:(function
-        | `Field field ->
-          Bin_writer.write_u8 w 0;
-          emit_ref Field (Typed.Field_ref.name field)
-        | `Poly_field label ->
-          Bin_writer.write_u8 w 1;
-          Bin_writer.write_string w label);
-      Ok ()
-    | Offset_base ->
-      Or_error.error_s
-        [%message "Static_lift: a bare offset base" ~loc:(e.loc : Loc.t)]
-    | At_offset (pointer, offset) ->
-      Bin_writer.write_u8 w 37;
-      let%bind () = emit_expr ~depth pointer in
-      emit_expr ~depth offset
-    | Construct (ctor, es) ->
-      Bin_writer.write_u8 w 17;
-      emit_ref ~views:ctor.views Constructor ctor.name;
-      Bin_writer.write_u32 w (List.length es);
-      List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
-    | Record { fields; record = _ } ->
-      Bin_writer.write_u8 w 18;
-      Bin_writer.write_u32 w (List.length fields);
-      List.fold_result fields ~init:() ~f:(fun () (field, e) ->
-        emit_ref Field (Typed.Field_ref.name field);
-        emit_expr ~depth e)
-    | Field (inner, field) ->
-      Bin_writer.write_u8 w 19;
-      let%map () = emit_expr ~depth inner in
-      emit_ref Field (Typed.Field_ref.name field)
-    | Record_update { expr = inner; fields; record = _ } ->
-      Bin_writer.write_u8 w 20;
-      let%bind () = emit_expr ~depth inner in
-      Bin_writer.write_u32 w (List.length fields);
-      List.fold_result fields ~init:() ~f:(fun () (field, e) ->
-        emit_ref Field (Typed.Field_ref.name field);
-        emit_expr ~depth e)
-    | Store (target, value) ->
-      Bin_writer.write_u8 w 21;
-      let%bind () = emit_expr ~depth target in
-      emit_expr ~depth value
-    | Match { scrutinee; cases; exception_cases } ->
-      Bin_writer.write_u8 w 22;
-      let%bind () = emit_expr ~depth scrutinee in
-      Bin_writer.write_u32 w (List.length cases);
-      let%bind () =
-        List.fold_result cases ~init:() ~f:(fun () (pat, body) ->
-          let%bind () = emit_pat pat in
-          emit_expr ~depth body)
-      in
-      Bin_writer.write_u32 w (List.length exception_cases);
-      List.fold_result exception_cases ~init:() ~f:(fun () (pat, body) ->
-        let%bind () = emit_pat pat in
-        emit_expr ~depth body)
-    | Poly_record fields ->
-      Bin_writer.write_u8 w 23;
-      Bin_writer.write_u32 w (List.length fields);
-      List.fold_result fields ~init:() ~f:(fun () (label, e) ->
-        Bin_writer.write_string w label;
-        emit_expr ~depth e)
-    | Poly_field (inner, label) ->
-      Bin_writer.write_u8 w 24;
-      let%map () = emit_expr ~depth inner in
-      Bin_writer.write_string w label
-    | Poly_extend (fields, base) ->
-      Bin_writer.write_u8 w 25;
-      Bin_writer.write_u32 w (List.length fields);
-      let%bind () =
-        List.fold_result fields ~init:() ~f:(fun () (label, e) ->
-          Bin_writer.write_string w label;
-          emit_expr ~depth e)
-      in
-      emit_expr ~depth base
-    | Poly_restrict (inner, label) ->
-      Bin_writer.write_u8 w 26;
-      let%map () = emit_expr ~depth inner in
-      Bin_writer.write_string w label
-    | Poly_update (inner, fields) ->
-      Bin_writer.write_u8 w 27;
-      let%bind () = emit_expr ~depth inner in
-      Bin_writer.write_u32 w (List.length fields);
-      List.fold_result fields ~init:() ~f:(fun () (label, e) ->
-        Bin_writer.write_string w label;
-        emit_expr ~depth e)
-    | Poly_variant (tag, arg) ->
-      Bin_writer.write_u8 w 28;
-      Bin_writer.write_string w tag;
-      (match arg with
-       | None ->
-         Bin_writer.write_u8 w 0;
-         Ok ()
-       | Some e ->
-         Bin_writer.write_u8 w 1;
-         emit_expr ~depth e)
-    | Expect expected ->
-      Bin_writer.write_u8 w 29;
-      Bin_writer.write_string w expected.txt;
-      Ok ()
-    | External { symbol; signature = _; at_compile_time = _ } ->
-      Bin_writer.write_u8 w 30;
-      Bin_writer.write_string w symbol;
-      Ok ()
-    | Type ty_expr ->
-      Bin_writer.write_u8 w 31;
-      let sid = emit_type_val t ty_expr in
-      Bin_writer.write_u32 w (intern_static_ptr sid);
-      Ok ()
-    | Error es ->
-      Bin_writer.write_u8 w 32;
-      Bin_writer.write_u32 w (List.length es);
-      List.fold_result es ~init:() ~f:(fun () e -> emit_expr ~depth e)
-  in
-  let%bind () =
-    match viewpoint with
-    | Some vp ->
-      Bin_writer.write_u8 w 36;
-      let vp_id = Prog_ctx.intern_vp_path t.prog vp in
-      Bin_writer.write_u32 w vp_id;
-      Bin_writer.write_u32 w 0;
-      emit_expr ~depth:(if for_quote then 1 else 0) expr
-    | None -> emit_expr ~depth:(if for_quote then 1 else 0) expr
+  let%bind { bytes; holes } =
+    Code_wire.Writer.write ~statics ~holes ~types ~captures ~viewpoint expr
   in
   let%map () =
     match splice_tys with
-    | Some tys when !next_splice_idx <> Array.length tys ->
+    | Some tys when holes <> Array.length tys ->
       Or_error.error_s
         [%message
           "Static_lift.emit_quote_template: splice count mismatch"
             ~expected:(Array.length tys : int)
-            ~emitted:(!next_splice_idx : int)]
+            ~emitted:(holes : int)]
     | _ -> Ok ()
   in
-  let bytes = Bin_writer.contents w in
   let tmpl_sid = Prog_ctx.intern_bytes t.prog bytes in
   let static_ptrs_sid_opt =
     if Queue.is_empty static_ptrs
@@ -1026,7 +588,6 @@ let emit_quote_template
   { Template.bytes = tmpl_sid
   ; length = String.length bytes
   ; static_ptrs = static_ptrs_sid_opt
-  ; stamps = Hashtbl.to_alist stamps |> Typed.Ident.Map.of_alist_exn
   }
 ;;
 

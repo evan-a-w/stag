@@ -1,3 +1,10 @@
+(rule
+ (target stag_code_wire.h)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../lib/code_wire/gen/gen_header.exe}))))
+
 (foreign_library
  (archive_name stag_rt)
  (language c)
@@ -10,9 +17,10 @@
   stag_quote
   stag_harness
   stag_jit)
+ (extra_deps stag_code_wire.h)
  (flags
   (-std=c11 -fPIC -Wall -Wextra -Werror -O2)))
 
 (alias
  (name all)
- (deps libstag_rt.a stag_rt.h stag_quote.h))
+ (deps libstag_rt.a stag_rt.h stag_quote.h stag_code_wire.h))

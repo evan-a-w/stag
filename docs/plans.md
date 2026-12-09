@@ -1413,7 +1413,8 @@ with it.
      Capture types and run sites are interned too: a quote in run code
      that captures a local names each capture's type by its index in
      `Prog_ctx.capture_tys`, and a `Stag.Code.run` its type by its index in
-     `run_sites`, and the code's descriptor (a static) holds those indices.
+     `run_sites`; the template's capture table (formerly a separate descriptor
+     static) holds those indices.
      Appending per lowering made both grow per compilation, as the types
      hold the run copy's own mode variables. Now a type is keyed by
      `Type_key.Moded` (the structural, alpha-renamed key, also recording
@@ -1496,12 +1497,15 @@ with it.
      initialisers' check goes through `body_needs_region`. Tested in
      `lib/core_ir/test/test_core_ir.ml`.
 
-3. *One wire format* (needs decisions first, below). Serialise the closed
-   value (tree with static resolutions and providers, viewpoint, context
-   row, capture table with types) in one format the C runtime, the JIT and
-   `Persistent_lift` read, replacing the JIT's re-lowering for capture types
-   and `stag_capture__%d` names; then polymorphic and compile-time-function
-   captures become scheme entries of the table under `-runtime-codegen`.
+3. *One wire format* (design below, "Code wire format"). One encoding of
+   a code value for everything crossing into the C runtime or the JIT: the
+   templates `Static_lift` and `Persistent_lift` write and `stag_quote.c`
+   reads, and the code `stag_quote.c` writes for `Stag.Code.run` that the
+   JIT reads. It carries every node's exact type and an explicit capture
+   table with real names, so the JIT no longer re-derives capture types
+   from a program lowered again. Then polymorphic and compile-time-function
+   captures can become scheme entries of the table under
+   `-runtime-codegen`.
 4. *Context labels. Done.* A `Type.RExtend` label is a written name: a
    record field, variant tag or free variable of code. Free variables of code
    are only ever locals' names: a toplevel a quote uses is embedded or
@@ -1615,18 +1619,229 @@ Carrying the `Type.ty` instead prints it later, after later unification
 (eg. with `<error>`) has changed it, so it needs a snapshot of the type at
 report time first.
 
-Open decisions for stage 3:
+#### Code wire format (stage 3)
 
-- Types in the wire format: serialise `Type.ty` (with type declarations by
-  canonical name, needing a decoder in the JIT session against the
-  program's environment), or keep indices into tables the compiled program
-  embeds (smaller, but the table must then be emitted for every type a
-  capture may be instantiated at, including those only known at run time,
-  as a polymorphic function's captures are).
-- Whether the C quote templates and the run-time AST (`Code_erase_run`,
-  read by `Ast_decode`) become one format, which changes `stag_quote.c`,
-  `stag_quote.h`, `Static_lift`, `Persistent_lift` and `Ast_decode`
-  together, and the `-runtime stag` runtime with them.
+Decided: serialise `Type.ty` (not indices into program tables), and make
+the C templates and the run-time AST one format.
+
+**One encoding, one reader and one writer per side.** `Code_wire` (OCaml,
+`lib/code_wire`) is the only OCaml code that reads or writes the format.
+It writes templates from typed trees (`Static_lift` and `Persistent_lift`
+call it, passing how a static reference is interned), and reads code
+`stag_quote.c` wrote into `Run_code.Decoded`, replacing `Ast_decode`. In
+C, `stag_quote.c`'s reader (templates into the refcounted C AST) and
+writer (the C AST back out, for `Stag.Code.run`) are the only ones. The
+tags (node kinds, var refs, providers, type entries, ...) are defined once,
+in `Code_wire_tags` (OCaml, no dependencies). A generator writes
+`c_runtime/stag_code_wire.h` from it at build time (a dune rule, also used
+by the `-runtime stag` runtime's build), replacing the hand-written enums
+in `stag_quote.h`. The erase layout descriptors and prelude case indices
+stay in `stag_quote.h`: they are not code values.
+
+**Layout** (little-endian; strings are `u32 len, bytes`):
+
+    code      := "STGC" u16 version u16 0
+                 u32 n_instances, instance*
+                 u32 n_captures, capture*
+                 u32 viewpoint id, loc
+                 expr
+    loc       := string file, u32 line, u32 col, u32 offset (start),
+                 u32 line, u32 col, u32 offset (stop)
+    instance  := u32 byte_length, type_table   (opaque to C)
+    capture   := string name, i32 level, ty_ref, mode_const binding,
+                 u32 scalar_bytes, u32 ptr_words
+    ty_ref    := u32 instance, u32 entry of its type table
+    expr      := u8 tag, ty_ref, payload       (patterns likewise)
+
+- *References to statics* (decl refs, annotations, type expressions) are
+  `u32` indices into the code's reference array, passed beside the bytes.
+  For templates this is the `static_ptrs` static array of pointers. For
+  code `stag_quote.c` writes, it is an array it builds in the same order.
+  An annotation that is `Stag.Annot.none` is the index `no_ref`; no other
+  reference may be.
+  The two directions differ in nothing else. The old run format's inline
+  `u64` addresses, its own annotation and persistent-local encodings, and
+  its separate capture count are gone.
+- *Idents* are `u64 stamp, string name, i32 level`. Both writers number
+  stamps from 1 by first occurrence in the same traversal order, so writing
+  the same tree from OCaml or from C gives the same bytes; the round-trip
+  test compares exactly that. The C runtime numbers the binders it makes
+  from `STAG_INITIAL_QUOTE_STAMP` as before, and its writer renumbers them.
+- *Captures* (values the code embeds) form the code's capture table. Each
+  has its real name (no `stag_capture__N`), its exact type, its binding
+  mode and the box it is passed in. A node using one is the var ref
+  `Capture i`, the index of its entry: both readers resolve it by index
+  (an index out of the table is rejected) and make the capture's ident
+  once, from its entry, so neither side matches captures by stamp, level
+  or depth. A capture's stamp isn't written: it is no binder of the code.
+  `Persistent_local` is left for a local the code has no capture for: a
+  binder of the code at an earlier level of it, used inside a nested
+  quote, or a local of code only ever erased (built without
+  `-runtime-codegen`), which nothing runs.
+  The values are passed beside the bytes (the boxes
+  `stag_quote_build_captured` makes), in table order. A template's table
+  replaces the separate capture descriptor `Quote_build_captured` was
+  given. The JIT's `capture_ty` table and its `type_id`s, which were
+  resolved through a program lowered again and trusted by digest, are
+  removed.
+- *Capture boxes*: a capture's entry has the layout of its box
+  (`Run_code.Capture_box`: scalar bytes, then pointer words), as the code's
+  builder laid it out. The JIT binds each capture from its box at the
+  layout the run lowered it at, and rejects code whose box differs
+  (`Jit.Session`): the box is a fact of the code, not a second copy of
+  the run's layout that could drift.
+- *Intrinsics* (`Inexpressible_intrinsic`) are their index in
+  `Intrinsic.all`, which the generated header also lists by name for the C
+  runtime's errors: never a printed form read back.
+- *Viewpoint ids and sealed type ids* (`QUOTE`, `VIEWPOINT`, the header)
+  stay program table indices. The C erase engine keys its seal table by
+  them, so they are references, like decl refs. A sealed type id of none is
+  `Code_wire_tags.no_sealed_ty` (`STAG_NO_SEALED_TY`), which no sealed type
+  is; a code built in no viewpoint has `Code_wire_tags.no_viewpoint`
+  (`STAG_NO_VIEWPOINT`). Only the OCaml reader range-checks viewpoint ids:
+  the table is the program's (growing as the JIT compiles), and C only
+  compares ids with its seal tables'.
+- *Every node's type is as the place it is in sees it.* A code value's
+  types are those of the viewpoint it was built in (code sealed by a
+  signature is built inside the module, and sees its abstract types'
+  definitions), which the header records, not a node: the code is
+  `Run_code.Decoded.Code.viewpoint`, checked in it, and the C runtime keeps
+  it beside the AST (`stag_code_t`). Only a splice puts code into another
+  viewpoint: `stag_quote.c` (`in_code_viewpoint`) wraps the spliced code in
+  a `VIEWPOINT` node of the spliced code's viewpoint and sealed by the
+  splice's sealed type, typed with the hole's type, as the splice site sees
+  it. So the run check unifies every node, viewpoint nodes too, with its
+  recorded type, without exception; an earlier version wrapped the root in
+  a viewpoint node typed with its body's type (as seen inside), and a
+  splice wrapping it copied that type out, so sealed code spliced and run
+  natively was typed with the module's representation type.
+- *Location*: the header has the code's location, `Run_code.Expr.loc` of
+  decoded code, so the run check's errors about the code as a whole (as
+  S6's) are located as on the interpreters, which check the typed tree.
+  Spliced code has the location of the code spliced into; nodes have none.
+- *Versioning and validation*: both readers check the header's magic and
+  version (a mismatch is fatal in C and an error in OCaml). Every count,
+  index (reference, instance, type entry, capture, variable) and length is
+  bounds-checked. Tags outside their enum are rejected, and the reader must
+  consume exactly the bytes given. A type table is checked whole as it is
+  read (`Type_table.of_entries`: references in range and of the kind they
+  need; every cycle passes through a type constructor: an application, an
+  arrow, a code type, a record or a variant, never only tuples, a row's
+  rest or presences, which are no type), and a node's type must be a type
+  entry of an instance, so materialising a node's type in the run check can't fail:
+  malformed code is rejected before checking it.
+  The malformed-input tests (`lib/code_wire/test`) run each corruption
+  through both readers. The format is never stored: it only
+  crosses between a program and the runtime it was built with. So there is
+  no compatibility across versions, only detection.
+
+**Types.** Each instance is a type table. Its entries are:
+
+- types: `Con (canonical name, args)`, `Arrow (ty, ty, modes)`, `Tuple`,
+  `Code (ty, row, side)`, `Record row`, `Variant row`, `Var n`;
+- rows: `Empty`, `Extend (label, presence, presence, entry modes, ty,
+  row)`, `Var n`;
+- presences: `Present`, `Absent`, `Var n`;
+- mode sides: `Fixed const`, `Var n`, `Var_at (n, locality)`;
+- mode arguments: `Fixed (stage, provenance)`, `Var n`.
+
+Entries refer to others by index, and to variables by a number within the
+instance (one numbering per kind). Links are followed, so an alias is
+written as its expansion. An entry may be reached from its own children
+(through a type constructor: see validation above): a cyclic type, equi-recursive through a variable linked to a structure
+containing it (`list['a] as 'a`, or a tuple through a record), is a cycle
+of entries. The writer (`Type_table.Builder`) takes the index of a record
+or variant (by its id, unique among them) before writing its children,
+and that of the structure a linked variable leads to (keyed by the
+variable's physical identity: variable ids are unique only per `Fresh`) only if
+a cycle reaches the variable while the structure is written; other
+entries are hash-consed. The reader (`Type_table.Materialiser`) makes each
+entry once; an entry reached again while it is being made is a
+placeholder variable, linked to the entry once made, as the cycle was
+written. Mode constants are written per axis, by index.
+
+- *One instance per evaluation of a template, and per splice*: the
+  variables of a template's types are fresh each time it is built, and
+  each time code is spliced, since two splices of one code value at
+  different types must not share them. So `stag_quote.c` gives each build
+  its own instance, and instantiating a code value where it is spliced
+  (`inst_expr`) copies each of its instances once for that splice
+  (`inst_ty_ref`). Its writer copies each instance's table once,
+  renumbering instances.
+- *What is serialised of a variable*: its sharing and its kind. For a mode
+  variable of a capture's type, which the capture's instance fixed
+  (`Mode_instance.fixed`), the constant it is fixed to is written instead. Its bounds are
+  not written: row bounds, `If_present`, `If_assigned`, kept bounds, and a
+  mode variable's other bounds. These are constraints the tree implies, and
+  the run check derives them again from the tree, as it does now. Carrying
+  them would mean carrying the constraint graph (with its locks, locations
+  and viewpoints) for no constraint the check doesn't make itself.
+- *Generic variables* (of a generalised `let` in the code, in its body's
+  node types) are written as variables too: the check's own generalisation
+  decides them. A decoded variable gets the rank of the scope the run
+  check meets it in first, as a fresh variable of the check made there
+  would; the variables of a generalised let's body are met inside it, so
+  are generalisable there. Unification keeps the lesser rank, so a
+  variable met first deeper and then further out is no longer generalised,
+  as it would be in the check of the source.
+- *Native types are exact*: `Static_lift` writes each node's type with the
+  specialisation's `Mono_type.Subst` applied, as capture types are
+  instantiated now. The only variables left are those of generalised lets
+  in the code and unconstrained ones.
+- *Goal (b) narrowed: exact types and constant modes, open modes solved
+  again.* Each node's type is exact, and so is every mode the whole-program
+  check made a constant. A mode variable the program left open stays a
+  variable (but for a capture's type, which the captured value was made
+  at: [`Captures.Modes`]), and the run check solves it again from the
+  tree. Why: where an instance reads an open mode variable (its least
+  solution, its upper bound on locality where values don't escape) is a
+  choice of that instance, not a property of the code, and the run site
+  chooses for itself the type it runs the code at
+  ([`Mode_instance.close`], read through the run site's instance). A first
+  version fixed them at the maker's instance's points, and code from an
+  instance matched at a local result was rejected when run at a global
+  one (`outside_quote`, `offsets`). Recording the open variables' bounds
+  instead would mean the constraint graph on the wire (above). The
+  interpreters' run copies solve these variables the same way.
+- *Not shared with `Type_key`*: `Type_key.Moded` is a key (modes in a
+  separate queue, cycles as markers, generic constraints, no way back to a
+  `Type.ty`), while the wire needs a decodable table with sharing. Both are
+  structural folds of `Type.ty` and stay separate.
+
+**The run check with recorded types.** `Run_code.Decoded` nodes carry
+their recorded type. Checking a decoded node unifies the type it infers
+with the recorded one. A mismatch is a run check error: a bug in whatever
+built the code, since the whole program checked it.
+
+The check still runs: modes, the context row, seals and levels are derived
+from the tree. Skipping it would need the mode constraint graph on the wire
+(see above). What the recorded types change:
+
+- a node's type is the one the whole-program check gave its instance,
+  never one the run check re-derives differently (defaulting); its mode
+  variables are solved by the run check;
+- capture types come from the table, not from tables of a program lowered
+  again;
+- a capture whose recorded type has a variable no instance determined is a
+  value embedded at a type unknown when the code was built. This is S6
+  (`Embedded_at_unknown_type`, naming the capture), rejected on every
+  engine.
+
+The interpreters keep checking their typed trees as now. Their nodes'
+types are their templates', shared with the program, and copying them per
+run is what stage 2's run copy avoids.
+
+**Ownership.** Every ident the decoder makes (binders and captures) is made
+with the run's `Typed.Ident.Owner`, as the interpreters' run copies' are.
+The check gives each its info once (`set_info`), and nothing outside the
+run refers to them.
+
+**Size and memory.** A node grows by its type reference (8 bytes). Each
+instance adds its type table; entries are hash-consed within it, so a
+template's table has one entry per distinct type, typically tens of
+entries. A C AST node grows by an instance pointer and an index (16
+bytes). Instances are refcounted and freed with the last node using them.
+The JIT's capture-type table and per-capture type ids go away.
 
 Gaps the closed value removes, as of merging the modules and modes audits:
 

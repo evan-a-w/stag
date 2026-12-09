@@ -1,11 +1,31 @@
 open! Import
 
+(** The box a capture of code is passed to its run in: its scalar bytes, then
+    its pointer words. *)
+module Capture_box : sig
+  type t =
+    { scalar_bytes : int
+    ; ptr_words : int
+    }
+  [@@deriving equal, sexp_of]
+end
+
 (** Pre-recheck AST decoded from a serialized runtime quote (under
     [-runtime-codegen]), carrying only what re-checking consumes: no inferred
     types, allocation sites, record layouts, or constructor/field indices, and
     structured [Syntax.Decl_name.t] / [Canonical_name.t] for references to
     declarations. *)
 module Decoded : sig
+  (** A node's type, as the code recorded it: entry [entry] of the code's
+      instance [instance] ([Code.instances]). *)
+  module Recorded : sig
+    type t =
+      { instance : int
+      ; entry : int
+      }
+    [@@deriving sexp_of]
+  end
+
   module Var_ref : sig
     type t =
       | Local of Typed.Ident.t
@@ -28,6 +48,11 @@ module Decoded : sig
 
   module Pattern : sig
     type t =
+      { desc : desc
+      ; ty : Recorded.t
+      }
+
+    and desc =
       | Any
       | Var of Typed.Ident.t
       | Lit of Syntax.Lit.t
@@ -64,6 +89,11 @@ module Decoded : sig
 
   module Expr : sig
     type t =
+      { desc : desc
+      ; ty : Recorded.t
+      }
+
+    and desc =
       | Lit of Syntax.Lit.t
       | Var of Var_ref.t
       | App of t * t
@@ -100,7 +130,7 @@ module Decoded : sig
       | Quote of
           { body : t
           ; viewpoint : Module_path.t
-          }
+          } (** Its [ty] is as seen from outside [viewpoint]. *)
       | In_viewpoint of
           { viewpoint : Module_path.t
           ; sealed_ty : Type.ty option
@@ -136,12 +166,43 @@ module Decoded : sig
       | Type of Syntax.Type_expr.t
     [@@deriving sexp_of]
   end
+
+  module Capture : sig
+    type t =
+      { ident : Typed.Ident.t
+      ; ty : Recorded.t
+      ; binding : Mode.Const.t
+      ; box : Capture_box.t
+      (** As the code was built: the run must lay the capture out so. *)
+      }
+    [@@deriving sexp_of]
+  end
+
+  module Code : sig
+    (** [expr] is typed as [viewpoint], where the code was built, sees it; [loc]
+        is where it was built. *)
+    type t =
+      { viewpoint : Module_path.t option
+      ; loc : Loc.t
+      ; expr : Expr.t
+      ; instances : Type_table.t array
+      ; captures : Capture.t list
+      }
+    [@@deriving sexp_of]
+  end
 end
 
 module Expr : sig
   type t =
-    | Typed of Typed.Expr.t
-    | Decoded of Decoded.Expr.t
+    | Typed of
+        { expr : Typed.Expr.t
+        ; captures : Captures.t
+        (** Its [Bound] captures are bound around it, and none may be at an
+            unknown type. *)
+        }
+    | Decoded of Decoded.Code.t
+    (** Its captures are bound around it, at their recorded types, none of which
+        may have a variable: each node is checked at its recorded type. *)
 
   val loc : t -> Loc.t
 end
@@ -150,9 +211,6 @@ end
     compiled code holds it, decoded. *)
 type t =
   { expr : Expr.t
-  ; captures : Captures.t
-  (** Its [Bound] captures are bound around it, and none may be at an unknown
-      type. *)
   ; owner : Typed.Ident.Owner.t
   (** Of the binders [expr] binds and of its [Bound] and [Polymorphic] captures,
       which the check gives their infos and modes, and which nothing else uses. *)

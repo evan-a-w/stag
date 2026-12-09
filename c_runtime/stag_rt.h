@@ -341,7 +341,6 @@ void *stag_rt_quote_build_captured(stag_rt_t *rt,
                                    const void *static_ptrs,
                                    void *const *splices, uint64_t num_splices,
                                    int64_t level,
-                                   const int64_t *capture_desc,
                                    void *const *capture_srcs,
                                    uint64_t num_captures);
 void *stag_rt_quote_deserialize(stag_rt_t *rt,
@@ -436,13 +435,12 @@ void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                        void *const *splices, uint64_t num_splices,
                        int64_t level);
 /* As stag_quote_build, with the values the code captures, for Stag.Code.run:
-   [capture_desc] holds { template ident stamp, type id, scalar bytes, pointer
-   words } for each, [capture_srcs] { scalars, pointers } addresses. */
+   the template's capture table describes each, [capture_srcs] holds its
+   { scalars, pointers } addresses. */
 void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
                                 const void *static_ptrs,
                                 void *const *splices, uint64_t num_splices,
                                 int64_t level,
-                                const int64_t *capture_desc,
                                 void *const *capture_srcs,
                                 uint64_t num_captures);
 void *stag_quote_deserialize(const void *tmpl_bytes, uint64_t tmpl_len,

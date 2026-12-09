@@ -976,11 +976,36 @@ and with_bindings (scope : Scope.t) bindings ~f =
        Typed.Ident.to_string ident, Scope.entry scope ~ident ~scheme:ty ~mode))
     ~f
 
+(* Decoded code is checked at the types it recorded of its nodes: the types its
+   instance had them at, which this check, of the same code, must find too (see
+   [docs/plans.md], "Code wire format"). *)
+and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
+  let typed =
+    expr_type_of_view ?expected ?hint ?applied ?alias t scope ~at ~expr
+  in
+  match Source.Expr.recorded expr ~rank:scope.rank with
+  | None -> typed
+  | Some recorded -> at_recorded t scope typed ~recorded
+
+and at_recorded t scope (typed : Typed.Expr.t) ~recorded =
+  match
+    Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
+      Unify.unify_ty t ~ty1:typed.ty ~ty2:recorded)
+  with
+  | Ok () -> typed
+  | Error error ->
+    ignore
+      (Scope.report
+         scope
+         (Typecheck_error.unification_error ~loc:typed.loc error)
+       : Error_sink.Reported.t);
+    { typed with desc = Error [ typed ]; ty = Type.error }
+
 (* What fails to check is reported, and becomes [Error] of its parts that did,
    of type [Type.error]. Unless [hint] is [Required], [expected] is only what
    [expr] is likely to be, so it isn't unified with what may turn out to be
    something else. *)
-and expr_type
+and expr_type_of_view
   ?expected
   ?(hint = Expectation.Required)
   ?(applied = false)
@@ -2595,10 +2620,10 @@ and splice_type
     match (code : Source.Expr.t) with
     | Syntax code -> Some code
     | Generated code -> Result.ok (Erase.expr code)
-    | Decoded _ -> None
+    | Decoded _ | Within_viewpoint _ -> None
   in
   (match scope.quote, expr with
-   | None, (Generated _ | Decoded _) ->
+   | None, (Generated _ | Decoded _ | Within_viewpoint _) ->
      raise_s [%message "Generated code has a splice outside any quote"]
    | None, Syntax _ | Some _, _ -> ());
   let (outside : Scope.t), check_code =
@@ -3145,7 +3170,7 @@ and match_type
   Mode_rules.Arms.finish arms ~loc;
   (match expr, cases with
    | _ when !patterns_failed -> ()
-   | (Generated _ | Decoded _), [] ->
+   | (Generated _ | Decoded _ | Within_viewpoint _), [] ->
      (* Its scrutinee was closed, unless of an empty nominal type, which may
         have been known only from an annotation. *)
      ()
@@ -3177,7 +3202,7 @@ and match_type
        ~scrutinee:scrutinee.ty
        ~cases:(List.map cases ~f:fst)
        ~exception_cases:(List.map exception_cases ~f:fst)
-   | Syntax _ | Generated _ | Decoded _ -> ());
+   | Syntax _ | Generated _ | Decoded _ | Within_viewpoint _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
 
@@ -4606,7 +4631,7 @@ let check_run_code
   t
   (program : Program_env.t)
   module_
-  ({ expr; captures; owner } : Run_code.t)
+  ({ expr; owner } : Run_code.t)
   ~ty
   ~level
   =
@@ -4629,33 +4654,71 @@ let check_run_code
             let at = Mode_rules.Expected.fresh (Scope.modes scope) in
             let loc = Run_code.Expr.loc expr in
             checking_code t scope (fun () ->
-              match captured_at_unknown_type captures ~loc with
-              | Some error ->
+              let bind
+                (bindings : (Typed.Ident.t * Type.ty * Mode.Const.t) list)
+                ~f
+                =
+                with_bindings
+                  scope
+                  (List.map bindings ~f:(fun (ident, ty, mode) ->
+                     ( ident
+                     , ty
+                     , Mode_rules.Binding.exact
+                         (Scope.modes scope)
+                         mode
+                         ~name:(Typed.Ident.to_string ident)
+                         ~loc:Loc.none )))
+                  ~f
+              in
+              let embedded_at_unknown_type error =
                 ignore (Scope.report scope error : Error_sink.Reported.t);
                 { Typed.Expr.desc = Error []
                 ; ty
                 ; loc
                 ; made = Typed.Expr.Made.none
                 }
-              | None ->
-                let expr : Source.Expr.t =
-                  match expr with
-                  | Typed expr -> Generated expr
-                  | Decoded expr -> Decoded expr
-                in
-                with_bindings
-                  scope
-                  (List.map
+              in
+              match expr with
+              | Typed { expr; captures } ->
+                (match captured_at_unknown_type captures ~loc with
+                 | Some error -> embedded_at_unknown_type error
+                 | None ->
+                   bind
                      (Captures.bindings captures ~id:(fun () -> Fresh.id t))
-                     ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
+                     ~f:(fun () ->
+                       check_expr t scope ~at ~expr:(Generated expr) ~ty))
+              | Decoded code ->
+                let recorded = Source.Recorded.create code t in
+                let captures =
+                  Captures.of_bound
+                    (List.map code.captures ~f:(fun { ident; ty; binding } ->
                        ( ident
-                       , ty
-                       , Mode_rules.Binding.exact
-                           (Scope.modes scope)
-                           mode
-                           ~name:(Typed.Ident.to_string ident)
-                           ~loc:Loc.none )))
-                  ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
+                       , Source.Recorded.ty recorded ty ~rank:0
+                       , { Captures.Modes.binding; fixed = Int.Map.empty } )))
+                in
+                (match captured_at_unknown_type captures ~loc with
+                 | Some error -> embedded_at_unknown_type error
+                 | None ->
+                   List.iter
+                     (Captures.to_list captures)
+                     ~f:(fun { ident; ty; _ } ->
+                       Program_env.add_info scope.program ident ~ty ~level:0);
+                   bind
+                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+                     ~f:(fun () ->
+                       check_expr
+                         t
+                         scope
+                         ~at
+                         ~expr:
+                           (let decoded : Source.Expr.t =
+                              Decoded (code.expr, recorded)
+                            in
+                            match code.viewpoint with
+                            | None -> decoded
+                            | Some viewpoint ->
+                              Within_viewpoint (viewpoint, decoded))
+                         ~ty)))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

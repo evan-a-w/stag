@@ -28,3 +28,5 @@ module Expect_test_runner = Stag_driver.Expect_test_runner
 module Compile_time_c_calls = Stag_ir.Compile_time_c_calls
 module Interface = Stag_syntax.Interface
 module Value_name = Stag_types.Value_name
+module Code_wire = Stag_code_wire.Code_wire
+module Layout = Stag_runtime.Layout

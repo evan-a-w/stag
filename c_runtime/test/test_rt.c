@@ -1465,10 +1465,67 @@ static void qbuf_ident(qbuf_t *b, uint64_t stamp, const char *name, int32_t leve
   qbuf_i32(b, level);
 }
 
-static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx, uint8_t is_none) {
-  qbuf_u32(b, ptr_idx);
-  qbuf_u8(b, is_none);
+static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx) { qbuf_u32(b, ptr_idx); }
+
+/* The code wire format's header (stag_code_wire.h) and capture table count:
+ * the captures and the code's viewpoint and location ([qbuf_code_origin])
+ * follow. */
+/* A node's tag and its type: entry 0 of instance 0. */
+static void qbuf_node(qbuf_t *b, uint8_t tag) {
+  qbuf_u8(b, tag);
+  qbuf_u32(b, 0U);
+  qbuf_u32(b, 0U);
 }
+
+static void qbuf_code_header(qbuf_t *b, uint32_t num_captures) {
+  for (size_t i = 0; i < STAG_CODE_WIRE_MAGIC_LEN; i++) {
+    qbuf_u8(b, (uint8_t)STAG_CODE_WIRE_MAGIC[i]);
+  }
+  qbuf_u32(b, STAG_CODE_WIRE_VERSION);
+  /* One instance, whose table the runtime copies through unread. */
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 4U);
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, num_captures);
+}
+
+/* The test code's location: file "t.stag", 1:0-1:1. */
+#define TEST_LOC_BYTES (4U + 6U + 6U * 4U)
+
+static void qbuf_code_origin(qbuf_t *b, uint32_t vp_id) {
+  qbuf_u32(b, vp_id);
+  qbuf_str(b, "t.stag");
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 0U);
+  qbuf_u32(b, 0U);
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 1U);
+}
+
+/* Code built in no viewpoint, without captures. */
+static void qbuf_code_init(qbuf_t *b) {
+  qbuf_init(b);
+  qbuf_code_header(b, 0U);
+  qbuf_code_origin(b, STAG_NO_VIEWPOINT);
+}
+
+/* The offset of the body of code [stag_rt_code_erase_run] wrote without
+   captures. */
+#define RUN_BODY_OF(instances) \
+  (STAG_CODE_WIRE_MAGIC_LEN + 16U + TEST_LOC_BYTES + 8U * (instances))
+#define RUN_BODY RUN_BODY_OF(1U)
+
+/* The size of a node's tag and type. */
+#define NODE 9U
+
+/* A reference array, as programs emit it: a block of the pointers. */
+#define STATIC_PTRS(name, ...)                                              \
+  void *name##_block[] = { NULL, __VA_ARGS__ };                             \
+  name##_block[0] = (void *)(uintptr_t)stag_header_scanned(                 \
+      (uint32_t)(sizeof(name##_block) / sizeof(void *) - 1U), 0U,           \
+      STAG_COLOR_IMMORTAL);                                                 \
+  void **name = name##_block + 1
 
 /* Uniform, self-contained layout_desc covering all Stag.Expr.t / Pattern.t /
  * Lit.t / Path.t / list / option / Annot / Type_expr constructs for testing.
@@ -2029,17 +2086,16 @@ static void test_quote_build_and_erase(void) {
   void *ref_g      = make_static_ref(rt, "g");
   void *ref_m_f    = make_static_ref(rt, "M.f");
 
-  void *static_ptrs[] = {
-      annot_none, /* 0 */
-      annot_int,  /* 1 */
-      annot_str,  /* 2 */
-      type_int,   /* 3 */
-      ref_top,    /* 4 */
-      ref_prim,   /* 5 */
-      ref_ctor,   /* 6 */
-      ref_g,      /* 7 */
-      ref_m_f,    /* 8 */
-  };
+  STATIC_PTRS(static_ptrs,
+      annot_none,
+      annot_int,
+      annot_str,
+      type_int,
+      ref_top,
+      ref_prim,
+      ref_ctor,
+      ref_g,
+      ref_m_f);
   void *layout_static_ptrs[] = { annot_none };
 
   void **roots = stag_rt_shadow_push(rt, 12U);
@@ -2049,8 +2105,8 @@ static void test_quote_build_and_erase(void) {
   /* 1. Closed quotes: Lit Int, String with embedded NUL, Type (STATIC_COPY). */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_STRING);
     qbuf_str_len(&tmpl, "a\0b", 3U);
 
@@ -2064,8 +2120,8 @@ static void test_quote_build_and_erase(void) {
     qbuf_free(&tmpl);
 
     /* Type expression (STATIC_COPY). */
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_TYPE);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_TYPE);
     qbuf_u32(&tmpl, 3U); /* type_int */
     roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
     stag_rt_code_erase(rt, roots[0], ldesc.data, ldesc.len, layout_static_ptrs,
@@ -2082,12 +2138,12 @@ static void test_quote_build_and_erase(void) {
   {
     /* Inner code: Tuple [Free "x"; Free "y"; Free "r"] */
     qbuf_t inner;
-    qbuf_init(&inner);
-    qbuf_u8(&inner, STAG_EXPR_TUPLE);
+    qbuf_code_init(&inner);
+    qbuf_node(&inner, STAG_EXPR_TUPLE);
     qbuf_u32(&inner, 3U);
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "x");
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "y");
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "r");
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "x");
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "y");
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "r");
     roots[0] = stag_rt_quote_build(rt, inner.data, inner.len, static_ptrs, NULL, 0U, 0);
     qbuf_free(&inner);
 
@@ -2098,17 +2154,17 @@ static void test_quote_build_and_erase(void) {
      *   ("r", Var(Resolved ref_prim))
      * ]) */
     qbuf_t outer;
-    qbuf_init(&outer);
-    qbuf_u8(&outer, STAG_EXPR_SPLICE);
+    qbuf_code_init(&outer);
+    qbuf_node(&outer, STAG_EXPR_SPLICE);
     qbuf_u8(&outer, 0U); /* depth-1 placeholder */
     qbuf_u32(&outer, 0U); /* splice_idx = 0 */
     qbuf_u32(&outer, 0U); /* splice_ty_id = 0 */
     qbuf_u8(&outer, STAG_SUBS_EXPLICIT);
     qbuf_u32(&outer, 4U);
-    qbuf_str(&outer, "x"); qbuf_u8(&outer, STAG_EXPR_LIT); qbuf_u8(&outer, STAG_LIT_INT); qbuf_i64(&outer, 10);
-    qbuf_str(&outer, "x"); qbuf_u8(&outer, STAG_EXPR_LIT); qbuf_u8(&outer, STAG_LIT_INT); qbuf_i64(&outer, 20);
-    qbuf_str(&outer, "y"); qbuf_u8(&outer, STAG_EXPR_VAR); qbuf_u8(&outer, STAG_VAR_TOPLEVEL); qbuf_u32(&outer, 4U);
-    qbuf_str(&outer, "r"); qbuf_u8(&outer, STAG_EXPR_VAR); qbuf_u8(&outer, STAG_VAR_RESOLVED); qbuf_u32(&outer, 5U);
+    qbuf_str(&outer, "x"); qbuf_node(&outer, STAG_EXPR_LIT); qbuf_u8(&outer, STAG_LIT_INT); qbuf_i64(&outer, 10);
+    qbuf_str(&outer, "x"); qbuf_node(&outer, STAG_EXPR_LIT); qbuf_u8(&outer, STAG_LIT_INT); qbuf_i64(&outer, 20);
+    qbuf_str(&outer, "y"); qbuf_node(&outer, STAG_EXPR_VAR); qbuf_u8(&outer, STAG_VAR_TOPLEVEL); qbuf_u32(&outer, 4U);
+    qbuf_str(&outer, "r"); qbuf_node(&outer, STAG_EXPR_VAR); qbuf_u8(&outer, STAG_VAR_RESOLVED); qbuf_u32(&outer, 5U);
 
     void *splices[] = { roots[0] };
     roots[1] = stag_rt_quote_build(rt, outer.data, outer.len, static_ptrs, splices, 1U, 0);
@@ -2169,15 +2225,15 @@ static void test_quote_build_and_erase(void) {
   {
     /* Code to splice: Tuple [Free "a"; Quote (Free "a"); Free "g"; Free "z"] */
     qbuf_t inner;
-    qbuf_init(&inner);
-    qbuf_u8(&inner, STAG_EXPR_TUPLE);
+    qbuf_code_init(&inner);
+    qbuf_node(&inner, STAG_EXPR_TUPLE);
     qbuf_u32(&inner, 4U);
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
-    qbuf_u8(&inner, STAG_EXPR_QUOTE);
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
+    qbuf_node(&inner, STAG_EXPR_QUOTE);
       qbuf_u32(&inner, 0U);
-      qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "g");
-    qbuf_u8(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "z");
+      qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "a");
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "g");
+    qbuf_node(&inner, STAG_EXPR_VAR); qbuf_u8(&inner, STAG_VAR_FREE); qbuf_str(&inner, "z");
     roots[0] = stag_rt_quote_build(rt, inner.data, inner.len, static_ptrs, NULL, 0U, 0);
     qbuf_free(&inner);
 
@@ -2185,12 +2241,12 @@ static void test_quote_build_and_erase(void) {
      * Notice inside Quote, Free "a" stays Free "a" -> so Fun's binder `a` captures
      * Free "a" and gets renamed to "a_1"! While the quoted Free "a" stays "a"! */
     qbuf_t outer;
-    qbuf_init(&outer);
-    qbuf_u8(&outer, STAG_EXPR_FUN);
+    qbuf_code_init(&outer);
+    qbuf_node(&outer, STAG_EXPR_FUN);
     qbuf_u32(&outer, 1U);
     qbuf_ident(&outer, 10ULL, "a", 1);
     qbuf_u32(&outer, 0U);
-    qbuf_u8(&outer, STAG_EXPR_SPLICE);
+    qbuf_node(&outer, STAG_EXPR_SPLICE);
     qbuf_u8(&outer, 0U);
     qbuf_u32(&outer, 0U);
     qbuf_u32(&outer, 0U);
@@ -2234,13 +2290,13 @@ static void test_quote_build_and_erase(void) {
   /* 4. Annotated + Var folding (is_none=true folds, is_none=false wraps) */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    /* Outer Annotated(annot_str, is_none=0) around Inner Annotated(annot_int, is_none=0) around Var(Free "v") */
-    qbuf_u8(&tmpl, STAG_EXPR_ANNOTATED);
-      qbuf_u8(&tmpl, STAG_EXPR_ANNOTATED);
-        qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "v");
-      qbuf_annot(&tmpl, 1U, 0U); /* annot_int */
-    qbuf_annot(&tmpl, 2U, 0U); /* annot_str */
+    qbuf_code_init(&tmpl);
+    /* Outer Annotated(annot_str) around Inner Annotated(annot_int) around Var(Free "v") */
+    qbuf_node(&tmpl, STAG_EXPR_ANNOTATED);
+      qbuf_node(&tmpl, STAG_EXPR_ANNOTATED);
+        qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "v");
+      qbuf_annot(&tmpl, 1U); /* annot_int */
+    qbuf_annot(&tmpl, 2U); /* annot_str */
 
     roots[0] = stag_rt_quote_deserialize(rt, tmpl.data, tmpl.len, static_ptrs);
     qbuf_free(&tmpl);
@@ -2261,13 +2317,13 @@ static void test_quote_build_and_erase(void) {
   {
     /* Unrenamed: Fun [x/20] -> Splice(has_code=1, Lit 0, Implicit [("g", Toplevel ref_g), ("x", Local x/20)]) */
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_FUN);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_FUN);
     qbuf_u32(&tmpl, 1U); qbuf_ident(&tmpl, 20ULL, "x", 1);
     qbuf_u32(&tmpl, 0U);
-    qbuf_u8(&tmpl, STAG_EXPR_SPLICE);
+    qbuf_node(&tmpl, STAG_EXPR_SPLICE);
     qbuf_u8(&tmpl, 1U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
+    qbuf_node(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
     qbuf_u8(&tmpl, STAG_SUBS_IMPLICIT);
     qbuf_u32(&tmpl, 2U);
     qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
@@ -2286,18 +2342,18 @@ static void test_quote_build_and_erase(void) {
     CHECK((uint8_t)sp_blk[24] == STAG_LIFT_OPTION_NONE);
 
     /* Renamed: Fun [x/19] -> Fun [x/20] -> Tuple [Var x/19; Splice(Lit 0, Implicit [("g", Toplevel ref_g), ("x", Local x/20)])] */
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_FUN);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_FUN);
     qbuf_u32(&tmpl, 1U); qbuf_ident(&tmpl, 19ULL, "x", 1);
     qbuf_u32(&tmpl, 0U);
-      qbuf_u8(&tmpl, STAG_EXPR_FUN);
+      qbuf_node(&tmpl, STAG_EXPR_FUN);
       qbuf_u32(&tmpl, 1U); qbuf_ident(&tmpl, 20ULL, "x", 1);
       qbuf_u32(&tmpl, 0U);
-        qbuf_u8(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 2U);
-          qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 19ULL, "x", 1);
-          qbuf_u8(&tmpl, STAG_EXPR_SPLICE);
+        qbuf_node(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 2U);
+          qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 19ULL, "x", 1);
+          qbuf_node(&tmpl, STAG_EXPR_SPLICE);
           qbuf_u8(&tmpl, 1U);
-          qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
+          qbuf_node(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
           qbuf_u8(&tmpl, STAG_SUBS_IMPLICIT);
           qbuf_u32(&tmpl, 2U);
           qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
@@ -2333,42 +2389,42 @@ static void test_quote_build_and_erase(void) {
   /* 6. Match: Poly_record Bind before fields order, Or dedup, exception_cases wrapped */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
+    qbuf_code_init(&tmpl);
     /* Match (Free "scrut") with
      * | { f = x/31; ..x/30 } -> Tuple [Free "x"; Var x/30; Var x/31]
      * | (a/32 | a/32) -> Var a/32
      * | exception (Some e/33) -> Var e/33
      */
-    qbuf_u8(&tmpl, STAG_EXPR_MATCH);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "scrut");
+    qbuf_node(&tmpl, STAG_EXPR_MATCH);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "scrut");
     qbuf_u32(&tmpl, 2U); /* 2 regular cases */
     /* Case 0: Poly_record */
-    qbuf_u8(&tmpl, STAG_PAT_POLY_RECORD);
+    qbuf_node(&tmpl, STAG_PAT_POLY_RECORD);
     qbuf_u32(&tmpl, 1U);
-    qbuf_str(&tmpl, "f"); qbuf_u8(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 31ULL, "x", 1);
+    qbuf_str(&tmpl, "f"); qbuf_node(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 31ULL, "x", 1);
     qbuf_u8(&tmpl, STAG_PAT_REST_BIND); qbuf_ident(&tmpl, 30ULL, "x", 1);
-    qbuf_u8(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 3U);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "x");
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 30ULL, "x", 1);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 31ULL, "x", 1);
+    qbuf_node(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 3U);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "x");
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 30ULL, "x", 1);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 31ULL, "x", 1);
     /* Case 1: Or (Var a/32, Var a/32) */
-    qbuf_u8(&tmpl, STAG_PAT_OR);
-    qbuf_u8(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 32ULL, "a", 1);
-    qbuf_u8(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 32ULL, "a", 1);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 32ULL, "a", 1);
+    qbuf_node(&tmpl, STAG_PAT_OR);
+    qbuf_node(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 32ULL, "a", 1);
+    qbuf_node(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 32ULL, "a", 1);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 32ULL, "a", 1);
     /* 1 exception case */
     qbuf_u32(&tmpl, 1U);
-    qbuf_u8(&tmpl, STAG_PAT_CONSTRUCT); qbuf_u32(&tmpl, 6U); qbuf_u32(&tmpl, 1U);
-    qbuf_u8(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 33ULL, "e", 1);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 33ULL, "e", 1);
+    qbuf_node(&tmpl, STAG_PAT_CONSTRUCT); qbuf_u32(&tmpl, 6U); qbuf_u32(&tmpl, 1U);
+    qbuf_node(&tmpl, STAG_PAT_VAR); qbuf_ident(&tmpl, 33ULL, "e", 1);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_BOUND_LOCAL); qbuf_ident(&tmpl, 33ULL, "e", 1);
 
     /* Splice it once to verify instantiate renames Or branches to same fresh stamp! */
     roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
     qbuf_free(&tmpl);
 
     qbuf_t wrap;
-    qbuf_init(&wrap);
-    qbuf_u8(&wrap, STAG_EXPR_SPLICE);
+    qbuf_code_init(&wrap);
+    qbuf_node(&wrap, STAG_EXPR_SPLICE);
     qbuf_u8(&wrap, 0U); qbuf_u32(&wrap, 0U); qbuf_u32(&wrap, 0U);
     qbuf_u8(&wrap, STAG_SUBS_EXPLICIT); qbuf_u32(&wrap, 0U);
     void *splices[] = { roots[0] };
@@ -2411,11 +2467,11 @@ static void test_quote_build_and_erase(void) {
      * which differs from Fun's binder p/50. Let's verify using build at level=-1
      * (no rename -> bound by Fun!) vs build at level=0 (renamed -> unbound!). */
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_FUN);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_FUN);
     qbuf_u32(&tmpl, 1U); qbuf_ident(&tmpl, 50ULL, "p", 0);
     qbuf_u32(&tmpl, 0U);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR);
+    qbuf_node(&tmpl, STAG_EXPR_VAR);
     qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL);
     qbuf_ident(&tmpl, 50ULL, "p", 0);
 
@@ -2429,46 +2485,23 @@ static void test_quote_build_and_erase(void) {
      * verify both occurrences receive the SAME fresh stamp (>= 2^40) by checking
      * they're memoized (no crash, valid handle). */
     qbuf_free(&tmpl);
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 2U);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL); qbuf_ident(&tmpl, 50ULL, "p", 0);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL); qbuf_ident(&tmpl, 50ULL, "p", 0);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_TUPLE); qbuf_u32(&tmpl, 2U);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL); qbuf_ident(&tmpl, 50ULL, "p", 0);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL); qbuf_ident(&tmpl, 50ULL, "p", 0);
     roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
     CHECK(roots[0] != NULL);
     qbuf_free(&tmpl);
   }
 
-  /* 8. Distinct wire tags for STAG_EXPR_PLACE_AT_OFFSET (35) vs STAG_EXPR_AT_OFFSET (37) */
+  /* 8. At_offset erases to Addr(At_offset(Deref ptr, off)). */
   {
-    /* Place-level: Place_at_offset(Free "place", Free "off") */
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_PLACE_AT_OFFSET);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "place");
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
-
-    roots[0] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
-    stag_rt_code_erase(rt, roots[0], ldesc.data, ldesc.len, layout_static_ptrs,
-                       "t.stag:10", expr_s, expr_p, NULL, -1, 0U);
-    CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_AT_OFFSET);
-    char *pair_blk = (char *)expr_p[0];
-    void **pair_p = (void **)(void *)(pair_blk + 48);
-    CHECK(read_u64_at(pair_blk) == STAG_LIFT_EXPR_VAR);
-    CHECK(stag_str_eq(pair_p[0], "place"));
-    CHECK(read_u64_at(pair_blk + 24) == STAG_LIFT_EXPR_VAR);
-    CHECK(stag_str_eq(pair_p[2], "off"));
-
-    void *ser_place = NULL;
-    roots[1] = stag_rt_code_erase_run(rt, roots[0], "t.stag:10", &ser_place);
-    CHECK(stag_string_len(ser_place) > 0U);
-    CHECK((uint8_t)stag_string_data(ser_place)[0] == STAG_EXPR_PLACE_AT_OFFSET);
-    qbuf_free(&tmpl);
-
     /* Pointer-level: At_offset(Free "ptr", Free "off") */
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_AT_OFFSET);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "ptr");
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_AT_OFFSET);
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "ptr");
+    qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
 
     roots[2] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
     stag_rt_code_erase(rt, roots[2], ldesc.data, ldesc.len, layout_static_ptrs,
@@ -2491,25 +2524,9 @@ static void test_quote_build_and_erase(void) {
     void *ser_ptr = NULL;
     roots[3] = stag_rt_code_erase_run(rt, roots[2], "t.stag:11", &ser_ptr);
     CHECK(stag_string_len(ser_ptr) > 0U);
-    CHECK((uint8_t)stag_string_data(ser_ptr)[0] == STAG_EXPR_AT_OFFSET);
+    CHECK((uint8_t)stag_string_data(ser_ptr)[RUN_BODY + 0U] == STAG_EXPR_AT_OFFSET);
     qbuf_free(&tmpl);
 
-    /* Explicit Addr(Place_at_offset(Deref(Free "ptr"), Free "off")) stays distinct */
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_ADDR);
-    qbuf_u8(&tmpl, STAG_EXPR_PLACE_AT_OFFSET);
-    qbuf_u8(&tmpl, STAG_EXPR_DEREF);
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "ptr");
-    qbuf_u8(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "off");
-
-    roots[4] = stag_rt_quote_build(rt, tmpl.data, tmpl.len, static_ptrs, NULL, 0U, 0);
-    void *ser_addr = NULL;
-    roots[5] = stag_rt_code_erase_run(rt, roots[4], "t.stag:12", &ser_addr);
-    CHECK(stag_string_len(ser_addr) >= 3U);
-    CHECK((uint8_t)stag_string_data(ser_addr)[0] == STAG_EXPR_ADDR);
-    CHECK((uint8_t)stag_string_data(ser_addr)[1] == STAG_EXPR_PLACE_AT_OFFSET);
-    CHECK((uint8_t)stag_string_data(ser_addr)[2] == STAG_EXPR_DEREF);
-    qbuf_free(&tmpl);
   }
 
   /* Cleanup & verify GC sweep + stag_rt_destroy free all C ASTs with zero leaks */
@@ -2538,26 +2555,26 @@ static void test_quote_gc_stress_and_finalizers(void) {
   build_test_layout_desc(&ldesc);
 
   void *annot_none = make_static_annot(rt, 0ULL, "none");
-  void *static_ptrs[] = { annot_none };
+  STATIC_PTRS(static_ptrs, annot_none);
   void *layout_static_ptrs[] = { annot_none };
 
   /* Template 1: Free "x" */
   qbuf_t t_free;
-  qbuf_init(&t_free);
-  qbuf_u8(&t_free, STAG_EXPR_VAR);
+  qbuf_code_init(&t_free);
+  qbuf_node(&t_free, STAG_EXPR_VAR);
   qbuf_u8(&t_free, STAG_VAR_FREE);
   qbuf_str(&t_free, "x");
 
   /* Template 2: App (Splice(0, Explicit [("x", Lit 1)]), Splice(1, Explicit [("x", Lit 2)])) */
   qbuf_t t_app;
-  qbuf_init(&t_app);
-  qbuf_u8(&t_app, STAG_EXPR_APP);
-  qbuf_u8(&t_app, STAG_EXPR_SPLICE); qbuf_u8(&t_app, 0U); qbuf_u32(&t_app, 0U); qbuf_u32(&t_app, 0U);
+  qbuf_code_init(&t_app);
+  qbuf_node(&t_app, STAG_EXPR_APP);
+  qbuf_node(&t_app, STAG_EXPR_SPLICE); qbuf_u8(&t_app, 0U); qbuf_u32(&t_app, 0U); qbuf_u32(&t_app, 0U);
   qbuf_u8(&t_app, STAG_SUBS_EXPLICIT); qbuf_u32(&t_app, 1U);
-  qbuf_str(&t_app, "x"); qbuf_u8(&t_app, STAG_EXPR_LIT); qbuf_u8(&t_app, STAG_LIT_INT); qbuf_i64(&t_app, 1);
-  qbuf_u8(&t_app, STAG_EXPR_SPLICE); qbuf_u8(&t_app, 0U); qbuf_u32(&t_app, 1U); qbuf_u32(&t_app, 0U);
+  qbuf_str(&t_app, "x"); qbuf_node(&t_app, STAG_EXPR_LIT); qbuf_u8(&t_app, STAG_LIT_INT); qbuf_i64(&t_app, 1);
+  qbuf_node(&t_app, STAG_EXPR_SPLICE); qbuf_u8(&t_app, 0U); qbuf_u32(&t_app, 1U); qbuf_u32(&t_app, 0U);
   qbuf_u8(&t_app, STAG_SUBS_EXPLICIT); qbuf_u32(&t_app, 1U);
-  qbuf_str(&t_app, "x"); qbuf_u8(&t_app, STAG_EXPR_LIT); qbuf_u8(&t_app, STAG_LIT_INT); qbuf_i64(&t_app, 2);
+  qbuf_str(&t_app, "x"); qbuf_node(&t_app, STAG_EXPR_LIT); qbuf_u8(&t_app, STAG_LIT_INT); qbuf_i64(&t_app, 2);
 
   void **roots = stag_rt_shadow_push(rt, 6U);
   roots[0] = stag_rt_quote_build(rt, t_free.data, t_free.len, static_ptrs, NULL, 0U, 0);
@@ -2623,7 +2640,7 @@ static void test_quote_viewpoint_erase(void) {
   build_test_layout_desc(&ldesc);
 
   void *annot_none = make_static_annot(rt, 0ULL, "none");
-  void *static_ptrs[] = { annot_none };
+  STATIC_PTRS(static_ptrs, annot_none);
   void *layout_static_ptrs[] = { annot_none };
 
   void **roots = stag_rt_shadow_push(rt, 8U);
@@ -2648,11 +2665,11 @@ static void test_quote_viewpoint_erase(void) {
   /* 1. Unsealed VIEWPOINT(vp=12, ty=0) -> transparent */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_VIEWPOINT);
     qbuf_u32(&tmpl, 12U);
     qbuf_u32(&tmpl, 0U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 42);
 
@@ -2666,11 +2683,11 @@ static void test_quote_viewpoint_erase(void) {
   /* 2. Unconditionally sealed VIEWPOINT(vp=10, ty=0): Sealed with seal_tbl, Lit with empty_tbl */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_VIEWPOINT);
     qbuf_u32(&tmpl, 10U);
     qbuf_u32(&tmpl, 0U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 42);
 
@@ -2689,14 +2706,14 @@ static void test_quote_viewpoint_erase(void) {
     qbuf_free(&tmpl);
   }
 
-  /* 3. Type-sealed VIEWPOINT(vp=11, ty=0) sealed via root_ty_id=5, transparent via root_ty_id=6 */
+  /* 3. Code built in viewpoint 11, sealed via root_ty_id=5, transparent via
+   * root_ty_id=6 */
   {
     qbuf_t tmpl;
     qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
-    qbuf_u32(&tmpl, 11U);
-    qbuf_u32(&tmpl, 0U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_code_header(&tmpl, 0U);
+    qbuf_code_origin(&tmpl, 11U);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 7);
 
@@ -2711,17 +2728,17 @@ static void test_quote_viewpoint_erase(void) {
                        "vp.stag:3b", expr_s, expr_p, seal_tbl.data, 99, 6U);
     CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_LIT);
 
-    /* 4. Runtime splice attaches splice_ty_id=5 onto VIEWPOINT(vp=11, ty=0) inside App(Lit 1, splice) */
+    /* 4. A splice puts the code built in viewpoint 11 in VIEWPOINT(vp=11,
+     * ty=splice_ty_id 5), inside App(Lit 1, splice) of code built in 12 */
     qbuf_t outer;
     qbuf_init(&outer);
-    qbuf_u8(&outer, STAG_EXPR_VIEWPOINT);
-    qbuf_u32(&outer, 12U);
-    qbuf_u32(&outer, 0U);
-    qbuf_u8(&outer, STAG_EXPR_APP);
-    qbuf_u8(&outer, STAG_EXPR_LIT);
+    qbuf_code_header(&outer, 0U);
+    qbuf_code_origin(&outer, 12U);
+    qbuf_node(&outer, STAG_EXPR_APP);
+    qbuf_node(&outer, STAG_EXPR_LIT);
     qbuf_u8(&outer, STAG_LIT_INT);
     qbuf_i64(&outer, 1);
-    qbuf_u8(&outer, STAG_EXPR_SPLICE);
+    qbuf_node(&outer, STAG_EXPR_SPLICE);
     qbuf_u8(&outer, 0U);
     qbuf_u32(&outer, 0U); /* splice_idx */
     qbuf_u32(&outer, 5U); /* splice_ty_id */
@@ -2731,7 +2748,8 @@ static void test_quote_viewpoint_erase(void) {
     void *splices[] = { roots[0] };
     roots[1] = stag_rt_quote_build(rt, outer.data, outer.len, static_ptrs, splices, 1U, 0);
 
-    /* Outer root (vp=12) unwraps, inner spliced leaf (vp=11, ty=5) seals! */
+    /* The outer code (vp=12) is transparent, the spliced leaf (vp=11, ty=5)
+     * sealed. */
     stag_rt_code_erase(rt, roots[1], ldesc.data, ldesc.len, layout_static_ptrs,
                        "vp.stag:4a", expr_s, expr_p, seal_tbl.data, 99, 6U);
     CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_APP);
@@ -2742,11 +2760,18 @@ static void test_quote_viewpoint_erase(void) {
     CHECK(pair_p[2] != NULL);
     check_rt_invariants_ok(rt, "runtime spliced viewpoint sealed");
 
-    /* Serialization round-trip preserves VIEWPOINT (vp=12, ty=0) */
+    /* Written for a run, the code keeps its viewpoint (12), and the splice its
+     * VIEWPOINT node (the outer code's instance and the spliced one's). */
     void *ser = NULL;
     roots[2] = stag_rt_code_erase_run(rt, roots[1], "vp.stag:4b", &ser);
-    CHECK(stag_string_len(ser) >= 9U);
-    CHECK((uint8_t)stag_string_data(ser)[0] == STAG_EXPR_VIEWPOINT);
+    const uint8_t *ser_bytes = (const uint8_t *)stag_string_data(ser);
+    uint32_t ser_vp = 0;
+    memcpy(&ser_vp, ser_bytes + RUN_BODY_OF(2U) - TEST_LOC_BYTES - 4U,
+           sizeof(ser_vp));
+    CHECK(ser_vp == 12U);
+    CHECK(ser_bytes[RUN_BODY_OF(2U)] == STAG_EXPR_APP);
+    CHECK(ser_bytes[RUN_BODY_OF(2U) + NODE + NODE + 1U + 8U] ==
+          STAG_EXPR_VIEWPOINT);
 
     qbuf_free(&outer);
     qbuf_free(&tmpl);
@@ -2755,11 +2780,11 @@ static void test_quote_viewpoint_erase(void) {
   /* 5. Incremental JIT seal registration (stag_rt_quote_register_seals) */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_VIEWPOINT);
     qbuf_u32(&tmpl, 20U);
     qbuf_u32(&tmpl, 8U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 99);
 
@@ -2808,11 +2833,11 @@ static void test_quote_viewpoint_erase(void) {
   /* 6. Extra seals must be cleared across runtime shutdown/re-init (default rt) */
   {
     qbuf_t tmpl;
-    qbuf_init(&tmpl);
-    qbuf_u8(&tmpl, STAG_EXPR_VIEWPOINT);
+    qbuf_code_init(&tmpl);
+    qbuf_node(&tmpl, STAG_EXPR_VIEWPOINT);
     qbuf_u32(&tmpl, 20U);
     qbuf_u32(&tmpl, 8U);
-    qbuf_u8(&tmpl, STAG_EXPR_LIT);
+    qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 99);
 
@@ -2858,12 +2883,20 @@ static void test_quote_viewpoint_erase(void) {
   printf("quote viewpoint erase: ok\n");
 }
 
-static void build_persistent_var_tmpl(qbuf_t *buf, uint64_t stamp,
-                                      const char *name) {
+static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_init(buf);
-  qbuf_u8(buf, STAG_EXPR_VAR);
-  qbuf_u8(buf, STAG_VAR_PERSISTENT_LOCAL);
-  qbuf_ident(buf, stamp, name, 0);
+  qbuf_code_header(buf, 1U);
+  qbuf_str(buf, name);
+  qbuf_i32(buf, 0);
+  qbuf_u32(buf, 0U); /* type: instance */
+  qbuf_u32(buf, 0U); /* and entry */
+  qbuf_u32(buf, 0U); /* binding mode */
+  qbuf_u32(buf, 0U); /* scalar bytes */
+  qbuf_u32(buf, 1U); /* pointer words */
+  qbuf_code_origin(buf, STAG_NO_VIEWPOINT);
+  qbuf_node(buf, STAG_EXPR_VAR);
+  qbuf_u8(buf, STAG_VAR_CAPTURE);
+  qbuf_u32(buf, 0U);
 }
 
 static void test_capture_root_pool_and_exn_abi(void) {
@@ -2877,7 +2910,7 @@ static void test_capture_root_pool_and_exn_abi(void) {
   CHECK(offsetof(stag_exn_frame_t, prev) == 504U);
 
   qbuf_t tmpl;
-  build_persistent_var_tmpl(&tmpl, 77ULL, "x");
+  build_capture_var_tmpl(&tmpl, "x");
 
   /* 1. Default runtime shutdown + re-init must register capture root slots
    *    on the fresh runtime (reused slots must not become unregistered). */
@@ -2885,10 +2918,9 @@ static void test_capture_root_pool_and_exn_abi(void) {
   {
     void **roots = stag_shadow_push(2U);
     roots[0] = stag_string_alloc("first-rt-capture", 16U);
-    int64_t desc[4] = {77, 1, 0, 1};
     void *srcs[2] = {NULL, &roots[0]};
     roots[1] = stag_quote_build_captured(tmpl.data, tmpl.len, NULL, NULL, 0U, 0,
-                                         desc, srcs, 1U);
+                                         srcs, 1U);
     roots[0] = NULL; /* Only reachable via capture root slot now. */
     stag_gc_collect();
     CHECK(stag_gc_check_invariants() == NULL);
@@ -2903,10 +2935,9 @@ static void test_capture_root_pool_and_exn_abi(void) {
     stag_gc_set_config(0U, 0U);
     void **roots = stag_shadow_push(3U);
     roots[0] = stag_string_alloc("second-rt-capture", 17U);
-    int64_t desc[4] = {77, 2, 0, 1};
     void *srcs[2] = {NULL, &roots[0]};
     roots[1] = stag_quote_build_captured(tmpl.data, tmpl.len, NULL, NULL, 0U, 0,
-                                         desc, srcs, 1U);
+                                         srcs, 1U);
     /* Drop direct root to the string; capture root slot must keep it alive. */
     roots[0] = NULL;
     for (int i = 0; i < 4; i++) {
@@ -2916,7 +2947,7 @@ static void test_capture_root_pool_and_exn_abi(void) {
     }
     void *caps = stag_code_erase_run(roots[1], "test.stag:1", &roots[2]);
     CHECK(caps != NULL);
-    void *box = ((void **)caps)[2];
+    void *box = ((void **)caps)[1];
     CHECK(stag_heap_owns(box));
     void *captured_str = ((void **)box)[0];
     CHECK(stag_heap_owns(captured_str));
@@ -2939,13 +2970,12 @@ static void test_capture_root_pool_and_exn_abi(void) {
     int n2 = snprintf(msg2, sizeof(msg2), "rt2-val-%zu", i);
     r1[N_MULTI] = stag_rt_string_alloc(rt1, msg1, (size_t)n1);
     r2[N_MULTI] = stag_rt_string_alloc(rt2, msg2, (size_t)n2);
-    int64_t desc[4] = {77, (int64_t)i, 0, 1};
     void *srcs1[2] = {NULL, &r1[N_MULTI]};
     void *srcs2[2] = {NULL, &r2[N_MULTI]};
     r1[i] = stag_rt_quote_build_captured(rt1, tmpl.data, tmpl.len, NULL, NULL,
-                                         0U, 0, desc, srcs1, 1U);
+                                         0U, 0, srcs1, 1U);
     r2[i] = stag_rt_quote_build_captured(rt2, tmpl.data, tmpl.len, NULL, NULL,
-                                         0U, 0, desc, srcs2, 1U);
+                                         0U, 0, srcs2, 1U);
     r1[N_MULTI] = NULL;
     r2[N_MULTI] = NULL;
   }
@@ -2959,7 +2989,7 @@ static void test_capture_root_pool_and_exn_abi(void) {
     char expected[32];
     int n = snprintf(expected, sizeof(expected), "rt2-val-%zu", i);
     void *caps = stag_rt_code_erase_run(rt2, r2[i], "test.stag:2", &r2[N_MULTI + 1U]);
-    void *box = ((void **)caps)[2];
+    void *box = ((void **)caps)[1];
     CHECK(stag_rt_heap_is_live(rt2, box));
     void *captured_str = ((void **)box)[0];
     CHECK(stag_rt_heap_is_live(rt2, captured_str));
@@ -3214,8 +3244,8 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "erase-reached-expr") == 0) {
       qbuf_t tmpl, ldesc;
-      qbuf_init(&tmpl);
-      qbuf_u8(&tmpl, STAG_EXPR_ERROR); qbuf_u32(&tmpl, 0U);
+      qbuf_code_init(&tmpl);
+      qbuf_node(&tmpl, STAG_EXPR_ERROR); qbuf_u32(&tmpl, 0U);
       build_test_layout_desc(&ldesc);
       void *h = stag_quote_deserialize(tmpl.data, tmpl.len, NULL);
       char s[24]; void *p[2];
@@ -3224,12 +3254,12 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "erase-reached-pat") == 0) {
       qbuf_t tmpl, ldesc;
-      qbuf_init(&tmpl);
-      qbuf_u8(&tmpl, STAG_EXPR_MATCH);
-      qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_UNIT);
+      qbuf_code_init(&tmpl);
+      qbuf_node(&tmpl, STAG_EXPR_MATCH);
+      qbuf_node(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_UNIT);
       qbuf_u32(&tmpl, 1U);
-      qbuf_u8(&tmpl, STAG_PAT_ERROR); qbuf_u32(&tmpl, 0U);
-      qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_UNIT);
+      qbuf_node(&tmpl, STAG_PAT_ERROR); qbuf_u32(&tmpl, 0U);
+      qbuf_node(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_UNIT);
       qbuf_u32(&tmpl, 0U);
       build_test_layout_desc(&ldesc);
       void *h = stag_quote_deserialize(tmpl.data, tmpl.len, NULL);
@@ -3239,8 +3269,8 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "erase-unbound-local") == 0) {
       qbuf_t tmpl, ldesc;
-      qbuf_init(&tmpl);
-      qbuf_u8(&tmpl, STAG_EXPR_VAR);
+      qbuf_code_init(&tmpl);
+      qbuf_node(&tmpl, STAG_EXPR_VAR);
       qbuf_u8(&tmpl, STAG_VAR_PERSISTENT_LOCAL);
       qbuf_ident(&tmpl, 99ULL, "k", 0);
       build_test_layout_desc(&ldesc);
@@ -3251,10 +3281,15 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "erase-inexpressible-intrinsic") == 0) {
       qbuf_t tmpl, ldesc;
-      qbuf_init(&tmpl);
-      qbuf_u8(&tmpl, STAG_EXPR_VAR);
+      qbuf_code_init(&tmpl);
+      qbuf_node(&tmpl, STAG_EXPR_VAR);
       qbuf_u8(&tmpl, STAG_VAR_INEXPRESSIBLE_INTRINSIC);
-      qbuf_str(&tmpl, "raise");
+      uint32_t raise = 0U;
+      while (raise < STAG_NUM_INTRINSICS &&
+             strcmp(stag_intrinsic_names[raise], "Raise") != 0) {
+        raise++;
+      }
+      qbuf_u32(&tmpl, raise);
       build_test_layout_desc(&ldesc);
       void *h = stag_quote_deserialize(tmpl.data, tmpl.len, NULL);
       char s[24]; void *p[2];
@@ -3263,8 +3298,8 @@ int main(int argc, char **argv) {
 
     if (strcmp(mode, "erase-external") == 0) {
       qbuf_t tmpl, ldesc;
-      qbuf_init(&tmpl);
-      qbuf_u8(&tmpl, STAG_EXPR_EXTERNAL);
+      qbuf_code_init(&tmpl);
+      qbuf_node(&tmpl, STAG_EXPR_EXTERNAL);
       qbuf_str(&tmpl, "strlen");
       build_test_layout_desc(&ldesc);
       void *h = stag_quote_deserialize(tmpl.data, tmpl.len, NULL);
