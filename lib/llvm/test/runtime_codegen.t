@@ -681,3 +681,60 @@ sealed types:
   $ stag compile -runtime-codegen -runtime stag jit_seal_delta.stag -o jit_seal_delta_stag_rt
   $ ./jit_seal_delta_stag_rt
   Tuple(1, Sealed)
+
+Code values built from one template keep their binders and captures apart,
+side by side and nested, when spliced together, erased and run:
+
+  $ cat > template.stag <<'EOF'
+  > let show_expr (e : Stag.Expr.t) : string =
+  >   match e with
+  >   | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  >   | Stag.Expr.Var (Stag.Path.Name s, _) -> s
+  >   | Stag.Expr.Var (Stag.Path.Ref r, _) -> Stag.Value_ref.name r
+  >   | Stag.Expr.App p ->
+  >     (match p.* with
+  >      | f, x -> String.concat "" ["("; show_expr f; " "; show_expr x; ")"])
+  >   | Stag.Expr.Let p ->
+  >     (match p.* with
+  >      | x, _, _, e, in_ ->
+  >        String.concat "" ["(let "; x; " = "; show_expr e; " in "; show_expr in_; ")"])
+  >   | Stag.Expr.Fun p ->
+  >     (match p.* with
+  >      | Cons b, body ->
+  >        (match b.* with
+  >         | (y, _), _ -> String.concat "" ["(fun "; y; " -> "; show_expr body; ")"])
+  >      | Nil, body -> show_expr body)
+  >   | _ -> "_"
+  > let mk (n @ portable) = .< let x = n in fun (y : int) -> Int.add (Int.mul x 10) y >.
+  > let a = mk 1
+  > let b = mk 3
+  > let side_by_side = .< Int.add ((.~a) 2) ((.~b) 4) >.
+  > let nested = .< let f = .~a in let g = .~b in Int.add (f 2) (g 4) >.
+  > let plain (u : unit) = .< let x = 5 in fun (y : int) -> Int.add x y >.
+  > let plain_nested = .< let f = .~(plain ()) in let g = .~(plain ()) in Int.add (f 1) (g 2) >.
+  > let main =
+  >   print_endline (show_expr (Stag.Code.erase plain_nested));
+  >   print_int (Stag.Code.run side_by_side);
+  >   print_endline "";
+  >   print_int (Stag.Code.run nested);
+  >   print_endline "";
+  >   print_int (Stag.Code.run plain_nested);
+  >   print_endline ""
+  > EOF
+  $ stag run template.stag
+  (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+  46
+  46
+  13
+  $ stag compile -runtime-codegen template.stag -o template
+  $ ./template
+  (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+  46
+  46
+  13
+  $ stag compile -runtime-codegen -runtime stag template.stag -o template_stag_rt
+  $ ./template_stag_rt
+  (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+  46
+  46
+  13

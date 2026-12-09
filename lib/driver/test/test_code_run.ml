@@ -1662,6 +1662,86 @@ let main =
     |}]
 ;;
 
+let%expect_test "code values built from one template, spliced together" =
+  (* Their binders and captures share the template's numbers until embedding
+     renames them (see [Static_lift.Template]). *)
+  both
+    {|
+let show_expr (e : Stag.Expr.t) : string =
+  match e with
+  | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  | Stag.Expr.Var (Stag.Path.Name s, _) -> s
+  | Stag.Expr.Var (Stag.Path.Ref r, _) -> Stag.Value_ref.name r
+  | Stag.Expr.App p ->
+    (match p.* with
+     | f, x -> String.concat "" ["("; show_expr f; " "; show_expr x; ")"])
+  | Stag.Expr.Let p ->
+    (match p.* with
+     | x, _, _, e, in_ ->
+       String.concat "" ["(let "; x; " = "; show_expr e; " in "; show_expr in_; ")"])
+  | Stag.Expr.Fun p ->
+    (match p.* with
+     | Cons b, body ->
+       (match b.* with
+        | (y, _), _ -> String.concat "" ["(fun "; y; " -> "; show_expr body; ")"])
+     | Nil, body -> show_expr body)
+  | _ -> "_"
+let mk (n @ portable) = .< let x = n in fun (y : int) -> Int.add (Int.mul x 10) y >.
+let a = mk 1
+let b = mk 3
+let side_by_side = .< Int.add ((.~a) 2) ((.~b) 4) >.
+let nested = .< let f = .~a in let g = .~b in Int.add (f 2) (g 4) >.
+let plain (u : unit) = .< let x = 5 in fun (y : int) -> Int.add x y >.
+let plain_nested = .< let f = .~(plain ()) in let g = .~(plain ()) in Int.add (f 1) (g 2) >.
+let main =
+  print_endline (show_expr (Stag.Code.erase plain_nested));
+  print_int (Stag.Code.run side_by_side);
+  print_endline "";
+  print_int (Stag.Code.run nested);
+  print_endline "";
+  print_int (Stag.Code.run plain_nested);
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      val mk : int @ portable -> <int -> int>{..'a}
+      val a : <int -> int>{-f; ..'_a} where ..'_a <= {} except [f], ..'_a <= {} except [f]
+      val b : <int -> int>{-f; -g; ..'_a} where ..'_a <= {} except [f; g], ..'_a <= {} except [f; g]
+      val side_by_side : <int>{}
+      val nested : <int>{}
+      val plain : unit -> <int -> int>{..'a}
+      val plain_nested : <int>{}
+      val main : unit
+    end
+    --- output ---
+    (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+    46
+    46
+    13
+
+    == runtime_eval
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      val mk : int @ portable -> <int -> int>{..'a}
+      val a : <int -> int>{-f; ..'_a} where ..'_a <= {} except [f], ..'_a <= {} except [f]
+      val b : <int -> int>{-f; -g; ..'_a} where ..'_a <= {} except [f; g], ..'_a <= {} except [f; g]
+      val side_by_side : <int>{}
+      val nested : <int>{}
+      val plain : unit -> <int -> int>{..'a}
+      val plain_nested : <int>{}
+      val main : unit
+    end
+    --- output ---
+    (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+    46
+    46
+    13
+    |}]
+;;
+
 let%expect_test "running code embedding a local that is polymorphic only in \
                  its modes, which reaches a value at an unknown type"
   =

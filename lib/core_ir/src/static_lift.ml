@@ -529,8 +529,18 @@ module Template = struct
     { bytes : Static_id.t
     ; length : int
     ; static_ptrs : Static_id.t option
-    ; stamp : Typed.Ident.t -> int
+    ; stamps : int Typed.Ident.Map.t
     }
+
+  let stamp t ident =
+    match Map.find t.stamps ident with
+    | Some stamp -> Ok stamp
+    | None ->
+      Or_error.error_s
+        [%message
+          "Static_lift.Template.stamp: not a binder of the template"
+            (ident : Typed.Ident.t)]
+  ;;
 end
 
 let emit_quote_template
@@ -1010,7 +1020,7 @@ let emit_quote_template
   { Template.bytes = tmpl_sid
   ; length = String.length bytes
   ; static_ptrs = static_ptrs_sid_opt
-  ; stamp
+  ; stamps = Hashtbl.to_alist stamps |> Typed.Ident.Map.of_alist_exn
   }
 ;;
 

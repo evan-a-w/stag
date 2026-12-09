@@ -12,16 +12,27 @@ val emit_type_val : t -> Syntax.Type_expr.t -> Static_id.t
 val emit_static_annot : t -> Syntax.Annot.t -> Static_id.t
 
 (** A quote's template: its bytes, and the block of the statics it points at.
-    Its binders are numbered from 1 in the order they appear ([stamp]), so equal
-    code has one template whatever stamps its binders have: building code from
-    it renames what it splices in and the binders it captures. *)
+
+    Its binders are numbered from 1 in the order they appear ([stamps]), so
+    equal code has one template whatever stamps its binders have. This is sound
+    because a template's numbers never meet another's, or another code value
+    built from the same template:
+    - a template refers to what it does not bind by name (toplevels, entries),
+      never by another quote's number;
+    - building code from it renames the binders it captures, and every embedding
+      of a code value in another (a splice, a run) renames its binders;
+    - the runtime numbers the binders it makes from 2[{^40}], above any
+      template's, and rejects a template binder numbered there. *)
 module Template : sig
   type t =
     { bytes : Static_id.t
     ; length : int
     ; static_ptrs : Static_id.t option
-    ; stamp : Typed.Ident.t -> int (** Of a binder of the template. *)
+    ; stamps : int Typed.Ident.Map.t
     }
+
+  (** An error for an ident the template does not number. *)
+  val stamp : t -> Typed.Ident.t -> int Or_error.t
 end
 
 val emit_quote_template

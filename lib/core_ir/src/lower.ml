@@ -2831,11 +2831,12 @@ let lower_expr
               |> Or_error.all)
         in
         if_live (fun () ->
-          let%map { Static_lift.Template.bytes = tmpl_sid
-                  ; length = tmpl_len
-                  ; static_ptrs = static_ptrs_opt
-                  ; stamp
-                  }
+          let%bind ({ bytes = tmpl_sid
+                    ; length = tmpl_len
+                    ; static_ptrs = static_ptrs_opt
+                    ; stamps = _
+                    } as template
+                     : Static_lift.Template.t)
             =
             Static_lift.emit_quote_template
               static_lift
@@ -2843,6 +2844,13 @@ let lower_expr
               ~viewpoint
               ~splice_tys:(Array.map splices ~f:(fun (_, _, ty) -> ty))
               body
+          in
+          let%map caps =
+            (if Option.is_some ctx.prog.runtime_codegen then caps else [])
+            |> List.map ~f:(fun ((ident, _, _, _, _) as cap) ->
+              let%map stamp = Static_lift.Template.stamp template ident in
+              stamp, cap)
+            |> Or_error.all
           in
           let tmpl_ptr = Builder.emit_val b (Ptr Gc) (Static_addr tmpl_sid) in
           let tmpl_len_v = Builder.const_int b tmpl_len in
@@ -2890,9 +2898,7 @@ let lower_expr
             ]
           in
           let handle =
-            match
-              if Option.is_some ctx.prog.runtime_codegen then caps else []
-            with
+            match caps with
             | [] ->
               Builder.emit_val
                 b
@@ -2901,11 +2907,11 @@ let lower_expr
             | caps ->
               let n = List.length caps in
               let desc =
-                List.concat_map caps ~f:(fun (ident, ty, layout, _, _) ->
+                List.concat_map caps ~f:(fun (stamp, (_, ty, layout, _, _)) ->
                   let type_id =
                     Prog_ctx.intern_capture_ty ctx.prog (fst ty) (snd ty)
                   in
-                  [ stamp ident
+                  [ stamp
                   ; type_id
                   ; Layout.scalar_bytes layout
                   ; Layout.ptr_words layout
@@ -2926,7 +2932,7 @@ let lower_expr
               let srcs =
                 Builder.emit_val b (Ptr Raw) (Scalar_slot_addr srcs_slot)
               in
-              List.iteri caps ~f:(fun i (_, _, _, src_s, src_p) ->
+              List.iteri caps ~f:(fun i (_, (_, _, _, src_s, src_p)) ->
                 Builder.store
                   b
                   ~ptr:srcs

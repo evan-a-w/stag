@@ -1381,6 +1381,9 @@ typedef struct {
   size_t len;
   size_t pos;
   void *const *static_ptrs;
+  /* A quote's template, whose binders are numbered from 1, below every stamp
+     the runtime makes. */
+  bool is_template;
 } bin_reader_t;
 
 static void bin_need(bin_reader_t *r, size_t n, const char *where) {
@@ -1453,6 +1456,10 @@ static stag_str_t bin_str(bin_reader_t *r, const char *where) {
 static stag_ident_t bin_ident(bin_reader_t *r, const char *where) {
   stag_ident_t id;
   id.stamp = bin_u64(r, where);
+  if (r->is_template && id.stamp >= STAG_INITIAL_QUOTE_STAMP) {
+    stag_rt_fatal("%s: template binder stamp %" PRIu64 " is a runtime stamp",
+                  where, id.stamp);
+  }
   id.name = bin_str(r, where);
   id.level = bin_i32(r, where);
   return id;
@@ -2756,6 +2763,7 @@ static void *quote_build_impl(stag_rt_t *rt,
   ctx.r.len = (size_t)tmpl_len;
   ctx.r.pos = 0;
   ctx.r.static_ptrs = (void *const *)static_ptrs;
+  ctx.r.is_template = true;
   ctx.is_build = true;
   ctx.splices = splices;
   ctx.num_splices = num_splices;
@@ -5186,6 +5194,7 @@ static void parse_layout_desc(const void *bytes,
   r.len = (size_t)len;
   r.pos = 0;
   r.static_ptrs = NULL;
+  r.is_template = false;
 
   memset(out, 0, sizeof(*out));
   out->num_types = bin_u32(&r, where);

@@ -1902,7 +1902,7 @@ let lower_persistent_global
                 let%bind { Static_lift.Template.bytes = tmpl_sid
                          ; length = tmpl_len
                          ; static_ptrs = static_ptrs_opt
-                         ; stamp = _
+                         ; stamps = _
                          }
                   =
                   Static_lift.emit_quote_template
