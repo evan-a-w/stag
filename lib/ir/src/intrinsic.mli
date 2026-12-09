@@ -67,8 +67,9 @@ type t =
   | Raw_ptr_memzero (** [Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_static_buf
   (** [int -> Unsafe.Raw_ptr.t]: zeroed storage of that many bytes, one per call
-      site of each instance of the compiled code (as a C [static] in a function;
-      a generic local used at two types has two), living as long as the program.
+      site of each instance of the compiled code by its types (as a C [static]
+      in a function: a generic local used at two types has two, while instances
+      that differ only in their modes share one), living as long as the program.
       Code [Stag.Code.run] compiles is no different: each distinct piece of code
       gets its own buffer, kept after the code is unloaded, and equal code
       shares it, reused through the JIT's cache or compiled again once unloaded. *)

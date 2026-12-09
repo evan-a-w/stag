@@ -1432,23 +1432,31 @@ with it.
 
      A static buffer (`Unsafe.Raw_ptr.static_buf`, a `Zero_buf` static) is
      storage the program writes, one per call site of each instance of the
-     compiled code (as a C `static` in a function; a generic local used at
-     two types is two functions, so has two, as ahead of time), so it is
-     never shared by content (two sites would alias). It lives as long as
-     the program, as its name says, also when run code makes it: it goes in
-     the program object and is never freed, so a raw pointer to it never
-     dangles once the run object is unloaded. Each call is named when
-     `Runtime_eval.Lower` lowers it (`Compiled.Static_buf_site`, in its
-     `Intrinsic_info`), not by the order `Core_ir.Lower` reaches it (its
-     item queue, compile-time evaluation of globals): the program's by a
-     number unique in it, mapped to one buffer by `Prog_ctx` however often
-     it is lowered (a program global's initialiser evaluated again by a
-     later `Jit.add` keeps its buffer); a run's by its order in the walk of
-     the run's code tree by `Runtime_eval.Lower`, which only the code and
-     its captures' types (the `Entry_key`) decide, as the run's instances
-     are its own (their memo keys hold the run owner; the program's
-     instances it uses are lowered without it, so numbered as the
-     program's). Equal code thus names its calls alike, so shares its
+     compiled code by its types alone (as a C `static` in a function; a
+     generic local used at two types is two functions, so has two, as ahead
+     of time; instances that differ only in their modes are clones of one
+     function, so share it), so it is never shared by content (two sites
+     would alias). It lives as long as the program, as its name says, also
+     when run code makes it: it goes in the program object and is never
+     freed, so a raw pointer to it never dangles once the run object is
+     unloaded. The checker names each call (`Typed.Expr.Made.static_buf`,
+     an allocation id, so each spliced copy has its own), and
+     `Runtime_eval.Lower` names its buffer by that and the mode-erased
+     instance of the definitions around it (`Type_instance`: each owner's
+     ident and `Mono_type.Key`s, which ignore modes, from the toplevel
+     down), memoised (`static_buf_memo`, removed with its run) to a
+     `Compiled.Static_buf_site` in its `Intrinsic_info`: not by the order
+     `Core_ir.Lower` reaches it (its item queue, compile-time evaluation of
+     globals). The program's sites get a number unique in it, mapped to one
+     buffer by `Prog_ctx` however often they are lowered (a program
+     global's initialiser evaluated again by a later `Jit.add` keeps its
+     buffer); a run's are numbered in the order `Runtime_eval.Lower` first
+     reaches each in the run's code, which only the code and its captures'
+     types (the `Entry_key`) decide, as the run's instances are its own
+     (their memo keys hold the run owner; the program's instances it uses
+     are lowered without it, so their sites are the program's, shared with
+     the program's own calls at those types). Equal code thus names its
+     calls alike, so shares its
      buffers, both when reused through the JIT's cache and when compiled
      again once its run object was unloaded: the session keeps, for the
      program's life, each code's buffers by call site (`Core_ir.Static_bufs`,

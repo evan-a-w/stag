@@ -7,6 +7,16 @@ open! Import
     unloaded, must reach exactly those, at the same sizes, and gives each the
     buffer it had. Lowering is deterministic, so a mismatch is a compiler bug:
     it raises. *)
+
+(** A call site's buffer, of [bytes] bytes. *)
+module Site : sig
+  type t =
+    { bytes : int
+    ; static : Static_id.t
+    }
+  [@@deriving sexp_of]
+end
+
 type t [@@deriving sexp_of]
 
 val create : unit -> t
