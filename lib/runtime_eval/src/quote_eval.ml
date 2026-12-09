@@ -202,9 +202,14 @@ let eval_quote
   in
   let splice_idx = ref 0 in
   let rec build ~viewpoint ~depth (expr : Typed.Expr.t) =
-    Budget.step budget ~loc:expr.loc ~f:(fun () ->
-      build_step ~viewpoint ~depth expr)
-    [@nontail]
+    match expr.desc with
+    | Settled_splice settled ->
+      (* Transparent, not a step of its own. *)
+      build ~viewpoint ~depth (Typed.Expr.Settled_splice.settled_exn settled)
+    | _ ->
+      Budget.step budget ~loc:expr.loc ~f:(fun () ->
+        build_step ~viewpoint ~depth expr)
+      [@nontail]
   and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Persistent (Local ident), views)

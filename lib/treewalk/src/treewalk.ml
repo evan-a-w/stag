@@ -747,13 +747,14 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
   | Annotated (expr, _) | Marked (_, expr) ->
     exclave_ Eval { env; level; type_subst; expr }
   | Settled_splice settled ->
+    (* Transparent, not a step of its own. *)
     exclave_
-    Eval
-      { env
-      ; level
-      ; type_subst
-      ; expr = Typed.Expr.Settled_splice.settled_exn settled
-      }
+    step
+      t
+      ~env
+      ~level
+      ~type_subst
+      (Typed.Expr.Settled_splice.settled_exn settled)
   | In_viewpoint { viewpoint; sealed_ty = _; expr } ->
     t.viewpoint <- Some viewpoint;
     exclave_ Eval { env; level; type_subst; expr }

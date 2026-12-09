@@ -1210,8 +1210,8 @@ with it.
    type at once, so type errors are reported where they are made. Each
    splice node that settles later is a `Typed.Expr.Settled_splice`, a
    write-once cell filled with the splice (and the `let`s embedding what it
-   captures) when it settles: no rewrite pass; walking one not settled
-   raises. Code checked again (an expansion) has
+   captures) when it settles: no rewrite pass; mapping one not settled
+   raises, and evaluators see through it (no step of its own). Code checked again (an expansion) has
    its entries resolved by the binders recorded when it was first checked
    (`Subs.Providers`), as when it runs, not by looking names up again, and
    its unrecorded entries pass through. At a toplevel splice (outside
