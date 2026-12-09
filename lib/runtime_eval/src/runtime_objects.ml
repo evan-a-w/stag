@@ -224,6 +224,16 @@ module Partial_table = struct
 
   let find_entry t id = Hashtbl.find_exn t.by_id id
 
+  let remove_fn t ~fn_id ~arity =
+    for applied_count = 1 to arity do
+      match
+        Hashtbl.find_and_remove t.by_key { Partial_key.fn_id; applied_count }
+      with
+      | None -> ()
+      | Some desc -> Hashtbl.remove t.by_id desc.id
+    done
+  ;;
+
   let find t id =
     match find_entry t id with
     | Fn desc -> desc

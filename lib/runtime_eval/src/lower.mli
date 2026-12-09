@@ -38,6 +38,8 @@ val add_persistent
   -> entry:Runtime_objects.Persistent_entry.t
   -> unit
 
+val remove_persistent : t -> Typed.Ident.t -> unit
+
 val persistent_entry
   :  t
   -> Typed.Ident.t
@@ -57,6 +59,7 @@ val specialize_toplevel
     (default [0]). *)
 val compile_expr
   :  t
+  -> ?run_owner:Run_owner.t
   -> ?bindings:(Typed.Ident.t * Type.ty) list
   -> ?level:int
   -> ?viewpoint:Module_path.t
@@ -78,3 +81,18 @@ val exported_toplevels : t -> Typed.Ident.t list
 (** The number of entries of each table that grows as code is lowered, for tests
     that what running code adds is freed after it. *)
 val table_sizes : t -> (string * int) list
+
+module Freed : sig
+  type t =
+    { fns : Compiled.Fn.t list
+    ; globals : Compiled.Global_id.t list
+    }
+end
+
+(** The run that owns [id]'s function, if a run's lowering made it. *)
+val fn_owner : t -> Compiled.Fn_id.t -> Run_owner.t option
+
+(** Forgets what lowering made for the run: its functions, globals, memo entries
+    and synthetic persistent entries. The caller must know nothing can reach
+    them (its handle was swept). *)
+val free_run_owner : t -> Run_owner.t -> Freed.t

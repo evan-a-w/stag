@@ -49,6 +49,7 @@ module Global = struct
 
   let layout t = t.layout
   let[@inline] [@zero_alloc] block t = t.block
+  let removed t = t.removed
   let[@inline] [@zero_alloc] scalars t = t.block
   let[@inline] [@zero_alloc] ptrs t = t.ptrs
 end

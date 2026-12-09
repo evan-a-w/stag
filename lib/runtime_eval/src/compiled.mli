@@ -616,6 +616,9 @@ module Fn : sig
     ; result_layout : Layout.t
     ; result_ty : Mono_type.Mono_ty.t
     ; export : (string * C_signature.t) option
+    ; owner_slot : Slot.t option
+    (** Of a run's function: the frame slot holding its owner's handle while it
+        runs ([Run_owner]). *)
     }
   [@@deriving sexp_of]
 end

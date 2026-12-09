@@ -4,7 +4,8 @@ open Or_error.Let_syntax
 module Mono_key = struct
   module T = struct
     type t =
-      { scope_id : int
+      { run_owner : Run_owner.Id.t option
+      ; scope_id : int
       ; ident : Typed.Ident.t
       ; key : Mono_type.Key.t
       ; weak_key : Mono_type.Key.t option
@@ -99,17 +100,41 @@ module Frame_ctx = struct
     }
 end
 
+(** What lowering added to the tables, so it can be removed: by a failed
+    transaction, or once the run that owns it is freed. An entry is removed only
+    while it is still the one added. *)
+module Added = struct
+  type t =
+    { mutable fn_memos : (Mono_key.t * (Compiled.Fn_id.t * int)) list
+    ; mutable global_memos : (Mono_key.t * Compiled.Global_id.t) list
+    ; mutable fns : Compiled.Fn.t list
+    ; mutable globals : Compiled.Global.t list
+    ; mutable persistent :
+        (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
+    }
+
+  let create () =
+    { fn_memos = []
+    ; global_memos = []
+    ; fns = []
+    ; globals = []
+    ; persistent = []
+    }
+  ;;
+end
+
 module Tx = struct
   type t =
-    { prev_next_fn_id : int
-    ; prev_next_global_id : int
-    ; prev_next_scope_id : int
+    { prev_next_scope_id : int
     ; prev_next_synthetic_stamp : int
-    ; mutable added_fn_memos : Mono_key.t list
-    ; mutable added_global_memos : Mono_key.t list
-    ; mutable added_fns : Compiled.Fn_id.t list
-    ; mutable added_globals : Compiled.Global_id.t list
-    ; mutable added_persistent : Typed.Ident.t list
+    ; added : Added.t
+    }
+end
+
+module Freed = struct
+  type t =
+    { fns : Compiled.Fn.t list
+    ; globals : Compiled.Global_id.t list
     }
 end
 
@@ -137,6 +162,10 @@ type t =
   ; mutable next_scope_id : int
   ; mutable next_synthetic_stamp : int
   ; mutable active_tx : Tx.t option
+  ; mutable run_owner : (Run_owner.t * Added.t) option
+  (** The run whose code is being lowered, which owns what it adds. *)
+  ; owned : Added.t Run_owner.Id.Table.t
+  ; fn_owners : Run_owner.t Compiled.Fn_id.Table.t
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable fresh_type_id : unit -> int
   }
@@ -162,6 +191,9 @@ let create () =
   ; next_scope_id = 1
   ; next_synthetic_stamp = -1
   ; active_tx = None
+  ; run_owner = None
+  ; owned = Run_owner.Id.Table.create ()
+  ; fn_owners = Compiled.Fn_id.Table.create ()
   ; viewpoint_seal = None
   ; fresh_type_id = Type_layout_util.fresh_id
   }
@@ -209,6 +241,7 @@ let add_persistent t ~ident ~entry =
 ;;
 
 let persistent_entry t ident = Hashtbl.find t.persistent ident
+let remove_persistent t ident = Hashtbl.remove t.persistent ident
 
 let add_scc t (scc : Typed.Scc.t) ~allocations =
   List.iter allocations ~f:(fun (allocation : Typed.Allocation.t) ->
@@ -226,27 +259,32 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
 
 let fresh_id t = t.fresh_type_id
 
+let record t ~f =
+  Option.iter t.active_tx ~f:(fun (tx : Tx.t) -> f tx.added);
+  Option.iter t.run_owner ~f:(fun (_, added) -> f added)
+;;
+
 let add_fn_memo t key data =
   Hashtbl.set t.fn_memo ~key ~data;
-  Option.iter t.active_tx ~f:(fun tx ->
-    tx.added_fn_memos <- key :: tx.added_fn_memos)
+  record t ~f:(fun added -> added.fn_memos <- (key, data) :: added.fn_memos)
 ;;
 
 let add_global_memo t key data =
   Hashtbl.set t.global_memo ~key ~data;
-  Option.iter t.active_tx ~f:(fun tx ->
-    tx.added_global_memos <- key :: tx.added_global_memos)
+  record t ~f:(fun added ->
+    added.global_memos <- (key, data) :: added.global_memos)
 ;;
 
-let set_fn t id fn =
+let set_fn t id (fn : Compiled.Fn.t) =
   Hashtbl.set t.fns ~key:id ~data:fn;
-  Option.iter t.active_tx ~f:(fun tx -> tx.added_fns <- id :: tx.added_fns)
+  Option.iter t.run_owner ~f:(fun (owner, _) ->
+    Hashtbl.set t.fn_owners ~key:id ~data:owner);
+  record t ~f:(fun added -> added.fns <- fn :: added.fns)
 ;;
 
-let set_global t id g =
+let set_global t id (g : Compiled.Global.t) =
   Hashtbl.set t.globals ~key:id ~data:g;
-  Option.iter t.active_tx ~f:(fun tx ->
-    tx.added_globals <- id :: tx.added_globals)
+  record t ~f:(fun added -> added.globals <- g :: added.globals)
 ;;
 
 let register_synthetic_persistent t ~name entry =
@@ -254,19 +292,56 @@ let register_synthetic_persistent t ~name entry =
   t.next_synthetic_stamp <- stamp - 1;
   let ident = Typed.Ident.create ~name ~stamp in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
-  Option.iter t.active_tx ~f:(fun tx ->
-    tx.added_persistent <- ident :: tx.added_persistent);
+  record t ~f:(fun added ->
+    added.persistent <- (ident, entry) :: added.persistent);
   ident
 ;;
 
+let remove_if_same table key ~data ~equal =
+  match Hashtbl.find table key with
+  | Some current when equal current data ->
+    Hashtbl.remove table key;
+    true
+  | Some _ | None -> false
+;;
+
+let remove_added t (added : Added.t) : Freed.t =
+  List.iter added.fn_memos ~f:(fun (key, data) ->
+    ignore
+      (remove_if_same
+         t.fn_memo
+         key
+         ~data
+         ~equal:[%equal: Compiled.Fn_id.t * int]
+       : bool));
+  List.iter added.global_memos ~f:(fun (key, data) ->
+    ignore
+      (remove_if_same t.global_memo key ~data ~equal:Compiled.Global_id.equal
+       : bool));
+  List.iter added.persistent ~f:(fun (ident, data) ->
+    ignore (remove_if_same t.persistent ident ~data ~equal:phys_equal : bool));
+  let fns =
+    List.filter added.fns ~f:(fun (fn : Compiled.Fn.t) ->
+      let removed = remove_if_same t.fns fn.id ~data:fn ~equal:phys_equal in
+      if removed then Hashtbl.remove t.fn_owners fn.id;
+      removed)
+  in
+  let globals =
+    List.filter_map added.globals ~f:(fun (g : Compiled.Global.t) ->
+      Option.some_if
+        (remove_if_same t.globals g.id ~data:g ~equal:phys_equal)
+        g.id)
+  in
+  added.fn_memos <- [];
+  added.global_memos <- [];
+  added.fns <- [];
+  added.globals <- [];
+  added.persistent <- [];
+  { fns; globals }
+;;
+
 let rollback t (tx : Tx.t) =
-  List.iter tx.added_fn_memos ~f:(Hashtbl.remove t.fn_memo);
-  List.iter tx.added_global_memos ~f:(Hashtbl.remove t.global_memo);
-  List.iter tx.added_fns ~f:(Hashtbl.remove t.fns);
-  List.iter tx.added_globals ~f:(Hashtbl.remove t.globals);
-  List.iter tx.added_persistent ~f:(Hashtbl.remove t.persistent);
-  t.next_fn_id <- tx.prev_next_fn_id;
-  t.next_global_id <- tx.prev_next_global_id;
+  let (_ : Freed.t) = remove_added t tx.added in
   t.next_scope_id <- tx.prev_next_scope_id;
   t.next_synthetic_stamp <- tx.prev_next_synthetic_stamp;
   t.active_tx <- None
@@ -277,15 +352,9 @@ let with_transaction t ~f =
   | Some _ -> f ()
   | None ->
     let tx : Tx.t =
-      { prev_next_fn_id = t.next_fn_id
-      ; prev_next_global_id = t.next_global_id
-      ; prev_next_scope_id = t.next_scope_id
+      { prev_next_scope_id = t.next_scope_id
       ; prev_next_synthetic_stamp = t.next_synthetic_stamp
-      ; added_fn_memos = []
-      ; added_global_memos = []
-      ; added_fns = []
-      ; added_globals = []
-      ; added_persistent = []
+      ; added = Added.create ()
       }
     in
     t.active_tx <- Some tx;
@@ -299,6 +368,26 @@ let with_transaction t ~f =
      | exception exn ->
        rollback t tx;
        raise exn)
+;;
+
+let run_owner_id t =
+  Option.map t.run_owner ~f:(fun (owner, _) -> Run_owner.id owner)
+;;
+
+let without_run_owner t ~f =
+  let saved = t.run_owner in
+  t.run_owner <- None;
+  Exn.protect ~f ~finally:(fun () -> t.run_owner <- saved)
+;;
+
+let fn_owner t id =
+  if Hashtbl.is_empty t.fn_owners then None else Hashtbl.find t.fn_owners id
+;;
+
+let free_run_owner t owner =
+  match Hashtbl.find_and_remove t.owned (Run_owner.id owner) with
+  | None -> { Freed.fns = []; globals = [] }
+  | Some added -> remove_added t added
 ;;
 
 let alloc_fn_id t =
@@ -1214,7 +1303,11 @@ let observes_modes t ident ~body ~env ~captures =
          | Some (Value _) | None -> None))
 ;;
 
-let rec specialize_toplevel_fn
+let rec specialize_toplevel_fn t ~parent_subst top ~instance_ty =
+  without_run_owner t ~f:(fun () ->
+    specialize_toplevel_fn_unowned t ~parent_subst top ~instance_ty)
+
+and specialize_toplevel_fn_unowned
   t
   ~parent_subst
   (top : Typed.Toplevel.t)
@@ -1261,7 +1354,8 @@ let rec specialize_toplevel_fn
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id = 0
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id = 0
     ; ident = top.ident
     ; key
     ; weak_key
@@ -1301,7 +1395,11 @@ let rec specialize_toplevel_fn
     in
     fn_id, arity
 
-and specialize_toplevel_global
+and specialize_toplevel_global t ~parent_subst top ~instance_ty =
+  without_run_owner t ~f:(fun () ->
+    specialize_toplevel_global_unowned t ~parent_subst top ~instance_ty)
+
+and specialize_toplevel_global_unowned
   t
   ~parent_subst
   (top : Typed.Toplevel.t)
@@ -1361,7 +1459,8 @@ and specialize_toplevel_global
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id = 0
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id = 0
     ; ident = top.ident
     ; key
     ; weak_key
@@ -1455,6 +1554,10 @@ and compile_fn_body
   ~env_fields
   =
   let builder = Frame_layout.Builder.create () in
+  let owner_slot =
+    Option.map t.run_owner ~f:(fun _ ->
+      Frame_layout.Builder.alloc builder Slot.ptr_layout)
+  in
   let%bind param_bindings =
     List.fold_result params ~init:[] ~f:(fun acc param ->
       let%bind ty = param_ty t subst param in
@@ -1487,6 +1590,7 @@ and compile_fn_body
     ; result_layout
     ; result_ty
     ; export
+    ; owner_slot
     }
   in
   set_fn t fn_id fn
@@ -1530,7 +1634,8 @@ and specialize_generic_fn
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id
     ; ident
     ; key
     ; weak_key
@@ -1702,7 +1807,8 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
   let%bind concrete_ty, layout = layout_of_ty t subst ty in
   let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
   let mono_key =
-    { Mono_key.scope_id = 0
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id = 0
     ; ident = persistent_ident
     ; key
     ; weak_key = None
@@ -1794,7 +1900,8 @@ and specialize_persistent_poly_fn
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id
     ; ident = memo_ident
     ; key
     ; weak_key
@@ -1896,7 +2003,8 @@ and specialize_persistent_poly_value
   let mode_pins = Mono_type.Subst.mode_pins child_subst in
   let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.scope_id
+    { Mono_key.run_owner = run_owner_id t
+    ; scope_id
     ; ident = memo_ident
     ; key
     ; weak_key
@@ -4003,53 +4111,66 @@ let specialize_toplevel t ~ident ?ty () =
 
 let compile_expr
   t
+  ?run_owner
   ?(bindings = [])
   ?(level = 0)
   ?viewpoint
   (expr : Typed.Expr.t)
   =
-  with_transaction t ~f:(fun () ->
-    let builder = Frame_layout.Builder.create () in
-    let%bind bound_pairs =
-      List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->
-        let%map concrete_ty, layout = layout_of_ty t Mono_type.Subst.empty ty in
-        let slot = Frame_layout.Builder.alloc builder layout in
-        (ident, slot, concrete_ty) :: acc)
-      >>| List.rev
-    in
-    let env =
-      List.fold
-        bound_pairs
-        ~init:Typed.Ident.Map.empty
-        ~f:(fun env (ident, slot, ty) ->
-          Map.set
-            env
-            ~key:ident
-            ~data:(Binding.Local { slot; is_cell = false; ty }))
-    in
-    let ctx : Frame_ctx.t =
-      { builder
-      ; subst = Mono_type.Subst.empty_global
-      ; owner = None
-      ; scope_id = alloc_scope_id t
-      ; level
-      ; viewpoint
-      }
-    in
-    let%bind body = lower_expr t ctx env expr ~tail:false in
-    let%map result_ty, result_layout =
-      match expr.desc with
-      | Error _ -> Ok (Type.unit, Slot.unit_layout)
-      | _ -> layout_of_ty t Mono_type.Subst.empty expr.ty
-    in
-    let frame = Frame_layout.Builder.finalize builder in
-    { Compiled.Expr_unit.bindings =
-        Array.of_list_map bound_pairs ~f:(fun (ident, slot, _) -> ident, slot)
-    ; frame
-    ; body
-    ; result_layout
-    ; result_ty
-    })
+  let saved = t.run_owner in
+  t.run_owner
+  <- Option.map run_owner ~f:(fun owner ->
+       ( owner
+       , Hashtbl.find_or_add t.owned (Run_owner.id owner) ~default:Added.create
+       ));
+  Exn.protect
+    ~finally:(fun () -> t.run_owner <- saved)
+    ~f:(fun () ->
+      with_transaction t ~f:(fun () ->
+        let builder = Frame_layout.Builder.create () in
+        let%bind bound_pairs =
+          List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->
+            let%map concrete_ty, layout =
+              layout_of_ty t Mono_type.Subst.empty ty
+            in
+            let slot = Frame_layout.Builder.alloc builder layout in
+            (ident, slot, concrete_ty) :: acc)
+          >>| List.rev
+        in
+        let env =
+          List.fold
+            bound_pairs
+            ~init:Typed.Ident.Map.empty
+            ~f:(fun env (ident, slot, ty) ->
+              Map.set
+                env
+                ~key:ident
+                ~data:(Binding.Local { slot; is_cell = false; ty }))
+        in
+        let ctx : Frame_ctx.t =
+          { builder
+          ; subst = Mono_type.Subst.empty_global
+          ; owner = None
+          ; scope_id = alloc_scope_id t
+          ; level
+          ; viewpoint
+          }
+        in
+        let%bind body = lower_expr t ctx env expr ~tail:false in
+        let%map result_ty, result_layout =
+          match expr.desc with
+          | Error _ -> Ok (Type.unit, Slot.unit_layout)
+          | _ -> layout_of_ty t Mono_type.Subst.empty expr.ty
+        in
+        let frame = Frame_layout.Builder.finalize builder in
+        { Compiled.Expr_unit.bindings =
+            Array.of_list_map bound_pairs ~f:(fun (ident, slot, _) ->
+              ident, slot)
+        ; frame
+        ; body
+        ; result_layout
+        ; result_ty
+        }))
 ;;
 
 let fn t id = Hashtbl.find_exn t.fns id

@@ -47,6 +47,7 @@ module Global : sig
   val scalars : t -> Memory.Addr.t [@@zero_alloc]
   val ptrs : t -> Memory.Addr.t [@@zero_alloc]
   val block : t -> Memory.Addr.t [@@zero_alloc]
+  val removed : t -> bool
 end
 
 module Handle_ref : sig

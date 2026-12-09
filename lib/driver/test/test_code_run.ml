@@ -1816,23 +1816,26 @@ let main = loop %d
             (growth
                ~interpreter:Stag_runtime_eval.interpreter
                ~table_sizes:(fun interpreter ->
+                 let runtime_eval =
+                   Stag_runtime_eval.of_interpreter interpreter
+                 in
+                 let (_ : Stag_runtime.Rt.Gc_stats.t) =
+                   Stag_runtime_eval.collect runtime_eval
+                 in
                  Stag_runtime_eval.Lower.table_sizes
-                   (Stag_runtime_eval.lower
-                      (Stag_runtime_eval.of_interpreter interpreter)))
+                   (Stag_runtime_eval.lower runtime_eval))
              : (string * int) list)
         }]
   in
-  (* Runtime_eval compiles each run's copy anew and never frees what it compiles
-     (docs/plans.md, "Compiled functions of run code are never freed"). *)
   growth
     ~code:
       ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
     ~run:"Stag.Code.run code";
-  [%expect {| ((treewalk ()) (runtime_eval ((fn_memo 147) (fns 147)))) |}];
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}];
   growth
     ~code:".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
     ~run:"Stag.Code.run code 1";
-  [%expect {| ((treewalk ()) (runtime_eval ((fns 49)))) |}];
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}];
   growth ~code:".< Int.add 1 2 >." ~run:"Stag.Code.run code";
   [%expect {| ((treewalk ()) (runtime_eval ())) |}]
 ;;
@@ -1841,7 +1844,7 @@ let main = loop %d
    times: what each run keeps, in bytes, if more than a word or so per run
    (tables that grow by doubling and level off keep nothing per run). *)
 let%expect_test "running code keeps no memory per run" =
-  let live ~interpreter ~defs ~code ~run runs =
+  let live ~interpreter ~collect ~defs ~code ~run runs =
     let source =
       sprintf
         {|
@@ -1867,6 +1870,7 @@ let main = loop %d
       raise_s [%message "did not check" (errors : Driver.Error.t list)]
     | Ok driver ->
       ok_exn (Driver.eval driver);
+      collect (Driver.interpreter driver);
       Gc.compact ();
       let words = (Gc.stat ()).live_words in
       ignore (Sys.opaque_identity driver : Driver.t);
@@ -1876,13 +1880,19 @@ let main = loop %d
   and many = 400 in
   let kept ~defs ~code ~run =
     List.map
-      [ "treewalk", Treewalk.interpreter
-      ; "runtime_eval", Stag_runtime_eval.interpreter
+      [ "treewalk", Treewalk.interpreter, ignore
+      ; ( "runtime_eval"
+        , Stag_runtime_eval.interpreter
+        , fun interpreter ->
+            ignore
+              (Stag_runtime_eval.collect
+                 (Stag_runtime_eval.of_interpreter interpreter)
+               : Stag_runtime.Rt.Gc_stats.t) )
       ]
-      ~f:(fun (engine, interpreter) ->
+      ~f:(fun (engine, interpreter, collect) ->
         let bytes_per_run =
-          (live ~interpreter ~defs ~code ~run many
-           - live ~interpreter ~defs ~code ~run few)
+          (live ~interpreter ~collect ~defs ~code ~run many
+           - live ~interpreter ~collect ~defs ~code ~run few)
           * 8
           / (many - few)
         in
@@ -1919,14 +1929,90 @@ let main = loop %d
        : (string * (string * string) list) list)];
   [%expect
     {|
-    (("polymorphic local" ((treewalk nothing) (runtime_eval some)))
-     ("building code" ((treewalk nothing) (runtime_eval some)))
+    (("polymorphic local" ((treewalk nothing) (runtime_eval nothing)))
+     ("building code" ((treewalk nothing) (runtime_eval nothing)))
      (plain ((treewalk nothing) (runtime_eval nothing)))
      ("a toplevel function of a mode not generalized"
       ((treewalk nothing) (runtime_eval nothing)))
      ("a toplevel cell of a function"
       ((treewalk nothing) (runtime_eval nothing)))
      ("a toplevel function given a function"
-      ((treewalk nothing) (runtime_eval some))))
+      ((treewalk nothing) (runtime_eval nothing))))
+    |}]
+;;
+
+let%expect_test "what a run makes outlives it, its run freed only after" =
+  (* [churn] runs code with functions many times, so runs are collected and
+     freed meanwhile. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+exception Carried of (int -> int)
+let closure = Stag.Code.run .< let k = Ptr.make 1 in fun (x : int) -> Int.add x k.* >.
+let partial = (Stag.Code.run .< let k = Ptr.make 2 in fun (a : int) (b : int) -> Int.add (Int.add a b) k.* >.) 10
+let raised =
+  match Stag.Code.run .< let k = Ptr.make 3 in Int.add 0 (raise (Carried (fun (x : int) -> Int.add x k.*))) >. with
+  | exception Carried f -> f
+  | n -> fun (x : int) -> n
+let code = Stag.Code.run .< fun (x @ portable) -> .< let id y = y in Int.add (id x) 4 >. >.
+let built = code 100
+let tail_called =
+  let go (u : unit) =
+    (Stag.Code.run
+       .< let last (x : int) = Int.add x 1 in
+          let helper (x : int) = let _ = churn 300 in last x in
+          fun (u : unit) -> helper 41 >.) ()
+  in
+  go ()
+let main =
+  let _ = churn 300 in
+  print_int (closure 100);
+  print_string " ";
+  print_int (partial 20);
+  print_string " ";
+  print_int (raised 100);
+  print_string " ";
+  print_int (Stag.Code.run built);
+  print_string " ";
+  print_int tail_called
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      exception Carried of (int -> int)
+      val closure : int -> int
+      val partial : int -> int
+      val raised : int -> int
+      val code : int @ portable -> <int>{}
+      val built : <int>{}
+      val tail_called : int
+      val main : unit
+    end
+    --- output ---
+    101 32 103 104 42
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      exception Carried of (int -> int)
+      val closure : int -> int
+      val partial : int -> int
+      val raised : int -> int
+      val code : int @ portable -> <int>{}
+      val built : <int>{}
+      val tail_called : int
+      val main : unit
+    end
+    --- output ---
+    101 32 103 104 42
     |}]
 ;;

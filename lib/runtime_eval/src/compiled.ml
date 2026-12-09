@@ -627,6 +627,7 @@ module Fn = struct
     ; result_layout : Layout.t
     ; result_ty : Mono_type.Mono_ty.t
     ; export : (string * C_signature.t) option [@sexp.option]
+    ; owner_slot : Slot.t option [@sexp.option]
     }
   [@@deriving sexp_of]
 end

@@ -92,6 +92,9 @@ module Partial_table : sig
 
   val find : t -> int -> Partial_desc.t
   val find_entry : t -> int -> Entry.t
+
+  (** Forgets the descriptors of a function of [arity] parameters. *)
+  val remove_fn : t -> fn_id:Compiled.Fn_id.t -> arity:int -> unit
 end
 
 (** Descriptor for a fast exception block in [Heap]. Word 0 holds [id], followed

@@ -1208,46 +1208,39 @@ with it.
      checker's function parameter modes (`parameter_modes`) and the link
      caches it sets while checking are forgotten after it (caches are
      restored to their values before the check, whatever variables they
-     are of). Treewalk's live heap grows by nothing per run on the cases
-     below.
-   - Gap: Runtime_eval's compiled functions of run code are never freed
-     (`Lower.fns`, `fn_memo`: one per run of a copy that has functions, on
-     main too). They keep the run check's typed tree (a quote's body, in
-     `Compiled.Expr.Quote`) and so its mode graph. Live heap per run (50 vs
-     250 runs; main / now): `.< fun (x @ portable) -> Stag.Code.run .< Int.add
-     x 1 >. >.` 12.8 / 15.9 KB, `.< let id x = x in ... >.` 18.7 / 4.3 KB
-     (Treewalk: 7.2 / 0 KB and 15.6 / 1 KB, the 1 KB being tables' amortised
-     growth: 47 bytes per run over 2000 to 6000 runs). The building case is
-     above main only by the run check's graph these keep. Design to free
-     them, which needs run-time support this branch doesn't have:
-     - Rt: an on-free hook per handle kind (`Handle_kind.create ?on_free`),
-       queued by `drain_freed_handles` and run by the engine at a safe
-       point (before it next lowers), and freeable "immortal" closures:
-       `Global { kind = Function }` closures are made by
-       `alloc_immortal_closure_block`, never swept, so a run's function
-       globals need heap closures held by a freeable global
-       (`Rt.remove_global`).
-     - Lower: an owner per run (`Lower.Run_owner.t`: the fns, fn/global
-       memo entries, function globals and persistent entries its lowering
-       adds, as `Tx` records now), allocated as a handle before the run is
-       lowered and rooted while it runs (a frame slot of the run body).
-       Every closure made by a function of the owner captures the owner's
-       handle as a hidden pointer field (a synthetic ident bound in the run
-       body's env and forced into `collect_capture_idents` at each
-       `Make_closure`), so the owner lives exactly as long as a closure,
-       running frame or partial application of its functions. Memo lookups
-       under an owner see only the program's entries and its own (keys
-       carry the owner), so no other owner's functions are ever named;
-       toplevels' specialisations are lowered with no owner (they never
-       name a run's functions, and their value globals must not be
-       evaluated twice). On free, the owner's entries leave `fns`,
-       `fn_memo`, `globals`, `persistent`.
-     - Native (`-runtime-codegen`): the JIT's objects (`lib/jit`, one
-       `dlopen` per new piece of code) need the same ownership: the C
-       closures of run code point at a refcounted or GC-traced object
-       handle whose finaliser `dlclose`s, so the C runtime's GC must trace
-       a closure's code pointer to its object (a header bit or a side table
-       from code ranges to objects), which is the "Lifetime" item above.
+     are of).
+   - Runtime_eval frees what it compiles for a run once nothing can reach
+     it. Each run has an owner (`Run_owner`): a Stag heap handle, rooted
+     while the run is lowered and runs, whose kind's `on_free`
+     (`Handle_kind.create ?on_free`) queues it when the collector sweeps it.
+     Lowering under an owner (`Lower.compile_expr ?run_owner`) records the
+     functions, globals, memo entries and synthetic persistent entries it
+     adds (`Lower.Added`, also what a failed transaction removes); memo keys
+     carry the owner, so no run names another's functions, and toplevels'
+     specialisations are lowered with no owner (`without_run_owner`: they
+     never name a run's functions). What holds the owner:
+     - a closure or partial application of one of its functions, in a
+       pointer word after its payload (`Runtime_state.alloc_closure_block`,
+       `alloc_partial_block`, from `Lower.fn_owner`: every allocation of one,
+       including closures remade from a frame's env, so exceptions and code
+       values carrying them hold it too);
+     - a frame running one of its functions, in a frame slot written on
+       entry (`Compiled.Fn.owner_slot`, `hold_owner`), which covers direct
+       calls and tail calls whose closure is gone;
+     - the persistent entries a run adds are counted by the runs using them
+       (`Owners.persistent`) and removed with the last, so a run never loses
+       one its code can still look up; a code value carries its own and adds
+       them again when run. Toplevel splices' entries stay.
+     Freed owners are freed before the next run (`free_run_owners`, also
+     after `Runtime_eval.collect`): their functions, partial descriptors,
+     globals (`Runtime_state.free_global`) and persistent entries. Their
+     memory lives off the Stag heap, so a run collects once the live runs
+     have doubled since the last collection. Tested in `test_code_run.ml`:
+     "what a run makes outlives it, its run freed only after" (closures,
+     partial applications, exceptions, code values and a tail-called
+     function whose closure is gone, each used after hundreds of other runs
+     are freed; it fails if either the closure word or the frame slot is
+     dropped), and the growth tests.
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context

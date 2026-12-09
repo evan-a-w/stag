@@ -75,6 +75,12 @@ val read_string : Memory.Addr.t -> string
 val alloc_handle : t -> 'a Handle_kind.t -> 'a -> Memory.Addr.t
 val get_handle : t -> 'a Handle_kind.t -> Memory.Addr.t -> 'a option
 val alloc_global : t -> Layout.t -> Rt.Global.t
+val free_global : t -> Rt.Global.t -> unit
+
+(** Which run owns a function ([Lower.fn_owner]): a closure or partial
+    application of one holds the owner's handle in a pointer word after its
+    payload. *)
+val set_fn_owner : t -> (Compiled.Fn_id.t -> Run_owner.t option) -> unit
 
 (** {2 Root management & temporary stack slots} *)
 

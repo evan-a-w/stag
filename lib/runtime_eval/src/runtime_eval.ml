@@ -233,6 +233,35 @@ module Expr_cache_entry = struct
     }
 end
 
+(* The runs of code alive ([Run_owner]): those whose handles were swept are
+   freed before the next run. A run's functions and tables live off the Stag
+   heap, so they count as pressure on it: a run collects once the live runs have
+   doubled since the last collection. *)
+module Owners = struct
+  module Persistent_use = struct
+    type t =
+      { mutable users : int
+      ; root : Root_table.Id.t option
+      }
+  end
+
+  type t =
+    { freed : Run_owner.t Queue.t
+    ; mutable live : int
+    ; mutable live_after_collect : int
+    ; persistent : Persistent_use.t Typed.Ident.Table.t
+    (** The persistent entries runs added, held by the runs using them. *)
+    }
+
+  let create () =
+    { freed = Queue.create ()
+    ; live = 0
+    ; live_after_collect = 0
+    ; persistent = Typed.Ident.Table.create ()
+    }
+  ;;
+end
+
 type t =
   { state : Runtime_state.t
   ; lower : Lower.t
@@ -253,6 +282,7 @@ type t =
         option
   ; pending_exn : Rt.Global.t
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
+  ; owners : Owners.t
   ; tail_scratch : Tail_scratch.t
   ; mutable output : string -> unit
   ; mutable argv : string list
@@ -264,8 +294,10 @@ let type_id = Type_equal.Id.create ~name:"Runtime_eval" sexp_of_opaque
 let create_with_config ?gc_config ~stamps () =
   let state = Runtime_state.create ?gc_config () in
   let pending_exn = Runtime_state.alloc_global state Slot.ptr_layout in
+  let lower = Lower.create () in
+  Runtime_state.set_fn_owner state (Lower.fn_owner lower);
   { state
-  ; lower = Lower.create ()
+  ; lower
   ; budget = Budget.create Limits.unlimited
   ; c_functions = C_call.create ()
   ; stamps
@@ -276,6 +308,7 @@ let create_with_config ?gc_config ~stamps () =
   ; check_code = None
   ; pending_exn
   ; expr_unit_cache = Expr_cache_key.Table.create ()
+  ; owners = Owners.create ()
   ; tail_scratch = Tail_scratch.create ()
   ; output = Out_channel.output_string stdout
   ; argv = []
@@ -287,7 +320,6 @@ let create ~stamps () = create_with_config ~stamps ()
 let runtime_state t = t.state
 let lower t = t.lower
 let check_invariants t = Runtime_state.check_invariants t.state
-let collect t = Runtime_state.collect t.state
 let gc_collections t = Rt.gc_collections (Runtime_state.rt t.state)
 
 let destroy t =
@@ -850,7 +882,9 @@ let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
       captures_use_self_closure captures)
 ;;
 
-let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
+let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t)
+  : Root_table.Id.t option
+  =
   let rt = Runtime_state.rt t.state in
   let rec count_ptrs = function
     | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
@@ -871,8 +905,9 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
       List.fold captures ~init:0 ~f:(fun acc (_, sub) -> acc + count_ptrs sub)
   in
   let total = count_ptrs entry in
-  if total > 0
-  then (
+  if total = 0
+  then None
+  else (
     let live = Array.create ~len:total (Addr.null ()) in
     let pos = ref 0 in
     let rec fill = function
@@ -888,8 +923,7 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t) =
         List.iter captures ~f:(fun (_, sub) -> fill sub)
     in
     fill entry;
-    let root_id = Runtime_state.register_root t.state live in
-    t.persistent_roots <- root_id :: t.persistent_roots)
+    Some (Runtime_state.register_root t.state live))
 ;;
 
 let global_entry t gid =
@@ -935,6 +969,82 @@ let find_matching_case
       | Error err -> raise (Eval_failed err))
   in
   loop 0
+;;
+
+let free_run_owner t owner =
+  t.owners.live <- t.owners.live - 1;
+  let ({ fns; globals } : Lower.Freed.t) = Lower.free_run_owner t.lower owner in
+  List.iter fns ~f:(fun (fn : Compiled.Fn.t) ->
+    Runtime_objects.Partial_table.remove_fn
+      (Runtime_state.partial_table t.state)
+      ~fn_id:fn.id
+      ~arity:(Array.length fn.params));
+  List.iter globals ~f:(fun gid ->
+    Option.iter (Hashtbl.find_and_remove t.global_slots gid) ~f:(fun entry ->
+      Runtime_state.free_global t.state entry.storage));
+  List.iter (Run_owner.persistent owner) ~f:(fun ident ->
+    match Hashtbl.find t.owners.persistent ident with
+    | None -> ()
+    | Some use ->
+      use.users <- use.users - 1;
+      if use.users = 0
+      then (
+        Hashtbl.remove t.owners.persistent ident;
+        Lower.remove_persistent t.lower ident;
+        Option.iter use.root ~f:(Runtime_state.unregister_root t.state)))
+;;
+
+let free_run_owners t =
+  while not (Queue.is_empty t.owners.freed) do
+    free_run_owner t (Queue.dequeue_exn t.owners.freed)
+  done
+;;
+
+let collect t =
+  let stats = Runtime_state.collect t.state in
+  free_run_owners t;
+  stats
+;;
+
+let new_run_owner t =
+  free_run_owners t;
+  if t.owners.live > (2 * t.owners.live_after_collect) + 16
+  then (
+    let (_ : Rt.Gc_stats.t) = Runtime_state.collect t.state in
+    free_run_owners t;
+    t.owners.live_after_collect <- t.owners.live);
+  let owner = Run_owner.create ~freed:t.owners.freed in
+  Run_owner.set_handle
+    owner
+    (Runtime_state.alloc_handle t.state Run_owner.handle_kind owner);
+  t.owners.live <- t.owners.live + 1;
+  owner
+;;
+
+(* A run holds the persistent entries of the code it runs (polymorphic ones,
+   which its lowering looks up) until it is freed; those the program added
+   (toplevel splices) are kept for good. *)
+let use_persistent t owner ~ident ~entry =
+  match Hashtbl.find t.owners.persistent ident with
+  | Some use ->
+    use.users <- use.users + 1;
+    Run_owner.add_persistent owner ident
+  | None ->
+    if Option.is_none (Lower.persistent_entry t.lower ident)
+    then (
+      let root = root_persistent_entry t entry in
+      Hashtbl.set t.owners.persistent ~key:ident ~data:{ users = 1; root };
+      Lower.add_persistent t.lower ~ident ~entry;
+      Run_owner.add_persistent owner ident)
+;;
+
+(* A run's function holds its run while it runs, as a frame slot. *)
+let hold_owner t (fn : Compiled.Fn.t) ~frame_p =
+  match fn.owner_slot with
+  | None -> ()
+  | Some slot ->
+    let owner = Option.value_exn (Lower.fn_owner t.lower fn.id) in
+    Memory.store_addr (slot_p frame_p slot) (Run_owner.handle owner)
 ;;
 
 let rec eval_expr
@@ -2468,6 +2578,7 @@ and call_fn
           ; inner_regions = cur_inner_regions
           }
         in
+        hold_owner t fn ~frame_p;
         match eval_expr t frame fn.body ~tail:true ~dst_s ~dst_p with
         | Done -> ()
         | Tail_call ->
@@ -2609,55 +2720,63 @@ and run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add
       ~fresh_id:(Lower.fresh_type_id t.lower)
       persistent
   in
-  Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
-    match entry with
-    | Value _ -> ()
-    | Poly_fn _ | Poly_value _ ->
-      if Option.is_none (Lower.persistent_entry t.lower ident)
-      then (
-        root_persistent_entry t entry;
-        Lower.add_persistent t.lower ~ident ~entry));
-  let bindings =
-    Map.to_alist embedded
-    |> List.map
-         ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
-           ident, snap.ty)
+  let owner = new_run_owner t in
+  let owner_root =
+    Runtime_state.register_root t.state [| Run_owner.handle owner |]
   in
-  let%map unit =
-    Code_instantiate.with_run_copy
-      { stamps = t.stamps
-      ; budget = t.budget
-      ; find_ident_info = find_ident_info t
-      ; add_ident_info = add
-      }
-      expr
-      ~viewpoint
-      ~level
-      ~compile_time:(Phase.is_compile_time t.phase)
-      ~f:(fun copy ~run_level ->
-        let%bind expr =
-          check_code
-            { Run_code.expr = Typed copy; captures = embedded_captures }
-            ~add_ident_info:add
-            ~ty:(Some result_ty)
-            ~level:run_level
-        in
-        Lower.compile_expr t.lower ~level:run_level ~bindings expr)
-  in
-  let snaps = Map.data embedded |> List.map ~f:fst in
-  eval_in_fresh_frame
-    t
-    ~frame_layout:unit.frame
-    ~init_frame:(fun ~frame_s ~frame_p ->
-      List.iteri snaps ~f:(fun i snap ->
-        let _, slot = unit.bindings.(i) in
-        Runtime_objects.Value_snapshot.write_to_memory
-          snap
-          ~dst_s:(slot_s frame_s slot)
-          ~dst_p:(slot_p frame_p slot)))
-    ~body:unit.body
-    ~dst_s
-    ~dst_p
+  Exn.protect
+    ~finally:(fun () -> Runtime_state.unregister_root t.state owner_root)
+    ~f:(fun () ->
+      Map.iteri persistent ~f:(fun ~key:ident ~data:entry ->
+        match entry with
+        | Value _ -> ()
+        | Poly_fn _ | Poly_value _ -> use_persistent t owner ~ident ~entry);
+      let bindings =
+        Map.to_alist embedded
+        |> List.map
+             ~f:(fun (ident, ((snap : Runtime_objects.Value_snapshot.t), _)) ->
+               ident, snap.ty)
+      in
+      let%map unit =
+        Code_instantiate.with_run_copy
+          { stamps = t.stamps
+          ; budget = t.budget
+          ; find_ident_info = find_ident_info t
+          ; add_ident_info = add
+          }
+          expr
+          ~viewpoint
+          ~level
+          ~compile_time:(Phase.is_compile_time t.phase)
+          ~f:(fun copy ~run_level ->
+            let%bind expr =
+              check_code
+                { Run_code.expr = Typed copy; captures = embedded_captures }
+                ~add_ident_info:add
+                ~ty:(Some result_ty)
+                ~level:run_level
+            in
+            Lower.compile_expr
+              t.lower
+              ~run_owner:owner
+              ~level:run_level
+              ~bindings
+              expr)
+      in
+      let snaps = Map.data embedded |> List.map ~f:fst in
+      eval_in_fresh_frame
+        t
+        ~frame_layout:unit.frame
+        ~init_frame:(fun ~frame_s ~frame_p ->
+          List.iteri snaps ~f:(fun i snap ->
+            let _, slot = unit.bindings.(i) in
+            Runtime_objects.Value_snapshot.write_to_memory
+              snap
+              ~dst_s:(slot_s frame_s slot)
+              ~dst_p:(slot_p frame_p slot)))
+        ~body:unit.body
+        ~dst_s
+        ~dst_p)
 
 and ensure_global_ready t gid ~loc : Global_entry.t =
   let entry = global_entry t gid in
@@ -2881,7 +3000,14 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                   persistent
               in
               Map.iteri persistent ~f:(fun ~key:ident ~data:p_entry ->
-                root_persistent_entry t p_entry;
+                Option.iter
+                  (Hashtbl.find_and_remove t.owners.persistent ident)
+                  ~f:(fun (use : Owners.Persistent_use.t) ->
+                    Option.iter
+                      use.root
+                      ~f:(Runtime_state.unregister_root t.state));
+                Option.iter (root_persistent_entry t p_entry) ~f:(fun root ->
+                  t.persistent_roots <- root :: t.persistent_roots);
                 Lower.add_persistent t.lower ~ident ~entry:p_entry);
               Ok (code_expr, code_viewpoint, embedded_captures))
       in
