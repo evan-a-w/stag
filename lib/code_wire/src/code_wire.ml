@@ -906,13 +906,9 @@ module Writer = struct
       List.fold captures ~init:Int.Map.empty ~f:(fun acc { ty = _, fixed; _ } ->
         Map.merge_skewed acc fixed ~combine:(fun ~key:_ _ point -> point))
     in
-    let fix vars =
-      Map.merge_skewed
-        (types.fix vars)
-        captures_fixed
-        ~combine:(fun ~key:_ _ point -> point)
-    in
-    Ty_wire.write out (Type_table.Builder.finish builder ~fix);
+    Ty_wire.write
+      out
+      (Type_table.Builder.finish builder ~fix:(fun _ -> captures_fixed));
     Buffer.add_buffer out w;
     { Written.bytes = Buffer.contents out
     ; stamps = Hashtbl.to_alist stamps |> Typed.Ident.Map.of_alist_exn

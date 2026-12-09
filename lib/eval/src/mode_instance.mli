@@ -97,18 +97,12 @@ val atoms : t -> Type.arg list -> Atoms.t
     at its least solution. What code embedding a value of [ty] checks it at. *)
 val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
 
-(** Of [vars], those whose bounds in [t] meet at a point on every axis, at it,
-    by id: the modes [t] determines, which no other check of the same code can
-    find otherwise. *)
-val points_of : t -> Mode.Var.t list -> Mode.Const.t Int.Map.t
-
 (** The mode a binder of mode [mode] binds at in [t], its least solution. *)
 val binding : t -> Mode.Var.t -> Mode.Const.t
 
-(** [ty] with each of its mode variables fixed at its point, or where [t] leaves
-    it open, as [match_] reads it: the type [Stag.Code.run] checks its code at,
-    which leaves none of the program's modes open for the run to constrain, and
-    agrees with the instance of the code it runs. *)
+(** [ty] with each of its mode variables fixed as [fixed] has it, not
+    [polymorphic]: the type [Stag.Code.run] checks its code at, which leaves
+    none of the program's modes open for the run to constrain. *)
 val close : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty
 
 (** [f ()], checking, each time only the points joined to what is read are

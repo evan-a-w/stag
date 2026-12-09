@@ -1705,8 +1705,14 @@ structure's entry. Mode constants are written per axis, by index.
 - *Native types are exact*: `Static_lift` writes each node's type with the
   specialisation's `Mono_type.Subst` applied, as capture types are
   instantiated now. The only variables left are those of generalised lets
-  in the code, unconstrained ones, and mode variables the instance didn't
-  fix.
+  in the code and unconstrained ones. Mode variables stay variables, but
+  those of the captures' types, which the captured values were made at
+  ([`Captures.Modes`]): where an instance reads an open mode variable is no
+  property of the code, and fixing it there (as a first version did, at
+  the points of the maker's instance) made the code disagree with the type
+  its run site closes it at ([`Mode_instance.close`]), which reads it
+  through the run site's instance. The run check solves them as it checks
+  the code, as the interpreters' run copies do.
 - *Not shared with `Type_key`*: `Type_key.Moded` is a key (modes in a
   separate queue, cycles as markers, generic constraints, no way back to a
   `Type.ty`), while the wire needs a decodable table with sharing. Both are
@@ -1722,25 +1728,14 @@ from the tree. Skipping it would need the mode constraint graph on the wire
 (see above). What the recorded types change:
 
 - a node's type is the one the whole-program check gave its instance,
-  never one the run check re-derives differently (defaulting, an
-  instance's modes);
+  never one the run check re-derives differently (defaulting); its mode
+  variables are solved by the run check;
 - capture types come from the table, not from tables of a program lowered
   again;
 - a capture whose recorded type has a variable no instance determined is a
   value embedded at a type unknown when the code was built. This is S6
   (`Embedded_at_unknown_type`, naming the capture), rejected on every
   engine.
-
-Which modes an instance fixes is decided in one place, so the code a native
-instance builds and the run site running it agree: a mode variable is written
-as a constant only where its bounds in the instance meet at a point
-(`Mode_instance.points_of`); one the instance leaves open stays a variable for
-the run check to constrain. The type a run site runs at (`Mode_instance.close`)
-reads a variable its instance leaves open as `Mode_instance.match_` does when
-choosing the instance of the code's maker (`read_var`: the least solution, but
-the upper bound on locality where values aren't escaping to the heap). Before,
-`close` took the least solution on every axis, so code from an instance
-matched at a local result was run at a global one and rejected.
 
 The interpreters keep checking their typed trees as now. Their nodes'
 types are their templates', shared with the program, and copying them per
