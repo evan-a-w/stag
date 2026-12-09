@@ -1001,6 +1001,7 @@ let free_run_owners t =
 let collect t =
   let stats = Runtime_state.collect t.state in
   free_run_owners t;
+  Lower.collect t.lower;
   stats
 ;;
 

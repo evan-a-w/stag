@@ -13,6 +13,10 @@ module Memo : sig
   type t
 
   val create : unit -> t
+
+  (** Drops the entries of binders no longer alive, which it otherwise does when
+      it has doubled since it last did. *)
+  val clean : t -> unit
 end
 
 (** Whether the definition [ident], of [body], observes modes, as memoised in

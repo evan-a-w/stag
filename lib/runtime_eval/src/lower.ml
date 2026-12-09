@@ -4153,6 +4153,7 @@ let globals t =
 ;;
 
 let exported_toplevels t = Queue.to_list t.exported_toplevels
+let collect t = Observes_modes.Memo.clean t.observes_memo
 
 let table_sizes t =
   [ "sites", Hashtbl.length t.sites

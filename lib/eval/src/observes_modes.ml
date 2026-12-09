@@ -27,23 +27,13 @@ module Memo = struct
       let hash = Typed.Ident.hash
     end)
 
-  type t =
-    { table : bool Table.t
-    ; mutable cleaned_at : int
-    }
+  (* The table drops the entries of dead binders as it grows. *)
+  type t = bool Table.t
 
-  let initial = 64
-  let create () = { table = Table.create initial; cleaned_at = initial }
-  let find t ident = Table.find_opt t.table ident
-
-  (* Entries of binders no longer alive go when the table has doubled. *)
-  let set t ident observes =
-    Table.replace t.table ident observes;
-    if Table.length t.table > 2 * t.cleaned_at
-    then (
-      Table.clean t.table;
-      t.cleaned_at <- Int.max initial (Table.length t.table))
-  ;;
+  let create () = Table.create 64
+  let find = Table.find_opt
+  let set = Table.replace
+  let clean = Table.clean
 end
 
 let observes ident ~memo ~body ~context ~toplevel ~local =

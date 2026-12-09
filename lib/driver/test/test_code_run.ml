@@ -2057,6 +2057,8 @@ let main = loop %d
       raise_s [%message "did not check" (errors : Driver.Error.t list)]
     | Ok driver ->
       ok_exn (Driver.eval driver);
+      (* Weak tables drop what OCaml has found dead. *)
+      Gc.full_major ();
       collect (Driver.interpreter driver);
       Gc.compact ();
       let words = (Gc.stat ()).live_words in
