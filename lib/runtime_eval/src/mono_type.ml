@@ -571,22 +571,23 @@ module Subst = struct
   let expand_aliases = expand_aliases
 
   let is_monomorphic t ~scheme ~owner ~owner_sides =
-    not
-      (Captures.is_polymorphic
-         scheme
-         ~instance:
-           { fixes =
-               (fun id ->
-                 Map.mem t.ty_map id
-                 || Map.mem t.row_map id
-                 || Map.mem t.pres_map id)
-           ; locality_bounds = Mode_instance.bounds t.modes
-           }
-         ~followed:
-           (match owner with
-            | None -> false
-            | Some owner ->
-              not (List.is_empty (owner_sides (Owner_key.of_owner owner)))))
+    Mode_instance.reading t.modes ~f:(fun locality_bounds ->
+      not
+        (Captures.is_polymorphic
+           scheme
+           ~instance:
+             { fixes =
+                 (fun id ->
+                   Map.mem t.ty_map id
+                   || Map.mem t.row_map id
+                   || Map.mem t.pres_map id)
+             ; locality_bounds
+             }
+           ~followed:
+             (match owner with
+              | None -> false
+              | Some owner ->
+                not (List.is_empty (owner_sides (Owner_key.of_owner owner))))))
   ;;
 
   let compute_local_sides
