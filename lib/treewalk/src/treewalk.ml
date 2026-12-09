@@ -113,7 +113,7 @@ type t =
   ; root : Scope.t (** Of the program's binders. *)
   ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
   ; toplevel_bodies : Typed.Expr.t Typed.Toplevel_ident.Table.t
-  ; engine : Typed.Ident.Engine.t
+  ; observes_memo : Observes_modes.Memo.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
   (** The [let]s whose instances make some allocation differently. *)
   ; mutable env : Value.t Env.t
@@ -174,7 +174,7 @@ let create ~stamps () =
   ; root
   ; type_decls = Canonical_name.Table.create ()
   ; toplevel_bodies = Typed.Toplevel_ident.Table.create ()
-  ; engine = Typed.Ident.Engine.create ()
+  ; observes_memo = Observes_modes.Memo.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
   ; env = Env.create ~scope:root
   ; stamps
@@ -305,7 +305,7 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
 let observes_modes t ~scope ident ~body =
   Observes_modes.observes
     ident
-    ~engine:t.engine
+    ~memo:t.observes_memo
     ~body
     ~context:()
     ~toplevel:(Hashtbl.find t.toplevel_bodies)

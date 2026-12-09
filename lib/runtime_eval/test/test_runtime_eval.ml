@@ -1623,10 +1623,10 @@ let f (u : unit) = g ()
         Option.some_if (Typed.Toplevel_ident.equal top.ident ident) top.body))
   in
   let f = find_top driver "f" in
-  let observes ~engine ~toplevel =
+  let observes ~memo ~toplevel =
     Stag_eval.Observes_modes.observes
       (Typed.Toplevel_ident.to_ident f)
-      ~engine
+      ~memo
       ~body:(Option.value_exn (body f))
       ~context:()
       ~toplevel
@@ -1634,13 +1634,13 @@ let f (u : unit) = g ()
   in
   (* One engine finds [g]'s body, which builds code; the other finds no
      definition of [g]. *)
-  let finds = Typed.Ident.Engine.create () in
-  let blind = Typed.Ident.Engine.create () in
+  let finds = Stag_eval.Observes_modes.Memo.create () in
+  let blind = Stag_eval.Observes_modes.Memo.create () in
   let ask () =
     [%message
       ""
-        ~finds:(observes ~engine:finds ~toplevel:body : bool)
-        ~blind:(observes ~engine:blind ~toplevel:(fun _ -> None) : bool)]
+        ~finds:(observes ~memo:finds ~toplevel:body : bool)
+        ~blind:(observes ~memo:blind ~toplevel:(fun _ -> None) : bool)]
   in
   print_s (ask ());
   print_s (ask ());

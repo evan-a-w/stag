@@ -6,15 +6,24 @@ open! Import
     those modes (its layout reads only locality), so the engines fix and key
     them only in the instances of these. *)
 
+(** What one engine instance has found of definitions, by their binders, which
+    it holds weakly: each engine looks definitions up its own way, so keeps its
+    own. *)
+module Memo : sig
+  type t
+
+  val create : unit -> t
+end
+
 (** Whether the definition [ident], of [body], observes modes, as memoised in
-    each definition's binder for [engine], which alone looks definitions up with
-    [toplevel] and [local]. The definitions it refers to are searched in turn,
-    as [toplevel] and [local] find them: a toplevel's body, else a polymorphic
-    local's (a generalized [let] in scope, or one captured into code), in the
-    [context] it is reached in. *)
+    [memo], which only these [toplevel] and [local] are used with. The
+    definitions it refers to are searched in turn, as [toplevel] and [local]
+    find them: a toplevel's body, else a polymorphic local's (a generalized
+    [let] in scope, or one captured into code), in the [context] it is reached
+    in. *)
 val observes
   :  Typed.Ident.t
-  -> engine:Typed.Ident.Engine.t
+  -> memo:Memo.t
   -> body:Typed.Expr.t
   -> context:'context
   -> toplevel:(Typed.Toplevel_ident.t -> Typed.Expr.t option)

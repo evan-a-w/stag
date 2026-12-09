@@ -79,19 +79,12 @@ module Ident = struct
     let sexp_of_t (_ : t) = Sexp.Atom "<owner>"
   end
 
-  module Engine = struct
-    type t = unit ref
-
-    let create () = ref ()
-  end
-
   type t =
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
     ; owner : Owner.t option [@compare.ignore]
     ; mutable info : Ident_info.t option [@compare.ignore]
-    ; mutable observes_modes : (Engine.t * bool) list [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -126,23 +119,11 @@ module Ident = struct
   include functor Hashable.Make_plain
 
   let create ?owner ?info ~name ~stamp () =
-    { name = Local name
-    ; stamp
-    ; wildcard = false
-    ; owner
-    ; info
-    ; observes_modes = []
-    }
+    { name = Local name; stamp; wildcard = false; owner; info }
   ;;
 
   let create_toplevel ?owner ?info ~name ~stamp () =
-    { name = Toplevel name
-    ; stamp
-    ; wildcard = false
-    ; owner
-    ; info
-    ; observes_modes = []
-    }
+    { name = Toplevel name; stamp; wildcard = false; owner; info }
   ;;
 
   let fresh ?owner ?info stamps name =
@@ -155,7 +136,6 @@ module Ident = struct
     ; wildcard = t.wildcard
     ; owner
     ; info
-    ; observes_modes = []
     }
   ;;
 
@@ -165,7 +145,6 @@ module Ident = struct
     ; wildcard = true
     ; owner
     ; info = None
-    ; observes_modes = []
     }
   ;;
 
@@ -201,16 +180,6 @@ module Ident = struct
     match t.info with
     | Some info -> t.info <- Some { info with mode = Some mode }
     | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
-  ;;
-
-  let observes_modes t ~engine =
-    List.Assoc.find t.observes_modes engine ~equal:phys_equal
-  ;;
-
-  let set_observes_modes t ~engine observes =
-    t.observes_modes
-    <- (engine, observes)
-       :: List.Assoc.remove t.observes_modes engine ~equal:phys_equal
   ;;
 end
 

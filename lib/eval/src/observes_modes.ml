@@ -19,15 +19,42 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes ident ~engine ~body ~context ~toplevel ~local =
+module Memo = struct
+  module Table = Stdlib.Ephemeron.K1.Make (struct
+      type t = Typed.Ident.t
+
+      let equal = Typed.Ident.equal
+      let hash = Typed.Ident.hash
+    end)
+
+  type t =
+    { table : bool Table.t
+    ; mutable cleaned_at : int
+    }
+
+  let initial = 64
+  let create () = { table = Table.create initial; cleaned_at = initial }
+  let find t ident = Table.find_opt t.table ident
+
+  (* Entries of binders no longer alive go when the table has doubled. *)
+  let set t ident observes =
+    Table.replace t.table ident observes;
+    if Table.length t.table > 2 * t.cleaned_at
+    then (
+      Table.clean t.table;
+      t.cleaned_at <- Int.max initial (Table.length t.table))
+  ;;
+end
+
+let observes ident ~memo ~body ~context ~toplevel ~local =
   let definition (binder : Typed.Binder.t) context =
     match binder with
     | Toplevel ident ->
       toplevel ident |> Option.map ~f:(fun body -> body, context)
     | Local ident -> local ident context
   in
-  let find ident = Typed.Ident.observes_modes ident ~engine in
-  let set ident = Typed.Ident.set_observes_modes ident ~engine in
+  let find ident = Memo.find memo ident in
+  let set ident = Memo.set memo ident in
   match find ident with
   | Some observes -> observes
   | None ->
