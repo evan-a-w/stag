@@ -1123,7 +1123,10 @@ with it.
      `Captures.is_polymorphic` gets the same instance from both. Both read
      open locality at the lower bound at the same boundaries: toplevels,
      splices and run copies (`Mode_instance.empty_global`,
-     `Type_subst.empty_global`). Treewalk makes no copies, but fixes the
+     `Type_subst.empty_global`; Runtime_eval lowers a toplevel value's body
+     with `Mono_type.Subst.to_lower_unpinned` of its instance, so that what
+     it calls is the instance run code and tests calling it at the same
+     types use, with its static buffers). Treewalk makes no copies, but fixes the
      same axes as Runtime_eval's copies: all four only in instances of
      definitions that observe modes (below), else locality. Both expand
      aliases with `Alias_expansion` (type, row and mode parameters, a fixed

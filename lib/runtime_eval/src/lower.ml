@@ -1493,7 +1493,7 @@ and specialize_toplevel_global_unowned
         let builder = Frame_layout.Builder.create () in
         let ctx : Frame_ctx.t =
           { builder
-          ; subst = child_subst
+          ; subst = Mono_type.Subst.to_lower_unpinned child_subst
           ; owner = Some owner
           ; scope_id = alloc_scope_id t
           ; level = 0

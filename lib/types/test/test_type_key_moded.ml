@@ -356,3 +356,33 @@ let%expect_test "a generic variable in the bounds of one outside the type \
     ("bounded by a variable since linked to one of the type" (closed true))
     |}]
 ;;
+
+let%expect_test "a row variable bounding one of the type, since linked to a \
+                 row, is outside it if the row's tail is"
+  =
+  let in_type = generic_row 40 ~bounds:[] in
+  let with_field_bounded_by_row_ending_in tail =
+    let bounding = Var.create 41 (Link (field "z" Type.int tail)) in
+    let var = generic_presence 42 ~bounds:[] in
+    Var.set_in_bounds_of var [ Row_var bounding ];
+    record_of 1 (field ~presence:(PVar var) "x" Type.int (RVar in_type))
+  in
+  let show name tail =
+    print_s
+      [%message
+        name
+          ~closed:
+            (Type_key.Moded.is_closed
+               (Type_key.Moded.of_ty (with_field_bounded_by_row_ending_in tail))
+             : bool)]
+  in
+  show "ending in the type's row variable" (RVar in_type);
+  show "ending in a variable outside it" (RVar (generic_row 43 ~bounds:[]));
+  show "ending in no variable" REmpty;
+  [%expect
+    {|
+    ("ending in the type's row variable" (closed true))
+    ("ending in a variable outside it" (closed false))
+    ("ending in no variable" (closed true))
+    |}]
+;;

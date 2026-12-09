@@ -480,6 +480,30 @@ uses is the program's one:
   1 221 342
   1 221 342
 
+A generic function of the program run code calls at a type the program
+uses it at is the program's instance, with its buffer: [count] counts
+its calls at string and at int from both:
+
+  $ cat > static_buf_shared_instance.stag <<'EOF'
+  > let count x =
+  >   let b = Unsafe.Raw_ptr.static_buf 8 in
+  >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >   let _ = x in
+  >   Unsafe.Raw_ptr.load_i64 b 0
+  > let main =
+  >   print_int (count "a"); print_string " ";
+  >   print_int (Stag.Code.run .< count "b" >.); print_string " ";
+  >   print_int (count "c"); print_string " ";
+  >   print_int (count 1); print_string " ";
+  >   print_int (Stag.Code.run .< count 2 >.); print_endline ""
+  > EOF
+  $ for runtime in c stag; do
+  >   stag compile -runtime-codegen -runtime $runtime static_buf_shared_instance.stag -o static_buf_shared_instance_$runtime
+  >   ./static_buf_shared_instance_$runtime
+  > done
+  1 2 3 1 2
+  1 2 3 1 2
+
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
 is unloaded as any other: each of the 30 outer pieces of code is compiled
