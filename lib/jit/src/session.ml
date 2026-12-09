@@ -25,7 +25,8 @@ module Entry_key = struct
     type t =
       { site : int
       ; ast_bytes : string
-      ; capture_type_ids : int list
+      ; refs : Nativeint.t list
+      (** The addresses of the statics [ast_bytes] refers to by index. *)
       }
     [@@deriving compare, equal, hash, sexp_of]
   end
@@ -205,50 +206,50 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     | Some ty -> Ok ty
     | None -> Or_error.error_s [%message "Unknown run site" (site : int)]
   in
-  let capture_type_ids =
+  let refs =
     List.init (read_int captures) ~f:(fun i ->
-      read_int (Nativeint.( + ) captures (Nativeint.of_int ((1 + i) * 8))))
+      Nativeint.of_int
+        (read_int (Nativeint.( + ) captures (Nativeint.of_int ((1 + i) * 8)))))
   in
-  let key = { Entry_key.site; ast_bytes; capture_type_ids } in
+  let key = { Entry_key.site; ast_bytes; refs } in
   match Hashtbl.find t.entries key with
   | Some loaded -> Ok (use t loaded)
   | None ->
     unload_unheld t;
     let type_table_entries = Jit.type_table_entries t.jit in
-    let%bind capture_tys =
-      List.map capture_type_ids ~f:(fun type_id ->
-        match Jit.capture_ty t.jit type_id with
-        | None -> Or_error.error_s [%message "Unknown capture" (type_id : int)]
-        | Some ty -> Ok ty)
+    let owner = Typed.Ident.Owner.create () in
+    let capture_ty ~type_id =
+      match Jit.capture_ty t.jit type_id with
+      | None -> Or_error.error_s [%message "Unknown capture" (type_id : int)]
+      | Some ty -> Ok ty
+    in
+    let%bind { expr; captures = read_captures } =
+      let refs = Array.of_list refs in
+      let static map index =
+        if index < Array.length refs then Map.find map refs.(index) else None
+      in
+      Code_wire.Reader.read
+        ~statics:
+          { decl_ref = static t.refs
+          ; annot = static t.annots
+          ; type_expr = static t.type_vals
+          ; viewpoint = Jit.vp_path t.jit
+          ; sealed_ty = Jit.sealed_ty t.jit
+          }
+        ~stamps:(Runtime_eval.stamps t.rt)
+        ~owner
+        ~capture_info:(fun ~type_id ->
+          let%map ty, _ = capture_ty ~type_id in
+          { Typed.Ident_info.ty; level = 0; mode = None })
+        ast_bytes
+    in
+    let%bind embedded =
+      List.map read_captures ~f:(fun { ident; type_id; _ } ->
+        let%map ty, modes = capture_ty ~type_id in
+        ident, ty, modes)
       |> Or_error.all
     in
-    let owner = Typed.Ident.Owner.create () in
-    let embedded =
-      List.mapi capture_tys ~f:(fun i (ty, modes) ->
-        ( Runtime_eval.add_embedded
-            t.rt
-            ~owner
-            ~name:(sprintf "stag_capture__%d" i)
-            ~ty
-        , ty
-        , modes ))
-    in
-    let capture_idents =
-      Array.of_list_map embedded ~f:(fun (ident, _, _) -> ident)
-    in
     let%bind typed =
-      let%bind expr =
-        Ast_decode.decode
-          ~stamps:(Runtime_eval.stamps t.rt)
-          ~owner
-          ~refs:t.refs
-          ~annots:t.annots
-          ~type_vals:t.type_vals
-          ~vp_path:(Jit.vp_path t.jit)
-          ~sealed_ty:(Jit.sealed_ty t.jit)
-          ~captures:capture_idents
-          ast_bytes
-      in
       Runtime_eval.check_run_code
         t.rt
         { Run_code.expr = Decoded expr
@@ -269,7 +270,8 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     in
     let%bind m =
       match
-        Or_error.try_with_join (fun () -> Jit.add t.jit unit_ ~run_owner)
+        Or_error.try_with_join (fun () ->
+          Jit.add t.jit unit_ ~num_refs:(List.length refs) ~run_owner)
       with
       | Ok m -> Ok m
       | Error _ as error ->

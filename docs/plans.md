@@ -1413,7 +1413,8 @@ with it.
      Capture types and run sites are interned too: a quote in run code
      that captures a local names each capture's type by its index in
      `Prog_ctx.capture_tys`, and a `Stag.Code.run` its type by its index in
-     `run_sites`, and the code's descriptor (a static) holds those indices.
+     `run_sites`; the template's capture table (formerly a separate descriptor
+     static) holds those indices.
      Appending per lowering made both grow per compilation, as the types
      hold the run copy's own mode variables. Now a type is keyed by
      `Type_key.Moded` (the structural, alpha-renamed key, also recording

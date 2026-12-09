@@ -266,8 +266,8 @@ Embedded values with unresolved weak type variables are rejected at run time:
   >   print_endline ""
   > EOF
   $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
-  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds stag_capture__0, of type option\['_a\]"
-  Stag.Code.run: _none_: The code embeds stag_capture__0, of type option['_a]
+  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds x, of type option\['_a\]"
+  Stag.Code.run: _none_: The code embeds x, of type option['_a]
 
 Records, variants, offsets, and nested quotes with implicit providers
 decode and run cleanly under -runtime-codegen:

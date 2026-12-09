@@ -125,10 +125,12 @@ module Jit : sig
   val type_table_entries : t -> int
 
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
-      [run_owner]. If it fails, [t] is not usable anymore. *)
+      [run_owner], given the block [stag_code_erase_run] returns for code of
+      [num_refs] references. If it fails, [t] is not usable anymore. *)
   val add
     :  t
     -> Compiled.Expr_unit.t
+    -> num_refs:int
     -> run_owner:Run_owner.t
     -> Module.t Or_error.t
 

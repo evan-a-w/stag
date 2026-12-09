@@ -55,8 +55,7 @@ Two instances of one quote, each embedding its own [n]:
 
 Code made by run code embeds [x] at a type whose variables weren't known
 when it was made, so it is rejected, as by both interpreters (compiled, the
-JIT names the capture by its position until the closed code value carries
-its name):
+code value carries the capture's name):
 
   $ cat > unknown.stag <<'EOF'
   > let c = .< fun (x @ portable) -> .< let _ = Box.make x in 1 >. >.
@@ -66,4 +65,4 @@ its name):
   $ stag run unknown.stag 2>&1 | grep -E '^(Error|[0-9]+$)'
   Error: unknown.stag:1:36-59: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
   $ stag compile -runtime-codegen unknown.stag -o unknown && ./unknown 2>&1 | grep -o 'The code embeds [^,]*, of type [^,]*'
-  The code embeds stag_capture__0, of type option['_a]
+  The code embeds x, of type option['_a]

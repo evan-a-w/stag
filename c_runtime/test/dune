@@ -1,6 +1,6 @@
 (rule
  (targets test_rt.exe)
- (deps test_rt.c ../stag_rt.h ../stag_quote.h ../libstag_rt.a)
+ (deps test_rt.c ../stag_rt.h ../stag_quote.h ../stag_code_wire.h ../libstag_rt.a)
  (action
   (run
    cc

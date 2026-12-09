@@ -180,7 +180,7 @@ let param_tys : t -> Ty.t list = function
   | Runtime_error -> [ Ptr Raw; Ptr Raw ]
   | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
   | Quote_build_captured ->
-    [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Gc; Ptr Raw; I64 ]
+    [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Raw; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
   | Code_erase ->
     [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw; Ptr Gc; I64; I64 ]

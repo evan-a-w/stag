@@ -186,9 +186,9 @@ after the first:
 A quote in run code that captures locals names their types by index in the
 program's table of capture types, which holds each type once: a type with its
 modes fixed (no mode variables left) and only generic variables, keyed
-structurally. So its capture descriptor is shared by content too, and distinct
-pieces of code capturing an int, a string and a tuple add nothing
-after the first:
+structurally. The template's capture table holds those indices (no separate
+descriptor), so distinct pieces of code capturing an int, a string and a tuple
+add no type table entries after the first:
 
   $ cat > captures.stag <<'EOF'
   > let build (n : int) =
@@ -223,10 +223,10 @@ after the first:
   > done
   60
   58
-  5 0 1
+  4 0 1
   60
   58
-  5 0 1
+  4 0 1
 
 Run sites are numbered by their type in the same way, so a [Stag.Code.run]
 in run code adds no run site, and code it runs at a type an earlier
@@ -431,8 +431,8 @@ what each emits doesn't grow:
   31
   14
   17
-  12
+  10
   31
   14
   17
-  12
+  10

@@ -2831,26 +2831,30 @@ let lower_expr
               |> Or_error.all)
         in
         if_live (fun () ->
-          let%bind ({ bytes = tmpl_sid
-                    ; length = tmpl_len
-                    ; static_ptrs = static_ptrs_opt
-                    ; stamps = _
-                    } as template
-                     : Static_lift.Template.t)
+          let caps =
+            if Option.is_some ctx.prog.runtime_codegen then caps else []
+          in
+          let%map ({ bytes = tmpl_sid
+                   ; length = tmpl_len
+                   ; static_ptrs = static_ptrs_opt
+                   ; stamps = _
+                   }
+                    : Static_lift.Template.t)
             =
             Static_lift.emit_quote_template
               static_lift
               ~for_quote:true
               ~viewpoint
               ~splice_tys:(Array.map splices ~f:(fun (_, _, ty) -> ty))
+              ~captures:
+                (List.map caps ~f:(fun (ident, ty, layout, _, _) ->
+                   { Code_wire.Capture.ident
+                   ; type_id =
+                       Prog_ctx.intern_capture_ty ctx.prog (fst ty) (snd ty)
+                   ; scalar_bytes = Layout.scalar_bytes layout
+                   ; ptr_words = Layout.ptr_words layout
+                   }))
               body
-          in
-          let%map caps =
-            (if Option.is_some ctx.prog.runtime_codegen then caps else [])
-            |> List.map ~f:(fun ((ident, _, _, _, _) as cap) ->
-              let%map stamp = Static_lift.Template.stamp template ident in
-              stamp, cap)
-            |> Or_error.all
           in
           let tmpl_ptr = Builder.emit_val b (Ptr Gc) (Static_addr tmpl_sid) in
           let tmpl_len_v = Builder.const_int b tmpl_len in
@@ -2906,33 +2910,13 @@ let lower_expr
                 (Runtime_call { fn = Quote_build; args })
             | caps ->
               let n = List.length caps in
-              let desc =
-                List.concat_map caps ~f:(fun (stamp, (_, ty, layout, _, _)) ->
-                  let type_id =
-                    Prog_ctx.intern_capture_ty ctx.prog (fst ty) (snd ty)
-                  in
-                  [ stamp
-                  ; type_id
-                  ; Layout.scalar_bytes layout
-                  ; Layout.ptr_words layout
-                  ])
-              in
-              let desc_sid =
-                Prog_ctx.intern_bytes
-                  ctx.prog
-                  (String.concat
-                     (List.map desc ~f:(fun i ->
-                        let buf = Bytes.create 8 in
-                        Stdlib.Bytes.set_int64_le buf 0 (Int64.of_int i);
-                        Bytes.to_string buf)))
-              in
               let srcs_slot =
                 Builder.alloc_scalar_slot b ~bytes:(n * 16) ~align:8
               in
               let srcs =
                 Builder.emit_val b (Ptr Raw) (Scalar_slot_addr srcs_slot)
               in
-              List.iteri caps ~f:(fun i (_, (_, _, _, src_s, src_p)) ->
+              List.iteri caps ~f:(fun i (_, _, _, src_s, src_p) ->
                 Builder.store
                   b
                   ~ptr:srcs
@@ -2950,12 +2934,7 @@ let lower_expr
                 (Ptr Gc)
                 (Runtime_call
                    { fn = Quote_build_captured
-                   ; args =
-                       args
-                       @ [ Builder.emit_val b (Ptr Gc) (Static_addr desc_sid)
-                         ; srcs
-                         ; Builder.const_int b n
-                         ]
+                   ; args = args @ [ srcs; Builder.const_int b n ]
                    })
           in
           Builder.store b ~ptr:dst_p ~offset:0 ~value:handle (Ptr Gc))
@@ -4783,7 +4762,7 @@ module Jit = struct
             ~of_the_run_object:(forbidden : Name.t list)]
   ;;
 
-  let add t (unit_ : Compiled.Expr_unit.t) ~run_owner =
+  let add t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner =
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
       t.lowered
     in
@@ -4841,9 +4820,10 @@ module Jit = struct
               dst := Some params;
               match params with
               | [ _; _; caps ] ->
-                (* [caps] is of [stag_code_erase_run]: [count][type ids], then
-                   boxes, each [scalar words][pointer words]. *)
-                let n = Array.length unit_.bindings in
+                (* [caps] is of [stag_code_erase_run]: [num_refs][refs], then
+                   the captures' boxes in table order (the bindings'), each
+                   [scalar words][pointer words]. *)
+                let n = num_refs in
                 Array.iteri unit_.bindings ~f:(fun i (_, slot) ->
                   let box =
                     Builder.as_raw

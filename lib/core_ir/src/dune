@@ -11,4 +11,5 @@
   stag_ir
   stag_runtime
   stag_runtime_types
-  stag_runtime_eval))
+  stag_runtime_eval
+  stag_code_wire))

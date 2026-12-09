@@ -1,0 +1,23 @@
+(library
+ (name test_code_wire)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests)
+ (foreign_stubs
+  (language c)
+  (names code_wire_stubs)
+  (include_dirs ../../../c_runtime)
+  (extra_deps ../../../c_runtime/stag_code_wire.h)
+  (flags
+   (:standard -std=c11 -Wall -Wextra -Werror -O2)))
+ (libraries
+  core
+  stag_common
+  stag_types
+  stag_syntax
+  stag_ir
+  stag_eval
+  stag_driver
+  stag_typecheck
+  stag_runtime_eval
+  stag_code_wire))

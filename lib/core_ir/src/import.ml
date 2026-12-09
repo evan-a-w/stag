@@ -40,3 +40,4 @@ module Runtime_state = Stag_runtime_eval.Runtime_state
 module Viewpoint_seal = Stag_eval.Viewpoint_seal
 module Timings = Stag_common.Timings
 module Mode = Stag_mode
+module Code_wire = Stag_code_wire.Code_wire
