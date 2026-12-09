@@ -64,19 +64,6 @@ module Sealed_ty_key = struct
   include Comparator.Make (T)
 end
 
-module Closed_ty_key = struct
-  module T = struct
-    type t =
-      { ty : Type_key.Moded.t
-      ; binding : Mode.Const.t
-      }
-    [@@deriving compare, sexp_of]
-  end
-
-  include T
-  include Comparator.Make (T)
-end
-
 module Extern_key = struct
   module T = struct
     type t =
@@ -150,10 +137,6 @@ module Prog_ctx = struct
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
     ; mutable run_site_memo : int Map.M(Type_key.Moded).t
-    ; capture_tys : (Type.ty * Stag_eval.Captures.Modes.t) Queue.t
-    (** The type of each value code captures, by the index it passes
-        [Runtime_fn.Quote_build_captured]. *)
-    ; mutable capture_ty_memo : int Map.M(Closed_ty_key).t
     ; vp_paths : Module_path.t Queue.t
     ; vp_path_memo : int Module_path.Table.t
     ; sealed_tys : Type.ty Queue.t
@@ -210,8 +193,6 @@ module Prog_ctx = struct
     ; runtime_codegen
     ; run_sites = Queue.create ()
     ; run_site_memo = Map.empty (module Type_key.Moded)
-    ; capture_tys = Queue.create ()
-    ; capture_ty_memo = Map.empty (module Closed_ty_key)
     ; vp_paths = Queue.create ()
     ; vp_path_memo = Module_path.Table.create ()
     ; sealed_tys = Queue.create ()
@@ -254,18 +235,6 @@ module Prog_ctx = struct
   let closed_key ?fix ty =
     let key = Type_key.Moded.of_ty ?fix ty in
     Option.some_if (Type_key.Moded.is_closed key) key
-  ;;
-
-  let intern_capture_ty t ty (modes : Stag_eval.Captures.Modes.t) =
-    let key =
-      closed_key ty ~fix:(fun var -> Map.find modes.fixed (Mode.Var.id var))
-      |> Option.map ~f:(fun ty -> { Closed_ty_key.ty; binding = modes.binding })
-    in
-    let memo, id =
-      intern_closed t.capture_tys ~memo:t.capture_ty_memo ~key (ty, modes)
-    in
-    t.capture_ty_memo <- memo;
-    id
   ;;
 
   let intern_run_site t ty =

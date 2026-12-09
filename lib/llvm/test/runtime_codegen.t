@@ -425,7 +425,7 @@ by the host program):
   [2]
 
 Nested quotes with Outside_quote implicit splice providers round-trip through
-runtime code generation and Ast_decode:
+runtime code generation and the code wire format:
 
   $ cat > outside_quote.stag <<'EOF'
   > let mk_fn =

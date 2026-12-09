@@ -2712,7 +2712,8 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; viewpoint; types; splices; captures; placement = _; level } ->
+      | Quote
+          { body; viewpoint; types; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot, _) ->
@@ -4635,14 +4636,8 @@ module Jit = struct
   let type_table_entries t =
     let prog = t.lowered.prog in
     Queue.length prog.run_sites
-    + Queue.length prog.capture_tys
     + Queue.length prog.vp_paths
     + Queue.length prog.sealed_tys
-  ;;
-
-  let capture_ty t id =
-    let tys = t.lowered.prog.capture_tys in
-    if id >= 0 && id < Queue.length tys then Some (Queue.get tys id) else None
   ;;
 
   let ids_from first ~until ~of_int =

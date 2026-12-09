@@ -3242,6 +3242,47 @@ let _ =
 let%expect_test "native parity: runtime shutdown/re-init resets counters, \
                  capture roots, and append-only registrations"
   =
+  (* The code [x], embedding one capture, a string. *)
+  let captured_x_template =
+    let x =
+      Typed.Ident.fresh
+        ~info:{ ty = Type.string; level = 0; mode = None }
+        (Stamp_counter.create ())
+        "x"
+    in
+    let written =
+      Code_wire.Writer.write
+        ~statics:
+          { decl_ref = (fun _ -> assert false)
+          ; annot = (fun _ -> assert false)
+          ; type_expr = (fun _ -> assert false)
+          ; viewpoint = (fun _ -> assert false)
+          ; sealed_ty = (fun _ -> assert false)
+          }
+        ~holes:None_
+        ~types:Code_wire.Writer.Types.as_they_are
+        ~captures:
+          [ { ident = x
+            ; ty = Type.string, Int.Map.empty
+            ; binding = Mode.Const.min
+            ; scalar_bytes = 0
+            ; ptr_words = 1
+            }
+          ]
+        ~viewpoint:None
+        { desc = Var (Persistent (Local x), [])
+        ; ty = Type.string
+        ; loc = Loc.none
+        ; made = Typed.Expr.Made.none
+        }
+      |> ok_exn
+    in
+    sprintf
+      "  uint8_t tmpl[] = {%s};\n"
+      (String.to_list written.bytes
+       |> List.map ~f:(fun c -> Int.to_string (Char.to_int c))
+       |> String.concat ~sep:", ")
+  in
   let c_driver =
     {|
 #include <stdint.h>
@@ -3296,21 +3337,9 @@ int main(void) {
          c1[0] > 0, c1[1] > 0, c1[2] > 0);
 
   /* Also build & drop a captured quote in run 1 to populate free list */
-  uint8_t tmpl[] = {
-    'S', 'T', 'G', 'C', 1, 0, 0, 0, /* the code wire header */
-    1, 0, 0, 0,              /* one capture: */
-    77, 0, 0, 0, 0, 0, 0, 0, /* stamp = 77 */
-    1, 0, 0, 0, 'x',         /* name = "x" */
-    0, 0, 0, 0,              /* level = 0 */
-    7, 0, 0, 0,              /* type id */
-    0, 0, 0, 0,              /* scalar bytes */
-    1, 0, 0, 0,              /* pointer words */
-    1, /* STAG_EXPR_VAR */
-    1, /* STAG_VAR_PERSISTENT_LOCAL */
-    77, 0, 0, 0, 0, 0, 0, 0, /* stamp = 77 */
-    1, 0, 0, 0, 'x',         /* name = "x" */
-    0, 0, 0, 0               /* level = 0 */
-  };
+|}
+    ^ captured_x_template
+    ^ {|
   void **r1 = stag_shadow_push(2U);
   r1[0] = stag_string_alloc("first", 5U);
   void *srcs1[2] = {NULL, &r1[0]};

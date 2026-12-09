@@ -371,23 +371,27 @@ let least ~observed scheme =
   { empty with pins }
 ;;
 
-(* What the instance [side] is on [axis], read through [parent], within
+(* What [var] is on [axis], read through [parent], within
    [assuming (points parent)]. A variable [parent] leaves open is at its least
    solution, as the checker defaults it, but for locality, where code is laid
    out for the most local it may be, but at heap-escaping boundaries. *)
+let read_var (type a) ~parent var (axis : a Mode.Axis.t) =
+  let node = Mode.Var.node var axis in
+  let lower, upper = node_bounds node in
+  match axis with
+  | Locality
+    when not
+           (parent.unpinned_to_lower
+            && Option.is_none (find parent (Pin.of_node node))) -> upper
+  | Stage | Provenance | Locality | Access -> lower
+;;
+
+(* What the instance [side] is on [axis], as [read_var]. *)
 let read ~parent (side : Side.t) (T axis : Mode.Axis.Any.t) =
   match Side.on_axis side axis with
   | `Point point -> Some point
   | `None -> None
-  | `Var var ->
-    let node = Mode.Var.node var axis in
-    let lower, upper = node_bounds node in
-    (match axis with
-     | Locality
-       when not
-              (parent.unpinned_to_lower
-               && Option.is_none (find parent (Pin.of_node node))) -> Some upper
-     | Stage | Provenance | Locality | Access -> Some lower)
+  | `Var var -> Some (read_var ~parent var axis)
 ;;
 
 let match_ ~expand ~parent ~caller ~nested ~observed ~scheme ~instance =
@@ -568,7 +572,7 @@ let least_const var =
         set_point const axis (Mode.Var.Node.lower (Mode.Var.node var axis')))
 ;;
 
-let fixed_vars t vars ~polymorphic =
+let fixed_vars t vars ~const_of =
   match vars with
   | [] -> Int.Map.empty
   | vars ->
@@ -578,13 +582,28 @@ let fixed_vars t vars ~polymorphic =
         if Map.mem fixed id
         then fixed
         else (
-          match if polymorphic then const var else Some (least_const var) with
+          match const_of var with
           | Some const -> Map.set fixed ~key:id ~data:const
           | None -> fixed)))
 ;;
 
-let fixed t ty ~polymorphic = fixed_vars t (vars ty) ~polymorphic
-let points_of t vars = fixed_vars t vars ~polymorphic:true
+let fixed t ty ~polymorphic =
+  fixed_vars t (vars ty) ~const_of:(fun var ->
+    if polymorphic then const var else Some (least_const var))
+;;
+
+(* Within [assuming]. *)
+let point var =
+  List.fold_until
+    Mode.Axis.Any.all
+    ~init:Mode.Const.min
+    ~f:(fun const (T axis' as axis) ->
+      let lower, upper = node_bounds (Mode.Var.node var axis') in
+      if lower = upper then Continue (set_point const axis lower) else Stop None)
+    ~finish:Option.some
+;;
+
+let points_of t vars = fixed_vars t vars ~const_of:point
 
 let binding t mode =
   match mode with
@@ -594,7 +613,15 @@ let binding t mode =
 ;;
 
 let close t ty ~id =
-  let fixed = fixed t ty ~polymorphic:false in
+  let fixed =
+    fixed_vars t (vars ty) ~const_of:(fun var ->
+      Some
+        (List.fold
+           Mode.Axis.Any.all
+           ~init:Mode.Const.min
+           ~f:(fun const (T axis' as axis) ->
+             set_point const axis (read_var ~parent:t var axis'))))
+  in
   if Map.is_empty fixed
   then ty
   else Type.fix_modes ty ~id ~fix:(fun var -> Map.find fixed (Mode.Var.id var))

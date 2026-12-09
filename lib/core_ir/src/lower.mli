@@ -101,10 +101,6 @@ module Jit : sig
   (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
   val run_site_ty : t -> int -> Type.ty option
 
-  (** The type of the value captured with the type id [id] (of
-      [Runtime_fn.Quote_build_captured]). *)
-  val capture_ty : t -> int -> (Type.ty * Stag_eval.Captures.Modes.t) option
-
   (** The static blocks of refs, which compiled code refers to. *)
   val decl_refs : t -> (Static_id.t * Decl_ref.t) list
 
@@ -120,8 +116,8 @@ module Jit : sig
   (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
   val sealed_ty : t -> int -> Type.ty option
 
-  (** How many types [run_site_ty], [capture_ty], [vp_path] and [sealed_ty] hold
-      in all: what compiling code adds to them is kept for the program's life. *)
+  (** How many types [run_site_ty], [vp_path] and [sealed_ty] hold in all: what
+      compiling code adds to them is kept for the program's life. *)
   val type_table_entries : t -> int
 
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with

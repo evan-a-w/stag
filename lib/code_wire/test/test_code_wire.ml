@@ -68,6 +68,7 @@ let write_and_read (body, viewpoint) =
               | Some ty -> 1 + Statics.add sealed ty)
         }
       ~holes:None_
+      ~types:Code_wire.Writer.Types.as_they_are
       ~captures:[]
       ~viewpoint:(Some viewpoint)
       body
@@ -93,7 +94,6 @@ let write_and_read (body, viewpoint) =
         }
       ~stamps:(Stamp_counter.create ())
       ~owner:(Typed.Ident.Owner.create ())
-      ~capture_info:(fun ~type_id:_ -> Or_error.error_string "no captures")
       written.bytes
   in
   written, Queue.length refs, read
@@ -124,7 +124,7 @@ let print_quotes source =
           ""
             ~bytes:(String.length written.bytes : int)
             ~same_through_c:(same_through_c written ~num_statics : bool)
-            (read : Code_wire.Reader.Read.t)])
+            (read : Run_code.Decoded.Code.t)])
 ;;
 
 let%expect_test "round trip" =
@@ -139,74 +139,214 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
 |};
   [%expect
     {|
-    ((bytes 31) (same_through_c true)
-     (read
-      ((expr (In_viewpoint (viewpoint "") (sealed_ty ()) (expr (Lit (Int 1)))))
-       (captures ()))))
-    ((bytes 176) (same_through_c true)
+    ((bytes 76) (same_through_c true)
      (read
       ((expr
-        (In_viewpoint (viewpoint "") (sealed_ty ())
-         (expr
-          (Fun (args (x/0))
-           (annots
-            ((x/0
-              ((ty ((Con (<int> @ test.stag:3:21-24) ()) @ test.stag:3:21-24))))))
-           (body
-            (Let (ident y/1) (args ()) (annots ()) (result_annot ()) (mode ())
-             (body
-              (App (App (Var (Prim Int.add)) (Var (Local x/0))) (Lit (Int 2))))
-             (in_
-              (Tuple
-               ((Var (Local y/1)) (Lit (String s)) (Lit (Char c))
-                (Lit (Bool true)) (Lit Unit))))))))))
-       (captures ()))))
-    ((bytes 147) (same_through_c true)
+        ((desc
+          (In_viewpoint (viewpoint "") (sealed_ty ())
+           (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))))
+         (ty ((instance 0) (entry 0)))))
+       (instances (((entries ((Con int ())))))) (captures ()))))
+    ((bytes 488) (same_through_c true)
      (read
       ((expr
-        (In_viewpoint (viewpoint "") (sealed_ty ())
-         (expr
-          (Fun (args (l/0)) (annots ())
-           (body
-            (Match (scrutinee (Var (Local l/0)))
-             (cases
-              (((Construct prelude.Nil ()) (Lit (Int 0)))
-               ((Construct prelude.Cons ((Deref (Tuple ((Var x/1) Any)))))
-                (Var (Local x/1)))))
-             (exception_cases ())))))))
+        ((desc
+          (In_viewpoint (viewpoint "") (sealed_ty ())
+           (expr
+            ((desc
+              (Fun (args (x/0))
+               (annots
+                ((x/0
+                  ((ty
+                    ((Con (<int> @ test.stag:3:21-24) ()) @ test.stag:3:21-24))))))
+               (body
+                ((desc
+                  (Let (ident y/1) (args ()) (annots ()) (result_annot ())
+                   (mode ())
+                   (body
+                    ((desc
+                      (App
+                       ((desc
+                         (App
+                          ((desc (Var (Prim Int.add)))
+                           (ty ((instance 0) (entry 8))))
+                          ((desc (Var (Local x/0)))
+                           (ty ((instance 0) (entry 0))))))
+                        (ty ((instance 0) (entry 7))))
+                       ((desc (Lit (Int 2))) (ty ((instance 0) (entry 0))))))
+                     (ty ((instance 0) (entry 0)))))
+                   (in_
+                    ((desc
+                      (Tuple
+                       (((desc (Var (Local y/1))) (ty ((instance 0) (entry 0))))
+                        ((desc (Lit (String s))) (ty ((instance 0) (entry 1))))
+                        ((desc (Lit (Char c))) (ty ((instance 0) (entry 2))))
+                        ((desc (Lit (Bool true))) (ty ((instance 0) (entry 3))))
+                        ((desc (Lit Unit)) (ty ((instance 0) (entry 4)))))))
+                     (ty ((instance 0) (entry 5)))))))
+                 (ty ((instance 0) (entry 5)))))))
+             (ty ((instance 0) (entry 6)))))))
+         (ty ((instance 0) (entry 6)))))
+       (instances
+        (((entries
+           ((Con int ()) (Con string ()) (Con char ()) (Con bool ())
+            (Con unit ()) (Tuple (0 1 2 3 4))
+            (Arrow (arg 0) (res 5) (arg_mode (Var 2)) (res_mode (Var 1))
+             (curry (Var 0)))
+            (Arrow (arg 0) (res 0) (arg_mode (Var 3))
+             (res_mode
+              (Fixed
+               ((stage Nonportable) (provenance Gc) (locality Global)
+                (access Writable))))
+             (curry
+              (Fixed
+               ((stage Nonportable) (provenance Gc) (locality Regional)
+                (access Writable)))))
+            (Arrow (arg 0) (res 7) (arg_mode (Var 5)) (res_mode (Var 4))
+             (curry
+              (Fixed
+               ((stage Nonportable) (provenance Gc) (locality Regional)
+                (access Writable))))))))))
        (captures ()))))
-    ((bytes 133) (same_through_c true)
+    ((bytes 354) (same_through_c true)
      (read
       ((expr
-        (In_viewpoint (viewpoint "") (sealed_ty ())
-         (expr
-          (Fun (args (r/0))
-           (annots
-            ((r/0
-              ((ty ((Con (<r> @ test.stag:6:21-22) ()) @ test.stag:6:21-22))))))
-           (body
-            (Tuple
-             ((Field (Var (Local r/0)) a)
-              (Record_update (expr (Var (Local r/0)))
-               (fields ((b (Lit (String t)))))))))))))
+        ((desc
+          (In_viewpoint (viewpoint "") (sealed_ty ())
+           (expr
+            ((desc
+              (Fun (args (l/0)) (annots ())
+               (body
+                ((desc
+                  (Match
+                   (scrutinee
+                    ((desc (Var (Local l/0))) (ty ((instance 0) (entry 1)))))
+                   (cases
+                    ((((desc (Construct prelude.Nil ()))
+                       (ty ((instance 0) (entry 1))))
+                      ((desc (Lit (Int 0))) (ty ((instance 0) (entry 0)))))
+                     (((desc
+                        (Construct prelude.Cons
+                         (((desc
+                            (Deref
+                             ((desc
+                               (Tuple
+                                (((desc (Var x/1)) (ty ((instance 0) (entry 0))))
+                                 ((desc Any) (ty ((instance 0) (entry 1)))))))
+                              (ty ((instance 0) (entry 3))))))
+                           (ty ((instance 0) (entry 4)))))))
+                       (ty ((instance 0) (entry 1))))
+                      ((desc (Var (Local x/1))) (ty ((instance 0) (entry 0)))))))
+                   (exception_cases ())))
+                 (ty ((instance 0) (entry 0)))))))
+             (ty ((instance 0) (entry 2)))))))
+         (ty ((instance 0) (entry 2)))))
+       (instances
+        (((entries
+           ((Con int ()) (Con prelude.list ((Ty 0)))
+            (Arrow (arg 1) (res 0) (arg_mode (Var 2)) (res_mode (Var 1))
+             (curry (Var 0)))
+            (Tuple (0 1)) (Con prelude.box ((Ty 3))))))))
        (captures ()))))
-    ((bytes 275) (same_through_c true)
+    ((bytes 298) (same_through_c true)
      (read
       ((expr
-        (In_viewpoint (viewpoint "") (sealed_ty ())
-         (expr
-          (Fun (args (x/0))
-           (annots ((x/0 ((mode ((Atoms (Portable)) @ test.stag:7:21-29))))))
-           (body
-            (Let (ident id/1) (args (y/2)) (annots ()) (result_annot ())
-             (mode ()) (body (Var (Local y/2)))
-             (in_
-              (Let (ident z/3) (args ()) (annots ()) (result_annot ()) (mode ())
-               (body (Quote (body (Var (Persistent_local x/0))) (viewpoint "")))
-               (in_
-                (Tuple
-                 ((App (Var (Local id/1)) (Lit (Int 1)))
-                  (App (Var (Local id/1)) (Lit (String s))) (Var (Local z/3)))))))))))))
+        ((desc
+          (In_viewpoint (viewpoint "") (sealed_ty ())
+           (expr
+            ((desc
+              (Fun (args (r/0))
+               (annots
+                ((r/0
+                  ((ty ((Con (<r> @ test.stag:6:21-22) ()) @ test.stag:6:21-22))))))
+               (body
+                ((desc
+                  (Tuple
+                   (((desc
+                      (Field
+                       ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0))))
+                       a))
+                     (ty ((instance 0) (entry 1))))
+                    ((desc
+                      (Record_update
+                       (expr
+                        ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0)))))
+                       (fields
+                        ((b
+                          ((desc (Lit (String t))) (ty ((instance 0) (entry 4)))))))))
+                     (ty ((instance 0) (entry 0)))))))
+                 (ty ((instance 0) (entry 2)))))))
+             (ty ((instance 0) (entry 3)))))))
+         (ty ((instance 0) (entry 3)))))
+       (instances
+        (((entries
+           ((Con r ()) (Con int ()) (Tuple (1 0))
+            (Arrow (arg 0) (res 2) (arg_mode (Var 2)) (res_mode (Var 1))
+             (curry (Var 0)))
+            (Con string ()))))))
+       (captures ()))))
+    ((bytes 562) (same_through_c true)
+     (read
+      ((expr
+        ((desc
+          (In_viewpoint (viewpoint "") (sealed_ty ())
+           (expr
+            ((desc
+              (Fun (args (x/0))
+               (annots ((x/0 ((mode ((Atoms (Portable)) @ test.stag:7:21-29))))))
+               (body
+                ((desc
+                  (Let (ident id/1) (args (y/2)) (annots ()) (result_annot ())
+                   (mode ())
+                   (body
+                    ((desc (Var (Local y/2))) (ty ((instance 0) (entry 7)))))
+                   (in_
+                    ((desc
+                      (Let (ident z/3) (args ()) (annots ()) (result_annot ())
+                       (mode ())
+                       (body
+                        ((desc
+                          (Quote
+                           (body
+                            ((desc (Var (Persistent_local x/0)))
+                             (ty ((instance 0) (entry 0)))))
+                           (viewpoint "")))
+                         (ty ((instance 0) (entry 4)))))
+                       (in_
+                        ((desc
+                          (Tuple
+                           (((desc
+                              (App
+                               ((desc (Var (Local id/1)))
+                                (ty ((instance 0) (entry 8))))
+                               ((desc (Lit (Int 1)))
+                                (ty ((instance 0) (entry 1))))))
+                             (ty ((instance 0) (entry 1))))
+                            ((desc
+                              (App
+                               ((desc (Var (Local id/1)))
+                                (ty ((instance 0) (entry 9))))
+                               ((desc (Lit (String s)))
+                                (ty ((instance 0) (entry 2))))))
+                             (ty ((instance 0) (entry 2))))
+                            ((desc (Var (Local z/3)))
+                             (ty ((instance 0) (entry 4)))))))
+                         (ty ((instance 0) (entry 5)))))))
+                     (ty ((instance 0) (entry 5)))))))
+                 (ty ((instance 0) (entry 5)))))))
+             (ty ((instance 0) (entry 6)))))))
+         (ty ((instance 0) (entry 6)))))
+       (instances
+        (((entries
+           ((Ty_var 0) (Con int ()) (Con string ()) (Row_var 0)
+            (Code (inner 0) (context 3) (mode (Var 0))) (Tuple (1 2 4))
+            (Arrow (arg 0) (res 5) (arg_mode (Var 3)) (res_mode (Var 2))
+             (curry (Var 1)))
+            (Ty_var 1)
+            (Arrow (arg 1) (res 1) (arg_mode (Var 6)) (res_mode (Var 5))
+             (curry (Var 4)))
+            (Arrow (arg 2) (res 2) (arg_mode (Var 9)) (res_mode (Var 8))
+             (curry (Var 7))))))))
        (captures ()))))
     |}]
 ;;

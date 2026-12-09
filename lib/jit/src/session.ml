@@ -235,6 +235,8 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~owner
         ast_bytes
     in
+    if Option.is_some (Sys.getenv "STAG_JIT_DUMP")
+    then eprint_s [%sexp (code : Run_code.Decoded.Code.t)];
     let%bind typed =
       Runtime_eval.check_run_code
         t.rt

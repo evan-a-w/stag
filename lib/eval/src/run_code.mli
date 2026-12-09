@@ -121,6 +121,8 @@ module Decoded : sig
           { body : t
           ; viewpoint : Module_path.t
           }
+      (** Its [ty] is [expr]'s, as seen in [viewpoint]: from outside, its type
+          is [sealed_ty], or else only known to what runs or splices the code. *)
       | In_viewpoint of
           { viewpoint : Module_path.t
           ; sealed_ty : Type.ty option
@@ -185,8 +187,8 @@ module Expr : sig
             unknown type. *)
         }
     | Decoded of Decoded.Code.t
-    (** Its captures are bound around it, at their recorded types, none of
-        which may have a variable: each node is checked at its recorded type. *)
+    (** Its captures are bound around it, at their recorded types, none of which
+        may have a variable: each node is checked at its recorded type. *)
 
   val loc : t -> Loc.t
 end

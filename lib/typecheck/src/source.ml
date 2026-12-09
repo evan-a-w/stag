@@ -54,7 +54,8 @@ module Recorded = struct
   type t = Type_table.Materialiser.t array
 
   let create (code : Run_code.Decoded.Code.t) fresh =
-    Array.map code.instances ~f:(fun table -> Type_table.Materialiser.create table fresh)
+    Array.map code.instances ~f:(fun table ->
+      Type_table.Materialiser.create table fresh)
   ;;
 
   let ty t ({ instance; entry } : Run_code.Decoded.Recorded.t) ~rank =
@@ -207,7 +208,8 @@ module Pattern = struct
   let recorded t ~rank =
     match t with
     | Syntax _ | Generated _ -> None
-    | Decoded (pattern, recorded) -> Some (Recorded.ty recorded pattern.ty ~rank)
+    | Decoded (pattern, recorded) ->
+      Some (Recorded.ty recorded pattern.ty ~rank)
   ;;
 
   let tuple ts =
@@ -654,7 +656,8 @@ module Expr = struct
             Field.Path (resolved field), sub expr) )
     | Match { scrutinee; cases; exception_cases } ->
       let decoded =
-        List.map ~f:(fun (pattern, body) -> Pattern.Decoded (pattern, recorded), sub body)
+        List.map ~f:(fun (pattern, body) ->
+          Pattern.Decoded (pattern, recorded), sub body)
       in
       Match
         { scrutinee = sub scrutinee
@@ -686,6 +689,7 @@ module Expr = struct
   let recorded t ~rank =
     match t with
     | Syntax _ | Generated _ -> None
+    | Decoded ({ desc = In_viewpoint _; ty = _ }, _) -> None
     | Decoded (expr, recorded) -> Some (Recorded.ty recorded expr.ty ~rank)
   ;;
 
