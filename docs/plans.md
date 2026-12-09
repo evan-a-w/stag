@@ -1173,6 +1173,20 @@ with it.
      in place of `Binding.embedded` with modes off. Native code carries the
      same modes with each capture type it emits for the JIT. The type as the
      program has it stays the capture's `ty`, so errors print it as written.
+   - Cost: `compile_time` on `tests/core_derive_sexp.stag` is 0.100s /
+     20.2M words against main's 0.087s / 17.0M (best of 12, quiet
+     machine). Profiled (callgrind restricted to `Program_env.at_compile_time`,
+     memprof restricted to its stacks): instructions differ by only 1.6%
+     (256M against 252M); the rest is allocation and its GC (+3.2M words).
+     The extra work is `Mode_instance.match_` (15% of the phase's
+     allocation, most of the difference): reading the caller's points
+     under `assuming`, which asserts every point of the caller (16 on
+     average) through the mode graph and undoes them, once per
+     specialisation. Restricting what is asserted to the points that can
+     reach the nodes read is the remaining lever; the instance's `context`
+     can't be narrowed to the paired variables (substituted types carry
+     every instance variable). Reads of many nodes of one instance share
+     one assumption (`Mode_instance.reading`).
    - Run code's allocations are still all on the heap: the run check's
      modes make it agree with the quote's check per instance; they are not
      yet used to place run code's allocations.
@@ -1251,23 +1265,88 @@ with it.
      function whose closure is gone, each used after hundreds of other runs
      are freed; it fails if either the closure word or the frame slot is
      dropped), and the growth tests.
-   - Open (native, `-runtime-codegen`): the JIT caches a module per distinct
-     code (`Session.entries`), so running the same code again adds nothing,
-     but each new piece of code is `dlopen`ed for good. Freeing a module
-     needs a design decision first: `Core_ir.Lower.Jit.add` emits into the
-     module every function and global first reached by it, including
-     toplevels' specialisations (no owner), which later modules link to
-     through `RTLD_GLOBAL`, so a module can't be `dlclose`d alone. Either
-     (a) emit each compilation as two objects, the program's new functions
-     and globals (kept) and the run's own (freeable, linked against the
-     first), or (b) copy program functions into each module with local
-     linkage (still needing (a) for globals and exceptions, which must be
-     one). Then: an owner handle allocated by the host runtime per module,
-     held in a pointer word after the payload of the module's closures and
-     partial applications and a frame slot of its functions (as
-     Runtime_eval), its sweep queued by the heap's handle finaliser and acted
-     on by the JIT at its next compilation (drop the cache entry,
-     `Lower.free_run_owner`, `dlclose`).
+   - Native (`-runtime-codegen`): the JIT frees the code of a run once
+     nothing made by it is reachable, as Runtime_eval does. Each compilation
+     (`Core_ir.Lower.Jit.add`) emits two objects:
+     - a *program object* (`Jit.Module.program_object`): what the compilation
+       first reached that isn't the run's own: toplevels' specialisations
+       (no owner), memoised apply chains of primitives, intrinsics and
+       externs, every static (quote templates' ASTs point into static
+       blocks, so code values outlive their run), every exception name and
+       seal registration. It is `dlopen`ed `RTLD_GLOBAL` and kept for good
+       (later objects link to it). It registers its exception names, static
+       blocks and global roots once (`stag_jit_program_N`, which the session calls right after loading it,
+       before loading the run object).
+     - a *run object* (`Jit.Module.run_object`): the functions owned by the
+       run (`Eval_lower.fn_owner`: lowered under the compilation's
+       `Run_owner.t`) with their apply wrappers, the globals it owns
+       (`Eval_lower.global_owner`) with their init and force functions, and
+       the entry and the owner cell. It is `dlopen`ed `RTLD_LOCAL`, links to
+       the program and earlier program objects; its entry registers its
+       global roots on its first call, and `stag_jit_fini_N` unregisters
+       them (`stag_unregister_global_roots`, in both runtimes) before it is
+       `dlclose`d.
+     Each object is emitted from its own `Program.t` (`Jit.Object.program`):
+     what it defines and what those name (`Name.t`, from the one exhaustive
+     `iter_names` of instructions, terminators, statics and globals), which
+     it declares; so emitting it costs only its own size. Building it checks
+     that the program object names nothing of the run object, and that no
+     object names anything not in the program (freed, say): an error
+     otherwise, never a dangling reference.
+     The owner of a run object is a handle block (`stag_jit_owner_t`, in
+     stag_rt.h) whose ID is the address of a malloc'd record; it and code
+     values' ASTs both start with a `stag_handle_target_t`, whose kind the
+     handle finaliser of both runtimes (`stag_quote.c`) dispatches on: for
+     an owner it clears the record's `block` when the collector sweeps it.
+     The run object has a raw, untraced global `owner cell` with the current
+     handle. What holds it:
+     - a closure or partial application of one of the run's functions
+       (`Fn_info.owner_cell`): a pointer word after its payload, loaded from
+       the cell when the block is made, including self closures and the
+       partial applications its apply wrappers make; no static closure is
+       made of a run's function (a static is permanent, and would name a
+       freeable function);
+     - a frame of any function of the run object, in a shadow slot it
+       stores the cell into first thing, before it can allocate (covers
+       direct and tail calls whose closure is gone, and the entry). A tail
+       call pops that slot before calling, so it must be a real tail call
+       (otherwise the frame would outlive its owner and return into an
+       unloaded object): every Stag function and indirect call is LLVM
+       `tailcc` and every `Tail_call` is `musttail`, which LLVM guarantees
+       (or rejects) whatever the callee's arguments; C reaches Stag only
+       through C-convention wrappers (exports, `main`, the entry/init/fini
+       wrappers), and `stag_jit_run` calls the entry itself, so no C
+       function pointer reaches a `tailcc` indirect call. Tested with tail
+       calls to a function with stack-passed arguments, direct and
+       indirect.
+     The cell is valid whenever run code runs: it is entered only from a
+     closure or partial application holding the handle, a frame holding it,
+     or `stag_jit_run`, which after the runner returns allocates a fresh
+     handle when the record has none (a cached module whose handle was
+     swept, "resurrected") and stores it in the cell, with nothing
+     allocating between that and the entry's store. A record's handle can
+     only be swept when no frame or block holds it, so no code of the
+     object is running or reachable then.
+     The session (`Stag_jit.Session`) looks a compilation up first (so a
+     cached module is reused even if unowned), then, before compiling,
+     evicts the unowned modules beyond the `Session.max_unheld` (16) most
+     recently used (rerunning the same code whose results don't escape
+     needn't recompile): it calls the fini, `dlclose`s the run object, frees
+     the run's lowering (`Lower.free_run_owner`) and its Core IR
+     (`Jit.free`: its functions and globals are removed from the program,
+     whose tables are maps by id, and its tables and the reachability sets
+     forget them) and the record. Live
+     run objects are thus the held ones plus at most `max_unheld`.
+     Remaining permanent growth per distinct piece of code run: its program
+     object (only new program items, usually empty or small: the run's
+     statics, quote templates and new specialisations), and its entries in
+     the run-site, capture-type, viewpoint and sealed-type tables (indices
+     baked into code). Tested in `lib/llvm/test/runtime_codegen_free.t`:
+     closures, partial applications, exceptions, code values and a
+     tail-called function outliving their run while dozens of other run
+     objects are unloaded, under both runtimes, and the number of loaded
+     run objects staying bounded; dropping either the closure word or the
+     frame slot makes it fail (a crash, or a wrong result).
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context

@@ -14,6 +14,15 @@ module Fn_attr = struct
   [@@deriving sexp_of, compare, equal]
 end
 
+module Call_conv = struct
+  type t =
+    | C
+    | Tail
+    (** LLVM [tailcc]: a [must_tail] call to it is always a tail call, whatever
+        its arguments, at every optimisation level. *)
+  [@@deriving sexp_of, compare, equal]
+end
+
 module Linkage = struct
   type t =
     | External
@@ -116,6 +125,7 @@ module type S = sig
   (* Functions *)
   val declare_fn
     :  t
+    -> call_conv:Call_conv.t
     -> name:string
     -> linkage:Linkage.t
     -> params:(ty * Param_attr.t option) list
@@ -232,9 +242,12 @@ module type S = sig
   val build_opaque : t -> ty -> value -> unit
 
   (* Calls *)
+
+  (** [must_tail]: LLVM [musttail], which must be followed by a [ret] of its
+      result; the callee must be [Tail]. *)
   val build_call
     :  t
-    -> tail:bool
+    -> must_tail:bool
     -> callee:fn
     -> args:(ty * Param_attr.t option * value) list
     -> ret:ty * Param_attr.t option
@@ -244,7 +257,8 @@ module type S = sig
 
   val build_indirect_call
     :  t
-    -> tail:bool
+    -> must_tail:bool
+    -> call_conv:Call_conv.t
     -> fn_ptr:value
     -> args:(ty * value) list
     -> ret:ty

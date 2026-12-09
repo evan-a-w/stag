@@ -249,6 +249,53 @@ module Op = struct
       f fn_ptr;
       List.iter args ~f
   ;;
+
+  let iter_names t ~(f : Name.t -> unit) =
+    match t with
+    | Static_addr sid -> f (Static sid)
+    | Fn_addr fid | Direct_call { callee = fid; args = _ } -> f (Fn fid)
+    | Global_scalar_addr gid | Global_ptr_addr gid -> f (Global gid)
+    | Extern_c_call { extern; args = _ } -> f (Extern extern)
+    | Const_i64 _
+    | Const_i32 _
+    | Const_i16 _
+    | Const_i8 _
+    | Const_f64 _
+    | Null_ptr _
+    | Scalar_slot_addr _
+    | Exn_slot_addr _
+    | Binop _
+    | Icmp _
+    | Neg _
+    | Not _
+    | Trunc _
+    | Zext _
+    | Sext _
+    | Ptr_to_int _
+    | Int_to_ptr _
+    | Addr_space_cast _
+    | Ptr_add _
+    | Load _
+    | Store _
+    | Memcpy _
+    | Memzero _
+    | Memzero_ptrs _
+    | Shadow_load _
+    | Shadow_store _
+    | Shadow_slot_addr _
+    | Clear_region_ptrs _
+    | Clear_all_dead_region_ptrs
+    | Gc_alloc _
+    | Region_alloc _
+    | Region_enter
+    | Region_exit _
+    | Indirect_call _
+    | Runtime_call _
+    | Exn_push _
+    | Exn_pop _
+    | Exn_setjmp _
+    | Opaque _ -> ()
+  ;;
 end
 
 type t =

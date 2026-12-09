@@ -13,20 +13,18 @@ let extern_id e = sprintf "ext%d" (Extern_id.to_int e)
 let fn_ref ?program fid =
   match program with
   | Some (p : Program.t) ->
-    let idx = Fn_id.to_int fid in
-    if idx >= 0 && idx < Array.length p.functions
-    then sprintf "@%s(%s)" p.functions.(idx).name (fn_id fid)
-    else sprintf "@%s" (fn_id fid)
+    (match Map.find p.functions fid with
+     | Some fn -> sprintf "@%s(%s)" fn.name (fn_id fid)
+     | None -> sprintf "@%s" (fn_id fid))
   | None -> sprintf "@%s" (fn_id fid)
 ;;
 
 let global_ref ?program gid =
   match program with
   | Some (p : Program.t) ->
-    let idx = Global_id.to_int gid in
-    if idx >= 0 && idx < Array.length p.globals
-    then sprintf "$%s(%s)" p.globals.(idx).name (global_id gid)
-    else sprintf "$%s" (global_id gid)
+    (match Map.find p.globals gid with
+     | Some g -> sprintf "$%s(%s)" g.name (global_id gid)
+     | None -> sprintf "$%s" (global_id gid))
   | None -> sprintf "$%s" (global_id gid)
 ;;
 
@@ -220,7 +218,7 @@ let fn_to_string ?program fn =
 
 let program_to_string (p : Program.t) =
   let buf = Buffer.create 1024 in
-  Array.iter p.statics ~f:(fun (s : Static_data.t) ->
+  Map.iter p.statics ~f:(fun (s : Static_data.t) ->
     match s.kind with
     | Bytes bytes -> bprintf buf "static %s = bytes %S\n" (static_id s.id) bytes
     | C_string str -> bprintf buf "static %s = cstr %S\n" (static_id s.id) str
@@ -244,7 +242,7 @@ let program_to_string (p : Program.t) =
         |> String.concat ~sep:", "
       in
       bprintf buf "static %s = scanned [%s | %s]\n" (static_id s.id) sw pw);
-  Array.iter p.globals ~f:(fun (g : Global.t) ->
+  Map.iter p.globals ~f:(fun (g : Global.t) ->
     let init_str =
       match g.init with
       | Zero -> ""
@@ -290,7 +288,7 @@ let program_to_string (p : Program.t) =
       (String.concat ~sep:", " (List.map p.init_fns ~f:(fn_ref ~program:p)));
   Option.iter p.entry_fn ~f:(fun entry_fn ->
     bprintf buf "entry = %s\n\n" (fn_ref ~program:p entry_fn));
-  Array.iter p.functions ~f:(fun fn ->
+  Map.iter p.functions ~f:(fun fn ->
     add_fn ~program:p buf fn;
     Buffer.add_char buf '\n');
   Buffer.contents buf

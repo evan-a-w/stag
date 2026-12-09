@@ -637,6 +637,11 @@ void stag_register_global_roots(void **ptrs, size_t count) {
                                 ptrs, count);
 }
 
+void stag_unregister_global_roots(void **ptrs) {
+  stag_rt_unregister_global_roots(
+      stag_rt_require_default("stag_unregister_global_roots"), ptrs);
+}
+
 void stag_gc_collect(void) {
   stag_rt_gc_collect(stag_rt_require_default("stag_gc_collect"));
 }

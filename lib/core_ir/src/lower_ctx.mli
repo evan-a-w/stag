@@ -34,6 +34,10 @@ module Fn_info : sig
     ; has_env : bool
     ; needs_region : bool
     ; uses_caller_region : bool
+    ; owner_cell : Global_id.t option
+    (** With run-time code generation, the cell of the owner of the run object
+        the function is the run's own of ([Lower.Jit]): its closures and partial
+        applications carry the owner, its frames hold it. *)
     }
 end
 
@@ -77,18 +81,21 @@ module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
     ; freestanding : bool
-    ; mutable statics : Static_data.t option array
+    ; mutable statics : Static_data.t Static_id.Map.t
     ; mutable next_static_id : int
+    ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
-    ; globals : Global.t Queue.t
+    ; mutable globals : Global.t Global_id.Map.t
+    ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : int Canonical_name.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
-    ; mutable fns : Func.t option array
+    ; mutable fns : Func.t Fn_id.Map.t
     ; mutable next_fn_id : int
+    ; undefined_fns : Fn_id.Hash_set.t
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
@@ -115,6 +122,8 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
+    ; mutable jit_owner_cell : Global_id.t option
+    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
     }
 
   val create
@@ -182,6 +191,16 @@ module Prog_ctx : sig
 
   val reserve_fn_id : t -> Fn_id.t
   val define_fn : t -> Func.t -> unit
+
+  (** Removes a function or global nothing names anymore (of a freed run
+      object). *)
+  val remove_fn : t -> Fn_id.t -> unit
+
+  val remove_global : t -> Global_id.t -> unit
+
+  (** Defines the statics only known once the program is complete (seal tables),
+      checking every reserved function and static is defined. *)
+  val finish_lowering : t -> unit
 
   val finalize_program
     :  t

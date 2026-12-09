@@ -39,6 +39,10 @@ module Fn_info = struct
     ; has_env : bool
     ; needs_region : bool
     ; uses_caller_region : bool
+    ; owner_cell : Global_id.t option
+    (** With run-time code generation, the cell of the owner of the run object
+        the function is the run's own of ([Lower.Jit]): its closures and partial
+        applications carry the owner, its frames hold it. *)
     }
 end
 
@@ -94,18 +98,21 @@ module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
     ; freestanding : bool
-    ; mutable statics : Static_data.t option array
+    ; mutable statics : Static_data.t Static_id.Map.t
     ; mutable next_static_id : int
+    ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
-    ; globals : Global.t Queue.t
+    ; mutable globals : Global.t Global_id.Map.t
+    ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : int Canonical_name.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
-    ; mutable fns : Func.t option array
+    ; mutable fns : Func.t Fn_id.Map.t
     ; mutable next_fn_id : int
+    ; undefined_fns : Fn_id.Hash_set.t
     ; eval_fn_map : Fn_info.t Compiled.Fn_id.Table.t
     ; prim_apply_memo : (Fn_id.t array * Static_id.t) Prim.Kind.Table.t
     ; intrinsic_apply_memo :
@@ -129,6 +136,8 @@ module Prog_ctx = struct
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
+    ; mutable jit_owner_cell : Global_id.t option
+    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
     }
 
   let create
@@ -151,18 +160,21 @@ module Prog_ctx = struct
       register_builtin 3 "Sys_error");
     { eval_lower
     ; freestanding
-    ; statics = Array.create ~len:32 None
+    ; statics = Static_id.Map.empty
     ; next_static_id = 0
+    ; undefined_statics = Static_id.Hash_set.create ()
     ; bytes_memo = String.Table.create ()
     ; cstr_memo = String.Table.create ()
-    ; globals = Queue.create ()
+    ; globals = Global_id.Map.empty
+    ; next_global_id = 0
     ; eval_global_map = Compiled.Global_id.Table.create ()
     ; exn_names
     ; exn_id_map
     ; externs = Queue.create ()
     ; extern_memo = Extern_key.Table.create ()
-    ; fns = Array.create ~len:32 None
+    ; fns = Fn_id.Map.empty
     ; next_fn_id = 0
+    ; undefined_fns = Fn_id.Hash_set.create ()
     ; eval_fn_map = Compiled.Fn_id.Table.create ()
     ; prim_apply_memo = Prim.Kind.Table.create ()
     ; intrinsic_apply_memo = Intrinsic_apply_key.Table.create ()
@@ -179,6 +191,7 @@ module Prog_ctx = struct
     ; seal_table_memo = Caller_vp_key.Table.create ()
     ; all_caller_vps = Queue.create ()
     ; all_caller_vp_seen = Caller_vp_key.Hash_set.create ()
+    ; jit_owner_cell = None
     }
   ;;
 
@@ -307,25 +320,15 @@ module Prog_ctx = struct
   ;;
 
   let reserve_static_id t =
-    let idx = t.next_static_id in
-    t.next_static_id <- idx + 1;
-    if idx >= Array.length t.statics
-    then (
-      let new_len = Int.max (idx + 1) (Array.length t.statics * 2) in
-      let next = Array.create ~len:new_len None in
-      Array.blit
-        ~src:t.statics
-        ~src_pos:0
-        ~dst:next
-        ~dst_pos:0
-        ~len:(Array.length t.statics);
-      t.statics <- next);
-    Static_id.of_int idx
+    let id = Static_id.of_int t.next_static_id in
+    t.next_static_id <- t.next_static_id + 1;
+    Hash_set.add t.undefined_statics id;
+    id
   ;;
 
   let define_static t id kind =
-    let idx = Static_id.to_int id in
-    t.statics.(idx) <- Some { Static_data.id; kind }
+    Hash_set.remove t.undefined_statics id;
+    t.statics <- Map.set t.statics ~key:id ~data:{ Static_data.id; kind }
   ;;
 
   let reserve_seal_table t caller_vp =
@@ -376,11 +379,22 @@ module Prog_ctx = struct
     ~ptr_words
     ~mutable_
     =
-    let id = Global_id.of_int (Queue.length t.globals) in
+    let id = Global_id.of_int t.next_global_id in
+    t.next_global_id <- t.next_global_id + 1;
     let scalar_align = Int.max 1 scalar_align in
-    Queue.enqueue
-      t.globals
-      { Global.id; name; scalar_bytes; scalar_align; ptr_words; mutable_; init };
+    t.globals
+    <- Map.add_exn
+         t.globals
+         ~key:id
+         ~data:
+           { Global.id
+           ; name
+           ; scalar_bytes
+           ; scalar_align
+           ; ptr_words
+           ; mutable_
+           ; init
+           };
     id
   ;;
 
@@ -411,28 +425,21 @@ module Prog_ctx = struct
   ;;
 
   let reserve_fn_id t =
-    let idx = t.next_fn_id in
-    t.next_fn_id <- idx + 1;
-    if idx >= Array.length t.fns
-    then (
-      let new_len = Int.max (idx + 1) (Array.length t.fns * 2) in
-      let next = Array.create ~len:new_len None in
-      Array.blit
-        ~src:t.fns
-        ~src_pos:0
-        ~dst:next
-        ~dst_pos:0
-        ~len:(Array.length t.fns);
-      t.fns <- next);
-    Fn_id.of_int idx
+    let id = Fn_id.of_int t.next_fn_id in
+    t.next_fn_id <- t.next_fn_id + 1;
+    Hash_set.add t.undefined_fns id;
+    id
   ;;
 
   let define_fn t (fn : Func.t) =
-    let idx = Fn_id.to_int fn.id in
-    t.fns.(idx) <- Some fn
+    Hash_set.remove t.undefined_fns fn.id;
+    t.fns <- Map.set t.fns ~key:fn.id ~data:fn
   ;;
 
-  let finalize_program t ~init_fns ~entry_fn : Program.t =
+  let remove_fn t id = t.fns <- Map.remove t.fns id
+  let remove_global t id = t.globals <- Map.remove t.globals id
+
+  let finish_lowering t =
     List.iter t.pending_seal_tables ~f:(fun (caller_vp, sid) ->
       define_static
         t
@@ -440,29 +447,27 @@ module Prog_ctx = struct
         (Static_data.Kind.Bytes (encode_seal_table t caller_vp)));
     t.pending_seal_tables <- [];
     Hashtbl.clear t.seal_table_memo;
-    let statics =
-      Array.init t.next_static_id ~f:(fun i ->
-        match t.statics.(i) with
-        | Some s -> s
-        | None ->
-          raise_s
-            [%message
-              "Core_ir.Lower: reserved static was never defined" (i : int)])
-    in
-    let functions =
-      Array.init t.next_fn_id ~f:(fun i ->
-        match t.fns.(i) with
-        | Some fn -> fn
-        | None ->
-          raise_s
-            [%message
-              "Core_ir.Lower: reserved function was never defined" (i : int)])
-    in
-    { Program.statics
-    ; globals = Queue.to_array t.globals
+    if not (Hash_set.is_empty t.undefined_statics)
+    then
+      raise_s
+        [%message
+          "Core_ir.Lower: reserved statics were never defined"
+            ~_:(Hash_set.to_list t.undefined_statics : Static_id.t list)];
+    if not (Hash_set.is_empty t.undefined_fns)
+    then
+      raise_s
+        [%message
+          "Core_ir.Lower: reserved functions were never defined"
+            ~_:(Hash_set.to_list t.undefined_fns : Fn_id.t list)]
+  ;;
+
+  let finalize_program t ~init_fns ~entry_fn : Program.t =
+    finish_lowering t;
+    { Program.statics = t.statics
+    ; globals = t.globals
     ; exn_names = Queue.to_array t.exn_names
     ; externs = Queue.to_array t.externs
-    ; functions
+    ; functions = t.fns
     ; init_fns
     ; entry_fn
     }

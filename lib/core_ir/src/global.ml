@@ -6,6 +6,12 @@ module Init = struct
     | Bytes of string
     | Words of Static_data.Word.t array
   [@@deriving sexp_of, compare, equal]
+
+  let iter_names t ~f =
+    match t with
+    | Zero | Bytes _ -> ()
+    | Words words -> Array.iter words ~f:(Static_data.Word.iter_names ~f)
+  ;;
 end
 
 type t =
@@ -18,3 +24,5 @@ type t =
   ; init : Init.t
   }
 [@@deriving sexp_of, compare, equal]
+
+let iter_names t ~f = Init.iter_names t.init ~f

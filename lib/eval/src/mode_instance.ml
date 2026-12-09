@@ -109,6 +109,12 @@ let bounds t node =
   | None -> assuming (points t) ~f:(fun () -> node_bounds node)
 ;;
 
+let reading t ~f =
+  match points t with
+  | [] -> f node_bounds
+  | points -> assuming points ~f:(fun () -> f node_bounds)
+;;
+
 let nodes var =
   List.map Mode.Axis.Any.all ~f:(fun (T axis) -> Mode.Var.node var axis)
 ;;

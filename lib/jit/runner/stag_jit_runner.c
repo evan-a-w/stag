@@ -17,12 +17,12 @@ void stag_jit_runner_init(stag_register_seals_fn register_seals) {
   caml_startup(argv);
 }
 
-/* As [Stag_jit.Session.compile]: the address of the entry, or NULL with
-   [*error] a malloc'd message. */
+/* As [Stag_jit.Session.compile]: the address of the entry and [*owner] its
+   run object's owner record, or NULL with [*error] a malloc'd message. */
 void *stag_jit_runner_compile(const char *program, const char *lib,
                               int64_t site, const char *ast_data,
                               int64_t ast_len, void *captures,
-                              char **error) {
+                              void **owner, char **error) {
   CAMLparam0();
   CAMLlocalN(args, 5);
   CAMLlocal1(result);
@@ -36,7 +36,8 @@ void *stag_jit_runner_compile(const char *program, const char *lib,
   value payload = Field(result, 0);
   void *entry = NULL;
   if (Tag_val(result) == 0) {
-    entry = (void *)(uintptr_t)Nativeint_val(payload);
+    entry = (void *)(uintptr_t)Nativeint_val(Field(payload, 0));
+    *owner = (void *)(uintptr_t)Nativeint_val(Field(payload, 1));
   } else {
     size_t len = caml_string_length(payload);
     char *message = malloc(len + 1);

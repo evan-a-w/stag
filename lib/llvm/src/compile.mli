@@ -55,10 +55,12 @@ val exe_toolchain_key : opt_level:Opt_level.t -> string Or_error.t
 (** The bytes of the C runtime's archive, linked by default. *)
 val embedded_rt_archive : unit -> string
 
-(** Compiles a module of code run by a program compiled with [runtime_codegen]
-    to a shared library at [output], to load into it. *)
-val compile_jit_module
+(** Compiles the program or run object ([Linking.Jit_program_object],
+    [Linking.Jit_run_object]) of a module of code run by a program compiled with
+    [runtime_codegen] to a shared library at [output], to load into it. *)
+val compile_jit_object
   :  ?opt_level:Opt_level.t
   -> Core_ir.Lower.Jit.Module.t
+  -> object_:[ `Program | `Run ]
   -> output:string
   -> unit Or_error.t

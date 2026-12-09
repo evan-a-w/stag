@@ -27,6 +27,7 @@ module Slot = Slot
 module Frame_layout = Frame_layout
 module Compiled = Compiled
 module Lower = Lower
+module Run_owner = Run_owner
 module Scalar_stack = Scalar_stack
 module Root_table = Root_table
 module Layout_mem = Layout_mem

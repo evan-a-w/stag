@@ -6,6 +6,8 @@ module Init : sig
     | Bytes of string
     | Words of Static_data.Word.t array
   [@@deriving sexp_of, compare, equal]
+
+  val iter_names : t -> f:(Name.t -> unit) -> unit
 end
 
 type t =
@@ -18,3 +20,5 @@ type t =
   ; init : Init.t
   }
 [@@deriving sexp_of, compare, equal]
+
+val iter_names : t -> f:(Name.t -> unit) -> unit

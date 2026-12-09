@@ -28,6 +28,10 @@ val unpinned_to_lower : t -> bool
 (** The bounds of [node], by index, once [t]'s points hold. *)
 val bounds : t -> Mode.Var.Node.t -> int * int
 
+(** [f bounds], with [bounds] as [bounds t], for many reads: [t]'s points are
+    asserted once. [bounds] is only valid during [f]. *)
+val reading : t -> f:((Mode.Var.Node.t -> int * int) -> 'a) -> 'a
+
 (** [t] with every variable of [scheme] fixed to its lower bound on each axis,
     in turn: its least instance. *)
 val least : observed:bool -> Type.ty -> t
