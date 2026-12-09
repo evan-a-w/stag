@@ -94,27 +94,6 @@ module Local_sides = struct
   ;;
 end
 
-module Mode_pins = struct
-  module T = struct
-    type t = (int * Mode.Locality.t) list [@@deriving compare, equal, sexp_of]
-
-    let hash_fold_t state t =
-      List.fold t ~init:state ~f:(fun state (var_id, locality) ->
-        Int.hash_fold_t
-          (Int.hash_fold_t state var_id)
-          (Mode.Locality.index locality))
-    ;;
-
-    let hash = Ppx_hash_lib.Std.Hash.of_fold hash_fold_t
-  end
-
-  include T
-  include Comparable.Make_plain (T)
-  include Hashable.Make_plain (T)
-
-  let empty = []
-end
-
 module Key = struct
   module Label = struct
     (* [Weak_tail] labels an open row's weak tail. *)
@@ -178,36 +157,6 @@ end
 
 let local_index = Mode.Locality.index Local
 
-let bounds pins node =
-  if Map.is_empty pins
-  then Mode.Var.Node.lower node, Mode.Var.Node.upper node
-  else (
-    let reason = Mode.Reason.create "the instance has it" in
-    match
-      Mode.Var.assuming
-        (fun () ->
-          Map.data pins
-          |> List.map ~f:(fun (node, value) ->
-            Result.bind (Mode.Var.Node.at_least node value reason) ~f:(fun () ->
-              Mode.Var.Node.at_most node value reason))
-          |> Result.all_unit)
-        ~read:(fun () -> Mode.Var.Node.lower node, Mode.Var.Node.upper node)
-    with
-    | Some value -> value
-    | None ->
-      raise_s
-        [%message
-          "Mono_type: pinned mode instances cannot hold simultaneously"
-            ~pins:
-              (Map.data pins
-               |> List.map ~f:(fun (node, value) ->
-                 ( Mode.Var.Node.var_id node
-                 , value
-                 , Mode.Var.Node.lower node
-                 , Mode.Var.Node.upper node ))
-               : (int * int * int * int) list)])
-;;
-
 let side_of (ty : Type.ty) (side : Typed.Allocation.Side.t)
   : Arrow_modes.Side.t option
   =
@@ -254,59 +203,11 @@ let side_of (ty : Type.ty) (side : Typed.Allocation.Side.t)
 ;;
 
 let expand_alias_once (resolver : Runtime_types.Resolver.t) ~fresh_id name args =
-  match Runtime_types.Resolver.find resolver name with
-  | Some ({ params; kind = Alias body; _ } : Signature.Type_decl.t)
-    when List.length params = List.length args ->
-    let ty_bindings = ref Int.Map.empty in
-    let row_bindings = ref Int.Map.empty in
-    List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-      match param, arg with
-      | ATy param_ty, ATy arg_ty ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings := Map.set !ty_bindings ~key:id ~data:arg_ty
-         | _ -> ())
-      | ATy param_ty, ARow arg_row ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings
-           := Map.set
-                !ty_bindings
-                ~key:id
-                ~data:(Type.TRecord { id = fresh_id (); row = arg_row })
-         | _ -> ())
-      | ARow param_row, ARow arg_row ->
-        (match Type.canonical_row param_row with
-         | RVar { id; _ } ->
-           row_bindings := Map.set !row_bindings ~key:id ~data:arg_row
-         | _ -> ())
-      | _, AMode _ | AMode _, _ | ARow _, ATy _ -> ());
-    let ty_map = !ty_bindings in
-    let row_map = !row_bindings in
-    if Map.is_empty ty_map && Map.is_empty row_map
-    then Some body
-    else
-      Some
-        (Type.map_ty
-           { keeps =
-               (fun var ->
-                 (not (Map.mem ty_map var.id)) && not (Map.mem row_map var.id))
-           ; ty =
-               (fun var ->
-                 match Map.find ty_map var.id with
-                 | Some ty -> ty
-                 | None -> TVar var)
-           ; row =
-               (fun var ->
-                 match Map.find row_map var.id with
-                 | Some row -> row
-                 | None -> RVar var)
-           ; presence = (fun var -> PVar var)
-           ; mode = Fn.id
-           ; id = fresh_id
-           }
-           body)
-  | Some _ | None -> None
+  Alias_expansion.expand_once
+    ~find:(Runtime_types.Resolver.find resolver)
+    ~fresh_id
+    name
+    args
 ;;
 
 let expand_aliases (resolver : Runtime_types.Resolver.t) ~fresh_id ty =
@@ -323,90 +224,6 @@ let expand_aliases (resolver : Runtime_types.Resolver.t) ~fresh_id ty =
       | _ -> canonical)
   in
   go ~fuel:128 ty
-;;
-
-(* Collects mode variable pairings between [scheme] and its instantiation [ty]. *)
-let instance_mode_vars ~resolver ~fresh_id ~scheme ~ty =
-  let pairs = Queue.create () in
-  let seen = Int.Hash_set.create () in
-  let side (s : Arrow_modes.Side.t) (s' : Arrow_modes.Side.t) =
-    match s, s' with
-    | Var var, Var var' -> Queue.enqueue pairs (var, `Var var')
-    | Var var, (Fixed { locality; _ } | Var_at { locality; _ }) ->
-      Queue.enqueue pairs (var, `Fixed (Mode.Locality.index locality))
-    | (Fixed _ | Var_at _), _ -> ()
-  in
-  let rec walk (scheme : Type.ty) (ty : Type.ty) =
-    match scheme, Type.canonical_ty ty with
-    | TVar { id; state = Link scheme; _ }, _ ->
-      if not (Hash_set.mem seen id)
-      then (
-        Hash_set.add seen id;
-        walk scheme ty)
-    | TVar _, _ -> ()
-    | TArrow (a, r, modes), TArrow (a', r', modes') ->
-      side modes.arg modes'.arg;
-      side modes.res modes'.res;
-      side modes.curry modes'.curry;
-      walk a a';
-      walk r r'
-    | TTuple tys, TTuple tys' when List.length tys = List.length tys' ->
-      List.iter2_exn tys tys' ~f:walk
-    | TCon (n1, args), TCon (n2, args')
-      when Canonical_name.equal n1 n2 && List.length args = List.length args' ->
-      List.iter2_exn args args' ~f:(fun (arg : Type.arg) (arg' : Type.arg) ->
-        match arg, arg' with
-        | ATy ty, ATy ty' -> walk ty ty'
-        | ARow row, ARow row' -> rows row row'
-        | AMode _, AMode _ -> ()
-        | _ -> ())
-    | TCon (n1, args1), ty' ->
-      (match expand_alias_once resolver ~fresh_id n1 args1 with
-       | Some expanded -> walk expanded ty'
-       | None ->
-         (match ty' with
-          | TCon (n2, args2) ->
-            (match expand_alias_once resolver ~fresh_id n2 args2 with
-             | Some expanded' -> walk scheme expanded'
-             | None -> ())
-          | _ -> ()))
-    | scheme, TCon (n2, args2) ->
-      (match expand_alias_once resolver ~fresh_id n2 args2 with
-       | Some expanded' -> walk scheme expanded'
-       | None -> ())
-    | ( TCode { inner; context; mode }
-      , TCode { inner = inner'; context = context'; mode = mode' } ) ->
-      side mode mode';
-      walk inner inner';
-      rows context context'
-    | ( (TRecord { id; row } | TVariant { id; row })
-      , (TRecord { row = row'; _ } | TVariant { row = row'; _ }) ) ->
-      if not (Hash_set.mem seen (-id - 1))
-      then (
-        Hash_set.add seen (-id - 1);
-        rows row row')
-    | _ -> ()
-  and rows (row : Type.row) (row' : Type.row) =
-    match row with
-    | RExtend (name, _, _, _, ty, rest) ->
-      let rec find (row' : Type.row) =
-        match Type.canonical_row row' with
-        | RExtend (name', pres', _, _, ty', rest') ->
-          if String.equal name name'
-          then (
-            match Type.canonical_presence pres' with
-            | Absent -> None
-            | Present | PVar _ -> Some ty')
-          else find rest'
-        | REmpty | RVar _ -> None
-      in
-      Option.iter (find row') ~f:(walk ty);
-      rows rest row'
-    | RVar { state = Link row; _ } -> rows row row'
-    | REmpty | RVar _ -> ()
-  in
-  walk scheme ty;
-  Queue.to_list pairs
 ;;
 
 module Int_pair = struct
@@ -426,9 +243,10 @@ module Subst = struct
     ; exact_ty_map : Type.ty Int.Map.t
     ; exact_row_map : Type.row Int.Map.t
     ; exact_pres_map : Type.presence Int.Map.t
-    ; pins : (Mode.Var.Node.t * int) Int.Map.t
+    ; modes : Mode_instance.t
+    ; atoms : Mode_instance.Atoms.t
+    ; observed : bool
     ; local_sides : Local_sides.t
-    ; unpinned_to_lower : bool
     }
 
   let empty =
@@ -438,31 +256,35 @@ module Subst = struct
     ; exact_ty_map = Int.Map.empty
     ; exact_row_map = Int.Map.empty
     ; exact_pres_map = Int.Map.empty
-    ; pins = Int.Map.empty
+    ; modes = Mode_instance.empty
+    ; atoms = Mode_instance.Atoms.empty
+    ; observed = false
     ; local_sides = Local_sides.empty
-    ; unpinned_to_lower = false
     }
   ;;
 
-  let empty_global = { empty with unpinned_to_lower = true }
+  let empty_global =
+    { empty with modes = Mode_instance.empty_global; observed = true }
+  ;;
 
   let clear_unpinned_to_lower t =
-    if t.unpinned_to_lower then { t with unpinned_to_lower = false } else t
+    if Mode_instance.unpinned_to_lower t.modes
+    then { t with modes = Mode_instance.clear_unpinned_to_lower t.modes }
+    else t
   ;;
 
   let local_sides t = t.local_sides
-
-  let mode_pins t : Mode_pins.t =
-    Map.to_alist t.pins
-    |> List.map ~f:(fun (var_id, (_node, value)) ->
-      var_id, Mode.Locality.of_index_exn value)
-  ;;
+  let mode_pins t = Mode_instance.key t.modes
+  let mode_atoms t = t.atoms
+  let modes t = t.modes
+  let observed t = t.observed
 
   let sexp_of_t t =
     [%message
       ""
         ~local_sides:(t.local_sides : Local_sides.t)
-        ~mode_pins:(mode_pins t : Mode_pins.t)]
+        ~mode_pins:(mode_pins t : Mode_instance.Key.t)
+        ~mode_atoms:(t.atoms : Mode_instance.Atoms.t)]
   ;;
 
   let is_already_concrete ty =
@@ -767,29 +589,30 @@ module Subst = struct
   let expand_aliases = expand_aliases
 
   let is_monomorphic t ~scheme ~owner ~owner_sides =
-    not
-      (Captures.is_polymorphic
-         scheme
-         ~instance:
-           { fixes =
-               (fun id ->
-                 Map.mem t.ty_map id
-                 || Map.mem t.row_map id
-                 || Map.mem t.pres_map id)
-           ; locality_bounds = bounds t.pins
-           }
-         ~followed:
-           (match owner with
-            | None -> false
-            | Some owner ->
-              not (List.is_empty (owner_sides (Owner_key.of_owner owner)))))
+    Mode_instance.reading t.modes ~f:(fun locality_bounds ->
+      not
+        (Captures.is_polymorphic
+           scheme
+           ~instance:
+             { fixes =
+                 (fun id ->
+                   Map.mem t.ty_map id
+                   || Map.mem t.row_map id
+                   || Map.mem t.pres_map id)
+             ; locality_bounds
+             }
+           ~followed:
+             (match owner with
+              | None -> false
+              | Some owner ->
+                not (List.is_empty (owner_sides (Owner_key.of_owner owner))))))
   ;;
 
   let compute_local_sides
     ~owner
     ~owner_sides
     ~scheme
-    ~pins
+    ~modes
     ~is_toplevel
     ~parent_local_sides
     =
@@ -807,7 +630,8 @@ module Subst = struct
               match arrow_side with
               | Fixed { locality; _ } | Var_at { locality; _ } ->
                 Mode.Locality.index locality
-              | Var var -> snd (bounds pins (Mode.Var.node var Locality))
+              | Var var ->
+                snd (Mode_instance.bounds modes (Mode.Var.node var Locality))
             in
             if value >= local_index then Some side else None)
       in
@@ -822,36 +646,28 @@ module Subst = struct
           ~sides:new_local_sides
   ;;
 
-  let least_instance ~owner ~owner_sides ~scheme =
-    let pins = ref Int.Map.empty in
-    let (_ : (unit, Nothing.t) Result.t) =
-      Type.iter_ty
-        { ty = (fun ~guarded:_ _ -> Ok ())
-        ; row = (fun ~guarded:_ _ -> Ok ())
-        ; presence = (fun ~guarded:_ _ -> Ok ())
-        ; mode =
-            (fun var ->
-              let node = Mode.Var.node var Locality in
-              let key = Mode.Var.Node.var_id node in
-              if not (Map.mem !pins key)
-              then (
-                let lower, _upper = bounds !pins node in
-                pins := Map.set !pins ~key ~data:(node, lower));
-              Ok ())
-        }
-        scheme
-    in
-    let pins = !pins in
+  let least_instance ~owner ~owner_sides ~observed ~scheme =
+    let modes = Mode_instance.least ~observed scheme in
     let local_sides =
       compute_local_sides
         ~owner:(Some owner)
         ~owner_sides
         ~scheme
-        ~pins
+        ~modes
         ~is_toplevel:true
         ~parent_local_sides:Local_sides.empty
     in
-    { empty with pins; local_sides }
+    { empty with modes; observed; local_sides }
+  ;;
+
+  let binding_mode t mode = Mode_instance.binding t.modes mode
+
+  let capture t ~fresh_id ty ~polymorphic ~binding =
+    let ty = instantiate t ~fresh_id ty in
+    ( ty
+    , { Captures.Modes.binding = Mode_instance.binding t.modes binding
+      ; fixed = Mode_instance.fixed t.modes ty ~polymorphic
+      } )
   ;;
 
   let match_scheme
@@ -861,53 +677,29 @@ module Subst = struct
     ~inherit_pins
     ~owner
     ~owner_sides
+    ~caller
+    ~observed
     ~parent
     ~scheme
     ~instance
     =
-    (* 1. Match mode variables on the raw [scheme] and [instance] using
-          [parent.pins] so mode polymorphism resolves identically to
-          [region_check]. *)
-    let mode_pairs =
-      instance_mode_vars ~resolver ~fresh_id ~scheme ~ty:instance
-    in
-    let init_pins =
-      if inherit_pins
-      then
-        List.fold mode_pairs ~init:parent.pins ~f:(fun pins (var, var') ->
-          match var' with
-          | `Var var' when Int.equal (Mode.Var.id var) (Mode.Var.id var') ->
-            pins
-          | `Var _ | `Fixed _ ->
-            Map.remove pins (Mode.Var.Node.var_id (Mode.Var.node var Locality)))
-      else Int.Map.empty
-    in
-    let pins =
-      List.fold mode_pairs ~init:init_pins ~f:(fun pins (var, var') ->
-        let node = Mode.Var.node var Locality in
-        let lower, upper = bounds pins node in
-        let used =
-          match var' with
-          | `Var var' ->
-            let node' = Mode.Var.node var' Locality in
-            let lower', upper' = bounds parent.pins node' in
-            if parent.unpinned_to_lower
-               && not (Map.mem parent.pins (Mode.Var.Node.var_id node'))
-            then lower'
-            else upper'
-          | `Fixed used -> used
-        in
-        Map.set
-          pins
-          ~key:(Mode.Var.Node.var_id node)
-          ~data:(node, Int.max lower (Int.min used upper)))
+    let exact_instance = instantiate parent ~fresh_id instance in
+    let modes =
+      Mode_instance.match_
+        ~expand:(expand_alias_once resolver ~fresh_id)
+        ~parent:parent.modes
+        ~caller:caller.modes
+        ~nested:inherit_pins
+        ~observed
+        ~scheme
+        ~instance:exact_instance
     in
     let local_sides =
       compute_local_sides
         ~owner
         ~owner_sides
         ~scheme
-        ~pins
+        ~modes
         ~is_toplevel
         ~parent_local_sides:parent.local_sides
     in
@@ -1038,22 +830,52 @@ module Subst = struct
     let exact_pres_map =
       ref (if is_toplevel then Int.Map.empty else parent.exact_pres_map)
     in
-    let exact_instance = instantiate parent ~fresh_id instance in
     match_maps
       ~preserve_tail:true
       ~ty_map:exact_ty_map
       ~row_map:exact_row_map
       ~pres_map:exact_pres_map
       exact_instance;
+    let atoms =
+      if not observed
+      then Mode_instance.Atoms.empty
+      else (
+        let substituted = Queue.create () in
+        let seen = Int.Hash_set.create () in
+        let generic (var : _ Type.Var.t) find wrap =
+          (match var.state, find var.id with
+           | Generic, Some sub when not (Hash_set.mem seen var.id) ->
+             Hash_set.add seen var.id;
+             Queue.enqueue substituted (wrap sub)
+           | _ -> ());
+          Ok ()
+        in
+        let (_ : (unit, Nothing.t) Result.t) =
+          Type.iter_ty
+            { ty =
+                (fun ~guarded:_ var ->
+                  generic var (Map.find !exact_ty_map) (fun ty -> Type.ATy ty))
+            ; row =
+                (fun ~guarded:_ var ->
+                  generic var (Map.find !exact_row_map) (fun row ->
+                    Type.ARow row))
+            ; presence = (fun ~guarded:_ _ -> Ok ())
+            ; mode = (fun _ -> Ok ())
+            }
+            scheme
+        in
+        Mode_instance.atoms caller.modes (Queue.to_list substituted))
+    in
     { ty_map = !ty_map
     ; row_map = !row_map
     ; pres_map = !pres_map
     ; exact_ty_map = !exact_ty_map
     ; exact_row_map = !exact_row_map
     ; exact_pres_map = !exact_pres_map
-    ; pins
+    ; modes
+    ; atoms
+    ; observed
     ; local_sides
-    ; unpinned_to_lower = false
     }
   ;;
 end

@@ -6,6 +6,8 @@ module Word : sig
     | Fn_addr of Fn_id.t
     | Static_addr of Static_id.t
   [@@deriving sexp_of, compare, equal]
+
+  val iter_names : t -> f:(Name.t -> unit) -> unit
 end
 
 module Ptr_word : sig
@@ -14,6 +16,8 @@ module Ptr_word : sig
     | Static_addr of Static_id.t
     | Tag of int
   [@@deriving sexp_of, compare, equal]
+
+  val iter_names : t -> f:(Name.t -> unit) -> unit
 end
 
 module Kind : sig
@@ -35,3 +39,4 @@ type t =
 [@@deriving sexp_of, compare, equal]
 
 val addr_space : t -> Addr_space.t
+val iter_names : t -> f:(Name.t -> unit) -> unit

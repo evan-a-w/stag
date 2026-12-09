@@ -125,6 +125,7 @@ and code =
   ; type_subst : Type_subst.t
   ; level : int
   ; viewpoint : Module_path.t
+  ; scope : Scope.t
   }
 
 and captured =
@@ -173,6 +174,14 @@ let rec same a b ~same_name =
     Resolved_names.same_sealed_expr a b ~same_name
   | Ptr a, Ptr b -> same_cell a.cell b.cell && Field_path.equal a.path b.path
   | Array a, Array b -> phys_equal a b
+  | Function a', Function b' ->
+    (* An instance of one function: the same function where it is the same
+       instance. *)
+    phys_equal a b
+    || (phys_equal a'.body b'.body
+        && phys_equal a'.env b'.env
+        && List.equal Typed.Ident.equal a'.args b'.args
+        && Type_subst.same a'.type_subst b'.type_subst)
   | (Function _ | Code _ | Prim _ | External _ | Intrinsic _), _ ->
     phys_equal a b
   | ( ( Int _
@@ -385,7 +394,14 @@ let sexp_of_t value =
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
         List [ Atom "Sealed_expr"; Syntax.Sealed_expr.sexp_of_t sealed ]
-      | Code { expr; persistent; level = _; viewpoint = _; type_subst = _ } ->
+      | Code
+          { expr
+          ; persistent
+          ; level = _
+          ; viewpoint = _
+          ; type_subst = _
+          ; scope = _
+          } ->
         List
           (Atom "Code"
            :: Typed.Expr.sexp_of_t expr

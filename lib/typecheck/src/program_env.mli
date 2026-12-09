@@ -11,6 +11,10 @@ module Sinks : sig
   type t
 end
 
+module Run_check : sig
+  type t
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -46,6 +50,8 @@ type t = private
   ; parameter_modes : Mode.Var.t Int.Table.t
   (** Of every function, by id, until their stage is fixed: each use of a
       function not generalized raises them, also once it is checked. *)
+  ; mutable run_checks : Run_check.t list
+  (** The [checking_run_code]s running, innermost first. *)
   ; checking : Scc_frame.t Stack.t
   (** The frames of the toplevels being checked, innermost first. *)
   ; allocations : Typed.Allocation.t Queue.t
@@ -156,6 +162,42 @@ val note_explained
   -> Error_sink.Reported.t
   -> unit
 
+(** Adds a function's parameter mode to [parameter_modes]. *)
+val add_parameter_mode : t -> Mode.Var.t -> unit
+
+(** [f], checking code [Stag.Code.run] runs, which nothing checks again:
+    afterwards, forgets what is kept of the mode variables it makes (their
+    [parameter_modes]) and of its type variables (see
+    [Type_env.forgetting_new_variables]). *)
+val checking_run_code
+  :  t
+  -> id:(unit -> Type.Id.t)
+  -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** [mode], as the code [checking_run_code] checks uses it. Once the program is
+    checked (when the check begins, no toplevel is being checked or unfinished),
+    a mode variable made before, of the program, is used through a snapshot of
+    it (one per check, see [Mode.Var.snapshot]), so that the check neither
+    changes the program nor is kept alive by it; unless its bounds may still
+    change, when the check must constrain it. A snapshot has the bounds of its
+    variable but not its edges to others: what the program runs with is the
+    least solution of its constraints, each variable at its lower bound, which
+    the checked program does not change, and which satisfies whatever the check
+    requires of a variable's upper bound exactly when the snapshot does; what it
+    requires of a lower bound (that a value be at least a mode) it requires of
+    the snapshot only, which is conservative. While the program is being checked
+    (a [Stag.Code.run] in a toplevel splice), later toplevels may still
+    constrain its variables, so the check constrains them directly. *)
+val outer_mode : t -> Binding.t -> Binding.t
+
+(** [ty] with each of its mode variables as [outer_mode] uses it. *)
+val outer_type : t -> Type.ty -> Type.ty
+
+(** [shape] with each of its mode variables as [outer_mode] uses it. *)
+val outer_shape : t -> Mode_shape.t -> Mode_shape.t
+
 (** Runs [f], then forgets the errors and warnings it reported but those
     [report_declaration]'s, returning the errors, and the infos it added to
     [ident_info]. The witnesses of those it forgets are dropped (see
@@ -179,6 +221,9 @@ val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 
 (** Generated code's binders keep their idents, but get their info anew. *)
 val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
+
+(** Records the mode [ident], bound by a local binder, binds at. *)
+val set_mode : t -> Typed.Ident.t -> Mode.Var.t -> unit
 
 (** Values a toplevel splice's code embedded in its code. *)
 val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option

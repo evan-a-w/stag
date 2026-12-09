@@ -139,7 +139,7 @@ let%expect_test "env slots" =
   let f = Typed.Ident.fresh stamps "f" in
   let x = Typed.Ident.fresh stamps "x" in
   let unbound = Typed.Ident.fresh stamps "unbound" in
-  let env = Treewalk.Env.create () in
+  let env = Treewalk.Env.create ~scope:(Treewalk.Scope.root ()) in
   let show env ident =
     print_s [%sexp (Treewalk.Env.lookup env ~ident : int Or_error.t)]
   in
@@ -151,7 +151,7 @@ let%expect_test "env slots" =
   let closure =
     Treewalk.Env.of_captures
       env
-      ~fallback:(Treewalk.Env.create ())
+      ~fallback:(Treewalk.Env.create ~scope:(Treewalk.Scope.root ()))
       ~captures:(Typed.Ident.Hash_set.of_list [ f ])
     |> Or_error.ok_exn
   in
@@ -162,7 +162,7 @@ let%expect_test "env slots" =
     [%sexp
       (Treewalk.Env.of_captures
          env
-         ~fallback:(Treewalk.Env.create ())
+         ~fallback:(Treewalk.Env.create ~scope:(Treewalk.Scope.root ()))
          ~captures:(Typed.Ident.Hash_set.of_list [ unbound ])
        |> Or_error.map ~f:(fun _ -> ())
        : unit Or_error.t)];
@@ -186,9 +186,9 @@ let%expect_test "extended envs" =
   let param = ident "param" in
   let local = ident "local" in
   let toplevel = ident "toplevel" in
-  let fallback = Treewalk.Env.create () in
+  let fallback = Treewalk.Env.create ~scope:(Treewalk.Scope.root ()) in
   Treewalk.Env.set fallback ~ident:toplevel ~value:0;
-  let closure = Treewalk.Env.create () in
+  let closure = Treewalk.Env.create ~scope:(Treewalk.Scope.root ()) in
   Treewalk.Env.set closure ~ident:captured ~value:1;
   let first = Treewalk.Env.extend closure in
   let second = Treewalk.Env.extend closure in
@@ -229,7 +229,7 @@ let%expect_test "binding in an extended env raises" =
   let ident name = Typed.Ident.fresh stamps name in
   let bound = ident "bound" in
   let later = ident "later" in
-  let env = Treewalk.Env.create () in
+  let env = Treewalk.Env.create ~scope:(Treewalk.Scope.root ()) in
   Treewalk.Env.set env ~ident:bound ~value:0;
   let extended = Treewalk.Env.extend env in
   let attempt name f =

@@ -9,20 +9,25 @@ type 'value t =
   { values : 'value Slot.t Typed.Ident.Table.t
   ; parent : 'value t or_null
   ; mutable extended : bool
+  ; scope : Scope.t
   }
 
-let create () =
+let create ~scope =
   { values = Typed.Ident.Table.create ~size:4 ()
   ; parent = Null
   ; extended = false
+  ; scope
   }
 ;;
+
+let scope t = t.scope
 
 let extend t =
   t.extended <- true;
   { values = Typed.Ident.Table.create ~size:4 ()
   ; parent = This t
   ; extended = false
+  ; scope = t.scope
   }
 ;;
 
@@ -86,7 +91,7 @@ let set t ~ident ~value =
 ;;
 
 let of_captures t ~fallback ~captures =
-  let env = create () in
+  let env = create ~scope:t.scope in
   let%map () =
     Hash_set.to_list captures
     |> List.fold_result ~init:() ~f:(fun () ident ->

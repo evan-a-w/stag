@@ -9,6 +9,9 @@ type t =
   ; partial_table : Runtime_objects.Partial_table.t
   ; static_strings : Nativeint.t String.Table.t
   ; mutable allocated_globals : Rt.Global.t list
+  ; mutable global_count : int
+  ; mutable removed_globals : int
+  ; mutable fn_owner : Compiled.Fn_id.t -> Run_owner.t option
   ; mutable destroyed : bool
   }
 
@@ -17,7 +20,8 @@ let destroy t =
   then (
     t.destroyed <- true;
     Root_table.drain_deferred t.root_table;
-    List.iter t.allocated_globals ~f:(Rt.remove_global t.rt);
+    List.iter t.allocated_globals ~f:(fun g ->
+      if not (Rt.Global.removed g) then Rt.remove_global t.rt g);
     t.allocated_globals <- [];
     Hashtbl.clear t.static_strings;
     Root_table.destroy t.root_table;
@@ -37,6 +41,9 @@ let create ?(gc_config = Rt.Gc_config.default) () =
     ; partial_table = Runtime_objects.Partial_table.create ()
     ; static_strings = String.Table.create ()
     ; allocated_globals = []
+    ; global_count = 0
+    ; removed_globals = 0
+    ; fn_owner = (fun _ -> None)
     ; destroyed = false
     }
   in
@@ -77,17 +84,31 @@ let alloc_block t ~placement layout =
   alloc_with_header t ~placement (fixed_header layout)
 ;;
 
+let set_fn_owner t f = t.fn_owner <- f
+
+(* A closure or partial application of a run's function holds the run's owner in
+   a pointer word after its payload. *)
+let owner_words t fn_id = if Option.is_some (t.fn_owner fn_id) then 1 else 0
+
+let store_owner t fn_id addr ~words =
+  match t.fn_owner fn_id with
+  | None -> ()
+  | Some owner ->
+    Memory.store_addr (Addr.add addr (words * 8)) (Run_owner.handle owner)
+;;
+
 let alloc_closure_block t ~placement ~fn_id ~env_layout =
   let env_scalar_words =
     Layout_mem.round_up_word (Layout.scalar_bytes env_layout) / 8
   in
   let scalar_words = 1 + env_scalar_words in
-  let ptr_words = Layout.ptr_words env_layout in
+  let ptr_words = Layout.ptr_words env_layout + owner_words t fn_id in
   let header =
     Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
   in
   let addr = alloc_with_header t ~placement header in
   Memory.store_64 addr (Int64_u.of_int (Compiled.Fn_id.to_int fn_id));
+  store_owner t fn_id addr ~words:(scalar_words + Layout.ptr_words env_layout);
   addr
 ;;
 
@@ -101,7 +122,7 @@ let alloc_immortal_closure_block t ~fn_id =
 let alloc_partial_block t ~placement (desc : Runtime_objects.Partial_desc.t) =
   let payload_scalar_words = desc.payload_layout.scalar_bytes / 8 in
   let scalar_words = 1 + payload_scalar_words in
-  let ptr_words = desc.payload_layout.ptr_words in
+  let ptr_words = desc.payload_layout.ptr_words + owner_words t desc.fn_id in
   let header =
     Header.scanned ~size_words:(scalar_words + ptr_words) ~scalar_words Unmarked
   in
@@ -109,6 +130,11 @@ let alloc_partial_block t ~placement (desc : Runtime_objects.Partial_desc.t) =
   Memory.store_64
     addr
     (Int64_u.of_int (Runtime_objects.Partial_desc.tag_word desc));
+  store_owner
+    t
+    desc.fn_id
+    addr
+    ~words:(scalar_words + desc.payload_layout.ptr_words);
   addr
 ;;
 
@@ -196,7 +222,21 @@ let get_handle t kind addr = Rt.get_handle t.rt kind addr
 let alloc_global t layout =
   let g = Rt.alloc_global t.rt layout in
   t.allocated_globals <- g :: t.allocated_globals;
+  t.global_count <- t.global_count + 1;
   g
+;;
+
+let free_global t g =
+  if not t.destroyed
+  then (
+    Rt.remove_global t.rt g;
+    t.removed_globals <- t.removed_globals + 1;
+    if t.removed_globals * 2 > t.global_count
+    then (
+      t.allocated_globals
+      <- List.filter t.allocated_globals ~f:(fun g -> not (Rt.Global.removed g));
+      t.global_count <- t.global_count - t.removed_globals;
+      t.removed_globals <- 0))
 ;;
 
 let register_root t ptrs = Root_table.register t.root_table ptrs

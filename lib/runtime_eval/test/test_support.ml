@@ -903,12 +903,30 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
     Type.TArrow (alpha, Type.TTuple [ Type.int; alpha ], Arrow_modes.default)
   in
   let scheme_pv = Type.TTuple [ alpha; alpha ] in
-  Lower.add_ident_info lower ~ident:x_id ~info:{ ty = Type.int; level = 0 };
-  Lower.add_ident_info lower ~ident:y_id ~info:{ ty = alpha; level = 0 };
-  Lower.add_ident_info lower ~ident:f_orig ~info:{ ty = scheme_f; level = 0 };
-  Lower.add_ident_info lower ~ident:f1 ~info:{ ty = scheme_f; level = 0 };
-  Lower.add_ident_info lower ~ident:f2 ~info:{ ty = scheme_f; level = 0 };
-  Lower.add_ident_info lower ~ident:pv_id ~info:{ ty = scheme_pv; level = 0 };
+  Lower.add_ident_info
+    lower
+    ~ident:x_id
+    ~info:{ ty = Type.int; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:y_id
+    ~info:{ ty = alpha; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:f_orig
+    ~info:{ ty = scheme_f; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:f1
+    ~info:{ ty = scheme_f; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:f2
+    ~info:{ ty = scheme_f; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:pv_id
+    ~info:{ ty = scheme_pv; level = 0; mode = None };
   let make_int_snap n =
     let scalars = Bytes.create 8 in
     Stdlib.Bytes.set_int64_le scalars 0 (Int64.of_int n);
@@ -946,7 +964,14 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; made = None
          ; scheme = scheme_f
          ; captures =
-             [ x_id, Value { snap = make_int_snap 10; capture_ty = Type.int } ]
+             [ ( x_id
+               , Value
+                   { snap = make_int_snap 10
+                   ; capture_ty = Type.int
+                   ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                   } )
+             ]
+         ; mode = Stag_mode.Const.min
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -962,7 +987,14 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; made = None
          ; scheme = scheme_f
          ; captures =
-             [ x_id, Value { snap = make_int_snap 20; capture_ty = Type.int } ]
+             [ ( x_id
+               , Value
+                   { snap = make_int_snap 20
+                   ; capture_ty = Type.int
+                   ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                   } )
+             ]
+         ; mode = Stag_mode.Const.min
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -980,6 +1012,7 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          { body = pv_body
          ; scheme = scheme_pv
          ; captures = []
+         ; mode = Stag_mode.Const.min
          ; parent_subst = Mono_type.Subst.empty
          ; level = 0
          });
@@ -1073,7 +1106,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
     let stamps = Stamp_counter.create () in
     let budget = Budget.create Limits.unlimited in
     let ident_info = Typed.Ident.Table.create () in
-    let find_ident_info id = Hashtbl.find_exn ident_info id in
+    let find_ident_info id = Ok (Hashtbl.find_exn ident_info id) in
     let add_ident_info ~ident ~(info : Typed.Ident_info.t) =
       Hashtbl.set ident_info ~key:ident ~data:info
     in
@@ -1083,14 +1116,19 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
     let x_cell_id = Typed.Ident.fresh stamps "x_cell" in
     let fn_id_ident = Typed.Ident.fresh stamps "my_fn" in
     let inner_param = Typed.Ident.fresh stamps "p" in
-    add_ident_info ~ident:x_cell_id ~info:{ ty = Type.string; level = 0 };
+    add_ident_info
+      ~ident:x_cell_id
+      ~info:{ ty = Type.string; level = 0; mode = None };
     add_ident_info
       ~ident:fn_id_ident
       ~info:
         { ty = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
         ; level = 0
+        ; mode = None
         };
-    add_ident_info ~ident:inner_param ~info:{ ty = Type.int; level = 1 };
+    add_ident_info
+      ~ident:inner_param
+      ~info:{ ty = Type.int; level = 1; mode = None };
     (* Inner code handle for depth-1 splice: <| let p = $a in p |> *)
     let inner_code_expr =
       mk_expr
@@ -1144,6 +1182,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; is_cell = true
                    ; ty = Type.string
                    ; capture_ty = Type.string
+                   ; capture_modes = Stag_eval.Captures.Modes.compile_time
                    }
              }
            ; { ident = fn_id_ident
@@ -1153,6 +1192,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; ty = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
                    ; capture_ty =
                        Type.TArrow (Type.int, Type.int, Arrow_modes.default)
+                   ; capture_modes = Stag_eval.Captures.Modes.compile_time
                    }
              }
           |]
@@ -1164,7 +1204,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
              ~stamps
              ~budget
              ~find_ident_info
-             ~add_ident_info
+             ~held_infos:Typed.Ident.Map.empty
              ~find_persistent:(fun _ -> None)
              ~frame_s:(Addr.null ())
              ~frame_p:fp
@@ -1185,6 +1225,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; persistent = Typed.Ident.Map.empty
                    ; level = 1
                    ; viewpoint = Module_path.program []
+                   ; infos = Typed.Ident.Map.empty
                    }
                in
                Memory.store_addr dst_p h;
@@ -1364,16 +1405,22 @@ let caller (u : unit) =
   let wrap_param = Typed.Ident.fresh stamps "w" in
   let scheme_poly = Type.TArrow (alpha, alpha, Arrow_modes.default) in
   let scheme_wrap = Type.TArrow (beta, beta, Arrow_modes.default) in
-  Lower.add_ident_info lower ~ident:p_param ~info:{ ty = alpha; level = 0 };
+  Lower.add_ident_info
+    lower
+    ~ident:p_param
+    ~info:{ ty = alpha; level = 0; mode = None };
   Lower.add_ident_info
     lower
     ~ident:poly_id
-    ~info:{ ty = scheme_poly; level = 0 };
+    ~info:{ ty = scheme_poly; level = 0; mode = None };
   Lower.add_ident_info
     lower
     ~ident:wrapper_id
-    ~info:{ ty = scheme_wrap; level = 0 };
-  Lower.add_ident_info lower ~ident:wrap_param ~info:{ ty = beta; level = 0 };
+    ~info:{ ty = scheme_wrap; level = 0; mode = None };
+  Lower.add_ident_info
+    lower
+    ~ident:wrap_param
+    ~info:{ ty = beta; level = 0; mode = None };
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = test_loc; made = Typed.Expr.Made.none }
   in
@@ -1389,6 +1436,7 @@ let caller (u : unit) =
          ; made = None
          ; scheme = scheme_poly
          ; captures = []
+         ; mode = Stag_mode.Const.min
          ; parent_subst = Mono_type.Subst.empty
          ; level = 0
          });

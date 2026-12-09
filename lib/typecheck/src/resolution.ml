@@ -11,6 +11,16 @@ type t =
   | By_symbol of Env.Entry.t
   | Unusable of Typecheck_error.Kind.t
 
+(* What is made before a run check is used through snapshots of its modes. *)
+let outer (scope : Scope.t) (entry : Env.Entry.t) =
+  { entry with
+    scheme = Program_env.outer_type scope.program entry.scheme
+  ; mode = Program_env.outer_mode scope.program entry.mode
+  ; held = Option.map entry.held ~f:(Program_env.outer_mode scope.program)
+  ; shape = Option.map entry.shape ~f:(Program_env.outer_shape scope.program)
+  }
+;;
+
 (* Not bound in [quote]: a toplevel the code can't embed is referred to by
    symbol, anything else stays a free variable of the quote. *)
 let outside_quote quote ~(name : Value_name.t) (entry : Env.Entry.t option) =
@@ -28,6 +38,7 @@ let of_static
   ~name
   (entry : Env.Entry.t)
   =
+  let entry = outer scope entry in
   match static, scope.quote with
   | Local, _ -> Local entry
   | Embedded, Some _ -> Embedded entry
@@ -39,6 +50,7 @@ let of_static
 let of_entry (scope : Scope.t) ~name (entry : Env.Entry.t option) =
   let label = name in
   let name = Value_name.to_string name in
+  let entry = Option.map entry ~f:(outer scope) in
   (* Referred to by symbol, as is the variable code assigns. *)
   let is_mutable_toplevel (entry : Env.Entry.t) =
     match entry.binder with

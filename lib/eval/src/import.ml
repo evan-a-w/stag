@@ -24,3 +24,7 @@ module Lift = Stag_syntax.Lift
 module Decl_ref = Stag_syntax.Decl_ref
 module Traverse = Stag_syntax.Traverse
 module Seen_through = Stag_syntax.Seen_through
+module Mode = Stag_mode
+module Arrow_modes = Stag_types.Arrow_modes
+module Mode_arg = Stag_types.Mode_arg
+module Entry_modes = Stag_types.Entry_modes

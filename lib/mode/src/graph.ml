@@ -176,6 +176,14 @@ let create ~var_id axis ~rank =
   }
 ;;
 
+let can_snapshot t =
+  (match t.state with
+   | Rank _ -> true
+   | Generic _ -> false)
+  && (not (List.exists t.dormant ~f:(fun dormant -> not dormant.fired)))
+  && not (List.exists t.meets ~f:(fun meet -> not meet.resolved))
+;;
+
 let snapshot t ~var_id =
   let rank =
     match t.state with

@@ -224,6 +224,16 @@ module Partial_table = struct
 
   let find_entry t id = Hashtbl.find_exn t.by_id id
 
+  let remove_fn t ~fn_id ~arity =
+    for applied_count = 1 to arity do
+      match
+        Hashtbl.find_and_remove t.by_key { Partial_key.fn_id; applied_count }
+      with
+      | None -> ()
+      | Some desc -> Hashtbl.remove t.by_id desc.id
+    done
+  ;;
+
   let find t id =
     match find_entry t id with
     | Fn desc -> desc
@@ -345,6 +355,7 @@ module Persistent_entry = struct
     | Value of
         { snap : Value_snapshot.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Poly_fn of
         { ident : Typed.Ident.t
@@ -353,6 +364,7 @@ module Persistent_entry = struct
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -360,6 +372,7 @@ module Persistent_entry = struct
     | Poly_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -375,11 +388,21 @@ module Persistent_entry = struct
   ;;
 
   let rec entry ~fresh_id : t -> Captures.Entry.t = function
-    | Value { snap = _; capture_ty } -> Plain capture_ty
-    | Poly_fn { scheme; captures; parent_subst; _ }
-    | Poly_value { scheme; captures; parent_subst; _ } ->
+    | Value { snap = _; capture_ty; capture_modes } ->
+      Plain { ty = capture_ty; modes = capture_modes }
+    | Poly_fn { scheme; mode; captures; parent_subst; _ }
+    | Poly_value { scheme; mode; captures; parent_subst; _ } ->
+      let ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme in
       Polymorphic
-        { ty = Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+        { ty
+        ; modes =
+            { binding = mode
+            ; fixed =
+                Mode_instance.fixed
+                  (Mono_type.Subst.modes parent_subst)
+                  ty
+                  ~polymorphic:true
+            }
         ; reaches =
             List.map captures ~f:(fun (ident, captured) ->
               ident, entry ~fresh_id captured)
@@ -400,10 +423,11 @@ module Code = struct
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int
     ; viewpoint : Module_path.t
+    ; infos : Typed.Ident_info.t Typed.Ident.Map.t [@sexp_drop_if Fn.const true]
     }
   [@@deriving sexp_of]
 
-  let refs { expr = _; persistent; level = _; viewpoint = _ } =
+  let refs { expr = _; persistent; level = _; viewpoint = _; infos = _ } =
     let arrays =
       Map.fold persistent ~init:[] ~f:(fun ~key:_ ~data:entry acc ->
         Persistent_entry.collect_arrays acc entry)

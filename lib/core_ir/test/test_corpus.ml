@@ -69,7 +69,7 @@ let lower_and_verify_file ~dir filename =
                (Error.create_s
                   [%message
                     "VERIFY FAILED" (filename : string) (verr : Error.t)])
-           | Ok () -> Ok (Array.length prog.functions, Array.length prog.statics)))
+           | Ok () -> Ok (Map.length prog.functions, Map.length prog.statics)))
 ;;
 
 let summarize_result = function
@@ -165,7 +165,7 @@ let lower_expect_tests_only ~dir filename =
         |> Or_error.ok_exn
       in
       Or_error.ok_exn (Core_ir.Verify.check_program prog);
-      Array.length prog.functions)
+      Map.length prog.functions)
 ;;
 
 let%expect_test "expect tests of quote-containing files lower and verify" =

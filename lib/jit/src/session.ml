@@ -2,7 +2,20 @@ open! Import
 module Jit = Core_ir.Lower.Jit
 
 external dlsym_default : string -> Nativeint.t = "stag_jit_dlsym_default"
-external dlopen : string -> string -> Nativeint.t = "stag_jit_dlopen"
+external dlopen : string -> global:bool -> Nativeint.t = "stag_jit_dlopen"
+external dlsym : Nativeint.t -> string -> Nativeint.t = "stag_jit_dlsym"
+external dlclose : Nativeint.t -> unit = "stag_jit_dlclose"
+external call_void : Nativeint.t -> unit = "stag_jit_call_void"
+
+module Owner = struct
+  (** A [stag_jit_owner_t]. *)
+  type t = Nativeint.t
+
+  external create : cell:Nativeint.t -> t = "stag_jit_owner_create"
+  external is_held : t -> bool = "stag_jit_owner_is_held"
+  external free : t -> unit = "stag_jit_owner_free"
+end
+
 external read_cstring : Nativeint.t -> string = "stag_jit_read_cstring"
 external read_int : Nativeint.t -> int = "stag_jit_read_int"
 external register_seals : string -> unit = "stag_jit_register_seals"
@@ -21,11 +34,24 @@ module Entry_key = struct
   include Hashable.Make_plain (T)
 end
 
+(* A compilation whose run object is loaded. *)
+module Loaded = struct
+  type t =
+    { m : Jit.Module.t
+    ; run_owner : Runtime_eval.Run_owner.t
+    ; run_object : Nativeint.t
+    ; entry : Nativeint.t
+    ; owner : Owner.t
+    ; mutable last_used : int
+    }
+end
+
 type t =
   { rt : Runtime_eval.t
   ; jit : Jit.t
   ; mutable broken : bool
-  ; entries : Nativeint.t Entry_key.Table.t
+  ; entries : Loaded.t Entry_key.Table.t
+  ; mutable clock : int
   ; mutable refs : Decl_ref.t Nativeint.Map.t
   ; mutable annots : Syntax.Annot.t Nativeint.Map.t
   ; mutable type_vals : Syntax.Type_expr.t Nativeint.Map.t
@@ -74,6 +100,7 @@ let create ~program ~lib =
       ; jit
       ; broken = false
       ; entries = Entry_key.Table.create ()
+      ; clock = 0
       ; refs = Nativeint.Map.empty
       ; annots = Nativeint.Map.empty
       ; type_vals = Nativeint.Map.empty
@@ -89,7 +116,7 @@ let create ~program ~lib =
           (digest : string)]
 ;;
 
-let load (m : Jit.Module.t) =
+let with_object_file m ~object_ ~f =
   let dir = Filename_unix.temp_dir "stag_jit" "" in
   let path = dir ^/ "module.so" in
   Exn.protect
@@ -99,11 +126,72 @@ let load (m : Jit.Module.t) =
       try Core_unix.rmdir dir with
       | Core_unix.Unix_error _ -> ())
     ~f:(fun () ->
-      let%bind.Or_error () = Llvm.Compile.compile_jit_module m ~output:path in
-      Or_error.try_with (fun () -> dlopen path (Llvm.Linking.entry_symbol m)))
+      let%bind.Or_error () =
+        Llvm.Compile.compile_jit_object m ~object_ ~output:path
+      in
+      Or_error.try_with (fun () -> f path))
 ;;
 
+(* Loads [m]'s program object for good, then its run object; returns the run
+   object's handle. *)
+let load (m : Jit.Module.t) =
+  let%bind.Or_error () =
+    match m.program_object with
+    | None -> Ok ()
+    | Some (_ : Jit.Object.t) ->
+      with_object_file m ~object_:`Program ~f:(fun path ->
+        let handle = dlopen path ~global:true in
+        call_void (dlsym handle (Llvm.Linking.program_init_symbol m)))
+  in
+  with_object_file m ~object_:`Run ~f:(fun path -> dlopen path ~global:false)
+;;
+
+(* At most this many compilations are kept loaded once nothing they made is
+   reachable, to run again without compiling; the least recently used beyond it
+   are unloaded. *)
+let max_unheld = 16
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
+
+(* The entry stays until the object is gone, so a failure leaves it (and the
+   session, broken) describing what is loaded. *)
+let unload t key (loaded : Loaded.t) =
+  (try
+     call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol loaded.m));
+     dlclose loaded.run_object;
+     Hashtbl.remove t.entries key;
+     Owner.free loaded.owner;
+     Jit.free
+       t.jit
+       loaded.m
+       (Runtime_eval.Lower.free_run_owner
+          (Runtime_eval.lower t.rt)
+          loaded.run_owner)
+   with
+   | exn ->
+     t.broken <- true;
+     raise exn);
+  if debug
+  then
+    eprintf "stag_jit: unloading the code of run site %d\n%!" key.Entry_key.site
+;;
+
+let unload_unheld t =
+  let unheld =
+    Hashtbl.to_alist t.entries
+    |> List.filter ~f:(fun (_, (loaded : Loaded.t)) ->
+      not (Owner.is_held loaded.owner))
+  in
+  List.sort unheld ~compare:(fun (_, (a : Loaded.t)) (_, b) ->
+    Int.compare b.last_used a.last_used)
+  |> (fun l -> List.drop l max_unheld)
+  |> List.iter ~f:(fun (key, loaded) -> unload t key loaded)
+;;
+
+let use t (loaded : Loaded.t) =
+  t.clock <- t.clock + 1;
+  loaded.last_used <- t.clock;
+  loaded.entry, loaded.owner
+;;
 
 let compile_unprotected t ~site ~ast_bytes ~captures =
   let open Or_error.Let_syntax in
@@ -123,8 +211,9 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
   in
   let key = { Entry_key.site; ast_bytes; capture_type_ids } in
   match Hashtbl.find t.entries key with
-  | Some entry -> Ok entry
+  | Some loaded -> Ok (use t loaded)
   | None ->
+    unload_unheld t;
     let%bind capture_tys =
       List.map capture_type_ids ~f:(fun type_id ->
         match Jit.capture_ty t.jit type_id with
@@ -133,11 +222,14 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       |> Or_error.all
     in
     let embedded =
-      List.mapi capture_tys ~f:(fun i ty ->
+      List.mapi capture_tys ~f:(fun i (ty, modes) ->
         ( Runtime_eval.add_embedded t.rt ~name:(sprintf "stag_capture__%d" i) ~ty
-        , ty ))
+        , ty
+        , modes ))
     in
-    let capture_idents = Array.of_list_map embedded ~f:fst in
+    let capture_idents =
+      Array.of_list_map embedded ~f:(fun (ident, _, _) -> ident)
+    in
     let%bind typed =
       let%bind expr =
         Ast_decode.decode
@@ -158,27 +250,52 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~ty
         ~level:0
     in
+    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
     let%bind unit_ =
       Runtime_eval.Lower.compile_expr
         (Runtime_eval.lower t.rt)
-        ~bindings:embedded
+        ~run_owner
+        ~bindings:(List.map embedded ~f:(fun (ident, ty, _) -> ident, ty))
         ~level:1
         typed
     in
     let%bind m =
-      match Or_error.try_with_join (fun () -> Jit.add t.jit unit_) with
+      match
+        Or_error.try_with_join (fun () -> Jit.add t.jit unit_ ~run_owner)
+      with
       | Ok m -> Ok m
       | Error _ as error ->
         t.broken <- true;
         error
     in
-    if debug then eprintf "stag_jit: compiling the code of run site %d\n%!" site;
+    if debug
+    then
+      eprintf
+        "stag_jit: compiling the code of run site %d (%d items emitted) (%d \
+         loaded)\n\
+         %!"
+        site
+        (Map.length m.run_object.program.functions
+         + Map.length m.run_object.program.globals
+         + Map.length m.run_object.program.statics)
+        (Hashtbl.length t.entries + 1);
     (match load m with
-     | Ok entry ->
+     | Ok run_object ->
        if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;
-       Hashtbl.set t.entries ~key ~data:entry;
+       let loaded =
+         { Loaded.m
+         ; run_owner
+         ; run_object
+         ; entry = dlsym run_object (Llvm.Linking.entry_symbol m)
+         ; owner =
+             Owner.create
+               ~cell:(dlsym run_object (Llvm.Linking.owner_cell_symbol m))
+         ; last_used = 0
+         }
+       in
+       Hashtbl.set t.entries ~key ~data:loaded;
        refresh_statics t;
-       Ok entry
+       Ok (use t loaded)
      | Error _ as error ->
        t.broken <- true;
        error)

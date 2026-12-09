@@ -173,9 +173,15 @@ module Region_summary = struct
     , Hash_set.to_list non_tail_callees )
   ;;
 
-  let compute (fns : Compiled.Fn.t list) =
-    let uses_caller_region = Compiled.Fn_id.Table.create () in
-    let needs_region = Compiled.Fn_id.Table.create () in
+  let create () =
+    { uses_caller_region = Compiled.Fn_id.Table.create ()
+    ; needs_region = Compiled.Fn_id.Table.create ()
+    }
+  ;;
+
+  (* Adds [fns], whose callees are in [t] or [fns]: what is in [t] calls nothing
+     of [fns], so its summaries stay as they are. *)
+  let extend { uses_caller_region; needs_region } (fns : Compiled.Fn.t list) =
     let scanned =
       List.map fns ~f:(fun fn ->
         let has_env_ptrs = Layout.ptr_words fn.env_layout > 0 in
@@ -204,8 +210,18 @@ module Region_summary = struct
           then (
             Hashtbl.set needs_region ~key:id ~data:true;
             changed := true))
-    done;
-    { uses_caller_region; needs_region }
+    done
+  ;;
+
+  let compute fns =
+    let t = create () in
+    extend t fns;
+    t
+  ;;
+
+  let remove t id =
+    Hashtbl.remove t.uses_caller_region id;
+    Hashtbl.remove t.needs_region id
   ;;
 end
 
@@ -758,33 +774,21 @@ let lower_intrinsic_saturated
        Builder.store b ~ptr:caps_slot ~offset:0 ~value:caps (Ptr Gc);
        let site = Queue.length ctx.prog.run_sites in
        Queue.enqueue ctx.prog.run_sites result_ty;
-       let fn_ptr =
-         Builder.emit_val
-           b
-           (Ptr Raw)
-           (Runtime_call
-              { fn = Jit_run
-              ; args =
-                  [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
-                  ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
-                  ; Builder.const_int b site
-                  ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
-                  ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
-                  ]
-              })
-       in
+       (* The runtime calls the compiled entry itself, so no C function pointer
+          flows into Stag code (whose indirect calls are [tailcc]). *)
        Builder.emit_void
          b
-         (Indirect_call
-            { fn_ptr
+         (Runtime_call
+            { fn = Jit_run
             ; args =
-                [ dst_s
+                [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
+                ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
+                ; Builder.const_int b site
+                ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
+                ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
+                ; dst_s
                 ; dst_p
-                ; Builder.as_raw
-                    b
-                    (Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc))
                 ]
-            ; ret_ty = None
             });
        Ok ())
   | Erase ->
@@ -1241,6 +1245,35 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   }
 ;;
 
+(* The owner of the run object whose cell is [cell] ([Lower.Jit]). *)
+let load_owner b cell =
+  let addr = Builder.emit_val b (Ptr Raw) (Global_scalar_addr cell) in
+  Builder.load b ~ptr:addr ~offset:0 (Ptr Gc)
+;;
+
+(* Holds the owner of the run object for as long as the frame runs: first thing,
+   before anything can allocate. *)
+let hold_owner b cell =
+  let slot = Builder.alloc_shadow_slots b 1 in
+  Builder.emit_void b (Shadow_store { slot; value = load_owner b cell })
+;;
+
+let owner_words (info : Fn_info.t) =
+  if Option.is_some info.owner_cell then 1 else 0
+;;
+
+(* Stores the owner of [info]'s run object, if any, in the word after the
+   payload of a callable block of [size_words] words without it. *)
+let store_owner b (info : Fn_info.t) ~blk_raw ~size_words =
+  Option.iter info.owner_cell ~f:(fun cell ->
+    Builder.store
+      b
+      ~ptr:blk_raw
+      ~offset:(size_words * 8)
+      ~value:(load_owner b cell)
+      (Ptr Gc))
+;;
+
 let alloc_checked_for_ds_ptrs
   (b : Builder.t)
   ~(placement : Compiled.Placement.t)
@@ -1692,13 +1725,14 @@ let materialize_self_closure (ctx : Fn_ctx.t) ~placement ~dst_p =
       Builder.const_i64
         b
         (header_scanned_i64
-           ~size_words:(1 + env_sw + env_pw)
+           ~size_words:(1 + env_sw + env_pw + owner_words info)
            ~scalar_words:(1 + env_sw))
     in
     let ptr_ranges = if env_pw > 0 then [ Fn_ctx.env_p ctx, env_pw ] else [] in
     let blk = alloc_checked_for_ds_ptrs b ~placement ~hdr ~ptr_ranges in
     Builder.store b ~ptr:dst_p ~offset:0 ~value:blk (Ptr Gc);
     let blk_raw = Builder.as_raw b blk in
+    store_owner b info ~blk_raw ~size_words:(1 + env_sw + env_pw);
     let fn_ptr = Builder.emit_val b (Ptr Raw) (Fn_addr info.apply_ids.(0)) in
     Builder.store b ~ptr:blk_raw ~offset:0 ~value:fn_ptr (Ptr Raw);
     let dst_s = Builder.ptr_add_const b Raw blk_raw 8 in
@@ -1877,12 +1911,13 @@ let lower_expr
              Builder.const_i64
                b
                (header_scanned_i64
-                  ~size_words:(1 + env_sw + env_pw)
+                  ~size_words:(1 + env_sw + env_pw + owner_words info)
                   ~scalar_words:(1 + env_sw))
            in
            let blk = Fn_ctx.alloc_with_header ctx ~placement hdr in
            Builder.store b ~ptr:dst_p ~offset:0 ~value:blk (Ptr Gc);
            let blk_raw = Builder.as_raw b blk in
+           store_owner b info ~blk_raw ~size_words:(1 + env_sw + env_pw);
            let fn_ptr =
              Builder.emit_val b (Ptr Raw) (Fn_addr info.apply_ids.(0))
            in
@@ -2925,18 +2960,37 @@ let lower_expr
                      (Typed.Ident.to_string cap.ident))
               in
               match cap.kind with
-              | Value { src = Local slot; is_cell = false; ty = _; capture_ty }
-                -> value (Compiled.Expr.Local slot) capture_ty slot.layout
+              | Value
+                  { src = Local slot
+                  ; is_cell = false
+                  ; ty = _
+                  ; capture_ty
+                  ; capture_modes
+                  } ->
+                value
+                  (Compiled.Expr.Local slot)
+                  (capture_ty, capture_modes)
+                  slot.layout
               | Value
                   { src = Outer_capture place
                   ; is_cell = false
                   ; ty = _
                   ; capture_ty
-                  } -> value (Capture place) capture_ty place.layout
+                  ; capture_modes
+                  } ->
+                value (Capture place) (capture_ty, capture_modes) place.layout
               | Value
-                  { src = Self_closure; is_cell = false; ty = _; capture_ty } ->
-                value Self_closure capture_ty Eval_slot.ptr_layout
-              | Fn { fn_id; ty = _; capture_ty } ->
+                  { src = Self_closure
+                  ; is_cell = false
+                  ; ty = _
+                  ; capture_ty
+                  ; capture_modes
+                  } ->
+                value
+                  Self_closure
+                  (capture_ty, capture_modes)
+                  Eval_slot.ptr_layout
+              | Fn { fn_id; ty = _; capture_ty; capture_modes } ->
                 value
                   (Make_closure
                      { fn = fn_id
@@ -2944,16 +2998,17 @@ let lower_expr
                      ; env_layout = Eval_slot.unit_layout
                      ; captures = [||]
                      })
-                  capture_ty
+                  (capture_ty, capture_modes)
                   Eval_slot.ptr_layout
               | Value { is_cell = true; _ } ->
                 unsupported "the mutable variable"
               | Generic_fn _ | Generic_value _ ->
                 unsupported "the polymorphic local"
-              | Persistent_value { global; capture_ty; persistent_ident = _ } ->
+              | Persistent_value
+                  { global; capture_ty; capture_modes; persistent_ident = _ } ->
                 value
                   (Global { id = global; loc = body.loc })
-                  capture_ty
+                  (capture_ty, capture_modes)
                   (Eval_lower.global ctx.prog.eval_lower global).layout
               | Persistent _ ->
                 unsupported "the compile-time function or polymorphic value")
@@ -3229,6 +3284,7 @@ let lower_user_fn
     }
   in
   Builder.switch_to b entry_bb;
+  Option.iter info.owner_cell ~f:(hold_owner b);
   Option.iter env_params ~f:(fun (in_es, in_ep) ->
     Builder.copy_layout
       b
@@ -3323,6 +3379,7 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
            { callee = Direct info.direct_id; args = arg_vals @ ret_vals });
       Prog_ctx.define_fn prog (Builder.finalize b ~entry))
     else (
+      Option.iter info.owner_cell ~f:(hold_owner b);
       let env_sh = Builder.alloc_shadow_slots b 1 in
       Builder.emit_void b (Shadow_store { slot = env_sh; value = env_param });
       let arg_loc = materialize_arg_to_loc b param_layouts.(k) arg_param in
@@ -3385,7 +3442,7 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
           Builder.const_i64
             b
             (header_scanned_i64
-               ~size_words:(1 + next_sw + next_pw)
+               ~size_words:(1 + next_sw + next_pw + owner_words info)
                ~scalar_words:(1 + next_sw))
         in
         let is_region =
@@ -3416,6 +3473,7 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
             alloc_checked_for_ds_ptrs b ~placement:Heap ~hdr ~ptr_ranges)
         in
         let blk_raw = Builder.as_raw b blk in
+        store_owner b info ~blk_raw ~size_words:(1 + next_sw + next_pw);
         let next_fn_ptr =
           Builder.emit_val b (Ptr Raw) (Fn_addr info.apply_ids.(k + 1))
         in
@@ -4334,8 +4392,13 @@ let lower_reachable
       else [||]
     in
     let has_env = not (is_layout_empty fn.env_layout) in
+    let owner_cell =
+      match prog.jit_owner_cell, Eval_lower.fn_owner prog.eval_lower fn.id with
+      | Some cell, Some _ -> Some cell
+      | None, _ | Some _, None -> None
+    in
     let static_closure =
-      if (not emit_closure) || has_env
+      if (not emit_closure) || has_env || Option.is_some owner_cell
       then None
       else
         Some
@@ -4362,6 +4425,7 @@ let lower_reachable
         ; has_env
         ; needs_region
         ; uses_caller_region
+        ; owner_cell
         });
   (* Reserve Core IR Globals and global init functions. *)
   let const_global_cache = Compiled.Global_id.Table.create () in
@@ -4555,7 +4619,8 @@ module Lowered = struct
     ; static_lift : Static_lift.t
     ; persistent_lift : Persistent_lift.t
     ; visited : Compiled.Fn_id.Hash_set.t * Compiled.Global_id.Hash_set.t
-    ; mutable compiled_fns : Compiled.Fn.t list
+    ; region_summary : Region_summary.t
+    (** Of every compiled function lowered and not freed. *)
     }
 end
 
@@ -4695,7 +4760,8 @@ let lower_program
       in
       ( program
       , Option.value_map prog.expect_points ~default:[] ~f:Queue.to_list
-      , { Lowered.prog; static_lift; persistent_lift; visited; compiled_fns } ))
+      , { Lowered.prog; static_lift; persistent_lift; visited; region_summary }
+      ))
 ;;
 
 let of_lower
@@ -4733,14 +4799,25 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
 ;;
 
 module Jit = struct
+  module Object = struct
+    type t =
+      { fns : Fn_id.Set.t
+      ; statics : Static_id.Set.t
+      ; globals : Global_id.Set.t
+      ; first_exn : int
+      ; exn_names : string array
+      ; program : Program.t [@sexp.opaque]
+      }
+    [@@deriving sexp_of]
+  end
+
   module Module = struct
     type t =
-      { program : Program.t
-      ; first_fn : int
-      ; first_static : int
-      ; first_global : int
-      ; first_exn : int
+      { id : int
+      ; program_object : Object.t option
+      ; run_object : Object.t
       ; entry : Fn_id.t
+      ; owner_cell : Global_id.t
       ; seal_delta : string
       }
   end
@@ -4749,6 +4826,7 @@ module Jit = struct
     { eval_lower : Eval_lower.t
     ; program : Program.t
     ; lowered : Lowered.t
+    ; mutable next_module : int
     }
 
   let create
@@ -4771,7 +4849,7 @@ module Jit = struct
         ~keep:true
         ()
     in
-    { eval_lower; program; lowered }
+    { eval_lower; program; lowered; next_module = 0 }
   ;;
 
   let program t = t.program
@@ -4804,100 +4882,328 @@ module Jit = struct
     if id >= 0 && id < Queue.length tys then Some (Queue.get tys id) else None
   ;;
 
-  let add t (unit_ : Compiled.Expr_unit.t) =
+  let ids_from first ~until ~of_int =
+    List.init (until - first) ~f:(fun i -> of_int (first + i))
+  ;;
+
+  (* The run object's own: the functions and globals [run_owner]'s lowering
+     made, the entry and the owner cell. *)
+  let run_items
+    (prog : Prog_ctx.t)
+    ~eval_lower
+    ~run_owner
+    ~(compiled_fns : Compiled.Fn.t list)
+    ~(compiled_globals : Compiled.Global.t list)
+    ~entry
+    ~owner_cell
+    =
+    let owned = function
+      | Some owner -> Run_owner.equal owner run_owner
+      | None -> false
+    in
+    let fns =
+      List.concat_map compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
+        if owned (Eval_lower.fn_owner eval_lower fn.id)
+        then (
+          let info = Hashtbl.find_exn prog.eval_fn_map fn.id in
+          info.direct_id :: Array.to_list info.apply_ids)
+        else [])
+    in
+    let global_fns, globals =
+      List.filter compiled_globals ~f:(fun (g : Compiled.Global.t) ->
+        owned (Eval_lower.global_owner eval_lower g.id))
+      |> List.map ~f:(fun (g : Compiled.Global.t) ->
+        match Hashtbl.find_exn prog.eval_global_map g.id with
+        | Static_fn _ -> [], []
+        | Const_scalar { data_g; layout = _ } -> [], [ data_g ]
+        | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
+          init_fn :: Option.to_list force_fn, [ data_g; state_g ])
+      |> List.unzip
+    in
+    ( Fn_id.Set.of_list ((entry :: fns) @ List.concat global_fns)
+    , Global_id.Set.of_list (owner_cell :: List.concat globals) )
+  ;;
+
+  let names_in (obj : Object.t) : Name.t -> bool = function
+    | Fn fid -> Set.mem obj.fns fid
+    | Static sid -> Set.mem obj.statics sid
+    | Global gid -> Set.mem obj.globals gid
+    | Extern _ -> false
+  ;;
+
+  (* What an object defining [fns], [statics] and [globals] emits: those and
+     everything they name, which it declares. Naming something [prog] doesn't
+     have (freed, say) is an error, as is naming anything of [not_naming]. *)
+  let object_program
+    (prog : Prog_ctx.t)
+    ~(fns : Fn_id.Set.t)
+    ~(statics : Static_id.Set.t)
+    ~(globals : Global_id.Set.t)
+    ~(not_naming : Object.t option)
+    =
+    let functions = ref Fn_id.Map.empty in
+    let statics_ = ref Static_id.Map.empty in
+    let globals_ = ref Global_id.Map.empty in
+    let missing = ref [] in
+    let forbidden = ref [] in
+    let find map key ~(name : Name.t) ~f =
+      match Map.find map key with
+      | Some item -> f item
+      | None -> missing := name :: !missing
+    in
+    let add (name : Name.t) =
+      match name with
+      | Fn fid ->
+        find prog.fns fid ~name ~f:(fun fn ->
+          functions := Map.set !functions ~key:fid ~data:fn)
+      | Static sid ->
+        find prog.statics sid ~name ~f:(fun s ->
+          statics_ := Map.set !statics_ ~key:sid ~data:s)
+      | Global gid ->
+        find prog.globals gid ~name ~f:(fun g ->
+          globals_ := Map.set !globals_ ~key:gid ~data:g)
+      | Extern _ -> ()
+    in
+    let named (name : Name.t) =
+      (match not_naming with
+       | Some obj when names_in obj name -> forbidden := name :: !forbidden
+       | Some _ | None -> ());
+      add name
+    in
+    Set.iter fns ~f:(fun fid ->
+      find prog.fns fid ~name:(Fn fid) ~f:(fun fn ->
+        functions := Map.set !functions ~key:fid ~data:fn;
+        Func.iter_names fn ~f:named));
+    Set.iter statics ~f:(fun sid ->
+      find prog.statics sid ~name:(Static sid) ~f:(fun s ->
+        statics_ := Map.set !statics_ ~key:sid ~data:s;
+        Static_data.iter_names s ~f:named));
+    Set.iter globals ~f:(fun gid ->
+      find prog.globals gid ~name:(Global gid) ~f:(fun g ->
+        globals_ := Map.set !globals_ ~key:gid ~data:g;
+        Global.iter_names g ~f:named));
+    match !missing, !forbidden with
+    | [], [] ->
+      Ok
+        { Program.statics = !statics_
+        ; globals = !globals_
+        ; exn_names = [||]
+        ; externs = Queue.to_array prog.externs
+        ; functions = !functions
+        ; init_fns = []
+        ; entry_fn = None
+        }
+    | missing, forbidden ->
+      Or_error.error_s
+        [%message
+          "Core_ir.Lower.Jit: an object names what it can't"
+            (missing : Name.t list)
+            ~of_the_run_object:(forbidden : Name.t list)]
+  ;;
+
+  let add t (unit_ : Compiled.Expr_unit.t) ~run_owner =
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
       t.lowered
     in
     let first_fn = prog.next_fn_id in
     let first_static = prog.next_static_id in
-    let first_global = Queue.length prog.globals in
+    let first_global = prog.next_global_id in
     let first_exn = Queue.length prog.exn_names in
     let prev_vps = Queue.length prog.vp_paths in
     let prev_tys = Queue.length prog.sealed_tys in
-    let%bind compiled_fns, compiled_globals, closure_used =
-      collect_reachable_new
-        ~visited
-        ~runtime_codegen:(Option.is_some prog.runtime_codegen)
-        t.eval_lower
-        ~persistent_lift
-        ~root_globals:[]
-        ~extra_units:[ "jit", unit_ ]
-    in
-    t.lowered.compiled_fns <- t.lowered.compiled_fns @ compiled_fns;
-    let region_summary = Region_summary.compute t.lowered.compiled_fns in
-    let%bind () =
-      lower_reachable
+    let owner_cell =
+      Prog_ctx.add_global
         prog
-        ~static_lift
-        ~persistent_lift
-        ~region_summary
-        ~freestanding:false
-        ~closure_used
-        compiled_fns
-        compiled_globals
+        ~name:"jit_owner_cell"
+        ~scalar_bytes:8
+        ~scalar_align:8
+        ~ptr_words:0
+        ~mutable_:true
     in
-    let dst = ref None in
-    let%map entry =
-      lower_extra_unit
-        prog
-        ~static_lift
-        ~region_summary
-        ~name:"jit_entry"
-        ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
-        ~prologue:(fun ctx params ->
-          dst := Some params;
-          match params with
-          | [ _; _; caps ] ->
-            (* [caps] is of [stag_code_erase_run]: [count][type ids], then
-               boxes, each [scalar words][pointer words]. *)
-            let n = Array.length unit_.bindings in
-            Array.iteri unit_.bindings ~f:(fun i (_, slot) ->
-              let box =
-                Builder.as_raw
+    prog.jit_owner_cell <- Some owner_cell;
+    Exn.protect
+      ~finally:(fun () -> prog.jit_owner_cell <- None)
+      ~f:(fun () ->
+        let%bind compiled_fns, compiled_globals, closure_used =
+          collect_reachable_new
+            ~visited
+            ~runtime_codegen:(Option.is_some prog.runtime_codegen)
+            t.eval_lower
+            ~persistent_lift
+            ~root_globals:[]
+            ~extra_units:[ "jit", unit_ ]
+        in
+        let region_summary = t.lowered.region_summary in
+        Region_summary.extend region_summary compiled_fns;
+        let%bind () =
+          lower_reachable
+            prog
+            ~static_lift
+            ~persistent_lift
+            ~region_summary
+            ~freestanding:false
+            ~closure_used
+            compiled_fns
+            compiled_globals
+        in
+        let dst = ref None in
+        let%bind entry =
+          lower_extra_unit
+            prog
+            ~static_lift
+            ~region_summary
+            ~name:"jit_entry"
+            ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
+            ~prologue:(fun ctx params ->
+              hold_owner ctx.b owner_cell;
+              dst := Some params;
+              match params with
+              | [ _; _; caps ] ->
+                (* [caps] is of [stag_code_erase_run]: [count][type ids], then
+                   boxes, each [scalar words][pointer words]. *)
+                let n = Array.length unit_.bindings in
+                Array.iteri unit_.bindings ~f:(fun i (_, slot) ->
+                  let box =
+                    Builder.as_raw
+                      ctx.b
+                      (Builder.load
+                         ctx.b
+                         ~ptr:caps
+                         ~offset:((1 + n + i) * 8)
+                         (Ptr Gc))
+                  in
+                  let src_p =
+                    Builder.ptr_add_const
+                      ctx.b
+                      Raw
+                      box
+                      (round_up_word (Layout.scalar_bytes slot.layout))
+                  in
+                  Builder.copy_layout
+                    ctx.b
+                    slot.layout
+                    ~src_s:box
+                    ~src_p
+                    ~dst_s:(Fn_ctx.slot_s ctx slot)
+                    ~dst_p:(Fn_ctx.slot_p ctx slot))
+              | _ -> assert false)
+            ~epilogue:(fun ctx ~dst_s:src_s ~dst_p:src_p ->
+              match !dst with
+              | Some [ dst_s; dst_p; _ ] ->
+                Builder.copy_layout
                   ctx.b
-                  (Builder.load
-                     ctx.b
-                     ~ptr:caps
-                     ~offset:((1 + n + i) * 8)
-                     (Ptr Gc))
-              in
-              let src_p =
-                Builder.ptr_add_const
-                  ctx.b
-                  Raw
-                  box
-                  (round_up_word (Layout.scalar_bytes slot.layout))
-              in
-              Builder.copy_layout
-                ctx.b
-                slot.layout
-                ~src_s:box
-                ~src_p
-                ~dst_s:(Fn_ctx.slot_s ctx slot)
-                ~dst_p:(Fn_ctx.slot_p ctx slot))
-          | _ -> assert false)
-        ~epilogue:(fun ctx ~dst_s:src_s ~dst_p:src_p ->
-          match !dst with
-          | Some [ dst_s; dst_p; _ ] ->
-            Builder.copy_layout
-              ctx.b
-              unit_.result_layout
-              ~src_s
-              ~src_p
-              ~dst_s
-              ~dst_p
-          | _ -> assert false)
-        unit_
+                  unit_.result_layout
+                  ~src_s
+                  ~src_p
+                  ~dst_s
+                  ~dst_p
+              | _ -> assert false)
+            unit_
+        in
+        let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
+        Prog_ctx.finish_lowering prog;
+        let run_fns, run_globals =
+          run_items
+            prog
+            ~eval_lower:t.eval_lower
+            ~run_owner
+            ~compiled_fns
+            ~compiled_globals
+            ~entry
+            ~owner_cell
+        in
+        let%bind run_program =
+          object_program
+            prog
+            ~fns:run_fns
+            ~statics:Static_id.Set.empty
+            ~globals:run_globals
+            ~not_naming:None
+        in
+        let run_object : Object.t =
+          { fns = run_fns
+          ; statics = Static_id.Set.empty
+          ; globals = run_globals
+          ; first_exn = Queue.length prog.exn_names
+          ; exn_names = [||]
+          ; program = run_program
+          }
+        in
+        let fns =
+          ids_from first_fn ~until:prog.next_fn_id ~of_int:Fn_id.of_int
+          |> List.filter ~f:(fun fid -> not (Set.mem run_fns fid))
+          |> Fn_id.Set.of_list
+        in
+        let statics =
+          ids_from
+            first_static
+            ~until:prog.next_static_id
+            ~of_int:Static_id.of_int
+          |> Static_id.Set.of_list
+        in
+        let globals =
+          ids_from
+            first_global
+            ~until:prog.next_global_id
+            ~of_int:Global_id.of_int
+          |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
+          |> Global_id.Set.of_list
+        in
+        let%map program =
+          object_program
+            prog
+            ~fns
+            ~statics
+            ~globals
+            ~not_naming:(Some run_object)
+        in
+        let program_object : Object.t =
+          { fns
+          ; statics
+          ; globals
+          ; first_exn
+          ; exn_names =
+              Array.init
+                (Queue.length prog.exn_names - first_exn)
+                ~f:(fun i -> Queue.get prog.exn_names (first_exn + i))
+          ; program
+          }
+        in
+        let id = t.next_module in
+        t.next_module <- id + 1;
+        { Module.id
+        ; program_object =
+            Option.some_if
+              (not
+                 (Set.is_empty program_object.fns
+                  && Set.is_empty program_object.statics
+                  && Set.is_empty program_object.globals
+                  && Array.is_empty program_object.exn_names))
+              program_object
+        ; run_object
+        ; entry
+        ; owner_cell
+        ; seal_delta
+        })
+  ;;
+
+  let free t (m : Module.t) (freed : Eval_lower.Freed.t) =
+    let { Lowered.prog
+        ; visited = visited_fns, visited_globals
+        ; region_summary
+        ; _
+        }
+      =
+      t.lowered
     in
-    let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
-    { Module.program =
-        Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
-    ; first_fn
-    ; first_static
-    ; first_global
-    ; first_exn
-    ; entry
-    ; seal_delta
-    }
+    List.iter freed.fns ~f:(fun (fn : Compiled.Fn.t) ->
+      Hashtbl.remove prog.eval_fn_map fn.id;
+      Region_summary.remove region_summary fn.id;
+      Hash_set.remove visited_fns fn.id);
+    List.iter freed.globals ~f:(fun gid ->
+      Hashtbl.remove prog.eval_global_map gid;
+      Hash_set.remove visited_globals gid);
+    Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
+    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog)
   ;;
 end

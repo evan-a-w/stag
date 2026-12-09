@@ -61,6 +61,10 @@ let stag_register_global_roots (ptrs : C.ptr) (count : C.size_t) : unit =
   Gc.register_global_roots ptrs count
 [@@export "stag_register_global_roots"]
 
+let stag_unregister_global_roots (ptrs : C.ptr) : unit =
+  Gc.unregister_global_roots ptrs
+[@@export "stag_unregister_global_roots"]
+
 let stag_empty_block (_ : unit) : C.ptr = Header.empty_block ()
 [@@export "stag_empty_block"]
 

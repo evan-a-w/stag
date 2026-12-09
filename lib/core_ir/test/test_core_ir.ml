@@ -47,7 +47,7 @@ let lower_and_verify_exn source =
 ;;
 
 let find_fn_exn (prog : Core_ir.Program.t) name =
-  Array.find_exn prog.functions ~f:(fun (f : Core_ir.Fn.t) ->
+  List.find_exn (Map.data prog.functions) ~f:(fun (f : Core_ir.Fn.t) ->
     String.equal f.name name)
 ;;
 
@@ -485,11 +485,9 @@ let run (_ : unit) =
   Int.add r1 (apply add10 5)
 |}
   in
-  let fn_names =
-    Array.to_list prog.functions |> List.map ~f:(fun f -> f.name)
-  in
+  let fn_names = Map.data prog.functions |> List.map ~f:(fun f -> f.name) in
   let static_closures =
-    Array.count prog.statics ~f:(fun s ->
+    Map.count prog.statics ~f:(fun s ->
       match s.kind with
       | Scanned _ -> true
       | Bytes _ | C_string _ | Zero_buf _ -> false)
@@ -1321,7 +1319,7 @@ let mutate (_ : unit) =
   print_s
     [%message
       (has_global_access : bool)
-        ~globals:(Array.length prog.globals : int)
+        ~globals:(Map.length prog.globals : int)
         ~init_fns:(List.length prog.init_fns : int)];
   [%expect {| ((has_global_access true) (globals 1) (init_fns 0)) |}]
 ;;
@@ -1378,7 +1376,7 @@ let call_c (_ : unit) =
       , Option.map e.ret_ty ~f:Core_ir.Ty.to_string ))
   in
   let extern_call_fns =
-    Array.to_list prog.functions
+    Map.data prog.functions
     |> List.filter_map ~f:(fun fn ->
       if has_op fn ~f:(function
            | Extern_c_call _ -> true
@@ -1543,7 +1541,7 @@ let caller_nontail (_ : unit) = Int.add (g 10) 1
   let caller_tail_calls_g =
     has_term caller_fn ~f:(function
       | Tail_call { callee = Direct fid; _ } ->
-        String.equal prog.functions.(Core_ir.Fn_id.to_int fid).name "g"
+        String.equal (Map.find_exn prog.functions fid).name "g"
       | _ -> false)
   in
   print_s
@@ -1854,19 +1852,19 @@ let use_ext (n : int) =
   Or_error.ok_exn (Core_ir.Verify.check_program prog);
   let extern_count = Array.length prog.externs in
   let ext_apply_fns =
-    Array.to_list prog.functions
+    Map.data prog.functions
     |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
       String.is_prefix fn.name ~prefix:"extern_my_ext_apply_")
     |> List.length
   in
   let run_apply_fns =
-    Array.to_list prog.functions
+    Map.data prog.functions
     |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
       String.is_prefix fn.name ~prefix:"intrinsic_Stag.Code.run_apply_")
     |> List.length
   in
   let pop_apply_fns =
-    Array.to_list prog.functions
+    Map.data prog.functions
     |> List.filter ~f:(fun (fn : Core_ir.Fn.t) ->
       String.is_prefix fn.name ~prefix:"intrinsic_Array.pop_apply_")
     |> List.length

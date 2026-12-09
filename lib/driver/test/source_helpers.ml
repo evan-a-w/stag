@@ -200,7 +200,7 @@ let print_typed ?(idents = false) t =
            | Some toplevel when Set.mem toplevels ident ->
              not (is_prelude t toplevel)
            | Some _ | None -> ident.stamp >= first_local)
-         |> Map.map ~f:(fun { Typed.Ident_info.ty; level } ->
+         |> Map.map ~f:(fun { Typed.Ident_info.ty; level; mode = _ } ->
            Type.to_string_hum ty, level)
          : (string * int) Typed.Ident.Map.t)])
 ;;

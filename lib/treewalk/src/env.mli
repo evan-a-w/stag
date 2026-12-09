@@ -12,7 +12,12 @@ module Slot : sig
   type 'value t = { mutable value : 'value or_null }
 end
 
-val create : unit -> _ t
+(** Of the binders of [scope]. *)
+val create : scope:Scope.t -> _ t
+
+(** Where the binders [t] binds have their info: inherited by the envs made from
+    [t]. *)
+val scope : _ t -> Scope.t
 
 (** An env whose own bindings are seen only by it, falling back to [t]'s. [t]
     gets no new bindings afterwards, as they would be seen through the new env

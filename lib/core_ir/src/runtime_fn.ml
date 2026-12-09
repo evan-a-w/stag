@@ -185,7 +185,7 @@ let param_tys : t -> Ty.t list = function
   | Code_erase ->
     [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw; Ptr Gc; I64; I64 ]
   | Code_erase_run -> [ Ptr Gc; Ptr Raw; Ptr Raw ]
-  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc ]
+  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc; Ptr Raw; Ptr Raw ]
   | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
 ;;
 
@@ -223,7 +223,8 @@ let ret_ty : t -> Ty.t option = function
   | Quote_build_captured
   | Code_erase_run
   | Quote_deserialize -> Some (Ptr Gc)
-  | String_data | Jit_run -> Some (Ptr Raw)
+  | String_data -> Some (Ptr Raw)
+  | Jit_run
   | Print_string
   | Print_endline
   | Print_int

@@ -92,6 +92,9 @@ module Partial_table : sig
 
   val find : t -> int -> Partial_desc.t
   val find_entry : t -> int -> Entry.t
+
+  (** Forgets the descriptors of a function of [arity] parameters. *)
+  val remove_fn : t -> fn_id:Compiled.Fn_id.t -> arity:int -> unit
 end
 
 (** Descriptor for a fast exception block in [Heap]. Word 0 holds [id], followed
@@ -157,6 +160,7 @@ module Persistent_entry : sig
     | Value of
         { snap : Value_snapshot.t
         ; capture_ty : Mono_type.Mono_ty.t
+        ; capture_modes : Captures.Modes.t
         }
     | Poly_fn of
         { ident : Typed.Ident.t
@@ -165,6 +169,7 @@ module Persistent_entry : sig
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -172,6 +177,7 @@ module Persistent_entry : sig
     | Poly_value of
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
+        ; mode : Mode.Const.t
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -190,6 +196,10 @@ module Code : sig
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int (** Of [expr]: one above where the quote was built. *)
     ; viewpoint : Module_path.t
+    ; infos : Typed.Ident_info.t Typed.Ident.Map.t
+    (** Of the binders of [expr] the program has no info of: those building it
+        renamed, and those of the run copies it was built in, which are dropped
+        once their run ends. *)
     }
   [@@deriving sexp_of]
 

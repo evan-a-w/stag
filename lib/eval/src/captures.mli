@@ -6,13 +6,34 @@ open! Import
     instantiated anew where the code uses it. A function or code value computed
     before the quote is opaque: what it holds was laid out when it was made. *)
 
+module Modes : sig
+  (** The modes code embedding a value checks it at: the mode it is bound at,
+      and a point, on every axis, of the mode variables of its type that the
+      instance making the code fixed, by id ([Mode_instance.fixed]). *)
+  type t =
+    { binding : Mode.Const.t
+    ; fixed : Mode.Const.t Int.Map.t
+    }
+  [@@deriving sexp_of]
+
+  (** Of a value computed at compile time: the least mode, its type as it is. *)
+  val compile_time : t
+
+  (** [ty] with [t]'s points. *)
+  val apply : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty
+end
+
 module Entry : sig
   (** A persistent local the code embeds, as the engine holds it. *)
   type t =
-    | Plain of Type.ty (** A value, at its type. *)
+    | Plain of
+        { ty : Type.ty
+        ; modes : Modes.t
+        }
     | Polymorphic of
         { ty : Type.ty
         (** Its scheme, at the quote's instance: generic in its own variables. *)
+        ; modes : Modes.t (** Fixing none the instance leaves open. *)
         ; reaches : (Typed.Ident.t * t) list
         (** The locals its definition refers to (see [free_locals]). *)
         }
@@ -35,6 +56,7 @@ module Capture : sig
   type t =
     { ident : Typed.Ident.t
     ; ty : Type.ty
+    ; modes : Modes.t
     ; kind : Kind.t
     }
   [@@deriving sexp_of]
@@ -46,14 +68,17 @@ type t [@@deriving sexp_of]
 val of_entries : (Typed.Ident.t * Entry.t) list -> t
 
 (** Code binding plain values only. *)
-val of_bound : (Typed.Ident.t * Type.ty) list -> t
+val of_bound : (Typed.Ident.t * Type.ty * Modes.t) list -> t
 
 val to_list : t -> Capture.t list
 
 (** What the code is checked with: its [Bound] captures at their types, and its
-    [Polymorphic] ones at their schemes (generic where they are polymorphic), in
-    order. *)
-val bindings : t -> (Typed.Ident.t * Type.ty) list
+    [Polymorphic] ones at their schemes (generic where they are polymorphic),
+    each at its modes ([Modes.apply]), in order. *)
+val bindings
+  :  t
+  -> id:(unit -> Type.Id.t)
+  -> (Typed.Ident.t * Type.ty * Mode.Const.t) list
 
 (** The capture, of those at a type that still has unknown (weak) type
     variables, whose name is first: such code was made at another type than it

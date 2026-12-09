@@ -13,6 +13,9 @@ val create : var_id:int -> Axis.Any.t -> rank:int -> t
     still raise its lower bound. *)
 val snapshot : t -> var_id:int -> t
 
+(** Whether [snapshot] can copy [t]. *)
+val can_snapshot : t -> bool
+
 val lower : t -> int
 val upper : t -> int
 val is_generic : t -> bool

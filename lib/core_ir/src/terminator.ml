@@ -58,3 +58,10 @@ let iter_targets t ~f =
     f default default_args
   | Return _ | Tail_call _ | Raise _ | Unreachable -> ()
 ;;
+
+let iter_names t ~(f : Name.t -> unit) =
+  match t with
+  | Tail_call { callee = Direct fid; args = _ } -> f (Fn fid)
+  | Tail_call { callee = Indirect _; args = _ }
+  | Jump _ | Branch _ | Switch _ | Return _ | Raise _ | Unreachable -> ()
+;;

@@ -116,6 +116,27 @@ module Attribute = struct
   type t = { within : 'a. Canonical_name.t -> (unit -> 'a) -> 'a }
 end
 
+(* The links cached while a scope runs, forgotten when it ends: they may refer
+   to what the scope makes. *)
+module Forgetting = struct
+  type t =
+    { mutable scopes : (unit -> unit) Stack.t list (** Innermost first. *) }
+
+  let create () = { scopes = [] }
+
+  let set t table ~key ~data =
+    (match t.scopes with
+     | [] -> ()
+     | restores :: _ ->
+       let old = Hashtbl.find table key in
+       Stack.push restores (fun () ->
+         match old with
+         | Some old -> Hashtbl.set table ~key ~data:old
+         | None -> Hashtbl.remove table key));
+    Hashtbl.set table ~key ~data
+  ;;
+end
+
 module Link_layout = struct
   type t =
     { target : Type.ty
@@ -134,14 +155,14 @@ module Link_layout = struct
   ;;
 
   (* With undo, as the structure between [target] and [frontier] may be. *)
-  let set table (var : (Type.ty, Nothing.t) Type.Var.t) t =
+  let set table ~forgetting (var : (Type.ty, Nothing.t) Type.Var.t) t =
     let old = Hashtbl.find table var.id in
     Mode.Private.Undo.change
       ~undo:(fun () ->
         match old with
         | Some old -> Hashtbl.set table ~key:var.id ~data:old
         | None -> Hashtbl.remove table var.id)
-      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+      (fun () -> Forgetting.set forgetting table ~key:var.id ~data:t)
   ;;
 
   let find
@@ -170,14 +191,14 @@ module Link_no_cell = struct
     ; no_cell : bool
     }
 
-  let set table (var : (Type.ty, Nothing.t) Type.Var.t) t =
+  let set table ~forgetting (var : (Type.ty, Nothing.t) Type.Var.t) t =
     let old = Hashtbl.find table var.id in
     Mode.Private.Undo.change
       ~undo:(fun () ->
         match old with
         | Some old -> Hashtbl.set table ~key:var.id ~data:old
         | None -> Hashtbl.remove table var.id)
-      (fun () -> Hashtbl.set table ~key:var.id ~data:t)
+      (fun () -> Forgetting.set forgetting table ~key:var.id ~data:t)
   ;;
 
   let find
@@ -229,6 +250,7 @@ type t =
   (** Of [Link]s of type variables, by id. *)
   ; link_no_cell_strict : Link_no_cell.t Int.Table.t
   ; link_no_cell_optimistic : Link_no_cell.t Int.Table.t
+  ; forgetting : Forgetting.t
   ; mutable viewpoint : Module_scope.t option
   (** Where types are seen from, if not where they are resolved: a sealed
       module's abstract types are opaque outside it. *)
@@ -273,6 +295,7 @@ let create_tables
   ; link_layouts = Int.Table.create ()
   ; link_no_cell_strict = Int.Table.create ()
   ; link_no_cell_optimistic = Int.Table.create ()
+  ; forgetting = Forgetting.create ()
   ; viewpoint = None
   ; viewpoints = Module_path.Table.create ()
   ; viewed_kinds = Viewed_key.Table.create ()
@@ -2703,6 +2726,7 @@ let pointer_free' ~viewpoint ?generated t ~check root =
       then
         Link_layout.set
           t.link_layouts
+          ~forgetting:t.forgetting
           var
           { target
           ; frontier
@@ -3817,6 +3841,7 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
             then
               Link_no_cell.set
                 cache
+                ~forgetting:t.forgetting
                 var
                 { target
                 ; frontier
@@ -4068,4 +4093,12 @@ let freeze t (slice : Slice.t) =
   List.iter slice.exceptions ~f:(fun (name, _) ->
     t.attribute.within name (fun () ->
       ignore (check_exception t name : _ Result.t)))
+;;
+
+let forgetting_new_variables t ~f =
+  let restores = Stack.create () in
+  t.forgetting.scopes <- restores :: t.forgetting.scopes;
+  Exn.protect ~f ~finally:(fun () ->
+    t.forgetting.scopes <- List.tl_exn t.forgetting.scopes;
+    Stack.until_empty restores (fun restore -> restore ()))
 ;;

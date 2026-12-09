@@ -1368,7 +1368,12 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
           Runtime_eval.Lower.add_persistent
             lower
             ~ident:fresh
-            ~entry:(Value { snap; capture_ty = snap.ty });
+            ~entry:
+              (Value
+                 { snap
+                 ; capture_ty = snap.ty
+                 ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                 });
           v)
       in
       let rec rewrite_expr (e : Typed.Expr.t) : Typed.Expr.t =
@@ -1421,7 +1426,7 @@ let run_persisted_differential
         (* Sanity-check: every persisted [p_*] binding must have been lowered
            via [Persistent_lift] ([init_persistent_p_*]), never
            [init_global_p_*]. *)
-        Array.iter prog.functions ~f:(fun fn ->
+        Map.iter prog.functions ~f:(fun fn ->
           if String.is_prefix fn.name ~prefix:"init_global_p_"
           then
             raise_s
@@ -2184,10 +2189,10 @@ let _ =
   let prog = lower_source_exn source in
   let init_fn_names =
     List.map prog.init_fns ~f:(fun fid ->
-      prog.functions.(Core_ir.Fn_id.to_int fid).name)
+      (Map.find_exn prog.functions fid).name)
   in
   let init_state_globals =
-    Array.to_list prog.globals
+    Map.data prog.globals
     |> List.filter_map ~f:(fun (g : Core_ir.Global.t) ->
       if String.is_suffix g.name ~suffix:"__init_state"
       then Some g.name
@@ -3057,10 +3062,13 @@ let%expect_test "b" = print_string p_b.*
       |> Or_error.ok_exn
     in
     let _, expr = List.hd_exn added in
-    let unit_ = Runtime_eval.Lower.compile_expr lower expr |> Or_error.ok_exn in
+    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
+    let unit_ =
+      Runtime_eval.Lower.compile_expr lower ~run_owner expr |> Or_error.ok_exn
+    in
     print_s
       [%sexp
-        (Core_ir.Lower.Jit.add jit unit_ |> Or_error.map ~f:ignore
+        (Core_ir.Lower.Jit.add jit unit_ ~run_owner |> Or_error.map ~f:ignore
          : unit Or_error.t)]);
   [%expect
     {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
@@ -3565,13 +3573,13 @@ let _ =
     in
     let base = lower_source_exn source in
     let find_fn prefix =
-      Array.find_exn base.functions ~f:(fun (fn : Core_ir.Fn.t) ->
+      List.find_exn (Map.data base.functions) ~f:(fun (fn : Core_ir.Fn.t) ->
         String.is_prefix fn.name ~prefix)
     in
     let init_bad = find_fn "init_global_bad_" in
     let call_gc = find_fn "call_gc" in
     let second_fn = find_fn second_action in
-    let new_entry_id = Core_ir.Fn_id.of_int (Array.length base.functions) in
+    let new_entry_id = Core_ir.Fn_id.of_int (Map.length base.functions) in
     let b =
       Core_ir.Builder.create ~id:new_entry_id ~name:"test_failed_main" ~ret:None
     in
@@ -3615,7 +3623,7 @@ let _ =
     let main_fn = Core_ir.Builder.finalize b ~entry:entry_bb in
     let prog : Core_ir.Program.t =
       { base with
-        functions = Array.append base.functions [| main_fn |]
+        functions = Map.add_exn base.functions ~key:main_fn.id ~data:main_fn
       ; entry_fn = Some new_entry_id
       }
     in
