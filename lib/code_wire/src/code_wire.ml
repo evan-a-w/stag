@@ -517,25 +517,13 @@ module Writer = struct
       | Of_quote _ -> 1
       | None_ -> 0
     in
-    let captured =
-      Typed.Ident.Set.of_list
-        (List.map captures ~f:(fun capture -> capture.ident))
-    in
-    let var_ref ~depth ~views (vr : Typed.Var_ref.t) =
+    let var_ref ~views (vr : Typed.Var_ref.t) =
       let tag t = Out.u8 w (Tags.Var_ref.to_int t) in
       match vr with
       | Bound (Local i) ->
         tag Bound_local;
         ident i
-      | Persistent (Local i) when depth = root_depth && not (Set.mem captured i)
-        ->
-        Or_error.error_s
-          [%message
-            "Code_wire.Writer: the code embeds a value it has no capture for"
-              (i : Typed.Ident.t)]
       | Persistent (Local i) ->
-        (* Of the code's own level, a capture; else bound by the code, at an
-           earlier level of it. *)
         tag Persistent_local;
         ident i
       | Bound (Toplevel i) | Persistent (Toplevel i) | By_symbol i ->
@@ -684,7 +672,7 @@ module Writer = struct
         Ok ()
       | Var (vr, views) ->
         tag Var;
-        var_ref ~depth ~views vr
+        var_ref ~views vr
       | App (fn, arg) ->
         tag App;
         let%bind () = expr ~depth fn in
@@ -722,7 +710,7 @@ module Writer = struct
         expr ~depth in_
       | Assign (vr, views, value) ->
         tag Assign;
-        let%bind () = var_ref ~depth ~views vr in
+        let%bind () = var_ref ~views vr in
         expr ~depth value
       | Fun { args; annots; body } ->
         tag Fun;

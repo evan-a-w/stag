@@ -544,18 +544,3 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
      (ty ((instance 0) (entry 2))))
     |}]
 ;;
-
-let%expect_test "code embedding a value it lists no capture for isn't written" =
-  List.iter (quotes {|
-let f (x : int) = .< x >.
-|}) ~f:(fun quote ->
-    match write_and_read quote with
-    | Error error -> print_s [%message "error" (error : Error.t)]
-    | Ok _ -> print_endline "written");
-  [%expect
-    {|
-    (error
-     (error
-      ("Code_wire.Writer: the code embeds a value it has no capture for" (i x/1))))
-    |}]
-;;
