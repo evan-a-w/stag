@@ -281,6 +281,9 @@ type t =
        -> Typed.Expr.t Or_error.t)
         option
   ; pending_exn : Rt.Global.t
+  ; tail_owner : Rt.Global.t
+  (** Holds a tail call's next run from the pop of the caller's frame until the
+      next function's frame does. *)
   ; expr_unit_cache : Expr_cache_entry.t list Expr_cache_key.Table.t
   ; owners : Owners.t
   ; tail_scratch : Tail_scratch.t
@@ -294,6 +297,7 @@ let type_id = Type_equal.Id.create ~name:"Runtime_eval" sexp_of_opaque
 let create_with_config ?gc_config ~stamps () =
   let state = Runtime_state.create ?gc_config () in
   let pending_exn = Runtime_state.alloc_global state Slot.ptr_layout in
+  let tail_owner = Runtime_state.alloc_global state Slot.ptr_layout in
   let lower = Lower.create () in
   Runtime_state.set_fn_owner state (Lower.fn_owner lower);
   { state
@@ -307,6 +311,7 @@ let create_with_config ?gc_config ~stamps () =
   ; persistent_roots = []
   ; check_code = None
   ; pending_exn
+  ; tail_owner
   ; expr_unit_cache = Expr_cache_key.Table.create ()
   ; owners = Owners.create ()
   ; tail_scratch = Tail_scratch.create ()
@@ -1038,13 +1043,15 @@ let use_persistent t owner ~ident ~entry =
       Run_owner.add_persistent owner ident)
 ;;
 
+let run_handle t (fn : Compiled.Fn.t) =
+  Run_owner.handle (Option.value_exn (Lower.fn_owner t.lower fn.id))
+;;
+
 (* A run's function holds its run while it runs, as a frame slot. *)
 let hold_owner t (fn : Compiled.Fn.t) ~frame_p =
   match fn.owner_slot with
   | None -> ()
-  | Some slot ->
-    let owner = Option.value_exn (Lower.fn_owner t.lower fn.id) in
-    Memory.store_addr (slot_p frame_p slot) (Run_owner.handle owner)
+  | Some slot -> Memory.store_addr (slot_p frame_p slot) (run_handle t fn)
 ;;
 
 let rec eval_expr
@@ -2553,6 +2560,7 @@ and call_fn
        | Some mark ->
          st.s_mark <- None;
          Scalar_stack.exit scalar_stack mark);
+      Memory.store_addr (Rt.Global.ptrs t.tail_owner) (Addr.null ());
       Budget.exit t.budget)
     ~f:(fun () ->
       Memory.store_addr st.raw_p env_owner;
@@ -2578,7 +2586,6 @@ and call_fn
           ; inner_regions = cur_inner_regions
           }
         in
-        hold_owner t fn ~frame_p;
         match eval_expr t frame fn.body ~tail:true ~dst_s ~dst_p with
         | Done -> ()
         | Tail_call ->
@@ -2593,65 +2600,72 @@ and call_fn
            | Error err -> raise (Eval_failed err));
           (* [next_fn]'s run, which the frame popped below may be all that
              holds, stays rooted until [next_fn]'s frame holds it. *)
-          let next_owner_root =
-            Option.map next_fn.owner_slot ~f:(fun _ ->
-              let owner =
-                Option.value_exn (Lower.fn_owner t.lower next_fn.id)
-              in
-              Runtime_state.register_root t.state [| Run_owner.handle owner |])
+          let tail_owner = Rt.Global.ptrs t.tail_owner in
+          (match next_fn.owner_slot with
+           | None -> ()
+           | Some _ ->
+             (* A call to itself reads its run from its own frame. *)
+             let handle =
+               match fn.owner_slot with
+               | Some slot when phys_equal next_fn fn ->
+                 Memory.load_addr (slot_p frame_p slot)
+               | Some _ | None -> run_handle t next_fn
+             in
+             Memory.store_addr tail_owner handle);
+          List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
+            if not r.exited
+            then (
+              r.exited <- true;
+              Rt.region_exit rt r.mark));
+          cur_inner_regions := [];
+          (match !cur_fn_region with
+           | None -> ()
+           | Some mark ->
+             cur_fn_region := None;
+             Rt.region_exit rt mark);
+          Rt.shadow_pop_frame rt;
+          st.shadow_pushed <- false;
+          (match st.s_mark with
+           | None -> ()
+           | Some mark ->
+             st.s_mark <- None;
+             Scalar_stack.exit scalar_stack mark);
+          st.fn <- next_fn;
+          cur_fn_region := None;
+          cur_fn_region_exited := false;
+          st.s_mark <- Some (Scalar_stack.enter scalar_stack);
+          let next_frame_s =
+            Scalar_stack.alloc scalar_stack next_fn.frame.scalar_bytes
           in
-          Exn.protect
-            ~finally:(fun () ->
-              Option.iter next_owner_root ~f:(fun root ->
-                Runtime_state.unregister_root t.state root))
-            ~f:(fun () ->
-              List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
-                if not r.exited
-                then (
-                  r.exited <- true;
-                  Rt.region_exit rt r.mark));
-              cur_inner_regions := [];
-              (match !cur_fn_region with
-               | None -> ()
-               | Some mark ->
-                 cur_fn_region := None;
-                 Rt.region_exit rt mark);
-              Rt.shadow_pop_frame rt;
-              st.shadow_pushed <- false;
-              (match st.s_mark with
-               | None -> ()
-               | Some mark ->
-                 st.s_mark <- None;
-                 Scalar_stack.exit scalar_stack mark);
-              st.fn <- next_fn;
-              cur_fn_region := None;
-              cur_fn_region_exited := false;
-              st.s_mark <- Some (Scalar_stack.enter scalar_stack);
-              let next_frame_s =
-                Scalar_stack.alloc scalar_stack next_fn.frame.scalar_bytes
-              in
-              st.frame_s <- next_frame_s;
-              let next_raw_p =
-                Rt.shadow_push rt ~slots:(1 + next_fn.frame.ptr_words)
-              in
-              st.raw_p <- next_raw_p;
-              st.shadow_pushed <- true;
-              hold_owner t next_fn ~frame_p:(Addr.add next_raw_p 8);
-              install_staged_params
-                scratch
-                next_fn
-                ~frame_s:next_frame_s
-                ~frame_p:(Addr.add next_raw_p 8);
-              install_tail_env_owner
-                t
-                scratch
-                next_fn
-                ~cur_fn_region
-                ~next_env_owner
-                ~dst_raw_p:next_raw_p;
-              scratch.has_staged_env <- false);
+          st.frame_s <- next_frame_s;
+          let next_raw_p =
+            Rt.shadow_push rt ~slots:(1 + next_fn.frame.ptr_words)
+          in
+          st.raw_p <- next_raw_p;
+          st.shadow_pushed <- true;
+          (match next_fn.owner_slot with
+           | None -> ()
+           | Some slot ->
+             Memory.store_addr
+               (slot_p (Addr.add next_raw_p 8) slot)
+               (Memory.load_addr tail_owner);
+             Memory.store_addr tail_owner (Addr.null ()));
+          install_staged_params
+            scratch
+            next_fn
+            ~frame_s:next_frame_s
+            ~frame_p:(Addr.add next_raw_p 8);
+          install_tail_env_owner
+            t
+            scratch
+            next_fn
+            ~cur_fn_region
+            ~next_env_owner
+            ~dst_raw_p:next_raw_p;
+          scratch.has_staged_env <- false;
           loop ()
       in
+      hold_owner t st.fn ~frame_p:(Addr.add st.raw_p 8);
       loop ())
 
 and eval_in_fresh_frame
