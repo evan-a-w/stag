@@ -554,12 +554,22 @@ let emit_quote_template
   in
   let stamps = Typed.Ident.Table.create () in
   let stamp ident =
-    Hashtbl.find_or_add stamps ident ~default:(fun () ->
-      Hashtbl.length stamps + 1)
+    let stamp =
+      Hashtbl.find_or_add stamps ident ~default:(fun () ->
+        Hashtbl.length stamps + 1)
+    in
+    if stamp < Stag_runtime.Rt.initial_quote_stamp
+    then Ok stamp
+    else
+      Or_error.error_s
+        [%message
+          "Static_lift.emit_quote_template: more binders than templates number"
+            (ident : Typed.Ident.t)]
   in
   let emit_ident (ident : Typed.Ident.t) =
-    let%map info = Typed.Ident.info ident in
-    Bin_writer.write_u64 w (Int64.of_int (stamp ident));
+    let%bind info = Typed.Ident.info ident in
+    let%map stamp = stamp ident in
+    Bin_writer.write_u64 w (Int64.of_int stamp);
     Bin_writer.write_string w (Typed.Ident.to_string ident);
     Bin_writer.write_i32 w info.level
   in

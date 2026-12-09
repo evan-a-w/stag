@@ -1,6 +1,7 @@
 #ifndef STAG_RT_INTERNAL_H
 #define STAG_RT_INTERNAL_H
 
+#include "stag_quote.h"
 #include "stag_rt.h"
 
 #include <stddef.h>
@@ -17,7 +18,6 @@
 #define STAG_NUM_CLASSES      36U
 
 #define STAG_GC_ERR_BUF_SIZE     ((size_t)512U)
-#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 
 /* Fatal internal runtime error (aborts process). */

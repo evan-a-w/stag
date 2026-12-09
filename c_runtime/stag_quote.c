@@ -14,7 +14,6 @@
 #include <string.h>
 
 #ifdef STAG_QUOTE_STANDALONE
-#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 
 typedef struct stag_capture_chunk {

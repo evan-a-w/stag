@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "stag_quote.h"
 #include "stag_rt.h"
 
 typedef struct stag_freed_handle {
@@ -162,6 +163,11 @@ intnat stag_rt_ocaml_empty_bytes(value v_unit) {
 CAMLprim value stag_rt_ocaml_empty_bytes_bc(value v_unit) {
   CAMLparam1(v_unit);
   CAMLreturn(caml_copy_nativeint(stag_rt_ocaml_empty_bytes(v_unit)));
+}
+
+CAMLprim value stag_rt_ocaml_initial_quote_stamp(value v_unit) {
+  (void)v_unit;
+  return Val_long(STAG_INITIAL_QUOTE_STAMP);
 }
 
 /* =========================================================================

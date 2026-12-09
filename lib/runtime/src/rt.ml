@@ -97,6 +97,11 @@ external empty_bytes_raw
   = "stag_rt_ocaml_empty_bytes_bc" "stag_rt_ocaml_empty_bytes"
 [@@noalloc]
 
+external initial_quote_stamp : unit -> int = "stag_rt_ocaml_initial_quote_stamp"
+[@@noalloc]
+
+let initial_quote_stamp = initial_quote_stamp ()
+
 external set_gc_config_raw
   :  raw
   -> int
