@@ -795,10 +795,7 @@ let%expect_test "printing" =
   let mult_ident = find_top d "mult" in
   let mult_val = Runtime_eval.find rt ~ident:mult_ident |> Or_error.ok_exn in
   let x_ident = Typed.Ident.fresh (Stamp_counter.create ()) "x" in
-  Runtime_eval.add_ident_info
-    rt
-    ~ident:x_ident
-    ~info:{ ty = Type.int; level = 0; mode = None };
+  Typed.Ident.set_info x_ident { ty = Type.int; level = 0; mode = None };
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
   in

@@ -5,10 +5,9 @@ open Source_helpers
    local functions within them. *)
 let print source =
   Option.iter (typecheck source) ~f:(fun t ->
-    let interpreter = Treewalk.of_interpreter (Driver.interpreter (driver t)) in
     let print_captures ~ident ~args ~body =
       let captures =
-        Treewalk.captures interpreter ~ident ~args ~body
+        Treewalk.captures ~ident ~args ~body
         |> Hash_set.to_list
         |> List.sort ~compare:Typed.Ident.compare
       in
@@ -271,7 +270,7 @@ let%expect_test "a shared stamp counter" =
     | Error error ->
       raise_s
         [%sexp ((error : Typecheck.Failed.t).errors : Typecheck_error.t list)]
-    | Ok { program; _ } -> Map.keys program.ident_info
+    | Ok { program; _ } -> Map.keys (program_infos ~bodies:[] program.sccs)
   in
   print_s [%sexp (idents (parse_exn "let f x = x") : Typed.Ident.t list)];
   print_s [%sexp (idents (parse_exn "let g y = y") : Typed.Ident.t list)];
@@ -625,8 +624,6 @@ let c = make_code { `a = 1 }
   let eval_on_fresh_treewalk ~first_id =
     let stamps = Stamp_counter.create ~first:first_id () in
     let tw = Treewalk.create ~stamps () in
-    Map.iteri checked.program.ident_info ~f:(fun ~key:ident ~data:info ->
-      Treewalk.add_ident_info tw ~ident ~info);
     List.iter checked.program.sccs ~f:(fun scc ->
       Treewalk.add_scc tw scc ~allocations:[]);
     Treewalk.eval_toplevel tw ~ident:c_tl.ident |> ok_exn;

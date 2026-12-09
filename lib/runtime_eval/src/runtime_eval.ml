@@ -273,12 +273,7 @@ type t =
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
   ; mutable check_code :
-      (Run_code.t
-       -> add_ident_info:
-            (ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
-       -> ty:Type.ty option
-       -> level:int
-       -> Typed.Expr.t Or_error.t)
+      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
         option
   ; pending_exn : Rt.Global.t
   ; tail_owner : Rt.Global.t
@@ -348,8 +343,6 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = Lower.set_viewpoint_seal t.lower seal
 let set_fresh_type_id t f = Lower.set_fresh_type_id t.lower f
-let add_ident_info t ~ident ~info = Lower.add_ident_info t.lower ~ident ~info
-let find_ident_info t ident = Lower.find_ident_info t.lower ident
 
 let add_type_decl t ~name ~decl =
   Lower.add_type_decl t.lower ~name ~decl;
@@ -374,11 +367,9 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
   Hashtbl.clear t.expr_unit_cache
 ;;
 
-let global_info t ~ident =
-  if Hash_set.mem t.known_toplevels ident
-     || Option.is_some (Lower.persistent_entry t.lower ident)
-  then Lower.ident_info t.lower ident
-  else None
+let is_global t ident =
+  Hash_set.mem t.known_toplevels ident
+  || Option.is_some (Lower.persistent_entry t.lower ident)
 ;;
 
 let[@inline] slot_s frame_s (slot : Slot.t) =
@@ -1853,9 +1844,7 @@ let rec eval_expr
         (match matched_body with
          | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
          | None -> raise (Stag_raised raised_loc)))
-  | Quote
-      { body; held_infos; viewpoint; splices; captures; placement = _; level }
-    ->
+  | Quote { body; viewpoint; splices; captures; placement = _; level } ->
     let run_quote ~self_closure : Step_result.t =
       let eval_splice idx ~dst_p:splice_dst_p =
         let splice_expr, _splice_slot, _sealed_ty = splices.(idx) in
@@ -1879,8 +1868,6 @@ let rec eval_expr
           ~runtime_types:(Lower.runtime_types t.lower)
           ~stamps:t.stamps
           ~budget:t.budget
-          ~find_ident_info:(find_ident_info t)
-          ~held_infos
           ~find_persistent:(Lower.persistent_entry t.lower)
           ~frame_s:frame.frame_s
           ~frame_p:frame.frame_p
@@ -2722,16 +2709,10 @@ and eval_in_fresh_frame
    entries, as a splice's do. *)
 and run_code
   t
-  ({ expr; persistent; level; viewpoint; infos } : Runtime_objects.Code.t)
+  ({ expr; persistent; level; viewpoint } : Runtime_objects.Code.t)
   ~result_ty
   ~dst_s
   ~dst_p
-  =
-  Lower.holding_infos t.lower ~f:(fun ~hold:add ->
-    Map.iteri infos ~f:(fun ~key ~data -> add ~ident:key ~info:data);
-    run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add)
-
-and run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add
   =
   let%bind check_code =
     match t.check_code with
@@ -2768,11 +2749,7 @@ and run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add
       in
       let%map unit =
         Code_instantiate.with_run_copy
-          { stamps = t.stamps
-          ; budget = t.budget
-          ; find_ident_info = find_ident_info t
-          ; add_ident_info = add
-          }
+          { stamps = t.stamps; budget = t.budget }
           expr
           ~viewpoint
           ~level
@@ -2781,7 +2758,6 @@ and run_copy t ~expr ~persistent ~level ~viewpoint ~result_ty ~dst_s ~dst_p ~add
             let%bind expr =
               check_code
                 { Run_code.expr = Typed copy; captures = embedded_captures }
-                ~add_ident_info:add
                 ~ty:(Some result_ty)
                 ~level:run_level
             in
@@ -3019,10 +2995,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
                 ; persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
-                ; infos
                 } ->
-              Map.iteri infos ~f:(fun ~key ~data ->
-                Lower.add_ident_info t.lower ~ident:key ~info:data);
               let embedded_captures =
                 Runtime_objects.Persistent_entry.captures
                   ~fresh_id:(Lower.fresh_type_id t.lower)
@@ -3042,11 +3015,7 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
       in
       let%map expr =
         Code_instantiate.toplevel_splice
-          { stamps = t.stamps
-          ; budget = t.budget
-          ; find_ident_info = find_ident_info t
-          ; add_ident_info = (fun ~ident ~info -> add_ident_info t ~ident ~info)
-          }
+          { stamps = t.stamps; budget = t.budget }
           code_expr
           ~code_viewpoint
           ~splice_viewpoint:viewpoint
@@ -3164,16 +3133,12 @@ let find t ~ident =
 
 let check_run_code t code ~ty ~level =
   match t.check_code with
-  | Some check_code ->
-    check_code code ~add_ident_info:(add_ident_info t) ~ty:(Some ty) ~level
+  | Some check_code -> check_code code ~ty:(Some ty) ~level
   | None -> Or_error.error_s [%message "Stag.Code.run: no type checker"]
 ;;
 
 let stamps t = t.stamps
 
 let add_embedded t ~name ~ty =
-  let ident = Typed.Ident.fresh t.stamps name in
-  let info = { Typed.Ident_info.ty; level = 0; mode = None } in
-  Lower.add_ident_info t.lower ~ident ~info;
-  ident
+  Typed.Ident.fresh t.stamps name ~info:{ ty; level = 0; mode = None }
 ;;

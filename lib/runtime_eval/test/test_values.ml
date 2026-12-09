@@ -30,11 +30,6 @@ module Test_interpreter = struct
 
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
-  let add_ident_info t ~ident ~info =
-    Lower.add_ident_info t.lower ~ident ~info;
-    Treewalk.add_ident_info t.inner ~ident ~info
-  ;;
-
   let add_type_decl t ~name ~decl =
     Lower.add_type_decl t.lower ~name ~decl;
     Treewalk.add_type_decl t.inner ~name ~decl
@@ -53,7 +48,7 @@ module Test_interpreter = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let global_info t ~ident = Treewalk.global_info t.inner ~ident
+  let is_global t ident = Treewalk.is_global t.inner ident
 
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
@@ -116,8 +111,7 @@ let check_program source =
   in
   let top_ty name =
     let ident = find_top name in
-    let info = Treewalk.global_info state.inner ~ident |> Option.value_exn in
-    info.ty
+    (ok_exn (Typed.Ident.info ident)).ty
   in
   Lower.runtime_types state.lower, eval_top, top_ty, checked
 ;;
@@ -1238,7 +1232,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
         { expr = dummy_expr
         ; persistent =
             Typed.Ident.Map.singleton
-              (Typed.Ident.create ~name:"none_opt" ~stamp:1)
+              (Typed.Ident.create ~name:"none_opt" ~stamp:1 ())
               (Runtime_objects.Persistent_entry.Value
                  { snap = none_snap
                  ; capture_ty = none_snap.ty
@@ -1246,7 +1240,6 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
                  })
         ; level = 1
         ; viewpoint = Module_path.program []
-        ; infos = Typed.Ident.Map.empty
         }
     in
     let niche_root =
@@ -1399,10 +1392,10 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     in
     (* Build a Code handle referencing strings directly and via nested
        Poly_fn/Poly_value *)
-    let id1 = Typed.Ident.create ~name:"x" ~stamp:1 in
-    let id2 = Typed.Ident.create ~name:"f" ~stamp:2 in
-    let id3 = Typed.Ident.create ~name:"v" ~stamp:3 in
-    let id_cap = Typed.Ident.create ~name:"cap" ~stamp:4 in
+    let id1 = Typed.Ident.create ~name:"x" ~stamp:1 () in
+    let id2 = Typed.Ident.create ~name:"f" ~stamp:2 () in
+    let id3 = Typed.Ident.create ~name:"v" ~stamp:3 () in
+    let id_cap = Typed.Ident.create ~name:"cap" ~stamp:4 () in
     let s1 = mk_str_snap "direct-persistent" in
     let s2 = mk_str_snap "poly-fn-capture" in
     let s3 = mk_str_snap "poly-val-capture" in
@@ -1473,7 +1466,6 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         ; persistent
         ; level = 1
         ; viewpoint = Module_path.program []
-        ; infos = Typed.Ident.Map.empty
         }
     in
     let h_prim =
@@ -2588,7 +2580,6 @@ type node = { tag : int; next : option[ptr[node]] }
             ; persistent = Typed.Ident.Map.empty
             ; level = 1
             ; viewpoint = Module_path.program []
-            ; infos = Typed.Ident.Map.empty
             }
         in
         Memory.store_addr dst_p h)
@@ -2623,21 +2614,21 @@ type node = { tag : int; next : option[ptr[node]] }
         make_value state rt code_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
           let persistent =
             Typed.Ident.Map.of_alist_exn
-              [ ( Typed.Ident.create ~name:"n" ~stamp:1
+              [ ( Typed.Ident.create ~name:"n" ~stamp:1 ()
                 , Runtime_objects.Persistent_entry.Value
                     { snap = int_snap
                     ; capture_ty = int_snap.ty
                     ; capture_modes = Stag_eval.Captures.Modes.compile_time
                     } )
-              ; ( Typed.Ident.create ~name:"s" ~stamp:4
+              ; ( Typed.Ident.create ~name:"s" ~stamp:4 ()
                 , Runtime_objects.Persistent_entry.Value
                     { snap = str_snap
                     ; capture_ty = str_snap.ty
                     ; capture_modes = Stag_eval.Captures.Modes.compile_time
                     } )
-              ; ( Typed.Ident.create ~name:"f" ~stamp:2
+              ; ( Typed.Ident.create ~name:"f" ~stamp:2 ()
                 , Poly_fn
-                    { ident = Typed.Ident.create ~name:"f" ~stamp:2
+                    { ident = Typed.Ident.create ~name:"f" ~stamp:2 ()
                     ; params = []
                     ; body = dummy_expr
                     ; partials = []
@@ -2648,7 +2639,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
                     } )
-              ; ( Typed.Ident.create ~name:"p" ~stamp:3
+              ; ( Typed.Ident.create ~name:"p" ~stamp:3 ()
                 , Poly_value
                     { body = dummy_expr
                     ; scheme = Type.int
@@ -2667,7 +2658,6 @@ type node = { tag : int; next : option[ptr[node]] }
               ; persistent
               ; level = 1
               ; viewpoint = Module_path.program []
-              ; infos = Typed.Ident.Map.empty
               }
           in
           Memory.store_addr dst_p h)

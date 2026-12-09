@@ -2077,3 +2077,67 @@ let main =
     9 3 6 3
     |}]
 ;;
+
+let%expect_test "code built by run code keeps its binders, however deep" =
+  (* Each level's code refers to polymorphic locals of the runs that built it,
+     which refer to others (in Runtime_eval, [twice] referring to the capture
+     [pair] was once looked up in the global persistent table, gone once the
+     run that added it was freed); and a closure a run returns keeps code that
+     uses them. All run after the runs that made them ended and many others
+     were freed. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+let c3 =
+  .< let id x = x in
+     let pair y = (id y, id y) in
+     .< let twice z = pair z in
+        .< match twice (id "abc") with | (a, _) -> Int.add (String.length a) (match pair 4 with | (n, _) -> n) >. >. >.
+let mk = Stag.Code.run .< let id x = x in let k = 10 in fun (u : unit) -> .< Int.add (id k) (String.length (id "z")) >. >.
+let level2 = Stag.Code.run c3
+let level1 = Stag.Code.run level2
+let main =
+  let _ = churn 300 in
+  print_int (Stag.Code.run level1);
+  print_string " ";
+  print_int (Stag.Code.run (Stag.Code.run (Stag.Code.run c3)));
+  print_string " ";
+  let _ = churn 300 in
+  print_int (Stag.Code.run (mk ()));
+  print_string " ";
+  print_int (Stag.Code.run .< Int.add .~(mk ()) .~(Stag.Code.run level2) >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      val c3 : <<<int>{..'a}>{..'b}>{..'c}
+      val mk : unit -> <int>{}
+      val level2 : <<int>{}>{}
+      val level1 : <int>{}
+      val main : unit
+    end
+    --- output ---
+    7 7 11 18
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      val c3 : <<<int>{..'a}>{..'b}>{..'c}
+      val mk : unit -> <int>{}
+      val level2 : <<int>{}>{}
+      val level1 : <int>{}
+      val main : unit
+    end
+    --- output ---
+    7 7 11 18
+    |}]
+;;

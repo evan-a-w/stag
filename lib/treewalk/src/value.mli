@@ -96,7 +96,7 @@ and code =
       [Stag.Code.run] extends it with the type the code runs at. *)
   ; level : int (** Of [expr]: one above where the quote was built. *)
   ; viewpoint : Module_path.t
-  ; scope : Scope.t (** Has the info of [expr]'s binders. *)
+  ; scope : Scope.t (** Of [expr]'s binders. *)
   }
 
 (** A value code embeds, and what [Captures] makes of it. *)

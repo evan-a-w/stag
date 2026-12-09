@@ -47,7 +47,7 @@ let entry
   ~scheme
   ~(mode : Binding.t)
   =
-  Program_env.set_mode t.program ident (mode :> Mode.Var.t);
+  Program_env.set_mode ident (mode :> Mode.Var.t);
   { Env.Entry.scheme
   ; level = t.level
   ; quote_id = quote_id t

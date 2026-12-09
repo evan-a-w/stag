@@ -55,10 +55,6 @@ module Recording = struct
   let set_viewpoint_seal t = Treewalk.set_viewpoint_seal t.inner
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
-  let add_ident_info t ~ident ~info =
-    Treewalk.add_ident_info t.inner ~ident ~info
-  ;;
-
   let add_type_decl t ~name ~decl =
     Queue.enqueue t.events (Type_decl { name; decl });
     Treewalk.add_type_decl t.inner ~name ~decl
@@ -82,7 +78,7 @@ module Recording = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let global_info t ~ident = Treewalk.global_info t.inner ~ident
+  let is_global t ident = Treewalk.is_global t.inner ident
 
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect

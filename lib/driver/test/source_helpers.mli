@@ -105,6 +105,12 @@ val eval_and_print_values : ?limits:Limits.t -> t -> unit
     [~idents] the type and level of each binder, but the prelude's. *)
 val print_typed : ?idents:bool -> t -> unit
 
+(** The infos of the binders of [sccs] and of [bodies]. *)
+val program_infos
+  :  bodies:Typed.Expr.t list
+  -> Typed.Scc.t list
+  -> Typed.Ident_info.t Typed.Ident.Map.t
+
 (** {2 Shorthands}
 
     Each with a [_program] version taking toplevels, as [typecheck_program]. *)

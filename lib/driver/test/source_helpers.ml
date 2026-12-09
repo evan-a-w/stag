@@ -158,23 +158,35 @@ let eval_and_print_values ?(limits = limits) t =
   | Error error -> print_s [%sexp (error : Error.t)]
 ;;
 
-let toplevel_idents (program : Typed.Program.t) =
-  List.concat_map program.sccs ~f:(fun scc ->
-    List.map scc.members ~f:(fun member -> member.ident))
-  |> Typed.Ident.Set.of_list
+(* With those of the code of toplevel splices, which they evaluated. *)
+let rec locals (body : Typed.Expr.t) =
+  let splices = ref [] in
+  let rec go (expr : Typed.Expr.t) =
+    (match expr.desc with
+     | Toplevel_splice { code; _ } -> splices := code :: !splices
+     | _ -> ());
+    Typed.Expr.iter_children expr ~f:(fun _ child -> go child)
+  in
+  go body;
+  Hash_set.to_list (Typed.Expr.locals body) @ List.concat_map !splices ~f:locals
 ;;
 
-(* The prelude's locals get the stamps after the toplevels', as the prelude is
-   checked first. *)
-let prelude_locals =
-  lazy
-    (match Driver.check (force prelude_program) with
-     | Error error ->
-       raise_s
-         [%sexp ((error : Typecheck.Failed.t).errors : Typecheck_error.t list)]
-     | Ok driver ->
-       let program = (Driver.checked driver).program in
-       Map.length program.ident_info - Set.length (toplevel_idents program))
+let program_infos ~bodies (sccs : Typed.Scc.t list) =
+  let members = List.concat_map sccs ~f:(fun scc -> scc.members) in
+  let binders =
+    List.concat_map members ~f:(fun member ->
+      member.ident
+      ::
+      (match member.kind with
+       | Function args -> Nonempty_list.to_list args
+       | Value | Mut -> []))
+    @ List.concat_map
+        (List.map members ~f:(fun member -> member.body) @ bodies)
+        ~f:locals
+  in
+  List.filter_map binders ~f:(fun ident ->
+    Option.map (Typed.Ident.find_info ident) ~f:(fun info -> ident, info))
+  |> Typed.Ident.Map.of_alist_reduce ~f:(fun first _ -> first)
 ;;
 
 let print_typed ?(idents = false) t =
@@ -185,17 +197,18 @@ let print_typed ?(idents = false) t =
     then print_s [%sexp (scc : Typed.Scc.t)]);
   if idents
   then (
-    let toplevels = toplevel_idents program in
-    let first_local =
-      Set.length toplevels
-      + if List.is_empty t.prelude then 0 else force prelude_locals
+    let own =
+      List.filter program.sccs ~f:(fun (scc : Typed.Scc.t) ->
+        not
+          (List.for_all scc.members ~f:(fun member -> is_prelude t member.ident)))
     in
     print_s
       [%sexp
-        (Map.filter_keys program.ident_info ~f:(fun ident ->
-           if Set.mem toplevels ident
-           then not (is_prelude t ident)
-           else ident.stamp >= first_local)
+        (program_infos
+           ~bodies:
+             (List.map program.expect_tests ~f:(fun test -> test.body)
+              @ List.map program.benches ~f:(fun bench -> bench.body))
+           own
          |> Map.map ~f:(fun { Typed.Ident_info.ty; level; mode = _ } ->
            Type.to_string_hum ty, level)
          : (string * int) Typed.Ident.Map.t)])

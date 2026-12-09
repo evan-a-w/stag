@@ -5,8 +5,6 @@ module Ctx = struct
   type t =
     { stamps : Stamp_counter.t
     ; budget : Budget.t
-    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t
-    ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
     }
 end
 
@@ -28,13 +26,8 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
   [@nontail]
 ;;
 
-let fresh_like (ctx : Ctx.t) (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.refresh ctx.stamps ident in
-  ctx.add_ident_info ~ident:fresh ~info;
-  fresh
-;;
-
-let instantiate
+let instantiate_shifted
+  ~level_shift
   (ctx : Ctx.t)
   (code : Typed.Expr.t)
   ~code_viewpoint
@@ -46,8 +39,12 @@ let instantiate
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
     Hashtbl.find_or_add renames ident ~default:(fun () ->
-      match ctx.find_ident_info ident with
-      | Ok info -> fresh_like ctx ident ~info
+      match Typed.Ident.info ident with
+      | Ok (info : Typed.Ident_info.t) ->
+        Typed.Ident.refresh
+          ctx.stamps
+          ident
+          ~info:{ info with level = info.level - level_shift }
       | Error error -> raise (Missing_info error))
   in
   (* A persistent local the code does not bind is one embedded in it, bound
@@ -167,6 +164,8 @@ let instantiate
   | Missing_info error -> Error error
 ;;
 
+let instantiate = instantiate_shifted ~level_shift:0
+
 (* [code], spliced at [level] with [subs]. *)
 let splice_code
   (ctx : Ctx.t)
@@ -213,9 +212,9 @@ let splice_code
         | _ ->
           ( name
           , Second
-              ( fresh_like
-                  ctx
-                  (Typed.Ident.create ~name ~stamp:0)
+              ( Typed.Ident.fresh
+                  ctx.stamps
+                  name
                   ~info:{ Typed.Ident_info.ty = sub.ty; level; mode = None }
               , sub ) ))
     in
@@ -282,18 +281,9 @@ let with_run_copy (ctx : Ctx.t) code ~viewpoint ~level ~compile_time ~f =
   let run_level =
     if compile_time then Int.min (-1) (level - 1) else level - 1
   in
-  let delta = level - run_level in
-  let ctx =
-    { ctx with
-      add_ident_info =
-        (fun ~ident ~(info : Typed.Ident_info.t) ->
-          ctx.add_ident_info
-            ~ident
-            ~info:{ info with level = info.level - delta })
-    }
-  in
   let%bind copy =
-    instantiate
+    instantiate_shifted
+      ~level_shift:(level - run_level)
       ctx
       code
       ~code_viewpoint:viewpoint

@@ -40,7 +40,6 @@ module Checked_unit = struct
     ; made : Module_scope.Made.t
     (** The instances its check made in its modules, which [types] declares. *)
     ; type_decls : (Canonical_name.t * Signature.Type_decl.t) list
-    ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
     ; sccs : (Typed.Scc.t * Typed.Allocation.t list) list
     ; mutable_idents : Typed.Ident.t list
     ; uses : Imports.Uses.t (** With its errors. *)
@@ -220,7 +219,6 @@ let rec add (env : Program_env.t) (unit : Checked_unit.t) ~made ~added =
       ~toplevels:unit.toplevels
       ~types:unit.types
       ~type_decls:unit.type_decls
-      ~ident_info:unit.ident_info
       ~sccs:unit.sccs
       ~mutable_idents:unit.mutable_idents
       ~uses:unit.uses;
@@ -302,7 +300,6 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   ; types
   ; made = Module_scope.Made.owned made ~own:own_path
   ; type_decls
-  ; ident_info = Map.filter_keys env.ident_info ~f:own_ident
   ; sccs =
       Queue.to_list env.sccs
       |> List.filter ~f:(fun ((scc : Typed.Scc.t), _) ->

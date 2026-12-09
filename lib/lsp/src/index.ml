@@ -262,7 +262,7 @@ let local_binders t (program : Typed.Program.t) binders idents =
             ~loc:(Syntax.Binder.loc binder)
             (Syntax.Binder.to_string binder)
         in
-        Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
+        Option.iter (Typed.Ident.find_info ident) ~f:(fun info ->
           add_binder t name ~label:ident.name ~ty:info.ty ~ident:(Some ident)))
 ;;
 
@@ -916,7 +916,7 @@ let create
   List.iter program.benches ~f:(fun bench ->
     Option.iter bench.param ~f:(fun (ident, args) ->
       List.iter args ~f:(expr t ~syntax ~program);
-      Option.iter (Map.find program.ident_info ident) ~f:(fun info ->
+      Option.iter (Typed.Ident.find_info ident) ~f:(fun info ->
         Option.iter
           (Hashtbl.find bench_params (Span.of_loc bench.loc))
           ~f:(fun name ->

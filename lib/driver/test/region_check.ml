@@ -157,7 +157,6 @@ type t =
   ; toplevels : Typed.Toplevel.t Value_name.Table.t
   ; values : (string, Value.t) Hashtbl.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
-  ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
   ; assumed_global : Int.Hash_set.t
   ; mutable next_id : int
   ; mutable fuel : int
@@ -1090,7 +1089,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
         }
       | None -> unsupported "a generalized let owning no sites"
     in
-    let scheme () = (Map.find_exn t.ident_info ident).ty in
+    let scheme () = (ok_exn (Typed.Ident.info ident)).ty in
     (match args with
      | _ :: _ ->
        let obj =
@@ -1387,7 +1386,6 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
       ; sides = String.Table.create ()
       ; toplevels = Value_name.Table.create ()
       ; values = String.Table.create ()
-      ; ident_info = program.ident_info
       ; assumed_global = Int.Hash_set.create ()
       ; next_id = 0
       ; fuel = 1_000_000

@@ -4241,14 +4241,12 @@ let check_run_code
   (program : Program_env.t)
   module_
   ({ expr; captures } : Run_code.t)
-  ~add_ident_info
   ~ty
   ~level
   =
   Program_env.checking_run_code
     program
     ~id:(fun () -> Fresh.id t)
-    ~add_ident_info
     ~f:(fun () ->
       let ty =
         Option.value_or_thunk ty ~default:(fun () ->
@@ -7684,7 +7682,6 @@ let check_module t (program_env : Program_env.t) module_
     ; expect_tests
     ; benches
     ; declaration_splices = Queue.to_list program_env.declaration_splices
-    ; ident_info = program_env.ident_info
     ; allocations = Queue.to_list program_env.allocations
     }
   in

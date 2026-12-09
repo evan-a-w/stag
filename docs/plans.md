@@ -1147,7 +1147,7 @@ with it.
      atoms: those whose body, or anything it statically specialises (the
      locals and toplevels it refers to, transitively, and the captures of
      persistent polymorphic entries), has a quote or a `Stag.Code.run`
-     (`Observes_modes`, memoised per definition; both engines search the
+     (`Observes_modes`, memoised in each definition's binder; both engines search the
      same definitions: toplevels, then polymorphic locals, which are the
      generalized `let`s in scope and the polymorphic entries captured into
      code; a local generic function's instance no longer inherits its
@@ -1194,23 +1194,22 @@ with it.
      Runtime_eval does (it ran the original one level too high, so a
      `Stag.Code.run` inside run code was checked one level too high: masked
      while modes were off).
-   - What a run copy adds is owned by the copy. Treewalk: each tree's
-     binders have their infos, generic lets, closure captures and observes
-     memo in a `Scope.t` (the root's for the program, a child's per run
-     copy), held by the envs, closures and code values made from it, so a
-     run's tables die with what it made. Runtime_eval: the infos of a run
-     copy (and of the code it runs) are held only while it runs
-     (`Lower.holding_infos`); a quote lowered meanwhile takes those of its
-     body into its `Compiled.Expr.Quote` (`held_infos`), with those of the
-     definitions of its polymorphic captures (transitively), which it
-     specialises afresh when it runs, and the code values
-     it builds carry them (`Runtime_objects.Code.infos`). Holding them is still a
-     side table the lowering must reach every binder of: keeping each
-     binder's info at its binder in `Typed` would remove that class of
-     gap, but changes every binder form in `Typed`, the checker and both
-     engines, so it is left as a redesign. The engines' growth per run is
+   - What a run copy adds is owned by the copy. Each binder's info (and
+     its `Observes_modes` memo) is in its `Typed.Ident.t` (below, "Binder
+     infos in the typed tree"), so it lives exactly as long as the trees
+     and values that refer to it. Treewalk keeps each tree's generic lets
+     and closure captures in a `Scope.t` (the root's for the program, a
+     child's per run copy), held by the envs, closures and code values made
+     from it. Runtime_eval's quote captures of polymorphic locals close
+     over everything they refer to, including the persistent entries of
+     the code being run (found through `find_binding`, not only the
+     frame's env): before, a polymorphic local of run code referring to a
+     capture of that code relied on the global persistent table still
+     having it, which it no longer did once the run that added it was
+     freed ("Lower: unbound local ident"). The engines' growth per run is
      tested (`test_code_run.ml`, "running code adds nothing to the engines'
      tables per run").
+
    - Once the program is checked, a run check neither changes its mode graph
      nor is kept alive by it: each mode variable made before the check (a
      toplevel's, a prelude's), of a name's binding, its shape, or within its
@@ -1347,7 +1346,7 @@ with it.
      objects are unloaded, under both runtimes, and the number of loaded
      run objects staying bounded; dropping either the closure word or the
      frame slot makes it fail (a crash, or a wrong result).
-   - *Binder infos in the typed tree* (replacing the side tables above).
+   - *Binder infos in the typed tree* (done; replaced the side tables).
      A binder's info (its type, level and binding mode) is a field of its
      `Typed.Ident.t`: a private record whose mutable `info` is ignored by
      compare, hash and sexp, set by whoever makes the binder (the checker

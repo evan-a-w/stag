@@ -542,7 +542,7 @@ let emit_quote_template
       idx)
   in
   let emit_ident (ident : Typed.Ident.t) =
-    let%map info = Eval_lower.find_ident_info t.prog.eval_lower ident in
+    let%map info = Typed.Ident.info ident in
     Bin_writer.write_u64 w (Int64.of_int ident.stamp);
     Bin_writer.write_string w (Typed.Ident.to_string ident);
     Bin_writer.write_i32 w info.level

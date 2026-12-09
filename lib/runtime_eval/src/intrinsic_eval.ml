@@ -375,7 +375,7 @@ let eval
        raise_s
          [%message
            "Intrinsic_eval: expected code handle" (intrinsic : Intrinsic.t)]
-     | Some { expr; persistent = _; level = _; viewpoint; infos = _ } ->
+     | Some { expr; persistent = _; level = _; viewpoint } ->
        let sealed_ty, caller_vp =
          match intrinsic_info with
          | Some (Erase { inner_ty; caller_viewpoint }) ->

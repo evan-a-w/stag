@@ -7,9 +7,6 @@ module Ctx : sig
   type t =
     { stamps : Stamp_counter.t
     ; budget : Budget.t (** Charged a step per node copied. *)
-    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t
-    ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
-    (** Registers each fresh binder. *)
     }
 end
 
@@ -50,9 +47,8 @@ val toplevel_splice
 
 (** [f] of a copy of [code], built at [level] at [viewpoint], as [Stag.Code.run]
     checks and runs it: with fresh binders, one level below [level], and at
-    compile time below level 0, which is [f]'s [run_level]. The infos of the
-    copy's binders are added with the [Ctx.t]'s [add_ident_info], at
-    [run_level]: what owns them drops them once nothing refers to them. *)
+    compile time below level 0, which is [f]'s [run_level]. The copy's binders
+    carry their infos at [run_level]. *)
 val with_run_copy
   :  Ctx.t
   -> Typed.Expr.t

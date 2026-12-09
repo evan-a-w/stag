@@ -1343,15 +1343,18 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       in
       (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
          never reuses the already-specialized non-persistent toplevel global. *)
-      let next_stamp = ref 1_000_000 in
+      let stamps = Stag_common.Stamp_counter.create ~first:1_000_000 () in
       let persist_map =
         List.fold
           p_idents
           ~init:(Map.empty (module Typed.Ident))
           ~f:(fun acc ident ->
-            let stamp = !next_stamp in
-            incr next_stamp;
-            let fresh = { ident with stamp } in
+            let fresh =
+              Typed.Ident.refresh
+                stamps
+                ident
+                ~info:(ok_exn (Typed.Ident.info ident))
+            in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =

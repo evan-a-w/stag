@@ -62,11 +62,22 @@ module Hum = struct
   ;;
 end
 
+module Ident_info = struct
+  type t =
+    { ty : Hum.Ty.t
+    ; level : int
+    ; mode : Mode.Var.t option [@sexp.option]
+    }
+  [@@deriving sexp_of]
+end
+
 module Ident = struct
   type t =
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
+    ; mutable info : Ident_info.t option [@compare.ignore]
+    ; mutable observes_modes : bool option [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -102,25 +113,58 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ~name ~stamp = { name = Local name; stamp; wildcard = false }
-
-  let create_toplevel ~name ~stamp =
-    { name = Toplevel name; stamp; wildcard = false }
+  let create ?info ~name ~stamp () =
+    { name = Local name; stamp; wildcard = false; info; observes_modes = None }
   ;;
 
-  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
-
-  let fresh_toplevel stamps name =
-    create_toplevel ~name ~stamp:(Stamp_counter.next stamps)
+  let create_toplevel ?info ~name ~stamp () =
+    { name = Toplevel name
+    ; stamp
+    ; wildcard = false
+    ; info
+    ; observes_modes = None
+    }
   ;;
 
-  let refresh stamps t =
-    { name = t.name; stamp = Stamp_counter.next stamps; wildcard = false }
+  let fresh ?info stamps name =
+    create ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let fresh_toplevel ?info stamps name =
+    create_toplevel ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let refresh stamps t ~info =
+    { name = t.name
+    ; stamp = Stamp_counter.next stamps
+    ; wildcard = false
+    ; info = Some info
+    ; observes_modes = None
+    }
   ;;
 
   let fresh_wildcard stamps =
-    { name = Local "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+    { name = Local "_"
+    ; stamp = Stamp_counter.next stamps
+    ; wildcard = true
+    ; info = None
+    ; observes_modes = None
+    }
   ;;
+
+  let find_info t = t.info
+
+  let info t =
+    match t.info with
+    | Some info -> Ok info
+    | None ->
+      Or_error.error_s
+        [%message "Typed.Ident.info: a binder with no info" (t : t)]
+  ;;
+
+  let set_info t info = t.info <- Some info
+  let observes_modes t = t.observes_modes
+  let set_observes_modes t observes = t.observes_modes <- Some observes
 
   let canonical_exn t =
     match t.name with
@@ -867,15 +911,6 @@ module Scc = struct
   type t = { members : Toplevel.t list } [@@deriving sexp_of]
 end
 
-module Ident_info = struct
-  type t =
-    { ty : Hum.Ty.t
-    ; level : int
-    ; mode : Mode.Var.t option [@sexp.option]
-    }
-  [@@deriving sexp_of]
-end
-
 module Expect_test = struct
   type t =
     { name : string Located.t
@@ -916,7 +951,6 @@ module Program = struct
     ; expect_tests : Expect_test.t list
     ; benches : Bench.t list
     ; declaration_splices : Expr.t list
-    ; ident_info : Ident_info.t Ident.Map.t
     ; allocations : Allocation.t list
     }
   [@@deriving sexp_of]
@@ -927,7 +961,6 @@ module Program = struct
     ; expect_tests
     ; benches
     ; declaration_splices
-    ; ident_info = _
     ; allocations = _
     }
     =

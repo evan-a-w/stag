@@ -234,8 +234,6 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       let%bind expr =
         Ast_decode.decode
           ~stamps:(Runtime_eval.stamps t.rt)
-          ~add_ident_info:(fun ~ident ~info ->
-            Runtime_eval.add_ident_info t.rt ~ident ~info)
           ~refs:t.refs
           ~annots:t.annots
           ~type_vals:t.type_vals

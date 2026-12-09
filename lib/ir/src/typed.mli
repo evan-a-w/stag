@@ -9,13 +9,29 @@ open! Import
     outermost value converted), so variables are named consistently within it. A
     node is rendered as its constructor followed by [: type]. *)
 
+module Ident_info : sig
+  type t =
+    { ty : Type.ty
+    ; level : int
+    ; mode : Mode.Var.t option
+    (** What it is bound at, if bound by a local binder: as its type's mode
+        variables, generic where it is generalised. *)
+    }
+  [@@deriving sexp_of]
+end
+
 module Ident : sig
   (** A binder, local or toplevel. Stamps are unique among the idents made by
-      one [Stamp_counter.t]. *)
-  type t =
+      one [Stamp_counter.t]. A tree refers to a binder by the binder's own
+      ident, which carries the binder's info, so whatever holds a tree holds its
+      binders' infos. *)
+  type t = private
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool
+    ; mutable info : Ident_info.t option
+    ; mutable observes_modes : bool option
+    (** [Observes_modes]' memo of its definition. *)
     }
 
   (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
@@ -29,19 +45,40 @@ module Ident : sig
   include Hashable.S_plain with type t := t
 
   (** A local. *)
-  val create : name:string -> stamp:int -> t
+  val create : ?info:Ident_info.t -> name:string -> stamp:int -> unit -> t
 
-  val create_toplevel : name:Canonical_name.t -> stamp:int -> t
+  val create_toplevel
+    :  ?info:Ident_info.t
+    -> name:Canonical_name.t
+    -> stamp:int
+    -> unit
+    -> t
 
   (** A local. *)
-  val fresh : Stamp_counter.t -> string -> t
+  val fresh : ?info:Ident_info.t -> Stamp_counter.t -> string -> t
 
-  val fresh_toplevel : Stamp_counter.t -> Canonical_name.t -> t
+  val fresh_toplevel
+    :  ?info:Ident_info.t
+    -> Stamp_counter.t
+    -> Canonical_name.t
+    -> t
 
-  (** Of [t]'s name. *)
-  val refresh : Stamp_counter.t -> t -> t
+  (** Of [t]'s name, with [info]. *)
+  val refresh : Stamp_counter.t -> t -> info:Ident_info.t -> t
 
   val fresh_wildcard : Stamp_counter.t -> t
+
+  (** Its binder's info: an error for an ident made apart from its binder, by
+      name and stamp, which no binder's ident is. *)
+  val info : t -> Ident_info.t Or_error.t
+
+  val find_info : t -> Ident_info.t option
+
+  (** Set by whoever makes the binder (and the checker, as it learns its mode). *)
+  val set_info : t -> Ident_info.t -> unit
+
+  val observes_modes : t -> bool option
+  val set_observes_modes : t -> bool -> unit
 
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string
@@ -561,17 +598,6 @@ module Scc : sig
   type t = { members : Toplevel.t list } [@@deriving sexp_of]
 end
 
-module Ident_info : sig
-  type t =
-    { ty : Type.ty
-    ; level : int
-    ; mode : Mode.Var.t option
-    (** What it is bound at, if bound by a local binder: as its type's mode
-        variables, generic where it is generalised. *)
-    }
-  [@@deriving sexp_of]
-end
-
 module Expect_test : sig
   type t =
     { name : string Located.t
@@ -616,7 +642,6 @@ module Program : sig
     ; benches : Bench.t list (** In program order. *)
     ; declaration_splices : Expr.t list
     (** The expression of each declaration splice that ran, at level -1. *)
-    ; ident_info : Ident_info.t Ident.Map.t
     ; allocations : Allocation.t list (** In program order. *)
     }
   [@@deriving sexp_of]

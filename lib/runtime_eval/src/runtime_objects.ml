@@ -423,11 +423,10 @@ module Code = struct
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int
     ; viewpoint : Module_path.t
-    ; infos : Typed.Ident_info.t Typed.Ident.Map.t [@sexp_drop_if Fn.const true]
     }
   [@@deriving sexp_of]
 
-  let refs { expr = _; persistent; level = _; viewpoint = _; infos = _ } =
+  let refs { expr = _; persistent; level = _; viewpoint = _ } =
     let arrays =
       Map.fold persistent ~init:[] ~f:(fun ~key:_ ~data:entry acc ->
         Persistent_entry.collect_arrays acc entry)

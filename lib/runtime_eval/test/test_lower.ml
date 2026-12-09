@@ -1,8 +1,7 @@
 open! Import
 
 (* Wrapper interpreter that delegates compile-time evaluation to [Treewalk]
-   while feeding [add_type_decl], [add_ident_info], and [add_scc] into a
-   [Lower.t]. *)
+   while feeding [add_type_decl] and [add_scc] into a [Lower.t]. *)
 module Lowering_interpreter = struct
   module Value = Treewalk.Value
 
@@ -32,11 +31,6 @@ module Lowering_interpreter = struct
 
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
-  let add_ident_info t ~ident ~info =
-    Lower.add_ident_info t.lower ~ident ~info;
-    Treewalk.add_ident_info t.inner ~ident ~info
-  ;;
-
   let add_type_decl t ~name ~decl =
     Lower.add_type_decl t.lower ~name ~decl;
     Treewalk.add_type_decl t.inner ~name ~decl
@@ -55,7 +49,7 @@ module Lowering_interpreter = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let global_info t ~ident = Treewalk.global_info t.inner ~ident
+  let is_global t ident = Treewalk.is_global t.inner ident
 
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
@@ -2913,7 +2907,9 @@ let calls_good (x : int) : int = good x
       List.find scc.members ~f:(fun top ->
         Typed.Ident.equal top.ident calls_good_ident))
   in
-  let bogus_ident = Typed.Ident.create ~name:"unbound_bogus" ~stamp:999_999 in
+  let bogus_ident =
+    Typed.Ident.create ~name:"unbound_bogus" ~stamp:999_999 ()
+  in
   let dummy_loc = Loc.none in
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = dummy_loc; made = Typed.Expr.Made.none }

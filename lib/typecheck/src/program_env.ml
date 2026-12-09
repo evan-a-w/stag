@@ -23,10 +23,8 @@ module Run_check = struct
     ; snapshotting : bool
     (** The program was checked when the check began: see [outer_mode]. *)
     ; id : unit -> Type.Id.t
-    ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
-    (** Where the infos of the binders it adds go. *)
     ; added : Typed.Ident.Hash_set.t
-    (** Those binders, forgotten after it (as [mutable_idents]). *)
+    (** The binders it adds, forgotten after it (as [mutable_idents]). *)
     }
 end
 
@@ -51,7 +49,6 @@ type t =
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
-  ; mutable ident_info : Typed.Ident_info.t Typed.Ident.Map.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
@@ -74,7 +71,7 @@ type t =
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t
   ; deferred_seals : Deferred_seals.t
-  ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
+  ; added : (unit -> unit) Queue.t
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   }
@@ -353,10 +350,6 @@ let dangling_explanations t =
   |> List.rev
 ;;
 
-let merge_infos infos added =
-  Map.merge_skewed infos added ~combine:(fun ~key:_ _ info -> info)
-;;
-
 let add_parameter_mode t mode =
   let id = Mode.Var.id mode in
   Hashtbl.set t.parameter_modes ~key:id ~data:mode;
@@ -365,14 +358,13 @@ let add_parameter_mode t mode =
   | check :: _ -> Hash_set.add check.parameter_modes id
 ;;
 
-let checking_run_code t ~id ~add_ident_info ~f =
+let checking_run_code t ~id ~f =
   let check =
     { Run_check.parameter_modes = Int.Hash_set.create ()
     ; snapshots = Int.Table.create ()
     ; first_id = Mode.Id_source.peek t.modes
     ; snapshotting = Stack.is_empty t.checking && Stack.is_empty t.unfinished
     ; id
-    ; add_ident_info
     ; added = Typed.Ident.Hash_set.create ()
     }
   in
@@ -427,7 +419,6 @@ let outer_shape t shape =
 
 let isolated t ~f =
   let warnings = t.warnings
-  and ident_info = t.ident_info
   and since = Error_sink.mark t.sinks.reports
   and added = Queue.length t.added
   and reported = Imports.reported t.imports in
@@ -442,13 +433,9 @@ let isolated t ~f =
       Error_sink.retain t.sinks.reports ~since ~f:(fun report ->
         report.Report.declaration);
       t.warnings <- warnings;
-      t.ident_info <- ident_info;
       Imports.restore_reported t.imports reported;
-      Queue.iteri t.added ~f:(fun index (ident_info, report_unit) ->
-        if index >= added
-        then (
-          t.ident_info <- merge_infos t.ident_info ident_info;
-          report_unit ())))
+      Queue.iteri t.added ~f:(fun index report_unit ->
+        if index >= added then report_unit ()))
 ;;
 
 let warnings t = errors_of t.warnings
@@ -475,16 +462,11 @@ let toplevel t name =
 
 let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
 
-(* A binder a run check adds is the checked copy's, its info held by what runs
-   it. *)
 let add_info t ident ~ty ~level =
-  let info = { Typed.Ident_info.ty; level; mode = None } in
-  t.ident_info <- Map.add_exn t.ident_info ~key:ident ~data:info;
+  Typed.Ident.set_info ident { ty; level; mode = None };
   match t.run_checks with
-  | check :: _ ->
-    Hash_set.add check.added ident;
-    check.add_ident_info ~ident ~info
-  | [] -> Interpreter.add_ident_info t.interpreter ~ident ~info
+  | check :: _ -> Hash_set.add check.added ident
+  | [] -> ()
 ;;
 
 let bind t (binder : Source.Binder.t) ty ~level =
@@ -499,25 +481,15 @@ let bind t (binder : Source.Binder.t) ty ~level =
   ident
 ;;
 
-let set_mode t ident mode =
-  match Map.find t.ident_info ident with
-  | None -> ()
-  | Some info ->
-    let info = { info with Typed.Ident_info.mode = Some mode } in
-    t.ident_info <- Map.set t.ident_info ~key:ident ~data:info;
-    (match
-       List.find t.run_checks ~f:(fun (check : Run_check.t) ->
-         Hash_set.mem check.added ident)
-     with
-     | Some check -> check.add_ident_info ~ident ~info
-     | None -> Interpreter.add_ident_info t.interpreter ~ident ~info)
+let set_mode (ident : Typed.Ident.t) mode =
+  Option.iter (Typed.Ident.find_info ident) ~f:(fun info ->
+    Typed.Ident.set_info ident { info with mode = Some mode })
 ;;
 
 let embedded t ident =
-  Interpreter.global_info t.interpreter ~ident
-  |> Option.map ~f:(fun info ->
-    t.ident_info <- Map.set t.ident_info ~key:ident ~data:info;
-    info)
+  if Interpreter.is_global t.interpreter ident
+  then Typed.Ident.find_info ident
+  else None
 ;;
 
 let is_mutable t ident = Hash_set.mem t.mutable_idents ident
@@ -606,7 +578,6 @@ let create
       ; toplevels = Canonical_name.Table.create ()
       ; stamps
       ; interpreter
-      ; ident_info = Typed.Ident.Map.empty
       ; sccs = Queue.create ()
       ; declaration_splices = Queue.create ()
       ; allocations = Queue.create ()
@@ -669,7 +640,6 @@ let add_unit
   ~toplevels
   ~types
   ~type_decls
-  ~ident_info
   ~sccs
   ~mutable_idents
   ~uses
@@ -680,9 +650,6 @@ let add_unit
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->
     Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel));
   List.iter mutable_idents ~f:(Hash_set.add t.mutable_idents);
-  Map.iteri ident_info ~f:(fun ~key:ident ~data:info ->
-    Interpreter.add_ident_info t.interpreter ~ident ~info);
-  t.ident_info <- merge_infos t.ident_info ident_info;
   let unattributed =
     Imports.add
       t.imports
@@ -702,7 +669,7 @@ let add_unit
       ~report:(report_imported t)
       ~add_scc:(add_scc t)
   in
-  Queue.enqueue t.added (ident_info, report_unit);
+  Queue.enqueue t.added report_unit;
   List.iter sccs ~f:(fun (scc, allocations) ->
     Interpreter.add_scc t.interpreter scc ~allocations);
   report_unit ()

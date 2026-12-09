@@ -1,9 +1,5 @@
 open! Import
 
-type t = bool Typed.Ident.Table.t
-
-let create () = Typed.Ident.Table.create ()
-
 (* Whether [body] builds code or runs it itself, and what it refers to. *)
 let builds_code_and_refs (body : Typed.Expr.t) =
   let builds = ref false in
@@ -23,14 +19,14 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes ~memo ident ~body ~context ~toplevel ~local =
+let observes ident ~body ~context ~toplevel ~local =
   let definition ident context =
     match toplevel ident with
     | Some body -> Some (body, context)
     | None -> local ident context
   in
-  let find ident = Hashtbl.find (memo ident) ident in
-  let set ident observes = Hashtbl.set (memo ident) ~key:ident ~data:observes in
+  let find = Typed.Ident.observes_modes in
+  let set = Typed.Ident.set_observes_modes in
   match find ident with
   | Some observes -> observes
   | None ->
@@ -57,6 +53,3 @@ let observes ~memo ident ~body ~context ~toplevel ~local =
     else Hash_set.iter visited ~f:(fun ident -> set ident false);
     observes
 ;;
-
-let forget = Hashtbl.remove
-let length = Hashtbl.length
