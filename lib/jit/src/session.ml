@@ -214,6 +214,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
   | Some loaded -> Ok (use t loaded)
   | None ->
     unload_unheld t;
+    let type_table_entries = Jit.type_table_entries t.jit in
     let%bind capture_tys =
       List.map capture_type_ids ~f:(fun type_id ->
         match Jit.capture_ty t.jit type_id with
@@ -285,9 +286,12 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         | Some o -> Set.length o.statics, Array.length o.exn_names
       in
       eprintf
-        "stag_jit: the program gained %d statics and %d exception names\n%!"
+        "stag_jit: the program gained %d statics, %d exception names and %d \
+         type table entries\n\
+         %!"
         statics
-        exn_names);
+        exn_names
+        (Jit.type_table_entries t.jit - type_table_entries));
     (match load m with
      | Ok run_object ->
        if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;

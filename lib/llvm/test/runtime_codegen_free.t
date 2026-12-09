@@ -173,19 +173,22 @@ after the first:
   0
   $ for log in statics.log statics_stag_rt.log; do
   >   grep -c 'compiling' $log
-  >   grep -c 'gained 0 statics and 0 exception names' $log
-  >   awk '/gained/ { s += $5; e += $8 } END { print s, e }' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
   > done
   31
   29
-  4 1
+  4 1 0
   31
   29
-  4 1
+  4 1 0
 
-A gap (docs/plans.md): a quote in run code that captures a local adds its
-capture descriptor, naming that compilation's capture types, to the program
-on each compilation:
+A quote in run code that captures locals names their types by index in the
+program's table of capture types, which holds each type once: a type with its
+modes fixed (no mode variables left) and only generic variables, keyed
+structurally. So its capture descriptor is shared by content too, and distinct
+pieces of code capturing an int, a string and a tuple add nothing
+after the first:
 
   $ cat > captures.stag <<'EOF'
   > let build (n : int) =
@@ -196,15 +199,126 @@ on each compilation:
   >   match n with
   >   | 0 -> 0
   >   | _ ->
-  >     let c = Stag.Code.run .< fun (x @ portable) -> let _ = .~(build i) in .< Int.add x 1 >. >. in
-  >     let _ = Stag.Code.run (c 5) in
-  >     churn_from (Int.add i 1) (Int.sub n 1)
+  >     let c =
+  >       Stag.Code.run
+  >         .< fun (x @ portable) (s @ portable) ->
+  >              let _ = .~(build i) in
+  >              let t = (x, s) in
+  >              .< match t with (a, b) -> Int.add (Int.add x (Int.add a (String.length b))) .~(build i) >. >.
+  >     in
+  >     let r = Stag.Code.run (c 5 "ab") in
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
   > let main = print_int (churn_from 1 30); print_endline ""
   > EOF
   $ stag compile -runtime-codegen captures.stag -o captures
   $ STAG_JIT_DEBUG=1 ./captures 2> captures.log
-  0
-  $ grep -c 'compiling' captures.log
+  825
+  $ stag compile -runtime-codegen -runtime stag captures.stag -o captures_stag_rt
+  $ STAG_JIT_DEBUG=1 ./captures_stag_rt 2> captures_stag_rt.log
+  825
+  $ for log in captures.log captures_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  > done
   60
-  $ awk '/gained/ { s += $5 } END { print s }' captures.log
-  31
+  58
+  5 0 1
+  60
+  58
+  5 0 1
+
+Run sites are numbered by their type in the same way, so a [Stag.Code.run]
+in run code adds no run site, and code it runs at a type an earlier
+compilation ran the same code at is not compiled again:
+
+  $ cat > run_sites.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let r =
+  >       Stag.Code.run
+  >         .< let _ = .~(build i) in
+  >            Int.add (Stag.Code.run .< 1 >.) (String.length (Stag.Code.run .< "ab" >.)) >.
+  >     in
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen run_sites.stag -o run_sites
+  $ STAG_JIT_DEBUG=1 ./run_sites 2> run_sites.log
+  90
+  $ stag compile -runtime-codegen -runtime stag run_sites.stag -o run_sites_stag_rt
+  $ STAG_JIT_DEBUG=1 ./run_sites_stag_rt 2> run_sites_stag_rt.log
+  90
+  $ for log in run_sites.log run_sites_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  > done
+  32
+  30
+  4 0 1
+  32
+  30
+  4 0 1
+
+A static buffer ([Unsafe.Raw_ptr.static_buf]) is storage of the code that
+makes it, not content to share: one in run code belongs to the run object,
+fresh (zeroed) in each compilation and unloaded with it. So distinct pieces
+of code each with their own buffer add nothing to the program:
+
+  $ cat > static_buf.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let g_buf = Unsafe.Raw_ptr.static_buf 16
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let r =
+  >       Stag.Code.run
+  >         .< let b = Unsafe.Raw_ptr.static_buf 64 in
+  >            let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) .~(build i)) in
+  >            let _ = Unsafe.Raw_ptr.store_i64 g_buf 0 (Int.add (Unsafe.Raw_ptr.load_i64 g_buf 0) 1) in
+  >            Unsafe.Raw_ptr.load_i64 b 0 >.
+  >     in
+  >     garbage 20000;
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
+  > let main =
+  >   print_int (churn_from 1 30);
+  >   print_string " ";
+  >   print_int (Unsafe.Raw_ptr.load_i64 g_buf 0);
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf.stag -o static_buf
+  $ STAG_JIT_DEBUG=1 ./static_buf 2> static_buf.log
+  465 30
+  $ stag compile -runtime-codegen -runtime stag static_buf.stag -o static_buf_stag_rt
+  $ STAG_JIT_DEBUG=1 ./static_buf_stag_rt 2> static_buf_stag_rt.log
+  465 30
+  $ for log in static_buf.log static_buf_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  >   grep -c 'unloading' $log
+  > done
+  30
+  30
+  0 0 0
+  13
+  30
+  30
+  0 0 0
+  13

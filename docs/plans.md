@@ -1332,15 +1332,16 @@ with it.
      recently used (rerunning the same code whose results don't escape
      needn't recompile): it calls the fini, `dlclose`s the run object, frees
      the run's lowering (`Lower.free_run_owner`) and its Core IR
-     (`Jit.free`: its functions and globals are removed from the program,
+     (`Jit.free`: its functions, globals and static buffers are removed from
+     the program,
      whose tables are maps by id, and its tables and the reachability sets
      forget them) and the record. Live
      run objects are thus the held ones plus at most `max_unheld`.
      Remaining permanent growth per distinct piece of code run: its program
-     object (only new program items, usually empty or small: the run's
-     statics, quote templates and new specialisations), and its entries in
-     the run-site, capture-type, viewpoint and sealed-type tables (indices
-     baked into code). Tested in `lib/llvm/test/runtime_codegen_free.t`:
+     object (only new program items: new specialisations, and statics and
+     type-table entries (run sites, capture types, viewpoints, sealed
+     types) of content no earlier code had, so bounded by distinct content;
+     see the statics item below). Tested in `lib/llvm/test/runtime_codegen_free.t`:
      closures, partial applications, exceptions, code values and a
      tail-called function outliving their run while dozens of other run
      objects are unloaded, under both runtimes, and the number of loaded
@@ -1369,36 +1370,85 @@ with it.
      embedding a value computed at compile time) stays the interpreter's
      question; its info is the ident's.
    - *Statics of run code* (native; done). Measured first
-     (`STAG_JIT_DEBUG` reports what each compilation adds to the program):
-     run code adds no exception names per run (an exception is declared
-     only in a module, so run code only reaches the program's, interned
-     by canonical name in `Prog_ctx.intern_exn`), and nearly all of its
-     statics are interned by content already (string literals, C strings,
-     decl refs, boxed syntax nodes). Owning statics by run objects would
-     break that sharing, and needs owned static ranges in both collectors
-     and owner words on code handles (an AST, shared by refcount across
-     handles, points at the statics of every template it was built from),
-     for nothing: interned statics are bounded by the program's distinct
-     content. What did grow per compilation was not interned: a quote
-     template's bytes held its binders' stamps, fresh in each run copy, and
-     its static pointer block and the sealed-expression placeholder were
-     made anew. Templates now number their binders
-     within the template (`Static_lift.Template.stamp`, used for capture
-     stamps too: building code renames what it splices in and the binders
-     it captures, and serialising code for the JIT renumbers them anyway),
-     and those blocks are interned by content
-     (`Prog_ctx.intern_constant`, for immutable blocks no table keys by
-     address). Tested in `lib/llvm/test/runtime_codegen_free.t`: 31
-     distinct pieces of code that raise and build and run code with
-     literals and annotations add 4 statics and 1 exception name in all,
-     on both runtimes. Remaining gap: a quote in run code that captures a
-     local adds a capture descriptor per compilation, as it names that
-     compilation's capture-type ids (`Prog_ctx.capture_tys`, appended per
-     lowering: the types hold the run copy's own mode variables, so equal
-     types aren't equal entries). Code values built by the run keep the ids,
-     so the entries can only go with the last code value naming them;
-     interning capture types (closing their mode variables over their fixed
-     points first) would bound both. The same test pins the gap.
+     (`STAG_JIT_DEBUG` reports what each compilation adds to the program:
+     statics, exception names and entries of the type tables), run code
+     adds no exception names per run (an exception is declared only in a
+     module, so run code only reaches the program's, interned by canonical
+     name in `Prog_ctx.intern_exn`), and nearly all of its statics are
+     interned by content already (string literals, C strings, decl refs,
+     boxed syntax nodes).
+
+     Chosen: constant statics are shared by content, not owned by the run
+     object that made them. Ownership would break that sharing (a literal
+     two runs use would be emitted, and freed, twice), and it needs owned
+     static ranges in both collectors and owner words on code handles (an
+     AST, shared by refcount across handles, points at the statics of
+     every template it was built from, so a template's static must live as
+     long as any handle of any code built from it, wherever it was run),
+     for nothing: shared statics are bounded by the program's distinct
+     content, which the program's own code bounds up to what run code
+     computes (below).
+
+     What did grow per compilation was not interned: a quote template's
+     bytes held its binders' stamps, fresh in each run copy, and its static
+     pointer block and the sealed-expression placeholder were made anew.
+     Templates now number their binders within the template
+     (`Static_lift.Template.stamp`, used for capture stamps too: building
+     code renames what it splices in and the binders it captures, and
+     serialising code for the JIT renumbers them anyway), and those blocks
+     are interned by content (`Prog_ctx.intern_constant`, for immutable
+     blocks no table keys by address).
+
+     Capture types and run sites are interned too: a quote in run code
+     that captures a local names each capture's type by its index in
+     `Prog_ctx.capture_tys`, and a `Stag.Code.run` its type by its index in
+     `run_sites`, and the code's descriptor (a static) holds those indices.
+     Appending per lowering made both grow per compilation, as the types
+     hold the run copy's own mode variables. Now a type is keyed by
+     `Type_key.Moded` (the structural, alpha-renamed key, also recording
+     every arrow, code and context-entry mode and whether each variable is
+     generic), with the capture's fixed modes applied as `Type.fix_modes`
+     applies them (`Arrow_modes.Side.fix` and `Mode_arg.fix`, which both
+     use): a key without mode variables or non-generic variables
+     (`is_closed`) means any type with that key is interchangeable, so the
+     first one's index is reused (with the binding mode, for captures).
+     Plain captures are always closed (`Mode_instance.fixed ~polymorphic:
+     false` fixes every mode variable); a type that is not closed (a weak
+     variable: code the run check rejects as embedding a value at an
+     unknown type) gets an entry of its own as before. Sharing indices also
+     makes equal code at equal types hit the JIT's cache (`Entry_key`
+     names them), so nested runs are not compiled again.
+
+     A static buffer (`Unsafe.Raw_ptr.static_buf`, a `Zero_buf` static) is
+     the other kind: storage the program writes, of the code that makes
+     it, so sharing it by content would be wrong (two sites would alias),
+     and nothing bounds how many run code makes. It belongs to the object
+     of the code naming it (`Static_data.is_storage`): one only run-owned
+     items name goes in the run object, zeroed in each compilation and
+     unloaded with it (as a `dlclose`d library's statics; a raw pointer to
+     it is `Unsafe` and holds nothing), one a program item names (a new
+     specialisation's, or a global's constant initialiser's) in the
+     program object. `Lower.Jit.add` partitions them by what the program
+     object's items name; `free` removes the run object's.
+
+     What can still grow: dummy statics for annotations and types when the
+     program has no run-time types (keyed by address in `annots` and
+     `type_vals`, so not shareable; run-time code generation always has
+     run-time types), and the type tables by distinct types run code uses
+     (bounded by content like the statics). Tested in
+     `lib/llvm/test/runtime_codegen_free.t`, on both runtimes: 31 distinct
+     pieces of code that raise and build and run code with literals and
+     annotations add 4 statics and 1 exception name in all; 60 that build
+     code capturing an int, a string and a tuple add 5 statics and 1 type
+     entry (all in the first two); 30 running code inside run code add 4
+     statics and 1 type entry and compile the nested code once per type;
+     30 with a static buffer each add nothing, each buffer fresh.
+   - *Region summaries are exact* (done). `Region_summary` (its own module
+     now) raises for a callee that is neither summarised nor in the batch
+     being added, and for looking up a function it hasn't summarised,
+     instead of taking it as allocating in no region; the unit and global
+     initialisers' check goes through `body_needs_region`. Tested in
+     `lib/core_ir/test/test_core_ir.ml`.
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context

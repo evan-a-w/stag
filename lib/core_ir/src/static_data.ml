@@ -53,6 +53,12 @@ let addr_space t : Addr_space.t =
   | Bytes _ | Scanned _ -> Gc
 ;;
 
+let is_storage t =
+  match t.kind with
+  | Zero_buf _ -> true
+  | Bytes _ | Scanned _ | C_string _ -> false
+;;
+
 let iter_names t ~f =
   match t.kind with
   | Scanned { scalar_words; ptr_words } ->

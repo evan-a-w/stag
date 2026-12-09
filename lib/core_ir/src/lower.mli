@@ -120,6 +120,10 @@ module Jit : sig
   (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
   val sealed_ty : t -> int -> Type.ty option
 
+  (** How many types [run_site_ty], [capture_ty], [vp_path] and [sealed_ty] hold
+      in all: what compiling code adds to them is kept for the program's life. *)
+  val type_table_entries : t -> int
+
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
       [run_owner]. If it fails, [t] is not usable anymore. *)
   val add

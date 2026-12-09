@@ -6,236 +6,6 @@ let is_layout_empty layout =
   Layout.scalar_bytes layout = 0 && Layout.ptr_words layout = 0
 ;;
 
-module Region_summary = struct
-  type t =
-    { uses_caller_region : bool Compiled.Fn_id.Table.t
-    ; needs_region : bool Compiled.Fn_id.Table.t
-    }
-
-  let placement_is_caller = function
-    | Compiled.Placement.Caller_region -> true
-    | Heap | Region -> false
-  ;;
-
-  let placement_is_region = function
-    | Compiled.Placement.Region -> true
-    | Heap | Caller_region -> false
-  ;;
-
-  let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
-    let direct_caller_region = ref false in
-    let direct_needs_region = ref false in
-    let tail_callees = Compiled.Fn_id.Hash_set.create () in
-    let non_tail_callees = Compiled.Fn_id.Hash_set.create () in
-    let note_placement ~region_depth ~exited_fn_region placement =
-      if placement_is_region placement || placement_is_caller placement
-      then
-        if region_depth = 0
-        then
-          if exited_fn_region
-          then direct_caller_region := true
-          else direct_needs_region := true
-    in
-    let rec go ~region_depth ~exited_fn_region (e : Compiled.Expr.t) =
-      match e with
-      | Lit _
-      | Local _
-      | Capture _
-      | Global _
-      | Free_var _
-      | Prim_val _
-      | Intrinsic_val _
-      | External_val _
-      | Type_val _
-      | Expect _
-      | Error _ -> ()
-      | Self_closure ->
-        if region_depth = 0 && has_env_ptrs
-        then
-          if exited_fn_region
-          then direct_caller_region := true
-          else direct_needs_region := true
-      | Make_closure { placement; captures; _ } ->
-        note_placement ~region_depth ~exited_fn_region placement;
-        if region_depth = 0
-           && has_env_ptrs
-           && Array.exists captures ~f:(fun cap ->
-             match cap.src with
-             | Self_closure -> true
-             | Local _ | Outer_capture _ -> false)
-        then
-          if exited_fn_region
-          then direct_caller_region := true
-          else direct_needs_region := true
-      | Call_direct { fn; args; tail; _ } ->
-        Array.iter args ~f:(go ~region_depth ~exited_fn_region);
-        if region_depth = 0
-        then
-          if tail || exited_fn_region
-          then Hash_set.add tail_callees fn
-          else Hash_set.add non_tail_callees fn
-      | Call_indirect { fn; arg; tail; _ } ->
-        go ~region_depth ~exited_fn_region fn;
-        go ~region_depth ~exited_fn_region arg;
-        if region_depth = 0
-        then
-          if tail || exited_fn_region
-          then direct_caller_region := true
-          else direct_needs_region := true
-      | Prim_op { args; _ } | Prim_call { args; _ } | External_call { args; _ }
-        -> Array.iter args ~f:(go ~region_depth ~exited_fn_region)
-      | Prim_partial { args; placement; _ }
-      | Intrinsic_call { args; placement; _ }
-      | Intrinsic_partial { args; placement; _ } ->
-        note_placement ~region_depth ~exited_fn_region placement;
-        Array.iter args ~f:(go ~region_depth ~exited_fn_region)
-      | Ptr_make { value; placement; _ } | Box_make { value; placement; _ } ->
-        note_placement ~region_depth ~exited_fn_region placement;
-        go ~region_depth ~exited_fn_region value
-      | Tuple items | Record items ->
-        Array.iter items ~f:(fun (_, sub) ->
-          go ~region_depth ~exited_fn_region sub)
-      | Array { items; placement; _ } ->
-        note_placement ~region_depth ~exited_fn_region placement;
-        Array.iter items ~f:(go ~region_depth ~exited_fn_region)
-      | Array_index { arr; idx; _ } ->
-        go ~region_depth ~exited_fn_region arr;
-        go ~region_depth ~exited_fn_region idx
-      | Element_addr { arr; idx; _ } ->
-        go ~region_depth ~exited_fn_region arr;
-        go ~region_depth ~exited_fn_region idx
-      | Interior { base; _ } -> go ~region_depth ~exited_fn_region base
-      | Interior_at { base; offset; _ } ->
-        go ~region_depth ~exited_fn_region base;
-        go ~region_depth ~exited_fn_region offset
-      | Array_index_set { arr; idx; value; _ } ->
-        go ~region_depth ~exited_fn_region arr;
-        go ~region_depth ~exited_fn_region idx;
-        go ~region_depth ~exited_fn_region value
-      | Record_update { base; updates; _ } ->
-        go ~region_depth ~exited_fn_region base;
-        Array.iter updates ~f:(fun (_, sub) ->
-          go ~region_depth ~exited_fn_region sub)
-      | Poly_extend { added; base; _ } ->
-        Array.iter added ~f:(fun (_, _, sub) ->
-          go ~region_depth ~exited_fn_region sub);
-        go ~region_depth ~exited_fn_region base
-      | Poly_restrict { base; _ } | Field { expr = base; _ } ->
-        go ~region_depth ~exited_fn_region base
-      | Construct { args; _ } | Construct_exn { args; _ } ->
-        Array.iter args ~f:(fun (_, _, sub) ->
-          go ~region_depth ~exited_fn_region sub)
-      | Deref { ptr; _ } -> go ~region_depth ~exited_fn_region ptr
-      | Store { ptr; value; _ } ->
-        go ~region_depth ~exited_fn_region ptr;
-        go ~region_depth ~exited_fn_region value
-      | Let { body; in_; _ } | Let_mut { body; in_; _ } ->
-        go ~region_depth ~exited_fn_region body;
-        go ~region_depth ~exited_fn_region in_
-      | Let_mut_cell { body; in_; placement; _ } ->
-        note_placement ~region_depth ~exited_fn_region placement;
-        go ~region_depth ~exited_fn_region body;
-        go ~region_depth ~exited_fn_region in_
-      | Assign_local { value; _ } | Assign_global { value; _ } ->
-        go ~region_depth ~exited_fn_region value
-      | Seq { first; second; _ } ->
-        go ~region_depth ~exited_fn_region first;
-        go ~region_depth ~exited_fn_region second
-      | Region { body; _ } ->
-        go ~region_depth:(region_depth + 1) ~exited_fn_region body
-      | Exclave inner ->
-        if region_depth = 0
-        then (
-          direct_caller_region := true;
-          direct_needs_region := true;
-          go ~region_depth:0 ~exited_fn_region:true inner)
-        else if region_depth = 1
-        then (
-          if exited_fn_region
-          then direct_caller_region := true
-          else direct_needs_region := true;
-          go ~region_depth:0 ~exited_fn_region inner)
-        else go ~region_depth:(region_depth - 1) ~exited_fn_region inner
-      | Match { scrutinee; cases; exception_cases; _ } ->
-        go ~region_depth ~exited_fn_region scrutinee;
-        Array.iter cases ~f:(fun (c : Compiled.Match_case.t) ->
-          go ~region_depth ~exited_fn_region c.body);
-        Array.iter exception_cases ~f:(fun (c : Compiled.Match_case.t) ->
-          go ~region_depth ~exited_fn_region c.body)
-      | Quote { splices; _ } ->
-        Array.iter splices ~f:(fun (sub, _, _) ->
-          go ~region_depth ~exited_fn_region sub)
-    in
-    go ~region_depth:0 ~exited_fn_region:false expr;
-    ( !direct_caller_region
-    , !direct_needs_region
-    , Hash_set.to_list tail_callees
-    , Hash_set.to_list non_tail_callees )
-  ;;
-
-  let create () =
-    { uses_caller_region = Compiled.Fn_id.Table.create ()
-    ; needs_region = Compiled.Fn_id.Table.create ()
-    }
-  ;;
-
-  (* Adds [fns], whose callees are in [t] or [fns] (raises otherwise): what is
-     in [t] calls nothing of [fns], so its summaries stay as they are. *)
-  let extend { uses_caller_region; needs_region } (fns : Compiled.Fn.t list) =
-    let scanned =
-      List.map fns ~f:(fun fn ->
-        let has_env_ptrs = Layout.ptr_words fn.env_layout > 0 in
-        let cr, nr, tail_callees, non_tail_callees =
-          scan_expr ~has_env_ptrs fn.body
-        in
-        Hashtbl.set uses_caller_region ~key:fn.id ~data:cr;
-        Hashtbl.set needs_region ~key:fn.id ~data:nr;
-        fn.id, tail_callees, non_tail_callees)
-    in
-    let callee_uses_caller_region callee =
-      match Hashtbl.find uses_caller_region callee with
-      | Some uses -> uses
-      | None ->
-        raise_s
-          [%message
-            "Region_summary.extend: a callee neither summarised nor added"
-              (callee : Compiled.Fn_id.t)]
-    in
-    List.iter scanned ~f:(fun (_, tail_callees, non_tail_callees) ->
-      List.iter (tail_callees @ non_tail_callees) ~f:(fun callee ->
-        ignore (callee_uses_caller_region callee : bool)));
-    let changed = ref true in
-    while !changed do
-      changed := false;
-      List.iter scanned ~f:(fun (id, tail_callees, non_tail_callees) ->
-        if not (Hashtbl.find_exn uses_caller_region id)
-        then
-          if List.exists tail_callees ~f:(fun c -> callee_uses_caller_region c)
-          then (
-            Hashtbl.set uses_caller_region ~key:id ~data:true;
-            changed := true);
-        if not (Hashtbl.find_exn needs_region id)
-        then
-          if List.exists non_tail_callees ~f:(fun c ->
-               callee_uses_caller_region c)
-          then (
-            Hashtbl.set needs_region ~key:id ~data:true;
-            changed := true))
-    done
-  ;;
-
-  let compute fns =
-    let t = create () in
-    extend t fns;
-    t
-  ;;
-
-  let remove t id =
-    Hashtbl.remove t.uses_caller_region id;
-    Hashtbl.remove t.needs_region id
-  ;;
-end
-
 module Const_scalar_eval = struct
   module Reloc = struct
     type t =
@@ -783,8 +553,7 @@ let lower_intrinsic_saturated
            (Shadow_slot_addr (Builder.alloc_shadow_slots b 1))
        in
        Builder.store b ~ptr:caps_slot ~offset:0 ~value:caps (Ptr Gc);
-       let site = Queue.length ctx.prog.run_sites in
-       Queue.enqueue ctx.prog.run_sites result_ty;
+       let site = Prog_ctx.intern_run_site ctx.prog result_ty in
        (* The runtime calls the compiled entry itself, so no C function pointer
           flows into Stag code (whose indirect calls are [tailcc]). *)
        Builder.emit_void
@@ -3133,8 +2902,9 @@ let lower_expr
               let n = List.length caps in
               let desc =
                 List.concat_map caps ~f:(fun (ident, ty, layout, _, _) ->
-                  let type_id = Queue.length ctx.prog.capture_tys in
-                  Queue.enqueue ctx.prog.capture_tys ty;
+                  let type_id =
+                    Prog_ctx.intern_capture_ty ctx.prog (fst ty) (snd ty)
+                  in
                   [ stamp ident
                   ; type_id
                   ; Layout.scalar_bytes layout
@@ -3624,15 +3394,8 @@ let lower_global_init
     else None
   in
   let frame_shadow_base = Builder.alloc_shadow_slots b frame.ptr_words in
-  let direct_caller_region, direct_needs_region, tail_callees, non_tail_callees =
-    Region_summary.scan_expr init_expr
-  in
   let needs_region =
-    direct_caller_region
-    || direct_needs_region
-    || List.exists (tail_callees @ non_tail_callees) ~f:(fun c ->
-      Hashtbl.find region_summary.uses_caller_region c
-      |> Option.value ~default:false)
+    Region_summary.body_needs_region region_summary init_expr
   in
   let fn_region_slot =
     if needs_region
@@ -3825,15 +3588,8 @@ let lower_extra_unit
     else None
   in
   let frame_shadow_base = Builder.alloc_shadow_slots b unit_.frame.ptr_words in
-  let direct_caller_region, direct_needs_region, tail_callees, non_tail_callees =
-    Region_summary.scan_expr unit_.body
-  in
   let needs_region =
-    direct_caller_region
-    || direct_needs_region
-    || List.exists (tail_callees @ non_tail_callees) ~f:(fun c ->
-      Hashtbl.find region_summary.uses_caller_region c
-      |> Option.value ~default:false)
+    Region_summary.body_needs_region region_summary unit_.body
   in
   let fn_region_slot =
     if needs_region
@@ -4423,13 +4179,9 @@ let lower_reachable
              ~scalar_words:[| Static_data.Word.Fn_addr apply_ids.(0) |]
              ~ptr_words:[||])
     in
-    let needs_region =
-      Hashtbl.find region_summary.needs_region fn.id
-      |> Option.value ~default:false
-    in
+    let needs_region = Region_summary.needs_region region_summary fn.id in
     let uses_caller_region =
-      Hashtbl.find region_summary.uses_caller_region fn.id
-      |> Option.value ~default:false
+      Region_summary.uses_caller_region region_summary fn.id
     in
     Hashtbl.set
       prog.eval_fn_map
@@ -4893,6 +4645,14 @@ module Jit = struct
     else None
   ;;
 
+  let type_table_entries t =
+    let prog = t.lowered.prog in
+    Queue.length prog.run_sites
+    + Queue.length prog.capture_tys
+    + Queue.length prog.vp_paths
+    + Queue.length prog.sealed_tys
+  ;;
+
   let capture_ty t id =
     let tys = t.lowered.prog.capture_tys in
     if id >= 0 && id < Queue.length tys then Some (Queue.get tys id) else None
@@ -5128,34 +4888,10 @@ module Jit = struct
             ~entry
             ~owner_cell
         in
-        let%bind run_program =
-          object_program
-            prog
-            ~fns:run_fns
-            ~statics:Static_id.Set.empty
-            ~globals:run_globals
-            ~not_naming:None
-        in
-        let run_object : Object.t =
-          { fns = run_fns
-          ; statics = Static_id.Set.empty
-          ; globals = run_globals
-          ; first_exn = Queue.length prog.exn_names
-          ; exn_names = [||]
-          ; program = run_program
-          }
-        in
         let fns =
           ids_from first_fn ~until:prog.next_fn_id ~of_int:Fn_id.of_int
           |> List.filter ~f:(fun fid -> not (Set.mem run_fns fid))
           |> Fn_id.Set.of_list
-        in
-        let statics =
-          ids_from
-            first_static
-            ~until:prog.next_static_id
-            ~of_int:Static_id.of_int
-          |> Static_id.Set.of_list
         in
         let globals =
           ids_from
@@ -5164,6 +4900,51 @@ module Jit = struct
             ~of_int:Global_id.of_int
           |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
           |> Global_id.Set.of_list
+        in
+        let run_statics, statics =
+          let storage, constant =
+            ids_from
+              first_static
+              ~until:prog.next_static_id
+              ~of_int:Static_id.of_int
+            |> List.partition_tf ~f:(fun sid ->
+              Static_data.is_storage (Map.find_exn prog.statics sid))
+          in
+          let named_by_program = Static_id.Hash_set.create () in
+          let note : Name.t -> unit = function
+            | Static sid -> Hash_set.add named_by_program sid
+            | Fn _ | Global _ | Extern _ -> ()
+          in
+          Set.iter fns ~f:(fun fid ->
+            Option.iter (Map.find prog.fns fid) ~f:(Func.iter_names ~f:note));
+          Set.iter globals ~f:(fun gid ->
+            Option.iter
+              (Map.find prog.globals gid)
+              ~f:(Global.iter_names ~f:note));
+          List.iter constant ~f:(fun sid ->
+            Static_data.iter_names (Map.find_exn prog.statics sid) ~f:note);
+          let program_storage, run_storage =
+            List.partition_tf storage ~f:(Hash_set.mem named_by_program)
+          in
+          ( Static_id.Set.of_list run_storage
+          , Static_id.Set.of_list (constant @ program_storage) )
+        in
+        let%bind run_program =
+          object_program
+            prog
+            ~fns:run_fns
+            ~statics:run_statics
+            ~globals:run_globals
+            ~not_naming:None
+        in
+        let run_object : Object.t =
+          { fns = run_fns
+          ; statics = run_statics
+          ; globals = run_globals
+          ; first_exn = Queue.length prog.exn_names
+          ; exn_names = [||]
+          ; program = run_program
+          }
         in
         let%map program =
           object_program
@@ -5220,6 +5001,7 @@ module Jit = struct
       Hashtbl.remove prog.eval_global_map gid;
       Hash_set.remove visited_globals gid);
     Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
-    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog)
+    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog);
+    Set.iter m.run_object.statics ~f:(Prog_ctx.remove_static prog)
   ;;
 end
