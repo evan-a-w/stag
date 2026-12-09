@@ -1847,7 +1847,8 @@ let rec eval_expr
         (match matched_body with
          | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
          | None -> raise (Stag_raised raised_loc)))
-  | Quote { body; viewpoint; splices; captures; placement = _; level } ->
+  | Quote
+      { body; viewpoint; types = _; splices; captures; placement = _; level } ->
     let run_quote ~self_closure : Step_result.t =
       let eval_splice idx ~dst_p:splice_dst_p =
         let splice_expr, _splice_slot, _sealed_ty = splices.(idx) in
@@ -2758,11 +2759,14 @@ and run_code
             in
             let%bind expr =
               check_code
-                { Run_code.expr = Typed copy
-                ; captures =
-                    Runtime_objects.Persistent_entry.captures
-                      ~fresh_id:(Lower.fresh_type_id t.lower)
-                      persistent
+                { Run_code.expr =
+                    Typed
+                      { expr = copy
+                      ; captures =
+                          Runtime_objects.Persistent_entry.captures
+                            ~fresh_id:(Lower.fresh_type_id t.lower)
+                            persistent
+                      }
                 ; owner = ident_owner
                 }
                 ~ty:(Some result_ty)

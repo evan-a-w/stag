@@ -539,6 +539,7 @@ let emit_quote_template
   ~for_quote
   ?viewpoint
   ?splice_tys
+  ~types
   ?(captures = [])
   (expr : Typed.Expr.t)
   : Template.t Or_error.t
@@ -573,7 +574,7 @@ let emit_quote_template
     else None_
   in
   let%bind { bytes; stamps; holes } =
-    Code_wire.Writer.write ~statics ~holes ~captures ~viewpoint expr
+    Code_wire.Writer.write ~statics ~holes ~types ~captures ~viewpoint expr
   in
   let%map () =
     match splice_tys with

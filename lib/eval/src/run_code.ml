@@ -1,6 +1,14 @@
 open! Import
 
 module Decoded = struct
+  module Recorded = struct
+    type t =
+      { instance : int
+      ; entry : int
+      }
+    [@@deriving sexp_of]
+  end
+
   module Var_ref = struct
     type t =
       | Local of Typed.Ident.t
@@ -23,6 +31,11 @@ module Decoded = struct
 
   module Pattern = struct
     type t =
+      { desc : desc
+      ; ty : Recorded.t
+      }
+
+    and desc =
       | Any
       | Var of Typed.Ident.t
       | Lit of Syntax.Lit.t
@@ -59,6 +72,11 @@ module Decoded = struct
 
   module Expr = struct
     type t =
+      { desc : desc
+      ; ty : Recorded.t
+      }
+
+    and desc =
       | Lit of Syntax.Lit.t
       | Var of Var_ref.t
       | App of t * t
@@ -131,21 +149,41 @@ module Decoded = struct
       | Type of Syntax.Type_expr.t
     [@@deriving sexp_of]
   end
+
+  module Capture = struct
+    type t =
+      { ident : Typed.Ident.t
+      ; ty : Recorded.t
+      ; binding : Mode.Const.t
+      }
+    [@@deriving sexp_of]
+  end
+
+  module Code = struct
+    type t =
+      { expr : Expr.t
+      ; instances : Type_table.t array
+      ; captures : Capture.t list
+      }
+    [@@deriving sexp_of]
+  end
 end
 
 module Expr = struct
   type t =
-    | Typed of Typed.Expr.t
-    | Decoded of Decoded.Expr.t
+    | Typed of
+        { expr : Typed.Expr.t
+        ; captures : Captures.t
+        }
+    | Decoded of Decoded.Code.t
 
   let loc = function
-    | Typed expr -> expr.loc
+    | Typed { expr; captures = _ } -> expr.loc
     | Decoded _ -> Loc.none
   ;;
 end
 
 type t =
   { expr : Expr.t
-  ; captures : Captures.t
   ; owner : Typed.Ident.Owner.t
   }

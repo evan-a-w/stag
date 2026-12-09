@@ -97,6 +97,10 @@ val atoms : t -> Type.arg list -> Atoms.t
     at its least solution. What code embedding a value of [ty] checks it at. *)
 val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
 
+(** Of [vars], those [t] has at a point on every axis, at it, by id: as [fixed]
+    with [~polymorphic:true]. *)
+val points_of : t -> Mode.Var.t list -> Mode.Const.t Int.Map.t
+
 (** The mode a binder of mode [mode] binds at in [t], its least solution:
     without one, a value computed at compile time, the least mode. *)
 val binding : t -> Mode.Var.t option -> Mode.Const.t

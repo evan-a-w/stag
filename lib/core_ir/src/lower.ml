@@ -2712,7 +2712,7 @@ let lower_expr
               ~join_bb_ref
           in
           Option.iter !join_bb_ref ~f:(Builder.switch_to b))
-      | Quote { body; viewpoint; splices; captures; placement = _; level } ->
+      | Quote { body; viewpoint; types; splices; captures; placement = _; level } ->
         let k = Array.length splices in
         let%bind () =
           Array.fold splices ~init:(Ok ()) ~f:(fun acc (sub, slot, _) ->
@@ -2845,12 +2845,14 @@ let lower_expr
               static_lift
               ~for_quote:true
               ~viewpoint
+              ~types
               ~splice_tys:(Array.map splices ~f:(fun (_, _, ty) -> ty))
               ~captures:
                 (List.map caps ~f:(fun (ident, ty, layout, _, _) ->
+                   let ty, (modes : Stag_eval.Captures.Modes.t) = ty in
                    { Code_wire.Capture.ident
-                   ; type_id =
-                       Prog_ctx.intern_capture_ty ctx.prog (fst ty) (snd ty)
+                   ; ty = ty, modes.fixed
+                   ; binding = modes.binding
                    ; scalar_bytes = Layout.scalar_bytes layout
                    ; ptr_words = Layout.ptr_words layout
                    }))

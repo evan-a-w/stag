@@ -976,11 +976,33 @@ and with_bindings (scope : Scope.t) bindings ~f =
        Typed.Ident.to_string ident, Scope.entry scope ~ident ~scheme:ty ~mode))
     ~f
 
+(* Decoded code is checked at the types it recorded of its nodes: the types
+   its instance had them at, which this check, of the same code, must find
+   too (see [docs/plans.md], "Code wire format"). *)
+and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
+  let typed = expr_type_of_view ?expected ?hint ?applied ?alias t scope ~at ~expr in
+  match Source.Expr.recorded expr ~rank:scope.rank with
+  | None -> typed
+  | Some recorded -> at_recorded t scope typed ~recorded
+
+and at_recorded t scope (typed : Typed.Expr.t) ~recorded =
+  let recorded = ok_exn recorded in
+  match
+    Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
+      Unify.unify_ty t ~ty1:typed.ty ~ty2:recorded)
+  with
+  | Ok () -> typed
+  | Error error ->
+    ignore
+      (Scope.report scope (Typecheck_error.unification_error ~loc:typed.loc error)
+       : Error_sink.Reported.t);
+    { typed with desc = Error [ typed ]; ty = Type.error }
+
 (* What fails to check is reported, and becomes [Error] of its parts that did,
    of type [Type.error]. Unless [hint] is [Required], [expected] is only what
    [expr] is likely to be, so it isn't unified with what may turn out to be
    something else. *)
-and expr_type
+and expr_type_of_view
   ?expected
   ?(hint = Expectation.Required)
   ?(applied = false)
@@ -4600,7 +4622,7 @@ let check_run_code
   t
   (program : Program_env.t)
   module_
-  ({ expr; captures; owner } : Run_code.t)
+  ({ expr; owner } : Run_code.t)
   ~ty
   ~level
   =
@@ -4623,33 +4645,58 @@ let check_run_code
             let at = Mode_rules.Expected.fresh (Scope.modes scope) in
             let loc = Run_code.Expr.loc expr in
             checking_code t scope (fun () ->
-              match captured_at_unknown_type captures ~loc with
-              | Some error ->
-                ignore (Scope.report scope error : Error_sink.Reported.t);
-                { Typed.Expr.desc = Error []
-                ; ty
-                ; loc
-                ; made = Typed.Expr.Made.none
-                }
-              | None ->
-                let expr : Source.Expr.t =
-                  match expr with
-                  | Typed expr -> Generated expr
-                  | Decoded expr -> Decoded expr
-                in
+              let bind (bindings : (Typed.Ident.t * Type.ty * Mode.Const.t) list) ~f =
                 with_bindings
                   scope
-                  (List.map
+                  (List.map bindings ~f:(fun (ident, ty, mode) ->
+                     ( ident
+                     , ty
+                     , Mode_rules.Binding.exact
+                         (Scope.modes scope)
+                         mode
+                         ~name:(Typed.Ident.to_string ident)
+                         ~loc:Loc.none )))
+                  ~f
+              in
+              let embedded_at_unknown_type error =
+                ignore (Scope.report scope error : Error_sink.Reported.t);
+                { Typed.Expr.desc = Error []; ty; loc; made = Typed.Expr.Made.none }
+              in
+              match expr with
+              | Typed { expr; captures } ->
+                (match captured_at_unknown_type captures ~loc with
+                 | Some error -> embedded_at_unknown_type error
+                 | None ->
+                   bind
                      (Captures.bindings captures ~id:(fun () -> Fresh.id t))
-                     ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
-                       ( ident
-                       , ty
-                       , Mode_rules.Binding.exact
-                           (Scope.modes scope)
-                           mode
-                           ~name:(Typed.Ident.to_string ident)
-                           ~loc:Loc.none )))
-                  ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
+                     ~f:(fun () -> check_expr t scope ~at ~expr:(Generated expr) ~ty))
+              | Decoded code ->
+                let recorded = Source.Recorded.create code t in
+                let captures =
+                  List.map code.captures ~f:(fun capture ->
+                    ( capture
+                    , ok_exn (Source.Recorded.ty recorded capture.ty ~rank:0) ))
+                in
+                (match
+                   List.filter captures ~f:(fun ({ ty; _ }, _) ->
+                     Type_table.reaches_variable code.instances.(ty.instance) ty.entry)
+                   |> List.min_elt ~compare:(fun ((a : Run_code.Decoded.Capture.t), _) (b, _) ->
+                     Value_name.compare a.ident.name b.ident.name)
+                 with
+                 | Some ({ ident; _ }, ty) ->
+                   embedded_at_unknown_type
+                     (Typecheck_error.create
+                        ~loc
+                        (Embedded_at_unknown_type
+                           { name = ident.name; ty = Type.to_string_hum ty }))
+                 | None ->
+                   List.iter captures ~f:(fun ({ ident; _ }, ty) ->
+                     Program_env.add_info scope.program ident ~ty ~level:0);
+                   bind
+                     (List.map captures ~f:(fun ({ ident; binding; _ }, ty) ->
+                        ident, ty, binding))
+                     ~f:(fun () ->
+                       check_expr t scope ~at ~expr:(Decoded (code.expr, recorded)) ~ty)))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

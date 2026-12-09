@@ -50,11 +50,23 @@ module Offset_step = struct
     | Label of string
 end
 
+module Recorded = struct
+  type t = Type_table.Materialiser.t array
+
+  let create (code : Run_code.Decoded.Code.t) fresh =
+    Array.map code.instances ~f:(fun table -> Type_table.Materialiser.create table fresh)
+  ;;
+
+  let ty t ({ instance; entry } : Run_code.Decoded.Recorded.t) ~rank =
+    Type_table.Materialiser.ty t.(instance) entry ~rank
+  ;;
+end
+
 module Pattern = struct
   type t =
     | Syntax of Syntax.Pattern.t
     | Generated of Typed.Pattern.t
-    | Decoded of Run_code.Decoded.Pattern.t
+    | Decoded of Run_code.Decoded.Pattern.t * Recorded.t
 
   module Rest = struct
     type t =
@@ -147,12 +159,12 @@ module Pattern = struct
     | Or (left, right) -> Or (sub left, sub right)
   ;;
 
-  let decoded_view (pattern : Run_code.Decoded.Pattern.t) : View.t =
-    let sub pattern = Decoded pattern in
+  let decoded_view (pattern : Run_code.Decoded.Pattern.t) recorded : View.t =
+    let sub pattern = Decoded (pattern, recorded) in
     let resolved name =
       Located.create ~loc:Loc.none (Syntax.Decl_path.Resolved name)
     in
-    match pattern with
+    match pattern.desc with
     | Any -> Any
     | Var ident -> Var (Ident ident)
     | Lit lit -> Lit lit
@@ -183,13 +195,19 @@ module Pattern = struct
   let view = function
     | Syntax pattern -> syntax_view pattern
     | Generated pattern -> generated_view pattern
-    | Decoded pattern -> decoded_view pattern
+    | Decoded (pattern, recorded) -> decoded_view pattern recorded
   ;;
 
   let loc = function
     | Syntax pattern -> pattern.loc
     | Generated pattern -> pattern.loc
     | Decoded _ -> Loc.none
+  ;;
+
+  let recorded t ~rank =
+    match t with
+    | Syntax _ | Generated _ -> None
+    | Decoded (pattern, recorded) -> Some (Recorded.ty recorded pattern.ty ~rank)
   ;;
 
   let tuple ts =
@@ -208,7 +226,7 @@ module Expr = struct
   type t =
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
-    | Decoded of Run_code.Decoded.Expr.t
+    | Decoded of Run_code.Decoded.Expr.t * Recorded.t
 
   module Var = struct
     type t =
@@ -562,15 +580,15 @@ module Expr = struct
     | Intrinsic intrinsic -> Ref (Intrinsic intrinsic, [])
   ;;
 
-  let decoded_view (expr : Run_code.Decoded.Expr.t) : View.t =
+  let decoded_view (expr : Run_code.Decoded.Expr.t) recorded : View.t =
     let loc = Loc.none in
-    let sub expr = Decoded expr in
+    let sub expr = Decoded (expr, recorded) in
     let subs = List.map ~f:sub in
     let resolved name = Located.create ~loc (Syntax.Decl_path.Resolved name) in
     let fields =
       List.map ~f:(fun (key, expr) -> Located.create ~loc key, sub expr)
     in
-    match expr with
+    match expr.desc with
     | Lit lit -> Lit lit
     | Var vr -> Var (decoded_var vr)
     | App (f, x) -> App (sub f, sub x)
@@ -636,7 +654,7 @@ module Expr = struct
             Field.Path (resolved field), sub expr) )
     | Match { scrutinee; cases; exception_cases } ->
       let decoded =
-        List.map ~f:(fun (pattern, body) -> Pattern.Decoded pattern, sub body)
+        List.map ~f:(fun (pattern, body) -> Pattern.Decoded (pattern, recorded), sub body)
       in
       Match
         { scrutinee = sub scrutinee
@@ -656,13 +674,19 @@ module Expr = struct
   let view = function
     | Syntax expr -> syntax_view expr
     | Generated expr -> generated_view expr
-    | Decoded expr -> decoded_view expr
+    | Decoded (expr, recorded) -> decoded_view expr recorded
   ;;
 
   let loc = function
     | Syntax expr -> expr.loc
     | Generated expr -> expr.loc
     | Decoded _ -> Loc.none
+  ;;
+
+  let recorded t ~rank =
+    match t with
+    | Syntax _ | Generated _ -> None
+    | Decoded (expr, recorded) -> Some (Recorded.ty recorded expr.ty ~rank)
   ;;
 
   let tuple ts =

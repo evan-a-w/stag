@@ -1219,8 +1219,7 @@ and check_run t (code : Value.code) ~run_ty ~modes
         in
         let%map checked =
           check_code
-            { Run_code.expr = Typed copy
-            ; captures = Value.captures persistent
+            { Run_code.expr = Typed { expr = copy; captures = Value.captures persistent }
             ; owner
             }
             ~ty

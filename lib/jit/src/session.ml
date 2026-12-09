@@ -218,12 +218,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     unload_unheld t;
     let type_table_entries = Jit.type_table_entries t.jit in
     let owner = Typed.Ident.Owner.create () in
-    let capture_ty ~type_id =
-      match Jit.capture_ty t.jit type_id with
-      | None -> Or_error.error_s [%message "Unknown capture" (type_id : int)]
-      | Some ty -> Ok ty
-    in
-    let%bind { expr; captures = read_captures } =
+    let%bind code =
       let refs = Array.of_list refs in
       let static map index =
         if index < Array.length refs then Map.find map refs.(index) else None
@@ -238,24 +233,12 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
           }
         ~stamps:(Runtime_eval.stamps t.rt)
         ~owner
-        ~capture_info:(fun ~type_id ->
-          let%map ty, _ = capture_ty ~type_id in
-          { Typed.Ident_info.ty; level = 0; mode = None })
         ast_bytes
-    in
-    let%bind embedded =
-      List.map read_captures ~f:(fun { ident; type_id; _ } ->
-        let%map ty, modes = capture_ty ~type_id in
-        ident, ty, modes)
-      |> Or_error.all
     in
     let%bind typed =
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded expr
-        ; captures = Captures.of_bound embedded
-        ; owner
-        }
+        { Run_code.expr = Decoded code; owner }
         ~ty
         ~level:0
     in
@@ -264,7 +247,9 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       Runtime_eval.Lower.compile_expr
         (Runtime_eval.lower t.rt)
         ~run_owner
-        ~bindings:(List.map embedded ~f:(fun (ident, ty, _) -> ident, ty))
+        ~bindings:
+          (List.map code.captures ~f:(fun { ident; _ } ->
+             ident, (ok_exn (Typed.Ident.info ident)).ty))
         ~level:1
         typed
     in

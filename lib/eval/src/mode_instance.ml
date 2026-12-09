@@ -568,8 +568,8 @@ let least_const var =
         set_point const axis (Mode.Var.Node.lower (Mode.Var.node var axis')))
 ;;
 
-let fixed t ty ~polymorphic =
-  match vars ty with
+let fixed_vars t vars ~polymorphic =
+  match vars with
   | [] -> Int.Map.empty
   | vars ->
     assuming ~reads:(List.concat_map vars ~f:nodes) (points t) ~f:(fun () ->
@@ -582,6 +582,9 @@ let fixed t ty ~polymorphic =
           | Some const -> Map.set fixed ~key:id ~data:const
           | None -> fixed)))
 ;;
+
+let fixed t ty ~polymorphic = fixed_vars t (vars ty) ~polymorphic
+let points_of t vars = fixed_vars t vars ~polymorphic:true
 
 let binding t mode =
   match mode with

@@ -11,10 +11,12 @@ module Tags = Stag_code_wire_tags.Code_wire_tags
 (** A value code embeds: in a template, one the quote's evaluation boxes; read
     back, one [Stag.Code.run] binds around the code. *)
 module Capture : sig
-  type 'ident t =
+  type ('ident, 'ty) t =
     { ident : 'ident
-    ; type_id : int
-    (** Of the program's capture types ([Prog_ctx.intern_capture_ty]). *)
+    ; ty : 'ty
+    (** Its exact type, its modes fixed as the instance making the code has
+        them. *)
+    ; binding : Mode.Const.t (** The mode it is bound at. *)
     ; scalar_bytes : int
     ; ptr_words : int
     }
@@ -45,6 +47,11 @@ module Writer : sig
           id of the hole for the splice. *)
   end
 
+  (** The types of the nodes of the quote being written, as the instance of the
+      code making it has them: each node's type [instantiate]d, its mode
+      variables that [fix] gives a point written as that point. *)
+  module Types = Stag_eval.Instance_types
+
   module Written : sig
     type t =
       { bytes : string
@@ -57,7 +64,10 @@ module Writer : sig
   val write
     :  statics:Statics.t
     -> holes:Holes.t
-    -> captures:Typed.Ident.t Capture.t list
+    -> types:Types.t
+    -> captures:(Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Capture.t list
+    (** Each with its type and the points the instance fixed its mode
+        variables at ([Captures.Modes]). *)
     -> viewpoint:Module_path.t option
     -> Typed.Expr.t
     -> Written.t Or_error.t
@@ -76,23 +86,12 @@ module Reader : sig
       }
   end
 
-  module Read : sig
-    type t =
-      { expr : Run_code.Decoded.Expr.t
-      ; captures : Typed.Ident.t Capture.t list
-      (** In table order; the [Persistent_local]s of [expr] refer to these
-          idents. *)
-      }
-    [@@deriving sexp_of]
-  end
-
-  (** Its idents are fresh ([stamps]), of [owner]; each capture's has the info
-      [capture_info] gives for its type id. *)
+  (** Its idents are fresh ([stamps]), of [owner], without infos: the check
+      gives them theirs. *)
   val read
     :  statics:Statics.t
     -> stamps:Stamp_counter.t
     -> owner:Typed.Ident.Owner.t
-    -> capture_info:(type_id:int -> Typed.Ident_info.t Or_error.t)
     -> string
-    -> Read.t Or_error.t
+    -> Run_code.Decoded.Code.t Or_error.t
 end

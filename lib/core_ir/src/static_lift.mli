@@ -40,7 +40,8 @@ val emit_quote_template
   -> for_quote:bool
   -> ?viewpoint:Module_path.t
   -> ?splice_tys:Type.ty array
-  -> ?captures:Typed.Ident.t Code_wire.Capture.t list
+  -> types:Code_wire.Writer.Types.t
+  -> ?captures:(Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Code_wire.Capture.t list
   -> Typed.Expr.t
   -> Template.t Or_error.t
 

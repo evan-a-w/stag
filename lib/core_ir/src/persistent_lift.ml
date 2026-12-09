@@ -1917,6 +1917,7 @@ let lower_persistent_global
                   Static_lift.emit_quote_template
                     static_lift
                     ~for_quote:false
+                    ~types:Code_wire.Writer.Types.as_they_are
                     wrapped
                 in
                 with_dyn_node ~node_key (fun nb ~node_slot ->

@@ -7,8 +7,12 @@ module type Enum = sig
   val of_int : int -> t option
 end
 
-module type Enum_def = sig
+module type Ocaml_enum_def = sig
   type t [@@deriving sexp_of, equal, compare, hash, enumerate]
+end
+
+module type Enum_def = sig
+  include Ocaml_enum_def
 
   (** Of the C enum: [stag_<c_type>_t], its constants [<c_prefix><c_name>]. *)
   val c_type : string
@@ -17,7 +21,7 @@ module type Enum_def = sig
   val c_name : t -> string
 end
 
-module Make (E : Enum_def) = struct
+module Make_ocaml (E : Ocaml_enum_def) = struct
   let by_int = Array.of_list E.all
 
   let to_int =
@@ -29,6 +33,11 @@ module Make (E : Enum_def) = struct
   let of_int i =
     if i >= 0 && i < Array.length by_int then Some by_int.(i) else None
   ;;
+
+end
+
+module Make (E : Enum_def) = struct
+  include Make_ocaml (E)
 
   let c_enum () =
     let constants =
@@ -285,7 +294,6 @@ module Expr = struct
       | Error
       | Addr
       | Offset
-      | Place_at_offset
       | Viewpoint
       | At_offset
     [@@deriving sexp_of, equal, compare, hash, enumerate]
@@ -329,7 +337,6 @@ module Expr = struct
       | Error -> "ERROR"
       | Addr -> "ADDR"
       | Offset -> "OFFSET"
-      | Place_at_offset -> "PLACE_AT_OFFSET"
       | Viewpoint -> "VIEWPOINT"
       | At_offset -> "AT_OFFSET"
     ;;
@@ -339,8 +346,74 @@ module Expr = struct
   include Make (T)
 end
 
+(* The entries of a code's type tables ([Type_table]), which only OCaml reads:
+   the C runtime copies a table as it is. *)
+module Ty_entry = struct
+  module T = struct
+    type t =
+      | Con
+      | Arrow
+      | Tuple
+      | Code
+      | Record
+      | Variant
+      | Ty_var
+      | Row_empty
+      | Row_extend
+      | Row_var
+      | Present
+      | Absent
+      | Presence_var
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Mode_side = struct
+  module T = struct
+    type t =
+      | Fixed
+      | Var
+      | Var_at
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Ty_arg = struct
+  module T = struct
+    type t =
+      | Ty
+      | Row
+      | Mode_fixed
+      | Mode_var
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Path_segment = struct
+  module T = struct
+    type t =
+      | Name
+      | Apply
+      | Struct_arg
+      | Sig_stub
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
 let magic = "STGC"
-let version = 1
+let version = 2
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 

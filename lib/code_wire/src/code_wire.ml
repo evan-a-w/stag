@@ -3,14 +3,16 @@ module Tags = Stag_code_wire_tags.Code_wire_tags
 module Decoded = Run_code.Decoded
 
 module Capture = struct
-  type 'ident t =
+  type ('ident, 'ty) t =
     { ident : 'ident
-    ; type_id : int
+    ; ty : 'ty
+    ; binding : Mode.Const.t
     ; scalar_bytes : int
     ; ptr_words : int
     }
   [@@deriving sexp_of]
 end
+
 
 module Out = struct
   type t = Buffer.t
@@ -156,6 +158,260 @@ module Header = struct
   ;;
 end
 
+(* Type tables ([Type_table]), as [Tags.Ty_entry] describes. *)
+module Ty_wire = struct
+  module Entry = Type_table.Entry
+
+  let axes ~stage ~provenance ~locality ~access =
+    [ Mode.Stage.index stage
+    ; Mode.Provenance.index provenance
+    ; Mode.Locality.index locality
+    ; Mode.Access.index access
+    ]
+  ;;
+
+  let write_const out ({ stage; provenance; locality; access } : Mode.Const.t) =
+    List.iter (axes ~stage ~provenance ~locality ~access) ~f:(Out.u8 out)
+  ;;
+
+  let read_axis r all =
+    match List.nth all (In.u8 r) with
+    | Some point -> point
+    | None -> In.fail r "invalid mode point"
+  ;;
+
+  let read_const r : Mode.Const.t =
+    let stage = read_axis r Mode.Stage.all in
+    let provenance = read_axis r Mode.Provenance.all in
+    let locality = read_axis r Mode.Locality.all in
+    let access = read_axis r Mode.Access.all in
+    { stage; provenance; locality; access }
+  ;;
+
+  let write_side out (side : Type_table.Mode_side.t) =
+    let tag t = Out.u8 out (Tags.Mode_side.to_int t) in
+    match side with
+    | Fixed const ->
+      tag Fixed;
+      write_const out const
+    | Var n ->
+      tag Var;
+      Out.u32 out n
+    | Var_at (n, locality) ->
+      tag Var_at;
+      Out.u32 out n;
+      Out.u8 out (Mode.Locality.index locality)
+  ;;
+
+  let read_side r : Type_table.Mode_side.t =
+    match In.tag r (module Tags.Mode_side) "mode side" with
+    | Fixed -> Fixed (read_const r)
+    | Var -> Var (In.u32 r)
+    | Var_at ->
+      let n = In.u32 r in
+      Var_at (n, read_axis r Mode.Locality.all)
+  ;;
+
+  let rec write_path out ({ root; segments } : Module_path.t) =
+    Out.u8
+      out
+      (match root with
+       | Prelude -> 0
+       | Program -> 1);
+    Out.count out segments;
+    List.iter segments ~f:(write_segment out)
+
+  and write_segment out (segment : Module_path.Segment.t) =
+    let tag t = Out.u8 out (Tags.Path_segment.to_int t) in
+    match segment with
+    | Name name ->
+      tag Name;
+      Out.string out name
+    | Apply (segment, args) ->
+      tag Apply;
+      write_segment out segment;
+      Out.count out args;
+      List.iter args ~f:(write_path out)
+    | Struct_arg (name, i) ->
+      tag Struct_arg;
+      Out.string out name;
+      Out.u32 out i
+    | Sig_stub (name, i) ->
+      tag Sig_stub;
+      Out.string out name;
+      Out.u32 out i
+  ;;
+
+  let rec read_path r : Module_path.t =
+    let root : Module_path.Root.t =
+      match In.u8 r with
+      | 0 -> Prelude
+      | 1 -> Program
+      | _ -> In.fail r "invalid module path root"
+    in
+    { root; segments = In.list r (fun () -> read_segment r) }
+
+  and read_segment r : Module_path.Segment.t =
+    match In.tag r (module Tags.Path_segment) "module path segment" with
+    | Name -> Name (In.string r)
+    | Apply ->
+      let segment = read_segment r in
+      Apply (segment, In.list r (fun () -> read_path r))
+    | Struct_arg ->
+      let name = In.string r in
+      Struct_arg (name, In.u32 r)
+    | Sig_stub ->
+      let name = In.string r in
+      Sig_stub (name, In.u32 r)
+  ;;
+
+  let write_entry out (entry : Entry.t) =
+    let tag t = Out.u8 out (Tags.Ty_entry.to_int t) in
+    let indices l =
+      Out.count out l;
+      List.iter l ~f:(Out.u32 out)
+    in
+    match entry with
+    | Con ({ module_; name }, args) ->
+      tag Con;
+      write_path out module_;
+      Out.string out name;
+      Out.count out args;
+      List.iter args ~f:(fun (arg : Type_table.Arg.t) ->
+        let tag t = Out.u8 out (Tags.Ty_arg.to_int t) in
+        match arg with
+        | Ty i ->
+          tag Ty;
+          Out.u32 out i
+        | Row i ->
+          tag Row;
+          Out.u32 out i
+        | Mode (Fixed (stage, provenance)) ->
+          tag Mode_fixed;
+          Out.u8 out (Mode.Stage.index stage);
+          Out.u8 out (Mode.Provenance.index provenance)
+        | Mode (Var n) ->
+          tag Mode_var;
+          Out.u32 out n)
+    | Arrow { arg; res; arg_mode; res_mode; curry } ->
+      tag Arrow;
+      Out.u32 out arg;
+      Out.u32 out res;
+      List.iter [ arg_mode; res_mode; curry ] ~f:(write_side out)
+    | Tuple tys ->
+      tag Tuple;
+      indices tys
+    | Code { inner; context; mode } ->
+      tag Code;
+      Out.u32 out inner;
+      Out.u32 out context;
+      write_side out mode
+    | Record row ->
+      tag Record;
+      Out.u32 out row
+    | Variant row ->
+      tag Variant;
+      Out.u32 out row
+    | Ty_var n ->
+      tag Ty_var;
+      Out.u32 out n
+    | Row_empty -> tag Row_empty
+    | Row_extend { label; presence; assigned; modes; ty; rest } ->
+      tag Row_extend;
+      Out.string out label;
+      Out.u32 out presence;
+      Out.u32 out assigned;
+      (match modes with
+       | None -> Out.bool out false
+       | Some (read, write) ->
+         Out.bool out true;
+         write_side out read;
+         write_side out write);
+      Out.u32 out ty;
+      Out.u32 out rest
+    | Row_var n ->
+      tag Row_var;
+      Out.u32 out n
+    | Present -> tag Present
+    | Absent -> tag Absent
+    | Presence_var n ->
+      tag Presence_var;
+      Out.u32 out n
+  ;;
+
+  let read_entry r : Entry.t =
+    match In.tag r (module Tags.Ty_entry) "type entry" with
+    | Con ->
+      let module_ = read_path r in
+      let name = In.string r in
+      let args =
+        In.list r (fun () : Type_table.Arg.t ->
+          match In.tag r (module Tags.Ty_arg) "type argument" with
+          | Ty -> Ty (In.u32 r)
+          | Row -> Row (In.u32 r)
+          | Mode_fixed ->
+            let stage = read_axis r Mode.Stage.all in
+            Mode (Fixed (stage, read_axis r Mode.Provenance.all))
+          | Mode_var -> Mode (Var (In.u32 r)))
+      in
+      Con ({ module_; name }, args)
+    | Arrow ->
+      let arg = In.u32 r in
+      let res = In.u32 r in
+      let arg_mode = read_side r in
+      let res_mode = read_side r in
+      let curry = read_side r in
+      Arrow { arg; res; arg_mode; res_mode; curry }
+    | Tuple -> Tuple (In.list r (fun () -> In.u32 r))
+    | Code ->
+      let inner = In.u32 r in
+      let context = In.u32 r in
+      Code { inner; context; mode = read_side r }
+    | Record -> Record (In.u32 r)
+    | Variant -> Variant (In.u32 r)
+    | Ty_var -> Ty_var (In.u32 r)
+    | Row_empty -> Row_empty
+    | Row_extend ->
+      let label = In.string r in
+      let presence = In.u32 r in
+      let assigned = In.u32 r in
+      let modes =
+        if In.bool r
+        then (
+          let read = read_side r in
+          Some (read, read_side r))
+        else None
+      in
+      let ty = In.u32 r in
+      Row_extend { label; presence; assigned; modes; ty; rest = In.u32 r }
+    | Row_var -> Row_var (In.u32 r)
+    | Present -> Present
+    | Absent -> Absent
+    | Presence_var -> Presence_var (In.u32 r)
+  ;;
+
+  (* [u32 byte length], then [u32 n, entry*]: the C runtime skips it by its
+     length. *)
+  let write out table =
+    let body = Buffer.create 64 in
+    let entries = Type_table.entries table in
+    Out.u32 body (Array.length entries);
+    Array.iter entries ~f:(write_entry body);
+    Out.u32 out (Buffer.length body);
+    Buffer.add_buffer out body
+  ;;
+
+  (* Its entries' indices are checked when they are materialised. *)
+  let read (r : In.t) =
+    let length = In.u32 r in
+    let end_ = r.pos + length in
+    In.ensure r length;
+    let entries = In.list r (fun () -> read_entry r) |> Array.of_list in
+    if r.pos <> end_ then In.fail r "a type table of another length";
+    Type_table.of_entries entries
+  ;;
+end
+
 module Writer = struct
   module Statics = struct
     type t =
@@ -173,6 +429,8 @@ module Writer = struct
       | Of_quote of { sealed_ty : index:int -> Typed.Expr.t -> int }
   end
 
+  module Types = Stag_eval.Instance_types
+
   module Written = struct
     type t =
       { bytes : string
@@ -184,12 +442,20 @@ module Writer = struct
   let write
     ~(statics : Statics.t)
     ~(holes : Holes.t)
-    ~(captures : Typed.Ident.t Capture.t list)
+    ~(types : Types.t)
+    ~(captures : (Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Capture.t list)
     ~viewpoint
     (root : Typed.Expr.t)
     =
     let open Or_error.Let_syntax in
     let w = Buffer.create 256 in
+    let builder = Type_table.Builder.create () in
+    (* A template is one instance of its types. *)
+    let ty_ref entry =
+      Out.u32 w 0;
+      Out.u32 w entry
+    in
+    let node_entry ty = Type_table.Builder.ty builder (types.instantiate ty) in
     let stamps = Typed.Ident.Table.create () in
     let stamp ident =
       let stamp =
@@ -282,6 +548,11 @@ module Writer = struct
       List.fold_result l ~init:() ~f:(fun () x -> f x)
     in
     let rec pat (p : Typed.Pattern.t) : unit Or_error.t =
+      let%bind entry = node_entry p.ty in
+      let pat_tag tag =
+        pat_tag tag;
+        ty_ref entry
+      in
       match p.desc with
       | Any ->
         pat_tag Any;
@@ -381,7 +652,11 @@ module Writer = struct
         Out.string w label;
         expr ~depth e)
     and expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
-      let tag = expr_tag in
+      let%bind entry = node_entry e.ty in
+      let tag tag =
+        expr_tag tag;
+        ty_ref entry
+      in
       match e.desc with
       | Toplevel_splice { expansion; code = _ } -> expr ~depth expansion
       | Settled_splice settled ->
@@ -593,13 +868,14 @@ module Writer = struct
         tag Error;
         each_expr ~depth es
     in
-    Header.write w;
     let%bind () =
       each
         captures
-        (fun { Capture.ident = i; type_id; scalar_bytes; ptr_words } ->
-           let%map () = ident i in
-           Out.u32 w type_id;
+        (fun { Capture.ident = i; ty = ty, _; binding; scalar_bytes; ptr_words } ->
+           let%bind () = ident i in
+           let%map entry = Type_table.Builder.ty builder ty in
+           ty_ref entry;
+           Ty_wire.write_const w binding;
            Out.u32 w scalar_bytes;
            Out.u32 w ptr_words)
     in
@@ -611,13 +887,30 @@ module Writer = struct
     let%map () =
       match viewpoint with
       | Some vp ->
+        let%bind entry = node_entry root.ty in
         expr_tag Viewpoint;
+        ty_ref entry;
         Out.u32 w (statics.viewpoint vp);
         Out.u32 w (statics.sealed_ty None);
         expr ~depth root
       | None -> expr ~depth root
     in
-    { Written.bytes = Buffer.contents w
+    let out = Buffer.create (Buffer.length w + 256) in
+    Header.write out;
+    Out.u32 out 1;
+    (* A capture's modes are as the instance fixed them ([Mode_instance.fixed]),
+       which may also fix those it leaves open. *)
+    let captures_fixed =
+      List.fold captures ~init:Int.Map.empty ~f:(fun acc { ty = _, fixed; _ } ->
+        Map.merge_skewed acc fixed ~combine:(fun ~key:_ _ point -> point))
+    in
+    let fix vars =
+      Map.merge_skewed (types.fix vars) captures_fixed ~combine:(fun ~key:_ _ point ->
+        point)
+    in
+    Ty_wire.write out (Type_table.Builder.finish builder ~fix);
+    Buffer.add_buffer out w;
+    { Written.bytes = Buffer.contents out
     ; stamps = Hashtbl.to_alist stamps |> Typed.Ident.Map.of_alist_exn
     ; holes = !next_hole
     }
@@ -635,14 +928,6 @@ module Reader = struct
       }
   end
 
-  module Read = struct
-    type t =
-      { expr : Decoded.Expr.t
-      ; captures : Typed.Ident.t Capture.t list
-      }
-    [@@deriving sexp_of]
-  end
-
   module Raw_ident = struct
     module T = struct
       type t =
@@ -656,10 +941,20 @@ module Reader = struct
     include Hashable.Make_plain (T)
   end
 
-  let read ~(statics : Statics.t) ~stamps ~owner ~capture_info bytes =
+  let read ~(statics : Statics.t) ~stamps ~owner bytes =
     Or_error.try_with (fun () ->
       let r = { In.data = bytes; pos = 0 } in
       let fail = In.fail r in
+      let instances = ref [||] in
+      let ty_ref () : Decoded.Recorded.t =
+        let instance = In.u32 r in
+        let entry = In.u32 r in
+        if instance >= Array.length !instances
+        then fail "a type of no instance"
+        else if entry >= Array.length (Type_table.entries !instances.(instance))
+        then fail "a type of no entry"
+        else { instance; entry }
+      in
       let idents = Raw_ident.Table.create () in
       let ident () =
         let stamp = In.i64 r in
@@ -723,7 +1018,10 @@ module Reader = struct
       in
       let list f = In.list r f in
       let rec pat () : Decoded.Pattern.t =
-        match In.tag r (module Tags.Pat) "pattern" with
+        let tag = In.tag r (module Tags.Pat) "pattern" in
+        let ty = ty_ref () in
+        let desc : Decoded.Pattern.desc =
+          match tag with
         | Any -> Any
         | Var -> Var (ident ())
         | Lit -> Lit (lit ())
@@ -762,6 +1060,8 @@ module Reader = struct
           let right = pat () in
           Or (left, right)
         | Error -> fail "an erroneous pattern"
+        in
+        { desc; ty }
       in
       let rec subs () : Decoded.Expr.t Decoded.Subs.t =
         match In.tag r (module Tags.Subs) "substitution" with
@@ -798,7 +1098,10 @@ module Reader = struct
         let p = pat () in
         p, expr ()
       and expr () : Decoded.Expr.t =
-        match In.tag r (module Tags.Expr) "expression" with
+        let tag = In.tag r (module Tags.Expr) "expression" in
+        let ty = ty_ref () in
+        let desc : Decoded.Expr.desc =
+          match tag with
         | Lit -> Lit (lit ())
         | Var -> Var (var_ref ())
         | App ->
@@ -922,9 +1225,6 @@ module Reader = struct
                match In.tag r (module Tags.Offset_step) "offset step" with
                | Field -> Decoded.Offset_step.Field (decl_name ())
                | Poly_field -> Poly_field (In.string r)))
-        | Place_at_offset ->
-          let place = expr () in
-          Deref (At_offset (Addr place, expr ()))
         | Viewpoint ->
           let viewpoint = viewpoint () in
           let sealed_ty = sealed_ty () in
@@ -932,32 +1232,30 @@ module Reader = struct
         | At_offset ->
           let pointer = expr () in
           At_offset (pointer, expr ())
+        in
+        { desc; ty }
       in
       Header.read r;
+      instances := Array.of_list (list (fun () -> Ty_wire.read r));
       let captures =
         list (fun () ->
           let stamp = In.i64 r in
           let name = In.string r in
           let (_level : int) = In.i32 r in
-          let type_id = In.u32 r in
-          let capture =
-            Typed.Ident.fresh
-              ~owner
-              ~info:(ok_exn (capture_info ~type_id))
-              stamps
-              name
-          in
+          let capture = Typed.Ident.fresh ~owner stamps name in
           (match
              Hashtbl.add idents ~key:{ Raw_ident.stamp; name } ~data:capture
            with
            | `Ok -> ()
            | `Duplicate -> fail "a capture listed twice");
-          let scalar_bytes = In.u32 r in
-          let ptr_words = In.u32 r in
-          { Capture.ident = capture; type_id; scalar_bytes; ptr_words })
+          let ty = ty_ref () in
+          let binding = Ty_wire.read_const r in
+          let (_scalar_bytes : int) = In.u32 r in
+          let (_ptr_words : int) = In.u32 r in
+          { Decoded.Capture.ident = capture; ty; binding })
       in
       let expr = expr () in
       if r.pos <> String.length bytes then fail "trailing bytes";
-      { Read.expr; captures })
+      { Decoded.Code.expr; instances = !instances; captures })
   ;;
 end

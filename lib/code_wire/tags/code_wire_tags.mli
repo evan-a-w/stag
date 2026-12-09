@@ -139,7 +139,6 @@ module Expr : sig
     | Error (** [u32 n, expr*] *)
     | Addr (** [expr] *)
     | Offset (** [u32 n, offset_step*] *)
-    | Place_at_offset (** [expr, expr] *)
     | Viewpoint (** [u32 viewpoint id, u32 sealed type id (0: none), expr] *)
     | At_offset (** [expr, expr] *)
 
@@ -147,6 +146,75 @@ module Expr : sig
 end
 
 (** ["STGC"]. *)
+(** The entries of a code's type tables ([Type_table]): only OCaml reads them,
+    the C runtime copying each table as it is. Each entry is its tag then:
+    - [Con]: canonical name, [u32 n], ty_arg*
+    - [Arrow]: [u32 arg, u32 res], mode_side (arg, res, curry)
+    - [Tuple]: [u32 n, u32*]
+    - [Code]: [u32 inner, u32 context], mode_side
+    - [Record], [Variant]: [u32 row]
+    - [Ty_var], [Row_var], [Presence_var]: [u32 number]
+    - [Row_extend]: [string label, u32 presence, u32 assigned, u8 has_modes,
+      (mode_side read, mode_side write)?, u32 ty, u32 rest]
+    - [Row_empty], [Present], [Absent]: nothing.
+
+    A canonical name is [module path, string]; a module path is [u8 root
+    (prelude 0, program 1), u32 n, path_segment*]. A mode constant is a [u8]
+    per axis (stage, provenance, locality, access), its index in the axis. *)
+module Ty_entry : sig
+  type t =
+    | Con
+    | Arrow
+    | Tuple
+    | Code
+    | Record
+    | Variant
+    | Ty_var
+    | Row_empty
+    | Row_extend
+    | Row_var
+    | Present
+    | Absent
+    | Presence_var
+
+  include Enum with type t := t
+end
+
+(** [Fixed]: mode constant; [Var]: [u32 number]; [Var_at]: [u32 number, u8
+    locality]. *)
+module Mode_side : sig
+  type t =
+    | Fixed
+    | Var
+    | Var_at
+
+  include Enum with type t := t
+end
+
+(** [Ty], [Row]: [u32 entry]; [Mode_fixed]: [u8 stage, u8 provenance];
+    [Mode_var]: [u32 number]. *)
+module Ty_arg : sig
+  type t =
+    | Ty
+    | Row
+    | Mode_fixed
+    | Mode_var
+
+  include Enum with type t := t
+end
+
+(** [Name]: [string]; [Apply]: path_segment, [u32 n], module path*;
+    [Struct_arg], [Sig_stub]: [string, u32]. *)
+module Path_segment : sig
+  type t =
+    | Name
+    | Apply
+    | Struct_arg
+    | Sig_stub
+
+  include Enum with type t := t
+end
+
 val magic : string
 
 val version : int

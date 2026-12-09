@@ -1,0 +1,101 @@
+open! Import
+
+(** Types as a table of entries referring to each other by index: how code
+    values record the exact type of each node (see [docs/plans.md], "Code wire
+    format"). A table is one instance of the types of a piece of code: its
+    variables are numbered within it, and each [Materialiser] makes them fresh.
+    Of a variable only its sharing and kind are kept, not its bounds. *)
+
+module Mode_side : sig
+  type t =
+    | Fixed of Mode.Const.t
+    | Var of int
+    | Var_at of int * Mode.Locality.t
+    (** The variable on every axis but locality, which is at the point. *)
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Mode_arg : sig
+  type t =
+    | Fixed of Mode.Stage.t * Mode.Provenance.t
+    | Var of int
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Arg : sig
+  type t =
+    | Ty of int
+    | Row of int
+    | Mode of Mode_arg.t
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Entry : sig
+  type t =
+    | Con of Canonical_name.t * Arg.t list
+    | Arrow of
+        { arg : int
+        ; res : int
+        ; arg_mode : Mode_side.t
+        ; res_mode : Mode_side.t
+        ; curry : Mode_side.t
+        }
+    | Tuple of int list
+    | Code of
+        { inner : int
+        ; context : int
+        ; mode : Mode_side.t
+        }
+    | Record of int (** Of its row; it may be cyclic through the record. *)
+    | Variant of int
+    | Ty_var of int
+    | Row_empty
+    | Row_extend of
+        { label : string
+        ; presence : int
+        ; assigned : int
+        ; modes : (Mode_side.t * Mode_side.t) option (** Read, write. *)
+        ; ty : int
+        ; rest : int
+        }
+    | Row_var of int
+    | Present
+    | Absent
+    | Presence_var of int
+  [@@deriving compare, equal, sexp_of]
+end
+
+type t [@@deriving equal, sexp_of]
+
+val entries : t -> Entry.t array
+val of_entries : Entry.t array -> t
+
+(** Whether entry [entry] reaches a type, row or presence variable. *)
+val reaches_variable : t -> int -> bool
+
+module Builder : sig
+  type table := t
+  type t
+
+  val create : unit -> t
+
+  (** The index of [ty]'s entry. An error for a type with a cycle through no
+      record or variant, which unification never makes. *)
+  val ty : t -> Type.ty -> int Or_error.t
+
+  (** The table of what was added, each mode variable [fix] gives a point
+      written as that point. *)
+  val finish : t -> fix:(Mode.Var.t list -> Mode.Const.t Int.Map.t) -> table
+end
+
+(** Builds a table's types, with fresh variables. *)
+module Materialiser : sig
+  type table := t
+  type t
+
+  val create : table -> Fresh.t -> t
+
+  (** The type of entry [index]. Variables are made of rank [rank] when first
+      met, and are shared by every type of the table. *)
+  val ty : t -> int -> rank:Type.Rank.t -> Type.ty Or_error.t
+end
