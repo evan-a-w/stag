@@ -147,7 +147,7 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
            (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))))
          (ty ((instance 0) (entry 0)))))
        (instances (((entries ((Con int ())))))) (captures ()))))
-    ((bytes 488) (same_through_c true)
+    ((bytes 486) (same_through_c true)
      (read
       ((expr
         ((desc
@@ -248,7 +248,7 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Tuple (0 1)) (Con prelude.box ((Ty 3))))))))
        (captures ()))))
-    ((bytes 298) (same_through_c true)
+    ((bytes 297) (same_through_c true)
      (read
       ((expr
         ((desc
@@ -285,7 +285,7 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Con string ()))))))
        (captures ()))))
-    ((bytes 562) (same_through_c true)
+    ((bytes 559) (same_through_c true)
      (read
       ((expr
         ((desc

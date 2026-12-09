@@ -1465,10 +1465,7 @@ static void qbuf_ident(qbuf_t *b, uint64_t stamp, const char *name, int32_t leve
   qbuf_i32(b, level);
 }
 
-static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx, uint8_t is_none) {
-  qbuf_u32(b, ptr_idx);
-  qbuf_u8(b, is_none);
-}
+static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx) { qbuf_u32(b, ptr_idx); }
 
 /* The code wire format's header (stag_code_wire.h) and capture table count. */
 /* A node's tag and its type: entry 0 of instance 0. */
@@ -2276,12 +2273,12 @@ static void test_quote_build_and_erase(void) {
   {
     qbuf_t tmpl;
     qbuf_code_init(&tmpl);
-    /* Outer Annotated(annot_str, is_none=0) around Inner Annotated(annot_int, is_none=0) around Var(Free "v") */
+    /* Outer Annotated(annot_str) around Inner Annotated(annot_int) around Var(Free "v") */
     qbuf_node(&tmpl, STAG_EXPR_ANNOTATED);
       qbuf_node(&tmpl, STAG_EXPR_ANNOTATED);
         qbuf_node(&tmpl, STAG_EXPR_VAR); qbuf_u8(&tmpl, STAG_VAR_FREE); qbuf_str(&tmpl, "v");
-      qbuf_annot(&tmpl, 1U, 0U); /* annot_int */
-    qbuf_annot(&tmpl, 2U, 0U); /* annot_str */
+      qbuf_annot(&tmpl, 1U); /* annot_int */
+    qbuf_annot(&tmpl, 2U); /* annot_str */
 
     roots[0] = stag_rt_quote_deserialize(rt, tmpl.data, tmpl.len, static_ptrs);
     qbuf_free(&tmpl);
