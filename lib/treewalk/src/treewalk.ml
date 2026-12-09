@@ -746,6 +746,14 @@ and step t ~env ~level ~type_subst (expr : Typed.Expr.t) : Next.t =
           exclave_ apply t f arg_val ~arg_ty:arg.ty ~type_subst ~loc:expr.loc))
   | Annotated (expr, _) | Marked (_, expr) ->
     exclave_ Eval { env; level; type_subst; expr }
+  | Settled_splice settled ->
+    exclave_
+    Eval
+      { env
+      ; level
+      ; type_subst
+      ; expr = Typed.Expr.Settled_splice.settled_exn settled
+      }
   | In_viewpoint { viewpoint; sealed_ty = _; expr } ->
     t.viewpoint <- Some viewpoint;
     exclave_ Eval { env; level; type_subst; expr }
@@ -880,6 +888,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Let _
   | Seq _
   | Let_mut _
+  | Settled_splice _
   | Annotated _
   | Marked _
   | In_viewpoint _

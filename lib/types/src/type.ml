@@ -125,6 +125,10 @@ and unification_error =
   | Occurs_check_failed of arg
   | Assigned_in_record of string * row
   | Bound_var of Mode.Error.t
+  | Captured_late of
+      { name : string
+      ; splice : Loc.t
+      }
 
 and type_mismatch_reason =
   | Base_types_not_equal of Canonical_name.t * Canonical_name.t

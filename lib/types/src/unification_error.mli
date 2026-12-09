@@ -36,6 +36,13 @@ type t = Type.unification_error =
   | Bound_var of Mode.Error.t
   (** What a mode constraint needs once a type variable is bound
       ([Watcher.bind]). *)
+  | Captured_late of
+      { name : string
+      ; splice : Loc.t
+      }
+  (** The entry [name] reached the rest of the context of code spliced at
+      [splice] once the splice was settled, though a local or toplevel there
+      would bind it ([Typecheck.pending_splice]). *)
 [@@deriving sexp_of]
 
 (** With its types as they are now ([Type.Snapshot]). *)

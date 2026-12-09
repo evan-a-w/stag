@@ -109,7 +109,7 @@ let of_entry (scope : Scope.t) ~name (entry : Env.Entry.t option) =
       then Unknown
       else Nonportable
     in
-    Unusable (Not_embeddable { name; why })
+    Unusable (Not_embeddable { name; why; spliced = false })
   | Some _, Some ({ binder = Toplevel _; _ } as entry)
     when entry.level <= scope.level && not (usable entry) -> By_symbol entry
   | Some quote, Some entry when entry.level <= scope.level ->

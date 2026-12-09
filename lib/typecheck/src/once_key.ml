@@ -54,6 +54,7 @@ module Error_key = struct
       | Not_embeddable of
           { name : string
           ; why : Typecheck_error.Not_embeddable_why.t
+          ; spliced : bool
           }
       | Embedded_at_unknown_type of
           { name : Value_name.t
@@ -352,7 +353,8 @@ module Error_key = struct
         Variable_used_at_wrong_level { name; var_level; used_at }
       | Free_in_spliced_code { name; unusable } ->
         Free_in_spliced_code { name; unusable }
-      | Not_embeddable { name; why } -> Not_embeddable { name; why }
+      | Not_embeddable { name; why; spliced } ->
+        Not_embeddable { name; why; spliced }
       | Embedded_at_unknown_type { name; ty } ->
         Embedded_at_unknown_type { name; ty }
       | Forgotten s -> Forgotten s

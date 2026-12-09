@@ -47,9 +47,11 @@ val use_entry
   -> unit
 
 (** For a local of an earlier level whose embeddability isn't known yet: given
-    the requirement of it, to run once it is embeddable. *)
+    the requirement of it, to run once it is embeddable. [spliced]: whether
+    spliced code uses it, rather than the quote. *)
 val embedding
-  :  Scope.t
+  :  ?spliced:bool
+  -> Scope.t
   -> Env.Entry.t
   -> name:string
   -> loc:Loc.t

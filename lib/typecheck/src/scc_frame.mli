@@ -23,15 +23,7 @@ type t = private
   ; mutable reopened : Local_uses.Generalized.t list
   (** The locals of a toplevel's code whose schemes were reopened (see
       [Uses.code_checked]), generalized with its component, if it is. *)
-  ; splices : Pending_splices.t
-  (** Those of the code of its toplevels outside any [let], settled with its
-      component. *)
-  ; mutable absorbed_into : t option
   }
-
-(** The frame [t] is part of now: itself, or the one that absorbed it. Code
-    checked late, as a component's splices are settled, is of it. *)
-val current : t -> t
 
 val create : int -> t Kind.t -> t
 val add_pending : t -> Toplevel_binding.t -> unit

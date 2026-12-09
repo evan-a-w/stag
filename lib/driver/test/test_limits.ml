@@ -213,7 +213,7 @@ let%expect_test "growing code exponentially runs out of fuel at compile time" =
   [%expect
     {|
     (x "()")
-    splice failed: ("Out of fuel: evaluation took more than 2000 steps" @ t.stag:2:33-35)
+    splice failed: ("Out of fuel: evaluation took more than 2000 steps" @ t.stag:2:74-77)
     splice failed: Time limit exceeded: evaluation took more than 50ms
     |}]
 ;;
@@ -230,7 +230,7 @@ let%expect_test "growing code exponentially runs out of fuel at runtime" =
   [%expect
     {|
     (x (Code (Seq (Lit Unit : unit) (Lit Unit : unit) : unit)))
-    eval failed: ("Out of fuel: evaluation took more than 2000 steps" @ t.stag:2:69-77)
+    eval failed: ("Out of fuel: evaluation took more than 2000 steps" @ t.stag:2:69-72)
     eval failed: Time limit exceeded: evaluation took more than 50ms
     |}]
 ;;

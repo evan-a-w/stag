@@ -212,7 +212,7 @@ let main (u : unit) = .~c|};
        : int)))
     (main <fun>)
     (result 0)
-    t.stag:2:25-26: x is used before its value is defined (a value may not depend on itself)
+    t.stag:2:19-30: x is used before its value is defined (a value may not depend on itself)
     |}]
 ;;
 

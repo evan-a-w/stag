@@ -891,7 +891,7 @@ let%expect_test "recursive local non-functions are not generalized" =
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:20-21)
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:26-27)
     val local : <list['a]>{..'b} * <list['c]>{..'d}
-    ((Not_embeddable (name x) (why Defining)) @ t.stag:2:22-43)
+    ((Not_embeddable (name x) (why Defining) (spliced)) @ t.stag:2:22-43)
     val local : <'a>{x : 'a; ..'b} * <'c>{x : 'c; ..'d}
     val local : list['a] * list['b]
     val local : list['a] * list['b]

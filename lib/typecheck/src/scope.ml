@@ -171,8 +171,8 @@ let reporter t =
   }
 ;;
 
-let report ?fallback ?once t (error : Typecheck_error.t) =
-  Program_env.report_by ?fallback t.program (reporter t) ?once error
+let report ?once t (error : Typecheck_error.t) =
+  Program_env.report_by t.program (reporter t) ?once error
 ;;
 
 let warning t name (warning : Typecheck_error.t) =

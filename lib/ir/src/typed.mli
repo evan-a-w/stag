@@ -362,6 +362,27 @@ module Expr : sig
     [@@deriving sexp_of]
   end
 
+  (** A splice within a quote whose code's context was not all known where it
+      was checked, settled once the definition it is in is inferred: to the
+      [Splice] within [Let]s binding the values it embeds. Written once. *)
+  module Settled_splice : sig
+    type 'e t [@@deriving sexp_of]
+
+    (** Of the splice of [code], not settled yet. *)
+    val create : code:'e -> 'e t
+
+    val of_settled : 'e -> 'e t
+
+    (** Raises if [t] is settled. *)
+    val settle : 'e t -> 'e -> unit
+
+    (** What [t] is settled to, else the code it splices. *)
+    val get : 'e t -> [ `Settled of 'e | `Unsettled of 'e ]
+
+    (** Raises if [t] is not settled: after checking, every one is. *)
+    val settled_exn : 'e t -> 'e
+  end
+
   module Desc : sig
     type 'e t =
       | Lit of Syntax.Lit.t
@@ -403,6 +424,8 @@ module Expr : sig
           { code : 'e (** At the level outside the splice. *)
           ; subs : 'e Subs.t
           } (** Within a quote. *)
+      | Settled_splice of 'e Settled_splice.t
+      (** Transparent, as [Marked], once settled. *)
       | Toplevel_splice of
           { code : 'e (** At the level below, evaluated while checking. *)
           ; expansion : 'e
@@ -528,7 +551,7 @@ module Expr : sig
   val fold_children : t -> init:'a -> f:('a -> Child.t -> t -> 'a) @ local -> 'a
 
   (** Strips transparent expression wrappers ([Annotated], [Marked],
-      [In_viewpoint]). *)
+      [In_viewpoint], a settled [Settled_splice]). *)
   val unwrap : t -> t
 
   (** The children of [t], in order. *)

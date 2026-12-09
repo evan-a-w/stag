@@ -224,9 +224,9 @@ let b y = a true; a 1
     val b : int -> int
     val c : int
     ((Unification_error
-      (Type_mismatch (TCon bool ()) (TCon int ())
-       (Base_types_not_equal bool int)))
-     @ t.stag:3:20-21)
+      (Type_mismatch (TCon int ()) (TCon bool ())
+       (Base_types_not_equal int bool)))
+     @ t.stag:3:18-19)
     |}]
 ;;
 
@@ -378,21 +378,21 @@ let%expect_test "a recursive group is generalized at once, in any order" =
     "let g c d = let _ = .< .~c >. in let _ = .< let x = 1 in .~c >. in f c d";
   [%expect
     {|
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => int = 'i, 'b => 'c = int, ..'d <= {x?'h : 'i; ..'j} except [x], ..'d <= {..'k} except [x], ..'f <= {..'k} except [x]
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => int = 'i, 'b => 'd = int, ..'c <= {x?'h : 'i; ..'j} except [x], ..'c <= {..'k} except [x], ..'f <= {..'k} except [x]
+    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => int = 'c, 'b => int = 'i, ..'d <= {x?'h : 'i; ..'j} except [x], ..'d <= {..'k} except [x], ..'f <= {..'k} except [x]
+    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => int = 'd, 'b => int = 'i, ..'c <= {x?'h : 'i; ..'j} except [x], ..'c <= {..'k} except [x], ..'f <= {..'k} except [x]
     ---
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => int = 'i, 'b => int = 'd, ..'c <= {..'j} except [x], ..'c <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => int = 'i, 'b => int = 'c, ..'d <= {..'j} except [x], ..'d <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
+    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> 'g where 'b <= 'h, 'b => 'd = int, 'b => int = 'i, ..'c <= {..'j} except [x], ..'c <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
+    val f : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> 'g where 'b <= 'h, 'b => 'c = int, 'b => int = 'i, ..'d <= {..'j} except [x], ..'d <= {x?'h : 'i; ..'k} except [x], ..'f <= {..'j} except [x]
     |}];
   both_orders
     "let f c = let _ = g c in .< let x = 1 in .~c >."
     "let g c y = cond true (f c) .< let x = .~y in .~c >.";
   [%expect
     {|
-    val f : <'a>{x?'b : immut 'c; ..'d} -> <'a>{..'e} where 'b => 'c = int, ..'d <= {..'e} except [x]
+    val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => 'e = int, ..'c <= {..'d} except [x]
     val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => 'c = int, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
     ---
-    val g : <'a>{x?'b : immut int; ..'c} -> <'d>{x?'e : immut 'd; ..'f} -> <'a>{..'g} where 'b => int = 'd, ..'c <= {..'g} except [x], ..'f <= {..'g} except [x]
+    val g : <'a>{x?'b : immut 'c; ..'d} -> <'c>{x?'e : immut 'c; ..'f} -> <'a>{..'g} where 'b => int = 'c, ..'d <= {..'g} except [x], ..'f <= {..'g} except [x]
     val f : <'a>{x?'b : immut int; ..'c} -> <'a>{..'d} where 'b => int = 'e, ..'c <= {..'d} except [x]
     |}]
 ;;
@@ -870,7 +870,7 @@ let pong n c = .<add .~(ping (add n -1) c) y>.
     ((Unification_error
       (Row_mismatch REmpty
        (RExtend y (PVar (Link Present)) (TVar (Link (TCon int ())))
-        (RVar (Unbound 101 1)))
+        (RVar (Unbound 136 1)))
        (Missing_label y)))
      @ t.stag:4:33-45)
     |}]

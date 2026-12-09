@@ -145,6 +145,7 @@ let s = .< .~(g 1) >.
       (Record (children (((depth 0) (binds ())) ((depth 0) (binds ())))))
       (Record_update (children (((depth 0) (binds ())) ((depth 0) (binds ())))))
       (Seq (children (((depth 0) (binds ())) ((depth 0) (binds ())))))
+      (Settled_splice (children (((depth 0) (binds ())))))
       (Splice (children (((depth -1) (binds ())))))
       (Store (children (((depth 0) (binds ())) ((depth 0) (binds ())))))
       (Toplevel_splice (children (((depth 0) (binds ())))))

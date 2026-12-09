@@ -483,6 +483,36 @@ module Expr = struct
     [@@deriving sexp_of]
   end
 
+  module Settled_splice = struct
+    type 'e state =
+      | Unsettled of 'e
+      | Settled of 'e
+    [@@deriving sexp_of]
+
+    type 'e t = { mutable state : 'e state } [@@deriving sexp_of]
+
+    let create ~code = { state = Unsettled code }
+    let of_settled e = { state = Settled e }
+
+    let settle t e =
+      match t.state with
+      | Unsettled _ -> t.state <- Settled e
+      | Settled _ -> raise_s [%message "Settled_splice.settle: already settled"]
+    ;;
+
+    let get t =
+      match t.state with
+      | Unsettled code -> `Unsettled code
+      | Settled e -> `Settled e
+    ;;
+
+    let settled_exn t =
+      match t.state with
+      | Settled e -> e
+      | Unsettled _ -> raise_s [%message "Settled_splice: not settled"]
+    ;;
+  end
+
   module Desc = struct
     type 'e t =
       | Lit of Syntax.Lit.t
@@ -518,6 +548,7 @@ module Expr = struct
           { code : 'e
           ; subs : 'e Subs.t
           }
+      | Settled_splice of 'e Settled_splice.t
       | Toplevel_splice of
           { code : 'e
           ; expansion : 'e
@@ -604,7 +635,16 @@ module Expr = struct
     ; made : Made.t
     }
 
-  let rec sexp_of_t' t = Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
+  let rec sexp_of_t' t =
+    match t.desc with
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled e -> sexp_of_t' e
+       | `Unsettled code ->
+         Sexp.List [ Atom "Unsettled_splice"; sexp_of_t' code ])
+    | _ -> Hum.typed (Desc.sexp_of_t sexp_of_t' t.desc) t.ty
+  ;;
+
   let sexp_of_t t = Hum.scoped (fun () -> sexp_of_t' t)
 
   module Child = struct
@@ -690,6 +730,14 @@ module Expr = struct
         | Marked (marker, e) ->
           let%bindl_fun e = same e in
           M.return (Desc.Marked (marker, e))
+        | Settled_splice settled ->
+          (match Settled_splice.get settled with
+           | `Settled e ->
+             let%bindl_fun e = same e in
+             M.return (Desc.Settled_splice (Settled_splice.of_settled e))
+           | `Unsettled code ->
+             let%bindl_fun code = f { Child.same with depth = -1 } code in
+             M.return (Desc.Settled_splice (Settled_splice.create ~code)))
         | Splice { code; subs } ->
           let%bindl_fun code = f { Child.same with depth = -1 } code in
           let%bindl_fun (subs : t Subs.t) =
@@ -811,6 +859,10 @@ module Expr = struct
     | Annotated (inner, _)
     | Marked (_, inner)
     | In_viewpoint { expr = inner; _ } -> unwrap inner
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled inner -> unwrap inner
+       | `Unsettled _ -> t)
     | _ -> t
   ;;
 

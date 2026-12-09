@@ -435,7 +435,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
-   | Annotated _ | Marked _ | In_viewpoint _ -> ()
+   | Annotated _ | Marked _ | Settled_splice _ | In_viewpoint _ -> ()
    | Lit _
    | Store _
    | Seq _

@@ -454,6 +454,8 @@ module Expr = struct
     | Var (var_ref, views) -> Var (Ref (var_ref, views))
     | App (f, x) -> App (sub f, sub x)
     | Annotated (expr, annot) -> Annotated (sub expr, annot)
+    | Settled_splice settled ->
+      generated_view (Typed.Expr.Settled_splice.settled_exn settled)
     | Marked (marker, expr) -> Marked (marker, sub expr)
     | Let
         { ident; args; annots; result_annot; mode; generalized = _; body; in_ }

@@ -114,3 +114,45 @@ let%expect_test "functor bodies resolve spliced code's names as written names" =
     103
     3
     |}]
+
+(* What a splice binds is decided by its definition alone: a context known
+   before the splice is bound there, and an entry no binding at the splice
+   names passes through, even once the splice is settled. *)
+let plus_m = forget m in .< Core.Int.add m 1 >.
+
+let annotated_first =
+  (fun (c : <int>{n : int}) -> let g (n @ portable) = .< .~c >. in g 5) plus_one
+
+let unbound_there = (fun c -> let g (n @ portable) = .< .~c >. in g 5) plus_m
+
+let through_unbound =
+  let m = 3 in
+  .~unbound_there
+
+let%expect_test "a splice binds what its definition knows" =
+  print_int (Stag.Code.run annotated_first);
+  print_endline "";
+  print_int through_unbound;
+  [%expect {|
+    6
+    4
+    |}]
+
+(* Code with a free variable spliced in nested quotes and splices. *)
+module Nested = struct
+  let n = 5
+  let code = forget n in .< Core.Int.add n 1 >.
+  let b1 = .~code
+  let b2 = .~(.~(.< code >.))
+  let once c = .< .~c >.
+  let b3 = .~(.~(once .< code >.))
+  let twice c = .< .< .~(.~c) >. >.
+  let b4 = .~(.~(twice .< code >.))
+end
+
+let%expect_test "nested splices of code with a free variable" =
+  print_int Nested.b1;
+  print_int Nested.b2;
+  print_int Nested.b3;
+  print_int Nested.b4;
+  [%expect {| 6666 |}]

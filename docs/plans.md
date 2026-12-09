@@ -1164,7 +1164,7 @@ with it.
    referred to by symbol (`Typed.Var_ref.Persistent` / `By_symbol`), never a
    context entry. Spliced code's free variables are resolved where it is
    spliced exactly as the same name written there is, by the one lookup
-   (`resolve_spliced_entry`, `Resolution.of_entry`): the closest local,
+   (`substitute_entry`, `Resolution.of_entry`): the closest local,
    including one of an earlier level, embedded as a written name would be
    (bound around the splice by `Provided`), or an error where a written name
    would be one (a `let mut` local, one being defined, one that can't be
@@ -1174,24 +1174,45 @@ with it.
    declaration ref on the wire). A qualified name unbound in a quote is an
    error (`Unbound value M.n`): only a single name can be bound where code is
    spliced.
-   Where the code's context isn't all known at the splice, the splice is
-   pending (`Pending_splices`) in its binding group (a `let`'s definition, a
-   component of toplevels, or code checked on its own) and settled once the
-   group is inferred, before it is generalized, so what it resolves doesn't
-   depend on the order the group is inferred in. Entries known by then are
-   resolved at the site as above (*parametric rule*). If the group
-   generalizes the rest of the context (or the quote's context it passes to),
-   the rest is a parameter: its entries pass through to the quote's context
-   untouched, as the type `<_>{..'r} -> <_>{..'r}` promises, to be resolved
-   at a later splice where they are known. Otherwise the rest gets main's
-   treatment (`substitute_tail`): the locals of the quote's stage that may
-   capture an entry get explicit entries (absent unless capturable), the rest
-   pass through. Each call of a polymorphic function instantiates its own
-   context, so nothing is shared between calls, and unification has no side
-   effects. Settling an expansion's splice repeats checks the spliced code's
-   type made, so its errors are reported only as fallbacks. At a toplevel
-   splice (outside quotes) the code runs now, so a maybe-used entry is made
-   absent rather than provided by a toplevel, as before.
+   Where the code's context isn't all known at the splice, what the splice
+   binds is decided by its enclosing definition alone (*local rule*): the
+   `let`'s definition, a toplevel, or code checked on its own
+   (`Pending_splices`, settled once the definition is inferred, before it
+   is generalized). The locals of the quote's stage get explicit entries at
+   once (`capture_tail`); entries known when the definition is inferred are
+   resolved as names written at the splice; the rest passes through to the
+   quote's context, *sealed* (`Splice_seal`, a watcher on the rest's row
+   variable): an entry that reaches it later, whose name a local of an
+   earlier stage or a toplevel at the splice would bind, is an error
+   (`Captured_late`), never a silent capture or pass-through. Names nothing
+   binds there pass through. So whether an entry is bound at a splice
+   depends neither on the order the definition is inferred in (what is
+   known at its end is what its own constraints imply) nor on annotation
+   position or anything outside it: what arrives later is an error or a
+   pass-through decided by the name and the splice's scope alone, not by
+   timing. A generalized rest is not outside information: the seal is not
+   copied to instances, so a polymorphic function's callers' entries pass
+   through, as `<_>{..'r} -> <_>{..'r}` promises. A recursive sibling is:
+   a toplevel's use of another member of its component being inferred has
+   a type of its own, related to the member's once the component is
+   inferred (`Scc_finish`'s quoting uses), so no sibling's constraints reach
+   a definition before its splices settle (this moves where some
+   monomorphic-recursion type errors are reported, to the use). Each splice
+   node that settles later is a `Typed.Expr.Settled_splice`, a write-once
+   cell filled with the splice (and the `let`s embedding what it captures)
+   when it settles: no rewrite pass. Code checked again (an expansion) has
+   its entries resolved by the binders recorded when it was first checked
+   (`Subs.Providers`), as when it runs, not by looking names up again, and
+   its unrecorded entries pass through. At a toplevel splice (outside
+   quotes) the code runs now, so a maybe-used entry is made absent rather
+   than provided by a toplevel, as before.
+   Breaking change (vs main): a local of an earlier stage sharing a name
+   with a free variable of spliced code is embedded where the code's
+   context is known at the splice, where main rejected it or left it free.
+   Limitations: the local rule is conservative: code whose context reaches
+   a splice only through monomorphic recursion or a later annotation is
+   rejected even where every order would agree; the fix is an annotation or
+   a `forget` around the splice, as the error says.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

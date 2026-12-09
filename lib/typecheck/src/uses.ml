@@ -157,7 +157,13 @@ let generalizes (scope : Scope.t) mode ~is_function ~loc =
    bounds of the parameters when it is embedded. Only then is it required to be
    [portable], as embedding it requires: were it not embeddable, that would only
    add errors. *)
-let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
+let embedding
+  ?(spliced = false)
+  (scope : Scope.t)
+  (entry : Env.Entry.t)
+  ~name
+  ~loc
+  =
   if not scope.check_modes
   then None
   else (
@@ -193,7 +199,7 @@ let embedding (scope : Scope.t) (entry : Env.Entry.t) ~name ~loc =
                          scope
                          (Typecheck_error.create
                             ~loc
-                            (Not_embeddable { name; why = Unknown }))
+                            (Not_embeddable { name; why = Unknown; spliced }))
                        : Error_sink.Reported.t);
                     true)))
     | Local _ | Toplevel _ -> None)

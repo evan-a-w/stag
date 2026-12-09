@@ -258,6 +258,8 @@ let expr_or_error
       let%bind in_ = go names in_ in
       node
         (Let_mut (binder names ident, { (ty_annot annot) with mode }, body, in_))
+    | Settled_splice settled ->
+      go names (Typed.Expr.Settled_splice.settled_exn settled)
     | Marked (marker, e) ->
       let%bind e = go names e in
       node

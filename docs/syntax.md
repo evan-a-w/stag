@@ -243,11 +243,18 @@ let embedded (x @ portable) = .< x >. (* x's value: 'a -> <'a>{..'b} *)
 
 An implicit splice `.~c` provides each free variable of `c` as the same name
 written at the splice would be: a local there (of any level, embedded as
-above), else a toplevel in scope; a name forgotten there stays free. Entries
-of a context only known once the enclosing definition is inferred are
-resolved then, whatever order it is inferred in. A context the definition
-is polymorphic in passes through untouched, as its type says, to be
-resolved where the result is spliced:
+above), else a toplevel in scope; a name forgotten there stays free. What
+the splice binds is decided by the definition it is in alone (the `let`'s
+definition, or the toplevel's), whatever order that is inferred in: entries
+of a context only known once the definition is inferred are resolved then.
+A context the definition is polymorphic in passes through untouched, as its
+type says, to be resolved where the result is spliced. An entry that only
+reaches the splice later, from outside the definition (code given to a
+function its definition doesn't generalize, an annotation after the
+definition, a recursive sibling), is an error if the name written at the
+splice would be bound there, rather than bound or passed through depending
+on what was known when: annotate the code's context so that it names it
+before the splice, or write `forget n in .~c` to keep it free:
 
 ```ocaml
 let code = forget n in .< Int.add n 1 >.
@@ -255,7 +262,17 @@ let wrap c = let n = 5 in .< .~c >.   (* polymorphic: n passes through *)
 let r = let n = 42 in .~(wrap code)   (* 43 *)
 let known (n @ portable) = .< .~code >.
 let a = .~(known 100)                  (* 101 *)
+let late = (fun c -> let g (n @ portable) = .< .~c >. in g 5) code
+                                       (* error: n reaches g's splice late *)
+let early =
+  (fun (c : <int>{n : int}) -> let g (n @ portable) = .< .~c >. in g 5) code
+                                       (* 6 *)
 ```
+
+Breaking change: a local of an earlier level sharing a name with a free
+variable of the spliced code is now embedded where the code's context is
+known at the splice (as the name written there would be), where it
+used to be an error or left free.
 
 A toplevel splice's code runs before the code it generates is checked where
 it is spliced, so a value it embeds is made at the types it has when the

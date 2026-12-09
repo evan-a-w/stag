@@ -227,6 +227,10 @@ module Unification_error_key = struct
     | Occurs_check_failed of arg
     | Assigned_in_record of string * row
     | Bound_var of Mode.Error.t
+    | Captured_late of
+        { name : string
+        ; splice : Loc.t
+        }
   [@@deriving compare, equal, hash, sexp_of]
 
   let of_error (e : Unification_error.t) : t =
@@ -240,5 +244,6 @@ module Unification_error_key = struct
     | Occurs_check_failed a -> Occurs_check_failed (arg ctx a)
     | Assigned_in_record (name, r) -> Assigned_in_record (name, row ctx r)
     | Bound_var e -> Bound_var e
+    | Captured_late { name; splice } -> Captured_late { name; splice }
   ;;
 end

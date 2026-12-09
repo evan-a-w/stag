@@ -43,6 +43,7 @@ module Kind = struct
     | Not_embeddable of
         { name : string
         ; why : Not_embeddable_why.t
+        ; spliced : bool [@sexp.bool]
         }
     | Embedded_at_unknown_type of
         { name : Value_name.t
@@ -757,6 +758,20 @@ let unification_message (error : Unification_error.t) ~show_type =
         (row assigned)
         name
     | Bound_var error -> mode_message error
+    | Captured_late { name; splice } ->
+      sprintf
+        "The code's free variable %s reaches the code spliced at %s, where %s \
+         is bound, only once that splice was settled: whether it is bound \
+         there would depend on what was known when. Annotate the spliced \
+         code's context so that it names %s before the splice (eg. where the \
+         code is bound), or write [forget %s in .~...] around the splice to \
+         keep %s free there"
+        name
+        (Loc.to_string splice)
+        name
+        name
+        name
+        name
   in
   message ^ Type.Printer.where printer
 ;;
@@ -800,29 +815,35 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       name
       (level_name var_level)
-  | Not_embeddable { name; why = Defining } ->
+  | Not_embeddable { name; why; spliced } ->
+    let forget =
+      if spliced
+      then
+        sprintf
+          "write [forget %s in .~...] around the splice to keep %s a free \
+           variable there"
+          name
+          name
+      else
+        sprintf
+          "write [forget %s in ...] to make %s a free variable of the quote"
+          name
+          name
+    in
+    let because, fix =
+      match why with
+      | Defining -> "it is still being defined", String.capitalize forget
+      | Unknown ->
+        ( "it may not be portable"
+        , sprintf "Bind it as (%s @ portable) to embed it, or %s" name forget )
+      | Nonportable -> "it isn't portable", String.capitalize forget
+    in
     sprintf
-      "The quote can't embed %s, as it is still being defined. Write [forget \
-       %s in ...] to make %s a free variable of the quote"
+      "The quote can't embed %s%s, as %s. %s"
+      (if spliced then "the spliced code's free variable " else "")
       name
-      name
-      name
-  | Not_embeddable { name; why = Unknown } ->
-    sprintf
-      "The quote can't embed %s, as it may not be portable. Bind it as (%s @ \
-       portable) to embed it, or write [forget %s in ...] to make %s a free \
-       variable of the quote"
-      name
-      name
-      name
-      name
-  | Not_embeddable { name; why = Nonportable } ->
-    sprintf
-      "The quote can't embed %s, as it isn't portable. Write [forget %s in \
-       ...] to make %s a free variable of the quote"
-      name
-      name
-      name
+      because
+      fix
   | Embedded_at_unknown_type { name; ty } ->
     sprintf
       "The code embeds %s, of type %s, whose type variables were not known \

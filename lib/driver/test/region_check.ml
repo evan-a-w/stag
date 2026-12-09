@@ -1184,6 +1184,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
       ~env
       ~owner:ctx.owner
   | Annotated (expr, _) -> eval' ~tail expr
+  | Settled_splice settled ->
+    eval' ~tail (Typed.Expr.Settled_splice.settled_exn settled)
   | Marked (Nontail, expr) -> eval' expr
   | Marked (Stack, expr) -> eval' ~tail expr
   | Marked (Region, expr) ->

@@ -635,7 +635,7 @@ let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
     File "a.stag", line 3, characters 55-63:
     3 | let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
                                                                ^^^^^^^^
-    Error: The quote can't embed x, as it isn't portable. Write [forget x in ...] to make x a free variable of the quote
+    Error: The quote can't embed the spliced code's free variable x, as it isn't portable. Write [forget x in .~...] around the splice to keep x a free variable there
     |}];
   File_check.check
     ~run:true
@@ -660,9 +660,11 @@ let main = print_int (Stag.Code.run forgotten)
     |}]
 ;;
 
-let%expect_test "what a splice resolves doesn't depend on the order its \
-                 context is inferred in"
-  =
+(* [before]'s splice knows [n] when its definition ([r]'s) is inferred, so binds
+   it; [after]'s learns of [n] only after, from outside [r]'s definition, which
+   is an error rather than a binding that would depend on where the annotation
+   is. *)
+let%expect_test "what a splice resolves is decided by its definition alone" =
   File_check.check
     ~run:true
     {|
@@ -671,30 +673,37 @@ let before (c : <int>{n : int}) =
   let n @ portable = 10 in
   let r = .< .~c >. in
   r
+let n = 1000
+let a = .~(before code)
+let main = print_int a; print_endline ""
+|};
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
 let after c =
   let n @ portable = 20 in
   let r = .< .~c >. in
   let _ = (c : <int>{n : int}) in
   r
 let n = 1000
-let a = .~(before code)
 let b = .~(after code)
-let main = print_int a; print_endline ""; print_int b
+let main = print_int b
 |};
   [%expect
     {|
     module A : sig
       val code : <int>{n : int; ..'a}
       val before : <int>{n : immut int} -> <int>{..'a}
-      val after : <int>{n : immut int} -> <int>{..'a}
       val n : int
       val a : int
-      val b : int
       val main : unit
     end
     --- output ---
-    11
-    21
+    11File "a.stag", line 6, characters 10-30:
+    6 |   let _ = (c : <int>{n : int}) in
+                  ^^^^^^^^^^^^^^^^^^^^
+    Error: The code's free variable n reaches the code spliced at a.stag:5:13-16, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
     |}]
 ;;
 
@@ -723,11 +732,12 @@ let also_bad = let n = 1 in .~(wrap code)
     |}]
 ;;
 
-(* A splice is settled by the innermost [let] that generalizes its quote's
-   context or the rest of its code's: here [g]'s, before [c] is known, so [n]
-   stays free and the root's provides it. Otherwise, by an enclosing one, once
-   [c] is known: then [g]'s local, already generalized, provides it. *)
-let%expect_test "a splice is settled by the let that generalizes its context" =
+(* [g]'s splice is settled once [g]'s definition is inferred, [c]'s context
+   unknown: [n] reaches it only later, from [code], and [g]'s local would bind
+   it, so it is an error, as is the same through [same]. *)
+let%expect_test "an entry reaching a settled splice from outside its \
+                 definition is an error if bound there"
+  =
   File_check.check
     ~run:true
     {|
@@ -738,14 +748,10 @@ let main = print_int .~x
 |};
   [%expect
     {|
-    module A : sig
-      val code : <int>{n : int; ..'a}
-      val x : <int>{n : immut int}
-      val n : int
-      val main : unit
-    end
-    --- output ---
-    1001
+    File "a.stag", line 3, characters 59-63:
+    3 | let x = (fun c -> let g (n @ portable) = .< .~c >. in g 5) code
+                                                                   ^^^^
+    Error: The code's free variable n reaches the code spliced at a.stag:3:44-47, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
     |}];
   File_check.check
     ~run:true
@@ -766,13 +772,176 @@ let main = print_int .~x
 |};
   [%expect
     {|
+    File "a.stag", line 12, characters 4-8:
+    12 |     code
+             ^^^^
+    Error: The code's free variable n reaches the code spliced at a.stag:8:17-20, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
+    |}]
+;;
+
+(* Where [c]'s type names [n] before [g]'s splice, [g]'s local binds it,
+   wherever [n = 1000] is; annotating after the splice is an error, as is not
+   annotating at all (above). *)
+let%expect_test "an annotation binds at a splice only if before it" =
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
+let x = (fun (c : <int>{n : int}) -> let g (n @ portable) = .< .~c >. in g 5) code
+let n = 1000
+let main = print_int .~x; print_endline ""
+|};
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
+let x =
+  (fun c ->
+    let g (n @ portable) = .< .~c >. in
+    let r = g 5 in
+    let _ = (c : <int>{n : int}) in
+    r)
+    code
+let n = 1000
+let main = print_int .~x
+|};
+  [%expect
+    {|
     module A : sig
-      val code : <'a>{n : int -> 'a; ..'b}
-      val same : 'a -> 'a -> 'a
+      val code : <int>{n : int; ..'a}
       val x : <int>{}
+      val n : int
       val main : unit
     end
     --- output ---
-    7
+    6File "a.stag", line 7, characters 12-32:
+    7 |     let _ = (c : <int>{n : int}) in
+                    ^^^^^^^^^^^^^^^^^^^^
+    Error: The code's free variable n reaches the code spliced at a.stag:5:30-33, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
+    |}]
+;;
+
+(* What a sealed rest receives later passes through when nothing at the splice
+   would bind it, and a [forget] around the splice keeps a bound name free. *)
+let%expect_test "an entry no binding at a settled splice names passes through" =
+  File_check.check
+    ~run:true
+    {|
+let code = forget m in .< Int.add m 1 >.
+let x = (fun c -> let g (n @ portable) = .< .~c >. in g 5) code
+let y = let m = 3 in .~x
+let code_n = forget n in .< Int.add n 1 >.
+let z = (fun c -> let g (n @ portable) = .< forget n in .~c >. in g 5) code_n
+let w = let n = 40 in .~z
+let main = print_int y; print_endline ""; print_int w
+|};
+  [%expect
+    {|
+    module A : sig
+      val code : <int>{m : int; ..'a}
+      val x : <int>{m : immut int}
+      val y : int
+      val code_n : <int>{n : int; ..'a}
+      val z : <int>{n : immut int}
+      val w : int
+      val main : unit
+    end
+    --- output ---
+    4
+    41
+    |}]
+;;
+
+(* [g]'s use of [f] would give [f]'s splice [n] only once the component is
+   inferred, after [f]'s definition: an error, rather than binding [n] for every
+   caller of [f]. Without [g], [f] is polymorphic, and [n] passes through to the
+   splice of [f code]. *)
+let%expect_test "a recursive sibling's use doesn't decide a splice's binding" =
+  File_check.check
+    ~run:true
+    {|
+let n = 5
+let f c = match g with _ -> .< .~c >.
+let g u = match u with _ -> f (forget n in .< Int.add n 1 >.)
+let code = forget n in .< Int.mul n 2 >.
+let a = let n = 100 in .~(f code)
+let main = print_int a
+|};
+  File_check.check
+    ~run:true
+    {|
+let n = 5
+let f c = .< .~c >.
+let code = forget n in .< Int.mul n 2 >.
+let a = let n = 100 in .~(f code)
+let main = print_int a
+|};
+  [%expect
+    {|
+    File "a.stag", line 4, characters 28-29:
+    4 | let g u = match u with _ -> f (forget n in .< Int.add n 1 >.)
+                                    ^
+    Error: The code's free variable n reaches the code spliced at a.stag:3:31-34, where n is bound, only once that splice was settled: whether it is bound there would depend on what was known when. Annotate the spliced code's context so that it names n before the splice (eg. where the code is bound), or write [forget n in .~...] around the splice to keep n free there
+    module A : sig
+      val n : int
+      val f : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+      val code : <int>{n : int; ..'a}
+      val a : int
+      val main : unit
+    end
+    --- output ---
+    200
+    |}]
+;;
+
+(* Each splices [code], of free [n], in nested quotes and splices, at the
+   toplevel [n]. *)
+let%expect_test "nested splices of code with a free variable" =
+  File_check.check
+    ~run:true
+    {|
+let n = 5
+let code = forget n in .< Int.add n 1 >.
+let b1 = .~code
+let b2 = .~(.~ .< code >.)
+let g3 c = .< .~c >.
+let b3 = .~(.~(g3 .< code >.))
+let g c = .< .< .~(.~c) >. >.
+let b4 = .~(.~(g .< code >.))
+let main = print_int b1; print_int b2; print_int b3; print_int b4
+|};
+  [%expect
+    {|
+    module A : sig
+      val n : int
+      val code : <int>{n : int; ..'a}
+      val b1 : int
+      val b2 : int
+      val g3 : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
+      val b3 : int
+      val g : <<'a>{..'b}>{..'c} -> <<'a>{..'d}>{..'e} where ..'b <= {..'d}, ..'c <= {..'e}
+      val b4 : int
+      val main : unit
+    end
+    --- output ---
+    6666
+    |}]
+;;
+
+let%expect_test "an unembeddable local binding spliced code's free variable \
+                 suggests forget around the splice"
+  =
+  File_check.check
+    {|
+let code = forget n in .< Int.add (n ()) 1 >.
+let f (h : unit -> int) = let n u = h () in .< .~code >.
+let fixed (h : unit -> int) = let n u = h () in .< forget n in .~code >.
+|};
+  [%expect
+    {|
+    File "a.stag", line 3, characters 47-53:
+    3 | let f (h : unit -> int) = let n u = h () in .< .~code >.
+                                                       ^^^^^^
+    Error: The quote can't embed the spliced code's free variable n, as it may not be portable. Bind it as (n @ portable) to embed it, or write [forget n in .~...] around the splice to keep n a free variable there
     |}]
 ;;

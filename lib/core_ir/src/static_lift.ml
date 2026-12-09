@@ -701,6 +701,8 @@ let emit_quote_template
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
     match e.desc with
     | Toplevel_splice { expansion; code = _ } -> emit_expr ~depth expansion
+    | Settled_splice settled ->
+      emit_expr ~depth (Typed.Expr.Settled_splice.settled_exn settled)
     | Lit lit ->
       Bin_writer.write_u8 w 0;
       emit_lit lit;

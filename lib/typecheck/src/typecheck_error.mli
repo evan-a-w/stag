@@ -57,6 +57,8 @@ module Kind : sig
     | Not_embeddable of
         { name : string
         ; why : Not_embeddable_why.t
+        ; spliced : bool [@sexp.bool]
+        (** Whether spliced code uses [name], rather than the quote. *)
         }
     | Embedded_at_unknown_type of
         { name : Value_name.t

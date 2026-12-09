@@ -3087,6 +3087,8 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
   | App _ -> lower_app t ctx env expr ~tail
   | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
+  | Settled_splice settled ->
+    lower_expr t ctx env (Typed.Expr.Settled_splice.settled_exn settled) ~tail
   | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
     lower_expr t { ctx with viewpoint = Some viewpoint } env inner ~tail
   | Toplevel_splice { code = _; expansion } ->
