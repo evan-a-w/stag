@@ -112,6 +112,11 @@ module Node : sig
       (non-generic) mode variable. *)
   val has_outer_constraint : t -> bool
 
+  (** Of [candidates], those whose [node] is joined to one of [targets] through
+      constraints of any kind, either way, but through no node whose bounds are
+      equal: only constraining those can change the bounds of [targets]. *)
+  val connected : targets:t list -> 'a list -> node:('a -> t) -> 'a list
+
   module Guarded : sig
     type node := t
 

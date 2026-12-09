@@ -267,3 +267,8 @@ val witnessed : (t * [ `Node of t | `Point of int ]) list -> bool
 (** Whether [t] is a generic node whose scheme carries a non-trivial constraint
     linking it to an unfixed non-generic (outer) node. *)
 val has_outer_constraint : t -> bool
+
+(** Of [candidates], those whose [node] is joined to one of [targets] through
+    constraints of any kind, either way, but through no node whose bounds are
+    equal: only constraining those can change the bounds of [targets]. *)
+val connected : targets:t list -> 'a list -> node:('a -> t) -> 'a list

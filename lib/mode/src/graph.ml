@@ -33,6 +33,8 @@ type t =
   (** The dormant constraints on it, fired or not: [generalize] follows them. *)
   ; mutable meets : meet list
   ; mutable state : state
+  ; mutable searched : int
+  (** The last [connected] search that reached it: scratch, not undone. *)
   }
 
 (* [meet(a, b) <= c]: on a chain, [a <= c] or [b <= c]. Once one can't hold, or
@@ -173,6 +175,7 @@ let create ~var_id axis ~rank =
   ; dormant = []
   ; meets = []
   ; state = Rank rank
+  ; searched = 0
   }
 ;;
 
@@ -2125,4 +2128,65 @@ let has_outer_constraint node =
       | Upper _ | Lower _ -> false)
     || List.exists scheme_meets ~f:(fun { a; b; c; _ } ->
       is_open_outer a || is_open_outer b || is_open_outer c)
+;;
+
+let searches = ref 0
+
+(* Each node [t] shares a constraint with, either way: by an edge, a meet, a
+   dormant constraint, or as its scheme keeps them. *)
+let iter_neighbours t ~f =
+  let meets meets =
+    List.iter meets ~f:(fun meet ->
+      f meet.a;
+      f meet.b;
+      f meet.c)
+  in
+  let dormants dormants =
+    List.iter dormants ~f:(fun dormant ->
+      match dormant.kind with
+      | Edge (lo, _, hi) ->
+        f lo;
+        f hi
+      | Upper (n, _) | Lower (n, _) -> f n)
+  in
+  List.iter t.succ ~f:(fun edge -> f edge.hi);
+  List.iter t.pred ~f:(fun edge -> f edge.lo);
+  meets t.meets;
+  dormants t.dormant;
+  match t.state with
+  | Rank _ -> ()
+  | Generic { above; below; guarded; scheme_meets } ->
+    List.iter above ~f:(fun implied -> f implied.other);
+    List.iter below ~f:(fun implied -> f implied.other);
+    dormants guarded;
+    meets scheme_meets
+;;
+
+(* A node whose bounds are equal passes nothing on: constraining it either
+   changes nothing or fails. *)
+let connected ~targets candidates ~node =
+  incr searches;
+  let search = !searches in
+  (* A candidate not yet reached is marked [-search]. *)
+  let wanted = ref 0 in
+  List.iter candidates ~f:(fun c ->
+    let t = node c in
+    if t.searched <> -search
+    then (
+      t.searched <- -search;
+      incr wanted));
+  let todo = ref targets in
+  let push n = if n.searched <> search then todo := n :: !todo in
+  while !wanted > 0 && not (List.is_empty !todo) do
+    match !todo with
+    | [] -> ()
+    | t :: rest ->
+      todo := rest;
+      if t.searched <> search
+      then (
+        if t.searched = -search then decr wanted;
+        t.searched <- search;
+        if t.lower <> t.upper then iter_neighbours t ~f:push)
+  done;
+  List.filter candidates ~f:(fun c -> (node c).searched = search)
 ;;

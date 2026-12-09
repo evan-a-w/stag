@@ -1173,20 +1173,20 @@ with it.
      in place of `Binding.embedded` with modes off. Native code carries the
      same modes with each capture type it emits for the JIT. The type as the
      program has it stays the capture's `ty`, so errors print it as written.
-   - Cost: `compile_time` on `tests/core_derive_sexp.stag` is 0.100s /
-     20.2M words against main's 0.087s / 17.0M (best of 12, quiet
-     machine). Profiled (callgrind restricted to `Program_env.at_compile_time`,
-     memprof restricted to its stacks): instructions differ by only 1.6%
-     (256M against 252M); the rest is allocation and its GC (+3.2M words).
-     The extra work is `Mode_instance.match_` (15% of the phase's
-     allocation, most of the difference): reading the caller's points
-     under `assuming`, which asserts every point of the caller (16 on
-     average) through the mode graph and undoes them, once per
-     specialisation. Restricting what is asserted to the points that can
-     reach the nodes read is the remaining lever; the instance's `context`
-     can't be narrowed to the paired variables (substituted types carry
-     every instance variable). Reads of many nodes of one instance share
-     one assumption (`Mode_instance.reading`).
+   - Cost: `compile_time` on `tests/core_derive_sexp.stag` is 0.094s /
+     14.9M words against 0.092s / 17.0M before modes were on (#118; best
+     of 15, same machine, interleaved); it was 0.100s / 20.2M. The extra
+     work was `Mode_instance` asserting every point of an instance (16 on
+     average, 273 words each) to read a few nodes. An assumption now
+     asserts only the points joined to the nodes it reads
+     (`Mode.Var.Node.connected`: a search through constraints of every
+     kind, either way, that doesn't pass through a node whose bounds are
+     equal, as constraining one changes nothing or fails; marks on the
+     nodes, no allocation per node): 6k of 47k points on this test. Exact:
+     a point reaches a node's bounds only by propagating along those
+     constraints (`lib/mode/test/test_connected.ml`); only an
+     inconsistent point elsewhere, which an instance never has, goes
+     undetected.
    - Run code's allocations are still all on the heap: the run check's
      modes make it agree with the quote's check per instance; they are not
      yet used to place run code's allocations.
