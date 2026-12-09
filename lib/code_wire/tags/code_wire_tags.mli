@@ -145,7 +145,6 @@ module Expr : sig
   include Enum with type t := t
 end
 
-(** ["STGC"]. *)
 (** The entries of a code's type tables ([Type_table]): only OCaml reads them,
     the C runtime copying each table as it is. Each entry is its tag then:
     - [Con]: canonical name, [u32 n], ty_arg*
@@ -154,13 +153,13 @@ end
     - [Code]: [u32 inner, u32 context], mode_side
     - [Record], [Variant]: [u32 row]
     - [Ty_var], [Row_var], [Presence_var]: [u32 number]
-    - [Row_extend]: [string label, u32 presence, u32 assigned, u8 has_modes,
-      (mode_side read, mode_side write)?, u32 ty, u32 rest]
+    - [Row_extend]:
+      [string label, u32 presence, u32 assigned, u8 has_modes, (mode_side read, mode_side write)?, u32 ty, u32 rest]
     - [Row_empty], [Present], [Absent]: nothing.
 
-    A canonical name is [module path, string]; a module path is [u8 root
-    (prelude 0, program 1), u32 n, path_segment*]. A mode constant is a [u8]
-    per axis (stage, provenance, locality, access), its index in the axis. *)
+    A canonical name is [module path, string]; a module path is
+    [u8 root (prelude 0, program 1), u32 n, path_segment*]. A mode constant is a
+    [u8] per axis (stage, provenance, locality, access), its index in the axis. *)
 module Ty_entry : sig
   type t =
     | Con
@@ -180,8 +179,8 @@ module Ty_entry : sig
   include Enum with type t := t
 end
 
-(** [Fixed]: mode constant; [Var]: [u32 number]; [Var_at]: [u32 number, u8
-    locality]. *)
+(** [Fixed]: mode constant; [Var]: [u32 number]; [Var_at]:
+    [u32 number, u8 locality]. *)
 module Mode_side : sig
   type t =
     | Fixed
@@ -215,6 +214,7 @@ module Path_segment : sig
   include Enum with type t := t
 end
 
+(** ["STGC"]. *)
 val magic : string
 
 val version : int
@@ -222,8 +222,8 @@ val version : int
 (** [Static_lift]'s template stamps are below it, the C runtime's from it. *)
 val initial_quote_stamp : int
 
-(** The reference of an annotation that is [Stag.Annot.none]: no other
-    reference may be it. *)
+(** The reference of an annotation that is [Stag.Annot.none]: no other reference
+    may be it. *)
 val no_ref : int
 
 module C_header : sig

@@ -33,7 +33,6 @@ module Make_ocaml (E : Ocaml_enum_def) = struct
   let of_int i =
     if i >= 0 && i < Array.length by_int then Some by_int.(i) else None
   ;;
-
 end
 
 module Make (E : Enum_def) = struct
