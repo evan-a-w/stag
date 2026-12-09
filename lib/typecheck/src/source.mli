@@ -54,7 +54,7 @@ module Recorded : sig
   val create : Run_code.Decoded.Code.t -> Fresh.t -> t
 
   (** At [rank] where its variables are first met. *)
-  val ty : t -> Run_code.Decoded.Recorded.t -> rank:Type.Rank.t -> Type.ty Or_error.t
+  val ty : t -> Run_code.Decoded.Recorded.t -> rank:Type.Rank.t -> Type.ty
 end
 
 (** Names in views of generated code are located at the node they are in. *)
@@ -99,7 +99,7 @@ module Pattern : sig
 
   (** The type decoded code recorded of it, at [rank] where its variables are
       first met. *)
-  val recorded : t -> rank:Type.Rank.t -> Type.ty Or_error.t option
+  val recorded : t -> rank:Type.Rank.t -> Type.ty option
 
   (** The tuple of [ts], of at least two written ones: generated nodes are
       typed, so have their constructor's arity. *)
@@ -228,7 +228,7 @@ module Expr : sig
   val loc : t -> Loc.t
 
   (** As [Pattern.recorded]. *)
-  val recorded : t -> rank:Type.Rank.t -> Type.ty Or_error.t option
+  val recorded : t -> rank:Type.Rank.t -> Type.ty option
 
   (** A written binder, without its mode, which is not checked yet. *)
   val binding : Syntax.Binding.t -> Binder.t * Syntax.Annot.t

@@ -67,7 +67,6 @@ end
 type t = { entries : Entry.t array } [@@deriving equal, sexp_of]
 
 let entries t = t.entries
-let of_entries entries = { entries }
 
 module Builder = struct
   module Numbering = struct
@@ -365,11 +364,11 @@ module Materialiser = struct
         made)
   ;;
 
-  let rec ty t index ~rank : Type.ty Or_error.t =
+  let rec ty_or_error t index ~rank : Type.ty Or_error.t =
     let open Or_error.Let_syntax in
     let%bind made =
       memo t index ~make:(fun entry ->
-        let ty index = ty t index ~rank in
+        let ty index = ty_or_error t index ~rank in
         let row index = row t index ~rank in
         let side = side t ~rank in
         match entry with
@@ -449,7 +448,7 @@ module Materialiser = struct
         | Row_extend { label; presence = p; assigned; modes; ty = ty'; rest } ->
           let%bind p = presence t p ~rank in
           let%bind assigned = presence t assigned ~rank in
-          let%bind ty' = ty t ty' ~rank in
+          let%bind ty' = ty_or_error t ty' ~rank in
           let%map rest = row t rest ~rank in
           let modes =
             Option.map modes ~f:(fun (read, write) ->
@@ -500,4 +499,44 @@ module Materialiser = struct
     | Presence presence -> Ok presence
     | Ty _ | Row _ -> wrong_kind index ~expected:"presence"
   ;;
+
+  let ty t index ~rank =
+    match ty_or_error t index ~rank with
+    | Ok ty -> ty
+    | Error error ->
+      raise_s
+        [%message
+          "Type_table.Materialiser.ty: of an entry [of_entries] did not check"
+            (index : int)
+            (error : Error.t)]
+  ;;
 end
+
+let of_entries entries =
+  let t = { entries } in
+  let materialiser = Materialiser.create t (Fresh.create ()) in
+  let rank = 0 in
+  let%map.Or_error () =
+    Array.to_list entries
+    |> List.mapi ~f:(fun index (entry : Entry.t) ->
+      match entry with
+      | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ ->
+        Materialiser.ty_or_error materialiser index ~rank |> Or_error.ignore_m
+      | Row_empty | Row_extend _ | Row_var _ ->
+        Materialiser.row materialiser index ~rank |> Or_error.ignore_m
+      | Present | Absent | Presence_var _ ->
+        Materialiser.presence materialiser index ~rank |> Or_error.ignore_m)
+    |> Or_error.all_unit
+  in
+  t
+;;
+
+let is_ty t index =
+  index >= 0
+  && index < Array.length t.entries
+  &&
+  match t.entries.(index) with
+  | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ -> true
+  | Row_empty | Row_extend _ | Row_var _ | Present | Absent | Presence_var _ ->
+    false
+;;

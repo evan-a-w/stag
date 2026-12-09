@@ -73,6 +73,11 @@ module In = struct
 
   let fail t msg = raise_s [%message "Code_wire.Reader" msg ~pos:(t.pos : int)]
 
+  let fail_error t error =
+    raise_s
+      [%message "Code_wire.Reader" ~_:(error : Error.t) ~pos:(t.pos : int)]
+  ;;
+
   let ensure t n =
     if n < 0 || t.pos + n > String.length t.data
     then fail t "unexpected end of code"
@@ -416,14 +421,15 @@ module Ty_wire = struct
     Buffer.add_buffer out body
   ;;
 
-  (* Its entries' indices are checked when they are materialised. *)
   let read (r : In.t) =
     let length = In.u32 r in
     let end_ = r.pos + length in
     In.ensure r length;
     let entries = In.list r (fun () -> read_entry r) |> Array.of_list in
     if r.pos <> end_ then In.fail r "a type table of another length";
-    Type_table.of_entries entries
+    match Type_table.of_entries entries with
+    | Ok table -> table
+    | Error error -> In.fail_error r error
   ;;
 end
 
@@ -983,8 +989,8 @@ module Reader = struct
         let entry = In.u32 r in
         if instance >= Array.length !instances
         then fail "a type of no instance"
-        else if entry >= Array.length (Type_table.entries !instances.(instance))
-        then fail "a type of no entry"
+        else if not (Type_table.is_ty !instances.(instance) entry)
+        then fail "a type of an entry that is no type"
         else { instance; entry }
       in
       let idents = Raw_ident.Table.create () in

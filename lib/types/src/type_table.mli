@@ -68,7 +68,14 @@ end
 type t [@@deriving equal, sexp_of]
 
 val entries : t -> Entry.t array
-val of_entries : Entry.t array -> t
+
+(** An error unless each of [entries] makes a type, row or presence (as its kind
+    is): its references in range and of the kind it needs, a cycle only through
+    a record or variant. Of such a table, [Materialiser] never fails. *)
+val of_entries : Entry.t array -> t Or_error.t
+
+(** Whether entry [index] is a type's. *)
+val is_ty : t -> int -> bool
 
 module Builder : sig
   type table := t
@@ -92,7 +99,7 @@ module Materialiser : sig
 
   val create : table -> Fresh.t -> t
 
-  (** The type of entry [index]. Variables are made of rank [rank] when first
-      met, and are shared by every type of the table. *)
-  val ty : t -> int -> rank:Type.Rank.t -> Type.ty Or_error.t
+  (** The type of entry [index], which [is_ty]. Variables are made of rank
+      [rank] when first met, and are shared by every type of the table. *)
+  val ty : t -> int -> rank:Type.Rank.t -> Type.ty
 end

@@ -88,18 +88,22 @@ end
 
 (* As [Typecheck.expr_type], decoded code at the types it recorded. *)
 let rec pattern_type' ?expected ~alternative t (scope : Scope.t) ~pattern =
-  let typed, vars = pattern_type_of_view' ?expected ~alternative t scope ~pattern in
+  let typed, vars =
+    pattern_type_of_view' ?expected ~alternative t scope ~pattern
+  in
   match Source.Pattern.recorded pattern ~rank:scope.rank with
   | None -> typed, vars
   | Some recorded ->
     (match
        Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
-         Unify.unify_ty t ~ty1:typed.ty ~ty2:(ok_exn recorded))
+         Unify.unify_ty t ~ty1:typed.ty ~ty2:recorded)
      with
      | Ok () -> typed, vars
      | Error error ->
        ignore
-         (Scope.report scope (Typecheck_error.unification_error ~loc:typed.loc error)
+         (Scope.report
+            scope
+            (Typecheck_error.unification_error ~loc:typed.loc error)
           : Error_sink.Reported.t);
        { typed with desc = Error [ typed ]; ty = Type.error }, vars)
 

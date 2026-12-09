@@ -362,8 +362,7 @@ let table_round_trips table =
       match entry with
       | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ ->
         let ty =
-          ok_exn
-            (Type_table.Materialiser.ty materialiser index ~rank:Int.max_value)
+          Type_table.Materialiser.ty materialiser index ~rank:Int.max_value
         in
         ignore (ok_exn (Type_table.Builder.ty builder ty) : int)
       | Row_empty | Row_extend _ | Row_var _ | Present | Absent | Presence_var _
@@ -395,11 +394,10 @@ let print_types source =
         Type_table.Materialiser.create read.instances.(0) (Fresh.create ())
       in
       let decoded =
-        ok_exn
-          (Type_table.Materialiser.ty
-             materialiser
-             read.expr.ty.entry
-             ~rank:Int.max_value)
+        Type_table.Materialiser.ty
+          materialiser
+          read.expr.ty.entry
+          ~rank:Int.max_value
       in
       print_s
         [%message

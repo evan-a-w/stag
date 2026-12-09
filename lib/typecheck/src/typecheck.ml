@@ -988,7 +988,6 @@ and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
   | Some recorded -> at_recorded t scope typed ~recorded
 
 and at_recorded t scope (typed : Typed.Expr.t) ~recorded =
-  let recorded = ok_exn recorded in
   match
     Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
       Unify.unify_ty t ~ty1:typed.ty ~ty2:recorded)
@@ -4688,7 +4687,7 @@ let check_run_code
                   Captures.of_bound
                     (List.map code.captures ~f:(fun { ident; ty; binding } ->
                        ( ident
-                       , ok_exn (Source.Recorded.ty recorded ty ~rank:0)
+                       , Source.Recorded.ty recorded ty ~rank:0
                        , { Captures.Modes.binding; fixed = Int.Map.empty } )))
                 in
                 (match captured_at_unknown_type captures ~loc with

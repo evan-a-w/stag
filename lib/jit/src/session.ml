@@ -157,6 +157,42 @@ let load (m : Jit.Module.t) =
 let max_unheld = 16
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
 
+(* The run binds each capture from the box the code was built with: the run must
+   lay it out as that box is. *)
+let captures_boxed_as_built
+  (captures : Run_code.Decoded.Capture.t list)
+  (unit_ : Runtime_eval.Compiled.Expr_unit.t)
+  =
+  match List.zip captures (Array.to_list unit_.bindings) with
+  | Unequal_lengths ->
+    Or_error.error_s [%message "Stag.Code.run: a capture the run doesn't bind"]
+  | Ok pairs ->
+    List.map pairs ~f:(fun ({ ident; box; _ }, (bound, slot)) ->
+      let laid_out : Run_code.Capture_box.t =
+        { scalar_bytes = Layout.scalar_bytes slot.layout
+        ; ptr_words = Layout.ptr_words slot.layout
+        }
+      in
+      if not (Typed.Ident.equal ident bound)
+      then
+        Or_error.error_s
+          [%message
+            "Stag.Code.run: captures bound out of order"
+              (ident : Typed.Ident.t)
+              (bound : Typed.Ident.t)]
+      else if not (Run_code.Capture_box.equal box laid_out)
+      then
+        Or_error.error_s
+          [%message
+            "Stag.Code.run: the code boxes a capture other than the run lays \
+             it out"
+              (ident : Typed.Ident.t)
+              (box : Run_code.Capture_box.t)
+              (laid_out : Run_code.Capture_box.t)]
+      else Ok ())
+    |> Or_error.all_unit
+;;
+
 (* The entry stays until the object is gone, so a failure leaves it (and the
    session, broken) describing what is loaded. *)
 let unload t key (loaded : Loaded.t) =
@@ -239,8 +275,6 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~owner
         ast_bytes
     in
-    if Option.is_some (Sys.getenv "STAG_JIT_DUMP")
-    then eprint_s [%sexp (code : Run_code.Decoded.Code.t)];
     let%bind typed =
       Runtime_eval.check_run_code
         t.rt
@@ -259,6 +293,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~level:1
         typed
     in
+    let%bind () = captures_boxed_as_built code.captures unit_ in
     let static_bufs =
       match Hashtbl.find t.static_bufs key with
       | Some static_bufs -> static_bufs
