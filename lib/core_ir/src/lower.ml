@@ -179,8 +179,8 @@ module Region_summary = struct
     }
   ;;
 
-  (* Adds [fns], whose callees are in [t] or [fns]: what is in [t] calls nothing
-     of [fns], so its summaries stay as they are. *)
+  (* Adds [fns], whose callees are in [t] or [fns] (raises otherwise): what is
+     in [t] calls nothing of [fns], so its summaries stay as they are. *)
   let extend { uses_caller_region; needs_region } (fns : Compiled.Fn.t list) =
     let scanned =
       List.map fns ~f:(fun fn ->
@@ -192,21 +192,32 @@ module Region_summary = struct
         Hashtbl.set needs_region ~key:fn.id ~data:nr;
         fn.id, tail_callees, non_tail_callees)
     in
+    let callee_uses_caller_region callee =
+      match Hashtbl.find uses_caller_region callee with
+      | Some uses -> uses
+      | None ->
+        raise_s
+          [%message
+            "Region_summary.extend: a callee neither summarised nor added"
+              (callee : Compiled.Fn_id.t)]
+    in
+    List.iter scanned ~f:(fun (_, tail_callees, non_tail_callees) ->
+      List.iter (tail_callees @ non_tail_callees) ~f:(fun callee ->
+        ignore (callee_uses_caller_region callee : bool)));
     let changed = ref true in
     while !changed do
       changed := false;
       List.iter scanned ~f:(fun (id, tail_callees, non_tail_callees) ->
         if not (Hashtbl.find_exn uses_caller_region id)
         then
-          if List.exists tail_callees ~f:(fun c ->
-               Hashtbl.find uses_caller_region c |> Option.value ~default:false)
+          if List.exists tail_callees ~f:(fun c -> callee_uses_caller_region c)
           then (
             Hashtbl.set uses_caller_region ~key:id ~data:true;
             changed := true);
         if not (Hashtbl.find_exn needs_region id)
         then
           if List.exists non_tail_callees ~f:(fun c ->
-               Hashtbl.find uses_caller_region c |> Option.value ~default:false)
+               callee_uses_caller_region c)
           then (
             Hashtbl.set needs_region ~key:id ~data:true;
             changed := true))
