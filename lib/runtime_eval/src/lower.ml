@@ -3321,6 +3321,49 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
         walk ~depth:(depth + delta) sub)
   in
   let%map () = walk ~depth:1 body in
+  (* The code specialises its polymorphic captures afresh when it runs, so it
+     keeps the held binders of their definitions too. *)
+  if not (Hash_set.is_empty t.held)
+  then (
+    let rec hold_tree (e : Typed.Expr.t) =
+      Typed.Expr.iter_own_refs e ~f:(function
+        | Binder (Local ident) -> hold ident
+        | Binder (Toplevel _) | Free _ -> ());
+      Typed.Expr.iter_children e ~f:(fun child sub ->
+        List.iter child.binds ~f:hold;
+        hold_tree sub)
+    in
+    let seen = Typed.Ident.Hash_set.create () in
+    let rec hold_entry ident (entry : Runtime_objects.Persistent_entry.t) =
+      if not (Hash_set.mem seen ident)
+      then (
+        Hash_set.add seen ident;
+        hold ident;
+        match entry with
+        | Value _ -> ()
+        | Poly_fn { ident = _; params; body; captures; _ } ->
+          List.iter params ~f:hold;
+          hold_tree body;
+          List.iter captures ~f:(fun (ident, entry) -> hold_entry ident entry)
+        | Poly_value { body; captures; _ } ->
+          hold_tree body;
+          List.iter captures ~f:(fun (ident, entry) -> hold_entry ident entry))
+    in
+    let rec hold_capture (cap : Compiled.Quote_capture.t) =
+      hold cap.ident;
+      match cap.kind with
+      | Value _ | Fn _ -> ()
+      | Generic_fn { params; body; captures; _ } ->
+        List.iter params ~f:hold;
+        hold_tree body;
+        Array.iter captures ~f:hold_capture
+      | Generic_value { body; captures; _ } ->
+        hold_tree body;
+        Array.iter captures ~f:hold_capture
+      | Persistent ident | Persistent_value { persistent_ident = ident; _ } ->
+        Option.iter (Hashtbl.find t.persistent ident) ~f:(hold_entry ident)
+    in
+    Queue.iter captures ~f:hold_capture);
   let placement = placement_of_made t ctx.subst expr.made.made in
   let held_infos =
     Hash_set.fold held ~init:Typed.Ident.Map.empty ~f:(fun infos ident ->

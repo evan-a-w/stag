@@ -2016,3 +2016,64 @@ let main =
     101 32 103 104 42
     |}]
 ;;
+
+let%expect_test "code built by run code uses the run's polymorphic locals, \
+                 later"
+  =
+  (* The inner code specialises [id] and [h] afresh when it runs, after the run
+     that made them has ended and, with [churn], after many other runs were
+     freed. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+let c = .< let id x = x in .< Int.add (id 1) (String.length (id "ab")) >. >.
+let d = .< let k = 5 in let h (x : int) = Int.add x k in .< h 1 >. >.
+let now = Int.add (Stag.Code.run (Stag.Code.run c)) (Stag.Code.run (Stag.Code.run d))
+let inner_c = Stag.Code.run c
+let inner_d = Stag.Code.run d
+let main =
+  let _ = churn 300 in
+  print_int now;
+  print_string " ";
+  print_int (Stag.Code.run inner_c);
+  print_string " ";
+  print_int (Stag.Code.run inner_d);
+  print_string " ";
+  print_int (Stag.Code.run inner_c)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      val c : <<int>{..'a}>{..'b}
+      val d : <<int>{..'a}>{..'b}
+      val now : int
+      val inner_c : <int>{}
+      val inner_d : <int>{}
+      val main : unit
+    end
+    --- output ---
+    9 3 6 3
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      val c : <<int>{..'a}>{..'b}
+      val d : <<int>{..'a}>{..'b}
+      val now : int
+      val inner_c : <int>{}
+      val inner_d : <int>{}
+      val main : unit
+    end
+    --- output ---
+    9 3 6 3
+    |}]
+;;

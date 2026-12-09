@@ -1187,8 +1187,14 @@ with it.
      run's tables die with what it made. Runtime_eval: the infos of a run
      copy (and of the code it runs) are held only while it runs
      (`Lower.holding_infos`); a quote lowered meanwhile takes those of its
-     body into its `Compiled.Expr.Quote` (`held_infos`), and the code values
-     it builds carry them (`Runtime_objects.Code.infos`). The engines' growth per run is
+     body into its `Compiled.Expr.Quote` (`held_infos`), with those of the
+     definitions of its polymorphic captures (transitively), which it
+     specialises afresh when it runs, and the code values
+     it builds carry them (`Runtime_objects.Code.infos`). Holding them is still a
+     side table the lowering must reach every binder of: keeping each
+     binder's info at its binder in `Typed` would remove that class of
+     gap, but changes every binder form in `Typed`, the checker and both
+     engines, so it is left as a redesign. The engines' growth per run is
      tested (`test_code_run.ml`, "running code adds nothing to the engines'
      tables per run").
    - Once the program is checked, a run check neither changes its mode graph
@@ -1204,11 +1210,15 @@ with it.
      requirements (a value at least some mode) of the snapshot only are
      conservative. While the program is still being checked (a run in a
      toplevel splice), later toplevels may constrain its variables, so the
-     check constrains them directly; the
-     checker's function parameter modes (`parameter_modes`) and the link
-     caches it sets while checking are forgotten after it (caches are
-     restored to their values before the check, whatever variables they
-     are of).
+     check constrains them directly. The checker's function parameter
+     modes (`parameter_modes`) and the link caches it sets while checking
+     are forgotten after it: each cache is restored to its value before the
+     check, whichever variables its entries are about.
+   - All of this rests on one premise: every run copy is an instance of a
+     quote the whole-program check saw (its tree is that quote's, with
+     fresh binders and spliced code that was itself checked), so the
+     requirements a run check adds on the program's variables are ones the
+     program check already imposed through that quote.
    - Runtime_eval frees what it compiles for a run once nothing can reach
      it. Each run has an owner (`Run_owner`): a Stag heap handle, rooted
      while the run is lowered and runs, whose kind's `on_free`

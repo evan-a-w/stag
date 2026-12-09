@@ -2591,50 +2591,65 @@ and call_fn
           (match Budget.tail_step t.budget ~loc:next_loc with
            | Ok () -> ()
            | Error err -> raise (Eval_failed err));
-          List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
-            if not r.exited
-            then (
-              r.exited <- true;
-              Rt.region_exit rt r.mark));
-          cur_inner_regions := [];
-          (match !cur_fn_region with
-           | None -> ()
-           | Some mark ->
-             cur_fn_region := None;
-             Rt.region_exit rt mark);
-          Rt.shadow_pop_frame rt;
-          st.shadow_pushed <- false;
-          (match st.s_mark with
-           | None -> ()
-           | Some mark ->
-             st.s_mark <- None;
-             Scalar_stack.exit scalar_stack mark);
-          st.fn <- next_fn;
-          cur_fn_region := None;
-          cur_fn_region_exited := false;
-          st.s_mark <- Some (Scalar_stack.enter scalar_stack);
-          let next_frame_s =
-            Scalar_stack.alloc scalar_stack next_fn.frame.scalar_bytes
+          (* [next_fn]'s run, which the frame popped below may be all that
+             holds, stays rooted until [next_fn]'s frame holds it. *)
+          let next_owner_root =
+            Option.map next_fn.owner_slot ~f:(fun _ ->
+              let owner =
+                Option.value_exn (Lower.fn_owner t.lower next_fn.id)
+              in
+              Runtime_state.register_root t.state [| Run_owner.handle owner |])
           in
-          st.frame_s <- next_frame_s;
-          let next_raw_p =
-            Rt.shadow_push rt ~slots:(1 + next_fn.frame.ptr_words)
-          in
-          st.raw_p <- next_raw_p;
-          st.shadow_pushed <- true;
-          install_staged_params
-            scratch
-            next_fn
-            ~frame_s:next_frame_s
-            ~frame_p:(Addr.add next_raw_p 8);
-          install_tail_env_owner
-            t
-            scratch
-            next_fn
-            ~cur_fn_region
-            ~next_env_owner
-            ~dst_raw_p:next_raw_p;
-          scratch.has_staged_env <- false;
+          Exn.protect
+            ~finally:(fun () ->
+              Option.iter next_owner_root ~f:(fun root ->
+                Runtime_state.unregister_root t.state root))
+            ~f:(fun () ->
+              List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
+                if not r.exited
+                then (
+                  r.exited <- true;
+                  Rt.region_exit rt r.mark));
+              cur_inner_regions := [];
+              (match !cur_fn_region with
+               | None -> ()
+               | Some mark ->
+                 cur_fn_region := None;
+                 Rt.region_exit rt mark);
+              Rt.shadow_pop_frame rt;
+              st.shadow_pushed <- false;
+              (match st.s_mark with
+               | None -> ()
+               | Some mark ->
+                 st.s_mark <- None;
+                 Scalar_stack.exit scalar_stack mark);
+              st.fn <- next_fn;
+              cur_fn_region := None;
+              cur_fn_region_exited := false;
+              st.s_mark <- Some (Scalar_stack.enter scalar_stack);
+              let next_frame_s =
+                Scalar_stack.alloc scalar_stack next_fn.frame.scalar_bytes
+              in
+              st.frame_s <- next_frame_s;
+              let next_raw_p =
+                Rt.shadow_push rt ~slots:(1 + next_fn.frame.ptr_words)
+              in
+              st.raw_p <- next_raw_p;
+              st.shadow_pushed <- true;
+              hold_owner t next_fn ~frame_p:(Addr.add next_raw_p 8);
+              install_staged_params
+                scratch
+                next_fn
+                ~frame_s:next_frame_s
+                ~frame_p:(Addr.add next_raw_p 8);
+              install_tail_env_owner
+                t
+                scratch
+                next_fn
+                ~cur_fn_region
+                ~next_env_owner
+                ~dst_raw_p:next_raw_p;
+              scratch.has_staged_env <- false);
           loop ()
       in
       loop ())
