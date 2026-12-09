@@ -49,7 +49,11 @@ end
 module Static_buf_key = struct
   module T = struct
     type t =
-      { call : Typed.Allocation.Id.t
+      { run_owner : Run_owner.Id.t option
+      (** Whose site it is: the program's, or a run's. Call ids are unique in
+          the program, and this keeps a run's sites apart from the program's and
+          other runs' without relying on that. *)
+      ; call : Typed.Allocation.Id.t
       ; instance : Type_instance.t
       }
     [@@deriving compare, equal, hash, sexp_of]
@@ -401,6 +405,21 @@ let with_transaction t ~f =
 
 let run_owner_id t =
   Option.map t.run_owner ~f:(fun (owner, _) -> Run_owner.id owner)
+;;
+
+(* The key of the instance at [subst] of a definition of type [scheme]: what
+   tells its instances apart, as [Type_instance.of_mono_key] does by their types
+   alone. *)
+let instance_mono_key t subst ~scope_id ~ident ~scheme =
+  { Mono_key.run_owner = run_owner_id t
+  ; scope_id
+  ; ident
+  ; key = Mono_type.Subst.key_of_ty subst ~fresh_id:(fresh_id t) scheme
+  ; weak_key = Mono_type.Subst.weak_key subst ~fresh_id:(fresh_id t) scheme
+  ; local_sides = Mono_type.Subst.local_sides subst
+  ; mode_pins = Mono_type.Subst.mode_pins subst
+  ; mode_atoms = Mono_type.Subst.mode_atoms subst
+  }
 ;;
 
 let static_buf_site t key : Compiled.Static_buf_site.t =
@@ -898,7 +917,9 @@ let info_of_intrinsic
     Ok
       (Option.map made.static_buf ~f:(fun call ->
          Compiled.Intrinsic_info.Static_buf
-           (static_buf_site t { call; instance = ctx.instance })))
+           (static_buf_site
+              t
+              { run_owner = run_owner_id t; call; instance = ctx.instance })))
 ;;
 
 let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
@@ -1403,25 +1424,13 @@ and specialize_toplevel_fn_unowned
         ~observed
         ~scheme:top.scheme
   in
-  let key =
-    Mono_type.Subst.key_of_ty child_subst ~fresh_id:(fresh_id t) top.scheme
-  in
-  let weak_key =
-    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) top.scheme
-  in
-  let local_sides = Mono_type.Subst.local_sides child_subst in
-  let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.run_owner = run_owner_id t
-    ; scope_id = 0
-    ; ident = Typed.Toplevel_ident.to_ident top.ident
-    ; key
-    ; weak_key
-    ; local_sides
-    ; mode_pins
-    ; mode_atoms
-    }
+    instance_mono_key
+      t
+      child_subst
+      ~scope_id:0
+      ~ident:(Typed.Toplevel_ident.to_ident top.ident)
+      ~scheme:top.scheme
   in
   match Hashtbl.find t.fn_memo mono_key with
   | Some (fn_id, arity) -> Ok (fn_id, arity)
@@ -1509,25 +1518,13 @@ and specialize_toplevel_global_unowned
         ~observed
         ~scheme:top.scheme
   in
-  let key =
-    Mono_type.Subst.key_of_ty child_subst ~fresh_id:(fresh_id t) top.scheme
-  in
-  let weak_key =
-    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) top.scheme
-  in
-  let local_sides = Mono_type.Subst.local_sides child_subst in
-  let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.run_owner = run_owner_id t
-    ; scope_id = 0
-    ; ident = Typed.Toplevel_ident.to_ident top.ident
-    ; key
-    ; weak_key
-    ; local_sides
-    ; mode_pins
-    ; mode_atoms
-    }
+    instance_mono_key
+      t
+      child_subst
+      ~scope_id:0
+      ~ident:(Typed.Toplevel_ident.to_ident top.ident)
+      ~scheme:top.scheme
   in
   match Hashtbl.find t.global_memo mono_key with
   | Some gid -> Ok gid
@@ -1695,24 +1692,7 @@ and specialize_generic_fn
   let fn_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
-  let key = Mono_type.Subst.key_of_concrete_ty fn_ty in
-  let weak_key =
-    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
-  in
-  let local_sides = Mono_type.Subst.local_sides child_subst in
-  let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
-  let mono_key =
-    { Mono_key.run_owner = run_owner_id t
-    ; scope_id
-    ; ident
-    ; key
-    ; weak_key
-    ; local_sides
-    ; mode_pins
-    ; mode_atoms
-    }
-  in
+  let mono_key = instance_mono_key t child_subst ~scope_id ~ident ~scheme in
   let cap_idents =
     collect_capture_idents ~env ~params ~self:(Some ident) body
   in
@@ -1959,26 +1939,8 @@ and specialize_persistent_poly_fn
       ~scheme
       ~instance:exact_instance
   in
-  let fn_ty =
-    Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
-  in
-  let key = Mono_type.Subst.key_of_concrete_ty fn_ty in
-  let weak_key =
-    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
-  in
-  let local_sides = Mono_type.Subst.local_sides child_subst in
-  let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.run_owner = run_owner_id t
-    ; scope_id
-    ; ident = memo_ident
-    ; key
-    ; weak_key
-    ; local_sides
-    ; mode_pins
-    ; mode_atoms
-    }
+    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
   in
   let placement = placement_of_made t child_subst made in
   let arity = List.length params in
@@ -2066,23 +2028,8 @@ and specialize_persistent_poly_value
   let concrete_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
-  let key = Mono_type.Subst.key_of_concrete_ty concrete_ty in
-  let weak_key =
-    Mono_type.Subst.weak_key child_subst ~fresh_id:(fresh_id t) scheme
-  in
-  let local_sides = Mono_type.Subst.local_sides child_subst in
-  let mode_pins = Mono_type.Subst.mode_pins child_subst in
-  let mode_atoms = Mono_type.Subst.mode_atoms child_subst in
   let mono_key =
-    { Mono_key.run_owner = run_owner_id t
-    ; scope_id
-    ; ident = memo_ident
-    ; key
-    ; weak_key
-    ; local_sides
-    ; mode_pins
-    ; mode_atoms
-    }
+    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
   in
   match Hashtbl.find t.global_memo mono_key with
   | Some gid -> Ok (Compiled.Expr.Global { id = gid; loc })
@@ -2576,20 +2523,14 @@ and lower_var
          in
          let inline_scope_id = alloc_scope_id t in
          let instance =
-           Type_instance.Of
-             { parent = ctx.instance
-             ; ident
-             ; key =
-                 Mono_type.Subst.key_of_ty
-                   child_subst
-                   ~fresh_id:(fresh_id t)
-                   gv.scheme
-             ; weak_key =
-                 Mono_type.Subst.weak_key
-                   child_subst
-                   ~fresh_id:(fresh_id t)
-                   gv.scheme
-             }
+           Type_instance.of_mono_key
+             ~parent:ctx.instance
+             (instance_mono_key
+                t
+                child_subst
+                ~scope_id:inline_scope_id
+                ~ident
+                ~scheme:gv.scheme)
          in
          gv.evaluating <- true;
          Exn.protect
