@@ -1663,8 +1663,10 @@ stay in `stag_quote.h`: they are not code values.
   (an index out of the table is rejected) and make the capture's ident
   once, from its entry, so neither side matches captures by stamp, level
   or depth. A capture's stamp isn't written: it is no binder of the code.
-  `Persistent_local` is left for a binder of the code at an earlier level
-  of it, used inside a nested quote, which is no capture.
+  `Persistent_local` is left for a local the code has no capture for: a
+  binder of the code at an earlier level of it, used inside a nested
+  quote, or a local of code only ever erased (built without
+  `-runtime-codegen`), which nothing runs.
   The values are passed beside the bytes (the boxes
   `stag_quote_build_captured` makes), in table order. A template's table
   replaces the separate capture descriptor `Quote_build_captured` was

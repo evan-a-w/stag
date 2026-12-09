@@ -50,3 +50,21 @@ CAMLprim value stag_code_wire_test_through_c(value v_bytes,
   Store_field(v_result, 2, Val_long(num_refs));
   CAMLreturn(v_result);
 }
+
+/* [bytes] read by the C runtime's reader, as code built with [num_captures]
+   captures of one word (scalar). A reader that rejects them is fatal: the
+   caller runs this in a child process. */
+CAMLprim value stag_code_wire_test_c_reads(value v_bytes, value v_num_captures) {
+  CAMLparam2(v_bytes, v_num_captures);
+  size_t num_captures = (size_t)Long_val(v_num_captures);
+  stag_rt_t *rt = stag_rt_create();
+  int64_t word = 0;
+  void *srcs[8] = {&word, NULL, &word, NULL, &word, NULL, &word, NULL};
+  void **roots = stag_rt_shadow_push(rt, 1U);
+  roots[0] = stag_rt_quote_build_captured(
+      rt, String_val(v_bytes), caml_string_length(v_bytes), NULL, NULL, 0U, 0,
+      srcs, (uint64_t)num_captures);
+  stag_rt_shadow_pop(rt, 1U);
+  stag_rt_destroy(rt);
+  CAMLreturn(Val_unit);
+}

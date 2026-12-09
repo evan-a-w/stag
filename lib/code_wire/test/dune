@@ -21,4 +21,5 @@
   stag_typecheck
   stag_runtime_eval
   stag_code_wire
-  stag_mode))
+  stag_mode
+  core_unix))

@@ -13,3 +13,4 @@ module Run_code = Stag_eval.Run_code
 module Type_table = Stag_types.Type_table
 module Fresh = Stag_types.Fresh
 module Mode = Stag_mode
+module Intrinsic = Stag_ir.Intrinsic
