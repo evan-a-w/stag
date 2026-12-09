@@ -525,6 +525,9 @@ module Expr : sig
       assigns, or the providers of its [Implicit] substitution. *)
   val iter_own_refs : t -> f:(Ref.t -> unit) @ local -> unit
 
+  (** The local binders [t] binds or refers to. *)
+  val locals : t -> Ident.Hash_set.t
+
   (** Whether [t] refers to a binder satisfying [f], by a [Bound] or
       [Persistent] variable, an [Assign] or an [Implicit] substitution. *)
   val refers_to : t -> f:(Binder.t -> bool) @ local -> bool
@@ -562,6 +565,9 @@ module Ident_info : sig
   type t =
     { ty : Type.ty
     ; level : int
+    ; mode : Mode.Var.t option
+    (** What it is bound at, if bound by a local binder: as its type's mode
+        variables, generic where it is generalised. *)
     }
   [@@deriving sexp_of]
 end

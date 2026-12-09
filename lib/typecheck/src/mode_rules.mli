@@ -240,6 +240,9 @@ module Binding : sig
   (** A value computed at compile time, embedded in the code. *)
   val embedded : Ctx.t -> name:string -> loc:Loc.t -> t
 
+  (** A value code embeds, bound at [Mode.Const.t] where the code was made. *)
+  val exact : Ctx.t -> Mode.Const.t -> name:string -> loc:Loc.t -> t
+
   (** A toplevel being checked, used where its mode isn't known yet. *)
   val being_checked : Ctx.t -> name:string -> loc:Loc.t -> t
 end

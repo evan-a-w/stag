@@ -591,9 +591,18 @@ let escape _ =
     |}]
 ;;
 
-let%expect_test "C6: run-time code elaboration does not re-check modes against \
-                 erased snapshots"
-  =
+(* No test tells apart, by output, the two readings of a locality an instance
+   leaves open at a boundary (its lower bound, global, which both engines take,
+   or its upper bound, local): a side left open is one no checked use
+   constrains. Code is generic in the type variables it is instantiated at, so
+   its run check constrains values of those types only through their binding's
+   mode, never through the modes inside the types that instantiate them (it
+   can't apply a value of type ['a]); the binding's mode was linked to the
+   quote's embedded variable by the first check, which so already fixed what the
+   run check needs. Both readings thus check the same programs and compute the
+   same values: they differ only in where a closure is allocated (stack or
+   heap), which no Stag program can observe. *)
+let%expect_test "C6: mode instances on the locality axis are checked apart" =
   both
     {|
 let wrap (x : 'a @ portable) = .< x >.
@@ -602,6 +611,111 @@ let main =
   let f_local (p : ptr[int] @ local) = p.* in
   let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
   let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 42) in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+(* One copy of [wrap] per mode instance on each axis: code made by [wrap f_a]
+   embeds [f_a] at its own modes, which the run checks, so [c2], valid only at
+   [f_b]'s modes, runs. *)
+let%expect_test "mode instances on the stage axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_portable (h : (unit -> int) @ portable) = h () in
+  let f_nonportable (h : (unit -> int) @ nonportable) = h () in
+  let c1 = .< let g = .~(wrap f_portable) in g (fun _ -> 1) >. in
+  let c2 = .< let g = .~(wrap f_nonportable) in let r = Ptr.make 42 in g (fun _ -> r.*) >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+let%expect_test "mode instances on the provenance axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_gc (p : ptr[int] @ gc) = p.* in
+  let f_external (p : ptr[int] @ external) = p.* in
+  let c1 = .< let g = .~(wrap f_gc) in g (Ptr.make 1) >. in
+  let c2 = .< let g = .~(wrap f_external) in let p @ external = Ptr.make 42 in g p >. in
+  print_endline (Int.to_string (Stag.Code.run c1));
+  print_endline (Int.to_string (Stag.Code.run c2))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    42
+    |}]
+;;
+
+let%expect_test "mode instances on the access axis are checked apart" =
+  both
+    {|
+let wrap (x : 'a @ portable) = .< x >.
+let main =
+  let f_writable (p : ptr[int] @ writable) = p.* in
+  let f_read_only (p : ptr[int] @ read_only) = p.* in
+  let c1 = .< let g = .~(wrap f_writable) in g (Ptr.make 1) >. in
+  let c2 = .< let g = .~(wrap f_read_only) in let p @ read_only = Ptr.make 42 in g p >. in
   print_endline (Int.to_string (Stag.Code.run c1));
   print_endline (Int.to_string (Stag.Code.run c2))
 |};
@@ -1654,9 +1768,9 @@ let main = print_int (wrap None); print_endline ""
     |}]
 ;;
 
-let%expect_test "running code many times keeps nothing per run" =
+let%expect_test "running code adds nothing to the engines' tables per run" =
   let growth ~code ~run =
-    let sizes runs =
+    let sizes ~interpreter ~table_sizes runs =
       let source =
         sprintf
           {|
@@ -1673,32 +1787,293 @@ let main = loop %d
       in
       match
         Driver.check_files
-          ~interpreter:Treewalk.interpreter
+          ~interpreter
           [ { Source_file.path = "a.stag"; contents = source } ]
       with
       | Error errors ->
         raise_s [%message "did not check" (errors : Driver.Error.t list)]
       | Ok driver ->
         ok_exn (Driver.eval driver);
-        Treewalk.table_sizes
-          (Treewalk.of_interpreter (Driver.interpreter driver))
+        table_sizes (Driver.interpreter driver)
+    in
+    let growth ~interpreter ~table_sizes =
+      List.filter_map
+        (List.zip_exn
+           (sizes ~interpreter ~table_sizes 1)
+           (sizes ~interpreter ~table_sizes 50))
+        ~f:(fun ((name, one), (_, fifty)) ->
+          if fifty = one then None else Some (name, fifty - one))
     in
     print_s
       [%sexp
-        (List.map2_exn (sizes 1) (sizes 50) ~f:(fun (name, one) (_, fifty) ->
-           name, fifty - one)
-         : (string * int) list)]
+        { treewalk =
+            (growth
+               ~interpreter:Treewalk.interpreter
+               ~table_sizes:(fun interpreter ->
+                 Treewalk.table_sizes (Treewalk.of_interpreter interpreter))
+             : (string * int) list)
+        ; runtime_eval =
+            (growth
+               ~interpreter:Stag_runtime_eval.interpreter
+               ~table_sizes:(fun interpreter ->
+                 let runtime_eval =
+                   Stag_runtime_eval.of_interpreter interpreter
+                 in
+                 let (_ : Stag_runtime.Rt.Gc_stats.t) =
+                   Stag_runtime_eval.collect runtime_eval
+                 in
+                 Stag_runtime_eval.Lower.table_sizes
+                   (Stag_runtime_eval.lower runtime_eval))
+             : (string * int) list)
+        }]
   in
   growth
     ~code:
       ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
     ~run:"Stag.Code.run code";
-  [%expect
-    {| ((ident_info 0) (closure_captures 0) (generic_lets 0) (followed_lets 0)) |}];
-  (* Each quote built while the code runs embeds its own copy of [x]. *)
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}];
   growth
     ~code:".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
     ~run:"Stag.Code.run code 1";
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}];
+  growth ~code:".< Int.add 1 2 >." ~run:"Stag.Code.run code";
+  [%expect {| ((treewalk ()) (runtime_eval ())) |}]
+;;
+
+(* The live heap after [Gc.compact], with the program run [few] and [many]
+   times: what each run keeps, in bytes, if more than a word or so per run
+   (tables that grow by doubling and level off keep nothing per run). *)
+let%expect_test "running code keeps no memory per run" =
+  let live ~interpreter ~collect ~defs ~code ~run runs =
+    let source =
+      sprintf
+        {|
+%s
+let code = %s
+let loop n =
+  match n with
+  | 0 -> ()
+  | _ -> let _ = %s in loop (Int.sub n 1)
+let main = loop %d
+|}
+        defs
+        code
+        run
+        runs
+    in
+    match
+      Driver.check_files
+        ~interpreter
+        [ { Source_file.path = "a.stag"; contents = source } ]
+    with
+    | Error errors ->
+      raise_s [%message "did not check" (errors : Driver.Error.t list)]
+    | Ok driver ->
+      ok_exn (Driver.eval driver);
+      collect (Driver.interpreter driver);
+      Gc.compact ();
+      let words = (Gc.stat ()).live_words in
+      ignore (Sys.opaque_identity driver : Driver.t);
+      words
+  in
+  let few = 100
+  and many = 400 in
+  let kept ~defs ~code ~run =
+    List.map
+      [ "treewalk", Treewalk.interpreter, ignore
+      ; ( "runtime_eval"
+        , Stag_runtime_eval.interpreter
+        , fun interpreter ->
+            ignore
+              (Stag_runtime_eval.collect
+                 (Stag_runtime_eval.of_interpreter interpreter)
+               : Stag_runtime.Rt.Gc_stats.t) )
+      ]
+      ~f:(fun (engine, interpreter, collect) ->
+        let bytes_per_run =
+          (live ~interpreter ~collect ~defs ~code ~run many
+           - live ~interpreter ~collect ~defs ~code ~run few)
+          * 8
+          / (many - few)
+        in
+        engine, if bytes_per_run < 16 then "nothing" else "some")
+  in
+  let cases =
+    [ ( "polymorphic local"
+      , ""
+      , ".< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >."
+      , "Stag.Code.run code" )
+    ; ( "building code"
+      , ""
+      , ".< fun (x @ portable) -> Stag.Code.run .< Int.add x 1 >. >."
+      , "Stag.Code.run code 1" )
+    ; "plain", "", ".< Int.add 1 2 >.", "Stag.Code.run code"
+    ; ( "a toplevel function of a mode not generalized"
+      , "let f = let k = Ptr.make 0 in fun (x : int) -> Int.add x k.*"
+      , ".< f 1 >."
+      , "Stag.Code.run code" )
+    ; ( "a toplevel cell of a function"
+      , "let cell = Ptr.make (fun (x : int) -> x)"
+      , ".< (cell.*) 1 >."
+      , "Stag.Code.run code" )
+    ; ( "a toplevel function given a function"
+      , "let g = let k = Ptr.make 0 in fun (h : int -> int) -> h k.*"
+      , ".< g (fun y -> Int.add y 1) >."
+      , "Stag.Code.run code" )
+    ]
+  in
+  print_s
+    [%sexp
+      (List.map cases ~f:(fun (name, defs, code, run) ->
+         name, kept ~defs ~code ~run)
+       : (string * (string * string) list) list)];
   [%expect
-    {| ((ident_info 49) (closure_captures 0) (generic_lets 0) (followed_lets 0)) |}]
+    {|
+    (("polymorphic local" ((treewalk nothing) (runtime_eval nothing)))
+     ("building code" ((treewalk nothing) (runtime_eval nothing)))
+     (plain ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel function of a mode not generalized"
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel cell of a function"
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a toplevel function given a function"
+      ((treewalk nothing) (runtime_eval nothing))))
+    |}]
+;;
+
+let%expect_test "what a run makes outlives it, its run freed only after" =
+  (* [churn] runs code with functions many times, so runs are collected and
+     freed meanwhile. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+exception Carried of (int -> int)
+let closure = Stag.Code.run .< let k = Ptr.make 1 in fun (x : int) -> Int.add x k.* >.
+let partial = (Stag.Code.run .< let k = Ptr.make 2 in fun (a : int) (b : int) -> Int.add (Int.add a b) k.* >.) 10
+let raised =
+  match Stag.Code.run .< let k = Ptr.make 3 in Int.add 0 (raise (Carried (fun (x : int) -> Int.add x k.*))) >. with
+  | exception Carried f -> f
+  | n -> fun (x : int) -> n
+let code = Stag.Code.run .< fun (x @ portable) -> .< let id y = y in Int.add (id x) 4 >. >.
+let built = code 100
+let tail_called =
+  let go (u : unit) =
+    (Stag.Code.run
+       .< let last (x : int) = Int.add x 1 in
+          let helper (x : int) = let _ = churn 300 in last x in
+          fun (u : unit) -> helper 41 >.) ()
+  in
+  go ()
+let main =
+  let _ = churn 300 in
+  print_int (closure 100);
+  print_string " ";
+  print_int (partial 20);
+  print_string " ";
+  print_int (raised 100);
+  print_string " ";
+  print_int (Stag.Code.run built);
+  print_string " ";
+  print_int tail_called
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      exception Carried of (int -> int)
+      val closure : int -> int
+      val partial : int -> int
+      val raised : int -> int
+      val code : int @ portable -> <int>{}
+      val built : <int>{}
+      val tail_called : int
+      val main : unit
+    end
+    --- output ---
+    101 32 103 104 42
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      exception Carried of (int -> int)
+      val closure : int -> int
+      val partial : int -> int
+      val raised : int -> int
+      val code : int @ portable -> <int>{}
+      val built : <int>{}
+      val tail_called : int
+      val main : unit
+    end
+    --- output ---
+    101 32 103 104 42
+    |}]
+;;
+
+let%expect_test "code built by run code uses the run's polymorphic locals, \
+                 later"
+  =
+  (* The inner code specialises [id] and [h] afresh when it runs, after the run
+     that made them has ended and, with [churn], after many other runs were
+     freed. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+let c = .< let id x = x in .< Int.add (id 1) (String.length (id "ab")) >. >.
+let d = .< let k = 5 in let h (x : int) = Int.add x k in .< h 1 >. >.
+let now = Int.add (Stag.Code.run (Stag.Code.run c)) (Stag.Code.run (Stag.Code.run d))
+let inner_c = Stag.Code.run c
+let inner_d = Stag.Code.run d
+let main =
+  let _ = churn 300 in
+  print_int now;
+  print_string " ";
+  print_int (Stag.Code.run inner_c);
+  print_string " ";
+  print_int (Stag.Code.run inner_d);
+  print_string " ";
+  print_int (Stag.Code.run inner_c)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      val c : <<int>{..'a}>{..'b}
+      val d : <<int>{..'a}>{..'b}
+      val now : int
+      val inner_c : <int>{}
+      val inner_d : <int>{}
+      val main : unit
+    end
+    --- output ---
+    9 3 6 3
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      val c : <<int>{..'a}>{..'b}
+      val d : <<int>{..'a}>{..'b}
+      val now : int
+      val inner_c : <int>{}
+      val inner_d : <int>{}
+      val main : unit
+    end
+    --- output ---
+    9 3 6 3
+    |}]
 ;;

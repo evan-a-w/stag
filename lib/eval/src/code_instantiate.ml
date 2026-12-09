@@ -5,7 +5,7 @@ module Ctx = struct
   type t =
     { stamps : Stamp_counter.t
     ; budget : Budget.t
-    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t
+    ; find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t
     ; add_ident_info : ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
     }
 end
@@ -42,10 +42,13 @@ let instantiate
   ~entry
   =
   let renames = Typed.Ident.Table.create () in
+  let exception Missing_info of Error.t in
   (* An or-pattern binds each of its idents on both sides. *)
   let fresh ident =
     Hashtbl.find_or_add renames ident ~default:(fun () ->
-      fresh_like ctx ident ~info:(ctx.find_ident_info ident))
+      match ctx.find_ident_info ident with
+      | Ok info -> fresh_like ctx ident ~info
+      | Error error -> raise (Missing_info error))
   in
   (* A persistent local the code does not bind is one embedded in it, bound
      outside it to its value; any other is bound in the code. *)
@@ -160,7 +163,8 @@ let instantiate
       in
       map_children ~depth { expr with desc } ~f:go
   in
-  go ~depth:0 code
+  try go ~depth:0 code with
+  | Missing_info error -> Error error
 ;;
 
 (* [code], spliced at [level] with [subs]. *)
@@ -212,7 +216,7 @@ let splice_code
               ( fresh_like
                   ctx
                   (Typed.Ident.create ~name ~stamp:0)
-                  ~info:{ Typed.Ident_info.ty = sub.ty; level }
+                  ~info:{ Typed.Ident_info.ty = sub.ty; level; mode = None }
               , sub ) ))
     in
     let entries =
@@ -274,56 +278,27 @@ let toplevel_splice ctx code ~code_viewpoint ~splice_viewpoint ~entry =
   else in_viewpoint ~viewpoint:code_viewpoint instantiated
 ;;
 
-module Binders = struct
-  type t =
-    | Keep
-    | Remove
-end
-
-let with_run_copy
-  (ctx : Ctx.t)
-  code
-  ~viewpoint
-  ~level
-  ~compile_time
-  ~remove_ident_info
-  ~f
-  =
+let with_run_copy (ctx : Ctx.t) code ~viewpoint ~level ~compile_time ~f =
   let run_level =
     if compile_time then Int.min (-1) (level - 1) else level - 1
   in
   let delta = level - run_level in
-  let binders = Queue.create () in
   let ctx =
     { ctx with
       add_ident_info =
         (fun ~ident ~(info : Typed.Ident_info.t) ->
-          Queue.enqueue binders ident;
           ctx.add_ident_info
             ~ident
             ~info:{ info with level = info.level - delta })
     }
   in
-  let remove () = Queue.iter binders ~f:remove_ident_info in
-  match
-    let%bind copy =
-      instantiate
-        ctx
-        code
-        ~code_viewpoint:viewpoint
-        ~splice_viewpoint:viewpoint
-        ~entry:(fun _ -> None)
-    in
-    f (in_viewpoint ~viewpoint copy) ~run_level
-  with
-  | exception exn ->
-    remove ();
-    raise exn
-  | Ok (result, Binders.Keep) -> Ok result
-  | Ok (result, Remove) ->
-    remove ();
-    Ok result
-  | Error _ as error ->
-    remove ();
-    error
+  let%bind copy =
+    instantiate
+      ctx
+      code
+      ~code_viewpoint:viewpoint
+      ~splice_viewpoint:viewpoint
+      ~entry:(fun _ -> None)
+  in
+  f (in_viewpoint ~viewpoint copy) ~run_level
 ;;

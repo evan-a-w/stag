@@ -17,6 +17,7 @@
   module_type_self_reference
   build_limits
   build_runtime_codegen
+  runtime_codegen_modes
   interfaces
   test_compiled
   bench_compiled

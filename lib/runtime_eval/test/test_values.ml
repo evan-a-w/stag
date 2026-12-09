@@ -1240,9 +1240,13 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
             Typed.Ident.Map.singleton
               (Typed.Ident.create ~name:"none_opt" ~stamp:1)
               (Runtime_objects.Persistent_entry.Value
-                 { snap = none_snap; capture_ty = none_snap.ty })
+                 { snap = none_snap
+                 ; capture_ty = none_snap.ty
+                 ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                 })
         ; level = 1
         ; viewpoint = Module_path.program []
+        ; infos = Typed.Ident.Map.empty
         }
     in
     let niche_root =
@@ -1419,7 +1423,10 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       Typed.Ident.Map.of_alist_exn
         [ ( id1
           , Runtime_objects.Persistent_entry.Value
-              { snap = s1; capture_ty = s1.ty } )
+              { snap = s1
+              ; capture_ty = s1.ty
+              ; capture_modes = Stag_eval.Captures.Modes.compile_time
+              } )
         ; ( id2
           , Poly_fn
               { ident = id2
@@ -1428,7 +1435,15 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
               ; partials = []
               ; made = None
               ; scheme = Type.unit
-              ; captures = [ id_cap, Value { snap = s2; capture_ty = s2.ty } ]
+              ; mode = Stag_mode.Const.min
+              ; captures =
+                  [ ( id_cap
+                    , Value
+                        { snap = s2
+                        ; capture_ty = s2.ty
+                        ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                        } )
+                  ]
               ; parent_subst = Mono_type.Subst.empty
               ; level = 0
               } )
@@ -1436,7 +1451,15 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
           , Poly_value
               { body = dummy_expr
               ; scheme = Type.unit
-              ; captures = [ id_cap, Value { snap = s3; capture_ty = s3.ty } ]
+              ; mode = Stag_mode.Const.min
+              ; captures =
+                  [ ( id_cap
+                    , Value
+                        { snap = s3
+                        ; capture_ty = s3.ty
+                        ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                        } )
+                  ]
               ; parent_subst = Mono_type.Subst.empty
               ; level = 0
               } )
@@ -1450,6 +1473,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
         ; persistent
         ; level = 1
         ; viewpoint = Module_path.program []
+        ; infos = Typed.Ident.Map.empty
         }
     in
     let h_prim =
@@ -1504,11 +1528,17 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     let survived_strings =
       let get_val k =
         match Map.find_exn code_payload.persistent k with
-        | Value { snap = s; capture_ty = _ } -> read_snap s
-        | Poly_fn { captures = [ (_, Value { snap = s; capture_ty = _ }) ]; _ }
+        | Value { snap = s; capture_ty = _; capture_modes = _ } -> read_snap s
+        | Poly_fn
+            { captures =
+                [ (_, Value { snap = s; capture_ty = _; capture_modes = _ }) ]
+            ; _
+            }
         | Poly_value
-            { captures = [ (_, Value { snap = s; capture_ty = _ }) ]; _ } ->
-          read_snap s
+            { captures =
+                [ (_, Value { snap = s; capture_ty = _; capture_modes = _ }) ]
+            ; _
+            } -> read_snap s
         | _ -> assert false
       in
       let prim_s =
@@ -2558,6 +2588,7 @@ type node = { tag : int; next : option[ptr[node]] }
             ; persistent = Typed.Ident.Map.empty
             ; level = 1
             ; viewpoint = Module_path.program []
+            ; infos = Typed.Ident.Map.empty
             }
         in
         Memory.store_addr dst_p h)
@@ -2594,10 +2625,16 @@ type node = { tag : int; next : option[ptr[node]] }
             Typed.Ident.Map.of_alist_exn
               [ ( Typed.Ident.create ~name:"n" ~stamp:1
                 , Runtime_objects.Persistent_entry.Value
-                    { snap = int_snap; capture_ty = int_snap.ty } )
+                    { snap = int_snap
+                    ; capture_ty = int_snap.ty
+                    ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                    } )
               ; ( Typed.Ident.create ~name:"s" ~stamp:4
                 , Runtime_objects.Persistent_entry.Value
-                    { snap = str_snap; capture_ty = str_snap.ty } )
+                    { snap = str_snap
+                    ; capture_ty = str_snap.ty
+                    ; capture_modes = Stag_eval.Captures.Modes.compile_time
+                    } )
               ; ( Typed.Ident.create ~name:"f" ~stamp:2
                 , Poly_fn
                     { ident = Typed.Ident.create ~name:"f" ~stamp:2
@@ -2606,6 +2643,7 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; partials = []
                     ; made = None
                     ; scheme = Type.int
+                    ; mode = Stag_mode.Const.min
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
@@ -2614,6 +2652,7 @@ type node = { tag : int; next : option[ptr[node]] }
                 , Poly_value
                     { body = dummy_expr
                     ; scheme = Type.int
+                    ; mode = Stag_mode.Const.min
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
@@ -2628,6 +2667,7 @@ type node = { tag : int; next : option[ptr[node]] }
               ; persistent
               ; level = 1
               ; viewpoint = Module_path.program []
+              ; infos = Typed.Ident.Map.empty
               }
           in
           Memory.store_addr dst_p h)

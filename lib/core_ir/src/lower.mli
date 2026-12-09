@@ -83,7 +83,7 @@ module Jit : sig
 
   (** The type of the value captured with the type id [id] (of
       [Runtime_fn.Quote_build_captured]). *)
-  val capture_ty : t -> int -> Type.ty option
+  val capture_ty : t -> int -> (Type.ty * Stag_eval.Captures.Modes.t) option
 
   (** The static blocks of refs, which compiled code refers to. *)
   val decl_refs : t -> (Static_id.t * Decl_ref.t) list

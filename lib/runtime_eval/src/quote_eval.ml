@@ -28,19 +28,13 @@ let map_fields fields ~(f @ local) =
   >>| List.rev
 ;;
 
-let fresh_like ~stamps ~add_ident_info (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.refresh stamps ident in
-  add_ident_info ~ident:fresh ~info;
-  fresh
-;;
-
 let eval_quote
   ~state
   ~runtime_types
   ~stamps
   ~budget
-  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t)
-  ~add_ident_info
+  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t)
+  ~held_infos
   ~find_persistent
   ~frame_s
   ~frame_p
@@ -80,7 +74,7 @@ let eval_quote
     : Runtime_objects.Persistent_entry.t Or_error.t
     =
     match cap.kind with
-    | Value { src; is_cell; ty; capture_ty } ->
+    | Value { src; is_cell; ty; capture_ty; capture_modes } ->
       let snap =
         match src, is_cell with
         | Self_closure, false ->
@@ -125,8 +119,10 @@ let eval_quote
             ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
       in
       root_ptrs snap.ptrs;
-      Ok (Runtime_objects.Persistent_entry.Value { snap; capture_ty })
-    | Fn { fn_id; ty; capture_ty } ->
+      Ok
+        (Runtime_objects.Persistent_entry.Value
+           { snap; capture_ty; capture_modes })
+    | Fn { fn_id; ty; capture_ty; capture_modes } ->
       let block =
         Runtime_state.alloc_closure_block
           state
@@ -144,9 +140,11 @@ let eval_quote
                ; ptrs = [| block |]
                }
            ; capture_ty
+           ; capture_modes
            })
     | Generic_fn
-        { params; body; partials; made; scheme; captures; parent_subst } ->
+        { params; body; partials; made; scheme; mode; captures; parent_subst }
+      ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -161,11 +159,12 @@ let eval_quote
         ; partials
         ; made
         ; scheme
+        ; mode
         ; captures
         ; parent_subst
         ; level
         }
-    | Generic_value { body; scheme; captures; parent_subst } ->
+    | Generic_value { body; scheme; mode; captures; parent_subst } ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -174,7 +173,7 @@ let eval_quote
         >>| List.rev
       in
       Runtime_objects.Persistent_entry.Poly_value
-        { body; scheme; captures; parent_subst; level }
+        { body; scheme; mode; captures; parent_subst; level }
     | Persistent persistent_ident | Persistent_value { persistent_ident; _ } ->
       (match find_persistent persistent_ident with
        | Some entry -> Ok entry
@@ -196,6 +195,15 @@ let eval_quote
              "Quote_eval: unbound persistent local" (ident : Typed.Ident.t)])
   in
   let renames = Typed.Ident.Table.create () in
+  let infos = ref held_infos in
+  let add_ident_info ~ident ~info =
+    infos := Map.set !infos ~key:ident ~data:info
+  in
+  let find_ident_info ident =
+    match Map.find !infos ident with
+    | Some info -> Ok info
+    | None -> find_ident_info ident
+  in
   let persistent = ref Typed.Ident.Map.empty in
   let add_persistent_entry ~ident ~entry =
     persistent := Map.set !persistent ~key:ident ~data:entry
@@ -207,31 +215,34 @@ let eval_quote
     [@nontail]
   and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
-    | Var (Persistent (Local ident), views)
-      when (find_ident_info ident).level <= level ->
-      let%map renamed =
-        match Hashtbl.find renames ident with
-        | Some renamed -> Ok renamed
-        | None ->
-          let%map entry = lookup_persistent_entry ident in
-          let orig_info = find_ident_info ident in
-          let info =
-            match entry with
-            | Value { snap = _; capture_ty } ->
-              { orig_info with ty = capture_ty }
-            | Poly_fn { scheme; parent_subst; _ }
-            | Poly_value { scheme; parent_subst; _ } ->
-              let ty =
-                Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
-              in
-              { orig_info with ty }
-          in
-          let renamed = fresh_like ~stamps ~add_ident_info ident ~info in
-          Hashtbl.set renames ~key:ident ~data:renamed;
-          add_persistent_entry ~ident:renamed ~entry;
-          renamed
-      in
-      { expr with desc = Var (Persistent (Local renamed), views) }
+    | Var (Persistent (Local ident), views) ->
+      let%bind orig_info = find_ident_info ident in
+      if orig_info.level > level
+      then Ok expr
+      else (
+        let%map renamed =
+          match Hashtbl.find renames ident with
+          | Some renamed -> Ok renamed
+          | None ->
+            let%map entry = lookup_persistent_entry ident in
+            let info =
+              match entry with
+              | Value { snap = _; capture_ty; capture_modes = _ } ->
+                { orig_info with ty = capture_ty }
+              | Poly_fn { scheme; parent_subst; _ }
+              | Poly_value { scheme; parent_subst; _ } ->
+                let ty =
+                  Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+                in
+                { orig_info with ty }
+            in
+            let renamed = Typed.Ident.refresh stamps ident in
+            add_ident_info ~ident:renamed ~info;
+            Hashtbl.set renames ~key:ident ~data:renamed;
+            add_persistent_entry ~ident:renamed ~entry;
+            renamed
+        in
+        { expr with desc = Var (Persistent (Local renamed), views) })
     | Splice { code = _; subs } when depth = 1 ->
       let idx = !splice_idx in
       incr splice_idx;
@@ -243,6 +254,7 @@ let eval_quote
                 ; persistent = code_persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
+                ; infos = code_infos
                 }
                  : Runtime_objects.Code.t)
         =
@@ -266,6 +278,8 @@ let eval_quote
       in
       Map.iteri code_persistent ~f:(fun ~key ~data ->
         add_persistent_entry ~ident:key ~entry:data);
+      Map.iteri code_infos ~f:(fun ~key ~data ->
+        add_ident_info ~ident:key ~info:data);
       Code_instantiate.splice_code
         { stamps; budget; find_ident_info; add_ident_info }
         code_expr
@@ -297,6 +311,7 @@ let eval_quote
           ; persistent = !persistent
           ; level = level + 1
           ; viewpoint
+          ; infos = !infos
           }
       in
       Memory.store_addr dst_p handle)

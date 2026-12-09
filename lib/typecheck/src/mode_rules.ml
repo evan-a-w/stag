@@ -710,6 +710,14 @@ module Binding = struct
               name))
   ;;
 
+  let exact ctx const ~name ~loc =
+    let mode = Ctx.fresh ctx in
+    let reason = reason ~loc (sprintf "the code embeds %s at this mode" name) in
+    Mode.Error.ok_exn (Mode.Var.at_least_const mode const reason);
+    Mode.Error.ok_exn (Mode.Var.at_most_const mode const reason);
+    of_mode mode
+  ;;
+
   let being_checked ctx ~name ~loc =
     Binding.of_mode
       (stage_at_least

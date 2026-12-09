@@ -133,11 +133,14 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       |> Or_error.all
     in
     let embedded =
-      List.mapi capture_tys ~f:(fun i ty ->
+      List.mapi capture_tys ~f:(fun i (ty, modes) ->
         ( Runtime_eval.add_embedded t.rt ~name:(sprintf "stag_capture__%d" i) ~ty
-        , ty ))
+        , ty
+        , modes ))
     in
-    let capture_idents = Array.of_list_map embedded ~f:fst in
+    let capture_idents =
+      Array.of_list_map embedded ~f:(fun (ident, _, _) -> ident)
+    in
     let%bind typed =
       let%bind expr =
         Ast_decode.decode
@@ -161,7 +164,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     let%bind unit_ =
       Runtime_eval.Lower.compile_expr
         (Runtime_eval.lower t.rt)
-        ~bindings:embedded
+        ~bindings:(List.map embedded ~f:(fun (ident, ty, _) -> ident, ty))
         ~level:1
         typed
     in

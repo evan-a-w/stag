@@ -798,7 +798,7 @@ let%expect_test "printing" =
   Runtime_eval.add_ident_info
     rt
     ~ident:x_ident
-    ~info:{ ty = Type.int; level = 0 };
+    ~info:{ ty = Type.int; level = 0; mode = None };
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
   in

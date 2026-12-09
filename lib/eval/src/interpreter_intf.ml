@@ -64,10 +64,17 @@ module type S = sig
   (** How [Stag.Code.run] checks the code it runs anew at the type it is run at
       and the level it runs at, as a toplevel splice's code is, so that each
       piece of code spliced into it gets its own instance. The binders of the
-      code given must be fresh. *)
+      code given must be fresh. The infos of the binders the check adds go to
+      [add_ident_info], rather than to the interpreter's, to be held by what
+      runs the checked code. *)
   val set_check_code
     :  t
-    -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
+    -> (Run_code.t
+        -> add_ident_info:
+             (ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
+        -> ty:Type.ty option
+        -> level:int
+        -> Typed.Expr.t Or_error.t)
     -> unit
 
   (** Module-seal queries used by [Stag.Code.erase] to preserve [In_viewpoint]

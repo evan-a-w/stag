@@ -1053,7 +1053,7 @@ with it.
 |---|---|
 | Capture collection | `Captures.of_entries` (stage 1) from Treewalk `build_step`'s entries; Runtime_eval `lower_quote` and `Quote_eval`; Core IR `lower.ml` (`Quote_build_captured`); C `stag_quote_build_captured` |
 | Capture types | `Type_subst.apply` at quote evaluation (Treewalk); `Mono_type.Subst.instantiate` at lowering, again in `collect_embedded_types` (Runtime_eval); a `type_id` into a program typechecked and lowered again from source, trusted through a digest (JIT) |
-| Capture modes | carried nowhere: `check_run_code` binds captures with generic embedded modes, mode checking off |
+| Capture modes | `Captures.Modes` per capture (binding mode and the points of its type's mode variables, resolved at the instance by `Mode_instance`); `check_run_code` checks with modes on |
 | Variable resolution | `Resolution.of_entry` (first check, toplevel splice), `of_static` (run), by `Decl_name` (JIT's decoded tree) |
 | Splicing (`instantiate`, `splice_code`) | `Stag_eval.Code_instantiate` for both interpreters (stage 1); `stag_quote.c`, and the toplevel splice's entry map in `typecheck.ml` |
 | Running | every engine checks the code where it runs (stage 1); Treewalk then runs the unchecked tree, Runtime_eval and the JIT the checked one |
@@ -1098,60 +1098,177 @@ with it.
      embeds a value at an unknown type ran). Treewalk had run code embedding
      a value at an unknown type at run time, which Runtime_eval and native
      code reject.
-2. *Capture modes.* `check_run_code` checks with modes on, the captures at
-   their modes. **Blocked on a decision (below).**
+2. *Exact capture modes.* `Stag.Code.run` checks the code with modes on,
+   each capture at the exact modes of the instance that captured it, in
+   every engine. (Earlier findings: with modes on as things were, only
+   "C6: mode-polymorphic code run" failed, in Runtime_eval and native code:
+   Runtime_eval specialises modulo the modes inside the types that
+   instantiate type variables, so `wrap f_global` and `wrap f_local` share a
+   copy of `wrap (x : 'a @ portable) = .< x >.`, and the capture is made at
+   the first copy's types. Typed trees already carry mode variables in their
+   types, so no mode schemes need adding to `Typed`.)
 
-   Findings, re-running the experiment (modes on in `check_run_code`) on top
-   of stage 1, across `lib/driver/test`, `lib/runtime_eval/test`,
-   `lib/llvm/test` and `lib/treewalk`:
-   - The level-check failures earlier came from Treewalk running the
-     unchecked tree at a wrong level; stage 1 fixed them. None remain.
-   - Only C6 fails ("mode-polymorphic code run under JIT" in
-     `build_runtime_codegen.t`, and its `test_code_run.ml` twin), and only in
-     Runtime_eval and native code. Treewalk passes it.
-   - The cause is not re-inference from annotations (the earlier diagnosis,
-     on which "carry mode schemes in `Typed`" rested). Typed trees already
-     carry mode variables in their types: `Type.TArrow`'s `Arrow_modes`, and
-     `Ident_info` schemes, whose generic mode variables `Scheme.instantiate`
-     instantiates. The cause is that Runtime_eval monomorphises modulo
-     modes: `wrap` is lowered once for `wrap f_global` and `wrap f_local`,
-     and a capture's type is `Mono_type.Subst.instantiate` of the instance's
-     substitution, made once per instance. So `f_local`'s capture has
-     `f_global`'s arrow modes (`global`), and `g p` with a stack `p` is
-     rejected. Treewalk substitutes per call (`Type_subst`) and gets exact
-     modes. Native code takes its capture types from Runtime_eval's
-     lowering, so it fails the same way.
-   - Run code's allocation sites are not registered with the lowering
-     (`check_run_code` records no `Typed.Allocation`s), so all of it is heap
-     allocated: the run check's modes don't affect safety today, which
-     rests on the quote's own check of the same tree.
+   Design:
+   - `Stag_eval.Mode_instance`: what an instance of a polymorphic definition
+     fixes of mode variables, on all four axes. Matching a scheme against
+     its instance (one walk, alias expansion given by the engine) pins each
+     of the scheme's mode variables to a point on each axis: the instance
+     side's, read through the parent instance; for a side the parent leaves
+     open, its least solution (its lower bound), but on locality its upper
+     bound unless at a boundary whose values escape to the heap
+     (Runtime_eval's existing rule: code is laid out for the most local a
+     value may be). `bounds` reads a node's bounds assuming the pins.
+     Runtime_eval's `Mono_type.Subst` and Treewalk's `Type_subst` each carry
+     one, so both engines resolve modes by one rule, and
+     `Captures.is_polymorphic` gets the same instance from both. Both read
+     open locality at the lower bound at the same boundaries: toplevels,
+     splices and run copies (`Mode_instance.empty_global`,
+     `Type_subst.empty_global`). Treewalk makes no copies, but fixes the
+     same axes as Runtime_eval's copies: all four only in instances of
+     definitions that observe modes (below), else locality. Both expand
+     aliases with `Alias_expansion` (type, row and mode parameters, a fixed
+     mode argument as the checker elaborates it).
+   - Resolution of a mode variable at an instance, per axis: its point if
+     its bounds (assuming the pins) meet; otherwise, for a generic variable
+     (one of a polymorphic capture's own scheme), left as it is, to be
+     instantiated where the code uses it; otherwise its lower bound, the
+     least solution of the constraints (`Mode.Var.default_to_lower`'s
+     default), which every checked use satisfies.
+   - The specialisation key (`Mono_key`) gains `Mode_instance.Atoms`: the
+     resolution of every mode position (arrow side, code type, context
+     entry, mode argument; a point per axis, or a generic variable numbered
+     by first occurrence) of the types and rows the copy substitutes for its
+     scheme's type and row variables, next to `mode_pins` (the points of the
+     scheme's own mode variables), now on all axes. A capture's type and
+     modes are functions of these (the copy's types, the pins, and variables
+     shared by all copies), so equal keys mean equal capture tables: the key
+     is exact for captures.
+   - Only copies that observe modes fix more than locality and key on the
+     atoms: those whose body, or anything it statically specialises (the
+     locals and toplevels it refers to, transitively, and the captures of
+     persistent polymorphic entries), has a quote or a `Stag.Code.run`
+     (`Observes_modes`, memoised per definition; both engines search the
+     same definitions: toplevels, then polymorphic locals, which are the
+     generalized `let`s in scope and the polymorphic entries captured into
+     code; a local generic function's instance no longer inherits its
+     caller's answer in Runtime_eval). This is exact, not a
+     heuristic: a copy's modes are read only by its layout (locality, keyed
+     in every copy as before) and by the captures of the quotes it builds and
+     the run checks it makes, directly or through the copies it specialises,
+     which take their instance from it. A copy reached only dynamically (a
+     closure called through a value) was specialised where it was referred
+     to, which is in an observing copy if it builds code. Without the
+     restriction, copies grew 45% on the test corpus (4491 to 6498); with it,
+     0.6% (4520), all in files that build code.
+   - The capture table carries each capture's `Captures.Modes`: the mode its
+     binder was checked at (recorded by the checker in `Ident_info.mode`,
+     set where `Scope.entry` makes a local's entry), resolved at the
+     instance, and the points of its type's mode variables, by id
+     (`Mode_instance.fixed`: for a plain capture every variable, at its
+     point or least solution; for a polymorphic one only those the instance
+     fixes, the others instantiated where the code uses it).
+     `check_run_code` checks with modes on, binding each capture at exactly
+     its binding mode, its type with those points fixed (`Type.fix_modes`,
+     a copy: the program's own variables are never constrained by a run),
+     in place of `Binding.embedded` with modes off. Native code carries the
+     same modes with each capture type it emits for the JIT. The type as the
+     program has it stays the capture's `ty`, so errors print it as written.
+   - Run code's allocations are still all on the heap: the run check's
+     modes make it agree with the quote's check per instance; they are not
+     yet used to place run code's allocations.
+   - Treewalk now runs the checked run copy, at the run's level, as
+     Runtime_eval does (it ran the original one level too high, so a
+     `Stag.Code.run` inside run code was checked one level too high: masked
+     while modes were off).
+   - What a run copy adds is owned by the copy. Treewalk: each tree's
+     binders have their infos, generic lets, closure captures and observes
+     memo in a `Scope.t` (the root's for the program, a child's per run
+     copy), held by the envs, closures and code values made from it, so a
+     run's tables die with what it made. Runtime_eval: the infos of a run
+     copy (and of the code it runs) are held only while it runs
+     (`Lower.holding_infos`); a quote lowered meanwhile takes those of its
+     body into its `Compiled.Expr.Quote` (`held_infos`), with those of the
+     definitions of its polymorphic captures (transitively), which it
+     specialises afresh when it runs, and the code values
+     it builds carry them (`Runtime_objects.Code.infos`). Holding them is still a
+     side table the lowering must reach every binder of: keeping each
+     binder's info at its binder in `Typed` would remove that class of
+     gap, but changes every binder form in `Typed`, the checker and both
+     engines, so it is left as a redesign. The engines' growth per run is
+     tested (`test_code_run.ml`, "running code adds nothing to the engines'
+     tables per run").
+   - Once the program is checked, a run check neither changes its mode graph
+     nor is kept alive by it: each mode variable made before the check (a
+     toplevel's, a prelude's), of a name's binding, its shape, or within its
+     type (an arrow's sides, a cell's contents), is used through a
+     snapshot of it at its bounds, one per check (`Program_env.checking_run_code`,
+     `outer_mode`, `outer_type`, applied where a name resolves:
+     `Resolution`), unless its bounds may still change. Snapshots keep
+     bounds, not edges: the program runs with its least solution (each
+     variable at its lower bound), which the check's upper-bound requirements
+     hold of exactly when they hold of the snapshot, and lower-bound
+     requirements (a value at least some mode) of the snapshot only are
+     conservative. While the program is still being checked (a run in a
+     toplevel splice), later toplevels may constrain its variables, so the
+     check constrains them directly. The checker's function parameter
+     modes (`parameter_modes`) and the link caches it sets while checking
+     are forgotten after it: each cache is restored to its value before the
+     check, whichever variables its entries are about.
+   - All of this rests on one premise: every run copy is an instance of a
+     quote the whole-program check saw (its tree is that quote's, with
+     fresh binders and spliced code that was itself checked), so the
+     requirements a run check adds on the program's variables are ones the
+     program check already imposed through that quote.
+   - Runtime_eval frees what it compiles for a run once nothing can reach
+     it. Each run has an owner (`Run_owner`): a Stag heap handle, rooted
+     while the run is lowered and runs, whose kind's `on_free`
+     (`Handle_kind.create ?on_free`) queues it when the collector sweeps it.
+     Lowering under an owner (`Lower.compile_expr ?run_owner`) records the
+     functions, globals, memo entries and synthetic persistent entries it
+     adds (`Lower.Added`, also what a failed transaction removes); memo keys
+     carry the owner, so no run names another's functions, and toplevels'
+     specialisations are lowered with no owner (`without_run_owner`: they
+     never name a run's functions). What holds the owner:
+     - a closure or partial application of one of its functions, in a
+       pointer word after its payload (`Runtime_state.alloc_closure_block`,
+       `alloc_partial_block`, from `Lower.fn_owner`: every allocation of one,
+       including closures remade from a frame's env, so exceptions and code
+       values carrying them hold it too);
+     - a frame running one of its functions, in a frame slot written on
+       entry (`Compiled.Fn.owner_slot`, `hold_owner`), which covers direct
+       calls and tail calls whose closure is gone;
+     - the persistent entries a run adds are counted by the runs using them
+       (`Owners.persistent`) and removed with the last, so a run never loses
+       one its code can still look up; a code value carries its own and adds
+       them again when run. Toplevel splices' entries stay.
+     Freed owners are freed before the next run (`free_run_owners`, also
+     after `Runtime_eval.collect`): their functions, partial descriptors,
+     globals (`Runtime_state.free_global`) and persistent entries. Their
+     memory lives off the Stag heap, so a run collects once the live runs
+     have doubled since the last collection. Tested in `test_code_run.ml`:
+     "what a run makes outlives it, its run freed only after" (closures,
+     partial applications, exceptions, code values and a tail-called
+     function whose closure is gone, each used after hundreds of other runs
+     are freed; it fails if either the closure word or the frame slot is
+     dropped), and the growth tests.
+   - Open (native, `-runtime-codegen`): the JIT caches a module per distinct
+     code (`Session.entries`), so running the same code again adds nothing,
+     but each new piece of code is `dlopen`ed for good. Freeing a module
+     needs a design decision first: `Core_ir.Lower.Jit.add` emits into the
+     module every function and global first reached by it, including
+     toplevels' specialisations (no owner), which later modules link to
+     through `RTLD_GLOBAL`, so a module can't be `dlclose`d alone. Either
+     (a) emit each compilation as two objects, the program's new functions
+     and globals (kept) and the run's own (freeable, linked against the
+     first), or (b) copy program functions into each module with local
+     linkage (still needing (a) for globals and exceptions, which must be
+     one). Then: an owner handle allocated by the host runtime per module,
+     held in a pointer word after the payload of the module's closures and
+     partial applications and a frame slot of its functions (as
+     Runtime_eval), its sweep queued by the heap's handle finaliser and acted
+     on by the JIT at its next compilation (drop the cache entry,
+     `Lower.free_run_owner`, `dlclose`).
 
-   Options:
-   - (a) Capture types with their non-fixed modes generalised: each
-     `Arrow_modes.Side.Var` in a capture's type, and its binding mode,
-     becomes a generic mode variable that `check_run_code` instantiates
-     fresh. Every engine can build it (it needs no per-call mode
-     information), and it is as strong as the quote's own check, which
-     holds for every instance of the enclosing function's modes. But it
-     drops constraints between those modes, so the run check is weaker than
-     the quote's check where the instance did fix them, and it can never be
-     used to place run code's allocations on the stack.
-   - (b) Exact capture modes: Runtime_eval and native code know, per call,
-     the modes the enclosing function was instantiated at, by
-     monomorphising on modes too (more instances) or by passing mode
-     instances at run time. Needed only if run code is ever to get stack
-     allocation from the run check's inference.
-   - (c) Keep modes off in the run check (as now) and state that run code is
-     heap allocated and its mode safety comes from the quote's check,
-     dropping stage 2.
-
-   Independent of this, the "is polymorphic" rule can be exact without mode
-   schemes in `Typed`: Runtime_eval specialises a `generalized` let when
-   `Mono_type.Subst.is_monomorphic` fails (a generic type, row or presence
-   variable the instance does not fix, a locality its local-side pins leave
-   open, or allocations that follow it). Treewalk lacks those pins, as it
-   does not track which owner sides an instance made local; sharing the
-   rule means giving Treewalk's `Type_subst` the same local-side pins.
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
    row, capture table with types) in one format the C runtime, the JIT and

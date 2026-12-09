@@ -31,16 +31,6 @@ module Local_sides : sig
   val is_local : t -> owner:Owner_key.t -> side:Typed.Allocation.Side.t -> bool
 end
 
-(** Canonical sorted list of pinned mode variables and their locality values. *)
-module Mode_pins : sig
-  type t [@@deriving compare, equal, hash, sexp_of]
-
-  include Comparable.S_plain with type t := t
-  include Hashable.S_plain with type t := t
-
-  val empty : t
-end
-
 (** Canonical structural key for a concrete type. Equi-recursive [TRecord] /
     [TVariant] cycles are represented with de Bruijn [Mu] binders; row entries
     are normalized and sorted by label; modes and type ids are ignored. *)
@@ -72,11 +62,38 @@ module Subst : sig
   val least_instance
     :  owner:Typed.Allocation.Owner.t
     -> owner_sides:(Owner_key.t -> Typed.Allocation.Side.t list)
+    -> observed:bool
     -> scheme:Type.ty
     -> t
 
   val local_sides : t -> Local_sides.t
-  val mode_pins : t -> Mode_pins.t
+
+  (** The points the instance fixes of its scheme's mode variables. *)
+  val mode_pins : t -> Mode_instance.Key.t
+
+  (** The modes of the types and rows the instance substitutes for its scheme's
+      variables ([Mode_instance.atoms]): with [mode_pins], what the modes of its
+      copy depend on. *)
+  val mode_atoms : t -> Mode_instance.Atoms.t
+
+  val modes : t -> Mode_instance.t
+
+  (** As [Mode_instance.binding]. *)
+  val binding_mode : t -> Mode.Var.t option -> Mode.Const.t
+
+  (** A value of type [ty] bound at [binding], as code made in [t] embeds it:
+      [instantiate]d, at the modes [t] has ([Mode_instance.fixed]). *)
+  val capture
+    :  t
+    -> fresh_id:(unit -> int)
+    -> Type.ty
+    -> polymorphic:bool
+    -> binding:Mode.Var.t option
+    -> Type.ty * Captures.Modes.t
+
+  (** Whether something of the instance builds code or runs it: if not, only
+      locality is fixed of its modes, as nothing else reads the others. *)
+  val observed : t -> bool
 
   (** Substitutes [t] into [ty] and defaults any remaining unconstrained type
       variables to [unit], open row variables to [REmpty], and unknown presence
@@ -138,7 +155,9 @@ module Subst : sig
       [local_sides] are inherited (and if [owner = None], [local_sides] is left
       unchanged). When [inherit_pins] is [true], outer mode pins are inherited
       before re-pinning [scheme]'s mode variables (used for nested generalized
-      [let]s and same-SCC toplevel calls). *)
+      [let]s and same-SCC toplevel calls). The modes of [instance] are read as
+      [caller], where it is used, has them; [observed] as
+      [Mode_instance.match_]. *)
   val match_scheme
     :  resolver:Runtime_types.Resolver.t
     -> fresh_id:(unit -> int)
@@ -146,6 +165,8 @@ module Subst : sig
     -> inherit_pins:bool
     -> owner:Typed.Allocation.Owner.t option
     -> owner_sides:(Owner_key.t -> Typed.Allocation.Side.t list)
+    -> caller:t
+    -> observed:bool
     -> parent:t
     -> scheme:Type.ty
     -> instance:Type.ty

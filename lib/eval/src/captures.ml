@@ -1,10 +1,31 @@
 open! Import
 
+module Modes = struct
+  type t =
+    { binding : Mode.Const.t
+    ; fixed : Mode.Const.t Int.Map.t
+    }
+  [@@deriving sexp_of]
+
+  let compile_time = { binding = Mode.Const.min; fixed = Int.Map.empty }
+
+  let apply t ty ~id =
+    if Map.is_empty t.fixed
+    then ty
+    else
+      Type.fix_modes ty ~id ~fix:(fun var -> Map.find t.fixed (Mode.Var.id var))
+  ;;
+end
+
 module Entry = struct
   type t =
-    | Plain of Type.ty
+    | Plain of
+        { ty : Type.ty
+        ; modes : Modes.t
+        }
     | Polymorphic of
         { ty : Type.ty
+        ; modes : Modes.t
         ; reaches : (Typed.Ident.t * t) list
         }
   [@@deriving sexp_of]
@@ -22,6 +43,7 @@ module Capture = struct
   type t =
     { ident : Typed.Ident.t
     ; ty : Type.ty
+    ; modes : Modes.t
     ; kind : Kind.t
     }
   [@@deriving sexp_of]
@@ -32,10 +54,11 @@ type t = Capture.t list [@@deriving sexp_of]
 let of_entries entries =
   let rec entry ~(kind : Capture.Kind.t) (ident, (entry' : Entry.t)) =
     match entry' with
-    | Plain ty -> [ { Capture.ident; ty; kind } ]
-    | Polymorphic { ty; reaches } ->
+    | Plain { ty; modes } -> [ { Capture.ident; ty; modes; kind } ]
+    | Polymorphic { ty; modes; reaches } ->
       { Capture.ident
       ; ty
+      ; modes
       ; kind =
           (match kind with
            | Bound -> Polymorphic
@@ -47,15 +70,17 @@ let of_entries entries =
 ;;
 
 let of_bound bound =
-  List.map bound ~f:(fun (ident, ty) -> { Capture.ident; ty; kind = Bound })
+  List.map bound ~f:(fun (ident, ty, modes) ->
+    { Capture.ident; ty; modes; kind = Bound })
 ;;
 
 let to_list t = t
 
-let bindings t =
-  List.filter_map t ~f:(fun ({ ident; ty; kind } : Capture.t) ->
+let bindings t ~id =
+  List.filter_map t ~f:(fun ({ ident; ty; modes; kind } : Capture.t) ->
     match kind with
-    | Bound | Polymorphic -> Some (ident, ty)
+    | Bound | Polymorphic ->
+      Some (ident, Modes.apply modes ty ~id, modes.binding)
     | Reached -> None)
 ;;
 

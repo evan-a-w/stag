@@ -55,6 +55,12 @@ let snapshot ids t =
     ~access:(copy t.access)
 ;;
 
+let can_snapshot t =
+  List.for_all
+    [ t.stage; t.provenance; t.locality; t.access ]
+    ~f:Graph.can_snapshot
+;;
+
 let id t = t.id
 
 let get t =

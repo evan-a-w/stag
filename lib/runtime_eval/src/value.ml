@@ -134,7 +134,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
            Runtime_state.get_handle state Runtime_objects.Code.handle_kind addr
          with
          | None -> Atom "<code>"
-         | Some { expr; persistent; level = _; viewpoint = _ } ->
+         | Some { expr; persistent; level = _; viewpoint = _; infos = _ } ->
            List
              (Atom "Code"
               :: Typed.Expr.sexp_of_t expr

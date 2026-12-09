@@ -4,11 +4,20 @@ type t =
   { ty_map : Type.ty Int.Map.t
   ; row_map : Type.row Int.Map.t
   ; pres_map : Type.presence Int.Map.t
+  ; modes : Mode_instance.t
   }
 
 let empty =
-  { ty_map = Int.Map.empty; row_map = Int.Map.empty; pres_map = Int.Map.empty }
+  { ty_map = Int.Map.empty
+  ; row_map = Int.Map.empty
+  ; pres_map = Int.Map.empty
+  ; modes = Mode_instance.empty
+  }
 ;;
+
+let modes t = t.modes
+let empty_global = { empty with modes = Mode_instance.empty_global }
+let global t = { t with modes = Mode_instance.to_lower_unpinned t.modes }
 
 let is_empty t =
   Map.is_empty t.ty_map && Map.is_empty t.row_map && Map.is_empty t.pres_map
@@ -70,44 +79,10 @@ module Int_pair = struct
 end
 
 let expand_alias_once aliases ~fresh_id name args =
-  match Hashtbl.find aliases name with
-  | Some ({ params; kind = Alias body; _ } : Signature.Type_decl.t)
-    when List.length params = List.length args ->
-    let ty_bindings = ref Int.Map.empty in
-    let row_bindings = ref Int.Map.empty in
-    List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
-      match param, arg with
-      | ATy param_ty, ATy arg_ty ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings := Map.set !ty_bindings ~key:id ~data:arg_ty
-         | _ -> ())
-      | ATy param_ty, ARow arg_row ->
-        (match Type.canonical_ty param_ty with
-         | TVar { id; _ } ->
-           ty_bindings
-           := Map.set
-                !ty_bindings
-                ~key:id
-                ~data:(Type.TRecord { id = fresh_id (); row = arg_row })
-         | _ -> ())
-      | ARow param_row, ARow arg_row ->
-        (match Type.canonical_row param_row with
-         | RVar { id; _ } ->
-           row_bindings := Map.set !row_bindings ~key:id ~data:arg_row
-         | _ -> ())
-      | _, AMode _ | AMode _, _ | ARow _, ATy _ -> ());
-    let subst =
-      { ty_map = !ty_bindings
-      ; row_map = !row_bindings
-      ; pres_map = Int.Map.empty
-      }
-    in
-    Some (apply subst ~fresh_id body)
-  | Some _ | None -> None
+  Alias_expansion.expand_once ~find:(Hashtbl.find aliases) ~fresh_id name args
 ;;
 
-let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
+let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance =
   let inst = apply caller ~fresh_id instance in
   let ty_map = ref parent.ty_map in
   let row_map = ref parent.row_map in
@@ -211,9 +186,41 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~scheme ~instance =
     walk_scheme String.Set.empty s_row
   in
   match_ty scheme inst;
-  if phys_equal !ty_map parent.ty_map
-     && phys_equal !row_map parent.row_map
-     && phys_equal !pres_map parent.pres_map
+  let same_maps =
+    phys_equal !ty_map parent.ty_map
+    && phys_equal !row_map parent.row_map
+    && phys_equal !pres_map parent.pres_map
+  in
+  let modes =
+    if observed
+    then
+      Mode_instance.match_
+        ~expand:(expand_alias_once aliases ~fresh_id)
+        ~parent:parent.modes
+        ~caller:caller.modes
+        ~nested:true
+        ~observed:true
+        ~scheme
+        ~instance:inst
+    else parent.modes
+  in
+  if same_maps && Mode_instance.equal modes parent.modes
   then parent
-  else { ty_map = !ty_map; row_map = !row_map; pres_map = !pres_map }
+  else
+    { ty_map = !ty_map
+    ; row_map = !row_map
+    ; pres_map = !pres_map
+    ; modes = (if observed then modes else Mode_instance.empty)
+    }
+;;
+
+(* The mode variables of the types substituted are those of the trees the
+   instances were made from: what the instance fixes of them is in [modes]. *)
+let same a b =
+  let same_var _ _ = true in
+  phys_equal a b
+  || (Map.equal (Type.same_ty_structurally ~same_var) a.ty_map b.ty_map
+      && Map.equal (Type.same_row ~same_var) a.row_map b.row_map
+      && Map.equal Type.same_presence a.pres_map b.pres_map
+      && Mode_instance.equal a.modes b.modes)
 ;;
