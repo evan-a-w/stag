@@ -1431,23 +1431,40 @@ with it.
      names them), so nested runs are not compiled again.
 
      A static buffer (`Unsafe.Raw_ptr.static_buf`, a `Zero_buf` static) is
-     storage the program writes, one per call site of the compiled code (as
-     a C `static` in a function), so it is never shared by content (two
-     sites would alias). It lives as long as the program, as its name says,
-     also when run code makes it: it goes in the program object and is never
-     freed, so a raw pointer to it never dangles once the run object is
-     unloaded. Equal code is the same call site, so shares its buffer, both
-     when reused through the JIT's cache and when compiled again once its
-     run object was unloaded: the session keeps, for the program's life,
-     each compilation's buffers (`Core_ir.Static_bufs`, by `Entry_key`, only
-     for code that has any), numbered by call site in the order lowering
-     reaches them in the items of the run object (`Fn_ctx.in_run_object`;
-     the program's items are lowered once anyway, so they keep the buffers
-     they made), and `Lower.Jit.add` gives a compilation again the buffers
-     of the earlier one (a different size or count of call sites, which
-     deterministic lowering rules out, is an error). The program object
-     grows by one buffer per call site of distinct run code that asks for
-     static storage, however often it is compiled, and nothing else.
+     storage the program writes, one per call site of each instance of the
+     compiled code (as a C `static` in a function; a generic local used at
+     two types is two functions, so has two, as ahead of time), so it is
+     never shared by content (two sites would alias). It lives as long as
+     the program, as its name says, also when run code makes it: it goes in
+     the program object and is never freed, so a raw pointer to it never
+     dangles once the run object is unloaded. Each call is named when
+     `Runtime_eval.Lower` lowers it (`Compiled.Static_buf_site`, in its
+     `Intrinsic_info`), not by the order `Core_ir.Lower` reaches it (its
+     item queue, compile-time evaluation of globals): the program's by a
+     number unique in it, mapped to one buffer by `Prog_ctx` however often
+     it is lowered (a program global's initialiser evaluated again by a
+     later `Jit.add` keeps its buffer); a run's by its order in the walk of
+     the run's code tree by `Runtime_eval.Lower`, which only the code and
+     its captures' types (the `Entry_key`) decide, as the run's instances
+     are its own (their memo keys hold the run owner; the program's
+     instances it uses are lowered without it, so numbered as the
+     program's). Equal code thus names its calls alike, so shares its
+     buffers, both when reused through the JIT's cache and when compiled
+     again once its run object was unloaded: the session keeps, for the
+     program's life, each code's buffers by call site (`Core_ir.Static_bufs`,
+     by `Entry_key`, only for code that has any), and `Lower.Jit.add` gives
+     a compilation again those of the first, which must reach exactly the
+     same call sites at the same sizes (anything else, which deterministic
+     lowering rules out, raises). The program object grows by one buffer
+     per call site of distinct run code that asks for static storage,
+     however often it is compiled, and nothing else. Not checked: code
+     with buffers first compiled with none (it is not recorded then).
+     Types that are not closed (`Type_key.Moded.is_closed`: a weak
+     variable, which the run check rejects, or a generic variable bounded
+     from outside the type) get a fresh index per compilation, so nested
+     run code at such a type has a new `Entry_key` (its buffers and an
+     index) each time its outer code is compiled again; naming those by
+     the run's call site, as static buffers are, would remove that.
 
      What can still grow: dummy statics for annotations and types when the
      program has no run-time types (keyed by address in `annots` and

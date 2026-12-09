@@ -8,50 +8,65 @@ module Site = struct
   [@@deriving sexp_of]
 end
 
-type t = Site.t Queue.t [@@deriving sexp_of]
+type t =
+  { mutable sites : Site.t Int.Map.t
+  ; mutable known : bool
+  (** A lowering has finished: no other call site may be added. *)
+  }
+[@@deriving sexp_of]
 
-let create () = Queue.create ()
-let is_empty = Queue.is_empty
+let create () = { sites = Int.Map.empty; known = false }
+let is_empty t = Map.is_empty t.sites
 
-module Cursor = struct
+module Lowering = struct
   type static_bufs = t
 
   type t =
-    { sites : static_bufs
-    ; mutable next : int
+    { static_bufs : static_bufs
+    ; reached : Int.Hash_set.t
     }
 
-  let create sites = { sites; next = 0 }
+  let create static_bufs = { static_bufs; reached = Int.Hash_set.create () }
 
-  let next t ~bytes ~add =
-    let index = t.next in
-    t.next <- index + 1;
-    if index < Queue.length t.sites
-    then (
-      let site = Queue.get t.sites index in
-      if site.bytes <> bytes
+  let find_or_add t ~site ~bytes ~add =
+    Hash_set.add t.reached site;
+    match Map.find t.static_bufs.sites site with
+    | Some (existing : Site.t) ->
+      if existing.bytes <> bytes
       then
         raise_s
           [%message
             "Static_bufs: a call site lowered again has another size"
-              (index : int)
-              (site : Site.t)
+              (site : int)
+              (existing : Site.t)
               (bytes : int)];
-      site.static)
-    else (
+      existing.static
+    | None ->
+      if t.static_bufs.known
+      then
+        raise_s
+          [%message
+            "Static_bufs: the code lowered again reached a call site it did \
+             not have"
+              (site : int)
+              (bytes : int)];
       let static = add () in
-      Queue.enqueue t.sites { Site.bytes; static };
-      static)
+      t.static_bufs.sites
+      <- Map.add_exn t.static_bufs.sites ~key:site ~data:{ Site.bytes; static };
+      static
   ;;
 
   let finish t =
-    if t.next >= Queue.length t.sites
-    then Ok ()
-    else
-      Or_error.error_s
+    let missing =
+      Map.keys t.static_bufs.sites
+      |> List.filter ~f:(fun site -> not (Hash_set.mem t.reached site))
+    in
+    if not (List.is_empty missing)
+    then
+      raise_s
         [%message
-          "Static_bufs: the code lowered again reached fewer call sites"
-            ~reached:(t.next : int)
-            ~before:(Queue.length t.sites : int)]
+          "Static_bufs: the code lowered again did not reach call sites it had"
+            (missing : int list)];
+    t.static_bufs.known <- true
   ;;
 end

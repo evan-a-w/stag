@@ -339,11 +339,20 @@ let%expect_test "a generic variable in the bounds of one outside the type \
   show
     "bounded by a variable since bound"
     (with_field_bounded_by (Var.create 32 (Link Present)));
+  show
+    "bounded by a variable since linked to one outside it"
+    (with_field_bounded_by
+       (Var.create 33 (Link (PVar (generic_presence 34 ~bounds:[])))));
+  show
+    "bounded by a variable since linked to one of the type"
+    (with_field_bounded_by (Var.create 35 (Link (PVar in_type))));
   [%expect
     {|
     ("bounded by a variable of the type" (closed true))
     ("bounded by a generic variable outside it" (closed false))
     ("bounded by an unbound variable outside it" (closed false))
     ("bounded by a variable since bound" (closed true))
+    ("bounded by a variable since linked to one outside it" (closed false))
+    ("bounded by a variable since linked to one of the type" (closed true))
     |}]
 ;;

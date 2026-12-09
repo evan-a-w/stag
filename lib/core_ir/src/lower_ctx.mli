@@ -103,7 +103,7 @@ end
 module Jit_run : sig
   type t =
     { owner_cell : Global_id.t
-    ; static_bufs : Static_bufs.Cursor.t
+    ; static_bufs : Static_bufs.Lowering.t
     }
 end
 
@@ -155,6 +155,8 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
+    ; program_static_bufs : (int * Static_id.t) Int.Table.t
+    (** By [Compiled.Static_buf_site.Program], with its size. *)
     ; mutable jit_run : Jit_run.t option (** While [Lower.Jit.add] lowers. *)
     }
 
@@ -169,11 +171,14 @@ module Prog_ctx : sig
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val add_static : t -> Static_data.Kind.t -> Static_id.t
 
-  (** The buffer of a call of [Unsafe.Raw_ptr.static_buf] of [bytes] bytes,
-      lowered in an item of the run object of [Lower.Jit.add] if
-      [in_run_object]: then the one the code had when lowered before
-      ([Static_bufs]). *)
-  val static_buf : t -> in_run_object:bool -> bytes:int -> Static_id.t
+  (** The buffer of the call of [Unsafe.Raw_ptr.static_buf] at [site], of
+      [bytes] bytes: one per site, made the first time it is asked for, or, for
+      a run's, by [Lower.Jit.add]'s [Static_bufs]. *)
+  val static_buf
+    :  t
+    -> site:Compiled.Static_buf_site.t
+    -> bytes:int
+    -> Static_id.t
 
   val intern_bytes : t -> string -> Static_id.t
   val intern_cstr : t -> string -> Static_id.t
@@ -284,8 +289,6 @@ module Fn_ctx : sig
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
     ; opaque_constants : bool
-    ; in_run_object : bool
-    (** Lowering an item of the run object of [Lower.Jit.add]. *)
     }
 
   val slot_s : t -> Eval_slot.t -> Vreg.t

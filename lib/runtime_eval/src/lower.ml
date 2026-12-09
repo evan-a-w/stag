@@ -111,6 +111,8 @@ module Added = struct
     ; mutable globals : Compiled.Global.t list
     ; mutable persistent :
         (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
+    ; mutable static_buf_sites : int
+    (** Of a run: how many [Compiled.Static_buf_site.Run] it has numbered. *)
     }
 
   let create () =
@@ -119,6 +121,7 @@ module Added = struct
     ; fns = []
     ; globals = []
     ; persistent = []
+    ; static_buf_sites = 0
     }
   ;;
 end
@@ -156,6 +159,7 @@ type t =
   ; mutable next_global_id : int
   ; mutable next_scope_id : int
   ; mutable next_synthetic_stamp : int
+  ; mutable next_program_static_buf : int
   ; mutable active_tx : Tx.t option
   ; mutable run_owner : (Run_owner.t * Added.t) option
   (** The run whose code is being lowered, which owns what it adds. *)
@@ -184,6 +188,7 @@ let create () =
   ; next_global_id = 0
   ; next_scope_id = 1
   ; next_synthetic_stamp = -1
+  ; next_program_static_buf = 0
   ; active_tx = None
   ; run_owner = None
   ; owned = Run_owner.Id.Table.create ()
@@ -342,6 +347,18 @@ let with_transaction t ~f =
 
 let run_owner_id t =
   Option.map t.run_owner ~f:(fun (owner, _) -> Run_owner.id owner)
+;;
+
+let next_static_buf_site t : Compiled.Static_buf_site.t =
+  match t.run_owner with
+  | Some (_, (added : Added.t)) ->
+    let n = added.static_buf_sites in
+    added.static_buf_sites <- n + 1;
+    Run n
+  | None ->
+    let n = t.next_program_static_buf in
+    t.next_program_static_buf <- n + 1;
+    Program n
 ;;
 
 let without_run_owner t ~f =
@@ -806,8 +823,9 @@ let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
   | Raw_ptr_load_ptr
   | Raw_ptr_store_ptr
   | Raw_ptr_memcpy
-  | Raw_ptr_memzero
-  | Raw_ptr_static_buf -> Ok None
+  | Raw_ptr_memzero -> Ok None
+  | Raw_ptr_static_buf ->
+    Ok (Some (Compiled.Intrinsic_info.Static_buf (next_static_buf_site t)))
 ;;
 
 let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
