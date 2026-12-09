@@ -303,7 +303,15 @@ let compile_jit_object
     | `Program -> Jit_program_object m
     | `Run -> Jit_run_object m
   in
-  let%bind.Or_error ir = Emit.emit_text ~linking m.program in
+  let%bind.Or_error obj =
+    match object_ with
+    | `Program ->
+      Result.of_option
+        m.program_object
+        ~error:(Error.of_string "Stag_llvm: the module has no program object")
+    | `Run -> Ok m.run_object
+  in
+  let%bind.Or_error ir = Emit.emit_text ~linking obj.program in
   with_temp_dir ~f:(fun dir ->
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;

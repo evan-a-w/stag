@@ -22,13 +22,9 @@ type t =
   }
 [@@deriving sexp_of, compare, equal]
 
-let tombstone t =
-  { t with
-    scalar_slots = [||]
-  ; shadow_slots = 0
-  ; exn_slots = 0
-  ; export = None
-  ; blocks =
-      [| { id = t.entry; params = []; instrs = [||]; term = Unreachable } |]
-  }
+let iter_names t ~f =
+  Array.iter t.blocks ~f:(fun (block : Block.t) ->
+    Array.iter block.instrs ~f:(fun (ins : Instr.t) ->
+      Instr.Op.iter_names ins.op ~f);
+    Terminator.iter_names block.term ~f)
 ;;

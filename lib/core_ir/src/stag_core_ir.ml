@@ -17,6 +17,7 @@ module Block = Block
 module Fn = Func
 module Static_data = Static_data
 module Global = Global
+module Name = Name
 module Program = Program
 module Calling_conv = Calling_conv
 module Builder = Builder

@@ -6,6 +6,13 @@ module Word = struct
     | Fn_addr of Fn_id.t
     | Static_addr of Static_id.t
   [@@deriving sexp_of, compare, equal]
+
+  let iter_names t ~(f : Name.t -> unit) =
+    match t with
+    | Int64 _ -> ()
+    | Fn_addr fid -> f (Fn fid)
+    | Static_addr sid -> f (Static sid)
+  ;;
 end
 
 module Ptr_word = struct
@@ -14,6 +21,12 @@ module Ptr_word = struct
     | Static_addr of Static_id.t
     | Tag of int
   [@@deriving sexp_of, compare, equal]
+
+  let iter_names t ~(f : Name.t -> unit) =
+    match t with
+    | Null | Tag _ -> ()
+    | Static_addr sid -> f (Static sid)
+  ;;
 end
 
 module Kind = struct
@@ -38,4 +51,12 @@ let addr_space t : Addr_space.t =
   match t.kind with
   | C_string _ | Zero_buf _ -> Raw
   | Bytes _ | Scanned _ -> Gc
+;;
+
+let iter_names t ~f =
+  match t.kind with
+  | Scanned { scalar_words; ptr_words } ->
+    Array.iter scalar_words ~f:(Word.iter_names ~f);
+    Array.iter ptr_words ~f:(Ptr_word.iter_names ~f)
+  | Bytes _ | C_string _ | Zero_buf _ -> ()
 ;;

@@ -173,9 +173,15 @@ module Region_summary = struct
     , Hash_set.to_list non_tail_callees )
   ;;
 
-  let compute (fns : Compiled.Fn.t list) =
-    let uses_caller_region = Compiled.Fn_id.Table.create () in
-    let needs_region = Compiled.Fn_id.Table.create () in
+  let create () =
+    { uses_caller_region = Compiled.Fn_id.Table.create ()
+    ; needs_region = Compiled.Fn_id.Table.create ()
+    }
+  ;;
+
+  (* Adds [fns], whose callees are in [t] or [fns]: what is in [t] calls nothing
+     of [fns], so its summaries stay as they are. *)
+  let extend { uses_caller_region; needs_region } (fns : Compiled.Fn.t list) =
     let scanned =
       List.map fns ~f:(fun fn ->
         let has_env_ptrs = Layout.ptr_words fn.env_layout > 0 in
@@ -204,8 +210,18 @@ module Region_summary = struct
           then (
             Hashtbl.set needs_region ~key:id ~data:true;
             changed := true))
-    done;
-    { uses_caller_region; needs_region }
+    done
+  ;;
+
+  let compute fns =
+    let t = create () in
+    extend t fns;
+    t
+  ;;
+
+  let remove t id =
+    Hashtbl.remove t.uses_caller_region id;
+    Hashtbl.remove t.needs_region id
   ;;
 end
 
@@ -4603,7 +4619,8 @@ module Lowered = struct
     ; static_lift : Static_lift.t
     ; persistent_lift : Persistent_lift.t
     ; visited : Compiled.Fn_id.Hash_set.t * Compiled.Global_id.Hash_set.t
-    ; mutable compiled_fns : Compiled.Fn.t list
+    ; region_summary : Region_summary.t
+    (** Of every compiled function lowered and not freed. *)
     }
 end
 
@@ -4743,7 +4760,8 @@ let lower_program
       in
       ( program
       , Option.value_map prog.expect_points ~default:[] ~f:Queue.to_list
-      , { Lowered.prog; static_lift; persistent_lift; visited; compiled_fns } ))
+      , { Lowered.prog; static_lift; persistent_lift; visited; region_summary }
+      ))
 ;;
 
 let of_lower
@@ -4787,15 +4805,15 @@ module Jit = struct
       ; statics : Static_id.Set.t
       ; globals : Global_id.Set.t
       ; first_exn : int
-      ; exn_count : int
+      ; exn_names : string array
+      ; program : Program.t [@sexp.opaque]
       }
     [@@deriving sexp_of]
   end
 
   module Module = struct
     type t =
-      { program : Program.t
-      ; id : int
+      { id : int
       ; program_object : Object.t option
       ; run_object : Object.t
       ; entry : Fn_id.t
@@ -4906,48 +4924,81 @@ module Jit = struct
     , Global_id.Set.of_list (owner_cell :: List.concat globals) )
   ;;
 
-  (* The program object is kept for good, so names nothing of the run object. *)
-  let check_program_object
-    (program : Program.t)
-    (obj : Object.t)
-    ~(run : Object.t)
+  let names_in (obj : Object.t) : Name.t -> bool = function
+    | Fn fid -> Set.mem obj.fns fid
+    | Static sid -> Set.mem obj.statics sid
+    | Global gid -> Set.mem obj.globals gid
+    | Extern _ -> false
+  ;;
+
+  (* What an object defining [fns], [statics] and [globals] emits: those and
+     everything they name, which it declares. Naming something [prog] doesn't
+     have (freed, say) is an error, as is naming anything of [not_naming]. *)
+  let object_program
+    (prog : Prog_ctx.t)
+    ~(fns : Fn_id.Set.t)
+    ~(statics : Static_id.Set.t)
+    ~(globals : Global_id.Set.t)
+    ~(not_naming : Object.t option)
     =
-    let bad = ref [] in
-    let fn fid = if Set.mem run.fns fid then bad := `Fn fid :: !bad in
-    let global gid =
-      if Set.mem run.globals gid then bad := `Global gid :: !bad
+    let functions = ref Fn_id.Map.empty in
+    let statics_ = ref Static_id.Map.empty in
+    let globals_ = ref Global_id.Map.empty in
+    let missing = ref [] in
+    let forbidden = ref [] in
+    let find map key ~(name : Name.t) ~f =
+      match Map.find map key with
+      | Some item -> f item
+      | None -> missing := name :: !missing
     in
-    let word : Static_data.Word.t -> unit = function
-      | Fn_addr fid -> fn fid
-      | Int64 _ | Static_addr _ -> ()
+    let add (name : Name.t) =
+      match name with
+      | Fn fid ->
+        find prog.fns fid ~name ~f:(fun fn ->
+          functions := Map.set !functions ~key:fid ~data:fn)
+      | Static sid ->
+        find prog.statics sid ~name ~f:(fun s ->
+          statics_ := Map.set !statics_ ~key:sid ~data:s)
+      | Global gid ->
+        find prog.globals gid ~name ~f:(fun g ->
+          globals_ := Map.set !globals_ ~key:gid ~data:g)
+      | Extern _ -> ()
     in
-    Set.iter obj.fns ~f:(fun fid ->
-      let (f : Func.t) = program.functions.(Fn_id.to_int fid) in
-      Array.iter f.blocks ~f:(fun (block : Block.t) ->
-        Array.iter block.instrs ~f:(fun (ins : Instr.t) ->
-          match ins.op with
-          | Fn_addr fid | Direct_call { callee = fid; args = _ } -> fn fid
-          | Global_scalar_addr gid | Global_ptr_addr gid -> global gid
-          | _ -> ());
-        match block.term with
-        | Tail_call { callee = Direct fid; args = _ } -> fn fid
-        | _ -> ()));
-    Set.iter obj.statics ~f:(fun sid ->
-      match program.statics.(Static_id.to_int sid).kind with
-      | Scanned { scalar_words; ptr_words = _ } ->
-        Array.iter scalar_words ~f:word
-      | _ -> ());
-    Set.iter obj.globals ~f:(fun gid ->
-      match program.globals.(Global_id.to_int gid).init with
-      | Words words -> Array.iter words ~f:word
-      | Zero | Bytes _ -> ());
-    match !bad with
-    | [] -> Ok ()
-    | bad ->
+    let named (name : Name.t) =
+      (match not_naming with
+       | Some obj when names_in obj name -> forbidden := name :: !forbidden
+       | Some _ | None -> ());
+      add name
+    in
+    Set.iter fns ~f:(fun fid ->
+      find prog.fns fid ~name:(Fn fid) ~f:(fun fn ->
+        functions := Map.set !functions ~key:fid ~data:fn;
+        Func.iter_names fn ~f:named));
+    Set.iter statics ~f:(fun sid ->
+      find prog.statics sid ~name:(Static sid) ~f:(fun s ->
+        statics_ := Map.set !statics_ ~key:sid ~data:s;
+        Static_data.iter_names s ~f:named));
+    Set.iter globals ~f:(fun gid ->
+      find prog.globals gid ~name:(Global gid) ~f:(fun g ->
+        globals_ := Map.set !globals_ ~key:gid ~data:g;
+        Global.iter_names g ~f:named));
+    match !missing, !forbidden with
+    | [], [] ->
+      Ok
+        { Program.statics = !statics_
+        ; globals = !globals_
+        ; exn_names = [||]
+        ; externs = Queue.to_array prog.externs
+        ; functions = !functions
+        ; init_fns = []
+        ; entry_fn = None
+        }
+    | missing, forbidden ->
       Or_error.error_s
         [%message
-          "Core_ir.Lower.Jit: the program object names the run's own"
-            (bad : [ `Fn of Fn_id.t | `Global of Global_id.t ] list)]
+          "Core_ir.Lower.Jit: an object names what it can't"
+            (missing : Name.t list)
+            ~of_the_run_object:(forbidden : Name.t list)]
   ;;
 
   let add t (unit_ : Compiled.Expr_unit.t) ~run_owner =
@@ -4956,7 +5007,7 @@ module Jit = struct
     in
     let first_fn = prog.next_fn_id in
     let first_static = prog.next_static_id in
-    let first_global = Queue.length prog.globals in
+    let first_global = prog.next_global_id in
     let first_exn = Queue.length prog.exn_names in
     let prev_vps = Queue.length prog.vp_paths in
     let prev_tys = Queue.length prog.sealed_tys in
@@ -4982,8 +5033,8 @@ module Jit = struct
             ~root_globals:[]
             ~extra_units:[ "jit", unit_ ]
         in
-        t.lowered.compiled_fns <- t.lowered.compiled_fns @ compiled_fns;
-        let region_summary = Region_summary.compute t.lowered.compiled_fns in
+        let region_summary = t.lowered.region_summary in
+        Region_summary.extend region_summary compiled_fns;
         let%bind () =
           lower_reachable
             prog
@@ -5050,9 +5101,7 @@ module Jit = struct
             unit_
         in
         let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
-        let program =
-          Prog_ctx.finalize_program prog ~init_fns:[] ~entry_fn:None
-        in
+        Prog_ctx.finish_lowering prog;
         let run_fns, run_globals =
           run_items
             prog
@@ -5063,53 +5112,73 @@ module Jit = struct
             ~entry
             ~owner_cell
         in
+        let%bind run_program =
+          object_program
+            prog
+            ~fns:run_fns
+            ~statics:Static_id.Set.empty
+            ~globals:run_globals
+            ~not_naming:None
+        in
         let run_object : Object.t =
           { fns = run_fns
           ; statics = Static_id.Set.empty
           ; globals = run_globals
-          ; first_exn = Array.length program.exn_names
-          ; exn_count = 0
+          ; first_exn = Queue.length prog.exn_names
+          ; exn_names = [||]
+          ; program = run_program
           }
+        in
+        let fns =
+          ids_from first_fn ~until:prog.next_fn_id ~of_int:Fn_id.of_int
+          |> List.filter ~f:(fun fid -> not (Set.mem run_fns fid))
+          |> Fn_id.Set.of_list
+        in
+        let statics =
+          ids_from
+            first_static
+            ~until:prog.next_static_id
+            ~of_int:Static_id.of_int
+          |> Static_id.Set.of_list
+        in
+        let globals =
+          ids_from
+            first_global
+            ~until:prog.next_global_id
+            ~of_int:Global_id.of_int
+          |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
+          |> Global_id.Set.of_list
+        in
+        let%map program =
+          object_program
+            prog
+            ~fns
+            ~statics
+            ~globals
+            ~not_naming:(Some run_object)
         in
         let program_object : Object.t =
-          { fns =
-              ids_from
-                first_fn
-                ~until:(Array.length program.functions)
-                ~of_int:Fn_id.of_int
-              |> List.filter ~f:(fun fid -> not (Set.mem run_fns fid))
-              |> Fn_id.Set.of_list
-          ; statics =
-              ids_from
-                first_static
-                ~until:(Array.length program.statics)
-                ~of_int:Static_id.of_int
-              |> Static_id.Set.of_list
-          ; globals =
-              ids_from
-                first_global
-                ~until:(Array.length program.globals)
-                ~of_int:Global_id.of_int
-              |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
-              |> Global_id.Set.of_list
+          { fns
+          ; statics
+          ; globals
           ; first_exn
-          ; exn_count = Array.length program.exn_names - first_exn
+          ; exn_names =
+              Array.init
+                (Queue.length prog.exn_names - first_exn)
+                ~f:(fun i -> Queue.get prog.exn_names (first_exn + i))
+          ; program
           }
-        in
-        let%map () =
-          check_program_object program program_object ~run:run_object
         in
         let id = t.next_module in
         t.next_module <- id + 1;
-        { Module.program
-        ; id
+        { Module.id
         ; program_object =
             Option.some_if
               (not
                  (Set.is_empty program_object.fns
                   && Set.is_empty program_object.statics
                   && Set.is_empty program_object.globals
-                  && program_object.exn_count = 0))
+                  && Array.is_empty program_object.exn_names))
               program_object
         ; run_object
         ; entry
@@ -5119,22 +5188,22 @@ module Jit = struct
   ;;
 
   let free t (m : Module.t) (freed : Eval_lower.Freed.t) =
-    let { Lowered.prog; visited = visited_fns, visited_globals; _ } =
+    let { Lowered.prog
+        ; visited = visited_fns, visited_globals
+        ; region_summary
+        ; _
+        }
+      =
       t.lowered
     in
-    let freed_fns = Compiled.Fn_id.Hash_set.create () in
     List.iter freed.fns ~f:(fun (fn : Compiled.Fn.t) ->
-      Hash_set.add freed_fns fn.id;
       Hashtbl.remove prog.eval_fn_map fn.id;
+      Region_summary.remove region_summary fn.id;
       Hash_set.remove visited_fns fn.id);
-    t.lowered.compiled_fns
-    <- List.filter t.lowered.compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
-         not (Hash_set.mem freed_fns fn.id));
     List.iter freed.globals ~f:(fun gid ->
       Hashtbl.remove prog.eval_global_map gid;
       Hash_set.remove visited_globals gid);
-    Set.iter m.run_object.fns ~f:(fun fid ->
-      let i = Fn_id.to_int fid in
-      prog.fns.(i) <- Option.map prog.fns.(i) ~f:Func.tombstone)
+    Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
+    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog)
   ;;
 end

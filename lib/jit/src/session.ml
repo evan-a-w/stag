@@ -264,8 +264,13 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
     if debug
     then
       eprintf
-        "stag_jit: compiling the code of run site %d (%d loaded)\n%!"
+        "stag_jit: compiling the code of run site %d (%d items emitted) (%d \
+         loaded)\n\
+         %!"
         site
+        (Map.length m.run_object.program.functions
+         + Map.length m.run_object.program.globals
+         + Map.length m.run_object.program.statics)
         (Hashtbl.length t.entries + 1);
     (match load m with
      | Ok run_object ->

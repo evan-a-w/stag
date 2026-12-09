@@ -20,14 +20,14 @@ let empty_program fn : Core_ir.Program.t =
         |]
     }
   in
-  { statics = [||]
-  ; globals = [||]
-  ; exn_names = [||]
-  ; externs = [||]
-  ; functions = [| fn; entry_fn |]
-  ; init_fns = []
-  ; entry_fn = Some (Core_ir.Fn_id.of_int 1)
-  }
+  Core_ir.Program.of_arrays
+    ~statics:[||]
+    ~globals:[||]
+    ~exn_names:[||]
+    ~externs:[||]
+    ~functions:[| fn; entry_fn |]
+    ~init_fns:[]
+    ~entry_fn:(Some (Core_ir.Fn_id.of_int 1))
 ;;
 
 let v i = Core_ir.Vreg.of_int i
@@ -487,15 +487,16 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
      in
      { base with
        globals =
-         [| { id = Core_ir.Global_id.of_int 0
-            ; name = "ptr_only"
-            ; scalar_bytes = 0
-            ; scalar_align = 1
-            ; ptr_words = 1
-            ; mutable_ = false
-            ; init = Zero
-            }
-         |]
+         Core_ir.Global_id.Map.singleton
+           (Core_ir.Global_id.of_int 0)
+           { Core_ir.Global.id = Core_ir.Global_id.of_int 0
+           ; name = "ptr_only"
+           ; scalar_bytes = 0
+           ; scalar_align = 1
+           ; ptr_words = 1
+           ; mutable_ = false
+           ; init = Zero
+           }
      });
   (* 18. Global_ptr_addr on global with 0 ptr_words *)
   check_err
@@ -526,15 +527,16 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
      in
      { base with
        globals =
-         [| { id = Core_ir.Global_id.of_int 0
-            ; name = "scalar_only"
-            ; scalar_bytes = 8
-            ; scalar_align = 8
-            ; ptr_words = 0
-            ; mutable_ = false
-            ; init = Zero
-            }
-         |]
+         Core_ir.Global_id.Map.singleton
+           (Core_ir.Global_id.of_int 0)
+           { Core_ir.Global.id = Core_ir.Global_id.of_int 0
+           ; name = "scalar_only"
+           ; scalar_bytes = 8
+           ; scalar_align = 8
+           ; ptr_words = 0
+           ; mutable_ = false
+           ; init = Zero
+           }
      });
   (* 19. No-op Addr_space_cast *)
   check_err
@@ -666,7 +668,9 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
              |]
          }
      in
-     { base with functions = Array.append base.functions [| callee |] });
+     { base with
+       functions = Map.add_exn base.functions ~key:callee.id ~data:callee
+     });
   (* 23. Tail_call passing a VReg derived from Shadow_slot_addr via
      Addr_space_cast *)
   check_err
@@ -716,7 +720,9 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
              |]
          }
      in
-     { base with functions = Array.append base.functions [| callee |] });
+     { base with
+       functions = Map.add_exn base.functions ~key:callee.id ~data:callee
+     });
   (* 24. Tail_call passing a VReg derived from Exn_slot_addr *)
   check_err
     "tail_call_escapes_exn_slot"
@@ -762,7 +768,9 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
              |]
          }
      in
-     { base with functions = Array.append base.functions [| callee |] });
+     { base with
+       functions = Map.add_exn base.functions ~key:callee.id ~data:callee
+     });
   [%expect
     {|
     use_before_def: ERR ("Core_ir.Verify: Vreg use not dominated by definition" (fn_ctx "fn f (fn0)")
@@ -802,14 +810,14 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
     fn
     : Core_ir.Program.t
     =
-    { statics
-    ; globals
-    ; exn_names
-    ; externs = [||]
-    ; functions = [| fn |]
-    ; init_fns = []
-    ; entry_fn = None
-    }
+    Core_ir.Program.of_arrays
+      ~statics
+      ~globals
+      ~exn_names
+      ~externs:[||]
+      ~functions:[| fn |]
+      ~init_fns:[]
+      ~entry_fn:None
   in
   let simple_fn ?(params = []) instrs : Core_ir.Fn.t =
     { id = Core_ir.Fn_id.of_int 0

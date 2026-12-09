@@ -1285,9 +1285,14 @@ with it.
        the program and earlier program objects; its entry registers its
        global roots on its first call, and `stag_jit_fini_N` unregisters
        them (`stag_unregister_global_roots`, in both runtimes) before it is
-       `dlclose`d. `Jit.add` checks that the
-       program object names nothing of the run object (an error otherwise, never
-       a dangling reference).
+       `dlclose`d.
+     Each object is emitted from its own `Program.t` (`Jit.Object.program`):
+     what it defines and what those name (`Name.t`, from the one exhaustive
+     `iter_names` of instructions, terminators, statics and globals), which
+     it declares; so emitting it costs only its own size. Building it checks
+     that the program object names nothing of the run object, and that no
+     object names anything not in the program (freed, say): an error
+     otherwise, never a dangling reference.
      The owner of a run object is a handle block (`stag_jit_owner_t`, in
      stag_rt.h) whose ID is the address of a malloc'd record, tagged by its
      low bit (code handles' IDs are AST addresses, untagged); the handle
@@ -1327,8 +1332,9 @@ with it.
      recently used (rerunning the same code whose results don't escape
      needn't recompile): it calls the fini, `dlclose`s the run object, frees
      the run's lowering (`Lower.free_run_owner`) and its Core IR
-     (`Jit.free`: the fns become tombstones keeping their signature, its
-     tables and the reachability sets forget them) and the record. Live
+     (`Jit.free`: its functions and globals are removed from the program,
+     whose tables are maps by id, and its tables and the reachability sets
+     forget them) and the record. Live
      run objects are thus the held ones plus at most `max_unheld`.
      Remaining permanent growth per distinct piece of code run: its program
      object (only new program items, usually empty or small: the run's

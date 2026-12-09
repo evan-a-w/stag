@@ -435,14 +435,14 @@ let%expect_test "direct Core_ir phi edge splitting for duplicate Branch and \
   Builder.terminate b_main (Return None);
   let fn1 = Builder.finalize b_main ~entry:m0 in
   let program : Program.t =
-    { statics = [||]
-    ; globals = [||]
-    ; exn_names = [||]
-    ; externs = [||]
-    ; functions = [| fn0; fn1 |]
-    ; init_fns = []
-    ; entry_fn = Some (Fn_id.of_int 1)
-    }
+    Program.of_arrays
+      ~statics:[||]
+      ~globals:[||]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions:[| fn0; fn1 |]
+      ~init_fns:[]
+      ~entry_fn:(Some (Fn_id.of_int 1))
   in
   Or_error.ok_exn (Verify.check_program program);
   Or_error.ok_exn (check_zero_clang_warnings ~opt_level:O2 program);

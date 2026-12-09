@@ -45,6 +45,5 @@ type t =
   }
 [@@deriving sexp_of, compare, equal]
 
-(** [t] with its signature, whose body is gone: a function of a freed run object
-    ([Lower.Jit.free]), which nothing names anymore. *)
-val tombstone : t -> t
+(** The program items its body names. *)
+val iter_names : t -> f:(Name.t -> unit) -> unit

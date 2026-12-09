@@ -28,4 +28,5 @@ type t =
 [@@deriving sexp_of, compare, equal]
 
 val iter_uses : t -> f:(Vreg.t -> unit) -> unit
+val iter_names : t -> f:(Name.t -> unit) -> unit
 val iter_targets : t -> f:(Block_id.t -> Vreg.t list -> unit) -> unit

@@ -51,14 +51,16 @@ module Jit : sig
       ; statics : Static_id.Set.t
       ; globals : Global_id.Set.t
       ; first_exn : int
-      ; exn_count : int
-      (** Defines the exception names [first_exn, first_exn + exn_count). *)
+      ; exn_names : string array
+      (** Defines the exception names [first_exn, first_exn + length exn_names). *)
+      ; program : Program.t
+      (** What it defines and everything that names, which it declares: never
+          anything freed, so its size doesn't grow with the code run before. *)
       }
     [@@deriving sexp_of]
   end
 
-  (** What [add] lowered. [program] is the program's and every module's so far.
-      What is new in it is split into two objects: [run_object], the run's own
+  (** What [add] lowered, split into two objects: [run_object], the run's own
       functions and globals (those [Eval_lower] made for [add]'s [run_owner]),
       its entry and owner cell, which are unloaded once the run's owner is freed
       ([free]); and [program_object], the rest (toplevels' specialisations,
@@ -66,8 +68,7 @@ module Jit : sig
       kept for good, which names nothing of the run object. *)
   module Module : sig
     type t =
-      { program : Program.t
-      ; id : int (** Unique to the module. *)
+      { id : int (** Unique to the module. *)
       ; program_object : Object.t option (** [None] if it would be empty. *)
       ; run_object : Object.t
       ; entry : Fn_id.t
@@ -128,7 +129,7 @@ module Jit : sig
     -> Module.t Or_error.t
 
   (** Forgets [m]'s run object, given what [Eval_lower.free_run_owner] freed for
-      its run owner: its functions' bodies are dropped, and what was freed is
-      lowered afresh if reached again. *)
+      its run owner: its functions and globals are removed (later objects can't
+      name them), and what was freed is lowered afresh if reached again. *)
   val free : t -> Module.t -> Eval_lower.Freed.t -> unit
 end

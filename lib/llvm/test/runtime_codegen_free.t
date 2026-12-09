@@ -60,19 +60,24 @@ code, whose run objects are unloaded once nothing they made is reachable:
 
 Each of the 66 distinct pieces of code is compiled once; all but those whose
 results are kept, and the 16 most recently used, are unloaded, so at most a
-bounded number of run objects is ever loaded:
+bounded number of run objects is ever loaded; and what an object emits (its
+items and those they name) doesn't grow with the code compiled before it, as
+unloaded code is gone from the program:
 
   $ for log in jit.log jit_stag_rt.log; do
   >   grep -c 'compiling' $log
   >   grep -c 'unloading' $log
   >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
+  >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
   > done
   66
   45
   22
+  9
   66
   45
   22
+  9
 
 A run function's tail call pops its frame, and with it what holds the run
 object, before the callee runs; so the call has to be a real tail call (a
