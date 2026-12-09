@@ -105,3 +105,9 @@ val binding : t -> Mode.Var.t option -> Mode.Const.t
     [polymorphic]: the type [Stag.Code.run] checks its code at, which leaves
     none of the program's modes open for the run to constrain. *)
 val close : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty
+
+(** [f ()], checking, each time only the points joined to what is read are
+    asserted ([Mode.Var.Node.connected]), that all of them imply the same
+    bounds: a debugging check, also on whenever [STAG_CHECK_MODE_CONNECTED] is
+    set. *)
+val with_connected_checked : (unit -> 'a) -> 'a

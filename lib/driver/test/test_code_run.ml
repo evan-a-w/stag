@@ -741,6 +741,62 @@ let main =
     |}]
 ;;
 
+let%expect_test "instances read the bounds all their points imply" =
+  (* Reading an instance asserts only the points joined to what it reads:
+     checked here against asserting all of them, on every axis. *)
+  Stag_eval.Mode_instance.with_connected_checked (fun () ->
+    both
+      {|
+let wrap (x : 'a @ portable) = .< x >.
+let id x = x
+let main =
+  let f_global (p : ptr[int] @ global) = p.* in
+  let f_local (p : ptr[int] @ local) = p.* in
+  let f_portable (h : (unit -> int) @ portable) = h () in
+  let f_nonportable (h : (unit -> int) @ nonportable) = h () in
+  let f_external (p : ptr[int] @ external) = p.* in
+  let f_read_only (p : ptr[int] @ read_only) = p.* in
+  let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
+  let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 2) in g p >. in
+  let c3 = .< let g = .~(wrap f_portable) in g (fun _ -> 3) >. in
+  let c4 = .< let g = .~(wrap f_nonportable) in let r = Ptr.make 4 in g (fun _ -> r.*) >. in
+  let c5 = .< let g = .~(wrap f_external) in let p @ external = Ptr.make 5 in g p >. in
+  let c6 = .< let g = .~(wrap f_read_only) in let p @ read_only = Ptr.make 6 in g p >. in
+  let c7 = .< let k = id (fun (x : int) -> x) in let h (u : unit) = k 7 in h () >. in
+  print_endline
+    (String.concat
+       " "
+       [ Int.to_string (Stag.Code.run c1)
+       ; Int.to_string (Stag.Code.run c2)
+       ; Int.to_string (Stag.Code.run c3)
+       ; Int.to_string (Stag.Code.run c4)
+       ; Int.to_string (Stag.Code.run c5)
+       ; Int.to_string (Stag.Code.run c6)
+       ; Int.to_string (Stag.Code.run c7)
+       ])
+|});
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val id : 'a -> 'a
+      val main : unit
+    end
+    --- output ---
+    1 2 3 4 5 6 7
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val id : 'a -> 'a
+      val main : unit
+    end
+    --- output ---
+    1 2 3 4 5 6 7
+    |}]
+;;
+
 let%expect_test "R4.1: open-tail closure/exclave locks do not add assignment \
                  constraints for unread-only entries"
   =

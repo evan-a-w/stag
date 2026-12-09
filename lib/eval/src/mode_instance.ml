@@ -96,9 +96,45 @@ let assuming_all points ~f =
   | points -> fixing_all points ~f
 ;;
 
+let check_connected =
+  ref (Option.is_some (Sys.getenv "STAG_CHECK_MODE_CONNECTED"))
+;;
+
+let with_connected_checked f =
+  let before = !check_connected in
+  check_connected := true;
+  Exn.protect ~f ~finally:(fun () -> check_connected := before)
+;;
+
+let node_bounds node = Mode.Var.Node.lower node, Mode.Var.Node.upper node
+
+(* What [reads]' bounds are once [points] hold, or [None] if they cannot. *)
+let bounds_assuming ~reads points =
+  Mode.Var.assuming
+    (fun () -> List.map points ~f:assert_point |> Result.all_unit)
+    ~read:(fun () -> List.map reads ~f:node_bounds)
+;;
+
 let connected ~reads points =
-  Mode.Var.Node.connected ~targets:reads points ~node:(fun (point : Point.t) ->
-    point.node)
+  let joined =
+    Mode.Var.Node.connected
+      ~targets:reads
+      points
+      ~node:(fun (point : Point.t) -> point.node)
+  in
+  if !check_connected
+  then (
+    let all = bounds_assuming ~reads points in
+    let some = bounds_assuming ~reads joined in
+    if not ([%equal: (int * int) list option] all some)
+    then
+      raise_s
+        [%message
+          "Mode_instance: the points joined to what is read imply other bounds \n\
+          \           than all of them"
+            (all : (int * int) list option)
+            (some : (int * int) list option)]);
+  joined
 ;;
 
 (* [f ()] while [points] hold, which are then undone: the bounds of every node
@@ -112,7 +148,6 @@ let assuming ~reads points ~f =
 
 (* As [assuming], with what [f] fixes of [reads] undone too. *)
 let fixing ~reads points ~f = fixing_all (connected ~reads points) ~f
-let node_bounds node = Mode.Var.Node.lower node, Mode.Var.Node.upper node
 
 (* Within [assuming], [point] fixed too. *)
 let fix point =
