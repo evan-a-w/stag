@@ -316,10 +316,11 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 3
+let version = 4
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0
+let no_viewpoint = 0xFFFF_FFFF
 
 module C_header = struct
   let to_string ~intrinsics =
@@ -338,7 +339,8 @@ module C_header = struct
           "#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << %d)\n"
           (Int.floor_log2 initial_quote_stamp)
       ; sprintf "#define STAG_STATIC_PTR_NONE ((uint32_t)0x%XU)\n" no_ref
-      ; sprintf "#define STAG_NO_SEALED_TY %dU\n\n" no_sealed_ty
+      ; sprintf "#define STAG_NO_SEALED_TY %dU\n" no_sealed_ty
+      ; sprintf "#define STAG_NO_VIEWPOINT ((uint32_t)0x%XU)\n\n" no_viewpoint
       ; sprintf "#define STAG_NUM_INTRINSICS %dU\n" (List.length intrinsics)
       ; sprintf
           "__attribute__((unused)) static const char *const \

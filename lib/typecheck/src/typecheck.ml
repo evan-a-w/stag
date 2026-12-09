@@ -2614,10 +2614,10 @@ and splice_type
     match (code : Source.Expr.t) with
     | Syntax code -> Some code
     | Generated code -> Result.ok (Erase.expr code)
-    | Decoded _ -> None
+    | Decoded _ | Within_viewpoint _ -> None
   in
   (match scope.quote, expr with
-   | None, (Generated _ | Decoded _) ->
+   | None, (Generated _ | Decoded _ | Within_viewpoint _) ->
      raise_s [%message "Generated code has a splice outside any quote"]
    | None, Syntax _ | Some _, _ -> ());
   let (outside : Scope.t), check_code =
@@ -3164,7 +3164,7 @@ and match_type
   Mode_rules.Arms.finish arms ~loc;
   (match expr, cases with
    | _ when !patterns_failed -> ()
-   | (Generated _ | Decoded _), [] ->
+   | (Generated _ | Decoded _ | Within_viewpoint _), [] ->
      (* Its scrutinee was closed, unless of an empty nominal type, which may
         have been known only from an annotation. *)
      ()
@@ -3196,7 +3196,7 @@ and match_type
        ~scrutinee:scrutinee.ty
        ~cases:(List.map cases ~f:fst)
        ~exception_cases:(List.map exception_cases ~f:fst)
-   | Syntax _ | Generated _ | Decoded _ -> ());
+   | Syntax _ | Generated _ | Decoded _ | Within_viewpoint _ -> ());
   let match_ = node (Match { scrutinee; cases; exception_cases }) result in
   if !patterns_failed then node (Error [ match_ ]) result else match_
 
@@ -4704,7 +4704,14 @@ let check_run_code
                          t
                          scope
                          ~at
-                         ~expr:(Decoded (code.expr, recorded))
+                         ~expr:
+                           (let decoded : Source.Expr.t =
+                              Decoded (code.expr, recorded)
+                            in
+                            match code.viewpoint with
+                            | None -> decoded
+                            | Some viewpoint ->
+                              Within_viewpoint (viewpoint, decoded))
                          ~ty)))))
       in
       while Stack.length program.unfinished > unfinished do

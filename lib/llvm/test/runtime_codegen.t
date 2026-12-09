@@ -462,6 +462,67 @@ types its own (they share no type variables):
   $ ./two_types_stag_rt
   3
 
+Code whose types are cyclic (a tuple whose record refers back to it) carries
+them in its type table:
+
+  $ cat > cyclic_types.stag <<'EOF'
+  > let c =
+  >   .< fun p -> match p with (r, n) -> let _ = [[p]; r.`next] in n >.
+  > let main = print_int (Stag.Code.run c ({`next = []}, 5)); print_endline ""
+  > EOF
+  $ stag run cyclic_types.stag
+  5
+  $ stag compile -runtime-codegen cyclic_types.stag -o cyclic_types
+  $ ./cyclic_types
+  5
+  $ stag compile -runtime-codegen -runtime stag cyclic_types.stag -o cyclic_types_stag_rt
+  $ ./cyclic_types_stag_rt
+  5
+
+Code built in a sealed module is typed as the module sees it, so splicing it
+types it as the splice site sees it (here, the abstract `M.t`), in every form:
+
+  $ cat > sealed_splice.stag <<'EOF'
+  > module M : sig
+  >   type t
+  >   val c : <t>{x : int}
+  >   val d : <t>{}
+  >   val show : t -> int
+  > end = struct
+  >   type t = int
+  >   let c = .< Int.add x 1 >.
+  >   let d = .< 7 >.
+  >   let show (v : t) = v
+  > end
+  > let p v = print_int (M.show v); print_endline ""
+  > let main =
+  >   p (Stag.Code.run .< .~M.c.{x = 3} >.);
+  >   p (Stag.Code.run .< let x = 4 in .~M.c >.);
+  >   p (Stag.Code.run .< let y = 5 in .~M.c.{x = y} >.);
+  >   p (Stag.Code.run M.d);
+  >   p (Stag.Code.run .< .~M.d >.)
+  > EOF
+  $ stag run sealed_splice.stag
+  4
+  5
+  6
+  7
+  7
+  $ stag compile -runtime-codegen sealed_splice.stag -o sealed_splice
+  $ ./sealed_splice
+  4
+  5
+  6
+  7
+  7
+  $ stag compile -runtime-codegen -runtime stag sealed_splice.stag -o sealed_splice_stag_rt
+  $ ./sealed_splice_stag_rt
+  4
+  5
+  6
+  7
+  7
+
 Offsets, pointer-level Ptr.at / .@, and place-level place.@o / &place.@o
 round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
 

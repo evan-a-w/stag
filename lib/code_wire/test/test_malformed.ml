@@ -94,6 +94,7 @@ let code
   ?(version = Tags.version)
   ?(tables = [ table [ ty_var 0 ] ])
   ?(captures = [])
+  ?(viewpoint = Tags.no_viewpoint)
   expr
   =
   build (fun b ->
@@ -104,6 +105,7 @@ let code
     List.iter tables ~f:(Buffer.add_string b);
     u32 b (List.length captures);
     List.iter captures ~f:(fun c -> c b);
+    u32 b viewpoint;
     expr b)
 ;;
 
@@ -178,6 +180,7 @@ let%expect_test "malformed code is rejected by both" =
       , code
           (var Inexpressible_intrinsic (fun b ->
              u32 b (List.length Intrinsic.all))) )
+    ; "viewpoint of no static", code ~viewpoint:0 (int_lit 1)
     ; ( "type table shorter than its count"
       , code ~tables:[ build (fun b -> u32 b 2) ] (int_lit 1) )
     ]
@@ -191,31 +194,34 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 4) (expected 3))))
+      (Error ("Code_wire.Reader: unsupported version" (version 5) (expected 4))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 4 (flags 0), expected 3"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 5 (flags 0), expected 4"))
     truncated
-    ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 39))))
+    ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 43))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: unexpected EOF at offset 39 (need 8, len 46)"))
+      "stag runtime fatal error: stag_rt_quote_build: unexpected EOF at offset 43 (need 8, len 50)"))
     trailing byte
-    ((ocaml (Error (Code_wire.Reader "trailing bytes" (pos 47))))
+    ((ocaml (Error (Code_wire.Reader "trailing bytes" (pos 51))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: trailing bytes (47 of 48)"))
+      "stag runtime fatal error: stag_rt_quote_build: trailing bytes (51 of 52)"))
     unknown expr tag
-    ((ocaml (Error (Code_wire.Reader "invalid expression tag" (pos 30))))
+    ((ocaml (Error (Code_wire.Reader "invalid expression tag" (pos 34))))
      (c "stag runtime fatal error: stag_rt_quote_build: invalid expr tag 255"))
     type of no instance
-    ((ocaml (Error (Code_wire.Reader "a type of no instance" (pos 38))))
+    ((ocaml (Error (Code_wire.Reader "a type of no instance" (pos 42))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: a type of instance 1 of 1"))
     type of no entry
     ((ocaml
-      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 38))))
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 42))))
      (c "stag runtime fatal error: stag_rt_quote_build: type 1 of 1"))
     intrinsic of no index
-    ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 43))))
+    ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 47))))
      (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 53 of 53"))
+    viewpoint of no static
+    ((ocaml (Error (Code_wire.Reader "unknown viewpoint" (pos 33))))
+     (c accepted))
     type table shorter than its count
     ((ocaml (Error (Code_wire.Reader "a type table of another length" (pos 20))))
      (c "stag runtime fatal error: stag_rt_quote_build: a type table of 2 bytes"))
@@ -227,7 +233,7 @@ let%expect_test "malformed code is rejected by both" =
   [%expect
     {|
     capture of no index
-    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 72))))
+    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 76))))
      (c "stag runtime fatal error: stag_rt_quote_build: capture 1 of 1"))
     |}]
 ;;
@@ -270,6 +276,6 @@ let%expect_test "malformed type tables are rejected when read" =
     ("a cycle through a tuple (valid)" (ocaml (Ok ())))
     ("a node typed by a row"
      (ocaml
-      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 34)))))
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 38)))))
     |}]
 ;;

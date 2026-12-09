@@ -1467,7 +1467,8 @@ static void qbuf_ident(qbuf_t *b, uint64_t stamp, const char *name, int32_t leve
 
 static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx) { qbuf_u32(b, ptr_idx); }
 
-/* The code wire format's header (stag_code_wire.h) and capture table count. */
+/* The code wire format's header (stag_code_wire.h) and capture table count:
+ * the captures and the code's viewpoint ([qbuf_code_viewpoint]) follow. */
 /* A node's tag and its type: entry 0 of instance 0. */
 static void qbuf_node(qbuf_t *b, uint8_t tag) {
   qbuf_u8(b, tag);
@@ -1487,15 +1488,21 @@ static void qbuf_code_header(qbuf_t *b, uint32_t num_captures) {
   qbuf_u32(b, num_captures);
 }
 
+static void qbuf_code_viewpoint(qbuf_t *b, uint32_t vp_id) {
+  qbuf_u32(b, vp_id);
+}
+
+/* Code built in no viewpoint, without captures. */
 static void qbuf_code_init(qbuf_t *b) {
   qbuf_init(b);
   qbuf_code_header(b, 0U);
+  qbuf_code_viewpoint(b, STAG_NO_VIEWPOINT);
 }
 
 /* The offset of the body of code [stag_rt_code_erase_run] wrote without
    captures. */
 #define RUN_BODY_OF(instances) \
-  (STAG_CODE_WIRE_MAGIC_LEN + 12U + 8U * (instances))
+  (STAG_CODE_WIRE_MAGIC_LEN + 16U + 8U * (instances))
 #define RUN_BODY RUN_BODY_OF(1U)
 
 /* The size of a node's tag and type. */
@@ -2688,13 +2695,13 @@ static void test_quote_viewpoint_erase(void) {
     qbuf_free(&tmpl);
   }
 
-  /* 3. Type-sealed VIEWPOINT(vp=11, ty=0) sealed via root_ty_id=5, transparent via root_ty_id=6 */
+  /* 3. Code built in viewpoint 11, sealed via root_ty_id=5, transparent via
+   * root_ty_id=6 */
   {
     qbuf_t tmpl;
-    qbuf_code_init(&tmpl);
-    qbuf_node(&tmpl, STAG_EXPR_VIEWPOINT);
-    qbuf_u32(&tmpl, 11U);
-    qbuf_u32(&tmpl, 0U);
+    qbuf_init(&tmpl);
+    qbuf_code_header(&tmpl, 0U);
+    qbuf_code_viewpoint(&tmpl, 11U);
     qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 7);
@@ -2710,12 +2717,12 @@ static void test_quote_viewpoint_erase(void) {
                        "vp.stag:3b", expr_s, expr_p, seal_tbl.data, 99, 6U);
     CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_LIT);
 
-    /* 4. Runtime splice attaches splice_ty_id=5 onto VIEWPOINT(vp=11, ty=0) inside App(Lit 1, splice) */
+    /* 4. A splice puts the code built in viewpoint 11 in VIEWPOINT(vp=11,
+     * ty=splice_ty_id 5), inside App(Lit 1, splice) of code built in 12 */
     qbuf_t outer;
-    qbuf_code_init(&outer);
-    qbuf_node(&outer, STAG_EXPR_VIEWPOINT);
-    qbuf_u32(&outer, 12U);
-    qbuf_u32(&outer, 0U);
+    qbuf_init(&outer);
+    qbuf_code_header(&outer, 0U);
+    qbuf_code_viewpoint(&outer, 12U);
     qbuf_node(&outer, STAG_EXPR_APP);
     qbuf_node(&outer, STAG_EXPR_LIT);
     qbuf_u8(&outer, STAG_LIT_INT);
@@ -2730,7 +2737,8 @@ static void test_quote_viewpoint_erase(void) {
     void *splices[] = { roots[0] };
     roots[1] = stag_rt_quote_build(rt, outer.data, outer.len, static_ptrs, splices, 1U, 0);
 
-    /* Outer root (vp=12) unwraps, inner spliced leaf (vp=11, ty=5) seals! */
+    /* The outer code (vp=12) is transparent, the spliced leaf (vp=11, ty=5)
+     * sealed. */
     stag_rt_code_erase(rt, roots[1], ldesc.data, ldesc.len, layout_static_ptrs,
                        "vp.stag:4a", expr_s, expr_p, seal_tbl.data, 99, 6U);
     CHECK(read_u64_at(expr_s) == STAG_LIFT_EXPR_APP);
@@ -2741,11 +2749,17 @@ static void test_quote_viewpoint_erase(void) {
     CHECK(pair_p[2] != NULL);
     check_rt_invariants_ok(rt, "runtime spliced viewpoint sealed");
 
-    /* Serialization round-trip preserves VIEWPOINT (vp=12, ty=0) */
+    /* Written for a run, the code keeps its viewpoint (12), and the splice its
+     * VIEWPOINT node (the outer code's instance and the spliced one's). */
     void *ser = NULL;
     roots[2] = stag_rt_code_erase_run(rt, roots[1], "vp.stag:4b", &ser);
-    CHECK(stag_string_len(ser) >= 9U);
-    CHECK((uint8_t)stag_string_data(ser)[RUN_BODY_OF(2U)] /* the outer code's and the spliced */ == STAG_EXPR_VIEWPOINT);
+    const uint8_t *ser_bytes = (const uint8_t *)stag_string_data(ser);
+    uint32_t ser_vp = 0;
+    memcpy(&ser_vp, ser_bytes + RUN_BODY_OF(2U) - 4U, sizeof(ser_vp));
+    CHECK(ser_vp == 12U);
+    CHECK(ser_bytes[RUN_BODY_OF(2U)] == STAG_EXPR_APP);
+    CHECK(ser_bytes[RUN_BODY_OF(2U) + NODE + NODE + 1U + 8U] ==
+          STAG_EXPR_VIEWPOINT);
 
     qbuf_free(&outer);
     qbuf_free(&tmpl);
@@ -2867,6 +2881,7 @@ static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_u32(buf, 0U); /* binding mode */
   qbuf_u32(buf, 0U); /* scalar bytes */
   qbuf_u32(buf, 1U); /* pointer words */
+  qbuf_code_viewpoint(buf, STAG_NO_VIEWPOINT);
   qbuf_node(buf, STAG_EXPR_VAR);
   qbuf_u8(buf, STAG_VAR_CAPTURE);
   qbuf_u32(buf, 0U);

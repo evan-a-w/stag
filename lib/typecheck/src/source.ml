@@ -229,6 +229,7 @@ module Expr = struct
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
     | Decoded of Run_code.Decoded.Expr.t * Recorded.t
+    | Within_viewpoint of Module_path.t * t
 
   module Var = struct
     type t =
@@ -678,18 +679,20 @@ module Expr = struct
     | Syntax expr -> syntax_view expr
     | Generated expr -> generated_view expr
     | Decoded (expr, recorded) -> decoded_view expr recorded
+    | Within_viewpoint (viewpoint, expr) ->
+      In_viewpoint { viewpoint; sealed_ty = None; expr }
   ;;
 
-  let loc = function
+  let rec loc = function
     | Syntax expr -> expr.loc
     | Generated expr -> expr.loc
     | Decoded _ -> Loc.none
+    | Within_viewpoint (_, expr) -> loc expr
   ;;
 
   let recorded t ~rank =
     match t with
-    | Syntax _ | Generated _ -> None
-    | Decoded ({ desc = In_viewpoint _; ty = _ }, _) -> None
+    | Syntax _ | Generated _ | Within_viewpoint _ -> None
     | Decoded (expr, recorded) -> Some (Recorded.ty recorded expr.ty ~rank)
   ;;
 
@@ -698,7 +701,7 @@ module Expr = struct
     let syntax =
       List.map ts ~f:(function
         | Syntax expr -> expr
-        | Generated _ | Decoded _ ->
+        | Generated _ | Decoded _ | Within_viewpoint _ ->
           raise_s [%message "Generated arguments are never wrapped in a tuple"])
     in
     Syntax { txt = Tuple syntax; loc }

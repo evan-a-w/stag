@@ -144,7 +144,8 @@ module Expr : sig
     | Addr (** [expr] *)
     | Offset (** [u32 n, offset_step*] *)
     | Viewpoint
-    (** [u32 viewpoint id, u32 sealed type id ([no_sealed_ty]: none), expr] *)
+    (** [u32 viewpoint id, u32 sealed type id ([no_sealed_ty]: none), expr]: its
+        type is as seen from outside the viewpoint. *)
     | At_offset (** [expr, expr] *)
 
   include Enum with type t := t
@@ -233,6 +234,9 @@ val no_ref : int
 
 (** The sealed type id of a [Viewpoint] that has none. *)
 val no_sealed_ty : int
+
+(** The viewpoint id of a code built in none. *)
+val no_viewpoint : int
 
 module C_header : sig
   (** With [intrinsics], the names of [Intrinsic.all] in order, for messages. *)

@@ -111,6 +111,9 @@ module Expr : sig
     | Syntax of Syntax.Expr.t
     | Generated of Typed.Expr.t
     | Decoded of Run_code.Decoded.Expr.t * Recorded.t
+    | Within_viewpoint of Module_path.t * t
+    (** Within the viewpoint decoded code was built in: no node of the code, so
+        it has no recorded type. *)
 
   module Var : sig
     type t =

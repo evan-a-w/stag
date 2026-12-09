@@ -926,17 +926,13 @@ module Writer = struct
            Out.u32 w scalar_bytes;
            Out.u32 w ptr_words)
     in
-    let%map () =
-      match viewpoint with
-      | Some vp ->
-        let entry = node_entry root.ty in
-        expr_tag Viewpoint;
-        ty_ref entry;
-        Out.u32 w (statics.viewpoint vp);
-        sealed None;
-        expr ~depth:root_depth root
-      | None -> expr ~depth:root_depth root
-    in
+    Out.u32
+      w
+      (Option.value_map
+         viewpoint
+         ~default:Tags.no_viewpoint
+         ~f:statics.viewpoint);
+    let%map () = expr ~depth:root_depth root in
     let out = Buffer.create (Buffer.length w + 256) in
     Header.write out;
     Out.u32 out 1;
@@ -1296,9 +1292,19 @@ module Reader = struct
               ; binding
               ; box = { scalar_bytes; ptr_words }
               }));
+      let viewpoint =
+        let id = In.u32 r in
+        if id = Tags.no_viewpoint
+        then None
+        else (
+          match statics.viewpoint id with
+          | Some viewpoint -> Some viewpoint
+          | None -> fail "unknown viewpoint")
+      in
       let expr = expr () in
       if r.pos <> String.length bytes then fail "trailing bytes";
       { Decoded.Code.expr
+      ; viewpoint
       ; instances = !instances
       ; captures = Array.to_list !captures
       })

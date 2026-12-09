@@ -170,7 +170,8 @@ module Decoded = struct
 
   module Code = struct
     type t =
-      { expr : Expr.t
+      { viewpoint : Module_path.t option
+      ; expr : Expr.t
       ; instances : Type_table.t array
       ; captures : Capture.t list
       }

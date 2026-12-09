@@ -342,7 +342,6 @@ struct stag_pat {
 };
 
 struct stag_ast {
-  stag_handle_target_t handle;
   stag_expr_tag_t tag;
   stag_ty_ref_t ty;
   uint64_t refcount;
@@ -469,6 +468,14 @@ struct stag_ast {
     void *type_expr_ptr; /* TYPE */
   } u;
 };
+
+/* A code value: its AST, typed as the viewpoint it was built in sees it
+ * (STAG_NO_VIEWPOINT: built in none). Its handle owns it. */
+typedef struct {
+  stag_handle_target_t handle;
+  stag_ast_t *ast;
+  uint32_t vp_id;
+} stag_code_t;
 
 static void lit_free(stag_lit_t *lit) {
   if (lit->tag == STAG_LIT_STRING) {
@@ -714,7 +721,6 @@ static void stag_pat_free(stag_pat_t *p) {
 
 static stag_ast_t *stag_ast_alloc(stag_expr_tag_t tag) {
   stag_ast_t *ast = (stag_ast_t *)xcalloc(1U, sizeof(stag_ast_t));
-  ast->handle.kind = STAG_HANDLE_CODE;
   ast->refcount = 1ULL;
   ast->tag = tag;
   g_live_ast_count++;
@@ -947,9 +953,12 @@ static void stag_quote_handle_finalizer(void *block, void *userdata) {
     return;
   }
   switch (target->kind) {
-    case STAG_HANDLE_CODE:
-      stag_ast_unref((stag_ast_t *)target);
+    case STAG_HANDLE_CODE: {
+      stag_code_t *code = (stag_code_t *)target;
+      stag_ast_unref(code->ast);
+      free(code);
       return;
+    }
     case STAG_HANDLE_JIT_OWNER:
       ((stag_jit_owner_t *)target)->block = NULL;
       return;
@@ -974,15 +983,21 @@ void stag_quote_install_handle_finalizer(void) {
       stag_rt_require_default("stag_quote_install_handle_finalizer"));
 }
 
-static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
+/* Takes a reference to [ast]. */
+static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast, uint32_t vp_id) {
   install_handle_finalizer(rt);
+  stag_code_t *code = (stag_code_t *)xmalloc(sizeof(stag_code_t));
+  code->handle.kind = STAG_HANDLE_CODE;
+  code->ast = ast;
+  code->vp_id = vp_id;
   void *block = stag_rt_gc_alloc(rt, stag_header_handle(0U));
-  uint64_t id = (uint64_t)(uintptr_t)&ast->handle;
+  uint64_t id = (uint64_t)(uintptr_t)&code->handle;
   memcpy(block, &id, sizeof(id));
   return block;
 }
 
-static stag_ast_t *unwrap_code_handle(const void *handle, const char *where) {
+static const stag_code_t *unwrap_code_handle(const void *handle,
+                                            const char *where) {
   if (handle == NULL || stag_is_non_pointer(handle)) {
     stag_rt_fatal("%s: invalid code handle (%p)", where, handle);
   }
@@ -993,15 +1008,15 @@ static stag_ast_t *unwrap_code_handle(const void *handle, const char *where) {
   }
   uint64_t id = 0;
   memcpy(&id, handle, sizeof(id));
-  stag_ast_t *ast = (stag_ast_t *)(uintptr_t)id;
-  if (ast == NULL) {
-    stag_rt_fatal("%s: NULL AST inside code handle", where);
+  const stag_code_t *code = (const stag_code_t *)(uintptr_t)id;
+  if (code == NULL) {
+    stag_rt_fatal("%s: NULL code inside code handle", where);
   }
-  if (ast->handle.kind != STAG_HANDLE_CODE) {
+  if (code->handle.kind != STAG_HANDLE_CODE) {
     stag_rt_fatal("%s: expected a code handle, got kind %d", where,
-                  (int)ast->handle.kind);
+                  (int)code->handle.kind);
   }
-  return ast;
+  return code;
 }
 
 /* =========================================================================
@@ -2385,33 +2400,35 @@ typedef struct {
   stag_ast_t *sub;
 } explicit_sub_info_t;
 
-static stag_ast_t *attach_splice_ty(stag_ast_t *acc, uint32_t splice_ty_id) {
-  if (splice_ty_id == STAG_NO_SEALED_TY || acc->tag != STAG_EXPR_VIEWPOINT) {
-    return acc;
-  }
-  if (acc->u.viewpoint.ty_id == STAG_NO_SEALED_TY) {
-    acc->u.viewpoint.ty_id = splice_ty_id;
+/* Code [acc] built in viewpoint [vp_id], spliced: in a viewpoint node, sealed
+ * by the splice's type and typed as the splice site sees it. */
+static stag_ast_t *in_code_viewpoint(stag_ast_t *acc, uint32_t vp_id,
+                                     uint32_t splice_ty_id,
+                                     const stag_ty_ref_t *site_ty) {
+  if (vp_id == STAG_NO_VIEWPOINT) {
     return acc;
   }
   stag_ast_t *vp = stag_ast_alloc(STAG_EXPR_VIEWPOINT);
-  vp->ty = ty_ref_clone(&acc->ty);
-  vp->u.viewpoint.vp_id = acc->u.viewpoint.vp_id;
+  vp->ty = ty_ref_clone(site_ty);
+  vp->u.viewpoint.vp_id = vp_id;
   vp->u.viewpoint.ty_id = splice_ty_id;
   vp->u.viewpoint.body = acc;
   return vp;
 }
 
 static stag_ast_t *splice_code_ast(stag_rt_t *rt,
-                                   const stag_ast_t *code,
+                                   const stag_code_t *code,
                                    const stag_subs_t *subs,
                                    int64_t level,
-                                   uint32_t splice_ty_id) {
+                                   uint32_t splice_ty_id,
+                                   const stag_ty_ref_t *site_ty) {
   if (subs->tag == STAG_SUBS_IMPLICIT) {
     entry_lookup_t el;
     el.is_implicit = true;
     el.implicit_subs = subs;
     el.explicit_entries = NULL;
-    return attach_splice_ty(instantiate_ast(rt, code, &el), splice_ty_id);
+    return in_code_viewpoint(instantiate_ast(rt, code->ast, &el), code->vp_id,
+                             splice_ty_id, site_ty);
   }
 
   uint32_t n = subs->u.expl.count;
@@ -2448,14 +2465,15 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
   el.implicit_subs = NULL;
   el.explicit_entries = &entries;
   stag_ast_t *acc =
-      attach_splice_ty(instantiate_ast(rt, code, &el), splice_ty_id);
+      in_code_viewpoint(instantiate_ast(rt, code->ast, &el), code->vp_id,
+                        splice_ty_id, site_ty);
   str_var_map_free(&entries);
 
   for (uint32_t i = n; i > 0U; i--) {
     uint32_t idx = i - 1U;
     if (infos[idx].is_let) {
       stag_ast_t *let_node = stag_ast_alloc(STAG_EXPR_LET);
-      let_node->ty = ty_ref_clone(&acc->ty);
+      let_node->ty = ty_ref_clone(site_ty);
       let_node->u.let_.ident = infos[idx].ident; /* transfers ownership */
       let_node->u.let_.args = NULL;
       let_node->u.let_.num_args = 0;
@@ -2553,12 +2571,13 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
         stag_rt_fatal("%s: splice index %" PRIu32 " out of range (%" PRIu64 ")",
                       where, splice_idx, ctx->num_splices);
       }
-      stag_ast_t *code_ast = unwrap_code_handle(ctx->splices[splice_idx], where);
+      const stag_code_t *code =
+          unwrap_code_handle(ctx->splices[splice_idx], where);
       stag_subs_t subs = parse_subs(ctx, depth, where);
       stag_ast_t *result =
-          splice_code_ast(ctx->rt, code_ast, &subs, ctx->level + 1, splice_ty_id);
+          splice_code_ast(ctx->rt, code, &subs, ctx->level + 1, splice_ty_id,
+                          &ty);
       subs_free(&subs);
-      /* The spliced code keeps its own instance's types. */
       ty_ref_free(&ty);
       return result;
     } else if (has_code == 1U) {
@@ -2877,10 +2896,10 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
   return node;
 }
 
-/* The header of code (see stag_code_wire.h) and its capture table. With
- * [capture_srcs], each capture is boxed from its source, [scalar][pointer]
- * words; without, the table must be empty. */
-static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
+/* The header of code (see stag_code_wire.h) and its capture table; returns the
+ * viewpoint it was built in. With [capture_srcs], each capture is boxed from
+ * its source, [scalar][pointer] words; without, the table must be empty. */
+static uint32_t parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
                               void *const *capture_srcs,
                               uint64_t num_captures, const char *where) {
   bin_reader_t *r = &ctx->r;
@@ -2964,6 +2983,7 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
     *cap->slot = box;
     r->captures[i] = cap;
   }
+  return bin_u32(r, where);
 }
 
 static void parse_ctx_free_captures(parse_ctx_t *ctx) {
@@ -2999,8 +3019,8 @@ static void *quote_build_impl(stag_rt_t *rt,
   ctx.splices = splices;
   ctx.num_splices = num_splices;
   ctx.level = level;
-  parse_code_prefix(&ctx, static_ptrs, capture_srcs, num_captures,
-                    "stag_rt_quote_build");
+  uint32_t vp_id = parse_code_prefix(&ctx, static_ptrs, capture_srcs,
+                                     num_captures, "stag_rt_quote_build");
   ident_rename_map_init(&ctx.persist_renames);
 
   stag_ast_t *ast = parse_expr(&ctx, 1);
@@ -3010,7 +3030,7 @@ static void *quote_build_impl(stag_rt_t *rt,
   }
   ident_rename_map_free(&ctx.persist_renames);
   parse_ctx_free_captures(&ctx);
-  return alloc_code_handle(rt, ast);
+  return alloc_code_handle(rt, ast, vp_id);
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -3072,7 +3092,8 @@ static void *quote_deserialize_impl(stag_rt_t *rt,
   ctx.r.len = (size_t)tmpl_len;
   ctx.r.pos = 0;
   ctx.is_build = false;
-  parse_code_prefix(&ctx, static_ptrs, NULL, 0U, "stag_rt_quote_deserialize");
+  uint32_t vp_id = parse_code_prefix(&ctx, static_ptrs, NULL, 0U,
+                                     "stag_rt_quote_deserialize");
 
   stag_ast_t *ast = parse_expr(&ctx, 0);
   if (ctx.r.pos != ctx.r.len) {
@@ -3080,7 +3101,7 @@ static void *quote_deserialize_impl(stag_rt_t *rt,
                   ctx.r.pos, ctx.r.len);
   }
   parse_ctx_free_captures(&ctx);
-  return alloc_code_handle(rt, ast);
+  return alloc_code_handle(rt, ast, vp_id);
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -3126,7 +3147,10 @@ struct lift_node {
     uint8_t u8;
     stag_str_t str;
     void *ptr;
-    stag_ast_t *sealed_ast;
+    struct {
+      stag_ast_t *ast;
+      uint32_t vp_id;
+    } sealed; /* a code value */
     lift_node_t *child;
     struct {
       lift_node_t **elems;
@@ -3179,16 +3203,18 @@ static void lift_node_free(lift_node_t *n) {
       free(n->u.var.fields);
       break;
     case LIFT_NODE_SEALED_EXPR:
-      stag_ast_unref(n->u.sealed_ast);
+      stag_ast_unref(n->u.sealed.ast);
       break;
   }
   free(n);
 }
 
-static lift_node_t *lift_sealed_expr(stag_ast_t *ast) {
+/* Code [ast], built in viewpoint [vp_id]. */
+static lift_node_t *lift_sealed_expr(stag_ast_t *ast, uint32_t vp_id) {
   lift_node_t *n = lift_alloc(LIFT_NODE_SEALED_EXPR);
   ast->refcount++;
-  n->u.sealed_ast = ast;
+  n->u.sealed.ast = ast;
+  n->u.sealed.vp_id = vp_id;
   return n;
 }
 
@@ -3877,10 +3903,9 @@ typedef struct {
   size_t trail_cap;
   void *annot_none_ptr;
   stag_rt_t *rt;
-  const stag_ast_t *root_ast;
+  uint32_t vp_id; /* that of the node erased */
   const void *seal_table;
   int64_t caller_vp_id;
-  uint32_t root_ty_id;
   erase_err_kind_t err_kind;
   char *err_msg;
 } erase_ctx_t;
@@ -4608,6 +4633,23 @@ static lift_node_t *erase_pat(erase_ctx_t *ctx, const stag_pat_t *p) {
 
 static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e);
 
+/* [body] in viewpoint [vp_id], sealed by type [ty_id] if the seal table says
+ * so: then the code value [sealed], built in viewpoint [sealed_vp_id]. */
+static lift_node_t *erase_in_viewpoint(erase_ctx_t *ctx, uint32_t vp_id,
+                                       uint32_t ty_id, const stag_ast_t *body,
+                                       stag_ast_t *sealed,
+                                       uint32_t sealed_vp_id) {
+  uint32_t outer = ctx->vp_id;
+  ctx->vp_id = vp_id;
+  lift_node_t *erased = erase_expr(ctx, body);
+  ctx->vp_id = outer;
+  if (erased == NULL || !viewpoint_is_sealed(ctx, vp_id, ty_id)) {
+    return erased;
+  }
+  lift_node_free(erased);
+  return lift_var1(STAG_LIFT_EXPR_SEALED, lift_sealed_expr(sealed, sealed_vp_id));
+}
+
 static lift_node_t *erase_expr_list(erase_ctx_t *ctx,
                                     stag_ast_t *const *exprs,
                                     uint32_t count) {
@@ -4975,23 +5017,10 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       return lift_var1(STAG_LIFT_EXPR_QUOTE, lift_ptr(body));
     }
 
-    case STAG_EXPR_VIEWPOINT: {
-      bool is_root = (e == ctx->root_ast);
-      bool sealed =
-          viewpoint_is_sealed(ctx, e->u.viewpoint.vp_id, e->u.viewpoint.ty_id) ||
-          (is_root && ctx->root_ty_id != STAG_NO_SEALED_TY &&
-           viewpoint_is_sealed(ctx, e->u.viewpoint.vp_id, ctx->root_ty_id));
-      if (!sealed) {
-        return erase_expr(ctx, e->u.viewpoint.body);
-      }
-      lift_node_t *checked = erase_expr(ctx, e->u.viewpoint.body);
-      if (checked == NULL) {
-        return NULL;
-      }
-      lift_node_free(checked);
-      return lift_var1(STAG_LIFT_EXPR_SEALED,
-                       lift_sealed_expr((stag_ast_t *)e));
-    }
+    case STAG_EXPR_VIEWPOINT:
+      return erase_in_viewpoint(ctx, e->u.viewpoint.vp_id, e->u.viewpoint.ty_id,
+                                e->u.viewpoint.body, (stag_ast_t *)e,
+                                ctx->vp_id);
 
     case STAG_EXPR_TUPLE: {
       lift_node_t *lst = erase_expr_list(ctx, e->u.list.items, e->u.list.count);
@@ -5544,9 +5573,9 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected SEALED_EXPR, got node kind %u",
                       (unsigned)node->kind);
       }
-      stag_ast_t *ast = node->u.sealed_ast;
+      stag_ast_t *ast = node->u.sealed.ast;
       ast->refcount++;
-      dst_p[0] = alloc_code_handle(rt, ast);
+      dst_p[0] = alloc_code_handle(rt, ast, node->u.sealed.vp_id);
       break;
     }
 
@@ -5697,7 +5726,8 @@ static void code_erase_impl(stag_rt_t *rt,
                             int64_t caller_vp_id,
                             uint64_t root_ty_id) {
   stag_rt_require(rt, "stag_rt_code_erase");
-  stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_rt_code_erase");
+  const stag_code_t *code = unwrap_code_handle(code_handle, "stag_rt_code_erase");
+  stag_ast_t *ast = code->ast;
 
   erase_ctx_t ctx;
   memset(&ctx, 0, sizeof(ctx));
@@ -5706,10 +5736,9 @@ static void code_erase_impl(stag_rt_t *rt,
   ident_str_map_init(&ctx.names);
   str_idents_map_init(&ctx.named);
   ctx.rt = rt;
-  ctx.root_ast = ast;
+  ctx.vp_id = code->vp_id;
   ctx.seal_table = seal_table;
   ctx.caller_vp_id = caller_vp_id;
-  ctx.root_ty_id = (uint32_t)root_ty_id;
   if (layout_static_ptrs != NULL) {
     void *const *lsp = (void *const *)layout_static_ptrs;
     ctx.annot_none_ptr = lsp[STAG_LAYOUT_STATIC_ANNOT_NONE];
@@ -5720,7 +5749,11 @@ static void code_erase_impl(stag_rt_t *rt,
   uses_free(&top_uses);
 
   /* Pass 3: capture-avoiding erasure to pure C lift tree (no GC allocations). */
-  lift_node_t *root = erase_expr(&ctx, ast);
+  lift_node_t *root =
+      code->vp_id == STAG_NO_VIEWPOINT
+          ? erase_expr(&ctx, ast)
+          : erase_in_viewpoint(&ctx, code->vp_id, (uint32_t)root_ty_id, ast,
+                               ast, code->vp_id);
   if (root == NULL) {
     erase_err_kind_t ek = ctx.err_kind;
     char *msg = ctx.err_msg;
@@ -6400,7 +6433,9 @@ static void *code_erase_run_impl(stag_rt_t *rt,
                                  const char *loc,
                                  void **dst_ast_bytes_p) {
   stag_rt_require(rt, "stag_rt_code_erase_run");
-  stag_ast_t *ast = unwrap_code_handle(code_handle, "stag_code_erase_run");
+  const stag_code_t *code =
+      unwrap_code_handle(code_handle, "stag_code_erase_run");
+  stag_ast_t *ast = code->ast;
   ser_ctx_t body;
   memset(&body, 0, sizeof(body));
   bool ok = ser_expr(&body, ast);
@@ -6450,6 +6485,7 @@ static void *code_erase_run_impl(stag_rt_t *rt,
     ser_u32(&out, cap->scalar_bytes);
     ser_u32(&out, cap->ptr_words);
   }
+  ser_u32(&out, code->vp_id);
   ser_reserve(&out, body.len);
   memcpy(out.buf + out.len, body.buf, body.len);
   out.len += body.len;

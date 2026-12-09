@@ -130,9 +130,7 @@ module Decoded : sig
       | Quote of
           { body : t
           ; viewpoint : Module_path.t
-          }
-      (** Its [ty] is [expr]'s, as seen in [viewpoint]: from outside, its type
-          is [sealed_ty], or else only known to what runs or splices the code. *)
+          } (** Its [ty] is as seen from outside [viewpoint]. *)
       | In_viewpoint of
           { viewpoint : Module_path.t
           ; sealed_ty : Type.ty option
@@ -181,8 +179,10 @@ module Decoded : sig
   end
 
   module Code : sig
+    (** [expr] is typed as [viewpoint], where the code was built, sees it. *)
     type t =
-      { expr : Expr.t
+      { viewpoint : Module_path.t option
+      ; expr : Expr.t
       ; instances : Type_table.t array
       ; captures : Capture.t list
       }

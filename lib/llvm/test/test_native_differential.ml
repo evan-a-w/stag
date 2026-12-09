@@ -1648,7 +1648,7 @@ let _ =
        \nApp(App(Var(Ref(mul)),Let(x[]=Int(4);App(App(Var(Ref(add)),Var(Name(x))),Int(5)))),Int(2))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
        \nApp(App(Var(Ref(add)),Var(Name(x))),Int(5))\
-       \nlive_asts=18\
+       \nlive_asts=15\
        \n")
       (stderr "")))
     |}]
@@ -2030,7 +2030,7 @@ let%expect_test "gc_stress_init_persistent" =
     (native_gc
      ((exit_code 0)
       (stdout
-       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=12\n")
+       "p=21 arr1=Y codes=App(App(Var(Ref(add)),Var(Name(a))),Int(1))|App(App(Var(Ref(mul)),Var(Name(a))),Int(2)) cyc=88 live_asts=10\n")
       (stderr "")))
     |}]
 ;;

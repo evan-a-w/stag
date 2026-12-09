@@ -138,53 +138,43 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
 |};
   [%expect
     {|
-    ((bytes 76) (same_through_c true)
+    ((bytes 63) (same_through_c true)
      (read
-      ((expr
-        ((desc
-          (In_viewpoint (viewpoint "") (sealed_ty ())
-           (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))))
-         (ty ((instance 0) (entry 0)))))
+      ((viewpoint (""))
+       (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))
        (instances (((entries ((Con int ())))))) (captures ()))))
-    ((bytes 486) (same_through_c true)
+    ((bytes 473) (same_through_c true)
      (read
-      ((expr
+      ((viewpoint (""))
+       (expr
         ((desc
-          (In_viewpoint (viewpoint "") (sealed_ty ())
-           (expr
+          (Fun (args (x/0))
+           (annots
+            ((x/0
+              ((ty ((Con (<int> @ test.stag:3:21-24) ()) @ test.stag:3:21-24))))))
+           (body
             ((desc
-              (Fun (args (x/0))
-               (annots
-                ((x/0
-                  ((ty
-                    ((Con (<int> @ test.stag:3:21-24) ()) @ test.stag:3:21-24))))))
+              (Let (ident y/1) (args ()) (annots ()) (result_annot ()) (mode ())
                (body
                 ((desc
-                  (Let (ident y/1) (args ()) (annots ()) (result_annot ())
-                   (mode ())
-                   (body
-                    ((desc
-                      (App
-                       ((desc
-                         (App
-                          ((desc (Var (Prim Int.add)))
-                           (ty ((instance 0) (entry 8))))
-                          ((desc (Var (Local x/0)))
-                           (ty ((instance 0) (entry 0))))))
-                        (ty ((instance 0) (entry 7))))
-                       ((desc (Lit (Int 2))) (ty ((instance 0) (entry 0))))))
-                     (ty ((instance 0) (entry 0)))))
-                   (in_
-                    ((desc
-                      (Tuple
-                       (((desc (Var (Local y/1))) (ty ((instance 0) (entry 0))))
-                        ((desc (Lit (String s))) (ty ((instance 0) (entry 1))))
-                        ((desc (Lit (Char c))) (ty ((instance 0) (entry 2))))
-                        ((desc (Lit (Bool true))) (ty ((instance 0) (entry 3))))
-                        ((desc (Lit Unit)) (ty ((instance 0) (entry 4)))))))
-                     (ty ((instance 0) (entry 5)))))))
+                  (App
+                   ((desc
+                     (App
+                      ((desc (Var (Prim Int.add))) (ty ((instance 0) (entry 8))))
+                      ((desc (Var (Local x/0))) (ty ((instance 0) (entry 0))))))
+                    (ty ((instance 0) (entry 7))))
+                   ((desc (Lit (Int 2))) (ty ((instance 0) (entry 0))))))
+                 (ty ((instance 0) (entry 0)))))
+               (in_
+                ((desc
+                  (Tuple
+                   (((desc (Var (Local y/1))) (ty ((instance 0) (entry 0))))
+                    ((desc (Lit (String s))) (ty ((instance 0) (entry 1))))
+                    ((desc (Lit (Char c))) (ty ((instance 0) (entry 2))))
+                    ((desc (Lit (Bool true))) (ty ((instance 0) (entry 3))))
+                    ((desc (Lit Unit)) (ty ((instance 0) (entry 4)))))))
                  (ty ((instance 0) (entry 5)))))))
-             (ty ((instance 0) (entry 6)))))))
+             (ty ((instance 0) (entry 5)))))))
          (ty ((instance 0) (entry 6)))))
        (instances
         (((entries
@@ -207,38 +197,35 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
                ((stage Nonportable) (provenance Gc) (locality Regional)
                 (access Writable))))))))))
        (captures ()))))
-    ((bytes 354) (same_through_c true)
+    ((bytes 341) (same_through_c true)
      (read
-      ((expr
+      ((viewpoint (""))
+       (expr
         ((desc
-          (In_viewpoint (viewpoint "") (sealed_ty ())
-           (expr
+          (Fun (args (l/0)) (annots ())
+           (body
             ((desc
-              (Fun (args (l/0)) (annots ())
-               (body
-                ((desc
-                  (Match
-                   (scrutinee
-                    ((desc (Var (Local l/0))) (ty ((instance 0) (entry 1)))))
-                   (cases
-                    ((((desc (Construct prelude.Nil ()))
-                       (ty ((instance 0) (entry 1))))
-                      ((desc (Lit (Int 0))) (ty ((instance 0) (entry 0)))))
+              (Match
+               (scrutinee
+                ((desc (Var (Local l/0))) (ty ((instance 0) (entry 1)))))
+               (cases
+                ((((desc (Construct prelude.Nil ()))
+                   (ty ((instance 0) (entry 1))))
+                  ((desc (Lit (Int 0))) (ty ((instance 0) (entry 0)))))
+                 (((desc
+                    (Construct prelude.Cons
                      (((desc
-                        (Construct prelude.Cons
-                         (((desc
-                            (Deref
-                             ((desc
-                               (Tuple
-                                (((desc (Var x/1)) (ty ((instance 0) (entry 0))))
-                                 ((desc Any) (ty ((instance 0) (entry 1)))))))
-                              (ty ((instance 0) (entry 3))))))
-                           (ty ((instance 0) (entry 4)))))))
-                       (ty ((instance 0) (entry 1))))
-                      ((desc (Var (Local x/1))) (ty ((instance 0) (entry 0)))))))
-                   (exception_cases ())))
-                 (ty ((instance 0) (entry 0)))))))
-             (ty ((instance 0) (entry 2)))))))
+                        (Deref
+                         ((desc
+                           (Tuple
+                            (((desc (Var x/1)) (ty ((instance 0) (entry 0))))
+                             ((desc Any) (ty ((instance 0) (entry 1)))))))
+                          (ty ((instance 0) (entry 3))))))
+                       (ty ((instance 0) (entry 4)))))))
+                   (ty ((instance 0) (entry 1))))
+                  ((desc (Var (Local x/1))) (ty ((instance 0) (entry 0)))))))
+               (exception_cases ())))
+             (ty ((instance 0) (entry 0)))))))
          (ty ((instance 0) (entry 2)))))
        (instances
         (((entries
@@ -247,35 +234,30 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Tuple (0 1)) (Con prelude.box ((Ty 3))))))))
        (captures ()))))
-    ((bytes 297) (same_through_c true)
+    ((bytes 284) (same_through_c true)
      (read
-      ((expr
+      ((viewpoint (""))
+       (expr
         ((desc
-          (In_viewpoint (viewpoint "") (sealed_ty ())
-           (expr
+          (Fun (args (r/0))
+           (annots
+            ((r/0
+              ((ty ((Con (<r> @ test.stag:6:21-22) ()) @ test.stag:6:21-22))))))
+           (body
             ((desc
-              (Fun (args (r/0))
-               (annots
-                ((r/0
-                  ((ty ((Con (<r> @ test.stag:6:21-22) ()) @ test.stag:6:21-22))))))
-               (body
+              (Tuple
+               (((desc
+                  (Field ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0))))
+                   a))
+                 (ty ((instance 0) (entry 1))))
                 ((desc
-                  (Tuple
-                   (((desc
-                      (Field
-                       ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0))))
-                       a))
-                     (ty ((instance 0) (entry 1))))
-                    ((desc
-                      (Record_update
-                       (expr
-                        ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0)))))
-                       (fields
-                        ((b
-                          ((desc (Lit (String t))) (ty ((instance 0) (entry 4)))))))))
-                     (ty ((instance 0) (entry 0)))))))
-                 (ty ((instance 0) (entry 2)))))))
-             (ty ((instance 0) (entry 3)))))))
+                  (Record_update
+                   (expr
+                    ((desc (Var (Local r/0))) (ty ((instance 0) (entry 0)))))
+                   (fields
+                    ((b ((desc (Lit (String t))) (ty ((instance 0) (entry 4)))))))))
+                 (ty ((instance 0) (entry 0)))))))
+             (ty ((instance 0) (entry 2)))))))
          (ty ((instance 0) (entry 3)))))
        (instances
         (((entries
@@ -284,56 +266,50 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Con string ()))))))
        (captures ()))))
-    ((bytes 559) (same_through_c true)
+    ((bytes 546) (same_through_c true)
      (read
-      ((expr
+      ((viewpoint (""))
+       (expr
         ((desc
-          (In_viewpoint (viewpoint "") (sealed_ty ())
-           (expr
+          (Fun (args (x/0))
+           (annots ((x/0 ((mode ((Atoms (Portable)) @ test.stag:7:21-29))))))
+           (body
             ((desc
-              (Fun (args (x/0))
-               (annots ((x/0 ((mode ((Atoms (Portable)) @ test.stag:7:21-29))))))
-               (body
+              (Let (ident id/1) (args (y/2)) (annots ()) (result_annot ())
+               (mode ())
+               (body ((desc (Var (Local y/2))) (ty ((instance 0) (entry 7)))))
+               (in_
                 ((desc
-                  (Let (ident id/1) (args (y/2)) (annots ()) (result_annot ())
+                  (Let (ident z/3) (args ()) (annots ()) (result_annot ())
                    (mode ())
                    (body
-                    ((desc (Var (Local y/2))) (ty ((instance 0) (entry 7)))))
+                    ((desc
+                      (Quote
+                       (body
+                        ((desc (Var (Persistent_local x/0)))
+                         (ty ((instance 0) (entry 0)))))
+                       (viewpoint "")))
+                     (ty ((instance 0) (entry 4)))))
                    (in_
                     ((desc
-                      (Let (ident z/3) (args ()) (annots ()) (result_annot ())
-                       (mode ())
-                       (body
+                      (Tuple
+                       (((desc
+                          (App
+                           ((desc (Var (Local id/1)))
+                            (ty ((instance 0) (entry 8))))
+                           ((desc (Lit (Int 1))) (ty ((instance 0) (entry 1))))))
+                         (ty ((instance 0) (entry 1))))
                         ((desc
-                          (Quote
-                           (body
-                            ((desc (Var (Persistent_local x/0)))
-                             (ty ((instance 0) (entry 0)))))
-                           (viewpoint "")))
-                         (ty ((instance 0) (entry 4)))))
-                       (in_
-                        ((desc
-                          (Tuple
-                           (((desc
-                              (App
-                               ((desc (Var (Local id/1)))
-                                (ty ((instance 0) (entry 8))))
-                               ((desc (Lit (Int 1)))
-                                (ty ((instance 0) (entry 1))))))
-                             (ty ((instance 0) (entry 1))))
-                            ((desc
-                              (App
-                               ((desc (Var (Local id/1)))
-                                (ty ((instance 0) (entry 9))))
-                               ((desc (Lit (String s)))
-                                (ty ((instance 0) (entry 2))))))
-                             (ty ((instance 0) (entry 2))))
-                            ((desc (Var (Local z/3)))
-                             (ty ((instance 0) (entry 4)))))))
-                         (ty ((instance 0) (entry 5)))))))
+                          (App
+                           ((desc (Var (Local id/1)))
+                            (ty ((instance 0) (entry 9))))
+                           ((desc (Lit (String s)))
+                            (ty ((instance 0) (entry 2))))))
+                         (ty ((instance 0) (entry 2))))
+                        ((desc (Var (Local z/3))) (ty ((instance 0) (entry 4)))))))
                      (ty ((instance 0) (entry 5)))))))
                  (ty ((instance 0) (entry 5)))))))
-             (ty ((instance 0) (entry 6)))))))
+             (ty ((instance 0) (entry 5)))))))
          (ty ((instance 0) (entry 6)))))
        (instances
         (((entries
@@ -531,14 +507,10 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
        ((stage Const) (provenance Static) (locality Global) (access Writable)))
       (box ((scalar_bytes 8) (ptr_words 0)))))
     ((desc
-      (In_viewpoint (viewpoint "") (sealed_ty ())
-       (expr
-        ((desc
-          (Tuple
-           (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
-            ((desc (Var (Persistent_local s/1))) (ty ((instance 0) (entry 1))))
-            ((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0)))))))
-         (ty ((instance 0) (entry 2)))))))
+      (Tuple
+       (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
+        ((desc (Var (Persistent_local s/1))) (ty ((instance 0) (entry 1))))
+        ((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0)))))))
      (ty ((instance 0) (entry 2))))
     |}]
 ;;
