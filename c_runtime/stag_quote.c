@@ -261,9 +261,27 @@ typedef struct {
     void *ref_ptr;
     stag_str_t name;
     uint32_t intrinsic; /* Of INEXPRESSIBLE_INTRINSIC: in stag_intrinsic_names. */
+    stag_capture_t *capture; /* Of CAPTURE: it is the variable. */
   } u;
-  stag_capture_t *capture; /* Only of CAPTURE, never NULL there. */
 } stag_var_ref_t;
+
+/* The ident of a local the var ref is (of a capture, the capture's), or NULL. */
+static const stag_ident_t *var_ref_local(const stag_var_ref_t *vr) {
+  switch (vr->tag) {
+    case STAG_VAR_BOUND_LOCAL:
+    case STAG_VAR_PERSISTENT_LOCAL:
+      return &vr->u.ident;
+    case STAG_VAR_CAPTURE:
+      return &vr->u.capture->ident;
+    case STAG_VAR_FREE:
+    case STAG_VAR_TOPLEVEL:
+    case STAG_VAR_PRIM:
+    case STAG_VAR_RESOLVED:
+    case STAG_VAR_INEXPRESSIBLE_INTRINSIC:
+      return NULL;
+  }
+  return NULL;
+}
 
 typedef struct {
   stag_ident_t ident;
@@ -469,12 +487,33 @@ struct stag_ast {
   } u;
 };
 
+/* The source location of code (a [Loc.t]): shared, immutable. */
+typedef struct {
+  uint32_t refcount;
+  stag_str_t file;
+  uint32_t start_line, start_col, start_offset;
+  uint32_t stop_line, stop_col, stop_offset;
+} code_loc_t;
+
+static code_loc_t *code_loc_ref(code_loc_t *loc) {
+  loc->refcount++;
+  return loc;
+}
+
+static void code_loc_unref(code_loc_t *loc) {
+  if (--loc->refcount == 0U) {
+    free(loc->file.data);
+    free(loc);
+  }
+}
+
 /* A code value: its AST, typed as the viewpoint it was built in sees it
- * (STAG_NO_VIEWPOINT: built in none). Its handle owns it. */
+ * (STAG_NO_VIEWPOINT: built in none), and its location. Its handle owns it. */
 typedef struct {
   stag_handle_target_t handle;
   stag_ast_t *ast;
   uint32_t vp_id;
+  code_loc_t *loc;
 } stag_code_t;
 
 static void lit_free(stag_lit_t *lit) {
@@ -613,13 +652,14 @@ static void capture_unref(stag_capture_t *cap) {
 }
 
 static void var_ref_free(stag_var_ref_t *vr) {
-  capture_unref(vr->capture);
-  vr->capture = NULL;
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL:
-    case STAG_VAR_CAPTURE:
       ident_free(&vr->u.ident);
+      break;
+    case STAG_VAR_CAPTURE:
+      capture_unref(vr->u.capture);
+      vr->u.capture = NULL;
       break;
     case STAG_VAR_FREE:
       str_free(&vr->u.name);
@@ -634,12 +674,13 @@ static void var_ref_free(stag_var_ref_t *vr) {
 
 static stag_var_ref_t var_ref_clone(const stag_var_ref_t *vr) {
   stag_var_ref_t out = *vr;
-  capture_ref(out.capture);
   switch (vr->tag) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL:
-    case STAG_VAR_CAPTURE:
       out.u.ident = ident_clone(&vr->u.ident);
+      break;
+    case STAG_VAR_CAPTURE:
+      capture_ref(out.u.capture);
       break;
     case STAG_VAR_FREE:
       out.u.name = str_clone(vr->u.name);
@@ -956,6 +997,7 @@ static void stag_quote_handle_finalizer(void *block, void *userdata) {
     case STAG_HANDLE_CODE: {
       stag_code_t *code = (stag_code_t *)target;
       stag_ast_unref(code->ast);
+      code_loc_unref(code->loc);
       free(code);
       return;
     }
@@ -983,13 +1025,15 @@ void stag_quote_install_handle_finalizer(void) {
       stag_rt_require_default("stag_quote_install_handle_finalizer"));
 }
 
-/* Takes a reference to [ast]. */
-static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast, uint32_t vp_id) {
+/* Takes a reference to [ast] and [loc]. */
+static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast, uint32_t vp_id,
+                               code_loc_t *loc) {
   install_handle_finalizer(rt);
   stag_code_t *code = (stag_code_t *)xmalloc(sizeof(stag_code_t));
   code->handle.kind = STAG_HANDLE_CODE;
   code->ast = ast;
   code->vp_id = vp_id;
+  code->loc = loc;
   void *block = stag_rt_gc_alloc(rt, stag_header_handle(0U));
   uint64_t id = (uint64_t)(uintptr_t)&code->handle;
   memcpy(block, &id, sizeof(id));
@@ -1522,6 +1566,19 @@ static stag_str_t bin_str(bin_reader_t *r, const char *where) {
   return s;
 }
 
+static code_loc_t *bin_code_loc(bin_reader_t *r, const char *where) {
+  code_loc_t *loc = (code_loc_t *)xmalloc(sizeof(code_loc_t));
+  loc->refcount = 1U;
+  loc->file = bin_str(r, where);
+  loc->start_line = bin_u32(r, where);
+  loc->start_col = bin_u32(r, where);
+  loc->start_offset = bin_u32(r, where);
+  loc->stop_line = bin_u32(r, where);
+  loc->stop_col = bin_u32(r, where);
+  loc->stop_offset = bin_u32(r, where);
+  return loc;
+}
+
 static stag_ident_t bin_ident(bin_reader_t *r, const char *where) {
   stag_ident_t id;
   id.stamp = bin_u64(r, where);
@@ -1626,8 +1683,7 @@ static stag_var_ref_t bin_var_ref(bin_reader_t *r, const char *where) {
                       r->num_captures);
       }
       vr.tag = STAG_VAR_CAPTURE;
-      vr.capture = capture_ref(r->captures[index]);
-      vr.u.ident = ident_clone(&vr.capture->ident);
+      vr.u.capture = capture_ref(r->captures[index]);
       break;
     }
     case STAG_VAR_PRIM:
@@ -2062,11 +2118,11 @@ static stag_var_ref_t inst_var_ref(inst_ctx_t *ctx,
       out.u.ident = inst_rename_local(ctx, false, &vr->u.ident);
       return out;
     case STAG_VAR_PERSISTENT_LOCAL:
-    case STAG_VAR_CAPTURE:
       out.tag = vr->tag;
       out.u.ident = inst_rename_local(ctx, true, &vr->u.ident);
-      out.capture = capture_ref(vr->capture);
       return out;
+    case STAG_VAR_CAPTURE:
+      return var_ref_clone(vr);
     case STAG_VAR_TOPLEVEL:
     case STAG_VAR_PRIM:
     case STAG_VAR_RESOLVED:
@@ -2896,12 +2952,13 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
   return node;
 }
 
-/* The header of code (see stag_code_wire.h) and its capture table; returns the
- * viewpoint it was built in. With [capture_srcs], each capture is boxed from
+/* The header of code (see stag_code_wire.h) and its capture table, then the
+ * viewpoint it was built in and its location. With [capture_srcs], each capture is boxed from
  * its source, [scalar][pointer] words; without, the table must be empty. */
-static uint32_t parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
+static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
                               void *const *capture_srcs,
-                              uint64_t num_captures, const char *where) {
+                              uint64_t num_captures, const char *where,
+                              uint32_t *vp_id, code_loc_t **loc) {
   bin_reader_t *r = &ctx->r;
   ctx->r.static_ptrs = (void *const *)static_ptrs;
   ctx->r.num_static_ptrs =
@@ -2983,7 +3040,8 @@ static uint32_t parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
     *cap->slot = box;
     r->captures[i] = cap;
   }
-  return bin_u32(r, where);
+  *vp_id = bin_u32(r, where);
+  *loc = bin_code_loc(r, where);
 }
 
 static void parse_ctx_free_captures(parse_ctx_t *ctx) {
@@ -3019,8 +3077,10 @@ static void *quote_build_impl(stag_rt_t *rt,
   ctx.splices = splices;
   ctx.num_splices = num_splices;
   ctx.level = level;
-  uint32_t vp_id = parse_code_prefix(&ctx, static_ptrs, capture_srcs,
-                                     num_captures, "stag_rt_quote_build");
+  uint32_t vp_id;
+  code_loc_t *loc;
+  parse_code_prefix(&ctx, static_ptrs, capture_srcs, num_captures,
+                    "stag_rt_quote_build", &vp_id, &loc);
   ident_rename_map_init(&ctx.persist_renames);
 
   stag_ast_t *ast = parse_expr(&ctx, 1);
@@ -3030,7 +3090,7 @@ static void *quote_build_impl(stag_rt_t *rt,
   }
   ident_rename_map_free(&ctx.persist_renames);
   parse_ctx_free_captures(&ctx);
-  return alloc_code_handle(rt, ast, vp_id);
+  return alloc_code_handle(rt, ast, vp_id, loc);
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -3092,8 +3152,10 @@ static void *quote_deserialize_impl(stag_rt_t *rt,
   ctx.r.len = (size_t)tmpl_len;
   ctx.r.pos = 0;
   ctx.is_build = false;
-  uint32_t vp_id = parse_code_prefix(&ctx, static_ptrs, NULL, 0U,
-                                     "stag_rt_quote_deserialize");
+  uint32_t vp_id;
+  code_loc_t *loc;
+  parse_code_prefix(&ctx, static_ptrs, NULL, 0U, "stag_rt_quote_deserialize",
+                    &vp_id, &loc);
 
   stag_ast_t *ast = parse_expr(&ctx, 0);
   if (ctx.r.pos != ctx.r.len) {
@@ -3101,7 +3163,7 @@ static void *quote_deserialize_impl(stag_rt_t *rt,
                   ctx.r.pos, ctx.r.len);
   }
   parse_ctx_free_captures(&ctx);
-  return alloc_code_handle(rt, ast, vp_id);
+  return alloc_code_handle(rt, ast, vp_id, loc);
 }
 
 #ifndef STAG_QUOTE_STANDALONE
@@ -3150,6 +3212,7 @@ struct lift_node {
     struct {
       stag_ast_t *ast;
       uint32_t vp_id;
+      code_loc_t *loc;
     } sealed; /* a code value */
     lift_node_t *child;
     struct {
@@ -3204,17 +3267,20 @@ static void lift_node_free(lift_node_t *n) {
       break;
     case LIFT_NODE_SEALED_EXPR:
       stag_ast_unref(n->u.sealed.ast);
+      code_loc_unref(n->u.sealed.loc);
       break;
   }
   free(n);
 }
 
-/* Code [ast], built in viewpoint [vp_id]. */
-static lift_node_t *lift_sealed_expr(stag_ast_t *ast, uint32_t vp_id) {
+/* Code [ast], built in viewpoint [vp_id], at [loc]. */
+static lift_node_t *lift_sealed_expr(stag_ast_t *ast, uint32_t vp_id,
+                                     code_loc_t *loc) {
   lift_node_t *n = lift_alloc(LIFT_NODE_SEALED_EXPR);
   ast->refcount++;
   n->u.sealed.ast = ast;
   n->u.sealed.vp_id = vp_id;
+  n->u.sealed.loc = code_loc_ref(loc);
   return n;
 }
 
@@ -3904,6 +3970,7 @@ typedef struct {
   void *annot_none_ptr;
   stag_rt_t *rt;
   uint32_t vp_id; /* that of the node erased */
+  code_loc_t *loc; /* that of the code erased */
   const void *seal_table;
   int64_t caller_vp_id;
   erase_err_kind_t err_kind;
@@ -4001,13 +4068,13 @@ static void collect_own_refs_for_taken_and_uses(const stag_ast_t *e,
     vr = &e->u.assign.target;
   }
   if (vr != NULL) {
-    if (vr->tag == STAG_VAR_BOUND_LOCAL || vr->tag == STAG_VAR_PERSISTENT_LOCAL ||
-        vr->tag == STAG_VAR_CAPTURE) {
+    const stag_ident_t *local = var_ref_local(vr);
+    if (local != NULL) {
       if (taken != NULL) {
-        str_set_add(taken, vr->u.ident.name);
+        str_set_add(taken, local->name);
       }
       if (uses != NULL) {
-        ident_set_add(&uses->idents, &vr->u.ident);
+        ident_set_add(&uses->idents, local);
       }
     } else if (vr->tag == STAG_VAR_FREE) {
       if (taken != NULL) {
@@ -4448,7 +4515,7 @@ static lift_node_t *erase_var_path(erase_ctx_t *ctx, const stag_var_ref_t *vr) {
     case STAG_VAR_BOUND_LOCAL:
     case STAG_VAR_PERSISTENT_LOCAL:
     case STAG_VAR_CAPTURE: {
-      const stag_str_t *name = erase_local_name(ctx, &vr->u.ident);
+      const stag_str_t *name = erase_local_name(ctx, var_ref_local(vr));
       if (name == NULL) {
         return NULL;
       }
@@ -4647,7 +4714,7 @@ static lift_node_t *erase_in_viewpoint(erase_ctx_t *ctx, uint32_t vp_id,
     return erased;
   }
   lift_node_free(erased);
-  return lift_var1(STAG_LIFT_EXPR_SEALED, lift_sealed_expr(sealed, sealed_vp_id));
+  return lift_var1(STAG_LIFT_EXPR_SEALED, lift_sealed_expr(sealed, sealed_vp_id, ctx->loc));
 }
 
 static lift_node_t *erase_expr_list(erase_ctx_t *ctx,
@@ -5575,7 +5642,8 @@ static void stag_lift_write(stag_rt_t *rt,
       }
       stag_ast_t *ast = node->u.sealed.ast;
       ast->refcount++;
-      dst_p[0] = alloc_code_handle(rt, ast, node->u.sealed.vp_id);
+      dst_p[0] = alloc_code_handle(rt, ast, node->u.sealed.vp_id,
+                                   code_loc_ref(node->u.sealed.loc));
       break;
     }
 
@@ -5737,6 +5805,7 @@ static void code_erase_impl(stag_rt_t *rt,
   str_idents_map_init(&ctx.named);
   ctx.rt = rt;
   ctx.vp_id = code->vp_id;
+  ctx.loc = code->loc;
   ctx.seal_table = seal_table;
   ctx.caller_vp_id = caller_vp_id;
   if (layout_static_ptrs != NULL) {
@@ -5955,6 +6024,16 @@ static void ser_str(ser_ctx_t *ctx, stag_str_t s) {
   }
 }
 
+static void ser_code_loc(ser_ctx_t *ctx, const code_loc_t *loc) {
+  ser_str(ctx, loc->file);
+  ser_u32(ctx, loc->start_line);
+  ser_u32(ctx, loc->start_col);
+  ser_u32(ctx, loc->start_offset);
+  ser_u32(ctx, loc->stop_line);
+  ser_u32(ctx, loc->stop_col);
+  ser_u32(ctx, loc->stop_offset);
+}
+
 static uint64_t ser_u64_hash(uint64_t v) {
   uint64_t z = v + UINT64_C(0x9E3779B97F4A7C15);
   z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
@@ -6114,7 +6193,7 @@ static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
       ser_ident(ctx, &vr->u.ident);
       break;
     case STAG_VAR_CAPTURE:
-      ser_capture(ctx, vr->capture);
+      ser_capture(ctx, vr->u.capture);
       break;
     case STAG_VAR_TOPLEVEL:
     case STAG_VAR_PRIM:
@@ -6486,6 +6565,7 @@ static void *code_erase_run_impl(stag_rt_t *rt,
     ser_u32(&out, cap->ptr_words);
   }
   ser_u32(&out, code->vp_id);
+  ser_code_loc(&out, code->loc);
   ser_reserve(&out, body.len);
   memcpy(out.buf + out.len, body.buf, body.len);
   out.len += body.len;

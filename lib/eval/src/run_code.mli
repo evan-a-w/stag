@@ -179,9 +179,11 @@ module Decoded : sig
   end
 
   module Code : sig
-    (** [expr] is typed as [viewpoint], where the code was built, sees it. *)
+    (** [expr] is typed as [viewpoint], where the code was built, sees it; [loc]
+        is where it was built. *)
     type t =
       { viewpoint : Module_path.t option
+      ; loc : Loc.t
       ; expr : Expr.t
       ; instances : Type_table.t array
       ; captures : Capture.t list

@@ -266,8 +266,8 @@ Embedded values with unresolved weak type variables are rejected at run time:
   >   print_endline ""
   > EOF
   $ stag compile -runtime-codegen weak_capture.stag -o weak_capture
-  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: _none_: The code embeds x, of type option\['_a\]"
-  Stag.Code.run: _none_: The code embeds x, of type option['_a]
+  $ (./weak_capture) 2>&1 | grep -o "Stag.Code.run: weak_capture.stag:1:29-52: The code embeds x, of type option\['_a\]"
+  Stag.Code.run: weak_capture.stag:1:29-52: The code embeds x, of type option['_a]
 
 Records, variants, offsets, and nested quotes with implicit providers
 decode and run cleanly under -runtime-codegen:
@@ -821,7 +821,8 @@ side by side and nested, when spliced together, erased and run:
 
 Code embedding a value at a type not known when the code was built is
 rejected when it runs, as on the interpreters: the capture's type in the
-code's capture table still has the variable:
+code's capture table still has the variable, and the error is at the code's
+location, as on the interpreter:
 
   $ cat > unknown_type.stag <<'EOF'
   > let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
@@ -829,12 +830,14 @@ code's capture table still has the variable:
   >   print_int (Stag.Code.run (wrap None));
   >   print_endline ""
   > EOF
+  $ stag run unknown_type.stag 2>&1 | grep Error
+  Error: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
   $ stag compile -runtime-codegen unknown_type.stag -o unknown_type
   $ (./unknown_type) 2>&1 | grep "fatal error"
-  stag runtime fatal error: Stag.Code.run: _none_: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+  stag runtime fatal error: Stag.Code.run: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
   $ stag compile -runtime-codegen -runtime stag unknown_type.stag -o unknown_type_stag_rt
   $ (./unknown_type_stag_rt) 2>&1 | grep "fatal error"
-  stag runtime fatal error: Stag.Code.run: _none_: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+  stag runtime fatal error: Stag.Code.run: unknown_type.stag:1:29-52: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
 
 Annotated, it runs:
 

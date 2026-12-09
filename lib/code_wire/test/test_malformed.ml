@@ -106,6 +106,8 @@ let code
     u32 b (List.length captures);
     List.iter captures ~f:(fun c -> c b);
     u32 b viewpoint;
+    string b "t.stag";
+    List.iter [ 1; 0; 0; 1; 1; 1 ] ~f:(u32 b);
     expr b)
 ;;
 
@@ -194,30 +196,30 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 5) (expected 4))))
+      (Error ("Code_wire.Reader: unsupported version" (version 6) (expected 5))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 5 (flags 0), expected 4"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 6 (flags 0), expected 5"))
     truncated
-    ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 43))))
+    ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: unexpected EOF at offset 43 (need 8, len 50)"))
+      "stag runtime fatal error: stag_rt_quote_build: unexpected EOF at offset 77 (need 8, len 84)"))
     trailing byte
-    ((ocaml (Error (Code_wire.Reader "trailing bytes" (pos 51))))
+    ((ocaml (Error (Code_wire.Reader "trailing bytes" (pos 85))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: trailing bytes (51 of 52)"))
+      "stag runtime fatal error: stag_rt_quote_build: trailing bytes (85 of 86)"))
     unknown expr tag
-    ((ocaml (Error (Code_wire.Reader "invalid expression tag" (pos 34))))
+    ((ocaml (Error (Code_wire.Reader "invalid expression tag" (pos 68))))
      (c "stag runtime fatal error: stag_rt_quote_build: invalid expr tag 255"))
     type of no instance
-    ((ocaml (Error (Code_wire.Reader "a type of no instance" (pos 42))))
+    ((ocaml (Error (Code_wire.Reader "a type of no instance" (pos 76))))
      (c
       "stag runtime fatal error: stag_rt_quote_build: a type of instance 1 of 1"))
     type of no entry
     ((ocaml
-      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 42))))
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 76))))
      (c "stag runtime fatal error: stag_rt_quote_build: type 1 of 1"))
     intrinsic of no index
-    ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 47))))
+    ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 81))))
      (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 53 of 53"))
     viewpoint of no static
     ((ocaml (Error (Code_wire.Reader "unknown viewpoint" (pos 33))))
@@ -233,7 +235,7 @@ let%expect_test "malformed code is rejected by both" =
   [%expect
     {|
     capture of no index
-    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 76))))
+    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 110))))
      (c "stag runtime fatal error: stag_rt_quote_build: capture 1 of 1"))
     |}]
 ;;
@@ -276,6 +278,6 @@ let%expect_test "malformed type tables are rejected when read" =
     ("a cycle through a tuple (valid)" (ocaml (Ok ())))
     ("a node typed by a row"
      (ocaml
-      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 38)))))
+      (Error (Code_wire.Reader "a type of an entry that is no type" (pos 72)))))
     |}]
 ;;

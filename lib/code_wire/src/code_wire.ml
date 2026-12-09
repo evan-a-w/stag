@@ -63,6 +63,17 @@ module Out = struct
 
   let bool t b = u8 t (if b then 1 else 0)
   let count t l = u32 t (List.length l)
+
+  let loc t (loc : Loc.t) =
+    string t (Loc.file_name loc);
+    let pos (pos : Loc.Pos.t) =
+      u32 t pos.#line;
+      u32 t pos.#col;
+      u32 t pos.#offset
+    in
+    pos loc.start;
+    pos loc.stop
+  ;;
 end
 
 module In = struct
@@ -131,6 +142,19 @@ module In = struct
     | 0 -> false
     | 1 -> true
     | _ -> fail t "invalid boolean"
+  ;;
+
+  let loc t =
+    let file = string t in
+    let pos () : Loc.Pos.t =
+      let line = u32 t in
+      let col = u32 t in
+      let offset = u32 t in
+      #{ line; col; offset }
+    in
+    let start = pos () in
+    let stop = pos () in
+    Loc.create ~file ~start ~stop
   ;;
 
   let tag (type a) t (module E : Tags.Enum with type t = a) what : a =
@@ -932,6 +956,7 @@ module Writer = struct
          viewpoint
          ~default:Tags.no_viewpoint
          ~f:statics.viewpoint);
+    Out.loc w root.loc;
     let%map () = expr ~depth:root_depth root in
     let out = Buffer.create (Buffer.length w + 256) in
     Header.write out;
@@ -1301,10 +1326,12 @@ module Reader = struct
           | Some viewpoint -> Some viewpoint
           | None -> fail "unknown viewpoint")
       in
+      let loc = In.loc r in
       let expr = expr () in
       if r.pos <> String.length bytes then fail "trailing bytes";
       { Decoded.Code.expr
       ; viewpoint
+      ; loc
       ; instances = !instances
       ; captures = Array.to_list !captures
       })

@@ -316,7 +316,7 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 4
+let version = 5
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0

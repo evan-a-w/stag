@@ -14,3 +14,4 @@ module Type_table = Stag_types.Type_table
 module Fresh = Stag_types.Fresh
 module Mode = Stag_mode
 module Intrinsic = Stag_ir.Intrinsic
+module Mode_instance = Stag_eval.Mode_instance

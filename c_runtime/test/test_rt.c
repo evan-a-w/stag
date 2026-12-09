@@ -1468,7 +1468,8 @@ static void qbuf_ident(qbuf_t *b, uint64_t stamp, const char *name, int32_t leve
 static void qbuf_annot(qbuf_t *b, uint32_t ptr_idx) { qbuf_u32(b, ptr_idx); }
 
 /* The code wire format's header (stag_code_wire.h) and capture table count:
- * the captures and the code's viewpoint ([qbuf_code_viewpoint]) follow. */
+ * the captures and the code's viewpoint and location ([qbuf_code_origin])
+ * follow. */
 /* A node's tag and its type: entry 0 of instance 0. */
 static void qbuf_node(qbuf_t *b, uint8_t tag) {
   qbuf_u8(b, tag);
@@ -1488,21 +1489,31 @@ static void qbuf_code_header(qbuf_t *b, uint32_t num_captures) {
   qbuf_u32(b, num_captures);
 }
 
-static void qbuf_code_viewpoint(qbuf_t *b, uint32_t vp_id) {
+/* The test code's location: file "t.stag", 1:0-1:1. */
+#define TEST_LOC_BYTES (4U + 6U + 6U * 4U)
+
+static void qbuf_code_origin(qbuf_t *b, uint32_t vp_id) {
   qbuf_u32(b, vp_id);
+  qbuf_str(b, "t.stag");
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 0U);
+  qbuf_u32(b, 0U);
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 1U);
+  qbuf_u32(b, 1U);
 }
 
 /* Code built in no viewpoint, without captures. */
 static void qbuf_code_init(qbuf_t *b) {
   qbuf_init(b);
   qbuf_code_header(b, 0U);
-  qbuf_code_viewpoint(b, STAG_NO_VIEWPOINT);
+  qbuf_code_origin(b, STAG_NO_VIEWPOINT);
 }
 
 /* The offset of the body of code [stag_rt_code_erase_run] wrote without
    captures. */
 #define RUN_BODY_OF(instances) \
-  (STAG_CODE_WIRE_MAGIC_LEN + 16U + 8U * (instances))
+  (STAG_CODE_WIRE_MAGIC_LEN + 16U + TEST_LOC_BYTES + 8U * (instances))
 #define RUN_BODY RUN_BODY_OF(1U)
 
 /* The size of a node's tag and type. */
@@ -2701,7 +2712,7 @@ static void test_quote_viewpoint_erase(void) {
     qbuf_t tmpl;
     qbuf_init(&tmpl);
     qbuf_code_header(&tmpl, 0U);
-    qbuf_code_viewpoint(&tmpl, 11U);
+    qbuf_code_origin(&tmpl, 11U);
     qbuf_node(&tmpl, STAG_EXPR_LIT);
     qbuf_u8(&tmpl, STAG_LIT_INT);
     qbuf_i64(&tmpl, 7);
@@ -2722,7 +2733,7 @@ static void test_quote_viewpoint_erase(void) {
     qbuf_t outer;
     qbuf_init(&outer);
     qbuf_code_header(&outer, 0U);
-    qbuf_code_viewpoint(&outer, 12U);
+    qbuf_code_origin(&outer, 12U);
     qbuf_node(&outer, STAG_EXPR_APP);
     qbuf_node(&outer, STAG_EXPR_LIT);
     qbuf_u8(&outer, STAG_LIT_INT);
@@ -2755,7 +2766,8 @@ static void test_quote_viewpoint_erase(void) {
     roots[2] = stag_rt_code_erase_run(rt, roots[1], "vp.stag:4b", &ser);
     const uint8_t *ser_bytes = (const uint8_t *)stag_string_data(ser);
     uint32_t ser_vp = 0;
-    memcpy(&ser_vp, ser_bytes + RUN_BODY_OF(2U) - 4U, sizeof(ser_vp));
+    memcpy(&ser_vp, ser_bytes + RUN_BODY_OF(2U) - TEST_LOC_BYTES - 4U,
+           sizeof(ser_vp));
     CHECK(ser_vp == 12U);
     CHECK(ser_bytes[RUN_BODY_OF(2U)] == STAG_EXPR_APP);
     CHECK(ser_bytes[RUN_BODY_OF(2U) + NODE + NODE + 1U + 8U] ==
@@ -2881,7 +2893,7 @@ static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_u32(buf, 0U); /* binding mode */
   qbuf_u32(buf, 0U); /* scalar bytes */
   qbuf_u32(buf, 1U); /* pointer words */
-  qbuf_code_viewpoint(buf, STAG_NO_VIEWPOINT);
+  qbuf_code_origin(buf, STAG_NO_VIEWPOINT);
   qbuf_node(buf, STAG_EXPR_VAR);
   qbuf_u8(buf, STAG_VAR_CAPTURE);
   qbuf_u32(buf, 0U);

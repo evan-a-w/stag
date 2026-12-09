@@ -1635,7 +1635,10 @@ stay in `stag_quote.h`: they are not code values.
     code      := "STGC" u16 version u16 0
                  u32 n_instances, instance*
                  u32 n_captures, capture*
+                 u32 viewpoint id, loc
                  expr
+    loc       := string file, u32 line, u32 col, u32 offset (start),
+                 u32 line, u32 col, u32 offset (stop)
     instance  := u32 byte_length, type_table   (opaque to C)
     capture   := string name, i32 level, ty_ref, mode_const binding,
                  u32 scalar_bytes, u32 ptr_words
@@ -1682,28 +1685,39 @@ stay in `stag_quote.h`: they are not code values.
 - *Intrinsics* (`Inexpressible_intrinsic`) are their index in
   `Intrinsic.all`, which the generated header also lists by name for the C
   runtime's errors: never a printed form read back.
-- *Viewpoint ids and sealed type ids* (`QUOTE`, `VIEWPOINT`) stay program
-  table indices. The C erase engine keys its seal table by them, so they
-  are references, like decl refs. A sealed type id of none is
-  `Code_wire_tags.no_sealed_ty` (in the header, `STAG_NO_SEALED_TY`), which
-  no sealed type is. A `VIEWPOINT` node's recorded type is its
-  body's, as seen inside the viewpoint: seen from outside, its type is its
-  sealed type, or the type it is spliced or run at, which the code doesn't
-  know when it is built (code sealed by a signature is built inside the
-  module). So the run check doesn't unify a viewpoint node with its recorded
-  type: its body's recorded type is checked inside the viewpoint, and the
-  node's own type comes from its sealed type or where it is used
-  (`Source.Expr.recorded`). A splice of a code value whose root is a
-  viewpoint node attaches the splice's sealed type to it (`attach_splice_ty`).
+- *Viewpoint ids and sealed type ids* (`QUOTE`, `VIEWPOINT`, the header)
+  stay program table indices. The C erase engine keys its seal table by
+  them, so they are references, like decl refs. A sealed type id of none is
+  `Code_wire_tags.no_sealed_ty` (`STAG_NO_SEALED_TY`), which no sealed type
+  is; a code built in no viewpoint has `Code_wire_tags.no_viewpoint`
+  (`STAG_NO_VIEWPOINT`).
+- *Every node's type is as the place it is in sees it.* A code value's
+  types are those of the viewpoint it was built in (code sealed by a
+  signature is built inside the module, and sees its abstract types'
+  definitions), which the header records, not a node: the code is
+  `Run_code.Decoded.Code.viewpoint`, checked in it, and the C runtime keeps
+  it beside the AST (`stag_code_t`). Only a splice puts code into another
+  viewpoint: `stag_quote.c` (`in_code_viewpoint`) wraps the spliced code in
+  a `VIEWPOINT` node of the spliced code's viewpoint and sealed by the
+  splice's sealed type, typed with the hole's type, as the splice site sees
+  it. So the run check unifies every node, viewpoint nodes too, with its
+  recorded type, without exception; an earlier version wrapped the root in
+  a viewpoint node typed with its body's type (as seen inside), and a
+  splice wrapping it copied that type out, so sealed code spliced and run
+  natively was typed with the module's representation type.
+- *Location*: the header has the code's location, `Run_code.Expr.loc` of
+  decoded code, so the run check's errors about the code as a whole (as
+  S6's) are located as on the interpreters, which check the typed tree.
+  Spliced code has the location of the code spliced into; nodes have none.
 - *Versioning and validation*: both readers check the header's magic and
   version (a mismatch is fatal in C and an error in OCaml). Every count,
   index (reference, instance, type entry, capture, variable) and length is
   bounds-checked. Tags outside their enum are rejected, and the reader must
   consume exactly the bytes given. A type table is checked whole as it is
   read (`Type_table.of_entries`: references in range and of the kind they
-  need, cycles only through records and variants), and a node's type
-  must be a type entry of an instance, so materialising a node's type in
-  the run check can't fail: malformed code is rejected before checking it.
+  need; any cycle is valid), and a node's type must be a type entry of an
+  instance, so materialising a node's type in the run check can't fail:
+  malformed code is rejected before checking it.
   The malformed-input tests (`lib/code_wire/test`) run each corruption
   through both readers. The format is never stored: it only
   crosses between a program and the runtime it was built with. So there is
@@ -1719,11 +1733,19 @@ stay in `stag_quote.h`: they are not code values.
 - mode sides: `Fixed const`, `Var n`, `Var_at (n, locality)`;
 - mode arguments: `Fixed (stage, provenance)`, `Var n`.
 
-Entries refer to earlier ones by index, and to variables by a number
-within the instance (one numbering per kind). Links are followed, so an
-alias is written as its expansion. A cycle (through a variable linked to a
-structure containing it) is written as a variable entry linked to the
-structure's entry. Mode constants are written per axis, by index.
+Entries refer to others by index, and to variables by a number within the
+instance (one numbering per kind). Links are followed, so an alias is
+written as its expansion. Any entry may be reached from its own children:
+a cyclic type, equi-recursive through a variable linked to a structure
+containing it (`list['a] as 'a`, or a tuple through a record), is a cycle
+of entries. The writer (`Type_table.Builder`) takes the index of a record
+or variant (by identity) before writing its children, and that of the
+structure a linked variable leads to (by the variable's identity) only if
+a cycle reaches the variable while the structure is written; other
+entries are hash-consed. The reader (`Type_table.Materialiser`) makes each
+entry once; an entry reached again while it is being made is a
+placeholder variable, linked to the entry once made, as the cycle was
+written. Mode constants are written per axis, by index.
 
 - *One instance per evaluation of a template, and per splice*: the
   variables of a template's types are fresh each time it is built, and

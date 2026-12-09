@@ -138,14 +138,14 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
 |};
   [%expect
     {|
-    ((bytes 63) (same_through_c true)
+    ((bytes 100) (same_through_c true)
      (read
-      ((viewpoint (""))
+      ((viewpoint ("")) (loc test.stag:2:12-13)
        (expr ((desc (Lit (Int 1))) (ty ((instance 0) (entry 0)))))
        (instances (((entries ((Con int ())))))) (captures ()))))
-    ((bytes 473) (same_through_c true)
+    ((bytes 510) (same_through_c true)
      (read
-      ((viewpoint (""))
+      ((viewpoint ("")) (loc test.stag:3:12-75)
        (expr
         ((desc
           (Fun (args (x/0))
@@ -197,9 +197,9 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
                ((stage Nonportable) (provenance Gc) (locality Regional)
                 (access Writable))))))))))
        (captures ()))))
-    ((bytes 341) (same_through_c true)
+    ((bytes 378) (same_through_c true)
      (read
-      ((viewpoint (""))
+      ((viewpoint ("")) (loc test.stag:4:12-63)
        (expr
         ((desc
           (Fun (args (l/0)) (annots ())
@@ -234,9 +234,9 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Tuple (0 1)) (Con prelude.box ((Ty 3))))))))
        (captures ()))))
-    ((bytes 284) (same_through_c true)
+    ((bytes 321) (same_through_c true)
      (read
-      ((viewpoint (""))
+      ((viewpoint ("")) (loc test.stag:6:12-52)
        (expr
         ((desc
           (Fun (args (r/0))
@@ -266,9 +266,9 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
              (curry (Var 0)))
             (Con string ()))))))
        (captures ()))))
-    ((bytes 546) (same_through_c true)
+    ((bytes 583) (same_through_c true)
      (read
-      ((viewpoint (""))
+      ((viewpoint ("")) (loc test.stag:7:12-86)
        (expr
         ((desc
           (Fun (args (x/0))
@@ -512,5 +512,68 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
         ((desc (Var (Persistent_local s/1))) (ty ((instance 0) (entry 1))))
         ((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0)))))))
      (ty ((instance 0) (entry 2))))
+    |}]
+;;
+
+(* A capture's type is the type the embedded value was made at: its modes are
+   those the instance making the code fixed ([Mode_instance.fixed]), written as
+   constants. Without them, its arrow's modes would be variables. *)
+let%expect_test "a capture's type has the modes its instance fixed" =
+  List.iter
+    (quotes {|
+let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
+|})
+    ~f:(fun ((body, _) as quote) ->
+      List.iter
+        [ "fixed", true; "unfixed", false ]
+        ~f:(fun (what, fixed) ->
+          let captures =
+            List.map (captures body) ~f:(fun capture ->
+              let ty, _ = capture.ty in
+              { capture with
+                ty =
+                  ( ty
+                  , if fixed
+                    then
+                      Mode_instance.fixed
+                        Mode_instance.empty
+                        ty
+                        ~polymorphic:false
+                    else Int.Map.empty )
+              })
+          in
+          match write_and_read ~captures quote with
+          | Error error -> print_s [%message "error" (error : Error.t)]
+          | Ok (_, _, read) ->
+            print_s
+              [%message
+                what
+                  ~captures:(read.captures : Run_code.Decoded.Capture.t list)
+                  ~instances:(read.instances : Type_table.t array)]));
+  [%expect
+    {|
+    (fixed
+     (captures
+      (((ident c/0) (ty ((instance 0) (entry 2)))
+        (binding
+         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+        (box ((scalar_bytes 8) (ptr_words 0))))))
+     (instances
+      (((entries
+         ((Con int ()) Row_empty
+          (Code (inner 0) (context 1)
+           (mode
+            (Fixed
+             ((stage Nonportable) (provenance Gc) (locality Global)
+              (access Writable)))))))))))
+    (unfixed
+     (captures
+      (((ident c/0) (ty ((instance 0) (entry 2)))
+        (binding
+         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+        (box ((scalar_bytes 8) (ptr_words 0))))))
+     (instances
+      (((entries
+         ((Con int ()) Row_empty (Code (inner 0) (context 1) (mode (Var 0)))))))))
     |}]
 ;;

@@ -171,6 +171,7 @@ module Decoded = struct
   module Code = struct
     type t =
       { viewpoint : Module_path.t option
+      ; loc : Loc.t
       ; expr : Expr.t
       ; instances : Type_table.t array
       ; captures : Capture.t list
@@ -189,7 +190,7 @@ module Expr = struct
 
   let loc = function
     | Typed { expr; captures = _ } -> expr.loc
-    | Decoded _ -> Loc.none
+    | Decoded code -> code.loc
   ;;
 end
 
