@@ -74,7 +74,7 @@ void stag_jit_run(const char *program, const char *lib, int64_t site,
   if (owner->block == NULL) {
     stag_quote_install_handle_finalizer();
     void *block = stag_gc_alloc(stag_header_handle(0U));
-    uint64_t id = (uint64_t)(uintptr_t)owner | STAG_JIT_OWNER_TAG;
+    uint64_t id = (uint64_t)(uintptr_t)&owner->handle;
     memcpy(block, &id, sizeof(id));
     owner->block = block;
   }

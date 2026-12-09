@@ -66,6 +66,7 @@ value stag_jit_owner_create(value cell) {
   if (owner == NULL) {
     caml_raise_out_of_memory();
   }
+  owner->handle.kind = STAG_HANDLE_JIT_OWNER;
   owner->block = NULL;
   owner->cell = (void **)ptr_val(cell);
   CAMLreturn(copy_ptr(owner));

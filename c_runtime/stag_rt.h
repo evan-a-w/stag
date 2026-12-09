@@ -463,19 +463,28 @@ void *stag_code_erase_run(void *code_handle,
                           const char *loc,
                           void **dst_ast_bytes_p);
 
+/* What the ID of a handle block made by the quote runtime addresses: every
+   such record starts with this, and the handle finaliser dispatches on it. */
+typedef enum {
+  STAG_HANDLE_CODE = 1, /* a code value's AST (stag_quote.c) */
+  STAG_HANDLE_JIT_OWNER = 2 /* a stag_jit_owner_t */
+} stag_handle_kind_t;
+
+typedef struct {
+  stag_handle_kind_t kind;
+} stag_handle_target_t;
+
 /* The owner of the run object of a JIT compilation (lib/jit/src/session.ml):
-   a handle block whose ID is the address of this record with its low bit set
-   (STAG_JIT_OWNER_TAG; code handles' IDs are AST addresses, untagged). The
-   handle finaliser clears [block] when the collector sweeps the handle, after
-   which the JIT may unload the object. [cell] is the object's untraced
+   a handle block whose ID is the address of this record. The handle
+   finaliser clears [block] when the collector sweeps the handle, after which
+   the JIT may unload the object. [cell] is the object's untraced
    global the run's code loads its owner from: its closures and partial
    applications carry it in a pointer word, its frames in a shadow slot. */
 typedef struct stag_jit_owner {
+  stag_handle_target_t handle;
   void *block;
   void **cell;
 } stag_jit_owner_t;
-
-#define STAG_JIT_OWNER_TAG UINT64_C(1)
 
 /* Installs the handle finaliser of quotes and JIT owners on the default
    runtime, unless one is set already. */

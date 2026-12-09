@@ -1294,11 +1294,12 @@ with it.
      object names anything not in the program (freed, say): an error
      otherwise, never a dangling reference.
      The owner of a run object is a handle block (`stag_jit_owner_t`, in
-     stag_rt.h) whose ID is the address of a malloc'd record, tagged by its
-     low bit (code handles' IDs are AST addresses, untagged); the handle
-     finaliser of both runtimes (`stag_quote.c`) clears the record's
-     `block` when the collector sweeps it. The run object has a raw,
-     untraced global `owner cell` with the current handle. What holds it:
+     stag_rt.h) whose ID is the address of a malloc'd record; it and code
+     values' ASTs both start with a `stag_handle_target_t`, whose kind the
+     handle finaliser of both runtimes (`stag_quote.c`) dispatches on: for
+     an owner it clears the record's `block` when the collector sweeps it.
+     The run object has a raw, untraced global `owner cell` with the current
+     handle. What holds it:
      - a closure or partial application of one of the run's functions
        (`Fn_info.owner_cell`): a pointer word after its payload, loaded from
        the cell when the block is made, including self closures and the

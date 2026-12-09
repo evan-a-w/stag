@@ -303,8 +303,9 @@ struct stag_pat {
 };
 
 struct stag_ast {
-  uint64_t refcount;
+  stag_handle_target_t handle;
   stag_expr_tag_t tag;
+  uint64_t refcount;
   union {
     stag_lit_t lit;
     stag_var_ref_t var;
@@ -666,6 +667,7 @@ static void stag_pat_free(stag_pat_t *p) {
 
 static stag_ast_t *stag_ast_alloc(stag_expr_tag_t tag) {
   stag_ast_t *ast = (stag_ast_t *)xcalloc(1U, sizeof(stag_ast_t));
+  ast->handle.kind = STAG_HANDLE_CODE;
   ast->refcount = 1ULL;
   ast->tag = tag;
   g_live_ast_count++;
@@ -893,16 +895,20 @@ static void stag_quote_handle_finalizer(void *block, void *userdata) {
   }
   uint64_t id = 0;
   memcpy(&id, block, sizeof(id));
-  if ((id & STAG_JIT_OWNER_TAG) != 0U) {
-    stag_jit_owner_t *owner =
-        (stag_jit_owner_t *)(uintptr_t)(id & ~STAG_JIT_OWNER_TAG);
-    owner->block = NULL;
+  stag_handle_target_t *target = (stag_handle_target_t *)(uintptr_t)id;
+  if (target == NULL) {
     return;
   }
-  stag_ast_t *ast = (stag_ast_t *)(uintptr_t)id;
-  if (ast != NULL) {
-    stag_ast_unref(ast);
+  switch (target->kind) {
+    case STAG_HANDLE_CODE:
+      stag_ast_unref((stag_ast_t *)target);
+      return;
+    case STAG_HANDLE_JIT_OWNER:
+      ((stag_jit_owner_t *)target)->block = NULL;
+      return;
   }
+  stag_rt_fatal("stag_quote_handle_finalizer: unknown handle kind %d",
+                (int)target->kind);
 }
 
 static void install_handle_finalizer(stag_rt_t *rt) {
@@ -924,7 +930,7 @@ void stag_quote_install_handle_finalizer(void) {
 static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
   install_handle_finalizer(rt);
   void *block = stag_rt_gc_alloc(rt, stag_header_handle(0U));
-  uint64_t id = (uint64_t)(uintptr_t)ast;
+  uint64_t id = (uint64_t)(uintptr_t)&ast->handle;
   memcpy(block, &id, sizeof(id));
   return block;
 }
@@ -943,6 +949,10 @@ static stag_ast_t *unwrap_code_handle(const void *handle, const char *where) {
   stag_ast_t *ast = (stag_ast_t *)(uintptr_t)id;
   if (ast == NULL) {
     stag_rt_fatal("%s: NULL AST inside code handle", where);
+  }
+  if (ast->handle.kind != STAG_HANDLE_CODE) {
+    stag_rt_fatal("%s: expected a code handle, got kind %d", where,
+                  (int)ast->handle.kind);
   }
   return ast;
 }
