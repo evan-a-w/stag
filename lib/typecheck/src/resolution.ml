@@ -36,11 +36,7 @@ let of_static
   | (Embedded | By_symbol | Outside_quote), None -> Local entry
 ;;
 
-let of_entry
-  (scope : Scope.t)
-  ~name
-  (entry : Env.Entry.t option)
-  =
+let of_entry (scope : Scope.t) ~name (entry : Env.Entry.t option) =
   let label = name in
   let name = Value_name.to_string name in
   (* Referred to by symbol, as is the variable code assigns. *)

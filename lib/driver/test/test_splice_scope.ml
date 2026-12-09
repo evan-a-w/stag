@@ -419,7 +419,8 @@ let via_direct = .~M.direct
 let via_annotated = .~(M.annotated code)
 let main = print_endline via_wrap; print_int via_direct; print_int via_annotated
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val code : <'a>{n : 'a; ..'b}
       module M : sig
@@ -440,8 +441,8 @@ let main = print_endline via_wrap; print_int via_direct; print_int via_annotated
     |}]
 ;;
 
-(* Each call of [M.wrap] is checked against its type, whatever another call
-   of it, in [M], passed: [n] is the caller's. *)
+(* Each call of [M.wrap] is checked against its type, whatever another call of
+   it, in [M], passed: [n] is the caller's. *)
 let%expect_test "calls of a polymorphic function don't share what their \
                  splices resolve"
   =
@@ -457,10 +458,13 @@ let code = forget n in .< Int.add n 1 >.
 let r = let n = 42 in .~(M.wrap code)
 let main = print_int r
 |}
-      (if inside then "let inside = .~(wrap (forget n in .< Int.mul n 2 >.))" else "")
+      (if inside
+       then "let inside = .~(wrap (forget n in .< Int.mul n 2 >.))"
+       else "")
   in
   File_check.check ~run:true (sealed ~inside:true);
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module M : sig
         val wrap : <int>{..'a} -> <int>{..'a}
@@ -473,7 +477,8 @@ let main = print_int r
     43
     |}];
   File_check.check ~run:true (sealed ~inside:false);
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module M : sig
         val wrap : <int>{..'a} -> <int>{..'a}
@@ -505,7 +510,8 @@ let code = forget n in .< Int.add n 1 >.
 let r = let n = 42 in .~(M.wrap code)
 let main = print_int r
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 4, characters 2-34:
     4 |   val bad : <int>{..'a} -> <int>{}
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -528,7 +534,8 @@ let code = forget n in .< Int.add n 1 >.
 let r = let n = 42 in .~(M.wrap code)
 let main = print_int r
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       module M : sig
         val wrap : <int>{..'a} -> <int>{..'b} where ..'a <= {..'b}
@@ -554,7 +561,8 @@ let r = let n = 42 in .~(wrap code)
 let s = let n = 50 in .~(known code)
 let main = print_int r; print_endline ""; print_int s
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : int
       val wrap : <'a>{..'b} -> <'a>{..'c} where ..'b <= {..'c}
@@ -578,7 +586,8 @@ let code = forget n in .< Int.add n 1 >.
 let s = .~(known code)
 let main = print_int s
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val n : int
       val known : <int>{n : int} -> <int>{n : mut?'a int; ..'b} where 'c <= 'a
@@ -601,7 +610,8 @@ let n = 3
 let a = .~(known 100)
 let main = print_int a
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val code : <int>{n : int; ..'a}
       val known : int @ portable -> <int>{..'a}
@@ -612,15 +622,16 @@ let main = print_int a
     --- output ---
     101
     |}];
-  (* As when written there, it must be embeddable: forgetting it leaves the
-     name free. *)
+  (* As when written there, it must be embeddable: forgetting it leaves the name
+     free. *)
   File_check.check
     ~run:true
     {|
 let read_x = forget x in .< x.* >.
 let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 3, characters 55-63:
     3 | let unembeddable = .< let x = Ptr.make 1 in let c = .< .~read_x >. in 0 >.
                                                                ^^^^^^^^
@@ -637,7 +648,8 @@ let forgotten = .<
 >.
 let main = print_int (Stag.Code.run forgotten)
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val read_x : <'a>{x : ptr['a]; ..'b}
       val forgotten : <int>{..'a}
@@ -669,7 +681,8 @@ let a = .~(before code)
 let b = .~(after code)
 let main = print_int a; print_endline ""; print_int b
 |};
-  [%expect {|
+  [%expect
+    {|
     module A : sig
       val code : <int>{n : int; ..'a}
       val before : <int>{n : immut int} -> <int>{..'a}
@@ -697,7 +710,8 @@ let ok = let m = 1 in .~(wrap code)
 let bad = .~(wrap code)
 let also_bad = let n = 1 in .~(wrap code)
 |};
-  [%expect {|
+  [%expect
+    {|
     File "a.stag", line 5, characters 10-23:
     5 | let bad = .~(wrap code)
                   ^^^^^^^^^^^^^
@@ -706,5 +720,59 @@ let also_bad = let n = 1 in .~(wrap code)
     6 | let also_bad = let n = 1 in .~(wrap code)
                                     ^^^^^^^^^^^^^
     Error: Unbound value m
+    |}]
+;;
+
+(* A splice is settled by the innermost [let] that generalizes its quote's
+   context or the rest of its code's: here [g]'s, before [c] is known, so [n]
+   stays free and the root's provides it. Otherwise, by an enclosing one, once
+   [c] is known: then [g]'s local, already generalized, provides it. *)
+let%expect_test "a splice is settled by the let that generalizes its context" =
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< Int.add n 1 >.
+let x = (fun c -> let g (n @ portable) = .< .~c >. in g 5) code
+let n = 1000
+let main = print_int .~x
+|};
+  [%expect
+    {|
+    module A : sig
+      val code : <int>{n : int; ..'a}
+      val x : <int>{n : immut int}
+      val n : int
+      val main : unit
+    end
+    --- output ---
+    1001
+    |}];
+  File_check.check
+    ~run:true
+    {|
+let code = forget n in .< n 1 >.
+let same (a : 'a) (b : 'a) = a
+let x =
+  (fun c d ->
+    let g (u : unit) =
+      let n @ portable = fun z -> Int.add z 6 in
+      let q = .< .~c >. in
+      same q d
+    in
+    g ())
+    code
+    .< 7 >.
+let main = print_int .~x
+|};
+  [%expect
+    {|
+    module A : sig
+      val code : <'a>{n : int -> 'a; ..'b}
+      val same : 'a -> 'a -> 'a
+      val x : <int>{}
+      val main : unit
+    end
+    --- output ---
+    7
     |}]
 ;;

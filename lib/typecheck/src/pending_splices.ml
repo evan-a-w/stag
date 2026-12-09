@@ -69,7 +69,11 @@ let settle t bodies =
     let found = ref [] in
     let rec go (expr : Typed.Expr.t) =
       let settled =
-        List.find settled ~f:(fun { splice; _ } -> phys_equal splice expr.desc)
+        match expr.desc with
+        | Splice _ ->
+          List.find settled ~f:(fun { splice; _ } ->
+            phys_equal splice expr.desc)
+        | _ -> None
       in
       let expr = Typed.Expr.map_children expr ~f:(fun _ child -> go child) in
       match settled with

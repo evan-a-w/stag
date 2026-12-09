@@ -20,11 +20,7 @@ type t =
 
 (** Resolves [name] used here, as written here or as a free variable of code
     spliced here. *)
-val of_entry
-  :  Scope.t
-  -> name:Value_name.t
-  -> Env.Entry.t option
-  -> t
+val of_entry : Scope.t -> name:Value_name.t -> Env.Entry.t option -> t
 
 (** Reconstructs a resolution of [name] from the static resolution recorded when
     the code was first checked, without re-checking modes. *)

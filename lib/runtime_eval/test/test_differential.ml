@@ -312,7 +312,7 @@ let%expect_test "differential corpus: all tests/*.stag" =
        (functor_splices.stag (Ok (5 75))) (functors.stag (Ok (9 46)))
        (interfaces.stag (Ok (1 6))) (list_literals.stag (Ok (4 3)))
        (places.stag (Ok (23 9))) (sealing.stag (Ok (4 15)))
-       (splice_scope.stag (Ok (4 18))))))
+       (splice_scope.stag (Ok (5 28))))))
     |}]
 ;;
 

@@ -32,8 +32,8 @@ type t =
   (** The uses of toplevels being checked made by the code, by the innermost
       [let] whose definition is being checked. *)
   ; pending_splices : Pending_splices.t
-  (** Of the innermost binding group being checked: the definition of a [let]
-      or a toplevel, or code outside any. *)
+  (** Of the innermost binding group being checked: the definition of a [let] or
+      a toplevel, or code outside any. *)
   ; expansion : bool (** See [Reporter.expansion]. *)
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
@@ -108,6 +108,7 @@ val instantiate : ?at:Loc.t -> Fresh.t -> t -> Type.ty -> Type.ty
 val splices : t -> bool
 
 val reporter : t -> Reporter.t
+
 (** [fallback]: shown only if no other error of its component is. *)
 val report
   :  ?fallback:bool

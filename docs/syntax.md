@@ -241,6 +241,22 @@ let argument x = forget x in .< x >. (* a free x: 'a -> <'b>{x : 'b; ..'c} *)
 let embedded (x @ portable) = .< x >. (* x's value: 'a -> <'a>{..'b} *)
 ```
 
+An implicit splice `.~c` provides each free variable of `c` as the same name
+written at the splice would be: a local there (of any level, embedded as
+above), else a toplevel in scope; a name forgotten there stays free. Entries
+of a context only known once the enclosing definition is inferred are
+resolved then, whatever order it is inferred in. A context the definition
+is polymorphic in passes through untouched, as its type says, to be
+resolved where the result is spliced:
+
+```ocaml
+let code = forget n in .< Int.add n 1 >.
+let wrap c = let n = 5 in .< .~c >.   (* polymorphic: n passes through *)
+let r = let n = 42 in .~(wrap code)   (* 43 *)
+let known (n @ portable) = .< .~code >.
+let a = .~(known 100)                  (* 101 *)
+```
+
 A toplevel splice's code runs before the code it generates is checked where
 it is spliced, so a value it embeds is made at the types it has when the
 splice has run: a weak variable (type, row or presence) not known then is

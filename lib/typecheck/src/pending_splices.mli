@@ -14,14 +14,12 @@ type t
 module Pending : sig
   type t =
     { resolve_known : unit -> unit
-    (** Resolves the entries of the code's context known now, not yet
-        resolved. *)
+    (** Resolves the entries of the code's context known now, not yet resolved. *)
     ; generalized_above : Type.Rank.t -> bool
     (** Once its known entries are resolved: whether the rest of the context is
         of a rank above the one given, or there is no rest. *)
     ; settle : unit -> unit
-    (** Once the group owning the rest of the context is inferred: settles
-        it. *)
+    (** Once the group owning the rest of the context is inferred: settles it. *)
     ; rewrite : Typed.Expr.t -> Typed.Expr.t
     (** The splice node, once settled. *)
     }
@@ -57,8 +55,4 @@ val settle_one : t -> Typed.Expr.t -> Typed.Expr.t
     the [let] generalizes, if it does ([generalized_above] the rank of
     [enclosing]'s group), and hands them to [enclosing], whose code they are
     part of, to rewrite; the others are left to [enclosing]'s group. *)
-val finish
-  :  t
-  -> enclosing:t
-  -> generalized_above:Type.Rank.t option
-  -> unit
+val finish : t -> enclosing:t -> generalized_above:Type.Rank.t option -> unit

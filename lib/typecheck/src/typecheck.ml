@@ -2698,7 +2698,9 @@ and splice_type
      | Error error -> fail error ~children:[ code ]
      | Ok (subs, provided, (_ : Binding.t String.Map.t), pending) ->
        let splice = node (Splice { code; subs }) inner in
-       Option.iter pending ~f:(Pending_splices.add scope.pending_splices ~splice);
+       Option.iter
+         pending
+         ~f:(Pending_splices.add scope.pending_splices ~splice);
        Provided.bind_around provided splice)
   | None ->
     let code =
@@ -3565,8 +3567,8 @@ and substitute_entries t scope ~at ~row ~seen ~loc ~providers =
    locals of the quote's stage here that may capture its entries are given
    explicit entries now ([capture_tail]). The rest is settled once the group
    owning it is inferred: the entries known then are resolved as at the splice,
-   and the others pass through to the quote's context ([pass_through]).
-   [seen]: the entries resolved at the splice. *)
+   and the others pass through to the quote's context ([pass_through]). [seen]:
+   the entries resolved at the splice. *)
 and pending_splice
   t
   (scope : Scope.t)
@@ -3604,14 +3606,7 @@ and pending_splice
       | None -> Ok ()
       | Some row ->
         let%map.Result captured, now_seen, tail =
-          substitute_entries
-            t
-            (scope ())
-            ~at
-            ~row
-            ~seen:!seen
-            ~loc
-            ~providers
+          substitute_entries t (scope ()) ~at ~row ~seen:!seen ~loc ~providers
         in
         captures := captured @ !captures;
         seen := now_seen;
@@ -3661,7 +3656,8 @@ and pending_splice
     | RVar { state = Unbound var_rank; _ } -> var_rank > rank
     | REmpty -> false
     | RVar { state = Link _ | Generic; _ } ->
-      raise_s [%message "pending_splice: a row generalized before it is settled"]
+      raise_s
+        [%message "pending_splice: a row generalized before it is settled"]
   in
   (* Settled before either the rest or the quote's context it passes to is
      generalized. *)
@@ -3671,8 +3667,11 @@ and pending_splice
     | Some row -> ends_above row rank || ends_above quote.context rank
   in
   ( tail_captures
-  , { Pending_splices.Pending.resolve_known; generalized_above; settle; rewrite }
-  )
+  , { Pending_splices.Pending.resolve_known
+    ; generalized_above
+    ; settle
+    ; rewrite
+    } )
 
 and constrain_assigned
   t
@@ -3753,8 +3752,7 @@ and resolve_spliced_entry
          | Some _ | None -> Local)
     in
     Resolution.of_static scope static ~name:(Local name) entry
-  | Some _ | None ->
-    Resolution.of_entry scope ~name:(Local name) (Some entry)
+  | Some _ | None -> Resolution.of_entry scope ~name:(Local name) (Some entry)
 
 (* Spliced code's entry [name], no local's here, resolved as the name written
    here: by the toplevel the module's scope names it by, if any. Code that may
@@ -4076,10 +4074,18 @@ and capture_tail t scope ~at ~tail ~seen ~loc ~providers =
   , List.fold captured ~init:seen ~f:(fun seen (name, _, _, _, _, _) ->
       Set.add seen name) )
 
-(* The rest of the code's context, [tail], once the group owning it is
-   inferred: its entries must be free variables of the quote. Returns the names
-   of the locals here that don't bind them, as of earlier stages or quotes. *)
-and pass_through t (scope : Scope.t) (quote : Scope.quote) ~tail ~seen ~loc ~providers =
+(* The rest of the code's context, [tail], once the group owning it is inferred:
+   its entries must be free variables of the quote. Returns the names of the
+   locals here that don't bind them, as of earlier stages or quotes. *)
+and pass_through
+  t
+  (scope : Scope.t)
+  (quote : Scope.quote)
+  ~tail
+  ~seen
+  ~loc
+  ~providers
+  =
   let%map.Result () =
     Unify.constrain_row
       ~locks:(Mode_rules.row_locks scope.locks)

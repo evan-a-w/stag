@@ -1163,25 +1163,35 @@ with it.
    are only ever locals' names: a toplevel a quote uses is embedded or
    referred to by symbol (`Typed.Var_ref.Persistent` / `By_symbol`), never a
    context entry. Spliced code's free variables are resolved where it is
-   spliced, as the same name written there is: the closest local (one of an
-   earlier level that can't provide it stays a free variable of the quote),
-   else the toplevel the module's scope names it by, embedded or by symbol as
-   when written (`Typed.Provider.Local (Toplevel _)`, a declaration ref on the
-   wire). A qualified name unbound in a quote is an error (`Unbound value
-   M.n`): only a single name can be bound where code is spliced. Where the
-   code's context isn't known at the splice, its tail's bound carries the
-   splice site (`Type.splice_site`): an entry reaching it later is resolved
-   there as above (`Unify.constrain_row'` asks the site's `capture`), and the
-   toplevels so captured are recorded on the splice's `Typed.Implicit`.
-   Splices in the same quote with the same locals share a site
-   (`Splice_site`), so their bounds are kept once. Maybe-used (`PVar`)
-   entries are resolved alike within quotes: one whose toplevel can't be used
-   there (eg. being checked, from compile-time code) is made absent with that
-   error. At a toplevel splice (outside quotes) the code runs now, so a
-   maybe-used entry is made absent rather than provided by a toplevel, as
-   before. Captures happen as entries reach the site, possibly after the
-   splice's toplevel was checked (and ran at compile time): the captured table
-   is read when the splice is lowered or evaluated.
+   spliced exactly as the same name written there is, by the one lookup
+   (`resolve_spliced_entry`, `Resolution.of_entry`): the closest local,
+   including one of an earlier level, embedded as a written name would be
+   (bound around the splice by `Provided`), or an error where a written name
+   would be one (a `let mut` local, one being defined, one that can't be
+   embedded); a name `forget`ten at the splice stays a free variable of the
+   quote; else the toplevel the module's scope names it by, embedded or by
+   symbol as when written (`Typed.Provider.Local (Toplevel _)`, a
+   declaration ref on the wire). A qualified name unbound in a quote is an
+   error (`Unbound value M.n`): only a single name can be bound where code is
+   spliced.
+   Where the code's context isn't all known at the splice, the splice is
+   pending (`Pending_splices`) in its binding group (a `let`'s definition, a
+   component of toplevels, or code checked on its own) and settled once the
+   group is inferred, before it is generalized, so what it resolves doesn't
+   depend on the order the group is inferred in. Entries known by then are
+   resolved at the site as above (*parametric rule*). If the group
+   generalizes the rest of the context (or the quote's context it passes to),
+   the rest is a parameter: its entries pass through to the quote's context
+   untouched, as the type `<_>{..'r} -> <_>{..'r}` promises, to be resolved
+   at a later splice where they are known. Otherwise the rest gets main's
+   treatment (`substitute_tail`): the locals of the quote's stage that may
+   capture an entry get explicit entries (absent unless capturable), the rest
+   pass through. Each call of a polymorphic function instantiates its own
+   context, so nothing is shared between calls, and unification has no side
+   effects. Settling an expansion's splice repeats checks the spliced code's
+   type made, so its errors are reported only as fallbacks. At a toplevel
+   splice (outside quotes) the code runs now, so a maybe-used entry is made
+   absent rather than provided by a toplevel, as before.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
