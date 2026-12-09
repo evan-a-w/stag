@@ -111,6 +111,7 @@ module Expr : sig
         | Local of Typed.Ident.t
         | Toplevel of Canonical_name.t
         | Outside_quote
+        | Sealed
 
       val of_typed : Typed.Provider.t -> t
 

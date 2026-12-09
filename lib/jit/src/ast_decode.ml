@@ -267,6 +267,7 @@ let decode
               | 0 -> Toplevel (read_decl_name ()).name
               | 1 -> Local (read_ident ())
               | 2 -> Outside_quote
+              | 3 -> Sealed
               | tag ->
                 raise_s
                   [%message "Ast_decode: invalid provider tag" (tag : int)]

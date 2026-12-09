@@ -281,7 +281,7 @@ let embedded = embedding 7
      (Code
       (Quote
        (Splice (code (Quote (Lit (Int 1) : int) : <int>{..'_a}))
-        (subs (Implicit ((c Outside_quote)))) : 'b)
+        (subs (Implicit ((c Sealed)))) : 'b)
        : <'b>{..'c} (where "..'_a <= {..'_d}"))))
     (embedding <fun>)
     (embedded

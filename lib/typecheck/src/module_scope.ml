@@ -6370,12 +6370,6 @@ let generated_after_value t name =
   Option.is_some (generated_after t (Member_kind.Member Value, name))
 ;;
 
-let names_value t name =
-  match find_value t (Path (Syntax.Path.name name)) ~loc:Loc.none with
-  | Ok (Toplevel _) | Error _ -> true
-  | Ok (Prim _ | Intrinsic _ | Unbound) -> generated_after_value t name
-;;
-
 let iter t ~f ~instances_only =
   let force splice =
     match force splice with

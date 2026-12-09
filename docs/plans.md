@@ -1383,11 +1383,16 @@ with it.
    (`Captured_late`), never a silent capture or pass-through. Names nothing
    binds there pass through. The seal only records each entry reaching it
    (`Splice_seal.Late`, undone with the unification that brought it); the
-   entries are judged once the program's checking is done, every include
-   expanded (`Late.report`): so whether a toplevel binds the name is the
-   module's final scope (`Module_scope.names_value`: any value of the
-   splice's module or one enclosing it, even one an include generates after
-   the splice), not what had been expanded when the entry arrived, and no
+   entries are judged when the check they arrived in ends, every include
+   expanded: each check (of the prelude, of a unit's modules, of code
+   `Stag.Code.run` runs, at compile or run time) runs in its own frame
+   (`Late.within`), whose entries are judged when it ends (a nested one's
+   pass to the check it is in), and recording outside any raises, so no
+   check can forget them and none outlives its check. Whether a toplevel
+   binds the name is the module's final scope (`late_entry_error`: the name
+   as written at the splice, so an include generating it after the splice
+   gives that error, `Unbound value` with its note), not what had been
+   expanded when the entry arrived, and no
    scope is looked up during unification. So whether an entry is bound at a
    splice depends neither on the order the definition is inferred in (what
    is known at its end is what its own constraints imply) nor on annotation
@@ -1412,7 +1417,11 @@ with it.
    (`Subs.Providers`), as when it runs, not by looking names up again, and
    its unrecorded entries pass through. At a toplevel splice (outside
    quotes) the code runs now, so a maybe-used entry is made absent rather
-   than provided by a toplevel, as before.
+   than provided by a toplevel, as before. The names a settled splice passed
+   through are recorded too (`Provider.Sealed`): code checked again (as
+   `Stag.Code.run` does) rejects such an entry if it reaches the splice
+   and a local or toplevel binds it there, as the first check would have;
+   the rest of a splice checked again is sealed as when it settled.
    Breaking changes (vs main): a local of an earlier stage sharing a name
    with a free variable of spliced code is embedded where the code's
    context is known at the splice, where main rejected it or left it free.
@@ -1435,7 +1444,17 @@ with it.
    definition is found once the component is inferred, and reported at the
    use (`f`), not at its argument. Late-entry errors are reported at the
    splice, not where the entry arrived (a watcher doesn't know where the
-   unification it is run by is).
+   unification it is run by is). Whether sibling uses get types of their own
+   is decided from syntax (`Toplevel_binding.has_quoted_splice`: a splice
+   inside a quote in a member, including the expansions known when the
+   group is checked), as it is asked at a sibling's first use, before the
+   member's splices are checked; deciding by whether a splice settles with
+   an open context would mean splitting every recursive group's uses (losing
+   errors at the use) or checking again. So a member whose quoted splice
+   comes from an expansion only known as it is checked (`let f = .~(gen
+   ())`, `gen` returning the quote of `f` above) shares its siblings'
+   types, and the example above prints 200 where the literal `f` is
+   rejected (`Captured_late`).
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

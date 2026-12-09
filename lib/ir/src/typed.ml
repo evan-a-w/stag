@@ -183,17 +183,19 @@ module Provider = struct
   type t =
     | Local of Binder.t
     | Outside_quote
+    | Sealed
   [@@deriving sexp_of, equal]
 
   let binder = function
     | Local binder -> Some binder
-    | Outside_quote -> None
+    | Outside_quote | Sealed -> None
   ;;
 
   let map_binder t ~f =
     match t with
     | Local binder -> Local (f binder)
     | Outside_quote -> Outside_quote
+    | Sealed -> Sealed
   ;;
 end
 
@@ -899,7 +901,7 @@ module Expr = struct
       Map.iter providers ~f:(fun provider ->
         match provider with
         | Local binder -> f (Binder binder)
-        | Outside_quote -> ())
+        | Outside_quote | Sealed -> ())
       [@nontail]
     | _ -> ()
   ;;

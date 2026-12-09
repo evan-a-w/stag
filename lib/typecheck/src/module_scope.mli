@@ -479,10 +479,6 @@ val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
     value [name] (or may, but fails): forces those includes. *)
 val generated_after_value : t -> string -> bool
 
-(** Whether the value [name] written at [t] is a toplevel, or would be but for
-    an include generating it after [t] ([generated_after_value]). *)
-val names_value : t -> string -> bool
-
 (** An elaborated module type describing the module [self] (under [t]'s module),
     with its resolved paths written as found from where they are in it, for
     printing: relative to the innermost enclosing signature, functor type (whose

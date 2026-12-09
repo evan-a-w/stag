@@ -22,6 +22,7 @@ module Decoded : sig
       | Local of Typed.Ident.t
       | Toplevel of Canonical_name.t
       | Outside_quote
+      | Sealed
     [@@deriving sexp_of]
   end
 

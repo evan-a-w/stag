@@ -72,6 +72,20 @@ let run
 
 let fuel_only fuel = { Limits.unlimited with fuel = Some fuel }
 
+(* The least fuel [succeeds] with, which must be monotone in it. *)
+let least_fuel ~succeeds =
+  let rec search ~low ~high =
+    if low = high
+    then low
+    else (
+      let mid = (low + high) / 2 in
+      if succeeds ~fuel:mid
+      then search ~low ~high:mid
+      else search ~low:(mid + 1) ~high)
+  in
+  search ~low:0 ~high:1_000_000
+;;
+
 let%expect_test "a runaway splice runs out of fuel while checking" =
   run (spin ^ [%string "let x = .~(spin (%{nat 40}); .<1>.)\n"]);
   [%expect
@@ -128,7 +142,7 @@ let deep = %{String.concat (List.init 14 ~f:(fun _ -> "double ("))}%{nat 1}%{Str
 let%expect_test "compile time and runtime have separate budgets" =
   let at_compile_time = [%string "let x = .~(spin (%{nat 10}); .<1>.)\n"] in
   let at_runtime = [%string "let y = spin (%{nat 10})\n"] in
-  let succeeds ~fuel source =
+  let succeeds source ~fuel =
     let source = spin ^ source in
     match
       Driver.check
@@ -139,18 +153,7 @@ let%expect_test "compile time and runtime have separate budgets" =
     | Error _ -> false
     | Ok driver -> Driver.eval ~limits:(fuel_only fuel) driver |> Result.is_ok
   in
-  let least_fuel source =
-    let rec search ~low ~high =
-      if low = high
-      then low
-      else (
-        let mid = (low + high) / 2 in
-        if succeeds ~fuel:mid source
-        then search ~low ~high:mid
-        else search ~low:(mid + 1) ~high)
-    in
-    search ~low:0 ~high:1_000_000
-  in
+  let least_fuel source = least_fuel ~succeeds:(succeeds source) in
   print_s
     [%message
       ""
@@ -215,6 +218,30 @@ let%expect_test "growing code exponentially runs out of fuel at compile time" =
     (x "()")
     splice failed: ("Out of fuel: evaluation took more than 2000 steps" @ t.stag:2:69-77)
     splice failed: Time limit exceeded: evaluation took more than 50ms
+    |}]
+;;
+
+(* The least fuel checking code of size 2^n takes, so that a change in what a
+   check spends (as where it runs out, above) shows as a number. *)
+let%expect_test "the fuel growing code takes at compile time" =
+  let checks n ~fuel =
+    Driver.check
+      ~interpreter:Treewalk.interpreter
+      ~limits:(fuel_only fuel)
+      (program (blow ^ [%string "let x = .~(blow (%{nat n}))\n"]))
+    |> Result.is_ok
+  in
+  List.iter [ 0; 1; 2; 4; 8; 12 ] ~f:(fun n ->
+    print_s
+      [%message "" (n : int) ~fuel:(least_fuel ~succeeds:(checks n) : int)]);
+  [%expect
+    {|
+    ((n 0) (fuel 8))
+    ((n 1) (fuel 30))
+    ((n 2) (fuel 57))
+    ((n 4) (fuel 159))
+    ((n 8) (fuel 1659))
+    ((n 12) (fuel 24759))
     |}]
 ;;
 

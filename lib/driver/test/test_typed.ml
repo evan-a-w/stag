@@ -416,8 +416,8 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
                    "<'a>{f?'b : immut 'c -> 'c; y?'d : immut int; ..'e}"))
                  (subs
                   (Implicit
-                   ((c Outside_quote) (f (Local (Local f/21)))
-                    (outer Outside_quote) (y (Local (Local y/19))))))
+                   ((c Sealed) (f (Local (Local f/21))) (outer Sealed)
+                    (y (Local (Local y/19))))))
                  : 'a))
                : 'a))
              : 'a)
@@ -439,10 +439,8 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
                 (code
                  (Var (Bound (Local c/22)) :
                   "<<'a>{y?'b : immut int; ..'c}>{-y; ..'d}"))
-                (subs (Implicit ((c Outside_quote)))) :
-                "<'a>{y?'b : immut int; ..'c}"))
-              (subs (Implicit ((c Outside_quote) (y (Local (Local y/23)))))) :
-              'a))
+                (subs (Implicit ((c Sealed)))) : "<'a>{y?'b : immut int; ..'c}"))
+              (subs (Implicit ((c Sealed) (y (Local (Local y/23)))))) : 'a))
             : 'a)
            : <'a>{..'e})
           : <<'a>{..'e}>{..'f}))
@@ -701,7 +699,7 @@ let n_shadowed = let n = 1 in .~(.<n>.)
            (Quote
             (Splice
              (code (Quote (Var (Persistent (Local x/19)) : int) : <int>{..'_b}))
-             (subs (Implicit ((x Outside_quote)))) : int)
+             (subs (Implicit ((x Sealed)))) : int)
             : <int>{..'a}))
           : <int>{..'a}))
         (where "..'_b <= {..'a}")))))
@@ -718,8 +716,7 @@ let n_shadowed = let n = 1 in .~(.<n>.)
              (in_
               (Splice
                (code (Var (Bound (Local c/20)) : "<'a>{x?'b : immut int; ..'c}"))
-               (subs (Implicit ((c Outside_quote) (x (Local (Local x/22)))))) :
-               'a))
+               (subs (Implicit ((c Sealed) (x (Local (Local x/22)))))) : 'a))
              : 'a))
            : 'a)
           : <'a>{..'d}))
@@ -782,8 +779,8 @@ let deep =
                         "<'b>{n?'c : immut int; ..'d}"))
                       (subs
                        (Implicit
-                        ((c Outside_quote) (k Outside_quote)
-                         (n (Local (Local n/17))) (x Outside_quote))))
+                        ((c Sealed) (k Sealed) (n (Local (Local n/17)))
+                         (x Sealed))))
                       : 'b))
                     : 'b)
                    : <'b>{..'e})
@@ -1005,7 +1002,7 @@ let h (u : unit) = let f = fun v -> c v in f .< 1 >.
          (Quote
           (App (Var (By_symbol ident/4) : "int -> int")
            (Splice (code (Var (Bound (Local y/20)) : <int>{..'a}))
-            (subs (Implicit ((y Outside_quote)))) : int)
+            (subs (Implicit ((y Sealed)))) : int)
            : int)
           : <int>{..'b}))
         (where "..'a <= {..'b}")))))
@@ -1058,7 +1055,7 @@ let h (u : unit) = let f = fun v -> let k = c v in (k, (v : <'a>{..'r})) in f .<
          (Quote
           (App (Var (By_symbol ident/4) : "'a -> 'a")
            (Splice (code (Var (Bound (Local y/21)) : <'a>{..'b}))
-            (subs (Implicit ((y Outside_quote)))) : 'a)
+            (subs (Implicit ((y Sealed)))) : 'a)
            : 'a)
           : <'a>{..'c}))
         (where "..'b <= {..'c}")))))

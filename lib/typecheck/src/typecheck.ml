@@ -3527,7 +3527,9 @@ and substitute_outside_quotes t (scope : Scope.t) ~at ~context ~loc ~providers =
    settles it once the definition the splice is in is inferred (see
    [pending_splice]). [providers]: the static resolutions recorded when the code
    was first checked, of code checked again: they resolve its entries here, as
-   they do when it runs, its entries of no binder passing through. *)
+   they do when it runs, its entries of no binder passing through. The rest is
+   sealed as a settled splice's is ([pending_splice]): what reaches it later,
+   unrecorded, the first check never saw reach the splice. *)
 and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
   let%bind.Result captures, seen, tail =
     substitute_entries
@@ -3554,7 +3556,7 @@ and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
         &&
         match (data : Source.Expr.Subs.Provider.t) with
         | Local _ | Toplevel _ -> true
-        | Outside_quote -> false)
+        | Outside_quote | Sealed -> false)
     in
     let rest = Scope.fresh_row t scope in
     let%bind.Result () =
@@ -3582,10 +3584,17 @@ and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
         ~loc
         ~providers:(Some providers)
     in
-    let%map.Result (_ : string list) =
-      pass_through t scope quote ~tail:rest ~seen ~loc
-    in
-    captures @ List.rev bound_captures, None
+    Splice_seal.seal
+      scope.program.late_splice_entries
+      rest
+      (Splice_seal.Site.create
+         ~error:(late_entry_error scope ~loc)
+         ~report:(report_late scope));
+    let%map.Result passed = pass_through t scope quote ~tail:rest ~seen ~loc in
+    ( captures
+      @ List.rev bound_captures
+      @ List.map passed ~f:(fun name -> name, Provided.of_provider Sealed)
+    , None )
 
 (* Resolves the entries of [row] not [seen], giving the binder each that may be
    captured is captured by, the names of [row] and [seen], and [row]'s tail, if
@@ -3661,26 +3670,38 @@ and pending_splice
          scope.program.late_splice_entries
          rest
          (Splice_seal.Site.create
-            ~splice:loc
-            ~binds:(binds_at_splice scope)
+            ~error:(late_entry_error scope ~loc)
             ~report:(report_late scope));
-       List.map passed ~f:(fun name -> name, Provided.of_provider Outside_quote)
+       List.map passed ~f:(fun name -> name, Provided.of_provider Sealed)
        @ captured)
     |> Result.map_error ~f:(Scope.report scope)
   in
   tail_captures, settle
 
-(* Whether [name] written at the splice of [scope] would be bound there, other
-   than by a local of the quote's stage, which [capture_tail] gives an entry.
-   Asked once every include is expanded ([Splice_seal.Late.report]). *)
-and binds_at_splice (scope : Scope.t) name =
-  match Env.lookup scope.locals name ~level:scope.level with
-  | Bound entry ->
-    (match entry.binder with
-     | Toplevel _ -> true
-     | Local _ -> entry.level <> scope.level)
-  | Forgotten -> false
-  | Unbound -> Module_scope.names_value scope.module_ name
+(* The error of spliced code's entry [name] reaching the splice at [loc] of
+   [scope] once it is settled: [Captured_late] if [name] written there would be
+   bound, other than by a local of the quote's stage, which [capture_tail] gives
+   an entry; as written there if an include after the splice generates it. Asked
+   once every include is expanded ([Splice_seal.Late.within]), of the locals at
+   the splice now. *)
+and late_entry_error (scope : Scope.t) ~loc =
+  let scope = { scope with locals = Env.snapshot scope.locals } in
+  fun name ->
+    let captured () = Some (Typecheck_error.create ~loc (Captured_late name)) in
+    match Env.lookup scope.locals name ~level:scope.level with
+    | Bound entry ->
+      (match entry.binder with
+       | Toplevel _ -> captured ()
+       | Local _ -> if entry.level <> scope.level then captured () else None)
+    | Forgotten -> None
+    | Unbound ->
+      let path : Syntax.Decl_path.t = Path (Syntax.Path.name name) in
+      (match Module_scope.find_value scope.module_ path ~loc with
+       | Ok (Toplevel _) | Error _ -> captured ()
+       | Ok (Prim _ | Intrinsic _ | Unbound) ->
+         if Module_scope.generated_after_value scope.module_ name
+         then Some (Module_scope.unbound_value scope.module_ path ~loc)
+         else None)
 
 and report_late (scope : Scope.t) =
   let muted = scope.program.muted in
@@ -3735,7 +3756,8 @@ and constrain_assigned
 
 (* Spliced code's entry [name], in code checked again, resolved as when the code
    was first checked ([providers]), as it is when it runs: by the binder
-   recorded then, if any, else a free variable of the quote. *)
+   recorded then, if any, else a free variable of the quote, passing as
+   recorded. *)
 and recorded_resolution
   t
   (scope : Scope.t)
@@ -3746,12 +3768,16 @@ and recorded_resolution
   ~loc
   =
   let free = Resolution.Free { quote; name; unusable = None } in
+  let passes (resolution : Resolution.t) =
+    resolution, Typed.Provider.Outside_quote
+  in
   match (Map.find providers name : Source.Expr.Subs.Provider.t option) with
   | Some (Local ident) ->
     Ok
-      (match Env.find_binder scope.locals (Local ident) ~name with
-       | Some entry -> recorded_entry scope ~name entry
-       | None -> free)
+      (passes
+         (match Env.find_binder scope.locals (Local ident) ~name with
+          | Some entry -> recorded_entry scope ~name entry
+          | None -> free))
   | Some (Toplevel canonical) ->
     let seals =
       match
@@ -3772,7 +3798,18 @@ and recorded_resolution
       ~name
       ~presence
       ~loc
-  | Some Outside_quote | None -> Ok free
+    |> Result.map ~f:passes
+  | Some Sealed ->
+    (* It reaches the splice, which kept it free as it wasn't in the code's
+       context when the splice was settled: an error if bound here, as it was
+       then. *)
+    let error = late_entry_error scope ~loc in
+    Splice_seal.Late.add
+      scope.program.late_splice_entries
+      presence
+      ~check:(fun () -> Option.iter (error name) ~f:(report_late scope));
+    Ok (free, Typed.Provider.Sealed)
+  | Some Outside_quote | None -> Ok (passes free)
 
 (* The recorded binder [entry] of spliced code's entry [name]. *)
 and recorded_entry (scope : Scope.t) ~name (entry : Env.Entry.t) =
@@ -3923,23 +3960,37 @@ and substitute_entry
   ~loc
   ~providers
   =
-  let%bind.Result resolution =
+  let%bind.Result resolution, passes_as =
     match providers, scope.quote with
     | Some providers, Some quote ->
       recorded_resolution t scope quote ~providers ~name ~presence ~loc
     | (Some _ | None), _ ->
-      (match Env.lookup scope.locals name ~level:scope.level, scope.quote with
-       | Bound entry, _ ->
-         Ok (Resolution.of_entry scope ~name:(Local name) (Some entry))
-       | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
-       | Forgotten, Some _ ->
-         Ok (Resolution.of_entry scope ~name:(Local name) None)
-       | Unbound, _ -> spliced_toplevel_resolution t scope ~name ~presence ~loc)
+      Result.map
+        ~f:(fun resolution -> resolution, Typed.Provider.Outside_quote)
+        (match Env.lookup scope.locals name ~level:scope.level, scope.quote with
+         | Bound entry, _ ->
+           Ok (Resolution.of_entry scope ~name:(Local name) (Some entry))
+         | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
+         | Forgotten, Some _ ->
+           Ok (Resolution.of_entry scope ~name:(Local name) None)
+         | Unbound, _ ->
+           spliced_toplevel_resolution t scope ~name ~presence ~loc)
   in
-  resolved_entry t scope ~at ~name ~presence ~assigned ~mode ~ty ~loc resolution
+  resolved_entry
+    t
+    scope
+    ~at
+    ~name
+    ~presence
+    ~assigned
+    ~mode
+    ~ty
+    ~loc
+    ~passes_as
+    resolution
 
 (* Spliced code's entry [name], resolved as [resolution]: the binder that
-   provides it, if any. *)
+   provides it, if any; [passes_as] if it stays free. *)
 and resolved_entry
   t
   (scope : Scope.t)
@@ -3950,6 +4001,7 @@ and resolved_entry
   ~mode
   ~ty
   ~loc
+  ~passes_as
   (resolution : Resolution.t)
   =
   let provide ?(embedded = false) ~by_symbol entry =
@@ -4018,7 +4070,7 @@ and resolved_entry
         ~shadowed:String.Set.empty
       |> lift ~loc
     in
-    Some (Provided.of_provider Outside_quote)
+    Some (Provided.of_provider passes_as)
 
 (* The rest of the code's context, [tail], is not known at the splice: as code
    spliced here may yet be given a context naming them, the locals of the
@@ -4544,39 +4596,40 @@ let check_run_code
       let unfinished = Stack.length program.unfinished in
       let checked, errors =
         Program_env.isolated program ~f:(fun () ->
-          let scope =
-            toplevel_scope t program module_ ~level ~in_expect_test:false
-          in
-          let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-          let loc = Run_code.Expr.loc expr in
-          checking_code t scope (fun () ->
-            match captured_at_unknown_type captures ~loc with
-            | Some error ->
-              ignore (Scope.report scope error : Error_sink.Reported.t);
-              { Typed.Expr.desc = Error []
-              ; ty
-              ; loc
-              ; made = Typed.Expr.Made.none
-              }
-            | None ->
-              let expr : Source.Expr.t =
-                match expr with
-                | Typed expr -> Generated expr
-                | Decoded expr -> Decoded expr
-              in
-              with_bindings
-                scope
-                (List.map
-                   (Captures.bindings captures ~id:(fun () -> Fresh.id t))
-                   ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
-                     ( ident
-                     , ty
-                     , Mode_rules.Binding.exact
-                         (Scope.modes scope)
-                         mode
-                         ~name:(Typed.Ident.to_string ident)
-                         ~loc:Loc.none )))
-                ~f:(fun () -> check_expr t scope ~at ~expr ~ty)))
+          Splice_seal.Late.within program.late_splice_entries ~f:(fun () ->
+            let scope =
+              toplevel_scope t program module_ ~level ~in_expect_test:false
+            in
+            let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+            let loc = Run_code.Expr.loc expr in
+            checking_code t scope (fun () ->
+              match captured_at_unknown_type captures ~loc with
+              | Some error ->
+                ignore (Scope.report scope error : Error_sink.Reported.t);
+                { Typed.Expr.desc = Error []
+                ; ty
+                ; loc
+                ; made = Typed.Expr.Made.none
+                }
+              | None ->
+                let expr : Source.Expr.t =
+                  match expr with
+                  | Typed expr -> Generated expr
+                  | Decoded expr -> Decoded expr
+                in
+                with_bindings
+                  scope
+                  (List.map
+                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+                     ~f:(fun ((ident : Typed.Ident.t), ty, mode) ->
+                       ( ident
+                       , ty
+                       , Mode_rules.Binding.exact
+                           (Scope.modes scope)
+                           mode
+                           ~name:(Typed.Ident.to_string ident)
+                           ~loc:Loc.none )))
+                  ~f:(fun () -> check_expr t scope ~at ~expr ~ty))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -7807,42 +7860,44 @@ let rec check_unit
     interpreter
     (Viewpoint_seals.create fresh program_env.type_env root);
   Interpreter.set_fresh_type_id interpreter (fun () -> Fresh.id fresh);
-  Prelude_units.prepare
-    units
-    program_env
-    ~session
-    ~own:name
-    ~made
-    ~check:check_unit
-    ();
-  List.iter items ~f:(fun (module_, toplevel) ->
-    declare module_ toplevel ~generated_by:None);
-  let pending = Pending.create () in
-  List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
-    let check () =
-      check_declaration
-        fresh
-        program_env
-        ~pending
-        module_
-        toplevel
-        ~generated_by:None
+  Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+    Prelude_units.prepare
+      units
+      program_env
+      ~session
+      ~own:name
+      ~made
+      ~check:check_unit
+      ();
+    List.iter items ~f:(fun (module_, toplevel) ->
+      declare module_ toplevel ~generated_by:None);
+    let pending = Pending.create () in
+    List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+      let check () =
+        check_declaration
+          fresh
+          program_env
+          ~pending
+          module_
+          toplevel
+          ~generated_by:None
+      in
+      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+      | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
+        ->
+        Imports.within
+          program_env.imports
+          (Decl (Module_scope.canonical_name module_ name.txt))
+          ~f:check
+      | Module_alias (name, _, _) | Module_apply { name; _ } ->
+        within_seal
+          (Seal_check.submodule (Module_scope.path module_) name.txt)
+          ~f:check
+      | _ -> check ());
+    let (_ : _ list) =
+      check_pending ~within_seal fresh program_env root pending
     in
-    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-    | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _) ->
-      Imports.within
-        program_env.imports
-        (Decl (Module_scope.canonical_name module_ name.txt))
-        ~f:check
-    | Module_alias (name, _, _) | Module_apply { name; _ } ->
-      within_seal
-        (Seal_check.submodule (Module_scope.path module_) name.txt)
-        ~f:check
-    | _ -> check ());
-  let (_ : _ list) =
-    check_pending ~within_seal fresh program_env root pending
-  in
-  Splice_seal.Late.report program_env.late_splice_entries;
+    ());
   program_env, fresh
 ;;
 
@@ -7908,8 +7963,10 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
       interpreter
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
-  let (_ : _ list) = check_declarations fresh program_env prelude in
-  Splice_seal.Late.report program_env.late_splice_entries;
+  let (_ : _ list) =
+    Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+      check_declarations fresh program_env prelude)
+  in
   match
     Program_env.errors program_env @ dangling_explanations program_env prelude
   with
@@ -7921,54 +7978,56 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
 let check_module t (program_env : Program_env.t) module_
   : (Checked.t, Failed.t) Result.t
   =
-  let deferred = check_declarations t program_env module_ in
-  let rec check_deferred acc deferred =
-    let checked =
-      List.map
-        deferred
-        ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
-          match kind with
-          | Expect_test (name, body) ->
-            let test =
-              check_expect_test
-                t
-                program_env
-                module_
-                ~name
-                ~body
-                ~loc
-                ~generated
-            in
-            Type_env.ensure_expr_types program_env.type_env test.body;
-            Either.First test
-          | Bench (name, param, body) ->
-            let bench =
-              check_bench
-                t
-                program_env
-                module_
-                ~name
-                ~param
-                ~body
-                ~loc
-                ~generated
-            in
-            Type_env.ensure_expr_types program_env.type_env bench.body;
-            Option.iter bench.param ~f:(fun (_, args) ->
-              List.iter
-                args
-                ~f:(Type_env.ensure_expr_types program_env.type_env));
-            Either.Second bench)
-    in
-    let acc = acc @ checked in
-    let ran_seals = Deferred_seals.run_used program_env.deferred_seals in
-    let had_work, more = drain_instances t program_env module_ in
-    if ran_seals || had_work || not (List.is_empty more)
-    then check_deferred acc more
-    else acc
+  let checked =
+    Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+      let deferred = check_declarations t program_env module_ in
+      let rec check_deferred acc deferred =
+        let checked =
+          List.map
+            deferred
+            ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
+              match kind with
+              | Expect_test (name, body) ->
+                let test =
+                  check_expect_test
+                    t
+                    program_env
+                    module_
+                    ~name
+                    ~body
+                    ~loc
+                    ~generated
+                in
+                Type_env.ensure_expr_types program_env.type_env test.body;
+                Either.First test
+              | Bench (name, param, body) ->
+                let bench =
+                  check_bench
+                    t
+                    program_env
+                    module_
+                    ~name
+                    ~param
+                    ~body
+                    ~loc
+                    ~generated
+                in
+                Type_env.ensure_expr_types program_env.type_env bench.body;
+                Option.iter bench.param ~f:(fun (_, args) ->
+                  List.iter
+                    args
+                    ~f:(Type_env.ensure_expr_types program_env.type_env));
+                Either.Second bench)
+        in
+        let acc = acc @ checked in
+        let ran_seals = Deferred_seals.run_used program_env.deferred_seals in
+        let had_work, more = drain_instances t program_env module_ in
+        if ran_seals || had_work || not (List.is_empty more)
+        then check_deferred acc more
+        else acc
+      in
+      check_deferred [] deferred)
   in
-  let checked = check_deferred [] deferred in
-  Splice_seal.Late.report program_env.late_splice_entries;
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst

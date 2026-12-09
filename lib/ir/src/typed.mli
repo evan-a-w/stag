@@ -95,6 +95,11 @@ module Provider : sig
   type t =
     | Local of Binder.t
     | Outside_quote
+    | Sealed
+    (** Of a name a local at the splice binds that wasn't in the code's context
+        when the splice was settled: it passes through, as [Outside_quote], as
+        the splice's seal keeps it free ([Splice_seal]). Code checked again
+        rejects it if it reaches the splice ([Captured_late]). *)
   [@@deriving sexp_of, equal]
 
   val binder : t -> Binder.t option
@@ -358,7 +363,8 @@ module Expr : sig
       | Implicit of Provider.t String.Map.t
       (** The static resolutions of names at the splice: [Local binder] for
           binders that may provide the code's entries of their name, and
-          [Outside_quote] for entries that stayed free of the enclosing quote. *)
+          [Outside_quote] for entries that stayed free of the enclosing quote,
+          and [Sealed] for the locals at the splice that its seal keeps free. *)
     [@@deriving sexp_of]
   end
 

@@ -697,6 +697,9 @@ let emit_quote_template
           Ok ()
         | Outside_quote ->
           Bin_writer.write_u8 w 2;
+          Ok ()
+        | Sealed ->
+          Bin_writer.write_u8 w 3;
           Ok ())
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
     match e.desc with

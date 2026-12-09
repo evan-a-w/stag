@@ -101,8 +101,11 @@ val create
 
 val set_state : t -> State.t -> unit
 
-(** Whether its code splices code into a quote: only then may it have splices
-    that settle before it is generalized ([Typecheck.pending_splice]). *)
+(** Whether it is a member whose syntax, including the expansions known when its
+    group is checked, contains a splice inside a quote: only then may it have
+    splices that settle before it is generalized ([Typecheck.pending_splice]).
+    Decided from syntax, as it is asked at a sibling's first use, before the
+    member's splices are checked. *)
 val has_quoted_splice : t -> bool
 
 val add_pending_use : t -> Quoted_use.t -> unit

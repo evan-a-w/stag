@@ -3,4 +3,11 @@
  (preprocess
   (pps ppx_jane))
  (inline_tests)
- (libraries core stag_common stag_ir stag_syntax stag_typecheck stag_types))
+ (libraries
+  core
+  stag_common
+  stag_ir
+  stag_mode
+  stag_syntax
+  stag_typecheck
+  stag_types))

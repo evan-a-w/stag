@@ -3285,7 +3285,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
     Map.data providers
     |> List.fold_result ~init:() ~f:(fun () -> function
       | Typed.Provider.Local (Local ident) -> record_capture ident
-      | Local (Toplevel _) | Outside_quote -> Ok ())
+      | Local (Toplevel _) | Outside_quote | Sealed -> Ok ())
   in
   (* The held binders the body binds or refers to, as [Typed.Expr.locals]. *)
   let held = Typed.Ident.Hash_set.create () in

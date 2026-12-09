@@ -1722,6 +1722,7 @@ static bool lookup_entry(const entry_lookup_t *el,
             out->u.ref_ptr = entries[mid].ref_ptr;
             return true;
           case STAG_PROVIDER_OUTSIDE_QUOTE:
+          case STAG_PROVIDER_SEALED:
             return false;
         }
         return false;
@@ -2381,6 +2382,8 @@ static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where
           e->ref_ptr = bin_static_ptr(&ctx->r, where);
         } else if (ptag == STAG_PROVIDER_OUTSIDE_QUOTE) {
           e->provider = STAG_PROVIDER_OUTSIDE_QUOTE;
+        } else if (ptag == STAG_PROVIDER_SEALED) {
+          e->provider = STAG_PROVIDER_SEALED;
         } else {
           stag_rt_fatal("%s: invalid implicit provider tag %u", where,
                         (unsigned)ptag);
@@ -5982,6 +5985,9 @@ static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
             break;
           case STAG_PROVIDER_OUTSIDE_QUOTE:
             ser_u8(ctx, (uint8_t)STAG_PROVIDER_OUTSIDE_QUOTE);
+            break;
+          case STAG_PROVIDER_SEALED:
+            ser_u8(ctx, (uint8_t)STAG_PROVIDER_SEALED);
             break;
         }
       }
