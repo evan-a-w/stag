@@ -386,6 +386,15 @@ let check_export_signature
              else Some (sym.txt, sig_))))
 ;;
 
+(* Unifies [ty], the type of the member [use] is of, with [use]'s, as if [use]
+   had been of [ty]: the member's type is the expected one. *)
+let unify_sibling t (program : Program_env.t) (use : Quoted_use.t) ~ty =
+  Type_env.with_viewpoint program.type_env use.reporter.module_ (fun () ->
+    match Unify.unify_ty t ~ty1:ty ~ty2:use.ty with
+    | Ok () -> None
+    | Error error -> Some (Program_env.report_use program use error))
+;;
+
 let finish_scc
   t
   (program : Program_env.t)
@@ -393,8 +402,23 @@ let finish_scc
   ~layouts
   ~(component : Component.t)
   ~quoting
+  ~siblings
   ~reopened
   =
+  let siblings_failed =
+    List.fold
+      (List.rev siblings)
+      ~init:None
+      ~f:(fun failed (use : Quoted_use.t) ->
+        let sibling = Program_env.toplevel_of_ident program use.awaited in
+        match sibling.state with
+        | In_progress { ty; _ } ->
+          Option.first_some failed (unify_sibling t program use ~ty)
+        | Unchecked | Done _ ->
+          raise_s
+            [%message
+              "finish_scc: sibling not checked" (sibling : Toplevel_binding.t)])
+  in
   let is_member (use : Quoted_use.t) =
     List.exists members ~f:(fun (member : Toplevel_binding.t) ->
       Typed.Toplevel_ident.equal member.ident use.awaited)
@@ -408,7 +432,7 @@ let finish_scc
   let own_instances, own = List.partition_tf own ~f:Quoted_use.in_instance in
   List.iter own_instances ~f:pend;
   let recursive_uses_failed =
-    List.fold own ~init:None ~f:(fun failed (use : Quoted_use.t) ->
+    List.fold own ~init:siblings_failed ~f:(fun failed (use : Quoted_use.t) ->
       let quoted = Program_env.toplevel_of_ident program use.awaited in
       match quoted.state with
       | In_progress { ty; _ } ->

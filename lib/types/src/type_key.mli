@@ -80,10 +80,6 @@ module Unification_error_key : sig
     | Occurs_check_failed of arg
     | Assigned_in_record of string * row
     | Bound_var of Mode.Error.t
-    | Captured_late of
-        { name : string
-        ; splice : Loc.t
-        }
   [@@deriving compare, equal, hash, sexp_of]
 
   val of_error : Unification_error.t -> t

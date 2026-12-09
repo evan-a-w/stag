@@ -51,6 +51,7 @@ module Error_key = struct
           { name : string
           ; unusable : Typecheck_error.Unusable_in_quote.t
           }
+      | Captured_late of string
       | Not_embeddable of
           { name : string
           ; why : Typecheck_error.Not_embeddable_why.t
@@ -353,6 +354,7 @@ module Error_key = struct
         Variable_used_at_wrong_level { name; var_level; used_at }
       | Free_in_spliced_code { name; unusable } ->
         Free_in_spliced_code { name; unusable }
+      | Captured_late name -> Captured_late name
       | Not_embeddable { name; why; spliced } ->
         Not_embeddable { name; why; spliced }
       | Embedded_at_unknown_type { name; ty } ->

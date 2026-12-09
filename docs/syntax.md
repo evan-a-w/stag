@@ -252,8 +252,10 @@ type says, to be resolved where the result is spliced. An entry that only
 reaches the splice later, from outside the definition (code given to a
 function its definition doesn't generalize, an annotation after the
 definition, a recursive sibling), is an error if the name written at the
-splice would be bound there, rather than bound or passed through depending
-on what was known when: annotate the code's context so that it names it
+splice would be bound there (by a local, or by a toplevel of the module,
+wherever in it that is defined, even by an include after the splice),
+rather than bound or passed through depending on what was known when:
+annotate the code's context so that it names it
 before the splice, or write `forget n in .~c` to keep it free:
 
 ```ocaml
@@ -269,10 +271,22 @@ let early =
                                        (* 6 *)
 ```
 
-Breaking change: a local of an earlier level sharing a name with a free
+Breaking changes: a local of an earlier level sharing a name with a free
 variable of the spliced code is now embedded where the code's context is
 known at the splice (as the name written there would be), where it
-used to be an error or left free.
+used to be an error or left free. A recursive sibling's use no longer
+decides what a splice binds, so code reaching a splice only through a
+sibling, of a name a toplevel binds there, is now rejected, where it used
+to be bound for every caller:
+
+```ocaml
+let n = 5
+let f c = match g with _ -> .< .~c >.
+let g u = match u with _ -> f (forget n in .< Int.add n 1 >.)
+let code = forget n in .< Int.mul n 2 >.
+let a = let n = 100 in .~(f code)  (* error: n reaches f's splice late;
+                                      used to be 200 *)
+```
 
 A toplevel splice's code runs before the code it generates is checked where
 it is spliced, so a value it embeds is made at the types it has when the

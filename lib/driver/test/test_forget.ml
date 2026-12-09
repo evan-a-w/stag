@@ -711,10 +711,10 @@ let%expect_test "a local bound to an awaiting instance is as its toplevel, in \
       val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
       val h : unit @ _ -> <int @ 'm1>{..'a} * <string @ 'm2>{..'b} @ 'm0 with nonportable <= 'm1 and nonportable <= 'm2 and gc <= 'm0
       val c : <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'c} @ 'm2 where ..'b <= {..'c} with 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and nonportable <= 'm3 and gc <= 'm2
-    c, ident, h: differs
+    c, ident, h: as directly
       The toplevel h is used at compile time before it is fully checked (it is in the same recursive group as this splice)
       This expression has type string but an expression was expected of type int
-    c, h, ident: differs
+    c, h, ident: as directly
       This expression has type string but an expression was expected of type int
       The toplevel h is used at compile time before it is fully checked (it is in the same recursive group as this splice)
     h, ident, c: as directly

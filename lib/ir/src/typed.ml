@@ -731,14 +731,8 @@ module Expr = struct
           let%bindl_fun e = same e in
           M.return (Desc.Marked (marker, e))
         | Settled_splice settled ->
-          (match Settled_splice.get settled with
-           | `Settled e ->
-             let%bindl_fun e = same e in
-             M.return (Desc.Settled_splice (Settled_splice.of_settled e))
-           | `Unsettled code ->
-             (* Kept, as settling it writes the splice into this cell. *)
-             let%bindl_fun (_ : t) = f { Child.same with depth = -1 } code in
-             M.return (Desc.Settled_splice settled))
+          let%bindl_fun e = same (Settled_splice.settled_exn settled) in
+          M.return (Desc.Settled_splice (Settled_splice.of_settled e))
         | Splice { code; subs } ->
           let%bindl_fun code = f { Child.same with depth = -1 } code in
           let%bindl_fun (subs : t Subs.t) =
@@ -842,11 +836,17 @@ module Expr = struct
   let map_children = Traverse_identity.map_children
 
   let iter_children t ~(f @ local) =
-    ignore
-      (map_children t ~f:(fun child e ->
-         f child e;
-         e)
-       : t)
+    match t.desc with
+    | Settled_splice settled ->
+      (match Settled_splice.get settled with
+       | `Settled e -> f Child.same e
+       | `Unsettled code -> f { Child.same with depth = -1 } code)
+    | _ ->
+      ignore
+        (map_children t ~f:(fun child e ->
+           f child e;
+           e)
+         : t)
   ;;
 
   let fold_children t ~init ~(f @ local) =

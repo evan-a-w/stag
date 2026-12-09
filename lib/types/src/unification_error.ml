@@ -30,10 +30,6 @@ type t = Type.unification_error =
   | Occurs_check_failed of Type.arg
   | Assigned_in_record of string * Type.row
   | Bound_var of Mode.Error.t
-  | Captured_late of
-      { name : string
-      ; splice : Loc.t
-      }
 [@@deriving sexp_of]
 
 let snapshot t =
@@ -49,5 +45,5 @@ let snapshot t =
     Occurs_check_failed (Type.Snapshot.arg snapshot arg)
   | Assigned_in_record (name, row) ->
     Assigned_in_record (name, Type.Snapshot.row snapshot row)
-  | Bound_var _ | Captured_late _ -> t
+  | Bound_var _ -> t
 ;;

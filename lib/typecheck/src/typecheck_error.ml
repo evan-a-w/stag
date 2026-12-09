@@ -40,6 +40,7 @@ module Kind = struct
         { name : string
         ; unusable : Unusable_in_quote.t
         }
+    | Captured_late of string
     | Not_embeddable of
         { name : string
         ; why : Not_embeddable_why.t
@@ -466,6 +467,7 @@ let splice_evaluation_error t =
     | Unused_substitution _
     | Variable_used_at_wrong_level _
     | Free_in_spliced_code _
+    | Captured_late _
     | Not_embeddable _
     | Embedded_at_unknown_type _
     | Forgotten _
@@ -758,20 +760,6 @@ let unification_message (error : Unification_error.t) ~show_type =
         (row assigned)
         name
     | Bound_var error -> mode_message error
-    | Captured_late { name; splice } ->
-      sprintf
-        "The code's free variable %s reaches the code spliced at %s, where %s \
-         is bound, only once that splice was settled: whether it is bound \
-         there would depend on what was known when. Annotate the spliced \
-         code's context so that it names %s before the splice (eg. where the \
-         code is bound), or write [forget %s in .~...] around the splice to \
-         keep %s free there"
-        name
-        (Loc.to_string splice)
-        name
-        name
-        name
-        name
   in
   message ^ Type.Printer.where printer
 ;;
@@ -805,6 +793,19 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       (level_name var_level)
       (level_name used_at)
+  | Captured_late name ->
+    sprintf
+      "The free variable %s of the code spliced here reaches it only once the \
+       splice was settled, though %s is bound here: whether it is bound here \
+       would depend on what was known when. Annotate the spliced code's \
+       context so that it names %s before the splice (eg. where the code is \
+       bound), or write [forget %s in .~...] around the splice to keep %s free \
+       here"
+      name
+      name
+      name
+      name
+      name
   | Free_in_spliced_code
       { name; unusable = { var_level; used_at = _; loc = _ } } ->
     sprintf

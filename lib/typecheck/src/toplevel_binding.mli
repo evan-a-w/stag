@@ -76,6 +76,7 @@ type t = private
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
   (** Of code finished without generalizing them, or not of a toplevel, to unify
@@ -99,6 +100,11 @@ val create
   -> t
 
 val set_state : t -> State.t -> unit
+
+(** Whether its code splices code into a quote: only then may it have splices
+    that settle before it is generalized ([Typecheck.pending_splice]). *)
+val has_quoted_splice : t -> bool
+
 val add_pending_use : t -> Quoted_use.t -> unit
 
 (** Its [pending_uses], which it no longer has. *)

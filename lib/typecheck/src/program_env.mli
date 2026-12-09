@@ -61,6 +61,8 @@ type t = private
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   (** By the splice's location: what errors found later at it, of checks
       deferred (functor applications), are in. *)
+  ; late_splice_entries : Splice_seal.Late.t
+  (** Reported once every include of the program is expanded. *)
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)

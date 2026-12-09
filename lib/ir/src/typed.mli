@@ -540,14 +540,19 @@ module Expr : sig
   (** The one enumeration of an expression's children, which every walker over
       expressions shares. The children are what the expression evaluates, in the
       order it does: not a [Toplevel_splice]'s [code], which ran while checking,
-      so is no part of what it means. *)
+      so is no part of what it means. A [Settled_splice]'s is what it is settled
+      to: mapping one not settled yet raises, as what it maps would be lost once
+      it settles. *)
   module Traverse (M : Local_monad.S) : sig
     (** [t] with [f] applied to each of its children, in order. *)
     val map_children : t -> f:(Child.t -> t -> t M.t) @ local -> t M.t
   end
 
   val map_children : t -> f:(Child.t -> t -> t) @ local -> t
+
+  (** Of a [Settled_splice] not settled yet, the child is its code. *)
   val iter_children : t -> f:(Child.t -> t -> unit) @ local -> unit
+
   val fold_children : t -> init:'a -> f:('a -> Child.t -> t -> 'a) @ local -> 'a
 
   (** Strips transparent expression wrappers ([Annotated], [Marked],

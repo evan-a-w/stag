@@ -46,10 +46,10 @@ let%expect_test "uses through an interface are polymorphic, even in a cycle" =
   File_check.check_files (files ~interface:false);
   [%expect
     {|
-    File "b.stag", line 1, characters 35-38:
+    File "b.stag", line 1, characters 39-42:
     1 | let h (n : int) = let _ = A.f 1 in A.f "s"
-                                           ^^^
-    Error: This expression has type int but an expression was expected of type string
+                                               ^^^
+    Error: This expression has type string but an expression was expected of type int
     |}]
 ;;
 

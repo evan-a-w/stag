@@ -627,24 +627,24 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
           symbol), so its mode is already known. *)
        in_progress.recursive <- true;
        Scc_frame.depends_on scope.scc ~lowlink:in_progress.index;
-       (* Another member's use is of a type of its own, related to [toplevel]'s
-          once the component is inferred: so what each member's definition
-          infers, as what its splices bind, is of it alone. *)
+       (* Where either may splice code into a quote, another member's uses are
+          of a type of their own, unified with [toplevel]'s once the component
+          is inferred: so what a member's definition infers, as what its splices
+          bind, is of it alone. Elsewhere that is unobservable, and the type is
+          shared at once, so that a mismatch is reported where it is made. *)
        let scheme =
          match scope.scc.kind with
-         | Toplevel when in_progress.index <> scope.scc.id ->
-           let ty =
-             Type.TVar (Unify.join_var t ~rank:Scc_frame.toplevel_rank)
-           in
-           Scc_frame.add_quoting
-             scope.scc
-             (Quoted_use.create
-                ~awaited:toplevel.ident
-                ~ty
-                ~loc
-                ~reporter:(Scope.reporter scope));
-           ty
-         | Toplevel | Code _ -> in_progress.ty
+         | Toplevel user
+           when in_progress.index <> scope.scc.id
+                && (Toplevel_binding.has_quoted_splice user
+                    || Toplevel_binding.has_quoted_splice toplevel) ->
+           Scc_frame.sibling_use scope.scc toplevel ~create:(fun () ->
+             Quoted_use.create
+               ~awaited:toplevel.ident
+               ~ty:(Type.TVar (Fresh.var t ~rank:Scc_frame.toplevel_rank))
+               ~loc
+               ~reporter:(Scope.reporter scope))
+         | Toplevel _ | Code _ -> in_progress.ty
        in
        Ok
          (entry
@@ -659,7 +659,7 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
   let index = Fresh.id t in
   Var_layout.within (Type_env.layouts program.type_env) ~first_id:index
   @@ fun layouts ->
-  let scc = Scc_frame.create index Toplevel in
+  let scc = Scc_frame.create index (Toplevel toplevel) in
   Scc_frame.add_pending scc toplevel;
   Program_env.with_muted
     program
@@ -736,7 +736,7 @@ and check_toplevel_in
   | In_progress _ | Done _ ->
     (* Checked while elaborating its annotations, through a type splice that
        uses it: the cycle is reported. *)
-    Scc_frame.create index Toplevel
+    Scc_frame.create index (Toplevel toplevel)
   | Unchecked ->
     Stack.push program.unfinished ty;
     let loc = Toplevel_binding.error_loc toplevel in
@@ -831,6 +831,7 @@ and check_toplevel_in
         ~layouts
         ~component:scc.component
         ~quoting:scc.quoting
+        ~siblings:(Scc_frame.siblings scc)
         ~reopened:scc.reopened;
       Scc_frame.clear scc;
       while Stack.length program.unfinished > unfinished do
@@ -3653,13 +3654,16 @@ and pending_splice
      match rest with
      | None -> Ok captured
      | Some rest ->
-       let%bind.Result passed =
+       let%map.Result passed =
          pass_through t scope quote ~tail:rest ~seen ~loc
        in
-       let%map.Result () =
-         Splice_seal.seal rest { splice = loc; binds = binds_at_splice scope }
-         |> lift ~loc
-       in
+       Splice_seal.seal
+         scope.program.late_splice_entries
+         rest
+         (Splice_seal.Site.create
+            ~splice:loc
+            ~binds:(binds_at_splice scope)
+            ~report:(report_late scope));
        List.map passed ~f:(fun name -> name, Provided.of_provider Outside_quote)
        @ captured)
     |> Result.map_error ~f:(Scope.report scope)
@@ -3667,7 +3671,8 @@ and pending_splice
   tail_captures, settle
 
 (* Whether [name] written at the splice of [scope] would be bound there, other
-   than by a local of the quote's stage, which [capture_tail] gives an entry. *)
+   than by a local of the quote's stage, which [capture_tail] gives an entry.
+   Asked once every include is expanded ([Splice_seal.Late.report]). *)
 and binds_at_splice (scope : Scope.t) name =
   match Env.lookup scope.locals name ~level:scope.level with
   | Bound entry ->
@@ -3675,12 +3680,13 @@ and binds_at_splice (scope : Scope.t) name =
      | Toplevel _ -> true
      | Local _ -> entry.level <> scope.level)
   | Forgotten -> false
-  | Unbound ->
-    (match
-       Module_scope.peek scope.module_ Value (Path (Syntax.Path.name name))
-     with
-     | Found _ | Needs_splice -> true
-     | Not_found -> false)
+  | Unbound -> Module_scope.names_value scope.module_ name
+
+and report_late (scope : Scope.t) =
+  let muted = scope.program.muted in
+  fun error ->
+    Program_env.with_muted scope.program muted ~f:(fun () ->
+      ignore (Scope.report scope error : Error_sink.Reported.t))
 
 and constrain_assigned
   t
@@ -3801,7 +3807,29 @@ and spliced_toplevel_resolution t (scope : Scope.t) ~name ~presence ~loc =
       ~name
       ~presence
       ~loc
-  | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> none ()
+  | Ok Unbound when Option.is_some scope.quote ->
+    (* Passed through; but if an include after the splice generates [name], it
+       is unbound here as the name written here would be, judged once the
+       includes are expanded, whenever they are. *)
+    Splice_seal.Late.add
+      scope.program.late_splice_entries
+      presence
+      ~check:(fun () ->
+        if Module_scope.generated_after_value scope.module_ name
+        then
+          report_late
+            scope
+            (Module_scope.unbound_value
+               scope.module_
+               (Path (Syntax.Path.name name))
+               ~loc));
+    none ()
+  | Ok (Prim _ | Intrinsic _ | Unbound) -> none ()
+  | Error (error : Typecheck_error.t) ->
+    (* As for a name written here, eg. one only a splice it is in generates. *)
+    (match Type.canonical_presence presence with
+     | Present -> Error error
+     | Absent | PVar _ -> Ok (Resolution.Unusable error.kind))
 
 and spliced_toplevel t (scope : Scope.t) toplevel ~seals ~name ~presence ~loc =
   match seen_toplevel_entry t scope toplevel ~seals ~loc with
@@ -7810,6 +7838,7 @@ let rec check_unit
   let (_ : _ list) =
     check_pending ~within_seal fresh program_env root pending
   in
+  Splice_seal.Late.report program_env.late_splice_entries;
   program_env, fresh
 ;;
 
@@ -7876,6 +7905,7 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) = check_declarations fresh program_env prelude in
+  Splice_seal.Late.report program_env.late_splice_entries;
   match
     Program_env.errors program_env @ dangling_explanations program_env prelude
   with
@@ -7934,6 +7964,7 @@ let check_module t (program_env : Program_env.t) module_
     else acc
   in
   let checked = check_deferred [] deferred in
+  Splice_seal.Late.report program_env.late_splice_entries;
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
   let program =
     { Typed.Program.sccs = Queue.to_list program_env.sccs |> List.map ~f:fst

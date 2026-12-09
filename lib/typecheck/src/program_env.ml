@@ -60,6 +60,7 @@ type t =
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
+  ; late_splice_entries : Splice_seal.Late.t
   }
 
 let allocation_id t =
@@ -535,6 +536,7 @@ let create
       ; added = Queue.create ()
       ; splice_agreement = Splice_agreement.create ()
       ; syntax_splices = Loc.Table.create ()
+      ; late_splice_entries = Splice_seal.Late.create ()
       }
   in
   Lazy.force t

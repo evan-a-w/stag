@@ -15,7 +15,7 @@ let of_code (program : Program_env.t) (scc : Scc_frame.t) =
     ~rank:(Scc_frame.use_rank scc)
     ~dispatch:(fun (use : Quoted_use.t) ->
       match scc.kind with
-      | Toplevel -> Scc_frame.add_quoting scc use
+      | Toplevel _ -> Scc_frame.add_quoting scc use
       | Code _ ->
         Toplevel_binding.add_pending_use
           (Program_env.toplevel_of_ident program use.awaited)
@@ -27,7 +27,7 @@ let code_checked t (scope : Scope.t) =
     (Local_uses.take_generalized scope.uses)
     ~f:(fun ({ Local_uses.Generalized.scheme; templates } as generalized) ->
       (match scope.scc.kind with
-       | Toplevel -> Scc_frame.add_reopened scope.scc generalized
+       | Toplevel _ -> Scc_frame.add_reopened scope.scc generalized
        | Code _ -> ());
       match
         Scheme.reopen

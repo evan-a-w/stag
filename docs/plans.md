@@ -1185,40 +1185,58 @@ with it.
    variable): an entry that reaches it later, whose name a local of an
    earlier stage or a toplevel at the splice would bind, is an error
    (`Captured_late`), never a silent capture or pass-through. Names nothing
-   binds there pass through. So whether an entry is bound at a splice
-   depends neither on the order the definition is inferred in (what is
-   known at its end is what its own constraints imply) nor on annotation
+   binds there pass through. The seal only records each entry reaching it
+   (`Splice_seal.Late`, undone with the unification that brought it); the
+   entries are judged once the program's checking is done, every include
+   expanded (`Late.report`): so whether a toplevel binds the name is the
+   module's final scope (`Module_scope.names_value`: any value of the
+   splice's module or one enclosing it, even one an include generates after
+   the splice), not what had been expanded when the entry arrived, and no
+   scope is looked up during unification. So whether an entry is bound at a
+   splice depends neither on the order the definition is inferred in (what
+   is known at its end is what its own constraints imply) nor on annotation
    position or anything outside it: what arrives later is an error or a
    pass-through decided by the name and the splice's scope alone, not by
    timing. A generalized rest is not outside information: the seal is not
    copied to instances, so a polymorphic function's callers' entries pass
-   through, as `<_>{..'r} -> <_>{..'r}` promises. A recursive sibling is:
-   a toplevel's use of another member of its component being inferred has
-   a type of its own, related to the member's once the component is
-   inferred (`Scc_finish`'s quoting uses), so no sibling's constraints reach
-   a definition before its splices settle (this moves where some
-   monomorphic-recursion type errors are reported, to the use). Each splice
-   node that settles later is a `Typed.Expr.Settled_splice`, a write-once
-   cell filled with the splice (and the `let`s embedding what it captures)
-   when it settles: no rewrite pass. Code checked again (an expansion) has
+   through, as `<_>{..'r} -> <_>{..'r}` promises; a local's scheme reopened
+   in place keeps it. A recursive sibling is not either: where a member or
+   the sibling it uses splices code into a quote
+   (`Toplevel_binding.has_quoted_splice`), a toplevel's uses of the sibling
+   have a type of their own (one per member and sibling), unified with the
+   sibling's once the component is inferred (`Scc_frame.sibling_use`), so
+   no sibling's constraints reach a definition before its splices settle.
+   Elsewhere, where no splice can settle early, uses share the sibling's
+   type at once, so type errors are reported where they are made. Each
+   splice node that settles later is a `Typed.Expr.Settled_splice`, a
+   write-once cell filled with the splice (and the `let`s embedding what it
+   captures) when it settles: no rewrite pass; walking one not settled
+   raises. Code checked again (an expansion) has
    its entries resolved by the binders recorded when it was first checked
    (`Subs.Providers`), as when it runs, not by looking names up again, and
    its unrecorded entries pass through. At a toplevel splice (outside
    quotes) the code runs now, so a maybe-used entry is made absent rather
    than provided by a toplevel, as before.
-   Breaking change (vs main): a local of an earlier stage sharing a name
+   Breaking changes (vs main): a local of an earlier stage sharing a name
    with a free variable of spliced code is embedded where the code's
    context is known at the splice, where main rejected it or left it free.
+   A recursive sibling's use no longer decides what a member's splice binds,
+   so a program whose code reaches a splice only through a sibling and
+   whose name a toplevel binds there is now rejected (`Captured_late`),
+   where main bound it for every caller, eg.
+   `let n = 5  let f c = match g with _ -> .< .~c >.  let g u = match u
+   with _ -> f (forget n in .< Int.add n 1 >.)  let code = forget n in
+   .< Int.mul n 2 >.  let a = let n = 100 in .~(f code)` (main: 200). A name
+   an include generates after a splice is an error there, as written there
+   it would be (`Module_scope.generated_after_value`, also judged by
+   `Late.report`; main: the name passed through).
    Limitations: the local rule is conservative: code whose context reaches
    a splice only through monomorphic recursion or a later annotation is
    rejected even where every order would agree; the fix is an annotation or
-   a `forget` around the splice, as the error says.
-   Gap: whether a toplevel at the splice would bind a late entry is asked of
-   the module's scope without forcing it (`Module_scope.peek`, as the seal
-   runs inside unification): a name an include not yet expanded may
-   generate counts as bound (an error), and once the include is expanded,
-   as what it generates. To make that timing-independent, decide the names
-   includes before the splice may generate when the splice settles.
+   a `forget` around the splice, as the error says. A sibling use in a
+   component with a quoted splice is related after the component is
+   inferred, so a mismatch there is reported at the use as a whole
+   (`f`), not at its argument.
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification
