@@ -29,13 +29,6 @@ module Mode_key = struct
   [@@deriving compare, equal, sexp_of]
 end
 
-module Var_state = struct
-  type t =
-    | Unbound
-    | Generic
-  [@@deriving compare, equal, sexp_of]
-end
-
 type t =
   | Con of Canonical_name.t * arg list
   | Abbrev of Canonical_name.t * arg list
@@ -64,10 +57,74 @@ and arg =
   | Mode of Mode_arg_key.t
 [@@deriving compare, equal, hash, sexp_of]
 
+module Lock_key = struct
+  type t =
+    | Closure of Mode_key.t
+    | Region
+    | Exclave
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Assign_key = struct
+  type nonrec t =
+    { name : string
+    ; ty : t
+    ; outer : Mode_key.t
+    ; inner : Mode_key.t
+    ; locks : Lock_key.t list
+    ; viewpoint : Module_path.t option
+    }
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Bound_key = struct
+  type nonrec t =
+    | Row_bound of
+        { row : row
+        ; shadowed : String.Set.t
+        ; locks : Lock_key.t list
+        ; viewpoint : Module_path.t option
+        }
+    | At_most of Presence.t
+    | At_least of Presence.t
+    | If_present of t * t
+    | If_assigned of Assign_key.t
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Kept_key = struct
+  type nonrec t =
+    | Row_bound of
+        { lower : row
+        ; bound : Bound_key.t
+        }
+    | If_present_kept of
+        { presence : Presence.t
+        ; ty1 : t
+        ; ty2 : t
+        }
+    | If_assigned_kept of
+        { presence : Presence.t
+        ; assign : Assign_key.t
+        }
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Var_state = struct
+  type t =
+    | Unbound
+    | Generic of
+        { in_record : bool
+        ; bounds : Bound_key.t list
+        ; kept : Kept_key.t list
+        }
+  [@@deriving compare, equal, sexp_of]
+end
+
 module Moded_ctx = struct
   type t =
     { mutable modes : Mode_key.t Queue.t
-    ; vars : Var_state.t Queue.t
+    ; vars : Var_state.t option ref Queue.t
     }
 end
 
@@ -103,31 +160,49 @@ module Ctx = struct
     Hashtbl.find_or_add table id ~default:(fun () -> Hashtbl.length table)
   ;;
 
-  (* As [intern], noting a variable's state the first time, when moded. *)
-  let intern_var t table id ~(state : _ Type.Var.state) =
+  (* As [intern], noting a variable's state the first time, when moded: a
+     generic variable with what [generic] keys of its constraints, which it keys
+     only after numbering the variable, as they may refer back to it. An unbound
+     variable's constraints are not keyed: a key with one is not closed, and
+     only closed keys are meant to identify their types. *)
+  let intern_var t table id ~(state : _ Type.Var.state) ~generic =
     match Hashtbl.find table id with
     | Some i -> i
     | None ->
       let i = Hashtbl.length table in
       Hashtbl.set table ~key:id ~data:i;
       Option.iter t.moded ~f:(fun (moded : Moded_ctx.t) ->
-        Queue.enqueue
-          moded.vars
-          (match state with
-           | Generic -> Var_state.Generic
-           | Unbound _ | Link _ -> Unbound));
+        let slot = ref None in
+        Queue.enqueue moded.vars slot;
+        slot
+        := Some
+             (match state with
+              | Generic -> generic ()
+              | Unbound _ | Link _ -> Var_state.Unbound));
       i
+  ;;
+
+  let side_key t ~fix (side : Arrow_modes.Side.t) : Mode_key.t =
+    match Arrow_modes.Side.fix side ~fix with
+    | Fixed const -> Fixed const
+    | Var var -> Var (intern t.mode_vars (Mode.Var.id var))
+    | Var_at { var; locality; why = _ } ->
+      Var_at { var = intern t.mode_vars (Mode.Var.id var); locality }
   ;;
 
   let side t (side : Arrow_modes.Side.t) =
     Option.iter t.moded ~f:(fun (moded : Moded_ctx.t) ->
-      Queue.enqueue
-        moded.modes
-        (match Arrow_modes.Side.fix side ~fix:t.fix with
-         | Fixed const -> Mode_key.Fixed const
-         | Var var -> Var (intern t.mode_vars (Mode.Var.id var))
-         | Var_at { var; locality; why = _ } ->
-           Var_at { var = intern t.mode_vars (Mode.Var.id var); locality }))
+      Queue.enqueue moded.modes (side_key t ~fix:t.fix side))
+  ;;
+
+  (* The modes of a variable's constraints, which [Type.fix_modes] leaves as
+     they are, so they are not fixed here either. *)
+  let constraint_side t side = side_key t ~fix:(fun _ -> None) side
+
+  let lock t : Mode.Lock_chain.Lock.t -> Lock_key.t = function
+    | Closure var -> Closure (constraint_side t (Var var))
+    | Region -> Region
+    | Exclave -> Exclave
   ;;
 
   (* Row entries are keyed in label order, not traversal order, so each entry's
@@ -154,7 +229,10 @@ let rec presence (ctx : Ctx.t) (p : Type.presence) : Presence.t =
   match Type.canonical_presence p with
   | Present -> Present
   | Absent -> Absent
-  | PVar v -> Var (Ctx.intern_var ctx ctx.pres_vars v.id ~state:v.state)
+  | PVar v ->
+    Var
+      (Ctx.intern_var ctx ctx.pres_vars v.id ~state:v.state ~generic:(fun () ->
+         generic ctx v ~bound:(presence_bound ctx)))
 
 and mode_arg (ctx : Ctx.t) (m : Mode_arg.t) : Mode_arg_key.t =
   let m = Mode_arg.fix m ~fix:ctx.fix in
@@ -184,7 +262,9 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
   | TVar v ->
     (match v.state with
      | Unbound _ | Generic ->
-       Var (Ctx.intern_var ctx ctx.ty_vars v.id ~state:v.state)
+       Var
+         (Ctx.intern_var ctx ctx.ty_vars v.id ~state:v.state ~generic:(fun () ->
+            generic ctx v ~bound:Nothing.unreachable_code))
      | Link target ->
        if Hash_set.mem ctx.active_tys v.id
        then Cycle (Ctx.intern ctx.ty_vars v.id)
@@ -241,7 +321,13 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
     | RVar v ->
       (match v.state with
        | Unbound _ | Generic ->
-         Var (Ctx.intern_var ctx ctx.row_vars v.id ~state:v.state)
+         Var
+           (Ctx.intern_var
+              ctx
+              ctx.row_vars
+              v.id
+              ~state:v.state
+              ~generic:(fun () -> generic ctx v ~bound:(row_bound ctx)))
        | Link target ->
          if Hash_set.mem ctx.active_rows v.id
          then Cycle (Ctx.intern ctx.row_vars v.id)
@@ -280,6 +366,57 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
       entry)
   in
   { entries; tail }
+
+and generic
+  : 'a 'b.
+  Ctx.t -> ('a, 'b) Type.var -> bound:('b -> Bound_key.t) -> Var_state.t
+  =
+  fun ctx var ~bound ->
+  let bounds = List.map var.bounds ~f:bound in
+  let kept = List.map var.kept ~f:(kept ctx) in
+  Generic { in_record = var.in_record; bounds; kept }
+
+and row_bound
+  ctx
+  ({ row = r; shadowed; locks; loc = _; viewpoint } : Type.bound)
+  : Bound_key.t
+  =
+  Row_bound
+    { row = row ctx r
+    ; shadowed
+    ; locks = List.map locks ~f:(Ctx.lock ctx)
+    ; viewpoint
+    }
+
+and presence_bound ctx : Type.presence_bound -> Bound_key.t = function
+  | At_most p -> At_most (presence ctx p)
+  | At_least p -> At_least (presence ctx p)
+  | If_present (a, b) -> If_present (ty ctx a, ty ctx b)
+  | If_assigned assign -> If_assigned (assign_key ctx assign)
+
+and assign_key
+  ctx
+  ({ name; ty = t; outer; inner; locks; loc = _; viewpoint } :
+    Type.assign_constraint)
+  : Assign_key.t
+  =
+  { name
+  ; ty = ty ctx t
+  ; outer = Ctx.constraint_side ctx outer
+  ; inner = Ctx.constraint_side ctx inner
+  ; locks = List.map locks ~f:(Ctx.lock ctx)
+  ; viewpoint
+  }
+
+and kept ctx : Type.kept -> Kept_key.t = function
+  | Row_bound { id = _; lower; bound } ->
+    Row_bound { lower = row ctx (RVar lower); bound = row_bound ctx bound }
+  | If_present_kept { id = _; presence = p; ty1; ty2 } ->
+    If_present_kept
+      { presence = presence ctx (PVar p); ty1 = ty ctx ty1; ty2 = ty ctx ty2 }
+  | If_assigned_kept { id = _; presence = p; assign } ->
+    If_assigned_kept
+      { presence = presence ctx (PVar p); assign = assign_key ctx assign }
 ;;
 
 let of_ty t = ty (Ctx.create ()) t
@@ -304,7 +441,9 @@ module Moded = struct
     let ty = ty ctx t in
     { ty
     ; modes = Queue.to_list moded.modes
-    ; vars = Queue.to_list moded.vars
+    ; vars =
+        Queue.to_list moded.vars
+        |> List.map ~f:(fun slot -> Option.value_exn !slot)
     ; mode_vars = Hashtbl.length ctx.mode_vars
     }
   ;;
@@ -312,7 +451,7 @@ module Moded = struct
   let is_closed { ty = _; modes = _; vars; mode_vars } =
     mode_vars = 0
     && List.for_all vars ~f:(function
-      | Var_state.Generic -> true
+      | Var_state.Generic _ -> true
       | Unbound -> false)
   ;;
 end

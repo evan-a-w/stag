@@ -135,3 +135,175 @@ let%expect_test "only types without mode or unbound variables are closed" =
     ("fixed as written" (equal true))
     |}]
 ;;
+
+(* A generic variable's constraints are part of what its type means, so they are
+   part of its key. *)
+
+let generic_row ?(in_record = false) id ~bounds =
+  let var = Var.create id Generic in
+  Var.set_bounds var bounds;
+  if in_record then Var.mark_in_record var;
+  var
+;;
+
+let generic_presence id ~bounds =
+  let var = Var.create id Generic in
+  Var.set_bounds var bounds;
+  var
+;;
+
+let record_of id row = TRecord { id; row }
+
+let bound ?(shadowed = String.Set.empty) ?(locks = []) ?viewpoint row =
+  { row; shadowed; locks; loc = Loc.none; viewpoint }
+;;
+
+let field ?(presence = Present) label ty rest =
+  RExtend (label, presence, Absent, None, ty, rest)
+;;
+
+let%expect_test "keys distinguish generic variables' constraints" =
+  let open_record ?in_record ~bounds () =
+    record_of 1 (field "x" Type.int (RVar (generic_row ?in_record 10 ~bounds)))
+  in
+  let upper = field "x" Type.int (field "y" Type.int REmpty) in
+  show_equal
+    "same row bound"
+    (open_record ~bounds:[ bound upper ] ())
+    (open_record ~bounds:[ bound upper ] ());
+  show_equal
+    "row bound or none"
+    (open_record ~bounds:[ bound upper ] ())
+    (open_record ~bounds:[] ());
+  show_equal
+    "row bounds with other entries"
+    (open_record ~bounds:[ bound upper ] ())
+    (open_record ~bounds:[ bound (field "x" Type.int REmpty) ] ());
+  show_equal
+    "row bounds with other shadowed labels"
+    (open_record
+       ~bounds:[ bound ~shadowed:(String.Set.singleton "y") upper ]
+       ())
+    (open_record ~bounds:[ bound upper ] ());
+  show_equal
+    "row bounds across other locks"
+    (open_record ~bounds:[ bound ~locks:[ Region ] upper ] ())
+    (open_record ~bounds:[ bound upper ] ());
+  show_equal
+    "row bounds at other viewpoints"
+    (open_record
+       ~bounds:[ bound ~viewpoint:(Module_path.of_names Program [ "M" ]) upper ]
+       ())
+    (open_record ~bounds:[ bound upper ] ());
+  show_equal
+    "row bounds at other locations"
+    (open_record
+       ~bounds:
+         [ { (bound upper) with
+             loc =
+               Loc.create
+                 ~file:"a.stag"
+                 ~start:#{ Loc.Pos.line = 1; col = 0; offset = 0 }
+                 ~stop:#{ Loc.Pos.line = 1; col = 1; offset = 1 }
+           }
+         ]
+       ())
+    (open_record ~bounds:[ bound upper ] ());
+  show_equal
+    "in a record or not"
+    (open_record ~in_record:true ~bounds:[] ())
+    (open_record ~bounds:[] ());
+  let with_presence bounds =
+    record_of
+      1
+      (field ~presence:(PVar (generic_presence 20 ~bounds)) "x" Type.int REmpty)
+  in
+  show_equal
+    "presence at most present"
+    (with_presence [ At_most Present ])
+    (with_presence []);
+  show_equal
+    "presence at most present or absent"
+    (with_presence [ At_most Present ])
+    (with_presence [ At_most Absent ]);
+  show_equal
+    "presence at least or at most"
+    (with_presence [ At_least Present ])
+    (with_presence [ At_most Present ]);
+  show_equal
+    "presence equating other types if present"
+    (with_presence [ If_present (Type.int, Type.int) ])
+    (with_presence [ If_present (Type.int, Type.string) ]);
+  let assign ty =
+    If_assigned
+      { name = "x"
+      ; ty
+      ; outer = side global
+      ; inner = side global
+      ; locks = []
+      ; loc = Loc.none
+      ; viewpoint = None
+      }
+  in
+  show_equal
+    "presence with other assignment constraints"
+    (with_presence [ assign Type.int ])
+    (with_presence [ assign Type.string ]);
+  [%expect {|
+    ("same row bound" (equal true) (closed (true true)))
+    ("row bound or none" (equal false) (closed (true true)))
+    ("row bounds with other entries" (equal false) (closed (true true)))
+    ("row bounds with other shadowed labels" (equal false) (closed (true true)))
+    ("row bounds across other locks" (equal false) (closed (true true)))
+    ("row bounds at other viewpoints" (equal false) (closed (true true)))
+    ("row bounds at other locations" (equal true) (closed (true true)))
+    ("in a record or not" (equal false) (closed (true true)))
+    ("presence at most present" (equal false) (closed (true true)))
+    ("presence at most present or absent" (equal false) (closed (true true)))
+    ("presence at least or at most" (equal false) (closed (true true)))
+    ("presence equating other types if present" (equal false)
+     (closed (true true)))
+    ("presence with other assignment constraints" (equal false)
+     (closed (true true)))
+    |}]
+;;
+
+let%expect_test "keys distinguish kept constraints, which make keys not closed" =
+  let with_kept kept =
+    let var = Var.create 10 Generic in
+    Var.set_kept var kept;
+    record_of 1 (field "x" Type.int (RVar var))
+  in
+  let lower = Var.create 30 (Unbound 1) in
+  show_equal
+    "kept row bound"
+    (with_kept [ Row_bound { id = 0; lower; bound = bound REmpty } ])
+    (with_kept []);
+  [%expect {| ("kept row bound" (equal false) (closed (false true))) |}]
+;;
+
+let%expect_test "records are keyed by their structure, not their ids" =
+  show_equal
+    "same record at other ids"
+    (record_of 1 (field "x" Type.int REmpty))
+    (record_of 2 (field "x" Type.int REmpty));
+  [%expect {| ("same record at other ids" (equal true) (closed (true true))) |}]
+;;
+
+let%expect_test "mode variables in constraints, which fixing leaves, make keys \
+                 not closed"
+  =
+  let ids = Mode.Id_source.create () in
+  let mode_var = Mode.Var.create ids ~rank:1 in
+  let open_record bounds =
+    record_of 1 (field "x" Type.int (RVar (generic_row 10 ~bounds)))
+  in
+  let key =
+    Type_key.Moded.of_ty
+      (open_record [ bound ~locks:[ Closure mode_var ] REmpty ])
+      ~fix:(fun _ -> Some global)
+  in
+  print_s
+    [%message "closure lock" ~closed:(Type_key.Moded.is_closed key : bool)];
+  [%expect {| ("closure lock" (closed false)) |}]
+;;

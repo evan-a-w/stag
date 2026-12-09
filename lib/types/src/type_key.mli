@@ -86,8 +86,14 @@ module Unification_error_key : sig
 end
 
 (** A key that also distinguishes modes (of arrows, code types and context
-    entries) and whether each type, row and presence variable is generic. Equal
-    keys mean the types are equal up to renaming of their variables. *)
+    entries), whether each type, row and presence variable is generic, and a
+    generic variable's constraints: its bounds (as [Type.same_bound] and
+    unification compare them: row, shadowed labels, locks and viewpoint, not
+    the location they were reported at), the bounds it keeps, and whether it is
+    a record's. Records and variants are keyed by their structure, as
+    unification compares them: their ids only identify the cycles through them.
+    Equal closed keys mean the types are equal up to renaming of their
+    variables. *)
 module Moded : sig
   type t [@@deriving compare, equal, sexp_of]
 
@@ -97,7 +103,9 @@ module Moded : sig
       [Type.fix_modes] fixes it. *)
   val of_ty : ?fix:(Mode.Var.t -> Mode.Const.t option) -> Type.ty -> t
 
-  (** Whether the type has no mode variables and no non-generic variables, so
-      that equal keys mean interchangeable types. *)
+  (** Whether the type has no mode variables (also in its variables'
+      constraints, which [fix] does not fix, as [Type.fix_modes] doesn't) and no
+      non-generic variables (also those constraints relate it to), so that equal
+      keys mean interchangeable types. *)
   val is_closed : t -> bool
 end
