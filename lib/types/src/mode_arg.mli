@@ -62,6 +62,10 @@ val same : ?same_var:(Mode.Var.t -> Mode.Var.t -> bool) -> t -> t -> bool
     stage and provenance. *)
 val known : t -> Const.t option
 
+(** [Fixed] at the axes it relates of the point [fix] gives its variable, if
+    any. *)
+val fix : t -> fix:(Mode.Var.t -> Mode.Const.t option) -> t
+
 val sexp_of_t : t -> Sexp.t
 
 (** [lower <= upper], on stage and provenance: for a parameter that is

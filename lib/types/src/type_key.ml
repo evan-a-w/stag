@@ -18,6 +18,24 @@ module Mode_arg_key = struct
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Mode_key = struct
+  type t =
+    | Fixed of Mode.Const.t
+    | Var_at of
+        { var : int
+        ; locality : Mode.Locality.t
+        }
+    | Var of int
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Var_state = struct
+  type t =
+    | Unbound
+    | Generic
+  [@@deriving compare, equal, sexp_of]
+end
+
 type t =
   | Con of Canonical_name.t * arg list
   | Abbrev of Canonical_name.t * arg list
@@ -46,6 +64,13 @@ and arg =
   | Mode of Mode_arg_key.t
 [@@deriving compare, equal, hash, sexp_of]
 
+module Moded_ctx = struct
+  type t =
+    { mutable modes : Mode_key.t Queue.t
+    ; vars : Var_state.t Queue.t
+    }
+end
+
 module Ctx = struct
   type t =
     { ty_vars : int Int.Table.t
@@ -56,9 +81,11 @@ module Ctx = struct
     ; active_tys : Int.Hash_set.t
     ; active_structs : Int.Hash_set.t
     ; active_rows : Int.Hash_set.t
+    ; moded : Moded_ctx.t option
+    ; fix : Mode.Var.t -> Mode.Const.t option
     }
 
-  let create () =
+  let create ?moded ?(fix = fun _ -> None) () =
     { ty_vars = Int.Table.create ()
     ; struct_ids = Int.Table.create ()
     ; row_vars = Int.Table.create ()
@@ -67,11 +94,59 @@ module Ctx = struct
     ; active_tys = Int.Hash_set.create ()
     ; active_structs = Int.Hash_set.create ()
     ; active_rows = Int.Hash_set.create ()
+    ; moded
+    ; fix
     }
   ;;
 
   let intern table id =
     Hashtbl.find_or_add table id ~default:(fun () -> Hashtbl.length table)
+  ;;
+
+  (* As [intern], noting a variable's state the first time, when moded. *)
+  let intern_var t table id ~(state : _ Type.Var.state) =
+    match Hashtbl.find table id with
+    | Some i -> i
+    | None ->
+      let i = Hashtbl.length table in
+      Hashtbl.set table ~key:id ~data:i;
+      Option.iter t.moded ~f:(fun (moded : Moded_ctx.t) ->
+        Queue.enqueue
+          moded.vars
+          (match state with
+           | Generic -> Var_state.Generic
+           | Unbound _ | Link _ -> Unbound));
+      i
+  ;;
+
+  let side t (side : Arrow_modes.Side.t) =
+    Option.iter t.moded ~f:(fun (moded : Moded_ctx.t) ->
+      Queue.enqueue
+        moded.modes
+        (match Arrow_modes.Side.fix side ~fix:t.fix with
+         | Fixed const -> Mode_key.Fixed const
+         | Var var -> Var (intern t.mode_vars (Mode.Var.id var))
+         | Var_at { var; locality; why = _ } ->
+           Var_at { var = intern t.mode_vars (Mode.Var.id var); locality }))
+  ;;
+
+  (* Row entries are keyed in label order, not traversal order, so each entry's
+     modes are recorded apart and appended in that order. *)
+  let with_own_modes t ~f =
+    match t.moded with
+    | None -> f (), None
+    | Some moded ->
+      let outer = moded.modes in
+      let own = Queue.create () in
+      moded.modes <- own;
+      let result = Exn.protect ~f ~finally:(fun () -> moded.modes <- outer) in
+      result, Some own
+  ;;
+
+  let append_modes t own =
+    match t.moded, own with
+    | Some moded, Some own -> Queue.blit_transfer ~src:own ~dst:moded.modes ()
+    | None, _ | Some _, None -> ()
   ;;
 end
 
@@ -79,9 +154,10 @@ let rec presence (ctx : Ctx.t) (p : Type.presence) : Presence.t =
   match Type.canonical_presence p with
   | Present -> Present
   | Absent -> Absent
-  | PVar v -> Var (Ctx.intern ctx.pres_vars v.id)
+  | PVar v -> Var (Ctx.intern_var ctx ctx.pres_vars v.id ~state:v.state)
 
 and mode_arg (ctx : Ctx.t) (m : Mode_arg.t) : Mode_arg_key.t =
+  let m = Mode_arg.fix m ~fix:ctx.fix in
   match Mode_arg.known m with
   | Some { stage; provenance } ->
     Fixed
@@ -107,7 +183,8 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
   match t with
   | TVar v ->
     (match v.state with
-     | Unbound _ | Generic -> Var (Ctx.intern ctx.ty_vars v.id)
+     | Unbound _ | Generic ->
+       Var (Ctx.intern_var ctx ctx.ty_vars v.id ~state:v.state)
      | Link target ->
        if Hash_set.mem ctx.active_tys v.id
        then Cycle (Ctx.intern ctx.ty_vars v.id)
@@ -115,15 +192,29 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
          Hash_set.add ctx.active_tys v.id;
          let result =
            match v.abbreviation with
-           | Some { name; args } -> Abbrev (name, List.map args ~f:(arg ctx))
+           | Some { name; args } ->
+             let args = List.map args ~f:(arg ctx) in
+             (* The arguments fix the expansion only up to its modes. *)
+             if Option.is_some ctx.moded then ignore (ty ctx target : t);
+             Abbrev (name, args)
            | None -> ty ctx target
          in
          Hash_set.remove ctx.active_tys v.id;
          result))
   | TCon (name, args) -> Con (name, List.map args ~f:(arg ctx))
-  | TArrow (a, b, _) -> Arrow (ty ctx a, ty ctx b)
+  | TArrow (a, b, modes) ->
+    let a = ty ctx a in
+    let b = ty ctx b in
+    Ctx.side ctx modes.arg;
+    Ctx.side ctx modes.res;
+    Ctx.side ctx modes.curry;
+    Arrow (a, b)
   | TTuple ts -> Tuple (List.map ts ~f:(ty ctx))
-  | TCode { inner; context; mode = _ } -> Code (ty ctx inner, row ctx context)
+  | TCode { inner; context; mode } ->
+    let inner = ty ctx inner in
+    let context = row ctx context in
+    Ctx.side ctx mode;
+    Code (inner, context)
   | TRecord { id; row = r } ->
     if Hash_set.mem ctx.active_structs id
     then Struct_cycle (Ctx.intern ctx.struct_ids id)
@@ -149,7 +240,8 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
     | REmpty -> Empty
     | RVar v ->
       (match v.state with
-       | Unbound _ | Generic -> Var (Ctx.intern ctx.row_vars v.id)
+       | Unbound _ | Generic ->
+         Var (Ctx.intern_var ctx ctx.row_vars v.id ~state:v.state)
        | Link target ->
          if Hash_set.mem ctx.active_rows v.id
          then Cycle (Ctx.intern ctx.row_vars v.id)
@@ -158,27 +250,72 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
            let tail = walk target in
            Hash_set.remove ctx.active_rows v.id;
            tail))
-    | RExtend (label, pres, assigned, _mode, field_ty, rest) ->
+    | RExtend (label, pres, assigned, mode, field_ty, rest) ->
       if Hash_set.strict_add seen label |> Hash_set.Ok_or_duplicate.is_ok
       then (
         let pres_k = presence ctx pres in
         match pres_k with
         | Absent -> ()
         | Present | Var _ ->
-          Queue.enqueue
-            entries
-            (label, pres_k, presence ctx assigned, ty ctx field_ty));
+          let entry, modes =
+            Ctx.with_own_modes ctx ~f:(fun () ->
+              let entry =
+                label, pres_k, presence ctx assigned, ty ctx field_ty
+              in
+              Option.iter mode ~f:(fun ({ read; write } : Entry_modes.t) ->
+                Ctx.side ctx read;
+                Ctx.side ctx write);
+              entry)
+          in
+          Queue.enqueue entries (entry, modes));
       walk rest
   in
   let tail = walk r in
   let entries =
     Queue.to_list entries
-    |> List.sort ~compare:(fun (a, _, _, _) (b, _, _, _) -> String.compare a b)
+    |> List.sort ~compare:(fun ((a, _, _, _), _) ((b, _, _, _), _) ->
+      String.compare a b)
+    |> List.map ~f:(fun (entry, modes) ->
+      Ctx.append_modes ctx modes;
+      entry)
   in
   { entries; tail }
 ;;
 
 let of_ty t = ty (Ctx.create ()) t
+
+module Moded = struct
+  module T = struct
+    type nonrec t =
+      { ty : t
+      ; modes : Mode_key.t list
+      ; vars : Var_state.t list
+      ; mode_vars : int
+      }
+    [@@deriving compare, equal, sexp_of]
+  end
+
+  include T
+  include Comparator.Make (T)
+
+  let of_ty ?fix t =
+    let moded = { Moded_ctx.modes = Queue.create (); vars = Queue.create () } in
+    let ctx = Ctx.create ~moded ?fix () in
+    let ty = ty ctx t in
+    { ty
+    ; modes = Queue.to_list moded.modes
+    ; vars = Queue.to_list moded.vars
+    ; mode_vars = Hashtbl.length ctx.mode_vars
+    }
+  ;;
+
+  let is_closed { ty = _; modes = _; vars; mode_vars } =
+    mode_vars = 0
+    && List.for_all vars ~f:(function
+      | Var_state.Generic -> true
+      | Unbound -> false)
+  ;;
+end
 
 module Unification_error_key = struct
   module Type_mismatch_reason = struct

@@ -84,3 +84,20 @@ module Unification_error_key : sig
 
   val of_error : Unification_error.t -> t
 end
+
+(** A key that also distinguishes modes (of arrows, code types and context
+    entries) and whether each type, row and presence variable is generic. Equal
+    keys mean the types are equal up to renaming of their variables. *)
+module Moded : sig
+  type t [@@deriving compare, equal, sexp_of]
+
+  include Comparator.S with type t := t
+
+  (** Of the type with each mode variable [fix] gives a point fixed to it, as
+      [Type.fix_modes] fixes it. *)
+  val of_ty : ?fix:(Mode.Var.t -> Mode.Const.t option) -> Type.ty -> t
+
+  (** Whether the type has no mode variables and no non-generic variables, so
+      that equal keys mean interchangeable types. *)
+  val is_closed : t -> bool
+end

@@ -77,6 +77,15 @@ let same ?(same_var = fun v1 v2 -> Mode.Var.id v1 = Mode.Var.id v2) t1 t2 =
   | Fixed _, Var _ | Var _, Fixed _ -> false
 ;;
 
+let fix t ~fix =
+  match t with
+  | Fixed _ -> t
+  | Var var ->
+    (match fix var with
+     | Some mode -> Fixed (Const.of_mode mode)
+     | None -> t)
+;;
+
 let known t =
   match t with
   | Fixed const -> Some const
