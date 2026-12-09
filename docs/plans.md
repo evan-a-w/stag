@@ -1265,23 +1265,68 @@ with it.
      function whose closure is gone, each used after hundreds of other runs
      are freed; it fails if either the closure word or the frame slot is
      dropped), and the growth tests.
-   - Open (native, `-runtime-codegen`): the JIT caches a module per distinct
-     code (`Session.entries`), so running the same code again adds nothing,
-     but each new piece of code is `dlopen`ed for good. Freeing a module
-     needs a design decision first: `Core_ir.Lower.Jit.add` emits into the
-     module every function and global first reached by it, including
-     toplevels' specialisations (no owner), which later modules link to
-     through `RTLD_GLOBAL`, so a module can't be `dlclose`d alone. Either
-     (a) emit each compilation as two objects, the program's new functions
-     and globals (kept) and the run's own (freeable, linked against the
-     first), or (b) copy program functions into each module with local
-     linkage (still needing (a) for globals and exceptions, which must be
-     one). Then: an owner handle allocated by the host runtime per module,
-     held in a pointer word after the payload of the module's closures and
-     partial applications and a frame slot of its functions (as
-     Runtime_eval), its sweep queued by the heap's handle finaliser and acted
-     on by the JIT at its next compilation (drop the cache entry,
-     `Lower.free_run_owner`, `dlclose`).
+   - Native (`-runtime-codegen`): the JIT frees the code of a run once
+     nothing made by it is reachable, as Runtime_eval does. Each compilation
+     (`Core_ir.Lower.Jit.add`) emits two objects:
+     - a *program object* (`Jit.Module.program_part`): what the compilation
+       first reached that isn't the run's own: toplevels' specialisations
+       (no owner), memoised apply chains of primitives, intrinsics and
+       externs, every static (quote templates' ASTs point into static
+       blocks, so code values outlive their run), every exception name and
+       seal registration. It is `dlopen`ed `RTLD_GLOBAL` and kept for good
+       (later objects link to it). It registers its exception names, static
+       blocks and global roots once (`stag_jit_program_init_N`, called by
+       the entry of the run object of its compilation before anything else).
+     - a *run object* (`Jit.Module.run_part`): the functions owned by the
+       run (`Eval_lower.fn_owner`: lowered under the compilation's
+       `Run_owner.t`) with their apply wrappers, the globals it owns
+       (`Eval_lower.global_owner`) with their init and force functions, and
+       the entry. It is `dlopen`ed `RTLD_LOCAL`, links to the program and
+       earlier program objects, and `stag_jit_run_fini_N` unregisters its
+       global roots before it is `dlclose`d. `Jit.add` checks that the
+       program part names nothing of the run part (an error otherwise, never
+       a dangling reference).
+     The owner of a run object is a handle block (`stag_jit_owner_t`, in
+     stag_rt.h) whose ID is the address of a malloc'd record, tagged by its
+     low bit (code handles' IDs are AST addresses, untagged); the handle
+     finaliser of both runtimes (`stag_quote.c`) clears the record's
+     `block` when the collector sweeps it. The run object has a raw,
+     untraced global `owner cell` with the current handle. What holds it:
+     - a closure or partial application of one of the run's functions
+       (`Fn_info.owner_cell`): a pointer word after its payload, loaded from
+       the cell when the block is made, including self closures and the
+       partial applications its apply wrappers make; no static closure is
+       made of a run's function (a static is permanent, and would name a
+       freeable function);
+     - a frame of any function of the run object, in a shadow slot it
+       stores the cell into first thing, before it can allocate (covers
+       direct and tail calls whose closure is gone, and the entry).
+     The cell is valid whenever run code runs: it is entered only from a
+     closure or partial application holding the handle, a frame holding it,
+     or `stag_jit_run`, which after the runner returns allocates a fresh
+     handle when the record has none (a cached module whose handle was
+     swept, "resurrected") and stores it in the cell, with nothing
+     allocating between that and the entry's store. A record's handle can
+     only be swept when no frame or block holds it, so no code of the
+     object is running or reachable then.
+     The session (`Stag_jit.Session`) looks a compilation up first (so a
+     cached module is reused even if unowned), then, before compiling,
+     evicts the unowned modules beyond the `Session.max_unowned` most
+     recently used (rerunning the same code whose results don't escape
+     needn't recompile): it calls the fini, `dlclose`s the run object, frees
+     the run's lowering (`Lower.free_run_owner`) and its Core IR
+     (`Jit.free`: the fns become tombstones keeping their signature, its
+     tables and the reachability sets forget them) and the record. Live
+     run objects are thus the owned ones plus at most `max_unowned`.
+     Remaining permanent growth per distinct piece of code run: its program
+     object (only new program items, usually empty or small: the run's
+     statics, quote templates and new specialisations), and its entries in
+     the run-site, capture-type, viewpoint and sealed-type tables (indices
+     baked into code). Tested in `lib/driver/test/cram/runtime_codegen_free.t`:
+     closures, partial applications, exceptions, code values and a
+     tail-called function outliving their run while hundreds of other runs
+     are freed, under both runtimes, and the number of live run objects
+     staying bounded.
 
 3. *One wire format* (needs decisions first, below). Serialise the closed
    value (tree with static resolutions and providers, viewpoint, context
