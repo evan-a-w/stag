@@ -152,7 +152,8 @@ module Builder = struct
   let rec ty t (ty' : Type.ty) : int Or_error.t =
     let open Or_error.Let_syntax in
     match ty' with
-    | TVar ({ state = Link target; _ } as var) -> following t var target ~f:(ty t)
+    | TVar ({ state = Link target; _ } as var) ->
+      following t var target ~f:(ty t)
     | TVar ({ state = Unbound _ | Generic; _ } as var) ->
       Ok (add t (Ty_var (Numbering.number t.ty_vars var.id)))
     | TCon (name, args) ->
@@ -177,8 +178,10 @@ module Builder = struct
       let%bind inner = ty t inner in
       let%map context = row t context in
       add t (Code { inner; context; mode = side t mode })
-    | TRecord { id; row = r } -> record t id r ~make:(fun row -> Entry.Record row)
-    | TVariant { id; row = r } -> record t id r ~make:(fun row -> Entry.Variant row)
+    | TRecord { id; row = r } ->
+      record t id r ~make:(fun row -> Entry.Record row)
+    | TVariant { id; row = r } ->
+      record t id r ~make:(fun row -> Entry.Variant row)
 
   and record t id r ~make =
     match Hashtbl.find t.records id with
@@ -195,7 +198,8 @@ module Builder = struct
     let open Or_error.Let_syntax in
     match row' with
     | REmpty -> Ok (add t Row_empty)
-    | RVar ({ state = Link target; _ } as var) -> following t var target ~f:(row t)
+    | RVar ({ state = Link target; _ } as var) ->
+      following t var target ~f:(row t)
     | RVar ({ state = Unbound _ | Generic; _ } as var) ->
       Ok (add t (Row_var (Numbering.number t.row_vars var.id)))
     | RExtend (label, presence', assigned', modes, ty', rest) ->
@@ -261,18 +265,27 @@ module Builder = struct
           ; res_mode = side res_mode
           ; curry = side curry
           }
-      | Code { inner; context; mode } -> Code { inner; context; mode = side mode }
+      | Code { inner; context; mode } ->
+        Code { inner; context; mode = side mode }
       | Row_extend { label; presence; assigned; modes; ty; rest } ->
         Row_extend
           { label
           ; presence
           ; assigned
-          ; modes = Option.map modes ~f:(fun (read, write) -> side read, side write)
+          ; modes =
+              Option.map modes ~f:(fun (read, write) -> side read, side write)
           ; ty
           ; rest
           }
-      | ( Tuple _ | Record _ | Variant _ | Ty_var _ | Row_empty | Row_var _
-        | Present | Absent | Presence_var _ ) as entry -> entry
+      | ( Tuple _
+        | Record _
+        | Variant _
+        | Ty_var _
+        | Row_empty
+        | Row_var _
+        | Present
+        | Absent
+        | Presence_var _ ) as entry -> entry
     in
     { entries =
         Queue.to_array t.entries
@@ -341,12 +354,14 @@ module Materialiser = struct
       if index < 0 || index >= Array.length t.table.entries
       then Or_error.error_s [%message "Type_table: no such entry" (index : int)]
       else if Hash_set.mem t.making index
-      then Or_error.error_s [%message "Type_table: a cyclic entry" (index : int)]
+      then
+        Or_error.error_s [%message "Type_table: a cyclic entry" (index : int)]
       else (
         Hash_set.add t.making index;
         let made = make t.table.entries.(index) in
         Hash_set.remove t.making index;
-        Result.iter made ~f:(fun made -> Hashtbl.set t.made ~key:index ~data:made);
+        Result.iter made ~f:(fun made ->
+          Hashtbl.set t.made ~key:index ~data:made);
         made)
   ;;
 
@@ -376,7 +391,10 @@ module Materialiser = struct
             (TArrow
                ( arg
                , res
-               , { arg = side arg_mode; res = side res_mode; curry = side curry } ))
+               , { arg = side arg_mode
+                 ; res = side res_mode
+                 ; curry = side curry
+                 } ))
         | Tuple tys ->
           let%map tys = List.map tys ~f:ty |> Or_error.all in
           Made.Ty (TTuple tys)
@@ -391,8 +409,12 @@ module Materialiser = struct
             (Made.Ty
                (Hashtbl.find_or_add t.ty_vars n ~default:(fun () ->
                   Type.TVar (Fresh.var t.fresh ~rank))))
-        | Row_empty | Row_extend _ | Row_var _ | Present | Absent | Presence_var _
-          -> wrong_kind index ~expected:"type")
+        | Row_empty
+        | Row_extend _
+        | Row_var _
+        | Present
+        | Absent
+        | Presence_var _ -> wrong_kind index ~expected:"type")
     in
     match made with
     | Ty ty -> Ok ty
@@ -409,8 +431,7 @@ module Materialiser = struct
       Unify.unify_row t.fresh ~row1:(RVar placeholder) ~row2:row
       |> Result.map_error ~f:(fun error ->
         Error.create_s
-          [%message
-            "Type_table: a record's row" (error : Unification_error.t)])
+          [%message "Type_table: a record's row" (error : Unification_error.t)])
     in
     Made.Ty record
 
@@ -432,11 +453,21 @@ module Materialiser = struct
           let%map rest = row t rest ~rank in
           let modes =
             Option.map modes ~f:(fun (read, write) ->
-              Entry_modes.create ~read:(side t ~rank read) ~write:(side t ~rank write))
+              Entry_modes.create
+                ~read:(side t ~rank read)
+                ~write:(side t ~rank write))
           in
           Made.Row (RExtend (label, p, assigned, modes, ty', rest))
-        | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _
-        | Present | Absent | Presence_var _ -> wrong_kind index ~expected:"row")
+        | Con _
+        | Arrow _
+        | Tuple _
+        | Code _
+        | Record _
+        | Variant _
+        | Ty_var _
+        | Present
+        | Absent
+        | Presence_var _ -> wrong_kind index ~expected:"row")
     in
     match made with
     | Row row -> Ok row
@@ -454,34 +485,19 @@ module Materialiser = struct
             (Made.Presence
                (Hashtbl.find_or_add t.presence_vars n ~default:(fun () ->
                   Type.PVar (Fresh.var t.fresh ~rank))))
-        | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _
-        | Row_empty | Row_extend _ | Row_var _ -> wrong_kind index ~expected:"presence")
+        | Con _
+        | Arrow _
+        | Tuple _
+        | Code _
+        | Record _
+        | Variant _
+        | Ty_var _
+        | Row_empty
+        | Row_extend _
+        | Row_var _ -> wrong_kind index ~expected:"presence")
     in
     match made with
     | Presence presence -> Ok presence
     | Ty _ | Row _ -> wrong_kind index ~expected:"presence"
   ;;
 end
-
-let reaches_variable t entry =
-  let entries = entries t in
-  let visited = Int.Hash_set.create () in
-  let rec reaches i =
-    (not (Hash_set.mem visited i))
-    && (Hash_set.add visited i;
-        match entries.(i) with
-        | Ty_var _ | Row_var _ | Presence_var _ -> true
-        | Row_empty | Present | Absent -> false
-        | Con (_, args) ->
-          List.exists args ~f:(function
-            | Ty i | Row i -> reaches i
-            | Mode _ -> false)
-        | Arrow { arg; res; _ } -> reaches arg || reaches res
-        | Tuple tys -> List.exists tys ~f:reaches
-        | Code { inner; context; mode = _ } -> reaches inner || reaches context
-        | Record row | Variant row -> reaches row
-        | Row_extend { presence; assigned; ty; rest; _ } ->
-          reaches presence || reaches assigned || reaches ty || reaches rest)
-  in
-  reaches entry
-;;

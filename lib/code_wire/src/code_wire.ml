@@ -433,7 +433,6 @@ module Writer = struct
   module Written = struct
     type t =
       { bytes : string
-      ; stamps : int Typed.Ident.Map.t
       ; holes : int
       }
   end
@@ -484,13 +483,9 @@ module Writer = struct
     let expr_tag tag = Out.u8 w (Tags.Expr.to_int tag) in
     let pat_tag tag = Out.u8 w (Tags.Pat.to_int tag) in
     let annot (annot : Syntax.Annot.t) =
-      if Syntax.Annot.is_none annot
-      then (
-        Out.u32 w Tags.no_ref;
-        Out.bool w true)
-      else (
-        Out.u32 w (statics.annot annot);
-        Out.bool w false)
+      Out.u32
+        w
+        (if Syntax.Annot.is_none annot then Tags.no_ref else statics.annot annot)
     in
     let lit (lit : Syntax.Lit.t) =
       let tag t = Out.u8 w (Tags.Lit.to_int t) in
@@ -910,10 +905,7 @@ module Writer = struct
       out
       (Type_table.Builder.finish builder ~fix:(fun _ -> captures_fixed));
     Buffer.add_buffer out w;
-    { Written.bytes = Buffer.contents out
-    ; stamps = Hashtbl.to_alist stamps |> Typed.Ident.Map.of_alist_exn
-    ; holes = !next_hole
-    }
+    { Written.bytes = Buffer.contents out; holes = !next_hole }
   ;;
 end
 
@@ -976,10 +968,8 @@ module Reader = struct
       in
       let annot () =
         let index = In.u32 r in
-        if In.bool r
-        then (
-          if index <> Tags.no_ref then fail "an annotation that is none and not";
-          Syntax.Annot.none)
+        if index = Tags.no_ref
+        then Syntax.Annot.none
         else (
           match statics.annot index with
           | Some a -> a

@@ -520,18 +520,7 @@ module Template = struct
     { bytes : Static_id.t
     ; length : int
     ; static_ptrs : Static_id.t option
-    ; stamps : int Typed.Ident.Map.t
     }
-
-  let stamp t ident =
-    match Map.find t.stamps ident with
-    | Some stamp -> Ok stamp
-    | None ->
-      Or_error.error_s
-        [%message
-          "Static_lift.Template.stamp: not a binder of the template"
-            (ident : Typed.Ident.t)]
-  ;;
 end
 
 let emit_quote_template
@@ -573,7 +562,7 @@ let emit_quote_template
         }
     else None_
   in
-  let%bind { bytes; stamps; holes } =
+  let%bind { bytes; holes } =
     Code_wire.Writer.write ~statics ~holes ~types ~captures ~viewpoint expr
   in
   let%map () =
@@ -600,7 +589,6 @@ let emit_quote_template
   { Template.bytes = tmpl_sid
   ; length = String.length bytes
   ; static_ptrs = static_ptrs_sid_opt
-  ; stamps
   }
 ;;
 

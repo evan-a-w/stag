@@ -222,7 +222,8 @@ val version : int
 (** [Static_lift]'s template stamps are below it, the C runtime's from it. *)
 val initial_quote_stamp : int
 
-(** [u32] of an annotation that is [Stag.Annot.none], where a [ref] is. *)
+(** The reference of an annotation that is [Stag.Annot.none]: no other
+    reference may be it. *)
 val no_ref : int
 
 module C_header : sig

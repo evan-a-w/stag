@@ -1629,6 +1629,8 @@ stay in `stag_quote.h`: they are not code values.
   `u32` indices into the code's reference array, passed beside the bytes.
   For templates this is the `static_ptrs` static array of pointers. For
   code `stag_quote.c` writes, it is an array it builds in the same order.
+  An annotation that is `Stag.Annot.none` is the index `no_ref`; no other
+  reference may be.
   The two directions differ in nothing else. The old run format's inline
   `u64` addresses, its own annotation and persistent-local encodings, and
   its separate capture count are gone.

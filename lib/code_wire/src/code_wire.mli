@@ -49,14 +49,12 @@ module Writer : sig
 
   (** The types of the nodes of the quote being written, as the instance of the
       code making it has them: each node's type [instantiate]d, its mode
-      variables that [fix] gives a point written as that point. *)
+      variables those of the captures fix written as their points. *)
   module Types = Stag_eval.Instance_types
 
   module Written : sig
     type t =
       { bytes : string
-      ; stamps : int Typed.Ident.Map.t
-      (** Of its binders and captures: below [Tags.initial_quote_stamp]. *)
       ; holes : int
       }
   end
@@ -66,8 +64,8 @@ module Writer : sig
     -> holes:Holes.t
     -> types:Types.t
     -> captures:(Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Capture.t list
-    (** Each with its type and the points the instance fixed its mode
-        variables at ([Captures.Modes]). *)
+         (** Each with its type and the points the instance fixed its mode
+             variables at ([Captures.Modes]). *)
     -> viewpoint:Module_path.t option
     -> Typed.Expr.t
     -> Written.t Or_error.t

@@ -226,8 +226,7 @@ typedef struct stag_ast stag_ast_t;
 typedef struct stag_pat stag_pat_t;
 
 typedef struct {
-  void *ptr;     /* NULL means Stag.Annot.none */
-  bool is_none;
+  void *ptr; /* NULL means Stag.Annot.none */
 } stag_annot_t;
 
 typedef struct {
@@ -1511,9 +1510,6 @@ static stag_ident_t bin_ident(bin_reader_t *r, const char *where) {
 
 static void *bin_static_ptr(bin_reader_t *r, const char *where) {
   uint32_t idx = bin_u32(r, where);
-  if (idx == STAG_STATIC_PTR_NONE) {
-    return NULL;
-  }
   if ((size_t)idx >= r->num_static_ptrs) {
     stag_rt_fatal("%s: reference %" PRIu32 " of %zu", where, idx,
                   r->num_static_ptrs);
@@ -1524,17 +1520,14 @@ static void *bin_static_ptr(bin_reader_t *r, const char *where) {
 static stag_annot_t bin_annot(bin_reader_t *r, const char *where) {
   stag_annot_t a;
   uint32_t idx = bin_u32(r, where);
-  uint8_t is_none = bin_u8(r, where);
   if (idx == STAG_STATIC_PTR_NONE) {
     a.ptr = NULL;
-    a.is_none = true;
   } else {
     if ((size_t)idx >= r->num_static_ptrs) {
       stag_rt_fatal("%s: annotation reference %" PRIu32 " of %zu", where, idx,
                     r->num_static_ptrs);
     }
     a.ptr = r->static_ptrs[idx];
-    a.is_none = (is_none != 0U);
   }
   return a;
 }
@@ -2383,7 +2376,6 @@ static stag_ast_t *splice_code_ast(stag_rt_t *rt,
       let_node->u.let_.annots = NULL;
       let_node->u.let_.num_annots = 0;
       let_node->u.let_.result_annot.ptr = NULL;
-      let_node->u.let_.result_annot.is_none = true;
       let_node->u.let_.body = stag_ast_ref(infos[idx].sub);
       let_node->u.let_.in_ = acc;
       acc = let_node;
@@ -4343,7 +4335,7 @@ static lift_node_t *erase_binding(const erase_ctx_t *ctx,
                                   const stag_arg_annot_t *annots,
                                   uint32_t num_annots) {
   stag_str_t name = erase_binder_name(ctx, ident);
-  stag_annot_t annot = {NULL, true};
+  stag_annot_t annot = {NULL};
   for (uint32_t i = 0; i < num_annots; i++) {
     if (ident_equal(&annots[i].ident, ident)) {
       annot = annots[i].annot;
@@ -4618,7 +4610,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       if (path == NULL) {
         return NULL;
       }
-      stag_annot_t none = {NULL, true};
+      stag_annot_t none = {NULL};
       lift_node_t *node =
           lift_var2(STAG_LIFT_EXPR_VAR, path, erase_annot_node(ctx, none));
       node->u.var.var_annot_is_none = true;
@@ -4741,7 +4733,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
           inner->u.var.var_annot_is_none) {
         lift_node_free(inner->u.var.fields[1]);
         inner->u.var.fields[1] = erase_annot_node(ctx, e->u.annotated.annot);
-        inner->u.var.var_annot_is_none = e->u.annotated.annot.is_none;
+        inner->u.var.var_annot_is_none = e->u.annotated.annot.ptr == NULL;
         return inner;
       }
       return lift_var1(
@@ -4851,7 +4843,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
               (n > 0U) ? (lift_node_t **)xcalloc(n, sizeof(lift_node_t *))
                        : NULL;
           uint32_t out_n = 0;
-          stag_annot_t none = {NULL, true};
+          stag_annot_t none = {NULL};
           for (uint32_t i = 0; i < n; i++) {
             const stag_implicit_entry_t *ent =
                 &e->u.splice.subs.u.impl.entries[i];
@@ -5973,12 +5965,10 @@ static void ser_ident(ser_ctx_t *ctx, const stag_ident_t *id) {
 }
 
 static void ser_annot(ser_ctx_t *ctx, const stag_annot_t *a) {
-  if (a->is_none || a->ptr == NULL) {
+  if (a->ptr == NULL) {
     ser_u32(ctx, STAG_STATIC_PTR_NONE);
-    ser_u8(ctx, 1U);
   } else {
     ser_ptr(ctx, a->ptr);
-    ser_u8(ctx, 0U);
   }
 }
 

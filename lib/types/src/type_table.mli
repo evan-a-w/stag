@@ -70,9 +70,6 @@ type t [@@deriving equal, sexp_of]
 val entries : t -> Entry.t array
 val of_entries : Entry.t array -> t
 
-(** Whether entry [entry] reaches a type, row or presence variable. *)
-val reaches_variable : t -> int -> bool
-
 module Builder : sig
   type table := t
   type t

@@ -2860,7 +2860,6 @@ let lower_expr
           let%map ({ bytes = tmpl_sid
                    ; length = tmpl_len
                    ; static_ptrs = static_ptrs_opt
-                   ; stamps = _
                    }
                     : Static_lift.Template.t)
             =
