@@ -1698,7 +1698,9 @@ stay in `stag_quote.h`: they are not code values.
   them, so they are references, like decl refs. A sealed type id of none is
   `Code_wire_tags.no_sealed_ty` (`STAG_NO_SEALED_TY`), which no sealed type
   is; a code built in no viewpoint has `Code_wire_tags.no_viewpoint`
-  (`STAG_NO_VIEWPOINT`).
+  (`STAG_NO_VIEWPOINT`). Only the OCaml reader range-checks viewpoint ids:
+  the table is the program's (growing as the JIT compiles), and C only
+  compares ids with its seal tables'.
 - *Every node's type is as the place it is in sees it.* A code value's
   types are those of the viewpoint it was built in (code sealed by a
   signature is built inside the module, and sees its abstract types'
@@ -1723,8 +1725,10 @@ stay in `stag_quote.h`: they are not code values.
   bounds-checked. Tags outside their enum are rejected, and the reader must
   consume exactly the bytes given. A type table is checked whole as it is
   read (`Type_table.of_entries`: references in range and of the kind they
-  need; any cycle is valid), and a node's type must be a type entry of an
-  instance, so materialising a node's type in the run check can't fail:
+  need; every cycle passes through a type constructor: an application, an
+  arrow, a code type, a record or a variant, never only tuples, a row's
+  rest or presences, which are no type), and a node's type must be a type
+  entry of an instance, so materialising a node's type in the run check can't fail:
   malformed code is rejected before checking it.
   The malformed-input tests (`lib/code_wire/test`) run each corruption
   through both readers. The format is never stored: it only
@@ -1743,12 +1747,13 @@ stay in `stag_quote.h`: they are not code values.
 
 Entries refer to others by index, and to variables by a number within the
 instance (one numbering per kind). Links are followed, so an alias is
-written as its expansion. Any entry may be reached from its own children:
-a cyclic type, equi-recursive through a variable linked to a structure
+written as its expansion. An entry may be reached from its own children
+(through a type constructor: see validation above): a cyclic type, equi-recursive through a variable linked to a structure
 containing it (`list['a] as 'a`, or a tuple through a record), is a cycle
 of entries. The writer (`Type_table.Builder`) takes the index of a record
-or variant (by identity) before writing its children, and that of the
-structure a linked variable leads to (by the variable's identity) only if
+or variant (by its id, unique among them) before writing its children,
+and that of the structure a linked variable leads to (keyed by the
+variable's physical identity: variable ids are unique only per `Fresh`) only if
 a cycle reaches the variable while the structure is written; other
 entries are hash-consed. The reader (`Type_table.Materialiser`) makes each
 entry once; an entry reached again while it is being made is a

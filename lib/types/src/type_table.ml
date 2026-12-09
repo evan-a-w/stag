@@ -69,21 +69,64 @@ type t = { entries : Entry.t array } [@@deriving equal, sexp_of]
 let entries t = t.entries
 
 module Builder = struct
+  (* Variables are keyed by identity: their ids are only unique among those of
+     one [Fresh] (or mode id source), and a type may mix several. *)
+  module By_identity = struct
+    type ('k, 'v) t =
+      { id : 'k -> int
+      ; table : ('k * 'v) list Int.Table.t
+      }
+
+    let create ~id = { id; table = Int.Table.create () }
+
+    let find t key =
+      Option.bind
+        (Hashtbl.find t.table (t.id key))
+        ~f:(fun bucket -> List.Assoc.find bucket key ~equal:phys_equal)
+    ;;
+
+    let set t key data =
+      Hashtbl.update t.table (t.id key) ~f:(fun bucket ->
+        (key, data)
+        :: List.Assoc.remove
+             (Option.value bucket ~default:[])
+             key
+             ~equal:phys_equal)
+    ;;
+
+    let remove t key =
+      Hashtbl.change t.table (t.id key) ~f:(fun bucket ->
+        match
+          List.Assoc.remove
+            (Option.value bucket ~default:[])
+            key
+            ~equal:phys_equal
+        with
+        | [] -> None
+        | bucket -> Some bucket)
+    ;;
+  end
+
   module Numbering = struct
-    type t =
-      { numbers : int Int.Table.t
+    type 'k t =
+      { numbers : ('k, int) By_identity.t
       ; mutable next : int
       }
 
-    let create () = { numbers = Int.Table.create (); next = 0 }
+    let create ~id = { numbers = By_identity.create ~id; next = 0 }
 
-    let number t id =
-      Hashtbl.find_or_add t.numbers id ~default:(fun () ->
+    let number t key =
+      match By_identity.find t.numbers key with
+      | Some n -> n
+      | None ->
         let n = t.next in
         t.next <- n + 1;
-        n)
+        By_identity.set t.numbers key n;
+        n
     ;;
   end
+
+  let var_id (var : (_, _) Type.Var.t) = var.id
 
   (* The index of a structure reached through linked variables, taken only if a
      cycle reaches one of them while its children are written. *)
@@ -91,22 +134,25 @@ module Builder = struct
     type t = { mutable index : int option }
   end
 
-  (* A record or variant (by id) has its index taken before its children are
-     written, so that they may refer to it; a linked variable (by id, per kind)
+  (* A record or variant (by id, unique among them) has its index taken before
+     its children are written, so that they may refer to it; a linked variable
      has that of its target, or its pending one while that is written. *)
   type t =
     { entries : Entry.t option Queue.t
     ; mutable consed : (Entry.t, int, Entry.comparator_witness) Map.t
     ; records : int Int.Table.t
-    ; linked_tys : int Int.Table.t
-    ; linked_rows : int Int.Table.t
-    ; linked_presences : int Int.Table.t
-    ; following_tys : Pending.t Int.Table.t
-    ; following_rows : Pending.t Int.Table.t
-    ; ty_vars : Numbering.t
-    ; row_vars : Numbering.t
-    ; presence_vars : Numbering.t
-    ; mode_vars : Numbering.t
+    ; linked_tys : ((Type.ty, Nothing.t) Type.Var.t, int) By_identity.t
+    ; linked_rows : ((Type.row, Type.bound) Type.Var.t, int) By_identity.t
+    ; linked_presences :
+        ((Type.presence, Type.presence_bound) Type.Var.t, int) By_identity.t
+    ; following_tys : ((Type.ty, Nothing.t) Type.Var.t, Pending.t) By_identity.t
+    ; following_rows :
+        ((Type.row, Type.bound) Type.Var.t, Pending.t) By_identity.t
+    ; ty_vars : (Type.ty, Nothing.t) Type.Var.t Numbering.t
+    ; row_vars : (Type.row, Type.bound) Type.Var.t Numbering.t
+    ; presence_vars :
+        (Type.presence, Type.presence_bound) Type.Var.t Numbering.t
+    ; mode_vars : Mode.Var.t Numbering.t
     ; modes : Mode.Var.t Queue.t (** By number. *)
     }
 
@@ -114,15 +160,15 @@ module Builder = struct
     { entries = Queue.create ()
     ; consed = Map.empty (module Entry)
     ; records = Int.Table.create ()
-    ; linked_tys = Int.Table.create ()
-    ; linked_rows = Int.Table.create ()
-    ; linked_presences = Int.Table.create ()
-    ; following_tys = Int.Table.create ()
-    ; following_rows = Int.Table.create ()
-    ; ty_vars = Numbering.create ()
-    ; row_vars = Numbering.create ()
-    ; presence_vars = Numbering.create ()
-    ; mode_vars = Numbering.create ()
+    ; linked_tys = By_identity.create ~id:var_id
+    ; linked_rows = By_identity.create ~id:var_id
+    ; linked_presences = By_identity.create ~id:var_id
+    ; following_tys = By_identity.create ~id:var_id
+    ; following_rows = By_identity.create ~id:var_id
+    ; ty_vars = Numbering.create ~id:var_id
+    ; row_vars = Numbering.create ~id:var_id
+    ; presence_vars = Numbering.create ~id:var_id
+    ; mode_vars = Numbering.create ~id:Mode.Var.id
     ; modes = Queue.create ()
     }
   ;;
@@ -147,7 +193,7 @@ module Builder = struct
 
   (* [index], which the linked variables [chain] lead to, is theirs. *)
   let memo table chain index =
-    List.iter chain ~f:(fun id -> Hashtbl.set table ~key:id ~data:index);
+    List.iter chain ~f:(fun var -> By_identity.set table var index);
     index
   ;;
 
@@ -166,9 +212,9 @@ module Builder = struct
     | [] -> add t (make ())
     | _ :: _ ->
       let pending = { Pending.index = None } in
-      List.iter chain ~f:(fun id -> Hashtbl.set following ~key:id ~data:pending);
+      List.iter chain ~f:(fun var -> By_identity.set following var pending);
       let entry = make () in
-      List.iter chain ~f:(Hashtbl.remove following);
+      List.iter chain ~f:(By_identity.remove following);
       let index =
         match pending.index with
         | None -> add t entry
@@ -179,23 +225,23 @@ module Builder = struct
       memo linked chain index
   ;;
 
-  (* The index of the linked variable [id] if known or being written, else
+  (* The index of the linked variable [var] if known or being written, else
      [follow ()]. *)
-  let link t ~linked ~following ~chain id ~follow =
-    match Hashtbl.find linked id with
+  let link t ~linked ~following ~chain var ~follow =
+    match By_identity.find linked var with
     | Some index -> memo linked chain index
     | None ->
-      (match Hashtbl.find following id with
+      (match By_identity.find following var with
        | Some pending -> memo linked chain (pending_index t pending)
        | None ->
-         if List.mem chain id ~equal:Int.equal
+         if List.mem chain var ~equal:phys_equal
          then raise_s [%message "Type_table.Builder: a cycle of links"];
          follow ())
   ;;
 
   let mode_var t var =
     let before = t.mode_vars.next in
-    let n = Numbering.number t.mode_vars (Mode.Var.id var) in
+    let n = Numbering.number t.mode_vars var in
     if n = before then Queue.enqueue t.modes var;
     n
   ;;
@@ -222,13 +268,10 @@ module Builder = struct
         ~linked:t.linked_tys
         ~following:t.following_tys
         ~chain
-        var.id
-        ~follow:(fun () -> linked_ty t target ~chain:(var.id :: chain))
+        var
+        ~follow:(fun () -> linked_ty t target ~chain:(var :: chain))
     | TVar ({ state = Unbound _ | Generic; _ } as var) ->
-      memo
-        t.linked_tys
-        chain
-        (add t (Ty_var (Numbering.number t.ty_vars var.id)))
+      memo t.linked_tys chain (add t (Ty_var (Numbering.number t.ty_vars var)))
     | TRecord { id; row = r } ->
       record t id r ~chain ~make:(fun row -> Entry.Record row)
     | TVariant { id; row = r } ->
@@ -282,13 +325,13 @@ module Builder = struct
         ~linked:t.linked_rows
         ~following:t.following_rows
         ~chain
-        var.id
-        ~follow:(fun () -> linked_row t target ~chain:(var.id :: chain))
+        var
+        ~follow:(fun () -> linked_row t target ~chain:(var :: chain))
     | RVar ({ state = Unbound _ | Generic; _ } as var) ->
       memo
         t.linked_rows
         chain
-        (add t (Row_var (Numbering.number t.row_vars var.id)))
+        (add t (Row_var (Numbering.number t.row_vars var)))
     | RExtend (label, presence', assigned', modes, ty', rest) ->
       let extend () : Entry.t =
         let assigned = presence t assigned' in
@@ -314,10 +357,14 @@ module Builder = struct
     | Present -> add t Present
     | Absent -> add t Absent
     | PVar ({ state = Link target; _ } as var) ->
-      Hashtbl.find_or_add t.linked_presences var.id ~default:(fun () ->
-        presence t target)
+      (match By_identity.find t.linked_presences var with
+       | Some index -> index
+       | None ->
+         let index = presence t target in
+         By_identity.set t.linked_presences var index;
+         index)
     | PVar ({ state = Unbound _ | Generic; _ } as var) ->
-      add t (Presence_var (Numbering.number t.presence_vars var.id))
+      add t (Presence_var (Numbering.number t.presence_vars var))
 
   and arg t : Type.arg -> Arg.t = function
     | ATy ty' -> Ty (ty t ty')
@@ -422,13 +469,65 @@ module Kind = struct
   ;;
 end
 
+(* Whether a cycle through [entry] is a type: one through a type constructor (an
+   application, an arrow, a code type, a record or a variant), not only through
+   tuples, row extensions and presences. *)
+let guards : Entry.t -> bool = function
+  | Con _ | Arrow _ | Code _ | Record _ | Variant _ -> true
+  | Tuple _
+  | Ty_var _
+  | Row_empty
+  | Row_extend _
+  | Row_var _
+  | Present
+  | Absent
+  | Presence_var _ -> false
+;;
+
+(* An error if a cycle of [entries] (whose references are in range) has no entry
+   that [guards] it. *)
+let check_guarded entries =
+  let module State = struct
+    type t =
+      | Unvisited
+      | Visiting
+      | Visited
+  end
+  in
+  let states = Array.create ~len:(Array.length entries) State.Unvisited in
+  let rec visit index =
+    match states.(index) with
+    | State.Visited -> Ok ()
+    | Visiting ->
+      Or_error.error_s
+        [%message
+          "Type_table: a cycle through no type constructor" (index : int)]
+    | Unvisited when guards entries.(index) ->
+      states.(index) <- Visited;
+      Ok ()
+    | Unvisited ->
+      states.(index) <- Visiting;
+      let%map.Or_error () =
+        List.fold_result
+          (Kind.children entries.(index))
+          ~init:()
+          ~f:(fun () (_, child) -> visit child)
+      in
+      states.(index) <- Visited
+  in
+  List.fold_result
+    (List.init (Array.length entries) ~f:Fn.id)
+    ~init:()
+    ~f:(fun () index -> visit index)
+;;
+
 let of_entries entries =
   let kind_of index =
     if index >= 0 && index < Array.length entries
     then Some (Kind.of_entry entries.(index))
     else None
   in
-  let%map.Or_error () =
+  let%bind.Or_error () =
     Array.to_list entries
     |> List.mapi ~f:(fun index entry ->
       Kind.children entry
@@ -449,6 +548,7 @@ let of_entries entries =
       |> Or_error.all_unit)
     |> Or_error.all_unit
   in
+  let%map.Or_error () = check_guarded entries in
   { entries }
 ;;
 

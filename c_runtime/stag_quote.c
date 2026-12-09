@@ -3040,6 +3040,11 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
     *cap->slot = box;
     r->captures[i] = cap;
   }
+  /* Viewpoint ids (here, of QUOTE and of VIEWPOINT) index the program's
+   * viewpoint table, which only OCaml has (it grows as the JIT compiles code):
+   * the C runtime only compares them with the ids of seal tables, so it can't
+   * range-check them. The OCaml reader, which every run of code goes
+   * through, rejects an id outside the table. */
   *vp_id = bin_u32(r, where);
   *loc = bin_code_loc(r, where);
 }

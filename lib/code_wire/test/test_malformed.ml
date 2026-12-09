@@ -42,6 +42,22 @@ let ty_var n b =
 ;;
 
 let row_empty b = u8 b (Tags.Ty_entry.to_int Row_empty)
+let present b = u8 b (Tags.Ty_entry.to_int Present)
+
+let record row b =
+  u8 b (Tags.Ty_entry.to_int Record);
+  u32 b row
+;;
+
+let row_extend ~presence ~ty ~rest b =
+  u8 b (Tags.Ty_entry.to_int Row_extend);
+  string b "a";
+  u32 b presence;
+  u32 b presence;
+  u8 b 0;
+  u32 b ty;
+  u32 b rest
+;;
 
 let tuple entries b =
   u8 b (Tags.Ty_entry.to_int Tuple);
@@ -182,6 +198,7 @@ let%expect_test "malformed code is rejected by both" =
       , code
           (var Inexpressible_intrinsic (fun b ->
              u32 b (List.length Intrinsic.all))) )
+      (* C can't know the program's viewpoints (see [parse_code_prefix]). *)
     ; "viewpoint of no static", code ~viewpoint:0 (int_lit 1)
     ; ( "type table shorter than its count"
       , code ~tables:[ build (fun b -> u32 b 2) ] (int_lit 1) )
@@ -246,7 +263,9 @@ let%expect_test "malformed type tables are rejected when read" =
   List.iter
     [ "reference out of the table", [ tuple [ 1 ] ]
     ; "a row where a type is", [ tuple [ 1 ]; row_empty ]
-    ; "a cycle through a tuple (valid)", [ tuple [ 0 ] ]
+    ; "a cycle through only a tuple", [ tuple [ 0 ] ]
+    ; ( "a cycle through only a row's rest"
+      , [ record 1; row_extend ~presence:2 ~ty:0 ~rest:1; present ] )
     ]
     ~f:(fun (what, entries) ->
       print_s
@@ -275,7 +294,16 @@ let%expect_test "malformed type tables are rejected when read" =
         ("Type_table: an entry of another kind" (index 0) (child 1) (kind Row)
          (expected Ty))
         (pos 30)))))
-    ("a cycle through a tuple (valid)" (ocaml (Ok ())))
+    ("a cycle through only a tuple"
+     (ocaml
+      (Error
+       (Code_wire.Reader
+        ("Type_table: a cycle through no type constructor" (index 0)) (pos 29)))))
+    ("a cycle through only a row's rest"
+     (ocaml
+      (Error
+       (Code_wire.Reader
+        ("Type_table: a cycle through no type constructor" (index 1)) (pos 49)))))
     ("a node typed by a row"
      (ocaml
       (Error (Code_wire.Reader "a type of an entry that is no type" (pos 72)))))

@@ -70,8 +70,11 @@ type t [@@deriving equal, sexp_of]
 val entries : t -> Entry.t array
 
 (** An error unless each of [entries]' references is in range and to an entry of
-    the kind it needs: a table [Materialiser] makes any entry of, cycles
-    included. *)
+    the kind it needs, and each cycle of entries passes through a type
+    constructor (an application, an arrow, a code type, a record or a variant):
+    a table [Materialiser] makes any entry of, as a type. A cycle only through
+    tuples, row extensions' rests or presences is no type ([Type.tail_var] of
+    such a row would not end). *)
 val of_entries : Entry.t array -> t Or_error.t
 
 (** Whether entry [index] is a type's. *)

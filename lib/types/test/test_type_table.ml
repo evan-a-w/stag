@@ -32,21 +32,69 @@ let linked target_of =
   Type.TVar var, fresh
 ;;
 
-let%expect_test "a cycle through a tuple" =
-  let ty, _ = linked (fun self -> TTuple [ Type.int; self ]) in
-  let roots, table = table_of [ ty ] in
-  print_s [%message (roots : int list) (table : Type_table.t)];
+let reads table =
   print_s
     [%sexp
       (Type_table.of_entries (Type_table.entries table) |> Or_error.ignore_m
-       : unit Or_error.t)];
-  from_each_entry table;
+       : unit Or_error.t)]
+;;
+
+(* No type the checker makes: it is written, but no table may have it. *)
+let%expect_test "a cycle through only a tuple" =
+  let ty, _ = linked (fun self -> TTuple [ Type.int; self ]) in
+  let roots, table = table_of [ ty ] in
+  print_s [%message (roots : int list) (table : Type_table.t)];
+  reads table;
   [%expect
     {|
     ((roots (1)) (table ((entries ((Con int ()) (Tuple (0 1)))))))
+    (Error ("Type_table: a cycle through no type constructor" (index 1)))
+    |}]
+;;
+
+let%expect_test "a cycle through an arrow" =
+  let ty, _ = linked (fun self -> Type.arrow Type.int self) in
+  let roots, table = table_of [ ty ] in
+  print_s [%message (roots : int list) (table : Type_table.t)];
+  reads table;
+  from_each_entry table;
+  [%expect
+    {|
+    ((roots (1))
+     (table
+      ((entries
+        ((Con int ())
+         (Arrow (arg 0) (res 1)
+          (arg_mode
+           (Fixed
+            ((stage Nonportable) (provenance Gc) (locality Global)
+             (access Writable))))
+          (res_mode
+           (Fixed
+            ((stage Nonportable) (provenance Gc) (locality Global)
+             (access Writable))))
+          (curry
+           (Fixed
+            ((stage Nonportable) (provenance Gc) (locality Regional)
+             (access Writable))))))))))
     (Ok ())
     ((index 0) (roots (0)) (entries ((Con int ()))))
-    ((index 1) (roots (1)) (entries ((Con int ()) (Tuple (0 1)))))
+    ((index 1) (roots (1))
+     (entries
+      ((Con int ())
+       (Arrow (arg 0) (res 1)
+        (arg_mode
+         (Fixed
+          ((stage Nonportable) (provenance Gc) (locality Global)
+           (access Writable))))
+        (res_mode
+         (Fixed
+          ((stage Nonportable) (provenance Gc) (locality Global)
+           (access Writable))))
+        (curry
+         (Fixed
+          ((stage Nonportable) (provenance Gc) (locality Regional)
+           (access Writable))))))))
     |}]
 ;;
 
@@ -93,6 +141,18 @@ let%expect_test "malformed tables are errors" =
     [ [| Type_table.Entry.Tuple [ 1 ] |]
     ; [| Tuple [ 1 ]; Row_empty |]
     ; [| Record 0 |]
+    ; [| Tuple [ 0 ] |]
+    ; [| Record 1
+       ; Row_extend
+           { label = "a"
+           ; presence = 2
+           ; assigned = 2
+           ; modes = None
+           ; ty = 0
+           ; rest = 1
+           }
+       ; Present
+      |]
     ]
     ~f:(fun entries ->
       print_s
@@ -107,5 +167,7 @@ let%expect_test "malformed tables are errors" =
     (Error
      ("Type_table: an entry of another kind" (index 0) (child 0) (kind Ty)
       (expected Row)))
+    (Error ("Type_table: a cycle through no type constructor" (index 0)))
+    (Error ("Type_table: a cycle through no type constructor" (index 1)))
     |}]
 ;;
