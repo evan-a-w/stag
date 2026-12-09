@@ -20,6 +20,45 @@ module Mono_key = struct
   include Hashable.Make_plain (T)
 end
 
+(* The instance of the definitions a piece of code is lowered in, by their types
+   alone: instances of one definition that differ only in their modes are the
+   same one. *)
+module Type_instance = struct
+  module T = struct
+    type t =
+      | Root (** A toplevel's parent, or code compiled on its own. *)
+      | Of of
+          { parent : t
+          ; ident : Typed.Ident.t
+          ; key : Mono_type.Key.t
+          ; weak_key : Mono_type.Key.t option
+          }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+
+  let of_mono_key ~parent ({ ident; key; weak_key; _ } : Mono_key.t) =
+    Of { parent; ident; key; weak_key }
+  ;;
+end
+
+(* A call of [Unsafe.Raw_ptr.static_buf] in an instance of the code around it:
+   what names its buffer. *)
+module Static_buf_key = struct
+  module T = struct
+    type t =
+      { call : Typed.Allocation.Id.t
+      ; instance : Type_instance.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 module Binding = struct
   type t =
     | Local of
@@ -95,6 +134,7 @@ module Frame_ctx = struct
     ; subst : Mono_type.Subst.t
     ; owner : Typed.Allocation.Owner.t option
     ; scope_id : int
+    ; instance : Type_instance.t
     ; level : int
     ; viewpoint : Module_path.t option
     }
@@ -111,6 +151,8 @@ module Added = struct
     ; mutable globals : Compiled.Global.t list
     ; mutable persistent :
         (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
+    ; mutable static_buf_memos :
+        (Static_buf_key.t * Compiled.Static_buf_site.t) list
     ; mutable static_buf_sites : int
     (** Of a run: how many [Compiled.Static_buf_site.Run] it has numbered. *)
     }
@@ -121,6 +163,7 @@ module Added = struct
     ; fns = []
     ; globals = []
     ; persistent = []
+    ; static_buf_memos = []
     ; static_buf_sites = 0
     }
   ;;
@@ -151,6 +194,7 @@ type t =
   ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
   ; fn_memo : (Compiled.Fn_id.t * int) Mono_key.Table.t
   ; global_memo : Compiled.Global_id.t Mono_key.Table.t
+  ; static_buf_memo : Compiled.Static_buf_site.t Static_buf_key.Table.t
   ; fns : Compiled.Fn.t Compiled.Fn_id.Table.t
   ; globals : Compiled.Global.t Compiled.Global_id.Table.t
   ; layout_cache : Layout.t Mono_type.Key.Table.t
@@ -180,6 +224,7 @@ let create () =
   ; persistent = Typed.Ident.Table.create ()
   ; fn_memo = Mono_key.Table.create ()
   ; global_memo = Mono_key.Table.create ()
+  ; static_buf_memo = Static_buf_key.Table.create ()
   ; fns = Compiled.Fn_id.Table.create ()
   ; globals = Compiled.Global_id.Table.create ()
   ; layout_cache = Mono_type.Key.Table.create ()
@@ -293,6 +338,14 @@ let remove_added t (added : Added.t) : Freed.t =
     ignore
       (remove_if_same t.global_memo key ~data ~equal:Compiled.Global_id.equal
        : bool));
+  List.iter added.static_buf_memos ~f:(fun (key, data) ->
+    ignore
+      (remove_if_same
+         t.static_buf_memo
+         key
+         ~data
+         ~equal:Compiled.Static_buf_site.equal
+       : bool));
   List.iter added.persistent ~f:(fun (ident, data) ->
     ignore (remove_if_same t.persistent ident ~data ~equal:phys_equal : bool));
   let fns =
@@ -309,6 +362,7 @@ let remove_added t (added : Added.t) : Freed.t =
   in
   added.fn_memos <- [];
   added.global_memos <- [];
+  added.static_buf_memos <- [];
   added.fns <- [];
   added.globals <- [];
   added.persistent <- [];
@@ -349,16 +403,25 @@ let run_owner_id t =
   Option.map t.run_owner ~f:(fun (owner, _) -> Run_owner.id owner)
 ;;
 
-let next_static_buf_site t : Compiled.Static_buf_site.t =
-  match t.run_owner with
-  | Some (_, (added : Added.t)) ->
-    let n = added.static_buf_sites in
-    added.static_buf_sites <- n + 1;
-    Run n
+let static_buf_site t key : Compiled.Static_buf_site.t =
+  match Hashtbl.find t.static_buf_memo key with
+  | Some site -> site
   | None ->
-    let n = t.next_program_static_buf in
-    t.next_program_static_buf <- n + 1;
-    Program n
+    let site : Compiled.Static_buf_site.t =
+      match t.run_owner with
+      | Some (_, (added : Added.t)) ->
+        let n = added.static_buf_sites in
+        added.static_buf_sites <- n + 1;
+        Run n
+      | None ->
+        let n = t.next_program_static_buf in
+        t.next_program_static_buf <- n + 1;
+        Program n
+    in
+    Hashtbl.set t.static_buf_memo ~key ~data:site;
+    record t ~f:(fun added ->
+      added.static_buf_memos <- (key, site) :: added.static_buf_memos);
+    site
 ;;
 
 let without_run_owner t ~f =
@@ -698,7 +761,13 @@ let rec head_expand_aliases t ty =
   | other -> other
 ;;
 
-let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
+let info_of_intrinsic
+  t
+  (ctx : Frame_ctx.t)
+  (intrinsic : Intrinsic.t)
+  fn_ty
+  ~(made : Typed.Expr.Made.t)
+  =
   let subst = ctx.subst in
   let unwrap_arrow ty =
     match expand_ty t subst ty with
@@ -825,7 +894,11 @@ let info_of_intrinsic t (ctx : Frame_ctx.t) (intrinsic : Intrinsic.t) fn_ty =
   | Raw_ptr_memcpy
   | Raw_ptr_memzero -> Ok None
   | Raw_ptr_static_buf ->
-    Ok (Some (Compiled.Intrinsic_info.Static_buf (next_static_buf_site t)))
+    (* Only a call has a buffer: a partial application of it is rejected. *)
+    Ok
+      (Option.map made.static_buf ~f:(fun call ->
+         Compiled.Intrinsic_info.Static_buf
+           (static_buf_site t { call; instance = ctx.instance })))
 ;;
 
 let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
@@ -1365,6 +1438,7 @@ and specialize_toplevel_fn_unowned
     let%map () =
       compile_fn_body
         t
+        ~instance:(Type_instance.of_mono_key ~parent:Root mono_key)
         ~fn_id
         ~name:(Typed.Toplevel_ident.to_string top.ident)
         ~params
@@ -1493,9 +1567,10 @@ and specialize_toplevel_global_unowned
         let builder = Frame_layout.Builder.create () in
         let ctx : Frame_ctx.t =
           { builder
-          ; subst = Mono_type.Subst.to_lower_unpinned child_subst
+          ; subst = child_subst
           ; owner = Some owner
           ; scope_id = alloc_scope_id t
+          ; instance = Type_instance.of_mono_key ~parent:Root mono_key
           ; level = 0
           ; viewpoint = Some top.viewpoint
           }
@@ -1525,6 +1600,7 @@ and specialize_toplevel_global_unowned
 
 and compile_fn_body
   t
+  ~instance
   ~export
   ~fn_id
   ~name
@@ -1557,7 +1633,14 @@ and compile_fn_body
       Map.set env ~key:param ~data:(Binding.Local { slot; is_cell = false; ty }))
   in
   let ctx : Frame_ctx.t =
-    { builder; subst; owner; scope_id = alloc_scope_id t; level; viewpoint }
+    { builder
+    ; subst
+    ; owner
+    ; scope_id = alloc_scope_id t
+    ; instance
+    ; level
+    ; viewpoint
+    }
   in
   let%bind compiled_body = lower_expr t ctx env body ~tail:true in
   let%map result_ty, result_layout = layout_of_ty t subst body.ty in
@@ -1654,6 +1737,7 @@ and specialize_generic_fn
     let%map () =
       compile_fn_body
         t
+        ~instance:(Type_instance.of_mono_key ~parent:ctx.instance mono_key)
         ~export:None
         ~fn_id
         ~name:(Typed.Ident.to_string ident)
@@ -1930,6 +2014,7 @@ and specialize_persistent_poly_fn
     let%map () =
       compile_fn_body
         t
+        ~instance:(Type_instance.of_mono_key ~parent:Root mono_key)
         ~export:None
         ~fn_id
         ~name:(Typed.Ident.to_string memo_ident)
@@ -2011,6 +2096,7 @@ and specialize_persistent_poly_value
       ; subst = child_subst
       ; owner = None
       ; scope_id = alloc_scope_id t
+      ; instance = Type_instance.of_mono_key ~parent:Root mono_key
       ; level
       ; viewpoint = ctx.viewpoint
       }
@@ -2210,7 +2296,9 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic head.ty ~loc
           in
-          let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic head.ty in
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx intrinsic head.ty ~made:expr.made
+          in
           let placement = placement_of_made t ctx.subst expr.made.made in
           if given = arity
           then (
@@ -2487,6 +2575,22 @@ and lower_var
              ~instance:expr.ty
          in
          let inline_scope_id = alloc_scope_id t in
+         let instance =
+           Type_instance.Of
+             { parent = ctx.instance
+             ; ident
+             ; key =
+                 Mono_type.Subst.key_of_ty
+                   child_subst
+                   ~fresh_id:(fresh_id t)
+                   gv.scheme
+             ; weak_key =
+                 Mono_type.Subst.weak_key
+                   child_subst
+                   ~fresh_id:(fresh_id t)
+                   gv.scheme
+             }
+         in
          gv.evaluating <- true;
          Exn.protect
            ~finally:(fun () -> gv.evaluating <- false)
@@ -2497,6 +2601,7 @@ and lower_var
                  subst = child_subst
                ; owner = gv.owner
                ; scope_id = inline_scope_id
+               ; instance
                }
                env
                gv.body
@@ -2626,7 +2731,9 @@ and lower_var
           let%bind () =
             check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
           in
-          let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic expr.ty in
+          let%bind intrinsic_info =
+            info_of_intrinsic t ctx intrinsic expr.ty ~made:expr.made
+          in
           let%map param_layouts, result_layout =
             intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
           in
@@ -2666,7 +2773,9 @@ and lower_var
     let%bind () =
       check_intrinsic_instance t ctx.subst intrinsic expr.ty ~loc:expr.loc
     in
-    let%bind intrinsic_info = info_of_intrinsic t ctx intrinsic expr.ty in
+    let%bind intrinsic_info =
+      info_of_intrinsic t ctx intrinsic expr.ty ~made:expr.made
+    in
     let%map param_layouts, result_layout =
       intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
     in
@@ -3429,6 +3538,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       let%bind () =
         compile_fn_body
           t
+          ~instance:ctx.instance
           ~export:None
           ~fn_id
           ~name:(Typed.Ident.to_string ident)
@@ -3643,6 +3753,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%map () =
       compile_fn_body
         t
+        ~instance:ctx.instance
         ~export:None
         ~fn_id
         ~name:"<fun>"
@@ -4116,6 +4227,7 @@ let compile_expr
           ; subst = Mono_type.Subst.empty_global
           ; owner = None
           ; scope_id = alloc_scope_id t
+          ; instance = Root
           ; level
           ; viewpoint
           }

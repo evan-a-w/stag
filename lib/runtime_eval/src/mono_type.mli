@@ -57,11 +57,6 @@ module Subst : sig
 
   val clear_unpinned_to_lower : t -> t
 
-  (** [t], reading the mode variables it leaves open at their lower bounds, as
-      [empty_global]: for the body of a toplevel value, whose value escapes to
-      the heap. *)
-  val to_lower_unpinned : t -> t
-
   (** Least (most global) instantiation of a toplevel [scheme], pinning every
       mode variable of [scheme] to its lower bound. *)
   val least_instance

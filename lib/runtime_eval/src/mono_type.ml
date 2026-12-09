@@ -267,10 +267,6 @@ module Subst = struct
     { empty with modes = Mode_instance.empty_global; observed = true }
   ;;
 
-  let to_lower_unpinned t =
-    { t with modes = Mode_instance.to_lower_unpinned t.modes }
-  ;;
-
   let clear_unpinned_to_lower t =
     if Mode_instance.unpinned_to_lower t.modes
     then { t with modes = Mode_instance.clear_unpinned_to_lower t.modes }

@@ -480,11 +480,41 @@ uses is the program's one:
   1 221 342
   1 221 342
 
-A generic function of the program run code calls at a type the program
-uses it at is the program's instance, with its buffer: [count] counts
-its calls at string and at int from both:
+A buffer is per call site and instance of the code around it by its types
+alone: instances that differ only in their modes share it (as clones of a C
+function share its statics). [count] at string has one buffer, whether
+called from a toplevel value, a toplevel function, or run code; at int,
+another:
 
-  $ cat > static_buf_shared_instance.stag <<'EOF'
+  $ cat > static_buf_modes_plain.stag <<'EOF'
+  > let count x =
+  >   let b = Unsafe.Raw_ptr.static_buf 8 in
+  >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >   let _ = x in
+  >   Unsafe.Raw_ptr.load_i64 b 0
+  > let from_fn (u : unit) = count "a"
+  > let main =
+  >   print_int (count "v"); print_string " ";
+  >   print_int (from_fn ()); print_string " ";
+  >   print_int (count "c"); print_string " ";
+  >   print_int (from_fn ()); print_endline ""
+  > EOF
+  $ cat > static_buf_modes_mixed.stag <<'EOF'
+  > let count x =
+  >   let b = Unsafe.Raw_ptr.static_buf 8 in
+  >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >   let _ = x in
+  >   Unsafe.Raw_ptr.load_i64 b 0
+  > let from_fn (u : unit) = count "a"
+  > let main =
+  >   print_int (count "v"); print_string " ";
+  >   print_int (from_fn ()); print_string " ";
+  >   print_int (Stag.Code.run .< count "r" >.); print_string " ";
+  >   print_int (count "c"); print_string " ";
+  >   print_int (from_fn ()); print_string " ";
+  >   print_int (Stag.Code.run .< count "s" >.); print_endline ""
+  > EOF
+  $ cat > static_buf_modes_share.stag <<'EOF'
   > let count x =
   >   let b = Unsafe.Raw_ptr.static_buf 8 in
   >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
@@ -497,10 +527,18 @@ its calls at string and at int from both:
   >   print_int (count 1); print_string " ";
   >   print_int (Stag.Code.run .< count 2 >.); print_endline ""
   > EOF
-  $ for runtime in c stag; do
-  >   stag compile -runtime-codegen -runtime $runtime static_buf_shared_instance.stag -o static_buf_shared_instance_$runtime
-  >   ./static_buf_shared_instance_$runtime
+  $ for f in plain mixed share; do
+  >   stag compile static_buf_modes_$f.stag -o static_buf_modes_${f}_aot 2>/dev/null && ./static_buf_modes_${f}_aot
+  >   for runtime in c stag; do
+  >     stag compile -runtime-codegen -runtime $runtime static_buf_modes_$f.stag -o static_buf_modes_${f}_$runtime
+  >     ./static_buf_modes_${f}_$runtime
+  >   done
   > done
+  1 2 3 4
+  1 2 3 4
+  1 2 3 4
+  1 2 3 4 5 6
+  1 2 3 4 5 6
   1 2 3 1 2
   1 2 3 1 2
 

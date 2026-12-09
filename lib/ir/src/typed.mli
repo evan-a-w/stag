@@ -602,6 +602,10 @@ module Expr : sig
           arguments. *)
       ; owns : Allocation.Id.t option
       (** Of a [let], naming it in the [Allocation.Owner]s it is in. *)
+      ; static_buf : Allocation.Id.t option [@sexp.option]
+      (** Of a call of [Unsafe.Raw_ptr.static_buf]: names it, unique in the
+          program as an allocation site is, so that each instance of the code
+          around it, by its types, has one buffer for it. *)
       }
     [@@deriving sexp_of]
 

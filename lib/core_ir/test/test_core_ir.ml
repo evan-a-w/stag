@@ -1946,8 +1946,8 @@ let main = print_int (caller 1)
            : bool)));
   [%expect
     {|
-    (together ((true false)))
-    ("callees first" ((true false)))
+    (together ((true false) (true false)))
+    ("callees first" ((true false) (true false)))
     ("callees missing"
      (("Region_summary.extend: a callee neither summarised nor added" (callee 2))))
     ("callers added without their callees"

@@ -755,7 +755,7 @@ let test_lists =
     (fns
      (((id 0) (name rev_append) (params ((slot s0+0 p0+1) (slot s0+0 p1+1)))
        (frame ((scalar_bytes 24) (ptr_words 11))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 0) (p 1))) (result_ty list[int])
+       (partials (Caller_region)) (result ((s 0) (p 1))) (result_ty list[int])
        (body
         (Match
          ((scrutinee_slot (slot s0+0 p2+1)) (scrutinee_ty list[int])
@@ -803,7 +803,7 @@ let test_lists =
           (exception_cases ())))))
       ((id 1) (name rev_append) (params ((slot s0+0 p0+1) (slot s0+0 p1+1)))
        (frame ((scalar_bytes 0) (ptr_words 14))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 0) (p 1))) (result_ty list[string])
+       (partials (Caller_region)) (result ((s 0) (p 1))) (result_ty list[string])
        (body
         (Match
          ((scrutinee_slot (slot s0+0 p2+1)) (scrutinee_ty list[string])
@@ -1140,7 +1140,7 @@ let test_variants =
           (exception_cases ())))))
       ((id 1) (name narrow) (params ((slot s0+16 p0+0) (slot s0+0 p0+1)))
        (frame ((scalar_bytes 48) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 8) (p 0))) (result_ty int)
+       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Match
          ((scrutinee_slot (slot s16+16 p0+0)) (scrutinee_ty "[`A | `B of int]")
@@ -1480,18 +1480,25 @@ let call_nontail (n : int) = f n [@nontail]
         (Box_make
          ((placement Heap) (content ((s 8) (p 0)))
           (value (Local (slot s0+8 p0+0)))))))
-      ((id 1) (name sum) (params ((slot s0+0 p0+1)))
+      ((id 1) (name mk) (params ((slot s0+8 p0+0)))
+       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
+       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+       (body
+        (Box_make
+         ((placement Heap) (content ((s 8) (p 0)))
+          (value (Local (slot s0+8 p0+0)))))))
+      ((id 2) (name sum) (params ((slot s0+0 p0+1)))
        (frame ((scalar_bytes 0) (ptr_words 2))) (env ((s 0) (p 0))) (partials ())
        (result ((s 8) (p 0))) (result_ty int)
        (body (Deref ((content ((s 8) (p 0))) (ptr (Local (slot s0+0 p0+1)))))))
-      ((id 2) (name f) (params ((slot s0+8 p0+0)))
+      ((id 3) (name f) (params ((slot s0+8 p0+0)))
        (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 0) (p 0)))
        (partials ()) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Prim_op
          ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
           (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))))
-      ((id 3) (name make_in_caller) (params ((slot s0+8 p0+0)))
+      ((id 4) (name make_in_caller) (params ((slot s0+8 p0+0)))
        (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
        (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
        (body
@@ -1499,26 +1506,19 @@ let call_nontail (n : int) = f n [@nontail]
          (Box_make
           ((placement Caller_region) (content ((s 8) (p 0)))
            (value (Local (slot s0+8 p0+0))))))))
-      ((id 4) (name call_tail) (params ((slot s0+8 p0+0)))
+      ((id 5) (name call_tail) (params ((slot s0+8 p0+0)))
        (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
        (partials ()) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 5) (tail true) (arg_slots ((slot s8+8 p0+0)))
+         ((fn 3) (tail true) (arg_slots ((slot s8+8 p0+0)))
           (args ((Local (slot s0+8 p0+0))))))))
-      ((id 5) (name f) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
-       (body
-        (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))))
       ((id 6) (name call_nontail) (params ((slot s0+8 p0+0)))
        (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
        (partials ()) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 5) (tail false) (arg_slots ((slot s8+8 p0+0)))
+         ((fn 3) (tail false) (arg_slots ((slot s8+8 p0+0)))
           (args ((Local (slot s0+8 p0+0))))))))))
     (globals
      (((id 0) (name test_modes) (layout ((s 8) (p 1))) (ty "box[int] * int")
@@ -1543,7 +1543,7 @@ let call_nontail (n : int) = f n [@nontail]
                      ((slot (slot s0+0 p1+1))
                       (body
                        (Call_direct
-                        ((fn 0) (tail false) (arg_slots ((slot s16+8 p0+0)))
+                        ((fn 1) (tail false) (arg_slots ((slot s16+8 p0+0)))
                          (args ((Lit (Int 2)))))))
                       (in_
                        (Prim_op
@@ -1551,18 +1551,18 @@ let call_nontail (n : int) = f n [@nontail]
                          (arg_slots ((slot s24+8 p0+0) (slot s32+8 p0+0)))
                          (args
                           ((Call_direct
-                            ((fn 1) (tail false) (arg_slots ((slot s0+0 p2+1)))
+                            ((fn 2) (tail false) (arg_slots ((slot s0+0 p2+1)))
                              (args ((Local (slot s0+0 p1+1))))))
                            (Call_direct
-                            ((fn 2) (tail false) (arg_slots ((slot s40+8 p0+0)))
+                            ((fn 3) (tail false) (arg_slots ((slot s40+8 p0+0)))
                              (args ((Lit (Int 3)))))))))))))))))
                 (in_
                  (Tuple ((place s8+0 p0+1) (Local (slot s0+0 p0+1)))
                   ((place s0+8 p1+0) (Local (slot s8+8 p0+0)))))))))))))))
       ((id 1) (name make_in_caller) (layout ((s 0) (p 1)))
-       (ty "int -> box[int] @ local") (kind (Function 3)))
+       (ty "int -> box[int] @ local") (kind (Function 4)))
       ((id 2) (name call_tail) (layout ((s 0) (p 1))) (ty "int -> int")
-       (kind (Function 4)))
+       (kind (Function 5)))
       ((id 3) (name call_nontail) (layout ((s 0) (p 1))) (ty "int -> int")
        (kind (Function 6)))))
     |}]
@@ -1644,27 +1644,7 @@ let test_misc =
            (((Lit (Bool true)) => (Lit (Bool false)))
             ((Lit (Bool false)) =>
              (Call_direct
-              ((fn 2) (tail true) (arg_slots ((slot s32+8 p0+0)))
-               (args
-                ((Prim_op
-                  ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                   (args ((Local (slot s0+8 p0+0)) (Lit (Int 1)))))))))))))
-          (exception_cases ())))))
-      ((id 2) (name even) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 1) (p 0))) (result_ty bool)
-       (body
-        (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
-          (scrutinee
-           (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
-          (cases
-           (((Lit (Bool true)) => (Lit (Bool true)))
-            ((Lit (Bool false)) =>
-             (Call_direct
-              ((fn 1) (tail true) (arg_slots ((slot s32+8 p0+0)))
+              ((fn 0) (tail true) (arg_slots ((slot s32+8 p0+0)))
                (args
                 ((Prim_op
                   ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
@@ -1844,7 +1824,7 @@ let test_closures =
     (fns
      (((id 0) (name nested_captures) (params ((slot s0+8 p0+0) (slot s0+0 p0+1)))
        (frame ((scalar_bytes 16) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 8) (p 0))) (result_ty int)
+       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Call_indirect
          ((fn_slot (slot s0+0 p1+1))
@@ -2165,7 +2145,7 @@ let test_apps =
     (fns
      (((id 0) (name add2) (params ((slot s0+8 p0+0) (slot s8+8 p0+0)))
        (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 8) (p 0))) (result_ty int)
+       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
        (body
         (Prim_op
          ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
