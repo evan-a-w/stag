@@ -1754,8 +1754,14 @@ and application_type
       Mode_rules.Alloc.pointer modes at ~loc ~kind res_mode
     | (Some _ | None), _, _ -> None
   in
+  let static_buf =
+    match Prim_types.intrinsic_head scope f with
+    | Some (Raw_ptr_static_buf, _, 0) ->
+      Some (Program_env.allocation_id scope.program)
+    | Some _ | None -> None
+  in
   if !result_matches
-  then node ~made:{ Typed.Expr.Made.none with made } (App (f, x)) b
+  then node ~made:{ Typed.Expr.Made.none with made; static_buf } (App (f, x)) b
   else node (Error [ f; x ]) Type.error
 
 and let_type

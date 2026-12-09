@@ -698,10 +698,11 @@ module Expr = struct
       { made : Allocation.Id.t option
       ; partials : Allocation.Id.t list
       ; owns : Allocation.Id.t option
+      ; static_buf : Allocation.Id.t option [@sexp.option]
       }
     [@@deriving sexp_of]
 
-    let none = { made = None; partials = []; owns = None }
+    let none = { made = None; partials = []; owns = None; static_buf = None }
   end
 
   type t =

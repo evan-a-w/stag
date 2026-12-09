@@ -2079,6 +2079,9 @@ let main = loop %d
                : Stag_runtime.Rt.Gc_stats.t) )
       ]
       ~f:(fun (engine, interpreter, collect) ->
+        (* Once first, so that what the first run in the process sets up once
+           (eg. tables that grow to their size) is not counted. *)
+        ignore (live ~interpreter ~collect ~defs ~code ~run few : int);
         let bytes_per_run =
           (live ~interpreter ~collect ~defs ~code ~run many
            - live ~interpreter ~collect ~defs ~code ~run few)

@@ -244,17 +244,18 @@ module Array_info : sig
   [@@deriving sexp_of, compare, equal, hash]
 end
 
-(** A call of [Unsafe.Raw_ptr.static_buf] in one instance of the code around it:
-    each gets a buffer of its own, as an instance of a function lowered for
-    another type is another function. *)
+(** A call of [Unsafe.Raw_ptr.static_buf] in one instance of the code around it
+    by its types: each gets a buffer of its own, as an instance of a function
+    lowered for another type is another function, while instances that differ
+    only in their modes share it. *)
 module Static_buf_site : sig
   type t =
     | Program of int (** In the program's own code: unique in it. *)
     | Run of int
-    (** In the code of a run, which owns it: numbered in the order [Lower] walks
-        that code's tree when it lowers the run, which the code and the types of
-        its captures alone decide (its instances are made where the walk first
-        uses them, and are its own), so lowering the same code again numbers it
+    (** In the code of a run, which owns it: numbered in the order [Lower] first
+        reaches each when it lowers the run, which the code and the types of its
+        captures alone decide (its instances are made where lowering first uses
+        them, and are its own), so lowering the same code again numbers it
         alike. *)
   [@@deriving sexp_of, compare, equal, hash]
 end

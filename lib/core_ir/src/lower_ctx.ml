@@ -152,7 +152,7 @@ module Prog_ctx = struct
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; program_static_bufs : (int * Static_id.t) Int.Table.t
+    ; program_static_bufs : Static_bufs.Site.t Int.Table.t
     ; mutable jit_run : Jit_run.t option
     }
 
@@ -409,19 +409,19 @@ module Prog_ctx = struct
     let add () = add_static t (Static_data.Kind.Zero_buf bytes) in
     match site, t.jit_run with
     | Program site, _ ->
-      let bytes', static =
+      let existing =
         Hashtbl.find_or_add t.program_static_bufs site ~default:(fun () ->
-          bytes, add ())
+          { Static_bufs.Site.bytes; static = add () })
       in
-      if bytes <> bytes'
+      if existing.bytes <> bytes
       then
         raise_s
           [%message
             "Prog_ctx.static_buf: a call site asked for another size"
               (site : int)
-              (bytes : int)
-              (bytes' : int)];
-      static
+              (existing : Static_bufs.Site.t)
+              (bytes : int)];
+      existing.static
     | Run site, Some run ->
       Static_bufs.Lowering.find_or_add run.static_bufs ~site ~bytes ~add
     | Run site, None ->

@@ -139,7 +139,7 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; program_static_bufs : (int * Static_id.t) Int.Table.t
+    ; program_static_bufs : Static_bufs.Site.t Int.Table.t
     (** By [Compiled.Static_buf_site.Program], with its size. *)
     ; mutable jit_run : Jit_run.t option (** While [Lower.Jit.add] lowers. *)
     }
