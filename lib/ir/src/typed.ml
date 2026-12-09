@@ -158,6 +158,14 @@ module Ident = struct
         [%message "Typed.Ident.info: a binder with no info" (t : t)]
   ;;
 
+  let mode t =
+    match t.info with
+    | Some { mode = Some mode; _ } -> Ok mode
+    | Some { mode = None; _ } | None ->
+      Or_error.error_s
+        [%message "Typed.Ident.mode: a binder with no mode" (t : t)]
+  ;;
+
   let check_owner t ~owner ~what =
     match t.owner with
     | Some owner' when phys_equal owner owner' -> ()

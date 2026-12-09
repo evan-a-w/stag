@@ -52,6 +52,9 @@ type t =
   ; jit : Jit.t
   ; mutable broken : bool
   ; entries : Loaded.t Entry_key.Table.t
+  ; static_bufs : Jit.Static_bufs.t Entry_key.Table.t
+  (** Of each compilation that has static buffers, also once unloaded: they live
+      as long as the program. *)
   ; mutable clock : int
   ; mutable refs : Decl_ref.t Nativeint.Map.t
   ; mutable annots : Syntax.Annot.t Nativeint.Map.t
@@ -101,6 +104,7 @@ let create ~program ~lib =
       ; jit
       ; broken = false
       ; entries = Entry_key.Table.create ()
+      ; static_bufs = Entry_key.Table.create ()
       ; clock = 0
       ; refs = Nativeint.Map.empty
       ; annots = Nativeint.Map.empty
@@ -255,12 +259,25 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~level:1
         typed
     in
+    let static_bufs =
+      match Hashtbl.find t.static_bufs key with
+      | Some static_bufs -> static_bufs
+      | None -> Jit.Static_bufs.create ()
+    in
     let%bind m =
       match
         Or_error.try_with_join (fun () ->
-          Jit.add t.jit unit_ ~num_refs:(List.length refs) ~run_owner)
+          Jit.add
+            t.jit
+            unit_
+            ~num_refs:(List.length refs)
+            ~run_owner
+            ~static_bufs)
       with
-      | Ok m -> Ok m
+      | Ok m ->
+        if not (Jit.Static_bufs.is_empty static_bufs)
+        then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
+        Ok m
       | Error _ as error ->
         t.broken <- true;
         error

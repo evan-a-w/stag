@@ -380,6 +380,71 @@ again reuses its compiled module, so its buffer, as a C [static] would:
   $ ./static_buf_lives_stag_rt
   42 1 2
 
+Code whose run object is unloaded and that is then run again is compiled
+again, and its call sites get the buffers they had: [count]'s buffers, one
+in its body and one in a function it defines, keep counting across two
+rounds of [churn] that unload it (66 unloads in all). Only the first of its
+three compilations adds statics to the program: its two buffers, and one for
+the program's [bump] its function reaches; the later ones, and the 80 of
+[churn]'s code, add none:
+
+  $ cat > static_buf_again.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn (i : int) =
+  >   match i with
+  >   | 0 -> ()
+  >   | _ ->
+  >     let _ = Stag.Code.run .< Int.add 1034 (Int.sub .~(build i) .~(build i)) >. in
+  >     garbage 20000;
+  >     churn (Int.sub i 1)
+  > let bump (b : Unsafe.Raw_ptr.t) =
+  >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >   Unsafe.Raw_ptr.load_i64 b 0
+  > let count (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let tens (u : unit) = Int.mul 10 (bump (Unsafe.Raw_ptr.static_buf 16)) in
+  >        Int.add (tens ()) (bump b) >.
+  > let main =
+  >   print_int (count ());
+  >   print_string " ";
+  >   print_int (count ());
+  >   churn 40;
+  >   garbage 20000;
+  >   print_string " ";
+  >   print_int (count ());
+  >   churn 40;
+  >   garbage 20000;
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf_again.stag -o static_buf_again
+  $ STAG_JIT_DEBUG=1 ./static_buf_again 2> static_buf_again.log
+  11 22 33 44
+  $ stag compile -runtime-codegen -runtime stag static_buf_again.stag -o static_buf_again_stag_rt
+  $ STAG_JIT_DEBUG=1 ./static_buf_again_stag_rt 2> static_buf_again_stag_rt.log
+  11 22 33 44
+  $ for log in static_buf_again.log static_buf_again_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'unloading' $log
+  >   awk '/gained/ { s += $5 } END { print s }' $log
+  > done
+  83
+  66
+  3
+  83
+  66
+  3
+
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
 is unloaded as any other: each of the 30 outer pieces of code is compiled

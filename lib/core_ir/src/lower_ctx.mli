@@ -87,6 +87,14 @@ module Scanned_constant : sig
   include Comparable.S_plain with type t := t
 end
 
+(** What [Lower.Jit.add] lowers the items of its run object with. *)
+module Jit_run : sig
+  type t =
+    { owner_cell : Global_id.t
+    ; static_bufs : Static_bufs.Cursor.t
+    }
+end
+
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
@@ -131,8 +139,7 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; mutable jit_owner_cell : Global_id.t option
-    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
+    ; mutable jit_run : Jit_run.t option (** While [Lower.Jit.add] lowers. *)
     }
 
   val create
@@ -145,6 +152,13 @@ module Prog_ctx : sig
   val reserve_static_id : t -> Static_id.t
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val add_static : t -> Static_data.Kind.t -> Static_id.t
+
+  (** The buffer of a call of [Unsafe.Raw_ptr.static_buf] of [bytes] bytes,
+      lowered in an item of the run object of [Lower.Jit.add] if
+      [in_run_object]: then the one the code had when lowered before
+      ([Static_bufs]). *)
+  val static_buf : t -> in_run_object:bool -> bytes:int -> Static_id.t
+
   val intern_bytes : t -> string -> Static_id.t
   val intern_cstr : t -> string -> Static_id.t
 
@@ -250,6 +264,8 @@ module Fn_ctx : sig
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
     ; opaque_constants : bool
+    ; in_run_object : bool
+    (** Lowering an item of the run object of [Lower.Jit.add]. *)
     }
 
   val slot_s : t -> Eval_slot.t -> Vreg.t

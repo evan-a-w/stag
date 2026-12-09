@@ -120,14 +120,21 @@ module Jit : sig
       compiling code adds to them is kept for the program's life. *)
   val type_table_entries : t -> int
 
+  module Static_bufs = Static_bufs
+
   (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
       [run_owner], given the block [stag_code_erase_run] returns for code of
-      [num_refs] references. If it fails, [t] is not usable anymore. *)
+      [num_refs] references. The static buffers its run object's items call for
+      are [static_bufs]'s, which holds those of the code [unit_] was compiled
+      from, by call site: empty the first time, the same again when the code is
+      compiled again after its module is unloaded, so they live on with the
+      program. If it fails, [t] is not usable anymore. *)
   val add
     :  t
     -> Compiled.Expr_unit.t
     -> num_refs:int
     -> run_owner:Run_owner.t
+    -> static_bufs:Static_bufs.t
     -> Module.t Or_error.t
 
   (** Forgets [m]'s run object, given what [Eval_lower.free_run_owner] freed for

@@ -94,6 +94,10 @@ module Ident : sig
 
   val find_info : t -> Ident_info.t option
 
+  (** The mode its binder binds at: an error for one no check gave a mode, as a
+      toplevel or a binder not checked yet. *)
+  val mode : t -> Mode.Var.t Or_error.t
+
   (** By the check that owns it, once. Raises if another check owns it, or its
       info is set: a binder made with its info gets none from a check. *)
   val set_info : t -> owner:Owner.t -> Ident_info.t -> unit

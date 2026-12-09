@@ -70,7 +70,8 @@ type t =
       site of the compiled code (as a C [static] in a function), living as long
       as the program. Code [Stag.Code.run] compiles is no different: each
       distinct piece of code gets its own buffer, kept after the code is
-      unloaded, and equal code reused through the JIT's cache shares it. *)
+      unloaded, and equal code shares it, reused through the JIT's cache or
+      compiled again once unloaded. *)
 [@@deriving sexp, equal, compare, hash, enumerate]
 
 val arity : t -> int

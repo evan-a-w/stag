@@ -102,9 +102,8 @@ val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
     find otherwise. *)
 val points_of : t -> Mode.Var.t list -> Mode.Const.t Int.Map.t
 
-(** The mode a binder of mode [mode] binds at in [t], its least solution:
-    without one, a value computed at compile time, the least mode. *)
-val binding : t -> Mode.Var.t option -> Mode.Const.t
+(** The mode a binder of mode [mode] binds at in [t], its least solution. *)
+val binding : t -> Mode.Var.t -> Mode.Const.t
 
 (** [ty] with each of its mode variables fixed at its point, or where [t] leaves
     it open, as [match_] reads it: the type [Stag.Code.run] checks its code at,

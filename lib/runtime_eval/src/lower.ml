@@ -3043,10 +3043,8 @@ and lower_match_cases
   >>| List.rev
   >>| Array.of_list
 
-and binding_mode t subst ident =
-  Mono_type.Subst.binding_mode
-    subst
-    (Option.bind (Typed.Ident.find_info ident) ~f:(fun info -> info.mode))
+and binding_mode subst ident =
+  Typed.Ident.mode ident |> Or_error.map ~f:(Mono_type.Subst.binding_mode subst)
 
 and capture_quote_ident
   t
@@ -3059,55 +3057,35 @@ and capture_quote_ident
   if Set.mem visiting ident
   then Ok None
   else (
-    let capture_ty_of fallback_ty =
-      let ty, mode =
-        match Typed.Ident.find_info ident with
-        | Some info -> info.ty, info.mode
-        | None -> fallback_ty, None
-      in
+    let capture () =
+      let%bind info = Typed.Ident.info ident in
+      let%map binding = Typed.Ident.mode ident in
       Mono_type.Subst.capture
         subst
         ~fresh_id:(fresh_id t)
-        ty
+        info.ty
         ~polymorphic:false
-        ~binding:mode
+        ~binding
+    in
+    let value src ~is_cell ~ty =
+      let%map capture_ty, capture_modes = capture () in
+      Some
+        (Compiled.Quote_capture.Kind.Value
+           { src; is_cell; ty; capture_ty; capture_modes })
     in
     let%map kind =
       ((match find_binding t env ident with
-        | Some (Local { slot; is_cell; ty }) ->
-          Ok
-            (Some
-               (Value
-                  { src = Local slot
-                  ; is_cell
-                  ; ty
-                  ; capture_ty = fst (capture_ty_of ty)
-                  ; capture_modes = snd (capture_ty_of ty)
-                  }))
+        | Some (Local { slot; is_cell; ty }) -> value (Local slot) ~is_cell ~ty
         | Some (Capture { place; is_cell; ty }) ->
-          Ok
-            (Some
-               (Value
-                  { src = Outer_capture place
-                  ; is_cell
-                  ; ty
-                  ; capture_ty = fst (capture_ty_of ty)
-                  ; capture_modes = snd (capture_ty_of ty)
-                  }))
+          value (Outer_capture place) ~is_cell ~ty
         | Some (Self_fn { has_captures = true; ty; _ }) ->
-          Ok
-            (Some
-               (Value
-                  { src = Self_closure
-                  ; is_cell = false
-                  ; ty
-                  ; capture_ty = fst (capture_ty_of ty)
-                  ; capture_modes = snd (capture_ty_of ty)
-                  }))
+          value Self_closure ~is_cell:false ~ty
         | Some (Known_fn { fn_id; ty; _ })
         | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
-          let capture_ty, capture_modes = capture_ty_of ty in
-          Ok (Some (Fn { fn_id; ty; capture_ty; capture_modes }))
+          let%map capture_ty, capture_modes = capture () in
+          Some
+            (Compiled.Quote_capture.Kind.Fn
+               { fn_id; ty; capture_ty; capture_modes })
         | Some (Persistent_value { persistent_ident; _ }) ->
           persistent_capture t ~subst ~persistent_ident
         | Some
@@ -3124,10 +3102,11 @@ and capture_quote_ident
               ; level
               ; scope_id = _
               }) ->
-          let persistent_ident =
+          let%map persistent_ident =
             if Hashtbl.mem t.persistent memo_ident
-            then memo_ident
-            else
+            then Ok memo_ident
+            else (
+              let%map mode = binding_mode subst memo_ident in
               register_synthetic_persistent
                 t
                 ~name:(Typed.Ident.to_string memo_ident)
@@ -3138,14 +3117,14 @@ and capture_quote_ident
                    ; partials
                    ; made
                    ; scheme
-                   ; mode = binding_mode t subst memo_ident
+                   ; mode
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower parent_subst
                    ; level
-                   })
+                   }))
           in
-          Ok (Some (Persistent persistent_ident))
+          Some (Compiled.Quote_capture.Kind.Persistent persistent_ident)
         | Some
             (Persistent_poly_value
               { memo_ident
@@ -3156,24 +3135,25 @@ and capture_quote_ident
               ; level
               ; scope_id = _
               }) ->
-          let persistent_ident =
+          let%map persistent_ident =
             if Hashtbl.mem t.persistent memo_ident
-            then memo_ident
-            else
+            then Ok memo_ident
+            else (
+              let%map mode = binding_mode subst memo_ident in
               register_synthetic_persistent
                 t
                 ~name:(Typed.Ident.to_string memo_ident)
                 (Poly_value
                    { body
                    ; scheme
-                   ; mode = binding_mode t subst memo_ident
+                   ; mode
                    ; captures
                    ; parent_subst =
                        Mono_type.Subst.clear_unpinned_to_lower parent_subst
                    ; level
-                   })
+                   }))
           in
-          Ok (Some (Persistent persistent_ident))
+          Some (Compiled.Quote_capture.Kind.Persistent persistent_ident)
         | Some (Generic_fn gf) ->
           let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
           let ref_idents =
@@ -3188,6 +3168,7 @@ and capture_quote_ident
             |> Or_error.all
           in
           let captures = Array.of_list (List.filter_opt captures) in
+          let%bind mode = binding_mode subst ident in
           Ok
             (Some
                (Compiled.Quote_capture.Kind.Generic_fn
@@ -3196,7 +3177,7 @@ and capture_quote_ident
                   ; partials = gf.partials
                   ; made = gf.made
                   ; scheme = gf.scheme
-                  ; mode = binding_mode t subst ident
+                  ; mode
                   ; captures
                   ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
                   }))
@@ -3214,12 +3195,13 @@ and capture_quote_ident
             |> Or_error.all
           in
           let captures = Array.of_list (List.filter_opt captures) in
+          let%bind mode = binding_mode subst ident in
           Ok
             (Some
                (Compiled.Quote_capture.Kind.Generic_value
                   { body = gv.body
                   ; scheme = gv.scheme
-                  ; mode = binding_mode t subst ident
+                  ; mode
                   ; captures
                   ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
                   }))

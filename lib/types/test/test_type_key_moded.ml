@@ -249,7 +249,8 @@ let%expect_test "keys distinguish generic variables' constraints" =
     "presence with other assignment constraints"
     (with_presence [ assign Type.int ])
     (with_presence [ assign Type.string ]);
-  [%expect {|
+  [%expect
+    {|
     ("same row bound" (equal true) (closed (true true)))
     ("row bound or none" (equal false) (closed (true true)))
     ("row bounds with other entries" (equal false) (closed (true true)))
@@ -306,4 +307,43 @@ let%expect_test "mode variables in constraints, which fixing leaves, make keys \
   print_s
     [%message "closure lock" ~closed:(Type_key.Moded.is_closed key : bool)];
   [%expect {| ("closure lock" (closed false)) |}]
+;;
+
+let%expect_test "a generic variable in the bounds of one outside the type \
+                 makes its key not closed"
+  =
+  let in_type = generic_presence 20 ~bounds:[] in
+  let with_field_bounded_by bounding =
+    let var = generic_presence 21 ~bounds:[] in
+    Var.set_in_bounds_of var [ Presence_var bounding ];
+    record_of
+      1
+      (field
+         ~presence:(PVar var)
+         "x"
+         Type.int
+         (field ~presence:(PVar in_type) "y" Type.int REmpty))
+  in
+  let show name ty =
+    print_s
+      [%message
+        name ~closed:(Type_key.Moded.is_closed (Type_key.Moded.of_ty ty) : bool)]
+  in
+  show "bounded by a variable of the type" (with_field_bounded_by in_type);
+  show
+    "bounded by a generic variable outside it"
+    (with_field_bounded_by (generic_presence 30 ~bounds:[]));
+  show
+    "bounded by an unbound variable outside it"
+    (with_field_bounded_by (Var.create 31 (Unbound 1)));
+  show
+    "bounded by a variable since bound"
+    (with_field_bounded_by (Var.create 32 (Link Present)));
+  [%expect
+    {|
+    ("bounded by a variable of the type" (closed true))
+    ("bounded by a generic variable outside it" (closed false))
+    ("bounded by an unbound variable outside it" (closed false))
+    ("bounded by a variable since bound" (closed true))
+    |}]
 ;;

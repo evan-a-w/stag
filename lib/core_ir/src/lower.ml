@@ -6,6 +6,11 @@ let is_layout_empty layout =
   Layout.scalar_bytes layout = 0 && Layout.ptr_words layout = 0
 ;;
 
+let global_in_run_object (prog : Prog_ctx.t) gid =
+  Option.is_some prog.jit_run
+  && Option.is_some (Eval_lower.global_owner prog.eval_lower gid)
+;;
+
 module Const_scalar_eval = struct
   module Reloc = struct
     type t =
@@ -342,7 +347,7 @@ module Const_scalar_eval = struct
          | _ -> false)
       | _ -> false)
 
-  and eval_and_commit ~prog ~cache ~visiting ~layout ~init =
+  and eval_and_commit ~prog ~cache ~visiting ~gid ~layout ~init =
     if Layout.ptr_words layout <> 0
     then None
     else (
@@ -360,9 +365,12 @@ module Const_scalar_eval = struct
           let word =
             match reloc with
             | Existing w -> w
-            | Alloc_zero_buf len ->
+            | Alloc_zero_buf bytes ->
               let sid =
-                Prog_ctx.add_static prog (Static_data.Kind.Zero_buf len)
+                Prog_ctx.static_buf
+                  prog
+                  ~in_run_object:(global_in_run_object prog gid)
+                  ~bytes
               in
               Static_data.Word.Static_addr sid
           in
@@ -382,7 +390,7 @@ module Const_scalar_eval = struct
         | Value { init; mutable_ = false; _ } ->
           Hash_set.add visiting gid;
           let res =
-            eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
+            eval_and_commit ~prog ~cache ~visiting ~gid ~layout:g.layout ~init
           in
           Hash_set.remove visiting gid;
           Hashtbl.set cache ~key:gid ~data:res;
@@ -419,7 +427,8 @@ module Const_scalar_eval = struct
     let visiting = Compiled.Global_id.Hash_set.create () in
     let cached =
       if mutable_
-      then eval_and_commit ~prog ~cache ~visiting ~layout:g.layout ~init
+      then
+        eval_and_commit ~prog ~cache ~visiting ~gid:g.id ~layout:g.layout ~init
       else eval_immutable_global ~prog ~cache ~visiting g.id
     in
     Option.map
@@ -994,7 +1003,15 @@ let materialize_arg_to_loc b layout param =
   | `Indirect (s, p) -> { Lower_prim.Arg_loc.layout; s; p }
 ;;
 
-let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
+let make_simple_fn_ctx
+  ~prog
+  ~b
+  ~ret_layout
+  ~ret_out
+  ~alloc_ret_dst
+  ~in_run_object
+  : Fn_ctx.t
+  =
   let ret_dst_s_slot, ret_dst_p_slot =
     if not alloc_ret_dst
     then None, None
@@ -1022,6 +1039,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; ret_dst_s_slot
   ; ret_dst_p_slot
   ; opaque_constants = false
+  ; in_run_object
   }
 ;;
 
@@ -1305,6 +1323,7 @@ let build_callable_apply_chain
             ~ret_layout:result_layout
             ~ret_out
             ~alloc_ret_dst:true
+            ~in_run_object:false
         in
         let dst_s, dst_p = Fn_ctx.ret_dst fn_ctx in
         let%map () = emit_saturated fn_ctx ~args:all_args ~dst_s ~dst_p in
@@ -1991,9 +2010,12 @@ let lower_expr
              ~eval_lower:ctx.prog.eval_lower
              size_expr
          with
-         | Some n when n >= 0 ->
+         | Some bytes when bytes >= 0 ->
            let sid =
-             Prog_ctx.add_static ctx.prog (Static_data.Kind.Zero_buf n)
+             Prog_ctx.static_buf
+               ctx.prog
+               ~in_run_object:ctx.in_run_object
+               ~bytes
            in
            let p = Builder.emit_val b (Ptr Raw) (Static_addr sid) in
            let v = Builder.emit_val b I64 (Ptr_to_int p) in
@@ -3055,6 +3077,7 @@ let lower_user_fn
     ; ret_dst_s_slot
     ; ret_dst_p_slot
     ; opaque_constants = false
+    ; in_run_object = Option.is_some info.owner_cell
     }
   in
   Builder.switch_to b entry_bb;
@@ -3164,6 +3187,7 @@ let lower_user_fn_apply_wrappers (prog : Prog_ctx.t) (fn : Compiled.Fn.t) =
           ~ret_layout:step_ret_layout
           ~ret_out
           ~alloc_ret_dst:false
+          ~in_run_object:(Option.is_some info.owner_cell)
       in
       let get_prev_env_and_args () =
         let prev_blk = Builder.emit_val b (Ptr Gc) (Shadow_load env_sh) in
@@ -3411,6 +3435,7 @@ let lower_global_init
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants = false
+    ; in_run_object = global_in_run_object prog g.id
     }
   in
   Builder.switch_to b entry_bb;
@@ -3559,6 +3584,7 @@ let lower_extra_unit
   ~(region_summary : Region_summary.t)
   ~name
   ?(opaque_constants = false)
+  ?(in_run_object = false)
   ?(params = [])
   ?(prologue = fun (_ : Fn_ctx.t) (_ : Vreg.t list) -> ())
   ?(epilogue = fun (_ : Fn_ctx.t) ~dst_s:(_ : Vreg.t) ~dst_p:(_ : Vreg.t) -> ())
@@ -3619,6 +3645,7 @@ let lower_extra_unit
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants
+    ; in_run_object
     }
   in
   Builder.switch_to b entry_bb;
@@ -4153,8 +4180,8 @@ let lower_reachable
     in
     let has_env = not (is_layout_empty fn.env_layout) in
     let owner_cell =
-      match prog.jit_owner_cell, Eval_lower.fn_owner prog.eval_lower fn.id with
-      | Some cell, Some _ -> Some cell
+      match prog.jit_run, Eval_lower.fn_owner prog.eval_lower fn.id with
+      | Some { owner_cell; static_bufs = _ }, Some _ -> Some owner_cell
       | None, _ | Some _, None -> None
     in
     let static_closure =
@@ -4555,6 +4582,8 @@ let with_harness eval_lower ?state ?runtime_codegen ~toplevels harness =
 ;;
 
 module Jit = struct
+  module Static_bufs = Static_bufs
+
   module Object = struct
     type t =
       { fns : Fn_id.Set.t
@@ -4759,7 +4788,7 @@ module Jit = struct
             ~of_the_run_object:(forbidden : Name.t list)]
   ;;
 
-  let add t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner =
+  let add t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner ~static_bufs =
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
       t.lowered
     in
@@ -4778,9 +4807,10 @@ module Jit = struct
         ~ptr_words:0
         ~mutable_:true
     in
-    prog.jit_owner_cell <- Some owner_cell;
+    let static_bufs = Static_bufs.Cursor.create static_bufs in
+    prog.jit_run <- Some { owner_cell; static_bufs };
     Exn.protect
-      ~finally:(fun () -> prog.jit_owner_cell <- None)
+      ~finally:(fun () -> prog.jit_run <- None)
       ~f:(fun () ->
         let%bind compiled_fns, compiled_globals, closure_used =
           collect_reachable_new
@@ -4811,6 +4841,7 @@ module Jit = struct
             ~static_lift
             ~region_summary
             ~name:"jit_entry"
+            ~in_run_object:true
             ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
             ~prologue:(fun ctx params ->
               hold_owner ctx.b owner_cell;
@@ -4859,6 +4890,7 @@ module Jit = struct
               | _ -> assert false)
             unit_
         in
+        let%bind () = Static_bufs.Cursor.finish static_bufs in
         let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
         Prog_ctx.finish_lowering prog;
         let run_fns, run_globals =

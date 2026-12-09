@@ -605,11 +605,8 @@ let point var =
 
 let points_of t vars = fixed_vars t vars ~const_of:point
 
-let binding t mode =
-  match mode with
-  | Some var ->
-    assuming ~reads:(nodes var) (points t) ~f:(fun () -> least_const var)
-  | None -> Mode.Const.min
+let binding t var =
+  assuming ~reads:(nodes var) (points t) ~f:(fun () -> least_const var)
 ;;
 
 let close t ty ~id =

@@ -18,7 +18,8 @@ val create : program:string -> lib:string -> t Or_error.t
     run object, which the caller gives an owner handle if it has none. Code
     [compile]d before at the same site, with captures of the same types, reuses
     its module while it is loaded: modules are unloaded, at a later [compile],
-    once their owner handle is swept, beyond the most recently used few. With
+    once their owner handle is swept, beyond the most recently used few; the
+    code's static buffers stay, and are its again if it is compiled again. With
     [$STAG_JIT_DEBUG] set, each module compiled or unloaded is reported on
     stderr. *)
 val compile

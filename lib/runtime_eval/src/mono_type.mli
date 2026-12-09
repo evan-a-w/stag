@@ -79,7 +79,7 @@ module Subst : sig
   val modes : t -> Mode_instance.t
 
   (** As [Mode_instance.binding]. *)
-  val binding_mode : t -> Mode.Var.t option -> Mode.Const.t
+  val binding_mode : t -> Mode.Var.t -> Mode.Const.t
 
   (** A value of type [ty] bound at [binding], as code made in [t] embeds it:
       [instantiate]d, at the modes [t] has ([Mode_instance.fixed]). *)
@@ -88,7 +88,7 @@ module Subst : sig
     -> fresh_id:(unit -> int)
     -> Type.ty
     -> polymorphic:bool
-    -> binding:Mode.Var.t option
+    -> binding:Mode.Var.t
     -> Type.ty * Captures.Modes.t
 
   (** Whether something of the instance builds code or runs it: if not, only
