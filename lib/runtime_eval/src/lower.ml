@@ -166,6 +166,7 @@ type t =
   (** The run whose code is being lowered, which owns what it adds. *)
   ; owned : Added.t Run_owner.Id.Table.t
   ; fn_owners : Run_owner.t Compiled.Fn_id.Table.t
+  ; global_owners : Run_owner.t Compiled.Global_id.Table.t
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable fresh_type_id : unit -> int
   }
@@ -194,6 +195,7 @@ let create () =
   ; run_owner = None
   ; owned = Run_owner.Id.Table.create ()
   ; fn_owners = Compiled.Fn_id.Table.create ()
+  ; global_owners = Compiled.Global_id.Table.create ()
   ; viewpoint_seal = None
   ; fresh_type_id = Type_layout_util.fresh_id
   }
@@ -284,6 +286,8 @@ let set_fn t id (fn : Compiled.Fn.t) =
 
 let set_global t id (g : Compiled.Global.t) =
   Hashtbl.set t.globals ~key:id ~data:g;
+  Option.iter t.run_owner ~f:(fun (owner, _) ->
+    Hashtbl.set t.global_owners ~key:id ~data:owner);
   record t ~f:(fun added -> added.globals <- g :: added.globals)
 ;;
 
@@ -328,9 +332,9 @@ let remove_added t (added : Added.t) : Freed.t =
   in
   let globals =
     List.filter_map added.globals ~f:(fun (g : Compiled.Global.t) ->
-      Option.some_if
-        (remove_if_same t.globals g.id ~data:g ~equal:phys_equal)
-        g.id)
+      let removed = remove_if_same t.globals g.id ~data:g ~equal:phys_equal in
+      if removed then Hashtbl.remove t.global_owners g.id;
+      Option.some_if removed g.id)
   in
   added.fn_memos <- [];
   added.global_memos <- [];
@@ -382,6 +386,12 @@ let without_run_owner t ~f =
 
 let fn_owner t id =
   if Hashtbl.is_empty t.fn_owners then None else Hashtbl.find t.fn_owners id
+;;
+
+let global_owner t id =
+  if Hashtbl.is_empty t.global_owners
+  then None
+  else Hashtbl.find t.global_owners id
 ;;
 
 let free_run_owner t owner =

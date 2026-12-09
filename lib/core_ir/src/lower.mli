@@ -44,19 +44,38 @@ val with_harness
 module Jit : sig
   type t
 
-  (** What [add] lowered. [program] is the program's and every module's so far:
-      only its functions, statics, globals and exception names from [first_fn],
-      [first_static], [first_global] and [first_exn] on are new, the rest are
-      defined by the program or an earlier module. *)
+  (** What one shared object of a module defines; it names the rest. *)
+  module Object : sig
+    type t =
+      { fns : Fn_id.Set.t
+      ; statics : Static_id.Set.t
+      ; globals : Global_id.Set.t
+      ; first_exn : int
+      ; exn_count : int
+      (** Defines the exception names [first_exn, first_exn + exn_count). *)
+      }
+    [@@deriving sexp_of]
+  end
+
+  (** What [add] lowered. [program] is the program's and every module's so far.
+      What is new in it is split into two objects: [run_object], the run's own
+      functions and globals (those [Eval_lower] made for [add]'s [run_owner]),
+      its entry and owner cell, which are unloaded once the run's owner is freed
+      ([free]); and [program_object], the rest (toplevels' specialisations,
+      memoised apply chains, every static, exception name and other global),
+      kept for good, which names nothing of the run object. *)
   module Module : sig
     type t =
       { program : Program.t
-      ; first_fn : int
-      ; first_static : int
-      ; first_global : int
-      ; first_exn : int
+      ; id : int (** Unique to the module. *)
+      ; program_object : Object.t option (** [None] if it would be empty. *)
+      ; run_object : Object.t
       ; entry : Fn_id.t
       (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
+      ; owner_cell : Global_id.t
+      (** Of the run object: a word holding the address of its owner handle,
+          which its functions hold in a shadow slot and its closures and partial
+          applications in a pointer word. *)
       ; seal_delta : string
       (** Incremental [(caller_vp_id, code_vp_id, ty_id)] entries (12 bytes
           each, little-endian) for viewpoints/types newly interned by this
@@ -100,7 +119,16 @@ module Jit : sig
   (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
   val sealed_ty : t -> int -> Type.ty option
 
-  (** Lowers a module whose entry runs [unit_]. If it fails, [t] is not usable
-      anymore. *)
-  val add : t -> Compiled.Expr_unit.t -> Module.t Or_error.t
+  (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
+      [run_owner]. If it fails, [t] is not usable anymore. *)
+  val add
+    :  t
+    -> Compiled.Expr_unit.t
+    -> run_owner:Run_owner.t
+    -> Module.t Or_error.t
+
+  (** Forgets [m]'s run object, given what [Eval_lower.free_run_owner] freed for
+      its run owner: its functions' bodies are dropped, and what was freed is
+      lowered afresh if reached again. *)
+  val free : t -> Module.t -> Eval_lower.Freed.t -> unit
 end

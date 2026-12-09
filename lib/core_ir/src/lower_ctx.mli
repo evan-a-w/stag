@@ -34,6 +34,10 @@ module Fn_info : sig
     ; has_env : bool
     ; needs_region : bool
     ; uses_caller_region : bool
+    ; owner_cell : Global_id.t option
+    (** With run-time code generation, the cell of the owner of the run object
+        the function is the run's own of ([Lower.Jit]): its closures and partial
+        applications carry the owner, its frames hold it. *)
     }
 end
 
@@ -115,6 +119,8 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
+    ; mutable jit_owner_cell : Global_id.t option
+    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
     }
 
   val create

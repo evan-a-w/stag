@@ -292,12 +292,18 @@ let compile_to_exe
     ~output
 ;;
 
-let compile_jit_module
+let compile_jit_object
   ?(opt_level = Opt_level.O2)
   (m : Core_ir.Lower.Jit.Module.t)
+  ~object_
   ~output
   =
-  let%bind.Or_error ir = Emit.emit_text ~linking:(Jit_module m) m.program in
+  let linking : Linking.t =
+    match object_ with
+    | `Program -> Jit_program_object m
+    | `Run -> Jit_run_object m
+  in
+  let%bind.Or_error ir = Emit.emit_text ~linking m.program in
   with_temp_dir ~f:(fun dir ->
     let ll_path = Filename.concat dir "module.ll" in
     Out_channel.write_all ll_path ~data:ir;

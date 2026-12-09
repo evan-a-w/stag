@@ -893,13 +893,19 @@ static void stag_quote_handle_finalizer(void *block, void *userdata) {
   }
   uint64_t id = 0;
   memcpy(&id, block, sizeof(id));
+  if ((id & STAG_JIT_OWNER_TAG) != 0U) {
+    stag_jit_owner_t *owner =
+        (stag_jit_owner_t *)(uintptr_t)(id & ~STAG_JIT_OWNER_TAG);
+    owner->block = NULL;
+    return;
+  }
   stag_ast_t *ast = (stag_ast_t *)(uintptr_t)id;
   if (ast != NULL) {
     stag_ast_unref(ast);
   }
 }
 
-static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
+static void install_handle_finalizer(stag_rt_t *rt) {
 #ifdef STAG_QUOTE_STANDALONE
   (void)rt;
   stag_set_handle_finalizer_if_null(stag_quote_handle_finalizer, NULL);
@@ -908,6 +914,15 @@ static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
     stag_rt_set_handle_finalizer(rt, stag_quote_handle_finalizer, NULL);
   }
 #endif
+}
+
+void stag_quote_install_handle_finalizer(void) {
+  install_handle_finalizer(
+      stag_rt_require_default("stag_quote_install_handle_finalizer"));
+}
+
+static void *alloc_code_handle(stag_rt_t *rt, stag_ast_t *ast) {
+  install_handle_finalizer(rt);
   void *block = stag_rt_gc_alloc(rt, stag_header_handle(0U));
   uint64_t id = (uint64_t)(uintptr_t)ast;
   memcpy(block, &id, sizeof(id));

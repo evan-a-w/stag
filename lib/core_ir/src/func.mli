@@ -40,3 +40,7 @@ type t =
   ; blocks : Block.t array
   }
 [@@deriving sexp_of, compare, equal]
+
+(** [t] with its signature, whose body is gone: a function of a freed run object
+    ([Lower.Jit.free]), which nothing names anymore. *)
+val tombstone : t -> t

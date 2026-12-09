@@ -97,6 +97,27 @@ let register_global_roots (ptrs : Unsafe.Raw_ptr.t) (count : int) : unit =
        Unsafe.Raw_ptr.store_i64 g_globals (Int.add off 8) count;
        g_globals_count <- Int.add g_globals_count 1)
 
+(* Removes the range [ptrs] by moving the last range into its place. *)
+let unregister_global_roots_from (ptrs : Unsafe.Raw_ptr.t) (r : int) : unit =
+  match Int.uge r g_globals_count with
+  | true -> ()
+  | false ->
+    let off = Int.mul r 16 in
+    (match Unsafe.Raw_ptr.equal (Unsafe.Raw_ptr.load_ptr g_globals off) ptrs with
+     | true ->
+       let last = Int.mul (Int.sub g_globals_count 1) 16 in
+       Unsafe.Raw_ptr.store_ptr g_globals off (Unsafe.Raw_ptr.load_ptr g_globals last);
+       Unsafe.Raw_ptr.store_i64
+         g_globals
+         (Int.add off 8)
+         (Unsafe.Raw_ptr.load_i64 g_globals (Int.add last 8));
+       g_globals_count <- Int.sub g_globals_count 1
+     | false -> unregister_global_roots_from ptrs (Int.add r 1))
+
+let unregister_global_roots (ptrs : Unsafe.Raw_ptr.t) : unit =
+  State.require_init ();
+  unregister_global_roots_from ptrs 0
+
 (* =========================================================================
  * Mark-Sweep Collector
  * ========================================================================= *)

@@ -3056,10 +3056,13 @@ let%expect_test "b" = print_string p_b.*
       |> Or_error.ok_exn
     in
     let _, expr = List.hd_exn added in
-    let unit_ = Runtime_eval.Lower.compile_expr lower expr |> Or_error.ok_exn in
+    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
+    let unit_ =
+      Runtime_eval.Lower.compile_expr lower ~run_owner expr |> Or_error.ok_exn
+    in
     print_s
       [%sexp
-        (Core_ir.Lower.Jit.add jit unit_ |> Or_error.map ~f:ignore
+        (Core_ir.Lower.Jit.add jit unit_ ~run_owner |> Or_error.map ~f:ignore
          : unit Or_error.t)]);
   [%expect
     {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]

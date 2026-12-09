@@ -402,6 +402,9 @@ void **stag_shadow_push(size_t n_slots);
 void stag_shadow_pop(size_t n_slots);
 size_t stag_shadow_depth(void);
 void stag_register_global_roots(void **ptrs, size_t count);
+/* Unregisters the range starting at [ptrs] that [stag_register_global_roots]
+   registered. */
+void stag_unregister_global_roots(void **ptrs);
 void stag_register_static_blocks(const void *const *blocks, size_t count);
 
 /* Exceptions & Fatal Runtime Errors */
@@ -459,6 +462,24 @@ void stag_quote_register_seals(const void *entries, uint64_t count);
 void *stag_code_erase_run(void *code_handle,
                           const char *loc,
                           void **dst_ast_bytes_p);
+
+/* The owner of the run object of a JIT compilation (lib/jit/src/session.ml):
+   a handle block whose ID is the address of this record with its low bit set
+   (STAG_JIT_OWNER_TAG; code handles' IDs are AST addresses, untagged). The
+   handle finaliser clears [block] when the collector sweeps the handle, after
+   which the JIT may unload the object. [cell] is the object's untraced
+   global the run's code loads its owner from: its closures and partial
+   applications carry it in a pointer word, its frames in a shadow slot. */
+typedef struct stag_jit_owner {
+  void *block;
+  void **cell;
+} stag_jit_owner_t;
+
+#define STAG_JIT_OWNER_TAG UINT64_C(1)
+
+/* Installs the handle finaliser of quotes and JIT owners on the default
+   runtime, unless one is set already. */
+void stag_quote_install_handle_finalizer(void);
 
 /* Compiles the serialized typed AST [ast_bytes] run at [site] of [program] (a
    [Stag_jit.Program_source.t] sexp) with the stag_jit_runner library [lib]

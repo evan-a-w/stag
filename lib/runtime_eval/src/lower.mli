@@ -92,6 +92,9 @@ end
 (** The run that owns [id]'s function, if a run's lowering made it. *)
 val fn_owner : t -> Compiled.Fn_id.t -> Run_owner.t option
 
+(** The run that owns [id]'s global, if a run's lowering made it. *)
+val global_owner : t -> Compiled.Global_id.t -> Run_owner.t option
+
 (** Forgets what lowering made for the run: its functions, globals, memo entries
     and synthetic persistent entries. The caller must know nothing can reach
     them (its handle was swept). *)

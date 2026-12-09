@@ -34,5 +34,5 @@
  (deps %{bin:stag}))
 
 (cram
- (applies_to runtime_codegen)
+ (applies_to runtime_codegen runtime_codegen_free)
  (deps %{bin:stag} ../../jit/runner/stag_jit_runner.so))

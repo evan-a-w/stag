@@ -21,3 +21,14 @@ type t =
   ; blocks : Block.t array
   }
 [@@deriving sexp_of, compare, equal]
+
+let tombstone t =
+  { t with
+    scalar_slots = [||]
+  ; shadow_slots = 0
+  ; exn_slots = 0
+  ; export = None
+  ; blocks =
+      [| { id = t.entry; params = []; instrs = [||]; term = Unreachable } |]
+  }
+;;

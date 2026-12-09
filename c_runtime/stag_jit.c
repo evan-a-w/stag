@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 /* Self-contained (no stag_rt_internal.h), so that the stag runtime archive
    links it too. */
@@ -27,7 +28,7 @@ typedef void (*stag_jit_init_fn)(stag_jit_register_seals_fn register_seals);
 typedef void *(*stag_jit_compile_fn)(const char *program, const char *lib,
                                      int64_t site, const char *ast_data,
                                      int64_t ast_len, void *captures,
-                                     char **error);
+                                     void **owner, char **error);
 
 static stag_jit_compile_fn stag_jit_compile = NULL;
 
@@ -57,11 +58,24 @@ void *stag_jit_run(const char *program, const char *lib, int64_t site,
   const char *ast_data = stag_string_data(ast_bytes);
   int64_t ast_len = (int64_t)stag_string_len(ast_bytes);
   char *error = NULL;
+  void *owner_record = NULL;
   void *entry = stag_jit_compile(program, lib, site, ast_data, ast_len,
-                                 captures, &error);
-  if (entry == NULL) {
+                                 captures, &owner_record, &error);
+  stag_jit_owner_t *owner = owner_record;
+  if (entry == NULL || owner == NULL) {
     jit_fatal("Stag.Code.run: %s",
                   error != NULL ? error : "out of memory");
   }
+  /* A module whose owner was swept (or a new one) gets a fresh owner. The
+     caller keeps the captures in shadow slots, so this may collect; nothing
+     allocates between here and the entry storing its owner. */
+  if (owner->block == NULL) {
+    stag_quote_install_handle_finalizer();
+    void *block = stag_gc_alloc(stag_header_handle(0U));
+    uint64_t id = (uint64_t)(uintptr_t)owner | STAG_JIT_OWNER_TAG;
+    memcpy(block, &id, sizeof(id));
+    owner->block = block;
+  }
+  *owner->cell = owner->block;
   return entry;
 }
