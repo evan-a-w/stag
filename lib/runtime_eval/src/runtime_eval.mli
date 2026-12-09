@@ -39,4 +39,9 @@ val stamps : t -> Stamp_counter.t
 
 (** A fresh ident of a value of type [ty] code embeds, to bind in
     [Run_code.embedded]. *)
-val add_embedded : t -> name:string -> ty:Type.ty -> Typed.Ident.t
+val add_embedded
+  :  t
+  -> owner:Typed.Ident.Owner.t
+  -> name:string
+  -> ty:Type.ty
+  -> Typed.Ident.t

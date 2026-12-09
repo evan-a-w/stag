@@ -62,31 +62,29 @@ module Hum = struct
   ;;
 end
 
-module Toplevel_name = struct
+module Ident_info = struct
   type t =
-    { name : Canonical_name.t
-    ; stamp : int
+    { ty : Hum.Ty.t
+    ; level : int
+    ; mode : Mode.Var.t option [@sexp.option]
     }
-  [@@deriving compare]
-
-  let hash t = Int.hash t.stamp
-
-  (* Weak, so that those of checks dropped are freed. *)
-  module Prelude = Stdlib.Weak.Make (struct
-      type nonrec t = t
-
-      let equal a b = compare a b = 0
-      let hash = hash
-    end)
-
-  let prelude = Prelude.create 1024
+  [@@deriving sexp_of]
 end
 
 module Ident = struct
+  module Owner = struct
+    type t = unit ref
+
+    let create () = ref ()
+    let sexp_of_t (_ : t) = Sexp.Atom "<owner>"
+  end
+
   type t =
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool [@compare.ignore]
+    ; owner : Owner.t option [@compare.ignore]
+    ; mutable info : Ident_info.t option [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -94,16 +92,25 @@ module Ident = struct
   let hash_fold_t state t = Int.hash_fold_t state t.stamp
   let hash t = Int.hash t.stamp
 
+  (* Weak, so that those of checks dropped are freed. *)
+  module Prelude_toplevels = Stdlib.Weak.Make (struct
+      type nonrec t = t
+
+      let equal a b = compare a b = 0
+      let hash = hash
+    end)
+
+  let prelude_toplevels = Prelude_toplevels.create 1024
+  let mark_prelude_toplevel t = Prelude_toplevels.add prelude_toplevels t
+
   (* The prelude's toplevels are unique by name within a check, and their stamps
      depend on how the prelude is split into units. *)
   let to_string t = Value_name.to_string t.name
 
   let sexp_of_t t =
     match t.name with
-    | Toplevel ({ module_ = { root = Prelude; _ }; _ } as name)
-      when Toplevel_name.Prelude.mem
-             Toplevel_name.prelude
-             { name; stamp = t.stamp } -> Sexp.Atom (to_string t)
+    | Toplevel { module_ = { root = Prelude; _ }; _ }
+      when Prelude_toplevels.mem prelude_toplevels t -> Sexp.Atom (to_string t)
     | Local _ | Toplevel _ ->
       Sexp.Atom [%string "%{to_string t}/%{t.stamp#Int}"]
   ;;
@@ -111,51 +118,118 @@ module Ident = struct
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ~name ~stamp = { name = Local name; stamp; wildcard = false }
-  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
-
-  let refresh stamps t =
-    { name = t.name; stamp = Stamp_counter.next stamps; wildcard = false }
+  let create ?owner ?info ~name ~stamp () =
+    { name = Local name; stamp; wildcard = false; owner; info }
   ;;
 
-  let fresh_wildcard stamps =
-    { name = Local "_"; stamp = Stamp_counter.next stamps; wildcard = true }
+  let create_toplevel ?owner ?info ~name ~stamp () =
+    { name = Toplevel name; stamp; wildcard = false; owner; info }
+  ;;
+
+  let fresh ?owner ?info stamps name =
+    create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let refresh ?owner ?info stamps t =
+    { name = t.name
+    ; stamp = Stamp_counter.next stamps
+    ; wildcard = t.wildcard
+    ; owner
+    ; info
+    }
+  ;;
+
+  let fresh_wildcard ?owner stamps =
+    { name = Local "_"
+    ; stamp = Stamp_counter.next stamps
+    ; wildcard = true
+    ; owner
+    ; info = None
+    }
+  ;;
+
+  let find_info t = t.info
+
+  let info t =
+    match t.info with
+    | Some info -> Ok info
+    | None ->
+      Or_error.error_s
+        [%message "Typed.Ident.info: a binder with no info" (t : t)]
+  ;;
+
+  let mode t =
+    match t.info with
+    | Some { mode = Some mode; _ } -> Ok mode
+    | Some { mode = None; _ } | None ->
+      Or_error.error_s
+        [%message "Typed.Ident.mode: a binder with no mode" (t : t)]
+  ;;
+
+  let check_owner t ~owner ~what =
+    match t.owner with
+    | Some owner' when phys_equal owner owner' -> ()
+    | Some _ | None ->
+      raise_s
+        [%message
+          (sprintf "Typed.Ident.%s: a binder another check made" what) (t : t)]
+  ;;
+
+  let set_info t ~owner info =
+    check_owner t ~owner ~what:"set_info";
+    match t.info with
+    | None -> t.info <- Some info
+    | Some _ ->
+      raise_s [%message "Typed.Ident.set_info: its info is set" (t : t)]
+  ;;
+
+  let set_mode t ~owner mode =
+    check_owner t ~owner ~what:"set_mode";
+    match t.info with
+    | Some ({ mode = None; _ } as info) ->
+      t.info <- Some { info with mode = Some mode }
+    | Some { mode = Some _; _ } ->
+      raise_s [%message "Typed.Ident.set_mode: its mode is set" (t : t)]
+    | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
   ;;
 end
 
 module Toplevel_ident = struct
-  type t = Toplevel_name.t =
-    { name : Canonical_name.t
-    ; stamp : int
-    }
-  [@@deriving compare]
+  (* An ident of a toplevel's name, as [of_ident] and [create] make them. *)
+  type t = Ident.t
 
-  let hash_fold_t state t = Int.hash_fold_t state t.stamp
-  let hash t = Int.hash t.stamp
-
-  let to_ident t =
-    { Ident.name = Toplevel t.name; stamp = t.stamp; wildcard = false }
-  ;;
-
-  let sexp_of_t t = Ident.sexp_of_t (to_ident t)
-
-  (* Each copy, as that equal to it may be freed first. *)
-  let mark_prelude_toplevel t =
-    Toplevel_name.Prelude.add Toplevel_name.prelude t
-  ;;
+  let compare = Ident.compare
+  let hash_fold_t = Ident.hash_fold_t
+  let hash = Ident.hash
+  let to_ident t = t
+  let sexp_of_t = Ident.sexp_of_t
+  let mark_prelude_toplevel = Ident.mark_prelude_toplevel
 
   include functor Comparable.Make_plain
   include functor Hashable.Make_plain
 
-  let create ~name ~stamp = { name; stamp }
-  let fresh stamps name = create ~name ~stamp:(Stamp_counter.next stamps)
-  let to_string t = Canonical_name.to_string t.name
+  let name (t : t) =
+    match t.name with
+    | Toplevel name -> name
+    | Local _ ->
+      raise_s [%message "Typed.Toplevel_ident: a local's ident" (t : Ident.t)]
+  ;;
+
+  let stamp (t : t) = t.stamp
 
   let of_ident (ident : Ident.t) =
     match ident.name with
-    | Toplevel name -> Some { name; stamp = ident.stamp }
+    | Toplevel _ -> Some ident
     | Local _ -> None
   ;;
+
+  let create = Ident.create_toplevel
+
+  let fresh ?owner ?info stamps name =
+    create ?owner ?info ~name ~stamp:(Stamp_counter.next stamps) ()
+  ;;
+
+  let to_string t = Canonical_name.to_string (name t)
 end
 
 module Binder = struct
@@ -956,15 +1030,6 @@ module Scc = struct
   type t = { members : Toplevel.t list } [@@deriving sexp_of]
 end
 
-module Ident_info = struct
-  type t =
-    { ty : Hum.Ty.t
-    ; level : int
-    ; mode : Mode.Var.t option [@sexp.option]
-    }
-  [@@deriving sexp_of]
-end
-
 module Expect_test = struct
   type t =
     { name : string Located.t
@@ -1005,7 +1070,6 @@ module Program = struct
     ; expect_tests : Expect_test.t list
     ; benches : Bench.t list
     ; declaration_splices : Expr.t list
-    ; ident_info : Ident_info.t Ident.Map.t
     ; allocations : Allocation.t list
     }
   [@@deriving sexp_of]
@@ -1016,7 +1080,6 @@ module Program = struct
     ; expect_tests
     ; benches
     ; declaration_splices
-    ; ident_info = _
     ; allocations = _
     }
     =

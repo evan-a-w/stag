@@ -55,10 +55,6 @@ module Recording = struct
   let set_viewpoint_seal t = Treewalk.set_viewpoint_seal t.inner
   let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
-  let add_ident_info t ~ident ~info =
-    Treewalk.add_ident_info t.inner ~ident ~info
-  ;;
-
   let add_type_decl t ~name ~decl =
     Queue.enqueue t.events (Type_decl { name; decl });
     Treewalk.add_type_decl t.inner ~name ~decl
@@ -66,15 +62,16 @@ module Recording = struct
 
   let add_scc t (scc : Typed.Scc.t) ~allocations =
     let members =
-      List.map scc.members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name)
+      List.map scc.members ~f:(fun (m : Typed.Toplevel.t) ->
+        Typed.Toplevel_ident.name m.ident)
     in
     Queue.enqueue t.events (Scc { members; allocations });
     Treewalk.add_scc t.inner scc ~allocations
   ;;
 
-  let splice t ~code ~level ~viewpoint ~entry ~reflect =
+  let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
     Queue.enqueue t.events Splice;
-    Treewalk.splice t.inner ~code ~level ~viewpoint ~entry ~reflect
+    Treewalk.splice t.inner ~code ~owner ~level ~viewpoint ~entry ~reflect
   ;;
 
   let run t ?viewpoint expr ~level ~reflect =
@@ -82,7 +79,7 @@ module Recording = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let global_info t ~ident = Treewalk.global_info t.inner ~ident
+  let is_global t ident = Treewalk.is_global t.inner ident
 
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
@@ -520,7 +517,8 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   let scc_records = Recording.sccs state in
   let program_idents =
     List.concat_map checked.program.sccs ~f:(fun scc ->
-      List.map scc.members ~f:(fun member -> member.ident.name))
+      List.map scc.members ~f:(fun member ->
+        Typed.Toplevel_ident.name member.ident))
     |> Canonical_name.Set.of_list
   in
   (* The interpreter is given the components of the prelude's units it uses

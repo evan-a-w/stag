@@ -137,11 +137,355 @@ code (where [direct] and [indirect] tail-call from):
   $ ./tail_o0
   86 87
 
+What run code adds to the program (the objects that stay loaded) is
+interned: string literals and exception names by content and name, quote
+templates by content (their binders numbered within the template), and the
+syntax blocks code points at by content. So distinct pieces of code that
+raise, build code with literals and annotations, and run it, add nothing
+after the first:
+
+  $ cat > statics.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > exception Boom of string
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let c =
+  >       Stag.Code.run
+  >         .< let q = .< let t : string = "inner" in String.length t >. in
+  >            match raise (Boom "outer") with
+  >            | exception Boom m -> let _ = Int.add (String.length m) .~(build i) in q
+  >            | _ -> q >.
+  >     in
+  >     let _ = Stag.Code.run c in
+  >     churn_from (Int.add i 1) (Int.sub n 1)
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen statics.stag -o statics
+  $ STAG_JIT_DEBUG=1 ./statics 2> statics.log
+  0
+  $ stag compile -runtime-codegen -runtime stag statics.stag -o statics_stag_rt
+  $ STAG_JIT_DEBUG=1 ./statics_stag_rt 2> statics_stag_rt.log
+  0
+  $ for log in statics.log statics_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  > done
+  31
+  29
+  4 1 0
+  31
+  29
+  4 1 0
+
+A quote in run code that captures locals names their types by index in the
+program's table of capture types, which holds each type once: a type with its
+modes fixed (no mode variables left) and only generic variables, keyed
+structurally. So its capture descriptor is shared by content too, and distinct
+pieces of code capturing an int, a string and a tuple add nothing
+after the first:
+
+  $ cat > captures.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let c =
+  >       Stag.Code.run
+  >         .< fun (x @ portable) (s @ portable) ->
+  >              let _ = .~(build i) in
+  >              let t = (x, s) in
+  >              .< match t with (a, b) -> Int.add (Int.add x (Int.add a (String.length b))) .~(build i) >. >.
+  >     in
+  >     let r = Stag.Code.run (c 5 "ab") in
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen captures.stag -o captures
+  $ STAG_JIT_DEBUG=1 ./captures 2> captures.log
+  825
+  $ stag compile -runtime-codegen -runtime stag captures.stag -o captures_stag_rt
+  $ STAG_JIT_DEBUG=1 ./captures_stag_rt 2> captures_stag_rt.log
+  825
+  $ for log in captures.log captures_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  > done
+  60
+  58
+  5 0 1
+  60
+  58
+  5 0 1
+
+Run sites are numbered by their type in the same way, so a [Stag.Code.run]
+in run code adds no run site, and code it runs at a type an earlier
+compilation ran the same code at is not compiled again:
+
+  $ cat > run_sites.stag <<'EOF'
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let r =
+  >       Stag.Code.run
+  >         .< let _ = .~(build i) in
+  >            Int.add (Stag.Code.run .< 1 >.) (String.length (Stag.Code.run .< "ab" >.)) >.
+  >     in
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
+  > let main = print_int (churn_from 1 30); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen run_sites.stag -o run_sites
+  $ STAG_JIT_DEBUG=1 ./run_sites 2> run_sites.log
+  90
+  $ stag compile -runtime-codegen -runtime stag run_sites.stag -o run_sites_stag_rt
+  $ STAG_JIT_DEBUG=1 ./run_sites_stag_rt 2> run_sites_stag_rt.log
+  90
+  $ for log in run_sites.log run_sites_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  > done
+  32
+  30
+  4 0 1
+  32
+  30
+  4 0 1
+
+A static buffer ([Unsafe.Raw_ptr.static_buf]) is storage, one per call site
+of the compiled code, living as long as the program (as a C [static] in a
+function), also when run code makes it: it goes in the program object and is
+never freed. So each distinct piece of code with its own buffer adds that one
+buffer to the program and nothing else, and equal code reused through the
+JIT's cache shares it:
+
+  $ cat > static_buf.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let g_buf = Unsafe.Raw_ptr.static_buf 16
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let r =
+  >       Stag.Code.run
+  >         .< let b = Unsafe.Raw_ptr.static_buf 64 in
+  >            let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) .~(build i)) in
+  >            let _ = Unsafe.Raw_ptr.store_i64 g_buf 0 (Int.add (Unsafe.Raw_ptr.load_i64 g_buf 0) 1) in
+  >            Unsafe.Raw_ptr.load_i64 b 0 >.
+  >     in
+  >     garbage 20000;
+  >     Int.add r (churn_from (Int.add i 1) (Int.sub n 1))
+  > let main =
+  >   print_int (churn_from 1 30);
+  >   print_string " ";
+  >   print_int (Unsafe.Raw_ptr.load_i64 g_buf 0);
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf.stag -o static_buf
+  $ STAG_JIT_DEBUG=1 ./static_buf 2> static_buf.log
+  465 30
+  $ stag compile -runtime-codegen -runtime stag static_buf.stag -o static_buf_stag_rt
+  $ STAG_JIT_DEBUG=1 ./static_buf_stag_rt 2> static_buf_stag_rt.log
+  465 30
+  $ for log in static_buf.log static_buf_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'gained 1 statics, 0 exception names and 0 type table entries' $log
+  >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
+  >   grep -c 'unloading' $log
+  > done
+  30
+  30
+  30 0 0
+  13
+  30
+  30
+  30 0 0
+  13
+
+A buffer run code made stays usable after its run object is unloaded: the
+first run's buffer keeps its 42 while 40 other pieces of code, each writing
+1034 to a buffer of its own, are compiled and unloaded. Running the same code
+again reuses its compiled module, so its buffer, as a C [static] would:
+
+  $ cat > static_buf_lives.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let keep (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let _ = Unsafe.Raw_ptr.store_i64 b 0 42 in
+  >        b >.
+  > let churn (i : int) =
+  >   match i with
+  >   | 0 -> ()
+  >   | _ ->
+  >     let _ =
+  >       Stag.Code.run
+  >         .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >            let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add 1034 (Int.sub .~(build i) .~(build i))) in
+  >            0 >.
+  >     in
+  >     garbage 20000;
+  >     churn (Int.sub i 1)
+  > let count (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >        Unsafe.Raw_ptr.load_i64 b 0 >.
+  > let main =
+  >   let p = keep () in
+  >   churn 40;
+  >   garbage 20000;
+  >   print_int (Unsafe.Raw_ptr.load_i64 p 0);
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf_lives.stag -o static_buf_lives
+  $ STAG_JIT_DEBUG=1 ./static_buf_lives 2> static_buf_lives.log
+  42 1 2
+  $ grep -c 'unloading' static_buf_lives.log
+  25
+  $ stag compile -runtime-codegen -runtime stag static_buf_lives.stag -o static_buf_lives_stag_rt
+  $ ./static_buf_lives_stag_rt
+  42 1 2
+
+Code whose run object is unloaded and that is then run again is compiled
+again, and its call sites get the buffers they had: [count]'s buffers, one
+in its body and one in a function it defines, keep counting across two
+rounds of [churn] that unload it (66 unloads in all). Only the first of its
+three compilations adds statics to the program: its two buffers, and one for
+the program's [bump] its function reaches; the later ones, and the 80 of
+[churn]'s code, add none:
+
+  $ cat > static_buf_again.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn (i : int) =
+  >   match i with
+  >   | 0 -> ()
+  >   | _ ->
+  >     let _ = Stag.Code.run .< Int.add 1034 (Int.sub .~(build i) .~(build i)) >. in
+  >     garbage 20000;
+  >     churn (Int.sub i 1)
+  > let bump (b : Unsafe.Raw_ptr.t) =
+  >   let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >   Unsafe.Raw_ptr.load_i64 b 0
+  > let count (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let tens (u : unit) = Int.mul 10 (bump (Unsafe.Raw_ptr.static_buf 16)) in
+  >        Int.add (tens ()) (bump b) >.
+  > let main =
+  >   print_int (count ());
+  >   print_string " ";
+  >   print_int (count ());
+  >   churn 40;
+  >   garbage 20000;
+  >   print_string " ";
+  >   print_int (count ());
+  >   churn 40;
+  >   garbage 20000;
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf_again.stag -o static_buf_again
+  $ STAG_JIT_DEBUG=1 ./static_buf_again 2> static_buf_again.log
+  11 22 33 44
+  $ stag compile -runtime-codegen -runtime stag static_buf_again.stag -o static_buf_again_stag_rt
+  $ STAG_JIT_DEBUG=1 ./static_buf_again_stag_rt 2> static_buf_again_stag_rt.log
+  11 22 33 44
+  $ for log in static_buf_again.log static_buf_again_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'unloading' $log
+  >   awk '/gained/ { s += $5 } END { print s }' $log
+  > done
+  83
+  66
+  3
+  83
+  66
+  3
+
+Each instance of run code has its own buffer: [count], a generic local, used
+at int and at string, counts each apart. A buffer of the program its code
+uses is the program's one:
+
+  $ cat > static_buf_instances.stag <<'EOF'
+  > let g = Unsafe.Raw_ptr.static_buf 8
+  > let bump_g (u : unit) =
+  >   let _ = Unsafe.Raw_ptr.store_i64 g 0 (Int.add (Unsafe.Raw_ptr.load_i64 g 0) 1) in
+  >   Unsafe.Raw_ptr.load_i64 g 0
+  > let two (u : unit) =
+  >   Stag.Code.run
+  >     .< let count x =
+  >          let b = Unsafe.Raw_ptr.static_buf 8 in
+  >          let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >          let _ = x in
+  >          Unsafe.Raw_ptr.load_i64 b 0
+  >        in
+  >        let a = count 1 in
+  >        let a = count 2 in
+  >        let c = count "s" in
+  >        Int.add (Int.mul 100 (bump_g ())) (Int.add (Int.mul 10 a) c) >.
+  > let main =
+  >   print_int (bump_g ()); print_string " ";
+  >   print_int (two ()); print_string " ";
+  >   print_int (two ()); print_endline ""
+  > EOF
+  $ for runtime in c stag; do
+  >   stag compile -runtime-codegen -runtime $runtime static_buf_instances.stag -o static_buf_instances_$runtime
+  >   ./static_buf_instances_$runtime
+  > done
+  1 221 342
+  1 221 342
+
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
-is unloaded as any other: each of the 60 pieces of code is compiled once, all
-but the 16 most recently used and those running are unloaded, and what each
-emits doesn't grow:
+is unloaded as any other: each of the 30 outer pieces of code is compiled
+once, and the code they build (the same at the same type each time) once in
+all; all but the 16 most recently used and those running are unloaded, and
+what each emits doesn't grow:
 
   $ cat > settled.stag <<'EOF'
   > let sink = Ptr.make (Ptr.make 0)
@@ -182,11 +526,11 @@ emits doesn't grow:
   >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
   >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
   > done
-  60
-  42
-  18
-  13
-  60
-  42
-  18
-  13
+  31
+  14
+  17
+  12
+  31
+  14
+  17
+  12

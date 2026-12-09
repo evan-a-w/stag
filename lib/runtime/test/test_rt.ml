@@ -372,3 +372,13 @@ let%expect_test "multi-instance isolation" =
   print_s [%message "" (owns_isolated : bool) (rt2_still_ok : bool)];
   [%expect {| ((owns_isolated true) (rt2_still_ok true)) |}]
 ;;
+
+let%expect_test "the runtime's binders are numbered from 2^40, above templates'"
+  =
+  print_s
+    [%message
+      ""
+        ~initial_quote_stamp:(Rt.initial_quote_stamp : int)
+        ~is_2_40:(Rt.initial_quote_stamp = 1 lsl 40 : bool)];
+  [%expect {| ((initial_quote_stamp 1099511627776) (is_2_40 true)) |}]
+;;

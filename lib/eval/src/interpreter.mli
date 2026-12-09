@@ -35,16 +35,11 @@ val set_limits : t -> Limits.t -> unit
 
 val set_check_code
   :  t
-  -> (Run_code.t
-      -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
-      -> ty:Type.ty option
-      -> level:int
-      -> Typed.Expr.t Or_error.t)
+  -> (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
   -> unit
 
 val set_viewpoint_seal : t -> Viewpoint_seal.t -> unit
 val set_fresh_type_id : t -> (unit -> Type.Id.t) -> unit
-val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
 
 val add_type_decl
   :  t
@@ -57,6 +52,7 @@ val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 val splice
   :  t
   -> code:Typed.Expr.t
+  -> owner:Typed.Ident.Owner.t
   -> level:int
   -> viewpoint:Module_path.t
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
@@ -71,7 +67,7 @@ val run
   -> reflect:Reflector.t
   -> Value.t Or_error.t
 
-val global_info : t -> ident:Typed.Ident.t -> Typed.Ident_info.t option
+val is_global : t -> Typed.Ident.t -> bool
 
 val run_expect_test
   :  t

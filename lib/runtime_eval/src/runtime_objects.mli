@@ -196,10 +196,6 @@ module Code : sig
     ; persistent : Persistent_entry.t Typed.Ident.Map.t
     ; level : int (** Of [expr]: one above where the quote was built. *)
     ; viewpoint : Module_path.t
-    ; infos : Typed.Ident_info.t Typed.Ident.Map.t
-    (** Of the binders of [expr] the program has no info of: those building it
-        renamed, and those of the run copies it was built in, which are dropped
-        once their run ends. *)
     }
   [@@deriving sexp_of]
 

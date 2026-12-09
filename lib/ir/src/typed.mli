@@ -9,32 +9,102 @@ open! Import
     outermost value converted), so variables are named consistently within it. A
     node is rendered as its constructor followed by [: type]. *)
 
-module Ident : sig
-  (** A binder, local or toplevel. Stamps are unique among the idents made by
-      one [Stamp_counter.t]. *)
+module Ident_info : sig
   type t =
+    { ty : Type.ty
+    ; level : int
+    ; mode : Mode.Var.t option
+    (** What it is bound at, if bound by a local binder: as its type's mode
+        variables, generic where it is generalised. *)
+    }
+  [@@deriving sexp_of]
+end
+
+module Ident : sig
+  (** A check, which alone gives the binders it makes their infos and modes: the
+      program's, or a run of code's, whose binders are a copy of the code's (see
+      [Code_instantiate.with_run_copy]). *)
+  module Owner : sig
+    type t [@@deriving sexp_of]
+
+    val create : unit -> t
+  end
+
+  (** A binder, local or toplevel. Stamps are unique among the idents made by
+      one [Stamp_counter.t]. A tree refers to a binder by the binder's own
+      ident, which carries the binder's info, so whatever holds a tree holds its
+      binders' infos. *)
+  type t = private
     { name : Value_name.t
     ; stamp : int
     ; wildcard : bool
+    ; owner : Owner.t option
+    (** The check that gives it its info, if one does. *)
+    ; mutable info : Ident_info.t option
     }
 
-  (** As [name/stamp], or [name] for those marked by
-      [Toplevel_ident.mark_prelude_toplevel]. *)
+  (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
   val sexp_of_t : t -> Sexp.t
+
+  (** Marks a toplevel of the prelude, whose name is unique among those of a
+      check: its sexp is its name alone. *)
+  val mark_prelude_toplevel : t -> unit
 
   include Comparable.S_plain with type t := t
   include Hashable.S_plain with type t := t
 
   (** A local. *)
-  val create : name:string -> stamp:int -> t
+  val create
+    :  ?owner:Owner.t
+    -> ?info:Ident_info.t
+    -> name:string
+    -> stamp:int
+    -> unit
+    -> t
+
+  val create_toplevel
+    :  ?owner:Owner.t
+    -> ?info:Ident_info.t
+    -> name:Canonical_name.t
+    -> stamp:int
+    -> unit
+    -> t
 
   (** A local. *)
-  val fresh : Stamp_counter.t -> string -> t
+  val fresh
+    :  ?owner:Owner.t
+    -> ?info:Ident_info.t
+    -> Stamp_counter.t
+    -> string
+    -> t
 
   (** Of [t]'s name. *)
-  val refresh : Stamp_counter.t -> t -> t
+  val refresh
+    :  ?owner:Owner.t
+    -> ?info:Ident_info.t
+    -> Stamp_counter.t
+    -> t
+    -> t
 
-  val fresh_wildcard : Stamp_counter.t -> t
+  val fresh_wildcard : ?owner:Owner.t -> Stamp_counter.t -> t
+
+  (** Its binder's info: an error for an ident made apart from its binder, by
+      name and stamp, which no binder's ident is. *)
+  val info : t -> Ident_info.t Or_error.t
+
+  val find_info : t -> Ident_info.t option
+
+  (** The mode its binder binds at: an error for one no check gave a mode, as a
+      toplevel or a binder not checked yet. *)
+  val mode : t -> Mode.Var.t Or_error.t
+
+  (** By the check that owns it, once. Raises if another check owns it, or its
+      info is set: a binder made with its info gets none from a check. *)
+  val set_info : t -> owner:Owner.t -> Ident_info.t -> unit
+
+  (** By the check that owns it, as it learns the binder's mode. Raises if
+      another check owns it, or it has no info. *)
+  val set_mode : t -> owner:Owner.t -> Mode.Var.t -> unit
 
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string
@@ -43,10 +113,11 @@ end
 (** A toplevel's binder: an [Ident.t] whose name is canonical. Stamps are shared
     with [Ident]s, and [to_ident] keeps them. *)
 module Toplevel_ident : sig
-  type t =
-    { name : Canonical_name.t
-    ; stamp : int
-    }
+  (** An ident of a toplevel's name. *)
+  type t = private Ident.t
+
+  val name : t -> Canonical_name.t
+  val stamp : t -> int
 
   (** As [Ident.sexp_of_t] of [to_ident]. *)
   val sexp_of_t : t -> Sexp.t
@@ -58,8 +129,21 @@ module Toplevel_ident : sig
       check: its sexp is its name alone. *)
   val mark_prelude_toplevel : t -> unit
 
-  val create : name:Canonical_name.t -> stamp:int -> t
-  val fresh : Stamp_counter.t -> Canonical_name.t -> t
+  val create
+    :  ?owner:Ident.Owner.t
+    -> ?info:Ident_info.t
+    -> name:Canonical_name.t
+    -> stamp:int
+    -> unit
+    -> t
+
+  val fresh
+    :  ?owner:Ident.Owner.t
+    -> ?info:Ident_info.t
+    -> Stamp_counter.t
+    -> Canonical_name.t
+    -> t
+
   val to_ident : t -> Ident.t
 
   (** Of an ident of a toplevel's name. *)
@@ -617,17 +701,6 @@ module Scc : sig
   type t = { members : Toplevel.t list } [@@deriving sexp_of]
 end
 
-module Ident_info : sig
-  type t =
-    { ty : Type.ty
-    ; level : int
-    ; mode : Mode.Var.t option
-    (** What it is bound at, if bound by a local binder: as its type's mode
-        variables, generic where it is generalised. *)
-    }
-  [@@deriving sexp_of]
-end
-
 module Expect_test : sig
   type t =
     { name : string Located.t
@@ -672,7 +745,6 @@ module Program : sig
     ; benches : Bench.t list (** In program order. *)
     ; declaration_splices : Expr.t list
     (** The expression of each declaration splice that ran, at level -1. *)
-    ; ident_info : Ident_info.t Ident.Map.t
     ; allocations : Allocation.t list (** In program order. *)
     }
   [@@deriving sexp_of]

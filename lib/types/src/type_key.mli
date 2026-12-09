@@ -84,3 +84,37 @@ module Unification_error_key : sig
 
   val of_error : Unification_error.t -> t
 end
+
+(** A key that also distinguishes modes (of arrows, code types and context
+    entries), whether each type, row and presence variable is generic, and a
+    generic variable's constraints: its bounds (as [Type.same_bound] and
+    unification compare them: row, shadowed labels, locks and viewpoint, not the
+    location they were reported at), the bounds it keeps, and whether it is a
+    record's. Records and variants are keyed by their structure, as unification
+    compares them, not by node: their ids only number the cycles through them.
+    Equal closed keys mean the types are equal up to renaming of their variables
+    and up to which of their equal records and variants are the same node. Type
+    checking sees nodes through [Type.same_ty], which compares records and
+    variants by node: unification ([Unify]) and [Entry_types] use it to drop an
+    [If_present (ty1, ty2)] bound (or kept bound) at once when [ty1] and [ty2]
+    are the same. With equal entries, as under equal keys, the bound would
+    equate them anyway once its presence is known, so node identity changes when
+    such a bound is discharged (and whether a type prints it), never what a
+    check finds. *)
+module Moded : sig
+  type t [@@deriving compare, equal, sexp_of]
+
+  include Comparator.S with type t := t
+
+  (** Of the type with each mode variable [fix] gives a point fixed to it, as
+      [Type.fix_modes] fixes it. *)
+  val of_ty : ?fix:(Mode.Var.t -> Mode.Const.t option) -> Type.ty -> t
+
+  (** Whether the type has no mode variables (also in its variables'
+      constraints, which [fix] does not fix, as [Type.fix_modes] doesn't), no
+      non-generic variables (also those constraints relate it to), and no
+      generic variable in the bounds of a variable outside the type (in its
+      [in_bounds_of]: a constraint on it the key can't have), so that equal keys
+      mean interchangeable types. *)
+  val is_closed : t -> bool
+end

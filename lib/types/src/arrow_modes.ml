@@ -15,6 +15,19 @@ module Side = struct
     | Var var | Var_at { var; _ } -> Some var
   ;;
 
+  let fix side ~fix =
+    match side with
+    | Fixed _ -> side
+    | Var var ->
+      (match fix var with
+       | Some const -> Fixed const
+       | None -> side)
+    | Var_at { var; locality; why = _ } ->
+      (match fix var with
+       | Some const -> Fixed { const with Mode.Const.locality }
+       | None -> side)
+  ;;
+
   let fixed_var_reason =
     Mode.Reason.create "the mode is fixed by a type annotation"
   ;;

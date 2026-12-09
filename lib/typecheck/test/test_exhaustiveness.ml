@@ -27,7 +27,7 @@ let make ?(ty = Type.error) desc : Typed.Pattern.t =
 ;;
 
 let any = make Any
-let var name = make (Var (Typed.Ident.create ~name ~stamp:0))
+let var name = make (Var (Typed.Ident.create ~name ~stamp:0 ()))
 let int n = make ~ty:Type.int (Lit (Int (Int64.of_int n)))
 let bool b = make ~ty:Type.bool (Lit (Bool b))
 let char c = make ~ty:Type.char (Lit (Char c))

@@ -28,20 +28,15 @@ module Value = struct
 end
 
 (* The values embedded by a quote being built. [renames] are its own embeddings,
-   of binders it refers to. [scope] has the info of the binders of the code
-   built that the quote's own tree does not. *)
+   of binders it refers to. *)
 module Embedded = struct
   type t =
     { renames : Typed.Ident.t Typed.Ident.Table.t
     ; mutable values : Value.captured Typed.Ident.Map.t
-    ; scope : Scope.t
     }
 
-  let create ~scope =
-    { renames = Typed.Ident.Table.create ()
-    ; values = Typed.Ident.Map.empty
-    ; scope
-    }
+  let create () =
+    { renames = Typed.Ident.Table.create (); values = Typed.Ident.Map.empty }
   ;;
 
   let add t ~ident ~captured =
@@ -118,6 +113,7 @@ type t =
   ; root : Scope.t (** Of the program's binders. *)
   ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
   ; toplevel_bodies : Typed.Expr.t Typed.Toplevel_ident.Table.t
+  ; observes_memo : Observes_modes.Memo.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
   (** The [let]s whose instances make some allocation differently. *)
   ; mutable env : Value.t Env.t
@@ -128,20 +124,15 @@ type t =
   ; mutable argv : string list
   ; mutable phase : Phase.t
   ; mutable check_code :
-      (Run_code.t
-       -> add_ident_info:
-            (ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
-       -> ty:Type.ty option
-       -> level:int
-       -> Typed.Expr.t Or_error.t)
+      (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
         option
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable viewpoint : Module_path.t option
   ; c_functions : C_call.t
   }
 
-let captures_in scope ~ident ~args ~body =
-  let level (ident : Typed.Ident.t) = (Scope.info_exn scope ident).level in
+let captures ~ident ~args ~body =
+  let level (ident : Typed.Ident.t) = (ok_exn (Typed.Ident.info ident)).level in
   let closure_level = level ident in
   let defined = Typed.Ident.Hash_set.of_list args in
   let captures = Typed.Ident.Hash_set.create () in
@@ -183,6 +174,7 @@ let create ~stamps () =
   ; root
   ; type_decls = Canonical_name.Table.create ()
   ; toplevel_bodies = Typed.Toplevel_ident.Table.create ()
+  ; observes_memo = Observes_modes.Memo.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
   ; env = Env.create ~scope:root
   ; stamps
@@ -211,8 +203,6 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
-let add_ident_info t ~ident ~info = Scope.add_info t.root ~ident ~info
-let captures t ~ident ~args ~body = captures_in t.root ~ident ~args ~body
 let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
 
 let add_scc t (scc : Typed.Scc.t) ~allocations =
@@ -237,9 +227,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     Hashtbl.set t.toplevels ~key:ident ~data:(Component scc))
 ;;
 
-let global_info t ~ident =
-  if Env.mem t.env ident then Scope.info t.root ident else None
-;;
+let is_global t ident = Env.mem t.env ident
 
 let map_result list ~(f @ local) =
   List.fold_result list ~init:[] ~f:(fun acc x ->
@@ -275,21 +263,16 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
   [@nontail]
 ;;
 
-let fresh_like t ~scope (ident : Typed.Ident.t) ~info =
-  let fresh = Typed.Ident.refresh t.stamps ident in
-  Scope.add_info scope ~ident:fresh ~info;
-  fresh
-;;
-
 (* [ident], a local in [env] the quote being built embeds, as [Captures] sees
    it: a polymorphic local reaches the locals its definition refers to. *)
 let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
   let scope = Env.scope env in
-  let info = Scope.info_exn scope ident in
+  let info = ok_exn (Typed.Ident.info ident) in
   let modes = Type_subst.modes type_subst in
   let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
   let modes_of ~polymorphic =
-    { Captures.Modes.binding = Mode_instance.binding modes info.mode
+    { Captures.Modes.binding =
+        Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
     ; fixed = Mode_instance.fixed modes ty ~polymorphic
     }
   in
@@ -322,8 +305,8 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
    is [ident] and body is [body], made in [scope]. *)
 let observes_modes t ~scope ident ~body =
   Observes_modes.observes
-    ~memo:(Scope.observes_memo scope)
     ident
+    ~memo:t.observes_memo
     ~body
     ~context:()
     ~toplevel:(Hashtbl.find t.toplevel_bodies)
@@ -332,21 +315,8 @@ let observes_modes t ~scope ident ~body =
       |> Option.map ~f:(fun ({ body; _ } : Scope.Generic_let.t) -> body, ()))
 ;;
 
-(* Copying code whose binders' infos are in [from] into a tree whose are in
-   [into]. *)
-let instantiate_ctx t ~from ~into : Code_instantiate.Ctx.t =
-  { stamps = t.stamps
-  ; budget = t.budget
-  ; find_ident_info = Scope.find_info from
-  ; add_ident_info = Scope.add_info into
-  }
-;;
-
-(* The infos of the persistent binders [code] embeds, which its copies keep,
-   added to [into]. *)
-let add_embedded_infos (code : Value.code) ~into =
-  Map.iter_keys code.persistent ~f:(fun ident ->
-    Scope.add_info into ~ident ~info:(Scope.info_exn code.scope ident))
+let instantiate_ctx t : Code_instantiate.Ctx.t =
+  { stamps = t.stamps; budget = t.budget }
 ;;
 
 let runtime_error ~loc message = exclave_
@@ -833,7 +803,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
        let v =
          match v with
          | Value.Function fn ->
-           (match Scope.info (Env.scope env) ident with
+           (match Typed.Ident.find_info ident with
             | Some info ->
               let type_subst =
                 Type_subst.match_scheme
@@ -935,7 +905,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Error _ -> reached_error ~loc:expr.loc
   | Quote { body; viewpoint } ->
     let scope = Scope.child (Env.scope env) in
-    let embedded = Embedded.create ~scope in
+    let embedded = Embedded.create () in
     (match
        build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth:1 body
      with
@@ -1210,7 +1180,7 @@ and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
   let scope = Env.scope env in
   let captures =
     Scope.closure_captures scope ~param:ident ~body ~find:(fun () ->
-      captures_in scope ~ident ~args ~body)
+      captures ~ident ~args ~body)
   in
   match Env.of_captures env ~fallback:t.env ~captures with
   | Ok env ->
@@ -1224,33 +1194,40 @@ and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
    still a scheme is not checked against: the copy would keep its variables
    after the check. Without a checker, [code] itself runs. *)
 and check_run t (code : Value.code) ~run_ty ~modes
-  : (Typed.Expr.t * int * Scope.t) Or_error.t
+  : (Typed.Expr.t * int * Scope.t * Value.captured Typed.Ident.Map.t) Or_error.t
   =
   match t.check_code with
-  | None -> Ok (code.expr, code.level, code.scope)
+  | None -> Ok (code.expr, code.level, code.scope, code.persistent)
   | Some check_code ->
     let scope = Scope.child code.scope in
-    let captures = Value.captures code.persistent in
     let ty =
       Option.filter run_ty ~f:(fun ty -> not (Type.has_generic_variable ty))
       |> Option.map ~f:(Mode_instance.close modes ~id:t.fresh_type_id)
     in
     Code_instantiate.with_run_copy
-      (instantiate_ctx t ~from:code.scope ~into:scope)
+      (instantiate_ctx t)
       code.expr
+      ~captured:(Map.keys code.persistent)
       ~viewpoint:code.viewpoint
       ~level:code.level
       ~compile_time:(Phase.is_compile_time t.phase)
-      ~f:(fun copy ~run_level ->
+      ~f:(fun copy ~run_level ~owner ~captured ->
+        let persistent =
+          Map.to_alist code.persistent
+          |> List.map ~f:(fun (ident, value) ->
+            Map.find_exn captured ident, value)
+          |> Typed.Ident.Map.of_alist_exn
+        in
         let%map checked =
           check_code
-            { Run_code.expr = Typed copy; captures }
-            ~add_ident_info:(Scope.add_info scope)
+            { Run_code.expr = Typed copy
+            ; captures = Value.captures persistent
+            ; owner
+            }
             ~ty
             ~level:run_level
         in
-        (* [scope], dropped with what the run makes, has the copy's infos. *)
-        checked, run_level, scope)
+        checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand (ty : Type.ty) =
@@ -1287,11 +1264,11 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
        Value (Function { args; body; env; level; type_subst; viewpoint }))
   | Intrinsic { intrinsic = Run; applied = []; viewpoint = _ } ->
     (match arg with
-     | Code ({ expr; persistent; level; _ } as code) ->
+     | Code ({ expr; level; _ } as code) ->
        let run_ty = code_inner_ty t ~type_subst arg_ty in
        (match check_run t code ~run_ty ~modes:(Type_subst.modes type_subst) with
         | Error error -> exclave_ Next.of_local_result (Eval_result.error error)
-        | Ok (expr, level, scope) ->
+        | Ok (expr, level, scope, persistent) ->
           Scope.index_generic_lets scope expr;
           let env = Env.create ~scope in
           Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
@@ -1639,7 +1616,7 @@ and build_step
   =
   match expr.desc with
   | Var (Persistent (Local ident), views)
-    when (Scope.info_exn (Env.scope env) ident).level <= level ->
+    when (ok_exn (Typed.Ident.info ident)).level <= level ->
     let%map renamed =
       match Hashtbl.find embedded.renames ident with
       | Some renamed -> Ok renamed
@@ -1661,12 +1638,10 @@ and build_step
              | Polymorphic { ty; modes = _; reaches = _ } -> ty
            in
            let renamed =
-             fresh_like
-               t
-               ~scope:embedded.scope
+             Typed.Ident.refresh
+               t.stamps
                ident
-               ~info:
-                 { (Scope.info_exn (Env.scope env) ident) with ty = capture_ty }
+               ~info:{ (ok_exn (Typed.Ident.info ident)) with ty = capture_ty }
            in
            Hashtbl.set embedded.renames ~key:ident ~data:renamed;
            Embedded.add embedded ~ident:renamed ~captured:{ value; entry };
@@ -1688,9 +1663,8 @@ and build_step
     in
     Map.iteri code.persistent ~f:(fun ~key ~data ->
       Embedded.add embedded ~ident:key ~captured:data);
-    add_embedded_infos code ~into:embedded.scope;
     Code_instantiate.splice_code
-      (instantiate_ctx t ~from:code.scope ~into:embedded.scope)
+      (instantiate_ctx t)
       code.expr
       ~code_viewpoint:code.viewpoint
       ~splice_viewpoint:viewpoint
@@ -1746,7 +1720,7 @@ let at_compile_time t ~(reflect : Reflector.t) ~f =
     ~f
 ;;
 
-let splice t ~code ~level ~viewpoint ~entry ~reflect =
+let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
   at_compile_time t ~reflect ~f:(fun () ->
     let outer_vp = t.viewpoint in
     t.viewpoint <- Some viewpoint;
@@ -1765,11 +1739,11 @@ let splice t ~code ~level ~viewpoint ~entry ~reflect =
           code.persistent
           ~f:(fun ~key ~data:({ value; entry = _ } : Value.captured) ->
             Env.set t.env ~ident:key ~value);
-        add_embedded_infos code ~into:t.root;
         let%map expr =
           Code_instantiate.toplevel_splice
-            (instantiate_ctx t ~from:code.scope ~into:t.root)
+            (instantiate_ctx t)
             code.expr
+            ~owner
             ~code_viewpoint:code.viewpoint
             ~splice_viewpoint:viewpoint
             ~entry

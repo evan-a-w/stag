@@ -21,7 +21,6 @@ type t = private
   (** By canonical name. Those of a unit of the prelude are added with it. *)
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
-  ; mutable ident_info : Typed.Ident_info.t Typed.Ident.Map.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   (** With the allocations of each. *)
   ; declaration_splices : Typed.Expr.t Queue.t
@@ -52,6 +51,8 @@ type t = private
       function not generalized raises them, also once it is checked. *)
   ; mutable run_checks : Run_check.t list
   (** The [checking_run_code]s running, innermost first. *)
+  ; owner : Typed.Ident.Owner.t
+  (** Of the binders the program's check makes, see [owner]. *)
   ; checking : Scc_frame.t Stack.t
   (** The frames of the toplevels being checked, innermost first. *)
   ; allocations : Typed.Allocation.t Queue.t
@@ -60,9 +61,9 @@ type t = private
   ; externals : Loc.t String.Table.t
   ; imports : Imports.t (** Of the prelude's units. *)
   ; deferred_seals : Deferred_seals.t
-  ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
-  (** The infos of the units added, in order, and what reports their errors not
-      attributed, which [isolated] keeps. *)
+  ; added : (unit -> unit) Queue.t
+  (** What reports the errors not attributed of each unit added, in order, which
+      [isolated] keeps. *)
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   (** By the splice's location: what errors found later at it, of checks
@@ -171,10 +172,14 @@ val add_parameter_mode : t -> Mode.Var.t -> unit
     [Type_env.forgetting_new_variables]). *)
 val checking_run_code
   :  t
+  -> owner:Typed.Ident.Owner.t
   -> id:(unit -> Type.Id.t)
-  -> add_ident_info:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit)
   -> f:(unit -> 'a)
   -> 'a
+
+(** Of the binders the current check makes and gives infos: the innermost
+    [checking_run_code]'s, whose code's binders it owns, or the program's. *)
+val owner : t -> Typed.Ident.Owner.t
 
 (** [mode], as the code [checking_run_code] checks uses it. Once the program is
     checked (when the check begins, no toplevel is being checked or unfinished),
@@ -199,9 +204,8 @@ val outer_type : t -> Type.ty -> Type.ty
 val outer_shape : t -> Mode_shape.t -> Mode_shape.t
 
 (** Runs [f], then forgets the errors and warnings it reported but those
-    [report_declaration]'s, returning the errors, and the infos it added to
-    [ident_info]. The witnesses of those it forgets are dropped (see
-    [dangling_explanations]). *)
+    [report_declaration]'s, returning the errors. The witnesses of those it
+    forgets are dropped (see [dangling_explanations]). *)
 val isolated : t -> f:(unit -> 'a) -> 'a * Typecheck_error.t list
 
 (** Reports a warning, shown by [warnings] as [report_by]'s errors are by
@@ -217,9 +221,11 @@ val toplevel : t -> Canonical_name.t -> Toplevel_binding.t
 (** Of a toplevel's ident. *)
 val toplevel_of_ident : t -> Typed.Toplevel_ident.t -> Toplevel_binding.t
 
+(** Sets [ident]'s info. *)
 val add_info : t -> Typed.Ident.t -> ty:Type.ty -> level:int -> unit
 
-(** Generated code's binders keep their idents, but get their info anew. *)
+(** Generated code's binders keep their idents, made without infos, and get them
+    here. *)
 val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
 
 (** Records the mode [ident], bound by a local binder, binds at. *)
@@ -252,8 +258,8 @@ val at_compile_time
 val set_import : t -> (Module_path.t -> bool) -> unit
 
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
-    finished, its declarations, the infos of its idents, its components, and its
-    errors, and tells [interpreter] of its types, idents and components. *)
+    finished, its declarations, its components, and its errors, and tells
+    [interpreter] of its types and components. *)
 val add_unit
   :  t
   -> name:string
@@ -262,7 +268,6 @@ val add_unit
   -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
   -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
-  -> ident_info:Typed.Ident_info.t Typed.Ident.Map.t
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
   -> uses:Imports.Uses.t

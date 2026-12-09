@@ -153,4 +153,7 @@ type t =
   ; captures : Captures.t
   (** Its [Bound] captures are bound around it, and none may be at an unknown
       type. *)
+  ; owner : Typed.Ident.Owner.t
+  (** Of the binders [expr] binds and of its [Bound] and [Polymorphic] captures,
+      which the check gives their infos and modes, and which nothing else uses. *)
   }

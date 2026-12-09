@@ -34,18 +34,14 @@ let set_check_code (T ((module I), t)) check = I.set_check_code t check
 let set_viewpoint_seal (T ((module I), t)) seal = I.set_viewpoint_seal t seal
 let set_fresh_type_id (T ((module I), t)) fresh = I.set_fresh_type_id t fresh
 
-let add_ident_info (T ((module I), t)) ~ident ~info =
-  I.add_ident_info t ~ident ~info
-;;
-
 let add_type_decl (T ((module I), t)) ~name ~decl =
   I.add_type_decl t ~name ~decl
 ;;
 
 let add_scc (T ((module I), t)) scc ~allocations = I.add_scc t scc ~allocations
 
-let splice (T ((module I), t)) ~code ~level ~viewpoint ~entry ~reflect =
-  I.splice t ~code ~level ~viewpoint ~entry ~reflect
+let splice (T ((module I), t)) ~code ~owner ~level ~viewpoint ~entry ~reflect =
+  I.splice t ~code ~owner ~level ~viewpoint ~entry ~reflect
 ;;
 
 let run (T ((module I), t)) ?viewpoint expr ~level ~reflect =
@@ -53,7 +49,7 @@ let run (T ((module I), t)) ?viewpoint expr ~level ~reflect =
   |> Or_error.map ~f:(fun value -> Value.T ((module I.Value), value))
 ;;
 
-let global_info (T ((module I), t)) ~ident = I.global_info t ~ident
+let is_global (T ((module I), t)) ident = I.is_global t ident
 
 let run_expect_test (T ((module I), t)) test ~on_expect =
   I.run_expect_test t test ~on_expect

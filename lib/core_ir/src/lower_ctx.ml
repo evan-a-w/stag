@@ -64,6 +64,19 @@ module Sealed_ty_key = struct
   include Comparator.Make (T)
 end
 
+module Closed_ty_key = struct
+  module T = struct
+    type t =
+      { ty : Type_key.Moded.t
+      ; binding : Mode.Const.t
+      }
+    [@@deriving compare, sexp_of]
+  end
+
+  include T
+  include Comparator.Make (T)
+end
+
 module Extern_key = struct
   module T = struct
     type t =
@@ -94,6 +107,23 @@ module Intrinsic_apply_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Scanned_constant = struct
+  type t =
+    { scalar_words : Static_data.Word.t array
+    ; ptr_words : Static_data.Ptr_word.t array
+    }
+  [@@deriving sexp_of, compare]
+
+  include functor Comparable.Make_plain
+end
+
+module Jit_run = struct
+  type t =
+    { owner_cell : Global_id.t
+    ; static_bufs : Static_bufs.Lowering.t
+    }
+end
+
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
@@ -103,6 +133,7 @@ module Prog_ctx = struct
     ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
+    ; mutable constant_memo : Static_id.t Scanned_constant.Map.t
     ; mutable globals : Global.t Global_id.Map.t
     ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
@@ -125,9 +156,11 @@ module Prog_ctx = struct
     ; run_sites : Type.ty Queue.t
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
+    ; mutable run_site_memo : int Map.M(Type_key.Moded).t
     ; capture_tys : (Type.ty * Stag_eval.Captures.Modes.t) Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
+    ; mutable capture_ty_memo : int Map.M(Closed_ty_key).t
     ; vp_paths : Module_path.t Queue.t
     ; vp_path_memo : int Module_path.Table.t
     ; sealed_tys : Type.ty Queue.t
@@ -136,8 +169,8 @@ module Prog_ctx = struct
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; mutable jit_owner_cell : Global_id.t option
-    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
+    ; program_static_bufs : (int * Static_id.t) Int.Table.t
+    ; mutable jit_run : Jit_run.t option
     }
 
   let create
@@ -165,6 +198,7 @@ module Prog_ctx = struct
     ; undefined_statics = Static_id.Hash_set.create ()
     ; bytes_memo = String.Table.create ()
     ; cstr_memo = String.Table.create ()
+    ; constant_memo = Scanned_constant.Map.empty
     ; globals = Global_id.Map.empty
     ; next_global_id = 0
     ; eval_global_map = Compiled.Global_id.Table.create ()
@@ -182,7 +216,9 @@ module Prog_ctx = struct
     ; expect_points = Option.some_if expect_points (Queue.create ())
     ; runtime_codegen
     ; run_sites = Queue.create ()
+    ; run_site_memo = Map.empty (module Type_key.Moded)
     ; capture_tys = Queue.create ()
+    ; capture_ty_memo = Map.empty (module Closed_ty_key)
     ; vp_paths = Queue.create ()
     ; vp_path_memo = Module_path.Table.create ()
     ; sealed_tys = Queue.create ()
@@ -191,7 +227,8 @@ module Prog_ctx = struct
     ; seal_table_memo = Caller_vp_key.Table.create ()
     ; all_caller_vps = Queue.create ()
     ; all_caller_vp_seen = Caller_vp_key.Hash_set.create ()
-    ; jit_owner_cell = None
+    ; program_static_bufs = Int.Table.create ()
+    ; jit_run = None
     }
   ;;
 
@@ -202,6 +239,49 @@ module Prog_ctx = struct
       let idx = Queue.length t.vp_paths in
       Queue.enqueue t.vp_paths vp;
       idx)
+  ;;
+
+  (* The index of [data] in [queue], shared with what has the same [key] in
+     [memo] if it has one. *)
+  let intern_closed queue ~memo ~key data =
+    let add () =
+      let id = Queue.length queue in
+      Queue.enqueue queue data;
+      id
+    in
+    match key with
+    | None -> memo, add ()
+    | Some key ->
+      (match Map.find memo key with
+       | Some id -> memo, id
+       | None ->
+         let id = add () in
+         Map.set memo ~key ~data:id, id)
+  ;;
+
+  let closed_key ?fix ty =
+    let key = Type_key.Moded.of_ty ?fix ty in
+    Option.some_if (Type_key.Moded.is_closed key) key
+  ;;
+
+  let intern_capture_ty t ty (modes : Stag_eval.Captures.Modes.t) =
+    let key =
+      closed_key ty ~fix:(fun var -> Map.find modes.fixed (Mode.Var.id var))
+      |> Option.map ~f:(fun ty -> { Closed_ty_key.ty; binding = modes.binding })
+    in
+    let memo, id =
+      intern_closed t.capture_tys ~memo:t.capture_ty_memo ~key (ty, modes)
+    in
+    t.capture_ty_memo <- memo;
+    id
+  ;;
+
+  let intern_run_site t ty =
+    let memo, id =
+      intern_closed t.run_sites ~memo:t.run_site_memo ~key:(closed_key ty) ty
+    in
+    t.run_site_memo <- memo;
+    id
   ;;
 
   let intern_sealed_ty t = function
@@ -356,6 +436,33 @@ module Prog_ctx = struct
     id
   ;;
 
+  let static_buf t ~(site : Compiled.Static_buf_site.t) ~bytes =
+    let add () = add_static t (Static_data.Kind.Zero_buf bytes) in
+    match site, t.jit_run with
+    | Program site, _ ->
+      let bytes', static =
+        Hashtbl.find_or_add t.program_static_bufs site ~default:(fun () ->
+          bytes, add ())
+      in
+      if bytes <> bytes'
+      then
+        raise_s
+          [%message
+            "Prog_ctx.static_buf: a call site asked for another size"
+              (site : int)
+              (bytes : int)
+              (bytes' : int)];
+      static
+    | Run site, Some run ->
+      Static_bufs.Lowering.find_or_add run.static_bufs ~site ~bytes ~add
+    | Run site, None ->
+      raise_s
+        [%message
+          "Prog_ctx.static_buf: a run's call site lowered outside \
+           [Lower.Jit.add]"
+            (site : int)]
+  ;;
+
   let intern_bytes t s =
     Hashtbl.find_or_add t.bytes_memo s ~default:(fun () ->
       add_static t (Static_data.Kind.Bytes s))
@@ -368,6 +475,16 @@ module Prog_ctx = struct
 
   let add_static_scanned t ~scalar_words ~ptr_words =
     add_static t (Static_data.Kind.Scanned { scalar_words; ptr_words })
+  ;;
+
+  let intern_constant t ~scalar_words ~ptr_words =
+    let key = { Scanned_constant.scalar_words; ptr_words } in
+    match Map.find t.constant_memo key with
+    | Some sid -> sid
+    | None ->
+      let sid = add_static_scanned t ~scalar_words ~ptr_words in
+      t.constant_memo <- Map.set t.constant_memo ~key ~data:sid;
+      sid
   ;;
 
   let add_global_with_init

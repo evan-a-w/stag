@@ -26,7 +26,7 @@ let non_prelude_toplevels (driver : Driver.t) =
   List.concat_map (Driver.checked driver).program.sccs ~f:(fun scc ->
     scc.members)
   |> List.filter ~f:(fun (top : Typed.Toplevel.t) ->
-    match top.ident.name with
+    match Typed.Toplevel_ident.name top.ident with
     | { module_ = { root = Prelude; _ }; _ } -> false
     | { module_ = { root = Program; _ }; _ } -> true)
 ;;
@@ -86,8 +86,12 @@ let check_runtime_invariants
 let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
   let tw_tops = non_prelude_toplevels tw_driver in
   let rt_tops = non_prelude_toplevels rt_driver in
-  let tw_names = List.map tw_tops ~f:(fun t -> t.ident.name) in
-  let rt_names = List.map rt_tops ~f:(fun t -> t.ident.name) in
+  let tw_names =
+    List.map tw_tops ~f:(fun t -> Typed.Toplevel_ident.name t.ident)
+  in
+  let rt_names =
+    List.map rt_tops ~f:(fun t -> Typed.Toplevel_ident.name t.ident)
+  in
   if not ([%equal: Canonical_name.t list] tw_names rt_names)
   then
     raise_s
@@ -123,7 +127,8 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
               [%message
                 "Toplevel to_string_hum mismatch"
                   (file : string)
-                  ~name:(tw_top.ident.name : Canonical_name.t)
+                  ~name:
+                    (Typed.Toplevel_ident.name tw_top.ident : Canonical_name.t)
                   (tw_hum : string)
                   (rt_hum : string)];
           let tw_sexp = Interpreter.Value.sexp_of_t tw_val in
@@ -134,7 +139,8 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
               [%message
                 "Toplevel sexp_of_t mismatch"
                   (file : string)
-                  ~name:(tw_top.ident.name : Canonical_name.t)
+                  ~name:
+                    (Typed.Toplevel_ident.name tw_top.ident : Canonical_name.t)
                   (tw_sexp : Sexp.t)
                   (rt_sexp : Sexp.t)])
     | Ok tw_val, Error err ->
@@ -142,7 +148,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
         [%message
           "Runtime_eval missing evaluated toplevel"
             (file : string)
-            ~name:(tw_top.ident.name : Canonical_name.t)
+            ~name:(Typed.Toplevel_ident.name tw_top.ident : Canonical_name.t)
             ~tw:(Interpreter.Value.to_string_hum tw_val : string)
             (err : Error.t)]
     | Error err, Ok rt_val ->
@@ -152,7 +158,7 @@ let compare_toplevels ~file ~(tw_driver : Driver.t) ~(rt_driver : Driver.t) =
         [%message
           "Treewalk missing evaluated toplevel"
             (file : string)
-            ~name:(rt_top.ident.name : Canonical_name.t)
+            ~name:(Typed.Toplevel_ident.name rt_top.ident : Canonical_name.t)
             (rt_hum : string)
             (err : Error.t)]);
   !compared
@@ -808,7 +814,7 @@ let run_gc_stress_source ~name ~tops source =
               List.find_map scc.members ~f:(fun m ->
                 Option.some_if
                   (Canonical_name.equal
-                     m.ident.name
+                     (Typed.Toplevel_ident.name m.ident)
                      (Canonical_name.toplevel top_name))
                   m.ident))
           in
@@ -1397,7 +1403,7 @@ let r8 = catch_int (fun _ -> c_strnlen "a\000b" (-1))
       let checked = Driver.checked tw_driver in
       List.iter checked.program.sccs ~f:(fun scc ->
         List.iter scc.members ~f:(fun member ->
-          if match member.ident.name with
+          if match Typed.Toplevel_ident.name member.ident with
              | { module_ = { root = Program; segments = [] }; name } ->
                String.is_prefix name ~prefix:"r"
              | _ -> false
@@ -1421,35 +1427,41 @@ let r8 = catch_int (fun _ -> c_strnlen "a\000b" (-1))
               raise_s
                 [%message
                   "Treewalk vs Runtime_eval mismatch"
-                    (member.ident.name : Canonical_name.t)
+                    ~name:
+                      (Typed.Toplevel_ident.name member.ident
+                       : Canonical_name.t)
                     (tw_s : string)
                     (rt_s : string)];
             print_s
-              [%message (member.ident.name : Canonical_name.t) (tw_s : string)]))));
+              [%message
+                ""
+                  ~name:
+                    (Typed.Toplevel_ident.name member.ident : Canonical_name.t)
+                  (tw_s : string)]))));
   [%expect
     {|
-    (("(member.ident).name" r1)
+    ((name r1)
      (tw_s
       "(String\"CAUGHT: The external strlen: argument 1 contains a NUL byte\")"))
-    (("(member.ident).name" r2)
+    ((name r2)
      (tw_s
       "(String\"CAUGHT: The external abs: argument 1 is out of range of C.int8\")"))
-    (("(member.ident).name" r3)
+    ((name r3)
      (tw_s
       "(String\"CAUGHT: The external abs: argument 1 is out of range of C.int8\")"))
-    (("(member.ident).name" r4)
+    ((name r4)
      (tw_s
       "(String\"CAUGHT: The external ffsll: argument 1 is out of range of C.uint64\")"))
-    (("(member.ident).name" r5)
+    ((name r5)
      (tw_s
       "(String\"CAUGHT: The external strtoull: returned value out of signed 64-bit int range\")"))
-    (("(member.ident).name" r6)
+    ((name r6)
      (tw_s
       "(String\"CAUGHT: The external strnlen: argument 2 is out of range of C.size_t\")"))
-    (("(member.ident).name" r7)
+    ((name r7)
      (tw_s
       "(String\"CAUGHT: The external strcmp: argument 2 contains a NUL byte\")"))
-    (("(member.ident).name" r8)
+    ((name r8)
      (tw_s
       "(String\"CAUGHT: The external strnlen: argument 1 contains a NUL byte\")"))
     |}]

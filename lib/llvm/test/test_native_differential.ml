@@ -1334,7 +1334,7 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       let lower = Runtime_eval.lower rt in
       let all_toplevels = Driver.eval_order rt_driver in
       let is_persisted (ident : Typed.Toplevel_ident.t) =
-        match ident.name with
+        match Typed.Toplevel_ident.name ident with
         | { module_ = { root = Program; segments = [] }; name } ->
           String.is_prefix name ~prefix:"p_"
         | _ -> false
@@ -1344,15 +1344,19 @@ let with_persisted ?(eval_non_p_toplevels = false) source ~f =
       in
       (* Allocate a fresh Ident stamp per [p_*] binding so [Lower.global_memo]
          never reuses the already-specialized non-persistent toplevel global. *)
-      let next_stamp = ref 1_000_000 in
+      let stamps = Stag_common.Stamp_counter.create ~first:1_000_000 () in
       let persist_map =
         List.fold
           p_idents
           ~init:Typed.Toplevel_ident.Map.empty
           ~f:(fun acc ident ->
-            let stamp = !next_stamp in
-            incr next_stamp;
-            let fresh = Typed.Toplevel_ident.to_ident { ident with stamp } in
+            let toplevel = Typed.Toplevel_ident.to_ident ident in
+            let fresh =
+              Typed.Ident.refresh
+                stamps
+                toplevel
+                ~info:(ok_exn (Typed.Ident.info toplevel))
+            in
             Map.set acc ~key:ident ~data:fresh)
       in
       let rooted_vals =
@@ -3068,7 +3072,12 @@ let%expect_test "b" = print_string p_b.*
     in
     print_s
       [%sexp
-        (Core_ir.Lower.Jit.add jit unit_ ~run_owner |> Or_error.map ~f:ignore
+        (Core_ir.Lower.Jit.add
+           jit
+           unit_
+           ~run_owner
+           ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
+         |> Or_error.map ~f:ignore
          : unit Or_error.t)]);
   [%expect
     {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]

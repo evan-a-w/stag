@@ -33,8 +33,6 @@ let eval_quote
   ~runtime_types
   ~stamps
   ~budget
-  ~(find_ident_info : Typed.Ident.t -> Typed.Ident_info.t Or_error.t)
-  ~held_infos
   ~find_persistent
   ~frame_s
   ~frame_p
@@ -195,15 +193,6 @@ let eval_quote
              "Quote_eval: unbound persistent local" (ident : Typed.Ident.t)])
   in
   let renames = Typed.Ident.Table.create () in
-  let infos = ref held_infos in
-  let add_ident_info ~ident ~info =
-    infos := Map.set !infos ~key:ident ~data:info
-  in
-  let find_ident_info ident =
-    match Map.find !infos ident with
-    | Some info -> Ok info
-    | None -> find_ident_info ident
-  in
   let persistent = ref Typed.Ident.Map.empty in
   let add_persistent_entry ~ident ~entry =
     persistent := Map.set !persistent ~key:ident ~data:entry
@@ -221,7 +210,7 @@ let eval_quote
   and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Persistent (Local ident), views) ->
-      let%bind orig_info = find_ident_info ident in
+      let%bind orig_info = Typed.Ident.info ident in
       if orig_info.level > level
       then Ok expr
       else (
@@ -241,8 +230,7 @@ let eval_quote
                 in
                 { orig_info with ty }
             in
-            let renamed = Typed.Ident.refresh stamps ident in
-            add_ident_info ~ident:renamed ~info;
+            let renamed = Typed.Ident.refresh stamps ident ~info in
             Hashtbl.set renames ~key:ident ~data:renamed;
             add_persistent_entry ~ident:renamed ~entry;
             renamed
@@ -259,7 +247,6 @@ let eval_quote
                 ; persistent = code_persistent
                 ; level = _
                 ; viewpoint = code_viewpoint
-                ; infos = code_infos
                 }
                  : Runtime_objects.Code.t)
         =
@@ -283,10 +270,8 @@ let eval_quote
       in
       Map.iteri code_persistent ~f:(fun ~key ~data ->
         add_persistent_entry ~ident:key ~entry:data);
-      Map.iteri code_infos ~f:(fun ~key ~data ->
-        add_ident_info ~ident:key ~info:data);
       Code_instantiate.splice_code
-        { stamps; budget; find_ident_info; add_ident_info }
+        { stamps; budget }
         code_expr
         ~code_viewpoint
         ~splice_viewpoint:viewpoint
@@ -316,7 +301,6 @@ let eval_quote
           ; persistent = !persistent
           ; level = level + 1
           ; viewpoint
-          ; infos = !infos
           }
       in
       Memory.store_addr dst_p handle)

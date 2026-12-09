@@ -741,6 +741,62 @@ let main =
     |}]
 ;;
 
+let%expect_test "instances read the bounds all their points imply" =
+  (* Reading an instance asserts only the points joined to what it reads:
+     checked here against asserting all of them, on every axis. *)
+  Stag_eval.Mode_instance.with_connected_checked (fun () ->
+    both
+      {|
+let wrap (x : 'a @ portable) = .< x >.
+let id x = x
+let main =
+  let f_global (p : ptr[int] @ global) = p.* in
+  let f_local (p : ptr[int] @ local) = p.* in
+  let f_portable (h : (unit -> int) @ portable) = h () in
+  let f_nonportable (h : (unit -> int) @ nonportable) = h () in
+  let f_external (p : ptr[int] @ external) = p.* in
+  let f_read_only (p : ptr[int] @ read_only) = p.* in
+  let c1 = .< let g = .~(wrap f_global) in let p = Ptr.make 1 in g p >. in
+  let c2 = .< let g = .~(wrap f_local) in let p = stack_ (Ptr.make 2) in g p >. in
+  let c3 = .< let g = .~(wrap f_portable) in g (fun _ -> 3) >. in
+  let c4 = .< let g = .~(wrap f_nonportable) in let r = Ptr.make 4 in g (fun _ -> r.*) >. in
+  let c5 = .< let g = .~(wrap f_external) in let p @ external = Ptr.make 5 in g p >. in
+  let c6 = .< let g = .~(wrap f_read_only) in let p @ read_only = Ptr.make 6 in g p >. in
+  let c7 = .< let k = id (fun (x : int) -> x) in let h (u : unit) = k 7 in h () >. in
+  print_endline
+    (String.concat
+       " "
+       [ Int.to_string (Stag.Code.run c1)
+       ; Int.to_string (Stag.Code.run c2)
+       ; Int.to_string (Stag.Code.run c3)
+       ; Int.to_string (Stag.Code.run c4)
+       ; Int.to_string (Stag.Code.run c5)
+       ; Int.to_string (Stag.Code.run c6)
+       ; Int.to_string (Stag.Code.run c7)
+       ])
+|});
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val id : 'a -> 'a
+      val main : unit
+    end
+    --- output ---
+    1 2 3 4 5 6 7
+
+    == runtime_eval
+    module A : sig
+      val wrap : 'a @ portable -> <'a>{..'b}
+      val id : 'a -> 'a
+      val main : unit
+    end
+    --- output ---
+    1 2 3 4 5 6 7
+    |}]
+;;
+
 let%expect_test "R4.1: open-tail closure/exclave locks do not add assignment \
                  constraints for unread-only entries"
   =
@@ -1611,6 +1667,137 @@ let main = print_int (Int.add a b); print_endline ""
     |}]
 ;;
 
+let%expect_test "a run's check leaves the code value, and earlier runs, alone" =
+  (* Each run checks a copy owning every binder it hands the checker, the
+     captured ones included: checking the second run at another mode can't reach
+     the first run's closure or the code value. *)
+  both
+    {|
+let make (f @ portable) = .< fun (x : int) -> f x >.
+let code = make (fun x -> Int.add x 1)
+let first = Stag.Code.run code
+let second (u : unit) =
+  let h @ local = Stag.Code.run code in
+  let r = h 20 in
+  r
+let main =
+  print_int (first 1);
+  print_endline "";
+  print_int (second ());
+  print_endline "";
+  print_int (first 300);
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val make : (int -> 'a) @ portable -> <int -> 'a>{..'b}
+      val code : <int -> int>{}
+      val first : int -> int
+      val second : unit -> int
+      val main : unit
+    end
+    --- output ---
+    2
+    21
+    301
+
+    == runtime_eval
+    module A : sig
+      val make : (int -> 'a) @ portable -> <int -> 'a>{..'b}
+      val code : <int -> int>{}
+      val first : int -> int
+      val second : unit -> int
+      val main : unit
+    end
+    --- output ---
+    2
+    21
+    301
+    |}]
+;;
+
+let%expect_test "code values built from one template, spliced together" =
+  (* Their binders and captures share the template's numbers until embedding
+     renames them (see [Static_lift.Template]). *)
+  both
+    {|
+let show_expr (e : Stag.Expr.t) : string =
+  match e with
+  | Stag.Expr.Lit (Stag.Lit.Int n) -> Int.to_string n
+  | Stag.Expr.Var (Stag.Path.Name s, _) -> s
+  | Stag.Expr.Var (Stag.Path.Ref r, _) -> Stag.Value_ref.name r
+  | Stag.Expr.App p ->
+    (match p.* with
+     | f, x -> String.concat "" ["("; show_expr f; " "; show_expr x; ")"])
+  | Stag.Expr.Let p ->
+    (match p.* with
+     | x, _, _, e, in_ ->
+       String.concat "" ["(let "; x; " = "; show_expr e; " in "; show_expr in_; ")"])
+  | Stag.Expr.Fun p ->
+    (match p.* with
+     | Cons b, body ->
+       (match b.* with
+        | (y, _), _ -> String.concat "" ["(fun "; y; " -> "; show_expr body; ")"])
+     | Nil, body -> show_expr body)
+  | _ -> "_"
+let mk (n @ portable) = .< let x = n in fun (y : int) -> Int.add (Int.mul x 10) y >.
+let a = mk 1
+let b = mk 3
+let side_by_side = .< Int.add ((.~a) 2) ((.~b) 4) >.
+let nested = .< let f = .~a in let g = .~b in Int.add (f 2) (g 4) >.
+let plain (u : unit) = .< let x = 5 in fun (y : int) -> Int.add x y >.
+let plain_nested = .< let f = .~(plain ()) in let g = .~(plain ()) in Int.add (f 1) (g 2) >.
+let main =
+  print_endline (show_expr (Stag.Code.erase plain_nested));
+  print_int (Stag.Code.run side_by_side);
+  print_endline "";
+  print_int (Stag.Code.run nested);
+  print_endline "";
+  print_int (Stag.Code.run plain_nested);
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      val mk : int @ portable -> <int -> int>{..'a}
+      val a : <int -> int>{-f; ..'_a} where ..'_a <= {} except [f], ..'_a <= {} except [f]
+      val b : <int -> int>{-f; -g; ..'_a} where ..'_a <= {} except [f; g], ..'_a <= {} except [f; g]
+      val side_by_side : <int>{}
+      val nested : <int>{}
+      val plain : unit -> <int -> int>{..'a}
+      val plain_nested : <int>{}
+      val main : unit
+    end
+    --- output ---
+    (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+    46
+    46
+    13
+
+    == runtime_eval
+    module A : sig
+      val show_expr : Stag.Expr.t -> string
+      val mk : int @ portable -> <int -> int>{..'a}
+      val a : <int -> int>{-f; ..'_a} where ..'_a <= {} except [f], ..'_a <= {} except [f]
+      val b : <int -> int>{-f; -g; ..'_a} where ..'_a <= {} except [f; g], ..'_a <= {} except [f; g]
+      val side_by_side : <int>{}
+      val nested : <int>{}
+      val plain : unit -> <int -> int>{..'a}
+      val plain_nested : <int>{}
+      val main : unit
+    end
+    --- output ---
+    (let f = (let x = 5 in (fun y -> ((add x) y))) in (let g = (let x = 5 in (fun y -> ((add x) y))) in ((add (f 1)) (g 2))))
+    46
+    46
+    13
+    |}]
+;;
+
 let%expect_test "running code embedding a local that is polymorphic only in \
                  its modes, which reaches a value at an unknown type"
   =
@@ -1870,6 +2057,8 @@ let main = loop %d
       raise_s [%message "did not check" (errors : Driver.Error.t list)]
     | Ok driver ->
       ok_exn (Driver.eval driver);
+      (* Weak tables drop what OCaml has found dead. *)
+      Gc.full_major ();
       collect (Driver.interpreter driver);
       Gc.compact ();
       let words = (Gc.stat ()).live_words in
@@ -1920,6 +2109,10 @@ let main = loop %d
       , "let g = let k = Ptr.make 0 in fun (h : int -> int) -> h k.*"
       , ".< g (fun y -> Int.add y 1) >."
       , "Stag.Code.run code" )
+    ; ( "a captured local"
+      , "let make (f @ portable) = .< fun (x : int) -> f x >."
+      , "make (fun x -> Int.add x 1)"
+      , "(Stag.Code.run code) 1" )
     ]
   in
   print_s
@@ -1937,7 +2130,8 @@ let main = loop %d
      ("a toplevel cell of a function"
       ((treewalk nothing) (runtime_eval nothing)))
      ("a toplevel function given a function"
-      ((treewalk nothing) (runtime_eval nothing))))
+      ((treewalk nothing) (runtime_eval nothing)))
+     ("a captured local" ((treewalk nothing) (runtime_eval nothing))))
     |}]
 ;;
 
@@ -2075,5 +2269,69 @@ let main =
     end
     --- output ---
     9 3 6 3
+    |}]
+;;
+
+let%expect_test "code built by run code keeps its binders, however deep" =
+  (* Each level's code refers to polymorphic locals of the runs that built it,
+     which refer to others (in Runtime_eval, [twice] referring to the capture
+     [pair] was once looked up in the global persistent table, gone once the run
+     that added it was freed); and a closure a run returns keeps code that uses
+     them. All run after the runs that made them ended and many others were
+     freed. *)
+  both
+    {|
+let churn (n : int) =
+  let loop n =
+    match n with
+    | 0 -> 0
+    | _ ->
+      let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) (id 2) >. in
+      loop (Int.sub n 1)
+  in
+  loop n
+let c3 =
+  .< let id x = x in
+     let pair y = (id y, id y) in
+     .< let twice z = pair z in
+        .< match twice (id "abc") with | (a, _) -> Int.add (String.length a) (match pair 4 with | (n, _) -> n) >. >. >.
+let mk = Stag.Code.run .< let id x = x in let k = 10 in fun (u : unit) -> .< Int.add (id k) (String.length (id "z")) >. >.
+let level2 = Stag.Code.run c3
+let level1 = Stag.Code.run level2
+let main =
+  let _ = churn 300 in
+  print_int (Stag.Code.run level1);
+  print_string " ";
+  print_int (Stag.Code.run (Stag.Code.run (Stag.Code.run c3)));
+  print_string " ";
+  let _ = churn 300 in
+  print_int (Stag.Code.run (mk ()));
+  print_string " ";
+  print_int (Stag.Code.run .< Int.add .~(mk ()) .~(Stag.Code.run level2) >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val churn : int -> int
+      val c3 : <<<int>{..'a}>{..'b}>{..'c}
+      val mk : unit -> <int>{}
+      val level2 : <<int>{}>{}
+      val level1 : <int>{}
+      val main : unit
+    end
+    --- output ---
+    7 7 11 18
+    == runtime_eval
+    module A : sig
+      val churn : int -> int
+      val c3 : <<<int>{..'a}>{..'b}>{..'c}
+      val mk : unit -> <int>{}
+      val level2 : <<int>{}>{}
+      val level1 : <int>{}
+      val main : unit
+    end
+    --- output ---
+    7 7 11 18
     |}]
 ;;

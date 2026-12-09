@@ -15,8 +15,7 @@ end
 (** Of the binders of [scope]. *)
 val create : scope:Scope.t -> _ t
 
-(** Where the binders [t] binds have their info: inherited by the envs made from
-    [t]. *)
+(** What is known of the binders [t] binds: inherited by the envs made from [t]. *)
 val scope : _ t -> Scope.t
 
 (** An env whose own bindings are seen only by it, falling back to [t]'s. [t]

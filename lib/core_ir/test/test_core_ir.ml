@@ -1878,3 +1878,81 @@ let use_ext (n : int) =
   [%expect
     {| ((extern_count 1) (ext_apply_fns 1) (run_apply_fns 2) (pop_apply_fns 2)) |}]
 ;;
+
+(* The functions of [source] once lowered, by name: all its specializations. *)
+let with_fns source ~f =
+  with_driver source ~f:(fun rt _ ~toplevels ->
+    let lower = Runtime_eval.lower rt in
+    ignore
+      (Core_ir.Lower.of_lower
+         lower
+         ~state:(Runtime_eval.runtime_state rt)
+         ~toplevels
+         ~extra_exprs:[]
+         ()
+       |> Or_error.ok_exn
+       : Core_ir.Program.t);
+    f (fun name ->
+      List.filter (Runtime_eval.Lower.fns lower) ~f:(fun fn ->
+        String.equal fn.name name)))
+;;
+
+let%expect_test "region summaries have every callee summarised before or with \
+                 its callers"
+  =
+  with_fns
+    {|
+let leaf (x : int) = exclave_ [| x |]
+let caller (x : int) = let a @ local = leaf x in Int.add (Array.length a) 0
+let main = print_int (caller 1)
+|}
+    ~f:(fun fns ->
+      let leaves = fns "leaf" in
+      let callers = fns "caller" in
+      let module Region_summary = Core_ir.Region_summary in
+      let show name summary =
+        print_s
+          [%message
+            name
+              ~_:
+                (List.map callers ~f:(fun caller ->
+                   ( Region_summary.needs_region summary caller.id
+                   , Region_summary.uses_caller_region summary caller.id ))
+                 : (bool * bool) list)]
+      in
+      show "together" (Region_summary.compute (leaves @ callers));
+      let summary = Region_summary.compute leaves in
+      Region_summary.extend summary callers;
+      show "callees first" summary;
+      let show_raise name f =
+        print_s
+          [%message
+            name
+              ~_:
+                (Or_error.try_with f
+                 |> Result.error
+                 |> Option.map ~f:Error.sexp_of_t
+                 : Sexp.t option)]
+      in
+      show_raise "callees missing" (fun () ->
+        ignore (Region_summary.compute callers : Region_summary.t));
+      show_raise "callers added without their callees" (fun () ->
+        Region_summary.extend (Region_summary.compute []) callers);
+      show_raise "a function not summarised" (fun () ->
+        ignore
+          (Region_summary.needs_region
+             (Region_summary.compute [])
+             (List.hd_exn leaves).id
+           : bool)));
+  [%expect
+    {|
+    (together ((true false) (true false)))
+    ("callees first" ((true false) (true false)))
+    ("callees missing"
+     (("Region_summary.extend: a callee neither summarised nor added" (callee 2))))
+    ("callers added without their callees"
+     (("Region_summary.extend: a callee neither summarised nor added" (callee 2))))
+    ("a function not summarised"
+     (("Region_summary: a function not summarised" needs_region (id 0))))
+    |}]
+;;

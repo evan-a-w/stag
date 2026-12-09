@@ -6,25 +6,30 @@ open! Import
     those modes (its layout reads only locality), so the engines fix and key
     them only in the instances of these. *)
 
-type t
+(** What one engine instance has found of definitions, by their binders, which
+    it holds weakly: each engine looks definitions up its own way, so keeps its
+    own. *)
+module Memo : sig
+  type t
 
-val create : unit -> t
+  val create : unit -> t
+
+  (** Drops the entries of binders no longer alive, which it otherwise does when
+      it has doubled since it last did. *)
+  val clean : t -> unit
+end
 
 (** Whether the definition [ident], of [body], observes modes, as memoised in
-    [memo ident] for each definition [ident] (by its binder). The definitions it
-    refers to are searched in turn, as [toplevel] and [local] find them: a
-    toplevel's body, else a polymorphic local's (a generalized [let] in scope,
-    or one captured into code), in the [context] it is reached in. *)
+    [memo], which only these [toplevel] and [local] are used with. The
+    definitions it refers to are searched in turn, as [toplevel] and [local]
+    find them: a toplevel's body, else a polymorphic local's (a generalized
+    [let] in scope, or one captured into code), in the [context] it is reached
+    in. *)
 val observes
-  :  memo:(Typed.Ident.t -> t)
-  -> Typed.Ident.t
+  :  Typed.Ident.t
+  -> memo:Memo.t
   -> body:Typed.Expr.t
   -> context:'context
   -> toplevel:(Typed.Toplevel_ident.t -> Typed.Expr.t option)
   -> local:(Typed.Ident.t -> 'context -> (Typed.Expr.t * 'context) option)
   -> bool
-
-(** Drops what is memoised of the definition [ident]: once it is gone. *)
-val forget : t -> Typed.Ident.t -> unit
-
-val length : t -> int

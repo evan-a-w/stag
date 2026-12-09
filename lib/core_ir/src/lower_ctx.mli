@@ -53,6 +53,18 @@ module Sealed_ty_key : sig
   include Comparator.S with type t := t
 end
 
+(** A capture type, its modes fixed, that has no variables but generic ones:
+    captures with equal keys are interchangeable. *)
+module Closed_ty_key : sig
+  type t =
+    { ty : Type_key.Moded.t
+    ; binding : Mode.Const.t
+    }
+  [@@deriving compare, sexp_of]
+
+  include Comparator.S with type t := t
+end
+
 module Extern_key : sig
   type t =
     { symbol : string
@@ -77,6 +89,24 @@ module Intrinsic_apply_key : sig
   include Hashable.S_plain with type t := t
 end
 
+(** An immutable scanned static, by content. *)
+module Scanned_constant : sig
+  type t =
+    { scalar_words : Static_data.Word.t array
+    ; ptr_words : Static_data.Ptr_word.t array
+    }
+
+  include Comparable.S_plain with type t := t
+end
+
+(** What [Lower.Jit.add] lowers the items of its run object with. *)
+module Jit_run : sig
+  type t =
+    { owner_cell : Global_id.t
+    ; static_bufs : Static_bufs.Lowering.t
+    }
+end
+
 module Prog_ctx : sig
   type t =
     { eval_lower : Eval_lower.t
@@ -86,6 +116,7 @@ module Prog_ctx : sig
     ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
+    ; mutable constant_memo : Static_id.t Scanned_constant.Map.t
     ; mutable globals : Global.t Global_id.Map.t
     ; mutable next_global_id : int
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
@@ -108,9 +139,11 @@ module Prog_ctx : sig
     ; run_sites : Type.ty Queue.t
     (** The type each [Stag.Code.run] lowered runs at, by the index it passes
         [Runtime_fn.Jit_run]. *)
+    ; mutable run_site_memo : int Map.M(Type_key.Moded).t
     ; capture_tys : (Type.ty * Stag_eval.Captures.Modes.t) Queue.t
     (** The type of each value code captures, by the index it passes
         [Runtime_fn.Quote_build_captured]. *)
+    ; mutable capture_ty_memo : int Map.M(Closed_ty_key).t
     ; vp_paths : Module_path.t Queue.t
     (** Deduplicated module viewpoint paths, indexed by [vp_id >= 0]. *)
     ; vp_path_memo : int Module_path.Table.t
@@ -122,8 +155,9 @@ module Prog_ctx : sig
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; mutable jit_owner_cell : Global_id.t option
-    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
+    ; program_static_bufs : (int * Static_id.t) Int.Table.t
+    (** By [Compiled.Static_buf_site.Program], with its size. *)
+    ; mutable jit_run : Jit_run.t option (** While [Lower.Jit.add] lowers. *)
     }
 
   val create
@@ -136,10 +170,28 @@ module Prog_ctx : sig
   val reserve_static_id : t -> Static_id.t
   val define_static : t -> Static_id.t -> Static_data.Kind.t -> unit
   val add_static : t -> Static_data.Kind.t -> Static_id.t
+
+  (** The buffer of the call of [Unsafe.Raw_ptr.static_buf] at [site], of
+      [bytes] bytes: one per site, made the first time it is asked for, or, for
+      a run's, by [Lower.Jit.add]'s [Static_bufs]. *)
+  val static_buf
+    :  t
+    -> site:Compiled.Static_buf_site.t
+    -> bytes:int
+    -> Static_id.t
+
   val intern_bytes : t -> string -> Static_id.t
   val intern_cstr : t -> string -> Static_id.t
 
   val add_static_scanned
+    :  t
+    -> scalar_words:Static_data.Word.t array
+    -> ptr_words:Static_data.Ptr_word.t array
+    -> Static_id.t
+
+  (** As [add_static_scanned], of a block nothing writes to or compares by
+      address: one per content, as [intern_bytes]. *)
+  val intern_constant
     :  t
     -> scalar_words:Static_data.Word.t array
     -> ptr_words:Static_data.Ptr_word.t array
@@ -167,6 +219,14 @@ module Prog_ctx : sig
   val intern_exn : t -> Canonical_name.t -> int
   val intern_vp_path : t -> Module_path.t -> int
   val intern_sealed_ty : t -> Type.ty option -> int
+
+  (** The index of a capture at [ty] and [modes] in [capture_tys]: shared with
+      every interchangeable one ([Closed_ty_key]). *)
+  val intern_capture_ty : t -> Type.ty -> Stag_eval.Captures.Modes.t -> int
+
+  (** The index of a run site at [ty] in [run_sites]: shared with every one at
+      an interchangeable type ([Type_key.Moded.is_closed]). *)
+  val intern_run_site : t -> Type.ty -> int
 
   (** Reserves (or reuses within the current module) the static seal decision
       table for [caller_vp], returning [(table_static_id, caller_vp_id)] where

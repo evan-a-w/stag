@@ -20,7 +20,9 @@ let find_top (driver : Driver.t) name =
   List.find_map_exn checked.program.sccs ~f:(fun scc ->
     List.find_map scc.members ~f:(fun top ->
       Option.some_if
-        (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
+        (Canonical_name.equal
+           (Typed.Toplevel_ident.name top.ident)
+           (Canonical_name.toplevel name))
         top.ident))
 ;;
 
@@ -809,11 +811,12 @@ let%expect_test "printing" =
     Runtime_eval.find rt ~ident:(Typed.Toplevel_ident.to_ident mult_ident)
     |> Or_error.ok_exn
   in
-  let x_ident = Typed.Ident.fresh (Stamp_counter.create ()) "x" in
-  Runtime_eval.add_ident_info
-    rt
-    ~ident:x_ident
-    ~info:{ ty = Type.int; level = 0; mode = None };
+  let x_ident =
+    Typed.Ident.fresh
+      (Stamp_counter.create ())
+      "x"
+      ~info:{ ty = Type.int; level = 0; mode = None }
+  in
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = Loc.none; made = Typed.Expr.Made.none }
   in
@@ -1603,5 +1606,49 @@ let try_assign =
       ("Uncaught exception Failure \"boom\""
        "Initialization of bad raised Failure \"boom\""
        "Initialization of bad raised Failure \"boom\"")))
+    |}]
+;;
+
+let%expect_test "each engine memoises what it finds of a definition apart" =
+  let driver =
+    check_with
+      ~interpreter:Stag_runtime_eval.interpreter
+      {|
+let g (u : unit) = .< 1 >.
+let f (u : unit) = g ()
+|}
+  in
+  let checked = Driver.checked driver in
+  let body ident =
+    List.find_map checked.program.sccs ~f:(fun scc ->
+      List.find_map scc.members ~f:(fun (top : Typed.Toplevel.t) ->
+        Option.some_if (Typed.Toplevel_ident.equal top.ident ident) top.body))
+  in
+  let f = find_top driver "f" in
+  let observes ~memo ~toplevel =
+    Stag_eval.Observes_modes.observes
+      (Typed.Toplevel_ident.to_ident f)
+      ~memo
+      ~body:(Option.value_exn (body f))
+      ~context:()
+      ~toplevel
+      ~local:(fun _ () -> None)
+  in
+  (* One engine finds [g]'s body, which builds code; the other finds no
+     definition of [g]. *)
+  let finds = Stag_eval.Observes_modes.Memo.create () in
+  let blind = Stag_eval.Observes_modes.Memo.create () in
+  let ask () =
+    [%message
+      ""
+        ~finds:(observes ~memo:finds ~toplevel:body : bool)
+        ~blind:(observes ~memo:blind ~toplevel:(fun _ -> None) : bool)]
+  in
+  print_s (ask ());
+  print_s (ask ());
+  [%expect
+    {|
+    ((finds true) (blind false))
+    ((finds true) (blind false))
     |}]
 ;;

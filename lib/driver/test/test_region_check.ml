@@ -184,7 +184,7 @@ let forcing ?in_ kind placement (allocation : Typed.Allocation.t) =
   if Typed.Allocation.Kind.equal allocation.kind kind
      && Option.for_all in_ ~f:(fun in_ ->
        Canonical_name.equal
-         allocation.owner.toplevel.name
+         (Typed.Toplevel_ident.name allocation.owner.toplevel)
          (Canonical_name.toplevel in_))
   then { allocation with placement; follows = None }
   else allocation

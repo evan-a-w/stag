@@ -36,7 +36,6 @@ let make_prelude_rt () =
     let set_check_code t = Treewalk.set_check_code t.inner
     let set_viewpoint_seal t = Treewalk.set_viewpoint_seal t.inner
     let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
-    let add_ident_info t = Treewalk.add_ident_info t.inner
 
     let add_type_decl t ~name ~decl =
       Runtime_types.add_decl t.rt ~name ~decl;
@@ -46,7 +45,7 @@ let make_prelude_rt () =
     let add_scc t = Treewalk.add_scc t.inner
     let splice t = Treewalk.splice t.inner
     let run t = Treewalk.run t.inner
-    let global_info t = Treewalk.global_info t.inner
+    let is_global t = Treewalk.is_global t.inner
     let run_expect_test t = Treewalk.run_expect_test t.inner
     let eval_expr ?bindings t = Treewalk.eval_expr ?bindings t.inner
     let eval_toplevel t = Treewalk.eval_toplevel t.inner
@@ -891,42 +890,25 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
                  dedup, level, Type.error"
   =
   let stamps = Stamp_counter.create () in
+  let owner = Typed.Ident.Owner.create () in
   let lower = Lower.create () in
-  let x_id = Typed.Ident.fresh stamps "x" in
-  let y_id = Typed.Ident.fresh stamps "y" in
-  let f_orig = Typed.Ident.fresh stamps "f" in
-  let f1 = Typed.Ident.fresh stamps "f" in
-  let f2 = Typed.Ident.fresh stamps "f" in
-  let pv_id = Typed.Ident.fresh stamps "pv" in
+  let x_id = Typed.Ident.fresh ~owner stamps "x" in
+  let y_id = Typed.Ident.fresh ~owner stamps "y" in
+  let f_orig = Typed.Ident.fresh ~owner stamps "f" in
+  let f1 = Typed.Ident.fresh ~owner stamps "f" in
+  let f2 = Typed.Ident.fresh ~owner stamps "f" in
+  let pv_id = Typed.Ident.fresh ~owner stamps "pv" in
   let alpha = Type.TVar (Type.Var.create 10001 Generic) in
   let scheme_f =
     Type.TArrow (alpha, Type.TTuple [ Type.int; alpha ], Arrow_modes.default)
   in
   let scheme_pv = Type.TTuple [ alpha; alpha ] in
-  Lower.add_ident_info
-    lower
-    ~ident:x_id
-    ~info:{ ty = Type.int; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:y_id
-    ~info:{ ty = alpha; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:f_orig
-    ~info:{ ty = scheme_f; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:f1
-    ~info:{ ty = scheme_f; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:f2
-    ~info:{ ty = scheme_f; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:pv_id
-    ~info:{ ty = scheme_pv; level = 0; mode = None };
+  Typed.Ident.set_info x_id ~owner { ty = Type.int; level = 0; mode = None };
+  Typed.Ident.set_info y_id ~owner { ty = alpha; level = 0; mode = None };
+  Typed.Ident.set_info f_orig ~owner { ty = scheme_f; level = 0; mode = None };
+  Typed.Ident.set_info f1 ~owner { ty = scheme_f; level = 0; mode = None };
+  Typed.Ident.set_info f2 ~owner { ty = scheme_f; level = 0; mode = None };
+  Typed.Ident.set_info pv_id ~owner { ty = scheme_pv; level = 0; mode = None };
   let make_int_snap n =
     let scalars = Bytes.create 8 in
     Stdlib.Bytes.set_int64_le scalars 0 (Int64.of_int n);
@@ -1104,31 +1086,29 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
   let gc_config = { Rt.Gc_config.space_overhead = 1; min_words = 1 } in
   with_state ~gc_config (fun state ->
     let stamps = Stamp_counter.create () in
+    let owner = Typed.Ident.Owner.create () in
     let budget = Budget.create Limits.unlimited in
-    let ident_info = Typed.Ident.Table.create () in
-    let find_ident_info id = Ok (Hashtbl.find_exn ident_info id) in
-    let add_ident_info ~ident ~(info : Typed.Ident_info.t) =
-      Hashtbl.set ident_info ~key:ident ~data:info
-    in
     let mk_expr desc ty : Typed.Expr.t =
       { desc; ty; loc = test_loc; made = Typed.Expr.Made.none }
     in
-    let x_cell_id = Typed.Ident.fresh stamps "x_cell" in
-    let fn_id_ident = Typed.Ident.fresh stamps "my_fn" in
-    let inner_param = Typed.Ident.fresh stamps "p" in
-    add_ident_info
-      ~ident:x_cell_id
-      ~info:{ ty = Type.string; level = 0; mode = None };
-    add_ident_info
-      ~ident:fn_id_ident
-      ~info:
-        { ty = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
-        ; level = 0
-        ; mode = None
-        };
-    add_ident_info
-      ~ident:inner_param
-      ~info:{ ty = Type.int; level = 1; mode = None };
+    let x_cell_id = Typed.Ident.fresh ~owner stamps "x_cell" in
+    let fn_id_ident = Typed.Ident.fresh ~owner stamps "my_fn" in
+    let inner_param = Typed.Ident.fresh ~owner stamps "p" in
+    Typed.Ident.set_info
+      x_cell_id
+      ~owner
+      { ty = Type.string; level = 0; mode = None };
+    Typed.Ident.set_info
+      ~owner
+      fn_id_ident
+      { ty = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
+      ; level = 0
+      ; mode = None
+      };
+    Typed.Ident.set_info
+      inner_param
+      ~owner
+      { ty = Type.int; level = 1; mode = None };
     (* Inner code handle for depth-1 splice: <| let p = $a in p |> *)
     let inner_code_expr =
       mk_expr
@@ -1203,8 +1183,6 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
              ~runtime_types:rt
              ~stamps
              ~budget
-             ~find_ident_info
-             ~held_infos:Typed.Ident.Map.empty
              ~find_persistent:(fun _ -> None)
              ~frame_s:(Addr.null ())
              ~frame_p:fp
@@ -1225,7 +1203,6 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; persistent = Typed.Ident.Map.empty
                    ; level = 1
                    ; viewpoint = Module_path.program []
-                   ; infos = Typed.Ident.Map.empty
                    }
                in
                Memory.store_addr dst_p h;
@@ -1304,11 +1281,6 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
 
     let set_fresh_type_id t = Treewalk.set_fresh_type_id t.inner
 
-    let add_ident_info t ~ident ~info =
-      Lower.add_ident_info t.lower ~ident ~info;
-      Treewalk.add_ident_info t.inner ~ident ~info
-    ;;
-
     let add_type_decl t ~name ~decl =
       Lower.add_type_decl t.lower ~name ~decl;
       Treewalk.add_type_decl t.inner ~name ~decl
@@ -1321,7 +1293,7 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
 
     let splice t = Treewalk.splice t.inner
     let run t = Treewalk.run t.inner
-    let global_info t = Treewalk.global_info t.inner
+    let is_global t = Treewalk.is_global t.inner
     let run_expect_test t = Treewalk.run_expect_test t.inner
     let eval_expr ?bindings t = Treewalk.eval_expr ?bindings t.inner
     let eval_toplevel t = Treewalk.eval_toplevel t.inner
@@ -1362,7 +1334,9 @@ let caller (u : unit) =
     List.find_map_exn checked.program.sccs ~f:(fun scc ->
       List.find_map scc.members ~f:(fun top ->
         Option.some_if
-          (Canonical_name.equal top.ident.name (Canonical_name.toplevel name))
+          (Canonical_name.equal
+             (Typed.Toplevel_ident.name top.ident)
+             (Canonical_name.toplevel name))
           top.ident))
   in
   let _ =
@@ -1396,31 +1370,26 @@ let caller (u : unit) =
   (* Also test Poly_fn called from inside a generic local function with
      call-site type var *)
   let stamps = Stamp_counter.create () in
+  let owner = Typed.Ident.Owner.create () in
   let lower = Lower.create () in
   let alpha = Type.TVar (Type.Var.create 20001 Generic) in
   let beta = Type.TVar (Type.Var.create 20002 Generic) in
-  let p_param = Typed.Ident.fresh stamps "p" in
-  let poly_id = Typed.Ident.fresh stamps "poly_id" in
-  let wrapper_id = Typed.Ident.fresh stamps "wrap" in
-  let wrap_param = Typed.Ident.fresh stamps "w" in
+  let p_param = Typed.Ident.fresh ~owner stamps "p" in
+  let poly_id = Typed.Ident.fresh ~owner stamps "poly_id" in
+  let wrapper_id = Typed.Ident.fresh ~owner stamps "wrap" in
+  let wrap_param = Typed.Ident.fresh ~owner stamps "w" in
   let scheme_poly = Type.TArrow (alpha, alpha, Arrow_modes.default) in
   let scheme_wrap = Type.TArrow (beta, beta, Arrow_modes.default) in
-  Lower.add_ident_info
-    lower
-    ~ident:p_param
-    ~info:{ ty = alpha; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:poly_id
-    ~info:{ ty = scheme_poly; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:wrapper_id
-    ~info:{ ty = scheme_wrap; level = 0; mode = None };
-  Lower.add_ident_info
-    lower
-    ~ident:wrap_param
-    ~info:{ ty = beta; level = 0; mode = None };
+  Typed.Ident.set_info p_param ~owner { ty = alpha; level = 0; mode = None };
+  Typed.Ident.set_info
+    poly_id
+    ~owner
+    { ty = scheme_poly; level = 0; mode = None };
+  Typed.Ident.set_info
+    wrapper_id
+    ~owner
+    { ty = scheme_wrap; level = 0; mode = None };
+  Typed.Ident.set_info wrap_param ~owner { ty = beta; level = 0; mode = None };
   let mk desc ty : Typed.Expr.t =
     { desc; ty; loc = test_loc; made = Typed.Expr.Made.none }
   in

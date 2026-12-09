@@ -3,6 +3,7 @@ module Int64_u = Stdlib_upstream_compatible.Int64_u
 module Loc = Stag_common.Loc
 module Located = Stag_common.Located
 module Type = Stag_types.Type
+module Type_key = Stag_types.Type_key
 module Builtin_type = Stag_types.Builtin_type
 module Prelude_type = Stag_types.Prelude_type
 module Signature = Stag_types.Signature

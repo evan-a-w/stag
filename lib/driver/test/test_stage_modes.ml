@@ -282,7 +282,8 @@ let%expect_test "splices leave the locks of their quote" =
          ~ident:
            (Typed.Toplevel_ident.create
               ~name:(Canonical_name.toplevel "y")
-              ~stamp:0)
+              ~stamp:0
+              ())
          ~scheme:Type.error
          ~mode:(Binding.of_mode (mode ()))
          ~held:None)

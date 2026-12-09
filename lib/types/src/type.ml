@@ -1339,18 +1339,7 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
       ~renamed:(fun name -> Option.is_some (rename name))
       ~renames
   in
-  let fix_side (side : Arrow_modes.Side.t) : Arrow_modes.Side.t =
-    match side with
-    | Fixed _ -> side
-    | Var var ->
-      (match fix var with
-       | Some const -> Fixed const
-       | None -> side)
-    | Var_at { var; locality; why = _ } ->
-      (match fix var with
-       | Some const -> Fixed { const with locality }
-       | None -> side)
-  in
+  let fix_side side = Arrow_modes.Side.fix side ~fix in
   let fix_modes (modes : Arrow_modes.t) =
     let arg = fix_side modes.arg in
     let res = fix_side modes.res in
@@ -1361,14 +1350,7 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
     then modes
     else { Arrow_modes.arg; res; curry }
   in
-  let fix_mode_arg (mode : Mode_arg.t) : Mode_arg.t =
-    match mode with
-    | Fixed _ -> mode
-    | Var var ->
-      (match fix var with
-       | Some { stage; provenance; _ } -> Fixed { stage; provenance }
-       | None -> mode)
-  in
+  let fix_mode_arg mode = Mode_arg.fix mode ~fix in
   let fix_entry_modes ({ read; write } as modes : Entry_modes.t) =
     let read' = fix_side read in
     let write' = fix_side write in

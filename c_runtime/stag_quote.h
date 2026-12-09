@@ -24,6 +24,10 @@ extern "C" {
  * `layout_static_ptrs[STAG_LAYOUT_STATIC_ANNOT_NONE]` during erase). */
 #define STAG_STATIC_PTR_NONE ((uint32_t)0xFFFFFFFFU)
 
+/* The first stamp of the binders the runtime makes: templates number theirs
+ * below it (the compiler reads it through `Rt.initial_quote_stamp`). */
+#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << 40)
+
 /* Reserved indices into `layout_static_ptrs` passed to `stag_rt_code_erase`. */
 #define STAG_LAYOUT_STATIC_ANNOT_NONE ((uint32_t)0U)
 

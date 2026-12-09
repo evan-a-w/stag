@@ -80,7 +80,7 @@ end
 
 let decode
   ~stamps
-  ~add_ident_info
+  ~owner
   ~refs
   ~annots
   ~type_vals
@@ -95,13 +95,9 @@ let decode
     let read_ident () =
       let stamp = Reader.read_u64 r in
       let name = Reader.read_string r in
-      let level = Reader.read_i32 r in
+      let (_level : int) = Reader.read_i32 r in
       Hashtbl.find_or_add idents { Raw_ident.stamp; name } ~default:(fun () ->
-        let ident = Typed.Ident.fresh stamps name in
-        add_ident_info
-          ~ident
-          ~info:{ Typed.Ident_info.ty = Type.unit; level; mode = None };
-        ident)
+        Typed.Ident.fresh ~owner stamps name)
     in
     let find_ref addr : Decl_ref.t =
       match Map.find refs addr with

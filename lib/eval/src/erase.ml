@@ -201,7 +201,7 @@ let expr_or_error
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Ok (resolved ident.name)
+      Ok (resolved (Typed.Toplevel_ident.name ident))
     | Free name -> Ok (Syntax.Decl_path.Path (Syntax.Path.name name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic intrinsic ->
@@ -320,7 +320,8 @@ let expr_or_error
           in
           let sub = function
             | `Local name -> Syntax.Decl_path.Path (Syntax.Path.name name)
-            | `Toplevel (ident : Typed.Toplevel_ident.t) -> resolved ident.name
+            | `Toplevel (ident : Typed.Toplevel_ident.t) ->
+              resolved (Typed.Toplevel_ident.name ident)
           in
           if not renamed
           then Ok None

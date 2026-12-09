@@ -18,6 +18,11 @@ module Side : sig
         locality is [global]. *)
 
   val var : t -> Mode.Var.t option
+
+  (** [Fixed] at the point [fix] gives its variable, if any: of [Var_at], at its
+      own locality. *)
+  val fix : t -> fix:(Mode.Var.t -> Mode.Const.t option) -> t
+
   val to_var : Mode.Id_source.t -> rank:int -> t -> Mode.Var.t
 
   module On_axis : sig

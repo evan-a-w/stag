@@ -54,7 +54,9 @@ module Owner_key = struct
   include Hashable.Make_plain (T)
 
   let of_owner ({ toplevel; lets } : Allocation.Owner.t) =
-    { toplevel = toplevel.name; lets = List.map lets ~f:(fun let_ -> let_.id) }
+    { toplevel = Typed.Toplevel_ident.name toplevel
+    ; lets = List.map lets ~f:(fun let_ -> let_.id)
+    }
   ;;
 end
 
@@ -181,7 +183,6 @@ type t =
   ; toplevels : Typed.Toplevel.t Canonical_name.Table.t
   ; values : Value.t Value_key.Table.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
-  ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
   ; assumed_global : Int.Hash_set.t
   ; mutable next_id : int
   ; mutable fuel : int
@@ -584,7 +585,7 @@ let toplevel_owner (top : Typed.Toplevel.t) =
    are made). Without [ty], of its least instance, as the entry is. *)
 let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Toplevel_ident.t) =
   let (top : Typed.Toplevel.t) =
-    match Hashtbl.find t.toplevels ident.name with
+    match Hashtbl.find t.toplevels (Typed.Toplevel_ident.name ident) with
     | Some top -> top
     | None -> unsupported "toplevel %s" (Typed.Toplevel_ident.to_string ident)
   in
@@ -1114,7 +1115,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
         }
       | None -> unsupported "a generalized let owning no sites"
     in
-    let scheme () = (Map.find_exn t.ident_info ident).ty in
+    let scheme () = (ok_exn (Typed.Ident.info ident)).ty in
     (match args with
      | _ :: _ ->
        let obj =
@@ -1413,7 +1414,6 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
       ; sides = Owner_key.Table.create ()
       ; toplevels = Canonical_name.Table.create ()
       ; values = Value_key.Table.create ()
-      ; ident_info = program.ident_info
       ; assumed_global = Int.Hash_set.create ()
       ; next_id = 0
       ; fuel = 1_000_000
@@ -1432,7 +1432,10 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
         then Hashtbl.set t.sides ~key ~data:(sides @ [ side ])));
     List.iter program.sccs ~f:(fun scc ->
       List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
-        Hashtbl.set t.toplevels ~key:top.ident.name ~data:top));
+        Hashtbl.set
+          t.toplevels
+          ~key:(Typed.Toplevel_ident.name top.ident)
+          ~data:top));
     (match Hashtbl.find t.toplevels (Canonical_name.toplevel entry) with
      | None -> Outcome.Unsupported ("no toplevel " ^ entry)
      | Some top ->

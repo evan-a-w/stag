@@ -12,7 +12,7 @@ let runtime_only (program : Program_env.t) (members : Toplevel_binding.t list)
     match Module_scope.param_of member.module_ with
     | Some param -> Some (Toplevel_binding.Runtime_only.Param param)
     | None when Toplevel_binding.is_mut member ->
-      Some (Mutable member.ident.name)
+      Some (Mutable (Typed.Toplevel_ident.name member.ident))
     | None ->
       (match member.state with
        | In_progress { body = Some body; _ } ->
@@ -134,7 +134,7 @@ let instance_for_use
         on_use
           (Quoted_use.instance
              added
-             ~toplevel:awaited.ident.name
+             ~toplevel:(Typed.Toplevel_ident.name awaited.ident)
              ~ty
              ~loc:use.loc
              ~via:use.via
@@ -643,7 +643,7 @@ let finish_scc
                 members
                 tys
                 ~f:(fun (member : Toplevel_binding.t) ty ->
-                  member.ident.name, ty)
+                  Typed.Toplevel_ident.name member.ident, ty)
           ; locals =
               List.map reopened ~f:(fun (local : Local_uses.Generalized.t) ->
                 ( (Nonempty_list.hd local.templates).reporter.module_
@@ -663,7 +663,7 @@ let finish_scc
   Component.finish component;
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
-      default_mode_args t ty ~name:member.ident.name));
+      default_mode_args t ty ~name:(Typed.Toplevel_ident.name member.ident)));
   let members =
     List.map2_exn members tys ~f:(fun member ty ->
       match member.state with

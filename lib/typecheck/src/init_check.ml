@@ -191,7 +191,8 @@ let make_toplevel_reaches_run
   (members : Typed.Toplevel.t list)
   =
   let member_by_name =
-    List.map members ~f:(fun (m : Typed.Toplevel.t) -> m.ident.name, m)
+    List.map members ~f:(fun (m : Typed.Toplevel.t) ->
+      Typed.Toplevel_ident.name m.ident, m)
     |> Canonical_name.Table.of_alist_exn
   in
   let classify name =
@@ -235,7 +236,10 @@ let make_toplevel_reaches_run
              , _ )
            when depth = 0 ->
            let reaches, cycle =
-             toplevel_reaches_run ~visiting ~visited ident.name
+             toplevel_reaches_run
+               ~visiting
+               ~visited
+               (Typed.Toplevel_ident.name ident)
            in
            if reaches then found := true else if cycle then hit_cycle := true
          | _ -> ());
@@ -377,9 +381,11 @@ let check_initialization_cycles
                  match binder with
                  | Local _ -> ()
                  | Toplevel used ->
-                   if called && reaches_run used.name then found := true)
+                   if called && reaches_run (Typed.Toplevel_ident.name used)
+                   then found := true)
              |> (ignore : Typed.Ident.Set.t -> unit)
-         | Call ident -> if reaches_run ident.name then found := true);
+         | Call ident ->
+           if reaches_run (Typed.Toplevel_ident.name ident) then found := true);
         if not !found
         then
           List.iter (needs ~can_run:false current) ~f:(fun (next, _) ->
@@ -430,8 +436,9 @@ let check_initialization_cycles
         in
         let names =
           List.remove_consecutive_duplicates
-            (List.map chain ~f:(fun need -> (Init_need.ident need).name)
-             @ [ toplevel.ident.name ])
+            (List.map chain ~f:(fun need ->
+               Typed.Toplevel_ident.name (Init_need.ident need))
+             @ [ Typed.Toplevel_ident.name toplevel.ident ])
             ~equal:Canonical_name.equal
         in
         let names =

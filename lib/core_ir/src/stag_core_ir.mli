@@ -23,5 +23,6 @@ module Calling_conv = Calling_conv
 module Builder = Builder
 module Printer = Printer
 module Verify = Verify
+module Region_summary = Region_summary
 module Lower = Lower
 module Runtime_codegen = Runtime_codegen

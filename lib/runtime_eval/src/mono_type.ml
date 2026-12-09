@@ -14,7 +14,7 @@ module Owner_key = struct
   include Hashable.Make_plain (T)
 
   let of_owner ({ toplevel; lets } : Typed.Allocation.Owner.t) =
-    { toplevel = toplevel.name
+    { toplevel = Typed.Toplevel_ident.name toplevel
     ; lets = List.map lets ~f:(fun (l : Typed.Allocation.Owner.Let.t) -> l.id)
     }
   ;;

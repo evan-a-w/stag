@@ -18,18 +18,6 @@ val add_type_decl
   -> decl:Signature.Type_decl.t
   -> unit
 
-val add_ident_info : t -> ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit
-val ident_info : t -> Typed.Ident.t -> Typed.Ident_info.t option
-val find_ident_info : t -> Typed.Ident.t -> Typed.Ident_info.t Or_error.t
-
-(** [f ~hold], the infos it [hold]s of binders that had none kept until it
-    returns: those of a run copy and of the code it runs, which only the code
-    built with them keeps after ([Compiled.Expr.Quote]'s [held_infos]). *)
-val holding_infos
-  :  t
-  -> f:(hold:(ident:Typed.Ident.t -> info:Typed.Ident_info.t -> unit) -> 'a)
-  -> 'a
-
 val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
 
 val add_persistent
@@ -77,6 +65,9 @@ val globals : t -> Compiled.Global.t list
 
 (** All toplevels registered via [add_scc] that carry [[@@export]]. *)
 val exported_toplevels : t -> Typed.Toplevel_ident.t list
+
+(** Drops what it keeps of definitions no longer alive. *)
+val collect : t -> unit
 
 (** The number of entries of each table that grows as code is lowered, for tests
     that what running code adds is freed after it. *)

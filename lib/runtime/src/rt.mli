@@ -73,6 +73,10 @@ val empty_block : unit -> Memory.Addr.t
 
 val empty_bytes : unit -> Memory.Addr.t [@@zero_alloc]
 
+(** The first stamp of the binders the runtime makes, above every quote
+    template's ([STAG_INITIAL_QUOTE_STAMP]). *)
+val initial_quote_stamp : int
+
 (** {2 GC & Heap} *)
 
 val set_gc_config : t -> Gc_config.t -> unit

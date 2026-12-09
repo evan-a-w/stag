@@ -90,7 +90,7 @@ let instantiate_entry t (scope : Scope.t) (entry : Env.Entry.t) ~loc =
             scope.uses
             (Quoted_use.instance
                use
-               ~toplevel:ident.name
+               ~toplevel:(Typed.Toplevel_ident.name ident)
                ~ty
                ~loc
                ~via:[]

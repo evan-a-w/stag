@@ -51,6 +51,9 @@ type t =
   ; jit : Jit.t
   ; mutable broken : bool
   ; entries : Loaded.t Entry_key.Table.t
+  ; static_bufs : Jit.Static_bufs.t Entry_key.Table.t
+  (** Of each compilation that has static buffers, also once unloaded: they live
+      as long as the program. *)
   ; mutable clock : int
   ; mutable refs : Decl_ref.t Nativeint.Map.t
   ; mutable annots : Syntax.Annot.t Nativeint.Map.t
@@ -100,6 +103,7 @@ let create ~program ~lib =
       ; jit
       ; broken = false
       ; entries = Entry_key.Table.create ()
+      ; static_bufs = Entry_key.Table.create ()
       ; clock = 0
       ; refs = Nativeint.Map.empty
       ; annots = Nativeint.Map.empty
@@ -214,6 +218,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
   | Some loaded -> Ok (use t loaded)
   | None ->
     unload_unheld t;
+    let type_table_entries = Jit.type_table_entries t.jit in
     let%bind capture_tys =
       List.map capture_type_ids ~f:(fun type_id ->
         match Jit.capture_ty t.jit type_id with
@@ -221,9 +226,14 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         | Some ty -> Ok ty)
       |> Or_error.all
     in
+    let owner = Typed.Ident.Owner.create () in
     let embedded =
       List.mapi capture_tys ~f:(fun i (ty, modes) ->
-        ( Runtime_eval.add_embedded t.rt ~name:(sprintf "stag_capture__%d" i) ~ty
+        ( Runtime_eval.add_embedded
+            t.rt
+            ~owner
+            ~name:(sprintf "stag_capture__%d" i)
+            ~ty
         , ty
         , modes ))
     in
@@ -234,8 +244,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       let%bind expr =
         Ast_decode.decode
           ~stamps:(Runtime_eval.stamps t.rt)
-          ~add_ident_info:(fun ~ident ~info ->
-            Runtime_eval.add_ident_info t.rt ~ident ~info)
+          ~owner
           ~refs:t.refs
           ~annots:t.annots
           ~type_vals:t.type_vals
@@ -246,7 +255,10 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
       in
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded expr; captures = Captures.of_bound embedded }
+        { Run_code.expr = Decoded expr
+        ; captures = Captures.of_bound embedded
+        ; owner
+        }
         ~ty
         ~level:0
     in
@@ -259,11 +271,20 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~level:1
         typed
     in
+    let static_bufs =
+      match Hashtbl.find t.static_bufs key with
+      | Some static_bufs -> static_bufs
+      | None -> Jit.Static_bufs.create ()
+    in
     let%bind m =
       match
-        Or_error.try_with_join (fun () -> Jit.add t.jit unit_ ~run_owner)
+        Or_error.try_with_join (fun () ->
+          Jit.add t.jit unit_ ~run_owner ~static_bufs)
       with
-      | Ok m -> Ok m
+      | Ok m ->
+        if not (Jit.Static_bufs.is_empty static_bufs)
+        then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
+        Ok m
       | Error _ as error ->
         t.broken <- true;
         error
@@ -279,6 +300,20 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
          + Map.length m.run_object.program.globals
          + Map.length m.run_object.program.statics)
         (Hashtbl.length t.entries + 1);
+    if debug
+    then (
+      let statics, exn_names =
+        match m.program_object with
+        | None -> 0, 0
+        | Some o -> Set.length o.statics, Array.length o.exn_names
+      in
+      eprintf
+        "stag_jit: the program gained %d statics, %d exception names and %d \
+         type table entries\n\
+         %!"
+        statics
+        exn_names
+        (Jit.type_table_entries t.jit - type_table_entries));
     (match load m with
      | Ok run_object ->
        if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;

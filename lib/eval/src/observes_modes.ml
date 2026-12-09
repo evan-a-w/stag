@@ -1,9 +1,5 @@
 open! Import
 
-type t = bool Typed.Ident.Table.t
-
-let create () = Typed.Ident.Table.create ()
-
 (* Whether [body] builds code or runs it itself, and what it refers to. *)
 let builds_code_and_refs (body : Typed.Expr.t) =
   let builds = ref false in
@@ -23,15 +19,32 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes ~memo ident ~body ~context ~toplevel ~local =
+module Memo = struct
+  module Table = Stdlib.Ephemeron.K1.Make (struct
+      type t = Typed.Ident.t
+
+      let equal = Typed.Ident.equal
+      let hash = Typed.Ident.hash
+    end)
+
+  (* The table drops the entries of dead binders as it grows. *)
+  type t = bool Table.t
+
+  let create () = Table.create 64
+  let find = Table.find_opt
+  let set = Table.replace
+  let clean = Table.clean
+end
+
+let observes ident ~memo ~body ~context ~toplevel ~local =
   let definition (binder : Typed.Binder.t) context =
     match binder with
     | Toplevel ident ->
       toplevel ident |> Option.map ~f:(fun body -> body, context)
     | Local ident -> local ident context
   in
-  let find ident = Hashtbl.find (memo ident) ident in
-  let set ident observes = Hashtbl.set (memo ident) ~key:ident ~data:observes in
+  let find ident = Memo.find memo ident in
+  let set ident = Memo.set memo ident in
   match find ident with
   | Some observes -> observes
   | None ->
@@ -59,6 +72,3 @@ let observes ~memo ident ~body ~context ~toplevel ~local =
     else Hash_set.iter visited ~f:(fun ident -> set ident false);
     observes
 ;;
-
-let forget = Hashtbl.remove
-let length = Hashtbl.length
