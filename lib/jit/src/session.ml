@@ -152,17 +152,24 @@ let load (m : Jit.Module.t) =
 let max_unheld = 16
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
 
+(* The entry stays until the object is gone, so a failure leaves it (and the
+   session, broken) describing what is loaded. *)
 let unload t key (loaded : Loaded.t) =
-  Hashtbl.remove t.entries key;
-  call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol loaded.m));
-  dlclose loaded.run_object;
-  Owner.free loaded.owner;
-  Jit.free
-    t.jit
-    loaded.m
-    (Runtime_eval.Lower.free_run_owner
-       (Runtime_eval.lower t.rt)
-       loaded.run_owner);
+  (try
+     call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol loaded.m));
+     dlclose loaded.run_object;
+     Hashtbl.remove t.entries key;
+     Owner.free loaded.owner;
+     Jit.free
+       t.jit
+       loaded.m
+       (Runtime_eval.Lower.free_run_owner
+          (Runtime_eval.lower t.rt)
+          loaded.run_owner)
+   with
+   | exn ->
+     t.broken <- true;
+     raise exn);
   if debug
   then
     eprintf "stag_jit: unloading the code of run site %d\n%!" key.Entry_key.site
