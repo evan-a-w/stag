@@ -583,11 +583,8 @@ let fixed t ty ~polymorphic =
           | None -> fixed)))
 ;;
 
-let binding t mode =
-  match mode with
-  | Some var ->
-    assuming ~reads:(nodes var) (points t) ~f:(fun () -> least_const var)
-  | None -> Mode.Const.min
+let binding t var =
+  assuming ~reads:(nodes var) (points t) ~f:(fun () -> least_const var)
 ;;
 
 let close t ty ~id =

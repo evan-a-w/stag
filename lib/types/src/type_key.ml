@@ -125,6 +125,8 @@ module Moded_ctx = struct
   type t =
     { mutable modes : Mode_key.t Queue.t
     ; vars : Var_state.t option ref Queue.t
+    ; bounded_by : Type.bounded Queue.t
+    (** The [in_bounds_of] of the generic variables. *)
     }
 end
 
@@ -372,6 +374,8 @@ and generic
   Ctx.t -> ('a, 'b) Type.var -> bound:('b -> Bound_key.t) -> Var_state.t
   =
   fun ctx var ~bound ->
+  Option.iter ctx.moded ~f:(fun moded ->
+    Queue.enqueue_all moded.bounded_by var.in_bounds_of);
   let bounds = List.map var.bounds ~f:bound in
   let kept = List.map var.kept ~f:(kept ctx) in
   Generic { in_record = var.in_record; bounds; kept }
@@ -428,6 +432,7 @@ module Moded = struct
       ; modes : Mode_key.t list
       ; vars : Var_state.t list
       ; mode_vars : int
+      ; bounded_from_outside : bool
       }
     [@@deriving compare, equal, sexp_of]
   end
@@ -435,8 +440,27 @@ module Moded = struct
   include T
   include Comparator.Make (T)
 
+  (* Whether a generic variable of the type is in the bounds of a row or
+     presence variable the key has not reached: one outside the type, whose
+     bounds the key does not have. A [Link] is no variable anymore. *)
+  let bounded_from_outside (ctx : Ctx.t) (moded : Moded_ctx.t) =
+    let outside (var : _ Type.Var.t) table =
+      match var.state with
+      | Unbound _ | Generic -> not (Hashtbl.mem table var.id)
+      | Link _ -> false
+    in
+    Queue.exists moded.bounded_by ~f:(function
+      | Row_var var -> outside var ctx.row_vars
+      | Presence_var var -> outside var ctx.pres_vars)
+  ;;
+
   let of_ty ?fix t =
-    let moded = { Moded_ctx.modes = Queue.create (); vars = Queue.create () } in
+    let moded =
+      { Moded_ctx.modes = Queue.create ()
+      ; vars = Queue.create ()
+      ; bounded_by = Queue.create ()
+      }
+    in
     let ctx = Ctx.create ~moded ?fix () in
     let ty = ty ctx t in
     { ty
@@ -445,11 +469,13 @@ module Moded = struct
         Queue.to_list moded.vars
         |> List.map ~f:(fun slot -> Option.value_exn !slot)
     ; mode_vars = Hashtbl.length ctx.mode_vars
+    ; bounded_from_outside = bounded_from_outside ctx moded
     }
   ;;
 
-  let is_closed { ty = _; modes = _; vars; mode_vars } =
+  let is_closed { ty = _; modes = _; vars; mode_vars; bounded_from_outside } =
     mode_vars = 0
+    && (not bounded_from_outside)
     && List.for_all vars ~f:(function
       | Var_state.Generic _ -> true
       | Unbound -> false)

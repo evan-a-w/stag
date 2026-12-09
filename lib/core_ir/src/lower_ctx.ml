@@ -117,6 +117,13 @@ module Scanned_constant = struct
   include functor Comparable.Make_plain
 end
 
+module Jit_run = struct
+  type t =
+    { owner_cell : Global_id.t
+    ; static_bufs : Static_bufs.Cursor.t
+    }
+end
+
 module Prog_ctx = struct
   type t =
     { eval_lower : Eval_lower.t
@@ -162,8 +169,7 @@ module Prog_ctx = struct
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
-    ; mutable jit_owner_cell : Global_id.t option
-    (** While [Lower.Jit.add] lowers, the owner cell of its run object. *)
+    ; mutable jit_run : Jit_run.t option
     }
 
   let create
@@ -220,7 +226,7 @@ module Prog_ctx = struct
     ; seal_table_memo = Caller_vp_key.Table.create ()
     ; all_caller_vps = Queue.create ()
     ; all_caller_vp_seen = Caller_vp_key.Hash_set.create ()
-    ; jit_owner_cell = None
+    ; jit_run = None
     }
   ;;
 
@@ -428,6 +434,14 @@ module Prog_ctx = struct
     id
   ;;
 
+  let static_buf t ~in_run_object ~bytes =
+    let add () = add_static t (Static_data.Kind.Zero_buf bytes) in
+    match t.jit_run with
+    | Some run when in_run_object ->
+      Static_bufs.Cursor.next run.static_bufs ~bytes ~add
+    | Some _ | None -> add ()
+  ;;
+
   let intern_bytes t s =
     Hashtbl.find_or_add t.bytes_memo s ~default:(fun () ->
       add_static t (Static_data.Kind.Bytes s))
@@ -576,6 +590,7 @@ module Fn_ctx = struct
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
     ; opaque_constants : bool
+    ; in_run_object : bool
     }
 
   let slot_s t (slot : Eval_slot.t) =

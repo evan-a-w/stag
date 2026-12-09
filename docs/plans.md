@@ -1436,10 +1436,18 @@ with it.
      sites would alias). It lives as long as the program, as its name says,
      also when run code makes it: it goes in the program object and is never
      freed, so a raw pointer to it never dangles once the run object is
-     unloaded. Equal code reused through the JIT's cache is the same call
-     site, so shares its buffer. The program object grows by one buffer per
-     distinct piece of run code that asks for static storage, and nothing
-     else.
+     unloaded. Equal code is the same call site, so shares its buffer, both
+     when reused through the JIT's cache and when compiled again once its
+     run object was unloaded: the session keeps, for the program's life,
+     each compilation's buffers (`Core_ir.Static_bufs`, by `Entry_key`, only
+     for code that has any), numbered by call site in the order lowering
+     reaches them in the items of the run object (`Fn_ctx.in_run_object`;
+     the program's items are lowered once anyway, so they keep the buffers
+     they made), and `Lower.Jit.add` gives a compilation again the buffers
+     of the earlier one (a different size or count of call sites, which
+     deterministic lowering rules out, is an error). The program object
+     grows by one buffer per call site of distinct run code that asks for
+     static storage, however often it is compiled, and nothing else.
 
      What can still grow: dummy statics for annotations and types when the
      program has no run-time types (keyed by address in `annots` and
@@ -1452,8 +1460,10 @@ with it.
      code capturing an int, a string and a tuple add 5 statics and 1 type
      entry (all in the first two); 30 running code inside run code add 4
      statics and 1 type entry and compile the nested code once per type;
-     30 with a static buffer each add that buffer and nothing else, and a
-     buffer stays usable after its run object is unloaded.
+     30 with a static buffer each add that buffer and nothing else, a
+     buffer stays usable after its run object is unloaded, and code
+     compiled three times, unloaded in between, keeps its buffers' contents
+     and adds them once.
    - *Region summaries are exact* (done). `Region_summary` (its own module
      now) raises for a callee that is neither summarised nor in the batch
      being added, and for looking up a function it hasn't summarised,

@@ -271,7 +271,8 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
   let modes = Type_subst.modes type_subst in
   let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
   let modes_of ~polymorphic =
-    { Captures.Modes.binding = Mode_instance.binding modes info.mode
+    { Captures.Modes.binding =
+        Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
     ; fixed = Mode_instance.fixed modes ty ~polymorphic
     }
   in

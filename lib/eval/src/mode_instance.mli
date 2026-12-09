@@ -97,9 +97,8 @@ val atoms : t -> Type.arg list -> Atoms.t
     at its least solution. What code embedding a value of [ty] checks it at. *)
 val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
 
-(** The mode a binder of mode [mode] binds at in [t], its least solution:
-    without one, a value computed at compile time, the least mode. *)
-val binding : t -> Mode.Var.t option -> Mode.Const.t
+(** The mode a binder of mode [mode] binds at in [t], its least solution. *)
+val binding : t -> Mode.Var.t -> Mode.Const.t
 
 (** [ty] with each of its mode variables fixed as [fixed] has it, not
     [polymorphic]: the type [Stag.Code.run] checks its code at, which leaves

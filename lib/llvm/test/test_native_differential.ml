@@ -3072,7 +3072,12 @@ let%expect_test "b" = print_string p_b.*
     in
     print_s
       [%sexp
-        (Core_ir.Lower.Jit.add jit unit_ ~run_owner |> Or_error.map ~f:ignore
+        (Core_ir.Lower.Jit.add
+           jit
+           unit_
+           ~run_owner
+           ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
+         |> Or_error.map ~f:ignore
          : unit Or_error.t)]);
   [%expect
     {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
