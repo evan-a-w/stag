@@ -32,9 +32,12 @@ module Late : sig
       [within]. *)
   val add : t -> Type.presence -> check:(unit -> unit) -> unit
 
-  (** Runs the check [f], then judges the entries recorded while it ran, unless
-      it is nested in another check, which is still in progress: then its
-      includes may not all be expanded yet, so they pass to it. *)
+  (** Runs the check [f], then judges the entries recorded while it ran, each
+      name once per site, unless it is nested in another check, which is still
+      in progress: then its includes may not all be expanded yet, so they pass
+      to it. So code a nested check runs at compile time ([Stag.Code.run] in a
+      splice) runs before its late entries are judged: an error among them still
+      rejects the program, once the outermost check ends. *)
   val within : t -> f:(unit -> 'a) -> 'a
 end
 

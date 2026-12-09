@@ -1421,7 +1421,11 @@ with it.
    through are recorded too (`Provider.Sealed`): code checked again (as
    `Stag.Code.run` does) rejects such an entry if it reaches the splice
    and a local or toplevel binds it there, as the first check would have;
-   the rest of a splice checked again is sealed as when it settled.
+   the rest of a splice checked again is sealed for those names alone,
+   judged as when they are known at the splice, and other names reaching it
+   later pass through, as unrecorded names known at the splice do: so code
+   checked again resolves an entry the same whether it reaches the splice
+   before or after the splice is checked.
    Breaking changes (vs main): a local of an earlier stage sharing a name
    with a free variable of spliced code is embedded where the code's
    context is known at the splice, where main rejected it or left it free.
@@ -1453,8 +1457,10 @@ with it.
    errors at the use) or checking again. So a member whose quoted splice
    comes from an expansion only known as it is checked (`let f = .~(gen
    ())`, `gen` returning the quote of `f` above) shares its siblings'
-   types, and the example above prints 200 where the literal `f` is
-   rejected (`Captured_late`).
+   types. That doesn't decide its splice, which settled in `gen`, generalized
+   there: unrecorded, `n` passes through when `f`'s code is checked again,
+   in either order of `f` and `g`, so the example above prints 200 where
+   the literal `f` is rejected (`Captured_late`).
 
 `Embedded_at_unknown_type` carries the capture's type as a printed string.
 Carrying the `Type.ty` instead prints it later, after later unification

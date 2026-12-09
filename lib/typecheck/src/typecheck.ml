@@ -3528,8 +3528,10 @@ and substitute_outside_quotes t (scope : Scope.t) ~at ~context ~loc ~providers =
    [pending_splice]). [providers]: the static resolutions recorded when the code
    was first checked, of code checked again: they resolve its entries here, as
    they do when it runs, its entries of no binder passing through. The rest is
-   sealed as a settled splice's is ([pending_splice]): what reaches it later,
-   unrecorded, the first check never saw reach the splice. *)
+   sealed for the names the first check's seal kept free ([Provider.Sealed]),
+   judged as when they are known here ([recorded_resolution]); the others pass
+   through, as when known here: so what an entry resolves to doesn't depend on
+   whether it reaches the splice before or after it is checked again. *)
 and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
   let%bind.Result captures, seen, tail =
     substitute_entries
@@ -3584,11 +3586,17 @@ and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
         ~loc
         ~providers:(Some providers)
     in
+    let error = late_entry_error scope ~loc in
     Splice_seal.seal
       scope.program.late_splice_entries
       rest
       (Splice_seal.Site.create
-         ~error:(late_entry_error scope ~loc)
+         ~error:(fun name ->
+           match
+             (Map.find providers name : Source.Expr.Subs.Provider.t option)
+           with
+           | Some Sealed -> error name
+           | Some (Local _ | Toplevel _ | Outside_quote) | None -> None)
          ~report:(report_late scope));
     let%map.Result passed = pass_through t scope quote ~tail:rest ~seen ~loc in
     ( captures

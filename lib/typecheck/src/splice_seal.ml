@@ -1,15 +1,21 @@
 open! Import
+module Site_id = Unique_id.Int ()
 
-module Late = struct
-  module Judging = struct
-    (* Compared by identity: one per [within] that judges its entries. *)
-    type t = unit ref
+module Report_key = struct
+  module T = struct
+    type t = Site_id.t * string [@@deriving compare, hash, sexp_of]
   end
 
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Late = struct
   module Check = struct
     type t =
       { presence : Type.presence
-      ; check : Judging.t -> unit
+      ; key : Report_key.t option
+      ; check : unit -> unit
       }
   end
 
@@ -21,7 +27,7 @@ module Late = struct
 
   let create () = { frames = [] }
 
-  let add_judged t presence ~check =
+  let add_check t (check : Check.t) =
     match t.frames with
     | [] ->
       raise_s [%message "Splice_seal.Late.add: an entry arrived outside checks"]
@@ -29,10 +35,10 @@ module Late = struct
       let checks = frame.checks in
       Undo.change
         ~undo:(fun () -> frame.checks <- checks)
-        (fun () -> frame.checks <- { presence; check } :: checks)
+        (fun () -> frame.checks <- check :: checks)
   ;;
 
-  let add t presence ~check = add_judged t presence ~check:(fun _ -> check ())
+  let add t presence ~check = add_check t { presence; key = None; check }
 
   let within t ~f =
     let frame = { Frame.checks = [] } in
@@ -42,40 +48,32 @@ module Late = struct
     in
     let checks = List.rev frame.checks in
     (match t.frames with
-     | _ :: _ ->
-       List.iter checks ~f:(fun { Check.presence; check } ->
-         add_judged t presence ~check)
+     | _ :: _ -> List.iter checks ~f:(add_check t)
      | [] ->
-       let judging = ref () in
-       List.iter checks ~f:(fun { Check.presence; check } ->
+       let judged = Report_key.Hash_set.create () in
+       List.iter checks ~f:(fun { Check.presence; key; check } ->
          match Type.canonical_presence presence with
          | Absent -> ()
-         | Present | PVar _ -> check judging));
+         | Present | PVar _ ->
+           let first =
+             match key with
+             | None -> true
+             | Some key ->
+               Hash_set.strict_add judged key |> Hash_set.Ok_or_duplicate.is_ok
+           in
+           if first then check ()));
     result
   ;;
 end
 
 module Site = struct
   type t =
-    { error : string -> Typecheck_error.t option
+    { id : Site_id.t
+    ; error : string -> Typecheck_error.t option
     ; report : Typecheck_error.t -> unit
-    ; mutable reported : (Late.Judging.t * String.Hash_set.t) option
     }
 
-  let create ~error ~report = { error; report; reported = None }
-
-  (* Each name once per judging: a later check judges it anew. *)
-  let first t judging name =
-    let reported =
-      match t.reported with
-      | Some (judged, reported) when phys_equal judged judging -> reported
-      | Some _ | None ->
-        let reported = String.Hash_set.create () in
-        t.reported <- Some (judging, reported);
-        reported
-    in
-    Hash_set.strict_add reported name |> Hash_set.Ok_or_duplicate.is_ok
-  ;;
+  let create ~error ~report = { id = Site_id.create (); error; report }
 end
 
 let key : (Late.t * Site.t list) Type_equal.Id.t =
@@ -97,9 +95,12 @@ and record late sites (row : Type.row) =
   | REmpty -> ()
   | RExtend (name, presence, _, _, _, rest) ->
     List.iter sites ~f:(fun (site : Site.t) ->
-      Late.add_judged late presence ~check:(fun judging ->
-        if Site.first site judging name
-        then Option.iter (site.error name) ~f:site.report));
+      Late.add_check
+        late
+        { presence
+        ; key = Some (site.id, name)
+        ; check = (fun () -> Option.iter (site.error name) ~f:site.report)
+        });
     record late sites rest
   | RVar var ->
     let others, kept =

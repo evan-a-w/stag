@@ -80,3 +80,54 @@ let%expect_test "an entry recorded in a nested check is judged when the \
   [%expect
     {| (Error "Splice_seal.Late.add: an entry arrived outside checks") |}]
 ;;
+
+(* Two rests sealed at the same splice, unified, so [zz] reaches the site twice:
+   reported once per check, and again in a later check. *)
+let%expect_test "a name reaching a site is reported once per check" =
+  let fresh = Fresh.create () in
+  let late = Splice_seal.Late.create () in
+  let site =
+    Splice_seal.Site.create
+      ~error:(fun name ->
+        print_endline [%string "(judging %{name})"];
+        Some (Typecheck_error.create ~loc:Loc.none (Captured_late name)))
+      ~report:(fun error -> print_s [%sexp (error : Typecheck_error.t)])
+  in
+  let check () =
+    Splice_seal.Late.within late ~f:(fun () ->
+      let rest1 = Type.RVar (Fresh.var fresh ~rank:1) in
+      let rest2 = Type.RVar (Fresh.var fresh ~rank:1) in
+      Splice_seal.seal late rest1 site;
+      Splice_seal.seal late rest2 site;
+      let unify row1 row2 =
+        print_s
+          [%sexp (Result.is_ok (Unify.unify_row fresh ~row1 ~row2) : bool)]
+      in
+      unify rest1 rest2;
+      unify
+        rest1
+        (RExtend
+           ( "zz"
+           , Present
+           , Absent
+           , None
+           , Type.int
+           , RVar (Fresh.var fresh ~rank:1) ));
+      print_endline "(check ends)")
+  in
+  check ();
+  check ();
+  [%expect
+    {|
+    true
+    true
+    (check ends)
+    (judging zz)
+    (Captured_late zz)
+    true
+    true
+    (check ends)
+    (judging zz)
+    (Captured_late zz)
+    |}]
+;;
