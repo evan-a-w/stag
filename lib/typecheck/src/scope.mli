@@ -54,6 +54,8 @@ and quote =
 
 val quote_id : t -> int option
 
+(** The entry of [ident], whose mode becomes the binder's unless [defining]: the
+    entry a definition's body sees of itself. *)
 val entry
   :  ?defining:bool
   -> ?held:Binding.t

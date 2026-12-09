@@ -178,7 +178,10 @@ module Ident = struct
   let set_mode t ~owner mode =
     check_owner t ~owner ~what:"set_mode";
     match t.info with
-    | Some info -> t.info <- Some { info with mode = Some mode }
+    | Some ({ mode = None; _ } as info) ->
+      t.info <- Some { info with mode = Some mode }
+    | Some { mode = Some _; _ } ->
+      raise_s [%message "Typed.Ident.set_mode: its mode is set" (t : t)]
     | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
   ;;
 end

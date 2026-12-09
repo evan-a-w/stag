@@ -1,6 +1,8 @@
 open! Import
 
-let%expect_test "only the check owning a binder gives it info, once" =
+let%expect_test "only the check owning a binder gives it info and mode, once \
+                 each"
+  =
   let stamps = Stamp_counter.create () in
   let owner = Typed.Ident.Owner.create () in
   let other = Typed.Ident.Owner.create () in
@@ -23,6 +25,7 @@ let%expect_test "only the check owning a binder gives it info, once" =
   try_ "mode by another check" (fun () ->
     Typed.Ident.set_mode x ~owner:other mode);
   try_ "mode" (fun () -> Typed.Ident.set_mode x ~owner mode);
+  try_ "mode again" (fun () -> Typed.Ident.set_mode x ~owner mode);
   let copied = Typed.Ident.fresh stamps "y" ~info in
   try_ "mode of a copy no check owns" (fun () ->
     Typed.Ident.set_mode copied ~owner mode);
@@ -36,6 +39,7 @@ let%expect_test "only the check owning a binder gives it info, once" =
     ("mode by another check"
      (Error ("Typed.Ident.set_mode: a binder another check made" (t x/0))))
     (mode (Ok ok))
+    ("mode again" (Error ("Typed.Ident.set_mode: its mode is set" (t x/0))))
     ("mode of a copy no check owns"
      (Error ("Typed.Ident.set_mode: a binder another check made" (t y/1))))
     |}]

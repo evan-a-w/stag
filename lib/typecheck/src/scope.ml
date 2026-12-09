@@ -48,7 +48,9 @@ let entry
   ~scheme
   ~(mode : Binding.t)
   =
-  Program_env.set_mode t.program ident (mode :> Mode.Var.t);
+  (* A definition's own entry, seen by its body, is not its binding: the
+     binder's mode is that of the entry after it. *)
+  if not defining then Program_env.set_mode t.program ident (mode :> Mode.Var.t);
   { Env.Entry.scheme
   ; level = t.level
   ; quote_id = quote_id t

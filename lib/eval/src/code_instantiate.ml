@@ -314,7 +314,13 @@ let with_run_copy
   let%bind captured =
     List.map captured ~f:(fun ident ->
       let%map info = Typed.Ident.info ident in
-      ident, Typed.Ident.refresh ~owner ~info ctx.stamps ident)
+      (* The check gives the copy its mode. *)
+      ( ident
+      , Typed.Ident.refresh
+          ~owner
+          ~info:{ info with mode = None }
+          ctx.stamps
+          ident ))
     |> Or_error.all
     |> Or_error.map ~f:Typed.Ident.Map.of_alist_exn
   in
