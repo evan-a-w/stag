@@ -738,3 +738,43 @@ side by side and nested, when spliced together, erased and run:
   46
   46
   13
+
+Code embedding a value at a type not known when the code was built is
+rejected when it runs, as on the interpreters: the capture's type in the
+code's capture table still has the variable:
+
+  $ cat > unknown_type.stag <<'EOF'
+  > let wrap (x @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen unknown_type.stag -o unknown_type
+  $ (./unknown_type) 2>&1 | grep "fatal error"
+  stag runtime fatal error: Stag.Code.run: _none_: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+  $ stag compile -runtime-codegen -runtime stag unknown_type.stag -o unknown_type_stag_rt
+  $ (./unknown_type_stag_rt) 2>&1 | grep "fatal error"
+  stag runtime fatal error: Stag.Code.run: _none_: The code embeds x, of type option['_a], whose type variables were not known when the splice ran, so it was made at another type than it may be used at. Annotate x's type
+
+Annotated, it runs:
+
+  $ cat > known_type.stag <<'EOF'
+  > let wrap (x : option[int] @ portable) = .< let _ = Box.make x in 1 >.
+  > let main =
+  >   print_int (Stag.Code.run (wrap None));
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen known_type.stag -o known_type
+  $ ./known_type
+  1
+
+A function the code embeds that holds such a value is rejected when the
+program is compiled (a polymorphic local can't be captured):
+
+  $ cat > unknown_type_fn.stag <<'EOF'
+  > let wrap (x @ portable) = let f (u : unit) = let _ = Box.make x in 1 in .< f () >.
+  > let main = print_int (Stag.Code.run (wrap None)); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen unknown_type_fn.stag -o unknown_type_fn
+  Error: unknown_type_fn.stag:1:75-79: code capturing the polymorphic local f can't be compiled with run-time code generation
+  [1]

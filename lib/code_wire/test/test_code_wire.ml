@@ -51,7 +51,7 @@ module Static = struct
 end
 
 (* [body] written, the number of references it makes, and it read back. *)
-let write_and_read (body, viewpoint) =
+let write_and_read ?(captures = []) (body, viewpoint) =
   let refs = Queue.create () in
   let viewpoints = Queue.create () in
   let sealed = Queue.create () in
@@ -69,7 +69,7 @@ let write_and_read (body, viewpoint) =
         }
       ~holes:None_
       ~types:Code_wire.Writer.Types.as_they_are
-      ~captures:[]
+      ~captures
       ~viewpoint:(Some viewpoint)
       body
   in
@@ -348,5 +348,214 @@ let c5 = .< fun (x @ portable) -> let id y = y in let z = .< x >. in (id 1, id "
             (Arrow (arg 2) (res 2) (arg_mode (Var 9)) (res_mode (Var 8))
              (curry (Var 7))))))))
        (captures ()))))
+    |}]
+;;
+
+(* [table]'s types made again and written to a table: the same table, so a table
+   is decoded into the types it was written from (sharing, modes and cycles
+   included). *)
+let table_round_trips table =
+  let materialiser = Type_table.Materialiser.create table (Fresh.create ()) in
+  let builder = Type_table.Builder.create () in
+  Array.iteri
+    (Type_table.entries table)
+    ~f:(fun index (entry : Type_table.Entry.t) ->
+      match entry with
+      | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ ->
+        let ty =
+          ok_exn
+            (Type_table.Materialiser.ty materialiser index ~rank:Int.max_value)
+        in
+        ignore (ok_exn (Type_table.Builder.ty builder ty) : int)
+      | Row_empty | Row_extend _ | Row_var _ | Present | Absent | Presence_var _
+        -> ());
+  Type_table.equal
+    table
+    (Type_table.Builder.finish builder ~fix:(fun _ -> Int.Map.empty))
+;;
+
+(* Whether [a] and [b] are the same type up to renaming their variables (type,
+   row, presence and mode): their tables are equal. *)
+let same_up_to_renaming a b =
+  let table ty =
+    let builder = Type_table.Builder.create () in
+    ignore (ok_exn (Type_table.Builder.ty builder ty) : int);
+    Type_table.Builder.finish builder ~fix:(fun _ -> Int.Map.empty)
+  in
+  Type_table.equal (table a) (table b)
+;;
+
+(* Of each quote of [source]: whether its types and bytes round trip, and the
+   type of its body as decoded, which has the modes the program gave it. *)
+let print_types source =
+  List.iter (quotes source) ~f:(fun ((body : Typed.Expr.t), viewpoint) ->
+    match write_and_read (body, viewpoint) with
+    | Error error -> print_s [%message "error" (error : Error.t)]
+    | Ok (written, num_statics, read) ->
+      let materialiser =
+        Type_table.Materialiser.create read.instances.(0) (Fresh.create ())
+      in
+      let decoded =
+        ok_exn
+          (Type_table.Materialiser.ty
+             materialiser
+             read.expr.ty.entry
+             ~rank:Int.max_value)
+      in
+      print_s
+        [%message
+          (Type.to_string_hum decoded : string)
+            ~same_as_written:(same_up_to_renaming body.ty decoded : bool)
+            ~tables_round_trip:
+              (Array.for_all read.instances ~f:table_round_trips : bool)
+            ~same_through_c:(same_through_c written ~num_statics : bool)])
+;;
+
+let%expect_test "types round trip" =
+  print_types
+    {|
+type tree = { value : int; children : list[tree] }
+type shape = Circle of int | Square of int * int
+let c1 = .< fun (t : tree) -> t.children >.
+let c2 = .< fun (s : shape) -> match s with Circle r -> r | Square (w, h) -> Int.mul w h >.
+let c3 = .< fun x -> (x, x) >.
+let c4 = .< fun (f @ local) (x : int) -> f x >.
+let c5 = .< fun (x @ portable) -> .< Int.add x 1 >. >.
+let c6 = .< fun (v : [`A of int | `B]) -> v >.
+let c7 = .< fun (q : <int>{x : int}) -> q >.
+let c8 = .< let id y = y in (id 1, id "s") >.
+|};
+  [%expect
+    {|
+    (("Type.to_string_hum decoded" "tree -> list[tree]") (same_as_written true)
+     (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "shape -> int") (same_as_written true)
+     (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "'_a -> '_a * '_a") (same_as_written true)
+     (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "(int -> '_a) -> int -> '_a")
+     (same_as_written true) (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "int -> <int>{..'_a}") (same_as_written true)
+     (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "[`A of int | `B] -> [`A of int | `B]")
+     (same_as_written true) (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded"
+      "<int>{x : mut?'_a int} -> <int>{x : mut?'_a int}")
+     (same_as_written true) (tables_round_trip true) (same_through_c true))
+    (("Type.to_string_hum decoded" "int * string") (same_as_written true)
+     (tables_round_trip true) (same_through_c true))
+    |}]
+;;
+
+let%expect_test "modes are recorded" =
+  List.iter
+    (quotes
+       {|
+let c = .< fun (f @ local) (x : int) -> f x >.
+let d = .< fun (x @ portable) -> let g (y @ local) = Int.add x y in g >.
+|})
+    ~f:(fun quote ->
+      match write_and_read quote with
+      | Error error -> print_s [%message "error" (error : Error.t)]
+      | Ok (_, _, read) -> print_s [%sexp (read.instances : Type_table.t array)]);
+  [%expect
+    {|
+    (((entries
+       ((Con int ()) (Ty_var 0)
+        (Arrow (arg 0) (res 1) (arg_mode (Var 2)) (res_mode (Var 1))
+         (curry (Var 0)))
+        (Arrow (arg 0) (res 1) (arg_mode (Var 5)) (res_mode (Var 4))
+         (curry (Var 3)))
+        (Arrow (arg 2) (res 3) (arg_mode (Var 8)) (res_mode (Var 7))
+         (curry (Var 6)))))))
+    (((entries
+       ((Con int ())
+        (Arrow (arg 0) (res 0) (arg_mode (Var 2)) (res_mode (Var 1))
+         (curry (Var 0)))
+        (Arrow (arg 0) (res 1) (arg_mode (Var 5)) (res_mode (Var 4))
+         (curry (Var 3)))
+        (Arrow (arg 0) (res 0) (arg_mode (Var 6))
+         (res_mode
+          (Fixed
+           ((stage Nonportable) (provenance Gc) (locality Global)
+            (access Writable))))
+         (curry
+          (Fixed
+           ((stage Nonportable) (provenance Gc) (locality Regional)
+            (access Writable)))))
+        (Arrow (arg 0) (res 3) (arg_mode (Var 8)) (res_mode (Var 7))
+         (curry
+          (Fixed
+           ((stage Nonportable) (provenance Gc) (locality Regional)
+            (access Writable)))))))))
+    |}]
+;;
+
+(* The values [body] embeds, as a native template's capture table has them. *)
+let captures (body : Typed.Expr.t) =
+  let found = Queue.create () in
+  let rec walk (expr : Typed.Expr.t) =
+    (match expr.desc with
+     | Var (Persistent (Local ident), _)
+       when not (Queue.exists found ~f:(Typed.Ident.equal ident)) ->
+       Queue.enqueue found ident
+     | _ -> ());
+    Typed.Expr.iter_children expr ~f:(fun _ child -> walk child)
+  in
+  walk body;
+  Queue.to_list found
+  |> List.map ~f:(fun ident ->
+    { Code_wire.Capture.ident
+    ; ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
+    ; binding = Mode.Const.min
+    ; scalar_bytes = 8
+    ; ptr_words = 0
+    })
+;;
+
+let%expect_test "captures keep their names and types" =
+  List.iter
+    (quotes {|
+let f (x : int) (s : string @ portable) = .< (x, s, x) >.
+|})
+    ~f:(fun ((body, _) as quote) ->
+      match write_and_read ~captures:(captures body) quote with
+      | Error error -> print_s [%message "error" (error : Error.t)]
+      | Ok (_, _, read) ->
+        print_s [%sexp (read.captures : Run_code.Decoded.Capture.t list)];
+        print_s [%sexp (read.expr : Run_code.Decoded.Expr.t)]);
+  [%expect
+    {|
+    (((ident x/0) (ty ((instance 0) (entry 0)))
+      (binding
+       ((stage Const) (provenance Static) (locality Global) (access Writable))))
+     ((ident s/1) (ty ((instance 0) (entry 1)))
+      (binding
+       ((stage Const) (provenance Static) (locality Global) (access Writable)))))
+    ((desc
+      (In_viewpoint (viewpoint "") (sealed_ty ())
+       (expr
+        ((desc
+          (Tuple
+           (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
+            ((desc (Var (Persistent_local s/1))) (ty ((instance 0) (entry 1))))
+            ((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0)))))))
+         (ty ((instance 0) (entry 2)))))))
+     (ty ((instance 0) (entry 2))))
+    |}]
+;;
+
+let%expect_test "code embedding a value it lists no capture for isn't written" =
+  List.iter (quotes {|
+let f (x : int) = .< x >.
+|}) ~f:(fun quote ->
+    match write_and_read quote with
+    | Error error -> print_s [%message "error" (error : Error.t)]
+    | Ok _ -> print_endline "written");
+  [%expect
+    {|
+    (error
+     (error
+      ("Code_wire.Writer: the code embeds a value it has no capture for" (i x/1))))
     |}]
 ;;

@@ -13,7 +13,6 @@ module Capture = struct
   [@@deriving sexp_of]
 end
 
-
 module Out = struct
   type t = Buffer.t
 
@@ -443,7 +442,8 @@ module Writer = struct
     ~(statics : Statics.t)
     ~(holes : Holes.t)
     ~(types : Types.t)
-    ~(captures : (Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Capture.t list)
+    ~(captures :
+        (Typed.Ident.t, Type.ty * Mode.Const.t Int.Map.t) Capture.t list)
     ~viewpoint
     (root : Typed.Expr.t)
     =
@@ -512,13 +512,30 @@ module Writer = struct
     let decl ?(views = []) kind name =
       Out.u32 w (statics.decl_ref (Decl { kind; name = { name; views } }))
     in
-    let var_ref ~views (vr : Typed.Var_ref.t) =
+    let root_depth =
+      match holes with
+      | Of_quote _ -> 1
+      | None_ -> 0
+    in
+    let captured =
+      Typed.Ident.Set.of_list
+        (List.map captures ~f:(fun capture -> capture.ident))
+    in
+    let var_ref ~depth ~views (vr : Typed.Var_ref.t) =
       let tag t = Out.u8 w (Tags.Var_ref.to_int t) in
       match vr with
       | Bound (Local i) ->
         tag Bound_local;
         ident i
+      | Persistent (Local i) when depth = root_depth && not (Set.mem captured i)
+        ->
+        Or_error.error_s
+          [%message
+            "Code_wire.Writer: the code embeds a value it has no capture for"
+              (i : Typed.Ident.t)]
       | Persistent (Local i) ->
+        (* Of the code's own level, a capture; else bound by the code, at an
+           earlier level of it. *)
         tag Persistent_local;
         ident i
       | Bound (Toplevel i) | Persistent (Toplevel i) | By_symbol i ->
@@ -667,7 +684,7 @@ module Writer = struct
         Ok ()
       | Var (vr, views) ->
         tag Var;
-        var_ref ~views vr
+        var_ref ~depth ~views vr
       | App (fn, arg) ->
         tag App;
         let%bind () = expr ~depth fn in
@@ -705,7 +722,7 @@ module Writer = struct
         expr ~depth in_
       | Assign (vr, views, value) ->
         tag Assign;
-        let%bind () = var_ref ~views vr in
+        let%bind () = var_ref ~depth ~views vr in
         expr ~depth value
       | Fun { args; annots; body } ->
         tag Fun;
@@ -871,18 +888,15 @@ module Writer = struct
     let%bind () =
       each
         captures
-        (fun { Capture.ident = i; ty = ty, _; binding; scalar_bytes; ptr_words } ->
+        (fun
+            { Capture.ident = i; ty = ty, _; binding; scalar_bytes; ptr_words }
+          ->
            let%bind () = ident i in
            let%map entry = Type_table.Builder.ty builder ty in
            ty_ref entry;
            Ty_wire.write_const w binding;
            Out.u32 w scalar_bytes;
            Out.u32 w ptr_words)
-    in
-    let depth =
-      match holes with
-      | Of_quote _ -> 1
-      | None_ -> 0
     in
     let%map () =
       match viewpoint with
@@ -892,8 +906,8 @@ module Writer = struct
         ty_ref entry;
         Out.u32 w (statics.viewpoint vp);
         Out.u32 w (statics.sealed_ty None);
-        expr ~depth root
-      | None -> expr ~depth root
+        expr ~depth:root_depth root
+      | None -> expr ~depth:root_depth root
     in
     let out = Buffer.create (Buffer.length w + 256) in
     Header.write out;
@@ -905,8 +919,10 @@ module Writer = struct
         Map.merge_skewed acc fixed ~combine:(fun ~key:_ _ point -> point))
     in
     let fix vars =
-      Map.merge_skewed (types.fix vars) captures_fixed ~combine:(fun ~key:_ _ point ->
-        point)
+      Map.merge_skewed
+        (types.fix vars)
+        captures_fixed
+        ~combine:(fun ~key:_ _ point -> point)
     in
     Ty_wire.write out (Type_table.Builder.finish builder ~fix);
     Buffer.add_buffer out w;
@@ -1022,44 +1038,44 @@ module Reader = struct
         let ty = ty_ref () in
         let desc : Decoded.Pattern.desc =
           match tag with
-        | Any -> Any
-        | Var -> Var (ident ())
-        | Lit -> Lit (lit ())
-        | Tuple -> Tuple (list pat)
-        | Array ->
-          let open_ = In.bool r in
-          Array { items = list pat; open_ }
-        | Deref -> Deref (pat ())
-        | Construct ->
-          let ctor = decl_name () in
-          Construct (ctor, list pat)
-        | Record ->
-          Record
-            (list (fun () ->
-               let field = decl_name () in
-               field, pat ()))
-        | Poly_variant ->
-          let tag = In.string r in
-          let arg = if In.bool r then Some (pat ()) else None in
-          Poly_variant (tag, arg)
-        | Poly_record ->
-          let fields =
-            list (fun () ->
-              let label = In.string r in
-              label, pat ())
-          in
-          let rest : Typed.Pattern.Rest.t =
-            match In.tag r (module Tags.Pat_rest) "pattern rest" with
-            | Closed -> Closed
-            | Open -> Open
-            | Bind -> Bind (ident ())
-          in
-          Poly_record { fields; rest }
-        | Or ->
-          let left = pat () in
-          let right = pat () in
-          Or (left, right)
-        | Error -> fail "an erroneous pattern"
+          | Any -> Any
+          | Var -> Var (ident ())
+          | Lit -> Lit (lit ())
+          | Tuple -> Tuple (list pat)
+          | Array ->
+            let open_ = In.bool r in
+            Array { items = list pat; open_ }
+          | Deref -> Deref (pat ())
+          | Construct ->
+            let ctor = decl_name () in
+            Construct (ctor, list pat)
+          | Record ->
+            Record
+              (list (fun () ->
+                 let field = decl_name () in
+                 field, pat ()))
+          | Poly_variant ->
+            let tag = In.string r in
+            let arg = if In.bool r then Some (pat ()) else None in
+            Poly_variant (tag, arg)
+          | Poly_record ->
+            let fields =
+              list (fun () ->
+                let label = In.string r in
+                label, pat ())
+            in
+            let rest : Typed.Pattern.Rest.t =
+              match In.tag r (module Tags.Pat_rest) "pattern rest" with
+              | Closed -> Closed
+              | Open -> Open
+              | Bind -> Bind (ident ())
+            in
+            Poly_record { fields; rest }
+          | Or ->
+            let left = pat () in
+            let right = pat () in
+            Or (left, right)
+          | Error -> fail "an erroneous pattern"
         in
         { desc; ty }
       in
@@ -1102,136 +1118,136 @@ module Reader = struct
         let ty = ty_ref () in
         let desc : Decoded.Expr.desc =
           match tag with
-        | Lit -> Lit (lit ())
-        | Var -> Var (var_ref ())
-        | App ->
-          let fn = expr () in
-          let arg = expr () in
-          App (fn, arg)
-        | Let ->
-          let binder = ident () in
-          let args = list ident in
-          let annots =
-            list (fun () ->
-              let a = ident () in
-              a, annot ())
-          in
-          let result = annot () in
-          let body = expr () in
-          let in_ = expr () in
-          Let
-            { ident = binder
-            ; args
-            ; annots
-            ; result_annot = result.ty
-            ; mode = result.mode
-            ; body
-            ; in_
-            }
-        | Seq ->
-          let a = expr () in
-          let b = expr () in
-          Seq (a, b)
-        | Let_mut ->
-          let binder = ident () in
-          let a = annot () in
-          let body = expr () in
-          let in_ = expr () in
-          Let_mut { ident = binder; annot = a.ty; mode = a.mode; body; in_ }
-        | Assign ->
-          let vr = var_ref () in
-          Assign (vr, expr ())
-        | Fun ->
-          let args = list ident in
-          let annots =
-            list (fun () ->
-              let a = ident () in
-              a, annot ())
-          in
-          let body = expr () in
-          (match Nonempty_list.of_list args with
-           | Some args -> Fun { args; annots; body }
-           | None -> fail "a function of no arguments")
-        | Annotated ->
-          let inner = expr () in
-          Annotated (inner, annot ())
-        | Marked ->
-          let marker : Typed.Marker.t =
-            match In.tag r (module Tags.Marker) "marker" with
-            | Stack -> Stack
-            | Exclave -> Exclave
-            | Region -> Region
-            | Nontail -> Nontail
-          in
-          Marked (marker, expr ())
-        | Splice ->
-          if not (In.bool r) then fail "a splice hole in built code";
-          let code = expr () in
-          Splice { code; subs = subs () }
-        | Quote ->
-          let viewpoint = viewpoint () in
-          Quote { body = expr (); viewpoint }
-        | Tuple -> Tuple (list expr)
-        | Array -> Array (list expr)
-        | Index ->
-          let a = expr () in
-          Index (a, expr ())
-        | Index_set ->
-          let a = expr () in
-          let b = expr () in
-          Index_set (a, b, expr ())
-        | Deref -> Deref (expr ())
-        | Construct ->
-          let ctor = decl_name () in
-          Construct (ctor, list expr)
-        | Record -> Record (fields ())
-        | Field ->
-          let inner = expr () in
-          Field (inner, decl_name ())
-        | Record_update ->
-          let inner = expr () in
-          Record_update { expr = inner; fields = fields () }
-        | Store ->
-          let target = expr () in
-          Store (target, expr ())
-        | Match ->
-          let scrutinee = expr () in
-          let cases = list case in
-          Match { scrutinee; cases; exception_cases = list case }
-        | Poly_record -> Poly_record (labelled ())
-        | Poly_field ->
-          let inner = expr () in
-          Poly_field (inner, In.string r)
-        | Poly_extend ->
-          let fields = labelled () in
-          Poly_extend (fields, expr ())
-        | Poly_restrict ->
-          let inner = expr () in
-          Poly_restrict (inner, In.string r)
-        | Poly_update ->
-          let inner = expr () in
-          Poly_update (inner, labelled ())
-        | Poly_variant ->
-          let tag = In.string r in
-          Poly_variant (tag, if In.bool r then Some (expr ()) else None)
-        | Expect -> Expect (Located.create ~loc:Loc.none (In.string r))
-        | External -> fail "an external in code"
-        | Type -> Type (static "type expression" statics.type_expr)
-        | Error -> fail "an erroneous expression"
-        | Addr -> Addr (expr ())
-        | Offset ->
-          Offset
-            (list (fun () ->
-               match In.tag r (module Tags.Offset_step) "offset step" with
-               | Field -> Decoded.Offset_step.Field (decl_name ())
-               | Poly_field -> Poly_field (In.string r)))
-        | Viewpoint ->
-          let viewpoint = viewpoint () in
-          let sealed_ty = sealed_ty () in
-          In_viewpoint { viewpoint; sealed_ty; expr = expr () }
-        | At_offset ->
-          let pointer = expr () in
-          At_offset (pointer, expr ())
+          | Lit -> Lit (lit ())
+          | Var -> Var (var_ref ())
+          | App ->
+            let fn = expr () in
+            let arg = expr () in
+            App (fn, arg)
+          | Let ->
+            let binder = ident () in
+            let args = list ident in
+            let annots =
+              list (fun () ->
+                let a = ident () in
+                a, annot ())
+            in
+            let result = annot () in
+            let body = expr () in
+            let in_ = expr () in
+            Let
+              { ident = binder
+              ; args
+              ; annots
+              ; result_annot = result.ty
+              ; mode = result.mode
+              ; body
+              ; in_
+              }
+          | Seq ->
+            let a = expr () in
+            let b = expr () in
+            Seq (a, b)
+          | Let_mut ->
+            let binder = ident () in
+            let a = annot () in
+            let body = expr () in
+            let in_ = expr () in
+            Let_mut { ident = binder; annot = a.ty; mode = a.mode; body; in_ }
+          | Assign ->
+            let vr = var_ref () in
+            Assign (vr, expr ())
+          | Fun ->
+            let args = list ident in
+            let annots =
+              list (fun () ->
+                let a = ident () in
+                a, annot ())
+            in
+            let body = expr () in
+            (match Nonempty_list.of_list args with
+             | Some args -> Fun { args; annots; body }
+             | None -> fail "a function of no arguments")
+          | Annotated ->
+            let inner = expr () in
+            Annotated (inner, annot ())
+          | Marked ->
+            let marker : Typed.Marker.t =
+              match In.tag r (module Tags.Marker) "marker" with
+              | Stack -> Stack
+              | Exclave -> Exclave
+              | Region -> Region
+              | Nontail -> Nontail
+            in
+            Marked (marker, expr ())
+          | Splice ->
+            if not (In.bool r) then fail "a splice hole in built code";
+            let code = expr () in
+            Splice { code; subs = subs () }
+          | Quote ->
+            let viewpoint = viewpoint () in
+            Quote { body = expr (); viewpoint }
+          | Tuple -> Tuple (list expr)
+          | Array -> Array (list expr)
+          | Index ->
+            let a = expr () in
+            Index (a, expr ())
+          | Index_set ->
+            let a = expr () in
+            let b = expr () in
+            Index_set (a, b, expr ())
+          | Deref -> Deref (expr ())
+          | Construct ->
+            let ctor = decl_name () in
+            Construct (ctor, list expr)
+          | Record -> Record (fields ())
+          | Field ->
+            let inner = expr () in
+            Field (inner, decl_name ())
+          | Record_update ->
+            let inner = expr () in
+            Record_update { expr = inner; fields = fields () }
+          | Store ->
+            let target = expr () in
+            Store (target, expr ())
+          | Match ->
+            let scrutinee = expr () in
+            let cases = list case in
+            Match { scrutinee; cases; exception_cases = list case }
+          | Poly_record -> Poly_record (labelled ())
+          | Poly_field ->
+            let inner = expr () in
+            Poly_field (inner, In.string r)
+          | Poly_extend ->
+            let fields = labelled () in
+            Poly_extend (fields, expr ())
+          | Poly_restrict ->
+            let inner = expr () in
+            Poly_restrict (inner, In.string r)
+          | Poly_update ->
+            let inner = expr () in
+            Poly_update (inner, labelled ())
+          | Poly_variant ->
+            let tag = In.string r in
+            Poly_variant (tag, if In.bool r then Some (expr ()) else None)
+          | Expect -> Expect (Located.create ~loc:Loc.none (In.string r))
+          | External -> fail "an external in code"
+          | Type -> Type (static "type expression" statics.type_expr)
+          | Error -> fail "an erroneous expression"
+          | Addr -> Addr (expr ())
+          | Offset ->
+            Offset
+              (list (fun () ->
+                 match In.tag r (module Tags.Offset_step) "offset step" with
+                 | Field -> Decoded.Offset_step.Field (decl_name ())
+                 | Poly_field -> Poly_field (In.string r)))
+          | Viewpoint ->
+            let viewpoint = viewpoint () in
+            let sealed_ty = sealed_ty () in
+            In_viewpoint { viewpoint; sealed_ty; expr = expr () }
+          | At_offset ->
+            let pointer = expr () in
+            At_offset (pointer, expr ())
         in
         { desc; ty }
       in

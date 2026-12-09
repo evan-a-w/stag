@@ -1629,7 +1629,10 @@ stay in `stag_quote.h`: they are not code values.
   from `STAG_INITIAL_QUOTE_STAMP` as before, and its writer renumbers them.
 - *Captures* (values the code embeds) form the code's capture table. Each
   has its real name and stamp (no `stag_capture__N`), its exact type and
-  its binding mode. A persistent local node refers to an entry by index.
+  its binding mode. A persistent local node names its ident (stamp and
+  name): at the code's own level it is a capture, and the writer rejects
+  one the table lacks; inside a nested quote it is a binder of the code at
+  an earlier level of it, which is no capture.
   The values are passed beside the bytes (the boxes
   `stag_quote_build_captured` makes), in table order. A template's table
   replaces the separate capture descriptor `Quote_build_captured` was
@@ -1638,8 +1641,15 @@ stay in `stag_quote.h`: they are not code values.
   removed.
 - *Viewpoint ids and sealed type ids* (`QUOTE`, `VIEWPOINT`) stay program
   table indices. The C erase engine keys its seal table by them, so they
-  are references, like decl refs. The run check gets the sealed type from
-  the node's recorded type.
+  are references, like decl refs. A `VIEWPOINT` node's recorded type is its
+  body's, as seen inside the viewpoint: seen from outside, its type is its
+  sealed type, or the type it is spliced or run at, which the code doesn't
+  know when it is built (code sealed by a signature is built inside the
+  module). So the run check doesn't unify a viewpoint node with its recorded
+  type: its body's recorded type is checked inside the viewpoint, and the
+  node's own type comes from its sealed type or where it is used
+  (`Source.Expr.recorded`). A splice of a code value whose root is a
+  viewpoint node attaches the splice's sealed type to it (`attach_splice_ty`).
 - *Versioning and validation*: both readers check the header's magic and
   version (a mismatch is fatal in C and an error in OCaml). Every count,
   index (reference, instance, type entry, capture, variable) and length is
@@ -1710,6 +1720,17 @@ from the tree. Skipping it would need the mode constraint graph on the wire
   value embedded at a type unknown when the code was built. This is S6
   (`Embedded_at_unknown_type`, naming the capture), rejected on every
   engine.
+
+Which modes an instance fixes is decided in one place, so the code a native
+instance builds and the run site running it agree: a mode variable is written
+as a constant only where its bounds in the instance meet at a point
+(`Mode_instance.points_of`); one the instance leaves open stays a variable for
+the run check to constrain. The type a run site runs at (`Mode_instance.close`)
+reads a variable its instance leaves open as `Mode_instance.match_` does when
+choosing the instance of the code's maker (`read_var`: the least solution, but
+the upper bound on locality where values aren't escaping to the heap). Before,
+`close` took the least solution on every axis, so code from an instance
+matched at a local result was run at a global one and rejected.
 
 The interpreters keep checking their typed trees as now. Their nodes'
 types are their templates', shared with the program, and copying them per

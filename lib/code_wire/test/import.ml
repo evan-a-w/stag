@@ -10,3 +10,6 @@ module Module_path = Stag_types.Module_path
 module Code_wire = Stag_code_wire.Code_wire
 module Stamp_counter = Stag_common.Stamp_counter
 module Run_code = Stag_eval.Run_code
+module Type_table = Stag_types.Type_table
+module Fresh = Stag_types.Fresh
+module Mode = Stag_mode
