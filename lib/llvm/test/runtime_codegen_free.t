@@ -325,9 +325,10 @@ of code each with their own buffer add nothing to the program:
 
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
-is unloaded as any other: each of the 60 pieces of code is compiled once, all
-but the 16 most recently used and those running are unloaded, and what each
-emits doesn't grow:
+is unloaded as any other: each of the 30 outer pieces of code is compiled
+once, and the code they build (the same at the same type each time) once in
+all; all but the 16 most recently used and those running are unloaded, and
+what each emits doesn't grow:
 
   $ cat > settled.stag <<'EOF'
   > let sink = Ptr.make (Ptr.make 0)
@@ -368,11 +369,11 @@ emits doesn't grow:
   >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
   >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
   > done
-  60
-  42
-  18
-  13
-  60
-  42
-  18
-  13
+  31
+  14
+  17
+  12
+  31
+  14
+  17
+  12
