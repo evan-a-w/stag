@@ -1302,7 +1302,17 @@ with it.
        freeable function);
      - a frame of any function of the run object, in a shadow slot it
        stores the cell into first thing, before it can allocate (covers
-       direct and tail calls whose closure is gone, and the entry).
+       direct and tail calls whose closure is gone, and the entry). A tail
+       call pops that slot before calling, so it must be a real tail call
+       (otherwise the frame would outlive its owner and return into an
+       unloaded object): every Stag function and indirect call is LLVM
+       `tailcc` and every `Tail_call` is `musttail`, which LLVM guarantees
+       (or rejects) whatever the callee's arguments; C reaches Stag only
+       through C-convention wrappers (exports, `main`, the entry/init/fini
+       wrappers), and `stag_jit_run` calls the entry itself, so no C
+       function pointer reaches a `tailcc` indirect call. Tested with tail
+       calls to a function with stack-passed arguments, direct and
+       indirect.
      The cell is valid whenever run code runs: it is entered only from a
      closure or partial application holding the handle, a frame holding it,
      or `stag_jit_run`, which after the runner returns allocates a fresh

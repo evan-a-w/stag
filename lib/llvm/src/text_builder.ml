@@ -34,6 +34,7 @@ type global =
 type fn =
   { sym : string
   ; linkage : Linkage.t
+  ; call_conv : Call_conv.t
   ; params : (ty * Param_attr.t option) list
   ; ret : ty * Param_attr.t option
   ; mutable attrs : Fn_attr.t list
@@ -115,6 +116,13 @@ let fn_attr_to_string = function
   | Fn_attr.Noreturn -> "noreturn"
   | Returns_twice -> "returns_twice"
 ;;
+
+let call_conv_prefix = function
+  | Call_conv.C -> ""
+  | Tail -> "tailcc "
+;;
+
+let call_kw ~must_tail = if must_tail then "musttail call" else "call"
 
 let linkage_prefix = function
   | Linkage.External -> ""
@@ -265,10 +273,11 @@ let set_initializer _ (g : global) (c : const) = g.init <- Some c
 let global_value _ (g : global) = g.sym
 
 (* Functions *)
-let declare_fn t ~name ~linkage ~params ~ret ~attrs =
+let declare_fn t ~call_conv ~name ~linkage ~params ~ret ~attrs =
   let fn =
     { sym = format_global_sym name
     ; linkage
+    ; call_conv
     ; params
     ; ret
     ; attrs
@@ -483,13 +492,24 @@ let format_call_args args =
   |> String.concat ~sep:", "
 ;;
 
-let build_call t ~tail ~(callee : fn) ~args ~ret ~attrs ~name =
-  let tail_kw = if tail then "tail " else "" in
+let build_call t ~must_tail ~(callee : fn) ~args ~ret ~attrs ~name =
+  if must_tail && not (Call_conv.equal callee.call_conv Tail)
+  then
+    raise_s
+      [%message
+        "Text_builder: musttail call of a non-tailcc function" callee.sym];
   let ret_str = format_ret_with_attr ret in
   let args_str = format_call_args args in
   let attrs_str = format_attrs attrs in
   let call_expr =
-    sprintf "%scall %s %s(%s)%s" tail_kw ret_str callee.sym args_str attrs_str
+    sprintf
+      "%s %s%s %s(%s)%s"
+      (call_kw ~must_tail)
+      (call_conv_prefix callee.call_conv)
+      ret_str
+      callee.sym
+      args_str
+      attrs_str
   in
   if String.equal (fst ret) "void"
   then (
@@ -498,13 +518,22 @@ let build_call t ~tail ~(callee : fn) ~args ~ret ~attrs ~name =
   else Some (emit_val t name call_expr)
 ;;
 
-let build_indirect_call t ~tail ~fn_ptr ~args ~ret ~name =
-  let tail_kw = if tail then "tail " else "" in
+let build_indirect_call t ~must_tail ~call_conv ~fn_ptr ~args ~ret ~name =
+  if must_tail && not (Call_conv.equal call_conv Tail)
+  then raise_s [%message "Text_builder: musttail call of a non-tailcc function"];
   let args_str =
     List.map args ~f:(fun (ty, v) -> sprintf "%s %s" ty v)
     |> String.concat ~sep:", "
   in
-  let call_expr = sprintf "%scall %s %s(%s)" tail_kw ret fn_ptr args_str in
+  let call_expr =
+    sprintf
+      "%s %s%s %s(%s)"
+      (call_kw ~must_tail)
+      (call_conv_prefix call_conv)
+      ret
+      fn_ptr
+      args_str
+  in
   if String.equal ret "void"
   then (
     emit_instr t ("  " ^ call_expr);
@@ -584,7 +613,8 @@ let finish t =
       in
       bprintf
         buf
-        "declare %s %s(%s)%s\n"
+        "declare %s%s %s(%s)%s\n"
+        (call_conv_prefix fn.call_conv)
         (format_ret_with_attr fn.ret)
         fn.sym
         params_str
@@ -603,8 +633,9 @@ let finish t =
       in
       bprintf
         buf
-        "define %s%s %s(%s)%s {\n"
+        "define %s%s%s %s(%s)%s {\n"
         (linkage_prefix fn.linkage)
+        (call_conv_prefix fn.call_conv)
         (format_ret_with_attr fn.ret)
         fn.sym
         params_str

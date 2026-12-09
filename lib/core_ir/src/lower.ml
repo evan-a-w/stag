@@ -758,33 +758,21 @@ let lower_intrinsic_saturated
        Builder.store b ~ptr:caps_slot ~offset:0 ~value:caps (Ptr Gc);
        let site = Queue.length ctx.prog.run_sites in
        Queue.enqueue ctx.prog.run_sites result_ty;
-       let fn_ptr =
-         Builder.emit_val
-           b
-           (Ptr Raw)
-           (Runtime_call
-              { fn = Jit_run
-              ; args =
-                  [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
-                  ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
-                  ; Builder.const_int b site
-                  ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
-                  ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
-                  ]
-              })
-       in
+       (* The runtime calls the compiled entry itself, so no C function pointer
+          flows into Stag code (whose indirect calls are [tailcc]). *)
        Builder.emit_void
          b
-         (Indirect_call
-            { fn_ptr
+         (Runtime_call
+            { fn = Jit_run
             ; args =
-                [ dst_s
+                [ raw_static (Prog_ctx.intern_cstr ctx.prog program)
+                ; raw_static (Prog_ctx.intern_cstr ctx.prog lib)
+                ; Builder.const_int b site
+                ; Builder.load b ~ptr:ast_slot ~offset:0 (Ptr Gc)
+                ; Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc)
+                ; dst_s
                 ; dst_p
-                ; Builder.as_raw
-                    b
-                    (Builder.load b ~ptr:caps_slot ~offset:0 (Ptr Gc))
                 ]
-            ; ret_ty = None
             });
        Ok ())
   | Erase ->

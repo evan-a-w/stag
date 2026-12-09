@@ -73,3 +73,61 @@ bounded number of run objects is ever loaded:
   66
   45
   22
+
+A run function's tail call pops its frame, and with it what holds the run
+object, before the callee runs; so the call has to be a real tail call (a
+[musttail] call of a [tailcc] function), or the callee would return into an
+unloaded object. Tail calls whose callee takes arguments on the stack, called
+directly or through a closure, from a run object to the program's code while
+that unloads it:
+
+  $ cat > tail.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) =
+  >   match n with
+  >   | 0 -> 0
+  >   | _ ->
+  >     let _ = Stag.Code.run .< let id x = x in let f (u : unit) = id 1 in Int.add (f ()) .~(build i) >. in
+  >     garbage 20000;
+  >     churn_from (Int.add i 1) (Int.sub n 1)
+  > let churn (n : int) = churn_from 1 n
+  > let big (a : int) (b : int) (c : int) (d : int) (e : int) (f : int) (g : int) (h : int) (i : int) (j : int) =
+  >   garbage 50000;
+  >   let _ = churn 40 in
+  >   garbage 50000;
+  >   Int.add a (Int.add b (Int.add c (Int.add d (Int.add e (Int.add f (Int.add g (Int.add h (Int.add i j))))))))
+  > let direct (u : unit) =
+  >   (Stag.Code.run .< let k (x : int) = big x 1 2 3 4 5 6 7 8 9 in fun (u : unit) -> k 41 >.) ()
+  > let indirect (u : unit) =
+  >   (Stag.Code.run
+  >      .< let k (f : int -> int -> int -> int -> int -> int -> int -> int -> int -> int -> int) (x : int) =
+  >           f x 1 2 3 4 5 6 7 8 9
+  >         in
+  >         fun (u : unit) -> k big 42 >.) ()
+  > let main =
+  >   print_int (direct ());
+  >   print_string " ";
+  >   print_int (indirect ());
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen tail.stag -o tail
+  $ ./tail
+  86 87
+  $ stag compile -runtime-codegen -runtime stag tail.stag -o tail_stag_rt
+  $ ./tail_stag_rt
+  86 87
+
+The JIT always compiles run objects at -O2; -O 0 affects the program's own
+code (where [direct] and [indirect] tail-call from):
+
+  $ stag compile -O 0 -runtime-codegen tail.stag -o tail_o0
+  $ ./tail_o0
+  86 87

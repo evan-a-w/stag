@@ -422,7 +422,16 @@ module Make (B : Ir_builder_intf.S) = struct
           let ty, attr = sig_.ret in
           llvm_abi_ty ty, attr
         in
-        let fn = B.declare_fn b ~name ~linkage:External ~params ~ret ~attrs in
+        let fn =
+          B.declare_fn
+            b
+            ~call_conv:C
+            ~name
+            ~linkage:External
+            ~params
+            ~ret
+            ~attrs
+        in
         Hashtbl.set extern_syms ~key:name ~data:(fn, sig_);
         Ok fn
     in
@@ -455,6 +464,7 @@ module Make (B : Ir_builder_intf.S) = struct
         let ret = llvm_ret_ty b fn.ret, None in
         B.declare_fn
           b
+          ~call_conv:Tail
           ~name:(mangled_fn_name fn)
           ~linkage:(internal_linkage Internal ~extern:(fn_is_extern fn.id))
           ~params
@@ -791,7 +801,7 @@ module Make (B : Ir_builder_intf.S) = struct
         then
           B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:(rt_helper Shadow_push)
             ~args:
               [ ( ty_i64
@@ -861,7 +871,7 @@ module Make (B : Ir_builder_intf.S) = struct
           ignore
             (B.build_call
                b
-               ~tail:false
+               ~must_tail:false
                ~callee:(rt_helper Shadow_pop)
                ~args:
                  [ ( ty_i64
@@ -1169,7 +1179,7 @@ module Make (B : Ir_builder_intf.S) = struct
              ignore
                (B.build_call
                   b
-                  ~tail:false
+                  ~must_tail:false
                   ~callee:(rt_fn_handle Clear_dead_region_ptrs)
                   ~args:
                     [ ty_raw, None, base
@@ -1187,7 +1197,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let raw =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Gc_alloc)
               ~args:[ ty_i64, None, get_val header ]
               ~ret:(ty_raw, None)
@@ -1208,7 +1218,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let raw =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Region_alloc)
               ~args:[ ty_i64, None, get_val header ]
               ~ret:(ty_raw, None)
@@ -1229,7 +1239,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Region_enter)
               ~args:[]
               ~ret:(ty_i64, None)
@@ -1241,7 +1251,7 @@ module Make (B : Ir_builder_intf.S) = struct
           ignore
             (B.build_call
                b
-               ~tail:false
+               ~must_tail:false
                ~callee:(rt_helper Region_exit)
                ~args:[ ty_i64, None, get_val mark ]
                ~ret:(ty_void, None)
@@ -1259,7 +1269,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:callee_llvm
               ~args:call_args
               ~ret:(llvm_ret_ty b callee_ir.ret, None)
@@ -1274,7 +1284,8 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_indirect_call
               b
-              ~tail:false
+              ~must_tail:false
+              ~call_conv:Tail
               ~fn_ptr:(get_val fn_ptr)
               ~args:call_args
               ~ret:(llvm_ret_ty b ret_ty)
@@ -1308,7 +1319,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee
               ~args:call_args
               ~ret
@@ -1343,7 +1354,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee
               ~args:call_args
               ~ret
@@ -1355,7 +1366,7 @@ module Make (B : Ir_builder_intf.S) = struct
           ignore
             (B.build_call
                b
-               ~tail:false
+               ~must_tail:false
                ~callee:(rt_helper Exn_push)
                ~args:
                  [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
@@ -1367,7 +1378,7 @@ module Make (B : Ir_builder_intf.S) = struct
           ignore
             (B.build_call
                b
-               ~tail:false
+               ~must_tail:false
                ~callee:(rt_helper Exn_pop)
                ~args:
                  [ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
@@ -1380,7 +1391,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let r =
             B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Setjmp)
               ~args:[ ty_raw, None, exn_allocas.(Core_ir.Exn_slot.to_int slot) ]
               ~ret:(ty_i32, None)
@@ -1491,7 +1502,7 @@ module Make (B : Ir_builder_intf.S) = struct
               in
               B.build_call
                 b
-                ~tail:true
+                ~must_tail:true
                 ~callee:callee_llvm
                 ~args:call_args
                 ~ret:(llvm_ret_ty b callee_ir.ret, None)
@@ -1504,7 +1515,8 @@ module Make (B : Ir_builder_intf.S) = struct
               in
               B.build_indirect_call
                 b
-                ~tail:true
+                ~must_tail:true
+                ~call_conv:Tail
                 ~fn_ptr:(get_val fn_ptr)
                 ~args:call_args
                 ~ret:(llvm_ret_ty b ret_ty)
@@ -1522,7 +1534,7 @@ module Make (B : Ir_builder_intf.S) = struct
           ignore
             (B.build_call
                b
-               ~tail:false
+               ~must_tail:false
                ~callee:(rt_helper Raise)
                ~args:[ ty_raw, None, raw ]
                ~ret:(ty_void, None)
@@ -1570,6 +1582,7 @@ module Make (B : Ir_builder_intf.S) = struct
         let export_fn =
           B.declare_fn
             b
+            ~call_conv:C
             ~name:sym
             ~linkage:External
             ~params:c_params
@@ -1657,7 +1670,7 @@ module Make (B : Ir_builder_intf.S) = struct
         let ret_v =
           B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:internal_callee
             ~args:call_args
             ~ret:(llvm_ret_ty b fn.ret, None)
@@ -1700,6 +1713,7 @@ module Make (B : Ir_builder_intf.S) = struct
        let main_fn =
          B.declare_fn
            b
+           ~call_conv:C
            ~name:"main"
            ~linkage:External
            ~params:[ ty_i32, None; ty_raw, None ]
@@ -1719,7 +1733,7 @@ module Make (B : Ir_builder_intf.S) = struct
        ignore
          (B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:(rt_helper Rt_init)
             ~args:[ ty_i32, None, argc; ty_raw, None, argv ]
             ~ret:(ty_void, None)
@@ -1730,7 +1744,7 @@ module Make (B : Ir_builder_intf.S) = struct
          ignore
            (B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Register_exn_names)
               ~args:
                 [ ( ty_i64
@@ -1750,7 +1764,7 @@ module Make (B : Ir_builder_intf.S) = struct
          ignore
            (B.build_call
               b
-              ~tail:false
+              ~must_tail:false
               ~callee:(rt_helper Register_static_blocks)
               ~args:
                 [ ty_raw, None, B.global_value b table
@@ -1769,7 +1783,7 @@ module Make (B : Ir_builder_intf.S) = struct
            ignore
              (B.build_call
                 b
-                ~tail:false
+                ~must_tail:false
                 ~callee:(rt_helper Register_global_roots)
                 ~args:
                   [ ty_raw, None, B.global_value b gv
@@ -1786,7 +1800,7 @@ module Make (B : Ir_builder_intf.S) = struct
        ignore
          (B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:entry_llvm
             ~args:[]
             ~ret:(ty_void, None)
@@ -1796,7 +1810,7 @@ module Make (B : Ir_builder_intf.S) = struct
        ignore
          (B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:(rt_fn_handle Flush_stdout)
             ~args:[]
             ~ret:(ty_void, None)
@@ -1806,7 +1820,7 @@ module Make (B : Ir_builder_intf.S) = struct
        ignore
          (B.build_call
             b
-            ~tail:false
+            ~must_tail:false
             ~callee:(rt_helper Rt_shutdown)
             ~args:[]
             ~ret:(ty_void, None)
@@ -1819,7 +1833,7 @@ module Make (B : Ir_builder_intf.S) = struct
         ignore
           (B.build_call
              b
-             ~tail:false
+             ~must_tail:false
              ~callee
              ~args
              ~ret:(ty_void, None)
@@ -1840,6 +1854,7 @@ module Make (B : Ir_builder_intf.S) = struct
         let fn =
           B.declare_fn
             b
+            ~call_conv:C
             ~name
             ~linkage:External
             ~params:(List.map params ~f:(fun _ -> ty_raw, None))

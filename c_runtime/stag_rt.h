@@ -483,10 +483,10 @@ void stag_quote_install_handle_finalizer(void);
 
 /* Compiles the serialized typed AST [ast_bytes] run at [site] of [program] (a
    [Stag_jit.Program_source.t] sexp) with the stag_jit_runner library [lib]
-   (or $STAG_JIT_LIB), capturing [captures] (of stag_code_erase_run), and
-   returns its entry, void (*)(void *dst_s, void *dst_p, void *captures). */
-void *stag_jit_run(const char *program, const char *lib, int64_t site,
-                   void *ast_bytes, void *captures);
+   (or $STAG_JIT_LIB), capturing [captures] (of stag_code_erase_run), and runs
+   it, writing its result to [dst_s]/[dst_p]. */
+void stag_jit_run(const char *program, const char *lib, int64_t site,
+                  void *ast_bytes, void *captures, void *dst_s, void *dst_p);
 
 /* =========================================================================
  * Integer Primitives (64-bit signed, trap-free)

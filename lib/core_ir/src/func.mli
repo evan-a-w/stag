@@ -11,10 +11,14 @@ open! Import
       emitted for [Exn_setjmp] MUST carry the LLVM [returns_twice] attribute.
     - {b Symbol mangling}: [name] is non-unique across polymorphic
       specialisations and local functions; LLVM symbol names MUST include [id].
+    - {b Calling convention}: every function is LLVM [tailcc], and so is every
+      [Indirect_call] and [Indirect] callee (only functions of the program are
+      called through pointers).
     - {b [Tail_call] lowering}: [Tail_call] MUST emit
       [stag_shadow_pop(fn.shadow_slots)] (when [shadow_slots > 0]) followed by
-      [tail call ...; ret] (NOT [musttail] unless caller and callee LLVM
-      signatures match identically).
+      [musttail call tailcc ...; ret]: the popped frame may have held the object
+      the caller's code is in, so the caller's machine frame must be gone when
+      the callee runs, whatever the callee's arguments.
     - {b [Clear_all_dead_region_ptrs]}: Emits
       [stag_clear_dead_region_ptrs(shadow_base, fn.shadow_slots)] when
       [shadow_slots > 0], or a no-op when [shadow_slots = 0]. *)
