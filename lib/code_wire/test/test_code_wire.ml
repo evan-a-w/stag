@@ -63,9 +63,7 @@ let write_and_read ?(captures = []) (body, viewpoint) =
         ; type_expr = (fun t -> Statics.add refs (Static.Type_expr t))
         ; viewpoint = Statics.add viewpoints
         ; sealed_ty =
-            (function
-              | None -> 0
-              | Some ty -> 1 + Statics.add sealed ty)
+            (fun ty -> Code_wire.Tags.no_sealed_ty + 1 + Statics.add sealed ty)
         }
       ~holes:None_
       ~types:Code_wire.Writer.Types.as_they_are
@@ -90,7 +88,8 @@ let write_and_read ?(captures = []) (body, viewpoint) =
               | Static.Type_expr t -> Some t
               | _ -> None)
         ; viewpoint = Statics.find viewpoints
-        ; sealed_ty = (fun i -> Statics.find sealed (i - 1))
+        ; sealed_ty =
+            (fun i -> Statics.find sealed (i - Code_wire.Tags.no_sealed_ty - 1))
         }
       ~stamps:(Stamp_counter.create ())
       ~owner:(Typed.Ident.Owner.create ())
@@ -508,8 +507,7 @@ let captures (body : Typed.Expr.t) =
     { Code_wire.Capture.ident
     ; ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
     ; binding = Mode.Const.min
-    ; scalar_bytes = 8
-    ; ptr_words = 0
+    ; box = { scalar_bytes = 8; ptr_words = 0 }
     })
 ;;
 
@@ -528,10 +526,12 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
     {|
     (((ident x/0) (ty ((instance 0) (entry 0)))
       (binding
-       ((stage Const) (provenance Static) (locality Global) (access Writable))))
+       ((stage Const) (provenance Static) (locality Global) (access Writable)))
+      (box ((scalar_bytes 8) (ptr_words 0))))
      ((ident s/1) (ty ((instance 0) (entry 1)))
       (binding
-       ((stage Const) (provenance Static) (locality Global) (access Writable)))))
+       ((stage Const) (provenance Static) (locality Global) (access Writable)))
+      (box ((scalar_bytes 8) (ptr_words 0)))))
     ((desc
       (In_viewpoint (viewpoint "") (sealed_ty ())
        (expr

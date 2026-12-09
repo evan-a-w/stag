@@ -1,5 +1,13 @@
 open! Import
 
+module Capture_box = struct
+  type t =
+    { scalar_bytes : int
+    ; ptr_words : int
+    }
+  [@@deriving equal, sexp_of]
+end
+
 module Decoded = struct
   module Recorded = struct
     type t =
@@ -155,6 +163,7 @@ module Decoded = struct
       { ident : Typed.Ident.t
       ; ty : Recorded.t
       ; binding : Mode.Const.t
+      ; box : Capture_box.t
       }
     [@@deriving sexp_of]
   end

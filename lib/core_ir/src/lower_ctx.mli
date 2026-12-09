@@ -132,8 +132,8 @@ module Prog_ctx : sig
     (** Deduplicated module viewpoint paths, indexed by [vp_id >= 0]. *)
     ; vp_path_memo : int Module_path.Table.t
     ; sealed_tys : Type.ty Queue.t
-    (** Deduplicated sealed types, indexed by [ty_id - 1] ([ty_id = 0] means
-        [None]). *)
+    (** Deduplicated sealed types, the one of id [ty_id] at
+        [ty_id - Code_wire.Tags.no_sealed_ty - 1]. *)
     ; mutable sealed_ty_memo : int Map.M(Sealed_ty_key).t
     ; mutable pending_seal_tables : (Module_path.t option * Static_id.t) list
     ; seal_table_memo : Static_id.t Caller_vp_key.Table.t

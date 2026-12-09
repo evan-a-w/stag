@@ -252,12 +252,12 @@ module Prog_ctx = struct
   ;;
 
   let intern_sealed_ty t = function
-    | None -> 0
+    | None -> Code_wire.Tags.no_sealed_ty
     | Some ty ->
       (match Map.find t.sealed_ty_memo ty with
        | Some id -> id
        | None ->
-         let id = Queue.length t.sealed_tys + 1 in
+         let id = Code_wire.Tags.no_sealed_ty + 1 + Queue.length t.sealed_tys in
          Queue.enqueue t.sealed_tys ty;
          t.sealed_ty_memo <- Map.set t.sealed_ty_memo ~key:ty ~data:id;
          id)

@@ -14,11 +14,11 @@ end
 module type Enum_def = sig
   include Ocaml_enum_def
 
-  (** Of the C enum: [stag_<c_type>_t], its constants [<c_prefix><c_name>]. *)
+  (** Of the C enum: [stag_<c_type>_t], its constants [<c_prefix><NAME>], each
+      constructor's name in capitals. *)
   val c_type : string
 
   val c_prefix : string
-  val c_name : t -> string
 end
 
 module Make_ocaml (E : Ocaml_enum_def) = struct
@@ -41,7 +41,11 @@ module Make (E : Enum_def) = struct
   let c_enum () =
     let constants =
       List.map E.all ~f:(fun t ->
-        sprintf "  %s%s = %d" E.c_prefix (E.c_name t) (to_int t))
+        sprintf
+          "  %s%s = %d"
+          E.c_prefix
+          (String.uppercase (Sexp.to_string (E.sexp_of_t t)))
+          (to_int t))
     in
     sprintf
       "typedef enum stag_%s {\n%s\n} stag_%s_t;\n"
@@ -63,14 +67,6 @@ module Lit = struct
 
     let c_type = "lit_tag"
     let c_prefix = "STAG_LIT_"
-
-    let c_name = function
-      | Int -> "INT"
-      | Bool -> "BOOL"
-      | String -> "STRING"
-      | Char -> "CHAR"
-      | Unit -> "UNIT"
-    ;;
   end
 
   include T
@@ -82,23 +78,16 @@ module Var_ref = struct
     type t =
       | Bound_local
       | Persistent_local
+      | Capture
       | Toplevel
       | Free
+      | Prim
       | Resolved
       | Inexpressible_intrinsic
     [@@deriving sexp_of, equal, compare, hash, enumerate]
 
     let c_type = "var_ref_tag"
     let c_prefix = "STAG_VAR_"
-
-    let c_name = function
-      | Bound_local -> "BOUND_LOCAL"
-      | Persistent_local -> "PERSISTENT_LOCAL"
-      | Toplevel -> "TOPLEVEL"
-      | Free -> "FREE"
-      | Resolved -> "RESOLVED"
-      | Inexpressible_intrinsic -> "INEXPRESSIBLE_INTRINSIC"
-    ;;
   end
 
   include T
@@ -116,13 +105,6 @@ module Marker = struct
 
     let c_type = "marker_tag"
     let c_prefix = "STAG_MARKER_"
-
-    let c_name = function
-      | Stack -> "STACK"
-      | Exclave -> "EXCLAVE"
-      | Region -> "REGION"
-      | Nontail -> "NONTAIL"
-    ;;
   end
 
   include T
@@ -139,12 +121,6 @@ module Pat_rest = struct
 
     let c_type = "pat_rest_tag"
     let c_prefix = "STAG_PAT_REST_"
-
-    let c_name = function
-      | Closed -> "CLOSED"
-      | Open -> "OPEN"
-      | Bind -> "BIND"
-    ;;
   end
 
   include T
@@ -170,21 +146,6 @@ module Pat = struct
 
     let c_type = "pat_tag"
     let c_prefix = "STAG_PAT_"
-
-    let c_name = function
-      | Any -> "ANY"
-      | Var -> "VAR"
-      | Lit -> "LIT"
-      | Tuple -> "TUPLE"
-      | Array -> "ARRAY"
-      | Deref -> "DEREF"
-      | Construct -> "CONSTRUCT"
-      | Record -> "RECORD"
-      | Poly_variant -> "POLY_VARIANT"
-      | Poly_record -> "POLY_RECORD"
-      | Or -> "OR"
-      | Error -> "ERROR"
-    ;;
   end
 
   include T
@@ -202,13 +163,6 @@ module Provider = struct
 
     let c_type = "provider_tag"
     let c_prefix = "STAG_PROVIDER_"
-
-    let c_name = function
-      | Toplevel -> "TOPLEVEL"
-      | Local -> "LOCAL"
-      | Outside_quote -> "OUTSIDE_QUOTE"
-      | Sealed -> "SEALED"
-    ;;
   end
 
   include T
@@ -224,11 +178,6 @@ module Subs = struct
 
     let c_type = "subs_tag"
     let c_prefix = "STAG_SUBS_"
-
-    let c_name = function
-      | Explicit -> "EXPLICIT"
-      | Implicit -> "IMPLICIT"
-    ;;
   end
 
   include T
@@ -244,11 +193,6 @@ module Offset_step = struct
 
     let c_type = "offset_step_tag"
     let c_prefix = "STAG_OFFSET_STEP_"
-
-    let c_name = function
-      | Field -> "FIELD"
-      | Poly_field -> "POLY_FIELD"
-    ;;
   end
 
   include T
@@ -299,46 +243,6 @@ module Expr = struct
 
     let c_type = "expr_tag"
     let c_prefix = "STAG_EXPR_"
-
-    let c_name = function
-      | Lit -> "LIT"
-      | Var -> "VAR"
-      | App -> "APP"
-      | Let -> "LET"
-      | Seq -> "SEQ"
-      | Let_mut -> "LET_MUT"
-      | Assign -> "ASSIGN"
-      | Fun -> "FUN"
-      | Annotated -> "ANNOTATED"
-      | Marked -> "MARKED"
-      | Splice -> "SPLICE"
-      | Quote -> "QUOTE"
-      | Tuple -> "TUPLE"
-      | Array -> "ARRAY"
-      | Index -> "INDEX"
-      | Index_set -> "INDEX_SET"
-      | Deref -> "DEREF"
-      | Construct -> "CONSTRUCT"
-      | Record -> "RECORD"
-      | Field -> "FIELD"
-      | Record_update -> "RECORD_UPDATE"
-      | Store -> "STORE"
-      | Match -> "MATCH"
-      | Poly_record -> "POLY_RECORD"
-      | Poly_field -> "POLY_FIELD"
-      | Poly_extend -> "POLY_EXTEND"
-      | Poly_restrict -> "POLY_RESTRICT"
-      | Poly_update -> "POLY_UPDATE"
-      | Poly_variant -> "POLY_VARIANT"
-      | Expect -> "EXPECT"
-      | External -> "EXTERNAL"
-      | Type -> "TYPE"
-      | Error -> "ERROR"
-      | Addr -> "ADDR"
-      | Offset -> "OFFSET"
-      | Viewpoint -> "VIEWPOINT"
-      | At_offset -> "AT_OFFSET"
-    ;;
   end
 
   include T
@@ -412,12 +316,13 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 2
+let version = 3
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
+let no_sealed_ty = 0
 
 module C_header = struct
-  let to_string () =
+  let to_string ~intrinsics =
     String.concat
       [ "/* Generated from lib/code_wire/tags/code_wire_tags.ml by\n\
         \   lib/code_wire/gen/gen_header.exe: do not edit. The code wire\n\
@@ -432,7 +337,17 @@ module C_header = struct
       ; sprintf
           "#define STAG_INITIAL_QUOTE_STAMP (UINT64_C(1) << %d)\n"
           (Int.floor_log2 initial_quote_stamp)
-      ; sprintf "#define STAG_STATIC_PTR_NONE ((uint32_t)0x%XU)\n\n" no_ref
+      ; sprintf "#define STAG_STATIC_PTR_NONE ((uint32_t)0x%XU)\n" no_ref
+      ; sprintf "#define STAG_NO_SEALED_TY %dU\n\n" no_sealed_ty
+      ; sprintf "#define STAG_NUM_INTRINSICS %dU\n" (List.length intrinsics)
+      ; sprintf
+          "__attribute__((unused)) static const char *const \
+           stag_intrinsic_names[] = {\n\
+           %s\n\
+           };\n\n"
+          (String.concat
+             ~sep:",\n"
+             (List.map intrinsics ~f:(fun name -> sprintf "  %S" name)))
       ; String.concat
           ~sep:"\n"
           [ Lit.c_enum ()

@@ -7,10 +7,26 @@ module Capture = struct
     { ident : 'ident
     ; ty : 'ty
     ; binding : Mode.Const.t
-    ; scalar_bytes : int
-    ; ptr_words : int
+    ; box : Run_code.Capture_box.t
     }
   [@@deriving sexp_of]
+end
+
+(* An intrinsic by its position in [Intrinsic.all], as the C runtime's names of
+   them ([stag_intrinsic_names]) are. *)
+module Intrinsic_index = struct
+  let all = Array.of_list Intrinsic.all
+
+  let of_intrinsic =
+    let table = Hashtbl.create (module Intrinsic) in
+    Array.iteri all ~f:(fun i intrinsic ->
+      Hashtbl.set table ~key:intrinsic ~data:i);
+    Hashtbl.find_exn table
+  ;;
+
+  let to_intrinsic i =
+    if i >= 0 && i < Array.length all then Some all.(i) else None
+  ;;
 end
 
 module Out = struct
@@ -418,14 +434,14 @@ module Writer = struct
       ; annot : Syntax.Annot.t -> int
       ; type_expr : Syntax.Type_expr.t -> int
       ; viewpoint : Module_path.t -> int
-      ; sealed_ty : Type.ty option -> int
+      ; sealed_ty : Type.ty -> int
       }
   end
 
   module Holes = struct
     type t =
       | None_
-      | Of_quote of { sealed_ty : index:int -> Typed.Expr.t -> int }
+      | Of_quote of { sealed_ty : index:int -> Typed.Expr.t -> Type.ty }
   end
 
   module Types = Stag_eval.Instance_types
@@ -480,6 +496,18 @@ module Writer = struct
       Out.count w l;
       List.fold_result l ~init:() ~f:(fun () i -> ident i)
     in
+    let sealed ty =
+      Out.u32
+        w
+        (match ty with
+         | None -> Tags.no_sealed_ty
+         | Some ty -> statics.sealed_ty ty)
+    in
+    let capture_index =
+      List.mapi captures ~f:(fun index (capture : _ Capture.t) ->
+        capture.ident, index)
+      |> Typed.Ident.Map.of_alist_reduce ~f:Int.min
+    in
     let expr_tag tag = Out.u8 w (Tags.Expr.to_int tag) in
     let pat_tag tag = Out.u8 w (Tags.Pat.to_int tag) in
     let annot (annot : Syntax.Annot.t) =
@@ -519,8 +547,14 @@ module Writer = struct
         tag Bound_local;
         ident i
       | Persistent (Local i) ->
-        tag Persistent_local;
-        ident i
+        (match Map.find capture_index i with
+         | Some index ->
+           tag Capture;
+           Out.u32 w index;
+           Ok ()
+         | None ->
+           tag Persistent_local;
+           ident i)
       | Bound (Toplevel i) | Persistent (Toplevel i) | By_symbol i ->
         tag Toplevel;
         decl ~views Value (Typed.Toplevel_ident.name i);
@@ -530,7 +564,7 @@ module Writer = struct
         Out.string w name;
         Ok ()
       | Prim prim ->
-        tag Resolved;
+        tag Prim;
         decl Value (Prim.canonical_name prim);
         Ok ()
       | Intrinsic intrinsic ->
@@ -540,7 +574,7 @@ module Writer = struct
            decl Value name
          | None ->
            tag Inexpressible_intrinsic;
-           Out.string w (Sexp.to_string_mach (Intrinsic.sexp_of_t intrinsic)));
+           Out.u32 w (Intrinsic_index.of_intrinsic intrinsic));
         Ok ()
     in
     let each l f =
@@ -739,7 +773,7 @@ module Writer = struct
            incr next_hole;
            Out.bool w false;
            Out.u32 w index;
-           Out.u32 w (sealed_ty ~index e);
+           Out.u32 w (statics.sealed_ty (sealed_ty ~index e));
            subs ~depth s
          | Of_quote _ | None_ ->
            Out.bool w true;
@@ -752,7 +786,7 @@ module Writer = struct
       | In_viewpoint { viewpoint; sealed_ty; expr = inner } ->
         tag Viewpoint;
         Out.u32 w (statics.viewpoint viewpoint);
-        Out.u32 w (statics.sealed_ty sealed_ty);
+        sealed sealed_ty;
         expr ~depth inner
       | Tuple es ->
         tag Tuple;
@@ -872,9 +906,15 @@ module Writer = struct
       each
         captures
         (fun
-            { Capture.ident = i; ty = ty, _; binding; scalar_bytes; ptr_words }
+            { Capture.ident = i
+            ; ty = ty, _
+            ; binding
+            ; box = { scalar_bytes; ptr_words }
+            }
           ->
-           let%bind () = ident i in
+           let%bind info = Typed.Ident.info i in
+           Out.string w (Typed.Ident.to_string i);
+           Out.i32 w info.level;
            let%map entry = Type_table.Builder.ty builder ty in
            ty_ref entry;
            Ty_wire.write_const w binding;
@@ -888,7 +928,7 @@ module Writer = struct
         expr_tag Viewpoint;
         ty_ref entry;
         Out.u32 w (statics.viewpoint vp);
-        Out.u32 w (statics.sealed_ty None);
+        sealed None;
         expr ~depth:root_depth root
       | None -> expr ~depth:root_depth root
     in
@@ -977,13 +1017,15 @@ module Reader = struct
       in
       let viewpoint () = static "viewpoint" statics.viewpoint in
       let sealed_ty () =
-        match In.u32 r with
-        | 0 -> None
-        | id ->
-          (match statics.sealed_ty id with
-           | Some ty -> Some ty
-           | None -> fail "unknown sealed type")
+        let id = In.u32 r in
+        if id = Tags.no_sealed_ty
+        then None
+        else (
+          match statics.sealed_ty id with
+          | Some ty -> Some ty
+          | None -> fail "unknown sealed type")
       in
+      let captures = ref [||] in
       let lit () : Syntax.Lit.t =
         match In.tag r (module Tags.Lit) "literal" with
         | Int -> Int (In.i64 r)
@@ -996,15 +1038,22 @@ module Reader = struct
         match In.tag r (module Tags.Var_ref) "var_ref" with
         | Bound_local -> Local (ident ())
         | Persistent_local -> Persistent_local (ident ())
+        | Capture ->
+          let index = In.u32 r in
+          if index < Array.length !captures
+          then Persistent_local !captures.(index).Decoded.Capture.ident
+          else fail "a capture of no index"
         | Toplevel -> Toplevel (decl_name ())
         | Free -> Free (In.string r)
-        | Resolved ->
-          let decl_name = decl_name () in
-          (match Prim.of_canonical_name decl_name.name with
+        | Prim ->
+          (match Prim.of_canonical_name (decl_name ()).name with
            | Some prim -> Prim prim
-           | None -> Toplevel decl_name)
+           | None -> fail "a prim of no name")
+        | Resolved -> Toplevel (decl_name ())
         | Inexpressible_intrinsic ->
-          Intrinsic (Intrinsic.t_of_sexp (Sexp.of_string (In.string r)))
+          (match Intrinsic_index.to_intrinsic (In.u32 r) with
+           | Some intrinsic -> Intrinsic intrinsic
+           | None -> fail "an intrinsic of no index")
       in
       let list f = In.list r f in
       let rec pat () : Decoded.Pattern.t =
@@ -1227,25 +1276,26 @@ module Reader = struct
       in
       Header.read r;
       instances := Array.of_list (list (fun () -> Ty_wire.read r));
-      let captures =
-        list (fun () ->
-          let stamp = In.i64 r in
-          let name = In.string r in
-          let (_level : int) = In.i32 r in
-          let capture = Typed.Ident.fresh ~owner stamps name in
-          (match
-             Hashtbl.add idents ~key:{ Raw_ident.stamp; name } ~data:capture
-           with
-           | `Ok -> ()
-           | `Duplicate -> fail "a capture listed twice");
-          let ty = ty_ref () in
-          let binding = Ty_wire.read_const r in
-          let (_scalar_bytes : int) = In.u32 r in
-          let (_ptr_words : int) = In.u32 r in
-          { Decoded.Capture.ident = capture; ty; binding })
-      in
+      captures
+      := Array.of_list
+           (list (fun () ->
+              let name = In.string r in
+              let (_level : int) = In.i32 r in
+              let ident = Typed.Ident.fresh ~owner stamps name in
+              let ty = ty_ref () in
+              let binding = Ty_wire.read_const r in
+              let scalar_bytes = In.u32 r in
+              let ptr_words = In.u32 r in
+              { Decoded.Capture.ident
+              ; ty
+              ; binding
+              ; box = { scalar_bytes; ptr_words }
+              }));
       let expr = expr () in
       if r.pos <> String.length bytes then fail "trailing bytes";
-      { Decoded.Code.expr; instances = !instances; captures })
+      { Decoded.Code.expr
+      ; instances = !instances
+      ; captures = Array.to_list !captures
+      })
   ;;
 end

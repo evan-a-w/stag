@@ -546,7 +546,7 @@ let emit_quote_template
     ; annot = (fun annot -> intern_static_ptr (emit_static_annot t annot))
     ; type_expr = (fun ty -> intern_static_ptr (emit_type_val t ty))
     ; viewpoint = Prog_ctx.intern_vp_path t.prog
-    ; sealed_ty = Prog_ctx.intern_sealed_ty t.prog
+    ; sealed_ty = (fun ty -> Prog_ctx.intern_sealed_ty t.prog (Some ty))
     }
   in
   let holes : Code_wire.Writer.Holes.t =
@@ -556,9 +556,8 @@ let emit_quote_template
         { sealed_ty =
             (fun ~index (e : Typed.Expr.t) ->
               match splice_tys with
-              | Some tys when index < Array.length tys ->
-                Prog_ctx.intern_sealed_ty t.prog (Some tys.(index))
-              | _ -> Prog_ctx.intern_sealed_ty t.prog (Some e.ty))
+              | Some tys when index < Array.length tys -> tys.(index)
+              | _ -> e.ty)
         }
     else None_
   in

@@ -134,7 +134,7 @@ Fatal runtime errors:
   Fatal error: err.stag:3: Stag.Code.erase: the code embeds k, a local from outside it, which nothing names where the code is spliced
   [2]
   $ ./test_rt.exe --mode erase-inexpressible-intrinsic 2>&1
-  Fatal error: err.stag:4: Stag.Code.erase: ("intrinsics are named only in the prelude, which quotes none" (intrinsic raise))
+  Fatal error: err.stag:4: Stag.Code.erase: ("intrinsics are named only in the prelude, which quotes none" (intrinsic Raise))
   [2]
   $ ./test_rt.exe --mode erase-external 2>&1
   Fatal error: err.stag:5: Stag.Code.erase: ("An external is not code" (symbol strlen))

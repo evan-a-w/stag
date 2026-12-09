@@ -2875,8 +2875,10 @@ let lower_expr
                    { Code_wire.Capture.ident
                    ; ty = ty, modes.fixed
                    ; binding = modes.binding
-                   ; scalar_bytes = Layout.scalar_bytes layout
-                   ; ptr_words = Layout.ptr_words layout
+                   ; box =
+                       { scalar_bytes = Layout.scalar_bytes layout
+                       ; ptr_words = Layout.ptr_words layout
+                       }
                    }))
               body
           in
@@ -4656,8 +4658,9 @@ module Jit = struct
 
   let sealed_ty t id =
     let tys = t.lowered.prog.sealed_tys in
-    if id >= 1 && id <= Queue.length tys
-    then Some (Queue.get tys (id - 1))
+    let index = id - Code_wire.Tags.no_sealed_ty - 1 in
+    if index >= 0 && index < Queue.length tys
+    then Some (Queue.get tys index)
     else None
   ;;
 

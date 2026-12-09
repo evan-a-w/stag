@@ -1,5 +1,15 @@
 open! Import
 
+(** The box a capture of code is passed to its run in: its scalar bytes, then
+    its pointer words. *)
+module Capture_box : sig
+  type t =
+    { scalar_bytes : int
+    ; ptr_words : int
+    }
+  [@@deriving equal, sexp_of]
+end
+
 (** Pre-recheck AST decoded from a serialized runtime quote (under
     [-runtime-codegen]), carrying only what re-checking consumes: no inferred
     types, allocation sites, record layouts, or constructor/field indices, and
@@ -164,6 +174,8 @@ module Decoded : sig
       { ident : Typed.Ident.t
       ; ty : Recorded.t
       ; binding : Mode.Const.t
+      ; box : Capture_box.t
+      (** As the code was built: the run must lay the capture out so. *)
       }
     [@@deriving sexp_of]
   end

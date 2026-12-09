@@ -17,8 +17,7 @@ module Capture : sig
     (** Its exact type, its modes fixed as the instance making the code has
         them. *)
     ; binding : Mode.Const.t (** The mode it is bound at. *)
-    ; scalar_bytes : int
-    ; ptr_words : int
+    ; box : Run_code.Capture_box.t
     }
   [@@deriving sexp_of]
 end
@@ -33,7 +32,7 @@ module Writer : sig
       ; annot : Syntax.Annot.t -> int (** Never given [Syntax.Annot.none]. *)
       ; type_expr : Syntax.Type_expr.t -> int
       ; viewpoint : Module_path.t -> int
-      ; sealed_ty : Type.ty option -> int
+      ; sealed_ty : Type.ty -> int
       }
   end
 
@@ -41,10 +40,10 @@ module Writer : sig
   module Holes : sig
     type t =
       | None_ (** The tree isn't a quote's body: no splice is a hole. *)
-      | Of_quote of { sealed_ty : index:int -> Typed.Expr.t -> int }
+      | Of_quote of { sealed_ty : index:int -> Typed.Expr.t -> Type.ty }
       (** The splices of the quote's own level are holes, numbered in order,
           filled when the template is built; [sealed_ty] gives the sealed type
-          id of the hole for the splice. *)
+          of the hole for the splice. *)
   end
 
   (** The types of the nodes of the quote being written, as the instance of the

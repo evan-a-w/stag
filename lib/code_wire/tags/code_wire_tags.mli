@@ -27,11 +27,15 @@ end
 module Var_ref : sig
   type t =
     | Bound_local (** [ident] *)
-    | Persistent_local (** [ident]: a capture's, if the code's table has it. *)
+    | Persistent_local
+    (** [ident]: a local from outside the code that it has no capture for, or
+        one bound by the code at an earlier level of it. *)
+    | Capture (** [u32]: the index of a capture in the code's table. *)
     | Toplevel (** [ref] *)
     | Free (** [string] *)
-    | Resolved (** [ref]: a prim or an intrinsic with a name. *)
-    | Inexpressible_intrinsic (** [string]: its sexp. *)
+    | Prim (** [ref]: of its canonical name. *)
+    | Resolved (** [ref]: an intrinsic with a name, by it. *)
+    | Inexpressible_intrinsic (** [u32]: its index in [Intrinsic.all]. *)
 
   include Enum with type t := t
 end
@@ -139,7 +143,8 @@ module Expr : sig
     | Error (** [u32 n, expr*] *)
     | Addr (** [expr] *)
     | Offset (** [u32 n, offset_step*] *)
-    | Viewpoint (** [u32 viewpoint id, u32 sealed type id (0: none), expr] *)
+    | Viewpoint
+    (** [u32 viewpoint id, u32 sealed type id ([no_sealed_ty]: none), expr] *)
     | At_offset (** [expr, expr] *)
 
   include Enum with type t := t
@@ -226,6 +231,10 @@ val initial_quote_stamp : int
     may be it. *)
 val no_ref : int
 
+(** The sealed type id of a [Viewpoint] that has none. *)
+val no_sealed_ty : int
+
 module C_header : sig
-  val to_string : unit -> string
+  (** With [intrinsics], the names of [Intrinsic.all] in order, for messages. *)
+  val to_string : intrinsics:string list -> string
 end

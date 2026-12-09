@@ -3270,8 +3270,7 @@ let%expect_test "native parity: runtime shutdown/re-init resets counters, \
           [ { ident = x
             ; ty = Type.string, Int.Map.empty
             ; binding = Mode.Const.min
-            ; scalar_bytes = 0
-            ; ptr_words = 1
+            ; box = { scalar_bytes = 0; ptr_words = 1 }
             }
           ]
         ~viewpoint:None

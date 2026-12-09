@@ -2857,19 +2857,19 @@ static void test_quote_viewpoint_erase(void) {
   printf("quote viewpoint erase: ok\n");
 }
 
-static void build_persistent_var_tmpl(qbuf_t *buf, uint64_t stamp,
-                                      const char *name) {
+static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_init(buf);
   qbuf_code_header(buf, 1U);
-  qbuf_ident(buf, stamp, name, 0);
+  qbuf_str(buf, name);
+  qbuf_i32(buf, 0);
   qbuf_u32(buf, 0U); /* type: instance */
   qbuf_u32(buf, 0U); /* and entry */
   qbuf_u32(buf, 0U); /* binding mode */
   qbuf_u32(buf, 0U); /* scalar bytes */
   qbuf_u32(buf, 1U); /* pointer words */
   qbuf_node(buf, STAG_EXPR_VAR);
-  qbuf_u8(buf, STAG_VAR_PERSISTENT_LOCAL);
-  qbuf_ident(buf, stamp, name, 0);
+  qbuf_u8(buf, STAG_VAR_CAPTURE);
+  qbuf_u32(buf, 0U);
 }
 
 static void test_capture_root_pool_and_exn_abi(void) {
@@ -2883,7 +2883,7 @@ static void test_capture_root_pool_and_exn_abi(void) {
   CHECK(offsetof(stag_exn_frame_t, prev) == 504U);
 
   qbuf_t tmpl;
-  build_persistent_var_tmpl(&tmpl, 77ULL, "x");
+  build_capture_var_tmpl(&tmpl, "x");
 
   /* 1. Default runtime shutdown + re-init must register capture root slots
    *    on the fresh runtime (reused slots must not become unregistered). */
@@ -3257,7 +3257,12 @@ int main(int argc, char **argv) {
       qbuf_code_init(&tmpl);
       qbuf_node(&tmpl, STAG_EXPR_VAR);
       qbuf_u8(&tmpl, STAG_VAR_INEXPRESSIBLE_INTRINSIC);
-      qbuf_str(&tmpl, "raise");
+      uint32_t raise = 0U;
+      while (raise < STAG_NUM_INTRINSICS &&
+             strcmp(stag_intrinsic_names[raise], "Raise") != 0) {
+        raise++;
+      }
+      qbuf_u32(&tmpl, raise);
       build_test_layout_desc(&ldesc);
       void *h = stag_quote_deserialize(tmpl.data, tmpl.len, NULL);
       char s[24]; void *p[2];

@@ -113,7 +113,8 @@ module Jit : sig
   (** Viewpoint path recorded for [vp_id]. *)
   val vp_path : t -> int -> Module_path.t option
 
-  (** Sealed type recorded for [ty_id] ([ty_id >= 1]; [0] means [None]). *)
+  (** Sealed type recorded for [ty_id] ([Code_wire.Tags.no_sealed_ty] for none:
+      [None]). *)
   val sealed_ty : t -> int -> Type.ty option
 
   (** How many types [run_site_ty], [vp_path] and [sealed_ty] hold in all: what
