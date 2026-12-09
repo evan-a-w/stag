@@ -39,9 +39,4 @@ type t =
 [@@deriving sexp_of, compare, equal]
 
 val addr_space : t -> Addr_space.t
-
-(** Whether it is storage the program writes ([Zero_buf]), which belongs to the
-    code naming it: every other static is constant, so may be shared by content. *)
-val is_storage : t -> bool
-
 val iter_names : t -> f:(Name.t -> unit) -> unit

@@ -520,7 +520,6 @@ module Prog_ctx = struct
 
   let remove_fn t id = t.fns <- Map.remove t.fns id
   let remove_global t id = t.globals <- Map.remove t.globals id
-  let remove_static t id = t.statics <- Map.remove t.statics id
 
   let finish_lowering t =
     List.iter t.pending_seal_tables ~f:(fun (caller_vp, sid) ->

@@ -65,7 +65,12 @@ type t =
   (** [Unsafe.Raw_ptr.t -> int -> Unsafe.Raw_ptr.t -> unit] *)
   | Raw_ptr_memcpy (** [Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t -> int -> unit] *)
   | Raw_ptr_memzero (** [Unsafe.Raw_ptr.t -> int -> unit] *)
-  | Raw_ptr_static_buf (** [int -> Unsafe.Raw_ptr.t] *)
+  | Raw_ptr_static_buf
+  (** [int -> Unsafe.Raw_ptr.t]: zeroed storage of that many bytes, one per call
+      site of the compiled code (as a C [static] in a function), living as long
+      as the program. Code [Stag.Code.run] compiles is no different: each
+      distinct piece of code gets its own buffer, kept after the code is
+      unloaded, and equal code reused through the JIT's cache shares it. *)
 [@@deriving sexp, equal, compare, hash, enumerate]
 
 val arity : t -> int

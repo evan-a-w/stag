@@ -4907,45 +4907,24 @@ module Jit = struct
           |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
           |> Global_id.Set.of_list
         in
-        let run_statics, statics =
-          let storage, constant =
-            ids_from
-              first_static
-              ~until:prog.next_static_id
-              ~of_int:Static_id.of_int
-            |> List.partition_tf ~f:(fun sid ->
-              Static_data.is_storage (Map.find_exn prog.statics sid))
-          in
-          let named_by_program = Static_id.Hash_set.create () in
-          let note : Name.t -> unit = function
-            | Static sid -> Hash_set.add named_by_program sid
-            | Fn _ | Global _ | Extern _ -> ()
-          in
-          Set.iter fns ~f:(fun fid ->
-            Option.iter (Map.find prog.fns fid) ~f:(Func.iter_names ~f:note));
-          Set.iter globals ~f:(fun gid ->
-            Option.iter
-              (Map.find prog.globals gid)
-              ~f:(Global.iter_names ~f:note));
-          List.iter constant ~f:(fun sid ->
-            Static_data.iter_names (Map.find_exn prog.statics sid) ~f:note);
-          let program_storage, run_storage =
-            List.partition_tf storage ~f:(Hash_set.mem named_by_program)
-          in
-          ( Static_id.Set.of_list run_storage
-          , Static_id.Set.of_list (constant @ program_storage) )
+        let statics =
+          ids_from
+            first_static
+            ~until:prog.next_static_id
+            ~of_int:Static_id.of_int
+          |> Static_id.Set.of_list
         in
         let%bind run_program =
           object_program
             prog
             ~fns:run_fns
-            ~statics:run_statics
+            ~statics:Static_id.Set.empty
             ~globals:run_globals
             ~not_naming:None
         in
         let run_object : Object.t =
           { fns = run_fns
-          ; statics = run_statics
+          ; statics = Static_id.Set.empty
           ; globals = run_globals
           ; first_exn = Queue.length prog.exn_names
           ; exn_names = [||]
@@ -5007,7 +4986,6 @@ module Jit = struct
       Hashtbl.remove prog.eval_global_map gid;
       Hash_set.remove visited_globals gid);
     Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
-    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog);
-    Set.iter m.run_object.statics ~f:(Prog_ctx.remove_static prog)
+    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog)
   ;;
 end

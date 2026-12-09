@@ -233,12 +233,11 @@ module Prog_ctx : sig
   val reserve_fn_id : t -> Fn_id.t
   val define_fn : t -> Func.t -> unit
 
-  (** Removes a function, global or static nothing names anymore (of a freed run
+  (** Removes a function or global nothing names anymore (of a freed run
       object). *)
   val remove_fn : t -> Fn_id.t -> unit
 
   val remove_global : t -> Global_id.t -> unit
-  val remove_static : t -> Static_id.t -> unit
 
   (** Defines the statics only known once the program is complete (seal tables),
       checking every reserved function and static is defined. *)

@@ -1343,7 +1343,7 @@ with it.
      recently used (rerunning the same code whose results don't escape
      needn't recompile): it calls the fini, `dlclose`s the run object, frees
      the run's lowering (`Lower.free_run_owner`) and its Core IR
-     (`Jit.free`: its functions, globals and static buffers are removed from
+     (`Jit.free`: its functions and globals are removed from
      the program,
      whose tables are maps by id, and its tables and the reachability sets
      forget them) and the record. Live
@@ -1431,16 +1431,15 @@ with it.
      names them), so nested runs are not compiled again.
 
      A static buffer (`Unsafe.Raw_ptr.static_buf`, a `Zero_buf` static) is
-     the other kind: storage the program writes, of the code that makes
-     it, so sharing it by content would be wrong (two sites would alias),
-     and nothing bounds how many run code makes. It belongs to the object
-     of the code naming it (`Static_data.is_storage`): one only run-owned
-     items name goes in the run object, zeroed in each compilation and
-     unloaded with it (as a `dlclose`d library's statics; a raw pointer to
-     it is `Unsafe` and holds nothing), one a program item names (a new
-     specialisation's, or a global's constant initialiser's) in the
-     program object. `Lower.Jit.add` partitions them by what the program
-     object's items name; `free` removes the run object's.
+     storage the program writes, one per call site of the compiled code (as
+     a C `static` in a function), so it is never shared by content (two
+     sites would alias). It lives as long as the program, as its name says,
+     also when run code makes it: it goes in the program object and is never
+     freed, so a raw pointer to it never dangles once the run object is
+     unloaded. Equal code reused through the JIT's cache is the same call
+     site, so shares its buffer. The program object grows by one buffer per
+     distinct piece of run code that asks for static storage, and nothing
+     else.
 
      What can still grow: dummy statics for annotations and types when the
      program has no run-time types (keyed by address in `annots` and
@@ -1453,7 +1452,8 @@ with it.
      code capturing an int, a string and a tuple add 5 statics and 1 type
      entry (all in the first two); 30 running code inside run code add 4
      statics and 1 type entry and compile the nested code once per type;
-     30 with a static buffer each add nothing, each buffer fresh.
+     30 with a static buffer each add that buffer and nothing else, and a
+     buffer stays usable after its run object is unloaded.
    - *Region summaries are exact* (done). `Region_summary` (its own module
      now) raises for a callee that is neither summarised nor in the batch
      being added, and for looking up a function it hasn't summarised,

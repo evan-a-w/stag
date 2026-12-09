@@ -267,10 +267,12 @@ compilation ran the same code at is not compiled again:
   30
   4 0 1
 
-A static buffer ([Unsafe.Raw_ptr.static_buf]) is storage of the code that
-makes it, not content to share: one in run code belongs to the run object,
-fresh (zeroed) in each compilation and unloaded with it. So distinct pieces
-of code each with their own buffer add nothing to the program:
+A static buffer ([Unsafe.Raw_ptr.static_buf]) is storage, one per call site
+of the compiled code, living as long as the program (as a C [static] in a
+function), also when run code makes it: it goes in the program object and is
+never freed. So each distinct piece of code with its own buffer adds that one
+buffer to the program and nothing else, and equal code reused through the
+JIT's cache shares it:
 
   $ cat > static_buf.stag <<'EOF'
   > let sink = Ptr.make (Ptr.make 0)
@@ -310,18 +312,75 @@ of code each with their own buffer add nothing to the program:
   465 30
   $ for log in static_buf.log static_buf_stag_rt.log; do
   >   grep -c 'compiling' $log
-  >   grep -c 'gained 0 statics, 0 exception names and 0 type table entries' $log
+  >   grep -c 'gained 1 statics, 0 exception names and 0 type table entries' $log
   >   awk '/gained/ { s += $5; e += $7; t += $11 } END { print s, e, t }' $log
   >   grep -c 'unloading' $log
   > done
   30
   30
-  0 0 0
+  30 0 0
   13
   30
   30
-  0 0 0
+  30 0 0
   13
+
+A buffer run code made stays usable after its run object is unloaded: the
+first run's buffer keeps its 42 while 40 other pieces of code, each writing
+1034 to a buffer of its own, are compiled and unloaded. Running the same code
+again reuses its compiled module, so its buffer, as a C [static] would:
+
+  $ cat > static_buf_lives.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let keep (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let _ = Unsafe.Raw_ptr.store_i64 b 0 42 in
+  >        b >.
+  > let churn (i : int) =
+  >   match i with
+  >   | 0 -> ()
+  >   | _ ->
+  >     let _ =
+  >       Stag.Code.run
+  >         .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >            let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add 1034 (Int.sub .~(build i) .~(build i))) in
+  >            0 >.
+  >     in
+  >     garbage 20000;
+  >     churn (Int.sub i 1)
+  > let count (u : unit) =
+  >   Stag.Code.run
+  >     .< let b = Unsafe.Raw_ptr.static_buf 8 in
+  >        let _ = Unsafe.Raw_ptr.store_i64 b 0 (Int.add (Unsafe.Raw_ptr.load_i64 b 0) 1) in
+  >        Unsafe.Raw_ptr.load_i64 b 0 >.
+  > let main =
+  >   let p = keep () in
+  >   churn 40;
+  >   garbage 20000;
+  >   print_int (Unsafe.Raw_ptr.load_i64 p 0);
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_string " ";
+  >   print_int (count ());
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen static_buf_lives.stag -o static_buf_lives
+  $ STAG_JIT_DEBUG=1 ./static_buf_lives 2> static_buf_lives.log
+  42 1 2
+  $ grep -c 'unloading' static_buf_lives.log
+  25
+  $ stag compile -runtime-codegen -runtime stag static_buf_lives.stag -o static_buf_lives_stag_rt
+  $ ./static_buf_lives_stag_rt
+  42 1 2
 
 Run code whose splices are settled once its definitions are inferred, and
 whose spliced code embeds an earlier stage's local (bound around the splice),
