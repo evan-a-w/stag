@@ -443,6 +443,25 @@ runtime code generation and the code wire format:
   $ ./outside_quote
   41
 
+A generalised code value spliced twice, at two types, has each splice's
+types its own (they share no type variables):
+
+  $ cat > two_types.stag <<'EOF'
+  > let c = .< fun x -> x >.
+  > let mk (u : unit) =
+  >   .< Int.add ((.~c) 1) (Core.String.length ((.~c) "ab")) >.
+  > let main =
+  >   print_int (Stag.Code.run (mk ())); print_endline ""
+  > EOF
+  $ stag run two_types.stag
+  3
+  $ stag compile -runtime-codegen two_types.stag -o two_types
+  $ ./two_types
+  3
+  $ stag compile -runtime-codegen -runtime stag two_types.stag -o two_types_stag_rt
+  $ ./two_types_stag_rt
+  3
+
 Offsets, pointer-level Ptr.at / .@, and place-level place.@o / &place.@o
 round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
 
