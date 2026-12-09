@@ -475,6 +475,10 @@ val find_value
 (** The error for the name [path] that [find_value] finds [Unbound]. *)
 val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
 
+(** Whether an include after [t] in its module or one enclosing it generates the
+    value [name] (or may, but fails): forces those includes. *)
+val generated_after_value : t -> string -> bool
+
 (** An elaborated module type describing the module [self] (under [t]'s module),
     with its resolved paths written as found from where they are in it, for
     printing: relative to the innermost enclosing signature, functor type (whose
@@ -740,6 +744,9 @@ val body_relative : t -> Canonical_name.t -> Canonical_name.t
     [body_relative], but each argument both as itself and as each parameter it
     is the argument of (an instance can't tell which the body wrote). *)
 val body_paths : t -> Module_path.t -> Module_path.Set.t
+
+(** [path] as [body_relative] gives names. *)
+val body_relative_path : t -> Module_path.t -> Module_path.t
 
 (** [t]'s module's path as [body_relative] gives names. *)
 val body_relative_module : t -> Module_path.t

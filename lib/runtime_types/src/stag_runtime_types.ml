@@ -348,8 +348,13 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
   | None ->
     (match Prelude_type.find name with
      | Some Stag_type -> with_arity 1 Ptr
-     | Some (Type_ref | Constructor_ref | Field_ref | Value_ref | Sealed_expr)
-       -> with_arity 0 Ptr
+     | Some
+         ( Type_ref
+         | Constructor_ref
+         | Field_ref
+         | Value_ref
+         | Module_ref
+         | Sealed_expr ) -> with_arity 0 Ptr
      | Some (List | Option) | None -> None)
 
 and subst_args context args =

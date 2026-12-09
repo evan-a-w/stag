@@ -35,7 +35,7 @@ module Node_lift = Syntax_lift_maker.Make (struct
     let ptr v = Node.Ptr v
     let box v = Node.Box v
     let record fields = Node.Poly_record fields
-    let ref_ kind name = Node.Ref { kind; name }
+    let ref_ ref_ = Node.Ref ref_
 
     let sealed_expr (_ : Syntax.Sealed_expr.t) =
       raise_s
@@ -94,13 +94,9 @@ module Bin_writer = struct
   ;;
 end
 
-let type_expr_name = Canonical_name.prelude [ "Stag"; "Type_expr" ] "t"
-let expr_name = Canonical_name.prelude [ "Stag"; "Expr" ] "t"
-
-let type_ref_path_name =
-  Canonical_name.prelude [ "Stag"; "Type_ref"; "Path" ] "t"
-;;
-
+let type_expr_name = Prelude_name.Stag.Type_expr.t
+let expr_name = Prelude_name.Stag.Expr.t
+let type_ref_path_name = Prelude_name.Stag.Type_ref.Path.t
 let type_expr_ty = Type.TCon (type_expr_name, [])
 let expr_ty = Type.TCon (expr_name, [])
 let type_ref_path_ty = Type.TCon (type_ref_path_name, [])
@@ -240,8 +236,8 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
       Prog_ctx.intern_bytes t.prog (Decl_ref.short_name ref_)
     in
     let ptr_words =
-      match ref_.kind with
-      | Type ->
+      match ref_ with
+      | Decl { kind = Type; _ } ->
         let path_word =
           if has_decl (runtime_types t) type_ref_path_name
           then (
@@ -249,15 +245,11 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
               match Decl_ref.root_path ref_ with
               | `Prelude path ->
                 Node.Con
-                  ( Canonical_name.prelude
-                      [ "Stag"; "Type_ref"; "Path" ]
-                      "Prelude"
+                  ( Prelude_name.Stag.Type_ref.Path.prelude
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
               | `Program path ->
                 Node.Con
-                  ( Canonical_name.prelude
-                      [ "Stag"; "Type_ref"; "Path" ]
-                      "Program"
+                  ( Prelude_name.Stag.Type_ref.Path.program
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
             in
             let path_box_sid =
@@ -267,7 +259,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
           else Static_data.Ptr_word.Null
         in
         [| Static_data.Ptr_word.Static_addr short_name_sid; path_word |]
-      | Constructor | Field | Value ->
+      | Decl { kind = Constructor | Field | Value; _ } | Module _ ->
         [| Static_data.Ptr_word.Static_addr short_name_sid |]
     in
     let sid =
@@ -573,7 +565,7 @@ let emit_quote_template
     | Unit -> Bin_writer.write_u8 w 4
   in
   let emit_ref ?(views = []) kind name =
-    let sid = emit_decl_ref t { Decl_ref.kind; name = { name; views } } in
+    let sid = emit_decl_ref t (Decl { kind; name = { name; views } }) in
     Bin_writer.write_u32 w (intern_static_ptr sid)
   in
   let emit_var_ref ~views : Typed.Var_ref.t -> unit Or_error.t = function
@@ -585,7 +577,7 @@ let emit_quote_template
       emit_ident ident
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
       Bin_writer.write_u8 w 2;
-      emit_ref ~views Value (Typed.Ident.canonical_exn ident);
+      emit_ref ~views Value ident.name;
       Ok ()
     | Free name ->
       Bin_writer.write_u8 w 3;
@@ -701,15 +693,19 @@ let emit_quote_template
           emit_ident ident
         | Local (Toplevel ident) ->
           Bin_writer.write_u8 w 0;
-          Bin_writer.write_u8 w (if Value_name.is_toplevel key then 1 else 0);
-          emit_ref Value (Typed.Ident.canonical_exn ident);
+          emit_ref Value ident.name;
           Ok ()
         | Outside_quote ->
           Bin_writer.write_u8 w 2;
+          Ok ()
+        | Sealed ->
+          Bin_writer.write_u8 w 3;
           Ok ())
   and emit_expr ~depth (e : Typed.Expr.t) : unit Or_error.t =
     match e.desc with
     | Toplevel_splice { expansion; code = _ } -> emit_expr ~depth expansion
+    | Settled_splice settled ->
+      emit_expr ~depth (Typed.Expr.Settled_splice.settled_exn settled)
     | Lit lit ->
       Bin_writer.write_u8 w 0;
       emit_lit lit;
@@ -1006,14 +1002,11 @@ let expected_prelude_constructors =
       , [ (Prelude_type.Constructor.canonical_name None_).name
         ; (Prelude_type.Constructor.canonical_name Some_).name
         ] )
-    ; Canonical_name.prelude [ "Stag"; "Path" ] "t", [ "Name"; "Ref" ]
-    ; ( Canonical_name.prelude [ "Stag"; "Lit" ] "t"
-      , [ "Int"; "Bool"; "String"; "Char"; "Unit" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Pattern"; "Rest" ] "t"
-      , [ "Closed"; "Open"; "Bind" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Offset_step" ] "t"
-      , [ "Field"; "Poly_field" ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Pattern" ] "t"
+    ; Prelude_name.Stag.Path.t, [ "Name"; "Ref" ]
+    ; Prelude_name.Stag.Lit.t, [ "Int"; "Bool"; "String"; "Char"; "Unit" ]
+    ; Prelude_name.Stag.Pattern.Rest.t, [ "Closed"; "Open"; "Bind" ]
+    ; Prelude_name.Stag.Offset_step.t, [ "Field"; "Poly_field" ]
+    ; ( Prelude_name.Stag.Pattern.t
       , [ "Any"
         ; "Var"
         ; "Lit"
@@ -1027,7 +1020,7 @@ let expected_prelude_constructors =
         ; "Exception"
         ; "Or"
         ] )
-    ; ( Canonical_name.prelude [ "Stag"; "Expr" ] "t"
+    ; ( Prelude_name.Stag.Expr.t
       , [ "Lit"
         ; "Var"
         ; "App"

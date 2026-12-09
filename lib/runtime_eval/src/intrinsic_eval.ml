@@ -417,12 +417,12 @@ let eval
   | Type_decl ->
     let arg_p = args.(0).Arg.p in
     let ref_ = expect_decl_ref ~state ~intrinsic arg_p in
-    (match ref_.kind with
-     | Type ->
+    (match ref_ with
+     | Decl { kind = Type; name } ->
        (match reflect with
         | Some (reflect : Reflector.t) ->
           let%map { Reflected_decl.Reflection.decl; decl_type } =
-            reflect.decl ref_.name
+            reflect.decl name
           in
           Syntax_lift.write_reflected_decl
             ~state
@@ -437,7 +437,7 @@ let eval
             (sprintf
                "%s is only available at compile time"
                (Intrinsic.public_name intrinsic)))
-     | Constructor | Field | Value ->
+     | Decl { kind = Constructor | Field | Value; _ } | Module _ ->
        raise_s
          [%message
            "Intrinsic_eval: Type_decl applied to non-type ref"

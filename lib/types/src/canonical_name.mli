@@ -26,12 +26,8 @@ val path : t -> Module_path.t
 (** Of a path whose last segment is a [Name]. *)
 val of_path : Module_path.t -> t option
 
-(** The canonical form, [Module_path.to_string]'s followed by [.name]: what
-    labels of code types' contexts carry (see [Value_name.to_label]). *)
+(** The canonical form, [Module_path.to_string]'s followed by [.name]. *)
 val to_string : t -> string
-
-(** The inverse of [to_string] (see [Module_path.of_string]). *)
-val of_string : string -> t
 
 (** As [Module_path.to_string_hum] of [path]. *)
 val to_string_hum

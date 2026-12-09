@@ -201,9 +201,8 @@ let expr_or_error
       let%map name = local names ident in
       Syntax.Decl_path.Path (Syntax.Path.name name)
     | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
-      Ok (resolved (Typed.Ident.canonical_exn ident))
-    | Free name ->
-      Ok (Syntax.Decl_path.of_value_name (Value_name.of_label name))
+      Ok (resolved ident.name)
+    | Free name -> Ok (Syntax.Decl_path.Path (Syntax.Path.name name))
     | Prim prim -> Ok (resolved (Prim.canonical_name prim))
     | Intrinsic intrinsic ->
       (match Intrinsic.erasable_name intrinsic with
@@ -259,6 +258,8 @@ let expr_or_error
       let%bind in_ = go names in_ in
       node
         (Let_mut (binder names ident, { (ty_annot annot) with mode }, body, in_))
+    | Settled_splice settled ->
+      go names (Typed.Expr.Settled_splice.settled_exn settled)
     | Marked (marker, e) ->
       let%bind e = go names e in
       node
@@ -317,13 +318,9 @@ let expr_or_error
               | `Local name -> not (String.equal name key)
               | `Toplevel _ -> false)
           in
-          (* Toplevels free by canonical name are provided even so. *)
-          let sub ~key = function
-            | `Local name ->
-              Some (Syntax.Decl_path.Path (Syntax.Path.name name))
-            | `Toplevel _ when Value_name.is_toplevel key -> None
-            | `Toplevel (ident : Typed.Ident.t) ->
-              Some (resolved (Typed.Ident.canonical_exn ident))
+          let sub = function
+            | `Local name -> Syntax.Decl_path.Path (Syntax.Path.name name)
+            | `Toplevel (ident : Typed.Toplevel_ident.t) -> resolved ident.name
           in
           if not renamed
           then Ok None
@@ -331,13 +328,13 @@ let expr_or_error
             Ok
               (Some
                  (Map.to_alist providers
-                  |> List.filter_map ~f:(fun (key, binder) ->
-                    let%map.Option path = sub ~key binder in
+                  |> List.map ~f:(fun (key, binder) ->
                     ( label key
                     , Some
                         (located
                            loc
-                           (Syntax.Expr.Var (path, Syntax.Annot.none))) ))))
+                           (Syntax.Expr.Var (sub binder, Syntax.Annot.none))) ))
+                 ))
         | Explicit subs ->
           let%map subs = fields subs ~key:label in
           Some (List.map subs ~f:(fun (name, e) -> name, Some e))

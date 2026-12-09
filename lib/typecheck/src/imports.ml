@@ -3,7 +3,7 @@ open! Import
 module Attribution = struct
   module T = struct
     type t =
-      | Toplevel of Typed.Ident.t
+      | Toplevel of Typed.Toplevel_ident.t
       | Decl of Canonical_name.t
       | Seal of Seal_check.t
     [@@deriving sexp_of, compare, hash]
@@ -66,8 +66,9 @@ end
 
 type t =
   { units : String.Hash_set.t
-  ; toplevels : bool Typed.Ident.Table.t (** Whether of a unit shared. *)
-  ; entries : Env.Entry.t Typed.Ident.Table.t
+  ; toplevels : bool Typed.Toplevel_ident.Table.t
+  (** Whether of a unit shared. *)
+  ; entries : Env.Entry.t Typed.Toplevel_ident.Table.t
   ; mutable import : Module_path.t -> bool
   ; mutable within : Attribution.t list
   ; recorded : Recorded.t Attribution.Table.t
@@ -75,15 +76,15 @@ type t =
   ; items : Item.t list Attribution.Table.t
   ; mutable attributed_errors : bool
   ; mutable reported : Attribution.Set.t
-  ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Ident.Table.t
-  ; sccs_taken : Typed.Ident.Hash_set.t
+  ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Typed.Toplevel_ident.Table.t
+  ; sccs_taken : Typed.Toplevel_ident.Hash_set.t
   ; seals : Seal_check.Hash_set.t
   }
 
 let create () =
   { units = String.Hash_set.create ()
-  ; toplevels = Typed.Ident.Table.create ()
-  ; entries = Typed.Ident.Table.create ()
+  ; toplevels = Typed.Toplevel_ident.Table.create ()
+  ; entries = Typed.Toplevel_ident.Table.create ()
   ; import = (fun _ -> false)
   ; within = []
   ; recorded = Attribution.Table.create ()
@@ -91,8 +92,8 @@ let create () =
   ; items = Attribution.Table.create ()
   ; attributed_errors = false
   ; reported = Attribution.Set.empty
-  ; sccs = Typed.Ident.Table.create ()
-  ; sccs_taken = Typed.Ident.Hash_set.create ()
+  ; sccs = Typed.Toplevel_ident.Table.create ()
+  ; sccs_taken = Typed.Toplevel_ident.Hash_set.create ()
   ; seals = Seal_check.Hash_set.create ()
   }
 ;;
@@ -192,9 +193,7 @@ and report_used t attribution ~report ~add_scc =
     (match attribution with
      | Toplevel ident ->
        List.iter
-         (seals
-            t
-            (lazy (Seal_check.enclosing (Typed.Ident.canonical_exn ident))))
+         (seals t (lazy (Seal_check.enclosing ident.name)))
          ~f:(fun seal -> report_used t (Seal seal) ~report ~add_scc)
      | Decl name ->
        List.iter

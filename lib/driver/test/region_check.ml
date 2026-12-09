@@ -41,12 +41,43 @@ module Region = struct
   let is_heap t = phys_equal t heap
 end
 
+module Owner_key = struct
+  module T = struct
+    type t =
+      { toplevel : Canonical_name.t
+      ; lets : Allocation.Id.t list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+
+  let of_owner ({ toplevel; lets } : Allocation.Owner.t) =
+    { toplevel = toplevel.name; lets = List.map lets ~f:(fun let_ -> let_.id) }
+  ;;
+end
+
+(* Of a toplevel: a function's closure, or a value's, of the [local] sides of
+   its instance. *)
+module Value_key = struct
+  module T = struct
+    type t =
+      | Closure of Typed.Toplevel_ident.t
+      | Value of Typed.Toplevel_ident.t * Allocation.Side.t list
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 (* The instance of each owner running: whether each of its sides that a site
    follows is [local], and its type's side nodes pinned to what they are, for
    reading the instances it uses. *)
 module Instance = struct
   type t =
-    { local : (string * Allocation.Side.t) list
+    { local : (Owner_key.t * Allocation.Side.t) list
     ; pins : (Mode.Var.Node.t * int) Int.Map.t
     }
 
@@ -54,16 +85,9 @@ module Instance = struct
 
   let is_local t ~owner ~side =
     List.exists t.local ~f:(fun (owner', side') ->
-      String.equal owner owner' && Allocation.Side.equal side side')
+      Owner_key.equal owner owner' && Allocation.Side.equal side side')
   ;;
 end
-
-let owner_key ({ toplevel; lets } : Allocation.Owner.t) =
-  Sexp.to_string
-    [%sexp
-      (toplevel.name : Value_name.t)
-      , (List.map lets ~f:(fun let_ -> let_.id) : Allocation.Id.t list)]
-;;
 
 module Value = struct
   type t =
@@ -153,9 +177,9 @@ open Value
 
 type t =
   { sites : Allocation.t Allocation.Id.Table.t
-  ; sides : (string, Allocation.Side.t list) Hashtbl.t
-  ; toplevels : Typed.Toplevel.t Value_name.Table.t
-  ; values : (string, Value.t) Hashtbl.t
+  ; sides : Allocation.Side.t list Owner_key.Table.t
+  ; toplevels : Typed.Toplevel.t Canonical_name.Table.t
+  ; values : Value.t Value_key.Table.t
   (** Of each toplevel: a function's closure, or a value of each instance. *)
   ; ident_info : Typed.Ident_info.t Typed.Ident.Map.t
   ; assumed_global : Int.Hash_set.t
@@ -199,8 +223,8 @@ let describe (allocation : Allocation.t) =
 let placement (ctx : ctx) (allocation : Allocation.t) =
   match allocation.follows with
   | Some { owner; side; if_local }
-    when Instance.is_local ctx.instance ~owner:(owner_key owner) ~side ->
-    if_local
+    when Instance.is_local ctx.instance ~owner:(Owner_key.of_owner owner) ~side
+    -> if_local
   | Some _ | None -> allocation.placement
 ;;
 
@@ -483,7 +507,7 @@ let instance_vars ~scheme ~ty =
 (* The instance of [owner] used at type [ty], from [instance]: each of its mode
    variables as local as it may be there. *)
 let instantiate t (instance : Instance.t) ~owner ~scheme ~ty =
-  let key = owner_key owner in
+  let key = Owner_key.of_owner owner in
   (* Each variable of the scheme as local as both its own bounds, given those
      chosen so far, and how it is used allow. *)
   let pins =
@@ -558,11 +582,11 @@ let toplevel_owner (top : Typed.Toplevel.t) =
    of that instance, or the value of that instance, each instance of a value
    evaluated once (a compiler makes a copy of the value for each way its sites
    are made). Without [ty], of its least instance, as the entry is. *)
-let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
+let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Toplevel_ident.t) =
   let (top : Typed.Toplevel.t) =
     match Hashtbl.find t.toplevels ident.name with
     | Some top -> top
-    | None -> unsupported "toplevel %s" (Typed.Ident.to_string ident)
+    | None -> unsupported "toplevel %s" (Typed.Toplevel_ident.to_string ident)
   in
   let owner = toplevel_owner top in
   let instance =
@@ -582,13 +606,13 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
   match top.kind with
   | Function args ->
     (match
-       memo (Typed.Ident.to_string ident) ~f:(fun () ->
+       memo (Closure ident) ~f:(fun () ->
          t.next_id <- t.next_id + 1;
          let params, body = merged (Nonempty_list.to_list args) top.body in
          Obj
            { id = t.next_id
            ; region = Region.heap
-           ; site = "toplevel " ^ Typed.Ident.to_string ident
+           ; site = "toplevel " ^ Typed.Toplevel_ident.to_string ident
            ; payload =
                Closure
                  { params
@@ -604,20 +628,20 @@ let rec toplevel ?ty t (instance : Instance.t) (ident : Typed.Ident.t) =
        Obj { obj with payload = Closure { closure with instance } }
      | value -> value)
   | (Value | Mut) as kind ->
-    let key = owner_key owner in
+    let key = Owner_key.of_owner owner in
     let own =
-      List.filter instance.local ~f:(fun (owner, _) -> String.equal owner key)
+      List.filter instance.local ~f:(fun (owner, _) ->
+        Owner_key.equal owner key)
     in
     memo
-      (sprintf
-         !"%s %{Sexp}"
-         (Typed.Ident.to_string ident)
-         [%sexp (List.map own ~f:snd : Allocation.Side.t list)])
+      (Value (ident, List.map own ~f:snd))
       ~f:(fun () ->
         (* An initializer's region ends when it does. *)
         let region =
           Region.create
-            (sprintf "the initializer of %s" (Typed.Ident.to_string ident))
+            (sprintf
+               "the initializer of %s"
+               (Typed.Toplevel_ident.to_string ident))
         in
         let ctx =
           { region
@@ -764,8 +788,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_none =
       Construct
-        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
-          ; name = Canonical_name.prelude [] "None"
+        ( { Typed.Constructor_ref.type_name = Prelude_name.option
+          ; name = Prelude_name.none
           ; index = 0
           ; views = []
           }
@@ -773,8 +797,8 @@ and apply_intrinsic t ctx intrinsic applied args ~site ?on_heap () =
     in
     let option_some v =
       Construct
-        ( { Typed.Constructor_ref.type_name = Canonical_name.prelude [] "option"
-          ; name = Canonical_name.prelude [] "Some"
+        ( { Typed.Constructor_ref.type_name = Prelude_name.option
+          ; name = Prelude_name.some
           ; index = 1
           ; views = []
           }
@@ -1160,6 +1184,8 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
       ~env
       ~owner:ctx.owner
   | Annotated (expr, _) -> eval' ~tail expr
+  | Settled_splice settled ->
+    eval' ~tail (Typed.Expr.Settled_splice.settled_exn settled)
   | Marked (Nontail, expr) -> eval' expr
   | Marked (Stack, expr) -> eval' ~tail expr
   | Marked (Region, expr) ->
@@ -1384,9 +1410,9 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
   | Ok { program; _ } ->
     let t =
       { sites = Allocation.Id.Table.create ()
-      ; sides = String.Table.create ()
-      ; toplevels = Value_name.Table.create ()
-      ; values = String.Table.create ()
+      ; sides = Owner_key.Table.create ()
+      ; toplevels = Canonical_name.Table.create ()
+      ; values = Value_key.Table.create ()
       ; ident_info = program.ident_info
       ; assumed_global = Int.Hash_set.create ()
       ; next_id = 0
@@ -1400,16 +1426,14 @@ let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =
       let allocation = override allocation in
       Hashtbl.add_exn t.sites ~key:allocation.id ~data:allocation;
       Option.iter allocation.follows ~f:(fun { owner; side; _ } ->
-        let key = owner_key owner in
+        let key = Owner_key.of_owner owner in
         let sides = Hashtbl.find t.sides key |> Option.value ~default:[] in
         if not (List.mem sides side ~equal:Allocation.Side.equal)
         then Hashtbl.set t.sides ~key ~data:(sides @ [ side ])));
     List.iter program.sccs ~f:(fun scc ->
       List.iter scc.members ~f:(fun (top : Typed.Toplevel.t) ->
         Hashtbl.set t.toplevels ~key:top.ident.name ~data:top));
-    (match
-       Hashtbl.find t.toplevels (Toplevel (Canonical_name.toplevel entry))
-     with
+    (match Hashtbl.find t.toplevels (Canonical_name.toplevel entry) with
      | None -> Outcome.Unsupported ("no toplevel " ^ entry)
      | Some top ->
        (try

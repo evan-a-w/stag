@@ -97,7 +97,7 @@ val check_prelude
 
 val checked : t -> Typecheck.Checked.t
 val interpreter : t -> Interpreter.t
-val eval_order : t -> Typed.Ident.t list
+val eval_order : t -> Typed.Toplevel_ident.t list
 
 (** Evaluates the toplevels not yet evaluated at compile time, within [limits]
     of its own, unlimited by default. Those evaluated at compile time keep their

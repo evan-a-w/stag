@@ -95,8 +95,13 @@ let instantiate
     { node with desc }
   in
   let rec go ~depth (expr : Typed.Expr.t) =
-    Budget.step ctx.budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
-    [@nontail]
+    match expr.desc with
+    | Settled_splice settled ->
+      (* Transparent, not a step of its own. *)
+      go ~depth (Typed.Expr.Settled_splice.settled_exn settled)
+    | _ ->
+      Budget.step ctx.budget ~loc:expr.loc ~f:(fun () -> go_step ~depth expr)
+      [@nontail]
   and go_step ~depth (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Free name, _) when depth = 0 ->

@@ -1045,6 +1045,7 @@ module Module_type = struct
     | Functor of functor_param * t
 
   let sexp_of_t = sexp_of_module_type
+  let compare = compare_module_type
   let equal = equal_module_type
 end
 

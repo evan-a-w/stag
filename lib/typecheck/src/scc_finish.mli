@@ -13,7 +13,9 @@ val settle : Fresh.t -> Program_env.t -> Toplevel_binding.t list -> unit
     to [settle]. The others are generalized with the schemes if they are (see
     [Awaiting]), and otherwise left to [settle]. [reopened], the locals of its
     code that generalized such uses (see [Uses.code_checked]), are generalized
-    with the schemes too, and refined with them. *)
+    with the schemes too, and refined with them. [siblings] are the uses its
+    members made of each other with types of their own
+    ([Scc_frame.sibling_use]), unified with the members' first. *)
 val finish_scc
   :  Fresh.t
   -> Program_env.t
@@ -21,5 +23,6 @@ val finish_scc
   -> layouts:Var_layout.Frame.t
   -> component:Component.t
   -> quoting:Quoted_use.t list
+  -> siblings:Quoted_use.t list
   -> reopened:Local_uses.Generalized.t list
   -> unit

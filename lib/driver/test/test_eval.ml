@@ -159,8 +159,10 @@ type s = {x : bool}
     let%bind.Option t = typecheck (types ^ source) in
     let%bind.Option () = Driver.eval (driver t) |> Result.ok in
     List.find_map (members t) ~f:(fun { ident; _ } ->
-      if Value_name.equal ident.name (Toplevel (Canonical_name.toplevel "v"))
-      then Interpreter.find (Driver.interpreter (driver t)) ~ident |> Result.ok
+      if Canonical_name.equal ident.name (Canonical_name.toplevel "v")
+      then
+        Interpreter.find_toplevel (Driver.interpreter (driver t)) ~ident
+        |> Result.ok
       else None)
   in
   List.iter
@@ -279,7 +281,7 @@ let embedded = embedding 7
      (Code
       (Quote
        (Splice (code (Quote (Lit (Int 1) : int) : <int>{..'_a}))
-        (subs (Implicit ((c Outside_quote)))) : 'b)
+        (subs (Implicit ((c Sealed)))) : 'b)
        : <'b>{..'c} (where "..'_a <= {..'_d}"))))
     (embedding <fun>)
     (embedded

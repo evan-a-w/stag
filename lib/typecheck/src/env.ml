@@ -92,6 +92,7 @@ end
 type t = Slot.t list String.Table.t [@@deriving sexp_of]
 
 let create () = String.Table.create ()
+let snapshot = Hashtbl.copy
 
 (* A [forget] at a later level than [level] doesn't hide the name: a splice back
    to [level] sees through it. *)

@@ -2197,7 +2197,7 @@ static void test_quote_build_and_erase(void) {
     qbuf_u8(&outer, STAG_SUBS_IMPLICIT);
     qbuf_u32(&outer, 2U);
     qbuf_str(&outer, "a"); qbuf_u8(&outer, 1U); qbuf_ident(&outer, 10ULL, "a", 1);
-    qbuf_str(&outer, "g"); qbuf_u8(&outer, 0U); qbuf_u8(&outer, 0U); qbuf_u32(&outer, 7U);
+    qbuf_str(&outer, "g"); qbuf_u8(&outer, 0U); qbuf_u32(&outer, 7U);
 
     void *splices[] = { roots[0] };
     roots[1] = stag_rt_quote_build(rt, outer.data, outer.len, static_ptrs, splices, 1U, 0);
@@ -2257,9 +2257,9 @@ static void test_quote_build_and_erase(void) {
     CHECK(read_u64_at(ann_blk + 24) == 2ULL && stag_str_eq(ann_p[2], "str"));
   }
 
-  /* 5. Implicit splice in Erase: unrenamed -> None; renamed -> Some (dropping M.f, keeping g & x->x_1) */
+  /* 5. Implicit splice in Erase: unrenamed -> None; renamed -> Some (keeping g & x->x_1) */
   {
-    /* Unrenamed: Fun [x/20] -> Splice(has_code=1, Lit 0, Implicit [("M.f", top dot=1), ("g", top dot=0), ("x", Local x/20)]) */
+    /* Unrenamed: Fun [x/20] -> Splice(has_code=1, Lit 0, Implicit [("g", Toplevel ref_g), ("x", Local x/20)]) */
     qbuf_t tmpl;
     qbuf_init(&tmpl);
     qbuf_u8(&tmpl, STAG_EXPR_FUN);
@@ -2269,9 +2269,8 @@ static void test_quote_build_and_erase(void) {
     qbuf_u8(&tmpl, 1U);
     qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
     qbuf_u8(&tmpl, STAG_SUBS_IMPLICIT);
-    qbuf_u32(&tmpl, 3U);
-    qbuf_str(&tmpl, "M.f"); qbuf_u8(&tmpl, 0U); qbuf_u8(&tmpl, 1U); qbuf_u32(&tmpl, 8U);
-    qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
+    qbuf_u32(&tmpl, 2U);
+    qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
     qbuf_str(&tmpl, "x");   qbuf_u8(&tmpl, 1U); qbuf_ident(&tmpl, 20ULL, "x", 1);
 
     roots[0] = stag_rt_quote_deserialize(rt, tmpl.data, tmpl.len, static_ptrs);
@@ -2286,7 +2285,7 @@ static void test_quote_build_and_erase(void) {
     char *sp_blk = (char *)fun_p[1];
     CHECK((uint8_t)sp_blk[24] == STAG_LIFT_OPTION_NONE);
 
-    /* Renamed: Fun [x/19] -> Fun [x/20] -> Tuple [Var x/19; Splice(Lit 0, Implicit [("M.f", dot=1), ("g", dot=0), ("x", Local x/20)])] */
+    /* Renamed: Fun [x/19] -> Fun [x/20] -> Tuple [Var x/19; Splice(Lit 0, Implicit [("g", Toplevel ref_g), ("x", Local x/20)])] */
     qbuf_init(&tmpl);
     qbuf_u8(&tmpl, STAG_EXPR_FUN);
     qbuf_u32(&tmpl, 1U); qbuf_ident(&tmpl, 19ULL, "x", 1);
@@ -2300,9 +2299,8 @@ static void test_quote_build_and_erase(void) {
           qbuf_u8(&tmpl, 1U);
           qbuf_u8(&tmpl, STAG_EXPR_LIT); qbuf_u8(&tmpl, STAG_LIT_INT); qbuf_i64(&tmpl, 0);
           qbuf_u8(&tmpl, STAG_SUBS_IMPLICIT);
-          qbuf_u32(&tmpl, 3U);
-          qbuf_str(&tmpl, "M.f"); qbuf_u8(&tmpl, 0U); qbuf_u8(&tmpl, 1U); qbuf_u32(&tmpl, 8U);
-          qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
+          qbuf_u32(&tmpl, 2U);
+          qbuf_str(&tmpl, "g");   qbuf_u8(&tmpl, 0U); qbuf_u32(&tmpl, 7U);
           qbuf_str(&tmpl, "x");   qbuf_u8(&tmpl, 1U); qbuf_ident(&tmpl, 20ULL, "x", 1);
 
     roots[0] = stag_rt_quote_deserialize(rt, tmpl.data, tmpl.len, static_ptrs);
@@ -2317,7 +2315,7 @@ static void test_quote_build_and_erase(void) {
     CHECK(read_u64_at(t1) == STAG_LIFT_EXPR_SPLICE);
     char *sp = (char *)t1_p[0];   void **sp_p = (void **)(void *)(sp + 32);
     CHECK((uint8_t)sp[24] == STAG_LIFT_OPTION_SOME);
-    /* Entry 0 must be "g" -> Some (Var (Ref ref_g)) ("M.f" was dropped!) */
+    /* Entry 0 must be "g" -> Some (Var (Ref ref_g)) */
     char *s0 = (char *)sp_p[2];   void **s0_p = (void **)(void *)(s0 + 32);
     CHECK(stag_str_eq(s0_p[0], "g"));
     CHECK((uint8_t)s0[0] == STAG_LIFT_OPTION_SOME);

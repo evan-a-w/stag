@@ -6,7 +6,7 @@ open! Import
 (** What an error is reported while checking. *)
 module Attribution : sig
   type t =
-    | Toplevel of Typed.Ident.t
+    | Toplevel of Typed.Toplevel_ident.t
     | Decl of Canonical_name.t (** A type or exception. *)
     | Seal of Seal_check.t
   [@@deriving sexp_of, compare, hash]
@@ -76,7 +76,7 @@ val add
   -> name:string
   -> members:string list
   -> shared:bool
-  -> toplevels:Typed.Ident.t list
+  -> toplevels:Typed.Toplevel_ident.t list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> uses:Uses.t
   -> Item.t list

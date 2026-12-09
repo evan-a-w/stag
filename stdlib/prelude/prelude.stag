@@ -249,15 +249,20 @@ module Stag = struct
     let name = Intrinsic.value_ref_name
   end
 
+  (* A module, by identity: only lifted syntax makes them. *)
+  module Module_ref = struct
+    type t
+  end
+
   (* An expression checked from a sealed module's viewpoint. Only [Code.erase]
      makes them; its contents are opaque to inspection so seals stay intact. *)
   module Sealed_expr = struct
     type t
   end
 
-  (* What names a type, constructor, field or value (['r] is [Type_ref.t],
-     [Constructor_ref.t], [Field_ref.t] or [Value_ref.t]): a path, resolved
-     where the syntax is spliced, or a ref. *)
+  (* What names a type, constructor, field, value or module (['r] is
+     [Type_ref.t], [Constructor_ref.t], [Field_ref.t], [Value_ref.t] or
+     [Module_ref.t]): a path, resolved where the syntax is spliced, or a ref. *)
   module Path = struct
     type t['r] = Name of string | Ref of 'r
   end
@@ -581,8 +586,8 @@ module Stag = struct
       | Exception of string * list[Type_expr.t]
       | External of {`name : string; `ty : Type_expr.t; `symbol : string}
       | Module of string * list[t]
-      (* [module N = M.Sub]: the name, and the written path. *)
-      | Module_alias of string * string
+      (* [module N = M.Sub]: the name, and the path. *)
+      | Module_alias of string * Path.t[Module_ref.t]
       | Module_splice of string * Expr.t
       | Include of Expr.t
       | Expect_test of {`name : string; `body : Expr.t}

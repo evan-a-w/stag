@@ -11,7 +11,7 @@ module Recording = struct
           ; decl : Signature.Type_decl.t
           }
       | Scc of
-          { members : Value_name.t list
+          { members : Canonical_name.t list
           ; allocations : Typed.Allocation.t list
           }
       | Run
@@ -21,7 +21,7 @@ module Recording = struct
   module Log_entry = struct
     type t =
       | Type_decl of Canonical_name.t
-      | Scc of Value_name.t list
+      | Scc of Canonical_name.t list
       | Run
       | Splice
     [@@deriving sexp_of]
@@ -234,9 +234,9 @@ let c _ = read_line ()
      (Type_decl prelude.Stag.Type_ref.Path.t)
      (Type_decl prelude.Stag.Constructor_ref.t)
      (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
-     (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
-     (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
-     (Type_decl prelude.Stag.Type_expr.t)
+     (Type_decl prelude.Stag.Module_ref.t) (Type_decl prelude.Stag.Sealed_expr.t)
+     (Type_decl prelude.Stag.Path.t) (Type_decl prelude.Stag.Expr.t)
+     (Type_decl prelude.Stag.Lit.t) (Type_decl prelude.Stag.Type_expr.t)
      (Type_decl prelude.Stag.Type_expr.Arg.t)
      (Type_decl prelude.Stag.Type_expr.Row.t)
      (Type_decl prelude.Stag.Mode_expr.t)
@@ -334,9 +334,9 @@ type c = C of int
      (Type_decl prelude.Stag.Type_ref.Path.t)
      (Type_decl prelude.Stag.Constructor_ref.t)
      (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
-     (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
-     (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
-     (Type_decl prelude.Stag.Type_expr.t)
+     (Type_decl prelude.Stag.Module_ref.t) (Type_decl prelude.Stag.Sealed_expr.t)
+     (Type_decl prelude.Stag.Path.t) (Type_decl prelude.Stag.Expr.t)
+     (Type_decl prelude.Stag.Lit.t) (Type_decl prelude.Stag.Type_expr.t)
      (Type_decl prelude.Stag.Type_expr.Arg.t)
      (Type_decl prelude.Stag.Type_expr.Row.t)
      (Type_decl prelude.Stag.Mode_expr.t)
@@ -431,9 +431,9 @@ type d = D of int
      (Type_decl prelude.Stag.Type_ref.Path.t)
      (Type_decl prelude.Stag.Constructor_ref.t)
      (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
-     (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
-     (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
-     (Type_decl prelude.Stag.Type_expr.t)
+     (Type_decl prelude.Stag.Module_ref.t) (Type_decl prelude.Stag.Sealed_expr.t)
+     (Type_decl prelude.Stag.Path.t) (Type_decl prelude.Stag.Expr.t)
+     (Type_decl prelude.Stag.Lit.t) (Type_decl prelude.Stag.Type_expr.t)
      (Type_decl prelude.Stag.Type_expr.Arg.t)
      (Type_decl prelude.Stag.Type_expr.Row.t)
      (Type_decl prelude.Stag.Mode_expr.t)
@@ -521,7 +521,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
   let program_idents =
     List.concat_map checked.program.sccs ~f:(fun scc ->
       List.map scc.members ~f:(fun member -> member.ident.name))
-    |> Value_name.Set.of_list
+    |> Canonical_name.Set.of_list
   in
   (* The interpreter is given the components of the prelude's units it uses
      whole and first, the program only those of the toplevels it uses, as it
@@ -544,7 +544,7 @@ let pair (x : int) = (Box.make x, Ptr.make x)
     in
     print_s
       [%sexp
-        (members : Value_name.t list)
+        (members : Canonical_name.t list)
         , (kinds
            : (Typed.Allocation.Kind.t * Typed.Allocation.Placement.t) list)]);
   [%expect
@@ -705,6 +705,7 @@ let%bench "b2" f in [read_line] =
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -794,6 +795,7 @@ let%bench "b2" f in [read_line] =
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -883,6 +885,7 @@ let%bench "b2" f in [read_line] =
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -1012,6 +1015,7 @@ type t = T of .~(let _ = c in Stag.Type_expr.Con (Stag.Path.Name "int", Nil))
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -1101,6 +1105,7 @@ type t = T of .~(let _ = c in Stag.Type_expr.Con (Stag.Path.Name "int", Nil))
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -1190,6 +1195,7 @@ type t = T of .~(let _ = c in Stag.Type_expr.Con (Stag.Path.Name "int", Nil))
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -1294,9 +1300,9 @@ let x = A
      (Type_decl prelude.Stag.Type_ref.Path.t)
      (Type_decl prelude.Stag.Constructor_ref.t)
      (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
-     (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
-     (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
-     (Type_decl prelude.Stag.Type_expr.t)
+     (Type_decl prelude.Stag.Module_ref.t) (Type_decl prelude.Stag.Sealed_expr.t)
+     (Type_decl prelude.Stag.Path.t) (Type_decl prelude.Stag.Expr.t)
+     (Type_decl prelude.Stag.Lit.t) (Type_decl prelude.Stag.Type_expr.t)
      (Type_decl prelude.Stag.Type_expr.Arg.t)
      (Type_decl prelude.Stag.Type_expr.Row.t)
      (Type_decl prelude.Stag.Mode_expr.t)
@@ -1420,9 +1426,9 @@ let f _ =
      (Type_decl prelude.Stag.Type_ref.Path.t)
      (Type_decl prelude.Stag.Constructor_ref.t)
      (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
-     (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
-     (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
-     (Type_decl prelude.Stag.Type_expr.t)
+     (Type_decl prelude.Stag.Module_ref.t) (Type_decl prelude.Stag.Sealed_expr.t)
+     (Type_decl prelude.Stag.Path.t) (Type_decl prelude.Stag.Expr.t)
+     (Type_decl prelude.Stag.Lit.t) (Type_decl prelude.Stag.Type_expr.t)
      (Type_decl prelude.Stag.Type_expr.Arg.t)
      (Type_decl prelude.Stag.Type_expr.Row.t)
      (Type_decl prelude.Stag.Mode_expr.t)
@@ -1543,6 +1549,7 @@ type spliced = S of .~(let _ = c in Stag.Type_expr.Con (Stag.Path.Name "int", Ni
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)
@@ -1632,6 +1639,7 @@ type spliced = S of .~(let _ = c in Stag.Type_expr.Con (Stag.Path.Name "int", Ni
        (Type_decl prelude.Stag.Type_ref.Path.t)
        (Type_decl prelude.Stag.Constructor_ref.t)
        (Type_decl prelude.Stag.Field_ref.t) (Type_decl prelude.Stag.Value_ref.t)
+       (Type_decl prelude.Stag.Module_ref.t)
        (Type_decl prelude.Stag.Sealed_expr.t) (Type_decl prelude.Stag.Path.t)
        (Type_decl prelude.Stag.Expr.t) (Type_decl prelude.Stag.Lit.t)
        (Type_decl prelude.Stag.Type_expr.t)

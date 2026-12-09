@@ -93,3 +93,10 @@ val expr : 'ctx Visitor.t -> 'ctx -> Expr.t -> Expr.t
 val pattern : 'ctx Visitor.t -> 'ctx -> Pattern.t -> Pattern.t
 val type_expr : 'ctx Visitor.t -> 'ctx -> Type_expr.t -> Type_expr.t
 val toplevel : 'ctx Visitor.t -> 'ctx -> Toplevel.t -> Toplevel.t
+
+(** The node itself mapped by the visitor, as a child in its parent's scope. *)
+module Root : sig
+  val expr : 'ctx Visitor.t -> 'ctx -> Expr.t -> Expr.t
+  val type_expr : 'ctx Visitor.t -> 'ctx -> Type_expr.t -> Type_expr.t
+  val toplevel : 'ctx Visitor.t -> 'ctx -> Toplevel.t -> Toplevel.t
+end

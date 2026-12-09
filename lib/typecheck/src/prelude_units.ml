@@ -306,7 +306,8 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   ; sccs =
       Queue.to_list env.sccs
       |> List.filter ~f:(fun ((scc : Typed.Scc.t), _) ->
-        List.exists scc.members ~f:(fun member -> own_ident member.ident))
+        List.exists scc.members ~f:(fun member ->
+          own_ident (Typed.Toplevel_ident.to_ident member.ident)))
   ; mutable_idents =
       Hash_set.to_list env.mutable_idents |> List.filter ~f:own_ident
   ; uses =

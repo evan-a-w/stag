@@ -52,7 +52,7 @@ module State = struct
 end
 
 type t =
-  { ident : Typed.Ident.t
+  { ident : Typed.Toplevel_ident.t
   ; module_ : Module_scope.t
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
@@ -62,11 +62,24 @@ type t =
   ; kind : Kind.t
   ; export : string Located.t option
   ; generated : Generated.t option
+  ; quoted_splice : bool Lazy.t
   ; mutable state : State.t
   ; mutable pending_uses : Quoted_use.t list
   ; mutable awaited_by : Awaiting.t list
   }
 [@@deriving sexp_of]
+
+let has_quoted_splice expr =
+  let found = ref false in
+  let visitor =
+    Traverse.Visitor.default ~into_expansions:true ~enter:(fun depth child ->
+      if depth > 0 && Option.is_some child.Traverse.Child.splice
+      then found := true;
+      depth + child.depth)
+  in
+  ignore (Traverse.Root.expr visitor 0 expr : Syntax.Expr.t);
+  !found
+;;
 
 let create
   ~ident
@@ -90,6 +103,7 @@ let create
   ; expr
   ; export
   ; generated
+  ; quoted_splice = lazy (has_quoted_splice expr)
   ; state = Unchecked
   ; pending_uses = []
   ; awaited_by = []
@@ -97,6 +111,7 @@ let create
 ;;
 
 let set_state t state = t.state <- state
+let has_quoted_splice t = force t.quoted_splice
 let add_pending_use t use = t.pending_uses <- use :: t.pending_uses
 
 let take_pending_uses t =
@@ -140,5 +155,5 @@ let shown_name t =
   Canonical_name.to_string
     (Canonical_name.create
        (Module_path.as_written (Module_scope.path t.module_))
-       (Typed.Ident.canonical_exn t.ident).name)
+       t.ident.name.name)
 ;;

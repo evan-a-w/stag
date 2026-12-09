@@ -78,18 +78,16 @@ module Make (B : Builder) = struct
   ;;
 
   let con_in modules name args = con (stag modules name) args
-  let cons x xs = con (prelude "Cons") [ B.box (B.tuple [ x; xs ]) ]
+  let cons x xs = con Prelude_name.cons [ B.box (B.tuple [ x; xs ]) ]
 
   let list f xs =
-    List.fold_right
-      xs
-      ~init:(con (prelude "Nil") [])
-      ~f:(fun x tail -> cons (f x) tail)
+    List.fold_right xs ~init:(con Prelude_name.nil []) ~f:(fun x tail ->
+      cons (f x) tail)
   ;;
 
   let option f = function
-    | None -> con (prelude "None") []
-    | Some x -> con (prelude "Some") [ f x ]
+    | None -> con Prelude_name.none []
+    | Some x -> con Prelude_name.some [ f x ]
   ;;
 
   let name (name : Name.t) = B.string name.txt
@@ -99,9 +97,19 @@ module Make (B : Builder) = struct
     | Path p -> con (stag [ "Path" ] "Name") [ B.string (Path.to_string p) ]
     | Root p ->
       con (stag [ "Path" ] "Name") [ B.string ("." ^ Path.to_string p) ]
-    | Resolved name -> con (stag [ "Path" ] "Ref") [ B.ref_ kind name ]
+    | Resolved name ->
+      con (stag [ "Path" ] "Ref") [ B.ref_ (Decl { kind; name }) ]
     | Resolved_module _ ->
       raise_s [%message "Lift: a module's path is not a declaration's"]
+  ;;
+
+  let module_path ({ txt; loc = _ } : Decl_path.t Located.t) =
+    match txt with
+    | Path _ | Root _ -> decl_path_txt Value txt
+    | Resolved_module path ->
+      con (stag [ "Path" ] "Ref") [ B.ref_ (Module path) ]
+    | Resolved _ ->
+      raise_s [%message "Lift: a declaration's path is not a module's"]
   ;;
 
   let decl_path kind ({ txt; loc = _ } : Decl_path.t Located.t) =
@@ -414,14 +422,7 @@ module Make (B : Builder) = struct
       | Module (module_name, items) ->
         con "Module" [ name module_name; program items ]
       | Module_alias (alias_name, None, target) ->
-        let target =
-          match target.txt with
-          | Path p -> Path.to_string p
-          | Root p -> "." ^ Path.to_string p
-          | Resolved decl -> Canonical_name.to_string decl.name
-          | Resolved_module path -> Module_path.to_string path
-        in
-        con "Module_alias" [ name alias_name; B.string target ]
+        con "Module_alias" [ name alias_name; module_path target ]
       | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Functor _ | Module_apply _ ->
@@ -457,7 +458,7 @@ module Make (B : Builder) = struct
 
     and program (toplevels : Toplevel.t list) =
       match toplevels with
-      | [] -> con (prelude "Nil") []
+      | [] -> con Prelude_name.nil []
       | item :: rest ->
         let antiquoted =
           match item.txt with

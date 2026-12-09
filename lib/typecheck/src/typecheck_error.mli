@@ -54,9 +54,15 @@ module Kind : sig
     (** Code is spliced where [name] is unbound, from a quote that had [name] as
         a free variable: there, [name] was bound in another quote of the same
         level ([unusable]), so not usable. *)
+    | Captured_late of string
+    (** The entry [name] reached the rest of the context of code spliced here
+        once the splice was settled, though a local or toplevel here would bind
+        it ([Typecheck.pending_splice]). *)
     | Not_embeddable of
         { name : string
         ; why : Not_embeddable_why.t
+        ; spliced : bool [@sexp.bool]
+        (** Whether spliced code uses [name], rather than the quote. *)
         }
     | Embedded_at_unknown_type of
         { name : Value_name.t

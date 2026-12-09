@@ -79,8 +79,11 @@ val run_expect_test
   -> on_expect:(string Located.t -> unit)
   -> unit Or_error.t
 
-val eval_toplevel : t -> ident:Typed.Ident.t -> unit Or_error.t
+val eval_toplevel : t -> ident:Typed.Toplevel_ident.t -> unit Or_error.t
 val find : t -> ident:Typed.Ident.t -> Value.t Or_error.t
+
+(** [find] of a toplevel. *)
+val find_toplevel : t -> ident:Typed.Toplevel_ident.t -> Value.t Or_error.t
 
 (** The state, if [t] is of the implementation [id] names. *)
 val state : t -> 'a Type_equal.Id.t -> 'a option

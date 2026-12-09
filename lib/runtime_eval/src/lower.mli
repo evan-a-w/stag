@@ -49,7 +49,7 @@ val persistent_entry
     if [ty] is omitted), returning its memoized [Compiled.Global_id.t]. *)
 val specialize_toplevel
   :  t
-  -> ident:Typed.Ident.t
+  -> ident:Typed.Toplevel_ident.t
   -> ?ty:Type.ty
   -> unit
   -> Compiled.Global_id.t Or_error.t
@@ -76,7 +76,7 @@ val fns : t -> Compiled.Fn.t list
 val globals : t -> Compiled.Global.t list
 
 (** All toplevels registered via [add_scc] that carry [[@@export]]. *)
-val exported_toplevels : t -> Typed.Ident.t list
+val exported_toplevels : t -> Typed.Toplevel_ident.t list
 
 (** The number of entries of each table that grows as code is lowered, for tests
     that what running code adds is freed after it. *)

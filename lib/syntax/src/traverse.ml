@@ -461,3 +461,9 @@ module Visitor = struct
     }
   ;;
 end
+
+module Root = struct
+  let expr (v : _ Visitor_type.t) ctx e = v.expr v ctx Child.same e
+  let type_expr (v : _ Visitor_type.t) ctx t = v.type_expr v ctx t
+  let toplevel (v : _ Visitor_type.t) ctx t = v.toplevel v ctx t
+end

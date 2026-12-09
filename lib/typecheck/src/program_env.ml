@@ -77,6 +77,7 @@ type t =
   ; added : (Typed.Ident_info.t Typed.Ident.Map.t * (unit -> unit)) Queue.t
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
+  ; late_splice_entries : Splice_seal.Late.t
   }
 
 let allocation_id t =
@@ -453,7 +454,7 @@ let isolated t ~f =
 
 let warnings t = errors_of t.warnings
 let fresh_ident t name = Typed.Ident.fresh t.stamps name
-let fresh_toplevel_ident t name = Typed.Ident.fresh_toplevel t.stamps name
+let fresh_toplevel_ident t name = Typed.Toplevel_ident.fresh t.stamps name
 
 let find_toplevel t name =
   (match Hashtbl.find t.toplevels name with
@@ -473,7 +474,7 @@ let toplevel t name =
       [%message "Program_env.toplevel: not found" (name : Canonical_name.t)]
 ;;
 
-let toplevel_of_ident t ident = toplevel t (Typed.Ident.canonical_exn ident)
+let toplevel_of_ident t (ident : Typed.Toplevel_ident.t) = toplevel t ident.name
 
 (* A binder a run check adds is the checked copy's, its info held by what runs
    it. *)
@@ -520,7 +521,9 @@ let embedded t ident =
     info)
 ;;
 
-let is_mutable t ident = Hash_set.mem t.mutable_idents ident
+let is_mutable t binder =
+  Hash_set.mem t.mutable_idents (Typed.Binder.ident binder)
+;;
 
 exception Uses_unfinished
 
@@ -535,9 +538,7 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
         Option.map decl ~f:(fun decl ->
           Reflected_decl.seen_through decl name.views)
       in
-      let decl_type_name =
-        Canonical_name.prelude [ "Stag"; "Type"; "Decl" ] "t"
-      in
+      let decl_type_name = Prelude_name.Stag.Type.Decl.t in
       let%map.Result decl_type =
         Type_env.record_type program.type_env decl_type_name
       in
@@ -553,11 +554,16 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
     ; type_path =
         (fun ref_ ->
           Decl_ref.root_path
-            { ref_ with
-              name =
-                Syntax.Decl_name.of_canonical
-                  (Module_scope.body_relative viewpoint ref_.name.name)
-            })
+            (match ref_ with
+             | Decl decl ->
+               Decl
+                 { decl with
+                   name =
+                     Syntax.Decl_name.of_canonical
+                       (Module_scope.body_relative viewpoint decl.name.name)
+                 }
+             | Module path ->
+               Module (Module_scope.body_relative_path viewpoint path)))
     }
   in
   Stack.push program.compile_time_viewpoints viewpoint;
@@ -636,6 +642,7 @@ let create
       ; added = Queue.create ()
       ; splice_agreement = Splice_agreement.create ()
       ; syntax_splices = Loc.Table.create ()
+      ; late_splice_entries = Splice_seal.Late.create ()
       }
   in
   Lazy.force t

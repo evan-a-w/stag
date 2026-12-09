@@ -145,8 +145,8 @@ type t =
   (** Those of [ident_info] held only while the runs that use them run: of run
       copies, and of the code values they run. What lowering them makes that
       outlives the run (the quotes it builds code with) keeps their infos. *)
-  ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
-  ; exported_toplevels : Typed.Ident.t Queue.t
+  ; toplevels : Typed.Toplevel.t Typed.Toplevel_ident.Table.t
+  ; exported_toplevels : Typed.Toplevel_ident.t Queue.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
   ; persistent : Runtime_objects.Persistent_entry.t Typed.Ident.Table.t
@@ -175,7 +175,7 @@ let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; ident_info = Typed.Ident.Table.create ()
   ; held = Typed.Ident.Hash_set.create ()
-  ; toplevels = Typed.Ident.Table.create ()
+  ; toplevels = Typed.Toplevel_ident.Table.create ()
   ; exported_toplevels = Queue.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
   ; owner_sides = Mono_type.Owner_key.Table.create ()
@@ -294,7 +294,7 @@ let set_global t id (g : Compiled.Global.t) =
 let register_synthetic_persistent t ~name entry =
   let stamp = t.next_synthetic_stamp in
   t.next_synthetic_stamp <- stamp - 1;
-  let ident = Typed.Ident.create ~name ~stamp in
+  let ident = { Typed.Ident.name; stamp; wildcard = false } in
   Hashtbl.set t.persistent ~key:ident ~data:entry;
   record t ~f:(fun added ->
     added.persistent <- (ident, entry) :: added.persistent);
@@ -663,7 +663,7 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
           | Persistent (Toplevel ident)
           | By_symbol ident )
         , _ )
-      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      when not (List.mem seen ident ~equal:Typed.Toplevel_ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; viewpoint; _ } ->
          (match go (ident :: seen) body with
@@ -688,7 +688,7 @@ let resolve_external t (expr : Typed.Expr.t) =
           | Persistent (Toplevel ident)
           | By_symbol ident )
         , _ )
-      when not (List.mem seen ident ~equal:Typed.Ident.equal) ->
+      when not (List.mem seen ident ~equal:Typed.Toplevel_ident.equal) ->
       (match Hashtbl.find t.toplevels ident with
        | Some { kind = Value; body; _ } -> go (ident :: seen) body
        | Some _ | None -> None)
@@ -1327,7 +1327,7 @@ and specialize_toplevel_fn_unowned
   let observed =
     observes_modes
       t
-      top.ident
+      (Typed.Toplevel_ident.to_ident top.ident)
       ~body:top.body
       ~env:Typed.Ident.Map.empty
       ~captures:[]
@@ -1366,7 +1366,7 @@ and specialize_toplevel_fn_unowned
   let mono_key =
     { Mono_key.run_owner = run_owner_id t
     ; scope_id = 0
-    ; ident = top.ident
+    ; ident = Typed.Toplevel_ident.to_ident top.ident
     ; key
     ; weak_key
     ; local_sides
@@ -1390,7 +1390,7 @@ and specialize_toplevel_fn_unowned
       compile_fn_body
         t
         ~fn_id
-        ~name:(Typed.Ident.to_string top.ident)
+        ~name:(Typed.Toplevel_ident.to_string top.ident)
         ~params
         ~body
         ~partials:top.partials
@@ -1432,7 +1432,7 @@ and specialize_toplevel_global_unowned
   let observed =
     observes_modes
       t
-      top.ident
+      (Typed.Toplevel_ident.to_ident top.ident)
       ~body:top.body
       ~env:Typed.Ident.Map.empty
       ~captures:[]
@@ -1471,7 +1471,7 @@ and specialize_toplevel_global_unowned
   let mono_key =
     { Mono_key.run_owner = run_owner_id t
     ; scope_id = 0
-    ; ident = top.ident
+    ; ident = Typed.Toplevel_ident.to_ident top.ident
     ; key
     ; weak_key
     ; local_sides
@@ -1498,8 +1498,8 @@ and specialize_toplevel_global_unowned
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = Typed.Ident.to_string top.ident
-          ; ident = top.ident
+          ; name = Typed.Toplevel_ident.to_string top.ident
+          ; ident = Typed.Toplevel_ident.to_ident top.ident
           ; layout = Slot.ptr_layout
           ; ty = concrete_ty
           ; kind = Function fn_id
@@ -1536,8 +1536,8 @@ and specialize_toplevel_global_unowned
         in
         let global : Compiled.Global.t =
           { id = gid
-          ; name = Typed.Ident.to_string top.ident
-          ; ident = top.ident
+          ; name = Typed.Toplevel_ident.to_string top.ident
+          ; ident = Typed.Toplevel_ident.to_ident top.ident
           ; layout
           ; ty = concrete_ty
           ; kind = Value { init; frame; mutable_; loc = top.body.loc }
@@ -1747,10 +1747,7 @@ and bind_persistent_captures
     match entry with
     | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
       let persistent_ident =
-        register_synthetic_persistent
-          t
-          ~name:(Typed.Ident.to_string cap_ident)
-          entry
+        register_synthetic_persistent t ~name:cap_ident.name entry
       in
       Map.set
         env
@@ -2680,7 +2677,8 @@ and lower_var
            | None ->
              Or_error.error_s
                [%message
-                 "Lower: unknown toplevel ident" (ident : Typed.Ident.t)])))
+                 "Lower: unknown toplevel ident"
+                   (ident : Typed.Toplevel_ident.t)])))
   | Free name -> Ok (Compiled.Expr.Free_var { name; loc = expr.loc })
   | Prim prim ->
     let placement = placement_of_made t ctx.subst expr.made.made in
@@ -3171,7 +3169,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:(Typed.Ident.to_string memo_ident)
+                ~name:memo_ident.name
                 (Poly_fn
                    { ident = self
                    ; params
@@ -3203,7 +3201,7 @@ and capture_quote_ident
             else
               register_synthetic_persistent
                 t
-                ~name:(Typed.Ident.to_string memo_ident)
+                ~name:memo_ident.name
                 (Poly_value
                    { body
                    ; scheme
@@ -3287,7 +3285,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
     Map.data providers
     |> List.fold_result ~init:() ~f:(fun () -> function
       | Typed.Provider.Local (Local ident) -> record_capture ident
-      | Local (Toplevel _) | Outside_quote -> Ok ())
+      | Local (Toplevel _) | Outside_quote | Sealed -> Ok ())
   in
   (* The held binders the body binds or refers to, as [Typed.Expr.locals]. *)
   let held = Typed.Ident.Hash_set.create () in
@@ -3409,6 +3407,8 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Var (var_ref, _) -> lower_var t ctx env expr ~tail var_ref
   | App _ -> lower_app t ctx env expr ~tail
   | Annotated (inner, _) -> lower_expr t ctx env inner ~tail
+  | Settled_splice settled ->
+    lower_expr t ctx env (Typed.Expr.Settled_splice.settled_exn settled) ~tail
   | In_viewpoint { viewpoint; sealed_ty = _; expr = inner } ->
     lower_expr t { ctx with viewpoint = Some viewpoint } env inner ~tail
   | Toplevel_splice { code = _; expansion } ->
@@ -3730,7 +3730,8 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         | None ->
           Or_error.error_s
             [%message
-              "Lower: assigning unknown toplevel" (ident : Typed.Ident.t)])
+              "Lower: assigning unknown toplevel"
+                (ident : Typed.Toplevel_ident.t)])
      | Free _ | Prim _ | Intrinsic _ ->
        Or_error.error_s
          [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
@@ -4165,7 +4166,8 @@ let specialize_toplevel t ~ident ?ty () =
     | None ->
       Or_error.error_s
         [%message
-          "Lower.specialize_toplevel: unknown toplevel" (ident : Typed.Ident.t)]
+          "Lower.specialize_toplevel: unknown toplevel"
+            (ident : Typed.Toplevel_ident.t)]
     | Some top ->
       specialize_toplevel_global
         t

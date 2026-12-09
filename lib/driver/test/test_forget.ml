@@ -177,10 +177,17 @@ let b = .< a >.
     {| In this instance of b, a use in its quote is wrong: The type variable 'a occurs inside its own definition |}]
 ;;
 
-let%expect_test "spliced code's free variables pass mutable locals by" =
+let%expect_test "spliced code's free variables pass forgotten mutable locals by"
+  =
+  (* As when written there, [m] would be the mutable local, an error. *)
+  show {|
+let f (c : <int>{m : int}) = let mut m = 0 in .< .~c >.
+|};
+  [%expect
+    {| The mutable variable m is bound at runtime (level 0) but used at inside 1 quote(s) (level 1): a [let mut] local can only be used by the code that binds it, not in a quote or at compile time |}];
   show
     {|
-let f (c : <int>{m : int}) = let mut m = 0 in .< .~c >.
+let f (c : <int>{m : int}) = let mut m = 0 in .< forget m in .~c >.
 let h c = let m = Int.to_string 0 in .< .~c >.
 let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};

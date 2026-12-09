@@ -136,3 +136,57 @@ code (where [direct] and [indirect] tail-call from):
   $ stag compile -O 0 -runtime-codegen tail.stag -o tail_o0
   $ ./tail_o0
   86 87
+
+Run code whose splices are settled once its definitions are inferred, and
+whose spliced code embeds an earlier stage's local (bound around the splice),
+is unloaded as any other: each of the 60 pieces of code is compiled once, all
+but the 16 most recently used and those running are unloaded, and what each
+emits doesn't grow:
+
+  $ cat > settled.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let churn_from (i : int) (n : int) (acc : int) =
+  >   match n with
+  >   | 0 -> acc
+  >   | _ ->
+  >     let r =
+  >       Stag.Code.run
+  >         (Stag.Code.run
+  >            .< let k = 2 in
+  >               let settled c = .< Int.add 1 .~c >. in
+  >               let embeds (c : <int>{k : int}) = .< .~c >. in
+  >               let n = .~(build i) in
+  >               settled (embeds .< Int.add k n >.) >.)
+  >     in
+  >     garbage 20000;
+  >     churn_from (Int.add i 1) (Int.sub n 1) (Int.add acc r)
+  > let main = print_int (churn_from 1 30 0); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen settled.stag -o settled
+  $ STAG_JIT_DEBUG=1 ./settled 2> settled.log
+  555
+  $ stag compile -runtime-codegen -runtime stag settled.stag -o settled_stag_rt
+  $ STAG_JIT_DEBUG=1 ./settled_stag_rt 2> settled_stag_rt.log
+  555
+  $ for log in settled.log settled_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'unloading' $log
+  >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
+  >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
+  > done
+  60
+  42
+  18
+  13
+  60
+  42
+  18
+  13

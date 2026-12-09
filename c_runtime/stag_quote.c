@@ -234,7 +234,6 @@ typedef struct {
 typedef struct {
   stag_str_t key;
   stag_provider_tag_t provider;
-  bool key_has_dot;
   stag_ident_t ident;
   void *ref_ptr;
 } stag_implicit_entry_t;
@@ -1723,6 +1722,7 @@ static bool lookup_entry(const entry_lookup_t *el,
             out->u.ref_ptr = entries[mid].ref_ptr;
             return true;
           case STAG_PROVIDER_OUTSIDE_QUOTE:
+          case STAG_PROVIDER_SEALED:
             return false;
         }
         return false;
@@ -2020,7 +2020,6 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
             stag_implicit_entry_t *dst = &out->u.splice.subs.u.impl.entries[i];
             dst->key = str_clone(src->key);
             dst->provider = src->provider;
-            dst->key_has_dot = src->key_has_dot;
             if (src->provider == STAG_PROVIDER_LOCAL) {
               dst->ident = inst_rename_local(ctx, false, &src->ident);
             } else if (src->provider == STAG_PROVIDER_TOPLEVEL) {
@@ -2380,10 +2379,11 @@ static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where
           e->ident = bin_ident(&ctx->r, where);
         } else if (ptag == STAG_PROVIDER_TOPLEVEL) {
           e->provider = STAG_PROVIDER_TOPLEVEL;
-          e->key_has_dot = (bin_u8(&ctx->r, where) != 0U);
           e->ref_ptr = bin_static_ptr(&ctx->r, where);
         } else if (ptag == STAG_PROVIDER_OUTSIDE_QUOTE) {
           e->provider = STAG_PROVIDER_OUTSIDE_QUOTE;
+        } else if (ptag == STAG_PROVIDER_SEALED) {
+          e->provider = STAG_PROVIDER_SEALED;
         } else {
           stag_rt_fatal("%s: invalid implicit provider tag %u", where,
                         (unsigned)ptag);
@@ -4748,11 +4748,10 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
             lift_node_t *path = NULL;
             if (ent->provider == STAG_PROVIDER_LOCAL) {
               path = lift_path_name(*resolved_locals[i]);
-            } else if (ent->provider == STAG_PROVIDER_TOPLEVEL &&
-                       !ent->key_has_dot) {
+            } else if (ent->provider == STAG_PROVIDER_TOPLEVEL) {
               path = lift_path_ref(ent->ref_ptr);
             } else {
-              continue; /* Drop toplevels whose key contains '.' and Outside_quote. */
+              continue; /* Outside_quote. */
             }
             lift_node_t *var_expr =
                 lift_var2(STAG_LIFT_EXPR_VAR, path, erase_annot_node(ctx, none));
@@ -5986,6 +5985,9 @@ static bool ser_subs(ser_ctx_t *ctx, const stag_subs_t *s) {
             break;
           case STAG_PROVIDER_OUTSIDE_QUOTE:
             ser_u8(ctx, (uint8_t)STAG_PROVIDER_OUTSIDE_QUOTE);
+            break;
+          case STAG_PROVIDER_SEALED:
+            ser_u8(ctx, (uint8_t)STAG_PROVIDER_SEALED);
             break;
         }
       }

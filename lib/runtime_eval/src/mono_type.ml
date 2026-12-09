@@ -14,7 +14,7 @@ module Owner_key = struct
   include Hashable.Make_plain (T)
 
   let of_owner ({ toplevel; lets } : Typed.Allocation.Owner.t) =
-    { toplevel = Typed.Ident.canonical_exn toplevel
+    { toplevel = toplevel.name
     ; lets = List.map lets ~f:(fun (l : Typed.Allocation.Owner.Let.t) -> l.id)
     }
   ;;
@@ -95,6 +95,14 @@ module Local_sides = struct
 end
 
 module Key = struct
+  module Label = struct
+    (* [Weak_tail] labels an open row's weak tail. *)
+    type t =
+      | Field of string
+      | Weak_tail
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
   module T = struct
     type t =
       | Con of Canonical_name.t * arg list
@@ -102,10 +110,10 @@ module Key = struct
       | Tuple of t list
       | Code of
           { inner : t
-          ; context : (string * t) list
+          ; context : (Label.t * t) list
           }
-      | Record of (string * t) list
-      | Variant of (string * t) list
+      | Record of (Label.t * t) list
+      | Variant of (Label.t * t) list
       | Mu of t
       | Var of int
       | Weak of int
@@ -114,7 +122,7 @@ module Key = struct
 
     and arg =
       | Ty of t
-      | Row of (string * t) list
+      | Row of (Label.t * t) list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -126,23 +134,25 @@ end
 (* Intermediate key tree before resolving recursive structural node ids to exact
    de Bruijn indices. *)
 module Raw_key = struct
+  module Label = Key.Label
+
   type t =
     | Con of Canonical_name.t * arg list
     | Arrow of t * t
     | Tuple of t list
     | Code of
         { inner : t
-        ; context : (string * t) list
+        ; context : (Label.t * t) list
         }
-    | Record of int * (string * t) list
-    | Variant of int * (string * t) list
+    | Record of int * (Label.t * t) list
+    | Variant of int * (Label.t * t) list
     | Ref of int
     | Weak of int
     | Weak_pres of int * t
 
   and arg =
     | Ty of t
-    | Row of (string * t) list
+    | Row of (Label.t * t) list
 end
 
 let local_index = Mode.Locality.index Local
@@ -476,12 +486,14 @@ module Subst = struct
       if not preserve_weak
       then
         sorted_concrete_row_entries row
-        |> List.map ~f:(fun (label, ty) -> label, to_raw ancestors ty)
+        |> List.map ~f:(fun (label, ty) ->
+          Key.Label.Field label, to_raw ancestors ty)
       else (
         let rec go seen acc (row : Type.row) =
           match Type.canonical_row row with
           | REmpty -> acc
-          | RVar { id; state = Unbound _; _ } -> ("", Raw_key.Weak id) :: acc
+          | RVar { id; state = Unbound _; _ } ->
+            (Key.Label.Weak_tail, Raw_key.Weak id) :: acc
           | RVar _ -> acc
           | RExtend (label, pres, _assigned, _mode, ty, rest) ->
             if Set.mem seen label
@@ -489,16 +501,22 @@ module Subst = struct
             else (
               let seen = Set.add seen label in
               match Type.canonical_presence pres with
-              | Present -> go seen ((label, to_raw ancestors ty) :: acc) rest
+              | Present ->
+                go
+                  seen
+                  ((Key.Label.Field label, to_raw ancestors ty) :: acc)
+                  rest
               | PVar { id; state = Unbound _; _ } ->
                 go
                   seen
-                  ((label, Raw_key.Weak_pres (id, to_raw ancestors ty)) :: acc)
+                  (( Key.Label.Field label
+                   , Raw_key.Weak_pres (id, to_raw ancestors ty) )
+                   :: acc)
                   rest
               | Absent | PVar _ -> go seen acc rest)
         in
         go String.Set.empty [] row
-        |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b))
+        |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b))
     in
     let raw = to_raw Int.Set.empty ty in
     let weak_ids = Int.Table.create () in

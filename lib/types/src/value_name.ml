@@ -17,17 +17,3 @@ end
 include T
 include Comparable.Make_plain (T)
 include Hashable.Make_plain (T)
-
-let to_label = to_string
-
-let of_label label =
-  if String.mem label '.'
-  then Toplevel (Canonical_name.of_string label)
-  else Local label
-;;
-
-let is_toplevel label =
-  match of_label label with
-  | Toplevel _ -> true
-  | Local _ -> false
-;;
