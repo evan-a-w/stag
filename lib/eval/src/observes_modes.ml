@@ -19,14 +19,14 @@ let builds_code_and_refs (body : Typed.Expr.t) =
   !builds, Queue.to_list refs
 ;;
 
-let observes ident ~body ~context ~toplevel ~local =
+let observes ident ~engine ~body ~context ~toplevel ~local =
   let definition ident context =
     match toplevel ident with
     | Some body -> Some (body, context)
     | None -> local ident context
   in
-  let find = Typed.Ident.observes_modes in
-  let set = Typed.Ident.set_observes_modes in
+  let find ident = Typed.Ident.observes_modes ident ~engine in
+  let set ident = Typed.Ident.set_observes_modes ident ~engine in
   match find ident with
   | Some observes -> observes
   | None ->

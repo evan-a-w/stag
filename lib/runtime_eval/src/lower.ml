@@ -141,6 +141,7 @@ end
 type t =
   { runtime_types : Runtime_types.t
   ; toplevels : Typed.Toplevel.t Typed.Ident.Table.t
+  ; engine : Typed.Ident.Engine.t
   ; exported_toplevels : Typed.Ident.t Queue.t
   ; sites : Typed.Allocation.t Typed.Allocation.Id.Table.t
   ; owner_sides : Typed.Allocation.Side.t list Mono_type.Owner_key.Table.t
@@ -168,6 +169,7 @@ type t =
 let create () =
   { runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; toplevels = Typed.Ident.Table.create ()
+  ; engine = Typed.Ident.Engine.create ()
   ; exported_toplevels = Queue.create ()
   ; sites = Typed.Allocation.Id.Table.create ()
   ; owner_sides = Mono_type.Owner_key.Table.create ()
@@ -1248,6 +1250,7 @@ let is_generalized scheme =
 let observes_modes t ident ~body ~env ~captures =
   Observes_modes.observes
     ident
+    ~engine:t.engine
     ~body
     ~context:captures
     ~toplevel:(fun ident ->

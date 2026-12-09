@@ -79,6 +79,11 @@ module Ident = struct
     let sexp_of_t (_ : t) = Sexp.Atom "<owner>"
   end
 
+  module Engine = struct
+    type t = unit ref
+
+    let create () = ref ()
+  end
 
   type t =
     { name : Value_name.t
@@ -86,7 +91,7 @@ module Ident = struct
     ; wildcard : bool [@compare.ignore]
     ; owner : Owner.t option [@compare.ignore]
     ; mutable info : Ident_info.t option [@compare.ignore]
-    ; mutable observes_modes : bool option [@compare.ignore]
+    ; mutable observes_modes : (Engine.t * bool) list [@compare.ignore]
     }
   [@@deriving compare]
 
@@ -128,7 +133,7 @@ module Ident = struct
     ; wildcard = false
     ; owner
     ; info
-    ; observes_modes = None
+    ; observes_modes = []
     }
   ;;
 
@@ -138,7 +143,7 @@ module Ident = struct
     ; wildcard = false
     ; owner
     ; info
-    ; observes_modes = None
+    ; observes_modes = []
     }
   ;;
 
@@ -156,7 +161,7 @@ module Ident = struct
     ; wildcard = t.wildcard
     ; owner
     ; info
-    ; observes_modes = None
+    ; observes_modes = []
     }
   ;;
 
@@ -166,7 +171,7 @@ module Ident = struct
     ; wildcard = true
     ; owner
     ; info = None
-    ; observes_modes = None
+    ; observes_modes = []
     }
   ;;
 
@@ -204,8 +209,15 @@ module Ident = struct
     | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
   ;;
 
-  let observes_modes t = t.observes_modes
-  let set_observes_modes t observes = t.observes_modes <- Some observes
+  let observes_modes t ~engine =
+    List.Assoc.find t.observes_modes engine ~equal:phys_equal
+  ;;
+
+  let set_observes_modes t ~engine observes =
+    t.observes_modes
+    <- (engine, observes)
+       :: List.Assoc.remove t.observes_modes engine ~equal:phys_equal
+  ;;
 
   let canonical_exn t =
     match t.name with

@@ -7,12 +7,14 @@ open! Import
     them only in the instances of these. *)
 
 (** Whether the definition [ident], of [body], observes modes, as memoised in
-    each definition's binder. The definitions it refers to are searched in turn,
+    each definition's binder for [engine], which alone looks definitions up with
+    [toplevel] and [local]. The definitions it refers to are searched in turn,
     as [toplevel] and [local] find them: a toplevel's body, else a polymorphic
     local's (a generalized [let] in scope, or one captured into code), in the
     [context] it is reached in. *)
 val observes
   :  Typed.Ident.t
+  -> engine:Typed.Ident.Engine.t
   -> body:Typed.Expr.t
   -> context:'context
   -> toplevel:(Typed.Ident.t -> Typed.Expr.t option)

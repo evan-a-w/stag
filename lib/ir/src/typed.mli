@@ -30,6 +30,14 @@ module Ident : sig
     val create : unit -> t
   end
 
+  (** An engine instance: what it finds of a binder, from where it looks the
+      binder's definition up, is kept apart from what any other finds. *)
+  module Engine : sig
+    type t
+
+    val create : unit -> t
+  end
+
   (** A binder, local or toplevel. Stamps are unique among the idents made by
       one [Stamp_counter.t]. A tree refers to a binder by the binder's own
       ident, which carries the binder's info, so whatever holds a tree holds its
@@ -41,8 +49,9 @@ module Ident : sig
     ; owner : Owner.t option
     (** The check that gives it its info, if one does. *)
     ; mutable info : Ident_info.t option
-    ; mutable observes_modes : bool option
-    (** [Observes_modes]' memo of its definition. *)
+    ; mutable observes_modes : (Engine.t * bool) list
+    (** [Observes_modes]' memo of its definition, by each engine that has
+        looked. *)
     }
 
   (** As [name/stamp], or [name] for those marked by [mark_prelude_toplevel]. *)
@@ -111,8 +120,8 @@ module Ident : sig
       another check owns it, or it has no info. *)
   val set_mode : t -> owner:Owner.t -> Mode.Var.t -> unit
 
-  val observes_modes : t -> bool option
-  val set_observes_modes : t -> bool -> unit
+  val observes_modes : t -> engine:Engine.t -> bool option
+  val set_observes_modes : t -> engine:Engine.t -> bool -> unit
 
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string

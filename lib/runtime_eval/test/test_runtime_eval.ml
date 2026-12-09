@@ -1588,3 +1588,47 @@ let try_assign =
        "Initialization of bad raised Failure \"boom\"")))
     |}]
 ;;
+
+let%expect_test "each engine memoises what it finds of a definition apart" =
+  let driver =
+    check_with
+      ~interpreter:Stag_runtime_eval.interpreter
+      {|
+let g (u : unit) = .< 1 >.
+let f (u : unit) = g ()
+|}
+  in
+  let checked = Driver.checked driver in
+  let body ident =
+    List.find_map checked.program.sccs ~f:(fun scc ->
+      List.find_map scc.members ~f:(fun (top : Typed.Toplevel.t) ->
+        Option.some_if (Typed.Ident.equal top.ident ident) top.body))
+  in
+  let f = find_top driver "f" in
+  let observes ~engine ~toplevel =
+    Stag_eval.Observes_modes.observes
+      f
+      ~engine
+      ~body:(Option.value_exn (body f))
+      ~context:()
+      ~toplevel
+      ~local:(fun _ () -> None)
+  in
+  (* One engine finds [g]'s body, which builds code; the other finds no
+     definition of [g]. *)
+  let finds = Typed.Ident.Engine.create () in
+  let blind = Typed.Ident.Engine.create () in
+  let ask () =
+    [%message
+      ""
+        ~finds:(observes ~engine:finds ~toplevel:body : bool)
+        ~blind:(observes ~engine:blind ~toplevel:(fun _ -> None) : bool)]
+  in
+  print_s (ask ());
+  print_s (ask ());
+  [%expect
+    {|
+    ((finds true) (blind false))
+    ((finds true) (blind false))
+    |}]
+;;

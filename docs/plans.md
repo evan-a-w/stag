@@ -1147,7 +1147,9 @@ with it.
      atoms: those whose body, or anything it statically specialises (the
      locals and toplevels it refers to, transitively, and the captures of
      persistent polymorphic entries), has a quote or a `Stag.Code.run`
-     (`Observes_modes`, memoised in each definition's binder; both engines search the
+     (`Observes_modes`, memoised in each definition's binder, apart for each
+     engine instance (`Typed.Ident.Engine`), so engines that look definitions
+     up differently never read each other's answers; both engines search the
      same definitions: toplevels, then polymorphic locals, which are the
      generalized `let`s in scope and the polymorphic entries captured into
      code; a local generic function's instance no longer inherits its
