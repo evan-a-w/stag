@@ -105,7 +105,12 @@ let values driver signature =
               ]
             | Error _ -> []))
       | Module { name; items = inner } -> walk (name :: modules) inner
-      | Type _ | Exception _ | Module_alias _ | Module_type _ | Functor _ -> [])
+      | Type _
+      | Exception _
+      | Module_alias _
+      | Module_type _
+      | Module_functor _
+      | Functor _ -> [])
   in
   walk [] signature
 ;;

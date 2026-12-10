@@ -1118,6 +1118,7 @@ let h (z : t%d[int]) = g z
         | Module _
         | Module_alias _
         | Module_type _
+        | Module_functor _
         | Functor _ -> ()))
   in
   check ~step:(fun t -> sprintf "[`L of %s | `R of %s]" t t);

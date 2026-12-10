@@ -95,7 +95,11 @@ let generated_concrete_types ~path items =
           go ~module_path:(Module_path.child sub (Name param)) param_items)
         @ go ~module_path:sub inner
       | Type { kind = Abstract; _ }
-      | Value _ | Exception _ | Module_alias _ | Module_type _ -> [])
+      | Value _
+      | Exception _
+      | Module_alias _
+      | Module_type _
+      | Module_functor _ -> [])
   in
   Canonical_name.Set.of_list
     (go ~module_path:(Module_path.of_names Program path) items)

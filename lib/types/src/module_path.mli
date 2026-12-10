@@ -111,6 +111,14 @@ val substitute_root : t -> self:int -> target:t -> t
 (** Whether a segment, or an argument of an application, is a [Sig_stub]. *)
 val mentions_sig_stub : t -> bool
 
+(** Whether [t] has a [Self] root or an application argument that transitively
+    mentions a [Self] root. *)
+val mentions_self : t -> bool
+
+(** Whether [t] has root [Self id] or an application argument that transitively
+    mentions [Self id]. *)
+val mentions_self_id : t -> self:int -> bool
+
 (** Whether [t] can be written in source syntax: rooted at [Prelude] or
     [Program], and no segment or application argument is a [Struct_arg],
     [Sig_stub] or [Self]-rooted path. *)

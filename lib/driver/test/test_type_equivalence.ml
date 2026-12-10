@@ -82,7 +82,11 @@ let%expect_test "vars" =
      (["occurs inside its own definition"]), here only the written forms are
      compared. *)
   mt "val f : ('a -> 'a as 'a) -> int" "val f : ('b -> 'b as 'b) -> int";
-  [%expect {| ok |}];
+  [%expect
+    {|
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 22 1))))) @
+     t.stag:5:30-46)
+    |}];
   mt
     "val f : ('a -> 'a as 'a) -> int"
     "val f : (('a -> 'a) -> ('a -> 'a) as 'a) -> int";
@@ -90,6 +94,8 @@ let%expect_test "vars" =
     {|
     ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-73)) @
      t.stag:3:2-57)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 22 1))))) @
+     t.stag:5:30-62)
     |}];
   mt "val f : 'a @ 'm -> 'a @ 'n" "val f : 'a @ 'm -> 'a @ 'm";
   [%expect

@@ -5083,15 +5083,19 @@ let check_signature
       | Module (_, mty) | Module_type (_, mty) -> check_mty mty
       | _ -> ())
   in
+  let self_path =
+    Module_path.child (Module_scope.path module_) (Name name.txt)
+  in
   let { Module_scope.Elaborated_signature.mty; module_types; complete = _ } =
     Module_scope.elaborate_signature
       ~is_module
       module_
       mty
-      ~self:(Module_path.child (Module_scope.path module_) (Name name.txt))
+      ~self:self_path
       ~report:(fun error ->
         ignore (Program_env.report program error : Error_sink.Reported.t))
   in
+  Program_env.record_seal_module_types program self_path module_types;
   check_mty mty;
   (* Their definitions' errors are reported with the signature's. *)
   List.iter module_types ~f:(fun name ->
@@ -5102,6 +5106,8 @@ let check_signature
 let declare
   ?(seal = fun _ ~match_:_ ~check -> check ())
   ?(alias = fun _ ~check:_ -> ())
+  ?(defer_module_types = false)
+  fresh
   (program : Program_env.t)
   ~in_prelude
   module_
@@ -5316,6 +5322,9 @@ let declare
     if not (Module_scope.is_param module_ name.txt) then sealed name mty
   | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
   | Functor { name; params; result; body = _ }, _ ->
+    let functor_path =
+      Module_path.child (Module_scope.path module_) (Name name.txt)
+    in
     seal
       (Seal_check.submodule (Module_scope.path module_) name.txt)
       ~match_:
@@ -5323,24 +5332,38 @@ let declare
            (Option.is_some result && not (Interface_stub.is_stub attrs))
            (module_, name.txt))
       ~check:(fun () ->
-        Module_scope.check_functor_signature
-          module_
-          name.txt
-          ~params
-          ~result
-          ~report:(fun error ->
-            ignore (Program_env.report program error : Error_sink.Reported.t)))
+        let used =
+          Module_scope.check_functor_signature
+            module_
+            name.txt
+            ~params
+            ~result
+            ~report:(fun error ->
+              ignore (Program_env.report program error : Error_sink.Reported.t))
+        in
+        Program_env.record_seal_module_types program functor_path used;
+        List.iter params ~f:(fun (param, _) ->
+          Program_env.record_seal_module_types
+            program
+            (Module_path.child functor_path (Name param.txt))
+            used);
+        List.iter used ~f:(fun name ->
+          Program_env.use_seals program (Module_type name)))
   | Module_type (name, mty), _ ->
-    seal
-      (Seal_check.Module_type
-         (Canonical_name.create (Module_scope.path module_) name.txt))
-      ~match_:None
-      ~check:(fun () ->
-        check_signature
-          program
-          (Module_scope.without module_ Module_type name.txt)
-          ~name
-          mty)
+    if defer_module_types
+    then (
+      let canon_name =
+        Canonical_name.create (Module_scope.path module_) name.txt
+      in
+      seal (Seal_check.Module_type canon_name) ~match_:None ~check:(fun () ->
+        ignore
+          (Compiled_sig_elab.compile_named
+             fresh
+             program
+             ~name:canon_name
+             ~scope:(Module_scope.module_type_scope module_ name.txt)
+             mty
+           : Compiled_sig.t)))
   | External { name; ty; symbol }, _ ->
     (match Hashtbl.find program.exports symbol.txt with
      | Some other_loc ->
@@ -5433,73 +5456,89 @@ let check_seen_through_seal
      : Signature.Item.t list)
 ;;
 
+let rec failed_seal_in_ancestors
+  (program : Program_env.t)
+  (path : Module_path.t)
+  =
+  match Program_env.failed_seal_witness program path with
+  | Some _ as found -> found
+  | None ->
+    (match Module_path.split_last path with
+     | Some (parent, _) -> failed_seal_in_ancestors program parent
+     | None -> None)
+;;
+
 (* Checks the sealed module [name] of [module_] against its signature: a sealed
    module's body (or a functor's, its result) from within it, and a sealed
    alias's target as the alias's module sees it, through the target's own seals. *)
 let match_seal t program module_ ~name =
   let sealed = Module_scope.enter module_ name in
-  Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
-    check_seen_through_seal t program module_ sealed ~name ~items;
-    match
-      ( Module_scope.resolve_alias module_ name
-      , Module_scope.alias_source module_ name )
-    with
-    | Ok None, _ ->
-      let path =
-        (* No path names a functor's members. *)
-        match
-          ( Module_scope.functor_params module_ (Name name)
-          , Module_scope.in_functor_body module_ )
-        with
-        | Some _, _ | _, true -> None
-        | None, false ->
-          Module_scope.root_path sealed (Module_scope.path sealed)
-      in
-      Sig_match.match_items
-        sig_match_callbacks
-        t
-        program
-        ~viewpoint:sealed
-        ~path
-        sealed
-        ~items
-    | Ok (Some _), Some _
-      when Option.is_some (Module_scope.functor_params module_ (Name name)) ->
-      (* A view of a functor: its signature's functor type is matched with the
-         seal declaring it. *)
-      ()
-    | Ok (Some target), Some (_, path)
-      when Module_scope.in_cut target && Sig_match.has_values items ->
-      (* Reported once, here: not its values the signature describes, nor their
-         uses through it. Maybe in an instance, whose errors are muted. *)
-      let loc = Module_scope.loc sealed in
-      ignore
-        (Program_env.with_muted program false ~f:(fun () ->
-           Program_env.report
-             ~once:(Functor_cut loc)
-             program
-             (Typecheck_error.create
-                ~loc
-                (Functor_argument_cut (Syntax.Decl_path.to_string path))))
-         : Error_sink.Reported.t)
-    | Ok (Some target), Some (from, path) ->
-      Option.iter
-        (match path with
-         | Resolved decl ->
-           Module_scope.root_path from (Canonical_name.path decl.name)
-         | Resolved_module target -> Module_scope.root_path from target
-         | Path _ | Root _ -> Some path)
-        ~f:(fun path ->
-          Sig_match.match_items
-            ~self:(Module_scope.path sealed)
-            sig_match_callbacks
-            t
-            program
-            ~viewpoint:from
-            ~path:(Some path)
-            target
-            ~items)
-    | Ok (Some _), None | Error _, _ -> ())
+  if Option.is_some
+       (Program_env.failed_seal_witness program (Module_scope.path sealed))
+  then ()
+  else
+    Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
+      check_seen_through_seal t program module_ sealed ~name ~items;
+      match
+        ( Module_scope.resolve_alias module_ name
+        , Module_scope.alias_source module_ name )
+      with
+      | Ok None, _ ->
+        let path =
+          (* No path names a functor's members. *)
+          match
+            ( Module_scope.functor_params module_ (Name name)
+            , Module_scope.in_functor_body module_ )
+          with
+          | Some _, _ | _, true -> None
+          | None, false ->
+            Module_scope.root_path sealed (Module_scope.path sealed)
+        in
+        Sig_match.match_items
+          sig_match_callbacks
+          t
+          program
+          ~viewpoint:sealed
+          ~path
+          sealed
+          ~items
+      | Ok (Some _), Some _
+        when Option.is_some (Module_scope.functor_params module_ (Name name)) ->
+        (* A view of a functor: its signature's functor type is matched with the
+           seal declaring it. *)
+        ()
+      | Ok (Some target), Some (_, path)
+        when Module_scope.in_cut target && Sig_match.has_values items ->
+        (* Reported once, here: not its values the signature describes, nor
+           their uses through it. Maybe in an instance, whose errors are muted. *)
+        let loc = Module_scope.loc sealed in
+        ignore
+          (Program_env.with_muted program false ~f:(fun () ->
+             Program_env.report
+               ~once:(Functor_cut loc)
+               program
+               (Typecheck_error.create
+                  ~loc
+                  (Functor_argument_cut (Syntax.Decl_path.to_string path))))
+           : Error_sink.Reported.t)
+      | Ok (Some target), Some (from, path) ->
+        Option.iter
+          (match path with
+           | Resolved decl ->
+             Module_scope.root_path from (Canonical_name.path decl.name)
+           | Resolved_module target -> Module_scope.root_path from target
+           | Path _ | Root _ -> Some path)
+          ~f:(fun path ->
+            Sig_match.match_items
+              ~self:(Module_scope.path sealed)
+              sig_match_callbacks
+              t
+              program
+              ~viewpoint:from
+              ~path:(Some path)
+              target
+              ~items)
+      | Ok (Some _), None | Error _, _ -> ())
 ;;
 
 module Deferred = struct
@@ -5546,56 +5585,72 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       in
       Queue.enqueue deferred (module_, kind, toplevel.loc, generated)
     in
-    match toplevel.txt with
-    | Type decl ->
-      (match decl.kind with
-       | Malformed _ -> Program_env.mark_syntax_errors program
-       | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
-      let name = Module_scope.canonical_name module_ decl.name.txt in
-      Type_env.check program.type_env name |> report_if_error;
-      Type_env.ensure_decl program.type_env name
-    | Malformed_exception _ -> Program_env.mark_syntax_errors program
-    | Exception (name, _) ->
-      Type_env.check_exception
-        program.type_env
-        (Module_scope.canonical_name module_ name.txt)
-      |> report_if_error
-    | Let (name, _, _, _)
-    | Let_nonrec (name, _, _, _)
-    | Let_mut (name, _, _)
-    | External { name; _ } ->
-      let toplevel =
-        Program_env.toplevel
-          program
+    if Interface_stub.is_stub attributes
+       && Option.is_some
+            (failed_seal_in_ancestors program (Module_scope.path module_))
+    then ()
+    else (
+      match toplevel.txt with
+      | Type decl ->
+        (match decl.kind with
+         | Malformed _ -> Program_env.mark_syntax_errors program
+         | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
+        let name = Module_scope.canonical_name module_ decl.name.txt in
+        Type_env.check program.type_env name |> report_if_error;
+        Type_env.ensure_decl program.type_env name
+      | Malformed_exception _ -> Program_env.mark_syntax_errors program
+      | Exception (name, _) ->
+        Type_env.check_exception
+          program.type_env
           (Module_scope.canonical_name module_ name.txt)
-      in
-      (match toplevel.state with
-       | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
-       | In_progress _ | Done _ -> ())
-    | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
-    | Bench { name; param; body } -> defer (Deferred.Bench (name, param, body))
-    | Sealed_module (name, _, _) ->
-      if not (Interface_stub.is_stub attributes)
-      then Queue.enqueue seals (module_, name.txt)
-    | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
-      (match Module_scope.resolve_alias module_ name.txt with
-       | Error error ->
-         ignore (Program_env.report program error : Error_sink.Reported.t)
-       | Ok None -> ()
-       | Ok (Some target) ->
-         Program_env.use_seals program (Module (Module_scope.path target)));
-      if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
-      Queue.enqueue views (module_, name.txt)
-    | Functor { name; result = Some _; _ } ->
-      if not (Interface_stub.is_stub attributes)
-      then Queue.enqueue seals (module_, name.txt)
-    | Functor { result = None; _ }
-    | Module _
-    | Module_type _
-    | Module_splice _
-    | Include _
-    | Attributed _
-    | Attribute _ -> ()
+        |> report_if_error
+      | Let (name, _, _, _)
+      | Let_nonrec (name, _, _, _)
+      | Let_mut (name, _, _)
+      | External { name; _ } ->
+        let toplevel =
+          Program_env.toplevel
+            program
+            (Module_scope.canonical_name module_ name.txt)
+        in
+        (match toplevel.state with
+         | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
+         | In_progress _ | Done _ -> ())
+      | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
+      | Bench { name; param; body } ->
+        defer (Deferred.Bench (name, param, body))
+      | Sealed_module (name, _, _) ->
+        if not (Interface_stub.is_stub attributes)
+        then Queue.enqueue seals (module_, name.txt)
+      | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
+        (match Module_scope.resolve_alias module_ name.txt with
+         | Error error ->
+           ignore (Program_env.report program error : Error_sink.Reported.t)
+         | Ok None -> ()
+         | Ok (Some target) ->
+           Program_env.use_seals program (Module (Module_scope.path target)));
+        if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
+        Queue.enqueue views (module_, name.txt)
+      | Functor { name; result = Some _; _ } ->
+        if not (Interface_stub.is_stub attributes)
+        then Queue.enqueue seals (module_, name.txt)
+      | Module_type (name, mty) ->
+        let canon_name = Module_scope.canonical_name module_ name.txt in
+        Program_env.with_muted
+          program
+          (Module_scope.in_instance module_)
+          ~f:(fun () ->
+            ignore
+              (Compiled_sig_elab.compile_named
+                 t
+                 program
+                 ~name:canon_name
+                 ~scope:(Module_scope.module_type_scope module_ name.txt)
+                 mty
+               : Compiled_sig.t))
+      | Functor { result = None; _ }
+      | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ ->
+        ())
 ;;
 
 let check_pending_applications
@@ -5620,18 +5675,27 @@ let check_pending_applications
           ~items
         ->
         within_seal (Seal_check.Module applied) ~f:(fun () ->
-          Sig_match.check_argument
-            sig_match_callbacks
-            t
-            program
-            ~viewpoint
-            ~path
-            ~loc
-            ~cut_only
-            ~param
-            ~functor_
-            arg
-            ~items))
+          let skip =
+            Option.is_some (Module_scope.param_of viewpoint)
+            && Option.is_some
+                 (failed_seal_in_ancestors
+                    program
+                    (Module_scope.path viewpoint))
+          in
+          if not skip
+          then
+            Sig_match.check_argument
+              sig_match_callbacks
+              t
+              program
+              ~viewpoint
+              ~path
+              ~loc
+              ~cut_only
+              ~param
+              ~functor_
+              arg
+              ~items))
   in
   let with_modules =
     Module_scope.check_with_modules
@@ -5859,7 +5923,8 @@ let invalid_prelude error =
 
 (* The prelude, outside the program's root module, sees the builtin types as the
    program does. *)
-let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
+let add_prelude ?seal ?alias fresh (program : Program_env.t) toplevels ~warnings
+  =
   let builtins =
     Module_scope.create_root
       ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
@@ -5875,7 +5940,14 @@ let add_prelude ?seal ?alias (program : Program_env.t) toplevels ~warnings =
       ~path:(Module_path.prelude [])
       ~warnings
       ~types:[]
-      ~declare:(declare ?seal ?alias program ~in_prelude:true)
+      ~declare:
+        (declare
+           ?seal
+           ?alias
+           ~defer_module_types:(Option.is_some seal)
+           fresh
+           program
+           ~in_prelude:true)
       ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ~report_always:(Program_env.report_unmuted program)
@@ -5966,6 +6038,7 @@ let rec check_unit
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     declare
+      fresh
       program_env
       ~in_prelude:true
       ~seal:(fun check ~match_:_ ~check:run -> within_seal check ~f:run)
@@ -6022,6 +6095,10 @@ let rec check_unit
         within_seal
           (Seal_check.submodule (Module_scope.path module_) name.txt)
           ~f:check
+      | Module_type (name, _) ->
+        within_seal
+          (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
+          ~f:check
       | _ -> check ());
     let (_ : _ list) =
       check_pending ~within_seal fresh program_env root pending
@@ -6037,7 +6114,7 @@ let root ?made t program_env ~enclosing ~warnings =
     ~enclosing
     ~warnings
     ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
-    ~declare:(declare program_env ~in_prelude:false)
+    ~declare:(declare t program_env ~in_prelude:false)
     ~force:(generate t program_env)
     ~report:(Program_env.report program_env)
     ~report_always:(Program_env.report_unmuted program_env)
@@ -6074,6 +6151,7 @@ let prelude_and_root ?seal ?alias t program_env =
     add_prelude
       ?seal
       ?alias
+      t.fresh
       program_env
       (force t.prelude)
       ~warnings:Warning.Settings.off
@@ -6386,6 +6464,6 @@ let check_prelude
       ~record_references
       interpreter
   in
-  let prelude = add_prelude program_env (force prelude) ~warnings in
+  let prelude = add_prelude fresh program_env (force prelude) ~warnings in
   check_module fresh program_env prelude
 ;;

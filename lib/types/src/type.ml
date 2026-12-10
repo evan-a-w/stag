@@ -190,6 +190,13 @@ module Var = struct
     change ~undo:(fun () -> t.state <- old) (fun () -> t.state <- state)
   ;;
 
+  let set_abbreviation t abbreviation =
+    let old = t.abbreviation in
+    change
+      ~undo:(fun () -> t.abbreviation <- old)
+      (fun () -> t.abbreviation <- abbreviation)
+  ;;
+
   let lower_rank t ~rank =
     match t.state with
     | Unbound rank' when rank' > rank -> set_state t (Unbound rank)

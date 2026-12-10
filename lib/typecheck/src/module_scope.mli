@@ -531,14 +531,15 @@ val functor_params : ?viewer:t -> t -> Module_path.segment -> string list option
 (** Whether [path] names a functor (or a view of one) from [t]. *)
 val names_functor : t -> Syntax.Decl_path.t -> bool
 
-(** Reports the errors of the signatures of the functor [name] declared at [t]. *)
+(** Reports the errors of the signatures of the functor [name] declared at [t],
+    returning the canonical names of the named module types referenced. *)
 val check_functor_signature
   :  t
   -> string
   -> params:(Syntax.Name.t * Syntax.Module_type.t) list
   -> result:Syntax.Module_type.t option
   -> report:(Typecheck_error.t -> unit)
-  -> unit
+  -> Canonical_name.t list
 
 (** Passes each argument of the functor applications made since last called to
     [f], with the items of its parameter's signature, as they describe it: the
@@ -766,3 +767,51 @@ val in_body
 (** Of code at [t] in a functor's instance: the corresponding scope in the
     functor's body, at the matching position. *)
 val body_scope : t -> t option
+
+val module_type_work : Work.t
+
+(** Resolves a named module type [path] from [t], returning its canonical name,
+    definition syntax, and the scope where it was defined. *)
+val find_module_type
+  :  t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> (Canonical_name.t * Syntax.Module_type.t * t, Typecheck_error.t) Result.t
+
+(** Resolves a module [path] from [t] respecting module declaration order
+    (aliases followed). *)
+val find_module_ordered
+  :  ?functor_ok:bool
+  -> t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> (t * Syntax.Decl_name.View.t list, Typecheck_error.t) Result.t
+
+(** Resolves a type [path] from [t] respecting module declaration order. *)
+val find_type_ordered
+  :  t
+  -> Syntax.Decl_path.t
+  -> loc:Loc.t
+  -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
+  -> (Canonical_name.t, Typecheck_error.t) Result.t
+
+(** If [t] is a functor module, returns its declaring scope, parameter
+    signatures, and optional result signature. *)
+val functor_definition
+  :  t
+  -> (t
+     * (Syntax.Name.t * Syntax.Module_type.t) list
+     * Syntax.Module_type.t option)
+       option
+
+(** Finds a type member [name] of module [target] as seen from [viewpoint],
+    returning its canonical name and definition location. *)
+val type_in_module
+  :  viewpoint:t
+  -> target:t
+  -> string
+  -> (Canonical_name.t * Loc.t) option
+
+(** Whether [target] has a submodule [name] as seen from [viewpoint], returning
+    it if so. *)
+val submodule_in_module : viewpoint:t -> target:t -> string -> t option

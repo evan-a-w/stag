@@ -555,7 +555,7 @@ end
     {|
     module type S = sig
       type t
-      val id : 'a @ 'm -> 'a @ 'm
+      val id : 'a @ 'm0 -> 'a @ 'm0
       val ro : ptr[int] @@ read_only
     end
     module Outer (O : sig

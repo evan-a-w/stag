@@ -388,7 +388,7 @@ end
   [%expect
     {|
     module type S = sig
-      val f : 'a @ 'm -> 'a @ 'm
+      val f : 'a -> 'a
     end
     module Impl : sig
       module F (X : sig
@@ -710,7 +710,7 @@ end
     {|
     ((Functor_argument_mismatch (functor_ F) (param O)
       (error (Signature_missing (kind value) (name x))))
-     @ t.stag:8:7-8)
+     @ t.stag:6:10-16)
     |}]
 ;;
 
@@ -928,16 +928,16 @@ end
     {|
     module type S1 = sig
       val id : 'a -> 'a
-      val p : ptr[int] @@ global nonportable
+      val p : ptr[int]
     end
     module type S2 = sig
-      val id : 'b -> 'b
-      val p : ptr[int] @@ nonportable global
+      val id : 'a -> 'a
+      val p : ptr[int]
     end
     module M : sig
       module type T = sig
         val id : 'a -> 'a
-        val p : ptr[int] @@ global nonportable
+        val p : ptr[int]
       end
     end
     module type Pair_sig = functor (A : sig

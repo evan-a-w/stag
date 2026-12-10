@@ -11,19 +11,10 @@ let value_mode ~(mode : Binding.t) ~(held : Binding.t option) =
   (Mode.Var.lower (mode :> Mode.Var.t)).stage, seen.provenance, seen.access
 ;;
 
-let module_type_item scope ~(loc : Loc.t) ~name (mty : Syntax.Module_type.t)
+let compiled_module_type_item ~name (compiled : Compiled_sig.t)
   : Signature.Item.t
   =
-  let self = Module_path.child (Module_scope.path scope) (Name name) in
-  let printed =
-    Stag_syntax.Printer.toplevel
-      { txt =
-          Module_type
-            ({ txt = name; loc }, Module_scope.printable scope ~self mty)
-      ; loc
-      }
-  in
-  Module_type { name; lines = String.split_lines printed }
+  Module_type { name; body = Compiled_sig.to_signature_module_type compiled }
 ;;
 
 (* [decl], the declaration of a type the signature item [sig_decl] declares
@@ -239,7 +230,16 @@ let rec sealed_signature
           (Module_alias
              { name = name.txt; target = Canonical_name.path target.name })
       | Module_type (name, mty) ->
-        Some (module_type_item sealed ~loc:name.loc ~name:name.txt mty)
+        let compiled =
+          Compiled_sig_elab.elaborate_sealed
+            t
+            program_env
+            ~sealed
+            ~viewpoint:outside
+            ~name:name.txt
+            mty
+        in
+        Some (compiled_module_type_item ~name:name.txt compiled)
       | Module (_, { txt = Functor _; _ }) when not functors -> None
       | Module (name, ({ txt = Functor _; _ } as mty))
         when Option.is_some (Module_scope.functor_params sealed (Name name.txt))
@@ -284,20 +284,23 @@ and signature t (program_env : Program_env.t) module_ ~complete =
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
       | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
       | Module_type (name, mty) ->
-        Some
-          (module_type_item
-             module_
-             ~loc:name.loc
-             ~name:name.txt
-             (Module_scope.elaborate_signature
-                (Module_scope.module_type_scope module_ name.txt)
-                mty
-                ~self:
-                  (Module_path.child
-                     (Module_scope.path module_)
-                     (Name name.txt))
-                ~report:(Typecheck_error.explained_by Signature_check))
-               .mty)
+        let canon_name = canonical_name name.txt in
+        let compiled =
+          match
+            Program_env.find_compiled_module_type program_env canon_name
+          with
+          | Some cached -> cached
+          | None ->
+            let mty_scope = Module_scope.module_type_scope module_ name.txt in
+            Compiled_sig_elab.elaborate_sealed
+              t
+              program_env
+              ~sealed:mty_scope
+              ~viewpoint:module_
+              ~name:name.txt
+              mty
+        in
+        Some (compiled_module_type_item ~name:name.txt compiled)
       | Functor { name = { txt = name; loc = _ }; _ } ->
         Some (functor_signature t program_env module_ (Name name) ~complete)
       | Module_apply { name = { txt = name; loc = _ }; mty = None; _ }

@@ -85,6 +85,10 @@ type t =
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   ; late_splice_entries : Splice_seal.Late.t
+  ; mutable next_self_id : int
+  ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; compiling_module_types : Canonical_name.Hash_set.t
+  ; seal_module_types : Canonical_name.t list Module_path.Table.t
   }
 
 let allocation_id t =
@@ -636,6 +640,10 @@ let create
       ; splice_agreement = Splice_agreement.create ()
       ; syntax_splices = Loc.Table.create ()
       ; late_splice_entries = Splice_seal.Late.create ()
+      ; next_self_id = 0
+      ; compiled_module_types = Canonical_name.Table.create ()
+      ; compiling_module_types = Canonical_name.Hash_set.create ()
+      ; seal_module_types = Module_path.Table.create ()
       }
   in
   Lazy.force t
@@ -744,4 +752,37 @@ let record_splice_failure t ~viewpoint ~loc ~code reported =
 
 let splice_body_status t ~viewpoint ~loc ~code =
   Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
+;;
+
+let fresh_self_id t =
+  let id = t.next_self_id in
+  t.next_self_id <- id + 1;
+  id
+;;
+
+let find_compiled_module_type t name = Hashtbl.find t.compiled_module_types name
+
+let set_compiled_module_type t name sig_ =
+  Hashtbl.set t.compiled_module_types ~key:name ~data:sig_
+;;
+
+let is_compiling_module_type t name = Hash_set.mem t.compiling_module_types name
+
+let with_compiling_module_type t name ~f =
+  Hash_set.add t.compiling_module_types name;
+  Exn.protect ~f ~finally:(fun () ->
+    Hash_set.remove t.compiling_module_types name)
+;;
+
+let record_seal_module_types t path names =
+  if not (List.is_empty names)
+  then Hashtbl.set t.seal_module_types ~key:path ~data:names
+;;
+
+let failed_seal_witness t path =
+  let%bind.Option names = Hashtbl.find t.seal_module_types path in
+  List.find_map names ~f:(fun name ->
+    Option.bind
+      (Hashtbl.find t.compiled_module_types name)
+      ~f:Compiled_sig.witness)
 ;;

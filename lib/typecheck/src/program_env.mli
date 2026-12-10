@@ -80,6 +80,10 @@ type t = private
       deferred (functor applications), are in. *)
   ; late_splice_entries : Splice_seal.Late.t
   (** Reported once every include of the program is expanded. *)
+  ; mutable next_self_id : int
+  ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; compiling_module_types : Canonical_name.Hash_set.t
+  ; seal_module_types : Canonical_name.t list Module_path.Table.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -335,3 +339,25 @@ val splice_body_status
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
   -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]
+
+(** Fresh [Self] root id for compiled signatures, scoped to this check. *)
+val fresh_self_id : t -> int
+
+(** Cached compiled named module types for this check. *)
+val find_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t option
+
+val set_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t -> unit
+val is_compiling_module_type : t -> Canonical_name.t -> bool
+val with_compiling_module_type : t -> Canonical_name.t -> f:(unit -> 'a) -> 'a
+
+(** Records the named module types referenced by the seal or parameter signature
+    of [path]. *)
+val record_seal_module_types
+  :  t
+  -> Module_path.t
+  -> Canonical_name.t list
+  -> unit
+
+(** If any named module type referenced by the seal or parameter signature of
+    [path] failed to compile, returns its error witness. *)
+val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option

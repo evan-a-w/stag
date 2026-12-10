@@ -1,0 +1,963 @@
+open! Import
+
+module Val = struct
+  type t =
+    { name : string
+    ; mut_ : bool
+    ; scheme : Type.ty
+    ; stage : Mode.Stage.t
+    ; provenance : Mode.Provenance.t
+    ; access : Mode.Access.t
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Type_decl = struct
+  type t =
+    { decl : Signature.Type_decl.t
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Exception = struct
+  type t =
+    { ctor : Signature.Constructor.t
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Module_alias = struct
+  type t =
+    { name : string
+    ; target : Module_path.t
+    ; views : Syntax.Decl_name.View.t list
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+type t =
+  | Sig of
+      { self : Module_path.t
+      ; items : item list
+      ; dropped : bool
+      ; witness : Error_sink.Reported.t option
+      }
+  | Functor of
+      { params : param list
+      ; result : t
+      ; witness : Error_sink.Reported.t option
+      }
+
+and param =
+  { name : string
+  ; self : int
+  ; sig_ : t
+  ; loc : Loc.t
+  }
+
+and item =
+  | Type of Type_decl.t
+  | Val of Val.t
+  | Exception of Exception.t
+  | Module of
+      { name : string
+      ; sig_ : t
+      ; loc : Loc.t
+      }
+  | Module_alias of Module_alias.t
+  | Module_type of
+      { name : string
+      ; sig_ : t
+      ; loc : Loc.t
+      }
+[@@deriving sexp_of]
+
+module Param = struct
+  type nonrec t = param =
+    { name : string
+    ; self : int
+    ; sig_ : t
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Item = struct
+  type nonrec t = item =
+    | Type of Type_decl.t
+    | Val of Val.t
+    | Exception of Exception.t
+    | Module of
+        { name : string
+        ; sig_ : t
+        ; loc : Loc.t
+        }
+    | Module_alias of Module_alias.t
+    | Module_type of
+        { name : string
+        ; sig_ : t
+        ; loc : Loc.t
+        }
+  [@@deriving sexp_of]
+end
+
+let witness = function
+  | Sig { witness; _ } | Functor { witness; _ } -> witness
+;;
+
+let with_witness t witness =
+  match t with
+  | Sig s -> Sig { s with witness }
+  | Functor f -> Functor { f with witness }
+;;
+
+let is_dropped = function
+  | Sig { dropped; _ } -> dropped
+  | Functor _ -> false
+;;
+
+let first_witness a b = Option.first_some a b
+
+let same_arg_kind (a : Type.arg) (b : Type.arg) =
+  match a, b with
+  | ATy _, ATy _ | ARow _, ARow _ | AMode _, AMode _ -> true
+  | (ATy _ | ARow _ | AMode _), _ -> false
+;;
+
+let same_param_kinds a b =
+  List.length a = List.length b && List.for_all2_exn a b ~f:same_arg_kind
+;;
+
+let substitute_params fresh ~params ~args body =
+  if List.is_empty params
+  then body
+  else (
+    let ty_map = Int.Table.create () in
+    let row_map = Int.Table.create () in
+    let mode_var_map = Int.Table.create () in
+    let mode_fix_map = Int.Table.create () in
+    List.iter2_exn params args ~f:(fun param arg ->
+      match param, arg with
+      | Type.ATy (TVar v), Type.ATy ty -> Hashtbl.set ty_map ~key:v.id ~data:ty
+      | ARow (RVar v), ARow row -> Hashtbl.set row_map ~key:v.id ~data:row
+      | AMode (Var pv), AMode (Var av) ->
+        Hashtbl.set mode_var_map ~key:(Mode.Var.id pv) ~data:av
+      | AMode (Var pv), AMode (Fixed const) ->
+        Hashtbl.set
+          mode_fix_map
+          ~key:(Mode.Var.id pv)
+          ~data:
+            { Arrow_modes.default_const with
+              stage = const.stage
+            ; provenance = const.provenance
+            }
+      | _ -> ());
+    let body =
+      if Hashtbl.is_empty ty_map
+         && Hashtbl.is_empty row_map
+         && Hashtbl.is_empty mode_var_map
+      then body
+      else
+        Type.map_ty
+          { ty =
+              (fun v ->
+                Hashtbl.find ty_map v.id |> Option.value ~default:(Type.TVar v))
+          ; row =
+              (fun v ->
+                Hashtbl.find row_map v.id |> Option.value ~default:(Type.RVar v))
+          ; presence = (fun v -> Type.PVar v)
+          ; keeps =
+              (fun (type a b) (v : (a, b) Type.Var.t) ->
+                not (Hashtbl.mem ty_map v.id || Hashtbl.mem row_map v.id))
+          ; id = (fun () -> Fresh.id fresh)
+          ; mode =
+              (fun mv ->
+                Hashtbl.find mode_var_map (Mode.Var.id mv)
+                |> Option.value ~default:mv)
+          }
+          body
+    in
+    if Hashtbl.is_empty mode_fix_map
+    then body
+    else
+      Type.fix_modes
+        body
+        ~fix:(fun mv -> Hashtbl.find mode_fix_map (Mode.Var.id mv))
+        ~id:(fun () -> Fresh.id fresh))
+;;
+
+(* Cycle-safe, bound-aware, Var_layout-preserving type rewriter. Phase 1 scans
+   all reachable types, abbreviations, viewpoints, and Generic row/presence
+   bounds. If nothing matches, inputs are returned [phys_equal]. Phase 2
+   rewrites types while preserving cycles through [Link]s and
+   [TRecord]/[TVariant] nodes. When any [Generic] row/presence bound mentions
+   the rewritten target, all reachable [Generic] [RVar]/[PVar]s in the scheme
+   are cloned consistently (preserving [in_record] and [watchers] so
+   [Var_layout] is intact, and never mutating the original signature's vars). *)
+module Type_rewriter = struct
+  type t =
+    { fresh : Fresh.t
+    ; path_hits : Module_path.t -> bool
+    ; con_hits : Canonical_name.t -> bool
+    ; rewrite_path : Module_path.t -> Module_path.t
+    ; rewrite_con :
+        Canonical_name.t
+        -> Type.arg list
+        -> [ `Unchanged | `Replace of Type.ty ]
+    }
+
+  let rewrite_args t (roots : Type.arg list) : Type.arg list =
+    let seen_ty = Int.Hash_set.create () in
+    let seen_row = Int.Hash_set.create () in
+    let seen_pres = Int.Hash_set.create () in
+    let seen_node = Int.Hash_set.create () in
+    let any_hit = ref false in
+    let bounds_hit = ref false in
+    let hit ~in_bound =
+      any_hit := true;
+      if in_bound then bounds_hit := true
+    in
+    let rec scan_ty ~in_bound (ty : Type.ty) =
+      match ty with
+      | TVar { state = Link target; id; abbreviation; _ } ->
+        if not (Hash_set.mem seen_ty id)
+        then (
+          Hash_set.add seen_ty id;
+          Option.iter abbreviation ~f:(fun { name; args } ->
+            if t.con_hits name || t.path_hits name.module_ then hit ~in_bound;
+            List.iter args ~f:(scan_arg ~in_bound));
+          scan_ty ~in_bound target)
+      | TVar { state = Unbound _ | Generic; _ } -> ()
+      | TCon (name, args) ->
+        if t.con_hits name || t.path_hits name.module_ then hit ~in_bound;
+        List.iter args ~f:(scan_arg ~in_bound)
+      | TArrow (a, r, _) ->
+        scan_ty ~in_bound a;
+        scan_ty ~in_bound r
+      | TTuple ts -> List.iter ts ~f:(scan_ty ~in_bound)
+      | TCode { inner; context; mode = _ } ->
+        scan_ty ~in_bound inner;
+        scan_row ~in_bound context
+      | TRecord { id; row } | TVariant { id; row } ->
+        if not (Hash_set.mem seen_node id)
+        then (
+          Hash_set.add seen_node id;
+          scan_row ~in_bound row)
+    and scan_arg ~in_bound : Type.arg -> unit = function
+      | ATy ty -> scan_ty ~in_bound ty
+      | ARow row -> scan_row ~in_bound row
+      | AMode _ -> ()
+    and scan_row ~in_bound (row : Type.row) =
+      match row with
+      | REmpty -> ()
+      | RExtend (_, presence, assigned, _, ty, rest) ->
+        scan_pres ~in_bound presence;
+        scan_pres ~in_bound assigned;
+        scan_ty ~in_bound ty;
+        scan_row ~in_bound rest
+      | RVar { state = Link target; id; _ } ->
+        if not (Hash_set.mem seen_row id)
+        then (
+          Hash_set.add seen_row id;
+          scan_row ~in_bound target)
+      | RVar { state = Generic; id; bounds; kept; _ } ->
+        if not (Hash_set.mem seen_row id)
+        then (
+          Hash_set.add seen_row id;
+          List.iter bounds ~f:scan_bound;
+          List.iter kept ~f:scan_kept)
+      | RVar { state = Unbound _; _ } -> ()
+    and scan_pres ~in_bound (p : Type.presence) =
+      match p with
+      | Present | Absent -> ()
+      | PVar { state = Link target; id; _ } ->
+        if not (Hash_set.mem seen_pres id)
+        then (
+          Hash_set.add seen_pres id;
+          scan_pres ~in_bound target)
+      | PVar { state = Generic; id; bounds; kept; _ } ->
+        if not (Hash_set.mem seen_pres id)
+        then (
+          Hash_set.add seen_pres id;
+          List.iter bounds ~f:scan_pbound;
+          List.iter kept ~f:scan_kept)
+      | PVar { state = Unbound _; _ } -> ()
+    and scan_bound (b : Type.bound) =
+      Option.iter b.viewpoint ~f:(fun vp ->
+        if t.path_hits vp then hit ~in_bound:true);
+      scan_row ~in_bound:true b.row
+    and scan_pbound : Type.presence_bound -> unit = function
+      | At_most p | At_least p -> scan_pres ~in_bound:true p
+      | If_present (t1, t2) ->
+        scan_ty ~in_bound:true t1;
+        scan_ty ~in_bound:true t2
+      | If_assigned a ->
+        Option.iter a.viewpoint ~f:(fun vp ->
+          if t.path_hits vp then hit ~in_bound:true);
+        scan_ty ~in_bound:true a.ty
+    and scan_kept : Type.kept -> unit = function
+      | Row_bound { bound; _ } -> scan_bound bound
+      | If_present_kept { ty1; ty2; _ } ->
+        scan_ty ~in_bound:true ty1;
+        scan_ty ~in_bound:true ty2
+      | If_assigned_kept { assign; _ } ->
+        Option.iter assign.viewpoint ~f:(fun vp ->
+          if t.path_hits vp then hit ~in_bound:true);
+        scan_ty ~in_bound:true assign.ty
+    in
+    List.iter roots ~f:(scan_arg ~in_bound:false);
+    if not !any_hit
+    then roots
+    else (
+      let clone_bounds = !bounds_hit in
+      let ty_links = Int.Table.create () in
+      let row_links = Int.Table.create () in
+      let pres_links = Int.Table.create () in
+      let nodes = Int.Table.create () in
+      let gen_rows = Int.Table.create () in
+      let gen_pres = Int.Table.create () in
+      let pending_gen = Queue.create () in
+      let rewrite_cn (cn : Canonical_name.t) =
+        let module_' = t.rewrite_path cn.module_ in
+        if phys_equal module_' cn.module_
+        then cn
+        else { cn with module_ = module_' }
+      in
+      let rewrite_viewpoint = Option.map ~f:t.rewrite_path in
+      let rec go_ty (ty : Type.ty) : Type.ty =
+        match ty with
+        | TVar ({ state = Link target; id; abbreviation; _ } as _var) ->
+          (match Hashtbl.find ty_links id with
+           | Some res -> res
+           | None ->
+             let knot_var = Type.Var.create (Fresh.id t.fresh) Generic in
+             let knot = Type.TVar knot_var in
+             Hashtbl.set ty_links ~key:id ~data:knot;
+             let target' = go_ty target in
+             let abbr' =
+               Option.map abbreviation ~f:(fun ({ name; args } as abbr) ->
+                 let name' = rewrite_cn name in
+                 let args' = List.map args ~f:go_arg in
+                 if phys_equal name' name
+                    && List.for_all2_exn args args' ~f:phys_equal
+                 then abbr
+                 else { Type.name = name'; args = args' })
+             in
+             let abbr_changed =
+               match abbreviation, abbr' with
+               | None, None -> false
+               | Some a, Some b -> not (phys_equal a b)
+               | Some _, None | None, Some _ -> true
+             in
+             if phys_equal target' target && not abbr_changed
+             then (
+               Type.Var.set_state knot_var (Link ty);
+               Hashtbl.set ty_links ~key:id ~data:ty;
+               ty)
+             else (
+               Type.Var.set_state knot_var (Link target');
+               Type.Var.set_abbreviation knot_var abbr';
+               knot))
+        | TVar { state = Unbound _ | Generic; _ } -> ty
+        | TCon (name, args) ->
+          let args' = List.map args ~f:go_arg in
+          let args_changed =
+            List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
+          in
+          (match t.rewrite_con name args' with
+           | `Replace ty' -> ty'
+           | `Unchanged ->
+             let name' = rewrite_cn name in
+             if phys_equal name' name && not args_changed
+             then ty
+             else TCon (name', args'))
+        | TArrow (a, r, m) ->
+          let a' = go_ty a in
+          let r' = if phys_equal r a then a' else go_ty r in
+          if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+        | TTuple ts ->
+          let ts' = List.map ts ~f:go_ty in
+          if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+        | TCode { inner; context; mode } ->
+          let inner' = go_ty inner in
+          let context' = go_row context in
+          if phys_equal inner' inner && phys_equal context' context
+          then ty
+          else TCode { inner = inner'; context = context'; mode }
+        | TRecord { id; row } ->
+          go_node ty id row ~make:(fun id row -> Type.TRecord { id; row })
+        | TVariant { id; row } ->
+          go_node ty id row ~make:(fun id row -> Type.TVariant { id; row })
+      and go_node orig id row ~make =
+        match Hashtbl.find nodes id with
+        | Some res -> res
+        | None ->
+          let knot_var = Type.Var.create (Fresh.id t.fresh) Generic in
+          let knot = Type.TVar knot_var in
+          Hashtbl.set nodes ~key:id ~data:knot;
+          let row' = go_row row in
+          let res =
+            if phys_equal row' row then orig else make (Fresh.id t.fresh) row'
+          in
+          Type.Var.set_state knot_var (Link res);
+          Hashtbl.set nodes ~key:id ~data:res;
+          res
+      and go_arg (arg : Type.arg) : Type.arg =
+        match arg with
+        | ATy ty ->
+          let ty' = go_ty ty in
+          if phys_equal ty' ty then arg else ATy ty'
+        | ARow row ->
+          let row' = go_row row in
+          if phys_equal row' row then arg else ARow row'
+        | AMode _ -> arg
+      and go_row (row : Type.row) : Type.row =
+        match row with
+        | REmpty -> row
+        | RExtend (label, presence, assigned, mode, ty, rest) ->
+          let presence' = go_pres presence in
+          let assigned' = go_pres assigned in
+          let ty' = go_ty ty in
+          let rest' = go_row rest in
+          if phys_equal presence' presence
+             && phys_equal assigned' assigned
+             && phys_equal ty' ty
+             && phys_equal rest' rest
+          then row
+          else RExtend (label, presence', assigned', mode, ty', rest')
+        | RVar { state = Link target; id; _ } ->
+          (match Hashtbl.find row_links id with
+           | Some res -> res
+           | None ->
+             let knot_var = Type.Var.create (Fresh.id t.fresh) Generic in
+             let knot = Type.RVar knot_var in
+             Hashtbl.set row_links ~key:id ~data:knot;
+             let target' = go_row target in
+             if phys_equal target' target
+             then (
+               Type.Var.set_state knot_var (Link row);
+               Hashtbl.set row_links ~key:id ~data:row;
+               row)
+             else (
+               Type.Var.set_state knot_var (Link target');
+               knot))
+        | RVar ({ state = Generic; _ } as var) when clone_bounds ->
+          RVar (go_gen_row var)
+        | RVar { state = Generic | Unbound _; _ } -> row
+      and go_gen_row (var : (Type.row, Type.bound) Type.Var.t) =
+        match Hashtbl.find gen_rows var.id with
+        | Some var' -> var'
+        | None ->
+          let var' = Type.Var.create (Fresh.id t.fresh) Generic in
+          if var.in_record then Type.Var.mark_in_record var';
+          Type.Var.set_watchers var' var.watchers;
+          Hashtbl.set gen_rows ~key:var.id ~data:var';
+          Queue.enqueue pending_gen (fun () ->
+            Type.Var.set_bounds var' (List.map var.bounds ~f:go_bound);
+            Type.Var.set_in_bounds_of
+              var'
+              (List.map var.in_bounds_of ~f:go_bounded);
+            Type.Var.set_kept var' (List.map var.kept ~f:go_kept));
+          var'
+      and go_pres (p : Type.presence) : Type.presence =
+        match p with
+        | Present | Absent -> p
+        | PVar { state = Link target; id; _ } ->
+          (match Hashtbl.find pres_links id with
+           | Some res -> res
+           | None ->
+             let knot_var = Type.Var.create (Fresh.id t.fresh) Generic in
+             let knot = Type.PVar knot_var in
+             Hashtbl.set pres_links ~key:id ~data:knot;
+             let target' = go_pres target in
+             if phys_equal target' target
+             then (
+               Type.Var.set_state knot_var (Link p);
+               Hashtbl.set pres_links ~key:id ~data:p;
+               p)
+             else (
+               Type.Var.set_state knot_var (Link target');
+               knot))
+        | PVar ({ state = Generic; _ } as var) when clone_bounds ->
+          PVar (go_gen_pres var)
+        | PVar { state = Generic | Unbound _; _ } -> p
+      and go_gen_pres (var : (Type.presence, Type.presence_bound) Type.Var.t) =
+        match Hashtbl.find gen_pres var.id with
+        | Some var' -> var'
+        | None ->
+          let var' = Type.Var.create (Fresh.id t.fresh) Generic in
+          Type.Var.set_watchers var' var.watchers;
+          Hashtbl.set gen_pres ~key:var.id ~data:var';
+          Queue.enqueue pending_gen (fun () ->
+            Type.Var.set_bounds var' (List.map var.bounds ~f:go_pbound);
+            Type.Var.set_in_bounds_of
+              var'
+              (List.map var.in_bounds_of ~f:go_bounded);
+            Type.Var.set_kept var' (List.map var.kept ~f:go_kept));
+          var'
+      and go_bound (b : Type.bound) : Type.bound =
+        { b with row = go_row b.row; viewpoint = rewrite_viewpoint b.viewpoint }
+      and go_pbound : Type.presence_bound -> Type.presence_bound = function
+        | At_most p -> At_most (go_pres p)
+        | At_least p -> At_least (go_pres p)
+        | If_present (t1, t2) -> If_present (go_ty t1, go_ty t2)
+        | If_assigned a ->
+          If_assigned
+            { a with
+              ty = go_ty a.ty
+            ; viewpoint = rewrite_viewpoint a.viewpoint
+            }
+      and go_bounded : Type.bounded -> Type.bounded = function
+        | Row_var ({ state = Generic; _ } as v) when clone_bounds ->
+          Row_var (go_gen_row v)
+        | Presence_var ({ state = Generic; _ } as v) when clone_bounds ->
+          Presence_var (go_gen_pres v)
+        | (Row_var _ | Presence_var _) as b -> b
+      and go_kept : Type.kept -> Type.kept = function
+        | Row_bound { id; lower; bound } ->
+          let lower =
+            match lower.state with
+            | Generic when clone_bounds -> go_gen_row lower
+            | _ -> lower
+          in
+          Row_bound { id; lower; bound = go_bound bound }
+        | If_present_kept { id; presence; ty1; ty2 } ->
+          let presence =
+            match presence.state with
+            | Generic when clone_bounds -> go_gen_pres presence
+            | _ -> presence
+          in
+          If_present_kept { id; presence; ty1 = go_ty ty1; ty2 = go_ty ty2 }
+        | If_assigned_kept { id; presence; assign } ->
+          let presence =
+            match presence.state with
+            | Generic when clone_bounds -> go_gen_pres presence
+            | _ -> presence
+          in
+          If_assigned_kept
+            { id
+            ; presence
+            ; assign =
+                { assign with
+                  ty = go_ty assign.ty
+                ; viewpoint = rewrite_viewpoint assign.viewpoint
+                }
+            }
+      in
+      let results = List.map roots ~f:go_arg in
+      while not (Queue.is_empty pending_gen) do
+        (Queue.dequeue_exn pending_gen) ()
+      done;
+      results)
+  ;;
+
+  let rewrite_ty t ty =
+    match rewrite_args t [ ATy ty ] with
+    | [ ATy ty' ] -> ty'
+    | _ -> assert false
+  ;;
+
+  let rewrite_tys t tys =
+    rewrite_args t (List.map tys ~f:(fun ty -> Type.ATy ty))
+    |> List.map ~f:(function
+      | Type.ATy ty -> ty
+      | ARow _ | AMode _ -> assert false)
+  ;;
+
+  let rewrite_type_decl t (decl : Signature.Type_decl.t) : Signature.Type_decl.t
+    =
+    let kind_tys =
+      match decl.kind with
+      | Abstract -> []
+      | Alias body -> [ body ]
+      | Variant ctors -> List.concat_map ctors ~f:(fun c -> c.args)
+      | Record fields -> List.map fields ~f:(fun f -> f.ty)
+    in
+    let all = decl.params @ List.map kind_tys ~f:(fun ty -> Type.ATy ty) in
+    let all' = rewrite_args t all in
+    if phys_equal all all'
+    then decl
+    else (
+      let n_params = List.length decl.params in
+      let #(params', rest) = List.split_n all' n_params in
+      let rest_tys =
+        List.map rest ~f:(function
+          | Type.ATy ty -> ty
+          | ARow _ | AMode _ -> assert false)
+      in
+      let kind' : Signature.Type_decl.Kind.t =
+        match decl.kind, rest_tys with
+        | Abstract, [] -> Abstract
+        | Alias _, [ body' ] -> Alias body'
+        | Variant ctors, tys ->
+          let rec rebuild tys = function
+            | [] -> []
+            | (c : Signature.Constructor.t) :: cs ->
+              let #(args', rest) = List.split_n tys (List.length c.args) in
+              { c with args = args' } :: rebuild rest cs
+          in
+          Variant (rebuild tys ctors)
+        | Record fields, tys ->
+          Record
+            (List.map2_exn fields tys ~f:(fun f ty' ->
+               { f with Signature.Field.ty = ty' }))
+        | _ -> assert false
+      in
+      { decl with params = params'; kind = kind' })
+  ;;
+end
+
+let root_rewriter fresh ~self ~target : Type_rewriter.t =
+  { fresh
+  ; path_hits = Module_path.mentions_self_id ~self
+  ; con_hits = (fun cn -> Module_path.mentions_self_id cn.module_ ~self)
+  ; rewrite_path =
+      (fun path ->
+        if Module_path.mentions_self_id path ~self
+        then Module_path.substitute_root path ~self ~target
+        else path)
+  ; rewrite_con = (fun _ _ -> `Unchanged)
+  }
+;;
+
+let substitute_root_ty fresh ~self ~target ty =
+  Type_rewriter.rewrite_ty (root_rewriter fresh ~self ~target) ty
+;;
+
+let substitute_root_type_decl fresh ~self ~target decl =
+  Type_rewriter.rewrite_type_decl (root_rewriter fresh ~self ~target) decl
+;;
+
+let substitute_paths_type_decl fresh substitution decl =
+  if List.is_empty substitution
+  then decl
+  else (
+    let rewriter : Type_rewriter.t =
+      { fresh
+      ; path_hits = (fun _ -> true)
+      ; con_hits = (fun _ -> true)
+      ; rewrite_path = (fun path -> Module_path.substitute path substitution)
+      ; rewrite_con = (fun _ _ -> `Unchanged)
+      }
+    in
+    Type_rewriter.rewrite_type_decl rewriter decl)
+;;
+
+let substitute_root_view ~self ~target (view : Syntax.Decl_name.View.t)
+  : Syntax.Decl_name.View.t
+  =
+  { path = Module_path.substitute_root view.path ~self ~target
+  ; target = Module_path.substitute_root view.target ~self ~target
+  }
+;;
+
+let substitute_root fresh ~self ~target t =
+  let rewriter = root_rewriter fresh ~self ~target in
+  let rec go_sig = function
+    | Sig { self = sig_self; items; dropped; witness } ->
+      let sig_self' = Module_path.substitute_root sig_self ~self ~target in
+      Sig
+        { self = sig_self'
+        ; items = List.map items ~f:go_item
+        ; dropped
+        ; witness
+        }
+    | Functor { params; result; witness } ->
+      let shadowed, params' =
+        List.fold_map params ~init:false ~f:(fun shadowed param ->
+          if shadowed
+          then true, param
+          else (
+            let sig_' = go_sig param.sig_ in
+            let shadowed' = Int.equal param.self self in
+            shadowed', { param with sig_ = sig_' }))
+      in
+      let result' = if shadowed then result else go_sig result in
+      Functor { params = params'; result = result'; witness }
+  and go_item = function
+    | Type { decl; loc } ->
+      Type { decl = Type_rewriter.rewrite_type_decl rewriter decl; loc }
+    | Val v ->
+      Val { v with scheme = Type_rewriter.rewrite_ty rewriter v.scheme }
+    | Exception { ctor; loc } ->
+      Exception
+        { ctor =
+            { ctor with args = Type_rewriter.rewrite_tys rewriter ctor.args }
+        ; loc
+        }
+    | Module { name; sig_; loc } -> Module { name; sig_ = go_sig sig_; loc }
+    | Module_alias ({ target = alias_target; views; _ } as a) ->
+      Module_alias
+        { a with
+          target = Module_path.substitute_root alias_target ~self ~target
+        ; views = List.map views ~f:(substitute_root_view ~self ~target)
+        }
+    | Module_type { name; sig_; loc } ->
+      (* Nested [Module_type] keeps its own distinct [Self id'] while rewriting
+         any free references to the outer [Self self]. *)
+      Module_type { name; sig_ = go_sig sig_; loc }
+  in
+  go_sig t
+;;
+
+let expand_aliases_in_sig
+  fresh
+  (expansions : (Canonical_name.t * Type.arg list * Type.ty) list)
+  t
+  =
+  if List.is_empty expansions
+  then t
+  else (
+    let table =
+      List.map expansions ~f:(fun (name, params, rhs) -> name, (params, rhs))
+      |> Canonical_name.Map.of_alist_reduce ~f:(fun _ last -> last)
+    in
+    let rewriter : Type_rewriter.t =
+      { fresh
+      ; path_hits = (fun _ -> false)
+      ; con_hits = Map.mem table
+      ; rewrite_path = Fn.id
+      ; rewrite_con =
+          (fun name args ->
+            match Map.find table name with
+            | None -> `Unchanged
+            | Some (params, rhs) ->
+              let expanded = substitute_params fresh ~params ~args rhs in
+              `Replace
+                (Fresh.abbreviation fresh { name; args } ~target:expanded))
+      }
+    in
+    let rec go_sig = function
+      | Sig { self; items; dropped; witness } ->
+        Sig
+          { self; items = List.map items ~f:(go_item ~self); dropped; witness }
+      | Functor { params; result; witness } ->
+        Functor
+          { params =
+              List.map params ~f:(fun p -> { p with sig_ = go_sig p.sig_ })
+          ; result = go_sig result
+          ; witness
+          }
+    and go_item ~self = function
+      | Type { decl; loc } as item ->
+        let cn = Canonical_name.create self decl.name in
+        if Map.mem table cn
+        then item
+        else Type { decl = Type_rewriter.rewrite_type_decl rewriter decl; loc }
+      | Val v ->
+        Val { v with scheme = Type_rewriter.rewrite_ty rewriter v.scheme }
+      | Exception { ctor; loc } ->
+        Exception
+          { ctor =
+              { ctor with args = Type_rewriter.rewrite_tys rewriter ctor.args }
+          ; loc
+          }
+      | Module { name; sig_; loc } -> Module { name; sig_ = go_sig sig_; loc }
+      | Module_alias _ as item -> item
+      | Module_type { name; sig_; loc } ->
+        Module_type { name; sig_ = go_sig sig_; loc }
+    in
+    go_sig t)
+;;
+
+let apply_with_type fresh ~module_path ~name ~params ~rhs ~loc t =
+  let rec update path = function
+    | Functor _ -> Error "A functor type is not a signature"
+    | Sig ({ self; items; _ } as s) ->
+      (match path with
+       | mod_name :: rest ->
+         let found = ref None in
+         let%bind.Result items =
+           List.fold_result items ~init:[] ~f:(fun acc item ->
+             match item with
+             | Module { name = mname; sig_; loc = mloc }
+               when String.equal mname mod_name ->
+               let%map.Result sig_', cn = update rest sig_ in
+               found := Some cn;
+               Module { name = mname; sig_ = sig_'; loc = mloc } :: acc
+             | _ -> Ok (item :: acc))
+         in
+         (match !found with
+          | None -> Error (sprintf "The signature has no module %s" mod_name)
+          | Some cn -> Ok (Sig { s with items = List.rev items }, cn))
+       | [] ->
+         let found = ref None in
+         let%bind.Result items =
+           List.fold_result items ~init:[] ~f:(fun acc item ->
+             match item with
+             | Type { decl; loc = _ } when String.equal decl.name name ->
+               (match decl.kind with
+                | Abstract when same_param_kinds decl.params params ->
+                  let cn = Canonical_name.create self name in
+                  found := Some cn;
+                  let decl' =
+                    { Signature.Type_decl.name; params; kind = Alias rhs }
+                  in
+                  Ok (Type { decl = decl'; loc } :: acc)
+                | Abstract when List.length decl.params = List.length params ->
+                  Error
+                    (sprintf
+                       "The parameters of type %s have different kinds in the \
+                        signature"
+                       name)
+                | Abstract ->
+                  Error
+                    (sprintf
+                       "The type %s has %d parameters in the signature, not %d"
+                       name
+                       (List.length decl.params)
+                       (List.length params))
+                | Alias _ | Variant _ | Record _ ->
+                  Error
+                    (sprintf
+                       "The type %s can't be constrained: the signature \
+                        already defines it"
+                       name))
+             | _ -> Ok (item :: acc))
+         in
+         (match !found with
+          | None -> Error (sprintf "The signature has no type %s" name)
+          | Some cn -> Ok (Sig { s with items = List.rev items }, cn)))
+  in
+  let%map.Result updated, cn = update module_path t in
+  expand_aliases_in_sig fresh [ cn, params, rhs ] updated, cn
+;;
+
+let apply_with_module
+  fresh
+  ~name
+  ~loc
+  ~has_submodule
+  ~resolve_type
+  ~check_manifest
+  ~report
+  t
+  =
+  let expansions = Queue.create () in
+  let updated_decls = Queue.create () in
+  let rec strengthen ~prefix = function
+    | Functor _ as f -> f
+    | Sig ({ self; items; _ } as s) ->
+      let items =
+        List.filter_map items ~f:(function
+          | Type { decl; loc = dloc } as item ->
+            (match decl.kind with
+             | Abstract ->
+               (match resolve_type ~prefix ~decl with
+                | `Found rhs ->
+                  let decl' = { decl with kind = Alias rhs } in
+                  let cn = Canonical_name.create self decl.name in
+                  Queue.enqueue expansions (cn, decl.params, rhs);
+                  Queue.enqueue updated_decls (cn, decl');
+                  Some (Type { decl = decl'; loc })
+                | `Missing ->
+                  report
+                    (Typecheck_error.create
+                       ~loc
+                       (Signature_missing { kind = "type"; name = decl.name }));
+                  None
+                | `Mismatch defined_at ->
+                  report
+                    (Typecheck_error.create
+                       ~loc
+                       (Signature_type_mismatch { name = decl.name; defined_at }));
+                  None)
+             | Alias _ | Variant _ | Record _ ->
+               check_manifest ~prefix ~decl ~loc:dloc;
+               Some item)
+          | Module { name = sub; sig_ = Sig _ as sub_sig; loc = mloc } ->
+            let sub_prefix = prefix @ [ sub ] in
+            if not (has_submodule ~prefix:sub_prefix)
+            then (
+              report
+                (Typecheck_error.create
+                   ~loc
+                   (Signature_missing { kind = "module"; name = sub }));
+              None)
+            else
+              Some
+                (Module
+                   { name = sub
+                   ; sig_ = strengthen ~prefix:sub_prefix sub_sig
+                   ; loc = mloc
+                   })
+          | (Val _ | Exception _ | Module _ | Module_alias _ | Module_type _) as
+            item -> Some item)
+      in
+      Sig { s with items }
+  in
+  let updated =
+    match t with
+    | Functor _ ->
+      report
+        (Typecheck_error.create
+           ~loc
+           (Invalid_constraint "A functor type is not a signature"));
+      t
+    | Sig ({ items; _ } as s) ->
+      let found = ref false in
+      let items =
+        List.map items ~f:(function
+          | Module { name = mname; sig_ = Sig _ as sub_sig; loc = mloc }
+            when String.equal mname name ->
+            found := true;
+            Module
+              { name = mname; sig_ = strengthen ~prefix:[] sub_sig; loc = mloc }
+          | item -> item)
+      in
+      if not !found
+      then (
+        report
+          (Typecheck_error.create
+             ~loc
+             (Invalid_constraint (sprintf "The signature has no module %s" name)));
+        t)
+      else
+        expand_aliases_in_sig
+          fresh
+          (Queue.to_list expansions)
+          (Sig { s with items })
+  in
+  updated, Queue.to_list updated_decls
+;;
+
+let rec to_signature_module_type : t -> Signature.Module_type.t = function
+  | Sig { self; items; dropped = _; witness = _ } ->
+    Sig { self; items = List.map items ~f:item_to_signature }
+  | Functor { params; result; witness = _ } ->
+    Functor
+      { params =
+          List.map params ~f:(fun { name; self; sig_; loc = _ } ->
+            name, Module_path.self self [], to_signature_module_type sig_)
+      ; result = to_signature_module_type result
+      }
+
+and item_to_signature : Item.t -> Signature.Item.t = function
+  | Type { decl; loc = _ } -> Type decl
+  | Val { name; mut_; scheme; stage; provenance; access; loc = _ } ->
+    Value { name; mut_; scheme; stage; provenance; access }
+  | Exception { ctor; loc = _ } -> Exception ctor
+  | Module
+      { name; sig_ = Sig { self; items; dropped = _; witness = _ }; loc = _ } ->
+    Module
+      { name
+      ; implementation = Some self
+      ; items = List.map items ~f:item_to_signature
+      }
+  | Module { name; sig_ = Functor { params; result; witness = _ }; loc = _ } ->
+    Module_functor
+      { name
+      ; params =
+          List.map params ~f:(fun { name; self; sig_; loc = _ } ->
+            name, Module_path.self self [], to_signature_module_type sig_)
+      ; result = to_signature_module_type result
+      }
+  | Module_alias { name; target; views = _; loc = _ } ->
+    Module_alias { name; target }
+  | Module_type { name; sig_; loc = _ } ->
+    Module_type { name; body = to_signature_module_type sig_ }
+;;

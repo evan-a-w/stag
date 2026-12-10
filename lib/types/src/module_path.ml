@@ -229,6 +229,31 @@ and segment_mentions_sig_stub = function
   | Name _ | Struct_arg _ -> false
 ;;
 
+let rec mentions_self t =
+  (match t.root with
+   | Self _ -> true
+   | Prelude | Program -> false)
+  || List.exists t.segments ~f:segment_mentions_self
+
+and segment_mentions_self = function
+  | Apply (functor_, args) ->
+    segment_mentions_self functor_ || List.exists args ~f:mentions_self
+  | Name _ | Struct_arg _ | Sig_stub _ -> false
+;;
+
+let rec mentions_self_id t ~self =
+  (match t.root with
+   | Self id -> Int.equal id self
+   | Prelude | Program -> false)
+  || List.exists t.segments ~f:(segment_mentions_self_id ~self)
+
+and segment_mentions_self_id ~self = function
+  | Apply (functor_, args) ->
+    segment_mentions_self_id ~self functor_
+    || List.exists args ~f:(mentions_self_id ~self)
+  | Name _ | Struct_arg _ | Sig_stub _ -> false
+;;
+
 let rec is_source_path t =
   (match t.root with
    | Prelude | Program -> true

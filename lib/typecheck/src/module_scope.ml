@@ -3752,37 +3752,40 @@ let type_visibility
     Canonical_name.t)
   : Type_visibility.t
   =
-  match module_.segments with
-  | [] -> Transparent
-  | _ :: _ ->
-    (match module_at t module_ with
-     | None ->
-       raise_s
-         [%message
-           "Module_scope.type_visibility: unknown module"
-             (canonical_name : Canonical_name.t)]
-     | Some module_ ->
-       let views = seal_views ~direct:true t module_ type_name in
-       if List.is_empty views
-       then Transparent
-       else if List.exists views ~f:(fun seals ->
-                 let declared = List.filter_map seals ~f:sig_type in
-                 (not (List.is_empty declared))
-                 && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
-                   match decl.kind with
-                   | Abstract -> true
-                   | _ -> false))
-       then
-         if Option.is_some (param_manifest t module_ type_name)
+  if Module_path.mentions_self module_
+  then Transparent
+  else (
+    match module_.segments with
+    | [] -> Transparent
+    | _ :: _ ->
+      (match module_at t module_ with
+       | None ->
+         raise_s
+           [%message
+             "Module_scope.type_visibility: unknown module"
+               (canonical_name : Canonical_name.t)]
+       | Some module_ ->
+         let views = seal_views ~direct:true t module_ type_name in
+         if List.is_empty views
          then Transparent
-         else Abstract
-       else if List.exists views ~f:(fun seals ->
-                 List.is_empty (List.filter_map seals ~f:sig_type))
-       then
-         if Option.is_some (param_manifest t module_ type_name)
-         then Transparent
-         else Hidden
-       else Transparent)
+         else if List.exists views ~f:(fun seals ->
+                   let declared = List.filter_map seals ~f:sig_type in
+                   (not (List.is_empty declared))
+                   && List.for_all declared ~f:(fun (decl : Type_decl.t) ->
+                     match decl.kind with
+                     | Abstract -> true
+                     | _ -> false))
+         then
+           if Option.is_some (param_manifest t module_ type_name)
+           then Transparent
+           else Abstract
+         else if List.exists views ~f:(fun seals ->
+                   List.is_empty (List.filter_map seals ~f:sig_type))
+         then
+           if Option.is_some (param_manifest t module_ type_name)
+           then Transparent
+           else Hidden
+         else Transparent))
 ;;
 
 let unview_for_viewpoint (viewpoint : t) (name : Canonical_name.t)
@@ -4151,13 +4154,26 @@ let named_sig scope (path : Decl_path.t) ~loc =
     find scope Module_type path ~loc ~unbound:(fun path ->
       Typecheck_error.Kind.Unbound_module_type path)
   in
-  let { Canonical_name.module_; name = mty_name } = name in
-  match
-    Option.bind (module_at scope module_) ~f:(fun module_ ->
-      Hashtbl.find module_.module_types mty_name)
-  with
-  | Some (mty, scope) -> Ok (name, mty, scope)
-  | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path))
+  let is_hidden_or_later =
+    (match scope.hidden with
+     | Some (Member Module_type, hidden_name) ->
+       Canonical_name.equal
+         name
+         (Canonical_name.create scope.module_.path hidden_name)
+     | _ -> false)
+    || (Module_path.equal name.module_ scope.module_.path
+        && declared_later ~modules:false scope (Member Module_type, name.name))
+  in
+  if is_hidden_or_later
+  then Error (Typecheck_error.create ~loc (Unbound_module_type path))
+  else (
+    let { Canonical_name.module_; name = mty_name } = name in
+    match
+      Option.bind (module_at scope module_) ~f:(fun module_ ->
+        Hashtbl.find module_.module_types mty_name)
+    with
+    | Some (mty, scope) -> Ok (name, mty, scope)
+    | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path)))
 ;;
 
 exception Unresolved_sig_path
@@ -6983,9 +6999,12 @@ let functor_params ?viewer t name =
 ;;
 
 let check_functor_signature declared name ~params ~result ~report =
+  let used = Canonical_name.Hash_set.create () in
+  let elab = { Elab.empty with named_used = Some used } in
   let path = child declared.module_ (Name name) in
   let outer =
     elaborate_params_outer
+      ~elab
       params
       declared
       ~owner:declared.module_.program
@@ -6995,13 +7014,15 @@ let check_functor_signature declared name ~params ~result ~report =
   Option.iter result ~f:(fun mty ->
     ignore
       (elaborate_sig
+         ~elab
          mty
          declared
          ~owner:declared.module_.program
          ~self:path
          ~outer
          ~report
-       : Module_type.Item.t list))
+       : Module_type.Item.t list));
+  Hash_set.to_list used |> List.sort ~compare:Canonical_name.compare
 ;;
 
 (* The items of the signatures of [functor_]'s parameters describing [args], as
@@ -7727,3 +7748,38 @@ let instance_arg_path (t : t) =
 ;;
 
 let is_instance_param (t : t) = Option.is_some (instance_param_module t.module_)
+let module_type_work = work
+let find_module_type = named_sig
+
+let find_module_ordered ?(functor_ok = false) t path ~loc =
+  let crossed = Crossed.create () in
+  let%map.Result m =
+    find_module ~crossed ~functor_ok ~modules_ordered:true t path ~loc
+  in
+  at_end ~viewer:(viewer_of t) m, crossed_views ~crossed
+;;
+
+let find_type_ordered t path ~loc ~unbound =
+  find_ordered ~modules_ordered:true t Type path ~loc ~unbound
+;;
+
+let functor_definition (t : t) =
+  let m = followed t.module_ in
+  match m.functor_, m.enclosing with
+  | Some { params; result; _ }, Some enclosing ->
+    Some (enclosing, params, result)
+  | _ -> None
+;;
+
+let type_in_module ~viewpoint ~target name =
+  let%map.Option _, loc = type_in_real_module viewpoint target.module_ name in
+  let target_mod = followed target.module_ in
+  Canonical_name.create target_mod.path name, loc
+;;
+
+let submodule_in_module ~viewpoint ~target name =
+  let sub_path = Module_path.child target.module_.path (Name name) in
+  match find_module viewpoint (Resolved_module sub_path) ~loc:Loc.none with
+  | Ok m -> Some (at_end ~viewer:(viewer_of viewpoint) m)
+  | Error _ -> None
+;;

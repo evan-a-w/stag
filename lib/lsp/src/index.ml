@@ -607,6 +607,7 @@ let find_value (signature : Signature.t) (canonical : Canonical_name.t) =
                   ~f:(fun param_items -> find param_items param_rest))
                (find items rest)
            | [] -> find items [])
+        | Module_functor _ -> None
         | _ -> None)
   in
   find signature canonical.module_.segments

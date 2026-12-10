@@ -45,6 +45,28 @@ val declare
   -> Syntax.Type_decl.t
   -> unit
 
+(** Declares a signature-local syntax type under a [Self]-mentioning canonical
+    [name] for checking in [Type_env] without publishing it to the program's
+    constructors, fields, references, or [on_type_decl]. *)
+val declare_sig
+  :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
+  -> ?wrap_error:(Typecheck_error.t -> Typecheck_error.t)
+  -> ?failed:Error_sink.Reported.t
+  -> t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Syntax.Type_decl.t
+  -> unit
+
+(** Declares an already-compiled [Signature.Type_decl.t] under a
+    [Self]-mentioning canonical [name]. *)
+val declare_compiled
+  :  t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Signature.Type_decl.t
+  -> unit
+
 (** Declares the exception [name], a constructor of [exn], a member of
     [module_]. Its constructor's [index] is [0]: exceptions are told apart by
     canonical name. A [malformed] one, whose syntax error is the parser's, is

@@ -729,6 +729,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
       | Value _
       | Module_alias _
       | Module_type _
+      | Module_functor _
       | Functor _ -> [])
   in
   let source =

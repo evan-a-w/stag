@@ -205,6 +205,7 @@ module Var : sig
   (** The setters record how to undo their change under [atomically]. *)
 
   val set_state : ('a, _) t -> 'a state -> unit
+  val set_abbreviation : (ty, _) t -> abbreviation option -> unit
 
   (** Of an [Unbound] variable of a higher rank. *)
   val lower_rank : _ t -> rank:Rank.t -> unit
