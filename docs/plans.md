@@ -478,15 +478,15 @@ together, shipping as two PRs (functors first):
      types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
      distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
-     functor item against `M1.F` applied to the parameter stubs via
-     `view_instance` (making `M1.F(stub.O)`), so sharing constraints like
-     `type u = M1.F(O).u` match directly, and all signature matching goes
+     functor item against `M1.F`'s compiled functor signature directly
+     (`Sig_match.match_compiled_functors`), so sharing constraints like
+     `type u = M1.F(O).u` match, and all signature matching goes
      through seal-respecting lookups (`seen_toplevel_entry` / `resolved_seen`),
      never bypassing seals. Module-type equivalence (`equivalent_module_types`)
      compares compiled signatures semantically, binding their `Self` roots
      and functor parameters to shared binders; `with module M
      = P` strengthens abstract types and checks manifest types of `M` against
-     `P` (`check_with_modules`).
+     `P` (`Compiled_sig_elab`'s eager manifest check).
    - Paths are represented structurally as `Module_path.t` (`Name | Apply |
      Struct_arg`), supporting chained applicative paths
      (`F(A).G(B).u`) and exact segment inspection (including
@@ -749,6 +749,10 @@ What uses it:
   or of a toplevel that may use one, is
   `Compile_time_use_of_interface_stub`, on which `stag-build` falls back to
   checking the whole program (`Interface_stub.is_error`).
+  Gap: the stub toplevel is still a syntax `Sealed_module` marked by an
+  attribute recognised by its name (`Interface_stub.is_stub`); a dedicated
+  toplevel or `Module_group` constructor for interface stubs would make the
+  marker structural.
 - Printing a module type prints the compiled signature.
 
 The syntax a functor and a seal are written with (`Written_seal`, the
