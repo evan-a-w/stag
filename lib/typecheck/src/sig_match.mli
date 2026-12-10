@@ -52,9 +52,25 @@ val matches_type_decl
 
 (** Checks the compiled signature [compiled] (instantiated at [target]'s path)
     against what [target] defines as seen from [viewpoint], where [path] names
-    it, if a path does. *)
+    it, if a path does. [target] is a structure (a functor's is its body's), so
+    a functor type is reported at [loc]. *)
 val match_sig
   :  ?report:(Program_env.t -> Typecheck_error.t -> unit)
+  -> loc:Loc.t
+  -> Callbacks.t
+  -> Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> path:Syntax.Decl_path.t option
+  -> Module_scope.t
+  -> Compiled_sig.t
+  -> unit
+
+(** As [match_sig], for a [target] that may be a functor, which a functor type
+    is matched against. *)
+val match_module
+  :  ?report:(Program_env.t -> Typecheck_error.t -> unit)
+  -> loc:Loc.t
   -> Callbacks.t
   -> Fresh.t
   -> Program_env.t

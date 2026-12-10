@@ -182,6 +182,9 @@ module Scope = struct
     ; types : String.Set.t
     ; modules : (Module_path.t * Item.t list option) String.Map.t
     (** To their canonical paths, and their items, unless aliases. *)
+    ; functors : Module_path.Set.t
+    (** The paths of [modules] that are functors, whose members no path
+        projects. *)
     ; binder : Module_path.segment list option
     (** Of the scope of a signature whose [path] is a [Self]: how what it
         describes is written (its module type's name, its functor parameter's,
@@ -197,6 +200,18 @@ module Scope = struct
     let child name = Module_path.child path (Name name) in
     { path = Some path
     ; binder
+    ; functors =
+        List.filter_map items ~f:(function
+          | Module_functor { name; _ } -> Some (child name)
+          | Functor { name; implementation; _ } ->
+            Some (Option.value implementation ~default:(child name))
+          | Value _
+          | Type _
+          | Exception _
+          | Module _
+          | Module_alias _
+          | Module_type _ -> None)
+        |> Module_path.Set.of_list
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
@@ -229,6 +244,12 @@ module Scope = struct
   let of_params params =
     { path = None
     ; binder = None
+    ; functors =
+        List.filter_map params ~f:(fun (_, path, (body : Module_type.t)) ->
+          match body with
+          | Functor _ -> Some path
+          | Sig _ -> None)
+        |> Module_path.Set.of_list
     ; types = String.Set.empty
     ; modules =
         List.map params ~f:(fun (name, param_path, body) ->
@@ -238,6 +259,35 @@ module Scope = struct
   ;;
 
   let without_module t name = { t with modules = Map.remove t.modules name }
+
+  (* The module [first], the first segment of a written path, names from the
+     innermost of [enclosing] that has it, and the module path [rest] from it
+     reaches, unless it projects from a functor, which has no members to. *)
+  let is_functor enclosing path =
+    List.exists enclosing ~f:(fun t -> Set.mem t.functors path)
+  ;;
+
+  let find_projected enclosing (first : Module_path.segment) rest =
+    let%bind.Option path, _ =
+      List.find_map enclosing ~f:(fun t ->
+        Map.find t.modules (Module_path.Segment.name first))
+    in
+    let path =
+      match first, Module_path.split_last path with
+      | Apply (_, args), Some (enclosing, last) ->
+        Module_path.child enclosing (Apply (last, args))
+      | (Name _ | Struct_arg _ | Apply _), _ -> path
+    in
+    List.fold_until
+      rest
+      ~init:path
+      ~f:(fun path segment ->
+        if is_functor enclosing path
+        then Stop None
+        else Continue (Module_path.child path segment))
+      ~finish:Option.some
+  ;;
+
   let path_exn t = Option.value_exn t.path
   let canonical_name t name = Canonical_name.create (path_exn t) name
 
@@ -253,18 +303,9 @@ module Scope = struct
         is_target t || Set.mem t.types (Module_path.Segment.name last))
       |> Option.exists ~f:is_target
     | first :: rest ->
-      List.find_map enclosing ~f:(fun t ->
-        Map.find t.modules (Module_path.Segment.name first))
-      |> Option.exists ~f:(fun (path, _) ->
-        let path =
-          match first, Module_path.split_last path with
-          | Apply (_, args), Some (enclosing, last) ->
-            Module_path.child enclosing (Apply (last, args))
-          | (Name _ | Struct_arg _ | Apply _), _ -> path
-        in
-        Module_path.equal
-          (Module_path.append path (List.drop_last_exn rest))
-          target)
+      find_projected enclosing first (List.drop_last_exn rest)
+      |> Option.exists ~f:(fun path ->
+        Module_path.equal path target && not (is_functor enclosing path))
   ;;
 
   (* The program's scopes are within the prelude, never inside its modules, so a
@@ -365,8 +406,8 @@ module Scope = struct
         | None -> false))
   ;;
 
-  (* [path], a [Self]'s, written through the binder of the innermost signature
-     around it. *)
+  (* [path], a [Self]'s or in a functor's result, written through the binder of
+     the innermost signature around it. *)
   let through_binder enclosing (path : Module_path.t) =
     List.find_map enclosing ~f:(fun t ->
       let%bind.Option binder = t.binder in
@@ -391,10 +432,8 @@ module Scope = struct
     match written with
     | [] -> false
     | first :: rest ->
-      List.find_map enclosing ~f:(fun t ->
-        Map.find t.modules (Module_path.Segment.name first))
-      |> Option.exists ~f:(fun (module_path, _) ->
-        Module_path.equal (Module_path.append module_path rest) target)
+      find_projected enclosing first rest
+      |> Option.exists ~f:(Module_path.equal target)
 
   (* The shortest suffix of the canonical module path [target] naming it from
      the innermost of [enclosing], else its root path. *)
@@ -424,6 +463,8 @@ module Scope = struct
       List.init length ~f:(fun dropped ->
         List.drop target.segments (length - 1 - dropped))
       |> List.find ~f:(names_target enclosing target)
+      |> (fun written ->
+           Option.first_some written (through_binder enclosing target))
       |> Option.value_map
            ~default:("." ^ segments_name enclosing target.segments)
            ~f:(segments_name enclosing)
@@ -527,6 +568,8 @@ module Scope = struct
               ; Comparable.lift Int.compare ~f:count_applications
               ])
     |> List.find ~f:(resolves enclosing ~target)
+    |> (fun written ->
+         Option.first_some written (through_binder enclosing path))
     |> Option.value_map
          ~default:("." ^ segments_name enclosing path.segments)
          ~f:(segments_name enclosing)
@@ -826,14 +869,25 @@ let rec lines
         ~default:(Module_path.child (Scope.path_exn scope) (Name name))
     in
     (* The parameters are named in the functor's scope, from those after them. *)
-    let functor_scope ~before items =
+    let functor_scope ?binder ~before items =
       Scope.create
+        ?binder
         path
         (List.map (List.take params before) ~f:(fun (name, items) ->
            Item.Module { name; implementation = None; items })
          @ items)
     in
-    let result_scope = functor_scope ~before:(List.length params) items in
+    let result_scope =
+      functor_scope
+        ~binder:
+          [ Apply
+              ( Name name
+              , List.map params ~f:(fun (param, _) ->
+                  Module_path.child path (Name param)) )
+          ]
+        ~before:(List.length params)
+        items
+    in
     let params =
       List.mapi params ~f:(fun i (param, items) ->
         let enclosing =

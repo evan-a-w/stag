@@ -821,8 +821,14 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
     then Hash_set.add t.mutable_idents (Typed.Toplevel_ident.to_ident ident);
     add_info t (Typed.Toplevel_ident.to_ident ident) ~ty:v.scheme ~level:0;
     let shown =
-      Canonical_name.to_string
-        (Canonical_name.create (Module_scope.path module_) v.name)
+      (* A scope's path is the program's: only a signature's paths have a [Self]
+         root. *)
+      if Module_path.mentions_self (Canonical_name.path name)
+      then
+        raise_s
+          [%message
+            "declare_compiled_val: a [Self] path" (name : Canonical_name.t)];
+      Canonical_name.to_string_hum name
     in
     (* Each variable is fresh: bounding it once per axis can't conflict. *)
     let fresh_ok result =

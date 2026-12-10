@@ -660,7 +660,7 @@ let gg : M.G.G.G.t = Nil
         module Q : sig
           type t = u
         end
-        type v = F(F(F.H#1).Q).u
+        type v = F(F(F(O).H#1).Q).u
         type w = O.t
       end
       type u = Mk of O.t
