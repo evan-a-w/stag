@@ -785,6 +785,37 @@ included many times) guards each stage. The review cases are in
 `lib/driver/test/module_type_cases/`, printed by
 `test_module_type_cases.ml`.
 
+Milestone 4 status (seals and views on `Compiled_sig.t`): landed on
+`feat/compiled-sig`: `Namespace` as its own module; `Compiled_sig.Dropped`
+(`Intact | Items of names | All`, replacing the legacy `Dropped` witness
+list, recorded per dropped item by the compiled elaborator); `check_signature`
+and functor seals report only through the compiled elaborator, and the module
+types a seal uses come from it (`Program_env.collecting_module_types`, single
+source); `Module_scope.t` carries the viewing check's hooks (`at_end_from`).
+Work in progress on branch `wip/m4-compiled-seal-views` (builds; typecheck
+tests green; driver tests fail): `Seal.t` carrying the instantiated
+`Compiled_sig.t`, `levels`/`sealed_views`/`sig_val`/`sig_type`/
+`sig_manifest`/`type_in_real_module` on it, `Type_env.seen_decl` replaced by
+`seen_manifest`/`seen_alias` over compiled decls, `application.params`
+removed. Blocker found: the shared prelude root is built and iterated by
+`Prelude_units.create` with no check (no hooks, no type env), and that
+iteration crosses seals (alias resolution through `seal_views`) and populates
+views by synthesising toplevels that must exist before units are split. Seals
+can't be compiled there. Design to adopt: views populate their members per
+viewing check from the compiled signature (like `populate_param`'s
+`populated_params`), registering into `Module_scope` and `Type_env` without
+synthesised toplevels, so `Prelude_units.create` no longer iterates views or
+resolves aliases; alias resolution's seal crossing then happens only in
+checks. Remaining after that: delete the legacy syntax elaborator
+(`elaborate_seal`, `Outer`, `Elab`, `sealed_items`, `sig_`/`sig_pending`,
+`map_item_paths`, `instance_items`/`param_items`/`functor_parts`,
+`strengthened`, `elaborate_signature`, `check_functor_signature`, the
+`expansions` table), `Implied.Described` items, `view_instance`/functor views
+via `hooks.instantiate_functor_result` instead of `Interface_stub.of_items`,
+`Seal_info.View_instance.items`, `with_module_check` on compiled data (or
+dropped in favour of `Compiled_sig_elab`'s eager `check_manifest`), and
+`view_exceptions` on the compiled signature.
+
 ## 3. Coroutines
 
 ### Type
