@@ -48,28 +48,31 @@ end
 module Dropped = struct
   type t =
     | Intact
-    | Items of Namespace.Name.Set.t
-    | All
+    | Items of Error_sink.Reported.t Namespace.Name.Map.t
+    | All of Error_sink.Reported.t
   [@@deriving sexp_of]
 
   let is_dropped = function
     | Intact -> false
-    | Items _ | All -> true
+    | Items _ | All _ -> true
   ;;
 
   let union a b =
     match a, b with
-    | All, _ | _, All -> All
+    | (All _ as all), _ | _, (All _ as all) -> all
     | Intact, t | t, Intact -> t
-    | Items a, Items b -> Items (Set.union a b)
+    | Items a, Items b ->
+      Items (Map.merge_skewed a b ~combine:(fun ~key:_ first _ -> first))
   ;;
 
-  let declares t name =
+  let witness_of t name =
     match t with
-    | Intact -> false
-    | All -> true
-    | Items members -> Set.mem members name
+    | Intact -> None
+    | All witness -> Some witness
+    | Items members -> Map.find members name
   ;;
+
+  let declares t name = Option.is_some (witness_of t name)
 end
 
 type t =

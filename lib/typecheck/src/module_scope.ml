@@ -824,6 +824,12 @@ let unique module_ toplevels ~report =
     ~report
 ;;
 
+(* [scope], for the signature of its module [name]: as in OCaml, a module isn't
+   recursive, so its signature doesn't see it. *)
+let unrecursive scope (name : Name.t) =
+  { scope with hidden = Some (Member_kind.Module, name.txt) }
+;;
+
 let submodule
   ?alias
   ?program
@@ -936,7 +942,6 @@ let rec register module_ toplevels ~parent ~generated_by =
        | Functor _
        | Module_apply _
        | Attributed _ ->
-         module_.program.declare scope written ~generated_by;
          Queue.enqueue
            into
            (Written { toplevel = written; scope; generated_by });
@@ -948,7 +953,7 @@ let rec register module_ toplevels ~parent ~generated_by =
             register module_ toplevels ~parent:None ~generated_by
           | Sealed_module (name, mty, body) ->
             let module_ = submodule scope name ~splice:None in
-            module_.seal <- Some (Written_seal (mty, scope));
+            module_.seal <- Some (Written_seal (mty, unrecursive scope name));
             (match body with
              | Struct toplevels ->
                register module_ toplevels ~parent:None ~generated_by
@@ -972,7 +977,8 @@ let rec register module_ toplevels ~parent ~generated_by =
                   }
             in
             module_.seal
-            <- Option.map mty ~f:(fun mty -> Written_seal (mty, scope))
+            <- Option.map mty ~f:(fun mty ->
+                 Written_seal (mty, unrecursive scope name))
           | Functor { name; params; result; body } ->
             ignore
               (functor_module scope name ~params ~result ~body ~generated_by
@@ -1010,7 +1016,8 @@ let rec register module_ toplevels ~parent ~generated_by =
                   }
             in
             module_.seal
-            <- Option.map mty ~f:(fun mty -> Written_seal (mty, scope))
+            <- Option.map mty ~f:(fun mty ->
+                 Written_seal (mty, unrecursive scope name))
           | Module_type (name, mty) ->
             (* As in OCaml, a module type isn't recursive: its own name in it is
                the enclosing modules'. *)
@@ -1052,6 +1059,8 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Include _
           | Attributed _
           | Attribute _ -> ());
+         (* Declared once its module is, which its signature's check needs. *)
+         module_.program.declare scope written ~generated_by;
          warnings)
      : Warning.Settings.t)
 
@@ -1086,7 +1095,8 @@ and functor_module
   in
   functor_.functor_ <- Some { params; result; body; compiled = None };
   functor_.seal
-  <- Option.map result ~f:(fun result -> Written_seal (result, scope));
+  <- Option.map result ~f:(fun result ->
+       Written_seal (result, unrecursive scope name));
   register
     functor_
     (List.map params ~f:param_toplevel)
@@ -1399,6 +1409,19 @@ let rec after_failed_splice (t : t) member =
     Option.bind t.module_.enclosing ~f:(fun t -> after_failed_splice t member)
 ;;
 
+(* The witness of the error that left [member] out of the signature of the
+   module [module_], declared by its signature (as a parameter is): what
+   explains it being unbound. *)
+let dropped_by_signature (module_ : module_) ((kind, name) : Member.t) =
+  match kind, module_.declared with
+  | Member namespace, Some _ ->
+    let scope = at_end module_ in
+    let%bind.Option hooks = hooks_of scope in
+    let%bind.Option sig_ = hooks.compile_seal scope in
+    Compiled_sig.Dropped.witness_of (Compiled_sig.dropped sig_) (namespace, name)
+  | (Member _ | Module), _ -> None
+;;
+
 module Found = struct
   type nonrec t =
     { scope : t option
@@ -1659,20 +1682,22 @@ let populate_declared ?viewer (module_ : module_) =
   | Some declared ->
     Option.iter (declaring_viewer ?viewer module_) ~f:(fun viewer ->
       Option.iter viewer.compiled ~f:(fun hooks ->
-        if not (Hash_set.mem viewer.populated module_.path)
+        let scope = at_end ~viewer module_ in
+        (* Not yet while its signature is being elaborated: once it is. *)
+        if not
+             (Hash_set.mem viewer.populated module_.path
+              || hooks.seal_pending scope)
         then (
           Hash_set.add viewer.populated module_.path;
           let declare_structural = not declared.populated in
           declared.populated <- true;
-          Option.iter
-            (hooks.compile_seal (at_end ~viewer module_))
-            ~f:(fun compiled ->
-              register_compiled_sig
-                ~viewer
-                ~hooks
-                ~declare_structural
-                module_
-                compiled))))
+          Option.iter (hooks.compile_seal scope) ~f:(fun compiled ->
+            register_compiled_sig
+              ~viewer
+              ~hooks
+              ~declare_structural
+              module_
+              compiled))))
 ;;
 
 (* The hooks of the check [viewer], or else of [module_]'s program. *)
@@ -2375,8 +2400,9 @@ let view_instance
             "Module_scope.view_instance: no check viewing"
               ~view:(view.path : Module_path.t)]
     in
+    let seal = hooks.compile_seal view_scope in
     let instantiated =
-      match hooks.compile_seal view_scope with
+      match seal with
       | Some (Functor { params; result; witness = _ })
         when List.length params = List.length args ->
         Some
@@ -2386,6 +2412,14 @@ let view_instance
              ~args:(List.map args ~f:(fun (arg : module_) -> arg.path))
              ~target:path)
       | Some _ | None -> None
+    in
+    (* Not a functor of as many parameters: as the signature failed to
+       elaborate, or the application of the view, of the functor of the
+       signature's arity, reports. *)
+    let unusable_witness () =
+      match Option.bind seal ~f:Compiled_sig.witness with
+      | Some witness -> witness
+      | None -> Error_sink.Reported.assume Signature_check
     in
     let module_ =
       create
@@ -2416,8 +2450,13 @@ let view_instance
             (Option.value
                instantiated
                ~default:
-                 (Compiled_sig.Sig
-                    { self = path; items = []; dropped = All; witness = None })));
+                 (let witness = unusable_witness () in
+                  Compiled_sig.Sig
+                    { self = path
+                    ; items = []
+                    ; dropped = All witness
+                    ; witness = Some witness
+                    })));
     add_made ~maker container name module_;
     Option.iter instantiated ~f:(fun instantiated ->
       module_.seal
@@ -3745,9 +3784,12 @@ and find_written
         , prefix_loc loc ~path ~written )
     in
     (match
-       Option.first_some
-         (after_failed_splice (at_end module_) member)
-         (too_deep module_)
+       List.find_map
+         ~f:Lazy.force
+         [ lazy (after_failed_splice (at_end module_) member)
+         ; lazy (dropped_by_signature module_ member)
+         ; lazy (too_deep module_)
+         ]
      with
      | Some reported -> Error (Typecheck_error.already_reported reported)
      | None ->
@@ -5096,8 +5138,13 @@ let seal_info (t : t) : Seal_info.t option =
      | Some (Compiled_seal sig_) -> Some (Seal_info.Compiled sig_)
      | Some (Written_seal (mty, scope)) ->
        let scope = from_t scope in
-       (match module_.declared, module_.functor_, module_.instance with
-        | None, None, None when is_instance_param module_ ->
+       let param_declared =
+         match module_.declared with
+         | Some { kind = Param; _ } -> true
+         | Some { kind = Interface; _ } | None -> false
+       in
+       (match param_declared, module_.functor_, module_.instance with
+        | false, None, None when is_instance_param module_ ->
           let instance = (Option.value_exn module_.enclosing).module_ in
           let { params; _ } =
             Option.value_exn
@@ -5126,9 +5173,13 @@ let seal_info (t : t) : Seal_info.t option =
                ; earlier_params = before
                ; target
                })
-        | Some _, _, _ ->
+        | true, _, _ ->
           let functor_ = (Option.value_exn module_.enclosing).module_ in
-          let declared = from_t (Option.value_exn functor_.enclosing) in
+          let declared =
+            { (from_t (Option.value_exn functor_.enclosing)) with
+              hidden = Some (Member_kind.Module, last_name functor_)
+            }
+          in
           let { params; _ } = Option.value_exn functor_.functor_ in
           let name = last_name module_ in
           let before =
@@ -5142,7 +5193,7 @@ let seal_info (t : t) : Seal_info.t option =
           Some
             (Seal_info.Functor_param
                { mty; scope = declared; earlier_params = before })
-        | None, Some { params; _ }, _ ->
+        | false, Some { params; _ }, _ ->
           let params =
             List.filter_map params ~f:(fun ((param : Name.t), _) ->
               Option.map
@@ -5150,7 +5201,7 @@ let seal_info (t : t) : Seal_info.t option =
                 ~f:(fun pm -> param.txt, at_end_from t pm))
           in
           Some (Seal_info.Functor_result { mty; scope; params })
-        | None, None, Some { functor_; args; _ } ->
+        | false, None, Some { functor_; args; _ } ->
           let { params; _ } = Option.value_exn functor_.functor_ in
           let params =
             List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
@@ -5159,7 +5210,7 @@ let seal_info (t : t) : Seal_info.t option =
           Some
             (Seal_info.Instance_result
                { mty; scope; functor_ = at_end_from t functor_; params })
-        | None, None, None -> Some (Seal_info.Sealed { mty; scope })))
+        | false, None, None -> Some (Seal_info.Sealed { mty; scope })))
 ;;
 
 module Application_functor = struct

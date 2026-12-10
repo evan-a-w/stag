@@ -47,8 +47,15 @@ module Compiled_seal = struct
   type t =
     { uninstantiated : Compiled_sig.t
     ; instantiated : Compiled_sig.t
-    ; reported : bool
+    ; errors : Typecheck_error.t Queue.t
+    ; module_types : Canonical_name.t list
     }
+
+  let report_errors t ~report =
+    while not (Queue.is_empty t.errors) do
+      ignore (report (Queue.dequeue_exn t.errors) : Error_sink.Reported.t)
+    done
+  ;;
 end
 
 module Sinks = struct
@@ -97,7 +104,8 @@ type t =
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
-  ; compiling_seals : Module_path.Hash_set.t
+  ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
+      (* Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
   (* Of the signatures being elaborated, the named module types they use. *)
@@ -656,7 +664,7 @@ let create
       ; compiled_module_types = Canonical_name.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
       ; compiled_seals = Module_path.Table.create ()
-      ; compiling_seals = Module_path.Hash_set.create ()
+      ; compiling_seals = Module_path.Table.create ()
       ; seal_module_types = Module_path.Table.create ()
       ; module_types_used = Stack.create ()
       }
@@ -795,11 +803,12 @@ let set_compiled_seal t path seal =
   Hashtbl.set t.compiled_seals ~key:path ~data:seal
 ;;
 
-let is_compiling_seal t path = Hash_set.mem t.compiling_seals path
+let is_compiling_seal t path = Hashtbl.mem t.compiling_seals path
+let compiling_seal_errors t path = Hashtbl.find t.compiling_seals path
 
-let with_compiling_seal t path ~f =
-  Hash_set.add t.compiling_seals path;
-  Exn.protect ~f ~finally:(fun () -> Hash_set.remove t.compiling_seals path)
+let with_compiling_seal t path ~errors ~f =
+  Hashtbl.add_exn t.compiling_seals ~key:path ~data:errors;
+  Exn.protect ~f ~finally:(fun () -> Hashtbl.remove t.compiling_seals path)
 ;;
 
 let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =

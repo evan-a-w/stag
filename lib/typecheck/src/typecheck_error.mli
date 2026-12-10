@@ -189,6 +189,7 @@ module Kind : sig
         ; error : t
         }
     | Module_type_cycle of string
+    | Signature_cycle of Module_path.t
     | Signature_immutable of string
     (** A module type or sealed module, not yet checked. *)
     | Ambiguous_view of

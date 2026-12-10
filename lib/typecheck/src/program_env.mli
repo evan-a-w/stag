@@ -23,11 +23,20 @@ module Run_check : sig
 end
 
 module Compiled_seal : sig
+  (** A seal's signature, elaborated once, with the errors of its elaboration
+      until its check reports them, and the named module types it uses. *)
   type t =
     { uninstantiated : Compiled_sig.t
     ; instantiated : Compiled_sig.t
-    ; reported : bool
+    ; errors : Typecheck_error.t Queue.t
+    ; module_types : Canonical_name.t list
     }
+
+  (** Reports the errors of its elaboration not yet reported, with [report]. *)
+  val report_errors
+    :  t
+    -> report:(Typecheck_error.t -> Error_sink.Reported.t)
+    -> unit
 end
 
 type t = private
@@ -92,7 +101,8 @@ type t = private
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
-  ; compiling_seals : Module_path.Hash_set.t
+  ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
+  (** Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
   }
@@ -366,7 +376,21 @@ val find_compiled_seal : t -> Module_path.t -> Compiled_seal.t option
 
 val set_compiled_seal : t -> Module_path.t -> Compiled_seal.t -> unit
 val is_compiling_seal : t -> Module_path.t -> bool
-val with_compiling_seal : t -> Module_path.t -> f:(unit -> 'a) -> 'a
+
+(** The errors of the elaboration of the seal of [path], while it is being
+    elaborated. *)
+val compiling_seal_errors
+  :  t
+  -> Module_path.t
+  -> Typecheck_error.t Queue.t option
+
+(** [f ()], elaborating the seal of [path], whose errors are [errors]. *)
+val with_compiling_seal
+  :  t
+  -> Module_path.t
+  -> errors:Typecheck_error.t Queue.t
+  -> f:(unit -> 'a)
+  -> 'a
 
 (** Declares a signature-declared value directly as a finished
     [Toplevel_binding.t] ([State.Done]) without synthesising or re-typechecking
