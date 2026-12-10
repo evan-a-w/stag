@@ -1164,17 +1164,17 @@ let bad_var _ = match M.b with M.Box p -> p.*
      @ t.stag:26:25-28)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 65 1))) (AMode (Var 127))))
+       (TCon ptr ((ATy (TVar (Unbound 63 1))) (AMode (Var 127))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:27:16-21)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 70 1))) (AMode (Var 137))))
+       (TCon ptr ((ATy (TVar (Unbound 68 1))) (AMode (Var 137))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:28:16-23)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 78 1))) (AMode (Var 148))))
+       (TCon ptr ((ATy (TVar (Unbound 76 1))) (AMode (Var 148))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:29:42-45)
     |}];
@@ -1415,7 +1415,7 @@ end
     {|
     ((Unification_error
       (Type_mismatch (TCon Outer.Secret.Pub.a ())
-       (TCon ptr ((ATy (TVar (Unbound 64 1))) (AMode (Var 106))))
+       (TCon ptr ((ATy (TVar (Unbound 57 1))) (AMode (Var 106))))
        (Base_types_not_equal Outer.Secret.Pub.a ptr)))
      @ t.stag:26:14-19)
     |}]
@@ -1690,12 +1690,12 @@ let y : R2.M.Sub.t = 1
       module Sub = Real
     end
     module R = F(A)
-    val x : int
+    val x : Real.t
     module B : sig
       module Sub = Real
     end
     module R2 = F(B)
-    val y : int
+    val y : Real.t
     |}];
   (* Negative cases: concrete alias target missing type, wrong arity, or
      manifest mismatch. *)

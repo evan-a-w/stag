@@ -169,8 +169,6 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add scope toplevels);
-  (* Views declare their members when first iterated: before units are split. *)
-  Module_scope.iter_declarations scope ~f:(fun _ _ ~generated_by:_ -> ());
   let id_block = max_id / (Hashtbl.length index + 1) in
   let id_block =
     Option.value_map id_block_override ~default:id_block ~f:(Int.min id_block)

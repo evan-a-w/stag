@@ -93,14 +93,15 @@ module Compiled_hooks : sig
 
   type t =
     { compile_seal : scope -> Compiled_sig.t option
+    ; seal_pending : scope -> bool
     ; declare_item : scope -> Compiled_sig.Item.t -> unit
-    ; instantiate_functor_result :
-        viewpoint:scope
-        -> Compiled_sig.Param.t list
+    ; instantiate :
+        Compiled_sig.Param.t list
         -> Compiled_sig.t
         -> args:Module_path.t list
         -> target:Module_path.t
         -> Compiled_sig.t
+    ; expand_aliases : viewpoint:scope -> Compiled_sig.t -> Compiled_sig.t
     ; strengthen_param :
         viewpoint:scope
         -> target:scope
@@ -147,9 +148,11 @@ val iter_declarations
   -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> unit
 
-(** As [iter_declarations], the functor instances made since, if any. *)
+(** As [iter_declarations], the functor instances made since, if any, each
+    iterated within [within_instance] of its module. *)
 val iter_new_instances
-  :  t
+  :  ?within_instance:(Module_path.t -> f:(unit -> unit) -> unit)
+  -> t
   -> f:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> bool
 
@@ -323,9 +326,10 @@ module Seal : sig
     (** The module of a seal's signature describing the member's module, at its
         end. *)
     ; sealed : t (** The sealed module owning this seal, at its end. *)
-    ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
-    ; self : Module_path.t
-    (** The path [items] name [module_] by: its path in the signature. *)
+    ; sig_ : Compiled_sig.t
+    (** Of [module_], instantiated: naming the modules it describes by their
+        paths. *)
+    ; self : Module_path.t (** [module_]'s path in the signature. *)
     ; name : string (** The member's. *)
     }
 end
@@ -362,12 +366,6 @@ module Seal_info : sig
         ; params : (string * scope) list
         }
     | Compiled of Compiled_sig.t
-    | View_instance of
-        { view : scope
-        ; args : Module_path.t list
-        ; items : Syntax.Module_type.Item.t list
-        ; scope : scope
-        }
 end
 
 (** Returns how to compile the seal of [t]'s module, if it is sealed. *)
@@ -380,6 +378,10 @@ val compiled_functor_sig : t -> Compiled_sig.t option
 (** Ensures a functor parameter module [t] has been populated into scope and the
     current check's environments. *)
 val ensure_param_populated : t -> unit
+
+(** Makes a view's members of its signature, and declares them in the check
+    viewing [t], if it is a view. *)
+val ensure_view_populated : t -> unit
 
 (** Whether [t]'s module directly declares a member [name] in [namespace]. *)
 val has_member : t -> Namespace.t -> string -> bool
@@ -442,8 +444,8 @@ val resolved_seen
   -> unbound:(Syntax.Decl_path.t -> Typecheck_error.Kind.t)
   -> (Canonical_name.t * Seal.t list, Typecheck_error.t) Result.t
 
-val sig_val : Seal.t -> Sig_val.t option
-val sig_type : Seal.t -> Syntax.Type_decl.t option
+val sig_val : Seal.t -> Compiled_sig.Val.t option
+val sig_type : Seal.t -> Compiled_sig.Type_decl.t option
 
 module Type_visibility : sig
   type t =
@@ -470,7 +472,10 @@ val seen_through_own_seal : t -> Canonical_name.t -> bool
 (** The declaration a signature crossed to reach the type of canonical [name]
     from [t] gives it, if manifest (the outermost), and the scope it is written
     in. *)
-val sig_manifest : t -> Canonical_name.t -> (t * Syntax.Type_decl.t) option
+val sig_manifest
+  :  t
+  -> Canonical_name.t
+  -> (t * Compiled_sig.Type_decl.t) option
 
 (** The end of the module that the member module [name] of [t]'s module is an
     alias of, aliases followed, if it is an alias. If it fails to resolve, the
@@ -566,8 +571,8 @@ val root_path : t -> Module_path.t -> Syntax.Decl_path.t option
 (** [path] followed by the member [name]. *)
 val member_path : Syntax.Decl_path.t -> string -> Syntax.Decl_path.t
 
-(** Where the module alias [name] of [t]'s module is written, and its target's
-    path from there, if it is an alias. *)
+(** Where the module alias [name] of [t]'s module is written, as [t]'s check
+    sees it, and its target's path from there, if it is an alias. *)
 val alias_source : t -> string -> (t * Syntax.Decl_path.t) option
 
 (** The abstract [decl] of canonical [name] as an alias of the type itself, as

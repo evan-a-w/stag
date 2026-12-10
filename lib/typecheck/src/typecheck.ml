@@ -5565,6 +5565,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
          | Ok None -> ()
          | Ok (Some target) ->
            Program_env.use_seals program (Module (Module_scope.path target)));
+        Module_scope.ensure_view_populated (Module_scope.enter module_ name.txt);
         if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
         Queue.enqueue views (module_, name.txt)
       | Functor { name; result = Some _; _ } ->
@@ -5784,18 +5785,24 @@ let check_pending
 
 (* Checks any newly instantiated functor instances and pending functor
    applications / [with module] checks until quiescent, returning whether any
-   work ran and any deferred expect tests or benches found in new instances. *)
-let drain_instances t (program : Program_env.t) module_ =
+   work ran and any deferred expect tests or benches found in new instances.
+   With [within_seal], an instance's declarations are attributed to its module,
+   so what they report is reported where it is used. *)
+let drain_instances ?within_seal t (program : Program_env.t) module_ =
   let rec loop ran deferred =
     let pending = Pending.create () in
     let had_new =
       Module_scope.iter_new_instances
+        ?within_instance:
+          (Option.map within_seal ~f:(fun within_seal path ~f ->
+             within_seal (Seal_check.Module path) ~f))
         module_
         ~f:(check_declaration t program ~pending)
     in
-    let had_apps = check_pending_applications t program module_ in
+    let had_apps = check_pending_applications ?within_seal t program module_ in
     if had_new || had_apps
-    then loop true (deferred @ check_pending t program module_ pending)
+    then
+      loop true (deferred @ check_pending ?within_seal t program module_ pending)
     else ran, deferred
   in
   loop false []
@@ -6067,6 +6074,9 @@ let rec check_unit
       | _ -> check ());
     let (_ : _ list) =
       check_pending ~within_seal fresh program_env root pending
+    in
+    let (_ : bool * _ list) =
+      drain_instances ~within_seal fresh program_env root
     in
     ());
   program_env, fresh

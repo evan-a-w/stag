@@ -3268,40 +3268,7 @@ and compile_seal
             { Program_env.Compiled_seal.uninstantiated
             ; instantiated
             ; reported = false
-            }
-          | View_instance { view; args; items; scope } ->
-            let from_view =
-              let%bind.Option view_seal = compile_seal fresh program view in
-              match view_seal.instantiated with
-              | Compiled_sig.Functor { params; result; witness = _ }
-                when List.length params = List.length args ->
-                let inst =
-                  List.fold2_exn params args ~init:result ~f:(fun acc p arg ->
-                    Compiled_sig.substitute_root
-                      fresh
-                      ~self:p.self
-                      ~target:arg
-                      acc)
-                in
-                let inst =
-                  instantiate_top_self fresh inst ~target:sealed_path
-                  |> expand_aliases_in_compiled_sig
-                       fresh
-                       program
-                       ~viewpoint:scope
-                in
-                Some
-                  { Program_env.Compiled_seal.uninstantiated = inst
-                  ; instantiated = inst
-                  ; reported = false
-                  }
-              | _ -> None
-            in
-            (match from_view with
-             | Some compiled -> compiled
-             | None ->
-               let mty = Located.create ~loc:Loc.none (Module_type.Sig items) in
-               compile_mty ~scope ~env:(Env.empty ()) ~viewpoint:scope mty))
+            })
       in
       Program_env.set_compiled_seal program sealed_path result;
       result)
@@ -3605,6 +3572,16 @@ let compile_functor_seals
       Program_env.set_compiled_seal program functor_path res))
 ;;
 
+let instantiate fresh params result ~args ~target =
+  List.fold2_exn
+    params
+    args
+    ~init:result
+    ~f:(fun acc (p : Compiled_sig.Param.t) arg ->
+      Compiled_sig.substitute_root fresh ~self:p.self ~target:arg acc)
+  |> instantiate_top_self fresh ~target
+;;
+
 let instantiate_functor_result
   fresh
   program
@@ -3614,15 +3591,7 @@ let instantiate_functor_result
   ~args
   ~target
   =
-  let substituted =
-    List.fold2_exn
-      params
-      args
-      ~init:result
-      ~f:(fun acc (p : Compiled_sig.Param.t) arg ->
-        Compiled_sig.substitute_root fresh ~self:p.self ~target:arg acc)
-  in
-  instantiate_top_self fresh substituted ~target
+  instantiate fresh params result ~args ~target
   |> expand_aliases_in_compiled_sig fresh program ~viewpoint
 ;;
 
@@ -3716,6 +3685,9 @@ let compiled_hooks fresh (program : Program_env.t) ~in_prelude
       (fun scope ->
         Option.map (compile_seal fresh program scope) ~f:(fun s ->
           s.instantiated))
+  ; seal_pending =
+      (fun scope ->
+        Program_env.is_compiling_seal program (Module_scope.path scope))
   ; declare_item =
       (fun scope item ->
         match item with
@@ -3735,16 +3707,10 @@ let compiled_hooks fresh (program : Program_env.t) ~in_prelude
             (Module_scope.canonical_name scope name)
             sig_
         | Module _ | Module_alias _ -> ())
-  ; instantiate_functor_result =
-      (fun ~viewpoint params result ~args ~target ->
-        instantiate_functor_result
-          fresh
-          program
-          ~viewpoint
-          params
-          result
-          ~args
-          ~target)
+  ; instantiate = instantiate fresh
+  ; expand_aliases =
+      (fun ~viewpoint sig_ ->
+        expand_aliases_in_compiled_sig fresh program ~viewpoint sig_)
   ; strengthen_param =
       (fun ~viewpoint ~target params ~param_index ~args ~param_path ->
         let earlier_params = List.take params param_index in

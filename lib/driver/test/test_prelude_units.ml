@@ -1223,25 +1223,25 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   [%expect
     {|
     val x : int
-    (expansions 18)
+    (expansions 0)
     module X : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 18)
+    (expansions 0)
     module Y : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 18)
+    (expansions 0)
     module Z : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 18)
+    (expansions 0)
     |}]
 ;;
 
@@ -1349,28 +1349,28 @@ let b = B.Box 1 |}];
   [%expect
     {|
     val x : int
-    (expansions 23)
+    (expansions 0)
     module A1 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A1)
     val b : Core.Functors.Box(A1).t
-    (expansions 23)
+    (expansions 0)
     module A2 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A2)
     val b : Core.Functors.Box(A2).t
-    (expansions 23)
+    (expansions 0)
     module A3 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A3)
     val b : Core.Functors.Box(A3).t
-    (expansions 23)
+    (expansions 0)
     |}]
 ;;
 
