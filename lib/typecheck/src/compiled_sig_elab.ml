@@ -1054,7 +1054,7 @@ and elaborate_path
           let w = report error in
           dropped ~witness:w ()
         | Ok (canon_name, def_mty, def_scope) ->
-          Program_env.use_seals program (Module_type canon_name);
+          Program_env.use_module_type program canon_name;
           let from_seal =
             match Module_scope.view viewpoint canon_name.module_ with
             | Signature seal ->

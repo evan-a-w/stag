@@ -99,6 +99,8 @@ type t =
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Module_path.Hash_set.t
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
+  ; module_types_used : Canonical_name.t Queue.t Stack.t
+  (* Of the signatures being elaborated, the named module types they use. *)
   }
 
 let allocation_id t =
@@ -656,6 +658,7 @@ let create
       ; compiled_seals = Module_path.Table.create ()
       ; compiling_seals = Module_path.Hash_set.create ()
       ; seal_module_types = Module_path.Table.create ()
+      ; module_types_used = Stack.create ()
       }
   in
   Lazy.force t
@@ -924,6 +927,22 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
          });
     Type_env.ensure_types t.type_env v.scheme;
     Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel))
+;;
+
+let use_module_type t name =
+  use_seals t (Module_type name);
+  Stack.iter t.module_types_used ~f:(fun used -> Queue.enqueue used name)
+;;
+
+let collecting_module_types t ~f =
+  let used = Queue.create () in
+  Stack.push t.module_types_used used;
+  let result =
+    Exn.protect ~f ~finally:(fun () ->
+      ignore (Stack.pop_exn t.module_types_used : Canonical_name.t Queue.t))
+  in
+  ( result
+  , Queue.to_list used |> List.stable_dedup ~compare:Canonical_name.compare )
 ;;
 
 let record_seal_module_types t path names =

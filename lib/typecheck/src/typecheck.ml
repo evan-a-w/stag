@@ -5056,28 +5056,19 @@ let check_signature
   let self_path =
     Module_path.child (Module_scope.path module_) (Name name.txt)
   in
-  let { Module_scope.Elaborated_signature.mty = _; module_types; complete = _ } =
-    Module_scope.elaborate_signature
-      ~is_module
-      module_
-      mty
-      ~self:self_path
-      ~report:(Typecheck_error.explained_by Signature_check)
+  let (_ : Program_env.Compiled_seal.t), module_types =
+    Program_env.collecting_module_types program ~f:(fun () ->
+      Compiled_sig_elab.compile_seal_mty
+        ~is_module
+        ~report:(fun error ->
+          Program_env.report program (Module_scope.within module_ error))
+        fresh
+        program
+        ~scope:module_
+        ~path:self_path
+        mty)
   in
-  Program_env.record_seal_module_types program self_path module_types;
-  List.iter module_types ~f:(fun name ->
-    Program_env.use_seals program (Module_type name));
-  ignore
-    (Compiled_sig_elab.compile_seal_mty
-       ~is_module
-       ~report:(fun error ->
-         Program_env.report program (Module_scope.within module_ error))
-       fresh
-       program
-       ~scope:module_
-       ~path:self_path
-       mty
-     : Program_env.Compiled_seal.t)
+  Program_env.record_seal_module_types program self_path module_types
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
@@ -5310,31 +5301,24 @@ let declare
            (Option.is_some result && not (Interface_stub.is_stub attrs))
            (module_, name.txt))
       ~check:(fun () ->
-        let used =
-          Module_scope.check_functor_signature
-            module_
-            name.txt
-            ~params
-            ~result
-            ~report:(Typecheck_error.explained_by Signature_check)
+        let (), used =
+          Program_env.collecting_module_types program ~f:(fun () ->
+            Compiled_sig_elab.compile_functor_seals
+              ~report:(fun error ->
+                Program_env.report program (Module_scope.within module_ error))
+              fresh
+              program
+              ~scope:module_
+              ~functor_path
+              ~params
+              ~result)
         in
         Program_env.record_seal_module_types program functor_path used;
         List.iter params ~f:(fun (param, _) ->
           Program_env.record_seal_module_types
             program
             (Module_path.child functor_path (Name param.txt))
-            used);
-        List.iter used ~f:(fun name ->
-          Program_env.use_seals program (Module_type name));
-        Compiled_sig_elab.compile_functor_seals
-          ~report:(fun error ->
-            Program_env.report program (Module_scope.within module_ error))
-          fresh
-          program
-          ~scope:module_
-          ~functor_path
-          ~params
-          ~result)
+            used))
   | Module_type (name, mty), _ ->
     if defer_module_types
     then (

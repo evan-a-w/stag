@@ -94,6 +94,7 @@ type t = private
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Module_path.Hash_set.t
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
+  ; module_types_used : Canonical_name.t Queue.t Stack.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -376,6 +377,13 @@ val declare_compiled_val
   -> in_prelude:bool
   -> Compiled_sig.Val.t
   -> unit
+
+(** Uses the seals of the named module type [name] ([use_seals]), which the
+    signatures [collecting_module_types] elaborates use. *)
+val use_module_type : t -> Canonical_name.t -> unit
+
+(** [f ()], and the named module types it uses ([use_module_type]), in order. *)
+val collecting_module_types : t -> f:(unit -> 'a) -> 'a * Canonical_name.t list
 
 (** Records the named module types referenced by the seal or parameter signature
     of [path]. *)
