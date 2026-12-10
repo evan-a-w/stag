@@ -697,3 +697,124 @@ let w (r : c['m]) = r
     val w : c['m0] -> c['m0]
     |}]
 ;;
+
+let%expect_test "portable toplevels keep their mode in quotes" =
+  (* A portable (non-const) toplevel is not lifted into a quote's static data:
+     it keeps its own stage and provenance, matching level 0, toplevel splices,
+     and [Stag.Code.run]. *)
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = Int.add 1 0
+let q = .< let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3 >.
+|};
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = Int.add 1 0
+let level0 = let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3
+|};
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = 1
+let q = .< let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3 >.
+let spliced = .~q
+|};
+  (* A portable gc toplevel stays [portable gc] inside quotes (not [static]),
+     and can still be bound to a local and lifted into a nested quote. *)
+  modes {|
+let b = Box.make 1
+let bad = .< (b : box[int] @ static) >.
+|};
+  modes
+    {|
+let b = Box.make 1
+let ok = .< (b : box[int] @ portable gc) >.
+let spliced = .~ok
+let nested = .< let x = b in .< x >. >.
+let nested_spliced = .~(.~nested)
+|};
+  (* A portable external toplevel stays [portable external] inside quotes (it is
+     referenced by symbol, not lifted into static data), whereas binding it to a
+     local and lifting that local into a nested quote is rejected. *)
+  modes
+    {|
+let s @ portable external = "a"
+let ok = .< (s : string @ portable external) >.
+let spliced = .~ok
+|};
+  modes
+    {|
+let s @ portable external = "a"
+let bad_gc = .< (s : string @ gc) >.
+|};
+  modes
+    {|
+let s @ portable external = "a"
+let bad_lift = .< let x = s in .< x >. >.
+|};
+  (* Sealed module toplevels keep their signature mode inside quotes. *)
+  modes
+    {|
+module M : sig
+  val x : int @@ portable
+  val b : box[int] @@ portable gc
+end = struct
+  let x = 1
+  let b = Box.make 1
+end
+let bad_stage = .< (M.x : int @ const) >.
+let bad_prov = .< (M.b : box[int] @ static) >.
+|};
+  [%expect
+    {|
+    This expression has type int but an expression was expected of type bool
+    This expression has type int but an expression was expected of type bool
+    val snd : 'a * 'b -> 'b
+    val one : int
+    val q : <int>{..'a}
+    val spliced : int
+    This is gc, because Box.make allocates it at run time, then the function returns it (at t.stag:2:8-18), then b is used (at t.stag:3:13-36), but must be at most static, because it is annotated static (at t.stag:3:29-35)
+    val b : box[int]
+    val ok : <box[int]>{..'a}
+    val spliced : box[int]
+    val nested : <<box[int]>{..'a}>{..'b}
+    val nested_spliced : box[int]
+    val s : string
+    val ok : <string @ external>{..'a}
+    val spliced : string
+    This is external, because it is annotated external (at t.stag:2:8-25), then s is used (at t.stag:3:16-33), but must be at most gc, because it is annotated gc (at t.stag:3:30-32)
+    This is external, because it is annotated external (at t.stag:2:8-25), then s is used (at t.stag:3:26-27), but must be at most gc, because x is lifted into the code's static data (at t.stag:3:34-35)
+    This is portable, because the signature gives M.x mode portable (at t.stag:3:17-25), then M.x is used (at t.stag:9:19-38), but must be at most const, because it is annotated const (at t.stag:9:32-37)
+    This is gc, because the signature gives M.b mode gc (at t.stag:4:22-33), then M.b is used (at t.stag:10:18-43), but must be at most static, because it is annotated static (at t.stag:10:36-42)
+    |}]
+;;
+
+let%expect_test "compile-time lifted locals preserve read_only access" =
+  modes
+    {|
+let ok = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in .< (p : Unsafe.Raw_ptr.t @ const static read_only) >.)
+let bad_use : Unsafe.Raw_ptr.t @ writable = ok
+|};
+  modes
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let d : Unsafe.Raw_ptr.t @ writable = .~c
+|};
+  modes
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let d : Unsafe.Raw_ptr.t @ const static read_only = .~c
+|};
+  [%expect
+    {|
+    This is read_only, because it is annotated read_only (at t.stag:2:20-29), then p is lifted into the code (at t.stag:2:62-109), then it is used (at t.stag:2:62-109), then the code types are unified, then it is the value of the spliced code (at t.stag:2:9-113), then ok is used (at t.stag:3:44-46), but must be at most writable, because it is annotated writable (at t.stag:3:33-41), then it is bound by an annotated let (at t.stag:3:33-41)
+    This is read_only, because it is annotated read_only (at t.stag:3:19-28), then p is used (at t.stag:3:61-62), then it is passed to a function (at t.stag:3:58-62), then p is passed to the function (at t.stag:2:37-50), then p is lifted into the code (at t.stag:2:43-44), then the code types are unified, then it is the value of the spliced code (at t.stag:4:38-41), but must be at most writable, because it is annotated writable (at t.stag:4:27-35), then it is bound by an annotated let (at t.stag:4:27-35)
+    val mk : Unsafe.Raw_ptr.t -> <<Unsafe.Raw_ptr.t>{..'a}>{..'b}
+    val c : <Unsafe.Raw_ptr.t @ read_only>{..'a}
+    val d : Unsafe.Raw_ptr.t
+    |}]
+;;

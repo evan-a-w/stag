@@ -2,6 +2,13 @@ open! Import
 
 (** What one call of [typecheck] checks. *)
 
+module Embedded : sig
+  type t =
+    { ty : Type.ty
+    ; mode : Mode.Const.t
+    }
+end
+
 module Report : sig
   type t
 end
@@ -43,6 +50,8 @@ type t = private
       first. *)
   ; mutable_idents : Typed.Ident.Hash_set.t
   (** Of the [let mut]s, local and toplevel. *)
+  ; embedded_modes : Mode.Const.t Typed.Ident.Table.t
+  (** Pre-lifting binding modes of locals embedded by toplevel splices. *)
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
@@ -231,8 +240,12 @@ val bind : t -> Source.Binder.t -> Type.ty -> level:int -> Typed.Ident.t
 (** Records the mode [ident], bound by a local binder, binds at. *)
 val set_mode : t -> Typed.Ident.t -> Mode.Var.t -> unit
 
+(** Records the pre-lifting binding mode of a local a toplevel splice's code
+    embedded. *)
+val record_embedded_mode : t -> Typed.Ident.t -> Mode.Const.t -> unit
+
 (** Values a toplevel splice's code embedded in its code. *)
-val embedded : t -> Typed.Ident.t -> Typed.Ident_info.t option
+val embedded : t -> Typed.Ident.t -> Embedded.t option
 
 val is_mutable : t -> Typed.Binder.t -> bool
 

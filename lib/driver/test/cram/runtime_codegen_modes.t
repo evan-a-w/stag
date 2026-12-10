@@ -53,6 +53,41 @@ Two instances of one quote, each embedding its own [n]:
   $ stag compile -runtime-codegen gen.stag -o gen && ./gen
   5
 
+Captured non-const locals are lifted to [global const static] (preserving
+access) when run at run time:
+
+  $ cat > lifted.stag <<'EOF'
+  > let snd p = match p with (_, y) -> y
+  > let from_param (x : int) =
+  >   Stag.Code.run .< let p = (x, fun y -> y) in let _ = (snd p) true in (snd p) 3 >.
+  > let from_box (b : box[int] @ portable) =
+  >   Stag.Code.run .< (b : box[int] @ static) >.
+  > let from_closure (x : int) =
+  >   let g : int -> int * int = fun y -> (x, y) in
+  >   Stag.Code.run .< let p = (g, fun z -> z) in let _ = (snd p) true in (snd p) 3 >.
+  > let from_read_only (p : Unsafe.Raw_ptr.t @ read_only) =
+  >   let _ : Unsafe.Raw_ptr.t @ read_only =
+  >     Stag.Code.run .< (p : Unsafe.Raw_ptr.t @ const static read_only) >.
+  >   in
+  >   Stag.Code.run .< let pair = (p, fun y -> y) in let _ = (snd pair) true in (snd pair) 5 >.
+  > let main =
+  >   let one = Int.add 1 0 in
+  >   print_int
+  >     (Stag.Code.run .< let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3 >.);
+  >   print_string " ";
+  >   print_int (from_param 10);
+  >   print_string " ";
+  >   print_int (from_box (Box.make 20)).*;
+  >   print_string " ";
+  >   print_int (from_closure 30);
+  >   print_string " ";
+  >   let ro @ read_only = Unsafe.Raw_ptr.of_int 5 in
+  >   print_int (from_read_only ro);
+  >   print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen lifted.stag -o lifted && ./lifted
+  3 3 20 3 5
+
 Code made by run code embeds [x] at a type whose variables weren't known
 when it was made, so it is rejected, as by both interpreters (compiled, the
 code value carries the capture's name):

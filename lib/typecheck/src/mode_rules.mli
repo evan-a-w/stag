@@ -237,11 +237,9 @@ module Binding : sig
     -> loc:Loc.t
     -> t * Mode_shape.t option
 
-  (** A value computed at compile time, embedded in the code. *)
-  val embedded : Ctx.t -> name:string -> loc:Loc.t -> t
-
-  (** A value code embeds, bound at [Mode.Const.t] where the code was made. *)
-  val exact : Ctx.t -> Mode.Const.t -> name:string -> loc:Loc.t -> t
+  (** A local lifted into code, bound at [Mode.Const.t] where the code was made:
+      [global const static], preserving its [access]. *)
+  val lifted : Ctx.t -> Mode.Const.t -> name:string -> loc:Loc.t -> t
 
   (** A toplevel being checked, used where its mode isn't known yet. *)
   val being_checked : Ctx.t -> name:string -> loc:Loc.t -> t

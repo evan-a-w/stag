@@ -530,8 +530,9 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; level = 0
             ; quote_id = None
             ; mode =
-                Mode_rules.Binding.embedded
+                Mode_rules.Binding.lifted
                   (Scope.modes scope)
+                  info.mode
                   ~name:(Typed.Ident.to_string ident)
                   ~loc
             ; held = None
@@ -3453,6 +3454,11 @@ and expand
     | None -> Ok ()
     | Some error -> Error error
   in
+  List.iter (Captures.to_list embedded_captures) ~f:(fun capture ->
+    Program_env.record_embedded_mode
+      scope.program
+      capture.ident
+      capture.modes.binding);
   Option.iter (splice_expansion program generated) ~f:(fun expansion ->
     Program_env.record_splice
       program
@@ -4663,7 +4669,7 @@ let check_run_code
                   (List.map bindings ~f:(fun (ident, ty, mode) ->
                      ( ident
                      , ty
-                     , Mode_rules.Binding.exact
+                     , Mode_rules.Binding.lifted
                          (Scope.modes scope)
                          mode
                          ~name:(Typed.Ident.to_string ident)
