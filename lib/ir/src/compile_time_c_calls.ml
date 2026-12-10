@@ -53,5 +53,6 @@ let policy t ~external_ : Policy.t =
         | Some { name; allowed = false } ->
           Denied { external_; library = Some name }
         | None -> Denied { external_; library = None })
-     | { root = Program; segments = _ } -> Denied { external_; library = None })
+     | { root = Program | Self _; segments = _ } ->
+       Denied { external_; library = None })
 ;;

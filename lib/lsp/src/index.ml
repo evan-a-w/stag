@@ -988,7 +988,7 @@ let hover t ~file ~offset =
     | Prelude when t.of_prelude ->
       Canonical_name.to_string
         { name with module_ = { name.module_ with root = Program } }
-    | Prelude | Program -> Canonical_name.to_string name
+    | Prelude | Program | Self _ -> Canonical_name.to_string name
   in
   let label =
     Option.map entry.label ~f:(function

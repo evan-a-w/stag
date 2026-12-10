@@ -834,7 +834,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
            (match t.viewpoint with
             | Some ({ root = Program; _ } as vp) ->
               Value.Intrinsic { r with viewpoint = Some vp }
-            | Some { root = Prelude; _ } | None -> v)
+            | Some { root = Prelude | Self _; _ } | None -> v)
          | _ -> v
        in
        Eval_result.return v)

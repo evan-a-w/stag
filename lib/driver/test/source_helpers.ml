@@ -117,7 +117,7 @@ let is_prelude t (ident : Typed.Toplevel_ident.t) =
   ||
   match (Typed.Toplevel_ident.name ident).module_.root with
   | Prelude -> true
-  | Program -> false
+  | Program | Self _ -> false
 ;;
 
 let members t =

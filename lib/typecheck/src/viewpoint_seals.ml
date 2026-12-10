@@ -4,7 +4,7 @@ let enclosing_seals (root : Module_scope.t) (path : Module_path.t)
   : Module_path.t list
   =
   match path.root with
-  | Prelude -> []
+  | Prelude | Self _ -> []
   | Program ->
     let rec walk rev_prefix acc = function
       | [] -> List.rev acc

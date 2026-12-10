@@ -16,15 +16,28 @@ let module_path_opt string =
       then segments (pos + 1) acc
       else List.rev acc, pos
     in
-    let segments, pos = segments pos [] in
-    let path =
-      match segments with
-      | Module_path.Name root :: segments
-        when String.equal root Prelude_path.root -> Module_path.prelude segments
-      | [ Name "" ] when not closing -> Module_path.program []
-      | segments -> Module_path.program segments
-    in
-    path, pos
+    if pos < length
+       && Char.equal string.[pos] '#'
+       && String.is_substring_at string ~pos:(pos + 1) ~substring:"self"
+    then (
+      let id, pos = number (pos + 5) in
+      let segments, pos =
+        if pos < length && Char.equal string.[pos] '.'
+        then segments (pos + 1) []
+        else [], pos
+      in
+      Module_path.self id segments, pos)
+    else (
+      let segments, pos = segments pos [] in
+      let path =
+        match segments with
+        | Module_path.Name root :: segments
+          when String.equal root Prelude_path.root ->
+          Module_path.prelude segments
+        | [ Name "" ] when not closing -> Module_path.program []
+        | segments -> Module_path.program segments
+      in
+      path, pos)
   and name pos =
     let stop =
       Option.value

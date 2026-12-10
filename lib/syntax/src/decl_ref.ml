@@ -82,6 +82,10 @@ let root_path t =
   match path.root, builtin with
   | Prelude, _ | Program, true -> `Prelude names
   | Program, false -> `Program names
+  | Self id, _ ->
+    raise_s
+      [%message
+        "Decl_ref.root_path: unexpected Module_path.Root.Self" (id : int)]
 ;;
 
 let to_string_hum = function

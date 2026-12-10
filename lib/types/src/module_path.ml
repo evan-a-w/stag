@@ -4,6 +4,7 @@ module Root = struct
   type t =
     | Prelude
     | Program
+    | Self of int
   [@@deriving compare, equal, hash, sexp_of]
 end
 
@@ -26,7 +27,8 @@ module T = struct
       ~sep:"."
       (match root with
        | Prelude -> Prelude_path.root :: segments
-       | Program -> segments)
+       | Program -> segments
+       | Self id -> sprintf "#self%d" id :: segments)
 
   and segment_to_string = function
     | Name name -> name
@@ -75,6 +77,19 @@ end
 
 let program segments = { root = Program; segments }
 let prelude segments = { root = Prelude; segments }
+let self id segments = { root = Self id; segments }
+
+let is_self t =
+  match t.root with
+  | Self _ -> true
+  | Prelude | Program -> false
+;;
+
+let self_id t =
+  match t.root with
+  | Self id -> Some id
+  | Prelude | Program -> None
+;;
 
 let of_names root names =
   { root; segments = List.map names ~f:(fun name -> Name name) }
@@ -116,6 +131,10 @@ let rec to_string_hum
   let relative = String.concat ~sep:"." (List.map segments ~f:segment_hum) in
   match root with
   | Program -> relative
+  | Self id ->
+    String.concat
+      ~sep:"."
+      (sprintf "#self%d" id :: List.map segments ~f:segment_hum)
   | Prelude ->
     let first_module =
       match kind, segments with
@@ -178,7 +197,25 @@ let rec substitute t substitution =
 
 and substitute_segment ~substitution = function
   | Apply (functor_, args) ->
-    Apply (functor_, List.map args ~f:(fun arg -> substitute arg substitution))
+    Apply
+      ( substitute_segment ~substitution functor_
+      , List.map args ~f:(fun arg -> substitute arg substitution) )
+  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+;;
+
+let rec substitute_root t ~self ~target =
+  let segments =
+    List.map t.segments ~f:(substitute_root_segment ~self ~target)
+  in
+  match t.root with
+  | Self id when Int.equal id self -> append target segments
+  | Prelude | Program | Self _ -> { t with segments }
+
+and substitute_root_segment ~self ~target = function
+  | Apply (functor_, args) ->
+    Apply
+      ( substitute_root_segment ~self ~target functor_
+      , List.map args ~f:(fun arg -> substitute_root arg ~self ~target) )
   | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
 ;;
 
@@ -192,7 +229,11 @@ and segment_mentions_sig_stub = function
   | Name _ | Struct_arg _ -> false
 ;;
 
-let rec is_source_path t = List.for_all t.segments ~f:segment_is_source_path
+let rec is_source_path t =
+  (match t.root with
+   | Prelude | Program -> true
+   | Self _ -> false)
+  && List.for_all t.segments ~f:segment_is_source_path
 
 and segment_is_source_path = function
   | Name _ -> true

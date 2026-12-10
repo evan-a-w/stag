@@ -64,7 +64,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
   List.iter Prelude_name.all ~f:(fun (canonical : Canonical_name.t) ->
     let found =
       match canonical.module_.root with
-      | Program -> []
+      | Program | Self _ -> []
       | Prelude ->
         (match module_items signature canonical.module_.segments with
          | None -> []

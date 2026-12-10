@@ -313,6 +313,7 @@ module Scope = struct
     match arg.root with
     | Prelude -> prelude_name enclosing ~kind:`Module arg
     | Program -> module_name enclosing arg
+    | Self _ -> Module_path.to_string_hum ~kind:`Module arg
   ;;
 
   let count_applications segments =
@@ -383,6 +384,7 @@ module Scope = struct
       program_name enclosing path
     | Prelude -> prelude_name enclosing ~kind:`Type path
     | Program -> program_name enclosing path
+    | Self _ -> Module_path.to_string_hum ~kind:`Type path
   ;;
 
   let relative_module_name ~of_prelude enclosing (target : Module_path.t) =
@@ -390,6 +392,7 @@ module Scope = struct
     | Prelude when of_prelude -> module_name enclosing (within_prelude target)
     | Prelude -> prelude_name enclosing ~kind:`Module target
     | Program -> module_name enclosing target
+    | Self _ -> Module_path.to_string_hum ~kind:`Module target
   ;;
 end
 
@@ -620,6 +623,7 @@ let declares_type t name =
   match module_.root with
   | Prelude -> true
   | Program -> declares t module_.segments name
+  | Self _ -> false
 ;;
 
 let to_string_hum

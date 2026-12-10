@@ -27,7 +27,7 @@ let quotes source =
     List.iter scc.members ~f:(fun (toplevel : Typed.Toplevel.t) ->
       match (Typed.Toplevel_ident.name toplevel.ident).module_.root with
       | Program -> walk toplevel.body
-      | Prelude -> ()));
+      | Prelude | Self _ -> ()));
   Queue.to_list found
 ;;
 

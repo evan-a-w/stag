@@ -139,22 +139,22 @@ module Decl_path = struct
   let rec of_module_path (path : Module_path.t) =
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some (_ :: _ as segments) -> Root segments
-    | Program, (Some [] | None) | Prelude, _ -> Resolved_module path
+    | Program, (Some [] | None) | Prelude, _ | Self _, _ -> Resolved_module path
   ;;
 
   (** A path naming the member of canonical name [name], for messages about
       names that are not found: as written from the root (the prelude's from its
       root module), unless not written. *)
   let of_canonical (name : Canonical_name.t) =
-    match Path.written_segments name.module_ ~arg:of_module_path with
-    | Some segments ->
+    match
+      name.module_.root, Path.written_segments name.module_ ~arg:of_module_path
+    with
+    | Prelude, Some segments ->
       Path
-        ((match name.module_.root with
-          | Prelude -> [ Path.Segment.Name Prelude_path.root ]
-          | Program -> [])
-         @ segments
-         @ [ Name name.name ])
-    | None -> Resolved (Decl_name.of_canonical name)
+        ((Path.Segment.Name Prelude_path.root :: segments) @ [ Name name.name ])
+    | Program, Some segments -> Path (segments @ [ Name name.name ])
+    | Self _, _ | (Prelude | Program), None ->
+      Resolved (Decl_name.of_canonical name)
   ;;
 
   (** As [of_canonical], for a local's name too. *)
@@ -169,7 +169,7 @@ module Decl_path = struct
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some segments ->
       Some (Root (segments @ [ Path.Segment.Name name ]))
-    | Program, None | Prelude, _ -> None
+    | Program, None | Prelude, _ | Self _, _ -> None
   ;;
 
   (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
@@ -194,7 +194,8 @@ module Decl_path = struct
          not
            (Set.mem root_modules first
             || String.equal first Prelude_path.intrinsic_module)
-       | { root = Prelude | Program; segments = _ } -> true)
+       | { root = Prelude | Program; segments = _ } -> true
+       | { root = Self _; segments = _ } -> false)
       && List.for_all path.segments ~f:named_segment
     and named_segment : Module_path.segment -> bool = function
       | Name _ -> true

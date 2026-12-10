@@ -274,7 +274,11 @@ module Ty_wire = struct
       out
       (match root with
        | Prelude -> 0
-       | Program -> 1);
+       | Program -> 1
+       | Self id ->
+         raise_s
+           [%message
+             "Code_wire: cannot serialize Module_path.Root.Self" (id : int)]);
     Out.count out segments;
     List.iter segments ~f:(write_segment out)
 

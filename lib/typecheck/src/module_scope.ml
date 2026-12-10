@@ -6781,6 +6781,7 @@ let printable t ~self mty =
             | _, [] -> false)
         in
         Some (if shadowed then Decl_path.Root segments else Path segments)
+      | Self _ -> None
       | Program ->
         let rec relative inner : _ -> Decl_path.t option = function
           | [] -> Some (Decl_path.Root segments)
@@ -7590,137 +7591,6 @@ let through_param t name =
   else None
 ;;
 
-module Instance_level = struct
-  type t =
-    { instance_path : Module_path.t
-    ; functor_path : Module_path.t
-    ; params : (string * Module_path.t) list
-    }
-end
-
-(* Its segments past the longest prefix it shares with [container], which are
-   kept. *)
-let kept_length (path : Module_path.t) (container : Module_path.t) =
-  if not (Module_path.Root.equal path.root container.root)
-  then 0
-  else (
-    let rec length segments container =
-      match segments, container with
-      | segment :: segments, segment' :: container
-        when Module_path.Segment.equal segment segment' ->
-        1 + length segments container
-      | _ -> 0
-    in
-    length path.segments container.segments)
-;;
-
-let parent_path (path : Module_path.t) =
-  Option.value_map (Module_path.split_last path) ~default:path ~f:fst
-;;
-
-(* [path], from within the instance [level.instance_path], with the instance and
-   its arguments named as the functor's body names them: by the functor and its
-   parameters. Undoes [Module_path.substitute]'s instantiation, but the
-   instance's own path, and the modules enclosing it, are kept whole. An
-   argument is renamed only within an application ([~in_arg]): the instance
-   names what is reached through a parameter by the parameter, so outside one it
-   is named by the argument as the body names it. *)
-let rec unsubstituted_path
-  ?(in_arg = false)
-  ({ Instance_level.instance_path; functor_path; params } as level)
-  (path : Module_path.t)
-  =
-  let in_args (segment : Module_path.segment) : Module_path.segment =
-    match segment with
-    | Apply (functor_, args) ->
-      Apply (functor_, List.map args ~f:(unsubstituted_path ~in_arg:true level))
-    | Name _ | Struct_arg _ | Sig_stub _ -> segment
-  in
-  let replaced prefix (replacement : Module_path.t) =
-    Option.map (Module_path.chop_prefix path ~prefix) ~f:(fun rest ->
-      Module_path.append replacement (List.map rest ~f:in_args))
-  in
-  match replaced instance_path functor_path with
-  | Some path -> path
-  | None ->
-    List.find_map params ~f:(fun (param, arg) ->
-      if in_arg
-      then replaced arg (Module_path.child functor_path (Name param))
-      else None)
-    |> Option.value_or_thunk ~default:(fun () ->
-      let n = kept_length path (parent_path instance_path) in
-      { path with
-        segments =
-          List.take path.segments n
-          @ List.map (List.drop path.segments n) ~f:in_args
-      })
-;;
-
-(* Every path the body may have written for what an instance names [path]: as
-   [unsubstituted_path], but an argument both as itself and as each parameter it
-   is the argument of. *)
-let rec unsubstituted_paths
-  ({ Instance_level.instance_path; functor_path; params } as level)
-  (path : Module_path.t)
-  =
-  let in_args (segment : Module_path.segment) : Module_path.segment list =
-    match segment with
-    | Apply (functor_, args) ->
-      List.map
-        (List.Cartesian_product.all
-           (List.map args ~f:(unsubstituted_paths level)))
-        ~f:(fun args -> Module_path.Segment.Apply (functor_, args))
-    | Name _ | Struct_arg _ | Sig_stub _ -> [ segment ]
-  in
-  let rests segments =
-    List.Cartesian_product.all (List.map segments ~f:in_args)
-  in
-  let replaced prefix (replacement : Module_path.t) =
-    match Module_path.chop_prefix path ~prefix with
-    | Some rest -> List.map (rests rest) ~f:(Module_path.append replacement)
-    | None -> []
-  in
-  let kept =
-    let n = kept_length path (parent_path instance_path) in
-    List.map
-      (rests (List.drop path.segments n))
-      ~f:(fun rest -> { path with segments = List.take path.segments n @ rest })
-  in
-  (match replaced instance_path functor_path with
-   | _ :: _ as replaced -> replaced
-   | [] ->
-     List.concat_map params ~f:(fun (param, arg) ->
-       replaced arg (Module_path.child functor_path (Name param)))
-     @ kept)
-  |> List.dedup_and_sort ~compare:Module_path.compare
-;;
-
-(* The inverse of [unsubstituted_path]. *)
-let rec resubstituted_path
-  ?(in_arg = false)
-  ({ Instance_level.instance_path; functor_path; params } as level)
-  (path : Module_path.t)
-  =
-  let in_args (segment : Module_path.segment) : Module_path.segment =
-    match segment with
-    | Apply (functor_, args) ->
-      Apply (functor_, List.map args ~f:(resubstituted_path ~in_arg:true level))
-    | Name _ | Struct_arg _ | Sig_stub _ -> segment
-  in
-  let replaced prefix (replacement : Module_path.t) =
-    Option.map (Module_path.chop_prefix path ~prefix) ~f:(fun rest ->
-      Module_path.append replacement (List.map rest ~f:in_args))
-  in
-  Option.first_some
-    (List.find_map params ~f:(fun (param, arg) ->
-       if in_arg
-       then replaced (Module_path.child functor_path (Name param)) arg
-       else None))
-    (replaced functor_path instance_path)
-  |> Option.value_or_thunk ~default:(fun () ->
-    { path with segments = List.map path.segments ~f:in_args })
-;;
-
 (* The instances [module_] is in, innermost first. *)
 let instance_levels (module_ : module_) =
   let rec go (module_ : module_) =
@@ -7733,7 +7603,7 @@ let instance_levels (module_ : module_) =
              param.txt, arg.path)
          | None -> []
        in
-       [ { Instance_level.instance_path = module_.path
+       [ { Instance_paths.Level.instance_path = module_.path
          ; functor_path = functor_.path
          ; params
          }
@@ -7747,47 +7617,39 @@ let instance_levels (module_ : module_) =
   go module_
 ;;
 
-let unsubstituted levels path =
-  List.fold levels ~init:path ~f:(fun path level ->
-    unsubstituted_path level path)
-;;
-
-(* As a full path, whose last segment is the member's name. *)
-let map_full name ~f =
-  Canonical_name.path name |> f |> Canonical_name.of_path |> Option.value_exn
-;;
-
 let body_relative t name =
-  map_full name ~f:(unsubstituted (instance_levels t.module_))
+  Instance_paths.unsubstitute_name (instance_levels t.module_) name
 ;;
 
-let body_relative_path t path = unsubstituted (instance_levels t.module_) path
+let body_relative_path t path =
+  Instance_paths.unsubstitute (instance_levels t.module_) path
+;;
+
 let body_relative_module t = body_relative_path t t.module_.path
 
 let body_paths t path =
-  List.fold (instance_levels t.module_) ~init:[ path ] ~f:(fun paths level ->
-    List.concat_map paths ~f:(unsubstituted_paths level)
-    |> List.dedup_and_sort ~compare:Module_path.compare)
-  |> Module_path.Set.of_list
+  Instance_paths.body_paths (instance_levels t.module_) path
 ;;
 
 let in_body t name =
   match instance_levels t.module_ with
   | [] -> None
   | levels ->
-    let%map.Option body = module_at t (unsubstituted levels t.module_.path) in
-    ( map_full name ~f:(unsubstituted levels)
+    let%map.Option body =
+      module_at t (Instance_paths.unsubstitute levels t.module_.path)
+    in
+    ( Instance_paths.unsubstitute_name levels name
     , at_end ~viewer:(viewer_of t) body
-    , map_full ~f:(fun path ->
-        List.fold (List.rev levels) ~init:path ~f:(fun path level ->
-          resubstituted_path level path)) )
+    , Instance_paths.resubstitute_name levels )
 ;;
 
 let body_scope (t : t) =
   match instance_levels t.module_ with
   | [] -> None
   | levels ->
-    let%map.Option body = module_at t (unsubstituted levels t.module_.path) in
+    let%map.Option body =
+      module_at t (Instance_paths.unsubstitute levels t.module_.path)
+    in
     let position : Position.t =
       match t.position, t.module_.instance, body.functor_ with
       | At (i :: rest), Some _, Some { params; _ } ->
@@ -7835,7 +7697,7 @@ let force_body_splice (splice : splice) =
   | [] -> ()
   | levels ->
     Option.iter
-      (module_at t (unsubstituted levels t.module_.path))
+      (module_at t (Instance_paths.unsubstitute levels t.module_.path))
       ~f:(fun body ->
         let force_if_pending (s : splice) =
           match s.state with

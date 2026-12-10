@@ -4,11 +4,13 @@ module Root : sig
   type t =
     | Prelude
     | Program
+    | Self of int
   [@@deriving compare, equal, hash, sexp_of]
 end
 
-(** The canonical path of a module, rooted at either the prelude or the program:
-    its modules from the root, outermost first. *)
+(** The canonical path of a module, rooted at the prelude, the program, or an
+    abstract signature self-reference ([Self]): its modules from the root,
+    outermost first. *)
 type t =
   { root : Root.t
   ; segments : segment list
@@ -53,15 +55,18 @@ include Comparable.S_plain with type t := t
 
 val program : segment list -> t
 val prelude : segment list -> t
+val self : int -> segment list -> t
+val is_self : t -> bool
+val self_id : t -> int option
 
-(** [program] or [prelude] of [Name]s. *)
+(** [program], [prelude] or [self] of [Name]s. *)
 val of_names : Root.t -> string list -> t
 
 (** The canonical form, which canonical names ([Type.TCon]'s, values') are keyed
     by: segments joined with [.], [Prelude_path.root] first for the prelude's,
-    an application as [F(A)(B)] of its arguments' canonical forms, a
-    [Struct_arg] as [M#1] (numbered from 1), a [Sig_stub] as [F#sig1].
-    Injective. *)
+    [#self<id>] first for a [Self] root, an application as [F(A)(B)] of its
+    arguments' canonical forms, a [Struct_arg] as [M#1] (numbered from 1), a
+    [Sig_stub] as [F#sig1]. Injective. *)
 val to_string : t -> string
 
 (** As named from the root scope: within the prelude's module
@@ -98,11 +103,17 @@ val split_last : t -> (t * segment) option
     [substitution] maps (in order) replaced. *)
 val substitute : t -> (t * t) list -> t
 
+(** Replaces root [Self self] with [target] (appending [t]'s segments) and
+    recursively substitutes inside [Apply] arguments, leaving other [Self] ids
+    untouched. *)
+val substitute_root : t -> self:int -> target:t -> t
+
 (** Whether a segment, or an argument of an application, is a [Sig_stub]. *)
 val mentions_sig_stub : t -> bool
 
-(** Whether [t] can be written in source syntax: no segment or application
-    argument is a [Struct_arg] or [Sig_stub]. *)
+(** Whether [t] can be written in source syntax: rooted at [Prelude] or
+    [Program], and no segment or application argument is a [Struct_arg],
+    [Sig_stub] or [Self]-rooted path. *)
 val is_source_path : t -> bool
 
 (** As the program writes it, for messages that otherwise show canonical paths:
