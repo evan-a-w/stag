@@ -128,10 +128,6 @@ module type S = sig
     -> reflect:Reflector.t
     -> Value.t Or_error.t
 
-  (** Whether [ident] is bound globally, eg. a value embedded by a toplevel
-      splice's code. *)
-  val is_global : t -> Typed.Ident.t -> bool
-
   (** Evaluates the test's body, after the program's toplevels, calling
       [on_expect] at each [[%expect]] it reaches. *)
   val run_expect_test

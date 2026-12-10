@@ -2722,3 +2722,185 @@ let bad (p : Unsafe.Raw_ptr.t @ read_only) : Unsafe.Raw_ptr.t @ writable =
     Error: This is read_only, because it is annotated read_only (at a.stag:2:32-41), then p is passed to the function (at a.stag:3:2-45), then p is lifted into the code (at a.stag:3:37-38), then Stag.Code.run gives it, then the function returns it, by a tail call (at a.stag:3:2-45), but must be at most writable, because it is annotated writable (at a.stag:2:64-72)
     |}]
 ;;
+
+let%expect_test "nested Stag.Code.run preserves fixed inner modes on \
+                 re-captured values"
+  =
+  both
+    {|
+let mk (f : (box[int] @ 'm -> int) @ portable) = .< .< f >. >.
+let f_local (b : box[int] @ local) = b.*
+let main =
+  let q = Stag.Code.run (mk f_local) in
+  let f = Stag.Code.run q in
+  print_int (f (stack_ (Box.make 42)))
+|};
+  both
+    {|
+let mk_ro (f : (Unsafe.Raw_ptr.t @ 'm -> int) @ portable) = .< .< f >. >.
+let f_ro (_ : Unsafe.Raw_ptr.t @ read_only) = 7
+let main =
+  let q = Stag.Code.run (mk_ro f_ro) in
+  let f = Stag.Code.run q in
+  let p @ read_only = Unsafe.Raw_ptr.of_int 1 in
+  print_int (f p)
+|};
+  both
+    {|
+let mk_ho_ro (h : ((unit -> Unsafe.Raw_ptr.t @ 'm) -> int) @ portable) =
+  .< .< h >. >.
+let ro @ read_only = Unsafe.Raw_ptr.of_int 7
+let f_ro (_ : unit) : Unsafe.Raw_ptr.t @ read_only = ro
+let h_ro (g : unit -> Unsafe.Raw_ptr.t @ read_only) =
+  let _ : Unsafe.Raw_ptr.t @ read_only = g () in
+  11
+let main =
+  print_int
+    (Stag.Code.run
+       .< let q = Stag.Code.run (mk_ho_ro h_ro) in
+          let h = Stag.Code.run q in
+          h f_ro >.)
+|};
+  both
+    {|
+let mk_ho_loc (h : ((unit -> box[int] @ 'm) -> int) @ portable) =
+  .< .< h >. >.
+let f_loc (_ : unit) = exclave_ (stack_ (Box.make 99))
+let h_loc (g : unit -> box[int] @ local) = (g ()).*
+let main =
+  print_int
+    (Stag.Code.run
+       .< let q = Stag.Code.run (mk_ho_loc h_loc) in
+          let h = Stag.Code.run q in
+          h f_loc >.)
+|};
+  both
+    {|
+let mk_ro (f : (unit -> Unsafe.Raw_ptr.t @ 'm) @ portable) = .< .< f >. >.
+let ro @ read_only = Unsafe.Raw_ptr.of_int 7
+let f_ro (_ : unit) : Unsafe.Raw_ptr.t @ read_only = ro
+let main =
+  let q = Stag.Code.run (mk_ro f_ro) in
+  let f : unit -> Unsafe.Raw_ptr.t @ read_only = Stag.Code.run q in
+  let _ : Unsafe.Raw_ptr.t @ read_only = f () in
+  print_endline "ok"
+|};
+  both
+    {|
+let mk_loc (f : (unit -> box[int] @ 'm) @ portable) = .< .< f >. >.
+let f_loc (_ : unit) = exclave_ (stack_ (Box.make 99))
+let main =
+  let q = Stag.Code.run (mk_loc f_loc) in
+  let f : unit -> box[int] @ local = Stag.Code.run q in
+  print_int (f ()).*
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mk : (box[int] -> int) @ portable -> <<box[int] -> int>{..'a}>{..'b}
+      val f_local : box[int] @ local -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == runtime_eval
+    module A : sig
+      val mk : (box[int] -> int) @ portable -> <<box[int] -> int>{..'a}>{..'b}
+      val f_local : box[int] @ local -> int
+      val main : unit
+    end
+    --- output ---
+    42
+    == treewalk
+    module A : sig
+      val mk_ro : (Unsafe.Raw_ptr.t -> int) @ portable -> <<Unsafe.Raw_ptr.t -> int>{..'a}>{..'b}
+      val f_ro : Unsafe.Raw_ptr.t @ read_only -> int
+      val main : unit
+    end
+    --- output ---
+    7
+    == runtime_eval
+    module A : sig
+      val mk_ro : (Unsafe.Raw_ptr.t -> int) @ portable -> <<Unsafe.Raw_ptr.t -> int>{..'a}>{..'b}
+      val f_ro : Unsafe.Raw_ptr.t @ read_only -> int
+      val main : unit
+    end
+    --- output ---
+    7
+    == treewalk
+    module A : sig
+      val mk_ho_ro : ((unit -> Unsafe.Raw_ptr.t) -> int) @ portable -> <<(unit -> Unsafe.Raw_ptr.t) -> int>{..'a}>{..'b}
+      val ro : Unsafe.Raw_ptr.t
+      val f_ro : unit -> Unsafe.Raw_ptr.t @ read_only
+      val h_ro : (unit -> Unsafe.Raw_ptr.t @ read_only) -> int
+      val main : unit
+    end
+    --- output ---
+    11
+    == runtime_eval
+    module A : sig
+      val mk_ho_ro : ((unit -> Unsafe.Raw_ptr.t) -> int) @ portable -> <<(unit -> Unsafe.Raw_ptr.t) -> int>{..'a}>{..'b}
+      val ro : Unsafe.Raw_ptr.t
+      val f_ro : unit -> Unsafe.Raw_ptr.t @ read_only
+      val h_ro : (unit -> Unsafe.Raw_ptr.t @ read_only) -> int
+      val main : unit
+    end
+    --- output ---
+    11
+    == treewalk
+    module A : sig
+      val mk_ho_loc : ((unit -> box[int]) -> int) @ portable -> <<(unit -> box[int]) -> int>{..'a}>{..'b}
+      val f_loc : unit -> box[int] @ local
+      val h_loc : (unit -> box[int] @ local) -> int
+      val main : unit
+    end
+    --- output ---
+    99
+    == runtime_eval
+    module A : sig
+      val mk_ho_loc : ((unit -> box[int]) -> int) @ portable -> <<(unit -> box[int]) -> int>{..'a}>{..'b}
+      val f_loc : unit -> box[int] @ local
+      val h_loc : (unit -> box[int] @ local) -> int
+      val main : unit
+    end
+    --- output ---
+    99
+    == treewalk
+    module A : sig
+      val mk_ro : (unit -> Unsafe.Raw_ptr.t) @ portable -> <<unit -> Unsafe.Raw_ptr.t>{..'a}>{..'b}
+      val ro : Unsafe.Raw_ptr.t
+      val f_ro : unit -> Unsafe.Raw_ptr.t @ read_only
+      val main : unit
+    end
+    --- output ---
+    ok
+
+    == runtime_eval
+    module A : sig
+      val mk_ro : (unit -> Unsafe.Raw_ptr.t) @ portable -> <<unit -> Unsafe.Raw_ptr.t>{..'a}>{..'b}
+      val ro : Unsafe.Raw_ptr.t
+      val f_ro : unit -> Unsafe.Raw_ptr.t @ read_only
+      val main : unit
+    end
+    --- output ---
+    ok
+
+    == treewalk
+    module A : sig
+      val mk_loc : (unit -> box[int]) @ portable -> <<unit -> box[int]>{..'a}>{..'b}
+      val f_loc : unit -> box[int] @ local
+      val main : unit
+    end
+    --- output ---
+    99
+    == runtime_eval
+    module A : sig
+      val mk_loc : (unit -> box[int]) @ portable -> <<unit -> box[int]>{..'a}>{..'b}
+      val f_loc : unit -> box[int] @ local
+      val main : unit
+    end
+    --- output ---
+    99
+    |}]
+;;

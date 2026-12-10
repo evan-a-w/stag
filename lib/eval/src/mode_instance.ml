@@ -568,7 +568,6 @@ let least_const var =
         set_point const axis (Mode.Var.Node.lower (Mode.Var.node var axis')))
 ;;
 
-(* Within [assuming]. *)
 let bounds_const var =
   List.fold
     Mode.Axis.Any.all
@@ -605,8 +604,7 @@ let bounds_fixed t ty =
            let id = Mode.Var.id var in
            if Map.mem raw id
            then raw
-           else
-             Map.set raw ~key:id ~data:(Mode.Var.lower var, Mode.Var.upper var))
+           else Map.set raw ~key:id ~data:(bounds_const var))
        in
        assuming ~reads:(List.concat_map vars ~f:nodes) pts ~f:(fun () ->
          List.fold vars ~init:Int.Map.empty ~f:(fun bounds var ->

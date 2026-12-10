@@ -23,6 +23,9 @@ module Modes : sig
   (** Of a value computed at compile time: the least mode, its type as it is. *)
   val compile_time : t
 
+  (** [ty] with [t.fixed] applied to its mode variables. *)
+  val fix : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty
+
   (** [ty] with [t]'s points and tightened bounds. *)
   val apply
     :  t

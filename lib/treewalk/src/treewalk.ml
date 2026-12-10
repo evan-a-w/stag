@@ -227,8 +227,6 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     Hashtbl.set t.toplevels ~key:ident ~data:(Component scc))
 ;;
 
-let is_global t ident = Env.mem t.env ident
-
 let map_result list ~(f @ local) =
   List.fold_result list ~init:[] ~f:(fun acc x ->
     let%map y = f x in

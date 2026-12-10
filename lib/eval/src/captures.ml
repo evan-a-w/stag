@@ -12,19 +12,37 @@ module Modes = struct
     { binding = Mode.Const.min; fixed = Int.Map.empty; bounds = Int.Map.empty }
   ;;
 
-  let apply t ty ~id ~modes =
-    let ty =
-      if Map.is_empty t.fixed
-      then ty
-      else
-        Type.fix_modes ty ~id ~fix:(fun var ->
-          Map.find t.fixed (Mode.Var.id var))
-    in
-    if Map.is_empty t.bounds
+  let fix t ty ~id =
+    if Map.is_empty t.fixed
     then ty
+    else
+      Type.fix_modes ty ~id ~fix:(fun var -> Map.find t.fixed (Mode.Var.id var))
+  ;;
+
+  let has_open_generic_mode t ty =
+    Result.is_error
+      (Type.iter_ty
+         { ty = (fun ~guarded:_ _ -> Ok ())
+         ; row = (fun ~guarded:_ _ -> Ok ())
+         ; presence = (fun ~guarded:_ _ -> Ok ())
+         ; mode =
+             (fun var ->
+               if Mode.Var.is_generic var
+                  && not (Map.mem t.fixed (Mode.Var.id var))
+               then Error ()
+               else Ok ())
+         }
+         ty)
+  ;;
+
+  let apply t ty ~id ~modes =
+    if Map.is_empty t.bounds
+       && (Map.is_empty t.fixed || not (has_open_generic_mode t ty))
+    then fix t ty ~id
     else (
-      let inst = Mode.Var.Instance.create modes ~rank:1 in
+      let inst = Mode.Var.Instance.create modes ~rank:Int.max_value in
       let copies = Int.Table.create () in
+      let fixed_copies = Int.Table.create () in
       let ty =
         Type.map_ty
           { ty = (fun var -> TVar var)
@@ -36,8 +54,11 @@ module Modes = struct
               (fun var ->
                 if Mode.Var.is_generic var
                 then (
+                  let orig_id = Mode.Var.id var in
                   let copy = Mode.Var.Instance.instantiate inst var in
-                  Hashtbl.set copies ~key:(Mode.Var.id var) ~data:copy;
+                  Hashtbl.set copies ~key:orig_id ~data:copy;
+                  Option.iter (Map.find t.fixed orig_id) ~f:(fun const ->
+                    Hashtbl.set fixed_copies ~key:(Mode.Var.id copy) ~data:const);
                   copy)
                 else var)
           }
@@ -45,11 +66,25 @@ module Modes = struct
       in
       let reason = Mode.Reason.create "the instance making the code fixes it" in
       Hashtbl.iteri copies ~f:(fun ~key:orig_id ~data:copy ->
+        Option.iter (Map.find t.fixed orig_id) ~f:(fun const ->
+          Mode.Error.ok_exn (Mode.Var.at_least_const copy const reason);
+          Mode.Error.ok_exn (Mode.Var.at_most_const copy const reason));
         Option.iter (Map.find t.bounds orig_id) ~f:(fun (lo, hi) ->
           Mode.Error.ok_exn (Mode.Var.at_least_const copy lo reason);
           Mode.Error.ok_exn (Mode.Var.at_most_const copy hi reason)));
-      Mode.Var.generalize (Hashtbl.data copies) ~rank:0;
-      ty)
+      let kept =
+        Hashtbl.fold copies ~init:[] ~f:(fun ~key:orig_id ~data:copy acc ->
+          if Map.mem t.fixed orig_id then acc else copy :: acc)
+      in
+      Mode.Var.generalize kept ~rank:(Int.max_value - 1);
+      if Map.is_empty t.fixed
+      then ty
+      else
+        Type.fix_modes ty ~id ~fix:(fun var ->
+          let var_id = Mode.Var.id var in
+          match Hashtbl.find fixed_copies var_id with
+          | Some _ as fixed -> fixed
+          | None -> Map.find t.fixed var_id))
   ;;
 end
 
