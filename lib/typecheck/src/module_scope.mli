@@ -321,16 +321,6 @@ val elaborate_signature
   -> report:(Typecheck_error.t -> unit)
   -> Elaborated_signature.t
 
-(** Whether every type path of [decl] is [Resolved] to a module that exists as
-    seen from [t]: in an elaborated signature, whether it names none of the
-    described module's own types or bound functor parameters. *)
-val all_paths_resolved : t -> Syntax.Type_decl.t -> bool
-
-(** Whether elaborating the signature of a sealed module [t] is in, or [t]'s
-    own, left out items of what describes the module (or module type) [self] or
-    what it contains. *)
-val dropped_within : t -> Module_path.t -> bool
-
 (** The elaborated signature of a sealed module, by its scope at its end. *)
 val sealed_items : t -> Syntax.Module_type.Item.t list option
 
@@ -562,17 +552,6 @@ val unbound_value : t -> Syntax.Decl_path.t -> loc:Loc.t -> Typecheck_error.t
     value [name] (or may, but fails): forces those includes. *)
 val generated_after_value : t -> string -> bool
 
-(** An elaborated module type describing the module [self] (under [t]'s module),
-    with its resolved paths written as found from where they are in it, for
-    printing: relative to the innermost enclosing signature, functor type (whose
-    parameters it declares) or module that names them unshadowed by the
-    signatures within it. *)
-val printable
-  :  t
-  -> self:Module_path.t
-  -> Syntax.Module_type.t
-  -> Syntax.Module_type.t
-
 (** How a module is seen from a position. *)
 module View : sig
   type nonrec t =
@@ -624,27 +603,6 @@ val check_functor_signature
   -> report:(Typecheck_error.t -> unit)
   -> Canonical_name.t list
 
-(** Passes each argument of the functor applications made since last called to
-    [f], with the items of its parameter's signature, as they describe it: the
-    earlier parameters' paths are the earlier arguments'. Applied through a seal
-    declaring the functor, the parameters are the outermost such seal's. With
-    [cut_only], the application is made by an instance's code, so not checked
-    but for arguments in instances cut short. *)
-val check_applications
-  :  t
-  -> f:
-       (viewpoint:t
-        -> applied:Module_path.t
-        -> path:Syntax.Decl_path.t
-        -> loc:Loc.t
-        -> cut_only:bool
-        -> param:string
-        -> functor_:string
-        -> t
-        -> items:Syntax.Module_type.Item.t list
-        -> unit)
-  -> bool
-
 (** How a functor application's parameter signatures are obtained for checking
     against compiled signatures. *)
 module Application_functor : sig
@@ -657,8 +615,11 @@ module Application_functor : sig
     (** Seen through an outermost seal declaring the functor [name]. *)
 end
 
-(** Like [check_applications], providing the functor/seal source and arguments
-    so each parameter can be checked directly against its [Compiled_sig.t]. *)
+(** Passes each argument of the functor applications made since last called to
+    [f], with the functor (or the seal declaring it) it was applied through, so
+    each parameter can be checked against its [Compiled_sig.t]. With [cut_only],
+    the application is made by an instance's code, so not checked but for
+    arguments in instances cut short. *)
 val check_applications_compiled
   :  t
   -> f:
@@ -691,48 +652,6 @@ val check_with_modules
 (** The module of the outermost seal [t] sees [module_] through, describing it,
     if any. *)
 val outer_view : t -> t -> Seal.t option
-
-(** The module holding the hidden functor that the signature's functor item
-    [mty] (elaborated with [self] its module's path) declares as the member
-    [name] of [t]'s module (of its target's module, if a view), made once, its
-    name, and the items of its result; [None] if [mty] isn't a functor of
-    signatures. *)
-val declared_functor
-  :  viewer:t
-  -> t
-  -> string
-  -> Syntax.Module_type.t
-  -> self:Module_path.t
-  -> (t * Module_path.segment * Syntax.Module_type.Item.t list) option
-
-(** How the functor a signature's functor item declares is matched against the
-    implementation's. *)
-module Functor_match : sig
-  type nonrec t =
-    { stub : Module_path.t
-    (** The hidden functor's canonical path, which errors leave out. *)
-    ; params : (string * string * t * Syntax.Module_type.Item.t list) list
-    (** For each parameter of the signature, its name, the implementation's
-        parameter's, the signature's as a module, and the items of the
-        implementation's parameter's signature describing that module. *)
-    ; result : t * Syntax.Module_type.Item.t list
-    (** The implementation applied to those modules, and the items of the
-        signature's result describing it. *)
-    }
-end
-
-(** The functor [name] of [t]'s module matched against the signature's
-    elaborated functor type [mty], [self] the path of [t]'s module in the
-    signature, if it is a functor of as many parameters. The signature's
-    parameters are made a hidden functor of [t]'s module, whose result is stubs
-    of the signature's. *)
-val functor_match
-  :  viewer:t
-  -> t
-  -> string
-  -> Syntax.Module_type.t
-  -> self:Module_path.t
-  -> Functor_match.t option
 
 module Compiled_functor_match : sig
   type scope := t

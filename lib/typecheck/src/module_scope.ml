@@ -66,18 +66,6 @@ module With_module_key = struct
   include functor Hashable.Make_plain
 end
 
-(* A signature's item [mty] declaring the functor [name] of [module_]. *)
-module Sig_functor_key = struct
-  type t =
-    { module_ : Module_path.t
-    ; name : string
-    ; mty : Module_type.t
-    }
-  [@@deriving sexp_of, compare]
-
-  include functor Comparable.Make_plain
-end
-
 (* The k-th entry of a module is at [At [k]], the j-th an include at [At p]
    generates at [At (p @ [j])]. Lists compare lexicographically, a prefix first,
    so an include is before what it generates. *)
@@ -253,9 +241,6 @@ and program =
   ; applications : application Queue.t (* Not yet checked. *)
   ; with_module_checks : with_module_check Queue.t (* Not yet checked. *)
   ; with_module_checked : With_module_key.Hash_set.t (* Already queued. *)
-  ; mutable sig_functors :
-      (module_ * Module_type.Item.t list) Sig_functor_key.Map.t
-      (* By [sig_functor]'s key: the functor, and its result's items. *)
   ; unvisited : module_ Queue.t
       (* Hidden modules made since [iter_declarations] last visited them. *)
   ; mutable top : module_ option
@@ -455,7 +440,6 @@ let create_layer ?compiled (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; owns = Some owns
   ; populated_params = Module_path.Hash_set.create ()
   ; expanding = Canonical_name.Hash_set.create ()
-  ; sig_functors = Sig_functor_key.Map.empty
   ; instances = Queue.create ()
   ; applications
   ; with_module_checks
@@ -561,7 +545,6 @@ let create_root
     ; applications = Queue.create ()
     ; with_module_checks = Queue.create ()
     ; with_module_checked = With_module_key.Hash_set.create ()
-    ; sig_functors = Sig_functor_key.Map.empty
     ; unvisited = Queue.create ()
     ; top = None
     ; shared
@@ -4444,22 +4427,6 @@ let find t namespace path ~loc ~unbound =
   find_ordered t namespace path ~loc ~unbound
 ;;
 
-let all_paths_resolved t decl =
-  let resolved = ref true in
-  ignore
-    (map_decl_paths decl ~f:(fun path ->
-       (match path.txt with
-        | Resolved decl ->
-          if Option.is_none (module_at t decl.name.module_)
-          then resolved := false
-        | Resolved_module path ->
-          if Option.is_none (module_at t path) then resolved := false
-        | Path _ | Root _ -> resolved := false);
-       path)
-     : Type_decl.t);
-  !resolved
-;;
-
 let named_sig scope (path : Decl_path.t) ~loc =
   let%bind.Result name =
     find scope Module_type path ~loc ~unbound:(fun path ->
@@ -6378,18 +6345,6 @@ let elaborate_signature ?(is_module = false) t mty ~self ~report
   }
 ;;
 
-let dropped_within (t : t) self =
-  let rec go (module_ : module_) =
-    List.exists
-      (Option.value_map module_.sig_ ~default:[] ~f:snd)
-      ~f:(fun (dropped : Dropped.t) ->
-        Module_path.is_prefix dropped.self ~prefix:self)
-    || Option.exists module_.enclosing ~f:(fun enclosing ->
-      go enclosing.module_)
-  in
-  go t.module_
-;;
-
 module Value = struct
   type t =
     | Toplevel of
@@ -7050,150 +7005,6 @@ let checked_as_target t name ~viewpoint =
   seen_as_target (Hashtbl.find_exn t.module_.modules (Name name)) ~viewpoint
 ;;
 
-let printable t ~self mty =
-  (* [t]'s module and those enclosing it, with the types and modules they
-     declare. *)
-  let modules_out =
-    lazy
-      (let rec go (module_ : module_) =
-         let names kind =
-           Hashtbl.keys module_.members
-           |> List.filter_map ~f:(fun (kind', name) ->
-             Option.some_if ([%equal: Member_kind.t] kind kind') name)
-           |> String.Set.of_list
-         in
-         (module_.path, names (Member Type), names Module)
-         ::
-         (match module_.enclosing with
-          | Some enclosing -> go enclosing.module_
-          | None -> [])
-       in
-       go t.module_)
-  in
-  (* Innermost first: each signature the items are in, by its canonical path,
-     with the types and modules it declares, then [t]'s module. *)
-  let level self (items : Module_type.Item.t list) =
-    let names f = String.Set.of_list (List.filter_map items ~f) in
-    ( self
-    , names (fun item ->
-        match item.txt with
-        | Type decl -> Some decl.name.txt
-        | _ -> None)
-    , names (fun item ->
-        match item.txt with
-        | Module (name, _) | Module_alias (name, _) -> Some name.txt
-        | _ -> None) )
-  in
-  let unresolve levels ~kind (path : Decl_path.t Located.t) =
-    let declared_within inner ~kind (segments : Path.t) =
-      List.exists inner ~f:(fun (_, types, modules) ->
-        match kind, segments with
-        | `Type, [ Name name ] -> Set.mem types name
-        | `Type, first :: _ | `Module, first :: _ ->
-          Set.mem modules (Path.Segment.name first)
-        | (`Type | `Module), [] -> false)
-    in
-    let rec shown ~kind (full : Module_path.t) : Decl_path.t option =
-      let%bind.Option segments =
-        Path.written_segments full ~arg:(fun arg ->
-          Option.value (shown ~kind:`Module arg) ~default:(Resolved_module arg))
-      in
-      match full.root with
-      | Prelude ->
-        let shadowed =
-          List.exists levels ~f:(fun (_, types, modules) ->
-            match kind, segments with
-            | `Type, [ Name name ] -> Set.mem types name
-            | _, first :: _ -> Set.mem modules (Path.Segment.name first)
-            | _, [] -> false)
-        in
-        Some (if shadowed then Decl_path.Root segments else Path segments)
-      | Self _ -> None
-      | Program ->
-        let rec relative inner : _ -> Decl_path.t option = function
-          | [] -> Some (Decl_path.Root segments)
-          | ((self, _, _) as level) :: outer ->
-            (match
-               Option.bind
-                 (Module_path.chop_prefix full ~prefix:self)
-                 ~f:(fun rest ->
-                   Path.written_segments
-                     { full with segments = rest }
-                     ~arg:(fun arg ->
-                       Option.value
-                         (shown ~kind:`Module arg)
-                         ~default:(Resolved_module arg)))
-             with
-             | Some (_ :: _ as rest) when not (declared_within inner ~kind rest)
-               -> Some (Path rest)
-             | _ -> relative (inner @ [ level ]) outer)
-        in
-        relative [] (levels @ Lazy.force modules_out)
-    in
-    let txt =
-      match path.txt with
-      | Resolved decl -> shown ~kind (Canonical_name.path decl.name)
-      | Resolved_module module_ -> shown ~kind module_
-      | Path _ | Root _ -> None
-    in
-    Option.value_map txt ~default:path ~f:(fun txt -> { path with txt })
-  in
-  (* A functor type's parameters are modules declared at [self] to its
-     parameters after them and its result. *)
-  let rec module_type levels ~self ~params (mty : Module_type.t) =
-    let with_params levels =
-      if List.is_empty params
-      then levels
-      else (self, String.Set.empty, String.Set.of_list params) :: levels
-    in
-    match mty.txt with
-    | Sig items ->
-      let levels = with_params (level self items :: levels) in
-      { mty with txt = Module_type.Sig (List.map items ~f:(item levels)) }
-    | Functor ((name, param), result) ->
-      let param =
-        module_type
-          (with_params levels)
-          ~self:(Module_path.child self (Name name.txt))
-          ~params:[]
-          param
-      in
-      { mty with
-        txt =
-          Functor
-            ( (name, param)
-            , module_type levels ~self ~params:(params @ [ name.txt ]) result )
-      }
-    | Path _ | With _ -> mty
-  and item levels (item : Module_type.Item.t) =
-    let unresolve_type = unresolve levels ~kind:`Type in
-    let unresolve_module = unresolve levels ~kind:`Module in
-    let nested name mty =
-      let self, _, _ = List.hd_exn levels in
-      module_type
-        levels
-        ~self:(Module_path.child self (Name name))
-        ~params:[]
-        mty
-    in
-    let txt : Module_type.Item.desc =
-      match item.txt with
-      | Type decl -> Type (map_decl_paths decl ~f:unresolve_type)
-      | Val { name; mut_; ty } ->
-        Val { name; mut_; ty = map_type_paths ty ~f:unresolve_type }
-      | Exception (name, tys) ->
-        Exception (name, List.map tys ~f:(map_type_paths ~f:unresolve_type))
-      | Module (name, mty) -> Module (name, nested name.txt mty)
-      | Module_type (name, mty) -> Module_type (name, nested name.txt mty)
-      | Module_alias (name, target) ->
-        Module_alias (name, unresolve_module target)
-      | Include _ as txt -> txt
-    in
-    { item with txt }
-  in
-  module_type [] ~self ~params:[] mty
-;;
-
 module View = struct
   type nonrec t =
     | Hidden
@@ -7464,63 +7275,6 @@ let sealed_functor_seal viewpoint (functor_ : module_) =
     else None)
 ;;
 
-let check_applications t ~f =
-  let viewer = viewer_of t in
-  let checked = ref false in
-  let check applications =
-    while not (Queue.is_empty applications) do
-      checked := true;
-      let { applied
-          ; viewpoint
-          ; args = arg_paths
-          ; loc
-          ; functor_name
-          ; arg_modules = args
-          ; params
-          ; view_functor = _
-          ; cut_only
-          }
-        =
-        Queue.dequeue_exn applications
-      in
-      let viewpoint = with_viewer ~viewer viewpoint in
-      let params =
-        match params, applied.instance with
-        | Some params, _ -> params
-        | None, None -> []
-        | None, Some { functor_; _ } ->
-          (match sealed_param_signatures viewpoint functor_ args with
-           | Some params -> params
-           | None -> param_signatures ~viewer:viewpoint functor_ args)
-      in
-      Option.iter
-        (zipped params (List.zip_exn args arg_paths))
-        ~f:
-          (List.iter ~f:(fun ((param, items), (arg, arg_path)) ->
-             f
-               ~viewpoint
-               ~applied:applied.path
-               ~path:arg_path
-               ~loc
-               ~cut_only
-               ~param
-               ~functor_:functor_name
-               (at_end ~viewer arg)
-               ~items))
-    done
-  in
-  check viewer.applications;
-  (* The roots around it that aren't shared are checked with it. *)
-  let rec outside (program : program) =
-    Option.iter program.outside ~f:(fun (scope : t) ->
-      if not scope.module_.program.shared
-      then check scope.module_.program.applications;
-      outside scope.module_.program)
-  in
-  outside t.module_.program;
-  !checked
-;;
-
 let check_applications_compiled t ~f =
   let viewer = viewer_of t in
   let checked = ref false in
@@ -7603,149 +7357,6 @@ let check_with_modules t ~f =
   !checked
 ;;
 
-(* The functor that a signature's item [mty] (elaborated) declares as the member
-   [name] of [t]'s module, when [self] is the module's path in the signature: a
-   hidden module of [t]'s, made once, with the signature's parameters, and of
-   stubs of its result, which it is sealed by. *)
-let sig_functor ~viewer t name mty ~self =
-  let program = viewer_of viewer in
-  let key = { Sig_functor_key.module_ = t.module_.path; name; mty } in
-  match
-    Option.first_some
-      (Map.find program.sig_functors key)
-      (Map.find t.module_.program.sig_functors key)
-  with
-  | Some found -> Some found
-  | None ->
-    (* Not in a view, where its members would be hidden. *)
-    let holder = final ~viewer:program t.module_ in
-    (* A module outside the program (the prelude's) is shared: what the program
-       makes in it is its own. *)
-    let maker = maker ~within:(Some viewer) holder.program in
-    (* Numbered within [holder], so the same however the prelude is split. *)
-    let stub : Module_path.segment =
-      Sig_stub
-        ( name
-        , List.count
-            (modules_seen ~viewer:program holder)
-            ~f:(fun (segment, _) ->
-              match segment with
-              | Sig_stub (name', _) -> String.equal name' name
-              | Name _ | Apply _ | Struct_arg _ -> false)
-          + 1 )
-    in
-    let mty =
-      map_module_type_paths
-        mty
-        ~f:
-          (substitute
-             [ ( Module_path.child self (Name name)
-               , Module_path.child holder.path stub )
-             ])
-    in
-    let stub_name = Located.create ~loc:mty.loc name in
-    (match
-       ( functor_parts mty
-       , Interface_stub.of_items
-           [ Located.create
-               ~loc:mty.loc
-               (Module_type.Item.Module (stub_name, mty))
-           ]
-         |> Option.map
-              ~f:
-                (List.map ~f:(fun toplevel ->
-                   (fst (Toplevel.unattributed toplevel)).txt)) )
-     with
-     | ( Some (params, result)
-       , Some
-           [ Functor
-               { name = _; params = stub_params; result = stub_result; body }
-           ] ) ->
-       (* Deduplicate parameter and body names so erroneous signatures with
-          duplicate parameter names or parameter/member collisions never ICE. *)
-       let dedup_params ps =
-         let seen = String.Hash_set.create () in
-         List.filter ps ~f:(fun ((param : Name.t), _) ->
-           if Hash_set.mem seen param.txt
-           then false
-           else (
-             Hash_set.add seen param.txt;
-             true))
-       in
-       let params = dedup_params params in
-       let stub_params = dedup_params stub_params in
-       let param_members =
-         Member.Hash_set.of_list
-           (List.map stub_params ~f:(fun ((param : Name.t), _) ->
-              Member_kind.Module, param.txt))
-       in
-       let body =
-         unique_among
-           ~path:(Module_path.child holder.path stub)
-           param_members
-           body
-           ~report:(Typecheck_error.explained_by Signature_check)
-       in
-       let functor_ =
-         functor_module
-           ?program:maker
-           ~add:(fun functor_ -> add_made ~maker holder stub functor_)
-           ~segment:stub
-           (at_end ~viewer:program holder)
-           stub_name
-           ~params:stub_params
-           ~result:stub_result
-           ~body
-           ~declared:true
-           ~generated_by:None
-       in
-       (* Unsealed, its parameters are visible to everything matched against
-          them. *)
-       functor_.seal <- None;
-       List.iter params ~f:(fun ((param : Name.t), (mty : Module_type.t)) ->
-         match mty.txt with
-         | Sig items ->
-           (Hashtbl.find_exn functor_.modules (Name param.txt)).sig_
-           <- Some (items, [])
-         | Path _ | With _ | Functor _ -> ());
-       List.iter params ~f:(fun ((param : Name.t), _) ->
-         populate_param
-           ~viewer:program
-           (Hashtbl.find_exn functor_.modules (Name param.txt)));
-       program.sig_functors
-       <- Map.set program.sig_functors ~key ~data:(functor_, result);
-       Queue.enqueue program.unvisited functor_;
-       Some (functor_, result)
-     | _ -> None)
-;;
-
-let declared_functor ~viewer t name mty ~self =
-  let viewer_prog = viewer_of viewer in
-  (* A view's functor is matched against the signature as its target's. *)
-  let t, name =
-    match Hashtbl.find t.module_.modules (Name name) with
-    | Some module_ when Option.is_some (functor_view module_) ->
-      let target = final ~viewer:viewer_prog module_ in
-      ( with_viewer ~viewer:viewer_prog (Option.value_exn target.enclosing)
-      , last_name target )
-    | Some _ | None -> t, name
-  in
-  Option.map
-    (sig_functor ~viewer t name mty ~self)
-    ~f:(fun ((functor_ : module_), result) ->
-      ( with_viewer ~viewer:viewer_prog (Option.value_exn functor_.enclosing)
-      , Module_path.split_last functor_.path |> Option.value_exn |> snd
-      , result ))
-;;
-
-module Functor_match = struct
-  type nonrec t =
-    { stub : Module_path.t
-    ; params : (string * string * t * Module_type.Item.t list) list
-    ; result : t * Module_type.Item.t list
-    }
-end
-
 (* Its declaration splices, and its modules', forced so that its declarations
    are all there to match. *)
 let rec force_includes (module_ : module_) =
@@ -7765,87 +7376,6 @@ let rec force_includes (module_ : module_) =
   in
   loop ();
   Hashtbl.iter module_.modules ~f:force_includes
-;;
-
-let functor_match ~viewer t name mty ~self : Functor_match.t option =
-  let viewer_prog = viewer_of viewer in
-  let%bind.Option functor_ = Hashtbl.find t.module_.modules (Name name) in
-  let%bind.Option stub, result = sig_functor ~viewer t name mty ~self in
-  let { params; _ } = Option.value_exn stub.functor_ in
-  let args =
-    List.map params ~f:(fun ((param : Name.t), _) ->
-      Hashtbl.find_exn stub.modules (Name param.txt))
-  in
-  let arg_paths = List.map args ~f:(fun arg -> arg.path) in
-  let functor_ =
-    let rec follow_to_functor seen (m : module_) =
-      if Option.is_some (functor_view m) || Option.is_some m.functor_
-      then m
-      else (
-        let next = followed ~viewer:viewer_prog m in
-        if phys_equal next m || List.mem seen next ~equal:phys_equal
-        then m
-        else follow_to_functor (m :: seen) next)
-    in
-    follow_to_functor [] functor_
-  in
-  let%map.Option impl_params, instance =
-    match functor_view functor_ with
-    | Some (_, view_mty) ->
-      let%bind.Option impl_params =
-        param_items view_mty ~functor_path:functor_.path ~arg_paths
-      in
-      let%map.Option () =
-        Option.some_if (List.length args = List.length impl_params) ()
-      in
-      let instance =
-        view_instance
-          ~within:viewer
-          functor_
-          args
-          ~application:None
-          ~checks:false
-      in
-      impl_params, instance
-    | None ->
-      let%bind.Option { params = def_params; _ } = functor_.functor_ in
-      let impl_params =
-        Option.value_or_thunk
-          (sealed_param_signatures viewer functor_ args)
-          ~default:(fun () ->
-            if List.length args = List.length def_params
-            then param_signatures ~viewer functor_ args
-            else [])
-      in
-      if List.length args <> List.length impl_params
-      then None
-      else (
-        let instance =
-          instantiate
-            ~within:viewer
-            functor_
-            args
-            ~application:None
-            ~checks:false
-        in
-        force_includes instance;
-        Some (impl_params, instance))
-  in
-  let substitution =
-    List.map args ~f:(fun arg -> arg.path, arg.path)
-    @ [ stub.path, instance.path ]
-  in
-  { Functor_match.stub = stub.path
-  ; params =
-      List.map2_exn
-        params
-        (List.zip_exn args impl_params)
-        ~f:(fun ((param : Name.t), _) (arg, (impl_param, items)) ->
-          param.txt, impl_param, at_end ~viewer:viewer_prog arg, items)
-  ; result =
-      ( at_end ~viewer:viewer_prog instance
-      , map_item_paths result ~f:(substitute substitution) )
-  }
 ;;
 
 module Compiled_functor_match = struct
