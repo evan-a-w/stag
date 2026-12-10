@@ -747,7 +747,7 @@ let declared_name_of_compiled : Compiled_sig.Item.t -> Item_namespace.Name.t
 ;;
 
 let map_decl_paths (decl : Type_decl.t) ~f : Type_decl.t =
-  let map = Module_scope.map_type_paths ~f in
+  let map = Type_expr_paths.map_type_paths ~f in
   let kind : Type_decl.Kind.t =
     match decl.kind with
     | Abstract | Splice _ | Malformed _ -> decl.kind
@@ -2824,7 +2824,7 @@ and elaborate_sig_items
           | _ ->
             let sig_val = Sig_val.create ~mut_ ty in
             (match
-               Module_scope.map_type_paths
+               Type_expr_paths.map_type_paths
                  sig_val.ty
                  ~f:
                    (resolve_type_path
@@ -2985,7 +2985,7 @@ and elaborate_sig_items
             List.map
               args
               ~f:
-                (Module_scope.map_type_paths
+                (Type_expr_paths.map_type_paths
                    ~f:
                      (resolve_type_path
                         fresh

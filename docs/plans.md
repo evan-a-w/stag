@@ -20,8 +20,11 @@ come first, in this order:
    dormant constraint is reachable; deduplicate `Graph.add_edge'`; build
    compiled tests at `-O0` against a cached runtime archive.
 3. After functors: *(done)* `Compiled_sig.t` (section 2, "Compiled
-   signatures"); one prelude pipeline; split
-   `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
+   signatures"); one prelude pipeline; split `typecheck.ml` and
+   `module_scope.ml` (begun: `Splice_subst`, `Compile_time`, `Code_scope`,
+   `Toplevel_declare`, `Type_expr_paths` are out; the rest of `module_scope.ml`
+   closes over its private `module_` record, so splitting it further first
+   needs that record in a module of its own); merge `Abstract_layout` with the
    reaches-cell table.
 4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
 

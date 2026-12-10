@@ -801,7 +801,7 @@ and check_toplevel_in
       with
       | body -> body
       | exception Program_env.Uses_unfinished ->
-        abandon program scc ~unfinished;
+        Compile_time.abandon program scc ~unfinished;
         raise Program_env.Uses_unfinished
     in
     Pending_splices.settle scope.pending_splices;
@@ -879,17 +879,6 @@ and check_external
        ; loc
        ; made = Typed.Expr.Made.none
        })
-
-(* Abandons the toplevels of [scc] with the splice whose code reached them, to
-   be checked anew. *)
-and abandon (program : Program_env.t) (scc : Scc_frame.t) ~unfinished =
-  Component.abandon scc.component;
-  List.iter scc.pending ~f:(fun (toplevel : Toplevel_binding.t) ->
-    Toplevel_binding.set_state toplevel Unchecked);
-  Scc_frame.clear scc;
-  while Stack.length program.unfinished > unfinished do
-    ignore (Stack.pop_exn program.unfinished : Type.ty)
-  done
 
 (* A function's body, in a closure of mode [closure]. Its parameters are of the
    modes of its arrows' arguments, and its value of the last one's result. The
@@ -2364,9 +2353,10 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
       let sealed_immutable =
         match binder, var with
         | Local _, _ -> false
-        | Toplevel _, Path (path, _) -> sealed_immutable scope ~path ~loc
+        | Toplevel _, Path (path, _) ->
+          Splice_subst.sealed_immutable scope ~path ~loc
         | Toplevel ident, Ref (_, views) ->
-          sealed_immutable
+          Splice_subst.sealed_immutable
             scope
             ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
             ~loc
@@ -2692,7 +2682,8 @@ and splice_type
           node (Splice { code; subs = Explicit subs }) inner)
      | Ok providers ->
        (match
-          substitute_in_quote
+          Splice_subst.substitute_in_quote
+            ~seen_toplevel_entry
             t
             scope
             quote
@@ -2783,7 +2774,8 @@ and splice_type
             Typed.Expr.Subs.Explicit subs, bindings
           | Ok providers ->
             let%map.Result captures =
-              substitute_outside_quotes
+              Splice_subst.substitute_outside_quotes
+                ~seen_toplevel_entry
                 t
                 scope
                 ~at:(Mode_rules.Splice.captured at)
@@ -3246,26 +3238,6 @@ and ensure_body_toplevels t (scope : Scope.t) =
           ignore (check_toplevel t scope.program body_toplevel : Scc_frame.t)
         | Some _ | None -> ())))
 
-and ensure_body_splice_ok (scope : Scope.t) ~loc ~code_syntax ~ensure_body =
-  match Module_scope.innermost_instance scope.module_ with
-  | None -> Ok ()
-  | Some _ ->
-    let status () =
-      Program_env.splice_body_status
-        scope.program
-        ~viewpoint:scope.module_
-        ~loc
-        ~code:code_syntax
-    in
-    (match status () with
-     | `Expanded -> Ok ()
-     | `Failed reported -> Error (Typecheck_error.already_reported reported)
-     | `Unchecked ->
-       Program_env.with_muted scope.program false ~f:ensure_body;
-       (match status () with
-        | `Failed reported -> Error (Typecheck_error.already_reported reported)
-        | `Expanded | `Unchecked -> Ok ()))
-
 and splice_syntax
   ?expected
   ~hint
@@ -3278,8 +3250,11 @@ and splice_syntax
   =
   let program = scope.program in
   let%bind.Result () =
-    ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body:(fun () ->
-      ensure_body_toplevels t scope)
+    Compile_time.ensure_body_splice_ok
+      scope
+      ~loc
+      ~code_syntax
+      ~ensure_body:(fun () -> ensure_body_toplevels t scope)
   in
   let record_failure =
     Result.map_error ~f:(fun error ->
@@ -3401,8 +3376,11 @@ and expand
     entry name
   in
   let%bind.Result () =
-    ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body:(fun () ->
-      ensure_body_toplevels t scope)
+    Compile_time.ensure_body_splice_ok
+      scope
+      ~loc
+      ~code_syntax
+      ~ensure_body:(fun () -> ensure_body_toplevels t scope)
   in
   Type_env.ensure_expr_types program.type_env code;
   let%bind.Result generated, embedded_captures =
@@ -3538,690 +3516,6 @@ and check_expr ?expected ?hint ?applied ?alias t scope ~at ~expr ~ty =
     ; made = Typed.Expr.Made.none
     }
 
-(* Resolves the entries of the context of code spliced outside quotes, which
-   runs now, so must be known: the rest of it is empty. *)
-and substitute_outside_quotes t (scope : Scope.t) ~at ~context ~loc ~providers =
-  let%bind.Result captures, (_ : String.Set.t), tail =
-    substitute_entries
-      t
-      scope
-      ~at
-      ~row:context
-      ~seen:String.Set.empty
-      ~loc
-      ~providers
-  in
-  let%map.Result () =
-    match tail with
-    | None -> Ok ()
-    | Some tail -> Unify.unify_row t ~row1:tail ~row2:REmpty |> lift ~loc
-  in
-  List.rev captures
-
-(* Resolves the code's entries known here, giving the binder each that may be
-   captured is captured by and, if the rest of its context isn't known, what
-   settles it once the definition the splice is in is inferred (see
-   [pending_splice]). [providers]: the static resolutions recorded when the code
-   was first checked, of code checked again: they resolve its entries here, as
-   they do when it runs, its entries of no binder passing through. The rest is
-   sealed for the names the first check's seal kept free ([Provider.Sealed]),
-   judged as when they are known here ([recorded_resolution]); the others pass
-   through, as when known here: so what an entry resolves to doesn't depend on
-   whether it reaches the splice before or after it is checked again. *)
-and substitute_in_quote t (scope : Scope.t) quote ~at ~context ~loc ~providers =
-  let%bind.Result captures, seen, tail =
-    substitute_entries
-      t
-      scope
-      ~at
-      ~row:context
-      ~seen:String.Set.empty
-      ~loc
-      ~providers
-  in
-  let captures = List.rev captures in
-  match tail, providers with
-  | None, _ -> Ok (captures, None)
-  | Some tail, None ->
-    let%map.Result tail_captures, settle =
-      pending_splice t scope ~at quote ~tail ~seen ~loc
-    in
-    captures @ tail_captures, Some settle
-  | Some tail, Some providers ->
-    let bound =
-      Map.filteri providers ~f:(fun ~key ~data ->
-        (not (Set.mem seen key))
-        &&
-        match (data : Source.Expr.Subs.Provider.t) with
-        | Local _ | Toplevel _ -> true
-        | Outside_quote | Sealed -> false)
-    in
-    let rest = Scope.fresh_row t scope in
-    let%bind.Result () =
-      Unify.unify_row
-        t
-        ~row1:tail
-        ~row2:
-          (Map.fold_right bound ~init:rest ~f:(fun ~key:name ~data:_ rest ->
-             Type.RExtend
-               ( name
-               , Scope.fresh_presence t scope
-               , Scope.fresh_presence t scope
-               , None
-               , Scope.fresh_ty t scope
-               , rest )))
-      |> lift ~loc
-    in
-    let%bind.Result bound_captures, seen, (_ : Type.row option) =
-      substitute_entries
-        t
-        scope
-        ~at
-        ~row:tail
-        ~seen
-        ~loc
-        ~providers:(Some providers)
-    in
-    let error = late_entry_error scope ~loc in
-    Splice_seal.seal
-      scope.program.late_splice_entries
-      rest
-      (Splice_seal.Site.create
-         ~error:(fun name ->
-           match
-             (Map.find providers name : Source.Expr.Subs.Provider.t option)
-           with
-           | Some Sealed -> error name
-           | Some (Local _ | Toplevel _ | Outside_quote) | None -> None)
-         ~report:(report_late scope));
-    let%map.Result passed = pass_through t scope quote ~tail:rest ~seen ~loc in
-    ( captures
-      @ List.rev bound_captures
-      @ List.map passed ~f:(fun name -> name, Provided.of_provider Sealed)
-    , None )
-
-(* Resolves the entries of [row] not [seen], giving the binder each that may be
-   captured is captured by, the names of [row] and [seen], and [row]'s tail, if
-   it has one. *)
-and substitute_entries t scope ~at ~row ~seen ~loc ~providers =
-  let rec go row ~seen ~captures =
-    match Type.canonical_row row with
-    | REmpty -> Ok (captures, seen, None)
-    | RVar _ as tail -> Ok (captures, seen, Some tail)
-    | RExtend (name, presence, assigned, mode, ty, rest) ->
-      let%bind.Result captured =
-        match Type.canonical_presence presence with
-        | _ when Set.mem seen name -> Ok None
-        | Absent -> Ok None
-        | Present | PVar _ ->
-          substitute_entry
-            t
-            scope
-            ~at
-            ~name
-            ~presence
-            ~assigned
-            ~mode
-            ~ty
-            ~loc
-            ~providers
-      in
-      let captures =
-        Option.fold captured ~init:captures ~f:(fun captures provided ->
-          (name, provided) :: captures)
-      in
-      go rest ~seen:(Set.add seen name) ~captures
-  in
-  go row ~seen ~captures:[]
-
-(* The splice, in [scope], of code whose context's [tail] isn't known there: the
-   locals of the quote's stage here, which may capture its entries, are given
-   explicit entries now ([capture_tail]). The rest is settled once the
-   definition the splice is in is inferred, before it is generalized, from what
-   is known then: the entries known are resolved as names written at the splice,
-   and the rest passes through to the quote's context ([pass_through]), sealed
-   ([Splice_seal]): an entry that reaches it later, from outside the definition,
-   is an error if a local or toplevel here would bind it. So whether an entry is
-   bound here depends neither on the order the definition is inferred in nor on
-   anything outside it, but for the entries of a generalized rest, which are its
-   instances', and pass through, as its type promises. [seen]: the entries
-   resolved at the splice. Settling gives the captures of the entries it
-   resolves. *)
-and pending_splice
-  t
-  (scope : Scope.t)
-  ~at
-  (quote : Scope.quote)
-  ~tail
-  ~seen
-  ~loc
-  =
-  let%map.Result tail_captures, rest, seen =
-    capture_tail t scope ~at ~tail ~seen ~loc
-  in
-  let scope = { scope with locals = Env.snapshot scope.locals } in
-  let settle () =
-    (let%bind.Result captured, seen, rest =
-       substitute_entries t scope ~at ~row:rest ~seen ~loc ~providers:None
-     in
-     match rest with
-     | None -> Ok captured
-     | Some rest ->
-       let%map.Result passed =
-         pass_through t scope quote ~tail:rest ~seen ~loc
-       in
-       Splice_seal.seal
-         scope.program.late_splice_entries
-         rest
-         (Splice_seal.Site.create
-            ~error:(late_entry_error scope ~loc)
-            ~report:(report_late scope));
-       List.map passed ~f:(fun name -> name, Provided.of_provider Sealed)
-       @ captured)
-    |> Result.map_error ~f:(Scope.report scope)
-  in
-  tail_captures, settle
-
-(* The error of spliced code's entry [name] reaching the splice at [loc] of
-   [scope] once it is settled: [Captured_late] if [name] written there would be
-   bound, other than by a local of the quote's stage, which [capture_tail] gives
-   an entry; as written there if an include after the splice generates it. Asked
-   once every include is expanded ([Splice_seal.Late.within]), of the locals at
-   the splice now. *)
-and late_entry_error (scope : Scope.t) ~loc =
-  let scope = { scope with locals = Env.snapshot scope.locals } in
-  fun name ->
-    let captured () = Some (Typecheck_error.create ~loc (Captured_late name)) in
-    match Env.lookup scope.locals name ~level:scope.level with
-    | Bound entry ->
-      (match entry.binder with
-       | Toplevel _ -> captured ()
-       | Local _ -> if entry.level <> scope.level then captured () else None)
-    | Forgotten -> None
-    | Unbound ->
-      let path : Syntax.Decl_path.t = Path (Syntax.Path.name name) in
-      (match Module_scope.find_value scope.module_ path ~loc with
-       | Ok (Toplevel _) | Error _ -> captured ()
-       | Ok (Prim _ | Intrinsic _ | Unbound) ->
-         if Module_scope.generated_after_value scope.module_ name
-         then Some (Module_scope.unbound_value scope.module_ path ~loc)
-         else None)
-
-and report_late (scope : Scope.t) =
-  let muted = scope.program.muted in
-  fun error ->
-    Program_env.with_muted scope.program muted ~f:(fun () ->
-      ignore (Scope.report scope error : Error_sink.Reported.t))
-
-and constrain_assigned
-  t
-  (scope : Scope.t)
-  ~held
-  ~crossed
-  ~ty
-  ~name
-  ~assigned
-  ~loc
-  write_mode
-  =
-  match Type.canonical_presence assigned with
-  | Present ->
-    Mode_rules.assign_mode
-      (Scope.modes scope)
-      ~held
-      ~crossed
-      ~ty
-      ~name
-      ~loc
-      write_mode
-  | PVar _ ->
-    (match
-       Unify.constrain_if_assigned
-         t
-         ~assigned
-         { name
-         ; ty
-         ; outer = Arrow_modes.Side.Var (held :> Mode.Var.t)
-         ; inner = Arrow_modes.Side.Var write_mode
-         ; locks = Mode_rules.lock_chain crossed
-         ; loc
-         ; viewpoint =
-             Some (Type_env.viewpoint_path scope.program.type_env scope.module_)
-         }
-     with
-     | Ok () -> ()
-     | Error error ->
-       ignore
-         (Scope.report
-            scope
-            (Typecheck_error.create ~loc (Unification_error error))
-          : Error_sink.Reported.t))
-  | Absent -> ()
-
-(* Spliced code's entry [name], in code checked again, resolved as when the code
-   was first checked ([providers]), as it is when it runs: by the binder
-   recorded then, if any, else a free variable of the quote, passing as
-   recorded. *)
-and recorded_resolution
-  t
-  (scope : Scope.t)
-  (quote : Scope.quote)
-  ~providers
-  ~name
-  ~presence
-  ~loc
-  =
-  let free = Resolution.Free { quote; name; unusable = None } in
-  let passes (resolution : Resolution.t) =
-    resolution, Typed.Provider.Outside_quote
-  in
-  match (Map.find providers name : Source.Expr.Subs.Provider.t option) with
-  | Some (Local ident) ->
-    Ok
-      (passes
-         (match Env.find_binder scope.locals (Local ident) ~name with
-          | Some entry -> recorded_entry scope ~name entry
-          | None -> free))
-  | Some (Toplevel canonical) ->
-    let seals =
-      match
-        Module_scope.find_value
-          scope.module_
-          (Path (Syntax.Path.name name))
-          ~loc
-      with
-      | Ok (Toplevel { name = found; seals; views = _ })
-        when Canonical_name.equal found canonical -> seals
-      | Ok _ | Error _ -> []
-    in
-    spliced_toplevel
-      t
-      scope
-      (Program_env.toplevel scope.program canonical)
-      ~seals
-      ~name
-      ~presence
-      ~loc
-    |> Result.map ~f:passes
-  | Some Sealed ->
-    (* It reaches the splice, which kept it free as it wasn't in the code's
-       context when the splice was settled: an error if bound here, as it was
-       then. *)
-    let error = late_entry_error scope ~loc in
-    Splice_seal.Late.add
-      scope.program.late_splice_entries
-      presence
-      ~check:(fun () -> Option.iter (error name) ~f:(report_late scope));
-    Ok (free, Typed.Provider.Sealed)
-  | Some Outside_quote | None -> Ok (passes free)
-
-(* The recorded binder [entry] of spliced code's entry [name]. *)
-and recorded_entry (scope : Scope.t) ~name (entry : Env.Entry.t) =
-  if scope.check_modes
-  then Resolution.of_entry scope ~name:(Local name) (Some entry)
-  else Resolution.of_static scope Local ~name:(Local name) entry
-
-(* Spliced code's entry [name], no local's here, resolved as the name written
-   here: by the toplevel the module's scope names it by, if any. Code that may
-   not use it can't if that toplevel can't be used here, as when written (eg.
-   one being checked, from compile-time code). Code spliced outside quotes is
-   checked and runs now, so if it may use [name], it doesn't: providing it
-   anyway could add a dependency on its toplevel, and would depend on whether
-   that is checked yet. *)
-and spliced_toplevel_resolution t (scope : Scope.t) ~name ~presence ~loc =
-  let none () = Ok (Resolution.of_entry scope ~name:(Local name) None) in
-  match
-    Module_scope.find_value scope.module_ (Path (Syntax.Path.name name)) ~loc
-  with
-  | Ok (Toplevel _)
-    when Option.is_none scope.quote
-         &&
-         match Type.canonical_presence presence with
-         | Present -> false
-         | Absent | PVar _ -> true -> none ()
-  | Ok (Toplevel { name = canonical; seals; views = _ }) ->
-    spliced_toplevel
-      t
-      scope
-      (Program_env.toplevel scope.program canonical)
-      ~seals
-      ~name
-      ~presence
-      ~loc
-  | Ok Unbound when Option.is_some scope.quote ->
-    (* Passed through; but if an include after the splice generates [name], it
-       is unbound here as the name written here would be, judged once the
-       includes are expanded, whenever they are. *)
-    Splice_seal.Late.add
-      scope.program.late_splice_entries
-      presence
-      ~check:(fun () ->
-        if Module_scope.generated_after_value scope.module_ name
-        then
-          report_late
-            scope
-            (Module_scope.unbound_value
-               scope.module_
-               (Path (Syntax.Path.name name))
-               ~loc));
-    none ()
-  | Ok (Prim _ | Intrinsic _ | Unbound) -> none ()
-  | Error (error : Typecheck_error.t) ->
-    (* As for a name written here, eg. one only a splice it is in generates. *)
-    (match Type.canonical_presence presence with
-     | Present -> Error error
-     | Absent | PVar _ -> Ok (Resolution.Unusable error.kind))
-
-and spliced_toplevel t (scope : Scope.t) toplevel ~seals ~name ~presence ~loc =
-  match seen_toplevel_entry t scope toplevel ~seals ~loc with
-  | Ok entry -> Ok (Resolution.of_entry scope ~name:(Local name) (Some entry))
-  | Error (error : Typecheck_error.t) ->
-    (match Type.canonical_presence presence with
-     | Present -> Error error
-     | Absent | PVar _ -> Ok (Resolution.Unusable error.kind))
-
-(* [entry] provides spliced code's entry [name], read at [read_mode] and written
-   at [write_mode]: [embedded], as a written name would embed it. *)
-and provide_entry
-  t
-  (scope : Scope.t)
-  ~at
-  ~name
-  ~by_symbol
-  ~embedded
-  (entry : Env.Entry.t)
-  ~presence
-  ~assigned
-  ~ty
-  ~read_mode
-  ~write_mode
-  ~loc
-  =
-  let embedding = Uses.embedding ~spliced:true scope entry ~name ~loc in
-  Uses.use_entry
-    ?embedding
-    scope
-    ~by_symbol
-    ~at:(Mode_rules.Splice.entry read_mode)
-    entry
-    ~name
-    ~loc;
-  let%bind.Result () =
-    provides_assigned
-      t
-      ~name
-      ~assigned
-      ~mutable_:(binder_is_mutable ~views:[] scope entry.binder)
-      ~loc
-  in
-  let instance = Uses.instantiate_entry t scope entry ~loc in
-  let%map.Result () =
-    Unify.unify_if_present t ~presence ~ty1:ty ~ty2:instance |> lift ~loc
-  in
-  (match entry.held with
-   | Some _ -> Mode_rules.Splice.uses_mutable (Scope.modes scope) at ~name ~loc
-   | None -> ());
-  Option.iter entry.held ~f:(fun held ->
-    constrain_assigned
-      t
-      scope
-      ~held
-      ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-      ~ty
-      ~name
-      ~assigned
-      ~loc
-      write_mode);
-  match embedded, entry.binder with
-  | true, Local _ ->
-    (* Of an earlier stage: bound in the quote to the value it embeds. *)
-    let ident = Program_env.fresh_ident scope.program name in
-    Program_env.add_info scope.program ident ~ty:instance ~level:scope.level;
-    { Provided.provider = Local (Local ident)
-    ; binding =
-        Some
-          ( ident
-          , { Typed.Expr.desc = Var (Persistent entry.binder, [])
-            ; ty = instance
-            ; loc
-            ; made = Typed.Expr.Made.none
-            } )
-    }
-  | true, Toplevel _ | false, _ -> Provided.of_provider (Local entry.binder)
-
-(* Resolves spliced code's entry [name] as the name written here would be: the
-   closest local, then the module's scope; in code checked again, as recorded
-   ([providers]). *)
-and substitute_entry
-  t
-  (scope : Scope.t)
-  ~at
-  ~name
-  ~presence
-  ~assigned
-  ~mode
-  ~ty
-  ~loc
-  ~providers
-  =
-  let%bind.Result resolution, passes_as =
-    match providers, scope.quote with
-    | Some providers, Some quote ->
-      recorded_resolution t scope quote ~providers ~name ~presence ~loc
-    | (Some _ | None), _ ->
-      Result.map
-        ~f:(fun resolution -> resolution, Typed.Provider.Outside_quote)
-        (match Env.lookup scope.locals name ~level:scope.level, scope.quote with
-         | Bound entry, _ ->
-           Ok (Resolution.of_entry scope ~name:(Local name) (Some entry))
-         | Forgotten, None -> Ok (Resolution.Unusable (Forgotten name))
-         | Forgotten, Some _ ->
-           Ok (Resolution.of_entry scope ~name:(Local name) None)
-         | Unbound, _ ->
-           spliced_toplevel_resolution t scope ~name ~presence ~loc)
-  in
-  resolved_entry
-    t
-    scope
-    ~at
-    ~name
-    ~presence
-    ~assigned
-    ~mode
-    ~ty
-    ~loc
-    ~passes_as
-    resolution
-
-(* Spliced code's entry [name], resolved as [resolution]: the binder that
-   provides it, if any; [passes_as] if it stays free. *)
-and resolved_entry
-  t
-  (scope : Scope.t)
-  ~at
-  ~name
-  ~presence
-  ~assigned
-  ~mode
-  ~ty
-  ~loc
-  ~passes_as
-  (resolution : Resolution.t)
-  =
-  let provide ?(embedded = false) ~by_symbol entry =
-    (* Whether the code uses it may not be known yet: assume it does. *)
-    let read_mode, write_mode =
-      match mode with
-      | Some ({ read; write } : Entry_modes.t) ->
-        ( Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank read
-        , Arrow_modes.Side.to_var (Fresh.modes t) ~rank:scope.rank write )
-      | None ->
-        ( Mode_rules.arrow_mode (Scope.modes scope)
-        , Mode_rules.arrow_mode (Scope.modes scope) )
-    in
-    provide_entry
-      t
-      scope
-      ~at
-      ~name
-      ~by_symbol
-      ~embedded
-      entry
-      ~presence
-      ~assigned
-      ~ty
-      ~read_mode
-      ~write_mode
-      ~loc
-    |> Result.map ~f:Option.some
-  in
-  match resolution with
-  | Unusable kind ->
-    (* Code that may use [name] can't, so doesn't. *)
-    let kind : Typecheck_error.Kind.t =
-      match kind, scope.quote with
-      | Not_in_scope _, None ->
-        (match Unusable_in_quotes.find ~entry:ty ~name with
-         | Some unusable -> Free_in_spliced_code { name; unusable }
-         | None -> kind)
-      | Not_embeddable not_embeddable, _ ->
-        Not_embeddable { not_embeddable with spliced = true }
-      | _ -> kind
-    in
-    let%map.Result () =
-      Unify.make_absent t presence ~error:(Typecheck_error.create ~loc kind)
-    in
-    None
-  | Local entry -> provide ~by_symbol:false entry
-  | Embedded entry -> provide ~embedded:true ~by_symbol:false entry
-  | By_symbol entry -> provide ~by_symbol:true entry
-  | Free { quote; _ } ->
-    (match Type.canonical_presence presence with
-     | Absent -> ()
-     | Present | PVar _ ->
-       Uses.use_free
-         scope
-         ~at
-         ~why:(sprintf "%s is a free variable of the quote" name)
-         ~loc);
-    let%map.Result () =
-      Unify.constrain_row
-        ~locks:(Mode_rules.row_locks scope.locks)
-        ~loc
-        t
-        ~row:(RExtend (name, presence, assigned, mode, ty, REmpty))
-        ~bound:quote.context
-        ~shadowed:String.Set.empty
-      |> lift ~loc
-    in
-    Some (Provided.of_provider passes_as)
-
-(* The rest of the code's context, [tail], is not known at the splice: as code
-   spliced here may yet be given a context naming them, the locals of the
-   quote's stage here that may capture its entries are given explicit entries,
-   absent if they can't be used. Returns their static resolutions, the rest of
-   the context after them, and the names of [seen] and theirs. *)
-and capture_tail t (scope : Scope.t) ~at ~tail ~seen ~loc =
-  let capture ~name ~by_symbol (entry : Env.Entry.t) =
-    (* Whether the code uses it is not known: assume it does. *)
-    let read_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-    let write_mode = Mode_rules.arrow_mode (Scope.modes scope) in
-    let embedding = Uses.embedding ~spliced:true scope entry ~name ~loc in
-    Uses.use_entry
-      ?embedding
-      scope
-      ~by_symbol
-      ~at:(Mode_rules.Splice.entry read_mode)
-      entry
-      ~name
-      ~loc;
-    let ty = Uses.instantiate_entry t scope entry ~loc in
-    let assigned = may_be_assigned ~views:[] t scope entry.binder in
-    Option.iter entry.held ~f:(fun held ->
-      constrain_assigned
-        t
-        scope
-        ~held
-        ~crossed:(Env.Entry.crossed entry ~locks:scope.locks)
-        ~ty
-        ~name
-        ~assigned
-        ~loc
-        write_mode);
-    Some
-      ( name
-      , Scope.fresh_presence t scope
-      , assigned
-      , Some
-          (Entry_modes.create
-             ~read:(Arrow_modes.Side.Var read_mode)
-             ~write:(Arrow_modes.Side.Var write_mode))
-      , ty
-      , Some (Typed.Provider.Local entry.binder) )
-  in
-  let captured =
-    Env.visible scope.locals ~level:scope.level
-    |> List.filter_map ~f:(fun (name, (entry : Env.Entry.t)) ->
-      if Set.mem seen name || entry.level < scope.level
-      then None
-      else (
-        match Resolution.of_entry scope ~name:(Local name) (Some entry) with
-        | Local entry -> capture ~name ~by_symbol:false entry
-        | By_symbol entry -> capture ~name ~by_symbol:true entry
-        | Unusable _ ->
-          Some (name, Absent, Absent, None, Scope.fresh_ty t scope, None)
-        | Embedded _ | Free _ -> None))
-  in
-  Uses.use_free
-    scope
-    ~at
-    ~why:"the spliced code may use free variables of the quote"
-    ~loc;
-  let rest = Scope.fresh_row t scope in
-  let%map.Result () =
-    Unify.unify_row
-      t
-      ~row1:tail
-      ~row2:
-        (List.fold_right
-           captured
-           ~init:rest
-           ~f:(fun (name, presence, assigned, mode, ty, _) rest ->
-             Type.RExtend (name, presence, assigned, mode, ty, rest)))
-    |> lift ~loc
-  in
-  ( List.filter_map captured ~f:(fun (name, _, _, _, _, provider) ->
-      Option.map provider ~f:(fun provider ->
-        name, Provided.of_provider provider))
-  , rest
-  , List.fold captured ~init:seen ~f:(fun seen (name, _, _, _, _, _) ->
-      Set.add seen name) )
-
-(* The rest of the code's context, [tail], once the group owning it is inferred:
-   its entries must be free variables of the quote. Returns the names of the
-   locals here that don't bind them, as of earlier stages or quotes. *)
-and pass_through t (scope : Scope.t) (quote : Scope.quote) ~tail ~seen ~loc =
-  let%map.Result () =
-    Unify.constrain_row
-      ~locks:(Mode_rules.row_locks scope.locks)
-      ~loc
-      t
-      ~row:tail
-      ~bound:quote.context
-      ~shadowed:seen
-    |> lift ~loc
-  in
-  Env.visible scope.locals ~level:scope.level
-  |> List.filter_map ~f:(fun (name, (entry : Env.Entry.t)) ->
-    Option.some_if
-      ((not (Set.mem seen name))
-       && (entry.level < scope.level
-           ||
-           match Resolution.of_entry scope ~name:(Local name) (Some entry) with
-           | Embedded _ | Free _ -> true
-           | Local _ | By_symbol _ | Unusable _ -> false))
-      name)
-
 and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let%bind.Result () =
     Duplicates.check (List.map subs ~f:fst) ~error:(fun name ->
@@ -4286,9 +3580,9 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
   let assigned (expr : Typed.Expr.t) : Type.presence =
     match expr.desc with
     | Var ((Bound binder | Persistent binder), views) ->
-      may_be_assigned t scope binder ~views
+      Splice_subst.may_be_assigned t scope binder ~views
     | Var (By_symbol ident, views) ->
-      may_be_assigned t scope (Toplevel ident) ~views
+      Splice_subst.may_be_assigned t scope (Toplevel ident) ~views
     | _ -> Absent
   in
   let provided_with_assigned =
@@ -4327,7 +3621,7 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
         Typecheck_error.create ~loc (Spliced_code_assigns_immutable name)
       | error -> Typecheck_error.unification_error ~loc error)
   in
-  let constrain_assigned = constrain_assigned t scope in
+  let constrain_assigned = Splice_subst.constrain_assigned t scope in
   List.iter
     provided_with_assigned
     ~f:(fun (name, expr, _read_mode, write_mode, assigned) ->
@@ -4384,61 +3678,10 @@ and substitute_explicitly t scope ~at ~context ~subs ~loc =
             write_mode)
       | _ -> ());
   List.rev_map provided ~f:(fun (name, expr, _) -> name, expr), !bindings
+;;
 
-(* Of a variable the caller names, through [views]. *)
-and binder_is_mutable ~views (scope : Scope.t) (binder : Typed.Binder.t) =
-  Program_env.is_mutable scope.program binder
-  &&
-  match binder with
-  | Local _ -> true
-  | Toplevel ident ->
-    not
-      (sealed_immutable
-         scope
-         ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
-         ~loc:Loc.none)
-
-(* Whether a seal [scope] sees the toplevel [path] names through declares it
-   [val], not [val mut], or hides it. *)
-and sealed_immutable ~(path : Syntax.Decl_path.t) (scope : Scope.t) ~loc =
-  let seals =
-    match path with
-    | (Path _ | Root _ | Resolved_module _) as path ->
-      (match Module_scope.find_value scope.module_ path ~loc with
-       | Ok (Toplevel { seals; _ }) -> Some seals
-       | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
-    | Resolved decl ->
-      Module_scope.resolved_seen
-        scope.module_
-        decl
-        Value
-        ~loc
-        ~unbound:(fun path -> Not_in_scope path)
-      |> Result.ok
-      |> Option.map ~f:snd
-  in
-  match seals with
-  | None -> true
-  | Some seals ->
-    List.exists
-      (List.filter_map seals ~f:Module_scope.sig_val)
-      ~f:(fun sig_val -> not sig_val.mut_)
-
-(* The assignedness of an entry provided by [binder]: code may assign it only if
-   it is mutable. *)
-and may_be_assigned ~views t scope binder : Type.presence =
-  if binder_is_mutable ~views scope binder
-  then Scope.fresh_presence t scope
-  else Absent
-
-and provides_assigned t ~name ~assigned ~mutable_ ~loc =
-  if mutable_
-  then Ok ()
-  else
-    Unify.make_absent
-      t
-      assigned
-      ~error:(Typecheck_error.create ~loc (Spliced_code_assigns_immutable name))
+let compile_time_check_expr t scope ~at ~expr ~ty =
+  check_expr t scope ~at ~expr ~ty
 ;;
 
 module Path_key = struct
@@ -4497,64 +3740,19 @@ module Failed = struct
     }
 end
 
-(* Checks the code of [scope] (see [Uses.code_checked]), settling its splices
-   once it is inferred. *)
-let checking_code t (scope : Scope.t) f =
-  (* Even if [f] raises: the uses it handed on are not left generalized. *)
-  Type_env.with_viewpoint scope.program.type_env scope.module_ (fun () ->
-    Exn.protect
-      ~f:(fun () ->
-        let result = f () in
-        Pending_splices.settle scope.pending_splices;
-        result)
-      ~finally:(fun () -> Uses.code_checked t scope))
-;;
-
-let toplevel_scope
-  ?generated
-  ?(check_modes = true)
-  t
-  program
-  module_
-  ~level
-  ~in_expect_test
-  =
-  let rank = 1 in
-  let scc =
-    Scc_frame.create
-      (Fresh.id t)
-      (Code { within = Stack.top program.Program_env.checking })
-  in
-  { Scope.program
-  ; level
-  ; rank
-  ; locals = Env.create ()
-  ; quote = None
-  ; module_
-  ; scc
-  ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
-  ; in_expect_test
-  ; generated
-  ; syntax_splice = None
-  ; locks = []
-  ; params = []
-  ; allocations = None
-  ; owner = None
-  ; uses = Uses.of_code program scc
-  ; pending_splices = Pending_splices.create ()
-  ; expansion = false
-  ; warnings = Module_scope.warnings module_
-  ; check_modes
-  }
-;;
-
 let check_expect_test t program module_ ~name ~body ~loc ~generated =
   let scope =
-    toplevel_scope ?generated t program module_ ~level:0 ~in_expect_test:true
+    Code_scope.toplevel_scope
+      ?generated
+      t
+      program
+      module_
+      ~level:0
+      ~in_expect_test:true
   in
   let at = Mode_rules.Expected.fresh (Scope.modes scope) in
   let body =
-    checking_code t scope (fun () ->
+    Code_scope.checking_code t scope (fun () ->
       check_expr t scope ~at ~expr:(Source.Expr.Syntax body) ~ty:Type.unit)
   in
   { Typed.Expect_test.name; body; loc; generated = Option.is_some generated }
@@ -4562,10 +3760,16 @@ let check_expect_test t program module_ ~name ~body ~loc ~generated =
 
 let check_bench t program module_ ~name ~param ~body ~loc ~generated =
   let scope =
-    toplevel_scope ?generated t program module_ ~level:0 ~in_expect_test:false
+    Code_scope.toplevel_scope
+      ?generated
+      t
+      program
+      module_
+      ~level:0
+      ~in_expect_test:false
   in
   let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-  checking_code t scope
+  Code_scope.checking_code t scope
   @@ fun () ->
   match (param : Syntax.Bench_param.t option) with
   | None ->
@@ -4641,11 +3845,16 @@ let check_run_code
         Program_env.isolated program ~f:(fun () ->
           Splice_seal.Late.within program.late_splice_entries ~f:(fun () ->
             let scope =
-              toplevel_scope t program module_ ~level ~in_expect_test:false
+              Code_scope.toplevel_scope
+                t
+                program
+                module_
+                ~level
+                ~in_expect_test:false
             in
             let at = Mode_rules.Expected.fresh (Scope.modes scope) in
             let loc = Run_code.Expr.loc expr in
-            checking_code t scope (fun () ->
+            Code_scope.checking_code t scope (fun () ->
               let bind
                 (bindings : (Typed.Ident.t * Type.ty * Mode.Const.t) list)
                 ~f
@@ -4786,588 +3995,16 @@ let check_run_code
                      (Typecheck_error.message error))))))
 ;;
 
-let declarations_type =
-  Type.TCon
-    (Prelude_name.list, [ ATy (TCon (Prelude_name.Stag.Toplevel.t, [])) ])
-;;
-
-(* The expansion of [splice], if it has one, and whether it is [generated]. *)
-let expansion_status splice generated =
-  let toplevel = Module_scope.Splice.toplevel splice in
-  match toplevel.txt with
-  | Include (_, Some written) | Module_splice (_, _, Some written) ->
-    Some
-      ( written
-      , Expansion.status
-          ~written:written.txt
-          generated
-          ~column:toplevel.loc.start.#col
-          ~path:(fun namespace ~modules ~locals path ->
-            Module_scope.path_from_splice
-              splice
-              generated
-              (match namespace with
-               | Type -> Type
-               | Constructor -> Constructor
-               | Field -> Field
-               | Value -> Value)
-              ~modules
-              ~locals
-              path) )
-  | _ -> None
-;;
-
-let expansions root =
-  Module_scope.splices root
-  |> List.filter_map ~f:(fun splice ->
-    let%bind.Option generated = Module_scope.Splice.generated splice in
-    let%map.Option expansion, status = expansion_status splice generated in
-    { Expansion.loc = Module_scope.Splice.loc splice; expansion; status })
-  |> List.sort ~compare:(fun (a : Expansion.t) b -> Loc.compare a.loc b.loc)
-;;
-
-let stag_type modules =
-  Type.TCon (Canonical_name.prelude ("Stag" :: modules) "t", [])
-;;
-
-(* Checks [expr], written in [scope], and runs it at compile time, unless it did
-   not check. *)
-let run_at_compile_time
-  t
-  (program : Program_env.t)
-  scope
-  ~expr
-  ~ty
-  ~loc
-  ~ensure_body
-  ~error
-  =
-  let code_syntax = Some expr in
-  let mark = Program_env.mark program in
-  let expr =
-    checking_code t scope (fun () ->
-      check_expr
-        t
-        scope
-        ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
-        ~expr:(Source.Expr.Syntax expr)
-        ~ty)
-  in
-  Scc_frame.hand_over scope.Scope.scc;
-  Var_layout.check_waiting (Type_env.layouts program.type_env);
-  match Program_env.reported_since program ~since:mark with
-  | Some reported ->
-    Program_env.record_splice_failure
-      program
-      ~viewpoint:scope.module_
-      ~loc
-      ~code:code_syntax
-      reported;
-    Error (Typecheck_error.already_reported reported)
-  | None ->
-    let%bind.Result () =
-      ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body
-    in
-    Type_env.ensure_expr_types program.type_env expr;
-    let res =
-      Program_env.at_compile_time
-        ~viewpoint:scope.module_
-        ~loc
-        program
-        (fun ~reflect ->
-          Interpreter.run
-            program.interpreter
-            ~viewpoint:(Module_scope.path scope.module_)
-            expr
-            ~level:(-1)
-            ~reflect)
-        ~error
-    in
-    if Result.is_error res
-    then
-      Program_env.record_splice_failure
-        program
-        ~viewpoint:scope.module_
-        ~loc
-        ~code:code_syntax
-        (Error_sink.Reported.assume Splice_error);
-    let%map.Result value = res in
-    Queue.enqueue program.declaration_splices expr;
-    value
-;;
-
-let compile_time_scope t program module_ =
-  toplevel_scope t program module_ ~level:(-1) ~in_expect_test:false
-;;
-
-(* The type a type splice [.~expr] at [loc] gives. Not abandoned like a splice
-   of declarations: a toplevel it uses that is being checked is a cycle, unless
-   an enclosing splice of declarations is abandoned. *)
-let evaluate_type_splice t program module_ expr ~loc =
-  Result.map_error ~f:(Module_scope.within module_)
-  @@
-  let scope = compile_time_scope t program module_ in
-  let%bind.Result value =
-    run_at_compile_time
-      t
-      program
-      scope
-      ~expr
-      ~ty:(stag_type [ "Type_expr" ])
-      ~loc
-      ~ensure_body:(fun () ->
-        Option.iter (Module_scope.body_scope module_) ~f:(fun body_module ->
-          ignore
-            (Type_env.evaluate_splice program.type_env body_module expr ~loc
-             : (Syntax.Type_expr.t, Typecheck_error.t) Result.t)))
-      ~error:(fun error ->
-        Typecheck_error.create ~loc (Type_splice_failed error))
-  in
-  match Interpreter.Value.to_syntax value Generated_syntax.Type_expr ~loc with
-  | Error error ->
-    Program_env.record_splice_failure
-      program
-      ~viewpoint:module_
-      ~loc
-      ~code:(Some expr)
-      (Error_sink.Reported.assume Splice_error);
-    Error (Typecheck_error.create ~loc (Malformed_type_splice error))
-  | Ok ty ->
-    Program_env.record_splice
-      program
-      ~viewpoint:module_
-      ~loc
-      ~code:(Some expr)
-      (Type_expr ty);
-    Ok ty
-;;
-
-(* Runs [f] in [scope], for [splice]: if its code uses a toplevel being checked
-   when it began, it is abandoned, to be forced again once that is finished. *)
-let forcing (program : Program_env.t) (scope : Scope.t) splice f
-  : (_, Module_scope.Force_error.t) Result.t
-  =
-  let module_ = Module_scope.Splice.module_ splice in
-  let unfinished = Stack.length program.unfinished in
-  Stack.push program.splice_starts scope.scc.lowlink;
-  Program_env.with_muted
-    program
-    (Module_scope.in_instance module_)
-    ~f:(fun () ->
-      match f () with
-      | exception Program_env.Uses_unfinished ->
-        ignore (Stack.pop_exn program.splice_starts : int);
-        abandon program scope.scc ~unfinished;
-        Error Module_scope.Force_error.Uses_unfinished
-      | result ->
-        ignore (Stack.pop_exn program.splice_starts : int);
-        Result.map_error result ~f:(fun error : Module_scope.Force_error.t ->
-          Failed
-            (Typecheck_error.already_reported
-               (Program_env.report program (Module_scope.within module_ error)))))
-;;
-
-(* The type declaration [type t = .~e] defined by what [e] evaluates to. *)
-let define_type t (program : Program_env.t) splice =
-  let loc = Module_scope.Splice.loc splice in
-  let scope =
-    compile_time_scope t program (Module_scope.Splice.module_ splice)
-  in
-  forcing program scope splice (fun () ->
-    let%bind.Result value =
-      run_at_compile_time
-        t
-        program
-        scope
-        ~expr:(Module_scope.Splice.expr splice)
-        ~ty:(stag_type [ "Type_decl"; "Kind" ])
-        ~loc
-        ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
-        ~error:(fun error ->
-          Typecheck_error.create ~loc (Type_splice_failed error))
-    in
-    let%map.Result kind =
-      Interpreter.Value.to_syntax value Generated_syntax.Type_decl_kind ~loc
-      |> Result.map_error ~f:(fun error ->
-        Typecheck_error.create ~loc (Malformed_type_splice error))
-    in
-    let toplevel = Module_scope.Splice.toplevel splice in
-    match toplevel.txt with
-    | Type decl ->
-      [ { toplevel with txt = Syntax.Toplevel.Type { decl with kind } } ]
-    | _ -> raise_s [%message "Typecheck.define_type: not a type declaration"])
-;;
-
-(* Checks a declaration splice's expression in the module it is written in, and
-   runs it at compile time, to the declarations it generates. *)
-let generate_unrecorded t (program : Program_env.t) splice
-  : (Syntax.Toplevel.t list, Module_scope.Force_error.t) Result.t
-  =
-  if Module_scope.Splice.defines_type splice
-  then define_type t program splice
-  else (
-    let loc = Module_scope.Splice.loc splice in
-    let scope =
-      compile_time_scope t program (Module_scope.Splice.module_ splice)
-    in
-    forcing program scope splice (fun () ->
-      let%bind.Result value =
-        run_at_compile_time
-          t
-          program
-          scope
-          ~expr:(Module_scope.Splice.expr splice)
-          ~ty:declarations_type
-          ~loc
-          ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
-          ~error:(fun error ->
-            Typecheck_error.create ~loc (Declaration_splice_failed error))
-      in
-      let%map.Result generated =
-        Interpreter.Value.to_syntax value Generated_syntax.Program ~loc
-        |> Result.map_error ~f:(fun error ->
-          Typecheck_error.create ~loc (Malformed_declarations error))
-      in
-      match expansion_status splice generated with
-      | Some (written, Up_to_date) ->
-        Option.value
-          (Relocate.toplevels ~written:written.txt generated)
-          ~default:generated
-      | Some (_, Stale _) | None -> generated))
-;;
-
-let generate t (program : Program_env.t) splice
-  : (Syntax.Toplevel.t list, Module_scope.Force_error.t) Result.t
-  =
-  let%map.Result generated = generate_unrecorded t program splice in
-  Program_env.record_splice
-    program
-    ~viewpoint:(Module_scope.Splice.module_ splice)
-    ~loc:(Module_scope.Splice.loc splice)
-    ~code:(Some (Module_scope.Splice.expr splice))
-    (Toplevels generated);
-  generated
-;;
-
-(* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
-let check_signature
-  ?(is_module = false)
-  fresh
-  (program : Program_env.t)
-  module_
-  ~(name : Syntax.Name.t)
-  (mty : Syntax.Module_type.t)
-  =
-  let self_path =
-    Module_path.child (Module_scope.path module_) (Name name.txt)
-  in
-  let (_ : Program_env.Compiled_seal.t), module_types =
-    Program_env.collecting_module_types program ~f:(fun () ->
-      Compiled_sig_elab.compile_seal_mty
-        ~is_module
-        ~report:(fun error ->
-          Program_env.report program (Module_scope.within module_ error))
-        fresh
-        program
-        ~scope:module_
-        ~path:self_path
-        mty)
-  in
-  Program_env.record_seal_module_types program self_path module_types
-;;
-
-(* Declares the types and toplevels of declarations as they are added. *)
-let declare
-  ?(seal = fun _ ~match_:_ ~check -> check ())
-  ?(alias = fun _ ~check:_ -> ())
-  ?(defer_module_types = false)
-  fresh
-  (program : Program_env.t)
-  ~in_prelude
-  module_
-  (toplevel : Syntax.Toplevel.t)
-  ~generated_by
-  =
-  let toplevel, attrs = Syntax.Toplevel.unattributed toplevel in
-  (* An instance the program made of a prelude functor is of the prelude too. *)
-  let in_prelude =
-    in_prelude
-    || Module_path.Root.equal (Module_scope.path module_).root Prelude
-  in
-  let generated =
-    Option.map generated_by ~f:(fun splice -> Generated.create splice toplevel)
-  in
-  let wrap_error error =
-    Module_scope.within
-      module_
-      (match generated with
-       | None -> error
-       | Some generated -> Generated.wrap_error generated error)
-  in
-  let sealed (name : Syntax.Name.t) mty =
-    seal
-      (Seal_check.submodule (Module_scope.path module_) name.txt)
-      ~match_:(Some (module_, name.txt))
-      ~check:(fun () ->
-        check_signature ~is_module:true fresh program module_ ~name mty)
-  in
-  let export_attrs =
-    List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
-      if String.equal attr.name.txt "export"
-      then Option.map attr.payload ~f:(fun payload -> attr.name.loc, payload)
-      else None)
-  in
-  let export =
-    match export_attrs, toplevel.txt with
-    | [], _ -> None
-    | (attr_loc, sym) :: _, _
-      when Module_scope.in_functor_body module_
-           || Module_scope.in_instance module_ ->
-      if not (Module_scope.in_instance module_)
-      then
-        ignore
-          (Program_env.report
-             program
-             (wrap_error
-                (Typecheck_error.create
-                   ~loc:attr_loc
-                   (Invalid_export
-                      { symbol = sym.txt
-                      ; reason = "cannot export a binding from inside a functor"
-                      })))
-           : Error_sink.Reported.t);
-      None
-    | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
-      ->
-      List.iter rest ~f:(fun (attr_loc, extra) ->
-        ignore
-          (Program_env.report
-             program
-             (wrap_error
-                (Typecheck_error.create
-                   ~loc:attr_loc
-                   (Invalid_export
-                      { symbol = extra.txt
-                      ; reason =
-                          "a binding can have at most one [@@export] attribute"
-                      })))
-           : Error_sink.Reported.t));
-      (match Hashtbl.find program.exports sym.txt with
-       | Some first_loc ->
-         ignore
-           (Program_env.report
-              program
-              (wrap_error
-                 (Typecheck_error.create
-                    ~loc:sym.loc
-                    (Duplicate_export { symbol = sym.txt; first_loc })))
-            : Error_sink.Reported.t);
-         None
-       | None ->
-         (match Hashtbl.find program.externals sym.txt with
-          | Some other_loc ->
-            ignore
-              (Program_env.report
-                 program
-                 (wrap_error
-                    (Typecheck_error.create
-                       ~loc:sym.loc
-                       (Export_external_collision
-                          { symbol = sym.txt; other_loc })))
-               : Error_sink.Reported.t);
-            None
-          | None ->
-            Hashtbl.set program.exports ~key:sym.txt ~data:sym.loc;
-            Some sym))
-    | (attr_loc, sym) :: _, _ ->
-      ignore
-        (Program_env.report
-           program
-           (wrap_error
-              (Typecheck_error.create
-                 ~loc:attr_loc
-                 (Invalid_export
-                    { symbol = sym.txt
-                    ; reason =
-                        "only toplevel function bindings (`let f x = ...`) can \
-                         be exported"
-                    })))
-         : Error_sink.Reported.t);
-      None
-  in
-  let add_toplevel
-    ?(nonrec_ = false)
-    ?(export = None)
-    (kind : Toplevel_binding.Kind.t)
-    (name : Syntax.Name.t)
-    annot
-    expr
-    =
-    let scope =
-      if nonrec_ then Module_scope.without module_ Value name.txt else module_
-    in
-    let name = Module_scope.canonical_name module_ name.txt in
-    let decl_loc = toplevel.loc in
-    let toplevel =
-      lazy
-        (let ident = Program_env.fresh_toplevel_ident program name in
-         if in_prelude then Typed.Toplevel_ident.mark_prelude_toplevel ident;
-         (match kind with
-          | Mut ->
-            Hash_set.add
-              program.mutable_idents
-              (Typed.Toplevel_ident.to_ident ident)
-          | Value | Function _ | External _ -> ());
-         Toplevel_binding.create
-           ~ident
-           ~module_:scope
-           ~kind
-           ~annot:annot.Syntax.Annot.ty
-           ~mode:annot.mode
-           ~declared:false
-           ~loc:decl_loc
-           ~expr
-           ~export
-           ~generated)
-    in
-    if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
-    Hashtbl.add_exn program.toplevels ~key:name ~data:toplevel
-  in
-  match toplevel.txt, generated_by with
-  | Type decl, Some splice when Module_scope.Splice.defines_type splice ->
-    Type_env.set_definition
-      program.type_env
-      (Module_scope.canonical_name module_ decl.name.txt)
-      decl.kind
-      ~loc:(Module_scope.Splice.loc splice)
-      ~wrap_error:(fun error ->
-        match generated with
-        | None -> error
-        | Some generated -> Generated.wrap_error generated error)
-  | Type decl, _ ->
-    Type_env.declare
-      program.type_env
-      module_
-      decl
-      ~lazily:in_prelude
-      ~wrap_error
-  | Exception (name, args), _ ->
-    Type_env.declare_exception
-      program.type_env
-      module_
-      name
-      args
-      ~malformed:false
-      ~wrap_error
-  | Malformed_exception (name, args), _ ->
-    Type_env.declare_exception
-      program.type_env
-      module_
-      name
-      args
-      ~malformed:true
-      ~wrap_error
-  | Let (name, args, annot, expr), _ | Let_nonrec (name, args, annot, expr), _
-    ->
-    let kind : Toplevel_binding.Kind.t =
-      match Nonempty_list.of_list args with
-      | None -> Value
-      | Some args -> Function args
-    in
-    let nonrec_ =
-      match toplevel.txt with
-      | Let_nonrec _ -> true
-      | _ -> false
-    in
-    add_toplevel ~nonrec_ ~export kind name annot expr
-  | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | Module_alias (name, mty, _), _ ->
-    let check = Seal_check.submodule (Module_scope.path module_) name.txt in
-    alias check ~check:(fun () ->
-      match Module_scope.resolve_alias module_ name.txt with
-      | Error error ->
-        ignore (Program_env.report program error : Error_sink.Reported.t)
-      | Ok _ -> ());
-    Option.iter mty ~f:(fun mty -> sealed name mty)
-  | Sealed_module (name, mty, _), _ ->
-    if not (Module_scope.is_param module_ name.txt) then sealed name mty
-  | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
-  | Functor { name; params; result; body = _ }, _ ->
-    let functor_path =
-      Module_path.child (Module_scope.path module_) (Name name.txt)
-    in
-    seal
-      (Seal_check.submodule (Module_scope.path module_) name.txt)
-      ~match_:(Option.some_if (Option.is_some result) (module_, name.txt))
-      ~check:(fun () ->
-        let (), used =
-          Program_env.collecting_module_types program ~f:(fun () ->
-            Compiled_sig_elab.compile_functor_seals
-              ~report:(fun error ->
-                Program_env.report program (Module_scope.within module_ error))
-              fresh
-              program
-              ~scope:module_
-              ~functor_path
-              ~params
-              ~result)
-        in
-        Program_env.record_seal_module_types program functor_path used;
-        List.iter params ~f:(fun (param, _) ->
-          Program_env.record_seal_module_types
-            program
-            (Module_path.child functor_path (Name param.txt))
-            used))
-  | Module_type (name, mty), _ ->
-    if defer_module_types
-    then (
-      let canon_name =
-        Canonical_name.create (Module_scope.path module_) name.txt
-      in
-      seal (Seal_check.Module_type canon_name) ~match_:None ~check:(fun () ->
-        ignore
-          (Compiled_sig_elab.compile_named
-             fresh
-             program
-             ~name:canon_name
-             ~scope:(Module_scope.module_type_scope module_ name.txt)
-             mty
-           : Compiled_sig.t)))
-  | External { name; ty; symbol }, _ ->
-    (match Hashtbl.find program.exports symbol.txt with
-     | Some other_loc ->
-       ignore
-         (Program_env.report
-            program
-            (wrap_error
-               (Typecheck_error.create
-                  ~loc:symbol.loc
-                  (Export_external_collision { symbol = symbol.txt; other_loc })))
-          : Error_sink.Reported.t)
-     | None -> ());
-    if not (Hashtbl.mem program.externals symbol.txt)
-    then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
-    let at_compile_time =
-      Compile_time_c_calls.policy
-        program.compile_time_c_calls
-        ~external_:(Module_scope.canonical_name module_ name.txt)
-    in
-    add_toplevel
-      (External { ty; symbol; at_compile_time })
-      name
-      Syntax.Annot.none
-      (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
-  | ( ( Module _ | Module_splice _
-      | Module_apply { mty = None; _ }
-      | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
-    , _ ) -> ()
-;;
-
 let sig_match_callbacks : Sig_match.Callbacks.t =
   { toplevel_scope =
       (fun t program viewpoint ->
-        toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false)
-  ; checking_code
+        Code_scope.toplevel_scope
+          t
+          program
+          viewpoint
+          ~level:0
+          ~in_expect_test:false)
+  ; checking_code = Code_scope.checking_code
   ; seen_toplevel_entry
   }
 ;;
@@ -5774,7 +4411,7 @@ let add_prelude ?seal ?alias fresh (program : Program_env.t) toplevels ~warnings
       ~warnings
       ~types:[]
       ~declare:
-        (declare
+        (Toplevel_declare.declare
            ?seal
            ?alias
            ~defer_module_types:(Option.is_some seal)
@@ -5827,7 +4464,13 @@ let program_env
           ~report:(fun error ->
             Program_env.report_declaration (force program_env) error)
           ~evaluate_splice:(fun module_ expr ~loc ->
-            evaluate_type_splice t (force program_env) module_ expr ~loc)
+            Compile_time.evaluate_type_splice
+              ~check_expr:compile_time_check_expr
+              t
+              (force program_env)
+              module_
+              expr
+              ~loc)
           ~on_type_decl:(fun ~name ~decl ->
             Interpreter.add_type_decl interpreter ~name ~decl))
       ~stamps
@@ -5865,7 +4508,13 @@ let rec check_unit
           ~report:(fun error ->
             Program_env.report_declaration (force program_env) error)
           ~evaluate_splice:(fun module_ expr ~loc ->
-            evaluate_type_splice fresh (force program_env) module_ expr ~loc)
+            Compile_time.evaluate_type_splice
+              ~check_expr:compile_time_check_expr
+              fresh
+              (force program_env)
+              module_
+              expr
+              ~loc)
           ~on_type_decl:(fun ~name ~decl ->
             on_type_decl ~name ~decl;
             Interpreter.add_type_decl interpreter ~name ~decl))
@@ -5879,7 +4528,7 @@ let rec check_unit
     Compiled_sig_elab.seal_compiled ~viewpoint fresh program_env seal);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
-    declare
+    Toplevel_declare.declare
       fresh
       program_env
       ~in_prelude:true
@@ -5963,8 +4612,9 @@ let root ?made t program_env ~enclosing ~warnings =
     ~enclosing
     ~warnings
     ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
-    ~declare:(declare t program_env ~in_prelude:false)
-    ~force:(generate t program_env)
+    ~declare:(Toplevel_declare.declare t program_env ~in_prelude:false)
+    ~force:
+      (Compile_time.generate ~check_expr:compile_time_check_expr t program_env)
     ~report:(Program_env.report program_env)
     ~report_always:(Program_env.report_unmuted program_env)
     ~import:(fun path ->
@@ -6176,7 +4826,7 @@ let check_module t (program_env : Program_env.t) module_
           (collect_sealed_implementations module_ ~prefix:[])
           ~f:(fun first _ -> first)
     ; program
-    ; expansions = expansions module_
+    ; expansions = Compile_time.expansions module_
     ; references = Type_env.references program_env.type_env
     ; crosses_access =
         Type_env.crosses_access ~viewpoint:module_ program_env.type_env

@@ -4004,7 +4004,7 @@ let rename_reflected
     Decl_name.of_canonical (rename namespace name.Decl_name.name)
   in
   let ty =
-    Module_scope.map_type_paths ~f:(fun path ->
+    Type_expr_paths.map_type_paths ~f:(fun path ->
       match path.txt with
       | Resolved decl -> { path with txt = Resolved (renamed Type decl) }
       | Path _ | Root _ | Resolved_module _ -> path)

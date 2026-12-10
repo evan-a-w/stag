@@ -675,11 +675,6 @@ val instance_of_param : t -> Module_path.t -> Module_path.t option
     if any and still pending. *)
 val force_body_splice : Splice.t -> unit
 
-val map_type_paths
-  :  Syntax.Type_expr.t
-  -> f:(Syntax.Decl_path.t Located.t -> Syntax.Decl_path.t Located.t)
-  -> Syntax.Type_expr.t
-
 (** As [find] for a type, with the name reflection sees it by: through the
     parameter of a functor's instance (its alias of the argument), the
     parameter's ([F(A).O.t]), which [through_param] resolves; else the canonical
