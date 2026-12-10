@@ -583,8 +583,7 @@ let value_modality_atoms
   =
   let stage_atom =
     match stage with
-    | Const -> [ "const" ]
-    | Portable -> [ "portable" ]
+    | Const | Portable -> [ Stag_mode.Stage.to_string stage ]
     | Nonportable -> []
   in
   let default_provenance : Stag_mode.Provenance.t =
@@ -595,16 +594,12 @@ let value_modality_atoms
   let provenance_atom =
     if Stag_mode.Provenance.equal provenance default_provenance
     then []
-    else (
-      match provenance with
-      | Static -> [ "static" ]
-      | Gc -> [ "gc" ]
-      | External -> [ "external" ])
+    else [ Stag_mode.Provenance.to_string provenance ]
   in
   let access_atom =
     match access with
     | Writable -> []
-    | Read_only -> [ "read_only" ]
+    | Read_only -> [ Stag_mode.Access.to_string access ]
   in
   stage_atom @ provenance_atom @ access_atom
 ;;

@@ -15,6 +15,7 @@ module Axis : sig
     | Access : Access.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
+  val point_to_string : 'a t -> 'a -> string
 
   module Any : sig
     type 'a axis := 'a t

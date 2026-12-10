@@ -93,7 +93,7 @@ module type S = sig val mut x : int end|}
              ((Con (list @ t.stag:1:31-35) ((Ty ((Var a) @ t.stag:1:36-38)))) @
               t.stag:1:31-39))))))
         @ t.stag:1:11-39)
-       ())
+       (Struct ()))
       @ t.stag:1:0-52)
      ((Module_type (S @ t.stag:2:12-13)
        ((Sig

@@ -388,11 +388,15 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
       Module
         (n, members v ctx ts { Child.same with members = Some (Module n.txt) })
     | Module_alias _ as alias -> alias
-    | Sealed_module (n, s, ts) ->
+    | Sealed_module (n, s, Interface_stub) ->
+      Sealed_module (n, s, Interface_stub)
+    | Sealed_module (n, s, Struct ts) ->
       Sealed_module
         ( n
         , s
-        , members v ctx ts { Child.same with members = Some (Module n.txt) } )
+        , Struct
+            (members v ctx ts { Child.same with members = Some (Module n.txt) })
+        )
     | Module_type _ as t -> t
     | Functor { name; params; result; body } ->
       Functor

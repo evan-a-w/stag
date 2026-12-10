@@ -14,6 +14,9 @@ module type Chain = sig
   val index : t -> int
 
   val of_index_exn : int -> t
+
+  (** As written in a mode: [nonportable], [read_only]. *)
+  val to_string : t -> string
 end
 
 module type Axis = sig
@@ -62,6 +65,9 @@ module type Axis = sig
     | Access : Access.t t
 
   val chain : 'a t -> (module Chain with type t = 'a)
+
+  (** The chain's [to_string]. *)
+  val point_to_string : 'a t -> 'a -> string
 
   module Any : sig
     type 'a axis := 'a t

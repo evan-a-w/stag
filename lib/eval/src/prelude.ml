@@ -180,7 +180,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
              Set.add shadowed name.txt
            | Sealed_module (name, mty, body) ->
              module_type ~shadowed mty;
-             walk_toplevels ~shadowed body;
+             walk_toplevels ~shadowed (Syntax.Sealed_body.toplevels body);
              Set.add shadowed name.txt
            | Module_alias (name, mty, target) ->
              Option.iter mty ~f:(module_type ~shadowed);
@@ -225,7 +225,9 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
   (match toplevel.txt with
    | Sealed_module (_, mty, body) ->
      module_type ~shadowed:String.Set.empty mty;
-     walk_toplevels ~shadowed:String.Set.empty body
+     walk_toplevels
+       ~shadowed:String.Set.empty
+       (Syntax.Sealed_body.toplevels body)
    | Module (_, body) -> walk_toplevels ~shadowed:String.Set.empty body
    | _ -> walk_toplevels ~shadowed:String.Set.empty [ toplevel ]);
   Hash_set.to_list deps

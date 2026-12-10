@@ -130,7 +130,7 @@ module Module_group = struct
         ~loc:name.loc
         (match interface with
          | None -> Syntax.Toplevel.Module (name, members)
-         | Some mty -> Syntax.Toplevel.Sealed_module (name, mty, members))
+         | Some mty -> Syntax.Toplevel.Sealed_module (name, mty, Struct members))
   ;;
 
   let interface_paths groups =

@@ -748,11 +748,9 @@ What uses it:
   (`Toplevel_binding.Runtime_only.Interface_stub`): a compile-time use of one,
   or of a toplevel that may use one, is
   `Compile_time_use_of_interface_stub`, on which `stag-build` falls back to
-  checking the whole program (`Interface_stub.is_error`).
-  Gap: the stub toplevel is still a syntax `Sealed_module` marked by an
-  attribute recognised by its name (`Interface_stub.is_stub`); a dedicated
-  toplevel or `Module_group` constructor for interface stubs would make the
-  marker structural.
+  checking the whole program (`Interface_stub.is_error`). The stub is a
+  `Sealed_module` whose body is `Interface_stub` (not `Struct`), which no
+  source can write.
 - Printing a module type prints the compiled signature.
 
 The syntax a functor and a seal are written with (`Written_seal`, the

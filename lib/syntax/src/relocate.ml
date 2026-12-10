@@ -648,11 +648,15 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
     let* n = name n n' in
     let+ ts = toplevels ts ts' in
     Toplevel.Module (n, ts)
-  | Sealed_module (n, s, ts), Sealed_module (n', s', ts')
+  | Sealed_module (n, s, Struct ts), Sealed_module (n', s', Struct ts')
     when Module_type.equal s s' ->
     let* n = name n n' in
     let+ ts = toplevels ts ts' in
-    Toplevel.Sealed_module (n, s, ts)
+    Toplevel.Sealed_module (n, s, Struct ts)
+  | Sealed_module (n, s, Interface_stub), Sealed_module (n', s', Interface_stub)
+    when Module_type.equal s s' ->
+    let+ n = name n n' in
+    Toplevel.Sealed_module (n, s, Interface_stub)
   | Module_alias (n, s, p), Module_alias (n', s', p')
     when Option.equal Module_type.equal s s' && Decl_path.equal p.txt p'.txt ->
     let+ n = name n n' in

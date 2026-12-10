@@ -214,9 +214,9 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 7) (expected 6))))
+      (Error ("Code_wire.Reader: unsupported version" (version 8) (expected 7))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 7 (flags 0), expected 6"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 8 (flags 0), expected 7"))
     truncated
     ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
      (c

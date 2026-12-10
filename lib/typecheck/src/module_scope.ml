@@ -723,17 +723,19 @@ let rec unique_among ~path taken toplevels ~report =
                        toplevels
                        ~report )
              }
-           | Sealed_module (name, mty, toplevels) ->
+           | Sealed_module (_, _, Interface_stub) -> toplevel
+           | Sealed_module (name, mty, Struct toplevels) ->
              { toplevel with
                txt =
                  Toplevel.Sealed_module
                    ( name
                    , mty
-                   , unique_among
-                       ~path:(Module_path.child path (Name name.txt))
-                       (Member.Hash_set.create ())
-                       toplevels
-                       ~report )
+                   , Struct
+                       (unique_among
+                          ~path:(Module_path.child path (Name name.txt))
+                          (Member.Hash_set.create ())
+                          toplevels
+                          ~report) )
              }
            | Functor { name; params; result; body } ->
              let params =
@@ -852,7 +854,7 @@ let submodule
 (* The declaration of a functor's parameter: a module of its signature's items,
    declared when first opened. *)
 let param_toplevel ((name : Name.t), mty) =
-  Located.create ~loc:name.loc (Toplevel.Sealed_module (name, mty, []))
+  Located.create ~loc:name.loc (Toplevel.Sealed_module (name, mty, Struct []))
 ;;
 
 (* The written path [path] of a functor applied to the modules [args] name. *)
@@ -944,13 +946,14 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Module (name, toplevels) ->
             let module_ = submodule scope name ~splice:None in
             register module_ toplevels ~parent:None ~generated_by
-          | Sealed_module (name, mty, toplevels) ->
+          | Sealed_module (name, mty, body) ->
             let module_ = submodule scope name ~splice:None in
             module_.seal <- Some (Written_seal (mty, scope));
-            if Interface_stub.is_stub attributes
-            then
-              module_.declared <- Some { kind = Interface; populated = false };
-            register module_ toplevels ~parent:None ~generated_by
+            (match body with
+             | Struct toplevels ->
+               register module_ toplevels ~parent:None ~generated_by
+             | Interface_stub ->
+               module_.declared <- Some { kind = Interface; populated = false })
           | Module_alias (name, mty, target) ->
             let module_ =
               submodule
@@ -4790,7 +4793,8 @@ let resolve_in_expansion
       List.fold modules ~init:toplevels ~f:(fun toplevels name ->
         List.find_map_exn toplevels ~f:(fun (toplevel : Toplevel.t) ->
           match toplevel.txt with
-          | (Module (name', toplevels) | Sealed_module (name', _, toplevels))
+          | Module (name', toplevels)
+          | Sealed_module (name', _, Struct toplevels)
             when String.equal name'.txt name -> Some toplevels
           | _ -> None))
     in

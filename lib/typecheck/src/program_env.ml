@@ -815,55 +815,49 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
       Canonical_name.to_string
         (Canonical_name.create (Module_scope.path module_) v.name)
     in
+    (* Each variable is fresh: bounding it once per axis can't conflict. *)
+    let fresh_ok result =
+      Result.iter_error result ~f:(fun error ->
+        raise_s
+          [%message
+            "declare_compiled_val" (shown : string) (error : Mode.Error.t)])
+    in
     let declared_mode = Mode.Var.create t.modes ~rank:0 in
-    let fix (type a) (axis : a Mode.Axis.t) (point : a) atom_name =
+    let fix (type a) (axis : a Mode.Axis.t) (point : a) =
       let reason =
         Mode.Reason.create
           ~loc:v.mode_loc
-          (sprintf "the signature gives %s mode %s" shown atom_name)
+          (sprintf
+             "the signature gives %s mode %s"
+             shown
+             (Mode.Axis.point_to_string axis point))
       in
-      ignore (Mode.Var.at_most declared_mode axis point reason : _ Result.t);
-      ignore (Mode.Var.at_least declared_mode axis point reason : _ Result.t)
+      fresh_ok
+        (let%bind.Result () =
+           Mode.Var.at_most declared_mode axis point reason
+         in
+         Mode.Var.at_least declared_mode axis point reason)
     in
-    let stage_name =
-      match v.stage with
-      | Const -> "const"
-      | Portable -> "portable"
-      | Nonportable -> "nonportable"
-    in
-    let prov_name =
-      match v.provenance with
-      | Static -> "static"
-      | Gc -> "gc"
-      | External -> "external"
-    in
-    let access_name =
-      match v.access with
-      | Writable -> "writable"
-      | Read_only -> "read_only"
-    in
-    fix Stage v.stage stage_name;
-    fix Provenance v.provenance prov_name;
-    fix Locality Global "global";
-    fix Access v.access access_name;
+    fix Stage v.stage;
+    fix Provenance v.provenance;
+    fix Locality Global;
+    fix Access v.access;
     let mode, held =
       if v.mut_
       then (
         let cell = Mode.Var.create t.modes ~rank:0 in
-        ignore
+        fresh_ok
           (Mode.Var.at_least
              cell
              Stage
              Nonportable
-             (Mode.Reason.create ~loc:v.loc (sprintf "%s is mutable" shown))
-           : _ Result.t);
-        ignore
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is mutable" shown)));
+        fresh_ok
           (Mode.Var.at_most
              cell
              Locality
              Global
-             (Mode.Reason.create ~loc:v.loc (sprintf "%s is a toplevel" shown))
-           : _ Result.t);
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is a toplevel" shown)));
         Binding.of_mode cell, Some (Binding.of_mode declared_mode))
       else Binding.of_mode declared_mode, None
     in

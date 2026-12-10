@@ -104,3 +104,24 @@ let%expect_test "every axis is total, ordered by index" =
     ((axis access) (total true))
     |}]
 ;;
+
+let%expect_test "points print as written in a mode" =
+  let show (type a) (axis : a Axis.t) =
+    let module C = (val Axis.chain axis) in
+    print_s
+      [%sexp
+        (Axis.Any.T axis : Axis.Any.t)
+        , (List.map C.all ~f:(Axis.point_to_string axis) : string list)]
+  in
+  show Stage;
+  show Provenance;
+  show Locality;
+  show Access;
+  [%expect
+    {|
+    (stage (const portable nonportable))
+    (provenance (static gc external))
+    (locality (global regional local))
+    (access (writable read_only))
+    |}]
+;;

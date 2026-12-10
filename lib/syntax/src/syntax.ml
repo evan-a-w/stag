@@ -640,7 +640,7 @@ module Defs = struct
     (** What parsed of an exception declaration with a syntax error, whose
         arguments may be missing. *)
     | Module of Name.t * toplevel list
-    | Sealed_module of Name.t * module_type * toplevel list
+    | Sealed_module of Name.t * module_type * sealed_body
     (** [module M : S = struct ... end] *)
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     (** [module N = M.Sub], or [module N : S = M]. *)
@@ -683,6 +683,13 @@ module Defs = struct
 
   (** [(X : S)]. *)
   and functor_param = Name.t * module_type
+
+  (** What a [Sealed_module] is made of. *)
+  and sealed_body =
+    | Struct of toplevel list (** [struct ... end] *)
+    | Interface_stub
+    (** Unknown: the module is known by its interface only. Not written in
+        source: [Driver.Module_group.against_interfaces] makes these. *)
 
   and module_arg =
     | Arg_path of Decl_path.t Located.t
@@ -1058,6 +1065,20 @@ module Module_arg = struct
   let sexp_of_t = sexp_of_module_arg
 end
 
+module Sealed_body = struct
+  type t = sealed_body =
+    | Struct of toplevel list
+    | Interface_stub
+
+  let sexp_of_t = sexp_of_sealed_body
+
+  (** The declarations of a [Struct]; none of an [Interface_stub]. *)
+  let toplevels = function
+    | Struct toplevels -> toplevels
+    | Interface_stub -> []
+  ;;
+end
+
 (** [n in [a; b]] of [let%bench "name" n in [a; b] = e]. *)
 module Bench_param = struct
   type t = bench_param =
@@ -1086,7 +1107,7 @@ module Toplevel = struct
         }
     | Malformed_exception of Name.t * Type_expr.t list
     | Module of Name.t * t list
-    | Sealed_module of Name.t * module_type * t list
+    | Sealed_module of Name.t * module_type * sealed_body
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     | Module_type of Name.t * module_type
     | Functor of

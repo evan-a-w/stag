@@ -170,10 +170,10 @@ let collect ?(walk_expansion = Fn.const true) f =
         List.iter args ~f:expr);
       expr body
     | Attributed (toplevel, _) -> walk_toplevel ~quoted toplevel
-    | Sealed_module (module_name, mty, toplevels) ->
+    | Sealed_module (module_name, mty, body) ->
       name ~declaration:true Module module_name;
       module_type mty;
-      walk_toplevels ~quoted toplevels
+      walk_toplevels ~quoted (Syntax.Sealed_body.toplevels body)
     | Module_alias (module_name, mty, target) ->
       name ~declaration:true Module module_name;
       Option.iter mty ~f:module_type;

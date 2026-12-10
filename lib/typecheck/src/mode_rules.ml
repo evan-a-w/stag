@@ -373,8 +373,8 @@ let annotate_sig
   ~access
   ~loc
   =
-  let fix (type a) (axis : a Mode.Axis.t) (point : a) name =
-    let reason = reason ~loc (why name) in
+  let fix (type a) (axis : a Mode.Axis.t) (point : a) =
+    let reason = reason ~loc (why (Mode.Axis.point_to_string axis point)) in
     Ctx.add
       ctx
       ~loc
@@ -382,27 +382,10 @@ let annotate_sig
        |> Result.bind ~f:(fun () ->
          if exact then Mode.Var.at_least mode axis point reason else Ok ()))
   in
-  let stage_name =
-    match (stage : Mode.Stage.t) with
-    | Const -> "const"
-    | Portable -> "portable"
-    | Nonportable -> "nonportable"
-  in
-  let prov_name =
-    match (provenance : Mode.Provenance.t) with
-    | Static -> "static"
-    | Gc -> "gc"
-    | External -> "external"
-  in
-  let access_name =
-    match (access : Mode.Access.t) with
-    | Writable -> "writable"
-    | Read_only -> "read_only"
-  in
-  fix Stage stage stage_name;
-  fix Provenance provenance prov_name;
-  fix Locality Global "global";
-  fix Access access access_name
+  fix Stage stage;
+  fix Provenance provenance;
+  fix Locality Global;
+  fix Access access
 ;;
 
 let annotated_sig ?why ctx ~stage ~provenance ~access ~loc =
