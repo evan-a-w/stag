@@ -87,11 +87,29 @@ module Scanned_constant : sig
   include Comparable.S_plain with type t := t
 end
 
+module Poly_capture : sig
+  module Kind = Stag_runtime_eval.Lower.Poly_binding.Kind
+
+  type t =
+    { kind : Kind.t
+    ; scheme : Stag_runtime_eval.Mono_type.Mono_ty.t
+    ; mode : Mode.Const.t
+    ; owner : Typed.Allocation.Owner.t option
+    ; viewpoint : Module_path.t option
+    ; parent_subst : Stag_runtime_eval.Mono_type.Subst.t
+    ; sub_idents : Typed.Ident.t list
+    }
+  [@@deriving sexp_of]
+end
+
 (** What [Lower.Jit.add] lowers the items of its run object with. *)
 module Jit_run : sig
   type t =
     { owner_cell : Global_id.t
     ; static_bufs : Static_bufs.Lowering.t
+    ; poly_captures : int Queue.t
+    (** The [poly_id]s added while lowering run-owned code, removed when the run
+        object is freed. *)
     }
 end
 
@@ -141,6 +159,9 @@ module Prog_ctx : sig
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
     ; program_static_bufs : Static_bufs.Site.t Int.Table.t
     (** By [Compiled.Static_buf_site.Program], with its size. *)
+    ; poly_captures : Poly_capture.t Int.Table.t
+    (** Polymorphic locals captured by quotes, indexed by [poly_id]. *)
+    ; mutable next_poly_capture_id : int
     ; mutable jit_run : Jit_run.t option (** While [Lower.Jit.add] lowers. *)
     }
 
@@ -208,6 +229,9 @@ module Prog_ctx : sig
       an interchangeable type ([Type_key.Moded.is_closed]). *)
   val intern_run_site : t -> Type.ty -> int
 
+  val add_poly_capture : t -> run_owned:bool -> Poly_capture.t -> int
+  val remove_poly_capture : t -> int -> unit
+
   (** Reserves (or reuses within the current module) the static seal decision
       table for [caller_vp], returning [(table_static_id, caller_vp_id)] where
       [caller_vp_id = -1] for [None]. The table's bytes are populated in
@@ -269,6 +293,7 @@ module Fn_ctx : sig
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
     ; opaque_constants : bool
+    ; owner_cell : Global_id.t option
     }
 
   val slot_s : t -> Eval_slot.t -> Vreg.t

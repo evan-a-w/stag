@@ -287,7 +287,7 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
               ty
               ~instance:
                 { fixes = (fun _ -> false)
-                ; locality_bounds = Mode_instance.bounds modes
+                ; bounds = Mode_instance.bounds modes
                 }
               ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
             && not (Set.mem visiting ident) ->

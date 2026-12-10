@@ -157,12 +157,15 @@ module Quote_capture : sig
         ; capture_modes : Captures.Modes.t
         }
     | Generic_fn of
-        { params : Typed.Ident.t list
+        { self : Typed.Ident.t
+        ; params : Typed.Ident.t list
         ; body : Typed.Expr.t
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
         ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
         }
@@ -170,11 +173,11 @@ module Quote_capture : sig
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
         ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : t array
         ; parent_subst : Mono_type.Subst.t
         }
-    | Persistent of Typed.Ident.t
-    (** A function or polymorphic value made at compile time. *)
     | Persistent_value of
         { persistent_ident : Typed.Ident.t
         ; global : Global_id.t
@@ -201,12 +204,15 @@ module Quote_capture : sig
           ; capture_modes : Captures.Modes.t
           }
       | Generic_fn of
-          { params : Typed.Ident.t list
+          { self : Typed.Ident.t
+          ; params : Typed.Ident.t list
           ; body : Typed.Expr.t
           ; partials : Typed.Allocation.Id.t list
           ; made : Typed.Allocation.Id.t option
           ; scheme : Mono_type.Mono_ty.t
           ; mode : Mode.Const.t
+          ; owner : Typed.Allocation.Owner.t option
+          ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
           }
@@ -214,10 +220,11 @@ module Quote_capture : sig
           { body : Typed.Expr.t
           ; scheme : Mono_type.Mono_ty.t
           ; mode : Mode.Const.t
+          ; owner : Typed.Allocation.Owner.t option
+          ; viewpoint : Module_path.t option
           ; captures : capture array
           ; parent_subst : Mono_type.Subst.t
           }
-      | Persistent of Typed.Ident.t
       | Persistent_value of
           { persistent_ident : Typed.Ident.t
           ; global : Global_id.t

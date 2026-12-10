@@ -4698,44 +4698,88 @@ let check_run_code
                         ~modes:scope.program.modes)
                      ~f:(fun () ->
                        check_expr t scope ~at ~expr:(Generated expr) ~ty))
-              | Decoded code ->
+              | Decoded { code; poly_captures } ->
                 let recorded = Source.Recorded.create code t in
+                let cap_array = Array.of_list code.captures in
+                let entries = Array.create ~len:(Array.length cap_array) None in
+                Array.iteri
+                  cap_array
+                  ~f:(fun i { ident = _; direct = _; kind } ->
+                    let entry : Captures.Entry.t =
+                      match kind with
+                      | Plain { ty; binding; box = _ } ->
+                        let ty = Source.Recorded.ty recorded ty ~rank:0 in
+                        Plain
+                          { ty
+                          ; modes =
+                              { Captures.Modes.binding
+                              ; fixed = Int.Map.empty
+                              ; bounds = Int.Map.empty
+                              }
+                          }
+                      | Poly { poly_id; sub_captures } ->
+                        let ty, modes = Map.find_exn poly_captures poly_id in
+                        let reaches =
+                          List.map sub_captures ~f:(fun idx ->
+                            ( cap_array.(idx).ident
+                            , Option.value_exn entries.(idx) ))
+                        in
+                        Polymorphic { ty; modes; reaches }
+                    in
+                    entries.(i) <- Some entry);
                 let captures =
-                  Captures.of_bound
-                    (List.map code.captures ~f:(fun { ident; ty; binding } ->
-                       ( ident
-                       , Source.Recorded.ty recorded ty ~rank:0
-                       , { Captures.Modes.binding
-                         ; fixed = Int.Map.empty
-                         ; bounds = Int.Map.empty
-                         } )))
+                  Captures.of_entries
+                    (Array.to_list cap_array
+                     |> List.filter_mapi ~f:(fun i cap ->
+                       if cap.direct
+                       then Some (cap.ident, Option.value_exn entries.(i))
+                       else None))
                 in
                 (match captured_at_unknown_type captures ~loc with
                  | Some error -> embedded_at_unknown_type error
                  | None ->
-                   List.iter
-                     (Captures.to_list captures)
-                     ~f:(fun { ident; ty; _ } ->
-                       Program_env.add_info scope.program ident ~ty ~level:0);
-                   bind
-                     (Captures.bindings
-                        captures
-                        ~id:(fun () -> Fresh.id t)
-                        ~modes:scope.program.modes)
-                     ~f:(fun () ->
-                       check_expr
-                         t
-                         scope
-                         ~at
-                         ~expr:
-                           (let decoded : Source.Expr.t =
-                              Decoded (code.expr, recorded)
-                            in
-                            match code.viewpoint with
-                            | None -> decoded
-                            | Some viewpoint ->
-                              Within_viewpoint (viewpoint, decoded))
-                         ~ty)))))
+                   let direct_bindings = Queue.create () in
+                   Array.iteri cap_array ~f:(fun i { ident; direct; _ } ->
+                     let ty, binding =
+                       match Option.value_exn entries.(i) with
+                       | Plain { ty; modes } -> ty, modes.binding
+                       | Polymorphic { ty; modes; reaches = _ } ->
+                         ( Captures.Modes.apply
+                             modes
+                             ty
+                             ~id:(fun () -> Fresh.id t)
+                             ~modes:scope.program.modes
+                         , modes.binding )
+                     in
+                     Program_env.add_info scope.program ident ~ty ~level:0;
+                     if direct
+                     then Queue.enqueue direct_bindings (ident, ty, binding)
+                     else (
+                       let mode =
+                         Mode_rules.Binding.lifted
+                           (Scope.modes scope)
+                           binding
+                           ~name:(Typed.Ident.to_string ident)
+                           ~loc:Loc.none
+                       in
+                       Program_env.set_mode
+                         scope.program
+                         ident
+                         (mode :> Mode.Var.t)));
+                   bind (Queue.to_list direct_bindings) ~f:(fun () ->
+                     check_expr
+                       t
+                       scope
+                       ~at
+                       ~expr:
+                         (let decoded : Source.Expr.t =
+                            Decoded (code.expr, recorded)
+                          in
+                          match code.viewpoint with
+                          | None -> decoded
+                          | Some viewpoint ->
+                            Within_viewpoint (viewpoint, decoded))
+                       ~ty)))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)

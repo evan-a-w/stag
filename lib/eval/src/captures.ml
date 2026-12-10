@@ -189,12 +189,12 @@ let free_locals ~bound ~in_scope body =
 module Instance = struct
   type t =
     { fixes : Type.Id.t -> bool
-    ; locality_bounds : Stag_mode.Var.Node.t -> int * int
+    ; bounds : Stag_mode.Var.Node.t -> int * int
     }
 
   let none =
     { fixes = (fun _ -> false)
-    ; locality_bounds =
+    ; bounds =
         (fun node ->
           Stag_mode.Var.Node.lower node, Stag_mode.Var.Node.upper node)
     }
@@ -216,10 +216,15 @@ let is_polymorphic ?(instance = Instance.none) ~followed ty =
        ; presence = (fun ~guarded:_ var -> generic var)
        ; mode =
            (fun var ->
-             let lower, upper =
-               instance.locality_bounds (Stag_mode.Var.node var Locality)
-             in
-             if lower < upper then Error () else Ok ())
+             if not (Stag_mode.Var.is_generic var)
+             then Ok ()
+             else if List.exists Stag_mode.Axis.Any.all ~f:(fun (T axis) ->
+                       let lower, upper =
+                         instance.bounds (Stag_mode.Var.node var axis)
+                       in
+                       lower < upper)
+             then Error ()
+             else Ok ())
        }
        ty)
 ;;

@@ -3268,9 +3268,13 @@ let%expect_test "native parity: runtime shutdown/re-init resets counters, \
         ~types:Code_wire.Writer.Types.as_they_are
         ~captures:
           [ { ident = x
-            ; ty = Type.string, Int.Map.empty
-            ; binding = Mode.Const.min
-            ; box = { scalar_bytes = 0; ptr_words = 1 }
+            ; direct = true
+            ; kind =
+                Plain
+                  { ty = Type.string, Int.Map.empty
+                  ; binding = Mode.Const.min
+                  ; box = { scalar_bytes = 0; ptr_words = 1 }
+                  }
             }
           ]
         ~viewpoint:None

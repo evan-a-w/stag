@@ -160,8 +160,6 @@ module Pretty = struct
             { scheme : Mono_type.Mono_ty.t
             ; captures : Sexp.t array = Array.map captures ~f:quote_capture
             }]
-      | Persistent persistent_ident ->
-        [%sexp Persistent (persistent_ident.name : Value_name.t)]
       | Persistent_value { persistent_ident; global = _; capture_ty = _ } ->
         [%sexp Persistent_value (persistent_ident.name : Value_name.t)]
     in

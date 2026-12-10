@@ -42,13 +42,43 @@ val specialize_toplevel
   -> unit
   -> Compiled.Global_id.t Or_error.t
 
+module Poly_binding : sig
+  module Kind : sig
+    type t =
+      | Fn of
+          { self : Typed.Ident.t
+          ; params : Typed.Ident.t list
+          ; body : Typed.Expr.t
+          ; partials : Typed.Allocation.Id.t list
+          ; made : Typed.Allocation.Id.t option
+          }
+      | Value of { body : Typed.Expr.t }
+    [@@deriving sexp_of]
+  end
+
+  type t =
+    { ident : Typed.Ident.t
+    ; kind : Kind.t
+    ; scheme : Mono_type.Mono_ty.t
+    ; mode : Mode.Const.t
+    ; owner : Typed.Allocation.Owner.t option
+    ; viewpoint : Module_path.t option
+    ; parent_subst : Mono_type.Subst.t
+    ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
+    (** [(orig_ident, bound_ident)] mapping each free local of [body] to its
+        decoded ident in [compile_expr]'s [bindings] / [poly_bindings]. *)
+    }
+  [@@deriving sexp_of]
+end
+
 (** Compiles a standalone expression (eg. an expect test, benchmark body, or
-    compile-time splice) with optional pre-bound locals and stage [level]
-    (default [0]). *)
+    compile-time splice) with optional pre-bound locals, polymorphic captures,
+    and stage [level] (default [0]). *)
 val compile_expr
   :  t
   -> ?run_owner:Run_owner.t
   -> ?bindings:(Typed.Ident.t * Type.ty) list
+  -> ?poly_bindings:Poly_binding.t list
   -> ?level:int
   -> ?viewpoint:Module_path.t
   -> Typed.Expr.t

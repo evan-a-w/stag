@@ -112,8 +112,8 @@ module Instance : sig
   type t =
     { fixes : Type.Id.t -> bool
     (** Of its generic type, row and presence variables. *)
-    ; locality_bounds : Stag_mode.Var.Node.t -> int * int
-    (** The bounds of a locality node, as the instance has them. *)
+    ; bounds : Stag_mode.Var.Node.t -> int * int
+    (** The bounds of a mode node, as the instance has them. *)
     }
 
   (** Fixes nothing. *)
@@ -123,6 +123,7 @@ end
 (** Whether a generalized local of type [ty], within [instance], has instances
     of its own, which both engines make anew where it is used: it is [followed]
     (allocations follow its mode), or [ty] has a generic type, row or presence
-    variable [instance] does not fix, or a mode it may be both [local] and
-    [global] at. So what it refers to is reached by code embedding it. *)
+    variable [instance] does not fix, or a generic mode variable whose bounds
+    allow more than one point on any axis. So what it refers to is reached by
+    code embedding it. *)
 val is_polymorphic : ?instance:Instance.t -> followed:bool -> Type.ty -> bool

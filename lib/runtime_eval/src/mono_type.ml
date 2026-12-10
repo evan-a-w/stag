@@ -870,7 +870,7 @@ module Subst = struct
   let expand_aliases = expand_aliases
 
   let is_monomorphic t ~scheme ~owner ~owner_sides =
-    Mode_instance.reading t.modes ~f:(fun locality_bounds ->
+    Mode_instance.reading t.modes ~f:(fun bounds ->
       not
         (Captures.is_polymorphic
            scheme
@@ -880,7 +880,7 @@ module Subst = struct
                    Map.mem t.ty_map id
                    || Map.mem t.row_map id
                    || Map.mem t.pres_map id)
-             ; locality_bounds
+             ; bounds
              }
            ~followed:
              (match owner with

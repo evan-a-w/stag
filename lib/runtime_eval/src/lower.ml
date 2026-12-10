@@ -63,6 +63,33 @@ module Static_buf_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Poly_binding = struct
+  module Kind = struct
+    type t =
+      | Fn of
+          { self : Typed.Ident.t
+          ; params : Typed.Ident.t list
+          ; body : Typed.Expr.t
+          ; partials : Typed.Allocation.Id.t list
+          ; made : Typed.Allocation.Id.t option
+          }
+      | Value of { body : Typed.Expr.t }
+    [@@deriving sexp_of]
+  end
+
+  type t =
+    { ident : Typed.Ident.t
+    ; kind : Kind.t
+    ; scheme : Mono_type.Mono_ty.t
+    ; mode : Mode.Const.t
+    ; owner : Typed.Allocation.Owner.t option
+    ; viewpoint : Module_path.t option
+    ; parent_subst : Mono_type.Subst.t
+    ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
+    }
+  [@@deriving sexp_of]
+end
+
 module Binding = struct
   type t =
     | Local of
@@ -116,6 +143,9 @@ module Binding = struct
         ; partials : Typed.Allocation.Id.t list
         ; made : Typed.Allocation.Id.t option
         ; scheme : Type.ty
+        ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -125,10 +155,39 @@ module Binding = struct
         { memo_ident : Typed.Ident.t
         ; body : Typed.Expr.t
         ; scheme : Type.ty
+        ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * Runtime_objects.Persistent_entry.t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
         ; scope_id : int
+        }
+    | Captured_poly_fn of
+        { memo_ident : Typed.Ident.t
+        ; self : Typed.Ident.t
+        ; params : Typed.Ident.t list
+        ; body : Typed.Expr.t
+        ; partials : Typed.Allocation.Id.t list
+        ; made : Typed.Allocation.Id.t option
+        ; scheme : Type.ty
+        ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
+        ; parent_subst : Mono_type.Subst.t
+        ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
+        ; scope_id : int
+        }
+    | Captured_poly_value of
+        { memo_ident : Typed.Ident.t
+        ; body : Typed.Expr.t
+        ; scheme : Type.ty
+        ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
+        ; parent_subst : Mono_type.Subst.t
+        ; sub_captures : (Typed.Ident.t * Typed.Ident.t) list
+        ; mutable evaluating : bool
         }
 end
 
@@ -1080,6 +1139,48 @@ let is_captured_in_closure ident (expr : Typed.Expr.t) =
 (* Computes the deterministic list of enclosing frame locals captured by [body]
    (excluding [params] and [self]), expanding through any generalized local
    [let]s referenced inside [body]. *)
+let bind_sub_captures
+  ~(env : Binding.t Typed.Ident.Map.t)
+  (sub_captures : (Typed.Ident.t * Typed.Ident.t) list)
+  =
+  List.fold sub_captures ~init:env ~f:(fun acc (orig_ident, target_ident) ->
+    match Map.find env target_ident with
+    | Some binding -> Map.set acc ~key:orig_ident ~data:binding
+    | None -> acc)
+;;
+
+let collect_sub_capture_idents
+  ~(env : Binding.t Typed.Ident.Map.t)
+  ~captured_order
+  ~captured_set
+  ~visited_polys
+  sub_captures
+  =
+  let rec visit target_ident =
+    match Map.find env target_ident with
+    | None
+    | Some (Known_fn _)
+    | Some (Self_fn { has_captures = false; _ })
+    | Some (Persistent_value _)
+    | Some (Persistent_poly_fn _)
+    | Some (Persistent_poly_value _)
+    | Some (Generic_value _)
+    | Some (Generic_fn _) -> ()
+    | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
+      if not (Hash_set.mem captured_set target_ident)
+      then (
+        Hash_set.add captured_set target_ident;
+        Queue.enqueue captured_order target_ident)
+    | Some (Captured_poly_fn { sub_captures; _ })
+    | Some (Captured_poly_value { sub_captures; _ }) ->
+      if not (Hash_set.mem visited_polys target_ident)
+      then (
+        Hash_set.add visited_polys target_ident;
+        List.iter sub_captures ~f:(fun (_, sub_target) -> visit sub_target))
+  in
+  List.iter sub_captures ~f:(fun (_, target_ident) -> visit target_ident)
+;;
+
 let collect_capture_idents
   ~(env : Binding.t Typed.Ident.Map.t)
   ~params
@@ -1117,7 +1218,18 @@ let collect_capture_idents
             then (
               Hash_set.add visited_generics ident;
               let gf_bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
-              scan gf_bound gf.body)));
+              scan gf_bound gf.body)
+          | Some (Captured_poly_fn { sub_captures; _ })
+          | Some (Captured_poly_value { sub_captures; _ }) ->
+            if not (Hash_set.mem visited_generics ident)
+            then (
+              Hash_set.add visited_generics ident;
+              collect_sub_capture_idents
+                ~env
+                ~captured_order
+                ~captured_set
+                ~visited_polys:visited_generics
+                sub_captures)));
     Typed.Expr.iter_children expr ~f:(fun child sub ->
       let bound = List.fold child.binds ~init:bound ~f:Set.add in
       scan bound sub)
@@ -1153,7 +1265,9 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
           | Generic_fn _
           | Persistent_value _
           | Persistent_poly_fn _
-          | Persistent_poly_value _ )
+          | Persistent_poly_value _
+          | Captured_poly_fn _
+          | Captured_poly_value _ )
       | None ->
         Or_error.error_s
           [%message "Lower: unexpected capture binding" (ident : Typed.Ident.t)])
@@ -1176,9 +1290,9 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
       ty, is_cell)
   in
   (* Carry forward non-frame-dependent bindings ([Known_fn], captureless
-     [Self_fn] as [Known_fn], [Generic_value], [Generic_fn], and persistent
-     bindings) into the child function, and bind captured idents to their
-     [Capture] places. *)
+     [Self_fn] as [Known_fn], [Generic_value], [Generic_fn], persistent and
+     captured polymorphic bindings) into the child function, and bind captured
+     idents to their [Capture] places. *)
   let child_env =
     Map.filter_map env ~f:(function
       | ( Known_fn _
@@ -1186,7 +1300,9 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
         | Generic_fn _
         | Persistent_value _
         | Persistent_poly_fn _
-        | Persistent_poly_value _ ) as binding -> Some binding
+        | Persistent_poly_value _
+        | Captured_poly_fn _
+        | Captured_poly_value _ ) as binding -> Some binding
       | Self_fn { fn_id; arity; has_captures = false; placement; ty } ->
         Some (Binding.Known_fn { fn_id; arity; placement; ty })
       | Local _ | Capture _ | Self_fn { has_captures = true; _ } -> None)
@@ -1315,14 +1431,18 @@ let observes_modes t ident ~body ~env ~captures =
     ident
     ~memo:t.observes_memo
     ~body
-    ~context:captures
+    ~context:(env, captures)
     ~toplevel:(fun ident ->
       Hashtbl.find t.toplevels ident
       |> Option.map ~f:(fun (top : Typed.Toplevel.t) -> top.body))
-    ~local:(fun ident captures ->
+    ~local:(fun ident (env, captures) ->
       match (Map.find env ident : Binding.t option) with
       | Some (Generic_fn { body; _ } | Generic_value { body; _ }) ->
-        Some (body, captures)
+        Some (body, (env, captures))
+      | Some
+          ( Captured_poly_fn { body; sub_captures; _ }
+          | Captured_poly_value { body; sub_captures; _ } ) ->
+        Some (body, (bind_sub_captures ~env sub_captures, captures))
       | _ ->
         (match
            List.Assoc.find captures ident ~equal:Typed.Ident.equal
@@ -1330,7 +1450,7 @@ let observes_modes t ident ~body ~env ~captures =
          with
          | Some
              ( Runtime_objects.Persistent_entry.Poly_fn { body; captures; _ }
-             | Poly_value { body; captures; _ } ) -> Some (body, captures)
+             | Poly_value { body; captures; _ } ) -> Some (body, (env, captures))
          | Some (Value _) | None -> None))
 ;;
 
@@ -1612,6 +1732,85 @@ and compile_fn_body
   in
   set_fn t fn_id fn
 
+and bind_self ~memo_ident ~self binding env =
+  let env = Map.set env ~key:self ~data:binding in
+  if Typed.Ident.equal memo_ident self
+  then env
+  else Map.set env ~key:memo_ident ~data:binding
+
+and specialize_poly_fn
+  t
+  (ctx : Frame_ctx.t)
+  ~memo_ident
+  ~params
+  ~body
+  ~partials
+  ~made
+  ~scheme
+  ~owner
+  ~viewpoint
+  ~level
+  ~scope_id
+  ~parent_subst
+  ~instance_ty
+  ~observed
+  ~parent_instance
+  ~env_layout
+  ~env_fields
+  ~captures
+  ~make_child_env
+  =
+  let child_subst =
+    Mono_type.Subst.match_scheme
+      ~resolver:(resolver t)
+      ~fresh_id:(fresh_id t)
+      ~is_toplevel:false
+      ~inherit_pins:true
+      ~owner
+      ~owner_sides:(owner_sides t)
+      ~caller:ctx.subst
+      ~observed
+      ~parent:parent_subst
+      ~scheme
+      ~instance:instance_ty
+  in
+  let mono_key =
+    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
+  in
+  let placement = placement_of_made t child_subst made in
+  let arity = List.length params in
+  match Hashtbl.find t.fn_memo mono_key with
+  | Some (fn_id, _) -> Ok (fn_id, arity, env_layout, captures, placement)
+  | None ->
+    let fn_id = alloc_fn_id t in
+    add_fn_memo t mono_key (fn_id, arity);
+    let has_captures = not (Array.is_empty captures) in
+    let fn_ty =
+      Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
+    in
+    let child_env =
+      make_child_env ~fn_id ~arity ~has_captures ~placement ~fn_ty
+    in
+    let%map () =
+      compile_fn_body
+        t
+        ~instance:(Type_instance.of_mono_key ~parent:parent_instance mono_key)
+        ~export:None
+        ~fn_id
+        ~name:(Typed.Ident.to_string memo_ident)
+        ~params
+        ~body
+        ~partials
+        ~subst:child_subst
+        ~owner
+        ~level
+        ~viewpoint
+        ~env:child_env
+        ~env_layout
+        ~env_fields
+    in
+    fn_id, arity, env_layout, captures, placement
+
 and specialize_generic_fn
   t
   (ctx : Frame_ctx.t)
@@ -1626,64 +1825,103 @@ and specialize_generic_fn
   ~scope_id
   ~instance_ty
   =
-  let child_subst =
-    Mono_type.Subst.match_scheme
-      ~resolver:(resolver t)
-      ~fresh_id:(fresh_id t)
-      ~is_toplevel:false
-      ~inherit_pins:true
-      ~owner
-      ~owner_sides:(owner_sides t)
-      ~caller:ctx.subst
-      ~observed:(observes_modes t ident ~body ~env ~captures:[])
-      ~parent:ctx.subst
-      ~scheme
-      ~instance:instance_ty
-  in
-  let fn_ty =
-    Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
-  in
-  let mono_key = instance_mono_key t child_subst ~scope_id ~ident ~scheme in
   let cap_idents =
     collect_capture_idents ~env ~params ~self:(Some ident) body
   in
-  let%bind env_layout, env_fields, captures, child_env =
+  let%bind env_layout, env_fields, captures, base_env =
     build_capture_env t ~env cap_idents
   in
-  let placement = placement_of_made t child_subst made in
-  let arity = List.length params in
-  match Hashtbl.find t.fn_memo mono_key with
-  | Some (fn_id, _) -> Ok (fn_id, arity, env_layout, captures, placement)
-  | None ->
-    let fn_id = alloc_fn_id t in
-    add_fn_memo t mono_key (fn_id, arity);
-    let has_captures = not (Array.is_empty captures) in
-    let child_env =
+  specialize_poly_fn
+    t
+    ctx
+    ~memo_ident:ident
+    ~params
+    ~body
+    ~partials
+    ~made
+    ~scheme
+    ~owner
+    ~viewpoint:ctx.viewpoint
+    ~level:ctx.level
+    ~scope_id
+    ~parent_subst:ctx.subst
+    ~instance_ty
+    ~observed:(observes_modes t ident ~body ~env ~captures:[])
+    ~parent_instance:ctx.instance
+    ~env_layout
+    ~env_fields
+    ~captures
+    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~placement ~fn_ty ->
       Map.set
-        child_env
+        base_env
         ~key:ident
         ~data:
-          (Binding.Self_fn { fn_id; arity; has_captures; placement; ty = fn_ty })
-    in
-    let%map () =
-      compile_fn_body
-        t
-        ~instance:(Type_instance.of_mono_key ~parent:ctx.instance mono_key)
-        ~export:None
-        ~fn_id
-        ~name:(Typed.Ident.to_string ident)
-        ~params
-        ~body
-        ~partials
-        ~subst:child_subst
-        ~owner
-        ~level:ctx.level
-        ~viewpoint:ctx.viewpoint
-        ~env:child_env
-        ~env_layout
-        ~env_fields
-    in
-    fn_id, arity, env_layout, captures, placement
+          (Binding.Self_fn { fn_id; arity; has_captures; placement; ty = fn_ty }))
+
+and specialize_captured_poly_fn
+  t
+  (ctx : Frame_ctx.t)
+  ~(env : Binding.t Typed.Ident.Map.t)
+  ~memo_ident
+  ~self
+  ~params
+  ~body
+  ~partials
+  ~made
+  ~scheme
+  ~owner
+  ~viewpoint
+  ~parent_subst
+  ~sub_captures
+  ~scope_id
+  ~instance_ty
+  =
+  let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
+  let exact_instance =
+    Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) instance_ty
+  in
+  let sub_env = bind_sub_captures ~env sub_captures in
+  let cap_idents =
+    let captured_order = Queue.create () in
+    let captured_set = Typed.Ident.Hash_set.create () in
+    let visited_polys = Typed.Ident.Hash_set.create () in
+    collect_sub_capture_idents
+      ~env
+      ~captured_order
+      ~captured_set
+      ~visited_polys
+      sub_captures;
+    Queue.to_list captured_order
+  in
+  let%bind env_layout, env_fields, captures, base_env =
+    build_capture_env t ~env cap_idents
+  in
+  specialize_poly_fn
+    t
+    ctx
+    ~memo_ident
+    ~params
+    ~body
+    ~partials
+    ~made
+    ~scheme
+    ~owner
+    ~viewpoint:(Option.first_some viewpoint ctx.viewpoint)
+    ~level:ctx.level
+    ~scope_id
+    ~parent_subst
+    ~instance_ty:exact_instance
+    ~observed:(observes_modes t memo_ident ~body ~env:sub_env ~captures:[])
+    ~parent_instance:ctx.instance
+    ~env_layout
+    ~env_fields
+    ~captures
+    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~placement ~fn_ty ->
+      let child_env = bind_sub_captures ~env:base_env sub_captures in
+      let self_binding =
+        Binding.Self_fn { fn_id; arity; has_captures; placement; ty = fn_ty }
+      in
+      bind_self ~memo_ident ~self self_binding child_env)
 
 (* A binding in [env], else a value or function made at compile time, which
    [t.persistent] holds for the whole program. *)
@@ -1701,6 +1939,9 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; partials
           ; made
           ; scheme
+          ; mode
+          ; owner
+          ; viewpoint
           ; captures
           ; parent_subst
           ; level
@@ -1713,16 +1954,31 @@ and find_binding t (env : Binding.t Typed.Ident.Map.t) ident : Binding.t option 
           ; partials
           ; made
           ; scheme
+          ; mode
+          ; owner
+          ; viewpoint
           ; captures
           ; parent_subst
           ; level
           ; scope_id = 0
           }
-      | Poly_value { body; scheme; captures; parent_subst; level } ->
+      | Poly_value
+          { body
+          ; scheme
+          ; mode
+          ; owner
+          ; viewpoint
+          ; captures
+          ; parent_subst
+          ; level
+          } ->
         Persistent_poly_value
           { memo_ident = ident
           ; body
           ; scheme
+          ; mode
+          ; owner
+          ; viewpoint
           ; captures
           ; parent_subst
           ; level
@@ -1754,6 +2010,9 @@ and bind_persistent_captures
         ; partials
         ; made
         ; scheme
+        ; mode
+        ; owner
+        ; viewpoint
         ; captures
         ; parent_subst
         ; level
@@ -1771,12 +2030,17 @@ and bind_persistent_captures
              ; partials
              ; made
              ; scheme
+             ; mode
+             ; owner
+             ; viewpoint
              ; captures
              ; parent_subst
              ; level
              ; scope_id = alloc_scope_id t
              })
-    | Poly_value { body; scheme; captures; parent_subst; level } ->
+    | Poly_value
+        { body; scheme; mode; owner; viewpoint; captures; parent_subst; level }
+      ->
       let parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst in
       Map.set
         env
@@ -1786,6 +2050,9 @@ and bind_persistent_captures
              { memo_ident = cap_ident
              ; body
              ; scheme
+             ; mode
+             ; owner
+             ; viewpoint
              ; captures
              ; parent_subst
              ; level
@@ -1838,18 +2105,111 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
   in
   Ok gid
 
-(* Run-time code generation builds a value into the code by its global; a
-   polymorphic one is only named. *)
-and persistent_capture t ~subst ~persistent_ident =
-  match Hashtbl.find t.persistent persistent_ident with
-  | Some (Value { snap; capture_ty; capture_modes }) ->
+and quote_capture_kind_of_persistent_entry
+  t
+  ~subst
+  ~name
+  ~persistent_ident
+  (entry : Runtime_objects.Persistent_entry.t)
+  : Compiled.Quote_capture.Kind.t Or_error.t
+  =
+  match entry with
+  | Value { snap; capture_ty; capture_modes } ->
+    let persistent_ident =
+      match persistent_ident with
+      | Some id -> id
+      | None -> register_synthetic_persistent t ~name entry
+    in
     let%map global =
       persistent_value_global t ~subst ~persistent_ident ~ty:snap.ty
     in
-    Some
-      (Compiled.Quote_capture.Kind.Persistent_value
-         { persistent_ident; global; capture_ty; capture_modes })
-  | Some (Poly_fn _ | Poly_value _) -> Ok (Some (Persistent persistent_ident))
+    Compiled.Quote_capture.Kind.Persistent_value
+      { persistent_ident; global; capture_ty; capture_modes }
+  | Poly_fn
+      { ident = self
+      ; params
+      ; body
+      ; partials
+      ; made
+      ; scheme
+      ; mode
+      ; owner
+      ; viewpoint
+      ; captures
+      ; parent_subst
+      ; level = _
+      } ->
+    let%map captures =
+      List.map captures ~f:(fun (sub_ident, sub_entry) ->
+        let%map kind =
+          quote_capture_kind_of_persistent_entry
+            t
+            ~subst
+            ~name:(Typed.Ident.to_string sub_ident)
+            ~persistent_ident:None
+            sub_entry
+        in
+        { Compiled.Quote_capture.ident = sub_ident; kind })
+      |> Or_error.all
+    in
+    Compiled.Quote_capture.Kind.Generic_fn
+      { self
+      ; params
+      ; body
+      ; partials
+      ; made
+      ; scheme
+      ; mode
+      ; owner
+      ; viewpoint
+      ; captures = Array.of_list captures
+      ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      }
+  | Poly_value
+      { body
+      ; scheme
+      ; mode
+      ; owner
+      ; viewpoint
+      ; captures
+      ; parent_subst
+      ; level = _
+      } ->
+    let%map captures =
+      List.map captures ~f:(fun (sub_ident, sub_entry) ->
+        let%map kind =
+          quote_capture_kind_of_persistent_entry
+            t
+            ~subst
+            ~name:(Typed.Ident.to_string sub_ident)
+            ~persistent_ident:None
+            sub_entry
+        in
+        { Compiled.Quote_capture.ident = sub_ident; kind })
+      |> Or_error.all
+    in
+    Compiled.Quote_capture.Kind.Generic_value
+      { body
+      ; scheme
+      ; mode
+      ; owner
+      ; viewpoint
+      ; captures = Array.of_list captures
+      ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower parent_subst
+      }
+
+and persistent_capture t ~subst ~persistent_ident =
+  match Hashtbl.find t.persistent persistent_ident with
+  | Some entry ->
+    let%map kind =
+      quote_capture_kind_of_persistent_entry
+        t
+        ~subst
+        ~name:(Typed.Ident.to_string persistent_ident)
+        ~persistent_ident:(Some persistent_ident)
+        entry
+    in
+    Some kind
   | None ->
     Or_error.error_s
       [%message
@@ -1865,6 +2225,9 @@ and specialize_persistent_poly_fn
   ~partials
   ~made
   ~scheme
+  ~mode
+  ~owner
+  ~viewpoint
   ~captures
   ~parent_subst
   ~level
@@ -1875,74 +2238,52 @@ and specialize_persistent_poly_fn
   let exact_instance =
     Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) instance_ty
   in
-  let child_subst =
-    Mono_type.Subst.match_scheme
-      ~resolver:(resolver t)
-      ~fresh_id:(fresh_id t)
-      ~is_toplevel:false
-      ~inherit_pins:true
-      ~owner:None
-      ~owner_sides:(owner_sides t)
-      ~caller:ctx.subst
-      ~observed:
-        (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
-      ~parent:parent_subst
-      ~scheme
-      ~instance:exact_instance
-  in
-  let mono_key =
-    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
-  in
-  let placement = placement_of_made t child_subst made in
-  let arity = List.length params in
-  match Hashtbl.find t.fn_memo mono_key with
-  | Some (fn_id, _) -> Ok (fn_id, arity, placement)
-  | None ->
-    let fn_id = alloc_fn_id t in
-    add_fn_memo t mono_key (fn_id, arity);
-    let child_env =
-      bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
-    in
-    let self_binding =
-      Binding.Persistent_poly_fn
-        { memo_ident
-        ; self
-        ; params
-        ; body
-        ; partials
-        ; made
-        ; scheme
-        ; captures
-        ; parent_subst
-        ; level
-        ; scope_id
-        }
-    in
-    let child_env = Map.set child_env ~key:self ~data:self_binding in
-    let child_env =
-      if Typed.Ident.equal memo_ident self
-      then child_env
-      else Map.set child_env ~key:memo_ident ~data:self_binding
-    in
-    let%map () =
-      compile_fn_body
-        t
-        ~instance:(Type_instance.of_mono_key ~parent:Root mono_key)
-        ~export:None
-        ~fn_id
-        ~name:(Typed.Ident.to_string memo_ident)
-        ~params
-        ~body
-        ~partials
-        ~subst:child_subst
-        ~owner:None
-        ~level
-        ~viewpoint:ctx.viewpoint
-        ~env:child_env
-        ~env_layout:Slot.unit_layout
-        ~env_fields:[||]
-    in
-    fn_id, arity, placement
+  specialize_poly_fn
+    t
+    ctx
+    ~memo_ident
+    ~params
+    ~body
+    ~partials
+    ~made
+    ~scheme
+    ~owner
+    ~viewpoint:(Option.first_some viewpoint ctx.viewpoint)
+    ~level
+    ~scope_id
+    ~parent_subst
+    ~instance_ty:exact_instance
+    ~observed:
+      (observes_modes t memo_ident ~body ~env:Typed.Ident.Map.empty ~captures)
+    ~parent_instance:Root
+    ~env_layout:Slot.unit_layout
+    ~env_fields:[||]
+    ~captures:[||]
+    ~make_child_env:
+      (fun
+        ~fn_id:_ ~arity:_ ~has_captures:_ ~placement:_ ~fn_ty:_ ->
+      let child_env =
+        bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
+      in
+      let self_binding =
+        Binding.Persistent_poly_fn
+          { memo_ident
+          ; self
+          ; params
+          ; body
+          ; partials
+          ; made
+          ; scheme
+          ; mode
+          ; owner
+          ; viewpoint
+          ; captures
+          ; parent_subst
+          ; level
+          ; scope_id
+          }
+      in
+      bind_self ~memo_ident ~self self_binding child_env)
 
 and specialize_persistent_poly_value
   t
@@ -1950,6 +2291,8 @@ and specialize_persistent_poly_value
   ~memo_ident
   ~body
   ~scheme
+  ~owner
+  ~viewpoint
   ~captures
   ~parent_subst
   ~level
@@ -1967,7 +2310,7 @@ and specialize_persistent_poly_value
       ~fresh_id:(fresh_id t)
       ~is_toplevel:false
       ~inherit_pins:true
-      ~owner:None
+      ~owner
       ~owner_sides:(owner_sides t)
       ~caller:ctx.subst
       ~observed:
@@ -1992,11 +2335,11 @@ and specialize_persistent_poly_value
     let pv_ctx : Frame_ctx.t =
       { builder
       ; subst = child_subst
-      ; owner = None
+      ; owner
       ; scope_id = alloc_scope_id t
       ; instance = Type_instance.of_mono_key ~parent:Root mono_key
       ; level
-      ; viewpoint = ctx.viewpoint
+      ; viewpoint = Option.first_some viewpoint ctx.viewpoint
       }
     in
     let child_env =
@@ -2094,6 +2437,103 @@ and lower_call_known_fn
   else (
     let%bind fn = make_fn_val () in
     lower_chain_indirect t ctx env ~init:fn ~rest_args:args ~tail ~loc)
+
+and lower_call_poly_fn
+  t
+  (ctx : Frame_ctx.t)
+  env
+  ~fn_id
+  ~arity
+  ~env_layout
+  ~captures
+  ~placement
+  ~args
+  ~tail
+  ~loc
+  =
+  if Array.is_empty captures
+  then
+    lower_call_known_fn
+      t
+      ctx
+      env
+      ~fn_id
+      ~arity
+      ~make_fn_val:(fun () ->
+        Ok
+          (Compiled.Expr.Make_closure
+             { fn = fn_id; placement; env_layout; captures }))
+      ~args
+      ~tail
+      ~loc
+  else (
+    let fn_val =
+      Compiled.Expr.Make_closure { fn = fn_id; placement; env_layout; captures }
+    in
+    lower_chain_indirect t ctx env ~init:fn_val ~rest_args:args ~tail ~loc)
+
+and inline_poly_value
+  t
+  (ctx : Frame_ctx.t)
+  ~memo_ident
+  ~body
+  ~scheme
+  ~owner
+  ~viewpoint
+  ~parent_subst
+  ~instance_ty
+  ~value_env
+  ~is_evaluating
+  ~set_evaluating
+  =
+  if is_evaluating ()
+  then
+    Or_error.error_s
+      [%message
+        "Lower: recursive generalized value" (memo_ident : Typed.Ident.t)]
+  else (
+    let child_subst =
+      Mono_type.Subst.match_scheme
+        ~resolver:(resolver t)
+        ~fresh_id:(fresh_id t)
+        ~is_toplevel:false
+        ~inherit_pins:true
+        ~owner
+        ~owner_sides:(owner_sides t)
+        ~caller:ctx.subst
+        ~observed:
+          (observes_modes t memo_ident ~body ~env:value_env ~captures:[])
+        ~parent:parent_subst
+        ~scheme
+        ~instance:instance_ty
+    in
+    let inline_scope_id = alloc_scope_id t in
+    let instance =
+      Type_instance.of_mono_key
+        ~parent:ctx.instance
+        (instance_mono_key
+           t
+           child_subst
+           ~scope_id:inline_scope_id
+           ~ident:memo_ident
+           ~scheme)
+    in
+    set_evaluating true;
+    Exn.protect
+      ~finally:(fun () -> set_evaluating false)
+      ~f:(fun () ->
+        lower_expr
+          t
+          { ctx with
+            subst = child_subst
+          ; owner
+          ; viewpoint
+          ; scope_id = inline_scope_id
+          ; instance
+          }
+          value_env
+          body
+          ~tail:false))
 
 and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
   (* Handle [Ptr.make] / [Box.make] single-argument block allocations first,
@@ -2331,34 +2771,18 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~scope_id
               ~instance_ty:head.ty
           in
-          if Array.is_empty captures
-          then
-            lower_call_known_fn
-              t
-              ctx
-              env
-              ~fn_id
-              ~arity
-              ~make_fn_val:(fun () ->
-                Ok
-                  (Compiled.Expr.Make_closure
-                     { fn = fn_id; placement; env_layout; captures }))
-              ~args
-              ~tail
-              ~loc
-          else (
-            let fn_val =
-              Compiled.Expr.Make_closure
-                { fn = fn_id; placement; env_layout; captures }
-            in
-            lower_chain_indirect
-              t
-              ctx
-              env
-              ~init:fn_val
-              ~rest_args:args
-              ~tail
-              ~loc)
+          lower_call_poly_fn
+            t
+            ctx
+            env
+            ~fn_id
+            ~arity
+            ~env_layout
+            ~captures
+            ~placement
+            ~args
+            ~tail
+            ~loc
         | Some
             (Persistent_poly_fn
               { memo_ident
@@ -2368,12 +2792,15 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; partials
               ; made
               ; scheme
+              ; mode
+              ; owner
+              ; viewpoint
               ; captures
               ; parent_subst
               ; level
               ; scope_id
               }) ->
-          let%bind fn_id, arity, placement =
+          let%bind fn_id, arity, env_layout, captures, placement =
             specialize_persistent_poly_fn
               t
               ctx
@@ -2384,34 +2811,81 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~partials
               ~made
               ~scheme
+              ~mode
+              ~owner
+              ~viewpoint
               ~captures
               ~parent_subst
               ~level
               ~scope_id
               ~instance_ty:head.ty
           in
-          lower_call_known_fn
+          lower_call_poly_fn
             t
             ctx
             env
             ~fn_id
             ~arity
-            ~make_fn_val:(fun () ->
-              Ok
-                (Compiled.Expr.Make_closure
-                   { fn = fn_id
-                   ; placement
-                   ; env_layout = Slot.unit_layout
-                   ; captures = [||]
-                   }))
+            ~env_layout
+            ~captures
+            ~placement
+            ~args
+            ~tail
+            ~loc
+        | Some
+            (Captured_poly_fn
+              { memo_ident
+              ; self
+              ; params
+              ; body
+              ; partials
+              ; made
+              ; scheme
+              ; mode = _
+              ; owner
+              ; viewpoint
+              ; parent_subst
+              ; sub_captures
+              ; scope_id
+              }) ->
+          let%bind fn_id, arity, env_layout, captures, placement =
+            specialize_captured_poly_fn
+              t
+              ctx
+              ~env
+              ~memo_ident
+              ~self
+              ~params
+              ~body
+              ~partials
+              ~made
+              ~scheme
+              ~owner
+              ~viewpoint
+              ~parent_subst
+              ~sub_captures
+              ~scope_id
+              ~instance_ty:head.ty
+          in
+          lower_call_poly_fn
+            t
+            ctx
+            env
+            ~fn_id
+            ~arity
+            ~env_layout
+            ~captures
+            ~placement
             ~args
             ~tail
             ~loc
         | Some
             ( Local _ | Capture _
             | Self_fn { has_captures = true; _ }
-            | Generic_value _ | Persistent_value _ | Persistent_poly_value _ )
-          -> fallback_indirect ()
+            | Generic_value _
+            | Persistent_value _
+            | Persistent_poly_value _
+            | Captured_poly_value _ ) -> fallback_indirect ()
         | None -> fallback_indirect ())
      | _ -> fallback_indirect ())
   | _ ->
@@ -2452,52 +2926,19 @@ and lower_var
      | Some (Self_fn { has_captures = true; _ }) ->
        Ok Compiled.Expr.Self_closure
      | Some (Generic_value gv) ->
-       if gv.evaluating
-       then
-         Or_error.error_s
-           [%message
-             "Lower: recursive generalized value" (ident : Typed.Ident.t)]
-       else (
-         let child_subst =
-           Mono_type.Subst.match_scheme
-             ~resolver:(resolver t)
-             ~fresh_id:(fresh_id t)
-             ~is_toplevel:false
-             ~inherit_pins:true
-             ~owner:gv.owner
-             ~owner_sides:(owner_sides t)
-             ~caller:ctx.subst
-             ~observed:(observes_modes t ident ~body:gv.body ~env ~captures:[])
-             ~parent:ctx.subst
-             ~scheme:gv.scheme
-             ~instance:expr.ty
-         in
-         let inline_scope_id = alloc_scope_id t in
-         let instance =
-           Type_instance.of_mono_key
-             ~parent:ctx.instance
-             (instance_mono_key
-                t
-                child_subst
-                ~scope_id:inline_scope_id
-                ~ident
-                ~scheme:gv.scheme)
-         in
-         gv.evaluating <- true;
-         Exn.protect
-           ~finally:(fun () -> gv.evaluating <- false)
-           ~f:(fun () ->
-             lower_expr
-               t
-               { ctx with
-                 subst = child_subst
-               ; owner = gv.owner
-               ; scope_id = inline_scope_id
-               ; instance
-               }
-               env
-               gv.body
-               ~tail:false))
+       inline_poly_value
+         t
+         ctx
+         ~memo_ident:ident
+         ~body:gv.body
+         ~scheme:gv.scheme
+         ~owner:gv.owner
+         ~viewpoint:ctx.viewpoint
+         ~parent_subst:ctx.subst
+         ~instance_ty:expr.ty
+         ~value_env:env
+         ~is_evaluating:(fun () -> gv.evaluating)
+         ~set_evaluating:(fun v -> gv.evaluating <- v)
      | Some
          (Generic_fn
            { ident = gf_ident
@@ -2542,12 +2983,15 @@ and lower_var
            ; partials
            ; made
            ; scheme
+           ; mode
+           ; owner
+           ; viewpoint
            ; captures
            ; parent_subst
            ; level
            ; scope_id
            }) ->
-       let%map fn_id, _arity, placement =
+       let%map fn_id, _arity, env_layout, captures, placement =
          specialize_persistent_poly_fn
            t
            ctx
@@ -2558,6 +3002,9 @@ and lower_var
            ~partials
            ~made
            ~scheme
+           ~mode
+           ~owner
+           ~viewpoint
            ~captures
            ~parent_subst
            ~level
@@ -2565,27 +3012,92 @@ and lower_var
            ~instance_ty:expr.ty
        in
        Compiled.Expr.Make_closure
-         { fn = fn_id
-         ; placement
-         ; env_layout = Slot.unit_layout
-         ; captures = [||]
-         }
+         { fn = fn_id; placement; env_layout; captures }
      | Some
          (Persistent_poly_value
-           { memo_ident; body; scheme; captures; parent_subst; level; scope_id })
-       ->
+           { memo_ident
+           ; body
+           ; scheme
+           ; mode = _
+           ; owner
+           ; viewpoint
+           ; captures
+           ; parent_subst
+           ; level
+           ; scope_id
+           }) ->
        specialize_persistent_poly_value
          t
          ctx
          ~memo_ident
          ~body
          ~scheme
+         ~owner
+         ~viewpoint
          ~captures
          ~parent_subst
          ~level
          ~scope_id
          ~instance_ty:expr.ty
          ~loc:expr.loc
+     | Some
+         (Captured_poly_fn
+           { memo_ident
+           ; self
+           ; params
+           ; body
+           ; partials
+           ; made
+           ; scheme
+           ; mode = _
+           ; owner
+           ; viewpoint
+           ; parent_subst
+           ; sub_captures
+           ; scope_id
+           }) ->
+       let%map fn_id, _arity, env_layout, captures, placement =
+         specialize_captured_poly_fn
+           t
+           ctx
+           ~env
+           ~memo_ident
+           ~self
+           ~params
+           ~body
+           ~partials
+           ~made
+           ~scheme
+           ~owner
+           ~viewpoint
+           ~parent_subst
+           ~sub_captures
+           ~scope_id
+           ~instance_ty:expr.ty
+       in
+       Compiled.Expr.Make_closure
+         { fn = fn_id; placement; env_layout; captures }
+     | Some (Captured_poly_value pv) ->
+       let parent_subst =
+         Mono_type.Subst.clear_unpinned_to_lower pv.parent_subst
+       in
+       let exact_instance =
+         Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) expr.ty
+       in
+       let pv_env = bind_sub_captures ~env pv.sub_captures in
+       inline_poly_value
+         t
+         ctx
+         ~memo_ident:pv.memo_ident
+         ~body:pv.body
+         ~scheme:pv.scheme
+         ~owner:pv.owner
+         ~viewpoint:(Option.first_some pv.viewpoint ctx.viewpoint)
+         ~parent_subst
+         ~instance_ty:exact_instance
+         ~value_env:pv_env
+         ~is_evaluating:(fun () -> pv.evaluating)
+         ~set_evaluating:(fun v -> pv.evaluating <- v)
      | None ->
        Or_error.error_s
          [%message "Lower: unbound local ident" (ident : Typed.Ident.t)])
@@ -3069,66 +3581,120 @@ and capture_quote_ident
   t
   ~(env : Binding.t Typed.Ident.Map.t)
   ~(subst : Mono_type.Subst.t)
+  ~viewpoint
+  ~memo
   ~visiting
   (ident : Typed.Ident.t)
-  : Compiled.Quote_capture.t option Or_error.t
+  : (Compiled.Quote_capture.t option * bool) Or_error.t
   =
   if Set.mem visiting ident
-  then Ok None
+  then Ok (None, true)
   else (
-    let capture () =
-      let%bind info = Typed.Ident.info ident in
-      let%map binding = Typed.Ident.mode ident in
-      Mono_type.Subst.capture
-        subst
-        ~fresh_id:(fresh_id t)
-        info.ty
-        ~polymorphic:false
-        ~binding
-    in
-    let value src ~is_cell ~ty =
-      let%map capture_ty, capture_modes = capture () in
-      Some
-        (Compiled.Quote_capture.Kind.Value
-           { src; is_cell; ty; capture_ty; capture_modes })
-    in
-    let%map kind =
-      ((match find_binding t env ident with
-        | Some (Local { slot; is_cell; ty }) -> value (Local slot) ~is_cell ~ty
-        | Some (Capture { place; is_cell; ty }) ->
-          value (Outer_capture place) ~is_cell ~ty
-        | Some (Self_fn { has_captures = true; ty; _ }) ->
-          value Self_closure ~is_cell:false ~ty
-        | Some (Known_fn { fn_id; ty; _ })
-        | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
-          let%map capture_ty, capture_modes = capture () in
-          Some
-            (Compiled.Quote_capture.Kind.Fn
-               { fn_id; ty; capture_ty; capture_modes })
-        | Some (Persistent_value { persistent_ident; _ }) ->
-          persistent_capture t ~subst ~persistent_ident
-        | Some
-            (Persistent_poly_fn
-              { memo_ident
-              ; self
-              ; params
-              ; body
-              ; partials
-              ; made
-              ; scheme
-              ; captures
-              ; parent_subst
-              ; level
-              ; scope_id = _
-              }) ->
-          let%map persistent_ident =
-            if Hashtbl.mem t.persistent memo_ident
-            then Ok memo_ident
-            else (
-              let%map mode = binding_mode subst memo_ident in
-              register_synthetic_persistent
+    match Hashtbl.find memo ident with
+    | Some kind ->
+      Ok
+        ( Option.map kind ~f:(fun kind -> { Compiled.Quote_capture.ident; kind })
+        , false )
+    | None ->
+      let capture () =
+        let%bind info = Typed.Ident.info ident in
+        let%map binding = Typed.Ident.mode ident in
+        Mono_type.Subst.capture
+          subst
+          ~fresh_id:(fresh_id t)
+          info.ty
+          ~polymorphic:false
+          ~binding
+      in
+      let value src ~is_cell ~ty =
+        let%map capture_ty, capture_modes = capture () in
+        ( Some
+            (Compiled.Quote_capture.Kind.Value
+               { src; is_cell; ty; capture_ty; capture_modes })
+        , false )
+      in
+      let capture_free_locals ~bound body =
+        let ref_idents =
+          Captures.free_locals
+            ~bound
+            ~in_scope:(fun id -> Option.is_some (find_binding t env id))
+            body
+        in
+        let visiting = Set.add visiting ident in
+        let%map results =
+          List.map
+            ref_idents
+            ~f:(capture_quote_ident t ~env ~subst ~viewpoint ~memo ~visiting)
+          |> Or_error.all
+        in
+        let caps = List.filter_map results ~f:fst |> Array.of_list in
+        let hit_cycle = List.exists results ~f:snd in
+        caps, hit_cycle
+      in
+      let recapture_sub_captures sub_captures =
+        let visiting = Set.add visiting ident in
+        let%map results =
+          List.map sub_captures ~f:(fun (orig_ident, target_ident) ->
+            let%map sub, hit_cycle =
+              capture_quote_ident
                 t
+                ~env
+                ~subst
+                ~viewpoint
+                ~memo
+                ~visiting
+                target_ident
+            in
+            ( Option.map sub ~f:(fun cap ->
+                { cap with Compiled.Quote_capture.ident = orig_ident })
+            , hit_cycle ))
+          |> Or_error.all
+        in
+        let caps = List.filter_map results ~f:fst |> Array.of_list in
+        let hit_cycle = List.exists results ~f:snd in
+        caps, hit_cycle
+      in
+      let%map kind, hit_cycle =
+        ((match find_binding t env ident with
+          | Some (Local { slot; is_cell; ty }) ->
+            value (Local slot) ~is_cell ~ty
+          | Some (Capture { place; is_cell; ty }) ->
+            value (Outer_capture place) ~is_cell ~ty
+          | Some (Self_fn { has_captures = true; ty; _ }) ->
+            value Self_closure ~is_cell:false ~ty
+          | Some (Known_fn { fn_id; ty; _ })
+          | Some (Self_fn { fn_id; has_captures = false; ty; _ }) ->
+            let%map capture_ty, capture_modes = capture () in
+            ( Some
+                (Compiled.Quote_capture.Kind.Fn
+                   { fn_id; ty; capture_ty; capture_modes })
+            , false )
+          | Some (Persistent_value { persistent_ident; _ }) ->
+            let%map kind = persistent_capture t ~subst ~persistent_ident in
+            kind, false
+          | Some
+              (Persistent_poly_fn
+                { memo_ident
+                ; self
+                ; params
+                ; body
+                ; partials
+                ; made
+                ; scheme
+                ; mode
+                ; owner
+                ; viewpoint = poly_vp
+                ; captures
+                ; parent_subst
+                ; level
+                ; scope_id = _
+                }) ->
+            let%map kind =
+              quote_capture_kind_of_persistent_entry
+                t
+                ~subst
                 ~name:(Typed.Ident.to_string memo_ident)
+                ~persistent_ident:None
                 (Poly_fn
                    { ident = self
                    ; params
@@ -3137,111 +3703,146 @@ and capture_quote_ident
                    ; made
                    ; scheme
                    ; mode
+                   ; owner
+                   ; viewpoint = Option.first_some poly_vp viewpoint
                    ; captures
-                   ; parent_subst =
-                       Mono_type.Subst.clear_unpinned_to_lower parent_subst
+                   ; parent_subst
                    ; level
-                   }))
-          in
-          Some (Compiled.Quote_capture.Kind.Persistent persistent_ident)
-        | Some
-            (Persistent_poly_value
-              { memo_ident
-              ; body
-              ; scheme
-              ; captures
-              ; parent_subst
-              ; level
-              ; scope_id = _
-              }) ->
-          let%map persistent_ident =
-            if Hashtbl.mem t.persistent memo_ident
-            then Ok memo_ident
-            else (
-              let%map mode = binding_mode subst memo_ident in
-              register_synthetic_persistent
+                   })
+            in
+            Some kind, false
+          | Some
+              (Persistent_poly_value
+                { memo_ident
+                ; body
+                ; scheme
+                ; mode
+                ; owner
+                ; viewpoint = poly_vp
+                ; captures
+                ; parent_subst
+                ; level
+                ; scope_id = _
+                }) ->
+            let%map kind =
+              quote_capture_kind_of_persistent_entry
                 t
+                ~subst
                 ~name:(Typed.Ident.to_string memo_ident)
+                ~persistent_ident:None
                 (Poly_value
                    { body
                    ; scheme
                    ; mode
+                   ; owner
+                   ; viewpoint = Option.first_some poly_vp viewpoint
+                   ; captures
+                   ; parent_subst
+                   ; level
+                   })
+            in
+            Some kind, false
+          | Some (Generic_fn gf) ->
+            let%bind captures, hit_cycle =
+              capture_free_locals
+                ~bound:(Typed.Ident.Set.of_list (gf.ident :: gf.params))
+                gf.body
+            in
+            let%map mode = binding_mode subst ident in
+            ( Some
+                (Compiled.Quote_capture.Kind.Generic_fn
+                   { self = gf.ident
+                   ; params = gf.params
+                   ; body = gf.body
+                   ; partials = gf.partials
+                   ; made = gf.made
+                   ; scheme = gf.scheme
+                   ; mode
+                   ; owner = gf.owner
+                   ; viewpoint
                    ; captures
                    ; parent_subst =
-                       Mono_type.Subst.clear_unpinned_to_lower parent_subst
-                   ; level
-                   }))
-          in
-          Some (Compiled.Quote_capture.Kind.Persistent persistent_ident)
-        | Some (Generic_fn gf) ->
-          let bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
-          let ref_idents =
-            Captures.free_locals
-              ~bound
-              ~in_scope:(fun ident -> Option.is_some (find_binding t env ident))
-              gf.body
-          in
-          let visiting = Set.add visiting ident in
-          let%bind captures =
-            List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)
-            |> Or_error.all
-          in
-          let captures = Array.of_list (List.filter_opt captures) in
-          let%bind mode = binding_mode subst ident in
-          Ok
-            (Some
-               (Compiled.Quote_capture.Kind.Generic_fn
-                  { params = gf.params
-                  ; body = gf.body
-                  ; partials = gf.partials
-                  ; made = gf.made
-                  ; scheme = gf.scheme
-                  ; mode
-                  ; captures
-                  ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
-                  }))
-        | Some (Generic_value gv) ->
-          let bound = Typed.Ident.Set.singleton ident in
-          let ref_idents =
-            Captures.free_locals
-              ~bound
-              ~in_scope:(fun ident -> Option.is_some (find_binding t env ident))
-              gv.body
-          in
-          let visiting = Set.add visiting ident in
-          let%bind captures =
-            List.map ref_idents ~f:(capture_quote_ident t ~env ~subst ~visiting)
-            |> Or_error.all
-          in
-          let captures = Array.of_list (List.filter_opt captures) in
-          let%bind mode = binding_mode subst ident in
-          Ok
-            (Some
-               (Compiled.Quote_capture.Kind.Generic_value
-                  { body = gv.body
-                  ; scheme = gv.scheme
-                  ; mode
-                  ; captures
-                  ; parent_subst = Mono_type.Subst.clear_unpinned_to_lower subst
-                  }))
-        | None -> Ok None)
-       : Compiled.Quote_capture.Kind.t option Or_error.t)
-    in
-    Option.map kind ~f:(fun kind -> { Compiled.Quote_capture.ident; kind }))
+                       Mono_type.Subst.clear_unpinned_to_lower subst
+                   })
+            , hit_cycle )
+          | Some (Generic_value gv) ->
+            let%bind captures, hit_cycle =
+              capture_free_locals
+                ~bound:(Typed.Ident.Set.singleton ident)
+                gv.body
+            in
+            let%map mode = binding_mode subst ident in
+            ( Some
+                (Compiled.Quote_capture.Kind.Generic_value
+                   { body = gv.body
+                   ; scheme = gv.scheme
+                   ; mode
+                   ; owner = gv.owner
+                   ; viewpoint
+                   ; captures
+                   ; parent_subst =
+                       Mono_type.Subst.clear_unpinned_to_lower subst
+                   })
+            , hit_cycle )
+          | Some (Captured_poly_fn pf) ->
+            let%map captures, hit_cycle =
+              recapture_sub_captures pf.sub_captures
+            in
+            ( Some
+                (Compiled.Quote_capture.Kind.Generic_fn
+                   { self = pf.self
+                   ; params = pf.params
+                   ; body = pf.body
+                   ; partials = pf.partials
+                   ; made = pf.made
+                   ; scheme = pf.scheme
+                   ; mode = pf.mode
+                   ; owner = pf.owner
+                   ; viewpoint = Option.first_some pf.viewpoint viewpoint
+                   ; captures
+                   ; parent_subst =
+                       Mono_type.Subst.clear_unpinned_to_lower pf.parent_subst
+                   })
+            , hit_cycle )
+          | Some (Captured_poly_value pv) ->
+            let%map captures, hit_cycle =
+              recapture_sub_captures pv.sub_captures
+            in
+            ( Some
+                (Compiled.Quote_capture.Kind.Generic_value
+                   { body = pv.body
+                   ; scheme = pv.scheme
+                   ; mode = pv.mode
+                   ; owner = pv.owner
+                   ; viewpoint = Option.first_some pv.viewpoint viewpoint
+                   ; captures
+                   ; parent_subst =
+                       Mono_type.Subst.clear_unpinned_to_lower pv.parent_subst
+                   })
+            , hit_cycle )
+          | None -> Ok (None, false))
+         : (Compiled.Quote_capture.Kind.t option * bool) Or_error.t)
+      in
+      if not hit_cycle then Hashtbl.set memo ~key:ident ~data:kind;
+      ( Option.map kind ~f:(fun kind -> { Compiled.Quote_capture.ident; kind })
+      , hit_cycle ))
 
 and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body =
   let splices = Queue.create () in
   let captures = Queue.create () in
   let seen_captures = Typed.Ident.Hash_set.create () in
+  let capture_memo = Typed.Ident.Table.create () in
   let record_capture ident =
     if Hash_set.mem seen_captures ident
     then Ok ()
     else (
-      let%map cap =
+      let%map cap, _hit_cycle =
         capture_quote_ident
           t
           ~env
           ~subst:ctx.subst
+          ~viewpoint:ctx.viewpoint
+          ~memo:capture_memo
           ~visiting:Typed.Ident.Set.empty
           ident
       in
@@ -4085,6 +4686,7 @@ let compile_expr
   t
   ?run_owner
   ?(bindings = [])
+  ?(poly_bindings = [])
   ?(level = 0)
   ?viewpoint
   (expr : Typed.Expr.t)
@@ -4118,6 +4720,57 @@ let compile_expr
                 env
                 ~key:ident
                 ~data:(Binding.Local { slot; is_cell = false; ty }))
+        in
+        let env =
+          List.fold
+            poly_bindings
+            ~init:env
+            ~f:
+              (fun
+                env
+                ({ ident
+                 ; kind
+                 ; scheme
+                 ; mode
+                 ; owner
+                 ; viewpoint
+                 ; parent_subst
+                 ; sub_captures
+                 } :
+                  Poly_binding.t)
+              ->
+              let binding : Binding.t =
+                match kind with
+                | Fn { self; params; body; partials; made } ->
+                  Captured_poly_fn
+                    { memo_ident = ident
+                    ; self
+                    ; params
+                    ; body
+                    ; partials
+                    ; made
+                    ; scheme
+                    ; mode
+                    ; owner
+                    ; viewpoint
+                    ; parent_subst
+                    ; sub_captures
+                    ; scope_id = alloc_scope_id t
+                    }
+                | Value { body } ->
+                  Captured_poly_value
+                    { memo_ident = ident
+                    ; body
+                    ; scheme
+                    ; mode
+                    ; owner
+                    ; viewpoint
+                    ; parent_subst
+                    ; sub_captures
+                    ; evaluating = false
+                    }
+              in
+              Map.set env ~key:ident ~data:binding)
         in
         let ctx : Frame_ctx.t =
           { builder

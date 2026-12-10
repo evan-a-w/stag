@@ -66,6 +66,8 @@ module Jit : sig
       ([free]); and [program_object], the rest (toplevels' specialisations,
       memoised apply chains, every static, exception name and other global),
       kept for good, which names nothing of the run object. *)
+  module Poly_capture = Lower_ctx.Poly_capture
+
   module Module : sig
     type t =
       { id : int (** Unique to the module. *)
@@ -77,6 +79,9 @@ module Jit : sig
       (** Of the run object: a word holding the address of its owner handle,
           which its functions hold in a shadow slot and its closures and partial
           applications in a pointer word. *)
+      ; poly_captures : int list
+      (** The run-owned [poly_id]s added while lowering [run_object], removed by
+          [free]. *)
       ; seal_delta : string
       (** Incremental [(caller_vp_id, code_vp_id, ty_id)] entries (12 bytes
           each, little-endian) for viewpoints/types newly interned by this
@@ -116,6 +121,9 @@ module Jit : sig
   (** Sealed type recorded for [ty_id] ([Code_wire.Tags.no_sealed_ty] for none:
       [None]). *)
   val sealed_ty : t -> int -> Type.ty option
+
+  (** Polymorphic local captured by a quote, recorded for [poly_id]. *)
+  val poly_capture : t -> int -> Poly_capture.t option
 
   (** How many types [run_site_ty], [vp_path] and [sealed_ty] hold in all: what
       compiling code adds to them is kept for the program's life. *)

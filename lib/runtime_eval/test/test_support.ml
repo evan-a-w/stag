@@ -953,6 +953,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
                    } )
              ]
          ; mode = Stag_mode.Const.min
+         ; owner = None
+         ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -976,6 +978,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
                    } )
              ]
          ; mode = Stag_mode.Const.min
+         ; owner = None
+         ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
          ; level = 1
          });
@@ -994,6 +998,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
          ; scheme = scheme_pv
          ; captures = []
          ; mode = Stag_mode.Const.min
+         ; owner = None
+         ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
          ; level = 0
          });
@@ -1404,6 +1410,8 @@ let caller (u : unit) =
          ; scheme = scheme_poly
          ; captures = []
          ; mode = Stag_mode.Const.min
+         ; owner = None
+         ; viewpoint = None
          ; parent_subst = Mono_type.Subst.empty
          ; level = 0
          });

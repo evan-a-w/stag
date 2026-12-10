@@ -168,12 +168,29 @@ module Decoded : sig
   end
 
   module Capture : sig
+    module Kind : sig
+      type t =
+        | Plain of
+            { ty : Recorded.t
+            ; binding : Mode.Const.t
+            ; box : Capture_box.t
+            (** As the code was built: the run must lay the capture out so. *)
+            }
+        | Poly of
+            { poly_id : int
+            ; sub_captures : int list
+            (** Indices into [Code.captures] (each strictly less than this
+                capture's index). *)
+            }
+      [@@deriving sexp_of]
+    end
+
     type t =
       { ident : Typed.Ident.t
-      ; ty : Recorded.t
-      ; binding : Mode.Const.t
-      ; box : Capture_box.t
-      (** As the code was built: the run must lay the capture out so. *)
+      ; direct : bool
+      (** Whether the code's body refers to this capture directly (rather than
+          only reaching it through a [Poly] capture's [sub_captures]). *)
+      ; kind : Kind.t
       }
     [@@deriving sexp_of]
   end
@@ -200,9 +217,15 @@ module Expr : sig
         (** Its [Bound] captures are bound around it, and none may be at an
             unknown type. *)
         }
-    | Decoded of Decoded.Code.t
-    (** Its captures are bound around it, at their recorded types, none of which
-        may have a variable: each node is checked at its recorded type. *)
+    | Decoded of
+        { code : Decoded.Code.t
+        ; poly_captures : (Type.ty * Captures.Modes.t) Int.Map.t
+        (** By [poly_id], the instantiated scheme and modes of each [Poly]
+            capture in [code.captures]. *)
+        }
+    (** Its captures are bound around it, at their recorded types or schemes,
+        none of which may have a weak variable: each node is checked at its
+        recorded type. *)
 
   val loc : t -> Loc.t
 end

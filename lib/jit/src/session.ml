@@ -157,17 +157,23 @@ let load (m : Jit.Module.t) =
 let max_unheld = 16
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
 
-(* The run binds each capture from the box the code was built with: the run must
-   lay it out as that box is. *)
+(* The run binds each plain capture from the box the code was built with: the
+   run must lay it out as that box is. *)
 let captures_boxed_as_built
   (captures : Run_code.Decoded.Capture.t list)
   (unit_ : Runtime_eval.Compiled.Expr_unit.t)
   =
-  match List.zip captures (Array.to_list unit_.bindings) with
+  let plain =
+    List.filter_map captures ~f:(fun { ident; kind; _ } ->
+      match kind with
+      | Plain { box; _ } -> Some (ident, box)
+      | Poly _ -> None)
+  in
+  match List.zip plain (Array.to_list unit_.bindings) with
   | Unequal_lengths ->
     Or_error.error_s [%message "Stag.Code.run: a capture the run doesn't bind"]
   | Ok pairs ->
-    List.map pairs ~f:(fun ({ ident; box; _ }, (bound, slot)) ->
+    List.map pairs ~f:(fun ((ident, box), (bound, slot)) ->
       let laid_out : Run_code.Capture_box.t =
         { scalar_bytes = Layout.scalar_bytes slot.layout
         ; ptr_words = Layout.ptr_words slot.layout
@@ -191,6 +197,82 @@ let captures_boxed_as_built
               (laid_out : Run_code.Capture_box.t)]
       else Ok ())
     |> Or_error.all_unit
+;;
+
+let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
+  let open Or_error.Let_syntax in
+  let cap_array = Array.of_list captures in
+  let fresh_id = Runtime_eval.Lower.fresh_type_id (Runtime_eval.lower t.rt) in
+  let%map poly_map, poly_bindings_rev =
+    List.fold_result
+      captures
+      ~init:(Int.Map.empty, [])
+      ~f:(fun (poly_map, bindings) { ident; direct = _; kind } ->
+        match kind with
+        | Plain _ -> Ok (poly_map, bindings)
+        | Poly { poly_id; sub_captures } ->
+          let%bind poly =
+            match Jit.poly_capture t.jit poly_id with
+            | Some poly -> Ok poly
+            | None ->
+              Or_error.error_s
+                [%message
+                  "Stag.Code.run: unknown polymorphic capture" (poly_id : int)]
+          in
+          let%map sub_pairs =
+            match List.zip poly.sub_idents sub_captures with
+            | Ok pairs ->
+              Ok
+                (List.map pairs ~f:(fun (orig_ident, idx) ->
+                   orig_ident, cap_array.(idx).ident))
+            | Unequal_lengths ->
+              Or_error.error_s
+                [%message
+                  "Stag.Code.run: polymorphic capture sub-capture count \
+                   mismatch"
+                    (poly_id : int)
+                    ~expected:(List.length poly.sub_idents : int)
+                    ~got:(List.length sub_captures : int)]
+          in
+          let poly_map =
+            if Map.mem poly_map poly_id
+            then poly_map
+            else (
+              let ty =
+                Runtime_eval.Mono_type.Subst.instantiate
+                  poly.parent_subst
+                  ~fresh_id
+                  poly.scheme
+              in
+              let modes : Captures.Modes.t =
+                { binding = poly.mode
+                ; fixed =
+                    Mode_instance.fixed
+                      (Runtime_eval.Mono_type.Subst.modes poly.parent_subst)
+                      ty
+                      ~polymorphic:true
+                ; bounds =
+                    Mode_instance.bounds_fixed
+                      (Runtime_eval.Mono_type.Subst.modes poly.parent_subst)
+                      ty
+                }
+              in
+              Map.set poly_map ~key:poly_id ~data:(ty, modes))
+          in
+          let binding : Runtime_eval.Lower.Poly_binding.t =
+            { ident
+            ; kind = poly.kind
+            ; scheme = poly.scheme
+            ; mode = poly.mode
+            ; owner = poly.owner
+            ; viewpoint = poly.viewpoint
+            ; parent_subst = poly.parent_subst
+            ; sub_captures = sub_pairs
+            }
+          in
+          poly_map, binding :: bindings)
+  in
+  poly_map, List.rev poly_bindings_rev
 ;;
 
 (* The entry stays until the object is gone, so a failure leaves it (and the
@@ -275,10 +357,13 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~owner
         ast_bytes
     in
+    let%bind poly_captures, poly_bindings =
+      resolve_poly_captures t code.captures
+    in
     let%bind typed =
       Runtime_eval.check_run_code
         t.rt
-        { Run_code.expr = Decoded code; owner }
+        { Run_code.expr = Decoded { code; poly_captures }; owner }
         ~ty
         ~level:0
     in
@@ -288,8 +373,11 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         (Runtime_eval.lower t.rt)
         ~run_owner
         ~bindings:
-          (List.map code.captures ~f:(fun { ident; _ } ->
-             ident, (ok_exn (Typed.Ident.info ident)).ty))
+          (List.filter_map code.captures ~f:(fun { ident; kind; _ } ->
+             match kind with
+             | Plain _ -> Some (ident, (ok_exn (Typed.Ident.info ident)).ty)
+             | Poly _ -> None))
+        ~poly_bindings
         ~level:1
         typed
     in

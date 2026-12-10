@@ -8,6 +8,7 @@ module Decl_ref = Stag_syntax.Decl_ref
 module Prelude = Stag_eval.Prelude
 module Run_code = Stag_eval.Run_code
 module Captures = Stag_eval.Captures
+module Mode_instance = Stag_eval.Mode_instance
 module Generated_syntax = Stag_eval.Generated_syntax
 module Driver = Stag_driver.Driver
 module Diagnostic = Stag_driver.Diagnostic

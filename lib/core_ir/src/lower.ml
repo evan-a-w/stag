@@ -1027,6 +1027,7 @@ let make_simple_fn_ctx ~prog ~b ~ret_layout ~ret_out ~alloc_ret_dst : Fn_ctx.t =
   ; ret_dst_s_slot
   ; ret_dst_p_slot
   ; opaque_constants = false
+  ; owner_cell = None
   }
 ;;
 
@@ -2728,26 +2729,133 @@ let lower_expr
             let%bind () = acc in
             lower_into_slot sub slot)
         in
-        (* With run-time code generation, the values the code captures are built
-           into it, for [Stag.Code.run] to pass to the code it compiles. *)
+        (* With run-time code generation, the values and polymorphic locals the
+           code captures are built into it, for [Stag.Code.run] to pass to the
+           code it compiles. *)
         let%bind caps =
           match ctx.prog.runtime_codegen with
           | None -> Ok []
           | Some _ ->
-            Array.to_list captures
-            |> List.map ~f:(fun (cap : Compiled.Quote_capture.t) ->
-              let value (expr : Compiled.Expr.t) ty layout =
-                Ok (cap.ident, expr, ty, layout)
+            let lowered = Queue.create () in
+            let unsupported (cap : Compiled.Quote_capture.t) what =
+              Or_error.error_string
+                (sprintf
+                   "%s: code capturing %s %s can't be compiled with run-time \
+                    code generation"
+                   (Loc.to_string body.loc)
+                   what
+                   (Typed.Ident.to_string cap.ident))
+            in
+            let lower_plain ~ident ~direct (expr : Compiled.Expr.t) ty layout =
+              let capture_ty, (capture_modes : Stag_eval.Captures.Modes.t) =
+                ty
               in
-              let unsupported what =
-                Or_error.error_string
-                  (sprintf
-                     "%s: code capturing %s %s can't be compiled with run-time \
-                      code generation"
-                     (Loc.to_string body.loc)
-                     what
-                     (Typed.Ident.to_string cap.ident))
+              let src_s =
+                let bytes = round_up_word (Layout.scalar_bytes layout) in
+                if bytes > 0
+                then
+                  Builder.emit_val
+                    b
+                    (Ptr Raw)
+                    (Scalar_slot_addr
+                       (Builder.alloc_scalar_slot b ~bytes ~align:8))
+                else Builder.null_ptr b Raw
               in
+              let src_p =
+                let words = Layout.ptr_words layout in
+                if words > 0
+                then
+                  Builder.emit_val
+                    b
+                    (Ptr Raw)
+                    (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
+                else Builder.null_ptr b Raw
+              in
+              let%map () =
+                lower_expr
+                  ctx
+                  expr
+                  ~tail:false
+                  ~dst_layout:layout
+                  ~dst_s:src_s
+                  ~dst_p:src_p
+              in
+              let idx = Queue.length lowered in
+              let wire_cap
+                : ( Typed.Ident.t
+                    , Type.ty * Mode.Const.t Int.Map.t )
+                    Code_wire.Capture.t
+                =
+                { ident
+                ; direct
+                ; kind =
+                    Plain
+                      { ty = capture_ty, capture_modes.fixed
+                      ; binding = capture_modes.binding
+                      ; box =
+                          { scalar_bytes = Layout.scalar_bytes layout
+                          ; ptr_words = Layout.ptr_words layout
+                          }
+                      }
+                }
+              in
+              Queue.enqueue lowered (wire_cap, src_s, src_p);
+              idx
+            in
+            let seen_kinds
+              : (Compiled.Quote_capture.Kind.t * int) list Int.Table.t
+              =
+              Int.Table.create ()
+            in
+            let kind_hash (kind : Compiled.Quote_capture.Kind.t) =
+              match kind with
+              | Value { src = Local s; _ } ->
+                (s.scalar_offset * 31) + s.ptr_index
+              | Value { src = Outer_capture p; _ } ->
+                (p.scalar_offset * 37) + p.ptr_index
+              | Value { src = Self_closure; _ } -> 1
+              | Fn { fn_id; _ } -> Compiled.Fn_id.to_int fn_id
+              | Persistent_value { global; _ } ->
+                Compiled.Global_id.to_int global
+              | Generic_fn { self; _ } -> Typed.Ident.hash self
+              | Generic_value { body; _ } -> Hashtbl.hash body.loc
+            in
+            let find_seen (kind : Compiled.Quote_capture.Kind.t) =
+              Option.bind
+                (Hashtbl.find seen_kinds (kind_hash kind))
+                ~f:(fun bucket -> List.Assoc.find bucket kind ~equal:phys_equal)
+            in
+            let record_seen (kind : Compiled.Quote_capture.Kind.t) idx =
+              Hashtbl.update seen_kinds (kind_hash kind) ~f:(fun bucket ->
+                (kind, idx) :: Option.value bucket ~default:[])
+            in
+            let rec flatten ~direct (cap : Compiled.Quote_capture.t)
+              : int Or_error.t
+              =
+              match find_seen cap.kind with
+              | Some idx ->
+                let existing_cap, src_s, src_p = Queue.get lowered idx in
+                if (not direct)
+                   || (not existing_cap.direct)
+                   || Typed.Ident.equal existing_cap.ident cap.ident
+                then (
+                  if direct && not existing_cap.direct
+                  then
+                    Queue.set
+                      lowered
+                      idx
+                      ( { existing_cap with ident = cap.ident; direct = true }
+                      , src_s
+                      , src_p );
+                  Ok idx)
+                else flatten_fresh ~direct cap
+              | None ->
+                let%map idx = flatten_fresh ~direct cap in
+                record_seen cap.kind idx;
+                idx
+            and flatten_fresh ~direct (cap : Compiled.Quote_capture.t)
+              : int Or_error.t
+              =
               match cap.kind with
               | Value
                   { src = Local slot
@@ -2756,7 +2864,9 @@ let lower_expr
                   ; capture_ty
                   ; capture_modes
                   } ->
-                value
+                lower_plain
+                  ~ident:cap.ident
+                  ~direct
                   (Compiled.Expr.Local slot)
                   (capture_ty, capture_modes)
                   slot.layout
@@ -2767,7 +2877,12 @@ let lower_expr
                   ; capture_ty
                   ; capture_modes
                   } ->
-                value (Capture place) (capture_ty, capture_modes) place.layout
+                lower_plain
+                  ~ident:cap.ident
+                  ~direct
+                  (Capture place)
+                  (capture_ty, capture_modes)
+                  place.layout
               | Value
                   { src = Self_closure
                   ; is_cell = false
@@ -2775,12 +2890,16 @@ let lower_expr
                   ; capture_ty
                   ; capture_modes
                   } ->
-                value
+                lower_plain
+                  ~ident:cap.ident
+                  ~direct
                   Self_closure
                   (capture_ty, capture_modes)
                   Eval_slot.ptr_layout
               | Fn { fn_id; ty = _; capture_ty; capture_modes } ->
-                value
+                lower_plain
+                  ~ident:cap.ident
+                  ~direct
                   (Make_closure
                      { fn = fn_id
                      ; placement = Heap
@@ -2790,54 +2909,122 @@ let lower_expr
                   (capture_ty, capture_modes)
                   Eval_slot.ptr_layout
               | Value { is_cell = true; _ } ->
-                unsupported "the mutable variable"
-              | Generic_fn _ | Generic_value _ ->
-                unsupported "the polymorphic local"
+                unsupported cap "the mutable variable"
               | Persistent_value
                   { global; capture_ty; capture_modes; persistent_ident = _ } ->
-                value
+                lower_plain
+                  ~ident:cap.ident
+                  ~direct
                   (Global { id = global; loc = body.loc })
                   (capture_ty, capture_modes)
                   (Eval_lower.global ctx.prog.eval_lower global).layout
-              | Persistent _ ->
-                unsupported "the compile-time function or polymorphic value")
-            |> Or_error.all
-            |> Or_error.bind ~f:(fun caps ->
-              List.map
-                caps
-                ~f:(fun ((ident : Typed.Ident.t), expr, ty, layout) ->
-                  let src_s =
-                    let bytes = round_up_word (Layout.scalar_bytes layout) in
-                    if bytes > 0
-                    then
-                      Builder.emit_val
-                        b
-                        (Ptr Raw)
-                        (Scalar_slot_addr
-                           (Builder.alloc_scalar_slot b ~bytes ~align:8))
-                    else Builder.null_ptr b Raw
-                  in
-                  let src_p =
-                    let words = Layout.ptr_words layout in
-                    if words > 0
-                    then
-                      Builder.emit_val
-                        b
-                        (Ptr Raw)
-                        (Shadow_slot_addr (Builder.alloc_shadow_slots b words))
-                    else Builder.null_ptr b Raw
-                  in
-                  let%map () =
-                    lower_expr
-                      ctx
-                      expr
-                      ~tail:false
-                      ~dst_layout:layout
-                      ~dst_s:src_s
-                      ~dst_p:src_p
-                  in
-                  ident, ty, layout, src_s, src_p)
-              |> Or_error.all)
+              | Generic_fn
+                  { self
+                  ; params
+                  ; body = fn_body
+                  ; partials
+                  ; made
+                  ; scheme
+                  ; mode
+                  ; owner
+                  ; viewpoint
+                  ; captures = sub_caps
+                  ; parent_subst
+                  } ->
+                flatten_poly
+                  ~ident:cap.ident
+                  ~direct
+                  ~kind:
+                    (Poly_capture.Kind.Fn
+                       { self; params; body = fn_body; partials; made })
+                  ~scheme
+                  ~mode
+                  ~owner
+                  ~viewpoint
+                  ~parent_subst
+                  ~sub_caps
+              | Generic_value
+                  { body = val_body
+                  ; scheme
+                  ; mode
+                  ; owner
+                  ; viewpoint
+                  ; captures = sub_caps
+                  ; parent_subst
+                  } ->
+                flatten_poly
+                  ~ident:cap.ident
+                  ~direct
+                  ~kind:(Poly_capture.Kind.Value { body = val_body })
+                  ~scheme
+                  ~mode
+                  ~owner
+                  ~viewpoint
+                  ~parent_subst
+                  ~sub_caps
+            and flatten_poly
+              ~ident
+              ~direct
+              ~(kind : Poly_capture.Kind.t)
+              ~scheme
+              ~mode
+              ~owner
+              ~viewpoint
+              ~parent_subst
+              ~sub_caps
+              =
+              let sub_list = Array.to_list sub_caps in
+              let%map sub_indices =
+                List.map sub_list ~f:(flatten ~direct:false) |> Or_error.all
+              in
+              let sub_idents =
+                List.map sub_list ~f:(fun (sub : Compiled.Quote_capture.t) ->
+                  sub.ident)
+              in
+              let poly_id =
+                Prog_ctx.add_poly_capture
+                  ctx.prog
+                  ~run_owned:(Option.is_some ctx.owner_cell)
+                  { kind
+                  ; scheme
+                  ; mode
+                  ; owner
+                  ; viewpoint
+                  ; parent_subst
+                  ; sub_idents
+                  }
+              in
+              let src_s = Builder.null_ptr b Raw in
+              let src_p =
+                match ctx.owner_cell with
+                | None -> Builder.null_ptr b Raw
+                | Some cell ->
+                  let slot = Builder.alloc_shadow_slots b 1 in
+                  Builder.emit_void
+                    b
+                    (Shadow_store { slot; value = load_owner b cell });
+                  Builder.emit_val b (Ptr Raw) (Shadow_slot_addr slot)
+              in
+              let idx = Queue.length lowered in
+              let wire_cap
+                : ( Typed.Ident.t
+                    , Type.ty * Mode.Const.t Int.Map.t )
+                    Code_wire.Capture.t
+                =
+                { ident
+                ; direct
+                ; kind = Poly { poly_id; sub_captures = sub_indices }
+                }
+              in
+              Queue.enqueue lowered (wire_cap, src_s, src_p);
+              idx
+            in
+            let%map (_ : int list) =
+              Array.to_list captures
+              |> List.map ~f:(flatten ~direct:true)
+              |> Or_error.all
+            in
+            Queue.to_list lowered
         in
         if_live (fun () ->
           let caps =
@@ -2855,17 +3042,7 @@ let lower_expr
               ~viewpoint
               ~types
               ~splice_tys:(Array.map splices ~f:(fun (_, _, ty) -> ty))
-              ~captures:
-                (List.map caps ~f:(fun (ident, ty, layout, _, _) ->
-                   let ty, (modes : Stag_eval.Captures.Modes.t) = ty in
-                   { Code_wire.Capture.ident
-                   ; ty = ty, modes.fixed
-                   ; binding = modes.binding
-                   ; box =
-                       { scalar_bytes = Layout.scalar_bytes layout
-                       ; ptr_words = Layout.ptr_words layout
-                       }
-                   }))
+              ~captures:(List.map caps ~f:(fun (wire_cap, _, _) -> wire_cap))
               body
           in
           let tmpl_ptr = Builder.emit_val b (Ptr Gc) (Static_addr tmpl_sid) in
@@ -2928,7 +3105,7 @@ let lower_expr
               let srcs =
                 Builder.emit_val b (Ptr Raw) (Scalar_slot_addr srcs_slot)
               in
-              List.iteri caps ~f:(fun i (_, _, _, src_s, src_p) ->
+              List.iteri caps ~f:(fun i (_, src_s, src_p) ->
                 Builder.store
                   b
                   ~ptr:srcs
@@ -3064,6 +3241,7 @@ let lower_user_fn
     ; ret_dst_s_slot
     ; ret_dst_p_slot
     ; opaque_constants = false
+    ; owner_cell = info.owner_cell
     }
   in
   Builder.switch_to b entry_bb;
@@ -3401,6 +3579,11 @@ let lower_global_init
   in
   let exn_slot = Builder.alloc_exn_slot b in
   let entry_bb, _ = Builder.new_block b () in
+  let owner_cell =
+    match prog.jit_run, Eval_lower.global_owner prog.eval_lower g.id with
+    | Some { owner_cell; _ }, Some _ -> Some owner_cell
+    | Some _, None | None, _ -> None
+  in
   let ctx : Fn_ctx.t =
     { prog
     ; b
@@ -3420,9 +3603,11 @@ let lower_global_init
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants = false
+    ; owner_cell
     }
   in
   Builder.switch_to b entry_bb;
+  Option.iter owner_cell ~f:(hold_owner b);
   let state_addr = Builder.emit_val b (Ptr Raw) (Global_scalar_addr state_g) in
   let state = Builder.load b ~ptr:state_addr ~offset:0 I8 in
   let done_bb, _ = Builder.new_block b () in
@@ -3568,6 +3753,7 @@ let lower_extra_unit
   ~(region_summary : Region_summary.t)
   ~name
   ?(opaque_constants = false)
+  ?owner_cell
   ?(params = [])
   ?(prologue = fun (_ : Fn_ctx.t) (_ : Vreg.t list) -> ())
   ?(epilogue = fun (_ : Fn_ctx.t) ~dst_s:(_ : Vreg.t) ~dst_p:(_ : Vreg.t) -> ())
@@ -3628,6 +3814,7 @@ let lower_extra_unit
     ; ret_dst_s_slot = None
     ; ret_dst_p_slot = None
     ; opaque_constants
+    ; owner_cell
     }
   in
   Builder.switch_to b entry_bb;
@@ -3791,7 +3978,7 @@ let collect_reachable_new
             Option.iter current_fn ~f:mark_closure
           | Persistent_value { global; _ } ->
             if runtime_codegen then mark_global global
-          | Value _ | Persistent _ -> ()
+          | Value _ -> ()
           | Generic_fn { captures; _ } | Generic_value { captures; _ } ->
             scan_captures captures)
       in
@@ -4578,6 +4765,8 @@ module Jit = struct
     [@@deriving sexp_of]
   end
 
+  module Poly_capture = Lower_ctx.Poly_capture
+
   module Module = struct
     type t =
       { id : int
@@ -4585,6 +4774,7 @@ module Jit = struct
       ; run_object : Object.t
       ; entry : Fn_id.t
       ; owner_cell : Global_id.t
+      ; poly_captures : int list
       ; seal_delta : string
       }
   end
@@ -4644,6 +4834,8 @@ module Jit = struct
     then Some (Queue.get tys index)
     else None
   ;;
+
+  let poly_capture t id = Hashtbl.find t.lowered.prog.poly_captures id
 
   let type_table_entries t =
     let prog = t.lowered.prog in
@@ -4791,7 +4983,8 @@ module Jit = struct
         ~mutable_:true
     in
     let static_bufs = Static_bufs.Lowering.create static_bufs in
-    prog.jit_run <- Some { owner_cell; static_bufs };
+    let poly_captures = Queue.create () in
+    prog.jit_run <- Some { owner_cell; static_bufs; poly_captures };
     Exn.protect
       ~finally:(fun () -> prog.jit_run <- None)
       ~f:(fun () ->
@@ -4824,6 +5017,7 @@ module Jit = struct
             ~static_lift
             ~region_summary
             ~name:"jit_entry"
+            ~owner_cell
             ~params:[ Ptr Raw; Ptr Raw; Ptr Raw ]
             ~prologue:(fun ctx params ->
               hold_owner ctx.b owner_cell;
@@ -4956,6 +5150,7 @@ module Jit = struct
         ; run_object
         ; entry
         ; owner_cell
+        ; poly_captures = Queue.to_list poly_captures
         ; seal_delta
         })
   ;;
@@ -4977,6 +5172,7 @@ module Jit = struct
       Hashtbl.remove prog.eval_global_map gid;
       Hash_set.remove visited_globals gid);
     Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
-    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog)
+    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog);
+    List.iter m.poly_captures ~f:(Prog_ctx.remove_poly_capture prog)
   ;;
 end

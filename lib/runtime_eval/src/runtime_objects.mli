@@ -170,6 +170,8 @@ module Persistent_entry : sig
         ; made : Typed.Allocation.Id.t option
         ; scheme : Mono_type.Mono_ty.t
         ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int
@@ -178,6 +180,8 @@ module Persistent_entry : sig
         { body : Typed.Expr.t
         ; scheme : Mono_type.Mono_ty.t
         ; mode : Mode.Const.t
+        ; owner : Typed.Allocation.Owner.t option
+        ; viewpoint : Module_path.t option
         ; captures : (Typed.Ident.t * t) list
         ; parent_subst : Mono_type.Subst.t
         ; level : int

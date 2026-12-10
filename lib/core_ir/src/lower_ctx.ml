@@ -104,10 +104,26 @@ module Scanned_constant = struct
   include functor Comparable.Make_plain
 end
 
+module Poly_capture = struct
+  module Kind = Stag_runtime_eval.Lower.Poly_binding.Kind
+
+  type t =
+    { kind : Kind.t
+    ; scheme : Stag_runtime_eval.Mono_type.Mono_ty.t
+    ; mode : Mode.Const.t
+    ; owner : Typed.Allocation.Owner.t option
+    ; viewpoint : Module_path.t option
+    ; parent_subst : Stag_runtime_eval.Mono_type.Subst.t
+    ; sub_idents : Typed.Ident.t list
+    }
+  [@@deriving sexp_of]
+end
+
 module Jit_run = struct
   type t =
     { owner_cell : Global_id.t
     ; static_bufs : Static_bufs.Lowering.t
+    ; poly_captures : int Queue.t
     }
 end
 
@@ -153,6 +169,8 @@ module Prog_ctx = struct
     ; all_caller_vps : Module_path.t option Queue.t
     ; all_caller_vp_seen : Caller_vp_key.Hash_set.t
     ; program_static_bufs : Static_bufs.Site.t Int.Table.t
+    ; poly_captures : Poly_capture.t Int.Table.t
+    ; mutable next_poly_capture_id : int
     ; mutable jit_run : Jit_run.t option
     }
 
@@ -209,6 +227,8 @@ module Prog_ctx = struct
     ; all_caller_vps = Queue.create ()
     ; all_caller_vp_seen = Caller_vp_key.Hash_set.create ()
     ; program_static_bufs = Int.Table.create ()
+    ; poly_captures = Int.Table.create ()
+    ; next_poly_capture_id = 0
     ; jit_run = None
     }
   ;;
@@ -252,6 +272,19 @@ module Prog_ctx = struct
     t.run_site_memo <- memo;
     id
   ;;
+
+  let add_poly_capture t ~run_owned capture =
+    let id = t.next_poly_capture_id in
+    t.next_poly_capture_id <- id + 1;
+    Hashtbl.set t.poly_captures ~key:id ~data:capture;
+    if run_owned
+    then
+      Option.iter t.jit_run ~f:(fun jit_run ->
+        Queue.enqueue jit_run.poly_captures id);
+    id
+  ;;
+
+  let remove_poly_capture t id = Hashtbl.remove t.poly_captures id
 
   let intern_sealed_ty t = function
     | None -> Code_wire.Tags.no_sealed_ty
@@ -580,6 +613,7 @@ module Fn_ctx = struct
     ; ret_dst_s_slot : Scalar_slot.t option
     ; ret_dst_p_slot : Shadow_slot.t option
     ; opaque_constants : bool
+    ; owner_cell : Global_id.t option
     }
 
   let slot_s t (slot : Eval_slot.t) =

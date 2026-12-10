@@ -40,6 +40,15 @@ module Var_ref : sig
   include Enum with type t := t
 end
 
+module Capture_kind : sig
+  type t =
+    | Plain
+    (** [string name, i32 level, ty_ref, mode_const, u32 scalar_bytes, u32 ptr_words] *)
+    | Poly (** [string name, i32 level, u32 poly_id, u32 n, u32 sub*] *)
+
+  include Enum with type t := t
+end
+
 module Marker : sig
   type t =
     | Stack
