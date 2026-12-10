@@ -43,6 +43,14 @@ module Muted = struct
     }
 end
 
+module Compiled_seal = struct
+  type t =
+    { uninstantiated : Compiled_sig.t
+    ; instantiated : Compiled_sig.t
+    ; reported : bool
+    }
+end
+
 module Sinks = struct
   type t =
     { reports : Report.t Error_sink.t
@@ -88,6 +96,8 @@ type t =
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
+  ; compiled_seals : Compiled_seal.t Module_path.Table.t
+  ; compiling_seals : Module_path.Hash_set.t
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   }
 
@@ -643,6 +653,8 @@ let create
       ; next_self_id = 0
       ; compiled_module_types = Canonical_name.Table.create ()
       ; compiling_module_types = Canonical_name.Hash_set.create ()
+      ; compiled_seals = Module_path.Table.create ()
+      ; compiling_seals = Module_path.Hash_set.create ()
       ; seal_module_types = Module_path.Table.create ()
       }
   in
@@ -772,6 +784,146 @@ let with_compiling_module_type t name ~f =
   Hash_set.add t.compiling_module_types name;
   Exn.protect ~f ~finally:(fun () ->
     Hash_set.remove t.compiling_module_types name)
+;;
+
+let find_compiled_seal t path = Hashtbl.find t.compiled_seals path
+
+let set_compiled_seal t path seal =
+  Hashtbl.set t.compiled_seals ~key:path ~data:seal
+;;
+
+let is_compiling_seal t path = Hash_set.mem t.compiling_seals path
+
+let with_compiling_seal t path ~f =
+  Hash_set.add t.compiling_seals path;
+  Exn.protect ~f ~finally:(fun () -> Hash_set.remove t.compiling_seals path)
+;;
+
+let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
+  let name = Module_scope.canonical_name module_ v.name in
+  if not (Hashtbl.mem t.toplevels name)
+  then (
+    let ident = fresh_toplevel_ident t name in
+    if in_prelude then Typed.Toplevel_ident.mark_prelude_toplevel ident;
+    if v.mut_
+    then Hash_set.add t.mutable_idents (Typed.Toplevel_ident.to_ident ident);
+    add_info t (Typed.Toplevel_ident.to_ident ident) ~ty:v.scheme ~level:0;
+    let shown =
+      Canonical_name.to_string
+        (Canonical_name.create
+           (Module_path.as_written (Module_scope.path module_))
+           v.name)
+    in
+    let declared_mode = Mode.Var.create t.modes ~rank:0 in
+    let fix (type a) (axis : a Mode.Axis.t) (point : a) atom_name =
+      let reason =
+        Mode.Reason.create
+          ~loc:v.mode_loc
+          (sprintf "the signature gives %s mode %s" shown atom_name)
+      in
+      ignore (Mode.Var.at_most declared_mode axis point reason : _ Result.t);
+      ignore (Mode.Var.at_least declared_mode axis point reason : _ Result.t)
+    in
+    let stage_name =
+      match v.stage with
+      | Const -> "const"
+      | Portable -> "portable"
+      | Nonportable -> "nonportable"
+    in
+    let prov_name =
+      match v.provenance with
+      | Static -> "static"
+      | Gc -> "gc"
+      | External -> "external"
+    in
+    let access_name =
+      match v.access with
+      | Writable -> "writable"
+      | Read_only -> "read_only"
+    in
+    fix Stage v.stage stage_name;
+    fix Provenance v.provenance prov_name;
+    fix Locality Global "global";
+    fix Access v.access access_name;
+    let mode, held =
+      if v.mut_
+      then (
+        let cell = Mode.Var.create t.modes ~rank:0 in
+        ignore
+          (Mode.Var.at_least
+             cell
+             Stage
+             Nonportable
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is mutable" shown))
+           : _ Result.t);
+        ignore
+          (Mode.Var.at_most
+             cell
+             Locality
+             Global
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is a toplevel" shown))
+           : _ Result.t);
+        Binding.of_mode cell, Some (Binding.of_mode declared_mode))
+      else Binding.of_mode declared_mode, None
+    in
+    let runtime_only : Toplevel_binding.Runtime_only.t option =
+      match Module_scope.param_of module_ with
+      | Some param -> Some (Param param)
+      | None when v.mut_ -> Some (Mutable name)
+      | None -> None
+    in
+    let component = Component.create () in
+    Component.finish component;
+    let kind : Toplevel_binding.Kind.t = if v.mut_ then Mut else Value in
+    let typed_kind : Typed.Toplevel.Kind.t = if v.mut_ then Mut else Value in
+    let placeholder_expr : Syntax.Expr.t =
+      Located.create ~loc:v.loc (Syntax.Expr.Lit Unit)
+    in
+    let typed : Typed.Toplevel.t =
+      { ident
+      ; kind = typed_kind
+      ; scheme = v.scheme
+      ; body =
+          { Typed.Expr.desc = Lit Unit
+          ; ty = v.scheme
+          ; loc = v.loc
+          ; made = Typed.Expr.Made.none
+          }
+      ; partials = []
+      ; export = None
+      ; viewpoint = Module_scope.path module_
+      }
+    in
+    let toplevel =
+      Toplevel_binding.create
+        ~ident
+        ~module_
+        ~kind
+        ~annot:None
+        ~mode:None
+        ~declared:true
+        ~loc:v.loc
+        ~expr:placeholder_expr
+        ~export:None
+        ~generated:None
+    in
+    Toplevel_binding.set_state
+      toplevel
+      (Done
+         { entry =
+             Env.Entry.toplevel
+               ~defining:false
+               ~ident
+               ~scheme:v.scheme
+               ~mode
+               ~held
+         ; typed
+         ; component
+         ; runtime_only
+         ; awaiting = None
+         });
+    Type_env.ensure_types t.type_env v.scheme;
+    Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel))
 ;;
 
 let record_seal_module_types t path names =

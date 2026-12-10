@@ -188,7 +188,7 @@ module M : sig include S with type t = int end = struct type t = int let x = tru
     {|
     ((Signature_value_mismatch (name x) (got bool) (expected int)
       (defined_at t.stag:3:69-81))
-     @ t.stag:3:15-42)
+     @ t.stag:2:27-36)
     |}];
   check
     {|
@@ -198,8 +198,8 @@ module M : sig include S end = struct type t = bool end
   [%expect
     {|
     ((Signature_type_mismatch (name t) (defined_at t.stag:3:38-51)) @
-     t.stag:3:15-24)
-    ((Signature_missing (kind value) (name y)) @ t.stag:3:15-24)
+     t.stag:2:20-32)
+    ((Signature_missing (kind value) (name y)) @ t.stag:2:37-38)
     |}]
 ;;
 

@@ -67,6 +67,39 @@ val declare_compiled
   -> Signature.Type_decl.t
   -> unit
 
+(** Declares an already-elaborated [Signature.Type_decl.t] at a canonical path
+    of [module_], populating its constructors, fields, declared members, and
+    reflection info without re-elaborating surface syntax. *)
+val declare_compiled_type
+  :  ?reflected:Reflected_decl.t
+  -> t
+  -> Module_scope.t
+  -> loc:Loc.t
+  -> Signature.Type_decl.t
+  -> unit
+
+(** Declares an already-elaborated [Signature.Constructor.t] as an exception of
+    [module_]. *)
+val declare_compiled_exception
+  :  t
+  -> Module_scope.t
+  -> loc:Loc.t
+  -> Signature.Constructor.t
+  -> unit
+
+(** Whether a type of canonical name [name] is declared in [t]. *)
+val has_type : t -> Canonical_name.t -> bool
+
+(** The cached [Reflected_decl.t] of a checked type declaration, if any. *)
+val reflected : t -> Canonical_name.t -> Reflected_decl.t option
+
+(** Sets how [t] looks up a seal's compiled signature when viewing sealed types
+    and exceptions. *)
+val set_seal_lookup
+  :  t
+  -> (viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option)
+  -> unit
+
 (** Declares the exception [name], a constructor of [exn], a member of
     [module_]. Its constructor's [index] is [0]: exceptions are told apart by
     canonical name. A [malformed] one, whose syntax error is the parser's, is
@@ -312,6 +345,16 @@ val record_member_reference
   -> loc:Loc.t
   -> unit
 
+(** Records a reference to type [name] at [loc] to be resolved against
+    [declared_types] when [references] is read (for signature items compiled
+    before their implementation declarations exist). *)
+val record_pending_type_reference
+  :  t
+  -> module_:Module_scope.t
+  -> Canonical_name.t
+  -> loc:Loc.t
+  -> unit
+
 (** By location of the name, if [create]d to record them. *)
 val references : t -> (Loc.t * Name_reference.t) list option
 
@@ -391,6 +434,25 @@ val open_type_for_viewpoint
   :  Fresh.t
   -> t
   -> viewpoint:Module_scope.t
+  -> Type.ty
+  -> Type.ty
+
+(** Expands all transparent type aliases (including across unsealed modules and
+    inside [Generic] bounds) visible from [viewpoint] within [ty], preserving
+    abbreviations. *)
+val expand_aliases_for_viewpoint
+  :  Fresh.t
+  -> t
+  -> viewpoint:Module_scope.t
+  -> Type.ty
+  -> Type.ty
+
+(** Substitutes [params] by [args] across [body] (handling type, row, and mode
+    parameters). *)
+val substitute_compiled_params
+  :  Fresh.t
+  -> params:Type.arg list
+  -> args:Type.arg list
   -> Type.ty
   -> Type.ty
 

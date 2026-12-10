@@ -712,7 +712,7 @@ end
 let bad (u : unit) = M.pf (M.mk 1)
 |};
   [%expect
-    {| This type has pointers, because its type turned out to be M.t, which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:5:11-42) |}]
+    {| This type has pointers, because its type turned out to be M.t, which has pointers (at t.stag:11:26-34), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:5:11-42) |}]
 ;;
 
 let%expect_test "deferred Assign constraint captures demand viewpoint" =
@@ -1006,7 +1006,7 @@ end
 let outer_q = .< fun (x : M.t) -> M.need_pf x >.
 |};
   [%expect
-    {| This type has pointers, because its type turned out to be M.t, which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:4:16-47) |}];
+    {| This type has pointers, because its type turned out to be M.t, which has pointers (at t.stag:11:44-45), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:4:16-47) |}];
   (* Sealed polymorphic M.q awaiting need_pf: if the signature omits
      pointer_free, seal checking rejects M.q after refine; if the signature
      declares pointer_free, instantiating at int outside M succeeds while

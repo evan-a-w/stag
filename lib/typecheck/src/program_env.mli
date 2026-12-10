@@ -22,6 +22,14 @@ module Run_check : sig
   type t
 end
 
+module Compiled_seal : sig
+  type t =
+    { uninstantiated : Compiled_sig.t
+    ; instantiated : Compiled_sig.t
+    ; reported : bool
+    }
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -83,6 +91,8 @@ type t = private
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
   ; compiling_module_types : Canonical_name.Hash_set.t
+  ; compiled_seals : Compiled_seal.t Module_path.Table.t
+  ; compiling_seals : Module_path.Hash_set.t
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   }
 
@@ -349,6 +359,23 @@ val find_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t option
 val set_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t -> unit
 val is_compiling_module_type : t -> Canonical_name.t -> bool
 val with_compiling_module_type : t -> Canonical_name.t -> f:(unit -> 'a) -> 'a
+
+(** Cached compiled seals for this check, keyed by sealed module path. *)
+val find_compiled_seal : t -> Module_path.t -> Compiled_seal.t option
+
+val set_compiled_seal : t -> Module_path.t -> Compiled_seal.t -> unit
+val is_compiling_seal : t -> Module_path.t -> bool
+val with_compiling_seal : t -> Module_path.t -> f:(unit -> 'a) -> 'a
+
+(** Declares a signature-declared value directly as a finished
+    [Toplevel_binding.t] ([State.Done]) without synthesising or re-typechecking
+    stub syntax. *)
+val declare_compiled_val
+  :  t
+  -> Module_scope.t
+  -> in_prelude:bool
+  -> Compiled_sig.Val.t
+  -> unit
 
 (** Records the named module types referenced by the seal or parameter signature
     of [path]. *)

@@ -112,6 +112,17 @@ val annotated
   -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
   -> Mode.Var.t
 
+(** A fresh mode fixed to the signature modality on stage, provenance, locality
+    ([Global]) and access. *)
+val annotated_sig
+  :  ?why:(string -> string)
+  -> Ctx.t
+  -> stage:Mode.Stage.t
+  -> provenance:Mode.Provenance.t
+  -> access:Mode.Access.t
+  -> loc:Loc.t
+  -> Mode.Var.t
+
 (** [e @ annot]: with a mode, [e] is checked at a mode of its own that the
     annotation bounds, if it checks. *)
 val annotated_use
@@ -120,6 +131,16 @@ val annotated_use
   -> Expected.t
   -> annot:Syntax.Mode_expr.t option
   -> var:(Syntax.Mode_expr.Var_name.t -> loc:Loc.t -> Mode.Var.t)
+  -> loc:Loc.t
+  -> (Expected.t -> (Typed.Expr.t, 'e) Result.t)
+  -> (Typed.Expr.t, 'e) Result.t
+
+(** Like [annotated_use], bounding by a compiled signature's modality. *)
+val annotated_sig_use
+  :  ?why:(string -> string)
+  -> Ctx.t
+  -> Expected.t
+  -> sig_mode:(Mode.Stage.t * Mode.Provenance.t * Mode.Access.t * Loc.t) option
   -> loc:Loc.t
   -> (Expected.t -> (Typed.Expr.t, 'e) Result.t)
   -> (Typed.Expr.t, 'e) Result.t

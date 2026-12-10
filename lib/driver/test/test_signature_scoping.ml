@@ -197,7 +197,7 @@ let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
           type t = int
         end
         module M = A
-        module N = X.M
+        module N = A
         type z = A.t
         module B : sig
           module K = A

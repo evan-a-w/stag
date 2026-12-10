@@ -88,6 +88,30 @@ end
     told the functor's path, to add what may already have made it. Unless
     [shared] (by default), by the roots within it, they are seen from it too, as
     checked with them. They are kept in [made] if given. *)
+module Compiled_hooks : sig
+  type scope := t
+
+  type t =
+    { compile_seal : scope -> Compiled_sig.t option
+    ; declare_item : scope -> Compiled_sig.Item.t -> unit
+    ; instantiate_functor_result :
+        viewpoint:scope
+        -> Compiled_sig.Param.t list
+        -> Compiled_sig.t
+        -> args:Module_path.t list
+        -> target:Module_path.t
+        -> Compiled_sig.t
+    ; strengthen_param :
+        viewpoint:scope
+        -> target:scope
+        -> Compiled_sig.Param.t list
+        -> param_index:int
+        -> args:Module_path.t list
+        -> param_path:Module_path.t
+        -> Compiled_sig.t
+    }
+end
+
 val create_root
   :  ?enclosing:t
   -> ?path:Module_path.t
@@ -100,6 +124,7 @@ val create_root
   -> ?import:(Module_path.t -> unit)
   -> ?shared:bool
   -> ?made:Made.t
+  -> ?compiled:Compiled_hooks.t
   -> unit
   -> t
 
@@ -314,12 +339,70 @@ module Seal : sig
     { module_ : t
     (** The module of a seal's signature describing the member's module, at its
         end. *)
+    ; sealed : t (** The sealed module owning this seal, at its end. *)
     ; items : Syntax.Module_type.Item.t list (** Of [module_]. *)
     ; self : Module_path.t
     (** The path [items] name [module_] by: its path in the signature. *)
     ; name : string (** The member's. *)
     }
 end
+
+(** How a sealed module's signature is compiled into a [Compiled_sig.t]. *)
+module Seal_info : sig
+  type scope := t
+
+  type t =
+    | Sealed of
+        { mty : Syntax.Module_type.t
+        ; scope : scope
+        }
+    | Functor_param of
+        { mty : Syntax.Module_type.t
+        ; scope : scope
+        ; earlier_params : (string * scope) list
+        }
+    | Functor_result of
+        { mty : Syntax.Module_type.t
+        ; scope : scope
+        ; params : (string * scope) list
+        }
+    | Instance_param of
+        { mty : Syntax.Module_type.t
+        ; scope : scope
+        ; earlier_params : (string * scope) list
+        ; target : scope option
+        }
+    | Instance_result of
+        { mty : Syntax.Module_type.t
+        ; scope : scope
+        ; functor_ : scope
+        ; params : (string * scope) list
+        }
+    | Compiled of Compiled_sig.t
+    | View_instance of
+        { view : scope
+        ; args : Module_path.t list
+        ; items : Syntax.Module_type.Item.t list
+        ; scope : scope
+        }
+end
+
+(** Returns how to compile the seal of [t]'s module, if it is sealed. *)
+val seal_info : t -> Seal_info.t option
+
+(** If [t] is a functor module declared by a [Compiled_sig.Functor], returns its
+    compiled functor signature. *)
+val compiled_functor_sig : t -> Compiled_sig.t option
+
+(** Ensures a functor parameter module [t] has been populated into scope and the
+    current check's environments. *)
+val ensure_param_populated : t -> unit
+
+(** Whether [t]'s module directly declares a member [name] in [namespace]. *)
+val has_member : t -> Namespace.t -> string -> bool
+
+(** Whether [t]'s module directly declares a submodule [name]. *)
+val has_submodule : t -> string -> bool
 
 (** The modules of signatures describing the module of the member of canonical
     [name], for each seal crossed to reach it from [t] (enclosing it but not
@@ -562,6 +645,33 @@ val check_applications
         -> unit)
   -> bool
 
+(** How a functor application's parameter signatures are obtained for checking
+    against compiled signatures. *)
+module Application_functor : sig
+  type scope := t
+
+  type t =
+    | Functor of scope (** The functor module itself. *)
+    | View of scope (** A functor view (through a seal). *)
+    | Sealed of Seal.t * string
+    (** Seen through an outermost seal declaring the functor [name]. *)
+end
+
+(** Like [check_applications], providing the functor/seal source and arguments
+    so each parameter can be checked directly against its [Compiled_sig.t]. *)
+val check_applications_compiled
+  :  t
+  -> f:
+       (viewpoint:t
+        -> applied:Module_path.t
+        -> loc:Loc.t
+        -> cut_only:bool
+        -> functor_name:string
+        -> source:Application_functor.t
+        -> args:(t * Syntax.Decl_path.t) list
+        -> unit)
+  -> bool
+
 (** Checks the manifest types of [with module M = P] constraints elaborated in
     [t]'s program (and enclosing non-shared roots) since the last call. Returns
     whether any were checked. *)
@@ -624,6 +734,27 @@ val functor_match
   -> self:Module_path.t
   -> Functor_match.t option
 
+module Compiled_functor_match : sig
+  type scope := t
+
+  type t =
+    { stub_params : (string * scope) list
+    ; impl_source : Application_functor.t
+    ; impl_param_names : string list
+    ; instance : scope
+    }
+end
+
+(** Creates stub parameter modules for a signature's [Compiled_sig.Functor] item
+    and instantiates the implementation functor on them, for matching against
+    [Compiled_sig.t]. *)
+val functor_match_compiled
+  :  viewer:t
+  -> t
+  -> string
+  -> params:Compiled_sig.Param.t list
+  -> Compiled_functor_match.t option
+
 (** Whether [t] is in a functor's instance, whose errors are its body's,
     reported once checked with its parameters abstract, or its arguments'. *)
 val in_instance : t -> bool
@@ -656,7 +787,8 @@ end
     made in the root before that are of the layer if [owns] their viewpoint's
     path: the layer's too, checked as its own are. *)
 val create_layer
-  :  t
+  :  ?compiled:Compiled_hooks.t
+  -> t
   -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
   -> owns:(Module_path.t -> bool)
   -> made:Made.t

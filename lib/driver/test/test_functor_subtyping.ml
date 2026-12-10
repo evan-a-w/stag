@@ -413,7 +413,7 @@ end
     ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
       (error
        (Mode_error
-        ("Mode mismatch" (var m180) (axis access) (lower Read_only)
+        ("Mode mismatch" (var m123) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
           (("the signature gives X.p mode read_only" t.stag:20:42-51)

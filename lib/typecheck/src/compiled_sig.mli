@@ -13,6 +13,8 @@ module Val : sig
     ; provenance : Mode.Provenance.t
     ; access : Mode.Access.t
     ; loc : Loc.t
+    ; name_loc : Loc.t
+    ; mode_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -20,7 +22,9 @@ end
 module Type_decl : sig
   type t =
     { decl : Signature.Type_decl.t
+    ; reflected : (Reflected_decl.t option[@sexp.opaque])
     ; loc : Loc.t
+    ; name_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -29,6 +33,7 @@ module Exception : sig
   type t =
     { ctor : Signature.Constructor.t
     ; loc : Loc.t
+    ; name_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -39,6 +44,7 @@ module Module_alias : sig
     ; target : Module_path.t
     ; views : Syntax.Decl_name.View.t list
     ; loc : Loc.t
+    ; name_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -71,12 +77,14 @@ and item =
       { name : string
       ; sig_ : t
       ; loc : Loc.t
+      ; name_loc : Loc.t
       }
   | Module_alias of Module_alias.t
   | Module_type of
       { name : string
       ; sig_ : t
       ; loc : Loc.t
+      ; name_loc : Loc.t
       }
 [@@deriving sexp_of]
 
@@ -99,12 +107,14 @@ module Item : sig
         { name : string
         ; sig_ : t
         ; loc : Loc.t
+        ; name_loc : Loc.t
         }
     | Module_alias of Module_alias.t
     | Module_type of
         { name : string
         ; sig_ : t
         ; loc : Loc.t
+        ; name_loc : Loc.t
         }
   [@@deriving sexp_of]
 end
@@ -112,6 +122,20 @@ end
 val witness : t -> Error_sink.Reported.t option
 val with_witness : t -> Error_sink.Reported.t option -> t
 val is_dropped : t -> bool
+
+(** Whether [t] (or any nested [Sig]) contains a [Val] item. *)
+val has_values : t -> bool
+
+val find_val : t -> string -> Val.t option
+val find_type : t -> string -> Type_decl.t option
+val find_exception : t -> string -> Exception.t option
+val find_module : t -> string -> t option
+val find_module_type : t -> string -> t option
+val find_module_alias : t -> string -> Module_alias.t option
+
+(** Descends [t] along [segments] (entering [Module] items, instantiating
+    [Functor] items on [Apply], or selecting a functor parameter). *)
+val descend : Fresh.t -> t -> Module_path.segment list -> t option
 
 val first_witness
   :  Error_sink.Reported.t option
@@ -143,6 +167,15 @@ val substitute_root_type_decl
   -> Signature.Type_decl.t
   -> Signature.Type_decl.t
 
+(** Applies [Module_path.substitute] throughout [t]. *)
+val substitute_paths : Fresh.t -> (Module_path.t * Module_path.t) list -> t -> t
+
+val substitute_paths_ty
+  :  Fresh.t
+  -> (Module_path.t * Module_path.t) list
+  -> Type.ty
+  -> Type.ty
+
 (** Applies [Module_path.substitute] to all paths in [decl], cycle-safely and
     preserving bounds and [Var_layout] watchers. *)
 val substitute_paths_type_decl
@@ -151,13 +184,50 @@ val substitute_paths_type_decl
   -> Signature.Type_decl.t
   -> Signature.Type_decl.t
 
+(** Rewrites matching [TCon] nodes throughout [ty] (including inside [Generic]
+    row/presence bounds while preserving [Var_layout] watchers and cycles). *)
+val rewrite_ty_cons
+  :  Fresh.t
+  -> needs_rewrite:(Canonical_name.t -> bool)
+  -> rewrite_con:
+       (Canonical_name.t
+        -> Type.arg list
+        -> [ `Unchanged | `Replace of Type.ty ])
+  -> Type.ty
+  -> Type.ty
+
+(** Applies [f] to every type occurring in [t] (type declaration kinds, value
+    schemes, exception arguments, and recursively in submodules, module types,
+    and functors). *)
+val map_types : (Type.ty -> Type.ty) -> t -> t
+
+(** Replaces expanded [Link] abbreviations matching [should_unexpand] back with
+    unexpanded [TCon (name, args)] nodes throughout [ty]. *)
+val unexpand_abbreviations
+  :  Fresh.t
+  -> (Canonical_name.t -> bool)
+  -> Type.ty
+  -> Type.ty
+
+(** Strengthens abstract types of [t] (recursively into submodules matched by
+    [submodule_target]) to aliases of [target]'s types, expanding references
+    throughout [t] while preserving abbreviations. *)
+val strengthen
+  :  Fresh.t
+  -> target:Module_path.t
+  -> submodule_target:(prefix:string list -> Module_path.t option)
+  -> resolve_type:(Canonical_name.t -> Type.arg list -> Type.ty)
+  -> t
+  -> t
+
 (** Applies [with type <module_path>.<name> = <rhs>] to [t]: replaces the
     abstract type declaration with an [Alias] and rewrites all references to
     that type across [t] to expand to [rhs] while preserving [Type.abbreviation]
     so printing still shows the type's own name. Returns the updated signature
     and the constrained type's canonical name. *)
 val apply_with_type
-  :  Fresh.t
+  :  ?reflected:Reflected_decl.t
+  -> Fresh.t
   -> module_path:string list
   -> name:string
   -> params:Type.arg list

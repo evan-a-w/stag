@@ -1302,7 +1302,7 @@ let main _ = M.p2.* <- 99
        (Base_types_not_equal int string)))
      @ t.stag:14:31-35)
     ((Mode_error
-      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m124) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Secret.p mode read_only" t.stag:3:61-70)

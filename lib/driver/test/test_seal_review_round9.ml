@@ -80,7 +80,7 @@ let leak = B.id2 (Ptr.make 1)
     The value id2 has type 'a -> 'a, which is not as general as the type 'a @ local -> 'a of the signature
     The value pair has type 'a -> 'a, which is not as general as the type 'a * 'b @ local -> 'a * 'b with 'a : pointer_free of the signature
     The value id2 has type 'a @ local -> 'a with 'a : pointer_free, which is not as general as the type 'a @ local -> 'a of the signature
-    This type has pointers, because its type turned out to be ptr['_a], which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:3:12-51)
+    This type has pointers, because its type turned out to be ptr['_a], which has pointers (at t.stag:7:17-29), but must be pointer-free, because it is annotated 'a : pointer_free (at t.stag:3:12-51)
     |}]
 ;;
 

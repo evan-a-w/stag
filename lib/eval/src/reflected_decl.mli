@@ -19,6 +19,10 @@ type t =
 (** [t] as seen through [views]: its constructors, fields and types. *)
 val seen_through : t -> Syntax.Decl_name.View.t list -> t
 
+(** Maps every canonical [Module_path.t] inside [t] (in its constructors,
+    fields, type references and views) with [f]. *)
+val map_paths : t -> f:(Module_path.t -> Module_path.t) -> t
+
 (** What [Stag.Type.decl] returns: [decl], as a value of [decl_type], the record
     type [Stag.Type.Decl.t]. *)
 module Reflection : sig

@@ -243,6 +243,8 @@ type t =
   ; declared_members : Loc.t Canonical_name.Table.t
   (** Constructors and fields, whose names differ by case. *)
   ; references : Name_reference.t Loc.Table.t option
+  ; pending_type_references :
+      (Module_scope.t * Canonical_name.t * Loc.t) Queue.t option
   ; report : Typecheck_error.t -> Error_sink.Reported.t
   ; on_type_decl : name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit
   ; ensured_types : Canonical_name.Hash_set.t
@@ -267,6 +269,8 @@ type t =
   ; mutable import : Module_path.t -> bool
   ; mutable found : (Canonical_name.t -> unit) option
   ; mutable attribute : Attribute.t
+  ; mutable seal_lookup :
+      viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
   }
@@ -293,6 +297,7 @@ let create_tables
   ; declared_types = Canonical_name.Table.create ()
   ; declared_members = Canonical_name.Table.create ()
   ; references = Option.some_if record_references (Loc.Table.create ())
+  ; pending_type_references = Option.some_if record_references (Queue.create ())
   ; layouts = Set_once.create ()
   ; link_layouts = Int.Table.create ()
   ; link_no_cell_strict = Int.Table.create ()
@@ -305,6 +310,7 @@ let create_tables
   ; import = (fun _ -> false)
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
+  ; seal_lookup = (fun ~viewpoint:_ _ -> None)
   }
 ;;
 
@@ -498,8 +504,17 @@ let record_member_reference t ~module_ name ~loc =
   record_reference t ~module_ ~declared:t.declared_members name ~loc
 ;;
 
+let record_pending_type_reference t ~module_ name ~loc =
+  Option.iter t.pending_type_references ~f:(fun pending ->
+    Queue.enqueue pending (module_, name, loc))
+;;
+
 let references t =
   Option.map t.references ~f:(fun references ->
+    Option.iter t.pending_type_references ~f:(fun pending ->
+      Queue.iter pending ~f:(fun (module_, name, loc) ->
+        if not (Hashtbl.mem references loc)
+        then record_type_reference t ~module_ name ~loc));
     Hashtbl.to_alist references
     |> List.sort ~compare:(Comparable.lift Loc.compare ~f:fst))
 ;;
@@ -1939,8 +1954,15 @@ and elaborate_con
   let%map.Result ty =
     match decl.compiled with
     | Some { params; kind = Alias body; _ } ->
-      let target = substitute_compiled_params t.fresh ~params ~args body in
-      Ok (Fresh.abbreviation t.fresh { name = decl.name; args } ~target)
+      let viewpoint = Option.value t.viewpoint ~default:module_ in
+      if (not (Module_path.mentions_self decl.name.module_))
+         && Module_scope.Type_visibility.equal
+              (Module_scope.type_visibility viewpoint decl.name)
+              Abstract
+      then Ok (Type.TCon (decl.name, args))
+      else (
+        let target = substitute_compiled_params t.fresh ~params ~args body in
+        Ok (Fresh.abbreviation t.fresh { name = decl.name; args } ~target))
     | Some { kind = Variant _ | Record _ | Abstract; _ } ->
       Ok (Type.TCon (decl.name, args))
     | None ->
@@ -2219,6 +2241,118 @@ let declare_compiled t module_ name (compiled : Signature.Type_decl.t) =
       }
 ;;
 
+let declare_compiled_type
+  ?reflected
+  t
+  module_
+  ~loc
+  (compiled : Signature.Type_decl.t)
+  =
+  let name = Module_scope.canonical_name module_ compiled.name in
+  if not (Hashtbl.mem t.types name)
+  then (
+    let params_syntax =
+      match reflected with
+      | Some { Reflected_decl.params; _ }
+        when List.length params = List.length compiled.params -> params
+      | Some _ | None ->
+        List.mapi compiled.params ~f:(fun i arg ->
+          let pname = sprintf "'p%d" i in
+          let desc : Type_decl.Param.t =
+            match arg with
+            | ATy _ -> Ty pname
+            | ARow _ -> Row pname
+            | AMode _ -> Mode pname
+          in
+          Located.create ~loc desc)
+    in
+    let decl : Type_decl.t =
+      { name = Located.create ~loc compiled.name
+      ; params = params_syntax
+      ; kind = Abstract
+      ; nonrec_ = false
+      }
+    in
+    let reflected_kind =
+      Option.map reflected ~f:(fun (r : Reflected_decl.t) -> r.kind)
+    in
+    Hashtbl.set t.declared_types ~key:name ~data:loc;
+    record_type_reference t ~module_ name ~loc;
+    Hashtbl.set
+      t.types
+      ~key:name
+      ~data:
+        { Decl.decl
+        ; name
+        ; module_
+        ; params = Lazy.from_val compiled.params
+        ; compiled = Some compiled
+        ; report_override = None
+        ; wrap_error = Fn.id
+        ; used_while_defined = false
+        ; pending_layouts = None
+        ; prepared = Some (compiled.kind, reflected_kind)
+        ; value_parameters = None
+        ; checked = None
+        ; checking = false
+        ; failed = None
+        ; reflected = None
+        };
+    match compiled.kind with
+    | Alias _ | Abstract -> ()
+    | Variant constructors ->
+      List.iter constructors ~f:(fun (c : Signature.Constructor.t) ->
+        let key = Module_scope.canonical_name module_ c.name in
+        if not (Hashtbl.mem t.constructor_types key)
+        then (
+          Hashtbl.set t.constructor_types ~key ~data:name;
+          Hashtbl.set t.declared_members ~key ~data:loc))
+    | Record fields ->
+      List.iter fields ~f:(fun (f : Signature.Field.t) ->
+        let key = Module_scope.canonical_name module_ f.name in
+        if not (Hashtbl.mem t.field_types key)
+        then (
+          Hashtbl.set t.field_types ~key ~data:name;
+          Hashtbl.set t.declared_members ~key ~data:loc)))
+;;
+
+let declare_compiled_exception t module_ ~loc (ctor : Signature.Constructor.t) =
+  let key = Module_scope.canonical_name module_ ctor.name in
+  if not (Hashtbl.mem t.exceptions key)
+  then (
+    Hashtbl.set t.declared_members ~key ~data:loc;
+    let { Typed.Constructor_ref.type_name; index; name = _ } =
+      Typed.Constructor_ref.exception_ key
+    in
+    let checked =
+      { Constructor.name = key
+      ; type_name
+      ; index
+      ; args = ctor.args
+      ; result = Type.TCon (type_name, [])
+      ; modalities = ctor.modalities
+      }
+    in
+    Hashtbl.set
+      t.exceptions
+      ~key
+      ~data:
+        { Exception_decl.args = []
+        ; failed = None
+        ; module_
+        ; wrap_error = Fn.id
+        ; checked = Some checked
+        })
+;;
+
+let has_type t name = mem t t.types name
+
+let reflected t name =
+  Option.bind (find t t.types name) ~f:(fun decl -> decl.reflected)
+;;
+
+let set_seal_lookup t f = t.seal_lookup <- f
+
 (* Reported, as the type's definition, once its splice is evaluated. *)
 let set_definition t name (kind : Type_decl.Kind.t) ~wrap_error ~loc =
   let decl = find_exn t t.types name in
@@ -2308,16 +2442,23 @@ let check_exception t name =
 
 let con t ~viewpoint name args =
   let unexpanded = Type.TCon (name, args) in
+  let is_abstract () =
+    (not (Module_path.mentions_self name.module_))
+    && Option.is_some (Module_scope.at_path viewpoint name.module_)
+    && Module_scope.Type_visibility.equal
+         (Module_scope.type_visibility viewpoint name)
+         Abstract
+  in
   match find t t.types name with
   | Some { compiled = Some { params; kind = Alias body; _ }; _ } ->
-    let target = substitute_compiled_params t.fresh ~params ~args body in
-    Fresh.abbreviation t.fresh { name; args } ~target
+    if is_abstract ()
+    then unexpanded
+    else (
+      let target = substitute_compiled_params t.fresh ~params ~args body in
+      Fresh.abbreviation t.fresh { name; args } ~target)
   | Some { compiled = Some _; _ } -> unexpanded
   | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
-    when not
-           (Module_scope.Type_visibility.equal
-              (Module_scope.type_visibility viewpoint name)
-              Abstract) ->
+    when not (is_abstract ()) ->
     let decl, body =
       match seen_decl decl ~viewpoint with
       | { decl = { kind = Alias body; _ }; _ } as seen -> seen, body
@@ -2327,7 +2468,7 @@ let con t ~viewpoint name args =
        viewed t ~viewpoint (fun () ->
          expand t decl ~args ~expansions:(Canonical_name.Table.create ()) body)
      with
-     | Ok (target, _) -> target
+     | Ok (target, _) -> Fresh.abbreviation t.fresh { name; args } ~target
      | Error _ -> unexpanded)
   | Some _ | None -> unexpanded
 ;;
@@ -2408,6 +2549,24 @@ let prepare t (decl : Decl.t) =
       prepared)
 ;;
 
+let substitute_compiled_kind
+  fresh
+  ~params
+  ~args
+  (kind : Signature.Type_decl.Kind.t)
+  : Signature.Type_decl.Kind.t
+  =
+  let subst = substitute_compiled_params fresh ~params ~args in
+  match kind with
+  | Abstract -> Abstract
+  | Alias ty -> Alias (subst ty)
+  | Variant ctors ->
+    Variant
+      (List.map ctors ~f:(fun c -> { c with args = List.map c.args ~f:subst }))
+  | Record fields ->
+    Record (List.map fields ~f:(fun f -> { f with ty = subst f.ty }))
+;;
+
 (* The kind of [decl] seen from [viewpoint], outside a seal around it: its
    member types keep the seal's abstract types opaque. *)
 let viewed_kind t (decl : Decl.t) ~viewpoint =
@@ -2417,15 +2576,44 @@ let viewed_kind t (decl : Decl.t) ~viewpoint =
   match Hashtbl.find t.viewed_kinds key with
   | Some kind -> Some kind
   | None ->
-    (match
-       Undo.permanent (fun () ->
-         viewed t ~viewpoint (fun () ->
-           prepare_kind t (seen_decl decl ~viewpoint)))
-     with
-     | Ok (kind, _) ->
+    let from_compiled_seal =
+      if Module_path.mentions_self decl.name.module_
+      then None
+      else
+        Module_scope.crossed_seals viewpoint decl.name
+        |> List.find_map ~f:(fun (seal : Module_scope.Seal.t) ->
+          let%bind.Option compiled = t.seal_lookup ~viewpoint seal in
+          let%bind.Option { decl = sig_decl; _ } =
+            Compiled_sig.find_type compiled decl.decl.name.txt
+          in
+          match sig_decl.kind with
+          | Abstract -> None
+          | (Alias _ | Variant _ | Record _) as kind
+            when Compiled_sig.same_param_kinds
+                   sig_decl.params
+                   (Decl.params decl) ->
+            Some
+              (substitute_compiled_kind
+                 t.fresh
+                 ~params:sig_decl.params
+                 ~args:(Decl.params decl)
+                 kind)
+          | Alias _ | Variant _ | Record _ -> None)
+    in
+    (match from_compiled_seal with
+     | Some kind ->
        Hashtbl.set t.viewed_kinds ~key ~data:kind;
        Some kind
-     | Error _ -> None)
+     | None ->
+       (match
+          Undo.permanent (fun () ->
+            viewed t ~viewpoint (fun () ->
+              prepare_kind t (seen_decl decl ~viewpoint)))
+        with
+        | Ok (kind, _) ->
+          Hashtbl.set t.viewed_kinds ~key ~data:kind;
+          Some kind
+        | Error _ -> None))
 ;;
 
 (* The parameters [root] stores by value, as [viewpoint] sees it (by default,
@@ -3424,6 +3612,15 @@ let view_member
 
 let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
   =
+  let is_alias_decl (decl : Decl.t) =
+    match decl.compiled with
+    | Some { kind = Alias _; _ } -> true
+    | Some { kind = Variant _ | Record _ | Abstract; _ } -> false
+    | None ->
+      (match (seen_decl decl ~viewpoint).decl.kind with
+       | Alias _ -> true
+       | _ -> false)
+  in
   let needs_open_con name =
     match Module_scope.unview_for_viewpoint viewpoint name with
     | Some target_cn -> Option.is_some (find t t.types target_cn)
@@ -3432,13 +3629,7 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
       && Module_scope.Type_visibility.equal
            (Module_scope.type_visibility viewpoint name)
            Transparent
-      &&
-        (match find t t.types name with
-        | Some decl ->
-          (match (seen_decl decl ~viewpoint).decl.kind with
-           | Alias _ -> true
-           | _ -> false)
-        | None -> false)
+      && Option.exists (find t t.types name) ~f:is_alias_decl
   in
   Type.rewrite_cons
     ty
@@ -3458,6 +3649,10 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
           match Module_scope.type_visibility viewpoint name' with
           | Transparent ->
             (match find t t.types name' with
+             | Some { compiled = Some { params; kind = Alias body; _ }; _ }
+               when List.length params = List.length args' ->
+               Some (substitute_compiled_params fresh ~params ~args:args' body)
+             | Some { compiled = Some _; _ } -> None
              | Some decl ->
                (match seen_decl decl ~viewpoint with
                 | { decl = { kind = Alias body; _ }; _ } as seen
@@ -3482,6 +3677,97 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
       | Some expanded_ty -> `Expand (name', expanded_ty)
       | None ->
         if name_changed then `Replace (Type.TCon (name', args')) else `Unchanged)
+;;
+
+let expand_aliases_for_viewpoint
+  fresh
+  t
+  ~(viewpoint : Module_scope.t)
+  (ty : Type.ty)
+  =
+  let is_transparent_alias name =
+    if Module_path.mentions_self name.Canonical_name.module_
+       || Option.is_none (Module_scope.at_path viewpoint name.module_)
+    then false
+    else (
+      match Module_scope.unview_for_viewpoint viewpoint name with
+      | Some target_cn -> Option.is_some (find t t.types target_cn)
+      | None ->
+        Module_scope.Type_visibility.equal
+          (Module_scope.type_visibility viewpoint name)
+          Transparent
+        &&
+          (match find t t.types name with
+          | Some { compiled = Some { kind = Alias _; _ }; _ } -> true
+          | Some { compiled = Some _; _ } -> false
+          | Some decl ->
+            (match (seen_decl decl ~viewpoint).decl.kind with
+             | Alias _ -> true
+             | _ -> false)
+          | None -> false))
+  in
+  let rec expand_ty ~expanding ty =
+    Compiled_sig.rewrite_ty_cons
+      fresh
+      ~needs_rewrite:(fun name ->
+        (not (Set.mem expanding name)) && is_transparent_alias name)
+      ~rewrite_con:(fun name args ->
+        if Set.mem expanding name
+        then `Unchanged
+        else (
+          let name_changed, name' =
+            match Module_scope.unview_for_viewpoint viewpoint name with
+            | Some target when Option.is_some (find t t.types target) ->
+              true, target
+            | Some _ | None -> false, name
+          in
+          let expanded =
+            if not (Set.mem expanding name')
+            then (
+              match Module_scope.type_visibility viewpoint name' with
+              | Transparent ->
+                (match find t t.types name' with
+                 | Some { compiled = Some { params; kind = Alias body; _ }; _ }
+                   when List.length params = List.length args ->
+                   let target =
+                     substitute_compiled_params fresh ~params ~args body
+                   in
+                   Some (expand_ty ~expanding:(Set.add expanding name') target)
+                 | Some { compiled = Some _; _ } -> None
+                 | Some decl ->
+                   (match seen_decl decl ~viewpoint with
+                    | { decl = { kind = Alias body; _ }; _ } as seen
+                      when List.length seen.decl.params = List.length args ->
+                      (match
+                         viewed t ~viewpoint (fun () ->
+                           expand
+                             t
+                             seen
+                             ~args
+                             ~expansions:(Canonical_name.Table.create ())
+                             body)
+                       with
+                       | Ok (target, _) ->
+                         Some
+                           (expand_ty
+                              ~expanding:(Set.add expanding name')
+                              target)
+                       | Error _ -> None)
+                    | _ -> None)
+                 | None -> None)
+              | Abstract | Hidden -> None)
+            else None
+          in
+          match expanded with
+          | Some target ->
+            `Replace (Fresh.abbreviation fresh { name = name'; args } ~target)
+          | None ->
+            if name_changed
+            then `Replace (Type.TCon (name', args))
+            else `Unchanged))
+      ty
+  in
+  expand_ty ~expanding:Canonical_name.Set.empty ty
 ;;
 
 let view_seen_field ?seals ?(views = []) t module_ (field : Field.t) ~loc =
@@ -3545,22 +3831,33 @@ let elaborate_viewed_declared
 ;;
 
 (* An exception's arguments are those of the outermost signature declaring it,
-   as seen from [module_], elaborated as a declaration's, as the exception's own
-   are. *)
+   as seen from [module_]. Reads from the seal's [Compiled_sig.t] when
+   available. *)
 let view_exception t module_ ~seals (constructor : Constructor.t) =
-  List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
-    List.find_map seal.items ~f:(fun (item : Syntax.Module_type.Item.t) ->
-      match item.txt with
-      | Exception (exn, tys) when String.equal exn.txt seal.name ->
-        Some (seal, tys)
-      | _ -> None))
-  |> Option.bind ~f:(fun ((seal : Module_scope.Seal.t), tys) ->
-    List.map tys ~f:(fun ty ->
-      elaborate_viewed_declared t seal.module_ ty ~viewpoint:module_)
-    |> Result.all
-    |> Result.ok)
-  |> Option.value_map ~default:constructor ~f:(fun args ->
-    { constructor with args })
+  let from_compiled =
+    List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
+      let%bind.Option compiled = t.seal_lookup ~viewpoint:module_ seal in
+      let%map.Option { ctor; _ } =
+        Compiled_sig.find_exception compiled seal.name
+      in
+      { constructor with args = ctor.args; modalities = ctor.modalities })
+  in
+  match from_compiled with
+  | Some viewed -> viewed
+  | None ->
+    List.find_map seals ~f:(fun (seal : Module_scope.Seal.t) ->
+      List.find_map seal.items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+        match item.txt with
+        | Exception (exn, tys) when String.equal exn.txt seal.name ->
+          Some (seal, tys)
+        | _ -> None))
+    |> Option.bind ~f:(fun ((seal : Module_scope.Seal.t), tys) ->
+      List.map tys ~f:(fun ty ->
+        elaborate_viewed_declared t seal.module_ ty ~viewpoint:module_)
+      |> Result.all
+      |> Result.ok)
+    |> Option.value_map ~default:constructor ~f:(fun args ->
+      { constructor with args })
 ;;
 
 let view_seen_constructor

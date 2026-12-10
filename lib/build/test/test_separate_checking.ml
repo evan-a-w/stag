@@ -590,10 +590,10 @@ let leak (x : ptr[int]) = Lib.M.id x|}
     5 | let write_q _ = Inst.q.* <- 88
                         ^^^^^^^^
     Error: This is read_only, because the signature gives Lib.M.F(Main.A).q mode read_only (at lib/m.stagi:2:56-65), then Lib.M.F(Main.A).q is used (at bin/main.stag:5:16-22), then it is read from a pointer's cell, which may hold it (at bin/main.stag:5:16-24), then it is dereferenced (at bin/main.stag:5:16-24), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:5:16-24)
-    File "bin/main.stag", line 6, characters 35-36:
+    File "bin/main.stag", line 6, characters 26-34:
     6 | let leak (x : ptr[int]) = Lib.M.id x
-                                           ^
-    Error: This type has pointers, because its type turned out to be ptr[int], which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
+                                  ^^^^^^^^
+    Error: This type has pointers, because its type turned out to be ptr[int], which has pointers (at bin/main.stag:6:35-36), but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
     |}]
 ;;
 

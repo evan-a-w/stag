@@ -52,7 +52,7 @@ end
     end) : sig
       module R = O.G(A)
       val x : int
-      val f : A.t -> int
+      val f : A.t -> A.t
       val read : 'a -> int
       val pf : 'a -> 'a with 'a : pointer_free
     end
@@ -88,8 +88,7 @@ end
        (Base_types_not_equal string int)))
      @ t.stag:15:23-28)
     ((Mode_error
-      ("Mode mismatch" (var m189) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m92) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives F.O.G(A).p mode read_only" t.stag:8:24-33)
          ("F.O.G(A).p is used" t.stag:16:20-23)
@@ -102,11 +101,13 @@ end
     ((Unification_error
       (Bound_var
        ("Has pointers"
-        (because ("its type turned out to be ptr[int], which has pointers"))
+        (because
+         (("its type turned out to be ptr[int], which has pointers"
+           t.stag:17:35-36)))
         (bound
          ((reason ("it is annotated 'a : pointer_free" t.stag:9:13-44))
-          (instance ()))))))
-     @ t.stag:17:35-36)
+          (instance (t.stag:17:30-34)))))))
+     @ t.stag:17:30-34)
     |}]
 ;;
 
@@ -184,8 +185,7 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m117) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m78) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives F.X.p mode read_only" t.stag:3:26-35)
          ("F.X.p is used" t.stag:8:12-15)
@@ -198,13 +198,15 @@ end
     ((Unification_error
       (Bound_var
        ("Has pointers"
-        (because ("its type turned out to be ptr[int], which has pointers"))
+        (because
+         (("its type turned out to be ptr[int], which has pointers"
+           t.stag:9:29-30)))
         (bound
          ((reason ("it is annotated 'a : pointer_free" t.stag:4:10-51))
-          (instance ()))))))
-     @ t.stag:9:29-30)
+          (instance (t.stag:9:25-28)))))))
+     @ t.stag:9:25-28)
     ((Mode_error
-      ("Mode mismatch" (var m143) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m104) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives F.X.p mode read_only" t.stag:3:26-35)
@@ -218,11 +220,13 @@ end
     ((Unification_error
       (Bound_var
        ("Has pointers"
-        (because ("its type turned out to be ptr[int], which has pointers"))
+        (because
+         (("its type turned out to be ptr[int], which has pointers"
+           t.stag:11:62-63)))
         (bound
          ((reason ("it is annotated 'a : pointer_free" t.stag:5:10-41))
-          (instance ()))))))
-     @ t.stag:11:62-63)
+          (instance (t.stag:11:32-61)))))))
+     @ t.stag:11:32-61)
     |}];
   check
     {|

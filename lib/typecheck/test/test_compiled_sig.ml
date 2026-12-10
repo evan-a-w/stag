@@ -163,10 +163,17 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
       ; provenance = Arrow_modes.default_const.provenance
       ; access = Arrow_modes.default_const.access
       ; loc = Loc.none
+      ; name_loc = Loc.none
+      ; mode_loc = Loc.none
       }
   in
   let mk_abs name : Compiled_sig.Item.t =
-    Type { decl = { name; params = []; kind = Abstract }; loc = Loc.none }
+    Type
+      { decl = { name; params = []; kind = Abstract }
+      ; reflected = None
+      ; loc = Loc.none
+      ; name_loc = Loc.none
+      }
   in
   let inner_mty : Compiled_sig.t =
     Sig
@@ -206,8 +213,18 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
       { self = self0
       ; items =
           [ mk_abs "t"
-          ; Module_type { name = "Inner"; sig_ = inner_mty; loc = Loc.none }
-          ; Module { name = "F"; sig_ = inner_functor; loc = Loc.none }
+          ; Module_type
+              { name = "Inner"
+              ; sig_ = inner_mty
+              ; loc = Loc.none
+              ; name_loc = Loc.none
+              }
+          ; Module
+              { name = "F"
+              ; sig_ = inner_functor
+              ; loc = Loc.none
+              ; name_loc = Loc.none
+              }
           ]
       ; dropped = false
       ; witness = None
@@ -255,7 +272,9 @@ let%expect_test "apply_with_type preserves abbreviation for printing while \
       ; items =
           [ Type
               { decl = { name = "t"; params = []; kind = Abstract }
+              ; reflected = None
               ; loc = Loc.none
+              ; name_loc = Loc.none
               }
           ; Val
               { name = "x"
@@ -265,6 +284,8 @@ let%expect_test "apply_with_type preserves abbreviation for printing while \
               ; provenance = Arrow_modes.default_const.provenance
               ; access = Arrow_modes.default_const.access
               ; loc = Loc.none
+              ; name_loc = Loc.none
+              ; mode_loc = Loc.none
               }
           ]
       ; dropped = false
@@ -338,18 +359,23 @@ let%expect_test "apply_with_module strengthens abstract types and checks \
                         [ Type
                             { decl =
                                 { name = "t"; params = []; kind = Abstract }
+                            ; reflected = None
                             ; loc = Loc.none
+                            ; name_loc = Loc.none
                             }
                         ; Type
                             { decl =
                                 { name = "u"; params = []; kind = Alias int_t }
+                            ; reflected = None
                             ; loc = Loc.none
+                            ; name_loc = Loc.none
                             }
                         ]
                     ; dropped = false
                     ; witness = None
                     }
               ; loc = Loc.none
+              ; name_loc = Loc.none
               }
           ; Val
               { name = "v"
@@ -359,6 +385,8 @@ let%expect_test "apply_with_module strengthens abstract types and checks \
               ; provenance = Arrow_modes.default_const.provenance
               ; access = Arrow_modes.default_const.access
               ; loc = Loc.none
+              ; name_loc = Loc.none
+              ; mode_loc = Loc.none
               }
           ]
       ; dropped = false

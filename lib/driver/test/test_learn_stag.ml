@@ -618,7 +618,7 @@ let%expect_test "learn_stag.md" =
         val compare : int -> int -> int
       end
       module M = Max(Int_ord)
-      val m : int
+      val m : Int_ord.t
       val n : int
       module Pick (A : sig
         type t

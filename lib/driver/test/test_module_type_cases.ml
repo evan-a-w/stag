@@ -629,7 +629,6 @@ let%expect_test "module type cases" =
     === sigfunc_mty_err.stag
     module L : sig module G (X : sig type u end) : sig module type U = sig val y : X.u[int] end end end = struct module G (X : sig type u end) = struct module type U = sig val y : X.u end end end
     --- errors
-    t.stag:1:15-95: The functor G does not match its declaration in the signature: its result does not match the signature's: The module type U does not match its declaration in the signature
     t.stag:1:79-87: The type X.u expects 0 argument(s), but is given 1
     === v1.stag
     module M : sig type t val mk : int -> t module type S = sig val x : t val f : t -> t with 'a : pointer_free end end = struct
@@ -638,7 +637,7 @@ let%expect_test "module type cases" =
     end
     module N : M.S = struct let x = M.mk 1 let f y = y end
     --- errors
-    t.stag:1:40-111: The module type S does not match its declaration in the signature
+    t.stag:1:78-107: The constrained variable 'a is not in the type
     === v10.stag
     module type S = sig type t val x : t end
     module type T = sig module N : S end

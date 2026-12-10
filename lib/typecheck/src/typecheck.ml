@@ -358,31 +358,33 @@ and seen_toplevel_entry
     let%bind.Result (entry : Env.Entry.t) =
       toplevel_entry t scope toplevel ~loc
     in
-    (match Sig_match.outermost_sig_val seals with
+    (match
+       Sig_match.outermost_sig_val
+         t
+         scope.program
+         ~viewpoint:scope.module_
+         seals
+     with
      | None -> Ok entry
-     | Some ((_, sig_val) as seen) ->
-       let%map.Result sig_ty =
-         Sig_match.sig_val_type
-           scope.program
-           seen
-           ~viewpoint:scope.module_
-           ~rank:scope.rank
-       in
+     | Some (_, compiled_val) ->
        let mode =
          Mode_rules.Binding.closure
-           (Mode_rules.annotated
+           (Mode_rules.annotated_sig
               ~why:
                 (sprintf
                    "the signature gives %s mode %s"
                    (Toplevel_binding.shown_name toplevel))
               (Scope.modes scope)
-              (Some sig_val.mode)
-              ~var:(Scope.mode_var scope))
+              ~stage:compiled_val.stage
+              ~provenance:compiled_val.provenance
+              ~access:compiled_val.access
+              ~loc:compiled_val.mode_loc)
        in
-       let entry = { entry with scheme = sig_ty; sealed = true } in
-       (match entry.held with
-        | None -> { entry with mode }
-        | Some _ -> { entry with held = Some mode }))
+       let entry = { entry with scheme = compiled_val.scheme; sealed = true } in
+       Ok
+         (match entry.held with
+          | None -> { entry with mode }
+          | Some _ -> { entry with held = Some mode }))
 
 (* [static]: how the code being checked again resolved it when first checked,
    which holds as its modes are not checked again. *)
@@ -5045,61 +5047,37 @@ let generate t (program : Program_env.t) splice
 (* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
 let check_signature
   ?(is_module = false)
+  fresh
   (program : Program_env.t)
   module_
   ~(name : Syntax.Name.t)
   (mty : Syntax.Module_type.t)
   =
-  let rec check_mty (mty : Syntax.Module_type.t) =
-    match mty.txt with
-    | Sig items -> check items
-    | Functor ((_, param), result) ->
-      check_mty param;
-      check_mty result
-    | Path _ | With _ -> ()
-  and check items =
-    List.iter items ~f:(fun (item : Syntax.Module_type.Item.t) ->
-      match item.txt with
-      | Val
-          { ty =
-              { txt = Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; loc })
-              ; _
-              }
-          ; _
-          } ->
-        ignore
-          (Program_env.report
-             program
-             (Typecheck_error.create
-                ~loc
-                (Invalid_mode "a signature item's modality can't be a variable"))
-           : Error_sink.Reported.t)
-      | Type { kind = Splice _; _ } ->
-        ignore
-          (Program_env.report
-             program
-             (Typecheck_error.create ~loc:item.loc Splice_in_signature)
-           : Error_sink.Reported.t)
-      | Module (_, mty) | Module_type (_, mty) -> check_mty mty
-      | _ -> ())
-  in
   let self_path =
     Module_path.child (Module_scope.path module_) (Name name.txt)
   in
-  let { Module_scope.Elaborated_signature.mty; module_types; complete = _ } =
+  let { Module_scope.Elaborated_signature.mty = _; module_types; complete = _ } =
     Module_scope.elaborate_signature
       ~is_module
       module_
       mty
       ~self:self_path
-      ~report:(fun error ->
-        ignore (Program_env.report program error : Error_sink.Reported.t))
+      ~report:(Typecheck_error.explained_by Signature_check)
   in
   Program_env.record_seal_module_types program self_path module_types;
-  check_mty mty;
-  (* Their definitions' errors are reported with the signature's. *)
   List.iter module_types ~f:(fun name ->
-    Program_env.use_seals program (Module_type name))
+    Program_env.use_seals program (Module_type name));
+  ignore
+    (Compiled_sig_elab.compile_seal_mty
+       ~is_module
+       ~report:(fun error ->
+         Program_env.report program (Module_scope.within module_ error))
+       fresh
+       program
+       ~scope:module_
+       ~path:self_path
+       mty
+     : Program_env.Compiled_seal.t)
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
@@ -5138,7 +5116,7 @@ let declare
            (not (Interface_stub.is_stub attrs))
            (module_, name.txt))
       ~check:(fun () ->
-        check_signature ~is_module:true program module_ ~name mty)
+        check_signature ~is_module:true fresh program module_ ~name mty)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -5338,8 +5316,7 @@ let declare
             name.txt
             ~params
             ~result
-            ~report:(fun error ->
-              ignore (Program_env.report program error : Error_sink.Reported.t))
+            ~report:(Typecheck_error.explained_by Signature_check)
         in
         Program_env.record_seal_module_types program functor_path used;
         List.iter params ~f:(fun (param, _) ->
@@ -5348,7 +5325,16 @@ let declare
             (Module_path.child functor_path (Name param.txt))
             used);
         List.iter used ~f:(fun name ->
-          Program_env.use_seals program (Module_type name)))
+          Program_env.use_seals program (Module_type name));
+        Compiled_sig_elab.compile_functor_seals
+          ~report:(fun error ->
+            Program_env.report program (Module_scope.within module_ error))
+          fresh
+          program
+          ~scope:module_
+          ~functor_path
+          ~params
+          ~result)
   | Module_type (name, mty), _ ->
     if defer_module_types
     then (
@@ -5403,59 +5389,6 @@ let sig_match_callbacks : Sig_match.Callbacks.t =
   }
 ;;
 
-(* Reports the errors of the items of the signature of the sealed module [name]
-   of [module_] (at its end, [sealed]) that [module_] can't see through the
-   seal, as an item whose type abbreviation is cyclic: [type t = t]. *)
-let check_seen_through_seal
-  t
-  (program : Program_env.t)
-  module_
-  sealed
-  ~name
-  ~items
-  =
-  let exceptions_in =
-    match Module_scope.resolve_alias module_ name with
-    | Ok target -> target
-    | Error _ -> None
-  in
-  let report (item : Syntax.Module_type.Item.t) (error : Typecheck_error.t) =
-    if not (Typecheck_error.is_already_reported error)
-    then (
-      let within =
-        Loc.File.equal error.loc.file item.loc.file
-        && item.loc.start.#offset <= error.loc.start.#offset
-        && error.loc.stop.#offset <= item.loc.stop.#offset
-      in
-      let error =
-        if within
-        then error
-        else Typecheck_error.create ~loc:item.loc error.kind
-      in
-      (* An abbreviation's cycle is reported once, at its first item. *)
-      ignore
-        (Program_env.report
-           program
-           ~once:
-             (Seal_item
-                { path = Module_scope.path sealed
-                ; kind = Once_key.Error_key.Kind.of_kind error.kind
-                })
-           (Module_scope.within module_ error)
-         : Error_sink.Reported.t))
-  in
-  ignore
-    (Signature_output.sealed_signature
-       ?exceptions_in
-       ~report
-       t
-       program
-       module_
-       sealed
-       ~items
-     : Signature.Item.t list)
-;;
-
 let rec failed_seal_in_ancestors
   (program : Program_env.t)
   (path : Module_path.t)
@@ -5468,6 +5401,12 @@ let rec failed_seal_in_ancestors
      | None -> None)
 ;;
 
+let instantiate_top_compiled fresh ~target = function
+  | Compiled_sig.Sig { self = { root = Self id; segments = [] }; _ } as s ->
+    Compiled_sig.substitute_root fresh ~self:id ~target s
+  | (Sig _ | Functor _) as s -> s
+;;
+
 (* Checks the sealed module [name] of [module_] against its signature: a sealed
    module's body (or a functor's, its result) from within it, and a sealed
    alias's target as the alias's module sees it, through the target's own seals. *)
@@ -5477,68 +5416,77 @@ let match_seal t program module_ ~name =
        (Program_env.failed_seal_witness program (Module_scope.path sealed))
   then ()
   else
-    Option.iter (Module_scope.sealed_items sealed) ~f:(fun items ->
-      check_seen_through_seal t program module_ sealed ~name ~items;
-      match
-        ( Module_scope.resolve_alias module_ name
-        , Module_scope.alias_source module_ name )
-      with
-      | Ok None, _ ->
-        let path =
-          (* No path names a functor's members. *)
-          match
-            ( Module_scope.functor_params module_ (Name name)
-            , Module_scope.in_functor_body module_ )
-          with
-          | Some _, _ | _, true -> None
-          | None, false ->
-            Module_scope.root_path sealed (Module_scope.path sealed)
-        in
-        Sig_match.match_items
-          sig_match_callbacks
-          t
-          program
-          ~viewpoint:sealed
-          ~path
-          sealed
-          ~items
-      | Ok (Some _), Some _
-        when Option.is_some (Module_scope.functor_params module_ (Name name)) ->
-        (* A view of a functor: its signature's functor type is matched with the
-           seal declaring it. *)
-        ()
-      | Ok (Some target), Some (_, path)
-        when Module_scope.in_cut target && Sig_match.has_values items ->
-        (* Reported once, here: not its values the signature describes, nor
-           their uses through it. Maybe in an instance, whose errors are muted. *)
-        let loc = Module_scope.loc sealed in
-        ignore
-          (Program_env.with_muted program false ~f:(fun () ->
-             Program_env.report
-               ~once:(Functor_cut loc)
-               program
-               (Typecheck_error.create
-                  ~loc
-                  (Functor_argument_cut (Syntax.Decl_path.to_string path))))
-           : Error_sink.Reported.t)
-      | Ok (Some target), Some (from, path) ->
-        Option.iter
-          (match path with
-           | Resolved decl ->
-             Module_scope.root_path from (Canonical_name.path decl.name)
-           | Resolved_module target -> Module_scope.root_path from target
-           | Path _ | Root _ -> Some path)
-          ~f:(fun path ->
-            Sig_match.match_items
-              ~self:(Module_scope.path sealed)
-              sig_match_callbacks
-              t
-              program
-              ~viewpoint:from
-              ~path:(Some path)
-              target
-              ~items)
-      | Ok (Some _), None | Error _, _ -> ())
+    Option.iter
+      (Compiled_sig_elab.compile_seal t program sealed)
+      ~f:(fun { uninstantiated; instantiated } ->
+        match
+          ( Module_scope.resolve_alias module_ name
+          , Module_scope.alias_source module_ name )
+        with
+        | Ok None, _ ->
+          let path =
+            (* No path names a functor's members. *)
+            match
+              ( Module_scope.functor_params module_ (Name name)
+              , Module_scope.in_functor_body module_ )
+            with
+            | Some _, _ | _, true -> None
+            | None, false ->
+              Module_scope.root_path sealed (Module_scope.path sealed)
+          in
+          Sig_match.match_sig
+            sig_match_callbacks
+            t
+            program
+            ~viewpoint:sealed
+            ~path
+            sealed
+            instantiated
+        | Ok (Some _), Some _
+          when Option.is_some (Module_scope.functor_params module_ (Name name))
+          ->
+          (* A view of a functor: its signature's functor type is matched with
+             the seal declaring it. *)
+          ()
+        | Ok (Some target), Some (_, path)
+          when Module_scope.in_cut target
+               && Compiled_sig.has_values instantiated ->
+          (* Reported once, here: not its values the signature describes, nor
+             their uses through it. Maybe in an instance, whose errors are
+             muted. *)
+          let loc = Module_scope.loc sealed in
+          ignore
+            (Program_env.with_muted program false ~f:(fun () ->
+               Program_env.report
+                 ~once:(Functor_cut loc)
+                 program
+                 (Typecheck_error.create
+                    ~loc
+                    (Functor_argument_cut (Syntax.Decl_path.to_string path))))
+             : Error_sink.Reported.t)
+        | Ok (Some target), Some (from, path) ->
+          Option.iter
+            (match path with
+             | Resolved decl ->
+               Module_scope.root_path from (Canonical_name.path decl.name)
+             | Resolved_module target -> Module_scope.root_path from target
+             | Path _ | Root _ -> Some path)
+            ~f:(fun path ->
+              let target_sig =
+                instantiate_top_compiled
+                  t
+                  ~target:(Module_scope.path target)
+                  uninstantiated
+              in
+              Sig_match.match_sig
+                sig_match_callbacks
+                t
+                program
+                ~viewpoint:from
+                ~path:(Some path)
+                target
+                target_sig)
+        | Ok (Some _), None | Error _, _ -> ())
 ;;
 
 module Deferred = struct
@@ -5620,7 +5568,11 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       | Bench { name; param; body } ->
         defer (Deferred.Bench (name, param, body))
       | Sealed_module (name, _, _) ->
-        if not (Interface_stub.is_stub attributes)
+        if Module_scope.is_param module_ name.txt
+        then
+          Module_scope.ensure_param_populated
+            (Module_scope.enter module_ name.txt)
+        else if not (Interface_stub.is_stub attributes)
         then Queue.enqueue seals (module_, name.txt)
       | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
         (match Module_scope.resolve_alias module_ name.txt with
@@ -5660,20 +5612,9 @@ let check_pending_applications
   module_
   =
   let apps =
-    Module_scope.check_applications
+    Module_scope.check_applications_compiled
       module_
-      ~f:
-        (fun
-          ~viewpoint
-          ~applied
-          ~path
-          ~loc
-          ~cut_only
-          ~param
-          ~functor_
-          arg
-          ~items
-        ->
+      ~f:(fun ~viewpoint ~applied ~loc ~cut_only ~functor_name ~source ~args ->
         within_seal (Seal_check.Module applied) ~f:(fun () ->
           let skip =
             Option.is_some (Module_scope.param_of viewpoint)
@@ -5683,91 +5624,72 @@ let check_pending_applications
                     (Module_scope.path viewpoint))
           in
           if not skip
-          then
-            Sig_match.check_argument
-              sig_match_callbacks
-              t
-              program
-              ~viewpoint
-              ~path
-              ~loc
-              ~cut_only
-              ~param
-              ~functor_
-              arg
-              ~items))
+          then (
+            let arg_paths =
+              List.map args ~f:(fun (arg, _) -> Module_scope.path arg)
+            in
+            let param_sigs =
+              Compiled_sig_elab.application_param_sigs
+                t
+                program
+                ~source
+                ~arg_paths
+            in
+            if List.length param_sigs = List.length args
+            then
+              List.iter2_exn
+                param_sigs
+                args
+                ~f:(fun (param, compiled_sig) (arg, path) ->
+                  Sig_match.check_argument
+                    sig_match_callbacks
+                    t
+                    program
+                    ~viewpoint
+                    ~path
+                    ~loc
+                    ~cut_only
+                    ~param
+                    ~functor_:functor_name
+                    arg
+                    compiled_sig))))
   in
   let with_modules =
     Module_scope.check_with_modules
       module_
       ~f:(fun ~viewpoint ~target ~decl ~loc ->
-        let check_defined
-          ~sig_module
-          ~impl_module
-          ~target_path
-          defined
-          defined_at
-          =
-          let defined =
-            match defined.Syntax.Type_decl.kind with
-            | Abstract ->
-              Module_scope.strengthened
-                defined
-                ~name:(Canonical_name.create target_path decl.name.txt)
-            | _ -> defined
+        let rank =
+          (toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false)
+            .rank
+        in
+        let compile_decl_at scope ~target_path (d : Syntax.Type_decl.t) =
+          let mty =
+            Located.create
+              ~loc
+              (Syntax.Module_type.Sig
+                 [ Located.create ~loc (Syntax.Module_type.Item.Type d) ])
           in
-          let rank =
-            (toplevel_scope t program viewpoint ~level:0 ~in_expect_test:false)
-              .rank
+          let compiled =
+            Compiled_sig_elab.elaborate
+              ~viewpoint
+              ~report:(fun err ->
+                Typecheck_error.explained_by Signature_check err;
+                Error_sink.Reported.assume Signature_check)
+              t
+              program
+              scope
+              mty
           in
-          let matches =
-            match target with
-            | `Module _ ->
-              Sig_match.matches_type_decl
-                t
-                program
-                ~errors:Trial
-                ~sig_module
-                ~impl_module
-                ~viewpoint
-                ~rank
-                decl
-                defined
-            | `Items _ ->
-              let single d =
-                Located.create
-                  ~loc
-                  (Syntax.Module_type.Sig
-                     [ Located.create ~loc (Syntax.Module_type.Item.Type d) ])
-              in
-              Sig_match.equivalent_module_types
-                t
-                program
-                ~sig_module
-                ~impl_module
-                ~viewpoint
-                ~rank
-                ~self_a:target_path
-                ~self_b:target_path
-                (single decl)
-                (single defined)
+          let compiled =
+            instantiate_top_compiled t ~target:target_path compiled
           in
-          if not matches
-          then
-            ignore
-              (Program_env.report
-                 program
-                 (Typecheck_error.create
-                    ~loc
-                    (Signature_type_mismatch
-                       { name = decl.name.txt; defined_at }))
-               : Error_sink.Reported.t)
+          Compiled_sig.find_type compiled d.name.txt
         in
         match target with
         | `Module target ->
           let view = Module_scope.view viewpoint (Module_scope.path target) in
-          (match Sig_match.Seen.type_ view decl.name.txt with
-           | None ->
+          (match Sig_match.Seen.type_ t program view decl.name.txt with
+           | `Missing ->
              ignore
                (Program_env.report
                   program
@@ -5775,13 +5697,38 @@ let check_pending_applications
                      ~loc
                      (Signature_missing { kind = "type"; name = decl.name.txt }))
                 : Error_sink.Reported.t)
-           | Some (impl_module, defined, defined_at) ->
-             check_defined
-               ~sig_module:target
-               ~impl_module
-               ~target_path:(Module_scope.path target)
-               defined
-               defined_at)
+           | `Failed -> ()
+           | `Found (defined, defined_at) ->
+             let target_path = Module_scope.path target in
+             let defined =
+               match defined.kind with
+               | Abstract ->
+                 let cn = Canonical_name.create target_path decl.name.txt in
+                 { defined with kind = Alias (Type.TCon (cn, defined.params)) }
+               | Alias _ | Variant _ | Record _ -> defined
+             in
+             let matches =
+               match compile_decl_at target ~target_path decl with
+               | Some { decl = expected; _ } ->
+                 Sig_match.matches_type_decl
+                   t
+                   program
+                   ~viewpoint
+                   ~rank
+                   expected
+                   defined
+               | None -> false
+             in
+             if not matches
+             then
+               ignore
+                 (Program_env.report
+                    program
+                    (Typecheck_error.create
+                       ~loc
+                       (Signature_type_mismatch
+                          { name = decl.name.txt; defined_at }))
+                  : Error_sink.Reported.t))
         | `Items (target_path, items) ->
           (match
              List.find_map items ~f:(fun (item : Syntax.Module_type.Item.t) ->
@@ -5799,12 +5746,33 @@ let check_pending_applications
                      (Signature_missing { kind = "type"; name = decl.name.txt }))
                 : Error_sink.Reported.t)
            | Some (defined, defined_at) ->
-             check_defined
-               ~sig_module:viewpoint
-               ~impl_module:viewpoint
-               ~target_path
-               defined
-               defined_at))
+             let defined =
+               match defined.Syntax.Type_decl.kind with
+               | Abstract ->
+                 Module_scope.strengthened
+                   defined
+                   ~name:(Canonical_name.create target_path decl.name.txt)
+               | _ -> defined
+             in
+             let matches =
+               match
+                 ( compile_decl_at viewpoint ~target_path decl
+                 , compile_decl_at viewpoint ~target_path defined )
+               with
+               | Some { decl = a; _ }, Some { decl = b; _ } ->
+                 Sig_match.matches_type_decl t program ~viewpoint ~rank a b
+               | _ -> false
+             in
+             if not matches
+             then
+               ignore
+                 (Program_env.report
+                    program
+                    (Typecheck_error.create
+                       ~loc
+                       (Signature_type_mismatch
+                          { name = decl.name.txt; defined_at }))
+                  : Error_sink.Reported.t)))
   in
   apps || with_modules
 ;;
@@ -5951,6 +5919,8 @@ let add_prelude ?seal ?alias fresh (program : Program_env.t) toplevels ~warnings
       ~force:Prelude_units.no_splices
       ~report:(Program_env.report program)
       ~report_always:(Program_env.report_unmuted program)
+      ~compiled:
+        (Compiled_sig_elab.compiled_hooks fresh program ~in_prelude:true)
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add prelude toplevels);
@@ -5983,22 +5953,27 @@ let program_env
   ?record_references
   interpreter
   =
-  Program_env.create
-    ~type_env:(fun program_env ->
-      Type_env.create
-        ?record_references
-        t
-        ~report:(fun error ->
-          Program_env.report_declaration (force program_env) error)
-        ~evaluate_splice:(fun module_ expr ~loc ->
-          evaluate_type_splice t (force program_env) module_ expr ~loc)
-        ~on_type_decl:(fun ~name ~decl ->
-          Interpreter.add_type_decl interpreter ~name ~decl))
-    ~stamps
-    ~modes
-    ~const_toplevels
-    ~compile_time_c_calls
-    interpreter
+  let program =
+    Program_env.create
+      ~type_env:(fun program_env ->
+        Type_env.create
+          ?record_references
+          t
+          ~report:(fun error ->
+            Program_env.report_declaration (force program_env) error)
+          ~evaluate_splice:(fun module_ expr ~loc ->
+            evaluate_type_splice t (force program_env) module_ expr ~loc)
+          ~on_type_decl:(fun ~name ~decl ->
+            Interpreter.add_type_decl interpreter ~name ~decl))
+      ~stamps
+      ~modes
+      ~const_toplevels
+      ~compile_time_c_calls
+      interpreter
+  in
+  Type_env.set_seal_lookup program.type_env (fun ~viewpoint seal ->
+    Compiled_sig_elab.seal_compiled ~viewpoint t program seal);
+  program
 ;;
 
 (* Checks the unit [name] of the prelude, in an environment of its own whose ids
@@ -6035,6 +6010,8 @@ let rec check_unit
       ~compile_time_c_calls:Compile_time_c_calls.none
       interpreter
   in
+  Type_env.set_seal_lookup program_env.type_env (fun ~viewpoint seal ->
+    Compiled_sig_elab.seal_compiled ~viewpoint fresh program_env seal);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     declare
@@ -6051,6 +6028,8 @@ let rec check_unit
       ~made
       ~import:(fun path ->
         ignore (Imports.import program_env.imports path : bool))
+      ~compiled:
+        (Compiled_sig_elab.compiled_hooks fresh program_env ~in_prelude:true)
   in
   let root = Module_scope.in_layer (Prelude_units.scope units) layer in
   let items =
@@ -6091,7 +6070,9 @@ let rec check_unit
           program_env.imports
           (Decl (Module_scope.canonical_name module_ name.txt))
           ~f:check
-      | Module_alias (name, _, _) | Module_apply { name; _ } ->
+      | Sealed_module (name, _, _)
+      | Module_alias (name, _, _)
+      | Module_apply { name; _ } ->
         within_seal
           (Seal_check.submodule (Module_scope.path module_) name.txt)
           ~f:check
@@ -6120,6 +6101,7 @@ let root ?made t program_env ~enclosing ~warnings =
     ~report_always:(Program_env.report_unmuted program_env)
     ~import:(fun path ->
       ignore (Imports.import program_env.imports path : bool))
+    ~compiled:(Compiled_sig_elab.compiled_hooks t program_env ~in_prelude:false)
     ()
 ;;
 
