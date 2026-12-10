@@ -168,6 +168,7 @@ module Kind = struct
         ; error : t
         }
     | Module_type_cycle of string
+    | Signature_cycle of Module_path.t
     | Signature_immutable of string
     | Ambiguous_view of
         { name : Canonical_name.t
@@ -520,6 +521,7 @@ let splice_evaluation_error t =
     | Signature_module_alias_mismatch _
     | Module_alias_cycle _
     | Module_type_cycle _
+    | Signature_cycle _
     | Signature_immutable _
     | Ambiguous_view _
     | Duplicate_type _
@@ -1093,6 +1095,10 @@ let rec kind_message (kind : Kind.t) ~show =
       reason
   | Module_type_cycle name ->
     sprintf "The module type %s is defined in terms of itself" name
+  | Signature_cycle module_ ->
+    sprintf
+      "The signature of %s is defined in terms of itself"
+      (show_module module_)
   | Ambiguous_view { name; views } ->
     sprintf
       "The reference to %s, which a signature hides here, is ambiguous: the \

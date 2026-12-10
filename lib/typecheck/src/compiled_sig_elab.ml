@@ -18,7 +18,7 @@ module Env = struct
     { types : Canonical_name.t String.Map.t
     ; modules : mod_entry String.Map.t
     ; late_modules : mod_entry String.Map.t
-    ; failed_modules : String.Set.t
+    ; failed_modules : Error_sink.Reported.t String.Map.t
     ; module_types : Compiled_sig.t String.Map.t
     ; legacy_remaps : (Module_path.t * Module_path.t) list
     ; written_paths : Decl_path.t Canonical_name.Table.t
@@ -31,7 +31,7 @@ module Env = struct
     { types = String.Map.empty
     ; modules = String.Map.empty
     ; late_modules = String.Map.empty
-    ; failed_modules = String.Set.empty
+    ; failed_modules = String.Map.empty
     ; module_types = String.Map.empty
     ; legacy_remaps = []
     ; written_paths = Canonical_name.Table.create ()
@@ -76,14 +76,14 @@ module Env = struct
   let add_module t name entry =
     { t with
       modules = Map.set t.modules ~key:name ~data:entry
-    ; failed_modules = Set.remove t.failed_modules name
+    ; failed_modules = Map.remove t.failed_modules name
     }
   ;;
 
-  let fail_module t name =
+  let fail_module t name witness =
     { t with
       modules = Map.remove t.modules name
-    ; failed_modules = Set.add t.failed_modules name
+    ; failed_modules = Map.set t.failed_modules ~key:name ~data:witness
     }
   ;;
 
@@ -761,7 +761,8 @@ let map_decl_paths (decl : Type_decl.t) ~f : Type_decl.t =
   { decl with kind }
 ;;
 
-exception Unresolved_path
+(* A path that did not resolve, with the witness of the error saying why. *)
+exception Unresolved_path of Error_sink.Reported.t
 
 let clean_self_error
   ~(env : Env.t)
@@ -779,6 +780,12 @@ let clean_self_error
       | _ ->
         Canonical_name.create (Module_path.program cn.module_.segments) cn.name)
   in
+  let display_module (path : Module_path.t) =
+    match display_path with
+    | Some dp when Module_path.mentions_self path ->
+      Module_path.substitute path [ self, dp ]
+    | Some _ | None -> path
+  in
   let restore_decl_path (p : Decl_path.t) =
     match p with
     | Resolved { name; _ } when Module_path.mentions_self name.module_ ->
@@ -787,8 +794,14 @@ let clean_self_error
        | None -> Decl_path.of_canonical (display_cn name))
     | _ -> p
   in
-  let kind : Typecheck_error.Kind.t =
-    match error.kind with
+  let rec clean_kind : Typecheck_error.Kind.t -> Typecheck_error.Kind.t
+    = function
+    | Hidden_by_signature { error; module_; erroneous } ->
+      Hidden_by_signature
+        { error = clean_kind error
+        ; module_ = display_module module_
+        ; erroneous
+        }
     | Type_arity_mismatch { type_name; expected; got } ->
       Type_arity_mismatch
         { type_name = restore_decl_path type_name; expected; got }
@@ -801,12 +814,7 @@ let clean_self_error
       Non_regular_recursive_alias (display_cn cn)
     | kind -> kind
   in
-  { error with kind }
-;;
-
-let silent_report error =
-  Typecheck_error.explained_by Signature_check error;
-  Error_sink.Reported.assume Signature_check
+  { error with kind = clean_kind error.kind }
 ;;
 
 let expand_aliases_in_compiled_sig
@@ -848,9 +856,6 @@ let rec elaborate_mty
     w
   in
   let report_unit error = ignore (report_here error : Error_sink.Reported.t) in
-  let dropped_sig () =
-    Compiled_sig.Sig { self; items = []; dropped = All; witness = !witness }
-  in
   match mty.txt with
   | Functor _ ->
     let env =
@@ -1035,7 +1040,6 @@ let rec elaborate_mty
       ~report:report_here
       raw_items
     |> fun res ->
-    let _ = dropped_sig in
     Compiled_sig.with_witness
       res
       (Compiled_sig.first_witness !witness (Compiled_sig.witness res))
@@ -1052,8 +1056,9 @@ and elaborate_path
   (path : Decl_path.t)
   : Compiled_sig.t
   =
-  let dropped ?witness () =
-    Compiled_sig.Sig { self; items = []; dropped = All; witness }
+  let dropped witness =
+    Compiled_sig.Sig
+      { self; items = []; dropped = All witness; witness = Some witness }
   in
   let instantiate compiled =
     let inst = instantiate_top_self fresh compiled ~target:self in
@@ -1079,9 +1084,7 @@ and elaborate_path
      | Some compiled -> instantiate compiled
      | None ->
        (match Module_scope.find_module_type scope path ~loc with
-        | Error error ->
-          let w = report error in
-          dropped ~witness:w ()
+        | Error error -> dropped (report error)
         | Ok (canon_name, def_mty, def_scope) ->
           Program_env.use_module_type program canon_name;
           let from_seal =
@@ -1104,7 +1107,7 @@ and elaborate_path
                       ~loc
                       (Module_type_cycle (Canonical_name.to_string canon_name)))
                in
-               dropped ~witness:w ())
+               dropped w)
              else (
                let compiled =
                  match
@@ -1292,7 +1295,10 @@ and resolve_functor_app_module
               Option.map (compile_seal fresh program m) ~f:(fun s ->
                 s.instantiated))
         in
+        (* [real] is the module whose signature [result_sig] is, if it has a
+           real one: what tells a member its signature hides from one it lacks. *)
         let finish_rest
+          ?(real : Module_scope.t option)
           ~(applied_path : Module_path.t)
           ~(result_sig : Compiled_sig.t option)
           rest_segs
@@ -1300,11 +1306,7 @@ and resolve_functor_app_module
           match rest_segs with
           | [] ->
             `Resolved
-              { Env.path = applied_path
-              ; sig_ = result_sig
-              ; real = None
-              ; views = []
-              }
+              { Env.path = applied_path; sig_ = result_sig; real; views = [] }
           | _ ->
             (match Path.names rest_segs with
              | Some rest_names ->
@@ -1318,7 +1320,9 @@ and resolve_functor_app_module
                              applied_path
                              (names_segments rest_names)
                        ; sig_ = Some sub_sig
-                       ; real = None
+                       ; real =
+                           Option.bind real ~f:(fun real ->
+                             descend_real_module ~viewpoint real rest_names)
                        ; views = []
                        }
                    | None ->
@@ -1677,10 +1681,19 @@ and resolve_functor_app_module
                                    , arg.path ))
                                @ [ fpath, applied_path ]
                              in
+                             (* A sealed module's members are its signature's. *)
                              let rec build_result_sig
                                (real_mod : Module_scope.t)
                                ~cur_path
                                =
+                               match compile_seal fresh program real_mod with
+                               | Some seal ->
+                                 Compiled_sig.substitute_paths
+                                   fresh
+                                   substitution
+                                   seal.instantiated
+                               | None -> build_items real_mod ~cur_path
+                             and build_items real_mod ~cur_path =
                                let items =
                                  List.filter_map
                                    (Module_scope.declarations real_mod)
@@ -1771,6 +1784,7 @@ and resolve_functor_app_module
                                scope
                                result_sig;
                              finish_rest
+                               ~real:real_functor
                                ~applied_path
                                ~result_sig:(Some result_sig)
                                rest_segs))))))))
@@ -1824,6 +1838,16 @@ and resolve_type_path
     record_type_ref cn;
     { path with txt = Decl_path.Resolved { name = cn; views } }
   in
+  (* Hidden by a signature still being elaborated: one that needs itself. *)
+  let fail err =
+    let err =
+      match Typecheck_error.hidden_by_signature err with
+      | Some (module_, _) when Program_env.is_compiling_seal program module_ ->
+        Typecheck_error.create ~loc:path.loc (Signature_cycle module_)
+      | Some _ | None -> err
+    in
+    raise (Unresolved_path (report err))
+  in
   let resolve_in_scope () =
     match
       Module_scope.find_type_ordered
@@ -1833,9 +1857,37 @@ and resolve_type_path
         ~unbound:(fun p -> Typecheck_error.Kind.Unbound_type p)
     with
     | Ok cn -> resolved cn
-    | Error err ->
-      ignore (report err : Error_sink.Reported.t);
-      raise Unresolved_path
+    | Error err -> fail err
+  in
+  let unbound ?hidden_by () =
+    let error = Typecheck_error.Kind.Unbound_type path.txt in
+    let kind : Typecheck_error.Kind.t =
+      match hidden_by with
+      | None -> error
+      | Some module_ ->
+        Hidden_by_signature { error; module_; erroneous = false }
+    in
+    fail (Typecheck_error.create ~loc:path.loc kind)
+  in
+  (* The type [ty_name] of the module [entry] of signature [sub_sig]: one its
+     signature left out as erroneous is explained by why, and one of its real
+     module it hides is said to be. *)
+  let type_in_sig (entry : Env.mod_entry) sub_sig ty_name =
+    match find_type_in_compiled_sig sub_sig ~prefix:[] ~name:ty_name with
+    | Some (found_cn, _, _) -> resolved found_cn
+    | None ->
+      (match
+         Compiled_sig.Dropped.witness_of
+           (Compiled_sig.dropped sub_sig)
+           (Type, ty_name)
+       with
+       | Some witness -> raise (Unresolved_path witness)
+       | None ->
+         let hidden =
+           Option.exists entry.real ~f:(fun real ->
+             Module_scope.has_member real Type ty_name)
+         in
+         unbound ?hidden_by:(Option.some_if hidden entry.path) ())
   in
   let resolve_segments ~is_root (segments : Path.Segment.t list) =
     match List.rev segments with
@@ -1845,14 +1897,15 @@ and resolve_type_path
         if is_root then Decl_path.Root mod_segs else Decl_path.Path mod_segs
       in
       let first_failed =
-        (not is_root)
-        &&
-        match mod_segs with
-        | Name first :: _ -> Set.mem env.failed_modules first
-        | _ -> false
+        if is_root
+        then None
+        else (
+          match mod_segs with
+          | Name first :: _ -> Map.find env.failed_modules first
+          | _ -> None)
       in
       let self_binding =
-        if is_root || first_failed
+        if is_root || Option.is_some first_failed
         then None
         else (
           match mod_segs with
@@ -1880,7 +1933,8 @@ and resolve_type_path
            | Name first :: _ -> Map.mem env.modules first
            | _ -> false
          in
-         if first_failed then raise Unresolved_path;
+         Option.iter first_failed ~f:(fun witness ->
+           raise (Unresolved_path witness));
          let has_apply =
            List.exists mod_segs ~f:(function
              | Path.Segment.Apply _ -> true
@@ -1900,23 +1954,11 @@ and resolve_type_path
                mod_path
            with
            | `Not_sig_local -> resolve_in_scope ()
-           | `Error _ -> raise Unresolved_path
+           | `Error witness -> raise (Unresolved_path witness)
            | `Resolved entry ->
              let cn = Canonical_name.create entry.path ty_name in
              (match entry.sig_ with
-              | Some sub_sig ->
-                (match
-                   find_type_in_compiled_sig sub_sig ~prefix:[] ~name:ty_name
-                 with
-                 | Some (found_cn, _, _) -> resolved found_cn
-                 | None ->
-                   ignore
-                     (report
-                        (Typecheck_error.create
-                           ~loc:path.loc
-                           (Unbound_type path.txt))
-                      : Error_sink.Reported.t);
-                   raise Unresolved_path)
+              | Some sub_sig -> type_in_sig entry sub_sig ty_name
               | None -> resolved_with_views cn entry.views))
          else if first_in_env
          then (
@@ -1931,22 +1973,10 @@ and resolve_type_path
                ~report
                (Located.create ~loc:path.loc mod_path)
            with
-           | Error _ -> raise Unresolved_path
+           | Error witness -> raise (Unresolved_path witness)
            | Ok entry ->
              (match entry.sig_, entry.real with
-              | Some sub_sig, _ ->
-                (match
-                   find_type_in_compiled_sig sub_sig ~prefix:[] ~name:ty_name
-                 with
-                 | Some (found_cn, _, _) -> resolved found_cn
-                 | None ->
-                   ignore
-                     (report
-                        (Typecheck_error.create
-                           ~loc:path.loc
-                           (Unbound_type path.txt))
-                      : Error_sink.Reported.t);
-                   raise Unresolved_path)
+              | Some sub_sig, _ -> type_in_sig entry sub_sig ty_name
               | None, Some real_mod ->
                 (match
                    Module_scope.type_in_module
@@ -1955,14 +1985,7 @@ and resolve_type_path
                      ty_name
                  with
                  | Some (cn, _) -> resolved_with_views cn entry.views
-                 | None ->
-                   ignore
-                     (report
-                        (Typecheck_error.create
-                           ~loc:path.loc
-                           (Unbound_type path.txt))
-                      : Error_sink.Reported.t);
-                   raise Unresolved_path)
+                 | None -> unbound ())
               | None, None ->
                 resolved_with_views
                   (Canonical_name.create entry.path ty_name)
@@ -2045,7 +2068,7 @@ and apply_constraint
             with_decl
             ~f:(resolve_type_path fresh program ~scope ~viewpoint ~env ~report)
         with
-        | exception Unresolved_path -> sig_
+        | exception Unresolved_path _ -> sig_
         | resolved_decl ->
           let _tmp_id, tmp_self = fresh_self program in
           let tmp_cn = Canonical_name.create tmp_self name in
@@ -2269,12 +2292,21 @@ and elaborate_sig_items
   in
   let witness = ref None in
   let dropped = ref Compiled_sig.Dropped.Intact in
+  let note_witness w = if Option.is_none !witness then witness := Some w in
   let add_dropped dropped' =
     dropped := Compiled_sig.Dropped.union !dropped dropped'
   in
-  let drop members = add_dropped (Items (Namespace.Name.Set.of_list members)) in
-  let drop_item (item : Module_type.Item.t) = drop (written_members item) in
-  let note_witness w = if Option.is_none !witness then witness := Some w in
+  let drop witness members =
+    note_witness witness;
+    add_dropped
+      (Items
+         (Namespace.Name.Map.of_alist_reduce
+            (List.map members ~f:(fun member -> member, witness))
+            ~f:(fun first _ -> first)))
+  in
+  let drop_item witness (item : Module_type.Item.t) =
+    drop witness (written_members item)
+  in
   let report_here err =
     let err = clean_self_error ~env ~self ~display_path err in
     let w = report err in
@@ -2348,13 +2380,12 @@ and elaborate_sig_items
         add_dropped (Compiled_sig.dropped compiled_inc);
         (match compiled_inc with
          | Functor _ ->
-           ignore
-             (report_here
-                (Typecheck_error.create
-                   ~loc:inc_mty.loc
-                   (Invalid_constraint "A functor type is not a signature"))
-              : Error_sink.Reported.t);
-           add_dropped All;
+           add_dropped
+             (All
+                (report_here
+                   (Typecheck_error.create
+                      ~loc:inc_mty.loc
+                      (Invalid_constraint "A functor type is not a signature"))));
            []
          | Sig { items = inc_items; _ } ->
            register_compiled_types program.type_env scope compiled_inc;
@@ -2537,7 +2568,7 @@ and elaborate_sig_items
                (Module_alias_cycle (display_member_name name)))
         in
         cyclic_alias_first := Some w;
-        drop []))
+        drop w []))
   in
   (* Resolve local module paths in declaration order for type pre-declaration. *)
   let type_decl_valid = String.Table.create () in
@@ -2579,7 +2610,7 @@ and elaborate_sig_items
               scope
               cn
               { decl with kind = Malformed decl.kind };
-          drop (members_of_type decl);
+          drop failed (members_of_type decl);
           Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:false
         in
         (match decl.kind with
@@ -2612,13 +2643,7 @@ and elaborate_sig_items
                         ~env:!pre_env
                         ~report:report_here)
                with
-               | exception Unresolved_path ->
-                 let w =
-                   Option.value
-                     !witness
-                     ~default:(Error_sink.Reported.assume Signature_check)
-                 in
-                 declare_failed w
+               | exception Unresolved_path witness -> declare_failed witness
                | resolved_decl ->
                  if Module_path.mentions_self self
                  then
@@ -2641,7 +2666,12 @@ and elaborate_sig_items
              }
       | `Written { txt = Module_alias (name, target); _ } ->
         if Hash_set.mem cyclic_aliases name.txt
-        then pre_env := Env.fail_module !pre_env name.txt
+        then
+          pre_env
+          := Env.fail_module
+               !pre_env
+               name.txt
+               (Option.value_exn !cyclic_alias_first)
         else (
           match
             resolve_module_entry
@@ -2657,7 +2687,8 @@ and elaborate_sig_items
               target
           with
           | Ok entry -> pre_env := add_local_module !pre_env name.txt entry
-          | Error _ -> pre_env := Env.fail_module !pre_env name.txt)
+          | Error witness ->
+            pre_env := Env.fail_module !pre_env name.txt witness)
       | `Written _ -> ())
   in
   (* Step 3: Elaborate structural items ([Type], [Module], [Module_alias],
@@ -2693,8 +2724,14 @@ and elaborate_sig_items
                      ; name_loc = decl.name.loc
                      })
            | Error err ->
-             Option.iter (Typecheck_error.reported err) ~f:note_witness;
-             drop_item item)
+             let witness =
+               match Typecheck_error.reported err with
+               | Some witness ->
+                 note_witness witness;
+                 witness
+               | None -> report_here err
+             in
+             drop_item witness item)
        | Module (name, sub_mty) ->
          let sub_self = Module_path.child self (Name name.txt) in
          let sub_legacy =
@@ -2736,8 +2773,9 @@ and elaborate_sig_items
        | Module_alias (name, target) ->
          if Hash_set.mem cyclic_aliases name.txt
          then (
-           ordered := Env.fail_module !ordered name.txt;
-           drop [])
+           let witness = Option.value_exn !cyclic_alias_first in
+           ordered := Env.fail_module !ordered name.txt witness;
+           drop witness [])
          else (
            match
              resolve_module_entry
@@ -2750,9 +2788,9 @@ and elaborate_sig_items
                ~report:report_here
                target
            with
-           | Error _ ->
-             ordered := Env.fail_module !ordered name.txt;
-             drop []
+           | Error witness ->
+             ordered := Env.fail_module !ordered name.txt witness;
+             drop witness []
            | Ok entry ->
              ordered := add_local_module !ordered name.txt entry;
              results.(idx)
@@ -2813,14 +2851,13 @@ and elaborate_sig_items
        | Val { name; mut_; ty } ->
          (match ty.txt with
           | Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; loc }) ->
-            ignore
+            drop_item
               (report_here
                  (Typecheck_error.create
                     ~loc
                     (Invalid_mode
-                       "a signature item's modality can't be a variable"))
-               : Error_sink.Reported.t);
-            drop_item item
+                       "a signature item's modality can't be a variable")))
+              item
           | _ ->
             let sig_val = Sig_val.create ~mut_ ty in
             (match
@@ -2835,7 +2872,7 @@ and elaborate_sig_items
                       ~env:val_env
                       ~report:report_here)
              with
-             | exception Unresolved_path -> drop_item item
+             | exception Unresolved_path witness -> drop_item witness item
              | resolved_ty ->
                let vars =
                  Type_env.Annotation_vars.create
@@ -2862,9 +2899,7 @@ and elaborate_sig_items
                     | Var _ | Var_at _ | Meet_vars _ -> None
                   in
                   (match mode_error with
-                   | Some err ->
-                     ignore (report_here err : Error_sink.Reported.t);
-                     drop_item item
+                   | Some err -> drop_item (report_here err) item
                    | None ->
                      let stage = Sig_val.stage sig_val in
                      let provenance = Sig_val.provenance sig_val in
@@ -2977,9 +3012,7 @@ and elaborate_sig_items
                              ; name_loc = name.loc
                              ; mode_loc = sig_val.mode.loc
                              }))
-                | Error err ->
-                  ignore (report_here err : Error_sink.Reported.t);
-                  drop_item item)))
+                | Error err -> drop_item (report_here err) item)))
        | Exception (name, args) ->
          (match
             List.map
@@ -2995,7 +3028,7 @@ and elaborate_sig_items
                         ~env:val_env
                         ~report:report_here))
           with
-          | exception Unresolved_path -> drop_item item
+          | exception Unresolved_path witness -> drop_item witness item
           | resolved_args ->
             let elaborated =
               List.fold_result resolved_args ~init:[] ~f:(fun acc arg ->
@@ -3009,9 +3042,7 @@ and elaborate_sig_items
                 ty :: acc)
             in
             (match elaborated with
-             | Error err ->
-               ignore (report_here err : Error_sink.Reported.t);
-               drop_item item
+             | Error err -> drop_item (report_here err) item
              | Ok rev_args ->
                let args = List.rev rev_args in
                results.(idx)
@@ -3063,244 +3094,295 @@ and compile_named
     Program_env.set_compiled_module_type program name compiled;
     compiled
 
-and compile_seal
-  ?(report = silent_report)
-  fresh
-  (program : Program_env.t)
-  (sealed : Module_scope.t)
+and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
   : Program_env.Compiled_seal.t option
   =
   let sealed_path = Module_scope.path sealed in
   match Program_env.find_compiled_seal program sealed_path with
   | Some cached -> Some cached
   | None ->
-    if Program_env.is_compiling_seal program sealed_path
-    then (
-      let empty =
-        Compiled_sig.Sig
-          { self = sealed_path; items = []; dropped = Intact; witness = None }
-      in
-      Some { uninstantiated = empty; instantiated = empty; reported = false })
-    else (
-      let%map.Option info = Module_scope.seal_info sealed in
-      let result =
-        Program_env.with_compiling_seal program sealed_path ~f:(fun () ->
-          let add_params ~scope ~as_self env params =
-            List.fold
-              params
-              ~init:(env, [])
-              ~f:(fun (env, self_to_real) (pname, pscope) ->
-                let ppath = Module_scope.path pscope in
-                let use_self =
-                  as_self
-                  ||
-                  match Module_scope.seal_info pscope with
-                  | Some (Functor_param _ | Instance_param _ | Compiled _) ->
-                    true
-                  | _ -> false
-                in
-                match
-                  if use_self then compile_seal fresh program pscope else None
-                with
-                | Some p_seal ->
-                  let _pid, pself = fresh_self program in
-                  let p_self_sig =
-                    Compiled_sig.substitute_paths
-                      fresh
-                      [ ppath, pself ]
-                      p_seal.instantiated
-                  in
-                  register_compiled_types program.type_env scope p_self_sig;
-                  let env =
-                    Env.add_module
-                      env
-                      pname
-                      { path = pself
-                      ; sig_ = Some p_self_sig
-                      ; real = None
-                      ; views = []
-                      }
-                    |> Env.add_legacy_remap ~legacy:ppath ~self:pself
-                  in
-                  env, (pself, ppath) :: self_to_real
-                | None ->
-                  let env =
-                    Env.add_module
-                      env
-                      pname
-                      { path = ppath
-                      ; sig_ = None
-                      ; real = Some pscope
-                      ; views = []
-                      }
-                  in
-                  env, self_to_real)
-          in
-          let self_module_name =
-            match Module_path.split_last sealed_path with
-            | Some (_, Name name) -> Some name
-            | Some (_, (Apply _ | Struct_arg _)) | None -> None
-          in
-          let compile_mty ?(self_to_real = []) ~scope ~env ~viewpoint mty =
-            let id, self = fresh_self program in
-            let raw_uninstantiated =
-              elaborate_mty
-                ~legacy_self:sealed_path
-                ~display_path:sealed_path
-                fresh
-                program
-                ~scope
-                ~viewpoint
-                ~self
-                ~env
-                ~report
-                mty
-            in
-            let uninstantiated =
-              if List.is_empty self_to_real
-              then raw_uninstantiated
-              else
-                Compiled_sig.substitute_paths
-                  fresh
-                  self_to_real
-                  raw_uninstantiated
-            in
-            let instantiated =
-              Compiled_sig.substitute_root
-                fresh
-                ~self:id
-                ~target:sealed_path
-                uninstantiated
-            in
-            { Program_env.Compiled_seal.uninstantiated
-            ; instantiated
-            ; reported = false
-            }
-          in
-          match info with
-          | Compiled compiled ->
-            { Program_env.Compiled_seal.uninstantiated = compiled
-            ; instantiated = compiled
-            ; reported = true
-            }
-          | Sealed { mty; scope } ->
-            let from_enclosing =
-              match mty.txt with
-              | Functor _ ->
-                let ancestors =
-                  match Module_scope.scopes_out sealed with
-                  | _ :: rest -> List.rev rest
-                  | [] -> []
-                in
-                List.find_map ancestors ~f:(fun anc ->
-                  let anc_path = Module_scope.path anc in
-                  if Program_env.is_compiling_seal program anc_path
-                  then None
-                  else (
-                    let%bind.Option suffix =
-                      Module_path.chop_prefix sealed_path ~prefix:anc_path
-                    in
-                    let%bind.Option { instantiated; reported; _ } =
-                      compile_seal fresh program anc
-                    in
-                    match Compiled_sig.descend fresh instantiated suffix with
-                    | Some (Compiled_sig.Functor _ as sub_sig) ->
-                      Some
-                        { Program_env.Compiled_seal.uninstantiated = sub_sig
-                        ; instantiated = sub_sig
-                        ; reported
-                        }
-                    | _ -> None))
-              | _ -> None
-            in
-            (match from_enclosing with
-             | Some compiled -> compiled
-             | None ->
-               let env = Env.with_self_module (Env.empty ()) self_module_name in
-               compile_mty ~scope ~env ~viewpoint:scope mty)
-          | Functor_param { mty; scope; earlier_params } ->
-            let env, self_to_real =
-              add_params ~scope ~as_self:true (Env.empty ()) earlier_params
-            in
-            let env = Env.with_self_module env self_module_name in
-            compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
-          | Functor_result { mty; scope; params } ->
-            let env, self_to_real =
-              add_params ~scope ~as_self:true (Env.empty ()) params
-            in
-            let env = Env.with_self_module env self_module_name in
-            compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
-          | Instance_param { mty; scope; earlier_params; target } ->
-            let env, self_to_real =
-              add_params ~scope ~as_self:true (Env.empty ()) earlier_params
-            in
-            let base =
-              compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
-            in
-            (match target with
-             | None -> base
-             | Some target ->
-               let resolve_viewpoint =
-                 if Option.is_some
-                      (Module_scope.at_path scope (Module_scope.path target))
-                 then scope
-                 else Module_scope.root target
+    (match Program_env.compiling_seal_errors program sealed_path with
+     | Some errors ->
+       let%map.Option info = Module_scope.seal_info sealed in
+       let witness =
+         match info with
+         | Compiled _ -> Error_sink.Reported.assume Signature_check
+         | Sealed { mty; _ }
+         | Functor_param { mty; _ }
+         | Functor_result { mty; _ }
+         | Instance_param { mty; _ }
+         | Instance_result { mty; _ } ->
+           Queue.enqueue
+             errors
+             (Typecheck_error.create ~loc:mty.loc (Signature_cycle sealed_path));
+           Error_sink.Reported.assume Signature_check
+       in
+       let failed =
+         Compiled_sig.Sig
+           { self = sealed_path
+           ; items = []
+           ; dropped = All witness
+           ; witness = Some witness
+           }
+       in
+       { Program_env.Compiled_seal.uninstantiated = failed
+       ; instantiated = failed
+       ; errors = Queue.create ()
+       ; module_types = []
+       }
+     | None ->
+       let%map.Option info = Module_scope.seal_info sealed in
+       let errors = Queue.create () in
+       let report error =
+         Queue.enqueue errors error;
+         Error_sink.Reported.assume Signature_check
+       in
+       let (uninstantiated, instantiated), module_types =
+         Program_env.collecting_module_types program ~f:(fun () ->
+           Program_env.with_compiling_seal
+             program
+             sealed_path
+             ~errors
+             ~f:(fun () ->
+               let add_params ~scope ~as_self env params =
+                 List.fold
+                   params
+                   ~init:(env, [])
+                   ~f:(fun (env, self_to_real) (pname, pscope) ->
+                     let ppath = Module_scope.path pscope in
+                     let use_self =
+                       as_self
+                       ||
+                       match Module_scope.seal_info pscope with
+                       | Some (Functor_param _ | Instance_param _ | Compiled _)
+                         -> true
+                       | _ -> false
+                     in
+                     match
+                       if use_self
+                       then compile_seal fresh program pscope
+                       else None
+                     with
+                     | Some p_seal ->
+                       let _pid, pself = fresh_self program in
+                       let p_self_sig =
+                         Compiled_sig.substitute_paths
+                           fresh
+                           [ ppath, pself ]
+                           p_seal.instantiated
+                       in
+                       register_compiled_types program.type_env scope p_self_sig;
+                       let env =
+                         Env.add_module
+                           env
+                           pname
+                           { path = pself
+                           ; sig_ = Some p_self_sig
+                           ; real = None
+                           ; views = []
+                           }
+                         |> Env.add_legacy_remap ~legacy:ppath ~self:pself
+                       in
+                       env, (pself, ppath) :: self_to_real
+                     | None ->
+                       let env =
+                         Env.add_module
+                           env
+                           pname
+                           { path = ppath
+                           ; sig_ = None
+                           ; real = Some pscope
+                           ; views = []
+                           }
+                       in
+                       env, self_to_real)
                in
-               let submodule_target ~prefix =
-                 let%map.Option sub =
-                   descend_real_module
-                     ~viewpoint:resolve_viewpoint
-                     target
-                     prefix
+               let self_module_name =
+                 match Module_path.split_last sealed_path with
+                 | Some (_, Name name) -> Some name
+                 | Some (_, (Apply _ | Struct_arg _)) | None -> None
+               in
+               let compile_mty ?(self_to_real = []) ~scope ~env ~viewpoint mty =
+                 let id, self = fresh_self program in
+                 let raw_uninstantiated =
+                   elaborate_mty
+                     ~legacy_self:sealed_path
+                     ~display_path:sealed_path
+                     fresh
+                     program
+                     ~scope
+                     ~viewpoint
+                     ~self
+                     ~env
+                     ~report
+                     mty
                  in
-                 Module_scope.path sub
+                 let uninstantiated =
+                   if List.is_empty self_to_real
+                   then raw_uninstantiated
+                   else
+                     Compiled_sig.substitute_paths
+                       fresh
+                       self_to_real
+                       raw_uninstantiated
+                 in
+                 let instantiated =
+                   Compiled_sig.substitute_root
+                     fresh
+                     ~self:id
+                     ~target:sealed_path
+                     uninstantiated
+                 in
+                 uninstantiated, instantiated
                in
-               let strengthened =
-                 Compiled_sig.strengthen
-                   fresh
-                   ~target:(Module_scope.path target)
-                   ~submodule_target
-                   ~resolve_type:(fun cn args ->
-                     Type_env.con
-                       program.type_env
-                       ~viewpoint:resolve_viewpoint
-                       cn
-                       args)
-                   base.instantiated
-               in
-               { Program_env.Compiled_seal.uninstantiated = strengthened
-               ; instantiated = strengthened
-               ; reported = false
-               })
-          | Instance_result { mty; scope; functor_; params } ->
-            let env, self_to_real =
-              add_params ~scope ~as_self:false (Env.empty ()) params
-            in
-            let base =
-              compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
-            in
-            let functor_path = Module_scope.path functor_ in
-            let param_subs =
-              List.map params ~f:(fun (pname, arg_scope) ->
-                ( Module_path.child functor_path (Name pname)
-                , Module_scope.path arg_scope ))
-              @ [ functor_path, sealed_path ]
-            in
-            let uninstantiated =
-              Compiled_sig.substitute_paths fresh param_subs base.uninstantiated
-              |> expand_aliases_in_compiled_sig fresh program ~viewpoint:scope
-            in
-            let instantiated =
-              Compiled_sig.substitute_paths fresh param_subs base.instantiated
-              |> expand_aliases_in_compiled_sig fresh program ~viewpoint:scope
-            in
-            { Program_env.Compiled_seal.uninstantiated
-            ; instantiated
-            ; reported = false
-            })
-      in
-      Program_env.set_compiled_seal program sealed_path result;
-      result)
+               match info with
+               | Compiled compiled -> compiled, compiled
+               | Sealed { mty; scope } ->
+                 (* A functor in a view is the functor its view's signature
+                    declares. *)
+                 let from_enclosing =
+                   match mty.txt with
+                   | Functor _ ->
+                     let ancestors =
+                       match Module_scope.scopes_out sealed with
+                       | _ :: rest -> List.rev rest
+                       | [] -> []
+                     in
+                     List.find_map ancestors ~f:(fun anc ->
+                       let anc_path = Module_scope.path anc in
+                       let anc_is_view =
+                         match
+                           ( Module_scope.scopes_out anc
+                           , Module_path.split_last anc_path )
+                         with
+                         | _ :: parent :: _, Some (_, Name anc_name) ->
+                           Module_scope.has_submodule parent anc_name
+                           && Module_scope.is_view parent anc_name
+                         | _ -> false
+                       in
+                       if (not anc_is_view)
+                          || Program_env.is_compiling_seal program anc_path
+                       then None
+                       else (
+                         let%bind.Option suffix =
+                           Module_path.chop_prefix sealed_path ~prefix:anc_path
+                         in
+                         let%bind.Option { instantiated; _ } =
+                           compile_seal fresh program anc
+                         in
+                         match
+                           Compiled_sig.descend fresh instantiated suffix
+                         with
+                         | Some (Compiled_sig.Functor _ as sub_sig) ->
+                           Some (sub_sig, sub_sig)
+                         | _ -> None))
+                   | _ -> None
+                 in
+                 (match from_enclosing with
+                  | Some compiled -> compiled
+                  | None ->
+                    let env =
+                      Env.with_self_module (Env.empty ()) self_module_name
+                    in
+                    compile_mty ~scope ~env ~viewpoint:scope mty)
+               | Functor_param { mty; scope; earlier_params } ->
+                 let env, self_to_real =
+                   add_params ~scope ~as_self:true (Env.empty ()) earlier_params
+                 in
+                 let env = Env.with_self_module env self_module_name in
+                 compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
+               | Functor_result { mty; scope; params } ->
+                 let env, self_to_real =
+                   add_params ~scope ~as_self:true (Env.empty ()) params
+                 in
+                 let env = Env.with_self_module env self_module_name in
+                 compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
+               | Instance_param { mty; scope; earlier_params; target } ->
+                 let env, self_to_real =
+                   add_params ~scope ~as_self:true (Env.empty ()) earlier_params
+                 in
+                 let ((_, base_instantiated) as base) =
+                   compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
+                 in
+                 (match target with
+                  | None -> base
+                  | Some target ->
+                    let resolve_viewpoint =
+                      if Option.is_some
+                           (Module_scope.at_path
+                              scope
+                              (Module_scope.path target))
+                      then scope
+                      else Module_scope.root target
+                    in
+                    let submodule_target ~prefix =
+                      let%map.Option sub =
+                        descend_real_module
+                          ~viewpoint:resolve_viewpoint
+                          target
+                          prefix
+                      in
+                      Module_scope.path sub
+                    in
+                    let strengthened =
+                      Compiled_sig.strengthen
+                        fresh
+                        ~target:(Module_scope.path target)
+                        ~submodule_target
+                        ~resolve_type:(fun cn args ->
+                          Type_env.con
+                            program.type_env
+                            ~viewpoint:resolve_viewpoint
+                            cn
+                            args)
+                        base_instantiated
+                    in
+                    strengthened, strengthened)
+               | Instance_result { mty; scope; functor_; params } ->
+                 let env, self_to_real =
+                   add_params ~scope ~as_self:false (Env.empty ()) params
+                 in
+                 let base_uninstantiated, base_instantiated =
+                   compile_mty ~self_to_real ~scope ~env ~viewpoint:scope mty
+                 in
+                 let functor_path = Module_scope.path functor_ in
+                 let param_subs =
+                   List.map params ~f:(fun (pname, arg_scope) ->
+                     ( Module_path.child functor_path (Name pname)
+                     , Module_scope.path arg_scope ))
+                   @ [ functor_path, sealed_path ]
+                 in
+                 let uninstantiated =
+                   Compiled_sig.substitute_paths
+                     fresh
+                     param_subs
+                     base_uninstantiated
+                   |> expand_aliases_in_compiled_sig
+                        fresh
+                        program
+                        ~viewpoint:scope
+                 in
+                 let instantiated =
+                   Compiled_sig.substitute_paths
+                     fresh
+                     param_subs
+                     base_instantiated
+                   |> expand_aliases_in_compiled_sig
+                        fresh
+                        program
+                        ~viewpoint:scope
+                 in
+                 uninstantiated, instantiated))
+       in
+       let result =
+         { Program_env.Compiled_seal.uninstantiated
+         ; instantiated
+         ; errors
+         ; module_types
+         }
+       in
+       Program_env.set_compiled_seal program sealed_path result;
+       result)
 
 and seal_compiled ?viewpoint fresh program (seal : Module_scope.Seal.t) =
   let%bind.Option root = compile_seal fresh program seal.sealed in
@@ -3373,232 +3455,10 @@ let elaborate_sealed
     mty
 ;;
 
-let compile_seal_mty
-  ?(is_module = false)
-  ~report
-  fresh
-  (program : Program_env.t)
-  ~scope
-  ~path
-  (mty : Module_type.t)
-  =
-  match Program_env.find_compiled_seal program path with
-  | Some ({ reported = true; _ } as cached) -> cached
-  | Some { reported = false; _ } | None ->
-    let from_enclosing =
-      match mty.txt with
-      | Functor _ ->
-        List.rev (Module_scope.scopes_out scope)
-        |> List.find_map ~f:(fun anc ->
-          let anc_path = Module_scope.path anc in
-          let anc_is_view =
-            match
-              Module_scope.scopes_out anc, Module_path.split_last anc_path
-            with
-            | _ :: parent :: _, Some (_, Name anc_name) ->
-              Module_scope.has_submodule parent anc_name
-              && Module_scope.is_view parent anc_name
-            | _ -> false
-          in
-          if not anc_is_view
-          then None
-          else (
-            let%bind.Option suffix =
-              Module_path.chop_prefix path ~prefix:anc_path
-            in
-            let%bind.Option { instantiated; reported; _ } =
-              Program_env.find_compiled_seal program anc_path
-            in
-            if not reported
-            then None
-            else (
-              match Compiled_sig.descend fresh instantiated suffix with
-              | Some (Compiled_sig.Functor _ as sub_sig) ->
-                Some
-                  { Program_env.Compiled_seal.uninstantiated = sub_sig
-                  ; instantiated = sub_sig
-                  ; reported = true
-                  }
-              | _ -> None)))
-      | _ -> None
-    in
-    let result =
-      match from_enclosing with
-      | Some compiled -> compiled
-      | None ->
-        Program_env.with_compiling_seal program path ~f:(fun () ->
-          let self_module_name =
-            if not is_module
-            then None
-            else (
-              match Module_path.split_last path with
-              | Some (_, Name name) -> Some name
-              | Some (_, (Apply _ | Struct_arg _)) | None -> None)
-          in
-          let env = Env.with_self_module (Env.empty ()) self_module_name in
-          let id, self = fresh_self program in
-          let uninstantiated =
-            elaborate_mty
-              ~legacy_self:path
-              ~display_path:path
-              fresh
-              program
-              ~scope
-              ~viewpoint:scope
-              ~self
-              ~env
-              ~report
-              mty
-          in
-          let instantiated =
-            Compiled_sig.substitute_root
-              fresh
-              ~self:id
-              ~target:path
-              uninstantiated
-          in
-          { Program_env.Compiled_seal.uninstantiated
-          ; instantiated
-          ; reported = true
-          })
-    in
-    Program_env.set_compiled_seal program path result;
-    result
-;;
-
-let compile_functor_seals
-  ~report
-  fresh
-  (program : Program_env.t)
-  ~scope
-  ~functor_path
-  ~params
-  ~result
-  =
-  let seen_params = String.Hash_set.create () in
-  let params =
-    List.filter params ~f:(fun ((p : Name.t), _) ->
-      if Hash_set.mem seen_params p.txt
-      then false
-      else (
-        Hash_set.add seen_params p.txt;
-        true))
-  in
-  let env, self_to_real =
-    List.fold
-      params
-      ~init:(Env.empty (), [])
-      ~f:(fun (env, self_to_real) ((pname : Name.t), pmty) ->
-        let param_path = Module_path.child functor_path (Name pname.txt) in
-        let param_self, param_self_sig =
-          match Program_env.find_compiled_seal program param_path with
-          | Some ({ reported = true; _ } as cached) ->
-            let _id, self = fresh_self program in
-            let self_sig =
-              Compiled_sig.substitute_paths
-                fresh
-                [ param_path, self ]
-                cached.instantiated
-            in
-            register_compiled_types program.type_env scope self_sig;
-            self, self_sig
-          | Some { reported = false; _ } | None ->
-            let id, self = fresh_self program in
-            let raw_uninstantiated =
-              Program_env.with_compiling_seal program param_path ~f:(fun () ->
-                elaborate_mty
-                  ~legacy_self:param_path
-                  ~display_path:param_path
-                  fresh
-                  program
-                  ~scope
-                  ~viewpoint:scope
-                  ~self
-                  ~env:(Env.with_self_module env (Some pname.txt))
-                  ~report
-                  pmty)
-            in
-            let uninstantiated =
-              Compiled_sig.substitute_paths
-                fresh
-                self_to_real
-                raw_uninstantiated
-            in
-            let instantiated =
-              Compiled_sig.substitute_root
-                fresh
-                ~self:id
-                ~target:param_path
-                uninstantiated
-            in
-            Program_env.set_compiled_seal
-              program
-              param_path
-              { Program_env.Compiled_seal.uninstantiated
-              ; instantiated
-              ; reported = true
-              };
-            register_compiled_types program.type_env scope raw_uninstantiated;
-            self, raw_uninstantiated
-        in
-        let env =
-          Env.add_module
-            env
-            pname.txt
-            { path = param_self
-            ; sig_ = Some param_self_sig
-            ; real = None
-            ; views = []
-            }
-          |> Env.add_legacy_remap ~legacy:param_path ~self:param_self
-        in
-        env, (param_self, param_path) :: self_to_real)
-  in
-  Option.iter result ~f:(fun result_mty ->
-    let already_reported =
-      match Program_env.find_compiled_seal program functor_path with
-      | Some { reported = true; _ } -> true
-      | Some { reported = false; _ } | None -> false
-    in
-    if not already_reported
-    then (
-      let res =
-        Program_env.with_compiling_seal program functor_path ~f:(fun () ->
-          let self_module_name =
-            match Module_path.split_last functor_path with
-            | Some (_, Name name) -> Some name
-            | Some (_, (Apply _ | Struct_arg _)) | None -> None
-          in
-          let id, self = fresh_self program in
-          let raw_uninstantiated =
-            elaborate_mty
-              ~legacy_self:functor_path
-              ~display_path:functor_path
-              fresh
-              program
-              ~scope
-              ~viewpoint:scope
-              ~self
-              ~env:(Env.with_self_module env self_module_name)
-              ~report
-              result_mty
-          in
-          let uninstantiated =
-            Compiled_sig.substitute_paths fresh self_to_real raw_uninstantiated
-          in
-          let instantiated =
-            Compiled_sig.substitute_root
-              fresh
-              ~self:id
-              ~target:functor_path
-              uninstantiated
-          in
-          { Program_env.Compiled_seal.uninstantiated
-          ; instantiated
-          ; reported = true
-          })
-      in
-      Program_env.set_compiled_seal program functor_path res))
+let report_seal_errors fresh program sealed ~report =
+  Option.map (compile_seal fresh program sealed) ~f:(fun seal ->
+    Program_env.Compiled_seal.report_errors seal ~report;
+    seal)
 ;;
 
 let instantiate fresh params result ~args ~target =
@@ -3726,8 +3586,13 @@ let compiled_hooks fresh (program : Program_env.t) ~in_prelude
   =
   { compile_seal =
       (fun scope ->
-        Option.map (compile_seal fresh program scope) ~f:(fun s ->
-          s.instantiated))
+        (* A seal being elaborated is not known yet ([seal_pending]): the
+           scope's queries see its module as before it is sealed. *)
+        if Program_env.is_compiling_seal program (Module_scope.path scope)
+        then None
+        else
+          Option.map (compile_seal fresh program scope) ~f:(fun s ->
+            s.instantiated))
   ; seal_pending =
       (fun scope ->
         Program_env.is_compiling_seal program (Module_scope.path scope))

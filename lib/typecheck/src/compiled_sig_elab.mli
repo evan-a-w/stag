@@ -39,40 +39,24 @@ val elaborate_sealed
   -> Syntax.Module_type.t
   -> Compiled_sig.t
 
-(** Compiles and caches the seal of [sealed] on [program], returning both its
-    uninstantiated ([Self]-rooted) and instantiated (at [sealed]'s path)
-    compiled signatures. *)
+(** Compiles and caches the seal of [sealed] on [program], once, returning both
+    its uninstantiated ([Self]-rooted) and instantiated (at [sealed]'s path)
+    compiled signatures, with the errors of its elaboration (reported by its
+    check, [report_seal_errors]). *)
 val compile_seal
-  :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
-  -> Fresh.t
+  :  Fresh.t
   -> Program_env.t
   -> Module_scope.t
   -> Program_env.Compiled_seal.t option
 
-(** Compiles and caches the seal signature [mty] for a module at [path] written
-    at [scope] (before [path]'s submodule is necessarily registered in
-    [Module_scope]). *)
-val compile_seal_mty
-  :  ?is_module:bool
+(** The seal of [sealed], as [compile_seal], reporting the errors of its
+    elaboration with [report] (the first time only). *)
+val report_seal_errors
+  :  Fresh.t
+  -> Program_env.t
+  -> Module_scope.t
   -> report:(Typecheck_error.t -> Error_sink.Reported.t)
-  -> Fresh.t
-  -> Program_env.t
-  -> scope:Module_scope.t
-  -> path:Module_path.t
-  -> Syntax.Module_type.t
-  -> Program_env.Compiled_seal.t
-
-(** Compiles and caches the parameter and optional result signatures of a
-    functor at [functor_path] written at [scope]. *)
-val compile_functor_seals
-  :  report:(Typecheck_error.t -> Error_sink.Reported.t)
-  -> Fresh.t
-  -> Program_env.t
-  -> scope:Module_scope.t
-  -> functor_path:Module_path.t
-  -> params:(Syntax.Name.t * Syntax.Module_type.t) list
-  -> result:Syntax.Module_type.t option
-  -> unit
+  -> Program_env.Compiled_seal.t option
 
 (** Returns the instantiated [Compiled_sig.t] describing [seal.self] under
     [seal.sealed]'s seal, compiling and caching [seal.sealed] once. When

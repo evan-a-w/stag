@@ -50,17 +50,21 @@ module Module_alias : sig
 end
 
 (** What of a signature failed to elaborate, left out of its items: the members
-    its dropped items declare, or all of it. *)
+    its dropped items declare, or all of it, each with the witness of the error
+    that dropped it. *)
 module Dropped : sig
   type t =
     | Intact
-    | Items of Namespace.Name.Set.t
+    | Items of Error_sink.Reported.t Namespace.Name.Map.t
     (** Some of its items, declaring these members (maybe none, as modules). *)
-    | All
+    | All of Error_sink.Reported.t
   [@@deriving sexp_of]
 
   val is_dropped : t -> bool
   val union : t -> t -> t
+
+  (** The witness of the error that dropped the item declaring the member. *)
+  val witness_of : t -> Namespace.Name.t -> Error_sink.Reported.t option
 
   (** Whether a dropped item declares the member. *)
   val declares : t -> Namespace.Name.t -> bool
@@ -250,7 +254,13 @@ val apply_with_type
 (** Applies [with module <name> = ...] to [t], strengthening abstract types in
     submodule [name] (recursively) using [resolve_type] and checking manifest
     types using [check_manifest]. Returns the updated signature and all newly
-    strengthened [(canonical_name, updated_decl)] pairs. *)
+    strengthened [(canonical_name, updated_decl)] pairs.
+
+    Only types and the submodules holding them are constrained: values,
+    exceptions, module types and functors of [name] are left as the signature
+    declares them, for the module it seals to provide, so the constraint adds
+    type equations and nothing else is relied on of the module it names (unlike
+    OCaml's, which requires that module to include all of [name]'s signature). *)
 val apply_with_module
   :  Fresh.t
   -> name:string

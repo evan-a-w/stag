@@ -136,6 +136,7 @@ module Error_key = struct
           }
       | Module_alias_cycle of string
       | Module_type_cycle of string
+      | Signature_cycle of Module_path.t
       | Splice_in_signature
       | Functor_as_module of string
       | Functor_instantiated_infinitely of Canonical_name.t
@@ -405,6 +406,7 @@ module Error_key = struct
         Signature_module_alias_mismatch { name; expected }
       | Module_alias_cycle s -> Module_alias_cycle s
       | Module_type_cycle s -> Module_type_cycle s
+      | Signature_cycle s -> Signature_cycle s
       | Splice_in_signature -> Splice_in_signature
       | Functor_as_module s -> Functor_as_module s
       | Functor_instantiated_infinitely s -> Functor_instantiated_infinitely s

@@ -1,30 +1,24 @@
 open! Import
 
-(* Reports the errors of the signature [mty] of [name], declared in [module_]. *)
+(* Reports the errors of the signature of the sealed module [name] of [module_]. *)
 let check_signature
-  ?(is_module = false)
   fresh
   (program : Program_env.t)
   module_
   ~(name : Syntax.Name.t)
-  (mty : Syntax.Module_type.t)
   =
-  let self_path =
-    Module_path.child (Module_scope.path module_) (Name name.txt)
-  in
-  let (_ : Program_env.Compiled_seal.t), module_types =
-    Program_env.collecting_module_types program ~f:(fun () ->
-      Compiled_sig_elab.compile_seal_mty
-        ~is_module
-        ~report:(fun error ->
-          Program_env.report program (Module_scope.within module_ error))
-        fresh
+  Option.iter
+    (Compiled_sig_elab.report_seal_errors
+       fresh
+       program
+       (Module_scope.enter module_ name.txt)
+       ~report:(fun error ->
+         Program_env.report program (Module_scope.within module_ error)))
+    ~f:(fun (seal : Program_env.Compiled_seal.t) ->
+      Program_env.record_seal_module_types
         program
-        ~scope:module_
-        ~path:self_path
-        mty)
-  in
-  Program_env.record_seal_module_types program self_path module_types
+        (Module_path.child (Module_scope.path module_) (Name name.txt))
+        seal.module_types)
 ;;
 
 (* Declares the types and toplevels of declarations as they are added. *)
@@ -55,12 +49,11 @@ let declare
        | None -> error
        | Some generated -> Generated.wrap_error generated error)
   in
-  let sealed (name : Syntax.Name.t) mty =
+  let sealed (name : Syntax.Name.t) =
     seal
       (Seal_check.submodule (Module_scope.path module_) name.txt)
       ~match_:(Some (module_, name.txt))
-      ~check:(fun () ->
-        check_signature ~is_module:true fresh program module_ ~name mty)
+      ~check:(fun () -> check_signature fresh program module_ ~name)
   in
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
@@ -239,10 +232,10 @@ let declare
       | Error error ->
         ignore (Program_env.report program error : Error_sink.Reported.t)
       | Ok _ -> ());
-    Option.iter mty ~f:(fun mty -> sealed name mty)
-  | Sealed_module (name, mty, _), _ ->
-    if not (Module_scope.is_param module_ name.txt) then sealed name mty
-  | Module_apply { name; mty = Some mty; _ }, _ -> sealed name mty
+    if Option.is_some mty then sealed name
+  | Sealed_module (name, _, _), _ ->
+    if not (Module_scope.is_param module_ name.txt) then sealed name
+  | Module_apply { name; mty = Some _; _ }, _ -> sealed name
   | Functor { name; params; result; body = _ }, _ ->
     let functor_path =
       Module_path.child (Module_scope.path module_) (Name name.txt)
@@ -251,17 +244,21 @@ let declare
       (Seal_check.submodule (Module_scope.path module_) name.txt)
       ~match_:(Option.some_if (Option.is_some result) (module_, name.txt))
       ~check:(fun () ->
-        let (), used =
-          Program_env.collecting_module_types program ~f:(fun () ->
-            Compiled_sig_elab.compile_functor_seals
-              ~report:(fun error ->
-                Program_env.report program (Module_scope.within module_ error))
-              fresh
-              program
-              ~scope:module_
-              ~functor_path
-              ~params
-              ~result)
+        let functor_ = Module_scope.enter module_ name.txt in
+        let report error =
+          Program_env.report program (Module_scope.within module_ error)
+        in
+        let seals =
+          List.filter_map
+            (List.map params ~f:(fun (param, _) ->
+               Module_scope.enter functor_ param.txt)
+             @ [ functor_ ])
+            ~f:(Compiled_sig_elab.report_seal_errors fresh program ~report)
+        in
+        let used =
+          List.concat_map seals ~f:(fun (seal : Program_env.Compiled_seal.t) ->
+            seal.module_types)
+          |> List.stable_dedup ~compare:Canonical_name.compare
         in
         Program_env.record_seal_module_types program functor_path used;
         List.iter params ~f:(fun (param, _) ->
