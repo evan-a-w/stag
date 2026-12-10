@@ -25,6 +25,13 @@ val index_generic_lets : t -> Typed.Expr.t -> unit
 
 val generic_let : t -> Typed.Ident.t -> Generic_let.t option
 
+(** Records a persistent local embedded into [t] (by a toplevel splice or
+    [Stag.Code.run]), so re-capturing it in another quote preserves its
+    [Captures.Entry.t]. *)
+val add_embedded : t -> ident:Typed.Ident.t -> entry:Captures.Entry.t -> unit
+
+val find_embedded : t -> Typed.Ident.t -> Captures.Entry.t option
+
 (** The idents a closure of [body] whose first parameter is [param] captures,
     found by [find] once per body: code values of one quote share its binders,
     but each embeds its own locals. *)

@@ -79,8 +79,6 @@ module Recording = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let is_global t ident = Treewalk.is_global t.inner ident
-
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
   ;;

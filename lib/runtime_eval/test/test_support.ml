@@ -45,7 +45,6 @@ let make_prelude_rt () =
     let add_scc t = Treewalk.add_scc t.inner
     let splice t = Treewalk.splice t.inner
     let run t = Treewalk.run t.inner
-    let is_global t = Treewalk.is_global t.inner
     let run_expect_test t = Treewalk.run_expect_test t.inner
     let eval_expr ?bindings t = Treewalk.eval_expr ?bindings t.inner
     let eval_toplevel t = Treewalk.eval_toplevel t.inner
@@ -1293,7 +1292,6 @@ let%expect_test "Lower Part A: Mut and monomorphic Value toplevel \
 
     let splice t = Treewalk.splice t.inner
     let run t = Treewalk.run t.inner
-    let is_global t = Treewalk.is_global t.inner
     let run_expect_test t = Treewalk.run_expect_test t.inner
     let eval_expr ?bindings t = Treewalk.eval_expr ?bindings t.inner
     let eval_toplevel t = Treewalk.eval_toplevel t.inner

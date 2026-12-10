@@ -274,6 +274,13 @@ let stage_at_least ctx stage ~loc ~why =
   mode
 ;;
 
+(* A local lifted into code is copied into the code's static data:
+   [global const static], preserving only [access] (e.g. a lifted
+   [raw_ptr @ read_only]). *)
+let lifted_const (mode : Mode.Const.t) : Mode.Const.t =
+  { Mode.Const.min with access = mode.access }
+;;
+
 (* A fresh mode of a constant of the code: [global const static]. *)
 let constant ctx ~loc ~why =
   let mode = Ctx.fresh ctx in
@@ -699,20 +706,10 @@ module Binding = struct
       Binding.of_mode mode, shape
   ;;
 
-  let embedded ctx ~name ~loc =
-    of_mode
-      (constant
-         ctx
-         ~loc
-         ~why:
-           (sprintf
-              "%s was computed at compile time, and lifted into the code"
-              name))
-  ;;
-
-  let exact ctx const ~name ~loc =
+  let lifted ctx const ~name ~loc =
     let mode = Ctx.fresh ctx in
-    let reason = reason ~loc (sprintf "the code embeds %s at this mode" name) in
+    let const = lifted_const const in
+    let reason = reason ~loc (sprintf "%s is lifted into the code" name) in
     Mode.Error.ok_exn (Mode.Var.at_least_const mode const reason);
     Mode.Error.ok_exn (Mode.Var.at_most_const mode const reason);
     of_mode mode
@@ -1272,101 +1269,101 @@ let use
   (* What a mutable's own mode is checked with: its cell crosses nothing. *)
   let own_ty = if mutable_ then None else Some ty in
   let crossed = Env.Entry.crossed entry ~locks in
-  List.iteri crossed ~f:(fun index lock ->
-    let outside = List.drop crossed (index + 1) in
-    let already_lifted = lifted outside in
-    match lock.kind with
-    | Splice -> ()
-    | (Closure _ | Exclave | Region) when toplevel -> ()
-    | Exclave when already_lifted -> ()
-    | Exclave ->
-      (* As seen where [exclave_] ends the region: what is local to it then is
-         gone. *)
-      let ended ?ty ?(locality = locality_map outside) value ~why =
-        Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
-          let ended = Ctx.fresh ctx in
-          Mode.Var.submode ~crossing ~locality value ended (reason why)
-          |> Result.bind ~f:(fun () ->
-            Mode.Var.at_most
-              ended
-              Locality
-              Regional
-              (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
-      in
-      ended
-        ~ty
-        (Option.value held ~default:mode)
-        ~why:"%s is used in an [exclave_]";
-      (* A mutable's cell, if any closure captures it, lives in its region, so
-         using it in [exclave_] requires the cell to outlive the region: if made
-         in the region that ended, it moves to the heap and can only hold
-         [global] pointers. *)
-      if mutable_
-      then
+  (* Toplevels are referred to by global symbol, never captured by closures,
+     freed by [exclave_], or lifted into a quote's payload or static data. *)
+  if not toplevel
+  then
+    List.iteri crossed ~f:(fun index lock ->
+      let outside = List.drop crossed (index + 1) in
+      let already_lifted = lifted outside in
+      match lock.kind with
+      | Splice | Region -> ()
+      | Exclave when already_lifted -> ()
+      | Exclave ->
+        (* As seen where [exclave_] ends the region: what is local to it then is
+           gone. *)
+        let ended ?ty ?(locality = locality_map outside) value ~why =
+          Ctx.add_crossing ?ty ctx ~loc (fun crossing ->
+            let ended = Ctx.fresh ctx in
+            Mode.Var.submode ~crossing ~locality value ended (reason why)
+            |> Result.bind ~f:(fun () ->
+              Mode.Var.at_most
+                ended
+                Locality
+                Regional
+                (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
+        in
         ended
-          ~locality:
-            (Mode.Locality_map.compose
-               Mode.Locality_map.release
-               (locality_map outside))
-          mode
-          ~why:"%s is mutable, so using it in an [exclave_] uses its cell"
-    | Closure closure when already_lifted ->
-      (* Already lifted into a later stage as a [global const static] constant:
-         only its access (e.g. a lifted [raw_ptr @ read_only]) flows into inner
-         closures. *)
-      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
-        Mode.Var.submode_on
-          ~crossing
-          mode
-          closure
-          Access
-          (reason "%s is captured by a closure"))
-    | Closure closure ->
-      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
-        Mode.Var.submode
-          ~crossing
-          mode
-          closure
-          (reason "%s is captured by a closure"));
-      Option.iter held ~f:(fun held ->
-        Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
-          Mode.Var.submode
-            ~crossing
-            held
-            closure
-            (reason "%s holds it, and is captured by a closure")));
-      (* A closure capturing itself is as portable as anything else it captures. *)
-      if entry.defining && Mode.Var.id closure <> Mode.Var.id mode
-      then
-        Ctx.add
-          ctx
-          ~loc
-          (Mode.Var.at_least
-             closure
-             Stage
-             Nonportable
-             (reason "%s is captured by a closure in its own definition"))
-    | Region -> ()
-    | Quote _ when by_symbol -> ()
-    | Quote code when already_lifted ->
-      Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
-        Mode.Var.submode_on
-          ~crossing
-          mode
-          code
-          Access
-          (reason "%s is embedded in a quote"))
-    | Quote code ->
-      embedding (fun () ->
+          ~ty
+          (Option.value held ~default:mode)
+          ~why:"%s is used in an [exclave_]";
+        (* A mutable's cell, if any closure captures it, lives in its region, so
+           using it in [exclave_] requires the cell to outlive the region: if
+           made in the region that ended, it moves to the heap and can only hold
+           [global] pointers. *)
+        if mutable_
+        then
+          ended
+            ~locality:
+              (Mode.Locality_map.compose
+                 Mode.Locality_map.release
+                 (locality_map outside))
+            mode
+            ~why:"%s is mutable, so using it in an [exclave_] uses its cell"
+      | Closure closure when already_lifted ->
+        (* Already lifted into a later stage as a [global const static]
+           constant: only its access (e.g. a lifted [raw_ptr @ read_only]) flows
+           into inner closures. *)
         Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
-          Mode.Var.at_most
+          Mode.Var.submode_on
             ~crossing
             mode
-            Stage
-            Portable
-            (reason "%s is used in a quote")));
-      if not toplevel
-      then
+            closure
+            Access
+            (reason "%s is captured by a closure"))
+      | Closure closure ->
+        Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+          Mode.Var.submode
+            ~crossing
+            mode
+            closure
+            (reason "%s is captured by a closure"));
+        Option.iter held ~f:(fun held ->
+          Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+            Mode.Var.submode
+              ~crossing
+              held
+              closure
+              (reason "%s holds it, and is captured by a closure")));
+        (* A closure capturing itself is as portable as anything else it
+           captures. *)
+        if entry.defining && Mode.Var.id closure <> Mode.Var.id mode
+        then
+          Ctx.add
+            ctx
+            ~loc
+            (Mode.Var.at_least
+               closure
+               Stage
+               Nonportable
+               (reason "%s is captured by a closure in its own definition"))
+      | Quote code when already_lifted ->
+        Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+          Mode.Var.submode_on
+            ~crossing
+            mode
+            code
+            Access
+            (reason "%s is embedded in a quote"))
+      | Quote code ->
+        embedding (fun () ->
+          Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
+            Mode.Var.at_most
+              ~crossing
+              mode
+              Stage
+              Portable
+              (reason "%s is used in a quote")));
         Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
           Mode.Var.submode
             ~crossing
@@ -1406,10 +1403,11 @@ let use
       ~loc
       ~why:(sprintf "%s is read where the code runs" name);
     joins ctx expected mode ~ty ~locality ~loc ~why
-  | None when lifted crossed ->
+  | None when (not toplevel) && lifted crossed ->
     (* A constant of the code: what it holds is portable, so deeply immutable,
        and copied into the code's static data, which can't refer outside the GC
-       heap. Preserve access (e.g. a lifted [raw_ptr @ read_only]). *)
+       heap. Preserve access (e.g. a lifted [raw_ptr @ read_only]), as
+       [Binding.lifted] does. *)
     Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
       Mode.Var.at_most
         ~crossing

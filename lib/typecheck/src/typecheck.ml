@@ -530,8 +530,9 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; level = 0
             ; quote_id = None
             ; mode =
-                Mode_rules.Binding.embedded
+                Mode_rules.Binding.lifted
                   (Scope.modes scope)
+                  info.mode
                   ~name:(Typed.Ident.to_string ident)
                   ~loc
             ; held = None
@@ -3453,6 +3454,13 @@ and expand
     | None -> Ok ()
     | Some error -> Error error
   in
+  List.iter
+    (Captures.bindings
+       embedded_captures
+       ~id:(fun () -> Fresh.id t)
+       ~modes:scope.program.modes)
+    ~f:(fun (ident, ty, mode) ->
+      Program_env.record_embedded scope.program ident ~ty ~mode);
   Option.iter (splice_expansion program generated) ~f:(fun expansion ->
     Program_env.record_splice
       program
@@ -4663,7 +4671,7 @@ let check_run_code
                   (List.map bindings ~f:(fun (ident, ty, mode) ->
                      ( ident
                      , ty
-                     , Mode_rules.Binding.exact
+                     , Mode_rules.Binding.lifted
                          (Scope.modes scope)
                          mode
                          ~name:(Typed.Ident.to_string ident)
@@ -4684,7 +4692,10 @@ let check_run_code
                  | Some error -> embedded_at_unknown_type error
                  | None ->
                    bind
-                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+                     (Captures.bindings
+                        captures
+                        ~id:(fun () -> Fresh.id t)
+                        ~modes:scope.program.modes)
                      ~f:(fun () ->
                        check_expr t scope ~at ~expr:(Generated expr) ~ty))
               | Decoded code ->
@@ -4694,7 +4705,10 @@ let check_run_code
                     (List.map code.captures ~f:(fun { ident; ty; binding } ->
                        ( ident
                        , Source.Recorded.ty recorded ty ~rank:0
-                       , { Captures.Modes.binding; fixed = Int.Map.empty } )))
+                       , { Captures.Modes.binding
+                         ; fixed = Int.Map.empty
+                         ; bounds = Int.Map.empty
+                         } )))
                 in
                 (match captured_at_unknown_type captures ~loc with
                  | Some error -> embedded_at_unknown_type error
@@ -4704,7 +4718,10 @@ let check_run_code
                      ~f:(fun { ident; ty; _ } ->
                        Program_env.add_info scope.program ident ~ty ~level:0);
                    bind
-                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+                     (Captures.bindings
+                        captures
+                        ~id:(fun () -> Fresh.id t)
+                        ~modes:scope.program.modes)
                      ~f:(fun () ->
                        check_expr
                          t
