@@ -3488,6 +3488,14 @@ let compiled_functor_of_source
      | None -> Error None)
 ;;
 
+module Inapplicable = struct
+  type t =
+    | Explained of Error_sink.Reported.t
+    | Not_a_functor
+    | Arity of int
+  [@@deriving sexp_of]
+end
+
 let application_param_sigs
   fresh
   program
@@ -3496,7 +3504,7 @@ let application_param_sigs
   =
   let instantiate_compiled_params (params : Compiled_sig.Param.t list) =
     if List.length params <> List.length arg_paths
-    then []
+    then Error (Inapplicable.Arity (List.length params))
     else (
       let rev_prev = ref [] in
       List.map2_exn params arg_paths ~f:(fun p arg_path ->
@@ -3513,11 +3521,28 @@ let application_param_sigs
         in
         let sig_ = instantiate_top_self fresh sig_ ~target:arg_path in
         rev_prev := (p.self, arg_path) :: !rev_prev;
-        p.name, sig_))
+        p.name, sig_)
+      |> Ok)
   in
   match compiled_functor_of_source fresh program source, source with
-  | Ok (Functor { params; _ }), _ -> instantiate_compiled_params params
-  | (Ok (Sig _) | Error _), (View _ | Sealed _) -> []
+  | Ok (Functor { params; witness = Some witness; _ }), _ ->
+    if List.length params = List.length arg_paths
+    then instantiate_compiled_params params
+    else Error (Explained witness)
+  | Ok (Functor { params; witness = None; _ }), _ ->
+    instantiate_compiled_params params
+  | Ok (Sig _ as sig_), (View _ | Sealed _) ->
+    (match Compiled_sig.witness sig_ with
+     | Some witness -> Error (Explained witness)
+     | None -> Error Not_a_functor)
+  | Error (Some witness), (View _ | Sealed _) -> Error (Explained witness)
+  | Error None, (View _ | Sealed _) ->
+    (* A view or sealed source is made only for a module its seal declares a
+       functor, so the seal compiles to a signature holding it. *)
+    raise_s
+      [%message
+        "application_param_sigs: uncompiled seal"
+          (arg_paths : Module_path.t list)]
   | (Ok (Sig _) | Error _), Functor functor_mod ->
     let functor_path = Module_scope.path functor_mod in
     let param_names =
@@ -3527,7 +3552,7 @@ let application_param_sigs
       | None -> []
     in
     if List.length param_names <> List.length arg_paths
-    then []
+    then Error (Arity (List.length param_names))
     else (
       let rev_subs = ref [] in
       List.map2_exn param_names arg_paths ~f:(fun pname arg_path ->
@@ -3543,12 +3568,16 @@ let application_param_sigs
             in
             instantiate_top_self fresh sig_ ~target:arg_path
           | None ->
-            Compiled_sig.Sig
-              { self = arg_path; items = []; dropped = Intact; witness = None }
+            (* A parameter is always sealed by its signature. *)
+            raise_s
+              [%message
+                "application_param_sigs: unsealed parameter"
+                  ~param:(Module_path.to_string (Module_scope.path param_mod))]
         in
         rev_subs
         := (Module_path.child functor_path (Name pname), arg_path) :: !rev_subs;
-        pname, sig_))
+        pname, sig_)
+      |> Ok)
 ;;
 
 let application_result_sig fresh program ~source ~arg_paths =

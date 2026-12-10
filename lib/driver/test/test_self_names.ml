@@ -103,7 +103,7 @@ end
       type t
       module N : sig
         type t
-        type u = F.t
+        type u = F(X).t
       end
     end
     |}]

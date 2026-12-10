@@ -77,6 +77,17 @@ val compiled_functor_of_source
   -> Module_scope.Application_functor.t
   -> (Compiled_sig.t, Error_sink.Reported.t option) Result.t
 
+(** Why [source] can't be applied to the arguments: its signature failed to
+    compile ([Explained] by the error that says so), says it is not a functor,
+    or takes [Arity] parameters. *)
+module Inapplicable : sig
+  type t =
+    | Explained of Error_sink.Reported.t
+    | Not_a_functor
+    | Arity of int
+  [@@deriving sexp_of]
+end
+
 (** Returns the instantiated [(param_name, compiled_sig)] pairs for applying
     [source] to [arg_paths], with each earlier parameter substituted by its
     argument path and each parameter's [Self] substituted by its own argument
@@ -86,7 +97,7 @@ val application_param_sigs
   -> Program_env.t
   -> source:Module_scope.Application_functor.t
   -> arg_paths:Module_path.t list
-  -> (string * Compiled_sig.t) list
+  -> ((string * Compiled_sig.t) list, Inapplicable.t) Result.t
 
 (** The result signature of applying [source] to [arg_paths], each parameter's
     [Self] substituted by its argument path, if [source] has a compiled functor

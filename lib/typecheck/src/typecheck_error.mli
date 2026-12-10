@@ -145,12 +145,6 @@ module Kind : sig
         { name : string
         ; expected : Syntax.Decl_path.t
         }
-    | Signature_module_alias_unresolved of
-        { name : string
-        ; target : Syntax.Decl_path.t
-        }
-    (** An alias in a signature whose target nothing describes, so it can't be
-        matched. *)
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t

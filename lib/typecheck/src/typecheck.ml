@@ -4056,6 +4056,7 @@ let match_seal t program module_ ~name =
               Module_scope.root_path sealed (Module_scope.path sealed)
           in
           Sig_match.match_sig
+            ~loc:(Module_scope.loc sealed)
             sig_match_callbacks
             t
             program
@@ -4099,7 +4100,8 @@ let match_seal t program module_ ~name =
                   ~target:(Module_scope.path target)
                   uninstantiated
               in
-              Sig_match.match_sig
+              Sig_match.match_module
+                ~loc:(Module_scope.loc sealed)
                 sig_match_callbacks
                 t
                 program
@@ -4244,15 +4246,28 @@ let check_pending_applications
             let arg_paths =
               List.map args ~f:(fun (arg, _) -> Module_scope.path arg)
             in
-            let param_sigs =
+            let inapplicable kind =
+              if not cut_only
+              then
+                ignore
+                  (Program_env.report program (Typecheck_error.create ~loc kind)
+                   : Error_sink.Reported.t)
+            in
+            match
               Compiled_sig_elab.application_param_sigs
                 t
                 program
                 ~source
                 ~arg_paths
-            in
-            if List.length param_sigs = List.length args
-            then
+            with
+            | Error (Explained witness) ->
+              Program_env.note_explained program ~loc witness
+            | Error Not_a_functor -> inapplicable (Not_a_functor functor_name)
+            | Error (Arity expected) ->
+              inapplicable
+                (Functor_arity
+                   { functor_ = functor_name; expected; got = List.length args })
+            | Ok param_sigs ->
               List.iter2_exn
                 param_sigs
                 args

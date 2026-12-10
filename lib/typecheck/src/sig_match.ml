@@ -1485,12 +1485,14 @@ and match_compiled_sigs
                   real
                   (rebase t ~target:(Module_scope.path real) expected_sub)
               | None ->
-                mismatch
-                  ~loc
-                  (Signature_module_alias_unresolved
-                     { name
-                     ; target = Resolved_module (Shown.path shown target)
-                     })))
+                (* Elaborating the signature resolved the alias (or dropped it,
+                   with a witness), and a substitution only names modules
+                   [known] or the program has. *)
+                raise_s
+                  [%message
+                    "Sig_match: an unresolved alias"
+                      name
+                      (target : Module_path.t)]))
         | Module_type { name; sig_ = expected_sig; loc; name_loc } ->
           (match
              find ~f:(function
@@ -1580,98 +1582,114 @@ and match_functor_item
            (Functor_signature_mismatch
               { name; reason = "its signature failed to compile" }))
   in
-  let impl_param_sigs =
-    Compiled_sig_elab.application_param_sigs t program ~source ~arg_paths
+  let mismatch reason =
+    report
+      program
+      (Typecheck_error.create
+         ~loc
+         (Functor_signature_mismatch { name; reason }))
   in
-  if List.length impl_param_sigs <> List.length params
-  then uncompiled ()
-  else if match_functor_params
-            ~shown
-            callbacks
-            t
-            program
-            ~viewpoint
-            ~report
-            ~known
-            ~loc
-            ~name
-            ~params
-            ~impl_params:
-              (List.map2_exn
-                 impl_param_names
-                 impl_param_sigs
-                 ~f:(fun impl_param (_, sig_) -> impl_param, sig_))
-  then (
-    match
-      Compiled_sig_elab.application_result_sig t program ~source ~arg_paths
-    with
-    | Some impl_result ->
-      let real_functor_path =
-        match source with
-        | Functor functor_ | View functor_ -> Module_scope.path functor_
-        | Sealed (seal, sealed_name) ->
-          Module_path.child (Module_scope.path seal.sealed) (Name sealed_name)
-      in
-      match_functor_result
-        ~shown
-        ?applied:
-          (let%map.Option parent, last =
-             Module_path.split_last real_functor_path
+  match
+    Compiled_sig_elab.application_param_sigs t program ~source ~arg_paths
+  with
+  | Error (Explained witness) -> Program_env.note_explained program ~loc witness
+  | Error Not_a_functor -> mismatch "it is not a functor"
+  | Error (Arity arity) ->
+    mismatch
+      (sprintf "it takes %d arguments, not %d" arity (List.length params))
+  | Ok impl_param_sigs ->
+    if match_functor_params
+         ~shown
+         callbacks
+         t
+         program
+         ~viewpoint
+         ~report
+         ~known
+         ~loc
+         ~name
+         ~params
+         ~impl_params:
+           (List.map2_exn
+              impl_param_names
+              impl_param_sigs
+              ~f:(fun impl_param (_, sig_) -> impl_param, sig_))
+    then (
+      match
+        Compiled_sig_elab.application_result_sig t program ~source ~arg_paths
+      with
+      | Some impl_result ->
+        let real_functor_path =
+          match source with
+          | Functor functor_ | View functor_ -> Module_scope.path functor_
+          | Sealed (seal, sealed_name) ->
+            Module_path.child (Module_scope.path seal.sealed) (Name sealed_name)
+        in
+        match_functor_result
+          ~shown
+          ?applied:
+            (let%map.Option parent, last =
+               Module_path.split_last real_functor_path
+             in
+             Module_path.child parent (Apply (last, arg_paths)))
+          callbacks
+          t
+          program
+          ~viewpoint
+          ~report
+          ~known
+          ~loc
+          ~name
+          ~functor_path
+          ~params
+          ~impl_result
+          ~result
+      | None ->
+        (match source, result with
+         | Functor _, Functor { witness = Some witness; _ } ->
+           Program_env.note_explained program ~loc witness
+         | Functor _, Functor { witness = None; _ } ->
+           (* A functor's body is a structure. *)
+           mismatch "its result is not a functor"
+         | Functor functor_, Sig _ ->
+           let functor_path = Module_scope.path functor_ in
+           let impl_paths =
+             List.map impl_param_names ~f:(fun impl_param ->
+               Module_path.child functor_path (Name impl_param))
            in
-           Module_path.child parent (Apply (last, arg_paths)))
-        callbacks
-        t
-        program
-        ~viewpoint
-        ~report
-        ~known
-        ~loc
-        ~name
-        ~functor_path
-        ~params
-        ~impl_result
-        ~result
-    | None ->
-      (match source with
-       | Functor functor_ ->
-         let functor_path = Module_scope.path functor_ in
-         let impl_paths =
-           List.map impl_param_names ~f:(fun impl_param ->
-             Module_path.child functor_path (Name impl_param))
-         in
-         let result =
-           List.fold2_exn
-             params
-             impl_paths
-             ~init:result
-             ~f:(fun acc param impl_path ->
-               Compiled_sig.substitute_root
-                 t
-                 ~self:param.self
-                 ~target:impl_path
-                 acc)
-           |> instantiate_top t ~target:functor_path
-         in
-         match_sig_with_mismatched
-           ~shown:
-             (List.map2_exn
-                impl_paths
-                params
-                ~f:(fun impl_path (param : Compiled_sig.Param.t) ->
-                  impl_path, Module_path.program [ Name param.name ])
-              @ shown)
-           ~report:(fun program error ->
-             report_nested ~report program ~loc error ~kind:(fun error ->
-               Functor_signature_result_mismatch { name; error }))
-           ~mismatched_types:(Canonical_name.Hash_set.create ())
-           callbacks
-           t
-           program
-           ~viewpoint
-           ~path:None
-           functor_
-           result
-       | View _ | Sealed _ -> uncompiled ()))
+           let result =
+             List.fold2_exn
+               params
+               impl_paths
+               ~init:result
+               ~f:(fun acc param impl_path ->
+                 Compiled_sig.substitute_root
+                   t
+                   ~self:param.self
+                   ~target:impl_path
+                   acc)
+             |> instantiate_top t ~target:functor_path
+           in
+           match_sig_with_mismatched
+             ~shown:
+               (List.map2_exn
+                  impl_paths
+                  params
+                  ~f:(fun impl_path (param : Compiled_sig.Param.t) ->
+                    impl_path, Module_path.program [ Name param.name ])
+                @ shown)
+             ~report:(fun program error ->
+               report_nested ~report program ~loc error ~kind:(fun error ->
+                 Functor_signature_result_mismatch { name; error }))
+             ~mismatched_types:(Canonical_name.Hash_set.create ())
+             callbacks
+             t
+             program
+             ~viewpoint
+             ~path:None
+             functor_
+             result
+         | (View _ | Sealed _), _ -> uncompiled ()))
 
 (* The member functor [member] of [parent], as the module [name] of a signature,
    checked against the signature's functor [params] -> [result]. *)
@@ -1754,15 +1772,11 @@ and match_real_module
       real
       expected
   | Functor { params; result; witness = _ } ->
-    let path = Module_scope.path real in
     (match
-       let%bind.Option parent, last = Module_path.split_last path in
-       let%bind.Option parent = Module_scope.at_path viewpoint parent in
-       match last with
-       | Name member -> Some (parent, member)
-       | Apply _ | Struct_arg _ -> None
+       ( List.nth (Module_scope.scopes_out real) 1
+       , List.last (Module_scope.path real).segments )
      with
-     | Some (parent, member) ->
+     | Some parent, Some (Name member) ->
        match_functor_member
          ~report
          ~shown
@@ -1776,13 +1790,13 @@ and match_real_module
          ~member
          ~params
          ~result
-     | None ->
+     | None, _ | _, (None | Some (Apply _ | Struct_arg _)) ->
+       (* A root, or an application's result: a structure. *)
        report
          program
          (Typecheck_error.create
             ~loc
-            (Signature_module_alias_unresolved
-               { name; target = Resolved_module path })))
+            (Functor_signature_mismatch { name; reason = "it is not a functor" })))
 
 and match_sig_with_mismatched
   ?(shown = [])
@@ -1801,7 +1815,13 @@ and match_sig_with_mismatched
   Type_env.with_viewpoint program.type_env viewpoint
   @@ fun () ->
   match compiled with
-  | Functor _ -> ()
+  | Functor _ ->
+    (* Its callers match a functor type against a structure as a mismatch, and
+       against a functor with [match_functor_member]. *)
+    raise_s
+      [%message
+        "Sig_match.match_sig_with_mismatched: a functor type"
+          ~target:(Module_scope.path target : Module_path.t)]
   | Sig { self = sig_self; items; _ } ->
     let view = Module_scope.view viewpoint (Module_scope.path target) in
     let missing ?namespace ~kind ~loc item_name =
@@ -2005,7 +2025,8 @@ and match_sig_with_mismatched
                let sub_self =
                  match sub_sig with
                  | Sig { self; _ } -> self
-                 | Functor _ -> assert false
+                 | Functor _ ->
+                   raise_s [%message "Sig_match: matched as a [Sig] above"]
                in
                if Module_path.equal sub_self (Module_scope.path sub_target)
                then sub_sig
@@ -2101,17 +2122,76 @@ and match_sig_with_mismatched
                 (Signature_module_alias_mismatch { name = alias_name; expected }))))
 ;;
 
-let match_sig ?report callbacks t program ~viewpoint ~path target compiled =
-  match_sig_with_mismatched
-    ?report
-    ~mismatched_types:(Canonical_name.Hash_set.create ())
-    callbacks
-    t
-    program
-    ~viewpoint
-    ~path
-    target
-    compiled
+let match_sig
+  ?(report =
+    fun program error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t))
+  ~loc
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~path
+  target
+  (compiled : Compiled_sig.t)
+  =
+  match compiled with
+  | Functor { witness = Some witness; _ } ->
+    Program_env.note_explained program ~loc witness
+  | Functor { witness = None; _ } ->
+    report
+      program
+      (Typecheck_error.create
+         ~loc
+         (Invalid_constraint "A structure is not a functor"))
+  | Sig _ ->
+    match_sig_with_mismatched
+      ~report
+      ~mismatched_types:(Canonical_name.Hash_set.create ())
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~path
+      target
+      compiled
+;;
+
+let match_module
+  ?(report =
+    fun program error ->
+      ignore (Program_env.report program error : Error_sink.Reported.t))
+  ~loc
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~path
+  target
+  (compiled : Compiled_sig.t)
+  =
+  match compiled with
+  | Sig _ ->
+    match_sig ~report ~loc callbacks t program ~viewpoint ~path target compiled
+  | Functor { witness = Some witness; _ } ->
+    Program_env.note_explained program ~loc witness
+  | Functor { witness = None; _ } ->
+    match_real_module
+      ~report
+      ~shown:[]
+      ~mismatched_types:(Canonical_name.Hash_set.create ())
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~loc
+      ~name:
+        (Option.value_map
+           (List.last (Module_scope.path target).segments)
+           ~default:(Module_path.to_string (Module_scope.path target))
+           ~f:Module_path.Segment.name)
+      target
+      compiled
 ;;
 
 let check_argument
@@ -2143,7 +2223,8 @@ let check_argument
        : Error_sink.Reported.t))
   else if not cut_only
   then
-    match_sig
+    match_module
+      ~loc
       callbacks
       t
       program
