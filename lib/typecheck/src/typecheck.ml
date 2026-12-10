@@ -5527,12 +5527,19 @@ let matches_type_decl
    implementation does (its own uses may need them unbounded). [got] bounding
    one [expected] leaves unbounded returns a function value where [expected] has
    a curried function. *)
-let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
-  match Type.canonical_ty got, Type.canonical_ty expected with
-  | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
-    Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
-    && curries_relate ~got:got_res ~expected:res
-  | _ -> true
+let curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
+  let seen = Type.Link_pairs.create () in
+  let rec go ~(got : Type.ty) ~(expected : Type.ty) =
+    if Type.Link_pairs.ty seen got expected
+    then true
+    else (
+      match Type.canonical_ty got, Type.canonical_ty expected with
+      | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
+        Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
+        && go ~got:got_res ~expected:res
+      | _ -> true)
+  in
+  go ~got ~expected
 ;;
 
 (* A value of type [got] used at [expected], a signature's type: by variance,
@@ -5547,27 +5554,34 @@ let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
 let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) =
   Type_env.with_viewpoint scope.program.type_env scope.module_
   @@ fun () ->
+  let seen = Type.Link_pairs.create () in
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
-    match Type.canonical_ty lower, Type.canonical_ty upper with
-    | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
-      let modes result =
-        Result.map_error result ~f:(fun (_ : Mode.Error.t) -> ())
-      in
-      let crossing = Scope.mode_crossing scope in
-      let%bind.Result () =
-        Unify.sub_ty t ~lower:uarg ~upper:larg
-        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
-      in
-      let%bind.Result () = spine ~lower:lres ~upper:ures in
-      let%bind.Result () =
+    if Type.Link_pairs.ty seen lower upper
+    then Ok ()
+    else (
+      match Type.canonical_ty lower, Type.canonical_ty upper with
+      | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
+        let modes result =
+          Result.map_error result ~f:(fun (_ : Mode.Error.t) -> ())
+        in
+        let crossing = Scope.mode_crossing scope in
+        let%bind.Result () =
+          Unify.sub_ty t ~lower:uarg ~upper:larg
+          |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+        in
+        let%bind.Result () = spine ~lower:lres ~upper:ures in
+        let%bind.Result () =
+          modes
+            (Arrow_modes.sub_side
+               ~crossing:(crossing uarg)
+               umodes.arg
+               lmodes.arg)
+        in
         modes
-          (Arrow_modes.sub_side ~crossing:(crossing uarg) umodes.arg lmodes.arg)
-      in
-      modes
-        (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
-    | _ ->
-      Unify.sub_ty t ~lower ~upper
-      |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+          (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
+      | _ ->
+        Unify.sub_ty t ~lower ~upper
+        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ()))
   in
   if exact
   then

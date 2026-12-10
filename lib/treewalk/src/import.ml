@@ -45,3 +45,4 @@ module Value_name = Stag_types.Value_name
 module Mode_instance = Stag_eval.Mode_instance
 module Observes_modes = Stag_eval.Observes_modes
 module Alias_expansion = Stag_eval.Alias_expansion
+module Type_match = Stag_eval.Type_match

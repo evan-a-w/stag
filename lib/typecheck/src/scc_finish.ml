@@ -253,22 +253,32 @@ let settle t (program : Program_env.t) (members : Toplevel_binding.t list) =
 
 let has_poly_var ty =
   let visited = Int.Hash_set.create () in
-  let rec walk_ty ty =
-    match Type.canonical_ty ty with
+  let visited_ty_links = Int.Hash_set.create () in
+  let visited_row_links = Int.Hash_set.create () in
+  let rec walk_ty (ty : Type.ty) =
+    match ty with
+    | TVar { id; state = Link target; _ } ->
+      if Hash_set.strict_add visited_ty_links id
+         |> Hash_set.Ok_or_duplicate.is_ok
+      then walk_ty target
+      else false
     | TVar _ -> true
     | TCon (_, args) -> List.exists args ~f:walk_arg
     | TArrow (a, r, _) -> walk_ty a || walk_ty r
     | TTuple tys -> List.exists tys ~f:walk_ty
     | TCode { inner; context } -> walk_ty inner || walk_row context
     | TRecord { id; row } | TVariant { id; row } ->
-      if Hash_set.mem visited id
-      then false
-      else (
-        Hash_set.add visited id;
-        walk_row row)
-  and walk_row row =
-    match Type.canonical_row row with
+      if Hash_set.strict_add visited id |> Hash_set.Ok_or_duplicate.is_ok
+      then walk_row row
+      else false
+  and walk_row (row : Type.row) =
+    match row with
     | REmpty -> false
+    | RVar { id; state = Link target; _ } ->
+      if Hash_set.strict_add visited_row_links id
+         |> Hash_set.Ok_or_duplicate.is_ok
+      then walk_row target
+      else false
     | RVar _ -> true
     | RExtend (_, presence, _, _, entry, rest) ->
       (match Type.canonical_presence presence with

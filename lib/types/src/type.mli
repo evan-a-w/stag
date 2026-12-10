@@ -235,11 +235,16 @@ module Var : sig
     -> Sexp.t
 end
 
-(** Types are graphs: [Link]s may close cycles, each through a [TRecord] or
-    [TVariant] (equi-recursive types). Records and variants are identified by
-    their [id], unique among them, so may be shared. Sexps omit ids, and print a
-    record or variant reached again within itself as [(Cycle_ref n)], and the
-    record or variant as [(Cycle n ...)]. *)
+(** Types are graphs: [Link]s on [TVar] or [RVar] may close equi-recursive
+    cycles through any indirection constructor ([TRecord], [TVariant], [list],
+    [ptr], [box], [array], arrows, nominal types, or row-parameterised types),
+    not only [TRecord] or [TVariant]. Traversals over types must guard [TVar]
+    and [RVar] [Link]s before calling [canonical_ty] or [canonical_row], or use
+    this module's cycle-safe combinators ([iter_ty], [map_ty], [rename_cons],
+    [rewrite_cons], [Link_pairs]). Records and variants are identified by their
+    [id], unique among them, so may be shared. Sexps omit ids, and print a
+    record, variant, or [Link] reached again within itself as [(Cycle_ref n)],
+    and the enclosing node as [(Cycle n ...)]. *)
 val sexp_of_ty : ty -> Sexp.t
 
 val sexp_of_row : row -> Sexp.t
@@ -424,6 +429,21 @@ val rename_cons
   -> rename:(Canonical_name.t -> Canonical_name.t option)
   -> con:(Canonical_name.t -> arg list -> ty)
   -> id:(unit -> Id.t)
+  -> ty
+
+(** Rewrites constructors in [ty], preserving sharing and cycles through
+    [TVar]/[RVar] [Link]s and [TRecord]/[TVariant] nodes. Subgraphs that reach
+    no constructor satisfying [needs_rewrite] are returned [phys_equal], as is
+    [ty] if [rewrite_con] returns [`Unchanged] everywhere. *)
+val rewrite_cons
+  :  ty
+  -> id:(unit -> Id.t)
+  -> needs_rewrite:(Canonical_name.t -> bool)
+  -> rewrite_con:
+       (expanding:Canonical_name.Set.t
+        -> Canonical_name.t
+        -> arg list
+        -> [ `Unchanged | `Replace of ty | `Expand of Canonical_name.t * ty ])
   -> ty
 
 (** Visits the variables that are not [Link]s, stopping at the first error.

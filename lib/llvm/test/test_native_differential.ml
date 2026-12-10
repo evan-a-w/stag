@@ -4113,3 +4113,70 @@ let main =
     123 124
     |}]
 ;;
+
+let%expect_test "native parity: constructor-only equi-recursive cycles and \
+                 persistent lifting"
+  =
+  let source =
+    {|
+let depth (l : (list['a] as 'a)) =
+  match l with
+  | [] -> 0
+  | Cons * (x, _) -> Int.add 1 (depth x)
+
+let nested_list x =
+  let _ = [x; [x]] in
+  1
+
+let poly_id y = y
+
+type rec_fn = int -> ptr[rec_fn]
+
+let persisted =
+  .~(
+    let e : (list['a] as 'a) = [] in
+    let l : (list['a] as 'a) = [[e]; e] in
+    .< Int.add (depth l) (depth (poly_id [l])) >.)
+
+let main =
+  let e : (list['a] as 'a) = [] in
+  let l1 : (list['a] as 'a) = [e] in
+  let l2 : (list['a] as 'a) = [l1; e] in
+  print_int (depth e);
+  print_string " ";
+  print_int (depth l2);
+  print_string " ";
+  print_int (nested_list e);
+  print_string " ";
+  print_int (depth (poly_id [l2]));
+  print_string " ";
+  print_int persisted;
+  print_string " ";
+  let rf : rec_fn =
+    let go (n : int) : ptr[rec_fn] =
+      print_int n;
+      print_string " ";
+      Ptr.make go
+    in
+    go
+  in
+  let _ = (rf 7).* 8 in
+  print_endline ""
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native_o0 = compile_and_run_both_sources ~opt_level:O0 source in
+  let native_o2 = compile_and_run_both_sources ~opt_level:O2 source in
+  let all_match =
+    Option.is_none tw_err
+    && native_o0.exit_code = 0
+    && Run_result.equal native_o0 native_o2
+    && String.equal tw_out native_o0.stdout
+  in
+  print_s [%message (all_match : bool)];
+  print_string native_o0.stdout;
+  [%expect {|
+    (all_match true)
+    0 2 1 3 5 7 8
+    |}]
+;;

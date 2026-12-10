@@ -1392,3 +1392,235 @@ let%expect_test "instantiation copies generic presences and bounds" =
     (({`self : ptr['a]} as 'a) * {..'_b}) * (({`self : ptr['c]; `x : int} as 'c) * {..'_d}) * (({`self : ptr['e]; `x?'f : int} as 'e) * {..'g}) where ..'_b <= {x : immut '_h}, ..'_d <= {x : immut '_i}, ..'g <= {x : immut 'j}
     |}]
 ;;
+
+let run_both source =
+  List.iter
+    [ "treewalk", Treewalk.interpreter
+    ; "runtime_eval", Stag_runtime_eval.interpreter
+    ]
+    ~f:(fun (name, interpreter) ->
+      print_endline ("== " ^ name);
+      File_check.check ~interpreter ~run:true source)
+;;
+
+let%expect_test "constructor-only equi-recursive cycles run on both \
+                 interpreters"
+  =
+  run_both
+    {|
+let is_nonempty (l : (list['a] as 'a)) =
+  match l with
+  | [] -> 0
+  | Cons _ -> 1
+
+let nested_list x =
+  let _ = [x; [x]] in
+  1
+
+let poly_id y = y
+
+let list_len_head (l : (list['a] as 'a)) =
+  match l with
+  | [] -> 0
+  | Cons * (x, _) -> Int.add 1 (list_len_head x)
+
+let arr_len (a : (array['a] as 'a)) = Array.length a
+
+let box_const (b : (box['a] as 'a)) = 7
+let ptr_const (p : (ptr['a] as 'a)) = 8
+let arrow_box_const (f : (int -> box['a] as 'a)) = 9
+
+type rec_fn = int -> ptr[rec_fn]
+
+let main =
+  let empty : (list['a] as 'a) = [] in
+  let one : (list['a] as 'a) = [empty] in
+  let two : (list['a] as 'a) = [one; empty] in
+  print_int (is_nonempty empty);
+  print_string " ";
+  print_int (is_nonempty two);
+  print_string " ";
+  print_int (nested_list empty);
+  print_string " ";
+  print_int (list_len_head (poly_id two));
+  print_string " ";
+  print_int (list_len_head (poly_id [two]));
+  print_string " ";
+  let empty_arr : (array['b] as 'b) = Array.empty () in
+  Array.push empty_arr empty_arr;
+  print_int (arr_len empty_arr);
+  print_string " ";
+  let mk_arrow_box (n : int) : box[(int -> box['c] as 'c)] =
+    let _ = n in
+    Box.make mk_arrow_box
+  in
+  print_int (arrow_box_const mk_arrow_box);
+  print_string " ";
+  let rf : rec_fn =
+    let go (n : int) : ptr[rec_fn] =
+      print_int n;
+      print_string " ";
+      Ptr.make go
+    in
+    go
+  in
+  let _ = (rf 3).* 4 in
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val is_nonempty : list[(list['a] as 'a)] -> int
+      val nested_list : list[(list['a] as 'a)] -> int
+      val poly_id : 'a -> 'a
+      val list_len_head : list[(list['a] as 'a)] -> int
+      val arr_len : array[(array['a] as 'a)] -> int
+      val box_const : box[(box['a] as 'a)] -> int
+      val ptr_const : ptr[(ptr['a] as 'a)] -> int
+      val arrow_box_const : (int -> box[(int -> box['a] as 'a)]) -> int
+      type rec_fn = int -> ptr[rec_fn]
+      val main : unit
+    end
+    --- output ---
+    0 1 1 2 3 1 9 3 4
+    == runtime_eval
+    module A : sig
+      val is_nonempty : list[(list['a] as 'a)] -> int
+      val nested_list : list[(list['a] as 'a)] -> int
+      val poly_id : 'a -> 'a
+      val list_len_head : list[(list['a] as 'a)] -> int
+      val arr_len : array[(array['a] as 'a)] -> int
+      val box_const : box[(box['a] as 'a)] -> int
+      val ptr_const : ptr[(ptr['a] as 'a)] -> int
+      val arrow_box_const : (int -> box[(int -> box['a] as 'a)]) -> int
+      type rec_fn = int -> ptr[rec_fn]
+      val main : unit
+    end
+    --- output ---
+    0 1 1 2 3 1 9 3 4
+    |}]
+;;
+
+let%expect_test "RVar-only cycle via row-parameterised nominal type" =
+  run_both
+    {|
+type wrap_row[{..'r}] = Wrap of box[{..'r}]
+
+let walk_wrap w =
+  match w with
+  | Wrap b -> walk_wrap b.*.`x
+
+let walk_wrap_ro (w @ read_only) =
+  match w with
+  | Wrap b -> walk_wrap_ro b.*.`x
+
+let mk_id (f : 'a -> 'b) = f
+
+let main =
+  let _ = mk_id walk_wrap in
+  let _ = mk_id walk_wrap_ro in
+  print_endline "ok"
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      type wrap_row[{..'a}] = Wrap of box[{..'a}]
+      val walk_wrap : wrap_row[({`x : wrap_row[..'a]; ..'b} as ..'a)] -> 'c
+      val walk_wrap_ro : wrap_row[({`x : wrap_row[..'a]; ..'b} as ..'a)] @ read_only -> 'c
+      val mk_id : ('a -> 'b) -> 'a -> 'b
+      val main : unit
+    end
+    --- output ---
+    ok
+    == runtime_eval
+    module A : sig
+      type wrap_row[{..'a}] = Wrap of box[{..'a}]
+      val walk_wrap : wrap_row[({`x : wrap_row[..'a]; ..'b} as ..'a)] -> 'c
+      val walk_wrap_ro : wrap_row[({`x : wrap_row[..'a]; ..'b} as ..'a)] @ read_only -> 'c
+      val mk_id : ('a -> 'b) -> 'a -> 'b
+      val main : unit
+    end
+    --- output ---
+    ok
+    |}]
+;;
+
+let%expect_test "erasing across sealed module with constructor-only cyclic type"
+  =
+  run_both
+    {|
+module M : sig
+  type t
+  val c : <(list['a] as 'a)>{}
+  val c_alias : <t>{}
+end = struct
+  type t = list[t]
+  let c : <(list['a] as 'a)>{} = .< [] >.
+  let c_alias : <t>{} = .< [] >.
+end
+
+let main =
+  let _ = Stag.Code.erase M.c in
+  let _ = Stag.Code.erase M.c_alias in
+  print_endline "erased"
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module M : sig
+        type t
+        val c : <list[(list['a] as 'a)]>{}
+        val c_alias : <t>{}
+      end
+      val main : unit
+    end
+    --- output ---
+    erased
+    == runtime_eval
+    module A : sig
+      module M : sig
+        type t
+        val c : <list[(list['a] as 'a)]>{}
+        val c_alias : <t>{}
+      end
+      val main : unit
+    end
+    --- output ---
+    erased
+    |}]
+;;
+
+let%expect_test "signature matching and C ABI checks terminate on recursive \
+                 constructor cycles"
+  =
+  File_check.check
+    {|
+module M : sig
+  type rec_fn = int -> ptr[rec_fn]
+  val f : rec_fn
+end = struct
+  type rec_fn = int -> ptr[rec_fn]
+  let f (x : int) : ptr[rec_fn] = Ptr.make f
+end
+|};
+  File_check.check
+    {|
+let bad_export (l : (list['a] as 'a)) = 1 [@@export "bad_export"]
+|};
+  [%expect
+    {|
+    module A : sig
+      module M : sig
+        type rec_fn = int -> ptr[rec_fn]
+        val f : rec_fn
+      end
+    end
+    File "a.stag", line 2, characters 52-64:
+    2 | let bad_export (l : (list['a] as 'a)) = 1 [@@export "bad_export"]
+                                                            ^^^^^^^^^^^^
+    Error: Invalid [@@export "bad_export"]: parameter type list[(list['a] as 'a)] is not C-ABI compatible
+    |}]
+;;
