@@ -12,7 +12,8 @@ end
 module A = struct end
 module B = M.F(A)
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Functor_signature_mismatch (name F) (reason "it takes 1 arguments, not 2"))
      @ t.stag:2:15-61)
     ((Functor_arity (functor_ M.F) (expected 2) (got 1)) @ t.stag:6:11-14)
@@ -27,7 +28,8 @@ let%expect_test "a structure sealed by a functor type" =
 module type FR = functor (Y : sig end) -> sig val v : int end
 module M : FR = struct let v = 1 end
 |};
-  [%expect {| ((Invalid_constraint "A structure is not a functor") @ t.stag:3:7-8) |}]
+  [%expect
+    {| ((Invalid_constraint "A structure is not a functor") @ t.stag:3:7-8) |}]
 ;;
 
 let%expect_test "a functor's body sealed by a functor type" =
@@ -36,7 +38,8 @@ let%expect_test "a functor's body sealed by a functor type" =
 module type FR = functor (Y : sig end) -> sig val v : int end
 module F (X : sig end) : FR = struct let v = 1 end
 |};
-  [%expect {| ((Invalid_constraint "A structure is not a functor") @ t.stag:3:7-8) |}]
+  [%expect
+    {| ((Invalid_constraint "A structure is not a functor") @ t.stag:3:7-8) |}]
 ;;
 
 let%expect_test "an alias to a structure sealed by a functor type" =
@@ -46,7 +49,8 @@ module type FR = functor (Y : sig end) -> sig val v : int end
 module S = struct let v = 1 end
 module M : FR = S
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Functor_signature_mismatch (name S) (reason "it is not a functor")) @
      t.stag:4:7-8)
     |}]
@@ -60,7 +64,8 @@ module S = struct let v = 1 end
 module P (X : FR) = struct end
 module Q = P(S)
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Functor_argument_mismatch (functor_ P) (param X)
       (error
        (Functor_signature_mismatch (name S) (reason "it is not a functor"))))
@@ -80,7 +85,8 @@ module R : sig module F (X : sig end) : FR end = struct
   end
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Functor_signature_mismatch (name F) (reason "its result is not a functor"))
      @ t.stag:3:15-42)
     |}]
@@ -109,7 +115,8 @@ module Bad : sig
   module F (X : S) : sig module K : sig end module M : sig type t = int end end
 end = Impl
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Functor_signature_result_mismatch (name F)
       (error (Signature_type_mismatch (name t) (defined_at t.stag:3:64-70))))
      @ t.stag:17:2-79)
@@ -130,7 +137,8 @@ module H (Z : R) = struct
   let w _ = B.q.* <- 1
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     ((Mode_error
       ("Mode mismatch" (var m72) (axis access) (lower Read_only) (upper Writable)
        (lower_because
@@ -175,7 +183,8 @@ module type R = sig
   end
 end
 |};
-  [%expect {|
+  [%expect
+    {|
     module F (X : sig end) (Y : sig end) : sig
       type t
       module N : sig
