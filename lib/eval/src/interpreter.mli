@@ -67,8 +67,6 @@ val run
   -> reflect:Reflector.t
   -> Value.t Or_error.t
 
-val is_global : t -> Typed.Ident.t -> bool
-
 val run_expect_test
   :  t
   -> Typed.Expect_test.t

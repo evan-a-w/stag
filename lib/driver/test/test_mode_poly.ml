@@ -27,7 +27,7 @@ let code2 = .<m>.
     val apply : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> ('a @ 'm4 -> 'b @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and gc <= 'm3
     val const_ : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     val n : int
-    val code : <int @ _>{..'a}
+    val code : <int @ 'm0>{..'a} with portable <= 'm0
     val m : string
     val code2 : <string @ 'm0>{..'a} with nonportable gc <= 'm0
     |}]
@@ -47,7 +47,7 @@ let qb = .<b>.
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val a : int
     val b : string
-    val qa : <int @ _>{..'a}
+    val qa : <int @ 'm0>{..'a} with portable <= 'm0
     val qb : <string @ 'm0>{..'a} with nonportable gc <= 'm0
     |}]
 ;;

@@ -235,11 +235,16 @@ module Var : sig
     -> Sexp.t
 end
 
-(** Types are graphs: [Link]s may close cycles, each through a [TRecord] or
-    [TVariant] (equi-recursive types). Records and variants are identified by
-    their [id], unique among them, so may be shared. Sexps omit ids, and print a
-    record or variant reached again within itself as [(Cycle_ref n)], and the
-    record or variant as [(Cycle n ...)]. *)
+(** Types are graphs: [Link]s on [TVar] or [RVar] may close equi-recursive
+    cycles through any indirection constructor ([TRecord], [TVariant], [list],
+    [ptr], [box], [array], arrows, nominal types, or row-parameterised types),
+    not only [TRecord] or [TVariant]. Traversals over types must guard [TVar]
+    and [RVar] [Link]s before calling [canonical_ty] or [canonical_row], or use
+    this module's cycle-safe combinators ([iter_ty], [map_ty], [rename_cons],
+    [rewrite_cons], [Link_pairs]). Records and variants are identified by their
+    [id], unique among them, so may be shared. Sexps omit ids, and print a
+    record, variant, or [Link] reached again within itself as [(Cycle_ref n)],
+    and the enclosing node as [(Cycle n ...)]. *)
 val sexp_of_ty : ty -> Sexp.t
 
 val sexp_of_row : row -> Sexp.t
@@ -426,6 +431,21 @@ val rename_cons
   -> id:(unit -> Id.t)
   -> ty
 
+(** Rewrites constructors in [ty], preserving sharing and cycles through
+    [TVar]/[RVar] [Link]s and [TRecord]/[TVariant] nodes. Subgraphs that reach
+    no constructor satisfying [needs_rewrite] are returned [phys_equal], as is
+    [ty] if [rewrite_con] returns [`Unchanged] everywhere. *)
+val rewrite_cons
+  :  ty
+  -> id:(unit -> Id.t)
+  -> needs_rewrite:(Canonical_name.t -> bool)
+  -> rewrite_con:
+       (expanding:Canonical_name.Set.t
+        -> Canonical_name.t
+        -> arg list
+        -> [ `Unchanged | `Replace of ty | `Expand of Canonical_name.t * ty ])
+  -> ty
+
 (** Visits the variables that are not [Link]s, stopping at the first error.
     [guarded] is whether the occurrence is within a [TRecord] or [TVariant] of
     the type iterated over. An occurrence may be visited more than once, but
@@ -441,13 +461,27 @@ module Iter : sig
 end
 
 (** Memoisation for comparisons of regular types whose recursion knots need not
-    line up in the two unrollings being compared. *)
+    line up in the two unrollings being compared. [ty] and [row] are symmetric
+    (undirected): [(a, b)] and [(b, a)] are treated as the same pair, suitable
+    for symmetric relations such as equality and unification. Use [Directional]
+    for asymmetric relations such as subtyping. *)
 module Link_pairs : sig
   type 'a t
 
   val create : unit -> 'a t
   val ty : ty t -> ty -> ty -> bool
   val row : row t -> row -> row -> bool
+
+  (** Asymmetric (directed) variant of [Link_pairs] for directional relations
+      such as subtyping ([lower <= upper]), where [(a, b)] and [(b, a)] must be
+      tracked separately. *)
+  module Directional : sig
+    type 'a t
+
+    val create : unit -> 'a t
+    val ty : ty t -> ty -> ty -> bool
+    val row : row t -> row -> row -> bool
+  end
 end
 
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t

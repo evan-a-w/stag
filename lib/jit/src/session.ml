@@ -251,6 +251,10 @@ let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
                       (Runtime_eval.Mono_type.Subst.modes poly.parent_subst)
                       ty
                       ~polymorphic:true
+                ; bounds =
+                    Mode_instance.bounds_fixed
+                      (Runtime_eval.Mono_type.Subst.modes poly.parent_subst)
+                      ty
                 }
               in
               Map.set poly_map ~key:poly_id ~data:(ty, modes))

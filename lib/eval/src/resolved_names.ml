@@ -26,6 +26,8 @@ module Ty_shape = struct
     | TRecord of row
     | TVariant of row
     | Rec of int
+    | Link_rec of int
+    | Mu of int * t
 
   and arg =
     | ATy of t
@@ -36,6 +38,8 @@ module Ty_shape = struct
     | REmpty
     | RVar of int
     | RExtend of string * presence * presence * t * row
+    | Row_rec of int
+    | Row_mu of int * row
   [@@deriving equal]
 
   let of_ty (ty : Type.ty) ~record_name =
@@ -43,11 +47,39 @@ module Ty_shape = struct
     let row_vars = Int.Table.create () in
     let pres_vars = Int.Table.create () in
     let rec_ids = Int.Table.create () in
+    let active_ty_links = Int.Table.create () in
+    let active_row_links = Int.Table.create () in
+    let next_link_mu = ref 0 in
+    let alloc_link_mu () =
+      let n = !next_link_mu in
+      incr next_link_mu;
+      n
+    in
     let index tbl id =
       Hashtbl.find_or_add tbl id ~default:(fun () -> Hashtbl.length tbl)
     in
     let rec go_ty (ty : Type.ty) =
-      match Type.canonical_ty ty with
+      match ty with
+      | TVar { id; state = Link target; _ } ->
+        (match Hashtbl.find active_ty_links id with
+         | Some idx_ref ->
+           let idx =
+             match !idx_ref with
+             | Some idx -> idx
+             | None ->
+               let idx = alloc_link_mu () in
+               idx_ref := Some idx;
+               idx
+           in
+           Link_rec idx
+         | None ->
+           let idx_ref = ref None in
+           Hashtbl.set active_ty_links ~key:id ~data:idx_ref;
+           let body = go_ty target in
+           Hashtbl.remove active_ty_links id;
+           (match !idx_ref with
+            | None -> body
+            | Some idx -> Mu (idx, body)))
       | TVar { id; _ } -> TVar (index ty_vars id)
       | TCon (name, args) ->
         let args = List.map args ~f:go_arg in
@@ -83,8 +115,28 @@ module Ty_shape = struct
       | Absent -> Absent
       | PVar { id; _ } -> PVar (index pres_vars id)
     and go_row row =
-      match Type.canonical_row row with
+      match row with
       | REmpty -> REmpty
+      | RVar { id; state = Link target; _ } ->
+        (match Hashtbl.find active_row_links id with
+         | Some idx_ref ->
+           let idx =
+             match !idx_ref with
+             | Some idx -> idx
+             | None ->
+               let idx = alloc_link_mu () in
+               idx_ref := Some idx;
+               idx
+           in
+           Row_rec idx
+         | None ->
+           let idx_ref = ref None in
+           Hashtbl.set active_row_links ~key:id ~data:idx_ref;
+           let body = go_row target in
+           Hashtbl.remove active_row_links id;
+           (match !idx_ref with
+            | None -> body
+            | Some idx -> Row_mu (idx, body)))
       | RVar { id; _ } -> RVar (index row_vars id)
       | RExtend (l, p, s, _, t, rest) ->
         RExtend (l, go_pres p, go_pres s, go_ty t, go_row rest)

@@ -353,7 +353,7 @@ let bound = .~(let t @ portable = (1, "a") in let u @ const = t in .<t>.)
     val embeds : 'a -> 'a
     val quoted : <'a -> 'a>{..'b}
     This is nonportable, because a function type fixes it, as a function is used at a type with other modes, then the function returns it (at t.stag:4:19-34), then the code types are unified, then it is the value of the spliced code (at t.stag:4:14-37), but must be at most const, because applied is a toplevel (at t.stag:4:14-37)
-    val c : <int -> int>{..'a}
+    val c : <int @ const static -> int>{..'a}
     val d : int -> int
     val e : int -> int
     val d : int -> int
@@ -695,5 +695,345 @@ let w (r : c['m]) = r
     type c['m0 : mode] = { k : unit -> int @ 'm0 }
     val z : c[portable] -> c[portable]
     val w : c['m0] -> c['m0]
+    |}]
+;;
+
+let%expect_test "portable toplevels keep their mode in quotes" =
+  (* A portable (non-const) toplevel is not lifted into a quote's static data:
+     it keeps its own stage and provenance, matching level 0, toplevel splices,
+     and [Stag.Code.run]. *)
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = Int.add 1 0
+let q = .< let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3 >.
+|};
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = Int.add 1 0
+let level0 = let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3
+|};
+  modes
+    {|
+let snd p = match p with (_, y) -> y
+let one = 1
+let q = .< let p = (one, fun x -> x) in let _ = (snd p) true in (snd p) 3 >.
+let spliced = .~q
+|};
+  (* A portable gc toplevel stays [portable gc] inside quotes (not [static]),
+     and can still be bound to a local and lifted into a nested quote. *)
+  modes {|
+let b = Box.make 1
+let bad = .< (b : box[int] @ static) >.
+|};
+  modes
+    {|
+let b = Box.make 1
+let ok = .< (b : box[int] @ portable gc) >.
+let spliced = .~ok
+let nested = .< let x = b in .< x >. >.
+let nested_spliced = .~(.~nested)
+|};
+  (* A portable external toplevel stays [portable external] inside quotes (it is
+     referenced by symbol, not lifted into static data), whereas binding it to a
+     local and lifting that local into a nested quote is rejected. *)
+  modes
+    {|
+let s @ portable external = "a"
+let ok = .< (s : string @ portable external) >.
+let spliced = .~ok
+|};
+  modes
+    {|
+let s @ portable external = "a"
+let bad_gc = .< (s : string @ gc) >.
+|};
+  modes
+    {|
+let s @ portable external = "a"
+let bad_lift = .< let x = s in .< x >. >.
+|};
+  (* Sealed module toplevels keep their signature mode inside quotes. *)
+  modes
+    {|
+module M : sig
+  val x : int @@ portable
+  val b : box[int] @@ portable gc
+end = struct
+  let x = 1
+  let b = Box.make 1
+end
+let bad_stage = .< (M.x : int @ const) >.
+let bad_prov = .< (M.b : box[int] @ static) >.
+|};
+  [%expect
+    {|
+    This expression has type int but an expression was expected of type bool
+    This expression has type int but an expression was expected of type bool
+    val snd : 'a * 'b -> 'b
+    val one : int
+    val q : <int>{..'a}
+    val spliced : int
+    This is gc, because Box.make allocates it at run time, then the function returns it (at t.stag:2:8-18), then b is used (at t.stag:3:13-36), but must be at most static, because it is annotated static (at t.stag:3:29-35)
+    val b : box[int]
+    val ok : <box[int]>{..'a}
+    val spliced : box[int]
+    val nested : <<box[int]>{..'a}>{..'b}
+    val nested_spliced : box[int]
+    val s : string
+    val ok : <string @ external>{..'a}
+    val spliced : string
+    This is external, because it is annotated external (at t.stag:2:8-25), then s is used (at t.stag:3:16-33), but must be at most gc, because it is annotated gc (at t.stag:3:30-32)
+    This is external, because it is annotated external (at t.stag:2:8-25), then s is used (at t.stag:3:26-27), but must be at most gc, because x is lifted into the code's static data (at t.stag:3:34-35)
+    This is portable, because the signature gives M.x mode portable (at t.stag:3:17-25), then M.x is used (at t.stag:9:19-38), but must be at most const, because it is annotated const (at t.stag:9:32-37)
+    This is gc, because the signature gives M.b mode gc (at t.stag:4:22-33), then M.b is used (at t.stag:10:18-43), but must be at most static, because it is annotated static (at t.stag:10:36-42)
+    |}]
+;;
+
+let%expect_test "compile-time lifted locals preserve read_only access" =
+  modes
+    {|
+let ok = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in .< (p : Unsafe.Raw_ptr.t @ const static read_only) >.)
+let bad_use : Unsafe.Raw_ptr.t @ writable = ok
+|};
+  modes
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let d : Unsafe.Raw_ptr.t @ writable = .~c
+|};
+  modes
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let d : Unsafe.Raw_ptr.t @ const static read_only = .~c
+|};
+  [%expect
+    {|
+    This is read_only, because it is annotated read_only (at t.stag:2:20-29), then p is lifted into the code (at t.stag:2:62-109), then it is used (at t.stag:2:62-109), then the code types are unified, then it is the value of the spliced code (at t.stag:2:9-113), then ok is used (at t.stag:3:44-46), but must be at most writable, because it is annotated writable (at t.stag:3:33-41), then it is bound by an annotated let (at t.stag:3:33-41)
+    This is read_only, because it is annotated read_only (at t.stag:3:19-28), then p is used (at t.stag:3:61-62), then it is passed to a function (at t.stag:3:58-62), then p is passed to the function (at t.stag:2:37-50), then p is lifted into the code (at t.stag:2:43-44), then the code types are unified, then it is the value of the spliced code (at t.stag:4:38-41), but must be at most writable, because it is annotated writable (at t.stag:4:27-35), then it is bound by an annotated let (at t.stag:4:27-35)
+    val mk : Unsafe.Raw_ptr.t -> <<Unsafe.Raw_ptr.t>{..'a}>{..'b}
+    val c : <Unsafe.Raw_ptr.t @ read_only>{..'a}
+    val d : Unsafe.Raw_ptr.t
+    |}]
+;;
+
+let%expect_test "compile-time splice preserves inner fixed modes of embedded \
+                 values"
+  =
+  (* Soundness repro: [f_global] fixes ['m] to [global], so [b] inside the
+     spliced code MUST be heap-allocated (not stack/region-allocated), even when
+     [f b] is not in tail position. *)
+  Mode_helpers.allocations
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  .< let b = Box.make 1 in let r = f b in Int.add r 0 >.
+let run_global (_ : unit) = .~(mk f_global)
+|};
+  (* Polymorphic capture in a compile-time splice also preserves outer fixed
+     modes while remaining polymorphic in its own type variables. *)
+  Mode_helpers.allocations
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let snd p = match p with (_, y) -> y
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  let g x b = (x, f b) in
+  .<
+    let a = g 1 (Box.make 2) in
+    let c = g true (Box.make 3) in
+    Int.add (snd a) (snd c)
+  >.
+let run_global (_ : unit) = .~(mk f_global)
+|};
+  (* Nested compile-time splice re-capturing an embedded local preserves its
+     fixed modes (including in Treewalk). *)
+  Mode_helpers.allocations
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  .< .< let b = Box.make 1 in let r = f b in Int.add r 0 >. >.
+let c = .~(mk f_global)
+let run_nested (_ : unit) = .~c
+|};
+  (* Negative / positive tests: passing a [local] box to the spliced [f_global]
+     is rejected, whereas passing a [local] box to [f_local] is accepted. *)
+  modes
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) = .< f b >.
+let bad (_ : unit) =
+  let b = stack_ (Box.make 1) in
+  .~(mk f_global)
+|};
+  modes
+    {|
+let f_local (b : box[int] @ local) = b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) = .< f b >.
+let ok (_ : unit) =
+  let b = stack_ (Box.make 1) in
+  let r = .~(mk f_local) in
+  Int.add r 0
+|};
+  modes
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  let g x b = (x, f b) in
+  .< g 1 b >.
+let bad (_ : unit) =
+  let b = stack_ (Box.make 1) in
+  .~(mk f_global)
+|};
+  [%expect
+    {|
+    val escape : ptr[box[int]]
+    val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
+    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <int @ 'm3>{..'a} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val run_global : unit @ _ -> int @ _
+    t.stag:2:13-34 Pointer in escape: heap
+    t.stag:2:22-34 Box in escape: heap
+    t.stag:5:2-56 Code in mk: heap
+    t.stag:5:13-23 Box in run_global: heap
+    val escape : ptr[box[int]]
+    val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
+    val snd : 'a * 'b @ 'm0 -> 'b @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <int @ 'm3>{..'a} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val run_global : unit @ _ -> int @ _
+    t.stag:2:13-34 Pointer in escape: heap
+    t.stag:2:22-34 Box in escape: heap
+    t.stag:6:2-11:4 Closure in mk: heap
+    t.stag:6:2-11:4 Partial_application in mk.g: heap, caller's region if res is local
+    t.stag:7:2-11:4 Code in mk: heap
+    t.stag:8:16-28 Box in run_global: heap
+    t.stag:9:19-31 Box in run_global: heap
+    val escape : ptr[box[int]]
+    val f_global : box[int] @ 'm0 -> int @ _ with 'm0 <= global gc
+    val mk : (box[int] @ 'm1 -> int) @ 'm0 -> <<int @ 'm3>{..'a} @ _>{..'b} @ 'm2 with portable <= 'm0 and 'm0 <= global portable gc and gc <= 'm1 and portable <= 'm3 and gc <= 'm2
+    val c : <int @ 'm0>{..'a} with portable <= 'm0
+    val run_nested : unit @ _ -> int @ _
+    t.stag:2:13-34 Pointer in escape: heap
+    t.stag:2:22-34 Box in escape: heap
+    t.stag:5:2-62 Code in mk: heap
+    t.stag:5:5-59 Code in c: heap
+    t.stag:5:16-26 Box in run_nested: heap
+    This is local, because it is allocated by [stack_] (at t.stag:6:10-29), then it is part of the value (at t.stag:6:10-29), then b is used (at t.stag:7:2-17), but must be at most global, because it is annotated global (at t.stag:3:29-35), then it is passed to a function (at t.stag:4:52-55), then its type turned out to be box[int], which has pointers, then b is used (at t.stag:4:54-55)
+    val f_local : box[int] @ local -> int
+    val mk : (box[int] -> int) @ portable -> <int>{b : box[int]; ..'a}
+    val ok : unit -> int
+    This is local, because it is allocated by [stack_] (at t.stag:8:10-29), then it is part of the value (at t.stag:8:10-29), then b is used (at t.stag:9:2-17), but must be at most global, because it is annotated global (at t.stag:3:29-35), then it is passed to a function (at t.stag:5:18-21), then its type turned out to be box[int], which has pointers, then b is used (at t.stag:5:20-21), then b is passed to the function (at t.stag:5:2-6:13), then it is passed to a function (at t.stag:6:5-10), then b is used (at t.stag:6:9-10)
+    |}]
+;;
+
+let%expect_test "closures in quotes referencing portable toplevels" =
+  (* A closure inside a quote referencing a portable toplevel does not capture
+     the toplevel (referenced by symbol), so the closure itself stays
+     [const static], while using the toplevel inside the closure body still sees
+     the toplevel's own [portable] / [gc] mode. *)
+  modes
+    {|
+let one = Int.add 1 0
+let q = .< (fun (_ : unit) -> one : (unit -> int) @ const static) >.
+let f = .~q
+let b = Box.make 1
+let q_gc = .< (fun (_ : unit) -> (b : box[int] @ portable gc) : (unit -> box[int]) @ const static) >.
+let f_gc = .~q_gc
+|};
+  modes
+    {|
+let one = Int.add 1 0
+let bad_const = .< fun (_ : unit) -> (one : int @ const) >.
+|};
+  modes
+    {|
+let b = Box.make 1
+let bad_static = .< fun (_ : unit) -> (b : box[int] @ static) >.
+|};
+  [%expect
+    {|
+    val one : int
+    val q : <unit -> int>{..'a}
+    val f : unit -> int
+    val b : box[int]
+    val q_gc : <unit -> box[int]>{..'a}
+    val f_gc : unit -> box[int]
+    This is portable, because it applies a function (at t.stag:2:10-21), then one is used (at t.stag:3:37-56), but must be at most const, because it is annotated const (at t.stag:3:50-55)
+    This is gc, because Box.make allocates it at run time, then the function returns it (at t.stag:2:8-18), then b is used (at t.stag:3:38-61), but must be at most static, because it is annotated static (at t.stag:3:54-60)
+    |}]
+;;
+
+let%expect_test "read_only toplevels in nested quotes" =
+  (* Toplevels are referenced by symbol (not lifted into quote payloads), so the
+     outer code value stays [writable] while the inner value stays [read_only]. *)
+  modes
+    {|
+let ro @ read_only = Unsafe.Raw_ptr.of_int 5
+let q : <<Unsafe.Raw_ptr.t @ read_only>{..'a}>{..'b} @ writable = .< .< ro >. >.
+let inner : <Unsafe.Raw_ptr.t @ read_only>{..'a} @ writable = .~q
+let v : Unsafe.Raw_ptr.t @ read_only = .~inner
+|};
+  modes
+    {|
+let ro @ read_only = Unsafe.Raw_ptr.of_int 5
+let q = .< .< ro >. >.
+let bad : Unsafe.Raw_ptr.t @ writable = .~(.~q)
+|};
+  [%expect
+    {|
+    val ro : Unsafe.Raw_ptr.t
+    val q : <<Unsafe.Raw_ptr.t @ read_only>{..'a}>{..'b}
+    val inner : <Unsafe.Raw_ptr.t @ read_only>{}
+    val v : Unsafe.Raw_ptr.t
+    This is read_only, because it is annotated read_only (at t.stag:2:9-18), then ro is used (at t.stag:3:14-16), then the code types are unified, then it is the value of the spliced code (at t.stag:4:40-47), but must be at most writable, because it is annotated writable (at t.stag:4:29-37), then it is bound by an annotated let (at t.stag:4:29-37)
+    |}]
+;;
+
+let%expect_test "implicit splice provision: portable toplevel vs non-const \
+                 local"
+  =
+  (* A portable non-const toplevel keeps its [portable] / [gc] mode when
+     implicitly provided to a splice inside a quote. *)
+  modes
+    {|
+let q = .< (x : int @ const) >.
+let x = Int.add 1 0
+let bad_toplevel = .< .~q >.
+|};
+  modes
+    {|
+let q = .< (b : box[int] @ static) >.
+let b = Box.make 1
+let bad_toplevel_prov = .< .~q >.
+|};
+  (* By contrast, a portable non-const local crossing the quote lock is lifted
+     to [global const static], satisfying [@ const] and [@ static]. *)
+  modes
+    {|
+let q = .< (x : int @ const) >.
+let ok_local = let x = Int.add 1 0 in .< .~q >.
+let ran = .~ok_local
+|};
+  modes
+    {|
+let q = .< (b : box[int] @ static) >.
+let ok_local_prov = let b = Box.make 1 in .< .~q >.
+let ran = .~ok_local_prov
+|};
+  [%expect
+    {|
+    This is portable, because it applies a function (at t.stag:3:8-19), then x is used (at t.stag:2:11-28), but must be at most const, because it is annotated const (at t.stag:2:22-27)
+    This is gc, because Box.make allocates it at run time, then the function returns it (at t.stag:3:8-18), then b is used (at t.stag:2:11-34), but must be at most static, because it is annotated static (at t.stag:2:27-33)
+    val q : <int>{x : int @ const static; ..'a}
+    val ok_local : <int>{}
+    val ran : int
+    val q : <box[int]>{b : box[int] @ static; ..'a}
+    val ok_local_prov : <box[int]>{}
+    val ran : box[int]
     |}]
 ;;

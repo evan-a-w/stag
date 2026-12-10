@@ -530,8 +530,9 @@ and var_ref_type t (scope : Scope.t) ~at ~views (var_ref : Typed.Var_ref.t) ~loc
             ; level = 0
             ; quote_id = None
             ; mode =
-                Mode_rules.Binding.embedded
+                Mode_rules.Binding.lifted
                   (Scope.modes scope)
+                  info.mode
                   ~name:(Typed.Ident.to_string ident)
                   ~loc
             ; held = None
@@ -3453,6 +3454,13 @@ and expand
     | None -> Ok ()
     | Some error -> Error error
   in
+  List.iter
+    (Captures.bindings
+       embedded_captures
+       ~id:(fun () -> Fresh.id t)
+       ~modes:scope.program.modes)
+    ~f:(fun (ident, ty, mode) ->
+      Program_env.record_embedded scope.program ident ~ty ~mode);
   Option.iter (splice_expansion program generated) ~f:(fun expansion ->
     Program_env.record_splice
       program
@@ -4663,7 +4671,7 @@ let check_run_code
                   (List.map bindings ~f:(fun (ident, ty, mode) ->
                      ( ident
                      , ty
-                     , Mode_rules.Binding.exact
+                     , Mode_rules.Binding.lifted
                          (Scope.modes scope)
                          mode
                          ~name:(Typed.Ident.to_string ident)
@@ -4684,7 +4692,10 @@ let check_run_code
                  | Some error -> embedded_at_unknown_type error
                  | None ->
                    bind
-                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
+                     (Captures.bindings
+                        captures
+                        ~id:(fun () -> Fresh.id t)
+                        ~modes:scope.program.modes)
                      ~f:(fun () ->
                        check_expr t scope ~at ~expr:(Generated expr) ~ty))
               | Decoded { code; poly_captures } ->
@@ -4701,7 +4712,10 @@ let check_run_code
                         Plain
                           { ty
                           ; modes =
-                              { Captures.Modes.binding; fixed = Int.Map.empty }
+                              { Captures.Modes.binding
+                              ; fixed = Int.Map.empty
+                              ; bounds = Int.Map.empty
+                              }
                           }
                       | Poly { poly_id; sub_captures } ->
                         let ty, modes = Map.find_exn poly_captures poly_id in
@@ -4724,20 +4738,25 @@ let check_run_code
                 (match captured_at_unknown_type captures ~loc with
                  | Some error -> embedded_at_unknown_type error
                  | None ->
+                   let direct_bindings = Queue.create () in
                    Array.iteri cap_array ~f:(fun i { ident; direct; _ } ->
                      let ty, binding =
                        match Option.value_exn entries.(i) with
                        | Plain { ty; modes } -> ty, modes.binding
                        | Polymorphic { ty; modes; reaches = _ } ->
-                         ( Captures.Modes.apply modes ty ~id:(fun () ->
-                             Fresh.id t)
+                         ( Captures.Modes.apply
+                             modes
+                             ty
+                             ~id:(fun () -> Fresh.id t)
+                             ~modes:scope.program.modes
                          , modes.binding )
                      in
                      Program_env.add_info scope.program ident ~ty ~level:0;
-                     if not direct
-                     then (
+                     if direct
+                     then Queue.enqueue direct_bindings (ident, ty, binding)
+                     else (
                        let mode =
-                         Mode_rules.Binding.exact
+                         Mode_rules.Binding.lifted
                            (Scope.modes scope)
                            binding
                            ~name:(Typed.Ident.to_string ident)
@@ -4747,22 +4766,20 @@ let check_run_code
                          scope.program
                          ident
                          (mode :> Mode.Var.t)));
-                   bind
-                     (Captures.bindings captures ~id:(fun () -> Fresh.id t))
-                     ~f:(fun () ->
-                       check_expr
-                         t
-                         scope
-                         ~at
-                         ~expr:
-                           (let decoded : Source.Expr.t =
-                              Decoded (code.expr, recorded)
-                            in
-                            match code.viewpoint with
-                            | None -> decoded
-                            | Some viewpoint ->
-                              Within_viewpoint (viewpoint, decoded))
-                         ~ty)))))
+                   bind (Queue.to_list direct_bindings) ~f:(fun () ->
+                     check_expr
+                       t
+                       scope
+                       ~at
+                       ~expr:
+                         (let decoded : Source.Expr.t =
+                            Decoded (code.expr, recorded)
+                          in
+                          match code.viewpoint with
+                          | None -> decoded
+                          | Some viewpoint ->
+                            Within_viewpoint (viewpoint, decoded))
+                       ~ty)))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -5571,12 +5588,19 @@ let matches_type_decl
    implementation does (its own uses may need them unbounded). [got] bounding
    one [expected] leaves unbounded returns a function value where [expected] has
    a curried function. *)
-let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
-  match Type.canonical_ty got, Type.canonical_ty expected with
-  | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
-    Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
-    && curries_relate ~got:got_res ~expected:res
-  | _ -> true
+let curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
+  let seen = Type.Link_pairs.Directional.create () in
+  let rec go ~(got : Type.ty) ~(expected : Type.ty) =
+    if Type.Link_pairs.Directional.ty seen got expected
+    then true
+    else (
+      match Type.canonical_ty got, Type.canonical_ty expected with
+      | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
+        Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
+        && go ~got:got_res ~expected:res
+      | _ -> true)
+  in
+  go ~got ~expected
 ;;
 
 (* A value of type [got] used at [expected], a signature's type: by variance,
@@ -5591,27 +5615,34 @@ let rec curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
 let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) =
   Type_env.with_viewpoint scope.program.type_env scope.module_
   @@ fun () ->
+  let seen = Type.Link_pairs.Directional.create () in
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
-    match Type.canonical_ty lower, Type.canonical_ty upper with
-    | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
-      let modes result =
-        Result.map_error result ~f:(fun (_ : Mode.Error.t) -> ())
-      in
-      let crossing = Scope.mode_crossing scope in
-      let%bind.Result () =
-        Unify.sub_ty t ~lower:uarg ~upper:larg
-        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
-      in
-      let%bind.Result () = spine ~lower:lres ~upper:ures in
-      let%bind.Result () =
+    if Type.Link_pairs.Directional.ty seen lower upper
+    then Ok ()
+    else (
+      match Type.canonical_ty lower, Type.canonical_ty upper with
+      | TArrow (larg, lres, lmodes), TArrow (uarg, ures, umodes) ->
+        let modes result =
+          Result.map_error result ~f:(fun (_ : Mode.Error.t) -> ())
+        in
+        let crossing = Scope.mode_crossing scope in
+        let%bind.Result () =
+          Unify.sub_ty t ~lower:uarg ~upper:larg
+          |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+        in
+        let%bind.Result () = spine ~lower:lres ~upper:ures in
+        let%bind.Result () =
+          modes
+            (Arrow_modes.sub_side
+               ~crossing:(crossing uarg)
+               umodes.arg
+               lmodes.arg)
+        in
         modes
-          (Arrow_modes.sub_side ~crossing:(crossing uarg) umodes.arg lmodes.arg)
-      in
-      modes
-        (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
-    | _ ->
-      Unify.sub_ty t ~lower ~upper
-      |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())
+          (Arrow_modes.sub_side ~crossing:(crossing ures) lmodes.res umodes.res)
+      | _ ->
+        Unify.sub_ty t ~lower ~upper
+        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ()))
   in
   if exact
   then

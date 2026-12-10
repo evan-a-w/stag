@@ -227,8 +227,6 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     Hashtbl.set t.toplevels ~key:ident ~data:(Component scc))
 ;;
 
-let is_global t ident = Env.mem t.env ident
-
 let map_result list ~(f @ local) =
   List.fold_result list ~init:[] ~f:(fun acc x ->
     let%map y = f x in
@@ -267,36 +265,45 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
    it: a polymorphic local reaches the locals its definition refers to. *)
 let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
   let scope = Env.scope env in
-  let info = ok_exn (Typed.Ident.info ident) in
-  let modes = Type_subst.modes type_subst in
-  let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
-  let modes_of ~polymorphic =
-    { Captures.Modes.binding =
-        Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
-    ; fixed = Mode_instance.fixed modes ty ~polymorphic
-    }
-  in
-  match Scope.generic_let scope ident with
-  | Some { args; body; owns }
-    when Captures.is_polymorphic
-           ty
-           ~instance:
-             { fixes = (fun _ -> false); bounds = Mode_instance.bounds modes }
-           ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
-         && not (Set.mem visiting ident) ->
-    let visiting = Set.add visiting ident in
-    Polymorphic
-      { ty
-      ; modes = modes_of ~polymorphic:true
-      ; reaches =
-          Captures.free_locals
-            ~bound:(Typed.Ident.Set.of_list (ident :: args))
-            ~in_scope:(Env.mem env)
-            body
-          |> List.map ~f:(fun reached ->
-            reached, capture_entry t ~env ~type_subst ~visiting reached)
+  match Scope.find_embedded scope ident with
+  | Some entry -> entry
+  | None ->
+    let info = ok_exn (Typed.Ident.info ident) in
+    let modes = Type_subst.modes type_subst in
+    let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
+    let modes_of ~polymorphic =
+      { Captures.Modes.binding =
+          Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
+      ; fixed = Mode_instance.fixed modes ty ~polymorphic
+      ; bounds =
+          (if polymorphic
+           then Mode_instance.bounds_fixed modes ty
+           else Int.Map.empty)
       }
-  | Some _ | None -> Plain { ty; modes = modes_of ~polymorphic:false }
+    in
+    (match Scope.generic_let scope ident with
+     | Some { args; body; owns }
+       when Captures.is_polymorphic
+              ty
+              ~instance:
+                { fixes = (fun _ -> false)
+                ; bounds = Mode_instance.bounds modes
+                }
+              ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
+            && not (Set.mem visiting ident) ->
+       let visiting = Set.add visiting ident in
+       Polymorphic
+         { ty
+         ; modes = modes_of ~polymorphic:true
+         ; reaches =
+             Captures.free_locals
+               ~bound:(Typed.Ident.Set.of_list (ident :: args))
+               ~in_scope:(Env.mem env)
+               body
+             |> List.map ~f:(fun reached ->
+               reached, capture_entry t ~env ~type_subst ~visiting reached)
+         }
+     | Some _ | None -> Plain { ty; modes = modes_of ~polymorphic:false })
 ;;
 
 (* As [Observes_modes.observes], of a function whose binder (its last parameter)
@@ -1228,22 +1235,30 @@ and check_run t (code : Value.code) ~run_ty ~modes
         checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
-  let rec head_expand (ty : Type.ty) =
-    match Type.canonical_ty ty with
-    | Type.TCon (name, args) ->
-      (match
-         Type_subst.expand_alias_once
-           t.type_decls
-           ~fresh_id:t.fresh_type_id
-           name
-           args
-       with
-       | Some expanded -> head_expand expanded
-       | None -> ty)
-    | other -> other
+  let rec head_expand ~fuel ~expanding (ty : Type.ty) =
+    let ty = Type.canonical_ty ty in
+    if fuel <= 0
+    then ty
+    else (
+      match ty with
+      | Type.TCon (name, args) when not (Set.mem expanding name) ->
+        (match
+           Type_subst.expand_alias_once
+             t.type_decls
+             ~fresh_id:t.fresh_type_id
+             name
+             args
+         with
+         | Some expanded ->
+           head_expand
+             ~fuel:(fuel - 1)
+             ~expanding:(Set.add expanding name)
+             expanded
+         | None -> ty)
+      | other -> other)
   in
   let inst = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id arg_ty in
-  match head_expand inst with
+  match head_expand ~fuel:128 ~expanding:Canonical_name.Set.empty inst with
   | Type.TCode { inner; _ } -> Some inner
   | _ -> None
 
@@ -1269,8 +1284,9 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
         | Ok (expr, level, scope, persistent) ->
           Scope.index_generic_lets scope expr;
           let env = Env.create ~scope in
-          Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
-            Env.set env ~ident:key ~value);
+          Map.iteri persistent ~f:(fun ~key ~data:{ value; entry } ->
+            Env.set env ~ident:key ~value;
+            Scope.add_embedded scope ~ident:key ~entry);
           let type_subst =
             Type_subst.global
               (match run_ty with
@@ -1725,6 +1741,7 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
     Exn.protect
       ~finally:(fun () -> t.viewpoint <- outer_vp)
       ~f:(fun () ->
+        Scope.index_generic_lets t.root code;
         let%bind (code : Value.code) =
           eval_code
             t
@@ -1735,8 +1752,9 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
         in
         Map.iteri
           code.persistent
-          ~f:(fun ~key ~data:({ value; entry = _ } : Value.captured) ->
-            Env.set t.env ~ident:key ~value);
+          ~f:(fun ~key ~data:({ value; entry } : Value.captured) ->
+            Env.set t.env ~ident:key ~value;
+            Scope.add_embedded t.root ~ident:key ~entry);
         let%map expr =
           Code_instantiate.toplevel_splice
             (instantiate_ctx t)
@@ -1785,6 +1803,8 @@ let eval_toplevel t ~ident =
   Budget.protect_depth t.budget ~f:(fun () ->
     Eval_result.to_or_error (force t ident) [@nontail])
 ;;
+
+let collect t = Observes_modes.Memo.clean t.observes_memo
 
 let table_sizes t =
   Scope.table_sizes t.root

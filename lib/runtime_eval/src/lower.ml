@@ -580,53 +580,12 @@ let is_error_builtin name =
 ;;
 
 let replace_error_with_unit ~fresh_id ty =
-  let seen = Int.Table.create () in
-  let rec go_ty (ty : Type.ty) : Type.ty =
-    match Type.canonical_ty ty with
-    | TCon (name, _) when is_error_builtin name -> Type.unit
-    | TVar _ as ty -> ty
-    | TArrow (a, r, m) -> TArrow (go_ty a, go_ty r, m)
-    | TTuple tys -> TTuple (List.map tys ~f:go_ty)
-    | TCon (name, args) ->
-      TCon
-        ( name
-        , List.map args ~f:(function
-            | Type.ATy t -> Type.ATy (go_ty t)
-            | ARow r -> ARow (go_row r)
-            | AMode _ as a -> a) )
-    | TCode { inner; context; mode } ->
-      TCode { inner = go_ty inner; context = go_row context; mode }
-    | TRecord { id; row } ->
-      (match Hashtbl.find seen id with
-       | Some existing -> existing
-       | None ->
-         let new_id = fresh_id () in
-         let rec_ref = Type.Var.create new_id (Unbound 0) in
-         let placeholder = Type.TVar rec_ref in
-         Hashtbl.set seen ~key:id ~data:placeholder;
-         let row = go_row row in
-         let result = Type.TRecord { id = new_id; row } in
-         Type.Var.set_state rec_ref (Link result);
-         result)
-    | TVariant { id; row } ->
-      (match Hashtbl.find seen id with
-       | Some existing -> existing
-       | None ->
-         let new_id = fresh_id () in
-         let rec_ref = Type.Var.create new_id (Unbound 0) in
-         let placeholder = Type.TVar rec_ref in
-         Hashtbl.set seen ~key:id ~data:placeholder;
-         let row = go_row row in
-         let result = Type.TVariant { id = new_id; row } in
-         Type.Var.set_state rec_ref (Link result);
-         result)
-  and go_row (row : Type.row) : Type.row =
-    match Type.canonical_row row with
-    | (REmpty | RVar _) as r -> r
-    | RExtend (label, pres, assigned, mode, ty, rest) ->
-      RExtend (label, pres, assigned, mode, go_ty ty, go_row rest)
-  in
-  go_ty ty
+  Type.rename_cons
+    ty
+    ~rename:(fun name ->
+      Option.some_if (is_error_builtin name) (Builtin_type.name Unit))
+    ~con:(fun _ _ -> Type.unit)
+    ~id:fresh_id
 ;;
 
 let shape_of_concrete_ty t ty =
@@ -825,17 +784,6 @@ let array_elem_ty t subst ty =
         "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
 ;;
 
-let rec head_expand_aliases t ty =
-  match Type.canonical_ty ty with
-  | Type.TCon (name, args) ->
-    (match Runtime_types.Resolver.find (resolver t) name with
-     | Some ({ kind = Alias body; _ } as decl) ->
-       let subst = Type_layout_util.subst_decl_params decl args in
-       head_expand_aliases t (subst body)
-     | Some _ | None -> ty)
-  | other -> other
-;;
-
 let info_of_intrinsic
   t
   (ctx : Frame_ctx.t)
@@ -913,10 +861,13 @@ let info_of_intrinsic
     let concrete =
       Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) fn_ty
     in
+    let expand_head ty =
+      Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t) ty
+    in
     let inner_ty =
-      match head_expand_aliases t concrete with
+      match expand_head concrete with
       | Type.TArrow (arg, _, _) ->
-        (match head_expand_aliases t arg with
+        (match expand_head arg with
          | Type.TCode { inner; _ } -> Some inner
          | _ -> None)
       | _ -> None

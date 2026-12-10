@@ -367,13 +367,6 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
   Hashtbl.clear t.expr_unit_cache
 ;;
 
-let is_global t ident =
-  Option.exists
-    (Typed.Toplevel_ident.of_ident ident)
-    ~f:(Hash_set.mem t.known_toplevels)
-  || Option.is_some (Lower.persistent_entry t.lower ident)
-;;
-
 let[@inline] slot_s frame_s (slot : Slot.t) =
   Addr.add frame_s slot.scalar_offset
 ;;

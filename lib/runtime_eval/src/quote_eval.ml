@@ -234,8 +234,10 @@ let eval_quote
             let%map entry = lookup_persistent_entry ident in
             let info =
               match entry with
-              | Value { snap = _; capture_ty; capture_modes = _ } ->
-                { orig_info with ty = capture_ty }
+              | Value { snap = _; capture_ty; capture_modes } ->
+                { orig_info with
+                  ty = Captures.Modes.fix capture_modes capture_ty ~id:fresh_id
+                }
               | Poly_fn { scheme; parent_subst; _ }
               | Poly_value { scheme; parent_subst; _ } ->
                 let ty =

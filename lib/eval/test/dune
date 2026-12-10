@@ -1,0 +1,6 @@
+(library
+ (name test_eval)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests)
+ (libraries core stag_common stag_mode stag_types stag_eval))

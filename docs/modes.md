@@ -487,10 +487,11 @@ A compiler flag, e.g. `Typecheck.create ~const_toplevels:bool`:
 
 ## Toplevels in quotes
 
-A toplevel used in a quote is checked first, to know its mode: `const` ones
-are used directly, others are referred to by symbol: the code reads the
-toplevel where it runs, so the use is nonportable, and no local or
-substitution where the code is spliced can replace it. One whose checking is
+A toplevel used in a quote is checked first, to know its mode: `portable` ones
+(including `const`) are used directly at their own mode (toplevels are never
+lifted into code's static data), while others are referred to by symbol: the
+code reads the toplevel where it runs, so the use is nonportable, and no local
+or substitution where the code is spliced can replace it. One whose checking is
 underway is referred to by symbol too, and doesn't join its component. In its
 own code, the use is a recursive one, of its type (so `let gen n = forget n in
 .< gen n >.`, whose code type would contain itself, is an error). Elsewhere,

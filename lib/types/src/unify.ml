@@ -1050,36 +1050,6 @@ and constrain_if_assigned' state ~assigned (assign : Type.assign_constraint) =
 (* [lower <= upper]: their structures are unified, but the modes inside them are
    related by their positions' variances. Records, variants and code contexts
    are unified exactly. *)
-module Sub_state = struct
-  type t =
-    { links : Int.Hash_set.t Int.Table.t
-    ; left : Type.ty Type.Link_pairs.t
-    ; right : Type.ty Type.Link_pairs.t
-    }
-
-  let create () =
-    { links = Int.Table.create ()
-    ; left = Type.Link_pairs.create ()
-    ; right = Type.Link_pairs.create ()
-    }
-  ;;
-
-  (* Ordered, as [a <= b] and [b <= a] differ. *)
-  let assume t id1 id2 =
-    let uppers = Hashtbl.find_or_add t.links id1 ~default:Int.Hash_set.create in
-    Hash_set.mem uppers id2
-    ||
-    (Hash_set.add uppers id2;
-     false)
-  ;;
-
-  let seen t (lower : Type.ty) upper =
-    match lower with
-    | TVar { state = Link _; _ } -> Type.Link_pairs.ty t.left lower upper
-    | _ -> Type.Link_pairs.ty t.right lower upper
-  ;;
-end
-
 let modes_error ty1 ty2 error =
   Unification_error.Type_mismatch (ty1, ty2, Modes error)
 ;;
@@ -1219,14 +1189,9 @@ let rec sub_ty' state sub ~join ~expected ~lower ~upper
     | _ -> false
   in
   let join = join || is_join lower || is_join upper in
-  match lower, upper with
-  | ( Type.TVar { id = id1; state = Link _; _ }
-    , Type.TVar { id = id2; state = Link _; _ } )
-    when Sub_state.assume sub id1 id2 -> Ok ()
-  | Type.TVar { state = Link _; _ }, Type.TVar { state = Link _; _ } ->
-    sub_structure state sub ~join ~expected ~lower ~upper
-  | _ when Sub_state.seen sub lower upper -> Ok ()
-  | _ -> sub_structure state sub ~join ~expected ~lower ~upper
+  if Type.Link_pairs.Directional.ty sub lower upper
+  then Ok ()
+  else sub_structure state sub ~join ~expected ~lower ~upper
 
 and sub_structure state sub ~join ~expected:side ~lower ~upper =
   let ty1 = Type.canonical_ty lower in
@@ -1420,7 +1385,7 @@ and settle fresh (state : Sub_edge.State.t) =
       let settled =
         sub_ty'
           (State.create fresh)
-          (Sub_state.create ())
+          (Type.Link_pairs.Directional.create ())
           ~join:true
           ~expected:Upper
           ~lower:edge.lower
@@ -1455,7 +1420,7 @@ let fix_join fresh var =
 let sub_ty fresh ~lower ~upper =
   sub_ty'
     (State.create fresh)
-    (Sub_state.create ())
+    (Type.Link_pairs.Directional.create ())
     ~join:false
     ~expected:Upper
     ~lower

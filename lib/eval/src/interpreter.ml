@@ -49,8 +49,6 @@ let run (T ((module I), t)) ?viewpoint expr ~level ~reflect =
   |> Or_error.map ~f:(fun value -> Value.T ((module I.Value), value))
 ;;
 
-let is_global (T ((module I), t)) ident = I.is_global t ident
-
 let run_expect_test (T ((module I), t)) test ~on_expect =
   I.run_expect_test t test ~on_expect
 ;;

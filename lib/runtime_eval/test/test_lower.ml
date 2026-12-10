@@ -49,8 +49,6 @@ module Lowering_interpreter = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
-  let is_global t ident = Treewalk.is_global t.inner ident
-
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
   ;;
@@ -2296,10 +2294,138 @@ let%expect_test "Mono_type.Key handles equi-recursive cycles canonically" =
     {|
     ("cyclic keys"
      (k1
-      (Mu
-       (Record
-        (((Field next) (Con ptr ((Ty (Var 0))))) ((Field v) (Con int ()))))))
+      (Cyclic
+       ((Record 1) (Row (((Field next) 2) ((Field v) 3))) (Con ptr ((Ty 0)))
+        (Con int ()))))
      (equal true) (same_hash true))
+    |}]
+;;
+
+let%expect_test "Mono_type.Key minimizes constructor-only, row, weak, and \
+                 shared-DAG cycles canonically"
+  =
+  let next_id = ref (-2000) in
+  let fresh_id () =
+    decr next_id;
+    !next_id
+  in
+  let list_name = Canonical_name.create (Module_path.prelude []) "list" in
+  let wrap_row_name =
+    Canonical_name.create (Module_path.program [ Name "M" ]) "wrap_row"
+  in
+  let key ty = Mono_type.Subst.key_of_concrete_ty ty in
+  let weak_key ty =
+    Mono_type.Subst.weak_key Mono_type.Subst.empty ~fresh_id ty
+  in
+  (* 1. Equivalent unrollings of [list['a] as 'a]. *)
+  let a1 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let l1 = Type.TCon (list_name, [ ATy (TVar a1) ]) in
+  Type.Var.set_state a1 (Link l1);
+  let l1_unrolled = Type.TCon (list_name, [ ATy (TVar a1) ]) in
+  let a2 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let b2 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state a2 (Link (Type.TCon (list_name, [ ATy (TVar b2) ])));
+  Type.Var.set_state b2 (Link (Type.TCon (list_name, [ ATy (TVar a2) ])));
+  let k_l1 = key (TVar a1) in
+  let k_l1_unrolled = key l1_unrolled in
+  let k_l2 = key (TVar a2) in
+  (* 2. Distinct constructor-only cycles stay distinct. *)
+  let p = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state p (Link (Type.ptr (TVar p)));
+  let bx = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state bx (Link (Type.box (TVar bx)));
+  let arr = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state arr (Link (Type.array (TVar arr)));
+  let fn = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state fn (Link (Type.arrow Type.int (Type.box (TVar fn))));
+  let k_ptr = key (TVar p) in
+  let k_box = key (TVar bx) in
+  let k_arr = key (TVar arr) in
+  let k_fn = key (TVar fn) in
+  (* 3. RVar-only cycle via [wrap_row[..'r]] and its unrolling. *)
+  let r1 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let wr1 = Type.TCon (wrap_row_name, [ ARow (RVar r1) ]) in
+  Type.Var.set_state
+    r1
+    (Link (Type.RExtend ("x", Present, Absent, None, wr1, REmpty)));
+  let wr1_unrolled =
+    Type.TCon
+      ( wrap_row_name
+      , [ ARow (Type.RExtend ("x", Present, Absent, None, wr1, REmpty)) ] )
+  in
+  let k_wr1 = key wr1 in
+  let k_wr1_unrolled = key wr1_unrolled in
+  (* 4. Weak variables inside equivalent and distinct cyclic unrollings. *)
+  let w1 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let w2 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let c1 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state
+    c1
+    (Link (Type.TCon (list_name, [ ATy (TTuple [ TVar w1; TVar c1 ]) ])));
+  let c1_unrolled =
+    Type.TCon (list_name, [ ATy (TTuple [ TVar w1; TVar c1 ]) ])
+  in
+  let c2 = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let c2_inner = Type.Var.create (fresh_id ()) (Unbound 1) in
+  Type.Var.set_state
+    c2
+    (Link (Type.TCon (list_name, [ ATy (TTuple [ TVar w1; TVar c2_inner ]) ])));
+  Type.Var.set_state
+    c2_inner
+    (Link (Type.TCon (list_name, [ ATy (TTuple [ TVar w2; TVar c2 ]) ])));
+  let wk1 = weak_key (TVar c1) |> Option.value_exn in
+  let wk1_unrolled = weak_key c1_unrolled |> Option.value_exn in
+  let wk2 = weak_key (TVar c2) |> Option.value_exn in
+  (* 5. Shared cyclic DAG of depth 20: must not blow up exponentially. *)
+  let dag_root = Type.Var.create (fresh_id ()) (Unbound 1) in
+  let rec build_dag n next =
+    if n = 0
+    then next
+    else (
+      let v = Type.Var.create (fresh_id ()) (Unbound 1) in
+      Type.Var.set_state v (Link (Type.TTuple [ next; next ]));
+      build_dag (n - 1) (Type.TVar v))
+  in
+  let chain = build_dag 20 (Type.TTuple [ Type.TVar dag_root; Type.int ]) in
+  Type.Var.set_state dag_root (Link chain);
+  let k_dag = key (Type.TVar dag_root) in
+  print_s
+    [%message
+      "canonical cyclic keys"
+        (k_l1 : Mono_type.Key.t)
+        ~list_unrolled_eq:(Mono_type.Key.equal k_l1 k_l1_unrolled : bool)
+        ~list_2step_eq:(Mono_type.Key.equal k_l1 k_l2 : bool)
+        ~list_hashes_eq:
+          (Int.equal
+             (Mono_type.Key.hash k_l1)
+             (Mono_type.Key.hash k_l1_unrolled)
+           && Int.equal (Mono_type.Key.hash k_l1) (Mono_type.Key.hash k_l2)
+           : bool)
+        ~all_constructors_distinct:
+          (List.length
+             (List.dedup_and_sort
+                ~compare:Mono_type.Key.compare
+                [ k_l1; k_ptr; k_box; k_arr; k_fn; k_wr1 ])
+           = 6
+           : bool)
+        (k_wr1 : Mono_type.Key.t)
+        ~row_cycle_unrolled_eq:(Mono_type.Key.equal k_wr1 k_wr1_unrolled : bool)
+        ~row_cycle_hash_eq:
+          (Int.equal
+             (Mono_type.Key.hash k_wr1)
+             (Mono_type.Key.hash k_wr1_unrolled)
+           : bool)
+        ~weak_unrolled_eq:(Mono_type.Key.equal wk1 wk1_unrolled : bool)
+        ~weak_distinct_vars_neq:(not (Mono_type.Key.equal wk1 wk2) : bool)
+        ~dag_ok:(Mono_type.Key.equal k_dag k_dag : bool)];
+  [%expect
+    {|
+    ("canonical cyclic keys" (k_l1 (Cyclic ((Con prelude.list ((Ty 0))))))
+     (list_unrolled_eq true) (list_2step_eq true) (list_hashes_eq true)
+     (all_constructors_distinct true)
+     (k_wr1 (Cyclic ((Con M.wrap_row ((Row 1))) (Row (((Field x) 0))))))
+     (row_cycle_unrolled_eq true) (row_cycle_hash_eq true)
+     (weak_unrolled_eq true) (weak_distinct_vars_neq true) (dag_ok true))
     |}]
 ;;
 

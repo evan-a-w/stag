@@ -26,6 +26,9 @@ val captures
   -> body:Typed.Expr.t
   -> Typed.Ident.Hash_set.t
 
+(** Drops dead weak-table entries (such as [observes_memo]). *)
+val collect : t -> unit
+
 (** The number of entries of each table that grows as code is built and run, for
     tests that what running code adds is freed after it. *)
 val table_sizes : t -> (string * int) list

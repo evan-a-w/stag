@@ -103,6 +103,33 @@ module Key = struct
     [@@deriving compare, equal, hash, sexp_of]
   end
 
+  module Graph_node = struct
+    module T = struct
+      type arg =
+        | Ty of int
+        | Row of int
+      [@@deriving compare, equal, hash, sexp_of]
+
+      type t =
+        | Con of Canonical_name.t * arg list
+        | Arrow of int * int
+        | Tuple of int list
+        | Code of
+            { inner : int
+            ; context : int
+            }
+        | Record of int
+        | Variant of int
+        | Weak of int
+        | Weak_pres of int * int
+        | Row of (Label.t * int) list
+      [@@deriving compare, equal, hash, sexp_of]
+    end
+
+    include T
+    include Hashable.Make_plain (T)
+  end
+
   module T = struct
     type t =
       | Con of Canonical_name.t * arg list
@@ -114,10 +141,9 @@ module Key = struct
           }
       | Record of (Label.t * t) list
       | Variant of (Label.t * t) list
-      | Mu of t
-      | Var of int
       | Weak of int
       | Weak_pres of int * t
+      | Cyclic of Graph_node.t Iarray.t
     [@@deriving compare, equal, hash, sexp_of]
 
     and arg =
@@ -131,28 +157,30 @@ module Key = struct
   include Hashable.Make_plain (T)
 end
 
-(* Intermediate key tree before resolving recursive structural node ids to exact
-   de Bruijn indices. *)
-module Raw_key = struct
-  module Label = Key.Label
+(* Variables are keyed by identity: their ids are only unique within one
+   [Fresh], and a type may mix synthetic and checker ids. *)
+module By_identity = struct
+  type ('k, 'v) t =
+    { id : 'k -> int
+    ; table : ('k * 'v) list Int.Table.t
+    }
 
-  type t =
-    | Con of Canonical_name.t * arg list
-    | Arrow of t * t
-    | Tuple of t list
-    | Code of
-        { inner : t
-        ; context : (Label.t * t) list
-        }
-    | Record of int * (Label.t * t) list
-    | Variant of int * (Label.t * t) list
-    | Ref of int
-    | Weak of int
-    | Weak_pres of int * t
+  let create ~id = { id; table = Int.Table.create () }
 
-  and arg =
-    | Ty of t
-    | Row of (Label.t * t) list
+  let find t key =
+    Option.bind
+      (Hashtbl.find t.table (t.id key))
+      ~f:(fun bucket -> List.Assoc.find bucket key ~equal:phys_equal)
+  ;;
+
+  let set t key data =
+    Hashtbl.update t.table (t.id key) ~f:(fun bucket ->
+      (key, data)
+      :: List.Assoc.remove
+           (Option.value bucket ~default:[])
+           key
+           ~equal:phys_equal)
+  ;;
 end
 
 let local_index = Mode.Locality.index Local
@@ -225,15 +253,6 @@ let expand_aliases (resolver : Runtime_types.Resolver.t) ~fresh_id ty =
   in
   go ~fuel:128 ty
 ;;
-
-module Int_pair = struct
-  module T = struct
-    type t = int * int [@@deriving compare, equal, hash, sexp_of]
-  end
-
-  include T
-  include Hashable.Make_plain (T)
-end
 
 module Subst = struct
   type t =
@@ -432,148 +451,410 @@ module Subst = struct
   ;;
 
   let sorted_concrete_row_entries (row : Type.row) =
-    let rec go seen acc (row : Type.row) =
-      match Type.canonical_row row with
-      | REmpty | RVar _ -> acc
+    let rec go seen spine acc (row : Type.row) =
+      match row with
+      | REmpty -> acc
+      | RVar { id; state = Link target; _ } ->
+        if Set.mem spine id then acc else go seen (Set.add spine id) acc target
+      | RVar _ -> acc
       | RExtend (label, pres, _assigned, _mode, ty, rest) ->
         if Set.mem seen label
-        then go seen acc rest
+        then go seen spine acc rest
         else (
           let seen = Set.add seen label in
           match Type.canonical_presence pres with
-          | Present -> go seen ((label, ty) :: acc) rest
-          | Absent | PVar _ -> go seen acc rest)
+          | Present -> go seen spine ((label, ty) :: acc) rest
+          | Absent | PVar _ -> go seen spine acc rest)
     in
-    go String.Set.empty [] row
+    go String.Set.empty Int.Set.empty [] row
     |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
   ;;
 
-  let key_of_ty_with ~preserve_weak ty =
-    let recursive = Int.Hash_set.create () in
-    let rec to_raw ancestors (ty : Type.ty) : Raw_key.t =
-      match Type.canonical_ty ty with
-      | TVar { id; state = Unbound _; _ } when preserve_weak -> Raw_key.Weak id
-      | TVar _ -> Raw_key.Con (Builtin_type.name Unit, [])
-      | TCon (name, args) ->
-        let args =
-          List.filter_map args ~f:(function
-            | ATy ty -> Some (Raw_key.Ty (to_raw ancestors ty))
-            | ARow row -> Some (Raw_key.Row (row_to_raw ancestors row))
-            | AMode _ -> None)
+  let unit_key = Key.Con (Builtin_type.name Unit, [])
+  let unit_graph_node = Key.Graph_node.Con (Builtin_type.name Unit, [])
+
+  let remap_node (node : Key.Graph_node.t) ~state ~weak : Key.Graph_node.t =
+    match node with
+    | Con (name, args) ->
+      Con
+        ( name
+        , List.map args ~f:(function
+            | Key.Graph_node.Ty s -> Key.Graph_node.Ty (state s)
+            | Row s -> Row (state s)) )
+    | Arrow (a, r) ->
+      let a = state a in
+      let r = state r in
+      Arrow (a, r)
+    | Tuple ts -> Tuple (List.map ts ~f:state)
+    | Code { inner; context } ->
+      let inner = state inner in
+      let context = state context in
+      Code { inner; context }
+    | Record r -> Record (state r)
+    | Variant r -> Variant (state r)
+    | Weak id -> Weak (weak id)
+    | Weak_pres (id, inner) ->
+      let id = weak id in
+      let inner = state inner in
+      Weak_pres (id, inner)
+    | Row entries -> Row (List.map entries ~f:(fun (l, s) -> l, state s))
+  ;;
+
+  let minimize_graph (nodes : Key.Graph_node.t array) ~root =
+    let n = Array.length nodes in
+    let part = ref (Array.create ~len:n 0) in
+    let prev_classes = ref 0 in
+    let rec loop () =
+      let table = Key.Graph_node.Table.create ~size:n () in
+      let next_part = Array.create ~len:n 0 in
+      let cur = !part in
+      for i = 0 to n - 1 do
+        let sig_i =
+          remap_node nodes.(i) ~state:(fun j -> cur.(j)) ~weak:Fn.id
         in
-        Raw_key.Con (name, args)
-      | TArrow (a, r, _) ->
-        Raw_key.Arrow (to_raw ancestors a, to_raw ancestors r)
-      | TTuple tys -> Raw_key.Tuple (List.map tys ~f:(to_raw ancestors))
-      | TCode { inner; context } ->
-        Raw_key.Code
-          { inner = to_raw ancestors inner
-          ; context = row_to_raw ancestors context
-          }
-      | TRecord { id; row } ->
-        if Set.mem ancestors id
-        then (
-          Hash_set.add recursive id;
-          Raw_key.Ref id)
-        else Raw_key.Record (id, row_to_raw (Set.add ancestors id) row)
-      | TVariant { id; row } ->
-        if Set.mem ancestors id
-        then (
-          Hash_set.add recursive id;
-          Raw_key.Ref id)
-        else Raw_key.Variant (id, row_to_raw (Set.add ancestors id) row)
-    and row_to_raw ancestors row =
-      if not preserve_weak
-      then
-        sorted_concrete_row_entries row
-        |> List.map ~f:(fun (label, ty) ->
-          Key.Label.Field label, to_raw ancestors ty)
+        let cls =
+          Hashtbl.find_or_add table sig_i ~default:(fun () ->
+            Hashtbl.length table)
+        in
+        next_part.(i) <- cls
+      done;
+      let next_classes = Hashtbl.length table in
+      if next_classes = !prev_classes
+      then cur, next_classes
       else (
-        let rec go seen acc (row : Type.row) =
-          match Type.canonical_row row with
-          | REmpty -> acc
-          | RVar { id; state = Unbound _; _ } ->
-            (Key.Label.Weak_tail, Raw_key.Weak id) :: acc
-          | RVar _ -> acc
-          | RExtend (label, pres, _assigned, _mode, ty, rest) ->
-            if Set.mem seen label
-            then go seen acc rest
-            else (
-              let seen = Set.add seen label in
-              match Type.canonical_presence pres with
-              | Present ->
-                go
-                  seen
-                  ((Key.Label.Field label, to_raw ancestors ty) :: acc)
-                  rest
-              | PVar { id; state = Unbound _; _ } ->
-                go
-                  seen
-                  (( Key.Label.Field label
-                   , Raw_key.Weak_pres (id, to_raw ancestors ty) )
-                   :: acc)
-                  rest
-              | Absent | PVar _ -> go seen acc rest)
-        in
-        go String.Set.empty [] row
-        |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b))
+        part := next_part;
+        prev_classes := next_classes;
+        loop ())
     in
-    let raw = to_raw Int.Set.empty ty in
+    let part, num_classes = loop () in
+    let rep = Array.create ~len:num_classes (-1) in
+    for i = 0 to n - 1 do
+      let cls = part.(i) in
+      if rep.(cls) < 0 then rep.(cls) <- i
+    done;
+    let class_to_canon = Array.create ~len:num_classes (-1) in
+    let out = Queue.create () in
     let weak_ids = Int.Table.create () in
     let canon_weak id =
       Hashtbl.find_or_add weak_ids id ~default:(fun () ->
         Hashtbl.length weak_ids)
     in
-    let rec resolve mu_stack (raw : Raw_key.t) : Key.t =
-      match raw with
-      | Con (name, args) ->
-        Key.Con
-          ( name
-          , List.map args ~f:(function
-              | Raw_key.Ty t -> Key.Ty (resolve mu_stack t)
-              | Raw_key.Row entries ->
-                Key.Row
-                  (List.map entries ~f:(fun (l, t) -> l, resolve mu_stack t)))
-          )
-      | Arrow (a, r) -> Key.Arrow (resolve mu_stack a, resolve mu_stack r)
-      | Tuple ts -> Key.Tuple (List.map ts ~f:(resolve mu_stack))
-      | Code { inner; context } ->
-        Key.Code
-          { inner = resolve mu_stack inner
-          ; context = List.map context ~f:(fun (l, t) -> l, resolve mu_stack t)
-          }
-      | Record (id, entries) ->
-        if Hash_set.mem recursive id
-        then (
-          let mu_stack = id :: mu_stack in
-          Key.Mu
-            (Key.Record
-               (List.map entries ~f:(fun (l, t) -> l, resolve mu_stack t))))
+    let rec visit cls =
+      let existing = class_to_canon.(cls) in
+      if existing >= 0
+      then existing
+      else (
+        let canon = Queue.length out in
+        class_to_canon.(cls) <- canon;
+        Queue.enqueue out None;
+        let node =
+          remap_node
+            nodes.(rep.(cls))
+            ~state:(fun j -> visit part.(j))
+            ~weak:canon_weak
+        in
+        Queue.set out canon (Some node);
+        canon)
+    in
+    ignore (visit part.(root) : int);
+    Key.Cyclic
+      (Iarray.init (Queue.length out) ~f:(fun i ->
+         Option.value_exn (Queue.get out i)))
+  ;;
+
+  let key_of_cyclic_ty ~preserve_weak ty =
+    let var_id (v : (_, _) Type.Var.t) = v.id in
+    let nodes = Queue.create () in
+    let records = Int.Table.create () in
+    let variants = Int.Table.create () in
+    let linked_tys = By_identity.create ~id:var_id in
+    let linked_rows = By_identity.create ~id:var_id in
+    let extend_rows = String.Table.create () in
+    let weak_tys = By_identity.create ~id:var_id in
+    let weak_rows = By_identity.create ~id:var_id in
+    let weak_pres = By_identity.create ~id:var_id in
+    let next_weak = ref 0 in
+    let weak_num table var =
+      match By_identity.find table var with
+      | Some n -> n
+      | None ->
+        let n = !next_weak in
+        incr next_weak;
+        By_identity.set table var n;
+        n
+    in
+    let reserve () =
+      let idx = Queue.length nodes in
+      Queue.enqueue nodes None;
+      idx
+    in
+    let fill idx node = Queue.set nodes idx (Some node) in
+    let add node =
+      let idx = Queue.length nodes in
+      Queue.enqueue nodes (Some node);
+      idx
+    in
+    let memo_chain table chain idx =
+      List.iter chain ~f:(fun v -> By_identity.set table v idx);
+      idx
+    in
+    let rec build_ty ty = linked_ty ty ~chain:[]
+    and linked_ty (ty : Type.ty) ~chain =
+      match ty with
+      | TVar ({ state = Link target; _ } as var) ->
+        (match By_identity.find linked_tys var with
+         | Some idx -> memo_chain linked_tys chain idx
+         | None ->
+           if List.mem chain var ~equal:phys_equal
+           then memo_chain linked_tys chain (add unit_graph_node)
+           else linked_ty target ~chain:(var :: chain))
+      | TRecord { id; row } ->
+        (match Hashtbl.find records id with
+         | Some idx -> memo_chain linked_tys chain idx
+         | None ->
+           let idx = reserve () in
+           Hashtbl.set records ~key:id ~data:idx;
+           ignore (memo_chain linked_tys chain idx : int);
+           fill idx (Record (build_row row));
+           idx)
+      | TVariant { id; row } ->
+        (match Hashtbl.find variants id with
+         | Some idx -> memo_chain linked_tys chain idx
+         | None ->
+           let idx = reserve () in
+           Hashtbl.set variants ~key:id ~data:idx;
+           ignore (memo_chain linked_tys chain idx : int);
+           fill idx (Variant (build_row row));
+           idx)
+      | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ ->
+        (match chain with
+         | [] -> add (build_ty_struct ty)
+         | _ :: _ ->
+           let idx = reserve () in
+           ignore (memo_chain linked_tys chain idx : int);
+           fill idx (build_ty_struct ty);
+           idx)
+    and build_ty_struct (ty : Type.ty) : Key.Graph_node.t =
+      match ty with
+      | TVar ({ state = Unbound _; _ } as var) when preserve_weak ->
+        Weak (weak_num weak_tys var)
+      | TVar _ -> unit_graph_node
+      | TCon (name, args) ->
+        let args =
+          List.filter_map args ~f:(function
+            | ATy t -> Some (Key.Graph_node.Ty (build_ty t))
+            | ARow r -> Some (Row (build_row r))
+            | AMode _ -> None)
+        in
+        Con (name, args)
+      | TArrow (a, r, _) ->
+        let a = build_ty a in
+        let r = build_ty r in
+        Arrow (a, r)
+      | TTuple tys -> Tuple (List.map tys ~f:build_ty)
+      | TCode { inner; context; mode = _ } ->
+        let inner = build_ty inner in
+        let context = build_row context in
+        Code { inner; context }
+      | TRecord _ | TVariant _ -> assert false
+    and build_row row = linked_row row ~chain:[]
+    and linked_row (row : Type.row) ~chain =
+      match row with
+      | RVar ({ state = Link target; _ } as var) ->
+        (match By_identity.find linked_rows var with
+         | Some idx -> memo_chain linked_rows chain idx
+         | None ->
+           if List.mem chain var ~equal:phys_equal
+           then memo_chain linked_rows chain (add (Row []))
+           else linked_row target ~chain:(var :: chain))
+      | RExtend (label, _, _, _, _, _) ->
+        let bucket = Hashtbl.find_multi extend_rows label in
+        (match List.Assoc.find bucket ~equal:phys_equal row with
+         | Some idx -> memo_chain linked_rows chain idx
+         | None ->
+           let idx = reserve () in
+           Hashtbl.add_multi extend_rows ~key:label ~data:(row, idx);
+           ignore (memo_chain linked_rows chain idx : int);
+           fill idx (Row (collect_row_entries row));
+           idx)
+      | REmpty | RVar _ ->
+        (match chain with
+         | [] -> add (Row (collect_row_entries row))
+         | _ :: _ ->
+           let idx = reserve () in
+           ignore (memo_chain linked_rows chain idx : int);
+           fill idx (Row (collect_row_entries row));
+           idx)
+    and collect_row_entries row =
+      let rec go seen spine acc (row : Type.row) =
+        match row with
+        | REmpty -> acc
+        | RVar ({ state = Link target; _ } as var) ->
+          if List.mem spine var ~equal:phys_equal
+          then acc
+          else go seen (var :: spine) acc target
+        | RVar ({ state = Unbound _; _ } as var) when preserve_weak ->
+          (Key.Label.Weak_tail, add (Weak (weak_num weak_rows var))) :: acc
+        | RVar _ -> acc
+        | RExtend (label, pres, _assigned, _mode, ty, rest) ->
+          if Set.mem seen label
+          then go seen spine acc rest
+          else (
+            let seen = Set.add seen label in
+            match Type.canonical_presence pres with
+            | Present ->
+              go seen spine ((Key.Label.Field label, build_ty ty) :: acc) rest
+            | PVar ({ state = Unbound _; _ } as pvar) when preserve_weak ->
+              let w = weak_num weak_pres pvar in
+              let entry = add (Weak_pres (w, build_ty ty)) in
+              go seen spine ((Key.Label.Field label, entry) :: acc) rest
+            | Absent | PVar _ -> go seen spine acc rest)
+      in
+      go String.Set.empty [] [] row
+      |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b)
+    in
+    let root = build_ty ty in
+    let nodes =
+      Array.init (Queue.length nodes) ~f:(fun i ->
+        Option.value_exn (Queue.get nodes i))
+    in
+    minimize_graph nodes ~root
+  ;;
+
+  exception Cyclic
+
+  let ancestor_mem map (var : (_, _) Type.Var.t) =
+    match Map.find map var.id with
+    | None -> false
+    | Some bucket -> List.mem bucket var ~equal:phys_equal
+  ;;
+
+  let ancestor_add map (var : (_, _) Type.Var.t) =
+    Map.add_multi map ~key:var.id ~data:var
+  ;;
+
+  let key_of_ty_with ~preserve_weak ty =
+    let var_id (v : (_, _) Type.Var.t) = v.id in
+    let weak_tys = By_identity.create ~id:var_id in
+    let weak_rows = By_identity.create ~id:var_id in
+    let weak_pres = By_identity.create ~id:var_id in
+    let next_weak = ref 0 in
+    let canon_weak table var =
+      match By_identity.find table var with
+      | Some n -> n
+      | None ->
+        let n = !next_weak in
+        incr next_weak;
+        By_identity.set table var n;
+        n
+    in
+    let rec go_ty ~ty_links ~row_links ~nodes (ty : Type.ty) : Key.t =
+      match ty with
+      | TVar ({ state = Link target; _ } as var) ->
+        if ancestor_mem ty_links var
+        then raise_notrace Cyclic
         else
-          Key.Record (List.map entries ~f:(fun (l, t) -> l, resolve mu_stack t))
-      | Variant (id, entries) ->
-        if Hash_set.mem recursive id
-        then (
-          let mu_stack = id :: mu_stack in
-          Key.Mu
-            (Key.Variant
-               (List.map entries ~f:(fun (l, t) -> l, resolve mu_stack t))))
+          go_ty ~ty_links:(ancestor_add ty_links var) ~row_links ~nodes target
+      | TVar ({ state = Unbound _; _ } as var) when preserve_weak ->
+        Key.Weak (canon_weak weak_tys var)
+      | TVar _ -> unit_key
+      | TCon (name, args) ->
+        let args =
+          List.filter_map args ~f:(function
+            | ATy t -> Some (Key.Ty (go_ty ~ty_links ~row_links ~nodes t))
+            | ARow r -> Some (Key.Row (go_row ~ty_links ~row_links ~nodes r))
+            | AMode _ -> None)
+        in
+        Key.Con (name, args)
+      | TArrow (a, r, _) ->
+        let a = go_ty ~ty_links ~row_links ~nodes a in
+        let r = go_ty ~ty_links ~row_links ~nodes r in
+        Key.Arrow (a, r)
+      | TTuple tys ->
+        Key.Tuple (List.map tys ~f:(go_ty ~ty_links ~row_links ~nodes))
+      | TCode { inner; context; mode = _ } ->
+        let inner = go_ty ~ty_links ~row_links ~nodes inner in
+        let context = go_row ~ty_links ~row_links ~nodes context in
+        Key.Code { inner; context }
+      | TRecord { id; row } ->
+        if Set.mem nodes id
+        then raise_notrace Cyclic
+        else
+          Key.Record (go_row ~ty_links ~row_links ~nodes:(Set.add nodes id) row)
+      | TVariant { id; row } ->
+        if Set.mem nodes id
+        then raise_notrace Cyclic
         else
           Key.Variant
-            (List.map entries ~f:(fun (l, t) -> l, resolve mu_stack t))
-      | Ref id ->
-        let index =
-          List.findi mu_stack ~f:(fun _ binder -> Int.equal binder id)
-          |> Option.value_exn
-          |> fst
+            (go_row ~ty_links ~row_links ~nodes:(Set.add nodes id) row)
+    and go_row ~ty_links ~row_links:outer_row_links ~nodes (row : Type.row) =
+      let rec collect seen ~spine ~field_row_links acc (row : Type.row) =
+        match row with
+        | REmpty -> acc
+        | RVar ({ state = Link target; _ } as var) ->
+          if ancestor_mem outer_row_links var
+          then raise_notrace Cyclic
+          else if ancestor_mem spine var
+          then acc
+          else
+            collect
+              seen
+              ~spine:(ancestor_add spine var)
+              ~field_row_links:(ancestor_add field_row_links var)
+              acc
+              target
+        | RVar ({ state = Unbound _; _ } as var) when preserve_weak ->
+          (Key.Label.Weak_tail, `Weak_tail var) :: acc
+        | RVar _ -> acc
+        | RExtend (label, pres, _assigned, _mode, ty, rest) ->
+          if Set.mem seen label
+          then collect seen ~spine ~field_row_links acc rest
+          else (
+            let seen = Set.add seen label in
+            match Type.canonical_presence pres with
+            | Present ->
+              collect
+                seen
+                ~spine
+                ~field_row_links
+                ((Key.Label.Field label, `Present (field_row_links, ty)) :: acc)
+                rest
+            | PVar ({ state = Unbound _; _ } as pvar) when preserve_weak ->
+              collect
+                seen
+                ~spine
+                ~field_row_links
+                ((Key.Label.Field label, `Weak_pres (field_row_links, pvar, ty))
+                 :: acc)
+                rest
+            | Absent | PVar _ -> collect seen ~spine ~field_row_links acc rest)
+      in
+      collect
+        String.Set.empty
+        ~spine:Int.Map.empty
+        ~field_row_links:outer_row_links
+        []
+        row
+      |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b)
+      |> List.map ~f:(fun (label, entry) ->
+        let k =
+          match entry with
+          | `Weak_tail var -> Key.Weak (canon_weak weak_rows var)
+          | `Present (row_links, ty) -> go_ty ~ty_links ~row_links ~nodes ty
+          | `Weak_pres (row_links, pvar, ty) ->
+            let cid = canon_weak weak_pres pvar in
+            Key.Weak_pres (cid, go_ty ~ty_links ~row_links ~nodes ty)
         in
-        Key.Var index
-      | Weak id -> Key.Weak (canon_weak id)
-      | Weak_pres (id, inner) ->
-        let cid = canon_weak id in
-        Key.Weak_pres (cid, resolve mu_stack inner)
+        label, k)
     in
-    resolve [] raw
+    try
+      go_ty
+        ~ty_links:Int.Map.empty
+        ~row_links:Int.Map.empty
+        ~nodes:Int.Set.empty
+        ty
+    with
+    | Cyclic -> key_of_cyclic_ty ~preserve_weak ty
   ;;
 
   let key_of_concrete_ty ty = key_of_ty_with ~preserve_weak:false ty
@@ -667,6 +948,10 @@ module Subst = struct
     ( ty
     , { Captures.Modes.binding = Mode_instance.binding t.modes binding
       ; fixed = Mode_instance.fixed t.modes ty ~polymorphic
+      ; bounds =
+          (if polymorphic
+           then Mode_instance.bounds_fixed t.modes ty
+           else Int.Map.empty)
       } )
   ;;
 
@@ -703,139 +988,38 @@ module Subst = struct
         ~is_toplevel
         ~parent_local_sides:parent.local_sides
     in
-    (* 2. Match type, row, and presence variables against both the concretized
+    (* Match type, row, and presence variables against both the concretized
        [instance] (for monomorphic layouts) and the un-defaulted [instance]
        (preserving weak variables for embedded-value checks). *)
-    let match_maps ~preserve_tail ~ty_map ~row_map ~pres_map inst_ty =
-      let seen_pairs = Int_pair.Hash_set.create () in
-      let rec match_ty (s : Type.ty) (i : Type.ty) =
-        match Type.canonical_ty s, Type.canonical_ty i with
-        | TVar { id; state = Generic; _ }, i ->
-          ty_map := Map.set !ty_map ~key:id ~data:i
-        | TVar _, _ -> ()
-        | TArrow (sa, sr, _), TArrow (ia, ir, _) ->
-          match_ty sa ia;
-          match_ty sr ir
-        | TTuple ss, TTuple is when List.length ss = List.length is ->
-          List.iter2_exn ss is ~f:match_ty
-        | TCon (sn, sargs), TCon (in_, iargs)
-          when Canonical_name.equal sn in_
-               && List.length sargs = List.length iargs ->
-          List.iter2_exn sargs iargs ~f:(fun sa ia ->
-            match sa, ia with
-            | ATy st, ATy it -> match_ty st it
-            | ARow sr, ARow ir -> match_row sr ir
-            | AMode _, AMode _ -> ()
-            | _ -> ())
-        | TCon (sn, sargs), i ->
-          (match expand_alias_once resolver ~fresh_id sn sargs with
-           | Some expanded -> match_ty expanded i
-           | None ->
-             (match i with
-              | TCon (in_, iargs) ->
-                (match expand_alias_once resolver ~fresh_id in_ iargs with
-                 | Some expanded' -> match_ty s expanded'
-                 | None -> ())
-              | _ -> ()))
-        | s, TCon (in_, iargs) ->
-          (match expand_alias_once resolver ~fresh_id in_ iargs with
-           | Some expanded' -> match_ty s expanded'
-           | None -> ())
-        | TCode { inner = si; context = sc }, TCode { inner = ii; context = ic }
-          ->
-          match_ty si ii;
-          match_row sc ic
-        | TRecord { id = id1; row = sr }, TRecord { id = id2; row = ir }
-        | TVariant { id = id1; row = sr }, TVariant { id = id2; row = ir } ->
-          if not (Hash_set.mem seen_pairs (id1, id2))
-          then (
-            Hash_set.add seen_pairs (id1, id2);
-            match_row sr ir)
-        | _ -> ()
-      and match_row (s_row : Type.row) (i_row : Type.row) =
-        let rec collect_inst seen acc (row : Type.row) =
-          match Type.canonical_row row with
-          | REmpty -> acc, Type.REmpty
-          | RVar _ as tail -> acc, if preserve_tail then tail else Type.REmpty
-          | RExtend (label, pres, _assigned, _mode, ty, rest) ->
-            if Set.mem seen label
-            then collect_inst seen acc rest
-            else (
-              let seen = Set.add seen label in
-              let pres =
-                match Type.canonical_presence pres with
-                | Present -> Type.Present
-                | Absent -> Type.Absent
-                | PVar _ as p -> if preserve_tail then p else Type.Absent
-              in
-              collect_inst seen (Map.set acc ~key:label ~data:(pres, ty)) rest)
-        in
-        let inst_entries, tail_row =
-          collect_inst String.Set.empty String.Map.empty i_row
-        in
-        let rec walk_scheme consumed (row : Type.row) =
-          match Type.canonical_row row with
-          | REmpty -> ()
-          | RVar { id; state = Generic; _ } ->
-            let residual =
-              Map.fold_right
-                inst_entries
-                ~init:tail_row
-                ~f:(fun ~key:label ~data:(pres, ty) acc ->
-                  if Set.mem consumed label
-                  then acc
-                  else Type.RExtend (label, pres, Type.Absent, None, ty, acc))
-            in
-            row_map := Map.set !row_map ~key:id ~data:residual
-          | RVar _ -> ()
-          | RExtend (label, s_pres, _assigned, _mode, s_ty, s_rest) ->
-            if Set.mem consumed label
-            then walk_scheme consumed s_rest
-            else (
-              let consumed = Set.add consumed label in
-              (match Map.find inst_entries label with
-               | Some (i_pres, i_ty) ->
-                 (match Type.canonical_presence s_pres with
-                  | PVar { id; state = Generic; _ } ->
-                    pres_map := Map.set !pres_map ~key:id ~data:i_pres
-                  | Present | Absent | PVar _ -> ());
-                 (match i_pres with
-                  | Present -> match_ty s_ty i_ty
-                  | PVar _ when preserve_tail -> match_ty s_ty i_ty
-                  | Absent | PVar _ -> ())
-               | None ->
-                 (match Type.canonical_presence s_pres, tail_row with
-                  | PVar { id; state = Generic; _ }, REmpty ->
-                    pres_map := Map.set !pres_map ~key:id ~data:Type.Absent
-                  | _ -> ()));
-              walk_scheme consumed s_rest)
-        in
-        walk_scheme String.Set.empty s_row
-      in
-      match_ty scheme inst_ty
-    in
-    let ty_map = ref (if is_toplevel then Int.Map.empty else parent.ty_map) in
-    let row_map = ref (if is_toplevel then Int.Map.empty else parent.row_map) in
-    let pres_map =
-      ref (if is_toplevel then Int.Map.empty else parent.pres_map)
-    in
+    let expand = expand_alias_once resolver ~fresh_id in
     let concrete_instance = concretize parent ~fresh_id instance in
-    match_maps ~preserve_tail:false ~ty_map ~row_map ~pres_map concrete_instance;
-    let exact_ty_map =
-      ref (if is_toplevel then Int.Map.empty else parent.exact_ty_map)
+    let concrete =
+      Type_match.match_vars
+        ~expand
+        ~preserve_tail:false
+        ~init:
+          { ty_map = (if is_toplevel then Int.Map.empty else parent.ty_map)
+          ; row_map = (if is_toplevel then Int.Map.empty else parent.row_map)
+          ; pres_map = (if is_toplevel then Int.Map.empty else parent.pres_map)
+          }
+        ~scheme
+        ~instance:concrete_instance
     in
-    let exact_row_map =
-      ref (if is_toplevel then Int.Map.empty else parent.exact_row_map)
+    let exact =
+      Type_match.match_vars
+        ~expand
+        ~preserve_tail:true
+        ~init:
+          { ty_map =
+              (if is_toplevel then Int.Map.empty else parent.exact_ty_map)
+          ; row_map =
+              (if is_toplevel then Int.Map.empty else parent.exact_row_map)
+          ; pres_map =
+              (if is_toplevel then Int.Map.empty else parent.exact_pres_map)
+          }
+        ~scheme
+        ~instance:exact_instance
     in
-    let exact_pres_map =
-      ref (if is_toplevel then Int.Map.empty else parent.exact_pres_map)
-    in
-    match_maps
-      ~preserve_tail:true
-      ~ty_map:exact_ty_map
-      ~row_map:exact_row_map
-      ~pres_map:exact_pres_map
-      exact_instance;
     let atoms =
       if not observed
       then Mode_instance.Atoms.empty
@@ -854,10 +1038,10 @@ module Subst = struct
           Type.iter_ty
             { ty =
                 (fun ~guarded:_ var ->
-                  generic var (Map.find !exact_ty_map) (fun ty -> Type.ATy ty))
+                  generic var (Map.find exact.ty_map) (fun ty -> Type.ATy ty))
             ; row =
                 (fun ~guarded:_ var ->
-                  generic var (Map.find !exact_row_map) (fun row ->
+                  generic var (Map.find exact.row_map) (fun row ->
                     Type.ARow row))
             ; presence = (fun ~guarded:_ _ -> Ok ())
             ; mode = (fun _ -> Ok ())
@@ -866,12 +1050,12 @@ module Subst = struct
         in
         Mode_instance.atoms caller.modes (Queue.to_list substituted))
     in
-    { ty_map = !ty_map
-    ; row_map = !row_map
-    ; pres_map = !pres_map
-    ; exact_ty_map = !exact_ty_map
-    ; exact_row_map = !exact_row_map
-    ; exact_pres_map = !exact_pres_map
+    { ty_map = concrete.ty_map
+    ; row_map = concrete.row_map
+    ; pres_map = concrete.pres_map
+    ; exact_ty_map = exact.ty_map
+    ; exact_row_map = exact.row_map
+    ; exact_pres_map = exact.pres_map
     ; modes
     ; atoms
     ; observed

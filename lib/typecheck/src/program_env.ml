@@ -1,5 +1,12 @@
 open! Import
 
+module Embedded = struct
+  type t =
+    { ty : Type.ty
+    ; mode : Mode.Const.t
+    }
+end
+
 module Report = struct
   type t =
     { error : Typecheck_error.t
@@ -60,6 +67,7 @@ type t =
   ; splice_starts : int Stack.t
   ; compile_time_viewpoints : Module_scope.t Stack.t
   ; mutable_idents : Typed.Ident.Hash_set.t
+  ; embedded : Embedded.t Typed.Ident.Table.t
   ; modes : Mode.Id_source.t
   ; const_toplevels : bool
   ; compile_time_c_calls : Compile_time_c_calls.t
@@ -499,11 +507,11 @@ let bind t (binder : Source.Binder.t) ty ~level =
 
 let set_mode t ident mode = Typed.Ident.set_mode ident ~owner:(owner t) mode
 
-let embedded t ident =
-  if Interpreter.is_global t.interpreter ident
-  then Typed.Ident.find_info ident
-  else None
+let record_embedded t ident ~ty ~mode =
+  Hashtbl.set t.embedded ~key:ident ~data:{ Embedded.ty; mode }
 ;;
+
+let embedded t ident = Hashtbl.find t.embedded ident
 
 let is_mutable t binder =
   Hash_set.mem t.mutable_idents (Typed.Binder.ident binder)
@@ -614,6 +622,7 @@ let create
       ; splice_starts = Stack.create ()
       ; compile_time_viewpoints = Stack.create ()
       ; mutable_idents = Typed.Ident.Hash_set.create ()
+      ; embedded = Typed.Ident.Table.create ()
       ; modes
       ; const_toplevels
       ; compile_time_c_calls
