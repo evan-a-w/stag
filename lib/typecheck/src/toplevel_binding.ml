@@ -155,6 +155,6 @@ let error_loc t = if t.declared then t.loc else t.expr.loc
 let shown_name t =
   Canonical_name.to_string
     (Canonical_name.create
-       (Module_path.as_written (Module_scope.path t.module_))
+       (Module_scope.path t.module_)
        (Typed.Toplevel_ident.name t.ident).name)
 ;;

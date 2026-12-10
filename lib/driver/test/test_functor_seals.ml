@@ -2066,7 +2066,8 @@ module Check : HAS_F = Foo.M
       end
     end
     |}];
-  (* Doubly nested outer seals also don't hide Sig_stub parameters. *)
+  (* Doubly nested outer seals also don't hide a signature's functor's
+     parameters. *)
   check
     {|
 module type S = sig type t  val x : t end

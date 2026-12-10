@@ -297,10 +297,6 @@ module Ty_wire = struct
       tag Struct_arg;
       Out.string out name;
       Out.u32 out i
-    | Sig_stub (name, i) ->
-      tag Sig_stub;
-      Out.string out name;
-      Out.u32 out i
   ;;
 
   let rec read_path r : Module_path.t =
@@ -321,9 +317,6 @@ module Ty_wire = struct
     | Struct_arg ->
       let name = In.string r in
       Struct_arg (name, In.u32 r)
-    | Sig_stub ->
-      let name = In.string r in
-      Sig_stub (name, In.u32 r)
   ;;
 
   let write_entry out (entry : Entry.t) =

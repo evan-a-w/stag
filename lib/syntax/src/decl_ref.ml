@@ -46,7 +46,7 @@ let unrooted path = (Module_path.public path).segments
 
 (* As written, its applications' arguments from the root. *)
 let rec segment_text : Module_path.segment -> string = function
-  | Name name | Sig_stub (name, _) -> name
+  | Name name -> name
   | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
   | Apply (functor_, args) ->
     segment_text functor_

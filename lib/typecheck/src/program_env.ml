@@ -813,9 +813,7 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
     add_info t (Typed.Toplevel_ident.to_ident ident) ~ty:v.scheme ~level:0;
     let shown =
       Canonical_name.to_string
-        (Canonical_name.create
-           (Module_path.as_written (Module_scope.path module_))
-           v.name)
+        (Canonical_name.create (Module_scope.path module_) v.name)
     in
     let declared_mode = Mode.Var.create t.modes ~rank:0 in
     let fix (type a) (axis : a Mode.Axis.t) (point : a) atom_name =

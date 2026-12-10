@@ -129,6 +129,5 @@ val args : t -> Syntax.Binding.t list
     declared [val] is reported at its declaration), else its [expr]'s. *)
 val error_loc : t -> Loc.t
 
-(** Its canonical name as [Module_path.as_written] gives its module's path, for
-    messages. *)
+(** Its canonical name, for messages. *)
 val shown_name : t -> string

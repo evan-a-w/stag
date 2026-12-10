@@ -254,7 +254,7 @@ module Scope = struct
           match first, Module_path.split_last path with
           | Apply (_, args), Some (enclosing, last) ->
             Module_path.child enclosing (Apply (last, args))
-          | (Name _ | Struct_arg _ | Sig_stub _ | Apply _), _ -> path
+          | (Name _ | Struct_arg _ | Apply _), _ -> path
         in
         Module_path.equal
           (Module_path.append path (List.drop_last_exn rest))
@@ -290,7 +290,7 @@ module Scope = struct
       List.exists items ~f:(function
         | Type decl -> String.equal decl.name name
         | _ -> false)
-    | Some _, [ (Apply _ | Struct_arg _ | Sig_stub _) ] -> false
+    | Some _, [ (Apply _ | Struct_arg _) ] -> false
     | Some items, sub :: rest ->
       List.exists items ~f:(fun (item : Item.t) ->
         match item, sub with
@@ -336,7 +336,7 @@ module Scope = struct
     | Apply (functor_, args) ->
       segment_is_nameable enclosing functor_
       && List.for_all args ~f:(is_nameable enclosing)
-    | Struct_arg _ | Sig_stub _ -> false
+    | Struct_arg _ -> false
   ;;
 
   let declares_in_enclosing enclosing ({ Canonical_name.module_; name } as _cn) =
@@ -363,7 +363,7 @@ module Scope = struct
     String.concat ~sep:"." (List.map segments ~f:(segment_name enclosing))
 
   and segment_name enclosing : Module_path.segment -> string = function
-    | Name name | Sig_stub (name, _) -> name
+    | Name name -> name
     | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
     | Apply (functor_, args) ->
       segment_name enclosing functor_
@@ -387,7 +387,7 @@ module Scope = struct
       List.findi target.segments ~f:(fun _ segment ->
         match segment with
         | Apply _ -> true
-        | Name _ | Struct_arg _ | Sig_stub _ -> false)
+        | Name _ | Struct_arg _ -> false)
     with
     | Some (i, Apply (functor_, args)) ->
       String.concat
@@ -403,7 +403,7 @@ module Scope = struct
          :: List.map
               (List.drop target.segments (i + 1))
               ~f:(segment_name enclosing))
-    | Some (_, (Name _ | Struct_arg _ | Sig_stub _)) | None ->
+    | Some (_, (Name _ | Struct_arg _)) | None ->
       let length = List.length target.segments in
       List.init length ~f:(fun dropped ->
         List.drop target.segments (length - 1 - dropped))
@@ -417,7 +417,7 @@ module Scope = struct
       List.findi target.segments ~f:(fun _ segment ->
         match segment with
         | Apply _ -> true
-        | Name _ | Struct_arg _ | Sig_stub _ -> false)
+        | Name _ | Struct_arg _ -> false)
     with
     | Some (i, Apply (functor_, args)) ->
       String.concat
@@ -433,7 +433,7 @@ module Scope = struct
          :: List.map
               (List.drop target.segments (i + 1))
               ~f:(segment_name enclosing))
-    | Some (_, (Name _ | Struct_arg _ | Sig_stub _)) | None ->
+    | Some (_, (Name _ | Struct_arg _)) | None ->
       let candidates =
         List.concat_map enclosing ~f:(fun t ->
           Map.to_alist t.modules
@@ -459,7 +459,7 @@ module Scope = struct
   let count_applications segments =
     List.count segments ~f:(function
       | Module_path.Segment.Apply _ -> true
-      | Name _ | Struct_arg _ | Sig_stub _ -> false)
+      | Name _ | Struct_arg _ -> false)
   ;;
 
   let through_modules enclosing (path : Module_path.t) ~target =
@@ -545,7 +545,7 @@ module Scope = struct
   and within_prelude_segment : Module_path.segment -> Module_path.segment
     = function
     | Apply (functor_, args) -> Apply (functor_, List.map args ~f:within_prelude)
-    | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+    | (Name _ | Struct_arg _) as segment -> segment
   ;;
 
   (* Whether [path] is in a prelude module whose items are printed. *)
@@ -866,7 +866,7 @@ let declares_type t name =
         | Module { name = name'; implementation = None; items } ->
           String.equal name' sub && declares items rest name
         | _ -> false)
-    | (Apply _ | Struct_arg _ | Sig_stub _) :: _ -> false
+    | (Apply _ | Struct_arg _) :: _ -> false
   in
   let { Canonical_name.module_; name } = name in
   match module_.root with

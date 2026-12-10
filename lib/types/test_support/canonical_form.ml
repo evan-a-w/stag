@@ -2,8 +2,8 @@ open! Core
 open Stag_types
 
 (* A recursive descent over [string] from [pos]: segments separated by [.], each
-   a name, then [#k] or [#sigk], then parenthesized paths. A name is all up to
-   one of [.()#]. *)
+   a name, then [#k], then parenthesized paths. A name is all up to one of
+   [.()#]. *)
 let module_path_opt string =
   let exception Malformed in
   let length = String.length string in
@@ -61,15 +61,10 @@ let module_path_opt string =
     let base_name, pos = name pos in
     let (base : Module_path.segment), pos =
       if pos < length && Char.equal string.[pos] '#'
-      then
-        if String.is_substring_at string ~pos:(pos + 1) ~substring:"sig"
-        then (
-          let i, pos = number (pos + 4) in
-          Sig_stub (base_name, i), pos)
-        else (
-          let i, pos = number (pos + 1) in
-          if i < 1 then fail ();
-          Struct_arg (base_name, i - 1), pos)
+      then (
+        let i, pos = number (pos + 1) in
+        if i < 1 then fail ();
+        Struct_arg (base_name, i - 1), pos)
       else Name base_name, pos
     in
     let rec args pos acc =
@@ -85,7 +80,7 @@ let module_path_opt string =
     | [], pos -> base, pos
     | args, pos ->
       (match base with
-       | Name _ | Sig_stub _ -> Apply (base, args), pos
+       | Name _ -> Apply (base, args), pos
        | Struct_arg _ | Apply _ -> fail ())
   in
   match path 0 ~closing:false with

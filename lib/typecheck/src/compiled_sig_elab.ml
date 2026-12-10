@@ -213,7 +213,7 @@ let rec descend_sig_or_real
                 Option.all
                   (List.map suffix ~f:(function
                     | Module_path.Segment.Name n -> Some n
-                    | Apply _ | Struct_arg _ | Sig_stub _ -> None))
+                    | Apply _ | Struct_arg _ -> None))
               in
               match entry.sig_, entry.real with
               | Some s, _ ->
@@ -3139,7 +3139,7 @@ and compile_seal
           let self_module_name =
             match Module_path.split_last sealed_path with
             | Some (_, Name name) -> Some name
-            | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
+            | Some (_, (Apply _ | Struct_arg _)) | None -> None
           in
           let compile_mty ?(self_to_real = []) ~scope ~env ~viewpoint mty =
             let id, self = fresh_self program in
@@ -3313,7 +3313,7 @@ and seal_compiled ?viewpoint fresh program (seal : Module_scope.Seal.t) =
   let has_apply =
     List.exists seal.self.segments ~f:(function
       | Module_path.Segment.Apply _ -> true
-      | Name _ | Struct_arg _ | Sig_stub _ -> false)
+      | Name _ | Struct_arg _ -> false)
   in
   if has_apply
   then (
@@ -3433,7 +3433,7 @@ let compile_seal_mty
             else (
               match Module_path.split_last path with
               | Some (_, Name name) -> Some name
-              | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None)
+              | Some (_, (Apply _ | Struct_arg _)) | None -> None)
           in
           let env = Env.with_self_module (Env.empty ()) self_module_name in
           let id, self = fresh_self program in
@@ -3567,7 +3567,7 @@ let compile_functor_seals
           let self_module_name =
             match Module_path.split_last functor_path with
             | Some (_, Name name) -> Some name
-            | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
+            | Some (_, (Apply _ | Struct_arg _)) | None -> None
           in
           let id, self = fresh_self program in
           let raw_uninstantiated =

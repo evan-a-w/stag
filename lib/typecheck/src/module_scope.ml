@@ -459,7 +459,7 @@ let find_sub ~(viewer : program) (module_ : module_) segment =
   | (Some _ as found), _ -> found
   | None, Module_path.Segment.Name name when Option.is_some module_.instance ->
     instance_param module_ name
-  | None, (Name _ | Apply _ | Struct_arg _ | Sig_stub _) ->
+  | None, (Name _ | Apply _ | Struct_arg _) ->
     Option.bind (Hashtbl.find viewer.foreign module_.path) ~f:(fun made ->
       Hashtbl.find made segment)
 ;;
@@ -1187,7 +1187,7 @@ let segment_names segments =
   Option.all
     (List.map segments ~f:(function
       | Module_path.Segment.Name name -> Some name
-      | Apply _ | Struct_arg _ | Sig_stub _ -> None))
+      | Apply _ | Struct_arg _ -> None))
 ;;
 
 let with_names (path : Decl_path.t) segments : Decl_path.t =
@@ -1684,7 +1684,7 @@ let describing_sigs ~viewer ~hooks (module_ : module_) =
   let rec walk (sig_ : Compiled_sig.t) : Module_path.segment list -> _
     = function
     | [] -> Some sig_
-    | (Apply _ | Struct_arg _ | Sig_stub _) :: _ -> None
+    | (Apply _ | Struct_arg _) :: _ -> None
     | Name name :: rest ->
       (match Compiled_sig.find_module sig_ name with
        | Some (Sig _ as sub) -> walk sub rest
@@ -1793,8 +1793,7 @@ let is_instance_param (module_ : module_) =
     Option.exists
       (instance_param enclosing.module_ name)
       ~f:(phys_equal module_)
-  | Some _, Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | _, None | None, _
-    -> false
+  | Some _, Some (_, (Apply _ | Struct_arg _)) | _, None | None, _ -> false
 ;;
 
 (* Whether the view [module_] is its target's as OCaml's strengthening makes it:
@@ -2025,7 +2024,7 @@ and segment_mentions (segment : Module_path.segment) ~path =
   match segment with
   | Apply (functor_, args) ->
     segment_mentions functor_ ~path || List.exists args ~f:(mentions ~path)
-  | Name _ | Struct_arg _ | Sig_stub _ -> false
+  | Name _ | Struct_arg _ -> false
 ;;
 
 (* Whether applying [functor_] to [args] from code of [within] is part of an
@@ -2550,7 +2549,7 @@ let rec module_at ?viewer t (path : Module_path.t) =
         | Some module_, _ ->
           populate_declared ~viewer module_;
           Continue module_
-        | None, (Name _ | Struct_arg _ | Sig_stub _) -> Stop None
+        | None, (Name _ | Struct_arg _) -> Stop None
         | None, Apply (base, args) ->
           (* Named by a signature's substituted path: applied to modules already
              checked. *)
@@ -2715,8 +2714,8 @@ let rec levels
                let of_functor =
                  match (key : Module_path.segment) with
                  | Apply (Name base, _) -> String.equal base name
-                 | Apply ((Apply _ | Struct_arg _ | Sig_stub _), _)
-                 | Name _ | Struct_arg _ | Sig_stub _ -> false
+                 | Apply ((Apply _ | Struct_arg _), _) | Name _ | Struct_arg _
+                   -> false
                in
                let path = Module_path.child path key in
                match instance.instance with
@@ -2754,7 +2753,7 @@ let rec levels
 let is_struct_arg_module (arg : module_) =
   match Module_path.split_last arg.path with
   | Some (_, Struct_arg _) -> true
-  | Some (_, (Name _ | Apply _ | Sig_stub _)) | None -> false
+  | Some (_, (Name _ | Apply _)) | None -> false
 ;;
 
 (* Whether [instance]'s [arg] originated inside [sealed] (either [instance] was
@@ -3901,7 +3900,7 @@ let param_manifest t (module_ : module_) type_name =
                 (match Compiled_sig.find_module sig_ seg with
                  | Some (Sig _ as sub) -> walk sub rest
                  | Some (Functor _) | None -> false)
-              | (Apply _ | Struct_arg _ | Sig_stub _) :: _ -> false
+              | (Apply _ | Struct_arg _) :: _ -> false
             in
             Option.exists
               ((Lazy.force hooks).compile_seal (at_end_from t functor_param))
@@ -4497,7 +4496,7 @@ let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
       segments
       ~f:(fun (segment : Module_path.segment) : Path.Segment.t ->
         match segment with
-        | Name name | Sig_stub (name, _) -> Name name
+        | Name name -> Name name
         | Struct_arg (name, i) -> Struct_arg (name, i)
         | Apply _ -> raise_s [%message "find_through_view: an application"])
   in
@@ -4507,7 +4506,7 @@ let find_through_view t namespace (decl : Decl_name.t) ~loc ~unbound =
     List.filter_mapi full.segments ~f:(fun i (segment : Module_path.segment) ->
       match segment with
       | Apply _ -> Some i
-      | Name _ | Struct_arg _ | Sig_stub _ -> None)
+      | Name _ | Struct_arg _ -> None)
     |> List.last
   in
   match last_application with
@@ -5605,7 +5604,7 @@ let through_param t name =
   (* Only an instance's parameter is reached through an application. *)
   if List.exists segments ~f:(function
        | Module_path.Segment.Apply _ -> true
-       | Name _ | Struct_arg _ | Sig_stub _ -> false)
+       | Name _ | Struct_arg _ -> false)
   then go 1
   else None
 ;;

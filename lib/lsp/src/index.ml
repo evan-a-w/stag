@@ -729,13 +729,13 @@ let rec files ~prefix (group : Driver.Module_group.t) =
 let has_apply (path : Module_path.t) =
   List.exists path.segments ~f:(function
     | Apply _ -> true
-    | Name _ | Struct_arg _ | Sig_stub _ -> false)
+    | Name _ | Struct_arg _ -> false)
 ;;
 
 let rec unapply_segment : Module_path.Segment.t -> Module_path.Segment.t
   = function
   | Apply (functor_, _) -> unapply_segment functor_
-  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+  | (Name _ | Struct_arg _) as segment -> segment
 ;;
 
 let unapply_path (path : Module_path.t) =
@@ -863,8 +863,7 @@ let create
                    || t.of_prelude ->
               Type
                 (Option.value_exn
-                   (Canonical_name.of_path
-                      (Module_path.as_written (Canonical_name.path target))))
+                   (Canonical_name.of_path (Canonical_name.path target)))
             | Some _ | None -> Written_type path
           in
           add

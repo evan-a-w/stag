@@ -18,7 +18,6 @@ module T = struct
     | Name of string
     | Apply of segment * t list
     | Struct_arg of string * int
-    | Sig_stub of string * int
   [@@deriving compare, equal, hash]
 
   let rec to_string { root; segments } =
@@ -36,7 +35,6 @@ module T = struct
       segment_to_string functor_
       ^ String.concat (List.map args ~f:(fun arg -> "(" ^ to_string arg ^ ")"))
     | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
-    | Sig_stub (name, i) -> sprintf "%s#sig%d" name i
   ;;
 
   let sexp_of_t t = Sexp.Atom (to_string t)
@@ -45,19 +43,12 @@ end
 
 include T
 
-let rec segment_is_sig_stub = function
-  | Sig_stub _ -> true
-  | Apply (functor_, _) -> segment_is_sig_stub functor_
-  | Name _ | Struct_arg _ -> false
-;;
-
 module Segment = struct
   module T = struct
     type t = segment =
       | Name of string
       | Apply of segment * T.t list
       | Struct_arg of string * int
-      | Sig_stub of string * int
     [@@deriving compare, equal, hash]
 
     let sexp_of_t = T.sexp_of_segment
@@ -67,12 +58,11 @@ module Segment = struct
   include Hashable.Make_plain (T)
 
   let rec name = function
-    | Name name | Struct_arg (name, _) | Sig_stub (name, _) -> name
+    | Name name | Struct_arg (name, _) -> name
     | Apply (functor_, _) -> name functor_
   ;;
 
   let to_string = segment_to_string
-  let is_sig_stub = segment_is_sig_stub
 end
 
 let program segments = { root = Program; segments }
@@ -95,38 +85,13 @@ let of_names root names =
   { root; segments = List.map names ~f:(fun name -> Name name) }
 ;;
 
-(* Within the functor a signature's functor item declares, its parameters are
-   named as the signature writes them: from within it. A stub itself is named as
-   the functor item. *)
-let rec as_written { root; segments } =
-  let root, segments =
-    match
-      List.findi (List.rev segments) ~f:(fun i segment ->
-        i > 0
-        &&
-        match segment with
-        | Sig_stub _ -> true
-        | Name _ | Struct_arg _ | Apply _ -> false)
-    with
-    | Some (i, _) -> Root.Program, List.drop segments (List.length segments - i)
-    | None -> root, segments
-  in
-  { root; segments = List.map segments ~f:segment_as_written }
-
-and segment_as_written = function
-  | Sig_stub (name, _) -> Name name
-  | Apply (functor_, args) ->
-    Apply (segment_as_written functor_, List.map args ~f:as_written)
-  | (Name _ | Struct_arg _) as segment -> segment
-;;
-
 let rec to_string_hum
   ?(shadowed = fun _ _ -> false)
   ?(root_modules = String.Set.empty)
   ?(kind = `Type)
   t
   =
-  let { root; segments } = as_written t in
+  let { root; segments } = t in
   let segment_hum = segment_hum ~shadowed ~root_modules in
   let relative = String.concat ~sep:"." (List.map segments ~f:segment_hum) in
   match root with
@@ -157,7 +122,6 @@ let rec to_string_hum
 and segment_hum ~shadowed ~root_modules = function
   | Name name -> name
   | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
-  | Sig_stub (name, _) -> name
   | Apply (functor_, args) ->
     segment_hum ~shadowed ~root_modules functor_
     ^ String.concat
@@ -200,7 +164,7 @@ and substitute_segment ~substitution = function
     Apply
       ( substitute_segment ~substitution functor_
       , List.map args ~f:(fun arg -> substitute arg substitution) )
-  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+  | (Name _ | Struct_arg _) as segment -> segment
 ;;
 
 let rec substitute_root t ~self ~target =
@@ -216,17 +180,7 @@ and substitute_root_segment ~self ~target = function
     Apply
       ( substitute_root_segment ~self ~target functor_
       , List.map args ~f:(fun arg -> substitute_root arg ~self ~target) )
-  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
-;;
-
-let rec mentions_sig_stub t =
-  List.exists t.segments ~f:segment_mentions_sig_stub
-
-and segment_mentions_sig_stub = function
-  | Sig_stub _ -> true
-  | Apply (functor_, args) ->
-    segment_mentions_sig_stub functor_ || List.exists args ~f:mentions_sig_stub
-  | Name _ | Struct_arg _ -> false
+  | (Name _ | Struct_arg _) as segment -> segment
 ;;
 
 let rec mentions_self t =
@@ -238,7 +192,7 @@ let rec mentions_self t =
 and segment_mentions_self = function
   | Apply (functor_, args) ->
     segment_mentions_self functor_ || List.exists args ~f:mentions_self
-  | Name _ | Struct_arg _ | Sig_stub _ -> false
+  | Name _ | Struct_arg _ -> false
 ;;
 
 let rec mentions_self_id t ~self =
@@ -251,7 +205,7 @@ and segment_mentions_self_id ~self = function
   | Apply (functor_, args) ->
     segment_mentions_self_id ~self functor_
     || List.exists args ~f:(mentions_self_id ~self)
-  | Name _ | Struct_arg _ | Sig_stub _ -> false
+  | Name _ | Struct_arg _ -> false
 ;;
 
 let rec is_source_path t =
@@ -264,7 +218,7 @@ and segment_is_source_path = function
   | Name _ -> true
   | Apply (functor_, args) ->
     segment_is_source_path functor_ && List.for_all args ~f:is_source_path
-  | Struct_arg _ | Sig_stub _ -> false
+  | Struct_arg _ -> false
 ;;
 
 include Hashable.Make_plain (T)

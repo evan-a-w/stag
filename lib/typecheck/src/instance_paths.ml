@@ -44,7 +44,7 @@ let rec unsubstituted_path
     match segment with
     | Apply (functor_, args) ->
       Apply (functor_, List.map args ~f:(unsubstituted_path ~in_arg:true level))
-    | Name _ | Struct_arg _ | Sig_stub _ -> segment
+    | Name _ | Struct_arg _ -> segment
   in
   let replaced prefix (replacement : Module_path.t) =
     Option.map (Module_path.chop_prefix path ~prefix) ~f:(fun rest ->
@@ -80,7 +80,7 @@ let rec unsubstituted_paths
         (List.Cartesian_product.all
            (List.map args ~f:(unsubstituted_paths level)))
         ~f:(fun args -> Module_path.Segment.Apply (functor_, args))
-    | Name _ | Struct_arg _ | Sig_stub _ -> [ segment ]
+    | Name _ | Struct_arg _ -> [ segment ]
   in
   let rests segments =
     List.Cartesian_product.all (List.map segments ~f:in_args)
@@ -115,7 +115,7 @@ let rec resubstituted_path
     match segment with
     | Apply (functor_, args) ->
       Apply (functor_, List.map args ~f:(resubstituted_path ~in_arg:true level))
-    | Name _ | Struct_arg _ | Sig_stub _ -> segment
+    | Name _ | Struct_arg _ -> segment
   in
   let replaced prefix (replacement : Module_path.t) =
     Option.map (Module_path.chop_prefix path ~prefix) ~f:(fun rest ->

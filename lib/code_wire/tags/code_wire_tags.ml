@@ -322,7 +322,6 @@ module Path_segment = struct
       | Name
       | Apply
       | Struct_arg
-      | Sig_stub
     [@@deriving sexp_of, equal, compare, hash, enumerate]
   end
 

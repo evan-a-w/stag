@@ -218,13 +218,12 @@ module Ty_arg : sig
 end
 
 (** [Name]: [string]; [Apply]: path_segment, [u32 n], module path*;
-    [Struct_arg], [Sig_stub]: [string, u32]. *)
+    [Struct_arg]: [string, u32]. *)
 module Path_segment : sig
   type t =
     | Name
     | Apply
     | Struct_arg
-    | Sig_stub
 
   include Enum with type t := t
 end

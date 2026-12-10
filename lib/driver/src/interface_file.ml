@@ -154,7 +154,7 @@ let correction
          match Module_path.chop_prefix module_ ~prefix with
          | Some [] -> Set.mem declared (Type, name)
          | Some (Name sub :: _) -> Set.mem declared (Module, sub)
-         | Some ((Apply _ | Struct_arg _ | Sig_stub _) :: _) -> false
+         | Some ((Apply _ | Struct_arg _) :: _) -> false
          | None -> true
        in
        let stale =

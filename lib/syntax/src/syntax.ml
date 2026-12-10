@@ -109,16 +109,15 @@ module Path = struct
 
   let last t = Segment.name (List.last_exn t)
 
-  (** The segments naming the modules of [path] as written (a signature's
-      functor's stub as the functor), its applications' arguments by [arg]. *)
+  (** The segments naming the modules of [path], its applications' arguments by
+      [arg]. *)
   let rec written_segments (path : Module_path.t) ~arg =
     List.map path.segments ~f:(written_segment ~arg) |> Option.all
 
   and written_segment ~arg : Module_path.segment -> Segment.t option = function
     | Name name -> Some (Name name)
     | Struct_arg (name, i) -> Some (Struct_arg (name, i))
-    | Sig_stub (name, _) -> Some (Name name)
-    | Apply ((Name functor_ | Sig_stub (functor_, _)), args) ->
+    | Apply (Name functor_, args) ->
       Some (Apply (functor_, List.map args ~f:arg))
     | Apply ((Apply _ | Struct_arg _), _) -> None
   ;;
@@ -202,7 +201,7 @@ module Decl_path = struct
       | Apply (functor_, args) ->
         named_segment functor_
         && List.for_all args ~f:(fun arg -> named (Module_path.public arg))
-      | Struct_arg _ | Sig_stub _ -> false
+      | Struct_arg _ -> false
     in
     let rec source segments =
       String.concat ~sep:"." (List.map segments ~f:segment_source)
@@ -212,7 +211,7 @@ module Decl_path = struct
         ^ String.concat
             (List.map args ~f:(fun arg ->
                "(." ^ source (Module_path.public arg).segments ^ ")"))
-      | (Name _ | Struct_arg _ | Sig_stub _) as segment ->
+      | (Name _ | Struct_arg _) as segment ->
         Module_path.Segment.to_string segment
     in
     if named name.module_

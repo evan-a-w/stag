@@ -8,8 +8,6 @@ let%expect_test "canonical strings round-trip" =
     ; "prelude.Core.List"
     ; "M.F(prelude.Core.Int)"
     ; "M.J#1"
-    ; "L.Bad#sig1.X"
-    ; "Impl.F#sig3(Impl.F#sig2.O)"
     ; "#self0"
     ; "#self2.A.B"
     ; "M.F(#self1.X)(#self2.Y)"
@@ -30,8 +28,6 @@ let%expect_test "canonical strings round-trip" =
     (prelude.Core.List (round_trips true) (hum Core.List))
     ("M.F(prelude.Core.Int)" (round_trips true) (hum "M.F(Core.Int)"))
     (M.J#1 (round_trips true) (hum M.J#1))
-    (L.Bad#sig1.X (round_trips true) (hum X))
-    ("Impl.F#sig3(Impl.F#sig2.O)" (round_trips true) (hum "Impl.F(O)"))
     (#self0 (round_trips true) (hum #self0))
     (#self2.A.B (round_trips true) (hum #self2.A.B))
     ("M.F(#self1.X)(#self2.Y)" (round_trips true)
@@ -41,7 +37,7 @@ let%expect_test "canonical strings round-trip" =
 
 let%expect_test "malformed" =
   List.iter
-    [ "F(A"; "F(A))"; "M.J#0"; "F(A)x"; "#self"; "#selfx" ]
+    [ "F(A"; "F(A))"; "M.J#0"; "F(A)x"; "#self"; "#selfx"; "F#sig1" ]
     ~f:(fun string ->
       print_s
         [%message
@@ -57,6 +53,7 @@ let%expect_test "malformed" =
     ("F(A)x" (parsed ()))
     (#self (parsed ()))
     (#selfx (parsed ()))
+    (F#sig1 (parsed ()))
     |}]
 ;;
 
