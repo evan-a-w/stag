@@ -45,11 +45,38 @@ module Module_alias = struct
   [@@deriving sexp_of]
 end
 
+module Dropped = struct
+  type t =
+    | Intact
+    | Items of Namespace.Name.Set.t
+    | All
+  [@@deriving sexp_of]
+
+  let is_dropped = function
+    | Intact -> false
+    | Items _ | All -> true
+  ;;
+
+  let union a b =
+    match a, b with
+    | All, _ | _, All -> All
+    | Intact, t | t, Intact -> t
+    | Items a, Items b -> Items (Set.union a b)
+  ;;
+
+  let declares t name =
+    match t with
+    | Intact -> false
+    | All -> true
+    | Items members -> Set.mem members name
+  ;;
+end
+
 type t =
   | Sig of
       { self : Module_path.t
       ; items : item list
-      ; dropped : bool
+      ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
       }
   | Functor of
@@ -125,8 +152,13 @@ let with_witness t witness =
   | Functor f -> Functor { f with witness }
 ;;
 
-let is_dropped = function
+let dropped = function
   | Sig { dropped; _ } -> dropped
+  | Functor _ -> Dropped.Intact
+;;
+
+let is_dropped = function
+  | Sig { dropped; _ } -> Dropped.is_dropped dropped
   | Functor _ -> false
 ;;
 

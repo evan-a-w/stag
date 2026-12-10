@@ -1,15 +1,6 @@
 open! Import
 open Syntax
-
-module Namespace = struct
-  type t =
-    | Value
-    | Type
-    | Constructor
-    | Field
-    | Module_type
-  [@@deriving sexp_of, compare, equal, hash]
-end
+module Namespace = Namespace
 
 (* Members are named per namespace, and modules too. *)
 module Member_kind = struct

@@ -208,14 +208,7 @@ val enter_segment : ?viewer:t -> t -> Module_path.segment -> t
 (** The end of the module at [path], found structurally from [t]'s roots. *)
 val at_path : t -> Module_path.t -> t option
 
-module Namespace : sig
-  type t =
-    | Value
-    | Type
-    | Constructor
-    | Field
-    | Module_type
-end
+module Namespace = Namespace
 
 (** The canonical name the written path [path] refers to from [t], or from the
     program's root module for a root path, forcing the splices it needs, the

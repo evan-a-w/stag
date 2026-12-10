@@ -99,6 +99,28 @@ let fresh_self (program : Program_env.t) =
   id, Module_path.self id []
 ;;
 
+let members_of_type (decl : Type_decl.t) : Namespace.Name.t list =
+  (Type, decl.name.txt)
+  ::
+  (match decl.kind with
+   | Variant constructors ->
+     List.map constructors ~f:(fun ((name : Name.t), _) ->
+       Namespace.Constructor, name.txt)
+   | Record fields ->
+     List.map fields ~f:(fun ((name : Name.t), _) -> Namespace.Field, name.txt)
+   | Alias _ | Abstract | Splice _ | Malformed _ -> [])
+;;
+
+(* The members an item of a signature declares, but modules. *)
+let written_members (item : Module_type.Item.t) : Namespace.Name.t list =
+  match item.txt with
+  | Val { name; _ } -> [ Value, name.txt ]
+  | Type decl -> members_of_type decl
+  | Exception (name, _) -> [ Constructor, name.txt ]
+  | Module_type (name, _) -> [ Module_type, name.txt ]
+  | Module _ | Module_alias _ | Include _ -> []
+;;
+
 let names_segments names =
   List.map names ~f:(fun name -> Module_path.Segment.Name name)
 ;;
@@ -798,7 +820,7 @@ let rec elaborate_mty
   in
   let report_unit error = ignore (report_here error : Error_sink.Reported.t) in
   let dropped_sig () =
-    Compiled_sig.Sig { self; items = []; dropped = true; witness = !witness }
+    Compiled_sig.Sig { self; items = []; dropped = All; witness = !witness }
   in
   match mty.txt with
   | Functor _ ->
@@ -1002,7 +1024,7 @@ and elaborate_path
   : Compiled_sig.t
   =
   let dropped ?witness () =
-    Compiled_sig.Sig { self; items = []; dropped = true; witness }
+    Compiled_sig.Sig { self; items = []; dropped = All; witness }
   in
   let instantiate compiled =
     let inst = instantiate_top_self fresh compiled ~target:self in
@@ -1706,7 +1728,7 @@ and resolve_functor_app_module
                                Compiled_sig.Sig
                                  { self = cur_path
                                  ; items
-                                 ; dropped = false
+                                 ; dropped = Intact
                                  ; witness = None
                                  }
                              in
@@ -2217,7 +2239,12 @@ and elaborate_sig_items
     | None -> e
   in
   let witness = ref None in
-  let dropped = ref false in
+  let dropped = ref Compiled_sig.Dropped.Intact in
+  let add_dropped dropped' =
+    dropped := Compiled_sig.Dropped.union !dropped dropped'
+  in
+  let drop members = add_dropped (Items (Namespace.Name.Set.of_list members)) in
+  let drop_item (item : Module_type.Item.t) = drop (written_members item) in
   let note_witness w = if Option.is_none !witness then witness := Some w in
   let report_here err =
     let err = clean_self_error ~env ~self ~display_path err in
@@ -2289,7 +2316,7 @@ and elaborate_sig_items
             inc_mty
         in
         Option.iter (Compiled_sig.witness compiled_inc) ~f:note_witness;
-        if Compiled_sig.is_dropped compiled_inc then dropped := true;
+        add_dropped (Compiled_sig.dropped compiled_inc);
         (match compiled_inc with
          | Functor _ ->
            ignore
@@ -2298,7 +2325,7 @@ and elaborate_sig_items
                    ~loc:inc_mty.loc
                    (Invalid_constraint "A functor type is not a signature"))
               : Error_sink.Reported.t);
-           dropped := true;
+           add_dropped All;
            []
          | Sig { items = inc_items; _ } ->
            register_compiled_types program.type_env scope compiled_inc;
@@ -2481,7 +2508,7 @@ and elaborate_sig_items
                (Module_alias_cycle (display_member_name name)))
         in
         cyclic_alias_first := Some w;
-        dropped := true))
+        drop []))
   in
   (* Resolve local module paths in declaration order for type pre-declaration. *)
   let type_decl_valid = String.Table.create () in
@@ -2523,7 +2550,7 @@ and elaborate_sig_items
               scope
               cn
               { decl with kind = Malformed decl.kind };
-          dropped := true;
+          drop (members_of_type decl);
           Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:false
         in
         (match decl.kind with
@@ -2638,7 +2665,7 @@ and elaborate_sig_items
                      })
            | Error err ->
              Option.iter (Typecheck_error.reported err) ~f:note_witness;
-             dropped := true)
+             drop_item item)
        | Module (name, sub_mty) ->
          let sub_self = Module_path.child self (Name name.txt) in
          let sub_legacy =
@@ -2681,7 +2708,7 @@ and elaborate_sig_items
          if Hash_set.mem cyclic_aliases name.txt
          then (
            ordered := Env.fail_module !ordered name.txt;
-           dropped := true)
+           drop [])
          else (
            match
              resolve_module_entry
@@ -2696,7 +2723,7 @@ and elaborate_sig_items
            with
            | Error _ ->
              ordered := Env.fail_module !ordered name.txt;
-             dropped := true
+             drop []
            | Ok entry ->
              ordered := add_local_module !ordered name.txt entry;
              results.(idx)
@@ -2764,7 +2791,7 @@ and elaborate_sig_items
                     (Invalid_mode
                        "a signature item's modality can't be a variable"))
                : Error_sink.Reported.t);
-            dropped := true
+            drop_item item
           | _ ->
             let sig_val = Sig_val.create ~mut_ ty in
             (match
@@ -2779,7 +2806,7 @@ and elaborate_sig_items
                       ~env:val_env
                       ~report:report_here)
              with
-             | exception Unresolved_path -> dropped := true
+             | exception Unresolved_path -> drop_item item
              | resolved_ty ->
                let vars =
                  Type_env.Annotation_vars.create
@@ -2808,7 +2835,7 @@ and elaborate_sig_items
                   (match mode_error with
                    | Some err ->
                      ignore (report_here err : Error_sink.Reported.t);
-                     dropped := true
+                     drop_item item
                    | None ->
                      let stage = Sig_val.stage sig_val in
                      let provenance = Sig_val.provenance sig_val in
@@ -2923,7 +2950,7 @@ and elaborate_sig_items
                              }))
                 | Error err ->
                   ignore (report_here err : Error_sink.Reported.t);
-                  dropped := true)))
+                  drop_item item)))
        | Exception (name, args) ->
          (match
             List.map
@@ -2939,7 +2966,7 @@ and elaborate_sig_items
                         ~env:val_env
                         ~report:report_here))
           with
-          | exception Unresolved_path -> dropped := true
+          | exception Unresolved_path -> drop_item item
           | resolved_args ->
             let elaborated =
               List.fold_result resolved_args ~init:[] ~f:(fun acc arg ->
@@ -2955,7 +2982,7 @@ and elaborate_sig_items
             (match elaborated with
              | Error err ->
                ignore (report_here err : Error_sink.Reported.t);
-               dropped := true
+               drop_item item
              | Ok rev_args ->
                let args = List.rev rev_args in
                results.(idx)
@@ -3022,7 +3049,7 @@ and compile_seal
     then (
       let empty =
         Compiled_sig.Sig
-          { self = sealed_path; items = []; dropped = false; witness = None }
+          { self = sealed_path; items = []; dropped = Intact; witness = None }
       in
       Some { uninstantiated = empty; instantiated = empty; reported = false })
     else (
@@ -3672,7 +3699,7 @@ let application_param_sigs
                Compiled_sig.Sig
                  { self = arg_path
                  ; items = []
-                 ; dropped = false
+                 ; dropped = Intact
                  ; witness = None
                  }
            in

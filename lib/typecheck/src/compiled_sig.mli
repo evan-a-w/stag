@@ -49,11 +49,28 @@ module Module_alias : sig
   [@@deriving sexp_of]
 end
 
+(** What of a signature failed to elaborate, left out of its items: the members
+    its dropped items declare, or all of it. *)
+module Dropped : sig
+  type t =
+    | Intact
+    | Items of Namespace.Name.Set.t
+    (** Some of its items, declaring these members (maybe none, as modules). *)
+    | All
+  [@@deriving sexp_of]
+
+  val is_dropped : t -> bool
+  val union : t -> t -> t
+
+  (** Whether a dropped item declares the member. *)
+  val declares : t -> Namespace.Name.t -> bool
+end
+
 type t =
   | Sig of
       { self : Module_path.t
       ; items : item list
-      ; dropped : bool
+      ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
       }
   | Functor of
@@ -121,6 +138,7 @@ end
 
 val witness : t -> Error_sink.Reported.t option
 val with_witness : t -> Error_sink.Reported.t option -> t
+val dropped : t -> Dropped.t
 val is_dropped : t -> bool
 
 (** Whether [t] (or any nested [Sig]) contains a [Val] item. *)
