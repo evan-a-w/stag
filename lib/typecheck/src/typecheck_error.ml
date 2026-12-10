@@ -124,6 +124,10 @@ module Kind = struct
         { name : string
         ; expected : Syntax.Decl_path.t
         }
+    | Signature_module_alias_unresolved of
+        { name : string
+        ; target : Syntax.Decl_path.t
+        }
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
@@ -518,6 +522,7 @@ let splice_evaluation_error t =
     | Signature_module_type_mismatch _
     | Signature_not_mutable _
     | Signature_module_alias_mismatch _
+    | Signature_module_alias_unresolved _
     | Module_alias_cycle _
     | Module_type_cycle _
     | Signature_immutable _
@@ -1014,6 +1019,12 @@ let rec kind_message (kind : Kind.t) ~show =
        be an alias of %s"
       name
       (decl_path expected)
+  | Signature_module_alias_unresolved { name; target } ->
+    sprintf
+      "The module %s does not match its declaration in the signature: the \
+       module %s it aliases can't be found to check it"
+      name
+      (decl_path target)
   | Module_alias_cycle name -> sprintf "The module alias %s is cyclic" name
   | Functor_as_module name ->
     sprintf "%s is a functor: apply it, as in %s(M)" name name

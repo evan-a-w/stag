@@ -134,6 +134,10 @@ module Error_key = struct
           { name : string
           ; expected : Syntax.Decl_path.t
           }
+      | Signature_module_alias_unresolved of
+          { name : string
+          ; target : Syntax.Decl_path.t
+          }
       | Module_alias_cycle of string
       | Module_type_cycle of string
       | Splice_in_signature
@@ -403,6 +407,8 @@ module Error_key = struct
         Signature_not_mutable { name; defined_at }
       | Signature_module_alias_mismatch { name; expected } ->
         Signature_module_alias_mismatch { name; expected }
+      | Signature_module_alias_unresolved { name; target } ->
+        Signature_module_alias_unresolved { name; target }
       | Module_alias_cycle s -> Module_alias_cycle s
       | Module_type_cycle s -> Module_type_cycle s
       | Splice_in_signature -> Splice_in_signature

@@ -85,6 +85,14 @@ val seal_compiled
   -> Module_scope.Seal.t
   -> Compiled_sig.t option
 
+(** The compiled signature of [source], if it has one, else the witness of the
+    error that left it out, if any (a functor with a body has none). *)
+val compiled_functor_of_source
+  :  Fresh.t
+  -> Program_env.t
+  -> Module_scope.Application_functor.t
+  -> (Compiled_sig.t, Error_sink.Reported.t option) Result.t
+
 (** Returns the instantiated [(param_name, compiled_sig)] pairs for applying
     [source] to [arg_paths], with each earlier parameter substituted by its
     argument path and each parameter's [Self] substituted by its own argument

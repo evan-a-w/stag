@@ -853,6 +853,97 @@ let instantiate_top fresh ~target = function
   | (Sig _ | Functor _) as s -> s
 ;;
 
+(* [t], describing the module at its [self], as describing the module at
+   [target] instead: an alias of it. *)
+let rebase fresh ~target (t : Compiled_sig.t) =
+  match t with
+  | Sig { self = { root = Self _; segments = [] }; _ } ->
+    instantiate_top fresh ~target t
+  | Sig { self; _ } when not (Module_path.equal self target) ->
+    Compiled_sig.substitute_paths fresh [ self, target ] t
+  | Sig _ | Functor _ -> t
+;;
+
+(* The modules a compiled signature's paths can name that no scope has: the
+   functor parameters of the signatures being matched (by their [Self]) and the
+   results being matched, each with the compiled signature describing it. *)
+module Compiled_modules = struct
+  type t = Compiled_sig.t Module_path.Map.t
+
+  let empty : t = Module_path.Map.empty
+  let add (t : t) path sig_ : t = Map.set t ~key:path ~data:sig_
+
+  let add_params t (params : Compiled_sig.Param.t list) =
+    List.fold params ~init:t ~f:(fun t (param : Compiled_sig.Param.t) ->
+      add t (Module_path.self param.self []) param.sig_)
+  ;;
+end
+
+module Resolved_module = struct
+  type t =
+    | Compiled of
+        { path : Module_path.t (** The path its types are named by. *)
+        ; sig_ : Compiled_sig.t
+        }
+    | Real of Module_scope.t
+end
+
+(* The module at [path] (an alias's target): from [known], entering its
+   signatures' submodules, functor applications and aliases, else from
+   [viewpoint]'s program. *)
+let resolve_module t ~viewpoint ~(known : Compiled_modules.t) path =
+  let compiled path sig_ =
+    Resolved_module.Compiled
+      { path; sig_ = instantiate_top t ~target:path sig_ }
+  in
+  let rec resolve ~following path : Resolved_module.t option =
+    match Map.find known path with
+    | Some sig_ -> Some (compiled path sig_)
+    | None ->
+      (match
+         if Module_path.mentions_self path
+         then None
+         else Module_scope.at_path viewpoint path
+       with
+       | Some real -> Some (Real real)
+       | None ->
+         let%bind.Option parent, segment = Module_path.split_last path in
+         (match%bind.Option resolve ~following parent with
+          | Real target ->
+            (match segment with
+             | Name name ->
+               Option.map
+                 (Module_scope.submodule_in_module ~viewpoint ~target name)
+                 ~f:(fun real -> Resolved_module.Real real)
+             | Apply _ | Struct_arg _ -> None)
+          | Compiled { sig_ = Functor _; _ } -> None
+          | Compiled { path = parent; sig_ = Sig { items; _ } as parent_sig } ->
+            (match segment with
+             | Name name ->
+               (match
+                  List.find_map items ~f:(function
+                    | Compiled_sig.Item.Module { name = name'; sig_; _ }
+                      when String.equal name' name -> Some (`Sig sig_)
+                    | Module_alias { name = name'; target; _ }
+                      when String.equal name' name -> Some (`Alias target)
+                    | _ -> None)
+                with
+                | Some (`Sig sig_) ->
+                  Some (compiled (Module_path.child parent segment) sig_)
+                | Some (`Alias target) ->
+                  if Set.mem following target
+                  then None
+                  else resolve ~following:(Set.add following target) target
+                | None -> None)
+             | Apply _ ->
+               Option.map
+                 (Compiled_sig.descend t parent_sig [ segment ])
+                 ~f:(compiled (Module_path.child parent segment))
+             | Struct_arg _ -> None)))
+  in
+  resolve ~following:Module_path.Set.empty path
+;;
+
 (* A value [got_val] of a signature describing the module at [got_path], checked
    against [compiled_val]: its modes then its type. *)
 let match_compiled_value
@@ -948,6 +1039,7 @@ let rec match_functor_params
   (program : Program_env.t)
   ~viewpoint
   ~report
+  ~known
   ~loc
   ~name
   ~(params : Compiled_sig.Param.t list)
@@ -961,13 +1053,16 @@ let rec match_functor_params
       let reported = Queue.create () in
       let (), errors =
         Program_env.isolated program ~f:(fun () ->
-          match_compiled_sigs
+          match_compiled_modules
             ~report:(fun _ error -> Queue.enqueue reported error)
+            ~known
             callbacks
             t
             program
             ~viewpoint
             ~shown
+            ~loc:param.loc
+            ~name:param.name
             ~got_path:(Module_path.self param.self [])
             ~got:param.sig_
             impl_sig)
@@ -994,6 +1089,7 @@ and match_functor_result
   (program : Program_env.t)
   ~viewpoint
   ~report
+  ~known
   ~loc
   ~name
   ~functor_path
@@ -1009,6 +1105,7 @@ and match_functor_result
     | None -> Module_path.self (Program_env.fresh_self_id program) []
   in
   let got = instantiate_top t ~target:result_path impl_result in
+  let known = Compiled_modules.add known result_path got in
   Compiled_sig_elab.register_compiled_types program.type_env viewpoint got;
   let shown =
     let shown = Shown.params params in
@@ -1024,6 +1121,7 @@ and match_functor_result
   | Sig _, Sig _ ->
     match_compiled_sigs
       ~report
+      ~known
       callbacks
       t
       program
@@ -1040,6 +1138,7 @@ and match_functor_result
       program
       ~viewpoint
       ~report
+      ~known
       ~loc
       ~name
       ~functor_path:result_path
@@ -1071,6 +1170,7 @@ and match_compiled_functors
   program
   ~viewpoint
   ~report
+  ~known
   ~loc
   ~name
   ~functor_path
@@ -1102,12 +1202,14 @@ and match_compiled_functors
           ~target:(Module_path.self param.self [])
           acc)
     in
+    let known = Compiled_modules.add_params known params in
     if match_functor_params
          callbacks
          t
          program
          ~viewpoint
          ~report
+         ~known
          ~loc
          ~name
          ~params
@@ -1121,6 +1223,7 @@ and match_compiled_functors
         program
         ~viewpoint
         ~report
+        ~known
         ~loc
         ~name
         ~functor_path
@@ -1128,10 +1231,68 @@ and match_compiled_functors
         ~impl_result:(bound impl_result)
         ~result)
 
+(* The compiled signature [got] of the module [name] at [got_path], a signature
+   or a functor's, checked against [expected]. *)
+and match_compiled_modules
+  ~report
+  ~known
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~shown
+  ~loc
+  ~name
+  ~got_path
+  ~(got : Compiled_sig.t)
+  (expected : Compiled_sig.t)
+  =
+  let mismatch kind = report program (Typecheck_error.create ~loc kind) in
+  let explained (sig_ : Compiled_sig.t) =
+    Compiled_sig.is_dropped sig_ || Option.is_some (Compiled_sig.witness sig_)
+  in
+  match got, expected with
+  | _ when explained got || explained expected -> ()
+  | Sig _, Sig _ ->
+    match_compiled_sigs
+      ~report
+      ~known
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~shown
+      ~got_path
+      ~got
+      expected
+  | ( Functor { params = impl_params; result = impl_result; witness = _ }
+    , Functor { params; result; witness = _ } ) ->
+    match_compiled_functors
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~report
+      ~known
+      ~loc
+      ~name
+      ~functor_path:got_path
+      ~impl_params
+      ~impl_result
+      ~params
+      ~result
+  | Functor _, Sig _ ->
+    mismatch (Invalid_constraint "A functor type is not a signature")
+  | Sig _, Functor _ ->
+    mismatch
+      (Functor_signature_mismatch { name; reason = "it is not a functor" })
+
 (* The signature [got] of the module at [got_path] checked against [expected],
-   as [match_sig_with_mismatched] checks a module's members. *)
+   as [match_sig_with_mismatched] checks a module's members. Both are [Sig]s:
+   [match_compiled_modules] matches functors. *)
 and match_compiled_sigs
   ~report
+  ~known
   (callbacks : Callbacks.t)
   t
   (program : Program_env.t)
@@ -1148,7 +1309,10 @@ and match_compiled_sigs
   then ()
   else (
     match got, instantiate_top t ~target:got_path expected with
-    | Functor _, _ | _, Functor _ -> ()
+    | Functor _, _ | _, Functor _ ->
+      raise_s
+        [%message
+          "Sig_match.match_compiled_sigs: a functor" (got_path : Module_path.t)]
     | Sig { items = got_items; _ }, Sig { self = expected_self; items; _ } ->
       Type_env.with_viewpoint program.type_env viewpoint
       @@ fun () ->
@@ -1275,63 +1439,50 @@ and match_compiled_sigs
                  (Signature_exception_mismatch
                     { name = ctor.name; defined_at = got.loc }))
         | Module { name; sig_ = expected_sub; loc; name_loc } ->
-          let sub_path = Module_path.child got_path (Name name) in
-          (match find_module name, expected_sub with
-           | None, _ -> missing ~kind:"module" ~loc:name_loc name
-           | Some (`Sig (Sig _ as got)), Sig _ ->
-             match_compiled_sigs
-               ~report
-               callbacks
-               t
-               program
-               ~viewpoint
-               ~shown
-               ~got_path:sub_path
+          let match_compiled ~got_path ~got =
+            match_compiled_modules
+              ~report
+              ~known
+              callbacks
+              t
+              program
+              ~viewpoint
+              ~shown
+              ~loc
+              ~name
+              ~got_path
+              ~got
+              (rebase t ~target:got_path expected_sub)
+          in
+          (match find_module name with
+           | None -> missing ~kind:"module" ~loc:name_loc name
+           | Some (`Sig got) ->
+             match_compiled
+               ~got_path:(Module_path.child got_path (Name name))
                ~got
-               expected_sub
-           | ( Some
-                 (`Sig
-                   (Functor
-                     { params = impl_params
-                     ; result = impl_result
-                     ; witness = None
-                     }))
-             , Functor { params; result; witness = None } ) ->
-             match_compiled_functors
-               callbacks
-               t
-               program
-               ~viewpoint
-               ~report
-               ~loc
-               ~name
-               ~functor_path:sub_path
-               ~impl_params
-               ~impl_result
-               ~params
-               ~result
-           | Some (`Sig (Functor _)), Sig _ ->
-             mismatch
-               ~loc
-               (Invalid_constraint "A functor type is not a signature")
-           | Some (`Sig (Sig _)), Functor _ ->
-             mismatch
-               ~loc
-               (Functor_signature_mismatch
-                  { name; reason = "it is not a functor" })
-           | Some (`Sig (Functor _)), Functor _ -> ()
-           | Some (`Alias target), _ ->
-             Option.iter (Module_scope.at_path viewpoint target) ~f:(fun real ->
-               match_sig_with_mismatched
-                 ~report
-                 ~mismatched_types
-                 callbacks
-                 t
-                 program
-                 ~viewpoint
-                 ~path:None
-                 real
-                 (instantiate_top t ~target expected_sub)))
+           | Some (`Alias target) ->
+             (match resolve_module t ~viewpoint ~known target with
+              | Some (Compiled { path; sig_ = got }) ->
+                match_compiled ~got_path:path ~got
+              | Some (Real real) ->
+                match_real_module
+                  ~report
+                  ~mismatched_types
+                  callbacks
+                  t
+                  program
+                  ~viewpoint
+                  ~loc
+                  ~name
+                  real
+                  (rebase t ~target:(Module_scope.path real) expected_sub)
+              | None ->
+                mismatch
+                  ~loc
+                  (Signature_module_alias_unresolved
+                     { name
+                     ; target = Resolved_module (Shown.path shown target)
+                     })))
         | Module_type { name; sig_ = expected_sig; loc; name_loc } ->
           (match
              find ~f:(function
@@ -1372,7 +1523,9 @@ and match_compiled_sigs
              mismatch
                ~loc
                (Signature_module_alias_mismatch
-                  { name; expected = Resolved_module expected_path }))))
+                  { name
+                  ; expected = Resolved_module (Shown.path shown expected_path)
+                  }))))
 
 (* Matches the functor [source] against a signature's functor item: each of the
    item's parameters must match the implementation's, bound to the same [Self],
@@ -1398,24 +1551,46 @@ and match_functor_item
     List.map params ~f:(fun (param : Compiled_sig.Param.t) ->
       Module_path.self param.self [])
   in
+  let known = Compiled_modules.add_params Compiled_modules.empty params in
+  (* The implementation's signature failed to compile: explained by the error
+     that left it out, if any. *)
+  let uncompiled () =
+    let explained =
+      match Compiled_sig_elab.compiled_functor_of_source t program source with
+      | Ok compiled ->
+        Compiled_sig.is_dropped compiled
+        || Option.is_some (Compiled_sig.witness compiled)
+      | Error witness -> Option.is_some witness
+    in
+    if not explained
+    then
+      report
+        program
+        (Typecheck_error.create
+           ~loc
+           (Functor_signature_mismatch
+              { name; reason = "its signature failed to compile" }))
+  in
   let impl_param_sigs =
     Compiled_sig_elab.application_param_sigs t program ~source ~arg_paths
   in
-  if List.length impl_param_sigs = List.length params
-     && match_functor_params
-          callbacks
-          t
-          program
-          ~viewpoint
-          ~report
-          ~loc
-          ~name
-          ~params
-          ~impl_params:
-            (List.map2_exn
-               impl_param_names
-               impl_param_sigs
-               ~f:(fun impl_param (_, sig_) -> impl_param, sig_))
+  if List.length impl_param_sigs <> List.length params
+  then uncompiled ()
+  else if match_functor_params
+            callbacks
+            t
+            program
+            ~viewpoint
+            ~report
+            ~known
+            ~loc
+            ~name
+            ~params
+            ~impl_params:
+              (List.map2_exn
+                 impl_param_names
+                 impl_param_sigs
+                 ~f:(fun impl_param (_, sig_) -> impl_param, sig_))
   then (
     match
       Compiled_sig_elab.application_result_sig t program ~source ~arg_paths
@@ -1438,6 +1613,7 @@ and match_functor_item
         program
         ~viewpoint
         ~report
+        ~known
         ~loc
         ~name
         ~functor_path
@@ -1483,7 +1659,113 @@ and match_functor_item
            ~path:None
            functor_
            result
-       | View _ | Sealed _ -> ()))
+       | View _ | Sealed _ -> uncompiled ()))
+
+(* The member functor [member] of [parent], as the module [name] of a signature,
+   checked against the signature's functor [params] -> [result]. *)
+and match_functor_member
+  ~report
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~loc
+  ~name
+  ~parent
+  ~member
+  ~params
+  ~result
+  =
+  let mismatch reason =
+    report
+      program
+      (Typecheck_error.create
+         ~loc
+         (Functor_signature_mismatch { name; reason }))
+  in
+  match Module_scope.resolve_alias parent member with
+  | Error _ -> ()
+  | Ok _ ->
+    let expected = List.length params in
+    (match
+       ( Module_scope.functor_params parent (Name member)
+       , Module_scope.seen_functor ~viewer:viewpoint parent member )
+     with
+     | Some ps, _ when List.length ps <> expected ->
+       mismatch
+         (sprintf "it takes %d arguments, not %d" (List.length ps) expected)
+     | None, _ | _, None -> mismatch "it is not a functor"
+     | Some _, Some (source, impl_param_names) ->
+       match_functor_item
+         callbacks
+         t
+         program
+         ~viewpoint
+         ~report
+         ~loc
+         ~name
+         ~functor_path:
+           (Module_path.child (Module_scope.path parent) (Name member))
+         ~source
+         ~impl_param_names
+         ~params
+         ~result)
+
+(* The module [real], the target of the alias [name] of a signature, checked
+   against the signature's [expected]. *)
+and match_real_module
+  ~report
+  ~mismatched_types
+  callbacks
+  t
+  program
+  ~viewpoint
+  ~loc
+  ~name
+  real
+  (expected : Compiled_sig.t)
+  =
+  match expected with
+  | Sig _ ->
+    match_sig_with_mismatched
+      ~report
+      ~mismatched_types
+      callbacks
+      t
+      program
+      ~viewpoint
+      ~path:None
+      real
+      expected
+  | Functor { params; result; witness = _ } ->
+    let path = Module_scope.path real in
+    (match
+       let%bind.Option parent, last = Module_path.split_last path in
+       let%bind.Option parent = Module_scope.at_path viewpoint parent in
+       match last with
+       | Name member -> Some (parent, member)
+       | Apply _ | Struct_arg _ -> None
+     with
+     | Some (parent, member) ->
+       match_functor_member
+         ~report
+         callbacks
+         t
+         program
+         ~viewpoint
+         ~loc
+         ~name
+         ~parent
+         ~member
+         ~params
+         ~result
+     | None ->
+       report
+         program
+         (Typecheck_error.create
+            ~loc
+            (Signature_module_alias_unresolved
+               { name; target = Resolved_module path })))
 
 and match_sig_with_mismatched
   ?(shown = [])
@@ -1683,51 +1965,18 @@ and match_sig_with_mismatched
           match Seen.module_ t program view module_name with
           | None -> missing ~kind:"module" ~loc:name_loc module_name
           | Some () ->
-            (match Module_scope.resolve_alias target module_name with
-             | Error _ -> ()
-             | Ok _ ->
-               let expected = List.length params in
-               let reason =
-                 match
-                   Module_scope.functor_params target (Name module_name)
-                 with
-                 | Some ps when List.length ps = expected -> None
-                 | Some ps ->
-                   Some
-                     (sprintf
-                        "it takes %d arguments, not %d"
-                        (List.length ps)
-                        expected)
-                 | None -> Some "it is not a functor"
-               in
-               (match reason with
-                | Some reason ->
-                  mismatch
-                    ~loc
-                    (Functor_signature_mismatch { name = module_name; reason })
-                | None ->
-                  Option.iter
-                    (Module_scope.seen_functor
-                       ~viewer:viewpoint
-                       target
-                       module_name)
-                    ~f:(fun (source, impl_param_names) ->
-                      match_functor_item
-                        callbacks
-                        t
-                        program
-                        ~viewpoint
-                        ~report
-                        ~loc
-                        ~name:module_name
-                        ~functor_path:
-                          (Module_path.child
-                             (Module_scope.path target)
-                             (Name module_name))
-                        ~source
-                        ~impl_param_names
-                        ~params
-                        ~result))))
+            match_functor_member
+              ~report
+              callbacks
+              t
+              program
+              ~viewpoint
+              ~loc
+              ~name:module_name
+              ~parent:target
+              ~member:module_name
+              ~params
+              ~result)
       | Module
           { name = module_name; sig_ = Sig _ as sub_sig; loc = _; name_loc } ->
         (match Seen.module_ t program view module_name with
