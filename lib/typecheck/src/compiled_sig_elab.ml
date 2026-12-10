@@ -2340,202 +2340,6 @@ and elaborate_sig_items
       declared := Set.add !declared name;
       true
   in
-  (* Step 1: Expand [Include]s in order, keeping track of preceding items so
-     each [Include] sees what came before it, and checking duplicate names. *)
-  let before = ref env in
-  let add_compiled_to_env (e : Env.t) (item : Compiled_sig.Item.t) : Env.t =
-    match item with
-    | Type { decl; _ } ->
-      Env.add_type e decl.name (Canonical_name.create self decl.name)
-    | Module { name; sig_; _ } ->
-      add_local_module
-        e
-        name
-        { path = Module_path.child self (Name name)
-        ; sig_ = Lazy.from_val (Some sig_)
-        ; real = None
-        ; views = []
-        }
-    | Module_alias { name; target; views; _ } ->
-      add_local_module
-        e
-        name
-        { path = target; sig_ = Lazy.from_val None; real = None; views }
-    | Module_type { name; sig_; _ } ->
-      Env.add_module_type e name (Lazy.from_val sig_)
-    | Val _ | Exception _ -> e
-  in
-  let has_include =
-    List.exists raw_items ~f:(fun (item : Module_type.Item.t) ->
-      match item.txt with
-      | Include _ -> true
-      | _ -> false)
-  in
-  let flat_entries =
-    List.concat_map raw_items ~f:(fun (item : Module_type.Item.t) ->
-      match item.txt with
-      | Include inc_mty ->
-        let compiled_inc =
-          elaborate_mty
-            ?legacy_self
-            fresh
-            program
-            ~scope
-            ~viewpoint
-            ~self
-            ~env:!before
-            ~report:report_here
-            inc_mty
-        in
-        Option.iter (Compiled_sig.witness compiled_inc) ~f:note_witness;
-        add_dropped (Compiled_sig.dropped compiled_inc);
-        (match compiled_inc with
-         | Functor _ ->
-           add_dropped
-             (All
-                (report_here
-                   (Typecheck_error.create
-                      ~loc:inc_mty.loc
-                      (Invalid_constraint "A functor type is not a signature"))));
-           []
-         | Sig { items = inc_items; _ } ->
-           register_compiled_types program.type_env scope compiled_inc;
-           List.filter_map inc_items ~f:(fun ci ->
-             let dname = declared_name_of_compiled ci in
-             if accept_name ~loc:item.loc dname
-             then (
-               before := add_compiled_to_env !before ci;
-               Some (`Compiled ci))
-             else None))
-      | _ ->
-        let ok =
-          match Stag_syntax.Interface.declared_name item with
-          | None -> true
-          | Some dname -> accept_name ~loc:item.loc dname
-        in
-        if not ok
-        then []
-        else (
-          (* Update [before] lightly for any following [Include] before full
-             elaboration. Submodules and module types are elaborated here only
-             if an [Include] reaches them: step 3 elaborates them again, so
-             doing it at each level of nesting would take exponential time. *)
-          if has_include
-          then (
-            match item.txt with
-            | Type decl ->
-              before
-              := Env.add_type
-                   !before
-                   decl.name.txt
-                   (Canonical_name.create self decl.name.txt)
-            | Module (name, sub_mty) ->
-              let sub_self = Module_path.child self (Name name.txt) in
-              let sub_legacy =
-                Option.map legacy_self ~f:(fun ls ->
-                  Module_path.child ls (Name name.txt))
-              in
-              let env = !before in
-              let sub_sig =
-                lazy
-                  (Some
-                     (elaborate_mty
-                        ?legacy_self:sub_legacy
-                        fresh
-                        program
-                        ~scope
-                        ~viewpoint
-                        ~self:sub_self
-                        ~env
-                        ~report:(fun err ->
-                          Typecheck_error.explained_by Signature_check err;
-                          Error_sink.Reported.assume Signature_check)
-                        sub_mty))
-              in
-              before
-              := Env.add_module
-                   !before
-                   name.txt
-                   { path = sub_self; sig_ = sub_sig; real = None; views = [] }
-            | Module_alias (name, target) ->
-              (match
-                 resolve_module_entry
-                   fresh
-                   program
-                   ~scope
-                   ~viewpoint
-                   ~env:!before
-                   ~loc:target.loc
-                   ~report:(fun err ->
-                     Typecheck_error.explained_by Signature_check err;
-                     Error_sink.Reported.assume Signature_check)
-                   target
-               with
-               | Ok entry -> before := Env.add_module !before name.txt entry
-               | Error _ -> before := Env.remove_module !before name.txt)
-            | Module_type (name, sub_mty) ->
-              let _sub_id, sub_self = fresh_self program in
-              let sub_legacy =
-                Option.map legacy_self ~f:(fun ls ->
-                  Module_path.child ls (Name name.txt))
-              in
-              let env = !before in
-              let sub_sig =
-                lazy
-                  (elaborate_mty
-                     ?legacy_self:sub_legacy
-                     fresh
-                     program
-                     ~scope
-                     ~viewpoint
-                     ~self:sub_self
-                     ~env
-                     ~report:(fun err ->
-                       Typecheck_error.explained_by Signature_check err;
-                       Error_sink.Reported.assume Signature_check)
-                     sub_mty)
-              in
-              before := Env.add_module_type !before name.txt sub_sig
-            | Val _ | Exception _ | Include _ -> ());
-          [ `Written item ]))
-  in
-  (* Keep only the last [val] of each name, as in OCaml. *)
-  let flat_entries =
-    let seen_vals = String.Hash_set.create () in
-    List.rev flat_entries
-    |> List.filter ~f:(function
-      | `Compiled (Compiled_sig.Item.Val { name; _ })
-      | `Written { txt = Val { name = { txt = name; _ }; _ }; _ } ->
-        Hash_set.strict_add seen_vals name |> Hash_set.Ok_or_duplicate.is_ok
-      | `Compiled _ | `Written _ -> true)
-    |> List.rev
-  in
-  (* Step 2: Pre-register all types declared in this signature so mutual
-     recursion between types works, and nested modules/vals see all local types. *)
-  let own_types =
-    List.fold flat_entries ~init:String.Map.empty ~f:(fun acc -> function
-      | `Compiled (Compiled_sig.Item.Type { decl; _ }) ->
-        Map.set acc ~key:decl.name ~data:(Canonical_name.create self decl.name)
-      | `Written { txt = Type decl; _ } ->
-        Map.set
-          acc
-          ~key:decl.name.txt
-          ~data:(Canonical_name.create self decl.name.txt)
-      | `Compiled _ | `Written _ -> acc)
-  in
-  let all_types_env =
-    let base =
-      Map.fold own_types ~init:env ~f:(fun ~key ~data acc ->
-        Env.add_type acc key data)
-    in
-    match own_self_name with
-    | Some self_name ->
-      Env.add_self_module
-        base
-        self_name
-        { types = own_types; modules = String.Map.empty }
-    | None -> base
-  in
   let display_member_name member =
     match display_path with
     | Some dp -> Module_path.to_string (Module_path.child dp (Name member))
@@ -2544,9 +2348,9 @@ and elaborate_sig_items
   (* Detect mutual module-alias cycles within the same signature (e.g.
      [module M = N; module N = M]), matching [Module_scope]'s cycle reporting. *)
   let written_aliases =
-    List.filter_map flat_entries ~f:(function
-      | `Written { txt = Module_alias (name, target); _ } ->
-        Some (name.txt, target)
+    List.filter_map raw_items ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Module_alias (name, target) -> Some (name.txt, target)
       | _ -> None)
   in
   let cyclic_aliases = String.Hash_set.create () in
@@ -2584,126 +2388,343 @@ and elaborate_sig_items
         cyclic_alias_first := Some w;
         drop w []))
   in
-  (* Resolve local module paths in declaration order for type pre-declaration. *)
+  let add_own_type (e : Env.t) name =
+    let cn = Canonical_name.create self name in
+    let e = Env.add_type e name cn in
+    match Option.bind own_self_name ~f:(Map.find e.self_modules) with
+    | None -> e
+    | Some binding ->
+      Env.add_self_module
+        e
+        (Option.value_exn own_self_name)
+        { binding with types = Map.set binding.types ~key:name ~data:cn }
+  in
+  let written_types =
+    List.filter_map raw_items ~f:(fun (item : Module_type.Item.t) ->
+      match item.txt with
+      | Type decl -> Some decl.name.txt
+      | _ -> None)
+  in
+  (* Step 1: In order, expand [Include]s, check duplicate names, and set up the
+     one elaboration of each submodule and module type, and the one resolution
+     of each module alias. An [Include] sees the items before it. A submodule or
+     module type sees them and the signature's written types; it is elaborated
+     when first needed (by a later [Include], or by step 3), once: elaborating
+     it again for each would take time exponential in nesting. *)
+  let before =
+    ref
+      (match own_self_name with
+       | Some self_name ->
+         Env.add_self_module
+           env
+           self_name
+           { types = String.Map.empty; modules = String.Map.empty }
+       | None -> env)
+  in
+  let initial_env = !before in
+  let with_written_types (e : Env.t) =
+    List.fold written_types ~init:e ~f:add_own_type
+  in
+  let add_compiled_to_env (e : Env.t) (item : Compiled_sig.Item.t) : Env.t =
+    match item with
+    | Type { decl; _ } -> add_own_type e decl.name
+    | Module { name; sig_; _ } ->
+      add_local_module
+        e
+        name
+        { path = Module_path.child self (Name name)
+        ; sig_ = Lazy.from_val (Some sig_)
+        ; real = None
+        ; views = []
+        }
+    | Module_alias { name; target; views; _ } ->
+      add_local_module
+        e
+        name
+        { path = target; sig_ = Lazy.from_val None; real = None; views }
+    | Module_type { name; sig_; _ } ->
+      Env.add_module_type e name (Lazy.from_val sig_)
+    | Val _ | Exception _ -> e
+  in
+  (* Step 2: declare the signature's types in the type environment, in order:
+     after step 1, or those queued so far as soon as what an [Include] or module
+     alias elaborates looks one up. A type's paths see the modules before it (as
+     paths: their signatures are not needed) and all the signature's types known
+     by then. *)
   let type_decl_valid = String.Table.create () in
-  let () =
-    let pre_env = ref all_types_env in
-    List.iter flat_entries ~f:(function
-      | `Compiled (Compiled_sig.Item.Type { decl; _ }) ->
-        let cn = Canonical_name.create self decl.name in
+  let known_types = ref String.Map.empty in
+  let know_type name =
+    known_types
+    := Map.set !known_types ~key:name ~data:(Canonical_name.create self name)
+  in
+  List.iter written_types ~f:know_type;
+  let pre_env = ref initial_env in
+  let pending = Queue.create () in
+  let pre_declare = function
+    | `Compiled (Compiled_sig.Item.Type { decl; _ }) ->
+      let cn = Canonical_name.create self decl.name in
+      if Module_path.mentions_self self
+      then Type_env.declare_compiled program.type_env scope cn decl
+    | `Compiled (Module { name; sig_; _ }) ->
+      pre_env
+      := add_local_module
+           !pre_env
+           name
+           { path = Module_path.child self (Name name)
+           ; sig_ = Lazy.from_val (Some sig_)
+           ; real = None
+           ; views = []
+           }
+    | `Compiled (Module_alias { name; target; views; _ }) ->
+      pre_env
+      := add_local_module
+           !pre_env
+           name
+           { path = target; sig_ = Lazy.from_val None; real = None; views }
+    | `Compiled (Module_type { name; sig_; _ }) ->
+      pre_env := Env.add_module_type !pre_env name (Lazy.from_val sig_)
+    | `Compiled (Val _ | Exception _) -> ()
+    | `Written ({ txt = Type decl; loc } : Module_type.Item.t) ->
+      let cn = Canonical_name.create self decl.name.txt in
+      let declare_failed failed =
         if Module_path.mentions_self self
-        then Type_env.declare_compiled program.type_env scope cn decl
-      | `Compiled (Module { name; sig_; _ }) ->
-        pre_env
-        := add_local_module
-             !pre_env
-             name
-             { path = Module_path.child self (Name name)
-             ; sig_ = Lazy.from_val (Some sig_)
-             ; real = None
-             ; views = []
-             }
-      | `Compiled (Module_alias { name; target; views; _ }) ->
-        pre_env
-        := add_local_module
-             !pre_env
-             name
-             { path = target; sig_ = Lazy.from_val None; real = None; views }
-      | `Compiled (Module_type { name; sig_; _ }) ->
-        pre_env := Env.add_module_type !pre_env name (Lazy.from_val sig_)
-      | `Compiled (Val _ | Exception _) -> ()
-      | `Written ({ txt = Type decl; loc } : Module_type.Item.t) ->
-        let cn = Canonical_name.create self decl.name.txt in
-        let declare_failed failed =
-          if Module_path.mentions_self self
-          then
-            Type_env.declare_sig
-              ~report:report_here
-              ~failed
-              program.type_env
-              scope
-              cn
-              { decl with kind = Malformed decl.kind };
-          drop failed (members_of_type decl);
-          Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:false
-        in
-        (match decl.kind with
-         | Splice _ ->
-           let w =
-             report_here (Typecheck_error.create ~loc Splice_in_signature)
-           in
-           declare_failed w
-         | Malformed _ ->
-           declare_failed (Error_sink.Reported.assume Syntax_error)
-         | _ ->
-           (match
-              Type_decl_check.error
-                ~type_name:(display_member_name decl.name.txt)
-                decl
-            with
-            | Some err ->
-              let w = report_here err in
-              declare_failed w
-            | None ->
-              (match
-                 map_decl_paths
-                   decl
-                   ~f:
-                     (resolve_type_path
-                        fresh
-                        program
-                        ~scope
-                        ~viewpoint
-                        ~env:!pre_env
-                        ~report:report_here)
-               with
-               | exception Unresolved_path witness -> declare_failed witness
-               | resolved_decl ->
-                 if Module_path.mentions_self self
-                 then
-                   Type_env.declare_sig
-                     ~report:report_here
-                     program.type_env
-                     scope
-                     cn
-                     resolved_decl;
-                 Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:true)))
-      | `Written { txt = Module (name, _); _ } ->
-        pre_env
-        := add_local_module
-             !pre_env
-             name.txt
-             { path = Module_path.child self (Name name.txt)
-             ; sig_ = Lazy.from_val None
-             ; real = None
-             ; views = []
-             }
-      | `Written { txt = Module_alias (name, target); _ } ->
-        if Hash_set.mem cyclic_aliases name.txt
         then
-          pre_env
-          := Env.fail_module
-               !pre_env
-               name.txt
-               (Option.value_exn !cyclic_alias_first)
-        else (
-          match
-            resolve_module_entry
-              fresh
-              program
-              ~scope
-              ~viewpoint
-              ~env:!pre_env
-              ~loc:target.loc
-              ~report:(fun err ->
-                Typecheck_error.explained_by Signature_check err;
-                Error_sink.Reported.assume Signature_check)
-              target
+          Type_env.declare_sig
+            ~report:report_here
+            ~failed
+            program.type_env
+            scope
+            cn
+            { decl with kind = Malformed decl.kind };
+        drop failed (members_of_type decl);
+        Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:false
+      in
+      (match decl.kind with
+       | Splice _ ->
+         let w =
+           report_here (Typecheck_error.create ~loc Splice_in_signature)
+         in
+         declare_failed w
+       | Malformed _ -> declare_failed (Error_sink.Reported.assume Syntax_error)
+       | _ ->
+         (match
+            Type_decl_check.error
+              ~type_name:(display_member_name decl.name.txt)
+              decl
           with
-          | Ok entry -> pre_env := add_local_module !pre_env name.txt entry
-          | Error witness ->
-            pre_env := Env.fail_module !pre_env name.txt witness)
-      | `Written _ -> ())
+          | Some err ->
+            let w = report_here err in
+            declare_failed w
+          | None ->
+            (match
+               map_decl_paths
+                 decl
+                 ~f:
+                   (resolve_type_path
+                      fresh
+                      program
+                      ~scope
+                      ~viewpoint
+                      ~env:!pre_env
+                      ~report:report_here)
+             with
+             | exception Unresolved_path witness -> declare_failed witness
+             | resolved_decl ->
+               if Module_path.mentions_self self
+               then
+                 Type_env.declare_sig
+                   ~report:report_here
+                   program.type_env
+                   scope
+                   cn
+                   resolved_decl;
+               Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:true)))
+    | `Module (_, (name : Name.t), _) ->
+      pre_env
+      := add_local_module
+           !pre_env
+           name.txt
+           { path = Module_path.child self (Name name.txt)
+           ; sig_ = Lazy.from_val None
+           ; real = None
+           ; views = []
+           }
+    | `Module_alias (_, (name : Name.t), resolved) ->
+      (match resolved with
+       | Ok entry -> pre_env := add_local_module !pre_env name.txt entry
+       | Error witness -> pre_env := Env.fail_module !pre_env name.txt witness)
+    | `Module_type _ | `Written _ -> ()
+  in
+  let flush_pending () =
+    if not (Queue.is_empty pending)
+    then (
+      pre_env
+      := Map.fold !known_types ~init:!pre_env ~f:(fun ~key ~data:_ e ->
+           add_own_type e key);
+      let entries = Queue.to_list pending in
+      Queue.clear pending;
+      List.iter entries ~f:pre_declare)
+  in
+  let queue entries =
+    List.iter entries ~f:(fun entry ->
+      (match entry with
+       | `Compiled (Compiled_sig.Item.Type { decl; _ }) -> know_type decl.name
+       | `Compiled _ | `Written _ | `Module _ | `Module_type _ | `Module_alias _
+         -> ());
+      Queue.enqueue pending entry);
+    entries
+  in
+  let flat_entries =
+    Type_env.declaring_on_demand
+      program.type_env
+      self
+      ~declare:flush_pending
+      ~f:(fun () ->
+        List.concat_map raw_items ~f:(fun (item : Module_type.Item.t) ->
+          queue
+          @@
+          match item.txt with
+          | Include inc_mty ->
+            let compiled_inc =
+              elaborate_mty
+                ?legacy_self
+                fresh
+                program
+                ~scope
+                ~viewpoint
+                ~self
+                ~env:(with_written_types !before)
+                ~report:report_here
+                inc_mty
+            in
+            Option.iter (Compiled_sig.witness compiled_inc) ~f:note_witness;
+            add_dropped (Compiled_sig.dropped compiled_inc);
+            (match compiled_inc with
+             | Functor _ ->
+               add_dropped
+                 (All
+                    (report_here
+                       (Typecheck_error.create
+                          ~loc:inc_mty.loc
+                          (Invalid_constraint
+                             "A functor type is not a signature"))));
+               []
+             | Sig { items = inc_items; _ } ->
+               register_compiled_types program.type_env scope compiled_inc;
+               List.filter_map inc_items ~f:(fun ci ->
+                 let dname = declared_name_of_compiled ci in
+                 if accept_name ~loc:item.loc dname
+                 then (
+                   before := add_compiled_to_env !before ci;
+                   Some (`Compiled ci))
+                 else None))
+          | _ ->
+            let ok =
+              match Stag_syntax.Interface.declared_name item with
+              | None -> true
+              | Some dname -> accept_name ~loc:item.loc dname
+            in
+            if not ok
+            then []
+            else (
+              let sub_legacy name =
+                Option.map legacy_self ~f:(fun ls ->
+                  Module_path.child ls (Name name))
+              in
+              let sub_display name =
+                Option.map display_path ~f:(fun dp ->
+                  Module_path.child dp (Name name))
+              in
+              match item.txt with
+              | Module (name, sub_mty) ->
+                let sub_self = Module_path.child self (Name name.txt) in
+                let env =
+                  Env.with_self_module
+                    (with_written_types !before)
+                    (Some name.txt)
+                in
+                let sub_sig =
+                  lazy
+                    (elaborate_mty
+                       ?legacy_self:(sub_legacy name.txt)
+                       ?display_path:(sub_display name.txt)
+                       fresh
+                       program
+                       ~scope
+                       ~viewpoint
+                       ~self:sub_self
+                       ~env
+                       ~report:report_here
+                       sub_mty)
+                in
+                before
+                := add_local_module
+                     !before
+                     name.txt
+                     { path = sub_self
+                     ; sig_ = Lazy.map sub_sig ~f:Option.some
+                     ; real = None
+                     ; views = []
+                     };
+                [ `Module (item, name, sub_sig) ]
+              | Module_type (name, sub_mty) ->
+                let _sub_id, sub_self = fresh_self program in
+                let env = with_written_types !before in
+                let sub_sig =
+                  lazy
+                    (elaborate_mty
+                       ?legacy_self:(sub_legacy name.txt)
+                       ?display_path:(sub_display name.txt)
+                       fresh
+                       program
+                       ~scope
+                       ~viewpoint
+                       ~self:sub_self
+                       ~env
+                       ~report:report_here
+                       sub_mty)
+                in
+                before := Env.add_module_type !before name.txt sub_sig;
+                [ `Module_type (item, name, sub_sig) ]
+              | Module_alias (name, target) ->
+                let resolved =
+                  if Hash_set.mem cyclic_aliases name.txt
+                  then Error (Option.value_exn !cyclic_alias_first)
+                  else
+                    resolve_module_entry
+                      fresh
+                      program
+                      ~scope
+                      ~viewpoint
+                      ~env:!before
+                      ~loc:target.loc
+                      ~report:report_here
+                      target
+                in
+                (match resolved with
+                 | Ok entry -> before := add_local_module !before name.txt entry
+                 | Error witness ->
+                   before := Env.fail_module !before name.txt witness);
+                [ `Module_alias (item, name, resolved) ]
+              | Type _ | Val _ | Exception _ -> [ `Written item ]
+              | Include _ -> assert false)))
+  in
+  (* Keep only the last [val] of each name, as in OCaml. *)
+  let flat_entries =
+    let seen_vals = String.Hash_set.create () in
+    List.rev flat_entries
+    |> List.filter ~f:(function
+      | `Compiled (Compiled_sig.Item.Val { name; _ })
+      | `Written { txt = Val { name = { txt = name; _ }; _ }; _ } ->
+        Hash_set.strict_add seen_vals name |> Hash_set.Ok_or_duplicate.is_ok
+      | `Compiled _ | `Written _ | `Module _ | `Module_type _ | `Module_alias _
+        -> true)
+    |> List.rev
+  in
+  flush_pending ();
+  let all_types_env =
+    Map.fold !known_types ~init:initial_env ~f:(fun ~key ~data:_ e ->
+      add_own_type e key)
   in
   (* Step 3: Elaborate structural items ([Type], [Module], [Module_alias],
      [Module_type]) in declaration order using [ordered] (so nested modules and
@@ -2746,120 +2767,61 @@ and elaborate_sig_items
                | None -> report_here err
              in
              drop_item witness item)
-       | Module (name, sub_mty) ->
-         let sub_self = Module_path.child self (Name name.txt) in
-         let sub_legacy =
-           Option.map legacy_self ~f:(fun ls ->
-             Module_path.child ls (Name name.txt))
-         in
-         let sub_display =
-           Option.map display_path ~f:(fun dp ->
-             Module_path.child dp (Name name.txt))
-         in
-         let sub_sig =
-           elaborate_mty
-             ?legacy_self:sub_legacy
-             ?display_path:sub_display
-             fresh
-             program
-             ~scope
-             ~viewpoint
-             ~self:sub_self
-             ~env:(Env.with_self_module !ordered (Some name.txt))
-             ~report:report_here
-             sub_mty
-         in
-         Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
-         register_compiled_types program.type_env scope sub_sig;
-         ordered
-         := add_local_module
-              !ordered
-              name.txt
-              { path = sub_self
-              ; sig_ = Lazy.from_val (Some sub_sig)
-              ; real = None
-              ; views = []
-              };
-         results.(idx)
-         <- Some
-              (Compiled_sig.Item.Module
-                 { name = name.txt
-                 ; sig_ = sub_sig
-                 ; loc = item.loc
-                 ; name_loc = name.loc
-                 })
-       | Module_alias (name, target) ->
-         if Hash_set.mem cyclic_aliases name.txt
-         then (
-           let witness = Option.value_exn !cyclic_alias_first in
-           ordered := Env.fail_module !ordered name.txt witness;
-           drop witness [])
-         else (
-           match
-             resolve_module_entry
-               fresh
-               program
-               ~scope
-               ~viewpoint
-               ~env:!ordered
-               ~loc:target.loc
-               ~report:report_here
-               target
-           with
-           | Error witness ->
-             ordered := Env.fail_module !ordered name.txt witness;
-             drop witness []
-           | Ok entry ->
-             ordered := add_local_module !ordered name.txt entry;
-             results.(idx)
-             <- Some
-                  (Compiled_sig.Item.Module_alias
-                     { name = name.txt
-                     ; target = entry.path
-                     ; views = entry.views
-                     ; loc = item.loc
-                     ; name_loc = name.loc
-                     }))
-       | Module_type (name, sub_mty) ->
-         let _sub_id, sub_self = fresh_self program in
-         let sub_legacy =
-           Option.map legacy_self ~f:(fun ls ->
-             Module_path.child ls (Name name.txt))
-         in
-         let sub_display =
-           Option.map display_path ~f:(fun dp ->
-             Module_path.child dp (Name name.txt))
-         in
-         let sub_sig =
-           elaborate_mty
-             ?legacy_self:sub_legacy
-             ?display_path:sub_display
-             fresh
-             program
-             ~scope
-             ~viewpoint
-             ~self:sub_self
-             ~env:!ordered
-             ~report:report_here
-             sub_mty
-         in
-         Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
-         ordered
-         := Env.add_module_type !ordered name.txt (Lazy.from_val sub_sig);
-         results.(idx)
-         <- Some
-              (Compiled_sig.Item.Module_type
-                 { name = name.txt
-                 ; sig_ = sub_sig
-                 ; loc = item.loc
-                 ; name_loc = name.loc
-                 })
        | Val _ | Exception _ -> env_at.(idx) <- Some !ordered
-       | Include _ -> assert false));
+       | Module _ | Module_alias _ | Module_type _ | Include _ -> assert false)
+    | `Module ((item : Module_type.Item.t), (name : Name.t), sub_sig) ->
+      let sub_sig = force sub_sig in
+      Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
+      register_compiled_types program.type_env scope sub_sig;
+      ordered
+      := add_local_module
+           !ordered
+           name.txt
+           { path = Module_path.child self (Name name.txt)
+           ; sig_ = Lazy.from_val (Some sub_sig)
+           ; real = None
+           ; views = []
+           };
+      results.(idx)
+      <- Some
+           (Compiled_sig.Item.Module
+              { name = name.txt
+              ; sig_ = sub_sig
+              ; loc = item.loc
+              ; name_loc = name.loc
+              })
+    | `Module_alias ((item : Module_type.Item.t), (name : Name.t), resolved) ->
+      (match resolved with
+       | Error witness ->
+         ordered := Env.fail_module !ordered name.txt witness;
+         drop witness []
+       | Ok (entry : Env.mod_entry) ->
+         ordered := add_local_module !ordered name.txt entry;
+         results.(idx)
+         <- Some
+              (Compiled_sig.Item.Module_alias
+                 { name = name.txt
+                 ; target = entry.path
+                 ; views = entry.views
+                 ; loc = item.loc
+                 ; name_loc = name.loc
+                 }))
+    | `Module_type ((item : Module_type.Item.t), (name : Name.t), sub_sig) ->
+      let sub_sig = force sub_sig in
+      Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
+      ordered := Env.add_module_type !ordered name.txt (Lazy.from_val sub_sig);
+      results.(idx)
+      <- Some
+           (Compiled_sig.Item.Module_type
+              { name = name.txt
+              ; sig_ = sub_sig
+              ; loc = item.loc
+              ; name_loc = name.loc
+              }));
   let all_modules = !ordered.modules in
   Array.iteri flat_arr ~f:(fun idx entry ->
     match entry with
-    | `Compiled _ -> ()
+    | `Compiled _ | `Module _ | `Module_alias _ | `Module_type _ -> ()
     | `Written (item : Module_type.Item.t) ->
       let val_env =
         match env_at.(idx) with

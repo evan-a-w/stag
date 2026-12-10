@@ -267,6 +267,8 @@ type t =
   ; variances : Variance.t list Viewed_key.Table.t
   (** Variances of declarations, by declaration and viewpoint. *)
   ; mutable import : Module_path.t -> bool
+  ; declare_on_demand : (unit -> unit) Module_path.Table.t
+  (** What declares the types of a signature being elaborated, by its path. *)
   ; mutable found : (Canonical_name.t -> unit) option
   ; mutable attribute : Attribute.t
   ; mutable seal_lookup :
@@ -308,6 +310,7 @@ let create_tables
   ; viewed_kinds = Viewed_key.Table.create ()
   ; variances = Viewed_key.Table.create ()
   ; import = (fun _ -> false)
+  ; declare_on_demand = Module_path.Table.create ()
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
   ; seal_lookup = (fun ~viewpoint:_ _ -> None)
@@ -450,14 +453,28 @@ let evaluate_splice t module_ (expr : Expr.t) ~loc =
 
 let set_import t import = t.import <- import
 
+let declaring_on_demand t module_ ~declare ~f =
+  let outer = Hashtbl.find t.declare_on_demand module_ in
+  Hashtbl.set t.declare_on_demand ~key:module_ ~data:(fun () ->
+    Option.iter outer ~f:(fun declare -> declare ());
+    declare ());
+  Exn.protect ~f ~finally:(fun () ->
+    match outer with
+    | Some outer -> Hashtbl.set t.declare_on_demand ~key:module_ ~data:outer
+    | None -> Hashtbl.remove t.declare_on_demand module_)
+;;
+
 let find t table name =
   let found =
     match Hashtbl.find table name with
     | Some _ as found -> found
     | None ->
-      if t.import name.Canonical_name.module_
-      then Hashtbl.find table name
-      else None
+      let module_ = name.Canonical_name.module_ in
+      (match Hashtbl.find t.declare_on_demand module_ with
+       | Some declare ->
+         declare ();
+         Hashtbl.find table name
+       | None -> if t.import module_ then Hashtbl.find table name else None)
   in
   (match t.found, found with
    | Some on_found, Some _ -> on_found name

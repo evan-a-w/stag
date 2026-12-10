@@ -478,6 +478,17 @@ val params : t -> Canonical_name.t -> Type.arg list option
     default, nothing. *)
 val set_import : t -> (Module_path.t -> bool) -> unit
 
+(** Runs [f] with [declare] declaring what is declared in the module [module_]
+    but not yet: a name of it not found calls [declare], then is looked up
+    again. Nested for the same module (as an [include] of a signature is), the
+    outer [declare] runs first. *)
+val declaring_on_demand
+  :  t
+  -> Module_path.t
+  -> declare:(unit -> unit)
+  -> f:(unit -> 'a)
+  -> 'a
+
 (** Of the declarations, constructors and fields of some names. *)
 module Slice : sig
   type t

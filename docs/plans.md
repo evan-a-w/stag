@@ -758,16 +758,13 @@ functor record's `params`/`result`) stays as the compiler's input. The perf
 guard is `lib/driver/test/test_seal_review_round9.ml`, and the review cases
 are in `lib/driver/test/module_type_cases/` (`test_module_type_cases.ml`).
 
-Gap: a signature with an `include` elaborates its earlier submodules and
-module types twice when the `include` reaches them (as `include S with type
-t = M.x` does): once as the `include` sees them (the items before it), then
-with the whole signature in scope (its later types too). Unreached ones are
-elaborated once (lazily), but nesting such signatures, each `include`
-reaching the submodule beside it, still doubles the work per level. Fixing it
-needs one elaboration of each item whose scope is fixed when it is reached:
-separating declaring a signature's names (its types, and the items of its
-`include`s) from elaborating them, so both an `include` and the later items
-see the same, already elaborated, submodule.
+Each submodule, module type and module alias of a signature is elaborated
+once, when first needed (by an `include`, an alias or in order), seeing the
+signature's types. Its types are declared in order, after its `include`s
+are expanded (so a type sees the types a later `include` adds), except that
+when what an `include` or alias elaborates looks up one of them, those before
+the `include` are declared then (`Type_env.declaring_on_demand`): a type
+declared after the `include` is unbound there, as in OCaml.
 
 ## 3. Coroutines
 
