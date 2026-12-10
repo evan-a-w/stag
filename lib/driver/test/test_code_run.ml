@@ -2490,3 +2490,235 @@ let bad (p : Unsafe.Raw_ptr.t @ read_only) : Unsafe.Raw_ptr.t @ writable =
     Error: This is read_only, because it is annotated read_only (at a.stag:2:32-41), then p is passed to the function (at a.stag:3:2-23), then p is lifted into the code (at a.stag:3:19-20), then Stag.Code.run gives it, then the function returns it, by a tail call (at a.stag:3:2-23), but must be at most writable, because it is annotated writable (at a.stag:2:64-72)
     |}]
 ;;
+
+let%expect_test "compile-time splice with inner fixed modes and re-captured \
+                 embedded locals in Stag.Code.run"
+  =
+  both
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  .< let b = Box.make 1 in let r = f b in Int.add r 0 >.
+let run_it (_ : unit) = .~(mk f_global)
+let main =
+  let _ = run_it () in
+  let _ = stack_ (Box.make 999) in
+  print_int escape.*.*
+|};
+  (* Polymorphic capture with outer fixed locality in [Stag.Code.run]: the boxes
+     passed to [g] must be heap-allocated, not stack-allocated. *)
+  both
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let snd p = match p with (_, y) -> y
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  let g x b = (x, f b) in
+  .<
+    let a = g 1 (Box.make 2) in
+    let c = g true (Box.make 3) in
+    Int.add (snd a) (snd c)
+  >.
+let run_it (_ : unit) = Stag.Code.run (mk f_global)
+let main =
+  let _ = run_it () in
+  let _ = stack_ (Box.make 999) in
+  print_int escape.*.*
+|};
+  (* Re-captured compile-time embedded local evaluated with [Stag.Code.run]:
+     both [modes.fixed] and [read_only] binding mode are preserved across
+     Treewalk and Runtime_eval. *)
+  both
+    {|
+let escape = Ptr.make (Box.make 0)
+let f_global (b : box[int] @ global) = escape.* <- b; b.*
+let mk (f : (box[int] @ 'm -> int) @ portable) =
+  .< .< let b = Box.make 1 in let r = f b in Int.add r 0 >. >.
+let c = .~(mk f_global)
+let run_it (_ : unit) = Stag.Code.run c
+let main =
+  let _ = run_it () in
+  let _ = stack_ (Box.make 999) in
+  print_int escape.*.*
+|};
+  both
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let main =
+  let _ : Unsafe.Raw_ptr.t @ read_only = Stag.Code.run c in
+  print_endline "ok"
+|};
+  both
+    {|
+let mk (p : Unsafe.Raw_ptr.t @ 'm) = .< .< p >. >.
+let c = .~(let p @ read_only = Unsafe.Raw_ptr.of_int 5 in mk p)
+let main =
+  let _ = Stag.Code.run .< let x = .~c in (x : Unsafe.Raw_ptr.t @ writable) >. in
+  ()
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val mk : (box[int] -> int) @ portable -> <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == runtime_eval
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val mk : (box[int] -> int) @ portable -> <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == treewalk
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val snd : 'a * 'b -> 'b
+      val mk : (box[int] -> int) @ portable -> <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    3
+    == runtime_eval
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val snd : 'a * 'b -> 'b
+      val mk : (box[int] -> int) @ portable -> <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    3
+    == treewalk
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val mk : (box[int] -> int) @ portable -> <<int>{..'a}>{..'b}
+      val c : <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == runtime_eval
+    module A : sig
+      val escape : ptr[box[int]]
+      val f_global : box[int] -> int
+      val mk : (box[int] -> int) @ portable -> <<int>{..'a}>{..'b}
+      val c : <int>{..'a}
+      val run_it : unit -> int
+      val main : unit
+    end
+    --- output ---
+    1
+    == treewalk
+    module A : sig
+      val mk : Unsafe.Raw_ptr.t -> <<Unsafe.Raw_ptr.t>{..'a}>{..'b}
+      val c : <Unsafe.Raw_ptr.t @ read_only>{..'a}
+      val main : unit
+    end
+    --- output ---
+    ok
+
+    == runtime_eval
+    module A : sig
+      val mk : Unsafe.Raw_ptr.t -> <<Unsafe.Raw_ptr.t>{..'a}>{..'b}
+      val c : <Unsafe.Raw_ptr.t @ read_only>{..'a}
+      val main : unit
+    end
+    --- output ---
+    ok
+
+    == treewalk
+    File "a.stag", line 5, characters 66-74:
+    5 |   let _ = Stag.Code.run .< let x = .~c in (x : Unsafe.Raw_ptr.t @ writable) >. in
+                                                                          ^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:19-28), then p is used (at a.stag:3:61-62), then it is passed to a function (at a.stag:3:58-62), then p is passed to the function (at a.stag:2:37-50), then p is lifted into the code (at a.stag:2:43-44), then it is the value of the spliced code (at a.stag:5:35-38), then x is used (at a.stag:5:42-75), but must be at most writable, because it is annotated writable (at a.stag:5:66-74)
+
+    == runtime_eval
+    File "a.stag", line 5, characters 66-74:
+    5 |   let _ = Stag.Code.run .< let x = .~c in (x : Unsafe.Raw_ptr.t @ writable) >. in
+                                                                          ^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:3:19-28), then p is used (at a.stag:3:61-62), then it is passed to a function (at a.stag:3:58-62), then p is passed to the function (at a.stag:2:37-50), then p is lifted into the code (at a.stag:2:43-44), then it is the value of the spliced code (at a.stag:5:35-38), then x is used (at a.stag:5:42-75), but must be at most writable, because it is annotated writable (at a.stag:5:66-74)
+    |}]
+;;
+
+let%expect_test "nested quotes and Stag.Code.run with read_only locals and \
+                 portable toplevels"
+  =
+  both
+    {|
+let from_read_only (p : Unsafe.Raw_ptr.t @ read_only) =
+  Stag.Code.run
+    (Stag.Code.run .< .< (p : Unsafe.Raw_ptr.t @ const static read_only) >. >.)
+let poly_read_only (p : Unsafe.Raw_ptr.t @ 'm) =
+  Stag.Code.run (Stag.Code.run .< .< p >. >.)
+let one = Int.add 1 0
+let ro @ read_only = Unsafe.Raw_ptr.of_int 7
+let q_ro : <<Unsafe.Raw_ptr.t @ read_only>{..'a}>{..'b} @ writable =
+  .< .< ro >. >.
+let main =
+  let p @ read_only = Unsafe.Raw_ptr.of_int 5 in
+  let _ : Unsafe.Raw_ptr.t @ read_only = from_read_only p in
+  let _ : Unsafe.Raw_ptr.t @ read_only = poly_read_only p in
+  let f = Stag.Code.run .< fun (_ : unit) -> one >. in
+  let _ : Unsafe.Raw_ptr.t @ read_only = Stag.Code.run (Stag.Code.run q_ro) in
+  print_int (f ())
+|};
+  check
+    {|
+let bad (p : Unsafe.Raw_ptr.t @ read_only) =
+  Stag.Code.run (Stag.Code.run .< .< (p : Unsafe.Raw_ptr.t @ writable) >. >.)
+|};
+  check
+    {|
+let bad (p : Unsafe.Raw_ptr.t @ read_only) : Unsafe.Raw_ptr.t @ writable =
+  Stag.Code.run (Stag.Code.run .< .< p >. >.)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val from_read_only : Unsafe.Raw_ptr.t @ read_only -> Unsafe.Raw_ptr.t @ read_only
+      val poly_read_only : Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t
+      val one : int
+      val ro : Unsafe.Raw_ptr.t
+      val q_ro : <<Unsafe.Raw_ptr.t @ read_only>{..'a}>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    == runtime_eval
+    module A : sig
+      val from_read_only : Unsafe.Raw_ptr.t @ read_only -> Unsafe.Raw_ptr.t @ read_only
+      val poly_read_only : Unsafe.Raw_ptr.t -> Unsafe.Raw_ptr.t
+      val one : int
+      val ro : Unsafe.Raw_ptr.t
+      val q_ro : <<Unsafe.Raw_ptr.t @ read_only>{..'a}>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1
+    File "a.stag", line 3, characters 61-69:
+    3 |   Stag.Code.run (Stag.Code.run .< .< (p : Unsafe.Raw_ptr.t @ writable) >. >.)
+                                                                     ^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:2:32-41), then p is passed to the function (at a.stag:3:2-77), then p is lifted into the code (at a.stag:3:37-70), but must be at most writable, because it is annotated writable (at a.stag:3:61-69)
+    File "a.stag", line 3, characters 2-45:
+    3 |   Stag.Code.run (Stag.Code.run .< .< p >. >.)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is read_only, because it is annotated read_only (at a.stag:2:32-41), then p is passed to the function (at a.stag:3:2-45), then p is lifted into the code (at a.stag:3:37-38), then Stag.Code.run gives it, then the function returns it, by a tail call (at a.stag:3:2-45), but must be at most writable, because it is annotated writable (at a.stag:2:64-72)
+    |}]
+;;

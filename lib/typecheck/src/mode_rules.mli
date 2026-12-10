@@ -435,11 +435,12 @@ val array_index_set
 
 (** Uses [entry] under [locks]: constrains its mode by the locks the use
     crosses. Toplevels are referred to by symbol, so closures and code don't
-    capture them: they cross a quote lock if [portable], and otherwise if
-    [by_symbol] (mutable, or not embeddable), when what the code reads is not
-    known until it runs. A mutable's value is the one it holds, but closures
-    capture its cell. [embedding] is given the requirement that what a quote
-    embeds be [portable], to add once it is known that it may be embedded. *)
+    capture or lift them into static data: portable ones keep their own mode in
+    quotes, and otherwise [by_symbol] (mutable, or not embeddable) applies, when
+    what the code reads is not known until it runs. A mutable's value is the one
+    it holds, but closures capture its cell. [embedding] is given the
+    requirement that what a quote embeds be [portable], to add once it is known
+    that it may be embedded. *)
 val use
   :  ?embedding:((unit -> unit) -> unit)
   -> Ctx.t

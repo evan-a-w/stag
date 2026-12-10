@@ -1347,7 +1347,6 @@ let use
                Stage
                Nonportable
                (reason "%s is captured by a closure in its own definition"))
-      | Quote _ when by_symbol -> ()
       | Quote code when already_lifted ->
         Ctx.add_crossing ?ty:own_ty ctx ~loc (fun crossing ->
           Mode.Var.submode_on

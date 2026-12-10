@@ -97,6 +97,11 @@ val atoms : t -> Type.arg list -> Atoms.t
     at its least solution. What code embedding a value of [ty] checks it at. *)
 val fixed : t -> Type.ty -> polymorphic:bool -> Mode.Const.t Int.Map.t
 
+(** For a polymorphic capture, the [(lower, upper)] bounds under [t] of each
+    generic mode variable of [ty] that [t] tightens on at least one axis without
+    fixing to a single point on all four (the fully-fixed ones are in [fixed]). *)
+val bounds_fixed : t -> Type.ty -> (Mode.Const.t * Mode.Const.t) Int.Map.t
+
 (** The mode a binder of mode [mode] binds at in [t], its least solution. *)
 val binding : t -> Mode.Var.t -> Mode.Const.t
 

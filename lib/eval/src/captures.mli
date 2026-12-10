@@ -7,20 +7,29 @@ open! Import
     before the quote is opaque: what it holds was laid out when it was made. *)
 
 module Modes : sig
-  (** The modes code embedding a value checks it at: the mode it is bound at,
-      and a point, on every axis, of the mode variables of its type that the
-      instance making the code fixed, by id ([Mode_instance.fixed]). *)
+  (** The modes code embedding a value checks it at: the mode it is bound at, a
+      point, on every axis, of the mode variables of its type that the instance
+      making the code fixed, by id ([Mode_instance.fixed]), and for a
+      polymorphic capture, any tighter [(lower, upper)] bounds the instance
+      implies on its still-open generic mode variables
+      ([Mode_instance.bounds_fixed]). *)
   type t =
     { binding : Mode.Const.t
     ; fixed : Mode.Const.t Int.Map.t
+    ; bounds : (Mode.Const.t * Mode.Const.t) Int.Map.t
     }
   [@@deriving sexp_of]
 
   (** Of a value computed at compile time: the least mode, its type as it is. *)
   val compile_time : t
 
-  (** [ty] with [t]'s points. *)
-  val apply : t -> Type.ty -> id:(unit -> Type.Id.t) -> Type.ty
+  (** [ty] with [t]'s points and tightened bounds. *)
+  val apply
+    :  t
+    -> Type.ty
+    -> id:(unit -> Type.Id.t)
+    -> modes:Mode.Id_source.t
+    -> Type.ty
 end
 
 module Entry : sig
@@ -78,6 +87,7 @@ val to_list : t -> Capture.t list
 val bindings
   :  t
   -> id:(unit -> Type.Id.t)
+  -> modes:Mode.Id_source.t
   -> (Typed.Ident.t * Type.ty * Mode.Const.t) list
 
 (** The capture, of those at a type that still has unknown (weak) type
