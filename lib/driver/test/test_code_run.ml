@@ -2069,7 +2069,10 @@ let main = loop %d
   and many = 400 in
   let kept ~defs ~code ~run =
     List.map
-      [ "treewalk", Treewalk.interpreter, ignore
+      [ ( "treewalk"
+        , Treewalk.interpreter
+        , fun interpreter ->
+            Treewalk.collect (Treewalk.of_interpreter interpreter) )
       ; ( "runtime_eval"
         , Stag_runtime_eval.interpreter
         , fun interpreter ->

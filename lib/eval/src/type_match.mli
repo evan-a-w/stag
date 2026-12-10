@@ -15,6 +15,9 @@ module Handlers : sig
     ; code_mode : Arrow_modes.Side.t -> Arrow_modes.Side.t option -> unit
     ; entry_modes : Entry_modes.t -> Entry_modes.t option -> unit
     ; mode_arg : Mode_arg.t -> Mode_arg.t option -> unit
+    ; enter_shared : int -> unit
+    ; exit_shared : int -> unit
+    ; backref_shared : int -> unit
     }
 
   val noop : t
@@ -23,15 +26,18 @@ end
 (** Walks [root] alone when [other] is [None], or in lockstep with [other] when
     [Some _].
 
-    - When [other = None], each [TVar]/[RVar] [Link] and [TRecord]/[TVariant]
-      node is visited at most once globally (not per path), guaranteeing linear
-      time on both equi-recursive cycles and DAG-shared links.
+    - When [other = None], each [TVar]/[RVar] [Link], [TRecord]/[TVariant] node,
+      and [RExtend] cell is visited at most once globally (not per path),
+      guaranteeing linear time on both equi-recursive cycles and DAG-shared
+      links. Each such node is assigned a sequential ordinal on first visit and
+      bracketed by [enter_shared] / [exit_shared]; revisits invoke
+      [backref_shared] with that ordinal without re-traversing.
     - When [other = Some other], type aliases are expanded via [expand] on
       either side when constructors differ, with coinductive memoisation of
-      expanded pairs and a shared expansion budget. Whenever the two sides have
-      incompatible structure after alias expansion (different constructors,
-      tuple arities, or argument kinds), walking silently stops on that subtree
-      without invoking handlers. *)
+      expanded pairs and a per-path expansion depth limit. Whenever the two
+      sides have incompatible structure after alias expansion (different
+      constructors, tuple arities, or argument kinds), walking silently stops on
+      that subtree without invoking handlers. *)
 val walk
   :  expand:(Canonical_name.t -> Type.arg list -> Type.ty option)
   -> ?preserve_tail:bool
@@ -39,6 +45,10 @@ val walk
   -> Type.arg
   -> other:Type.arg option
   -> unit
+
+(** Single-sided walk over multiple roots sharing visited state and sharing
+    ordinals across the whole list. *)
+val walk_single_many : Handlers.t -> Type.arg list -> unit
 
 module Matched : sig
   type t =

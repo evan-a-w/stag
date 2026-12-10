@@ -1231,10 +1231,11 @@ and check_run t (code : Value.code) ~run_ty ~modes
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
   let rec head_expand ~fuel ~expanding (ty : Type.ty) =
+    let ty = Type.canonical_ty ty in
     if fuel <= 0
     then ty
     else (
-      match Type.canonical_ty ty with
+      match ty with
       | Type.TCon (name, args) when not (Set.mem expanding name) ->
         (match
            Type_subst.expand_alias_once
@@ -1794,6 +1795,8 @@ let eval_toplevel t ~ident =
   Budget.protect_depth t.budget ~f:(fun () ->
     Eval_result.to_or_error (force t ident) [@nontail])
 ;;
+
+let collect t = Observes_modes.Memo.clean t.observes_memo
 
 let table_sizes t =
   Scope.table_sizes t.root

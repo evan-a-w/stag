@@ -1640,7 +1640,9 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
              Var.set_state
                knot_var
                (Link (if phys_equal target' target then ty else target'));
-             Hashtbl.set visited_ty ~key:id ~data:res;
+             if Set.is_empty expanding
+             then Hashtbl.set visited_ty ~key:id ~data:res
+             else Hashtbl.remove visited_ty id;
              res))
       | TVar { state = Unbound _ | Generic; _ } -> ty
       | TCon (name, args) ->
@@ -1711,7 +1713,9 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
             if phys_equal row' row then orig else make (fresh_id ()) row'
           in
           Var.set_state knot_var (Link res);
-          Hashtbl.set visited_node ~key:id ~data:res;
+          if Set.is_empty expanding
+          then Hashtbl.set visited_node ~key:id ~data:res
+          else Hashtbl.remove visited_node id;
           res)
     and go_arg ~expanding (arg : arg) : arg =
       match arg with
@@ -1742,7 +1746,9 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
              Var.set_state
                knot_var
                (Link (if phys_equal target' target then row else target'));
-             Hashtbl.set visited_row ~key:id ~data:res;
+             if Set.is_empty expanding
+             then Hashtbl.set visited_row ~key:id ~data:res
+             else Hashtbl.remove visited_row id;
              res))
       | RVar { state = Unbound _ | Generic; _ } -> row
       | RExtend (l, p, a, m, t, rest) ->

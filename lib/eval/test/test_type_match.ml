@@ -195,3 +195,182 @@ let%expect_test "branching recursive aliases terminate in O(1) expansions" =
      ("lookup m_multi g1" (int)) ("lookup m_multi g2" (bool)))
     |}]
 ;;
+
+let%expect_test "wide acyclic type with > 300 parameterised aliases binds \
+                 every generic var"
+  =
+  let wrap_name = Canonical_name.toplevel "wrap" in
+  let ptr ty = Type.TCon (Type.ptr_name, [ ATy ty ]) in
+  let expand name args =
+    if Canonical_name.equal name wrap_name
+    then (
+      match args with
+      | [ Type.ATy a ] -> Some (ptr a)
+      | _ -> None)
+    else None
+  in
+  let n = 320 in
+  let vars = List.init n ~f:(fun _ -> generic_ty ()) in
+  let scheme =
+    Type.TTuple
+      (List.map vars ~f:(fun g -> Type.TCon (wrap_name, [ ATy (TVar g) ])))
+  in
+  let instance =
+    Type.TTuple
+      (List.init n ~f:(fun i -> ptr (if i % 2 = 0 then Type.int else Type.bool)))
+  in
+  let matched =
+    Type_match.match_vars
+      ~expand
+      ~preserve_tail:true
+      ~init:empty_matched
+      ~scheme
+      ~instance
+  in
+  let all_bound_correctly =
+    List.for_alli vars ~f:(fun i g ->
+      let expected = if i % 2 = 0 then "int" else "bool" in
+      match Map.find matched.ty_map g.Type.Var.id with
+      | Some ty -> String.equal (Type.to_string_hum ty) expected
+      | None -> false)
+  in
+  let bound_count = Map.length matched.ty_map in
+  print_s [%message (bound_count : int) (all_bound_correctly : bool)];
+  [%expect {| ((bound_count 320) (all_bound_correctly true)) |}]
+;;
+
+let%expect_test "Mode_instance.atoms distinguishes DAG-shared TVar, TRecord, \
+                 and RVar links"
+  =
+  let local_const =
+    Mode.Const.set
+      Arrow_modes.default_const
+      Mode.Axis.Locality
+      Mode.Locality.Local
+  in
+  let global_const =
+    Mode.Const.set
+      Arrow_modes.default_const
+      Mode.Axis.Locality
+      Mode.Locality.Global
+  in
+  let local_side = Arrow_modes.Side.Fixed local_const in
+  let global_side = Arrow_modes.Side.Fixed global_const in
+  let arrow_with side =
+    Type.TArrow
+      ( Type.int
+      , Type.int
+      , { Arrow_modes.arg = side
+        ; res = Arrow_modes.default.res
+        ; curry = Arrow_modes.default.curry
+        } )
+  in
+  let local_arrow = arrow_with local_side in
+  let global_arrow = arrow_with global_side in
+  (* 1. TVar links: (v, v, w) vs (x, y, y). *)
+  let mk_tvar target =
+    let v = Type.Var.create (fresh_id ()) (Unbound 0) in
+    Type.Var.set_state v (Link target);
+    Type.TVar v
+  in
+  let v = mk_tvar local_arrow in
+  let w = mk_tvar global_arrow in
+  let x = mk_tvar local_arrow in
+  let y = mk_tvar global_arrow in
+  let atoms_vvw =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ v; v; w ]) ]
+  in
+  let atoms_xyy =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ x; y; y ]) ]
+  in
+  let tvar_distinct = not (Mode_instance.Atoms.equal atoms_vvw atoms_xyy) in
+  (* 2. TRecord nodes: (r1, r1, r2) vs (r1', r2', r2'). *)
+  let mk_rec ty =
+    Type.TRecord
+      { id = fresh_id ()
+      ; row = Type.RExtend ("f", Present, Absent, None, ty, REmpty)
+      }
+  in
+  let r1 = mk_rec local_arrow in
+  let r2 = mk_rec global_arrow in
+  let r1' = mk_rec local_arrow in
+  let r2' = mk_rec global_arrow in
+  let atoms_r112 =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ r1; r1; r2 ]) ]
+  in
+  let atoms_r122 =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ r1'; r2'; r2' ]) ]
+  in
+  let trecord_distinct =
+    not (Mode_instance.Atoms.equal atoms_r112 atoms_r122)
+  in
+  (* 3. RVar links: (rv1, rv1, rv2) vs (rx, ry, ry). *)
+  let mk_rvar side =
+    let rv = Type.Var.create (fresh_id ()) (Unbound 0) in
+    let modes = Entry_modes.same_mode side in
+    Type.Var.set_state
+      rv
+      (Link (Type.RExtend ("x", Present, Absent, Some modes, Type.int, REmpty)));
+    Type.TCode { inner = Type.int; context = RVar rv; mode = global_side }
+  in
+  let rv1 = mk_rvar local_side in
+  let rv2 = mk_rvar global_side in
+  let rx = mk_rvar local_side in
+  let ry = mk_rvar global_side in
+  let atoms_rv112 =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ rv1; rv1; rv2 ]) ]
+  in
+  let atoms_rv122 =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ rx; ry; ry ]) ]
+  in
+  let rvar_distinct = not (Mode_instance.Atoms.equal atoms_rv112 atoms_rv122) in
+  (* 4. Tail-RVar cyclic row: RExtend identity stops re-walking entry "a". *)
+  let cyc_rv = Type.Var.create (fresh_id ()) (Unbound 0) in
+  let cyc_row =
+    Type.RExtend
+      ( "a"
+      , Present
+      , Absent
+      , Some (Entry_modes.same_mode local_side)
+      , Type.int
+      , RVar cyc_rv )
+  in
+  Type.Var.set_state
+    cyc_rv
+    (Link
+       (Type.RExtend
+          ( "b"
+          , Present
+          , Absent
+          , Some (Entry_modes.same_mode global_side)
+          , TCode { inner = Type.int; context = cyc_row; mode = global_side }
+          , REmpty )));
+  let cyc_atoms = Mode_instance.atoms Mode_instance.empty [ ARow cyc_row ] in
+  (* 5. Mode-free shared TVar does not add spurious sharing tokens. *)
+  let int_v = mk_tvar Type.int in
+  let shared_int_atoms =
+    Mode_instance.atoms Mode_instance.empty [ ATy (TTuple [ int_v; int_v ]) ]
+  in
+  let unshared_int_atoms =
+    Mode_instance.atoms
+      Mode_instance.empty
+      [ ATy (TTuple [ Type.int; Type.int ]) ]
+  in
+  let mode_free_equal =
+    Mode_instance.Atoms.equal shared_int_atoms unshared_int_atoms
+  in
+  print_s
+    [%message
+      (tvar_distinct : bool)
+        (trecord_distinct : bool)
+        (rvar_distinct : bool)
+        (mode_free_equal : bool)
+        ~cyc_nonempty:
+          (not (Mode_instance.Atoms.equal cyc_atoms Mode_instance.Atoms.empty)
+           : bool)];
+  [%expect
+    {|
+    ((tvar_distinct true) (trecord_distinct true) (rvar_distinct true)
+     (mode_free_equal true) (cyc_nonempty true))
+    |}]
+;;
