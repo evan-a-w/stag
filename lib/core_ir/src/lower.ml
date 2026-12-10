@@ -2802,7 +2802,58 @@ let lower_expr
               Queue.enqueue lowered (wire_cap, src_s, src_p);
               idx
             in
+            let seen_kinds
+              : (Compiled.Quote_capture.Kind.t * int) list Int.Table.t
+              =
+              Int.Table.create ()
+            in
+            let kind_hash (kind : Compiled.Quote_capture.Kind.t) =
+              match kind with
+              | Value { src = Local s; _ } ->
+                (s.scalar_offset * 31) + s.ptr_index
+              | Value { src = Outer_capture p; _ } ->
+                (p.scalar_offset * 37) + p.ptr_index
+              | Value { src = Self_closure; _ } -> 1
+              | Fn { fn_id; _ } -> Compiled.Fn_id.to_int fn_id
+              | Persistent_value { global; _ } ->
+                Compiled.Global_id.to_int global
+              | Generic_fn { self; _ } -> Typed.Ident.hash self
+              | Generic_value { body; _ } -> Hashtbl.hash body.loc
+            in
+            let find_seen (kind : Compiled.Quote_capture.Kind.t) =
+              Option.bind
+                (Hashtbl.find seen_kinds (kind_hash kind))
+                ~f:(fun bucket -> List.Assoc.find bucket kind ~equal:phys_equal)
+            in
+            let record_seen (kind : Compiled.Quote_capture.Kind.t) idx =
+              Hashtbl.update seen_kinds (kind_hash kind) ~f:(fun bucket ->
+                (kind, idx) :: Option.value bucket ~default:[])
+            in
             let rec flatten ~direct (cap : Compiled.Quote_capture.t)
+              : int Or_error.t
+              =
+              match find_seen cap.kind with
+              | Some idx ->
+                let existing_cap, src_s, src_p = Queue.get lowered idx in
+                if (not direct)
+                   || (not existing_cap.direct)
+                   || Typed.Ident.equal existing_cap.ident cap.ident
+                then (
+                  if direct && not existing_cap.direct
+                  then
+                    Queue.set
+                      lowered
+                      idx
+                      ( { existing_cap with ident = cap.ident; direct = true }
+                      , src_s
+                      , src_p );
+                  Ok idx)
+                else flatten_fresh ~direct cap
+              | None ->
+                let%map idx = flatten_fresh ~direct cap in
+                record_seen cap.kind idx;
+                idx
+            and flatten_fresh ~direct (cap : Compiled.Quote_capture.t)
               : int Or_error.t
               =
               match cap.kind with

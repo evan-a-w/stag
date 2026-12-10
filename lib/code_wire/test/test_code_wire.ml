@@ -582,7 +582,8 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
            (mode
             (Fixed
              ((stage Nonportable) (provenance Gc) (locality Global)
-              (access Writable)))))))))))
+              (access Writable)))))
+          (Code (inner 0) (context 1) (mode (Var 0)))))))))
     (unfixed
      (captures
       (((ident c/0) (direct true)
@@ -595,5 +596,100 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
      (instances
       (((entries
          ((Con int ()) Row_empty (Code (inner 0) (context 1) (mode (Var 0)))))))))
+    |}]
+;;
+
+(* Captures from different mode-id sources may share the same integer
+   [Mode.Var.id]. Fixing a mode variable on one capture must neither clobber an
+   unfixed variable of the same id on another capture (or the quote body) nor
+   conflict with a different fixed point on another capture. *)
+let%expect_test "per-capture fixed modes do not clobber colliding mode ids" =
+  let fresh_code_ty () =
+    let var = Mode.Var.create (Mode.Id_source.create ()) ~rank:0 in
+    Type.TCode { inner = Type.int; context = REmpty; mode = Var var }, var
+  in
+  let ty1, var1 = fresh_code_ty () in
+  let ty2, var2 = fresh_code_ty () in
+  assert (Mode.Var.id var1 = Mode.Var.id var2);
+  let point_global = Mode.Const.min in
+  let point_local = { Mode.Const.min with locality = Local } in
+  List.iter
+    (quotes
+       {|
+let f (c1 : <int>{} @ portable) (c2 : <int>{} @ portable) =
+  .< let _ = c1 in let _ = c2 in 1 >.
+|})
+    ~f:(fun ((body, _) as quote) ->
+      let base_caps = captures body in
+      let cap1, cap2 =
+        match base_caps with
+        | [ c1; c2 ] -> c1, c2
+        | _ -> assert false
+      in
+      let with_ty (cap : _ Code_wire.Capture.t) ty fixed =
+        match cap.kind with
+        | Plain plain -> { cap with kind = Plain { plain with ty = ty, fixed } }
+        | Poly _ -> assert false
+      in
+      let cases =
+        [ ( "one_fixed_one_open"
+          , [ with_ty
+                cap1
+                ty1
+                (Int.Map.singleton (Mode.Var.id var1) point_global)
+            ; with_ty cap2 ty2 Int.Map.empty
+            ] )
+        ; ( "conflicting_fixed"
+          , [ with_ty
+                cap1
+                ty1
+                (Int.Map.singleton (Mode.Var.id var1) point_global)
+            ; with_ty
+                cap2
+                ty2
+                (Int.Map.singleton (Mode.Var.id var2) point_local)
+            ] )
+        ]
+      in
+      List.iter cases ~f:(fun (what, caps) ->
+        match write_and_read ~captures:caps quote with
+        | Error error -> print_s [%message "error" (error : Error.t)]
+        | Ok (_, _, read) ->
+          let cap_entries =
+            List.map read.captures ~f:(fun cap ->
+              match cap.kind with
+              | Plain { ty = { instance; entry }; _ } ->
+                ( Typed.Ident.to_string cap.ident
+                , (Type_table.entries read.instances.(instance)).(entry) )
+              | Poly _ -> assert false)
+          in
+          print_s
+            [%message
+              what
+                ~cap_entries:(cap_entries : (string * Type_table.Entry.t) list)]));
+  [%expect
+    {|
+    (one_fixed_one_open
+     (cap_entries
+      ((c1
+        (Code (inner 0) (context 1)
+         (mode
+          (Fixed
+           ((stage Const) (provenance Static) (locality Global)
+            (access Writable))))))
+       (c2 (Code (inner 0) (context 1) (mode (Var 0)))))))
+    (conflicting_fixed
+     (cap_entries
+      ((c1
+        (Code (inner 0) (context 1)
+         (mode
+          (Fixed
+           ((stage Const) (provenance Static) (locality Global)
+            (access Writable))))))
+       (c2
+        (Code (inner 0) (context 1)
+         (mode
+          (Fixed
+           ((stage Const) (provenance Static) (locality Local) (access Writable)))))))))
     |}]
 ;;

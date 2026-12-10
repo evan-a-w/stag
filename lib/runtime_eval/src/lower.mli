@@ -60,6 +60,7 @@ module Poly_binding : sig
     { ident : Typed.Ident.t
     ; kind : Kind.t
     ; scheme : Mono_type.Mono_ty.t
+    ; mode : Mode.Const.t
     ; owner : Typed.Allocation.Owner.t option
     ; viewpoint : Module_path.t option
     ; parent_subst : Mono_type.Subst.t

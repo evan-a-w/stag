@@ -3024,6 +3024,10 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
     stag_rt_fatal("%s: code of %" PRIu32 " captures given %" PRIu64, where,
                   count, num_captures);
   }
+  if (count > 0U && capture_srcs == NULL) {
+    stag_rt_fatal("%s: code of %" PRIu32 " captures given NULL capture_srcs",
+                  where, count);
+  }
   r->num_captures = count;
   r->captures = (stag_capture_t **)xcalloc(
       (size_t)count == 0U ? 1U : (size_t)count, sizeof(stag_capture_t *));
@@ -6592,8 +6596,8 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
 
 /* Writes the code to [*dst_ast_bytes_p]; returns its references and its
  * captures' boxes: a block of scalar words [num_refs][each reference's
- * address] (each an immortal static), then a pointer word for each capture, in
- * the order of the code's capture table. */
+ * address] (each an immortal static), then a pointer word for each plain
+ * capture, in the order of the code's capture table. */
 static void *code_erase_run_impl(stag_rt_t *rt,
                                  void *code_handle,
                                  const char *loc,

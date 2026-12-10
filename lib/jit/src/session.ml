@@ -259,16 +259,11 @@ let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
               in
               Map.set poly_map ~key:poly_id ~data:(ty, modes))
           in
-          let kind : Runtime_eval.Lower.Poly_binding.Kind.t =
-            match poly.kind with
-            | Fn { self; params; body; partials; made } ->
-              Fn { self; params; body; partials; made }
-            | Value { body } -> Value { body }
-          in
           let binding : Runtime_eval.Lower.Poly_binding.t =
             { ident
-            ; kind
+            ; kind = poly.kind
             ; scheme = poly.scheme
+            ; mode = poly.mode
             ; owner = poly.owner
             ; viewpoint = poly.viewpoint
             ; parent_subst = poly.parent_subst

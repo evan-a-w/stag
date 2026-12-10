@@ -105,18 +105,7 @@ module Scanned_constant = struct
 end
 
 module Poly_capture = struct
-  module Kind = struct
-    type t =
-      | Fn of
-          { self : Typed.Ident.t
-          ; params : Typed.Ident.t list
-          ; body : Typed.Expr.t
-          ; partials : Typed.Allocation.Id.t list
-          ; made : Typed.Allocation.Id.t option
-          }
-      | Value of { body : Typed.Expr.t }
-    [@@deriving sexp_of]
-  end
+  module Kind = Stag_runtime_eval.Lower.Poly_binding.Kind
 
   type t =
     { kind : Kind.t

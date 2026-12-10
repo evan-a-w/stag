@@ -88,18 +88,7 @@ module Scanned_constant : sig
 end
 
 module Poly_capture : sig
-  module Kind : sig
-    type t =
-      | Fn of
-          { self : Typed.Ident.t
-          ; params : Typed.Ident.t list
-          ; body : Typed.Expr.t
-          ; partials : Typed.Allocation.Id.t list
-          ; made : Typed.Allocation.Id.t option
-          }
-      | Value of { body : Typed.Expr.t }
-    [@@deriving sexp_of]
-  end
+  module Kind = Stag_runtime_eval.Lower.Poly_binding.Kind
 
   type t =
     { kind : Kind.t

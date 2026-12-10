@@ -923,6 +923,13 @@ capturing run-local or re-captured polymorphic locals):
   > let ro_obs : ptr[int] @ read_only = p_obs
   > let get_rw (_ : unit) = p_obs
   > let get_ro (_ : unit) = ro_obs
+  > let mk_box_fn (f : (box[int] @ 'm -> int) @ portable) = .< f >.
+  > let mk_box_pair
+  >   (f1 : (box[int] @ 'm1 -> int) @ portable)
+  >   (f2 : (box[int] @ 'm2 -> int) @ portable)
+  >   =
+  >   .< fun (b1 : box[int] @ local) (b2 : box[int] @ global) ->
+  >        Int.add (f1 b1) (f2 b2) >.
   > 
   > let test_mono_fn (_ : unit) =
   >   let f (x : int) = Int.add x 1 in
@@ -991,6 +998,66 @@ capturing run-local or re-captured polymorphic locals):
   >   let q2 = Stag.Code.run q1 in
   >   Stag.Code.run q2
   > 
+  > let test_self_rec (x @ portable) =
+  >   let loop n y =
+  >     match Int.equal n 0 with
+  >     | true -> (x, y)
+  >     | false -> loop (Int.sub n 1) y
+  >   in
+  >   Stag.Code.run
+  >     .< match (loop 3 10, loop 2 true) with
+  >        | (a, b), (c, true) -> Int.add (Int.add a b) c
+  >        | _ -> 0 >.
+  > 
+  > let test_indirect_recapture (x @ portable) =
+  >   let h z = Int.add x z in
+  >   let g (y @ portable) = .< h y >. in
+  >   let q = Stag.Code.run .< g 1 >. in
+  >   Stag.Code.run q
+  > 
+  > let test_indirect_recapture_ro (ro : Unsafe.Raw_ptr.t @ read_only) =
+  >   let h z = (ro, z) in
+  >   let g (_ : unit) =
+  >     .< match h 1 with
+  >        | p, a ->
+  >          (match h true with
+  >           | _, true -> (p, a)
+  >           | _, false -> (p, 0)) >.
+  >   in
+  >   let q = Stag.Code.run .< g () >. in
+  >   match Stag.Code.run q with
+  >   | p, a ->
+  >     let _ : Unsafe.Raw_ptr.t @ read_only = p in
+  >     a
+  > 
+  > let test_direct_and_indirect (x @ portable) =
+  >   let f y = Int.add x y in
+  >   Stag.Code.run .< Int.add x (f 5) >.
+  > 
+  > let test_indirect_then_direct (x @ portable) =
+  >   let f y = Int.add x y in
+  >   Stag.Code.run .< Int.add (f 5) x >.
+  > 
+  > let test_diamond (x @ portable) =
+  >   let h z = Int.add x z in
+  >   let f y = Int.add (h y) 1 in
+  >   let g w = Int.add (h w) 2 in
+  >   Stag.Code.run .< Int.add (f 3) (g 4) >.
+  > 
+  > let test_conflicting_fixed (_ : unit) =
+  >   let f_local (b : box[int] @ local) = b.* in
+  >   let f_global (b : box[int] @ global) = b.* in
+  >   let q1 =
+  >     .< let fl = .~(mk_box_fn f_local) in
+  >        let fg = .~(mk_box_fn f_global) in
+  >        let g = Box.make 10 in
+  >        let l = region_ (fl (stack_ (Box.make 20))) in
+  >        Int.add (fg g) l >.
+  >   in
+  >   let fn = Stag.Code.run (mk_box_pair f_local f_global) in
+  >   let r2 = region_ (fn (stack_ (Box.make 20)) (Box.make 10)) in
+  >   Int.add (Stag.Code.run q1) r2
+  > 
   > let main =
   >   print_int (test_mono_fn ()); print_string " ";
   >   print_int (test_modes ()); print_string " ";
@@ -1004,16 +1071,24 @@ capturing run-local or re-captured polymorphic locals):
   >   print_int (test_closure_and_poly_value 7); print_string " ";
   >   print_int (test_nested_poly 3 5); print_string " ";
   >   print_int (test_nested_quote ()); print_string " ";
-  >   print_int (test_recapture 9); print_endline ""
+  >   print_int (test_recapture 9); print_string " ";
+  >   print_int (test_self_rec 6); print_string " ";
+  >   print_int (test_indirect_recapture 41); print_string " ";
+  >   let ro : Unsafe.Raw_ptr.t @ read_only = Unsafe.Raw_ptr.of_int 5 in
+  >   print_int (test_indirect_recapture_ro ro); print_string " ";
+  >   print_int (test_direct_and_indirect 10); print_string " ";
+  >   print_int (test_indirect_then_direct 10); print_string " ";
+  >   print_int (test_diamond 10); print_string " ";
+  >   print_int (test_conflicting_fixed ()); print_endline ""
   > EOF
   $ stag run poly_comprehensive.stag
-  42 25 30 101 15 25 32 18 36 12 19
+  42 25 30 101 15 25 32 18 36 12 19 22 42 1 25 25 30 60
   $ stag compile -runtime-codegen poly_comprehensive.stag -o poly_comprehensive
   $ ./poly_comprehensive
-  42 25 30 101 15 25 32 18 36 12 19
+  42 25 30 101 15 25 32 18 36 12 19 22 42 1 25 25 30 60
   $ stag compile -runtime-codegen -runtime stag poly_comprehensive.stag -o poly_comprehensive_stag_rt
   $ ./poly_comprehensive_stag_rt
-  42 25 30 101 15 25 32 18 36 12 19
+  42 25 30 101 15 25 32 18 36 12 19 22 42 1 25 25 30 60
 
 Verify JIT cache reuse with a polymorphic local capturing a dynamic local
 (compiled once, called twice with fresh runtime sub-captures):
@@ -1045,4 +1120,18 @@ Mode-observing polymorphic local captured by code preserves read_only soundness:
   >   print_int p.*
   > EOF
   $ stag compile -runtime-codegen poly_mode_ro_reject.stag -o poly_mode_ro_reject 2>&1 | grep -o "Error: This is read_only"
+  Error: This is read_only
+
+Indirect recapture of a read_only polymorphic local preserves read_only soundness:
+
+  $ cat > poly_indirect_ro_reject.stag <<'EOF'
+  > let take_w (_ : Unsafe.Raw_ptr.t @ writable) = ()
+  > let main =
+  >   let ro : Unsafe.Raw_ptr.t @ read_only = Unsafe.Raw_ptr.of_int 5 in
+  >   let h z = (ro, z) in
+  >   let g (_ : unit) = .< match h 1 with p, _ -> p >. in
+  >   let q = Stag.Code.run .< g () >. in
+  >   take_w (Stag.Code.run q)
+  > EOF
+  $ stag compile -runtime-codegen poly_indirect_ro_reject.stag -o poly_indirect_ro_reject 2>&1 | grep -o "Error: This is read_only"
   Error: This is read_only

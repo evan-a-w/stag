@@ -65,8 +65,8 @@ module Writer : sig
   end
 
   (** The types of the nodes of the quote being written, as the instance of the
-      code making it has them: each node's type [instantiate]d, its mode
-      variables those of the captures fix written as their points. *)
+      code making it has them: each node's type [instantiate]d, with its mode
+      variables kept as variables (each plain capture fixes its own modes). *)
   module Types = Stag_eval.Instance_types
 
   module Written : sig

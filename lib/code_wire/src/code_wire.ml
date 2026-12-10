@@ -945,23 +945,12 @@ module Writer = struct
         tag Error;
         each_expr ~depth es
     in
-    (* A capture's modes are as the instance fixed them ([Mode_instance.fixed]),
-       which may also fix those it leaves open. Drop any mode variable whose
-       fixed points disagree across captures; captures whose fixed map disagrees
-       with the shared map fix their own type directly so each keeps its own
-       points without clobbering others. *)
-    let captures_fixed =
-      List.fold captures ~init:Int.Map.empty ~f:(fun acc { kind; _ } ->
-        match kind with
-        | Poly _ -> acc
-        | Plain { ty = _, fixed; _ } ->
-          Map.fold fixed ~init:acc ~f:(fun ~key ~data:point acc ->
-            Map.update acc key ~f:(function
-              | None -> Some point
-              | Some (Some prev) when Mode.Const.equal prev point -> Some point
-              | Some (Some _ | None) -> None)))
-      |> Map.filter_map ~f:Fn.id
-    in
+    (* Each plain capture's modes are as the instance making it fixed them
+       ([Mode_instance.fixed]). Fix each plain capture's type using only its own
+       map before adding it to the type table: captures and the quote body may
+       come from different mode-id sources (or leave variables open that another
+       fixes), so merging fixed maps by integer [Mode.Var.id] would clobber
+       unrelated mode variables. *)
     let next_local_type_id = ref 0 in
     let fresh_local_type_id () =
       decr next_local_type_id;
@@ -976,16 +965,8 @@ module Writer = struct
           Out.u8 w (Tags.Capture_kind.to_int Plain);
           Out.string w (Typed.Ident.to_string i);
           Out.i32 w info.level;
-          let needs_local_fix =
-            Map.existsi fixed ~f:(fun ~key ~data ->
-              not
-                (Option.equal
-                   Mode.Const.equal
-                   (Map.find captures_fixed key)
-                   (Some data)))
-          in
           let ty =
-            if not needs_local_fix
+            if Map.is_empty fixed
             then ty
             else
               Type.fix_modes ty ~id:fresh_local_type_id ~fix:(fun var ->
@@ -1016,7 +997,7 @@ module Writer = struct
     Out.u32 out 1;
     Ty_wire.write
       out
-      (Type_table.Builder.finish builder ~fix:(fun _ -> captures_fixed));
+      (Type_table.Builder.finish builder ~fix:(fun _ -> Int.Map.empty));
     Buffer.add_buffer out w;
     { Written.bytes = Buffer.contents out; holes = !next_hole }
   ;;
