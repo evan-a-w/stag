@@ -1309,7 +1309,11 @@ and resolve_functor_app_module
           match rest_segs with
           | [] ->
             `Resolved
-              { Env.path = applied_path; sig_ = Lazy.from_val result_sig; real; views = [] }
+              { Env.path = applied_path
+              ; sig_ = Lazy.from_val result_sig
+              ; real
+              ; views = []
+              }
           | _ ->
             (match Path.names rest_segs with
              | Some rest_names ->
