@@ -281,9 +281,7 @@ let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
     when Captures.is_polymorphic
            ty
            ~instance:
-             { fixes = (fun _ -> false)
-             ; locality_bounds = Mode_instance.bounds modes
-             }
+             { fixes = (fun _ -> false); bounds = Mode_instance.bounds modes }
            ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
          && not (Set.mem visiting ident) ->
     let visiting = Set.add visiting ident in
@@ -1220,7 +1218,8 @@ and check_run t (code : Value.code) ~run_ty ~modes
         in
         let%map checked =
           check_code
-            { Run_code.expr = Typed { expr = copy; captures = Value.captures persistent }
+            { Run_code.expr =
+                Typed { expr = copy; captures = Value.captures persistent }
             ; owner
             }
             ~ty

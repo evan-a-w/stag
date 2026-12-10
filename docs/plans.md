@@ -944,12 +944,11 @@ remains:
 - **Untested in stag-build:** `(runtime_codegen)` together with
   `(compile_time_c_calls)` (the embedded description carries it), and with a
   stdlib-checkout prelude.
-- **Captures:** code capturing a polymorphic local (`Generic_fn`,
-  `Generic_value`), a function or polymorphic value made at compile time (a
-  `Poly_fn` or `Poly_value` persistent entry, eg. `k` in
-  `.~(let k x = x in .< .< k 1 >. >.)`), or a cell is rejected at compile
-  time; supporting them means re-instantiating them (and their own captures)
-  in the session. A plain value made at compile time is carried by its
+- **Captures:** code capturing a mutable cell is rejected at compile time.
+  Polymorphic locals (`Generic_fn`, `Generic_value`) and compile-time functions
+  or polymorphic values (`Poly_fn`, `Poly_value`) are carried as polymorphic
+  captures (re-instantiated in the session, with their own captures boxed
+  transitively). A plain value made at compile time is carried by its
   persistent global, except in code held in compile-time data (eg. a
   `box[<int>{}]`), which `Persistent_lift` rejects: carrying it needs a
   `stag_quote_deserialize_captured` taking the code handle's persistent

@@ -8,16 +8,34 @@ open! Import
 
 module Tags = Stag_code_wire_tags.Code_wire_tags
 
-(** A value code embeds: in a template, one the quote's evaluation boxes; read
-    back, one [Stag.Code.run] binds around the code. *)
+(** A value or polymorphic local code embeds: in a template, one the quote's
+    evaluation boxes or references; read back, one [Stag.Code.run] binds around
+    the code. *)
 module Capture : sig
+  module Kind : sig
+    type 'ty t =
+      | Plain of
+          { ty : 'ty
+          (** Its exact type, its modes fixed as the instance making the code
+              has them. *)
+          ; binding : Mode.Const.t (** The mode it is bound at. *)
+          ; box : Run_code.Capture_box.t
+          }
+      | Poly of
+          { poly_id : int
+          ; sub_captures : int list
+          (** Indices of its sub-captures in the capture table, each strictly
+              less than this capture's index. *)
+          }
+    [@@deriving sexp_of]
+  end
+
   type ('ident, 'ty) t =
     { ident : 'ident
-    ; ty : 'ty
-    (** Its exact type, its modes fixed as the instance making the code has
-        them. *)
-    ; binding : Mode.Const.t (** The mode it is bound at. *)
-    ; box : Run_code.Capture_box.t
+    ; direct : bool
+    (** Whether the quote body references this capture directly (rather than
+        only reaching it through a [Poly] capture's [sub_captures]). *)
+    ; kind : 'ty Kind.t
     }
   [@@deriving sexp_of]
 end

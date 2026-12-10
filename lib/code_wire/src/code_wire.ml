@@ -3,11 +3,24 @@ module Tags = Stag_code_wire_tags.Code_wire_tags
 module Decoded = Run_code.Decoded
 
 module Capture = struct
+  module Kind = struct
+    type 'ty t =
+      | Plain of
+          { ty : 'ty
+          ; binding : Mode.Const.t
+          ; box : Run_code.Capture_box.t
+          }
+      | Poly of
+          { poly_id : int
+          ; sub_captures : int list
+          }
+    [@@deriving sexp_of]
+  end
+
   type ('ident, 'ty) t =
     { ident : 'ident
-    ; ty : 'ty
-    ; binding : Mode.Const.t
-    ; box : Run_code.Capture_box.t
+    ; direct : bool
+    ; kind : 'ty Kind.t
     }
   [@@deriving sexp_of]
 end
@@ -534,8 +547,8 @@ module Writer = struct
          | Some ty -> statics.sealed_ty ty)
     in
     let capture_index =
-      List.mapi captures ~f:(fun index (capture : _ Capture.t) ->
-        capture.ident, index)
+      List.filter_mapi captures ~f:(fun index (capture : _ Capture.t) ->
+        if capture.direct then Some (capture.ident, index) else None)
       |> Typed.Ident.Map.of_alist_reduce ~f:Int.min
     in
     let expr_tag tag = Out.u8 w (Tags.Expr.to_int tag) in
@@ -932,23 +945,63 @@ module Writer = struct
         tag Error;
         each_expr ~depth es
     in
+    (* A capture's modes are as the instance fixed them ([Mode_instance.fixed]),
+       which may also fix those it leaves open. Drop any mode variable whose
+       fixed points disagree across captures; captures whose fixed map disagrees
+       with the shared map fix their own type directly so each keeps its own
+       points without clobbering others. *)
+    let captures_fixed =
+      List.fold captures ~init:Int.Map.empty ~f:(fun acc { kind; _ } ->
+        match kind with
+        | Poly _ -> acc
+        | Plain { ty = _, fixed; _ } ->
+          Map.fold fixed ~init:acc ~f:(fun ~key ~data:point acc ->
+            Map.update acc key ~f:(function
+              | None -> Some point
+              | Some (Some prev) when Mode.Const.equal prev point -> Some point
+              | Some (Some _ | None) -> None)))
+      |> Map.filter_map ~f:Fn.id
+    in
+    let next_local_type_id = ref 0 in
+    let fresh_local_type_id () =
+      decr next_local_type_id;
+      !next_local_type_id
+    in
     let%bind () =
-      each
-        captures
-        (fun
-            { Capture.ident = i
-            ; ty = ty, _
-            ; binding
-            ; box = { scalar_bytes; ptr_words }
-            }
+      each captures (fun { Capture.ident = i; direct = _; kind } ->
+        let%map info = Typed.Ident.info i in
+        match kind with
+        | Plain { ty = ty, fixed; binding; box = { scalar_bytes; ptr_words } }
           ->
-           let%map info = Typed.Ident.info i in
-           Out.string w (Typed.Ident.to_string i);
-           Out.i32 w info.level;
-           ty_ref (Type_table.Builder.ty builder ty);
-           Ty_wire.write_const w binding;
-           Out.u32 w scalar_bytes;
-           Out.u32 w ptr_words)
+          Out.u8 w (Tags.Capture_kind.to_int Plain);
+          Out.string w (Typed.Ident.to_string i);
+          Out.i32 w info.level;
+          let needs_local_fix =
+            Map.existsi fixed ~f:(fun ~key ~data ->
+              not
+                (Option.equal
+                   Mode.Const.equal
+                   (Map.find captures_fixed key)
+                   (Some data)))
+          in
+          let ty =
+            if not needs_local_fix
+            then ty
+            else
+              Type.fix_modes ty ~id:fresh_local_type_id ~fix:(fun var ->
+                Map.find fixed (Mode.Var.id var))
+          in
+          ty_ref (Type_table.Builder.ty builder ty);
+          Ty_wire.write_const w binding;
+          Out.u32 w scalar_bytes;
+          Out.u32 w ptr_words
+        | Poly { poly_id; sub_captures } ->
+          Out.u8 w (Tags.Capture_kind.to_int Poly);
+          Out.string w (Typed.Ident.to_string i);
+          Out.i32 w info.level;
+          Out.u32 w poly_id;
+          Out.count w sub_captures;
+          List.iter sub_captures ~f:(Out.u32 w))
     in
     Out.u32
       w
@@ -961,12 +1014,6 @@ module Writer = struct
     let out = Buffer.create (Buffer.length w + 256) in
     Header.write out;
     Out.u32 out 1;
-    (* A capture's modes are as the instance fixed them ([Mode_instance.fixed]),
-       which may also fix those it leaves open. *)
-    let captures_fixed =
-      List.fold captures ~init:Int.Map.empty ~f:(fun acc { ty = _, fixed; _ } ->
-        Map.merge_skewed acc fixed ~combine:(fun ~key:_ _ point -> point))
-    in
     Ty_wire.write
       out
       (Type_table.Builder.finish builder ~fix:(fun _ -> captures_fixed));
@@ -1052,6 +1099,7 @@ module Reader = struct
           | None -> fail "unknown sealed type")
       in
       let captures = ref [||] in
+      let direct = ref [||] in
       let lit () : Syntax.Lit.t =
         match In.tag r (module Tags.Lit) "literal" with
         | Int -> Int (In.i64 r)
@@ -1067,7 +1115,9 @@ module Reader = struct
         | Capture ->
           let index = In.u32 r in
           if index < Array.length !captures
-          then Persistent_local !captures.(index).Decoded.Capture.ident
+          then (
+            !direct.(index) <- true;
+            Persistent_local !captures.(index).Decoded.Capture.ident)
           else fail "a capture of no index"
         | Toplevel -> Toplevel (decl_name ())
         | Free -> Free (In.string r)
@@ -1302,21 +1352,39 @@ module Reader = struct
       in
       Header.read r;
       instances := Array.of_list (list (fun () -> Ty_wire.read r));
+      let capture_index = ref 0 in
       captures
       := Array.of_list
            (list (fun () ->
+              let index = !capture_index in
+              incr capture_index;
+              let kind_tag =
+                In.tag r (module Tags.Capture_kind) "capture kind"
+              in
               let name = In.string r in
               let (_level : int) = In.i32 r in
               let ident = Typed.Ident.fresh ~owner stamps name in
-              let ty = ty_ref () in
-              let binding = Ty_wire.read_const r in
-              let scalar_bytes = In.u32 r in
-              let ptr_words = In.u32 r in
-              { Decoded.Capture.ident
-              ; ty
-              ; binding
-              ; box = { scalar_bytes; ptr_words }
-              }));
+              let kind : Decoded.Capture.Kind.t =
+                match kind_tag with
+                | Plain ->
+                  let ty = ty_ref () in
+                  let binding = Ty_wire.read_const r in
+                  let scalar_bytes = In.u32 r in
+                  let ptr_words = In.u32 r in
+                  Plain { ty; binding; box = { scalar_bytes; ptr_words } }
+                | Poly ->
+                  let poly_id = In.u32 r in
+                  let sub_captures =
+                    list (fun () ->
+                      let sub = In.u32 r in
+                      if sub >= index
+                      then fail "a polymorphic capture referring forward"
+                      else sub)
+                  in
+                  Poly { poly_id; sub_captures }
+              in
+              { Decoded.Capture.ident; direct = false; kind }));
+      direct := Array.create ~len:(Array.length !captures) false;
       let viewpoint =
         let id = In.u32 r in
         if id = Tags.no_viewpoint
@@ -1329,11 +1397,11 @@ module Reader = struct
       let loc = In.loc r in
       let expr = expr () in
       if r.pos <> String.length bytes then fail "trailing bytes";
-      { Decoded.Code.expr
-      ; viewpoint
-      ; loc
-      ; instances = !instances
-      ; captures = Array.to_list !captures
-      })
+      let captures =
+        Array.to_list
+          (Array.mapi !captures ~f:(fun i cap ->
+             { cap with direct = !direct.(i) }))
+      in
+      { Decoded.Code.expr; viewpoint; loc; instances = !instances; captures })
   ;;
 end

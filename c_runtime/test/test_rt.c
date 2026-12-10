@@ -2886,6 +2886,7 @@ static void test_quote_viewpoint_erase(void) {
 static void build_capture_var_tmpl(qbuf_t *buf, const char *name) {
   qbuf_init(buf);
   qbuf_code_header(buf, 1U);
+  qbuf_u8(buf, STAG_CAPTURE_PLAIN);
   qbuf_str(buf, name);
   qbuf_i32(buf, 0);
   qbuf_u32(buf, 0U); /* type: instance */

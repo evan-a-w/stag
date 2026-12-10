@@ -94,6 +94,21 @@ module Var_ref = struct
   include Make (T)
 end
 
+module Capture_kind = struct
+  module T = struct
+    type t =
+      | Plain
+      | Poly
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "capture_kind_tag"
+    let c_prefix = "STAG_CAPTURE_"
+  end
+
+  include T
+  include Make (T)
+end
+
 module Marker = struct
   module T = struct
     type t =
@@ -316,7 +331,7 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 5
+let version = 6
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0
@@ -354,6 +369,7 @@ module C_header = struct
           ~sep:"\n"
           [ Lit.c_enum ()
           ; Var_ref.c_enum ()
+          ; Capture_kind.c_enum ()
           ; Marker.c_enum ()
           ; Pat_rest.c_enum ()
           ; Pat.c_enum ()

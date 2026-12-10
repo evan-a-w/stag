@@ -594,3 +594,61 @@ what each emits doesn't grow:
   14
   17
   10
+
+Code built inside a run capturing a run-local polymorphic local holds its run
+object alive while reachable (surviving churn), and releases it once swept so
+churning distinct run-local polymorphic captures stays bounded:
+
+  $ cat > poly_run_local.stag <<'EOF'
+  > let sink = Ptr.make (Ptr.make 0)
+  > let garbage (n : int) =
+  >   match n with
+  >   | 0 -> ()
+  >   | _ -> sink.* <- Ptr.make n; garbage (Int.sub n 1)
+  > let build (n : int) =
+  >   match n with
+  >   | 0 -> .< 0 >.
+  >   | _ -> .< Int.add 1 .~(build (Int.sub n 1)) >.
+  > let kept =
+  >   Stag.Code.run
+  >     .< let x = 40 in
+  >        let id y = Int.add x y in
+  >        .< id 2 >. >.
+  > let churn_poly (i : int) (n : int) (acc : int) =
+  >   match n with
+  >   | 0 -> acc
+  >   | _ ->
+  >     let q =
+  >       Stag.Code.run
+  >         .< let _ = .~(build i) in
+  >            let id y = y in
+  >            .< id 1 >. >.
+  >     in
+  >     let r = Stag.Code.run q in
+  >     garbage 20000;
+  >     churn_poly (Int.add i 1) (Int.sub n 1) (Int.add acc r)
+  > let main =
+  >   let sum = churn_poly 1 30 0 in
+  >   print_int sum; print_string " ";
+  >   print_int (Stag.Code.run kept); print_endline ""
+  > EOF
+  $ stag compile -runtime-codegen poly_run_local.stag -o poly_run_local
+  $ STAG_JIT_DEBUG=1 ./poly_run_local 2> poly_run_local.log
+  30 42
+  $ stag compile -runtime-codegen -runtime stag poly_run_local.stag -o poly_run_local_stag_rt
+  $ STAG_JIT_DEBUG=1 ./poly_run_local_stag_rt 2> poly_run_local_stag_rt.log
+  30 42
+  $ for log in poly_run_local.log poly_run_local_stag_rt.log; do
+  >   grep -c 'compiling' $log
+  >   grep -c 'unloading' $log
+  >   sed -n 's/.*(\([0-9]*\) loaded)$/\1/p' $log | sort -n | tail -1
+  >   sed -n 's/.*(\([0-9]*\) items emitted).*/\1/p' $log | sort -n | tail -1
+  > done
+  62
+  43
+  21
+  4
+  62
+  43
+  21
+  4

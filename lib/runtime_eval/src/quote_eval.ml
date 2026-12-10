@@ -141,8 +141,18 @@ let eval_quote
            ; capture_modes
            })
     | Generic_fn
-        { params; body; partials; made; scheme; mode; captures; parent_subst }
-      ->
+        { self
+        ; params
+        ; body
+        ; partials
+        ; made
+        ; scheme
+        ; mode
+        ; owner
+        ; viewpoint
+        ; captures
+        ; parent_subst
+        } ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -151,18 +161,21 @@ let eval_quote
         >>| List.rev
       in
       Runtime_objects.Persistent_entry.Poly_fn
-        { ident = cap.ident
+        { ident = self
         ; params
         ; body
         ; partials
         ; made
         ; scheme
         ; mode
+        ; owner
+        ; viewpoint
         ; captures
         ; parent_subst
         ; level
         }
-    | Generic_value { body; scheme; mode; captures; parent_subst } ->
+    | Generic_value
+        { body; scheme; mode; owner; viewpoint; captures; parent_subst } ->
       let%map captures =
         Array.to_list captures
         |> List.fold_result ~init:[] ~f:(fun acc sub_cap ->
@@ -171,8 +184,8 @@ let eval_quote
         >>| List.rev
       in
       Runtime_objects.Persistent_entry.Poly_value
-        { body; scheme; mode; captures; parent_subst; level }
-    | Persistent persistent_ident | Persistent_value { persistent_ident; _ } ->
+        { body; scheme; mode; owner; viewpoint; captures; parent_subst; level }
+    | Persistent_value { persistent_ident; _ } ->
       (match find_persistent persistent_ident with
        | Some entry -> Ok entry
        | None ->

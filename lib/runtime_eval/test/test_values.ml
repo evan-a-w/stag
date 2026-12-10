@@ -1429,6 +1429,8 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
               ; made = None
               ; scheme = Type.unit
               ; mode = Stag_mode.Const.min
+              ; owner = None
+              ; viewpoint = None
               ; captures =
                   [ ( id_cap
                     , Value
@@ -1445,6 +1447,8 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
               { body = dummy_expr
               ; scheme = Type.unit
               ; mode = Stag_mode.Const.min
+              ; owner = None
+              ; viewpoint = None
               ; captures =
                   [ ( id_cap
                     , Value
@@ -2635,6 +2639,8 @@ type node = { tag : int; next : option[ptr[node]] }
                     ; made = None
                     ; scheme = Type.int
                     ; mode = Stag_mode.Const.min
+                    ; owner = None
+                    ; viewpoint = None
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0
@@ -2644,6 +2650,8 @@ type node = { tag : int; next : option[ptr[node]] }
                     { body = dummy_expr
                     ; scheme = Type.int
                     ; mode = Stag_mode.Const.min
+                    ; owner = None
+                    ; viewpoint = None
                     ; captures = []
                     ; parent_subst = Mono_type.Subst.empty
                     ; level = 0

@@ -159,11 +159,24 @@ module Decoded = struct
   end
 
   module Capture = struct
+    module Kind = struct
+      type t =
+        | Plain of
+            { ty : Recorded.t
+            ; binding : Mode.Const.t
+            ; box : Capture_box.t
+            }
+        | Poly of
+            { poly_id : int
+            ; sub_captures : int list
+            }
+      [@@deriving sexp_of]
+    end
+
     type t =
       { ident : Typed.Ident.t
-      ; ty : Recorded.t
-      ; binding : Mode.Const.t
-      ; box : Capture_box.t
+      ; direct : bool
+      ; kind : Kind.t
       }
     [@@deriving sexp_of]
   end
@@ -186,11 +199,14 @@ module Expr = struct
         { expr : Typed.Expr.t
         ; captures : Captures.t
         }
-    | Decoded of Decoded.Code.t
+    | Decoded of
+        { code : Decoded.Code.t
+        ; poly_captures : (Type.ty * Captures.Modes.t) Int.Map.t
+        }
 
   let loc = function
     | Typed { expr; captures = _ } -> expr.loc
-    | Decoded code -> code.loc
+    | Decoded { code; poly_captures = _ } -> code.loc
   ;;
 end
 

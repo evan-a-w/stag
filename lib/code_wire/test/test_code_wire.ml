@@ -479,9 +479,13 @@ let captures (body : Typed.Expr.t) =
   Queue.to_list found
   |> List.map ~f:(fun ident ->
     { Code_wire.Capture.ident
-    ; ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
-    ; binding = Mode.Const.min
-    ; box = { scalar_bytes = 8; ptr_words = 0 }
+    ; direct = true
+    ; kind =
+        Plain
+          { ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
+          ; binding = Mode.Const.min
+          ; box = { scalar_bytes = 8; ptr_words = 0 }
+          }
     })
 ;;
 
@@ -498,14 +502,18 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
         print_s [%sexp (read.expr : Run_code.Decoded.Expr.t)]);
   [%expect
     {|
-    (((ident x/0) (ty ((instance 0) (entry 0)))
-      (binding
-       ((stage Const) (provenance Static) (locality Global) (access Writable)))
-      (box ((scalar_bytes 8) (ptr_words 0))))
-     ((ident s/1) (ty ((instance 0) (entry 1)))
-      (binding
-       ((stage Const) (provenance Static) (locality Global) (access Writable)))
-      (box ((scalar_bytes 8) (ptr_words 0)))))
+    (((ident x/0) (direct true)
+      (kind
+       (Plain (ty ((instance 0) (entry 0)))
+        (binding
+         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+        (box ((scalar_bytes 8) (ptr_words 0))))))
+     ((ident s/1) (direct true)
+      (kind
+       (Plain (ty ((instance 0) (entry 1)))
+        (binding
+         ((stage Const) (provenance Static) (locality Global) (access Writable)))
+        (box ((scalar_bytes 8) (ptr_words 0)))))))
     ((desc
       (Tuple
        (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
@@ -529,18 +537,24 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
         ~f:(fun (what, fixed) ->
           let captures =
             List.map (captures body) ~f:(fun capture ->
-              let ty, _ = capture.ty in
-              { capture with
-                ty =
-                  ( ty
-                  , if fixed
-                    then
-                      Mode_instance.fixed
-                        Mode_instance.empty
-                        ty
-                        ~polymorphic:false
-                    else Int.Map.empty )
-              })
+              match capture.kind with
+              | Plain ({ ty = ty, _; _ } as plain) ->
+                { capture with
+                  kind =
+                    Plain
+                      { plain with
+                        ty =
+                          ( ty
+                          , if fixed
+                            then
+                              Mode_instance.fixed
+                                Mode_instance.empty
+                                ty
+                                ~polymorphic:false
+                            else Int.Map.empty )
+                      }
+                }
+              | Poly _ -> capture)
           in
           match write_and_read ~captures quote with
           | Error error -> print_s [%message "error" (error : Error.t)]
@@ -554,10 +568,13 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
     {|
     (fixed
      (captures
-      (((ident c/0) (ty ((instance 0) (entry 2)))
-        (binding
-         ((stage Const) (provenance Static) (locality Global) (access Writable)))
-        (box ((scalar_bytes 8) (ptr_words 0))))))
+      (((ident c/0) (direct true)
+        (kind
+         (Plain (ty ((instance 0) (entry 2)))
+          (binding
+           ((stage Const) (provenance Static) (locality Global)
+            (access Writable)))
+          (box ((scalar_bytes 8) (ptr_words 0))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty
@@ -568,10 +585,13 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
               (access Writable)))))))))))
     (unfixed
      (captures
-      (((ident c/0) (ty ((instance 0) (entry 2)))
-        (binding
-         ((stage Const) (provenance Static) (locality Global) (access Writable)))
-        (box ((scalar_bytes 8) (ptr_words 0))))))
+      (((ident c/0) (direct true)
+        (kind
+         (Plain (ty ((instance 0) (entry 2)))
+          (binding
+           ((stage Const) (provenance Static) (locality Global)
+            (access Writable)))
+          (box ((scalar_bytes 8) (ptr_words 0))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty (Code (inner 0) (context 1) (mode (Var 0)))))))))

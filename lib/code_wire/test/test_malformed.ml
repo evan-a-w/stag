@@ -97,6 +97,7 @@ let var ?(ty = ty_ref 0) (var_ref : Tags.Var_ref.t) payload b =
 
 (* A capture of an int-sized box, at entry 0. *)
 let capture name b =
+  u8 b (Tags.Capture_kind.to_int Plain);
   string b name;
   u32 b 0;
   ty_ref 0 b;
@@ -213,9 +214,9 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 6) (expected 5))))
+      (Error ("Code_wire.Reader: unsupported version" (version 7) (expected 6))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 6 (flags 0), expected 5"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 7 (flags 0), expected 6"))
     truncated
     ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
      (c
@@ -249,11 +250,45 @@ let%expect_test "malformed code is rejected by both" =
   both
     ~num_captures:1
     (code ~captures:[ capture "x" ] (var Capture (fun b -> u32 b 1)));
+  print_endline "invalid capture kind";
+  both
+    ~num_captures:1
+    (code
+       ~captures:
+         [ (fun b ->
+             u8 b 99;
+             string b "x";
+             u32 b 0)
+         ]
+       (int_lit 1));
+  print_endline "polymorphic capture referring forward";
+  both
+    ~num_captures:1
+    (code
+       ~captures:
+         [ (fun b ->
+             u8 b (Tags.Capture_kind.to_int Poly);
+             string b "f";
+             u32 b 0;
+             u32 b 0;
+             u32 b 1;
+             u32 b 0)
+         ]
+       (int_lit 1));
   [%expect
     {|
     capture of no index
-    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 110))))
+    ((ocaml (Error (Code_wire.Reader "a capture of no index" (pos 111))))
      (c "stag runtime fatal error: stag_rt_quote_build: capture 1 of 1"))
+    invalid capture kind
+    ((ocaml (Error (Code_wire.Reader "invalid capture kind tag" (pos 30))))
+     (c "stag runtime fatal error: stag_rt_quote_build: invalid capture kind 99"))
+    polymorphic capture referring forward
+    ((ocaml
+      (Error
+       (Code_wire.Reader "a polymorphic capture referring forward" (pos 51))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: polymorphic capture 0 refers to 0"))
     |}]
 ;;
 

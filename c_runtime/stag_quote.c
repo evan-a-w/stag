@@ -238,20 +238,32 @@ typedef struct {
   } u;
 } stag_lit_t;
 
-/* A value of the running program that code embeds (a captured local),
- * boxed as a cell's block: [scalar words][pointer words]. Only built for
- * Stag.Code.run (stag_quote_build_captured), which passes it to the code it
- * compiles. A GC root slot holds the box while the capture lives. */
-typedef struct {
+/* A value or polymorphic local of the running program that code embeds (a
+ * captured local). Plain captures are boxed as a cell's block:
+ * [scalar words][pointer words], held in a GC root slot while the capture
+ * lives. Poly captures reference their definition by poly_id and retain their
+ * sub-captures; if built in a JIT run object, their slot roots the run's owner
+ * handle so the run isn't unloaded while the code lives. */
+typedef struct stag_capture {
   uint64_t refcount;
+  stag_capture_kind_tag_t kind;
   stag_capture_pool_t *pool;
   void **slot;
-  stag_ty_ref_t ty;
-  uint8_t binding[4];
-  uint32_t scalar_bytes;
-  uint32_t ptr_words;
   /* The binder the code's nodes refer to it by (stamp the runtime's). */
   stag_ident_t ident;
+  union {
+    struct {
+      stag_ty_ref_t ty;
+      uint8_t binding[4];
+      uint32_t scalar_bytes;
+      uint32_t ptr_words;
+    } plain;
+    struct {
+      uint32_t poly_id;
+      uint32_t num_subs;
+      struct stag_capture **subs;
+    } poly;
+  } u;
 } stag_capture_t;
 
 typedef struct {
@@ -644,8 +656,17 @@ static void capture_unref(stag_capture_t *cap) {
     return;
   }
   if (--cap->refcount == 0ULL) {
-    capture_slot_free(cap->pool, cap->slot);
-    ty_ref_free(&cap->ty);
+    if (cap->slot != NULL) {
+      capture_slot_free(cap->pool, cap->slot);
+    }
+    if (cap->kind == STAG_CAPTURE_PLAIN) {
+      ty_ref_free(&cap->u.plain.ty);
+    } else {
+      for (uint32_t i = 0; i < cap->u.poly.num_subs; i++) {
+        capture_unref(cap->u.poly.subs[i]);
+      }
+      free(cap->u.poly.subs);
+    }
     ident_free(&cap->ident);
     free(cap);
   }
@@ -3007,37 +3028,67 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
   r->captures = (stag_capture_t **)xcalloc(
       (size_t)count == 0U ? 1U : (size_t)count, sizeof(stag_capture_t *));
   for (uint32_t i = 0; i < count; i++) {
+    uint8_t kind_raw = bin_u8(r, where);
+    if (kind_raw != (uint8_t)STAG_CAPTURE_PLAIN &&
+        kind_raw != (uint8_t)STAG_CAPTURE_POLY) {
+      stag_rt_fatal("%s: invalid capture kind %u", where, (unsigned)kind_raw);
+    }
+    stag_capture_kind_tag_t kind = (stag_capture_kind_tag_t)kind_raw;
     stag_str_t name = bin_str(r, where);
     int32_t level = bin_i32(r, where);
-    stag_ty_ref_t ty = bin_ty_ref(r, where);
-    uint8_t binding[4];
-    for (size_t a = 0; a < 4U; a++) {
-      binding[a] = bin_u8(r, where);
-    }
-    uint32_t scalar_bytes = bin_u32(r, where);
-    uint32_t ptr_words = bin_u32(r, where);
-    uint32_t scalar_words = (scalar_bytes + 7U) / 8U;
-    stag_capture_t *cap = (stag_capture_t *)xmalloc(sizeof(stag_capture_t));
+    stag_capture_t *cap = (stag_capture_t *)xcalloc(1U, sizeof(stag_capture_t));
     cap->refcount = 1ULL;
-    cap->ty = ty;
-    memcpy(cap->binding, binding, sizeof(binding));
-    cap->scalar_bytes = scalar_bytes;
-    cap->ptr_words = ptr_words;
+    cap->kind = kind;
     cap->ident = rt_fresh_ident(ctx->rt, name, level);
     str_free(&name);
-    cap->slot = capture_slot_alloc(ctx->rt, &cap->pool);
-    void *box = stag_rt_gc_alloc(
-        ctx->rt, stag_header_scanned(scalar_words + ptr_words, scalar_words,
-                                     STAG_COLOR_UNMARKED));
-    if (scalar_words > 0U) {
-      memset(box, 0, (size_t)scalar_words * 8U);
-      memcpy(box, capture_srcs[i * 2U], (size_t)scalar_bytes);
+    if (kind == STAG_CAPTURE_PLAIN) {
+      stag_ty_ref_t ty = bin_ty_ref(r, where);
+      uint8_t binding[4];
+      for (size_t a = 0; a < 4U; a++) {
+        binding[a] = bin_u8(r, where);
+      }
+      uint32_t scalar_bytes = bin_u32(r, where);
+      uint32_t ptr_words = bin_u32(r, where);
+      uint32_t scalar_words = (scalar_bytes + 7U) / 8U;
+      cap->u.plain.ty = ty;
+      memcpy(cap->u.plain.binding, binding, sizeof(binding));
+      cap->u.plain.scalar_bytes = scalar_bytes;
+      cap->u.plain.ptr_words = ptr_words;
+      cap->slot = capture_slot_alloc(ctx->rt, &cap->pool);
+      void *box = stag_rt_gc_alloc(
+          ctx->rt, stag_header_scanned(scalar_words + ptr_words, scalar_words,
+                                       STAG_COLOR_UNMARKED));
+      if (scalar_words > 0U) {
+        memset(box, 0, (size_t)scalar_words * 8U);
+        memcpy(box, capture_srcs[i * 2U], (size_t)scalar_bytes);
+      }
+      if (ptr_words > 0U) {
+        memcpy((char *)box + (size_t)scalar_words * 8U,
+               capture_srcs[i * 2U + 1U], (size_t)ptr_words * 8U);
+      }
+      *cap->slot = box;
+    } else {
+      cap->u.poly.poly_id = bin_u32(r, where);
+      uint32_t num_subs = bin_count(r, where);
+      cap->u.poly.num_subs = num_subs;
+      if (num_subs > 0U) {
+        cap->u.poly.subs = (stag_capture_t **)xcalloc(
+            (size_t)num_subs, sizeof(stag_capture_t *));
+        for (uint32_t j = 0; j < num_subs; j++) {
+          uint32_t sub = bin_u32(r, where);
+          if (sub >= i) {
+            stag_rt_fatal("%s: polymorphic capture %" PRIu32
+                          " refers to %" PRIu32,
+                          where, i, sub);
+          }
+          cap->u.poly.subs[j] = capture_ref(r->captures[sub]);
+        }
+      }
+      if (capture_srcs != NULL && capture_srcs[i * 2U + 1U] != NULL) {
+        cap->slot = capture_slot_alloc(ctx->rt, &cap->pool);
+        *cap->slot = *(void *const *)capture_srcs[i * 2U + 1U];
+      }
     }
-    if (ptr_words > 0U) {
-      memcpy((char *)box + (size_t)scalar_words * 8U,
-             capture_srcs[i * 2U + 1U], (size_t)ptr_words * 8U);
-    }
-    *cap->slot = box;
     r->captures[i] = cap;
   }
   /* Viewpoint ids (here, of QUOTE and of VIEWPOINT) index the program's
@@ -6095,6 +6146,23 @@ static uint32_t ser_ptr_table_intern(ser_ptr_table_t *t, const void *p,
   return index;
 }
 
+static bool ser_ptr_table_find(const ser_ptr_table_t *t, const void *p,
+                               uint32_t *out_idx) {
+  if (t->slots_cap == 0U) {
+    return false;
+  }
+  size_t mask = t->slots_cap - 1U;
+  size_t s = (size_t)(ser_u64_hash((uint64_t)(uintptr_t)p) & mask);
+  while (t->slots[s] != NULL) {
+    if (t->slots[s] == p) {
+      *out_idx = t->slot_idx[s];
+      return true;
+    }
+    s = (s + 1U) & mask;
+  }
+  return false;
+}
+
 static void ser_ptr_table_free(ser_ptr_table_t *t) {
   free(t->slots);
   free(t->slot_idx);
@@ -6182,10 +6250,24 @@ static void ser_lit(ser_ctx_t *ctx, const stag_lit_t *l) {
 
 /* A capture is written as an ident of its own, numbered at its first
  * occurrence, whatever ident refers to it: two splices of one template have
- * captures of the same template ident. */
-static void ser_capture(ser_ctx_t *ctx, stag_capture_t *cap) {
+ * captures of the same template ident. Sub-captures of a polymorphic capture
+ * are interned before it so every sub-capture index points backward. */
+static uint32_t ser_intern_capture(ser_ctx_t *ctx, stag_capture_t *cap) {
+  uint32_t existing = 0U;
+  if (ser_ptr_table_find(&ctx->caps, cap, &existing)) {
+    return existing;
+  }
+  if (cap->kind == STAG_CAPTURE_POLY) {
+    for (uint32_t j = 0; j < cap->u.poly.num_subs; j++) {
+      (void)ser_intern_capture(ctx, cap->u.poly.subs[j]);
+    }
+  }
   bool fresh = false;
-  ser_u32(ctx, ser_ptr_table_intern(&ctx->caps, cap, &fresh));
+  return ser_ptr_table_intern(&ctx->caps, cap, &fresh);
+}
+
+static void ser_capture(ser_ctx_t *ctx, stag_capture_t *cap) {
+  ser_u32(ctx, ser_intern_capture(ctx, cap));
 }
 
 static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
@@ -6544,10 +6626,14 @@ static void *code_erase_run_impl(stag_rt_t *rt,
   size_t num_caps = body.caps.len;
   uint32_t *cap_tys =
       (uint32_t *)xcalloc(num_caps == 0U ? 1U : num_caps, sizeof(uint32_t));
+  size_t num_plain = 0U;
   for (size_t i = 0; i < num_caps; i++) {
     const stag_capture_t *cap = (const stag_capture_t *)body.caps.items[i];
-    bool fresh = false;
-    cap_tys[i] = ser_ptr_table_intern(&body.tys, cap->ty.tys, &fresh);
+    if (cap->kind == STAG_CAPTURE_PLAIN) {
+      bool fresh = false;
+      cap_tys[i] = ser_ptr_table_intern(&body.tys, cap->u.plain.ty.tys, &fresh);
+      num_plain++;
+    }
   }
   ser_u32(&out, (uint32_t)body.tys.len);
   for (size_t i = 0; i < body.tys.len; i++) {
@@ -6559,15 +6645,28 @@ static void *code_erase_run_impl(stag_rt_t *rt,
   ser_u32(&out, (uint32_t)num_caps);
   for (size_t i = 0; i < num_caps; i++) {
     const stag_capture_t *cap = (const stag_capture_t *)body.caps.items[i];
+    ser_u8(&out, (uint8_t)cap->kind);
     ser_str(&out, cap->ident.name);
     ser_i32(&out, cap->ident.level);
-    ser_u32(&out, cap_tys[i]);
-    ser_u32(&out, cap->ty.entry);
-    for (size_t a = 0; a < 4U; a++) {
-      ser_u8(&out, cap->binding[a]);
+    if (cap->kind == STAG_CAPTURE_PLAIN) {
+      ser_u32(&out, cap_tys[i]);
+      ser_u32(&out, cap->u.plain.ty.entry);
+      for (size_t a = 0; a < 4U; a++) {
+        ser_u8(&out, cap->u.plain.binding[a]);
+      }
+      ser_u32(&out, cap->u.plain.scalar_bytes);
+      ser_u32(&out, cap->u.plain.ptr_words);
+    } else {
+      ser_u32(&out, cap->u.poly.poly_id);
+      ser_u32(&out, cap->u.poly.num_subs);
+      for (uint32_t j = 0; j < cap->u.poly.num_subs; j++) {
+        uint32_t sub_idx = 0U;
+        if (!ser_ptr_table_find(&body.caps, cap->u.poly.subs[j], &sub_idx)) {
+          stag_rt_fatal("stag_code_erase_run: missing sub-capture");
+        }
+        ser_u32(&out, sub_idx);
+      }
     }
-    ser_u32(&out, cap->scalar_bytes);
-    ser_u32(&out, cap->ptr_words);
   }
   ser_u32(&out, code->vp_id);
   ser_code_loc(&out, code->loc);
@@ -6582,16 +6681,20 @@ static void *code_erase_run_impl(stag_rt_t *rt,
 
   size_t num_refs = body.refs.len;
   void *block = stag_rt_gc_alloc(
-      rt, stag_header_scanned((uint32_t)(1U + num_refs + num_caps),
+      rt, stag_header_scanned((uint32_t)(1U + num_refs + num_plain),
                               (uint32_t)(1U + num_refs), STAG_COLOR_UNMARKED));
   uint64_t *words = (uint64_t *)block;
   words[0] = (uint64_t)num_refs;
   for (size_t i = 0; i < num_refs; i++) {
     words[1U + i] = (uint64_t)(uintptr_t)body.refs.items[i];
   }
+  size_t plain_idx = 0U;
   for (size_t i = 0; i < num_caps; i++) {
     const stag_capture_t *cap = (const stag_capture_t *)body.caps.items[i];
-    ((void **)block)[1U + num_refs + i] = *cap->slot;
+    if (cap->kind == STAG_CAPTURE_PLAIN) {
+      ((void **)block)[1U + num_refs + plain_idx] = *cap->slot;
+      plain_idx++;
+    }
   }
   ser_ptr_table_free(&body.refs);
   ser_ptr_table_free(&body.caps);
