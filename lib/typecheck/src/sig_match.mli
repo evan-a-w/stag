@@ -50,18 +50,6 @@ val matches_type_decl
   -> Signature.Type_decl.t
   -> bool
 
-(** Semantic equivalence of compiled module types: binds matching [Self] roots
-    and functor parameters to shared fresh [Self] binders and compares all items
-    semantically under [Type_env] and [Type_equivalence]. *)
-val equivalent_module_types
-  :  Fresh.t
-  -> Program_env.t
-  -> viewpoint:Module_scope.t
-  -> rank:int
-  -> Compiled_sig.t
-  -> Compiled_sig.t
-  -> bool
-
 (** Checks the compiled signature [compiled] (instantiated at [target]'s path)
     against what [target] defines as seen from [viewpoint], where [path] names
     it, if a path does. *)

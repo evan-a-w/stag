@@ -178,13 +178,6 @@ val substitute_root_ty
   -> Type.ty
   -> Type.ty
 
-val substitute_root_type_decl
-  :  Fresh.t
-  -> self:int
-  -> target:Module_path.t
-  -> Signature.Type_decl.t
-  -> Signature.Type_decl.t
-
 (** Applies [Module_path.substitute] throughout [t]. *)
 val substitute_paths : Fresh.t -> (Module_path.t * Module_path.t) list -> t -> t
 

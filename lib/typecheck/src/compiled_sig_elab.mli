@@ -106,18 +106,6 @@ val application_result_sig
   -> arg_paths:Module_path.t list
   -> Compiled_sig.t option
 
-(** Whether a module at [arg_path] described by [arg_sig] matches [param_sig],
-    returning the first mismatch. Module aliases in [arg_sig] are resolved from
-    [viewpoint]. *)
-val sub_compiled
-  :  Fresh.t
-  -> Program_env.t
-  -> viewpoint:Module_scope.t
-  -> arg_path:Module_path.t
-  -> arg_sig:Compiled_sig.t
-  -> param_sig:Compiled_sig.t
-  -> Typecheck_error.Kind.t option
-
 (** Declares the types of [sig_], of a [Self]-rooted module, in [type_env], as
     [scope] sees them. *)
 val register_compiled_types

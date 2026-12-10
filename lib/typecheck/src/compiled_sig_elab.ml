@@ -3721,22 +3721,6 @@ let application_result_sig fresh program ~source ~arg_paths =
   | Some (Functor _ | Sig _) | None -> None
 ;;
 
-let sub_compiled fresh program ~viewpoint ~arg_path ~arg_sig ~param_sig =
-  let resolve_alias target =
-    let%bind.Option module_ = Module_scope.at_path viewpoint target in
-    let%map.Option compiled = compile_seal fresh program module_ in
-    compiled.instantiated
-  in
-  match_compiled_sig
-    fresh
-    program
-    ~viewpoint
-    ~resolve_alias
-    ~arg_path
-    ~arg_sig
-    ~param_sig
-;;
-
 let compiled_hooks fresh (program : Program_env.t) ~in_prelude
   : Module_scope.Compiled_hooks.t
   =

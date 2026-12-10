@@ -736,10 +736,6 @@ let substitute_root_ty fresh ~self ~target ty =
   Type_rewriter.rewrite_ty (root_rewriter fresh ~self ~target) ty
 ;;
 
-let substitute_root_type_decl fresh ~self ~target decl =
-  Type_rewriter.rewrite_type_decl (root_rewriter fresh ~self ~target) decl
-;;
-
 let substitute_paths_ty fresh substitution ty =
   if List.is_empty substitution
   then ty
