@@ -39,3 +39,41 @@ let%expect_test "rename_cons renames abbreviations" =
     ((abbreviation ("F(A).u")) (ty (TCon "F(A).u" ())))
     |}]
 ;;
+
+let%expect_test "rewrite_cons does not poison visited_ty from non-empty \
+                 expanding"
+  =
+  let a = Canonical_name.toplevel "a" in
+  let next = ref 100 in
+  let id () =
+    incr next;
+    !next
+  in
+  let shared = Var.create (id ()) (Unbound 0) in
+  Var.set_state shared (Link (TCon (a, [])));
+  let v = TVar shared in
+  (* First element expands [a] (adding [a] to [expanding]) and visits [v] while
+     [a] is suppressed; second element visits [v] with [expanding = empty] and
+     must still expand [a]. *)
+  let root = TTuple [ TCon (a, []); v ] in
+  let rewritten =
+    rewrite_cons
+      root
+      ~id
+      ~needs_rewrite:(Canonical_name.equal a)
+      ~rewrite_con:(fun ~expanding name _args ->
+        if Canonical_name.equal name a && not (Set.mem expanding a)
+        then `Expand (a, TTuple [ v; Type.int ])
+        else `Unchanged)
+  in
+  let elem1_expanded =
+    match rewritten with
+    | TTuple [ _; elem1 ] ->
+      (match canonical_ty elem1 with
+       | TTuple [ _; second ] -> Type.same_ty second Type.int
+       | _ -> false)
+    | _ -> false
+  in
+  print_s [%message (elem1_expanded : bool)];
+  [%expect {| (elem1_expanded true) |}]
+;;

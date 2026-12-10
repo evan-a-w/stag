@@ -1884,6 +1884,7 @@ let general_modes ~rank tys =
      only how local a tail call's partial application may be. *)
   let visited = Int.Hash_set.create () in
   let visited_links = Int.Hash_set.create () in
+  let visited_row_links = Int.Hash_set.create () in
   let rec sides (ty : Type.ty) =
     match ty with
     | TVar { state = Link target; id; _ } ->
@@ -1916,7 +1917,12 @@ let general_modes ~rank tys =
         row_sides row)
     | TVar _ -> []
   and row_sides (row : Type.row) =
-    match Type.canonical_row row with
+    match row with
+    | RVar { state = Link target; id; _ } ->
+      if Hash_set.strict_add visited_row_links id
+         |> Hash_set.Ok_or_duplicate.is_ok
+      then row_sides target
+      else []
     | RExtend (_, _, _, mode, ty, rest) ->
       (match mode with
        | None -> []

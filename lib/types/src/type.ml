@@ -484,6 +484,50 @@ module Link_pairs = struct
     | other, RVar { id; state = Link _; _ } -> seen t id other
     | _ -> false
   ;;
+
+  module Directional = struct
+    type 'a t =
+      { both : Int.Hash_set.t Int.Table.t option ref
+      ; left : 'a list Int.Table.t option ref
+      ; right : 'a list Int.Table.t option ref
+      }
+
+    let create () = { both = ref None; left = ref None; right = ref None }
+
+    let seen_ids t id1 id2 =
+      let table =
+        match !t with
+        | Some table -> table
+        | None ->
+          let table = Int.Table.create () in
+          t := Some table;
+          table
+      in
+      let uppers = Hashtbl.find_or_add table id1 ~default:Int.Hash_set.create in
+      Hash_set.mem uppers id2
+      ||
+      (Hash_set.add uppers id2;
+       false)
+    ;;
+
+    let ty t (ty1 : ty) (ty2 : ty) =
+      match ty1, ty2 with
+      | ( TVar { id = id1; state = Link _; _ }
+        , TVar { id = id2; state = Link _; _ } ) -> seen_ids t.both id1 id2
+      | TVar { id; state = Link _; _ }, _ -> seen t.left id ty2
+      | _, TVar { id; state = Link _; _ } -> seen t.right id ty1
+      | _ -> false
+    ;;
+
+    let row t (row1 : row) (row2 : row) =
+      match row1, row2 with
+      | ( RVar { id = id1; state = Link _; _ }
+        , RVar { id = id2; state = Link _; _ } ) -> seen_ids t.both id1 id2
+      | RVar { id; state = Link _; _ }, _ -> seen t.left id row2
+      | _, RVar { id; state = Link _; _ } -> seen t.right id row1
+      | _ -> false
+    ;;
+  end
 end
 
 (* How records, variants and rows compare: [By_entries] coinductively, with the
@@ -1517,6 +1561,205 @@ let rename_cons ty ~rename ~con ~id =
        ; mode = Fn.id
        })
     ty
+;;
+
+let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
+  let scan_ty_seen = Int.Hash_set.create () in
+  let scan_row_seen = Int.Hash_set.create () in
+  let scan_node_seen = Int.Hash_set.create () in
+  let rec scan_ty (ty : ty) =
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      if Hash_set.mem scan_ty_seen id
+      then false
+      else (
+        Hash_set.add scan_ty_seen id;
+        scan_ty target)
+    | TVar { state = Unbound _ | Generic; _ } -> false
+    | TCon (name, args) -> needs_rewrite name || List.exists args ~f:scan_arg
+    | TArrow (a, r, _) -> scan_ty a || scan_ty r
+    | TTuple ts -> List.exists ts ~f:scan_ty
+    | TCode { inner; context; mode = _ } -> scan_ty inner || scan_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Hash_set.mem scan_node_seen id
+      then false
+      else (
+        Hash_set.add scan_node_seen id;
+        scan_row row)
+  and scan_arg : arg -> bool = function
+    | ATy t -> scan_ty t
+    | ARow r -> scan_row r
+    | AMode _ -> false
+  and scan_row (row : row) =
+    match row with
+    | REmpty | RVar { state = Unbound _ | Generic; _ } -> false
+    | RVar { state = Link target; id; _ } ->
+      if Hash_set.mem scan_row_seen id
+      then false
+      else (
+        Hash_set.add scan_row_seen id;
+        scan_row target)
+    | RExtend (_, _, _, _, t, rest) -> scan_ty t || scan_row rest
+  in
+  let scan_from_ty target =
+    Hash_set.clear scan_ty_seen;
+    Hash_set.clear scan_row_seen;
+    Hash_set.clear scan_node_seen;
+    scan_ty target
+  in
+  let scan_from_row target =
+    Hash_set.clear scan_ty_seen;
+    Hash_set.clear scan_row_seen;
+    Hash_set.clear scan_node_seen;
+    scan_row target
+  in
+  if not (scan_from_ty ty)
+  then ty
+  else (
+    let visited_ty = Int.Table.create () in
+    let visited_row = Int.Table.create () in
+    let visited_node = Int.Table.create () in
+    let nullary_cache = Canonical_name.Table.create () in
+    let any_change = ref false in
+    let rec go_ty ~expanding (ty : ty) : ty =
+      match ty with
+      | TVar { state = Link target; id; _ } ->
+        (match Hashtbl.find visited_ty id with
+         | Some res -> res
+         | None ->
+           if not (scan_from_ty target)
+           then (
+             Hashtbl.set visited_ty ~key:id ~data:ty;
+             ty)
+           else (
+             let knot_var = Var.create (fresh_id ()) Generic in
+             let knot = TVar knot_var in
+             Hashtbl.set visited_ty ~key:id ~data:knot;
+             let target' = go_ty ~expanding target in
+             let res = if phys_equal target' target then ty else knot in
+             Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then ty else target'));
+             if Set.is_empty expanding
+             then Hashtbl.set visited_ty ~key:id ~data:res
+             else Hashtbl.remove visited_ty id;
+             res))
+      | TVar { state = Unbound _ | Generic; _ } -> ty
+      | TCon (name, args) ->
+        (match args with
+         | [] when Set.is_empty expanding ->
+           (match Hashtbl.find nullary_cache name with
+            | Some cached -> cached
+            | None ->
+              let res = rewrite_tcon ~expanding ty name [] false in
+              Hashtbl.set nullary_cache ~key:name ~data:res;
+              res)
+         | _ ->
+           let args' = List.map args ~f:(go_arg ~expanding) in
+           let args_changed =
+             List.exists2_exn args args' ~f:(fun a b -> not (phys_equal a b))
+           in
+           rewrite_tcon ~expanding ty name args' args_changed)
+      | TArrow (a, r, m) ->
+        let a' = go_ty ~expanding a in
+        let r' = if phys_equal r a then a' else go_ty ~expanding r in
+        if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+      | TTuple ts ->
+        let rec map_dedup seen = function
+          | [] -> []
+          | x :: xs ->
+            let y =
+              match List.find seen ~f:(fun (k, _) -> phys_equal k x) with
+              | Some (_, y) -> y
+              | None -> go_ty ~expanding x
+            in
+            y :: map_dedup ((x, y) :: seen) xs
+        in
+        let ts' = map_dedup [] ts in
+        if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+      | TCode { inner; context; mode } ->
+        let inner' = go_ty ~expanding inner in
+        let context' = go_row ~expanding context in
+        if phys_equal inner' inner && phys_equal context' context
+        then ty
+        else TCode { inner = inner'; context = context'; mode }
+      | TRecord { id; row } ->
+        go_node ~expanding ty id row ~make:(fun id row -> TRecord { id; row })
+      | TVariant { id; row } ->
+        go_node ~expanding ty id row ~make:(fun id row -> TVariant { id; row })
+    and rewrite_tcon ~expanding orig name args' args_changed =
+      match rewrite_con ~expanding name args' with
+      | `Unchanged -> if args_changed then TCon (name, args') else orig
+      | `Replace ty' ->
+        any_change := true;
+        ty'
+      | `Expand (expanded_name, ty') ->
+        any_change := true;
+        go_ty ~expanding:(Set.add expanding expanded_name) ty'
+    and go_node ~expanding orig id row ~make =
+      match Hashtbl.find visited_node id with
+      | Some res -> res
+      | None ->
+        if not (scan_from_row row)
+        then (
+          Hashtbl.set visited_node ~key:id ~data:orig;
+          orig)
+        else (
+          let knot_var = Var.create (fresh_id ()) Generic in
+          let knot = TVar knot_var in
+          Hashtbl.set visited_node ~key:id ~data:knot;
+          let row' = go_row ~expanding row in
+          let res =
+            if phys_equal row' row then orig else make (fresh_id ()) row'
+          in
+          Var.set_state knot_var (Link res);
+          if Set.is_empty expanding
+          then Hashtbl.set visited_node ~key:id ~data:res
+          else Hashtbl.remove visited_node id;
+          res)
+    and go_arg ~expanding (arg : arg) : arg =
+      match arg with
+      | ATy t ->
+        let t' = go_ty ~expanding t in
+        if phys_equal t' t then arg else ATy t'
+      | ARow r ->
+        let r' = go_row ~expanding r in
+        if phys_equal r' r then arg else ARow r'
+      | AMode _ -> arg
+    and go_row ~expanding (row : row) : row =
+      match row with
+      | REmpty -> row
+      | RVar { state = Link target; id; _ } ->
+        (match Hashtbl.find visited_row id with
+         | Some res -> res
+         | None ->
+           if not (scan_from_row target)
+           then (
+             Hashtbl.set visited_row ~key:id ~data:row;
+             row)
+           else (
+             let knot_var = Var.create (fresh_id ()) Generic in
+             let knot = RVar knot_var in
+             Hashtbl.set visited_row ~key:id ~data:knot;
+             let target' = go_row ~expanding target in
+             let res = if phys_equal target' target then row else knot in
+             Var.set_state
+               knot_var
+               (Link (if phys_equal target' target then row else target'));
+             if Set.is_empty expanding
+             then Hashtbl.set visited_row ~key:id ~data:res
+             else Hashtbl.remove visited_row id;
+             res))
+      | RVar { state = Unbound _ | Generic; _ } -> row
+      | RExtend (l, p, a, m, t, rest) ->
+        let t' = go_ty ~expanding t in
+        let rest' = go_row ~expanding rest in
+        if phys_equal t' t && phys_equal rest' rest
+        then row
+        else RExtend (l, p, a, m, t', rest')
+    in
+    let result = go_ty ~expanding:Canonical_name.Set.empty ty in
+    if !any_change then result else ty)
 ;;
 
 let has_unbound_var ty =

@@ -69,133 +69,35 @@ and mapper t ~fresh_id ~resolving : Type.Mapper.t =
 
 let apply t ~fresh_id ty = apply_ty t ~fresh_id ~resolving:Int.Set.empty ty
 
-module Int_pair = struct
-  module T = struct
-    type t = int * int [@@deriving compare, equal, hash, sexp_of]
-  end
-
-  include T
-  include Hashable.Make_plain (T)
-end
-
 let expand_alias_once aliases ~fresh_id name args =
   Alias_expansion.expand_once ~find:(Hashtbl.find aliases) ~fresh_id name args
 ;;
 
 let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance =
   let inst = apply caller ~fresh_id instance in
-  let ty_map = ref parent.ty_map in
-  let row_map = ref parent.row_map in
-  let pres_map = ref parent.pres_map in
-  let seen_pairs = Int_pair.Hash_set.create () in
-  let rec match_ty (s : Type.ty) (i : Type.ty) =
-    match Type.canonical_ty s, Type.canonical_ty i with
-    | TVar { id; state = Generic; _ }, i ->
-      ty_map := Map.set !ty_map ~key:id ~data:i
-    | TVar _, _ -> ()
-    | TArrow (sa, sr, _), TArrow (ia, ir, _) ->
-      match_ty sa ia;
-      match_ty sr ir
-    | TTuple ss, TTuple is when List.length ss = List.length is ->
-      List.iter2_exn ss is ~f:match_ty
-    | TCon (sn, sargs), TCon (in_, iargs)
-      when Canonical_name.equal sn in_ && List.length sargs = List.length iargs
-      ->
-      List.iter2_exn sargs iargs ~f:(fun sa ia ->
-        match sa, ia with
-        | ATy st, ATy it -> match_ty st it
-        | ARow sr, ARow ir -> match_row sr ir
-        | AMode _, AMode _ -> ()
-        | _ -> ())
-    | TCon (sn, sargs), i ->
-      (match expand_alias_once aliases ~fresh_id sn sargs with
-       | Some expanded -> match_ty expanded i
-       | None ->
-         (match i with
-          | TCon (in_, iargs) ->
-            (match expand_alias_once aliases ~fresh_id in_ iargs with
-             | Some expanded' -> match_ty s expanded'
-             | None -> ())
-          | _ -> ()))
-    | s, TCon (in_, iargs) ->
-      (match expand_alias_once aliases ~fresh_id in_ iargs with
-       | Some expanded' -> match_ty s expanded'
-       | None -> ())
-    | TCode { inner = si; context = sc }, TCode { inner = ii; context = ic } ->
-      match_ty si ii;
-      match_row sc ic
-    | TRecord { id = id1; row = sr }, TRecord { id = id2; row = ir }
-    | TVariant { id = id1; row = sr }, TVariant { id = id2; row = ir } ->
-      if not (Hash_set.mem seen_pairs (id1, id2))
-      then (
-        Hash_set.add seen_pairs (id1, id2);
-        match_row sr ir)
-    | _ -> ()
-  and match_row (s_row : Type.row) (i_row : Type.row) =
-    let rec collect_inst seen acc (row : Type.row) =
-      match Type.canonical_row row with
-      | REmpty -> acc, Type.REmpty
-      | RVar _ as tail -> acc, tail
-      | RExtend (label, pres, _assigned, _mode, ty, rest) ->
-        if Set.mem seen label
-        then collect_inst seen acc rest
-        else (
-          let seen = Set.add seen label in
-          let pres = Type.canonical_presence pres in
-          collect_inst seen (Map.set acc ~key:label ~data:(pres, ty)) rest)
-    in
-    let inst_entries, tail_row =
-      collect_inst String.Set.empty String.Map.empty i_row
-    in
-    let rec walk_scheme consumed (row : Type.row) =
-      match Type.canonical_row row with
-      | REmpty -> ()
-      | RVar { id; state = Generic; _ } ->
-        let residual =
-          Map.fold_right
-            inst_entries
-            ~init:tail_row
-            ~f:(fun ~key:label ~data:(pres, ty) acc ->
-              if Set.mem consumed label
-              then acc
-              else Type.RExtend (label, pres, Type.Absent, None, ty, acc))
-        in
-        row_map := Map.set !row_map ~key:id ~data:residual
-      | RVar _ -> ()
-      | RExtend (label, s_pres, _assigned, _mode, s_ty, s_rest) ->
-        if Set.mem consumed label
-        then walk_scheme consumed s_rest
-        else (
-          let consumed = Set.add consumed label in
-          (match Map.find inst_entries label with
-           | Some (i_pres, i_ty) ->
-             (match Type.canonical_presence s_pres with
-              | PVar { id; state = Generic; _ } ->
-                pres_map := Map.set !pres_map ~key:id ~data:i_pres
-              | Present | Absent | PVar _ -> ());
-             (match i_pres with
-              | Present | PVar _ -> match_ty s_ty i_ty
-              | Absent -> ())
-           | None ->
-             (match Type.canonical_presence s_pres, tail_row with
-              | PVar { id; state = Generic; _ }, REmpty ->
-                pres_map := Map.set !pres_map ~key:id ~data:Type.Absent
-              | _ -> ()));
-          walk_scheme consumed s_rest)
-    in
-    walk_scheme String.Set.empty s_row
+  let expand = expand_alias_once aliases ~fresh_id in
+  let matched =
+    Type_match.match_vars
+      ~expand
+      ~preserve_tail:true
+      ~init:
+        { ty_map = parent.ty_map
+        ; row_map = parent.row_map
+        ; pres_map = parent.pres_map
+        }
+      ~scheme
+      ~instance:inst
   in
-  match_ty scheme inst;
   let same_maps =
-    phys_equal !ty_map parent.ty_map
-    && phys_equal !row_map parent.row_map
-    && phys_equal !pres_map parent.pres_map
+    phys_equal matched.ty_map parent.ty_map
+    && phys_equal matched.row_map parent.row_map
+    && phys_equal matched.pres_map parent.pres_map
   in
   let modes =
     if observed
     then
       Mode_instance.match_
-        ~expand:(expand_alias_once aliases ~fresh_id)
+        ~expand
         ~parent:parent.modes
         ~caller:caller.modes
         ~nested:true
@@ -207,9 +109,9 @@ let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance 
   if same_maps && Mode_instance.equal modes parent.modes
   then parent
   else
-    { ty_map = !ty_map
-    ; row_map = !row_map
-    ; pres_map = !pres_map
+    { ty_map = matched.ty_map
+    ; row_map = matched.row_map
+    ; pres_map = matched.pres_map
     ; modes = (if observed then modes else Mode_instance.empty)
     }
 ;;

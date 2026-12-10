@@ -2342,3 +2342,88 @@ let%expect_test "what is queued to settle all runs, even if one raises" =
     a later settle runs alone
     |}]
 ;;
+
+let%expect_test "Link_pairs.Directional distinguishes (a, b) from (b, a)" =
+  let fresh = Fresh.conservative () in
+  let v1 = Fresh.var fresh ~rank:1 in
+  let v2 = Fresh.var fresh ~rank:1 in
+  Type.Var.set_state v1 (Link int);
+  Type.Var.set_state v2 (Link bool);
+  let t1 = TVar v1 in
+  let t2 = TVar v2 in
+  let plain = TTuple [ int ] in
+  let dir = Type.Link_pairs.Directional.create () in
+  let b1 = Type.Link_pairs.Directional.ty dir t1 plain in
+  let b2 = Type.Link_pairs.Directional.ty dir plain t1 in
+  let b3 = Type.Link_pairs.Directional.ty dir t1 plain in
+  let b4 = Type.Link_pairs.Directional.ty dir plain t1 in
+  let b5 = Type.Link_pairs.Directional.ty dir t1 t2 in
+  let b6 = Type.Link_pairs.Directional.ty dir t2 t1 in
+  let b7 = Type.Link_pairs.Directional.ty dir t1 t2 in
+  let b8 = Type.Link_pairs.Directional.ty dir t2 t1 in
+  let rv1 = Fresh.var fresh ~rank:1 in
+  let rv2 = Fresh.var fresh ~rank:1 in
+  Type.Var.set_state rv1 (Link REmpty);
+  Type.Var.set_state rv2 (Link REmpty);
+  let r1 = RVar rv1 in
+  let r2 = RVar rv2 in
+  let rplain = ext "a" int REmpty in
+  let rdir = Type.Link_pairs.Directional.create () in
+  let r_a = Type.Link_pairs.Directional.row rdir r1 rplain in
+  let r_b = Type.Link_pairs.Directional.row rdir rplain r1 in
+  let r_c = Type.Link_pairs.Directional.row rdir r1 r2 in
+  let r_d = Type.Link_pairs.Directional.row rdir r2 r1 in
+  let r_e = Type.Link_pairs.Directional.row rdir r2 r1 in
+  print_s
+    [%message
+      (b1 : bool)
+        (b2 : bool)
+        (b3 : bool)
+        (b4 : bool)
+        (b5 : bool)
+        (b6 : bool)
+        (b7 : bool)
+        (b8 : bool)
+        (r_a : bool)
+        (r_b : bool)
+        (r_c : bool)
+        (r_d : bool)
+        (r_e : bool)];
+  [%expect
+    {|
+    ((b1 false) (b2 false) (b3 true) (b4 true) (b5 false) (b6 false) (b7 true)
+     (b8 true) (r_a false) (r_b false) (r_c false) (r_d false) (r_e true))
+    |}]
+;;
+
+let%expect_test "sub_ty checks both directions of asymmetric cyclic arrows" =
+  let fresh = Fresh.conservative () in
+  let local_const =
+    Mode.Const.set Arrow_modes.default_const Locality Mode.Locality.Local
+  in
+  let local_arg_modes : Arrow_modes.t =
+    { Arrow_modes.default with arg = Fixed local_const }
+  in
+  let global_arg_modes : Arrow_modes.t = Arrow_modes.default in
+  (* Rejected: [t1] takes local then global; [v2] takes global then local. Step
+     1 checks global <= local (ok), step 2 must check local <= global (error)
+     rather than treating [(v2, t1)] as undirected. *)
+  let v2 = Fresh.var fresh ~rank:1 in
+  let t1 = TArrow (int, TVar v2, local_arg_modes) in
+  Type.Var.set_state v2 (Link (TArrow (int, t1, global_arg_modes)));
+  let rejected = Unify.sub_ty fresh ~lower:t1 ~upper:(TVar v2) in
+  (* Accepted: [lower] takes local on both steps, [upper] takes global on both. *)
+  let v_lower = Fresh.var fresh ~rank:1 in
+  let lower_cyc = TArrow (int, TVar v_lower, local_arg_modes) in
+  Type.Var.set_state v_lower (Link (TArrow (int, lower_cyc, local_arg_modes)));
+  let v_upper = Fresh.var fresh ~rank:1 in
+  let upper_cyc = TArrow (int, TVar v_upper, global_arg_modes) in
+  Type.Var.set_state v_upper (Link (TArrow (int, upper_cyc, global_arg_modes)));
+  let accepted = Unify.sub_ty fresh ~lower:lower_cyc ~upper:(TVar v_upper) in
+  print_s
+    [%message (Result.is_error rejected : bool) (Result.is_ok accepted : bool)];
+  [%expect
+    {|
+    (("Result.is_error rejected" true) ("Result.is_ok accepted" true))
+    |}]
+;;

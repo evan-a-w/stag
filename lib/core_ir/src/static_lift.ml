@@ -686,25 +686,31 @@ let check_prelude_variant_order
             (actual : string list)]
 ;;
 
-let rec expand_ty_for_erase rt_types ty =
-  match Type.canonical_ty ty with
-  | Type.TCon (name, args) as ty ->
-    if Canonical_name.equal name type_expr_name
-       || Prelude_type.is_ref_name name
-       || Option.equal
-            Prelude_type.equal
-            (Prelude_type.find name)
-            (Some Sealed_expr)
-    then ty
+let expand_ty_for_erase rt_types ty =
+  let rec go ~fuel ty =
+    if fuel <= 0
+    then Type.canonical_ty ty
     else (
-      match
-        Runtime_types.Resolver.find (Runtime_types.resolver rt_types) name
-      with
-      | Some ({ kind = Alias body; _ } as decl) ->
-        let subst = Type_layout_util.subst_decl_params decl args in
-        expand_ty_for_erase rt_types (subst body)
-      | Some _ | None -> ty)
-  | other -> other
+      match Type.canonical_ty ty with
+      | Type.TCon (name, args) as ty ->
+        if Canonical_name.equal name type_expr_name
+           || Prelude_type.is_ref_name name
+           || Option.equal
+                Prelude_type.equal
+                (Prelude_type.find name)
+                (Some Sealed_expr)
+        then ty
+        else (
+          match
+            Runtime_types.Resolver.find (Runtime_types.resolver rt_types) name
+          with
+          | Some ({ kind = Alias body; _ } as decl) ->
+            let subst = Type_layout_util.subst_decl_params decl args in
+            go ~fuel:(fuel - 1) (subst body)
+          | Some _ | None -> ty)
+      | other -> other)
+  in
+  go ~fuel:128 ty
 ;;
 
 module Lift_field_desc = struct

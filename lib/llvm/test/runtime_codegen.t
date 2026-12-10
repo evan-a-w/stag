@@ -861,3 +861,32 @@ program is compiled (a polymorphic local can't be captured):
   $ stag compile -runtime-codegen unknown_type_fn.stag -o unknown_type_fn
   Error: unknown_type_fn.stag:1:75-79: code capturing the polymorphic local f can't be compiled with run-time code generation
   [1]
+
+Constructor-only equi-recursive types work in code values run via Stag.Code.run
+on both the interpreter and native JIT:
+
+  $ cat > cyclic_list_code.stag <<'EOF'
+  > let depth (l : (list['a] as 'a)) =
+  >   match l with
+  >   | [] -> 0
+  >   | Cons * (x, _) -> Int.add 1 (depth x)
+  > let embed (x : (list['a] as 'a) @ portable) =
+  >   .< Int.add (depth x) (depth [x]) >.
+  > let main =
+  >   let e : (list['a] as 'a) = [] in
+  >   let l : (list['a] as 'a) = [[e]; e] in
+  >   print_int (Stag.Code.run (embed e));
+  >   print_string " ";
+  >   print_int (Stag.Code.run (embed l));
+  >   print_string " ";
+  >   print_int (Stag.Code.run .< let f x = let _ = [x; [x]] in 1 in f [] >.);
+  >   print_endline ""
+  > EOF
+  $ stag run cyclic_list_code.stag
+  1 5 1
+  $ stag compile -runtime-codegen cyclic_list_code.stag -o cyclic_list_code
+  $ ./cyclic_list_code
+  1 5 1
+  $ stag compile -runtime-codegen -runtime stag cyclic_list_code.stag -o cyclic_list_code_stag_rt
+  $ ./cyclic_list_code_stag_rt
+  1 5 1

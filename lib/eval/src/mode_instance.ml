@@ -209,119 +209,41 @@ module Side = struct
   ;;
 end
 
-(* Each mode position of [ty], with that of [other] at the same position, if
-   any, in order: once per record or variant node. *)
+(* Each mode position of [root], with that of [other] at the same position, if
+   any, in order. *)
 let walk_pairs ~expand (root : Type.arg) ~other ~f =
-  let seen = Hash_set.Poly.create () in
-  let rec walk (ty : Type.ty) (other : Type.ty option) =
-    let other = Option.map other ~f:Type.canonical_ty in
-    match Type.canonical_ty ty, other with
-    | TVar _, _ -> ()
-    | ( ((TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _) as ty)
-      , Some (TCon (name', args')) )
-      when Option.is_some (expand name' args') -> walk ty (expand name' args')
-    | TArrow (a, r, modes), other ->
-      let a', r', modes' =
-        match other with
-        | Some (TArrow (a', r', modes')) -> Some a', Some r', Some modes'
-        | _ -> None, None, None
-      in
-      let side get =
-        f
-          (Side.Arrow (get modes))
-          (Option.map modes' ~f:(fun m -> Side.Arrow (get m)))
-      in
-      side (fun (m : Arrow_modes.t) -> m.arg);
-      side (fun (m : Arrow_modes.t) -> m.res);
-      side (fun (m : Arrow_modes.t) -> m.curry);
-      walk a a';
-      walk r r'
-    | TTuple tys, other ->
-      let others =
-        match other with
-        | Some (TTuple tys') when List.length tys = List.length tys' ->
-          List.map tys' ~f:Option.some
-        | _ -> List.map tys ~f:(fun _ -> None)
-      in
-      List.iter2_exn tys others ~f:walk
-    | (TCon (name, args) as ty), other ->
-      (match other with
-       | Some (TCon (name', args'))
-         when Canonical_name.equal name name'
-              && List.length args = List.length args' ->
-         List.iter2_exn args args' ~f:(fun arg arg' -> walk_arg arg (Some arg'))
-       | Some other ->
-         (match expand name args with
-          | Some expanded -> walk expanded (Some other)
-          | None ->
-            (match other with
-             | TCon (name', args') ->
-               (match expand name' args' with
-                | Some expanded' -> walk ty (Some expanded')
-                | None -> List.iter args ~f:(fun arg -> walk_arg arg None))
-             | _ -> List.iter args ~f:(fun arg -> walk_arg arg None)))
-       | None -> List.iter args ~f:(fun arg -> walk_arg arg None))
-    | TCode { inner; context; mode }, other ->
-      let inner', context', mode' =
-        match other with
-        | Some (TCode { inner = inner'; context = context'; mode = mode' }) ->
-          Some inner', Some context', Some mode'
-        | _ -> None, None, None
-      in
-      f (Arrow mode) (Option.map mode' ~f:(fun m -> Side.Arrow m));
-      walk inner inner';
-      rows context context'
-    | (TRecord { id; row } | TVariant { id; row }), other ->
-      if not (Hash_set.mem seen id)
-      then (
-        Hash_set.add seen id;
-        rows
-          row
-          (match other with
-           | Some (TRecord { row; _ } | TVariant { row; _ }) -> Some row
-           | _ -> None))
-  and walk_arg (arg : Type.arg) (arg' : Type.arg option) =
-    match arg, arg' with
-    | ATy ty, Some (ATy ty') -> walk ty (Some ty')
-    | ATy ty, _ -> walk ty None
-    | ARow row, Some (ARow row') -> rows row (Some row')
-    | ARow row, _ -> rows row None
-    | AMode mode, Some (AMode mode') ->
-      f (Mode_arg mode) (Some (Mode_arg mode'))
-    | AMode mode, _ -> f (Mode_arg mode) None
-  and rows (row : Type.row) (row' : Type.row option) =
-    match Type.canonical_row row with
-    | RExtend (name, _, _, modes, ty, rest) ->
-      let entry =
-        let%bind.Option row' in
-        let rec find (row' : Type.row) =
-          match Type.canonical_row row' with
-          | RExtend (name', pres', _, modes', ty', rest') ->
-            if String.equal name name'
-            then (
-              match Type.canonical_presence pres' with
-              | Absent -> None
-              | Present | PVar _ -> Some (modes', ty'))
-            else find rest'
-          | REmpty | RVar _ -> None
-        in
-        find row'
-      in
-      (match modes with
-       | None -> ()
-       | Some ({ read; write } : Entry_modes.t) ->
-         let modes' = Option.bind entry ~f:fst in
-         f
-           (Arrow read)
-           (Option.map modes' ~f:(fun (m : Entry_modes.t) -> Side.Arrow m.read));
-         f
-           (Arrow write)
-           (Option.map modes' ~f:(fun (m : Entry_modes.t) -> Side.Arrow m.write)));
-      walk ty (Option.map entry ~f:snd);
-      rows rest row'
-    | REmpty | RVar _ -> ()
-  in
-  walk_arg root other
+  Type_match.walk
+    ~expand
+    ~preserve_tail:true
+    { Type_match.Handlers.noop with
+      arrow_modes =
+        (fun modes modes' ->
+          let side get =
+            f
+              (Side.Arrow (get modes))
+              (Option.map modes' ~f:(fun m -> Side.Arrow (get m)))
+          in
+          side (fun (m : Arrow_modes.t) -> m.arg);
+          side (fun (m : Arrow_modes.t) -> m.res);
+          side (fun (m : Arrow_modes.t) -> m.curry))
+    ; code_mode =
+        (fun mode mode' ->
+          f (Arrow mode) (Option.map mode' ~f:(fun m -> Side.Arrow m)))
+    ; entry_modes =
+        (fun { read; write } modes' ->
+          f
+            (Arrow read)
+            (Option.map modes' ~f:(fun (m : Entry_modes.t) -> Side.Arrow m.read));
+          f
+            (Arrow write)
+            (Option.map modes' ~f:(fun (m : Entry_modes.t) ->
+               Side.Arrow m.write)))
+    ; mode_arg =
+        (fun mode mode' ->
+          f (Mode_arg mode) (Option.map mode' ~f:(fun m -> Side.Mode_arg m)))
+    }
+    root
+    ~other
 ;;
 
 let vars ty =
@@ -500,11 +422,26 @@ let resolve var (T axis : Mode.Axis.Any.t) ~number =
   else Point lower
 ;;
 
+module Atom = struct
+  type t =
+    | Mode of Resolved.t
+    | Enter
+    | Exit
+    | Backref of int
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Atoms = struct
-  type t = Resolved.t list [@@deriving compare, equal, hash, sexp_of]
+  type t = Atom.t list [@@deriving compare, equal, hash, sexp_of]
 
   let empty = []
 end
+
+type raw_atom_event =
+  | Side of Side.t
+  | Enter of int
+  | Exit of int
+  | Backref of int
 
 let atoms t args =
   let numbers = Int.Table.create () in
@@ -512,31 +449,127 @@ let atoms t args =
     Hashtbl.find_or_add numbers (Mode.Var.id var) ~default:(fun () ->
       Hashtbl.length numbers)
   in
-  let sides = Queue.create () in
-  List.iter args ~f:(fun arg ->
-    walk_pairs
-      ~expand:(fun _ _ -> None)
-      arg
-      ~other:None
-      ~f:(fun side _ -> Queue.enqueue sides side));
-  let on_axes =
-    Queue.to_list sides
-    |> List.concat_map ~f:(fun side ->
-      List.map Mode.Axis.Any.all ~f:(fun (T axis' as axis) ->
-        axis, Side.on_axis side axis'))
+  let events = Queue.create () in
+  let num_shared = ref 0 in
+  let referenced = ref None in
+  let mark_referenced ordinal =
+    let set =
+      match !referenced with
+      | Some set -> set
+      | None ->
+        let set = Int.Hash_set.create () in
+        referenced := Some set;
+        set
+    in
+    Hash_set.add set ordinal
   in
-  let reads =
-    List.filter_map on_axes ~f:(fun ((T axis : Mode.Axis.Any.t), on_axis) ->
-      match on_axis with
-      | `Var var -> Some (Mode.Var.node var axis)
-      | `Point _ | `None -> None)
+  let enqueue_side side = Queue.enqueue events (Side side) in
+  Type_match.walk_single_many
+    { Type_match.Handlers.noop with
+      arrow_modes =
+        (fun modes _ ->
+          enqueue_side (Arrow modes.arg);
+          enqueue_side (Arrow modes.res);
+          enqueue_side (Arrow modes.curry))
+    ; code_mode = (fun mode _ -> enqueue_side (Arrow mode))
+    ; entry_modes =
+        (fun { read; write } _ ->
+          enqueue_side (Arrow read);
+          enqueue_side (Arrow write))
+    ; mode_arg = (fun mode _ -> enqueue_side (Mode_arg mode))
+    ; enter_shared =
+        (fun ordinal ->
+          if ordinal >= !num_shared then num_shared := ordinal + 1;
+          Queue.enqueue events (Enter ordinal))
+    ; exit_shared = (fun ordinal -> Queue.enqueue events (Exit ordinal))
+    ; backref_shared =
+        (fun ordinal ->
+          mark_referenced ordinal;
+          Queue.enqueue events (Backref ordinal))
+    }
+    args;
+  let keep =
+    match !referenced with
+    | None -> None
+    | Some ref_set ->
+      let n = !num_shared in
+      let direct_side = Array.create ~len:n false in
+      let rev_deps = Array.create ~len:n [] in
+      let stack = ref [] in
+      Queue.iter events ~f:(function
+        | Enter k ->
+          (match !stack with
+           | parent :: _ -> rev_deps.(k) <- parent :: rev_deps.(k)
+           | [] -> ());
+          stack := k :: !stack
+        | Exit _ ->
+          (match !stack with
+           | _ :: rest -> stack := rest
+           | [] -> ())
+        | Backref j ->
+          (match !stack with
+           | parent :: _ -> rev_deps.(j) <- parent :: rev_deps.(j)
+           | [] -> ())
+        | Side _ ->
+          (match !stack with
+           | parent :: _ -> direct_side.(parent) <- true
+           | [] -> ()));
+      let productive = Array.create ~len:n false in
+      let worklist = Queue.create () in
+      for k = 0 to n - 1 do
+        if direct_side.(k)
+        then (
+          productive.(k) <- true;
+          Queue.enqueue worklist k)
+      done;
+      while not (Queue.is_empty worklist) do
+        let k = Queue.dequeue_exn worklist in
+        List.iter rev_deps.(k) ~f:(fun parent ->
+          if not productive.(parent)
+          then (
+            productive.(parent) <- true;
+            Queue.enqueue worklist parent))
+      done;
+      Some (Array.init n ~f:(fun k -> productive.(k) && Hash_set.mem ref_set k))
   in
-  assuming ~reads (points t) ~f:(fun () ->
-    List.filter_map on_axes ~f:(fun (axis, on_axis) ->
-      match on_axis with
-      | `None -> None
-      | `Point point -> Some (Resolved.Point point)
-      | `Var var -> Some (resolve var axis ~number)))
+  let reads = Queue.create () in
+  Queue.iter events ~f:(function
+    | Side side ->
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis) ->
+        match Side.on_axis side axis with
+        | `Var var -> Queue.enqueue reads (Mode.Var.node var axis)
+        | `Point _ | `None -> ())
+    | Enter _ | Exit _ | Backref _ -> ());
+  assuming ~reads:(Queue.to_list reads) (points t) ~f:(fun () ->
+    let out = Queue.create () in
+    let resolve_side side =
+      List.iter Mode.Axis.Any.all ~f:(fun (T axis' as axis) ->
+        match Side.on_axis side axis' with
+        | `None -> ()
+        | `Point point -> Queue.enqueue out (Atom.Mode (Resolved.Point point))
+        | `Var var -> Queue.enqueue out (Atom.Mode (resolve var axis ~number)))
+    in
+    (match keep with
+     | None ->
+       Queue.iter events ~f:(function
+         | Side side -> resolve_side side
+         | Enter _ | Exit _ | Backref _ -> ())
+     | Some keep ->
+       let remap = Array.create ~len:(Array.length keep) (-1) in
+       let next_kept = ref 0 in
+       Queue.iter events ~f:(function
+         | Side side -> resolve_side side
+         | Enter k ->
+           if keep.(k)
+           then (
+             let id = !next_kept in
+             incr next_kept;
+             remap.(k) <- id;
+             Queue.enqueue out Atom.Enter)
+         | Exit k -> if keep.(k) then Queue.enqueue out Atom.Exit
+         | Backref k ->
+           if keep.(k) then Queue.enqueue out (Atom.Backref remap.(k))));
+    Queue.to_list out)
 ;;
 
 let set_point (const : Mode.Const.t) (T axis : Mode.Axis.Any.t) point =

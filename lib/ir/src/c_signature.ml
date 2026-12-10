@@ -59,15 +59,22 @@ let builtin_kind ty =
 
 let c_int ty = Option.bind (con_name ty) ~f:C_int.of_type_name
 
-let rec arrows ty acc =
-  match Type.canonical_ty ty with
-  | TArrow (arg, res, _) -> arrows res (arg :: acc)
-  | _ -> List.rev acc, ty
+let arrows ty =
+  let rec go seen ty acc =
+    match ty with
+    | Type.TVar { id; state = Link target; _ } ->
+      if Set.mem seen id
+      then List.rev acc, ty
+      else go (Set.add seen id) target acc
+    | Type.TArrow (arg, res, _) -> go seen res (arg :: acc)
+    | _ -> List.rev acc, ty
+  in
+  go Int.Set.empty ty []
 ;;
 
 let of_type ty : (t, Problem.t) Core.Result.t =
   let open Core.Result.Let_syntax in
-  match arrows ty [] with
+  match arrows ty with
   | [], _ -> Error Not_a_function
   | args, result ->
     let%bind result =
@@ -106,12 +113,17 @@ let of_type ty : (t, Problem.t) Core.Result.t =
        { args; result })
 ;;
 
-let rec value_type ty =
-  match Type.canonical_ty ty with
-  | TArrow (arg, res, modes) ->
-    let int_if_c ty = if Option.is_some (c_int ty) then Type.int else ty in
-    Type.TArrow (int_if_c arg, value_type res, modes)
-  | ty -> if Option.is_some (c_int ty) then Type.int else ty
+let value_type ty =
+  let rec go seen ty =
+    match ty with
+    | Type.TVar { id; state = Link target; _ } ->
+      if Set.mem seen id then ty else go (Set.add seen id) target
+    | Type.TArrow (arg, res, modes) ->
+      let int_if_c ty = if Option.is_some (c_int ty) then Type.int else ty in
+      Type.TArrow (int_if_c arg, go seen res, modes)
+    | ty -> if Option.is_some (c_int ty) then Type.int else ty
+  in
+  go Int.Set.empty ty
 ;;
 
 module Marshalling_error = struct

@@ -31,9 +31,10 @@ module Local_sides : sig
   val is_local : t -> owner:Owner_key.t -> side:Typed.Allocation.Side.t -> bool
 end
 
-(** Canonical structural key for a concrete type. Equi-recursive [TRecord] /
-    [TVariant] cycles are represented with de Bruijn [Mu] binders; row entries
-    are normalized and sorted by label; modes and type ids are ignored. *)
+(** Canonical structural key for a concrete type. Equi-recursive cycles through
+    any [TVar]/[RVar] [Link] or [TRecord]/[TVariant] node are minimised to a
+    canonical regular graph, so equivalent unrollings share the same key; row
+    entries are normalized and sorted by label; modes and type ids are ignored. *)
 module Key : sig
   type t [@@deriving compare, equal, hash, sexp_of]
 

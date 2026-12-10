@@ -2069,7 +2069,10 @@ let main = loop %d
   and many = 400 in
   let kept ~defs ~code ~run =
     List.map
-      [ "treewalk", Treewalk.interpreter, ignore
+      [ ( "treewalk"
+        , Treewalk.interpreter
+        , fun interpreter ->
+            Treewalk.collect (Treewalk.of_interpreter interpreter) )
       ; ( "runtime_eval"
         , Stag_runtime_eval.interpreter
         , fun interpreter ->
@@ -2902,5 +2905,57 @@ let main =
     end
     --- output ---
     99
+    |}]
+;;
+
+let%expect_test "Stag.Code.run with constructor-only cyclic types and \
+                 equivalent unrollings"
+  =
+  both
+    {|
+let depth (l : (list['a] as 'a)) =
+  match l with
+  | [] -> 0
+  | Cons * (x, _) -> Int.add 1 (depth x)
+
+let poly_depth (l : (list['a] as 'a)) =
+  let id x = x in
+  depth (id l)
+
+let embed (x : (list['a] as 'a) @ portable) =
+  .< Int.add (depth x) (poly_depth [x]) >.
+
+let main =
+  let e : (list['a] as 'a) = [] in
+  let l1 : (list['a] as 'a) = [e] in
+  let l2 : (list['a] as 'a) = [l1; e] in
+  print_int (Stag.Code.run (embed e));
+  print_string " ";
+  print_int (Stag.Code.run (embed l2));
+  print_string " ";
+  print_int (Stag.Code.run .< let f x = let _ = [x; [x]] in 1 in f [] >.);
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val depth : list[(list['a] as 'a)] -> int
+      val poly_depth : list[(list['a] as 'a)] -> int
+      val embed : list[(list['a] as 'a)] @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1 5 1
+
+    == runtime_eval
+    module A : sig
+      val depth : list[(list['a] as 'a)] -> int
+      val poly_depth : list[(list['a] as 'a)] -> int
+      val embed : list[(list['a] as 'a)] @ portable -> <int>{..'b}
+      val main : unit
+    end
+    --- output ---
+    1 5 1
     |}]
 ;;
