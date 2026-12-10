@@ -184,8 +184,11 @@ and t =
   ; hidden : Member.t option
       (* Not visible from here, but from the enclosing module: of [nonrec]. *)
   ; layer : program option
-  (* Of a check of a part of a [shared] root (a prelude unit): what the checker
-     makes in the shared modules while checking it. *)
+      (* Of a check of a part of a [shared] root (a prelude unit): what the
+         checker makes in the shared modules while checking it. *)
+  ; hooks : compiled_hooks option
+  (* Of the check viewing it, if its program has none: of another program
+     viewing a [shared] root. *)
   }
 
 and entry =
@@ -377,14 +380,37 @@ let layer_of (viewer : program) (module_ : module_) =
 ;;
 
 let with_viewer ~(viewer : program) (t : t) =
-  match t.layer with
+  let t =
+    match t.layer with
+    | Some _ -> t
+    | None -> { t with layer = layer_of viewer t.module_ }
+  in
+  match t.hooks with
   | Some _ -> t
-  | None -> { t with layer = layer_of viewer t.module_ }
+  | None -> { t with hooks = viewer.compiled }
 ;;
 
 let at_end ?viewer module_ =
   let layer = Option.bind viewer ~f:(fun viewer -> layer_of viewer module_) in
-  { module_; position = End; warnings = module_.warnings; hidden = None; layer }
+  { module_
+  ; position = End
+  ; warnings = module_.warnings
+  ; hidden = None
+  ; layer
+  ; hooks = Option.bind viewer ~f:(fun (viewer : program) -> viewer.compiled)
+  }
+;;
+
+(* The compiled signatures of the check viewing [t]. *)
+let hooks_of (t : t) =
+  match (viewer_of t).compiled with
+  | Some _ as hooks -> hooks
+  | None -> t.hooks
+;;
+
+(* [module_]'s end, as the check viewing [t] sees it. *)
+let at_end_from (t : t) module_ =
+  { (at_end ~viewer:(viewer_of t) module_) with hooks = hooks_of t }
 ;;
 
 let warnings (t : t) = t.warnings
@@ -906,6 +932,7 @@ let rec register module_ toplevels ~parent ~generated_by =
          ; warnings = Attribute.apply_warnings attributes warnings
          ; hidden = None
          ; layer = None
+         ; hooks = None
          }
        in
        let splice (expr : Expr.t) ~expansion ~into =
@@ -2464,6 +2491,7 @@ let instantiate
       ; warnings = instance.warnings
       ; hidden = None
       ; layer = None
+      ; hooks = None
       }
     in
     let compiled_functor =
@@ -3074,7 +3102,7 @@ let crossed_seals t canonical =
         "Module_scope.crossed_seals: unknown module"
           (canonical : Canonical_name.t)
           ~viewpoint:(t.module_.path : Module_path.t)]
-  | Some module_ -> member_seals t (at_end ~viewer:(viewer_of t) module_) name
+  | Some module_ -> member_seals t (at_end_from t module_) name
 ;;
 
 let sig_val (seal : Seal.t) =
@@ -3141,8 +3169,8 @@ let sealed_hiding ?direct ?through t name namespace =
               | None -> true
               | Some item ->
                 exposes
-                  { Seal.module_ = at_end ~viewer:(viewer_of t) module_
-                  ; sealed = at_end ~viewer:(viewer_of t) module_
+                  { Seal.module_ = at_end_from t module_
+                  ; sealed = at_end_from t module_
                   ; items = [ item ]
                   ; self
                   ; name
@@ -5618,7 +5646,7 @@ and through_alias
   | Module module_, _ ->
     (match
        find
-         (at_end ~viewer:(viewer_of scope) module_)
+         (at_end_from scope module_)
          Type
          (Path (Path.of_segments_exn rest))
          ~loc:path.loc
@@ -6589,7 +6617,7 @@ let resolved_seen t (decl : Decl_name.t) namespace ~loc ~unbound =
 ;;
 
 let at_path t (path : Module_path.t) =
-  Option.map (module_at t path) ~f:(at_end ~viewer:(viewer_of t))
+  Option.map (module_at t path) ~f:(at_end_from t)
 ;;
 
 (* Prims are outside the root module, so found only where the program has
@@ -6988,7 +7016,7 @@ let rec scopes_out t =
   ::
   (match t.module_.enclosing with
    | Some enclosing ->
-     scopes_out (at_end ~viewer:(viewer_of t) enclosing.module_)
+     scopes_out (at_end_from t enclosing.module_)
    | None -> [])
 ;;
 
@@ -7017,7 +7045,7 @@ let rec view t path : View.t =
         (match alias_target ~viewer:(viewer_of t) module_ alias with
          | Ok target -> view t target.path
          | Error _ -> Hidden)
-      | [], None -> Members (at_end ~viewer:(viewer_of t) module_))
+      | [], None -> Members (at_end_from t module_))
 ;;
 
 let transparent_alias ~viewpoint t name =
@@ -7797,7 +7825,7 @@ let in_body t name =
       module_at t (Instance_paths.unsubstitute levels t.module_.path)
     in
     ( Instance_paths.unsubstitute_name levels name
-    , at_end ~viewer:(viewer_of t) body
+    , at_end_from t body
     , Instance_paths.resubstitute_name levels )
 ;;
 
@@ -7893,7 +7921,7 @@ let find_module_ordered ?(functor_ok = false) t path ~loc =
   let%map.Result m =
     find_module ~crossed ~functor_ok ~modules_ordered:true t path ~loc
   in
-  at_end ~viewer:(viewer_of t) m, crossed_views ~crossed
+  at_end_from t m, crossed_views ~crossed
 ;;
 
 let find_type_ordered t path ~loc ~unbound =
@@ -7917,6 +7945,6 @@ let type_in_module ~viewpoint ~target name =
 let submodule_in_module ~viewpoint ~target name =
   let sub_path = Module_path.child target.module_.path (Name name) in
   match find_module viewpoint (Resolved_module sub_path) ~loc:Loc.none with
-  | Ok m -> Some (at_end ~viewer:(viewer_of viewpoint) m)
+  | Ok m -> Some (at_end_from viewpoint m)
   | Error _ -> None
 ;;
