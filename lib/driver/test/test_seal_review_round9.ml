@@ -113,6 +113,42 @@ let%expect_test "a module type is expanded once, however often it is included" =
     |}]
 ;;
 
+let%expect_test "a module or module type nested beside an [include] is \
+                 elaborated once"
+  =
+  let nested ~item n =
+    "module type E = sig type e end\nmodule type T = "
+    ^ String.concat (List.init n ~f:(fun _ -> "sig include E " ^ item ^ " "))
+    ^ "sig type t end"
+    ^ String.concat (List.init n ~f:(fun _ -> " end"))
+    ^ "\n"
+  in
+  let growth source =
+    Work.Private.growth ~net_of:1 ~small:5 ~large:20 (fun n ->
+      snd
+        (Work.Private.measure (fun () ->
+           assert (Result.is_ok (Mode_helpers.checked (source n))))))
+  in
+  print_s
+    [%message
+      ""
+        ~modules:
+          (growth (nested ~item:"module M :")
+           : Work.Private.Growth.t String.Map.t)
+        ~module_types:
+          (growth (nested ~item:"module type K =")
+           : Work.Private.Growth.t String.Map.t)];
+  [%expect
+    {|
+    ((modules
+      ((allocated_words Linear) (syntax.format Linear)
+       (typecheck.module_types Linear)))
+     (module_types
+      ((allocated_words Linear) (syntax.format Linear)
+       (typecheck.module_types Linear))))
+    |}]
+;;
+
 let%expect_test "a repeated [val] replaces the earlier, as in OCaml" =
   show
     {|

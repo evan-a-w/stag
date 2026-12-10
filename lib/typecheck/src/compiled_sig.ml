@@ -244,12 +244,14 @@ let substitute_params fresh ~params ~args body =
         Hashtbl.set
           mode_fix_map
           ~key:(Mode.Var.id pv)
-          ~data:
-            { Arrow_modes.default_const with
-              stage = const.stage
-            ; provenance = const.provenance
-            }
-      | _ -> ());
+          ~data:(Mode_arg.Const.to_mode const)
+      | (ATy _ | ARow _ | AMode _), _ ->
+        raise_s
+          [%message
+            "Compiled_sig.substitute_params: an argument of another kind than \
+             its parameter"
+              (param : Type.arg)
+              (arg : Type.arg)]);
     let body =
       if Hashtbl.is_empty ty_map
          && Hashtbl.is_empty row_map
@@ -974,24 +976,10 @@ let rec descend fresh t (segments : Module_path.segment list) =
          descend fresh result rest)
      | Functor { params; result; _ }, Name name ->
        (* Entering a parameter of a functor, or descending into its result. *)
-       let rec find_param rev_before = function
-         | [] -> None
-         | (p : Param.t) :: _ when String.equal p.name name ->
-           let sig_ =
-             List.fold
-               (List.rev rev_before)
-               ~init:p.sig_
-               ~f:(fun acc (prev : Param.t) ->
-                 substitute_root
-                   fresh
-                   ~self:prev.self
-                   ~target:(Module_path.self prev.self [])
-                   acc)
-           in
-           Some sig_
-         | p :: more -> find_param (p :: rev_before) more
-       in
-       (match find_param [] params with
+       (match
+          List.find_map params ~f:(fun (p : Param.t) ->
+            Option.some_if (String.equal p.name name) p.sig_)
+        with
         | Some param_sig -> descend fresh param_sig rest
         | None -> descend fresh result segments)
      | _ -> None)

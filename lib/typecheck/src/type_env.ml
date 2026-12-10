@@ -862,10 +862,10 @@ module Vars = struct
           | None -> Var var)
       | Params params ->
         (match%bind.Result declared_param params name ~loc with
-         | _, AMode (Fixed { stage; provenance }) ->
+         | _, AMode (Fixed const) ->
            Ok
              (Arrow_modes.Side.Fixed
-                { stage; provenance; locality; access = Writable })
+                { (Mode_arg.Const.to_mode const) with locality })
          | _, AMode (Var var) -> Ok (Var_at { var; locality; why = why () })
          | name, (ATy _ | ARow _) ->
            error ~loc (Type_variable_kind_mismatch name))
@@ -1318,64 +1318,6 @@ let report_failed ?report t ~wrap_error (error : Typecheck_error.t) =
     ~wrap:wrap_error
 ;;
 
-let substitute_compiled_params fresh ~params ~args body =
-  if List.is_empty params
-  then body
-  else (
-    let ty_map = Int.Table.create () in
-    let row_map = Int.Table.create () in
-    let mode_var_map = Int.Table.create () in
-    let mode_fix_map = Int.Table.create () in
-    List.iter2_exn params args ~f:(fun param arg ->
-      match param, arg with
-      | Type.ATy (TVar v), Type.ATy ty -> Hashtbl.set ty_map ~key:v.id ~data:ty
-      | ARow (RVar v), ARow row -> Hashtbl.set row_map ~key:v.id ~data:row
-      | AMode (Var pv), AMode (Var av) ->
-        Hashtbl.set mode_var_map ~key:(Mode.Var.id pv) ~data:av
-      | AMode (Var pv), AMode (Fixed const) ->
-        Hashtbl.set
-          mode_fix_map
-          ~key:(Mode.Var.id pv)
-          ~data:
-            { Arrow_modes.default_const with
-              stage = const.stage
-            ; provenance = const.provenance
-            }
-      | _ -> ());
-    let body =
-      if Hashtbl.is_empty ty_map
-         && Hashtbl.is_empty row_map
-         && Hashtbl.is_empty mode_var_map
-      then body
-      else
-        Type.map_ty
-          { ty =
-              (fun v ->
-                Hashtbl.find ty_map v.id |> Option.value ~default:(Type.TVar v))
-          ; row =
-              (fun v ->
-                Hashtbl.find row_map v.id |> Option.value ~default:(Type.RVar v))
-          ; presence = (fun v -> Type.PVar v)
-          ; keeps =
-              (fun (type a b) (v : (a, b) Type.Var.t) ->
-                not (Hashtbl.mem ty_map v.id || Hashtbl.mem row_map v.id))
-          ; id = (fun () -> Fresh.id fresh)
-          ; mode =
-              (fun mv ->
-                Hashtbl.find mode_var_map (Mode.Var.id mv)
-                |> Option.value ~default:mv)
-          }
-          body
-    in
-    if Hashtbl.is_empty mode_fix_map
-    then body
-    else
-      Type.fix_modes
-        body
-        ~fix:(fun mv -> Hashtbl.find mode_fix_map (Mode.Var.id mv))
-        ~id:(fun () -> Fresh.id fresh))
-;;
-
 (* [decl] as [viewpoint] sees it, if a signature crossed to reach it declares it
    manifest, compatibly: as that signature writes it. *)
 let seen_manifest (decl : Decl.t) ~viewpoint =
@@ -1415,7 +1357,7 @@ let seen_alias t (decl : Decl.t) ~viewpoint ~args =
   with
   | Some { params; kind = Alias body; _ }
     when List.length params = List.length args ->
-    Some (substitute_compiled_params t.fresh ~params ~args body)
+    Some (Compiled_sig.substitute_params t.fresh ~params ~args body)
   | Some _ | None -> None
 ;;
 
@@ -1997,7 +1939,9 @@ and elaborate_con
               Abstract
       then Ok (Type.TCon (decl.name, args))
       else (
-        let target = substitute_compiled_params t.fresh ~params ~args body in
+        let target =
+          Compiled_sig.substitute_params t.fresh ~params ~args body
+        in
         Ok (Fresh.abbreviation t.fresh { name = decl.name; args } ~target))
     | Some { kind = Variant _ | Record _ | Abstract; _ } ->
       Ok (Type.TCon (decl.name, args))
@@ -2489,7 +2433,7 @@ let con t ~viewpoint name args =
     if is_abstract ()
     then unexpanded
     else (
-      let target = substitute_compiled_params t.fresh ~params ~args body in
+      let target = Compiled_sig.substitute_params t.fresh ~params ~args body in
       Fresh.abbreviation t.fresh { name; args } ~target)
   | Some { compiled = Some _; _ } -> unexpanded
   | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
@@ -2590,7 +2534,7 @@ let substitute_compiled_kind
   (kind : Signature.Type_decl.Kind.t)
   : Signature.Type_decl.Kind.t
   =
-  let subst = substitute_compiled_params fresh ~params ~args in
+  let subst = Compiled_sig.substitute_params fresh ~params ~args in
   match kind with
   | Abstract -> Abstract
   | Alias ty -> Alias (subst ty)
@@ -3693,7 +3637,8 @@ let open_type_for_viewpoint fresh t ~(viewpoint : Module_scope.t) (ty : Type.ty)
              with
              | Some { compiled = Some { params; kind = Alias body; _ }; _ }
                when List.length params = List.length args' ->
-               Some (substitute_compiled_params fresh ~params ~args:args' body)
+               Some
+                 (Compiled_sig.substitute_params fresh ~params ~args:args' body)
              | Some { compiled = Some _; _ } -> None
              | Some decl ->
                (match seen_alias t decl ~viewpoint ~args:args', decl with
@@ -3776,7 +3721,7 @@ let expand_aliases_for_viewpoint
                  | Some { compiled = Some { params; kind = Alias body; _ }; _ }
                    when List.length params = List.length args ->
                    let target =
-                     substitute_compiled_params fresh ~params ~args body
+                     Compiled_sig.substitute_params fresh ~params ~args body
                    in
                    Some (expand_ty ~expanding:(Set.add expanding name') target)
                  | Some { compiled = Some _; _ } -> None
