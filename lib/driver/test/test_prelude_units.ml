@@ -1211,7 +1211,7 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   let count () =
     print_s
       [%message
-        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+        "" ~instances:(Prelude_units.Private.instance_count units : int)]
   in
   check {| let x = 1 |};
   count ();
@@ -1223,25 +1223,25 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   [%expect
     {|
     val x : int
-    (expansions 0)
+    (instances 3)
     module X : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 0)
+    (instances 3)
     module Y : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 0)
+    (instances 3)
     module Z : sig
       module M : sig
         val x : int
       end
     end
-    (expansions 0)
+    (instances 3)
     |}]
 ;;
 
@@ -1335,7 +1335,7 @@ let%expect_test "a program's applications of a prelude functor are its own" =
   let count () =
     print_s
       [%message
-        "" ~expansions:(Prelude_units.Private.expansion_count units : int)]
+        "" ~instances:(Prelude_units.Private.instance_count units : int)]
   in
   check {| let x = 1 |};
   count ();
@@ -1349,28 +1349,28 @@ let b = B.Box 1 |}];
   [%expect
     {|
     val x : int
-    (expansions 0)
+    (instances 3)
     module A1 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A1)
     val b : Core.Functors.Box(A1).t
-    (expansions 0)
+    (instances 3)
     module A2 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A2)
     val b : Core.Functors.Box(A2).t
-    (expansions 0)
+    (instances 3)
     module A3 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A3)
     val b : Core.Functors.Box(A3).t
-    (expansions 0)
+    (instances 3)
     |}]
 ;;
 

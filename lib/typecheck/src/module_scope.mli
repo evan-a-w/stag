@@ -193,8 +193,8 @@ val canonical_name : t -> string -> Canonical_name.t
 (** The canonical path of [t]'s module. *)
 val path : t -> Module_path.t
 
-(** How many expansions of named module types [t]'s program keeps. *)
-val expansion_count : t -> int
+(** How many functor instances [t]'s program has made. *)
+val instance_count : t -> int
 
 (** Whether the canonical [name] is of a member of [t]'s module, or of a module
     in it. *)
@@ -289,37 +289,6 @@ val without : t -> Namespace.t -> string -> t
     module types and modules, and itself, are not visible from it. *)
 val module_type_scope : t -> string -> t
 
-module Elaborated_signature : sig
-  type t =
-    { mty : Syntax.Module_type.t
-    ; module_types : Canonical_name.t list
-    (** The canonical names of the named module types expanded, in order. *)
-    ; complete : bool (** No item was left out. *)
-    }
-
-  (** [mty]'s items, if a signature. *)
-  val items : t -> Syntax.Module_type.Item.t list
-end
-
-(** The module type [mty] written at [t], elaborated as [Sig] items or a functor
-    type of them, describing the module of canonical path [self] (a functor's
-    parameters, its modules): includes spliced, constraints applied, nested
-    signatures elaborated, and type paths [Resolved] but for single names of the
-    types declared alongside, which name the described module's. With
-    [is_module], [self]'s own module name is also in scope for type paths naming
-    its declared types and earlier submodules. Paths that don't resolve are
-    [report]ed and their items left out. *)
-val elaborate_signature
-  :  ?is_module:bool
-  -> t
-  -> Syntax.Module_type.t
-  -> self:Module_path.t
-  -> report:(Typecheck_error.t -> unit)
-  -> Elaborated_signature.t
-
-(** The elaborated signature of a sealed module, by its scope at its end. *)
-val sealed_items : t -> Syntax.Module_type.Item.t list option
-
 module Seal : sig
   type nonrec t =
     { module_ : t
@@ -367,6 +336,9 @@ module Seal_info : sig
         }
     | Compiled of Compiled_sig.t
 end
+
+(** Whether [t]'s module is sealed by a signature it is written with or given. *)
+val is_sealed : t -> bool
 
 (** Returns how to compile the seal of [t]'s module, if it is sealed. *)
 val seal_info : t -> Seal_info.t option
@@ -575,13 +547,6 @@ val member_path : Syntax.Decl_path.t -> string -> Syntax.Decl_path.t
     sees it, and its target's path from there, if it is an alias. *)
 val alias_source : t -> string -> (t * Syntax.Decl_path.t) option
 
-(** The abstract [decl] of canonical [name] as an alias of the type itself, as
-    [type t = M.t] for [M]'s [type t]. *)
-val strengthened
-  :  Syntax.Type_decl.t
-  -> name:Canonical_name.t
-  -> Syntax.Type_decl.t
-
 (** The path of the module of canonical [name], aliases followed. *)
 val followed_path : t -> Module_path.t -> Module_path.t option
 
@@ -590,16 +555,6 @@ val functor_params : ?viewer:t -> t -> Module_path.segment -> string list option
 
 (** Whether [path] names a functor (or a view of one) from [t]. *)
 val names_functor : t -> Syntax.Decl_path.t -> bool
-
-(** Reports the errors of the signatures of the functor [name] declared at [t],
-    returning the canonical names of the named module types referenced. *)
-val check_functor_signature
-  :  t
-  -> string
-  -> params:(Syntax.Name.t * Syntax.Module_type.t) list
-  -> result:Syntax.Module_type.t option
-  -> report:(Typecheck_error.t -> unit)
-  -> Canonical_name.t list
 
 (** How a functor application's parameter signatures are obtained for checking
     against compiled signatures. *)
@@ -631,46 +586,18 @@ val check_applications_compiled
         -> unit)
   -> bool
 
-(** Checks the manifest types of [with module M = P] constraints elaborated in
-    [t]'s program (and enclosing non-shared roots) since the last call. Returns
-    whether any were checked. *)
-val check_with_modules
-  :  t
-  -> f:
-       (viewpoint:t
-        -> target:
-             [ `Module of t
-             | `Items of Module_path.t * Syntax.Module_type.Item.t list
-             ]
-        -> decl:Syntax.Type_decl.t
-        -> loc:Loc.t
-        -> unit)
-  -> bool
-
 (** The module of the outermost seal [t] sees [module_] through, describing it,
     if any. *)
 val outer_view : t -> t -> Seal.t option
 
-module Compiled_functor_match : sig
-  type scope := t
-
-  type t =
-    { stub_params : (string * scope) list
-    ; impl_source : Application_functor.t
-    ; impl_param_names : string list
-    ; instance : scope
-    }
-end
-
-(** Creates stub parameter modules for a signature's [Compiled_sig.Functor] item
-    and instantiates the implementation functor on them, for matching against
-    [Compiled_sig.t]. *)
-val functor_match_compiled
+(** The functor [name] of [t]'s module (aliases followed) as [viewer] sees it,
+    with its parameters' names, for matching it against a signature's functor
+    item. *)
+val seen_functor
   :  viewer:t
   -> t
   -> string
-  -> params:Compiled_sig.Param.t list
-  -> Compiled_functor_match.t option
+  -> (Application_functor.t * string list) option
 
 (** Whether [t] is in a functor's instance, whose errors are its body's,
     reported once checked with its parameters abstract, or its arguments'. *)

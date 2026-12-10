@@ -867,6 +867,43 @@ let z = Int.add N.k 1
     |}]
 ;;
 
+let%expect_test "with module of a view strengthens to the view's types" =
+  check
+    {|
+module M = struct type t = int end
+module V : sig type t end = M
+module type S = sig module A : sig type t end end
+module X : S with module A = V = struct module A = V end
+let from_view (x : V.t) : X.A.t = x
+let from_target (x : M.t) : X.A.t = x
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
+     @ t.stag:7:36-37)
+    |}]
+;;
+
+let%expect_test "with module of a view is not its target" =
+  check
+    {|
+module M = struct type t = int end
+module V : sig type t end = M
+module type S = sig module A : sig type t end end
+module X : S with module A = V = struct module A = M end
+let leak (x : int) : X.A.t = x
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:2:18-30)) @
+     t.stag:5:11-30)
+    ((Unification_error
+      (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
+     @ t.stag:6:29-30)
+    |}]
+;;
+
 let%expect_test "with module errors" =
   check
     {|

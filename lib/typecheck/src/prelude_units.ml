@@ -253,11 +253,8 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
     ~fresh
     ~limit:(first_id + t.id_block)
     ~what:(sprintf "The prelude unit %s" name);
-  (* The functors of signatures' functor items it made are its check's own. The
-     instances it made are kept with their declarations. *)
+  (* The instances it made are kept with their declarations. *)
   let own_path (path : Module_path.t) =
-    (not (Module_path.mentions_sig_stub path))
-    &&
     match path.root with
     | Prelude -> String.equal (group t (unit_of_path path)) name
     | Program | Self _ -> false
@@ -473,5 +470,5 @@ let find toplevels ~const_toplevels ~interpreter ~(settings : Settings.t) =
 ;;
 
 module Private = struct
-  let expansion_count t = Module_scope.expansion_count t.scope
+  let instance_count t = Module_scope.instance_count t.scope
 end

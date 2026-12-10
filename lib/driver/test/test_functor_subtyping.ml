@@ -413,11 +413,11 @@ end
     ((Functor_signature_param_mismatch (name Bad) (param X) (impl_param O)
       (error
        (Mode_error
-        ("Mode mismatch" (var m123) (axis access) (lower Read_only)
+        ("Mode mismatch" (var m118) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
           (("the signature gives X.p mode read_only" t.stag:20:42-51)
-           ("X.p is used" t.stag:25:22-38)))
+           ("X.p is given the signature's mode" t.stag:25:22-38)))
          (upper_because
           (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
             t.stag:25:30-38)))))))
@@ -603,4 +603,52 @@ module W : sig module Make : H  module Make2 : G end = struct
 end
 |};
   [%expect {| ((Unbound_module Nope) @ t.stag:2:61-65) |}]
+;;
+
+let%expect_test "re-sealed functors are matched by their signatures, the \
+                 application's types being its own"
+  =
+  check
+    (ord
+     ^ {|
+module Impl = struct
+  module Make (O : ORD) = struct type t = O.t  let make x = x  let get x = x end
+end
+module Box : sig
+  module Make (O : ORD) : sig type t  val make : O.t -> t  val get : t -> O.t end
+end = Impl
+module type MAKER = sig
+  module Make (O : ORD) : sig type t  val make : O.t -> t end
+end
+module type EXPOSED = sig
+  module Make (O : ORD) : sig type t = O.t  val make : O.t -> t end
+end
+module type NAMED = sig
+  module Make (O : ORD) : sig type t = Box.Make(O).t  val get : t -> O.t end
+end
+module type WIDER = sig
+  module Make (O : sig type t end) : sig type t  val make : O.t -> t end
+end
+module Fine : MAKER = Box
+module Named : NAMED = Box
+module Exposed : EXPOSED = Box
+module Wider : WIDER = Box
+module N = Named.Make (Int_ord)
+let ok (x : Box.Make(Int_ord).t) : N.t = x
+let leak (x : int) : Fine.Make(Int_ord).t = x
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name Make)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:22:30-36))))
+     @ t.stag:28:2-67)
+    ((Functor_signature_param_mismatch (name Make) (param O) (impl_param O)
+      (error (Signature_missing (kind value) (name compare))))
+     @ t.stag:34:2-72)
+    ((Unification_error
+      (Type_mismatch (TCon "Fine.Make(Int_ord).t" ()) (TCon int ())
+       (Base_types_not_equal "Fine.Make(Int_ord).t" int)))
+     @ t.stag:42:44-45)
+    |}]
 ;;

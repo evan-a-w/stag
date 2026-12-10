@@ -389,6 +389,21 @@ let sub_compiled_val
       |> Result.map_error ~f:(fun (_ : Unification_error.t) -> ())))
 ;;
 
+(* Binds each of an implementation's functor parameters to the [Self] of the
+   expected signature's parameter in its position, whose declarations the
+   expected signature registered, so both describe the same argument. *)
+let param_binders
+  ~(impl : Compiled_sig.Param.t list)
+  ~(expected : Compiled_sig.Param.t list)
+  =
+  List.map2_exn impl expected ~f:(fun a p -> a.self, Module_path.self p.self [])
+;;
+
+let substitute_selves fresh binders sig_ =
+  List.fold binders ~init:sig_ ~f:(fun acc (self, target) ->
+    Compiled_sig.substitute_root fresh ~self ~target acc)
+;;
+
 (* Checks whether [arg_sig] satisfies [param_sig], returning the first mismatch
    error kind, if any. Used when applying a functor [F(X)] inside a signature
    where [X] is a signature-declared module or functor parameter. *)
@@ -663,7 +678,9 @@ let rec match_compiled_sig
         , Functor { params = pp; result = pr; _ } ) ->
         if List.length ap <> List.length pp
         then Some (Invalid_constraint "Functor parameter count mismatch")
-        else
+        else (
+          let binders = param_binders ~impl:ap ~expected:pp in
+          let bound = substitute_selves fresh binders in
           Option.first_some
             (List.find_map (List.zip_exn ap pp) ~f:(fun (a, p) ->
                match_compiled_sig
@@ -673,15 +690,27 @@ let rec match_compiled_sig
                  ~resolve_alias
                  ~arg_path:(Module_path.self p.self [])
                  ~arg_sig:p.sig_
-                 ~param_sig:a.sig_))
-            (match_compiled_sig
-               fresh
-               program
-               ~viewpoint
-               ~resolve_alias
-               ~arg_path
-               ~arg_sig:ar
-               ~param_sig:pr)
+                 ~param_sig:(bound a.sig_)))
+            (match pr with
+             | Sig { self = result_path; _ } ->
+               match_compiled_sig
+                 fresh
+                 program
+                 ~viewpoint
+                 ~resolve_alias
+                 ~arg_path:result_path
+                 ~arg_sig:
+                   (instantiate_top_self fresh (bound ar) ~target:result_path)
+                 ~param_sig:pr
+             | Functor _ ->
+               match_compiled_sig
+                 fresh
+                 program
+                 ~viewpoint
+                 ~resolve_alias
+                 ~arg_path
+                 ~arg_sig:(bound ar)
+                 ~param_sig:pr))
       | Sig _, Sig _, Functor _ | Functor _, Functor _, Sig _ -> None
     in
     match_pair ~arg_path ~arg_sig ~raw_param_sig ~str_param_sig)
@@ -3595,6 +3624,30 @@ let instantiate_functor_result
   |> expand_aliases_in_compiled_sig fresh program ~viewpoint
 ;;
 
+let compiled_functor_of_source
+  fresh
+  program
+  (source : Module_scope.Application_functor.t)
+  =
+  match source with
+  | View view ->
+    (match compile_seal fresh program view with
+     | Some { instantiated = Compiled_sig.Functor _ as functor_; _ } ->
+       Some functor_
+     | _ -> None)
+  | Sealed (seal, name) ->
+    (match
+       Option.bind (seal_compiled fresh program seal) ~f:(fun compiled ->
+         Compiled_sig.find_module compiled name)
+     with
+     | Some (Compiled_sig.Functor _ as functor_) -> Some functor_
+     | _ -> None)
+  | Functor functor_mod ->
+    (match Module_scope.compiled_functor_sig functor_mod with
+     | Some (Compiled_sig.Functor _ as functor_) -> Some functor_
+     | _ -> None)
+;;
+
 let application_param_sigs
   fresh
   program
@@ -3622,60 +3675,66 @@ let application_param_sigs
         rev_prev := (p.self, arg_path) :: !rev_prev;
         p.name, sig_))
   in
-  match source with
-  | View view ->
-    (match compile_seal fresh program view with
-     | Some { instantiated = Compiled_sig.Functor { params; _ }; _ } ->
-       instantiate_compiled_params params
-     | _ -> [])
-  | Sealed (seal, name) ->
-    (match seal_compiled fresh program seal with
-     | Some compiled ->
-       (match Compiled_sig.find_module compiled name with
-        | Some (Compiled_sig.Functor { params; _ }) ->
-          instantiate_compiled_params params
-        | _ -> [])
-     | None -> [])
-  | Functor functor_mod ->
-    (match Module_scope.compiled_functor_sig functor_mod with
-     | Some (Compiled_sig.Functor { params; _ }) ->
-       instantiate_compiled_params params
-     | _ ->
-       let functor_path = Module_scope.path functor_mod in
-       let param_names =
-         match Module_scope.functor_definition functor_mod with
-         | Some (_, raw_params, _) ->
-           List.map raw_params ~f:(fun ((p : Name.t), _) -> p.txt)
-         | None -> []
-       in
-       if List.length param_names <> List.length arg_paths
-       then []
-       else (
-         let rev_subs = ref [] in
-         List.map2_exn param_names arg_paths ~f:(fun pname arg_path ->
-           let param_mod = Module_scope.enter functor_mod pname in
-           let sig_ =
-             match compile_seal fresh program param_mod with
-             | Some { uninstantiated; _ } ->
-               let sig_ =
-                 Compiled_sig.substitute_paths
-                   fresh
-                   (List.rev !rev_subs)
-                   uninstantiated
-               in
-               instantiate_top_self fresh sig_ ~target:arg_path
-             | None ->
-               Compiled_sig.Sig
-                 { self = arg_path
-                 ; items = []
-                 ; dropped = Intact
-                 ; witness = None
-                 }
-           in
-           rev_subs
-           := (Module_path.child functor_path (Name pname), arg_path)
-              :: !rev_subs;
-           pname, sig_)))
+  match compiled_functor_of_source fresh program source, source with
+  | Some (Functor { params; _ }), _ -> instantiate_compiled_params params
+  | Some (Sig _), _ | None, (View _ | Sealed _) -> []
+  | None, Functor functor_mod ->
+    let functor_path = Module_scope.path functor_mod in
+    let param_names =
+      match Module_scope.functor_definition functor_mod with
+      | Some (_, raw_params, _) ->
+        List.map raw_params ~f:(fun ((p : Name.t), _) -> p.txt)
+      | None -> []
+    in
+    if List.length param_names <> List.length arg_paths
+    then []
+    else (
+      let rev_subs = ref [] in
+      List.map2_exn param_names arg_paths ~f:(fun pname arg_path ->
+        let param_mod = Module_scope.enter functor_mod pname in
+        let sig_ =
+          match compile_seal fresh program param_mod with
+          | Some { uninstantiated; _ } ->
+            let sig_ =
+              Compiled_sig.substitute_paths
+                fresh
+                (List.rev !rev_subs)
+                uninstantiated
+            in
+            instantiate_top_self fresh sig_ ~target:arg_path
+          | None ->
+            Compiled_sig.Sig
+              { self = arg_path; items = []; dropped = Intact; witness = None }
+        in
+        rev_subs
+        := (Module_path.child functor_path (Name pname), arg_path) :: !rev_subs;
+        pname, sig_))
+;;
+
+let application_result_sig fresh program ~source ~arg_paths =
+  match compiled_functor_of_source fresh program source with
+  | Some (Functor { params; result; _ })
+    when List.length params = List.length arg_paths ->
+    Some
+      (List.fold2_exn params arg_paths ~init:result ~f:(fun acc p arg_path ->
+         Compiled_sig.substitute_root fresh ~self:p.self ~target:arg_path acc))
+  | Some (Functor _ | Sig _) | None -> None
+;;
+
+let sub_compiled fresh program ~viewpoint ~arg_path ~arg_sig ~param_sig =
+  let resolve_alias target =
+    let%bind.Option module_ = Module_scope.at_path viewpoint target in
+    let%map.Option compiled = compile_seal fresh program module_ in
+    compiled.instantiated
+  in
+  match_compiled_sig
+    fresh
+    program
+    ~viewpoint
+    ~resolve_alias
+    ~arg_path
+    ~arg_sig
+    ~param_sig
 ;;
 
 let compiled_hooks fresh (program : Program_env.t) ~in_prelude

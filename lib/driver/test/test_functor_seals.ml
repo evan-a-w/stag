@@ -461,18 +461,16 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m112) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m89) (axis access) (lower Read_only) (upper Writable)
        (lower_because
-        (("the signature gives Impl.F(O).p mode read_only" t.stag:2:40-49)
-         ("Impl.F(O).p is used" t.stag:5:52-68)))
+        (("the signature gives V1.F(O).p mode read_only" t.stag:2:40-49)
+         ("V1.F(O).p is given the signature's mode" t.stag:5:52-68)))
        (upper_because
         (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
           t.stag:5:60-68)))))
-     @ t.stag:5:60-68)
+     @ t.stag:5:52-68)
     ((Mode_error
-      ("Mode mismatch" (var m116) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m94) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives F.S.p mode read_only" t.stag:2:40-49)
          ("F.S.p is used" t.stag:6:51-67)))
@@ -506,11 +504,11 @@ end
     ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
       (error
        (Mode_error
-        ("Mode mismatch" (var m111) (axis access) (lower Read_only)
+        ("Mode mismatch" (var m108) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
           (("the signature gives X.p mode read_only" t.stag:2:56-65)
-           ("X.p is used" t.stag:3:20-36)))
+           ("X.p is given the signature's mode" t.stag:3:20-36)))
          (upper_because
           (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
             t.stag:3:28-36)))))))

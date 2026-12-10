@@ -13,8 +13,7 @@ let enclosing_seals (root : Module_scope.t) (path : Module_path.t)
         let prefix = Module_path.program (List.rev rev_prefix) in
         let acc =
           match Module_scope.at_path root prefix with
-          | Some m when Option.is_some (Module_scope.sealed_items m) ->
-            prefix :: acc
+          | Some m when Module_scope.is_sealed m -> prefix :: acc
           | Some _ | None -> acc
         in
         walk rev_prefix acc rest
