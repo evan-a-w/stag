@@ -601,6 +601,15 @@ let least_const var =
         set_point const axis (Mode.Var.Node.lower (Mode.Var.node var axis')))
 ;;
 
+let bounds_const var =
+  List.fold
+    Mode.Axis.Any.all
+    ~init:(Mode.Const.min, Mode.Const.max)
+    ~f:(fun (lo, hi) (T axis' as axis) ->
+      let lower, upper = node_bounds (Mode.Var.node var axis') in
+      set_point lo axis lower, set_point hi axis upper)
+;;
+
 let fixed t ty ~polymorphic =
   match vars ty with
   | [] -> Int.Map.empty
@@ -614,6 +623,36 @@ let fixed t ty ~polymorphic =
           match if polymorphic then const var else Some (least_const var) with
           | Some const -> Map.set fixed ~key:id ~data:const
           | None -> fixed)))
+;;
+
+let bounds_fixed t ty =
+  match points t with
+  | [] -> Int.Map.empty
+  | pts ->
+    (match vars ty with
+     | [] -> Int.Map.empty
+     | vars ->
+       let raw =
+         List.fold vars ~init:Int.Map.empty ~f:(fun raw var ->
+           let id = Mode.Var.id var in
+           if Map.mem raw id
+           then raw
+           else Map.set raw ~key:id ~data:(bounds_const var))
+       in
+       assuming ~reads:(List.concat_map vars ~f:nodes) pts ~f:(fun () ->
+         List.fold vars ~init:Int.Map.empty ~f:(fun bounds var ->
+           let id = Mode.Var.id var in
+           if Map.mem bounds id || not (Mode.Var.is_generic var)
+           then bounds
+           else (
+             let lo, hi = bounds_const var in
+             if Mode.Const.equal lo hi
+             then bounds
+             else (
+               let raw_lo, raw_hi = Map.find_exn raw id in
+               if Mode.Const.equal lo raw_lo && Mode.Const.equal hi raw_hi
+               then bounds
+               else Map.set bounds ~key:id ~data:(lo, hi))))))
 ;;
 
 let binding t var =

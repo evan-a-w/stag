@@ -402,6 +402,10 @@ module Persistent_entry = struct
                   (Mono_type.Subst.modes parent_subst)
                   ty
                   ~polymorphic:true
+            ; bounds =
+                Mode_instance.bounds_fixed
+                  (Mono_type.Subst.modes parent_subst)
+                  ty
             }
         ; reaches =
             List.map captures ~f:(fun (ident, captured) ->

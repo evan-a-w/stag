@@ -948,6 +948,10 @@ module Subst = struct
     ( ty
     , { Captures.Modes.binding = Mode_instance.binding t.modes binding
       ; fixed = Mode_instance.fixed t.modes ty ~polymorphic
+      ; bounds =
+          (if polymorphic
+           then Mode_instance.bounds_fixed t.modes ty
+           else Int.Map.empty)
       } )
   ;;
 

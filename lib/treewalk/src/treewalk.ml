@@ -227,8 +227,6 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
     Hashtbl.set t.toplevels ~key:ident ~data:(Component scc))
 ;;
 
-let is_global t ident = Env.mem t.env ident
-
 let map_result list ~(f @ local) =
   List.fold_result list ~init:[] ~f:(fun acc x ->
     let%map y = f x in
@@ -267,38 +265,45 @@ let map_children ~depth (expr : Typed.Expr.t) ~(f @ local) =
    it: a polymorphic local reaches the locals its definition refers to. *)
 let rec capture_entry t ~env ~type_subst ~visiting ident : Captures.Entry.t =
   let scope = Env.scope env in
-  let info = ok_exn (Typed.Ident.info ident) in
-  let modes = Type_subst.modes type_subst in
-  let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
-  let modes_of ~polymorphic =
-    { Captures.Modes.binding =
-        Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
-    ; fixed = Mode_instance.fixed modes ty ~polymorphic
-    }
-  in
-  match Scope.generic_let scope ident with
-  | Some { args; body; owns }
-    when Captures.is_polymorphic
-           ty
-           ~instance:
-             { fixes = (fun _ -> false)
-             ; locality_bounds = Mode_instance.bounds modes
-             }
-           ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
-         && not (Set.mem visiting ident) ->
-    let visiting = Set.add visiting ident in
-    Polymorphic
-      { ty
-      ; modes = modes_of ~polymorphic:true
-      ; reaches =
-          Captures.free_locals
-            ~bound:(Typed.Ident.Set.of_list (ident :: args))
-            ~in_scope:(Env.mem env)
-            body
-          |> List.map ~f:(fun reached ->
-            reached, capture_entry t ~env ~type_subst ~visiting reached)
+  match Scope.find_embedded scope ident with
+  | Some entry -> entry
+  | None ->
+    let info = ok_exn (Typed.Ident.info ident) in
+    let modes = Type_subst.modes type_subst in
+    let ty = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id info.ty in
+    let modes_of ~polymorphic =
+      { Captures.Modes.binding =
+          Mode_instance.binding modes (ok_exn (Typed.Ident.mode ident))
+      ; fixed = Mode_instance.fixed modes ty ~polymorphic
+      ; bounds =
+          (if polymorphic
+           then Mode_instance.bounds_fixed modes ty
+           else Int.Map.empty)
       }
-  | Some _ | None -> Plain { ty; modes = modes_of ~polymorphic:false }
+    in
+    (match Scope.generic_let scope ident with
+     | Some { args; body; owns }
+       when Captures.is_polymorphic
+              ty
+              ~instance:
+                { fixes = (fun _ -> false)
+                ; locality_bounds = Mode_instance.bounds modes
+                }
+              ~followed:(Option.exists owns ~f:(Hash_set.mem t.followed_lets))
+            && not (Set.mem visiting ident) ->
+       let visiting = Set.add visiting ident in
+       Polymorphic
+         { ty
+         ; modes = modes_of ~polymorphic:true
+         ; reaches =
+             Captures.free_locals
+               ~bound:(Typed.Ident.Set.of_list (ident :: args))
+               ~in_scope:(Env.mem env)
+               body
+             |> List.map ~f:(fun reached ->
+               reached, capture_entry t ~env ~type_subst ~visiting reached)
+         }
+     | Some _ | None -> Plain { ty; modes = modes_of ~polymorphic:false })
 ;;
 
 (* As [Observes_modes.observes], of a function whose binder (its last parameter)
@@ -1279,8 +1284,9 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
         | Ok (expr, level, scope, persistent) ->
           Scope.index_generic_lets scope expr;
           let env = Env.create ~scope in
-          Map.iteri persistent ~f:(fun ~key ~data:{ value; entry = _ } ->
-            Env.set env ~ident:key ~value);
+          Map.iteri persistent ~f:(fun ~key ~data:{ value; entry } ->
+            Env.set env ~ident:key ~value;
+            Scope.add_embedded scope ~ident:key ~entry);
           let type_subst =
             Type_subst.global
               (match run_ty with
@@ -1735,6 +1741,7 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
     Exn.protect
       ~finally:(fun () -> t.viewpoint <- outer_vp)
       ~f:(fun () ->
+        Scope.index_generic_lets t.root code;
         let%bind (code : Value.code) =
           eval_code
             t
@@ -1745,8 +1752,9 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
         in
         Map.iteri
           code.persistent
-          ~f:(fun ~key ~data:({ value; entry = _ } : Value.captured) ->
-            Env.set t.env ~ident:key ~value);
+          ~f:(fun ~key ~data:({ value; entry } : Value.captured) ->
+            Env.set t.env ~ident:key ~value;
+            Scope.add_embedded t.root ~ident:key ~entry);
         let%map expr =
           Code_instantiate.toplevel_splice
             (instantiate_ctx t)
