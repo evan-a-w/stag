@@ -950,10 +950,11 @@ let rec match_functor_params
   ~report
   ~loc
   ~name
+  ~shown
   ~(params : Compiled_sig.Param.t list)
   ~impl_params
   =
-  let shown = Shown.params params in
+  let shown = Shown.params params @ shown in
   List.fold
     (List.zip_exn params impl_params)
     ~init:true
@@ -997,6 +998,7 @@ and match_functor_result
   ~loc
   ~name
   ~functor_path
+  ~shown
   ~(params : Compiled_sig.Param.t list)
   ~(impl_result : Compiled_sig.t)
   ~(result : Compiled_sig.t)
@@ -1011,7 +1013,7 @@ and match_functor_result
   let got = instantiate_top t ~target:result_path impl_result in
   Compiled_sig_elab.register_compiled_types program.type_env viewpoint got;
   let shown =
-    let shown = Shown.params params in
+    let shown = Shown.params params @ shown in
     match applied with
     | Some _ -> shown
     | None -> (result_path, Shown.applied shown ~functor_path params) :: shown
@@ -1035,6 +1037,7 @@ and match_functor_result
   | ( Functor { params = impl_params; result = impl_result; witness = _ }
     , Functor { params; result; witness = _ } ) ->
     match_compiled_functors
+      ~shown
       callbacks
       t
       program
@@ -1074,6 +1077,7 @@ and match_compiled_functors
   ~loc
   ~name
   ~functor_path
+  ~shown
   ~(impl_params : Compiled_sig.Param.t list)
   ~impl_result
   ~(params : Compiled_sig.Param.t list)
@@ -1103,6 +1107,7 @@ and match_compiled_functors
           acc)
     in
     if match_functor_params
+         ~shown
          callbacks
          t
          program
@@ -1116,6 +1121,7 @@ and match_compiled_functors
               impl.name, bound impl.sig_))
     then
       match_functor_result
+        ~shown
         callbacks
         t
         program
@@ -1298,6 +1304,7 @@ and match_compiled_sigs
                      }))
              , Functor { params; result; witness = None } ) ->
              match_compiled_functors
+               ~shown
                callbacks
                t
                program
@@ -1389,6 +1396,7 @@ and match_functor_item
   ~loc
   ~name
   ~functor_path
+  ~shown
   ~(source : Module_scope.Application_functor.t)
   ~impl_param_names
   ~(params : Compiled_sig.Param.t list)
@@ -1403,6 +1411,7 @@ and match_functor_item
   in
   if List.length impl_param_sigs = List.length params
      && match_functor_params
+          ~shown
           callbacks
           t
           program
@@ -1428,6 +1437,7 @@ and match_functor_item
           Module_path.child (Module_scope.path seal.sealed) (Name sealed_name)
       in
       match_functor_result
+        ~shown
         ?applied:
           (let%map.Option parent, last =
              Module_path.split_last real_functor_path
@@ -1471,7 +1481,8 @@ and match_functor_item
                 impl_paths
                 params
                 ~f:(fun impl_path (param : Compiled_sig.Param.t) ->
-                  impl_path, Module_path.program [ Name param.name ]))
+                  impl_path, Module_path.program [ Name param.name ])
+              @ shown)
            ~report:(fun program error ->
              report_nested ~report program ~loc error ~kind:(fun error ->
                Functor_signature_result_mismatch { name; error }))
@@ -1713,6 +1724,7 @@ and match_sig_with_mismatched
                        module_name)
                     ~f:(fun (source, impl_param_names) ->
                       match_functor_item
+                        ~shown
                         callbacks
                         t
                         program

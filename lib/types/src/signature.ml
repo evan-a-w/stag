@@ -182,6 +182,10 @@ module Scope = struct
     ; types : String.Set.t
     ; modules : (Module_path.t * Item.t list option) String.Map.t
     (** To their canonical paths, and their items, unless aliases. *)
+    ; binder : Module_path.segment list option
+    (** Of the scope of a signature whose [path] is a [Self]: how what it
+        describes is written (its module type's name, its functor parameter's,
+        its functor's application), naming its members nothing in scope names. *)
     }
 
   let sig_items : Module_type.t -> Item.t list option = function
@@ -189,9 +193,10 @@ module Scope = struct
     | Functor _ -> None
   ;;
 
-  let create path (items : Item.t list) =
+  let create ?binder path (items : Item.t list) =
     let child name = Module_path.child path (Name name) in
     { path = Some path
+    ; binder
     ; types =
         List.filter_map items ~f:(function
           | Type { name; _ } -> Some name
@@ -223,6 +228,7 @@ module Scope = struct
 
   let of_params params =
     { path = None
+    ; binder = None
     ; types = String.Set.empty
     ; modules =
         List.map params ~f:(fun (name, param_path, body) ->
@@ -359,6 +365,16 @@ module Scope = struct
         | None -> false))
   ;;
 
+  (* [path], a [Self]'s, written through the binder of the innermost signature
+     around it. *)
+  let through_binder enclosing (path : Module_path.t) =
+    List.find_map enclosing ~f:(fun t ->
+      let%bind.Option binder = t.binder in
+      let%bind.Option scope_path = t.path in
+      let%map.Option rest = Module_path.chop_prefix path ~prefix:scope_path in
+      binder @ rest)
+  ;;
+
   let rec segments_name enclosing segments =
     String.concat ~sep:"." (List.map segments ~f:(segment_name enclosing))
 
@@ -443,10 +459,14 @@ module Scope = struct
         |> List.stable_sort
              ~compare:(Comparable.lift Int.compare ~f:List.length)
       in
-      List.find candidates ~f:(names_target enclosing target)
-      |> Option.value_map
-           ~default:(Module_path.to_string_hum ~kind:`Module target)
-           ~f:(segments_name enclosing)
+      (match List.find candidates ~f:(names_target enclosing target) with
+       | Some written -> segments_name enclosing written
+       | None -> unbound_self_name enclosing ~kind:`Module target)
+
+  and unbound_self_name enclosing ~kind (path : Module_path.t) =
+    match through_binder enclosing path with
+    | Some written -> segments_name enclosing written
+    | None -> Module_path.to_string_hum ~kind path
 
   (* A functor application's argument, named where the application is. *)
   and module_arg_name enclosing (arg : Module_path.t) =
@@ -531,7 +551,7 @@ module Scope = struct
               ])
     |> List.find ~f:(resolves enclosing ~target)
     |> Option.value_map
-         ~default:(Module_path.to_string_hum ~kind:`Type path)
+         ~default:(unbound_self_name enclosing ~kind:`Type path)
          ~f:(segments_name enclosing)
   ;;
 
@@ -676,42 +696,64 @@ let rec lines
            item)
         ~f:(fun line -> "  " ^ line))
   in
-  let rec module_type_body enclosing (body : Module_type.t) =
+  (* [binder] is how what [body] describes is written: its [Self]'s members
+     nothing in scope names are named through it. *)
+  let rec module_type_body ~binder enclosing (body : Module_type.t) =
     match body with
     | Sig { self = _; items = [] } -> [ "sig end" ]
     | Sig { self; items } ->
       ("sig"
        :: indented
             ~in_module_type:true
-            (Scope.create self items :: enclosing)
+            (Scope.create ~binder self items :: enclosing)
             items)
       @ [ "end" ]
     | Functor { params; result } ->
-      let param_chunks =
-        List.mapi params ~f:(fun i (param, _param_self, param_body) ->
-          let before = Scope.of_params (List.take params i) in
-          let body_lines = module_type_body (before :: enclosing) param_body in
-          match body_lines with
-          | [ single ] -> [ sprintf "(%s : %s)" param single ]
-          | first :: rest ->
-            let rest =
-              match List.rev rest with
-              | last :: middle -> List.rev ((last ^ ")") :: middle)
-              | [] -> [ ")" ]
-            in
-            sprintf "(%s : %s" param first :: rest
-          | [] -> [ sprintf "(%s : sig end)" param ])
-      in
-      let result_enclosing = Scope.of_params params :: enclosing in
-      let result_lines =
-        match module_type_body result_enclosing result with
-        | first :: rest -> ("-> " ^ first) :: rest
-        | [] -> [ "-> sig end" ]
-      in
-      List.fold
-        (param_chunks @ [ result_lines ])
+      functor_lines
+        ~binder
         ~init:[ "functor" ]
-        ~f:append_chunk
+        ~arrow:"->"
+        enclosing
+        params
+        result
+  (* A functor's parameters then its result, of the application of [binder]. *)
+  and functor_lines ~binder ~init ~arrow enclosing params result =
+    let param_chunks =
+      List.mapi params ~f:(fun i (param, _param_self, param_body) ->
+        let before = Scope.of_params (List.take params i) in
+        let body_lines =
+          module_type_body
+            ~binder:[ Module_path.Segment.Name param ]
+            (before :: enclosing)
+            param_body
+        in
+        match body_lines with
+        | [ single ] -> [ sprintf "(%s : %s)" param single ]
+        | first :: rest ->
+          let rest =
+            match List.rev rest with
+            | last :: middle -> List.rev ((last ^ ")") :: middle)
+            | [] -> [ ")" ]
+          in
+          sprintf "(%s : %s" param first :: rest
+        | [] -> [ sprintf "(%s : sig end)" param ])
+    in
+    let applied =
+      let args = List.map params ~f:(fun (_, param_self, _) -> param_self) in
+      match List.rev binder with
+      | Module_path.Segment.Apply (functor_, before) :: outer ->
+        List.rev (Module_path.Segment.Apply (functor_, before @ args) :: outer)
+      | last :: outer ->
+        List.rev (Module_path.Segment.Apply (last, args) :: outer)
+      | [] -> []
+    in
+    let result_enclosing = Scope.of_params params :: enclosing in
+    let result_lines =
+      match module_type_body ~binder:applied result_enclosing result with
+      | first :: rest -> (arrow ^ " " ^ first) :: rest
+      | [] -> [ arrow ^ " sig end" ]
+    in
+    List.fold (param_chunks @ [ result_lines ]) ~init ~f:append_chunk
   in
   function
   | Value { name; mut_; scheme; stage; provenance; access }
@@ -773,33 +815,15 @@ let rec lines
   | Module_type { name; body } ->
     append_chunk
       [ sprintf "module type %s =" name ]
-      (module_type_body enclosing body)
+      (module_type_body ~binder:[ Name name ] enclosing body)
   | Module_functor { name; params; result } ->
-    let param_chunks =
-      List.mapi params ~f:(fun i (param, _param_self, param_body) ->
-        let before = Scope.of_params (List.take params i) in
-        let body_lines = module_type_body (before :: enclosing) param_body in
-        match body_lines with
-        | [ single ] -> [ sprintf "(%s : %s)" param single ]
-        | first :: rest ->
-          let rest =
-            match List.rev rest with
-            | last :: middle -> List.rev ((last ^ ")") :: middle)
-            | [] -> [ ")" ]
-          in
-          sprintf "(%s : %s" param first :: rest
-        | [] -> [ sprintf "(%s : sig end)" param ])
-    in
-    let result_enclosing = Scope.of_params params :: enclosing in
-    let result_lines =
-      match module_type_body result_enclosing result with
-      | first :: rest -> (": " ^ first) :: rest
-      | [] -> [ ": sig end" ]
-    in
-    List.fold
-      (param_chunks @ [ result_lines ])
+    functor_lines
+      ~binder:[ Name name ]
       ~init:[ "module " ^ name ]
-      ~f:append_chunk
+      ~arrow:":"
+      enclosing
+      params
+      result
   | Functor { name; implementation; params; items } ->
     let path =
       Option.value
