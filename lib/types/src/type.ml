@@ -484,6 +484,50 @@ module Link_pairs = struct
     | other, RVar { id; state = Link _; _ } -> seen t id other
     | _ -> false
   ;;
+
+  module Directional = struct
+    type 'a t =
+      { both : Int.Hash_set.t Int.Table.t option ref
+      ; left : 'a list Int.Table.t option ref
+      ; right : 'a list Int.Table.t option ref
+      }
+
+    let create () = { both = ref None; left = ref None; right = ref None }
+
+    let seen_ids t id1 id2 =
+      let table =
+        match !t with
+        | Some table -> table
+        | None ->
+          let table = Int.Table.create () in
+          t := Some table;
+          table
+      in
+      let uppers = Hashtbl.find_or_add table id1 ~default:Int.Hash_set.create in
+      Hash_set.mem uppers id2
+      ||
+      (Hash_set.add uppers id2;
+       false)
+    ;;
+
+    let ty t (ty1 : ty) (ty2 : ty) =
+      match ty1, ty2 with
+      | ( TVar { id = id1; state = Link _; _ }
+        , TVar { id = id2; state = Link _; _ } ) -> seen_ids t.both id1 id2
+      | TVar { id; state = Link _; _ }, _ -> seen t.left id ty2
+      | _, TVar { id; state = Link _; _ } -> seen t.right id ty1
+      | _ -> false
+    ;;
+
+    let row t (row1 : row) (row2 : row) =
+      match row1, row2 with
+      | ( RVar { id = id1; state = Link _; _ }
+        , RVar { id = id2; state = Link _; _ } ) -> seen_ids t.both id1 id2
+      | RVar { id; state = Link _; _ }, _ -> seen t.left id row2
+      | _, RVar { id; state = Link _; _ } -> seen t.right id row1
+      | _ -> false
+    ;;
+  end
 end
 
 (* How records, variants and rows compare: [By_entries] coinductively, with the

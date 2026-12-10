@@ -1624,3 +1624,64 @@ let bad_export (l : (list['a] as 'a)) = 1 [@@export "bad_export"]
     Error: Invalid [@@export "bad_export"]: parameter type list[(list['a] as 'a)] is not C-ABI compatible
     |}]
 ;;
+
+let%expect_test "signature matching checks both directions of asymmetric \
+                 cyclic arrows"
+  =
+  (* Accepted: implementation accepts local on both alternating steps while
+     signature requires global on step 1 and local on step 2. *)
+  File_check.check
+    {|
+module Ok_asym : sig
+  val f : (box[int] -> box[box[int] @ local -> box['a]] as 'a)
+end = struct
+  let f (x : box[int] @ local) =
+    let _ = x in
+    let g (y : box[int] @ local) =
+      let _ = y in
+      Box.make f
+    in
+    Box.make g
+end
+|};
+  (* Rejected: implementation accepts local on step 1 and global on step 2,
+     while signature exposes global on step 1 and local on step 2 (offset by one
+     step of the same period-2 cycle). Step 1 succeeds (global <= local), so
+     step 2 must still be checked in the reverse direction (local <= global
+     fails). *)
+  File_check.check
+    {|
+module Bad_asym : sig
+  val f : (box[int] -> box[box[int] @ local -> box['a]] as 'a)
+end = struct
+  let escape : array[box[int]] = Array.empty ()
+  let f (x : box[int] @ local) =
+    let _ = x in
+    let g (y : box[int]) =
+      Array.push escape y;
+      Box.make f
+    in
+    Box.make g
+end
+|};
+  [%expect
+    {|
+    module A : sig
+      module Ok_asym : sig
+        val f : box[int] -> box[box[int] @ local -> box[(box[int] -> box[box[int] @ local -> box['a]] as 'a)]]
+      end
+    end
+    File "a.stag", line 3, characters 2-62:
+    3 |   val f : (box[int] -> box[box[int] @ local -> box['a]] as 'a)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f has type box[int] @ local -> box[(box[int] -> box[box[int] -> box['a]] as 'a)], which is not as general as the type box[int] -> box[box[int] @ local -> box[(box[int] -> box[box[int] @ local -> box['a]] as 'a)]] of the signature
+    File "a.stag", lines 6-12, characters 2-14:
+     6 |   let f (x : box[int] @ local) =
+     7 |     let _ = x in
+     8 |     let g (y : box[int]) =
+       | ...
+    11 |     in
+    12 |     Box.make g
+    Note: The module defines it here
+    |}]
+;;

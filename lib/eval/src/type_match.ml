@@ -33,7 +33,7 @@ module Handlers = struct
   ;;
 end
 
-let max_alias_expansions = 128
+let max_alias_expansions = 256
 
 let seen_int table_ref id =
   let table =
@@ -100,6 +100,44 @@ let seen_row_pair table_ref id other =
     false)
 ;;
 
+let seen_extend_row_pair table_ref label s_row i_row =
+  let table =
+    match !table_ref with
+    | Some table -> table
+    | None ->
+      let table = String.Table.create () in
+      table_ref := Some table;
+      table
+  in
+  let bucket = Hashtbl.find_multi table label in
+  if List.exists bucket ~f:(fun (s', i') ->
+       phys_equal s' s_row && phys_equal i' i_row)
+  then true
+  else (
+    Hashtbl.add_multi table ~key:label ~data:(s_row, i_row);
+    false)
+;;
+
+let mem_expanded table_ref name s i =
+  match !table_ref with
+  | None -> false
+  | Some table ->
+    List.exists (Hashtbl.find_multi table name) ~f:(fun (s', i') ->
+      Type.same_ty s' s && Type.same_ty i' i)
+;;
+
+let add_expanded table_ref name s i =
+  let table =
+    match !table_ref with
+    | Some table -> table
+    | None ->
+      let table = Canonical_name.Table.create () in
+      table_ref := Some table;
+      table
+  in
+  Hashtbl.add_multi table ~key:name ~data:(s, i)
+;;
+
 let walk
   ~expand
   ?(preserve_tail = true)
@@ -107,6 +145,9 @@ let walk
   (root : Type.arg)
   ~(other : Type.arg option)
   =
+  (* Single-sided walks ([other = None]) track visited [Link]s and record /
+     variant nodes globally rather than per path so DAG-shared links terminate
+     in linear time instead of blowing up exponentially. *)
   let seen_single_ty = ref None in
   let seen_single_row = ref None in
   let seen_single_node = ref None in
@@ -114,222 +155,234 @@ let walk
   let seen_i_ty = ref None in
   let seen_s_row = ref None in
   let seen_i_row = ref None in
+  let seen_extend_rows = ref None in
   let seen_node_pairs = ref None in
+  let seen_expanded_s = ref None in
+  let seen_expanded_i = ref None in
+  let fuel = ref max_alias_expansions in
   let empty = Canonical_name.Set.empty in
-  let rec walk_ty ~fuel ~expanding_s ~expanding_i (s : Type.ty) other =
+  let rec walk_ty ~expanding_s ~expanding_i (s : Type.ty) other =
     match s with
     | TVar { id; state = Link target; _ } ->
       (match other with
        | None ->
          if not (seen_int seen_single_ty id)
-         then walk_ty ~fuel ~expanding_s ~expanding_i target None
+         then walk_ty ~expanding_s ~expanding_i target None
        | Some i ->
          if not (seen_ty_pair seen_s_ty id i)
-         then walk_ty ~fuel ~expanding_s ~expanding_i target (Some i))
+         then walk_ty ~expanding_s ~expanding_i target (Some i))
     | TVar var -> handlers.ty_var var other
     | _ ->
       (match other with
        | Some (TVar { id = iid; state = Link target; _ }) ->
          if not (seen_ty_pair seen_i_ty iid s)
-         then walk_ty ~fuel ~expanding_s ~expanding_i s (Some target)
-       | _ -> walk_ty_struct ~fuel ~expanding_s ~expanding_i s other)
-  and walk_ty_struct ~fuel ~expanding_s ~expanding_i s other =
+         then walk_ty ~expanding_s ~expanding_i s (Some target)
+       | _ -> walk_ty_struct ~expanding_s ~expanding_i s other)
+  and expand_s sn sargs s i ~expanding_s ~expanding_i =
+    if !fuel > 0 && not (Set.mem expanding_s sn)
+    then
+      if mem_expanded seen_expanded_s sn s i
+      then `Already_seen
+      else (
+        match expand sn sargs with
+        | Some expanded ->
+          add_expanded seen_expanded_s sn s i;
+          decr fuel;
+          walk_ty
+            ~expanding_s:(Set.add expanding_s sn)
+            ~expanding_i
+            expanded
+            (Some i);
+          `Expanded
+        | None -> `Not_alias)
+    else `Not_alias
+  and expand_i in_ iargs s i ~expanding_s ~expanding_i =
+    if !fuel > 0
+       && (not (Set.mem expanding_i in_))
+       && not (mem_expanded seen_expanded_i in_ s i)
+    then (
+      match expand in_ iargs with
+      | Some expanded' ->
+        add_expanded seen_expanded_i in_ s i;
+        decr fuel;
+        walk_ty
+          ~expanding_s
+          ~expanding_i:(Set.add expanding_i in_)
+          s
+          (Some expanded')
+      | None -> ())
+  and walk_ty_struct ~expanding_s ~expanding_i s other =
     match s, other with
     | ( (TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _)
-      , Some (TCon (in_, iargs)) )
-      when fuel > 0 && not (Set.mem expanding_i in_) ->
-      (match expand in_ iargs with
-       | Some expanded' ->
-         walk_ty
-           ~fuel:(fuel - 1)
-           ~expanding_s
-           ~expanding_i:(Set.add expanding_i in_)
-           s
-           (Some expanded')
-       | None -> ())
+      , Some (TCon (in_, iargs) as i) ) ->
+      expand_i in_ iargs s i ~expanding_s ~expanding_i
     | TArrow (sa, sr, sm), None ->
       handlers.arrow_modes sm None;
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sa None;
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sr None
+      walk_ty ~expanding_s:empty ~expanding_i:empty sa None;
+      walk_ty ~expanding_s:empty ~expanding_i:empty sr None
     | TArrow (sa, sr, sm), Some (TArrow (ia, ir, im)) ->
       handlers.arrow_modes sm (Some im);
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sa (Some ia);
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sr (Some ir)
+      walk_ty ~expanding_s:empty ~expanding_i:empty sa (Some ia);
+      walk_ty ~expanding_s:empty ~expanding_i:empty sr (Some ir)
     | TTuple ss, None ->
       List.iter ss ~f:(fun sa ->
-        walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sa None)
+        walk_ty ~expanding_s:empty ~expanding_i:empty sa None)
     | TTuple ss, Some (TTuple is) when List.length ss = List.length is ->
       List.iter2_exn ss is ~f:(fun sa ia ->
-        walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty sa (Some ia))
-    | TCon (_, sargs), None ->
-      List.iter sargs ~f:(fun sa -> walk_arg ~fuel sa None)
+        walk_ty ~expanding_s:empty ~expanding_i:empty sa (Some ia))
+    | TCon (_, sargs), None -> List.iter sargs ~f:(fun sa -> walk_arg sa None)
     | TCon (sn, sargs), Some (TCon (in_, iargs))
       when Canonical_name.equal sn in_ && List.length sargs = List.length iargs
-      ->
-      List.iter2_exn sargs iargs ~f:(fun sa ia -> walk_arg ~fuel sa (Some ia))
+      -> List.iter2_exn sargs iargs ~f:(fun sa ia -> walk_arg sa (Some ia))
     | TCon (sn, sargs), Some i ->
-      (match
-         if fuel > 0 && not (Set.mem expanding_s sn)
-         then expand sn sargs
-         else None
-       with
-       | Some expanded ->
-         walk_ty
-           ~fuel:(fuel - 1)
-           ~expanding_s:(Set.add expanding_s sn)
-           ~expanding_i
-           expanded
-           (Some i)
-       | None ->
+      (match expand_s sn sargs s i ~expanding_s ~expanding_i with
+       | `Already_seen | `Expanded -> ()
+       | `Not_alias ->
          (match i with
-          | TCon (in_, iargs) when fuel > 0 && not (Set.mem expanding_i in_) ->
-            (match expand in_ iargs with
-             | Some expanded' ->
-               walk_ty
-                 ~fuel:(fuel - 1)
-                 ~expanding_s
-                 ~expanding_i:(Set.add expanding_i in_)
-                 s
-                 (Some expanded')
-             | None -> ())
+          | TCon (in_, iargs) ->
+            expand_i in_ iargs s i ~expanding_s ~expanding_i
           | _ -> ()))
     | TCode { inner = si; context = sc; mode = sm }, None ->
       handlers.code_mode sm None;
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty si None;
-      walk_row ~fuel sc None
+      walk_ty ~expanding_s:empty ~expanding_i:empty si None;
+      walk_row sc None
     | ( TCode { inner = si; context = sc; mode = sm }
       , Some (TCode { inner = ii; context = ic; mode = im }) ) ->
       handlers.code_mode sm (Some im);
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty si (Some ii);
-      walk_row ~fuel sc (Some ic)
+      walk_ty ~expanding_s:empty ~expanding_i:empty si (Some ii);
+      walk_row sc (Some ic)
     | (TRecord { id; row = sr } | TVariant { id; row = sr }), None ->
-      if not (seen_int seen_single_node id) then walk_row ~fuel sr None
+      if not (seen_int seen_single_node id) then walk_row sr None
     | TRecord { id = id1; row = sr }, Some (TRecord { id = id2; row = ir })
     | TVariant { id = id1; row = sr }, Some (TVariant { id = id2; row = ir }) ->
       if not (seen_int_pair seen_node_pairs (id1, id2))
-      then walk_row ~fuel sr (Some ir)
+      then walk_row sr (Some ir)
     | _ -> ()
-  and walk_arg ~fuel (arg : Type.arg) (arg' : Type.arg option) =
+  and walk_arg (arg : Type.arg) (arg' : Type.arg option) =
     match arg, arg' with
     | ATy ty, Some (ATy ty') ->
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty ty (Some ty')
-    | ATy ty, None ->
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty ty None
-    | ARow row, Some (ARow row') -> walk_row ~fuel row (Some row')
-    | ARow row, None -> walk_row ~fuel row None
+      walk_ty ~expanding_s:empty ~expanding_i:empty ty (Some ty')
+    | ATy ty, None -> walk_ty ~expanding_s:empty ~expanding_i:empty ty None
+    | ARow row, Some (ARow row') -> walk_row row (Some row')
+    | ARow row, None -> walk_row row None
     | AMode mode, Some (AMode mode') -> handlers.mode_arg mode (Some mode')
     | AMode mode, None -> handlers.mode_arg mode None
     | (ATy _ | ARow _ | AMode _), Some _ -> ()
-  and walk_row ~fuel (s_row : Type.row) (other : Type.row option) =
+  and walk_row (s_row : Type.row) (other : Type.row option) =
     match other with
-    | None -> walk_row_single ~fuel s_row
-    | Some i_row -> walk_row_pair ~fuel s_row i_row
-  and walk_row_single ~fuel (row : Type.row) =
+    | None -> walk_row_single s_row
+    | Some i_row -> walk_row_pair s_row i_row
+  and walk_row_single (row : Type.row) =
     match row with
     | REmpty -> ()
     | RVar { id; state = Link target; _ } ->
-      if not (seen_int seen_single_row id) then walk_row_single ~fuel target
+      if not (seen_int seen_single_row id) then walk_row_single target
     | RVar var -> handlers.row_var var None
     | RExtend (_label, _pres, _assigned, modes, ty, rest) ->
       Option.iter modes ~f:(fun m -> handlers.entry_modes m None);
-      walk_ty ~fuel ~expanding_s:empty ~expanding_i:empty ty None;
-      walk_row_single ~fuel rest
-  and walk_row_pair ~fuel (s_row : Type.row) (i_row : Type.row) =
+      walk_ty ~expanding_s:empty ~expanding_i:empty ty None;
+      walk_row_single rest
+  and walk_row_pair (s_row : Type.row) (i_row : Type.row) =
     match s_row with
     | RVar { id; state = Link target; _ } ->
-      if not (seen_row_pair seen_s_row id i_row)
-      then walk_row_pair ~fuel target i_row
+      if not (seen_row_pair seen_s_row id i_row) then walk_row_pair target i_row
     | _ ->
       (match i_row with
        | RVar { id; state = Link target; _ } ->
          if not (seen_row_pair seen_i_row id s_row)
-         then walk_row_pair ~fuel s_row target
+         then walk_row_pair s_row target
        | _ ->
-         let rec collect_inst seen spine acc (row : Type.row) =
-           match row with
-           | REmpty -> acc, Type.REmpty
-           | RVar { id; state = Link target; _ } ->
-             if Set.mem spine id
-             then acc, Type.REmpty
-             else collect_inst seen (Set.add spine id) acc target
-           | RVar _ as tail -> acc, if preserve_tail then tail else Type.REmpty
-           | RExtend (label, pres, _assigned, modes, ty, rest) ->
-             if Set.mem seen label
-             then collect_inst seen spine acc rest
-             else (
-               let seen = Set.add seen label in
-               let pres =
-                 match Type.canonical_presence pres with
-                 | Present -> Type.Present
-                 | Absent -> Type.Absent
-                 | PVar _ as p -> if preserve_tail then p else Type.Absent
+         let already_seen =
+           match s_row with
+           | RExtend (label, _, _, _, _, _) ->
+             seen_extend_row_pair seen_extend_rows label s_row i_row
+           | REmpty | RVar _ -> false
+         in
+         if not already_seen
+         then (
+           let rec collect_inst seen spine acc (row : Type.row) =
+             match row with
+             | REmpty -> acc, Type.REmpty
+             | RVar { id; state = Link target; _ } ->
+               if Set.mem spine id
+               then acc, Type.REmpty
+               else collect_inst seen (Set.add spine id) acc target
+             | RVar _ as tail ->
+               acc, if preserve_tail then tail else Type.REmpty
+             | RExtend (label, pres, _assigned, modes, ty, rest) ->
+               if Set.mem seen label
+               then collect_inst seen spine acc rest
+               else (
+                 let seen = Set.add seen label in
+                 let pres =
+                   match Type.canonical_presence pres with
+                   | Present -> Type.Present
+                   | Absent -> Type.Absent
+                   | PVar _ as p -> if preserve_tail then p else Type.Absent
+                 in
+                 collect_inst
+                   seen
+                   spine
+                   (Map.set acc ~key:label ~data:(pres, modes, ty))
+                   rest)
+           in
+           let inst_entries, tail_row =
+             collect_inst String.Set.empty Int.Set.empty String.Map.empty i_row
+           in
+           let rec walk_scheme consumed spine (row : Type.row) =
+             match row with
+             | REmpty -> ()
+             | RVar { id; state = Link target; _ } ->
+               if not (Set.mem spine id)
+               then walk_scheme consumed (Set.add spine id) target
+             | RVar var ->
+               let residual =
+                 Map.fold_right
+                   inst_entries
+                   ~init:tail_row
+                   ~f:(fun ~key:label ~data:(pres, modes, ty) acc ->
+                     if Set.mem consumed label
+                     then acc
+                     else Type.RExtend (label, pres, Type.Absent, modes, ty, acc))
                in
-               collect_inst
-                 seen
-                 spine
-                 (Map.set acc ~key:label ~data:(pres, modes, ty))
-                 rest)
-         in
-         let inst_entries, tail_row =
-           collect_inst String.Set.empty Int.Set.empty String.Map.empty i_row
-         in
-         let rec walk_scheme consumed spine (row : Type.row) =
-           match row with
-           | REmpty -> ()
-           | RVar { id; state = Link target; _ } ->
-             if (not (Set.mem spine id))
-                && not (seen_row_pair seen_s_row id i_row)
-             then walk_scheme consumed (Set.add spine id) target
-           | RVar var ->
-             let residual =
-               Map.fold_right
-                 inst_entries
-                 ~init:tail_row
-                 ~f:(fun ~key:label ~data:(pres, modes, ty) acc ->
-                   if Set.mem consumed label
-                   then acc
-                   else Type.RExtend (label, pres, Type.Absent, modes, ty, acc))
-             in
-             handlers.row_var var (Some residual)
-           | RExtend (label, s_pres, _assigned, s_modes, s_ty, s_rest) ->
-             if Set.mem consumed label
-             then walk_scheme consumed spine s_rest
-             else (
-               let consumed = Set.add consumed label in
-               (match Map.find inst_entries label with
-                | Some (i_pres, i_modes, i_ty) ->
-                  (match Type.canonical_presence s_pres with
-                   | PVar var -> handlers.presence_var var i_pres
-                   | Present | Absent -> ());
-                  (match i_pres with
-                   | Present ->
-                     Option.iter s_modes ~f:(fun sm ->
-                       handlers.entry_modes sm i_modes);
-                     walk_ty
-                       ~fuel
-                       ~expanding_s:empty
-                       ~expanding_i:empty
-                       s_ty
-                       (Some i_ty)
-                   | PVar _ when preserve_tail ->
-                     Option.iter s_modes ~f:(fun sm ->
-                       handlers.entry_modes sm i_modes);
-                     walk_ty
-                       ~fuel
-                       ~expanding_s:empty
-                       ~expanding_i:empty
-                       s_ty
-                       (Some i_ty)
-                   | Absent | PVar _ -> ())
-                | None ->
-                  (match Type.canonical_presence s_pres, tail_row with
-                   | PVar var, REmpty -> handlers.presence_var var Type.Absent
-                   | _ -> ()));
-               walk_scheme consumed spine s_rest)
-         in
-         walk_scheme String.Set.empty Int.Set.empty s_row)
+               handlers.row_var var (Some residual)
+             | RExtend (label, s_pres, _assigned, s_modes, s_ty, s_rest) ->
+               if Set.mem consumed label
+               then walk_scheme consumed spine s_rest
+               else (
+                 let consumed = Set.add consumed label in
+                 (match Map.find inst_entries label with
+                  | Some (i_pres, i_modes, i_ty) ->
+                    (match Type.canonical_presence s_pres with
+                     | PVar var -> handlers.presence_var var i_pres
+                     | Present | Absent -> ());
+                    (match i_pres with
+                     | Present ->
+                       Option.iter s_modes ~f:(fun sm ->
+                         handlers.entry_modes sm i_modes);
+                       walk_ty
+                         ~expanding_s:empty
+                         ~expanding_i:empty
+                         s_ty
+                         (Some i_ty)
+                     | PVar _ when preserve_tail ->
+                       Option.iter s_modes ~f:(fun sm ->
+                         handlers.entry_modes sm i_modes);
+                       walk_ty
+                         ~expanding_s:empty
+                         ~expanding_i:empty
+                         s_ty
+                         (Some i_ty)
+                     | Absent | PVar _ -> ())
+                  | None ->
+                    (match Type.canonical_presence s_pres, tail_row with
+                     | PVar var, REmpty -> handlers.presence_var var Type.Absent
+                     | _ -> ()));
+                 walk_scheme consumed spine s_rest)
+           in
+           walk_scheme String.Set.empty Int.Set.empty s_row))
   in
-  walk_arg ~fuel:max_alias_expansions root other
+  walk_arg root other
 ;;
 
 module Matched = struct

@@ -461,13 +461,27 @@ module Iter : sig
 end
 
 (** Memoisation for comparisons of regular types whose recursion knots need not
-    line up in the two unrollings being compared. *)
+    line up in the two unrollings being compared. [ty] and [row] are symmetric
+    (undirected): [(a, b)] and [(b, a)] are treated as the same pair, suitable
+    for symmetric relations such as equality and unification. Use [Directional]
+    for asymmetric relations such as subtyping. *)
 module Link_pairs : sig
   type 'a t
 
   val create : unit -> 'a t
   val ty : ty t -> ty -> ty -> bool
   val row : row t -> row -> row -> bool
+
+  (** Asymmetric (directed) variant of [Link_pairs] for directional relations
+      such as subtyping ([lower <= upper]), where [(a, b)] and [(b, a)] must be
+      tracked separately. *)
+  module Directional : sig
+    type 'a t
+
+    val create : unit -> 'a t
+    val ty : ty t -> ty -> ty -> bool
+    val row : row t -> row -> row -> bool
+  end
 end
 
 val iter_ty : 'e Iter.t @ local -> ty -> (unit, 'e) Result.t

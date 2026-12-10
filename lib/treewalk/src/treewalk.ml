@@ -1220,7 +1220,8 @@ and check_run t (code : Value.code) ~run_ty ~modes
         in
         let%map checked =
           check_code
-            { Run_code.expr = Typed { expr = copy; captures = Value.captures persistent }
+            { Run_code.expr =
+                Typed { expr = copy; captures = Value.captures persistent }
             ; owner
             }
             ~ty
@@ -1229,22 +1230,29 @@ and check_run t (code : Value.code) ~run_ty ~modes
         checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
-  let rec head_expand (ty : Type.ty) =
-    match Type.canonical_ty ty with
-    | Type.TCon (name, args) ->
-      (match
-         Type_subst.expand_alias_once
-           t.type_decls
-           ~fresh_id:t.fresh_type_id
-           name
-           args
-       with
-       | Some expanded -> head_expand expanded
-       | None -> ty)
-    | other -> other
+  let rec head_expand ~fuel ~expanding (ty : Type.ty) =
+    if fuel <= 0
+    then ty
+    else (
+      match Type.canonical_ty ty with
+      | Type.TCon (name, args) when not (Set.mem expanding name) ->
+        (match
+           Type_subst.expand_alias_once
+             t.type_decls
+             ~fresh_id:t.fresh_type_id
+             name
+             args
+         with
+         | Some expanded ->
+           head_expand
+             ~fuel:(fuel - 1)
+             ~expanding:(Set.add expanding name)
+             expanded
+         | None -> ty)
+      | other -> other)
   in
   let inst = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id arg_ty in
-  match head_expand inst with
+  match head_expand ~fuel:128 ~expanding:Canonical_name.Set.empty inst with
   | Type.TCode { inner; _ } -> Some inner
   | _ -> None
 

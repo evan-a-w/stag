@@ -1,9 +1,9 @@
 open! Import
 
 (** Coinductive cycle-safe walker over a primary type/row/arg, optionally paired
-    with an instance type/row/arg. Memoises link and structural node pairs
-    before following [TVar]/[RVar] [Link]s so equi-recursive cycles through any
-    constructor or row terminate cleanly. *)
+    with an instance type/row/arg. Memoises link, [RExtend], structural node,
+    and expanded alias pairs so equi-recursive cycles through any constructor,
+    row, or recursive type alias terminate cleanly. *)
 
 module Handlers : sig
   type t =
@@ -20,6 +20,18 @@ module Handlers : sig
   val noop : t
 end
 
+(** Walks [root] alone when [other] is [None], or in lockstep with [other] when
+    [Some _].
+
+    - When [other = None], each [TVar]/[RVar] [Link] and [TRecord]/[TVariant]
+      node is visited at most once globally (not per path), guaranteeing linear
+      time on both equi-recursive cycles and DAG-shared links.
+    - When [other = Some other], type aliases are expanded via [expand] on
+      either side when constructors differ, with coinductive memoisation of
+      expanded pairs and a shared expansion budget. Whenever the two sides have
+      incompatible structure after alias expansion (different constructors,
+      tuple arities, or argument kinds), walking silently stops on that subtree
+      without invoking handlers. *)
 val walk
   :  expand:(Canonical_name.t -> Type.arg list -> Type.ty option)
   -> ?preserve_tail:bool

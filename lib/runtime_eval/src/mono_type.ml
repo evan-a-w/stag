@@ -569,6 +569,7 @@ module Subst = struct
     let variants = Int.Table.create () in
     let linked_tys = By_identity.create ~id:var_id in
     let linked_rows = By_identity.create ~id:var_id in
+    let extend_rows = String.Table.create () in
     let weak_tys = By_identity.create ~id:var_id in
     let weak_rows = By_identity.create ~id:var_id in
     let weak_pres = By_identity.create ~id:var_id in
@@ -666,7 +667,17 @@ module Subst = struct
            if List.mem chain var ~equal:phys_equal
            then memo_chain linked_rows chain (add (Row []))
            else linked_row target ~chain:(var :: chain))
-      | REmpty | RVar _ | RExtend _ ->
+      | RExtend (label, _, _, _, _, _) ->
+        let bucket = Hashtbl.find_multi extend_rows label in
+        (match List.Assoc.find bucket ~equal:phys_equal row with
+         | Some idx -> memo_chain linked_rows chain idx
+         | None ->
+           let idx = reserve () in
+           Hashtbl.add_multi extend_rows ~key:label ~data:(row, idx);
+           ignore (memo_chain linked_rows chain idx : int);
+           fill idx (Row (collect_row_entries row));
+           idx)
+      | REmpty | RVar _ ->
         (match chain with
          | [] -> add (Row (collect_row_entries row))
          | _ :: _ ->
@@ -776,39 +787,54 @@ module Subst = struct
         else
           Key.Variant
             (go_row ~ty_links ~row_links ~nodes:(Set.add nodes id) row)
-    and go_row ~ty_links ~row_links ~nodes (row : Type.row) =
-      let rec collect seen row_links acc (row : Type.row) =
+    and go_row ~ty_links ~row_links:outer_row_links ~nodes (row : Type.row) =
+      let rec collect seen ~spine ~field_row_links acc (row : Type.row) =
         match row with
         | REmpty -> acc
         | RVar ({ state = Link target; _ } as var) ->
-          if ancestor_mem row_links var
+          if ancestor_mem outer_row_links var
           then raise_notrace Cyclic
-          else collect seen (ancestor_add row_links var) acc target
+          else if ancestor_mem spine var
+          then acc
+          else
+            collect
+              seen
+              ~spine:(ancestor_add spine var)
+              ~field_row_links:(ancestor_add field_row_links var)
+              acc
+              target
         | RVar ({ state = Unbound _; _ } as var) when preserve_weak ->
           (Key.Label.Weak_tail, `Weak_tail var) :: acc
         | RVar _ -> acc
         | RExtend (label, pres, _assigned, _mode, ty, rest) ->
           if Set.mem seen label
-          then collect seen row_links acc rest
+          then collect seen ~spine ~field_row_links acc rest
           else (
             let seen = Set.add seen label in
             match Type.canonical_presence pres with
             | Present ->
               collect
                 seen
-                row_links
-                ((Key.Label.Field label, `Present (row_links, ty)) :: acc)
+                ~spine
+                ~field_row_links
+                ((Key.Label.Field label, `Present (field_row_links, ty)) :: acc)
                 rest
             | PVar ({ state = Unbound _; _ } as pvar) when preserve_weak ->
               collect
                 seen
-                row_links
-                ((Key.Label.Field label, `Weak_pres (row_links, pvar, ty))
+                ~spine
+                ~field_row_links
+                ((Key.Label.Field label, `Weak_pres (field_row_links, pvar, ty))
                  :: acc)
                 rest
-            | Absent | PVar _ -> collect seen row_links acc rest)
+            | Absent | PVar _ -> collect seen ~spine ~field_row_links acc rest)
       in
-      collect String.Set.empty row_links [] row
+      collect
+        String.Set.empty
+        ~spine:Int.Map.empty
+        ~field_row_links:outer_row_links
+        []
+        row
       |> List.sort ~compare:(fun (a, _) (b, _) -> Key.Label.compare a b)
       |> List.map ~f:(fun (label, entry) ->
         let k =
@@ -958,7 +984,7 @@ module Subst = struct
         ~is_toplevel
         ~parent_local_sides:parent.local_sides
     in
-    (* 2. Match type, row, and presence variables against both the concretized
+    (* Match type, row, and presence variables against both the concretized
        [instance] (for monomorphic layouts) and the un-defaulted [instance]
        (preserving weak variables for embedded-value checks). *)
     let expand = expand_alias_once resolver ~fresh_id in

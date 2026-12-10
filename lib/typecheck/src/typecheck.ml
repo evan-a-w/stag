@@ -5528,9 +5528,9 @@ let matches_type_decl
    one [expected] leaves unbounded returns a function value where [expected] has
    a curried function. *)
 let curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
-  let seen = Type.Link_pairs.create () in
+  let seen = Type.Link_pairs.Directional.create () in
   let rec go ~(got : Type.ty) ~(expected : Type.ty) =
-    if Type.Link_pairs.ty seen got expected
+    if Type.Link_pairs.Directional.ty seen got expected
     then true
     else (
       match Type.canonical_ty got, Type.canonical_ty expected with
@@ -5554,9 +5554,9 @@ let curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
 let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) =
   Type_env.with_viewpoint scope.program.type_env scope.module_
   @@ fun () ->
-  let seen = Type.Link_pairs.create () in
+  let seen = Type.Link_pairs.Directional.create () in
   let rec spine ~(lower : Type.ty) ~(upper : Type.ty) =
-    if Type.Link_pairs.ty seen lower upper
+    if Type.Link_pairs.Directional.ty seen lower upper
     then Ok ()
     else (
       match Type.canonical_ty lower, Type.canonical_ty upper with
