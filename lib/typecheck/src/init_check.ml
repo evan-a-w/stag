@@ -202,9 +202,7 @@ let make_toplevel_reaches_run
     | None ->
       (match Program_env.find_toplevel program name with
        | Some toplevel
-         when toplevel.declared
-              || Loc.File.equal toplevel.expr.loc.file Interface_stub.file
-              || Toplevel_binding.is_mut toplevel -> `May_run
+         when toplevel.declared || Toplevel_binding.is_mut toplevel -> `May_run
        | Some { state = Done { typed; _ }; _ } -> `Body typed.body
        | Some _ | None -> `Unknown)
   in

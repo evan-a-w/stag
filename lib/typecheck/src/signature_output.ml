@@ -376,7 +376,7 @@ and functor_signature ?viewer t program_env module_ segment ~complete
   let params =
     List.map param_names ~f:(fun param ->
       let sealed = Module_scope.enter functor_ param in
-      Module_scope.ensure_param_populated sealed;
+      Module_scope.ensure_declared_populated sealed;
       ( param
       , match Compiled_sig_elab.compile_seal t program_env sealed with
         | Some { instantiated; _ } ->

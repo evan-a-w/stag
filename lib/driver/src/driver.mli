@@ -61,8 +61,8 @@ module Module_group : sig
 
   (** [t] (a library) for checking its dependents against its interfaces only:
       sealed by an interface, its [Interface_stub], else each of its files
-      sealed by one, where they can be stubbed, and the names of the modules
-      stubbed ([t]'s, or its members'). A program with stubs can't be run. *)
+      sealed by one, and the names of the modules stubbed ([t]'s, or its
+      members'). A program with stubs can't be run. *)
   val against_interfaces : t -> t * string list
 
   (** The module path of each interface file sealing a module in [t], keyed by

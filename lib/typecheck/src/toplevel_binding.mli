@@ -24,11 +24,13 @@ end
 (** Why a toplevel can't be run at compile time: it may use, when run, the
     mutable toplevel [Mutable] (mutable toplevels have only a runtime instance),
     or a value of the parameter [Param] of the functor whose body it is in (the
-    argument is only known per application). *)
+    argument is only known per application), or a value of the module
+    [Interface_stub] known by its interface only (its code is left out). *)
 module Runtime_only : sig
   type t =
     | Mutable of Canonical_name.t
     | Param of Module_path.t
+    | Interface_stub of Module_path.t
   [@@deriving sexp_of]
 end
 
@@ -69,8 +71,8 @@ type t = private
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
   ; declared : bool
-  (** Declared by a signature ([Interface_stub]): its binding is of the mode
-      [mode], whatever its code's, which is a placeholder. *)
+  (** Declared by a signature (of a functor's parameter, or of a module known by
+      its interface only): its code is a placeholder. *)
   ; loc : Loc.t
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
@@ -123,8 +125,8 @@ val is_function : t -> bool
 val is_mut : t -> bool
 val args : t -> Syntax.Binding.t list
 
-(** Location for diagnostics on [t]: its declaration's when [declared] (so
-    stubbed [val]s never report [<interface stub>]), else its [expr]'s. *)
+(** Location for diagnostics on [t]: its declaration's when [declared] (so a
+    declared [val] is reported at its declaration), else its [expr]'s. *)
 val error_loc : t -> Loc.t
 
 (** Its canonical name as [Module_path.as_written] gives its module's path, for

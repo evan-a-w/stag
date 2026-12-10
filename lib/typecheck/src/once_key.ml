@@ -179,6 +179,10 @@ module Error_key = struct
           { name : string
           ; error : t
           }
+      | Compile_time_use_of_interface_stub of
+          { toplevel : Canonical_name.t
+          ; interface : Module_path.t
+          }
       | Compile_time_use_of_param of
           { toplevel : Canonical_name.t
           ; param : Module_path.t
@@ -426,6 +430,8 @@ module Error_key = struct
           { name; param; impl_param; error = of_kind error }
       | Functor_signature_result_mismatch { name; error } ->
         Functor_signature_result_mismatch { name; error = of_kind error }
+      | Compile_time_use_of_interface_stub { toplevel; interface } ->
+        Compile_time_use_of_interface_stub { toplevel; interface }
       | Compile_time_use_of_param { toplevel; param; direct } ->
         Compile_time_use_of_param { toplevel; param; direct }
       | Signature_immutable s -> Signature_immutable s

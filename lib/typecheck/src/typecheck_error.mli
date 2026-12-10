@@ -252,6 +252,12 @@ module Kind : sig
         }
     (** Of [toplevel], which is ([direct]) or may use when run a value of the
         functor's parameter [param], by its canonical name ([F.O]). *)
+    | Compile_time_use_of_interface_stub of
+        { toplevel : Canonical_name.t
+        ; interface : Module_path.t
+        }
+    (** Of [toplevel], which is or may use when run a value of the module
+        [interface], known by its interface only: its code is left out. *)
     | Mode_error of Mode.Error.t
     (** A value whose mode exceeds what its use allows, eg. a [nonportable] one
         captured by a closure used in a quote. *)
@@ -493,6 +499,9 @@ val report_wrapped
 
 (** The module and [erroneous] of the [Hidden_by_signature] [t] is, or wraps. *)
 val hidden_by_signature : t -> (Module_path.t * bool) option
+
+(** Whether [t] is, or wraps, a [Compile_time_use_of_interface_stub]. *)
+val is_interface_stub_use : t -> bool
 
 (** The runtime error of a splice evaluation failure [t] is, or wraps. *)
 val splice_evaluation_error : t -> Error.t option

@@ -22,6 +22,7 @@ module Runtime_only = struct
   type t =
     | Mutable of Canonical_name.t
     | Param of Module_path.t
+    | Interface_stub of Module_path.t
   [@@deriving sexp_of]
 end
 

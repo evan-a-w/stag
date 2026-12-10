@@ -347,9 +347,9 @@ val seal_info : t -> Seal_info.t option
     compiled functor signature. *)
 val compiled_functor_sig : t -> Compiled_sig.t option
 
-(** Ensures a functor parameter module [t] has been populated into scope and the
+(** Ensures a [is_declared] module [t] has been populated into scope and the
     current check's environments. *)
-val ensure_param_populated : t -> unit
+val ensure_declared_populated : t -> unit
 
 (** Makes a view's members of its signature, and declares them in the check
     viewing [t], if it is a view. *)
@@ -646,6 +646,14 @@ val in_layer : t -> Layer.t -> t
 (** The canonical name of the parameter of a functor that [t] is (or is in), in
     the functor's body: [F.O]. *)
 val param_of : t -> Module_path.t option
+
+(** The module known by its interface only ([Interface_stub]) that [t] is (or is
+    in): its values are declared, not defined. *)
+val interface_stub_of : t -> Module_path.t option
+
+(** Whether [t]'s module is made of its signature's items: a functor's
+    parameter, or a module known by its interface only. *)
+val is_declared : t -> bool
 
 (** If [t] is a strengthened view (an instance's parameter or a submodule of
     one), the path of the argument module it views; otherwise [path t]. *)

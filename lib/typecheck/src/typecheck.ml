@@ -565,6 +565,11 @@ and toplevel_entry t (scope : Scope.t) (toplevel : Toplevel_binding.t) ~loc =
             { toplevel = Typed.Toplevel_ident.name toplevel.ident
             ; mutable_ = global
             })
+     | Some (Interface_stub interface), _ when at_compile_time ->
+       error
+         ~loc
+         (Compile_time_use_of_interface_stub
+            { toplevel = Typed.Toplevel_ident.name toplevel.ident; interface })
      | (Some _ | None), _ -> Ok (at_scope_level entry))
   | In_progress in_progress ->
     let entry ?(defining = false) ?(scheme = in_progress.ty) mode =
@@ -5102,10 +5107,7 @@ let declare
   let sealed (name : Syntax.Name.t) mty =
     seal
       (Seal_check.submodule (Module_scope.path module_) name.txt)
-      ~match_:
-        (Option.some_if
-           (not (Interface_stub.is_stub attrs))
-           (module_, name.txt))
+      ~match_:(Some (module_, name.txt))
       ~check:(fun () ->
         check_signature ~is_module:true fresh program module_ ~name mty)
   in
@@ -5222,7 +5224,7 @@ let declare
            ~kind
            ~annot:annot.Syntax.Annot.ty
            ~mode:annot.mode
-           ~declared:(Interface_stub.is_stub attrs)
+           ~declared:false
            ~loc:decl_loc
            ~expr
            ~export
@@ -5296,10 +5298,7 @@ let declare
     in
     seal
       (Seal_check.submodule (Module_scope.path module_) name.txt)
-      ~match_:
-        (Option.some_if
-           (Option.is_some result && not (Interface_stub.is_stub attrs))
-           (module_, name.txt))
+      ~match_:(Option.some_if (Option.is_some result) (module_, name.txt))
       ~check:(fun () ->
         let (), used =
           Program_env.collecting_module_types program ~f:(fun () ->
@@ -5396,8 +5395,9 @@ let instantiate_top_compiled fresh ~target = function
    alias's target as the alias's module sees it, through the target's own seals. *)
 let match_seal t program module_ ~name =
   let sealed = Module_scope.enter module_ name in
-  if Option.is_some
-       (Program_env.failed_seal_witness program (Module_scope.path sealed))
+  if Module_scope.is_declared sealed
+     || Option.is_some
+          (Program_env.failed_seal_witness program (Module_scope.path sealed))
   then ()
   else
     Option.iter
@@ -5509,7 +5509,9 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
   let seals = pending.seals in
   let views = pending.views in
   fun module_ (toplevel : Syntax.Toplevel.t) ~generated_by ->
-    let toplevel, attributes = Syntax.Toplevel.unattributed toplevel in
+    let toplevel, (_ : Syntax.Attribute.t list) =
+      Syntax.Toplevel.unattributed toplevel
+    in
     let defer (kind : Deferred.t) =
       let generated =
         Option.map generated_by ~f:(fun splice ->
@@ -5517,77 +5519,69 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
       in
       Queue.enqueue deferred (module_, kind, toplevel.loc, generated)
     in
-    if Interface_stub.is_stub attributes
-       && Option.is_some
-            (failed_seal_in_ancestors program (Module_scope.path module_))
-    then ()
-    else (
-      match toplevel.txt with
-      | Type decl ->
-        (match decl.kind with
-         | Malformed _ -> Program_env.mark_syntax_errors program
-         | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
-        let name = Module_scope.canonical_name module_ decl.name.txt in
-        Type_env.check program.type_env name |> report_if_error;
-        Type_env.ensure_decl program.type_env name
-      | Malformed_exception _ -> Program_env.mark_syntax_errors program
-      | Exception (name, _) ->
-        Type_env.check_exception
-          program.type_env
-          (Module_scope.canonical_name module_ name.txt)
-        |> report_if_error
-      | Let (name, _, _, _)
-      | Let_nonrec (name, _, _, _)
-      | Let_mut (name, _, _)
-      | External { name; _ } ->
-        let toplevel =
-          Program_env.toplevel
-            program
-            (Module_scope.canonical_name module_ name.txt)
-        in
-        (match toplevel.state with
-         | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
-         | In_progress _ | Done _ -> ())
-      | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
-      | Bench { name; param; body } ->
-        defer (Deferred.Bench (name, param, body))
-      | Sealed_module (name, _, _) ->
-        if Module_scope.is_param module_ name.txt
-        then
-          Module_scope.ensure_param_populated
-            (Module_scope.enter module_ name.txt)
-        else if not (Interface_stub.is_stub attributes)
-        then Queue.enqueue seals (module_, name.txt)
-      | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
-        (match Module_scope.resolve_alias module_ name.txt with
-         | Error error ->
-           ignore (Program_env.report program error : Error_sink.Reported.t)
-         | Ok None -> ()
-         | Ok (Some target) ->
-           Program_env.use_seals program (Module (Module_scope.path target)));
-        Module_scope.ensure_view_populated (Module_scope.enter module_ name.txt);
-        if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
-        Queue.enqueue views (module_, name.txt)
-      | Functor { name; result = Some _; _ } ->
-        if not (Interface_stub.is_stub attributes)
-        then Queue.enqueue seals (module_, name.txt)
-      | Module_type (name, mty) ->
-        let canon_name = Module_scope.canonical_name module_ name.txt in
-        Program_env.with_muted
+    match toplevel.txt with
+    | Type decl ->
+      (match decl.kind with
+       | Malformed _ -> Program_env.mark_syntax_errors program
+       | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
+      let name = Module_scope.canonical_name module_ decl.name.txt in
+      Type_env.check program.type_env name |> report_if_error;
+      Type_env.ensure_decl program.type_env name
+    | Malformed_exception _ -> Program_env.mark_syntax_errors program
+    | Exception (name, _) ->
+      Type_env.check_exception
+        program.type_env
+        (Module_scope.canonical_name module_ name.txt)
+      |> report_if_error
+    | Let (name, _, _, _)
+    | Let_nonrec (name, _, _, _)
+    | Let_mut (name, _, _)
+    | External { name; _ } ->
+      let toplevel =
+        Program_env.toplevel
           program
-          (Module_scope.in_instance module_)
-          ~f:(fun () ->
-            ignore
-              (Compiled_sig_elab.compile_named
-                 t
-                 program
-                 ~name:canon_name
-                 ~scope:(Module_scope.module_type_scope module_ name.txt)
-                 mty
-               : Compiled_sig.t))
-      | Functor { result = None; _ }
-      | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ ->
-        ())
+          (Module_scope.canonical_name module_ name.txt)
+      in
+      (match toplevel.state with
+       | Unchecked -> ignore (check_toplevel t program toplevel : Scc_frame.t)
+       | In_progress _ | Done _ -> ())
+    | Expect_test { name; body } -> defer (Deferred.Expect_test (name, body))
+    | Bench { name; param; body } -> defer (Deferred.Bench (name, param, body))
+    | Sealed_module (name, _, _) ->
+      let sealed = Module_scope.enter module_ name.txt in
+      if not (Module_scope.is_declared sealed)
+      then Queue.enqueue seals (module_, name.txt)
+      else if Option.is_none
+                (failed_seal_in_ancestors program (Module_scope.path module_))
+      then Module_scope.ensure_declared_populated sealed
+    | Module_alias (name, mty, _) | Module_apply { name; mty; _ } ->
+      (match Module_scope.resolve_alias module_ name.txt with
+       | Error error ->
+         ignore (Program_env.report program error : Error_sink.Reported.t)
+       | Ok None -> ()
+       | Ok (Some target) ->
+         Program_env.use_seals program (Module (Module_scope.path target)));
+      Module_scope.ensure_view_populated (Module_scope.enter module_ name.txt);
+      if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
+      Queue.enqueue views (module_, name.txt)
+    | Functor { name; result = Some _; _ } ->
+      Queue.enqueue seals (module_, name.txt)
+    | Module_type (name, mty) ->
+      let canon_name = Module_scope.canonical_name module_ name.txt in
+      Program_env.with_muted
+        program
+        (Module_scope.in_instance module_)
+        ~f:(fun () ->
+          ignore
+            (Compiled_sig_elab.compile_named
+               t
+               program
+               ~name:canon_name
+               ~scope:(Module_scope.module_type_scope module_ name.txt)
+               mty
+             : Compiled_sig.t))
+    | Functor { result = None; _ }
+    | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ -> ()
 ;;
 
 let check_pending_applications

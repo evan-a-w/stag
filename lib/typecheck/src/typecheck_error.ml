@@ -223,6 +223,10 @@ module Kind = struct
         ; param : Module_path.t
         ; direct : bool
         }
+    | Compile_time_use_of_interface_stub of
+        { toplevel : Canonical_name.t
+        ; interface : Module_path.t
+        }
     | Mode_error of Mode.Error.t
     | Mutable_used_outside_its_code of
         { name : string
@@ -447,6 +451,22 @@ let hidden_by_signature t =
   of_kind t.kind
 ;;
 
+let is_interface_stub_use t =
+  let rec of_kind : Kind.t -> _ = function
+    | Compile_time_use_of_interface_stub _ -> true
+    | In_syntax_splice { error; _ }
+    | In_type_splice { error; _ }
+    | Via_quote { error; _ }
+    | Generated_after_include { error; _ }
+    | Maybe_generated_by_running_include { error; _ }
+    | Hidden_by_signature { error; _ }
+    | Shadowed_prelude_module { error; _ }
+    | In_generated_declaration { error; _ } -> of_kind error
+    | _ -> false
+  in
+  of_kind t.kind
+;;
+
 let splice_evaluation_error t =
   let rec of_kind : Kind.t -> Error.t option = function
     | Splice_evaluation_failed { error; code = _ }
@@ -581,6 +601,7 @@ let splice_evaluation_error t =
     | Functor_signature_param_mismatch _
     | Functor_signature_result_mismatch _
     | Compile_time_use_of_param _
+    | Compile_time_use_of_interface_stub _
     | Already_reported _
     | Alias_unresolvable _
     | Internal_error _ -> None
@@ -1182,6 +1203,25 @@ let rec kind_message (kind : Kind.t) ~show =
              (Module_path.to_string_hum functor_)
          | None -> "the parameter " ^ Module_path.to_string_hum param)
         reason
+  | Compile_time_use_of_interface_stub { toplevel; interface } ->
+    let interface_only =
+      sprintf
+        "%s is checked by its interface only, without its code"
+        (Module_path.to_string_hum interface)
+    in
+    if Module_path.is_prefix toplevel.module_ ~prefix:interface
+    then
+      sprintf
+        "The value %s is used at compile time, but %s"
+        (Canonical_name.to_string toplevel)
+        interface_only
+    else
+      sprintf
+        "The toplevel %s is used at compile time, but it may use a value of %s \
+         when run, and %s"
+        (Canonical_name.to_string toplevel)
+        (Module_path.to_string_hum interface)
+        interface_only
   | Compile_time_use_of_mutable { toplevel; mutable_ } ->
     let same = Canonical_name.equal toplevel mutable_ in
     let toplevel = Canonical_name.to_string toplevel in

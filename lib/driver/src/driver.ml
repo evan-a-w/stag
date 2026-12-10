@@ -104,24 +104,17 @@ module Module_group = struct
         } -> raise_s [%message "Driver.check_modules: a file is not a module"]
   ;;
 
-  let stub name mty =
-    Option.map (Interface_stub.sealed name mty) ~f:(fun stub -> File stub)
-  ;;
+  let stub name mty = File (Interface_stub.declare name mty)
 
   let against_interfaces t =
     match t with
-    | Group (name, Some mty, _) ->
-      (match stub name mty with
-       | Some stub -> stub, [ name.txt ]
-       | None -> t, [])
+    | Group (name, Some mty, _) -> stub name mty, [ name.txt ]
     | Group (name, None, members) ->
       let members, stubbed =
         List.map members ~f:(fun member ->
           match member with
           | File { txt = Sealed_module (name, mty, _); _ } ->
-            (match stub name mty with
-             | Some stub -> stub, Some name.txt
-             | None -> member, None)
+            stub name mty, Some name.txt
           | File _ | Group _ -> member, None)
         |> List.unzip
       in

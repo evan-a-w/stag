@@ -72,7 +72,7 @@ type module_ =
   ; warnings : Warning.Settings.t (* At its start. *)
   ; mutable functor_ : functor_ option
   ; mutable instance : instance option
-  ; mutable param : param option
+  ; mutable declared : declared option
   ; mutable compiled_seal : Compiled_sig.t option
   }
 
@@ -88,10 +88,8 @@ and functor_ =
   { params : (Name.t * Module_type.t) list
   ; result : Module_type.t option
   ; body : Toplevel.t list
-  ; declared : bool
   ; compiled : Compiled_sig.t option
-  (* By its signature ([Interface_stub] or [Compiled_sig.Functor]): [body] is of
-     the stubs of [result]. *)
+  (* Declared by a signature's functor item: [body] is empty. *)
   }
 
 (* [functor_] applied to [args]: its body, where its parameters are aliases of
@@ -118,9 +116,15 @@ and instance =
   (* Nested more than [max_instance_depth], made empty, which is reported. *)
   }
 
-(* A functor's parameter: a module made of its signature's items, declared when
-   first opened. *)
-and param = { mutable populated : bool }
+(* A module made of its signature's items, declared when first opened. *)
+and declared =
+  { kind : declared_kind
+  ; mutable populated : bool
+  }
+
+and declared_kind =
+  | Param (* A functor's parameter. *)
+  | Interface (* Known by its interface only: see [Interface_stub]. *)
 
 (* Of [module N = path], from [from], following it once resolved. *)
 and alias =
@@ -496,7 +500,7 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; warnings
   ; functor_ = None
   ; instance = None
-  ; param = None
+  ; declared = None
   ; compiled_seal = None
   }
 ;;
@@ -848,8 +852,7 @@ let submodule
 (* The declaration of a functor's parameter: a module of its signature's items,
    declared when first opened. *)
 let param_toplevel ((name : Name.t), mty) =
-  Interface_stub.mark
-    (Located.create ~loc:name.loc (Toplevel.Sealed_module (name, mty, [])))
+  Located.create ~loc:name.loc (Toplevel.Sealed_module (name, mty, []))
 ;;
 
 (* The written path [path] of a functor applied to the modules [args] name. *)
@@ -944,6 +947,9 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Sealed_module (name, mty, toplevels) ->
             let module_ = submodule scope name ~splice:None in
             module_.seal <- Some (Written_seal (mty, scope));
+            if Interface_stub.is_stub attributes
+            then
+              module_.declared <- Some { kind = Interface; populated = false };
             register module_ toplevels ~parent:None ~generated_by
           | Module_alias (name, mty, target) ->
             let module_ =
@@ -966,14 +972,7 @@ let rec register module_ toplevels ~parent ~generated_by =
             <- Option.map mty ~f:(fun mty -> Written_seal (mty, scope))
           | Functor { name; params; result; body } ->
             ignore
-              (functor_module
-                 scope
-                 name
-                 ~params
-                 ~result
-                 ~body
-                 ~declared:(Interface_stub.is_stub attributes)
-                 ~generated_by
+              (functor_module scope name ~params ~result ~body ~generated_by
                : module_)
           | Module_apply { name; mty; functor_ = target; args } ->
             let args =
@@ -1062,7 +1061,6 @@ and functor_module
   ~params
   ~result
   ~body
-  ~declared
   ~generated_by
   =
   let seen_params = String.Hash_set.create () in
@@ -1083,7 +1081,7 @@ and functor_module
   let body =
     unique_among ~path:functor_.path param_members body ~report:ignore
   in
-  functor_.functor_ <- Some { params; result; body; declared; compiled = None };
+  functor_.functor_ <- Some { params; result; body; compiled = None };
   functor_.seal
   <- Option.map result ~f:(fun result -> Written_seal (result, scope));
   register
@@ -1093,8 +1091,8 @@ and functor_module
     ~generated_by;
   (* Before the body, whose seals may name them. *)
   List.iter params ~f:(fun (param, _) ->
-    (Hashtbl.find_exn functor_.modules (Name param.txt)).param
-    <- Some { populated = false });
+    (Hashtbl.find_exn functor_.modules (Name param.txt)).declared
+    <- Some { kind = Param; populated = false });
   register functor_ body ~parent:None ~generated_by;
   functor_
 ;;
@@ -1569,7 +1567,6 @@ let rec register_compiled_sig
                { params = syn_params
                ; result = None
                ; body = []
-               ; declared = true
                ; compiled = Some func_sig
                };
           sub.compiled_seal <- Some result;
@@ -1578,7 +1575,7 @@ let rec register_compiled_sig
             let p_name = Located.create ~loc:p.loc p.name in
             Hashtbl.set sub.members ~key:(Module, p.name) ~data:None;
             let p_mod = submodule (at_end ~viewer sub) p_name ~splice:None in
-            p_mod.param <- Some { populated = false };
+            p_mod.declared <- Some { kind = Param; populated = false };
             let earlier = List.rev !rev_before in
             let p_sig =
               instantiate_functor_result
@@ -1652,18 +1649,18 @@ let checked_by ~viewer (module_ : module_) =
   else Option.is_none module_.program.owns || phys_equal module_.program viewer
 ;;
 
-(* Declares the items of a functor's parameter, made of its compiled signature. *)
-let populate_param ?viewer (module_ : module_) =
-  match module_.param with
+(* Declares the items of a [declared] module, made of its compiled signature. *)
+let populate_declared ?viewer (module_ : module_) =
+  match module_.declared with
   | None -> ()
-  | Some param ->
+  | Some declared ->
     Option.iter (declaring_viewer ?viewer module_) ~f:(fun viewer ->
       Option.iter viewer.compiled ~f:(fun hooks ->
         if not (Hash_set.mem viewer.populated module_.path)
         then (
           Hash_set.add viewer.populated module_.path;
-          let declare_structural = not param.populated in
-          param.populated <- true;
+          let declare_structural = not declared.populated in
+          declared.populated <- true;
           Option.iter
             (hooks.compile_seal (at_end ~viewer module_))
             ~f:(fun compiled ->
@@ -1867,8 +1864,8 @@ let compiled_functor_sig (t : t) =
   Option.bind t.module_.functor_ ~f:(fun f -> f.compiled)
 ;;
 
-let ensure_param_populated (t : t) =
-  populate_param ~viewer:(viewer_of t) t.module_
+let ensure_declared_populated (t : t) =
+  populate_declared ~viewer:(viewer_of t) t.module_
 ;;
 
 let has_member (t : t) (namespace : Namespace.t) name =
@@ -2202,7 +2199,7 @@ let instantiate
   ~application
   ~checks
   =
-  let { params; result; body; declared = by_signature } =
+  let { params; result; body; compiled = _ } =
     Option.value_exn functor_.functor_
   in
   let declared = Option.value_exn functor_.enclosing in
@@ -2551,7 +2548,7 @@ let rec module_at ?viewer t (path : Module_path.t) =
       ~f:(fun module_ segment ->
         match find_sub ~viewer module_ segment, segment with
         | Some module_, _ ->
-          populate_param ~viewer module_;
+          populate_declared ~viewer module_;
           Continue module_
         | None, (Name _ | Struct_arg _ | Sig_stub _) -> Stop None
         | None, Apply (base, args) ->
@@ -2992,7 +2989,7 @@ let hiding_seal t name namespace = sealed_hiding t name namespace
 (* The member module [name] of [module_], with its declarations generated. *)
 let open_module_here ~viewer module_ name ~path ~loc =
   let module_ = Option.value_exn (own_module module_ name) in
-  populate_param ~viewer module_;
+  populate_declared ~viewer module_;
   let cycle splice =
     cycle splice ~module_:(Module_path.to_string module_.path) ~name:path ~loc
   in
@@ -4356,7 +4353,7 @@ let type_in_real_module scope (m : module_) name =
     then None
     else (
       let seen = Set.add seen m.path in
-      populate_param ~viewer m;
+      populate_declared ~viewer m;
       let views = seal_views scope m "" in
       if List.exists views ~f:List.is_empty
       then None
@@ -4694,7 +4691,7 @@ let iter ?(within_instance = fun _ ~f -> f ()) t ~f ~instances_only =
         iter_module module_)
     | Some _ | None -> ()
   and iter_module module_ =
-    populate_param ~viewer:(viewer_of t) module_;
+    populate_declared ~viewer:(viewer_of t) module_;
     Option.iter module_.splice ~f:force;
     iter_entries module_.entries
   and iter_entries entries =
@@ -5171,7 +5168,7 @@ let seal_info (t : t) : Seal_info.t option =
      | Some (Compiled_seal sig_) -> Some (Seal_info.Compiled sig_)
      | Some (Written_seal (mty, scope)) ->
        let scope = from_t scope in
-       (match module_.param, module_.functor_, module_.instance with
+       (match module_.declared, module_.functor_, module_.instance with
         | None, None, None when is_instance_param module_ ->
           let instance = (Option.value_exn module_.enclosing).module_ in
           let { params; _ } =
@@ -5491,6 +5488,18 @@ let param_of t =
   in
   go t.module_
 ;;
+
+let interface_stub_of t =
+  let rec go (module_ : module_) =
+    match module_.declared with
+    | Some { kind = Interface; _ } -> Some module_.path
+    | Some { kind = Param; _ } | None ->
+      Option.bind module_.enclosing ~f:(fun enclosing -> go enclosing.module_)
+  in
+  go t.module_
+;;
+
+let is_declared t = Option.is_some t.module_.declared
 
 let is_within t ~outer =
   let rec go (m : module_) =

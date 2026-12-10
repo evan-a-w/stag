@@ -873,7 +873,9 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
       match Module_scope.param_of module_ with
       | Some param -> Some (Param param)
       | None when v.mut_ -> Some (Mutable name)
-      | None -> None
+      | None ->
+        Option.map (Module_scope.interface_stub_of module_) ~f:(fun stub ->
+          Toplevel_binding.Runtime_only.Interface_stub stub)
     in
     let component = Component.create () in
     Component.finish component;
