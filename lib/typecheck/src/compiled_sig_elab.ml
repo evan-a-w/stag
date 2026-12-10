@@ -3507,20 +3507,19 @@ let compiled_functor_of_source
   match source with
   | View view ->
     (match compile_seal fresh program view with
-     | Some { instantiated = Compiled_sig.Functor _ as functor_; _ } ->
-       Some functor_
-     | _ -> None)
+     | Some { instantiated; _ } -> Ok instantiated
+     | None -> Error None)
   | Sealed (seal, name) ->
-    (match
-       Option.bind (seal_compiled fresh program seal) ~f:(fun compiled ->
-         Compiled_sig.find_module compiled name)
-     with
-     | Some (Compiled_sig.Functor _ as functor_) -> Some functor_
-     | _ -> None)
+    (match seal_compiled fresh program seal with
+     | Some compiled ->
+       (match Compiled_sig.find_module compiled name with
+        | Some functor_ -> Ok functor_
+        | None -> Error (Compiled_sig.witness compiled))
+     | None -> Error None)
   | Functor functor_mod ->
     (match Module_scope.compiled_functor_sig functor_mod with
-     | Some (Compiled_sig.Functor _ as functor_) -> Some functor_
-     | _ -> None)
+     | Some compiled -> Ok compiled
+     | None -> Error None)
 ;;
 
 let application_param_sigs
@@ -3551,9 +3550,9 @@ let application_param_sigs
         p.name, sig_))
   in
   match compiled_functor_of_source fresh program source, source with
-  | Some (Functor { params; _ }), _ -> instantiate_compiled_params params
-  | Some (Sig _), _ | None, (View _ | Sealed _) -> []
-  | None, Functor functor_mod ->
+  | Ok (Functor { params; _ }), _ -> instantiate_compiled_params params
+  | (Ok (Sig _) | Error _), (View _ | Sealed _) -> []
+  | (Ok (Sig _) | Error _), Functor functor_mod ->
     let functor_path = Module_scope.path functor_mod in
     let param_names =
       match Module_scope.functor_definition functor_mod with
@@ -3588,12 +3587,12 @@ let application_param_sigs
 
 let application_result_sig fresh program ~source ~arg_paths =
   match compiled_functor_of_source fresh program source with
-  | Some (Functor { params; result; _ })
+  | Ok (Functor { params; result; _ })
     when List.length params = List.length arg_paths ->
     Some
       (List.fold2_exn params arg_paths ~init:result ~f:(fun acc p arg_path ->
          Compiled_sig.substitute_root fresh ~self:p.self ~target:arg_path acc))
-  | Some (Functor _ | Sig _) | None -> None
+  | Ok (Functor _ | Sig _) | Error _ -> None
 ;;
 
 let compiled_hooks fresh (program : Program_env.t) ~in_prelude

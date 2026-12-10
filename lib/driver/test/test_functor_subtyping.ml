@@ -652,3 +652,240 @@ let leak (x : int) : Fine.Make(Int_ord).t = x
      @ t.stag:42:44-45)
     |}]
 ;;
+
+(* As [test_functor_seals]'s, through a functor's parameter: the signature of a
+   parameter's functor whose result aliases its own parameter. *)
+
+let aliasing_sigs =
+  {|
+module type S = sig type t  val x : t end
+module type S2 = sig module Sub : S end
+module type R0 = sig
+  module F (X : S) : sig module A = X end
+  module G (X : S) (Y : S) : sig module A = X end
+  module H (X : S2) : sig module A = X.Sub end
+  module K (X : S) : sig module B : S  module A = B end
+end
+|}
+;;
+
+let%expect_test "a parameter's functor's result aliasing its parameter" =
+  check
+    (aliasing_sigs
+     ^ {|
+module P (I : R0) = struct
+  module M : sig
+    module F (X : S) : sig module A : sig type t = X.t  val x : t end end
+    module G (X : S) (Y : S) : sig module A : sig type t = X.t  val x : t end end
+    module H (X : S2) : sig module A : sig type t = X.Sub.t  val x : t end end
+    module K (X : S) : sig module B : S  module A : sig type t = B.t  val x : t end end
+  end = I
+  module N : sig
+    module F (X : S) : sig module A = X end
+    module H (X : S2) : sig module A = X.Sub end
+  end = I
+end
+|}
+    );
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type S2 = sig
+      module Sub : sig
+        type t
+        val x : t
+      end
+    end
+    module type R0 = sig
+      module F (X : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module G (X : sig
+        type t
+        val x : t
+      end) (Y : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module H (X : sig
+        module Sub : sig
+          type t
+          val x : t
+        end
+      end) : sig
+        module A = X.Sub
+      end
+      module K (X : sig
+        type t
+        val x : t
+      end) : sig
+        module B : sig
+          type t
+          val x : t
+        end
+        module A = B
+      end
+    end
+    module P (I : sig
+      module F (X : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module G (X : sig
+        type t
+        val x : t
+      end) (Y : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module H (X : sig
+        module Sub : sig
+          type t
+          val x : t
+        end
+      end) : sig
+        module A = X.Sub
+      end
+      module K (X : sig
+        type t
+        val x : t
+      end) : sig
+        module B : sig
+          type t
+          val x : t
+        end
+        module A = B
+      end
+    end) : sig
+      module M : sig
+        module F (X : sig
+          type t
+          val x : t
+        end) : sig
+          module A : sig
+            type t = X.t
+            val x : X.t
+          end
+        end
+        module G (X : sig
+          type t
+          val x : t
+        end) (Y : sig
+          type t
+          val x : t
+        end) : sig
+          module A : sig
+            type t = X.t
+            val x : X.t
+          end
+        end
+        module H (X : sig
+          module Sub : sig
+            type t
+            val x : t
+          end
+        end) : sig
+          module A : sig
+            type t = X.Sub.t
+            val x : X.Sub.t
+          end
+        end
+        module K (X : sig
+          type t
+          val x : t
+        end) : sig
+          module B : sig
+            type t
+            val x : t
+          end
+          module A : sig
+            type t = B.t
+            val x : B.t
+          end
+        end
+      end
+      module N : sig
+        module F (X : sig
+          type t
+          val x : t
+        end) : sig
+          module A = X
+        end
+        module H (X : sig
+          module Sub : sig
+            type t
+            val x : t
+          end
+        end) : sig
+          module A = X.Sub
+        end
+      end
+    end
+    |}];
+  check
+    (aliasing_sigs
+     ^ {|
+module P (I : R0) = struct
+  module Bad_f : sig
+    module F (X : S) : sig module A : sig type t = int  val x : t end end
+  end = I
+  module Bad_g : sig
+    module G (X : S) (Y : S) : sig module A : sig type t = Y.t  val x : t end end
+  end = I
+  module Bad_h : sig
+    module H (X : S2) : sig module A : sig type t = int  val x : t end end
+  end = I
+  module Bad_k : sig
+    module K (X : S) : sig module B : S  module A : sig type t = int  val x : t end end
+  end = I
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:13:4-73)
+    ((Functor_signature_result_mismatch (name G)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:16:4-81)
+    ((Functor_signature_result_mismatch (name H)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:19:4-74)
+    ((Functor_signature_result_mismatch (name K)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:22:4-87)
+    |}]
+;;
+
+let%expect_test "a signature's functor whose result aliases its parameter, \
+                 matched against another signature"
+  =
+  check
+    (aliasing_sigs
+     ^ {|
+module type R = sig
+  module F (X : S) : sig module A : sig type t = int  val x : t end end
+end
+module P (I : R0) = struct module M : R = I end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:12:2-71)
+    |}]
+;;
