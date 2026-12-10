@@ -29,17 +29,12 @@ let expand_once ~find ~fresh_id name args =
          | _ -> ())
       | AMode (Var param), AMode (Var arg) ->
         modes := Map.set !modes ~key:(Mode.Var.id param) ~data:arg
-      | AMode (Var param), AMode (Fixed { stage; provenance }) ->
+      | AMode (Var param), AMode (Fixed const) ->
         fixed
         := Map.set
              !fixed
              ~key:(Mode.Var.id param)
-             ~data:
-               { Mode.Const.stage
-               ; provenance
-               ; locality = Global
-               ; access = Writable
-               }
+             ~data:(Mode_arg.Const.to_mode const)
       | AMode (Fixed _), _ | _, AMode _ | AMode _, _ | ARow _, ATy _ -> ());
     let tys = !tys
     and rows = !rows

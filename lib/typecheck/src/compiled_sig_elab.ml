@@ -4,10 +4,12 @@ open Syntax
 module Env = struct
   type mod_entry =
     { path : Module_path.t
-    ; sig_ : Compiled_sig.t option
+    ; sig_ : Compiled_sig.t option Lazy.t
     ; real : Module_scope.t option
     ; views : Decl_name.View.t list
     }
+
+  let sig_ (entry : mod_entry) = force entry.sig_
 
   type self_binding =
     { types : Canonical_name.t String.Map.t
@@ -19,7 +21,7 @@ module Env = struct
     ; modules : mod_entry String.Map.t
     ; late_modules : mod_entry String.Map.t
     ; failed_modules : String.Set.t
-    ; module_types : Compiled_sig.t String.Map.t
+    ; module_types : Compiled_sig.t Lazy.t String.Map.t
     ; legacy_remaps : (Module_path.t * Module_path.t) list
     ; written_paths : Decl_path.t Canonical_name.Table.t
     ; self_module : string option
@@ -215,7 +217,7 @@ let rec descend_sig_or_real
                     | Module_path.Segment.Name n -> Some n
                     | Apply _ | Struct_arg _ -> None))
               in
-              match entry.sig_, entry.real with
+              match Env.sig_ entry, entry.real with
               | Some s, _ ->
                 descend_sig_or_real
                   ~scope
@@ -454,11 +456,7 @@ let rec match_compiled_sig
         match decl.kind with
         | Alias body when List.length decl.params = List.length args ->
           let target =
-            Type_env.substitute_compiled_params
-              fresh
-              ~params:decl.params
-              ~args
-              body
+            Compiled_sig.substitute_params fresh ~params:decl.params ~args body
           in
           Some (Fresh.abbreviation fresh { name = cn; args } ~target)
         | _ -> None
@@ -897,7 +895,7 @@ let rec elaborate_mty
             env
             name.txt
             { path = param_self
-            ; sig_ = Some param_sig
+            ; sig_ = Lazy.from_val (Some param_sig)
             ; real = None
             ; views = []
             }
@@ -1061,17 +1059,16 @@ and elaborate_path
   in
   match path with
   | Path [ Name name ] when Map.mem env.module_types name ->
-    instantiate (Map.find_exn env.module_types name)
+    instantiate (force (Map.find_exn env.module_types name))
   | path ->
     let in_env =
       match path with
       | Path segments ->
         (match Path.names segments with
          | Some (first :: (_ :: _ as rest)) ->
-           (match Map.find env.modules first with
-            | Some { sig_ = Some mod_sig; _ } ->
-              find_module_type_in_compiled_sig mod_sig rest
-            | Some { sig_ = None; _ } | None -> None)
+           (match Option.bind (Map.find env.modules first) ~f:Env.sig_ with
+            | Some mod_sig -> find_module_type_in_compiled_sig mod_sig rest
+            | None -> None)
          | Some ([] | [ _ ]) | None -> None)
       | Root _ | Resolved _ | Resolved_module _ -> None
     in
@@ -1137,7 +1134,7 @@ and resolve_module_entry
     | Ok (real_mod, views) ->
       Ok
         { Env.path = Module_scope.path real_mod
-        ; sig_ = None
+        ; sig_ = Lazy.from_val None
         ; real = Some real_mod
         ; views
         }
@@ -1157,14 +1154,14 @@ and resolve_module_entry
       (match more with
        | [] -> Ok entry
        | _ ->
-         (match entry.sig_, entry.real with
+         (match Env.sig_ entry, entry.real with
           | Some mod_sig, _ ->
             (match descend_compiled_sig mod_sig more with
              | Some sub_sig ->
                Ok
                  { Env.path =
                      Module_path.append entry.path (names_segments more)
-                 ; sig_ = Some sub_sig
+                 ; sig_ = Lazy.from_val (Some sub_sig)
                  ; real = None
                  ; views = []
                  }
@@ -1179,7 +1176,7 @@ and resolve_module_entry
              | Some sub ->
                Ok
                  { Env.path = Module_scope.path sub
-                 ; sig_ = None
+                 ; sig_ = Lazy.from_val None
                  ; real = Some sub
                  ; views = entry.views
                  }
@@ -1192,7 +1189,7 @@ and resolve_module_entry
           | None, None ->
             Ok
               { Env.path = Module_path.append entry.path (names_segments more)
-              ; sig_ = None
+              ; sig_ = Lazy.from_val None
               ; real = None
               ; views = entry.views
               }))
@@ -1219,8 +1216,14 @@ and resolve_module_entry
   | Resolved_module path ->
     (match Module_scope.at_path scope path with
      | Some real_mod ->
-       Ok { Env.path; sig_ = None; real = Some real_mod; views = [] }
-     | None -> Ok { Env.path; sig_ = None; real = None; views = [] })
+       Ok
+         { Env.path
+         ; sig_ = Lazy.from_val None
+         ; real = Some real_mod
+         ; views = []
+         }
+     | None ->
+       Ok { Env.path; sig_ = Lazy.from_val None; real = None; views = [] })
   | Root _ | Resolved _ -> resolve_in_scope ()
 
 (* Resolves a functor application path [F(X1)(X2)...] where at least one of [F]
@@ -1279,7 +1282,7 @@ and resolve_functor_app_module
           let from_env =
             Map.data env.modules
             |> List.find_map ~f:(fun (e : Env.mod_entry) ->
-              let%bind.Option sig_ = e.sig_ in
+              let%bind.Option sig_ = Env.sig_ e in
               let%bind.Option suffix =
                 Module_path.chop_prefix target ~prefix:e.path
               in
@@ -1301,7 +1304,7 @@ and resolve_functor_app_module
           | [] ->
             `Resolved
               { Env.path = applied_path
-              ; sig_ = result_sig
+              ; sig_ = Lazy.from_val result_sig
               ; real = None
               ; views = []
               }
@@ -1317,7 +1320,7 @@ and resolve_functor_app_module
                            Module_path.append
                              applied_path
                              (names_segments rest_names)
-                       ; sig_ = Some sub_sig
+                       ; sig_ = Lazy.from_val (Some sub_sig)
                        ; real = None
                        ; views = []
                        }
@@ -1331,7 +1334,7 @@ and resolve_functor_app_module
                         Module_path.append
                           applied_path
                           (names_segments rest_names)
-                    ; sig_ = None
+                    ; sig_ = Lazy.from_val None
                     ; real = None
                     ; views = []
                     })
@@ -1344,7 +1347,7 @@ and resolve_functor_app_module
                    env
                    base_name
                    { path = applied_path
-                   ; sig_ = result_sig
+                   ; sig_ = Lazy.from_val result_sig
                    ; real = None
                    ; views = []
                    }
@@ -1382,8 +1385,8 @@ and resolve_functor_app_module
               Ok (`Self_functor (Map.find_exn env.self_functors f))
             | Path [ Name f ] when Map.mem env.modules f ->
               let entry = Map.find_exn env.modules f in
-              (match entry.sig_, entry.real with
-               | Some _, _ -> Ok (`Compiled (entry.path, entry.sig_))
+              (match Env.sig_ entry, entry.real with
+               | Some _, _ -> Ok (`Compiled (entry.path, Env.sig_ entry))
                | None, Some real_mod -> Ok (`Real real_mod)
                | None, None -> Ok (`Compiled (entry.path, None)))
             | _ when path_mentions_env functor_decl_path ->
@@ -1400,8 +1403,8 @@ and resolve_functor_app_module
                with
                | Error w -> Error w
                | Ok entry ->
-                 (match entry.sig_, entry.real with
-                  | Some _, _ -> Ok (`Compiled (entry.path, entry.sig_))
+                 (match Env.sig_ entry, entry.real with
+                  | Some _, _ -> Ok (`Compiled (entry.path, Env.sig_ entry))
                   | None, Some real_mod -> Ok (`Real real_mod)
                   | None, None -> Ok (`Compiled (entry.path, None))))
             | _ ->
@@ -1469,7 +1472,7 @@ and resolve_functor_app_module
                         args
                         ~init:result
                         ~f:(fun acc (param : Compiled_sig.Param.t) arg ->
-                          (match arg.sig_ with
+                          (match Env.sig_ arg with
                            | Some arg_sig ->
                              (match
                                 match_compiled_sig
@@ -1619,7 +1622,7 @@ and resolve_functor_app_module
                                          Signature_check)
                                      pmty
                                  in
-                                 (match arg.sig_ with
+                                 (match Env.sig_ arg with
                                   | Some arg_sig ->
                                     (match
                                        match_compiled_sig
@@ -1656,7 +1659,7 @@ and resolve_functor_app_module
                                    penv
                                    pname.txt
                                    { path = arg.path
-                                   ; sig_ = Some psig_subst
+                                   ; sig_ = Lazy.from_val (Some psig_subst)
                                    ; real = arg.real
                                    ; views = arg.views
                                    })
@@ -1903,7 +1906,7 @@ and resolve_type_path
            | `Error _ -> raise Unresolved_path
            | `Resolved entry ->
              let cn = Canonical_name.create entry.path ty_name in
-             (match entry.sig_ with
+             (match Env.sig_ entry with
               | Some sub_sig ->
                 (match
                    find_type_in_compiled_sig sub_sig ~prefix:[] ~name:ty_name
@@ -1933,7 +1936,7 @@ and resolve_type_path
            with
            | Error _ -> raise Unresolved_path
            | Ok entry ->
-             (match entry.sig_, entry.real with
+             (match Env.sig_ entry, entry.real with
               | Some sub_sig, _ ->
                 (match
                    find_type_in_compiled_sig sub_sig ~prefix:[] ~name:ty_name
@@ -2097,7 +2100,7 @@ and apply_constraint
      | Error _ -> sig_
      | Ok target_entry ->
        let descend_target prefix =
-         match target_entry.sig_, target_entry.real with
+         match Env.sig_ target_entry, target_entry.real with
          | Some target_sig, _ ->
            descend_sig_or_real ~scope ~viewpoint ~env target_sig prefix
          | None, Some real_mod ->
@@ -2313,13 +2316,17 @@ and elaborate_sig_items
         e
         name
         { path = Module_path.child self (Name name)
-        ; sig_ = Some sig_
+        ; sig_ = Lazy.from_val (Some sig_)
         ; real = None
         ; views = []
         }
     | Module_alias { name; target; views; _ } ->
-      add_local_module e name { path = target; sig_ = None; real = None; views }
-    | Module_type { name; sig_; _ } -> Env.add_module_type e name sig_
+      add_local_module
+        e
+        name
+        { path = target; sig_ = Lazy.from_val None; real = None; views }
+    | Module_type { name; sig_; _ } ->
+      Env.add_module_type e name (Lazy.from_val sig_)
     | Val _ | Exception _ -> e
   in
   let has_include =
@@ -2375,7 +2382,9 @@ and elaborate_sig_items
         then []
         else (
           (* Update [before] lightly for any following [Include] before full
-             elaboration. *)
+             elaboration. Submodules and module types are elaborated here only
+             if an [Include] reaches them: step 3 elaborates them again, so
+             doing it at each level of nesting would take exponential time. *)
           if has_include
           then (
             match item.txt with
@@ -2391,29 +2400,28 @@ and elaborate_sig_items
                 Option.map legacy_self ~f:(fun ls ->
                   Module_path.child ls (Name name.txt))
               in
+              let env = !before in
               let sub_sig =
-                elaborate_mty
-                  ?legacy_self:sub_legacy
-                  fresh
-                  program
-                  ~scope
-                  ~viewpoint
-                  ~self:sub_self
-                  ~env:!before
-                  ~report:(fun err ->
-                    Typecheck_error.explained_by Signature_check err;
-                    Error_sink.Reported.assume Signature_check)
-                  sub_mty
+                lazy
+                  (Some
+                     (elaborate_mty
+                        ?legacy_self:sub_legacy
+                        fresh
+                        program
+                        ~scope
+                        ~viewpoint
+                        ~self:sub_self
+                        ~env
+                        ~report:(fun err ->
+                          Typecheck_error.explained_by Signature_check err;
+                          Error_sink.Reported.assume Signature_check)
+                        sub_mty))
               in
               before
               := Env.add_module
                    !before
                    name.txt
-                   { path = sub_self
-                   ; sig_ = Some sub_sig
-                   ; real = None
-                   ; views = []
-                   }
+                   { path = sub_self; sig_ = sub_sig; real = None; views = [] }
             | Module_alias (name, target) ->
               (match
                  resolve_module_entry
@@ -2436,19 +2444,21 @@ and elaborate_sig_items
                 Option.map legacy_self ~f:(fun ls ->
                   Module_path.child ls (Name name.txt))
               in
+              let env = !before in
               let sub_sig =
-                elaborate_mty
-                  ?legacy_self:sub_legacy
-                  fresh
-                  program
-                  ~scope
-                  ~viewpoint
-                  ~self:sub_self
-                  ~env:!before
-                  ~report:(fun err ->
-                    Typecheck_error.explained_by Signature_check err;
-                    Error_sink.Reported.assume Signature_check)
-                  sub_mty
+                lazy
+                  (elaborate_mty
+                     ?legacy_self:sub_legacy
+                     fresh
+                     program
+                     ~scope
+                     ~viewpoint
+                     ~self:sub_self
+                     ~env
+                     ~report:(fun err ->
+                       Typecheck_error.explained_by Signature_check err;
+                       Error_sink.Reported.assume Signature_check)
+                     sub_mty)
               in
               before := Env.add_module_type !before name.txt sub_sig
             | Val _ | Exception _ | Include _ -> ());
@@ -2554,7 +2564,7 @@ and elaborate_sig_items
              !pre_env
              name
              { path = Module_path.child self (Name name)
-             ; sig_ = Some sig_
+             ; sig_ = Lazy.from_val (Some sig_)
              ; real = None
              ; views = []
              }
@@ -2563,9 +2573,9 @@ and elaborate_sig_items
         := add_local_module
              !pre_env
              name
-             { path = target; sig_ = None; real = None; views }
+             { path = target; sig_ = Lazy.from_val None; real = None; views }
       | `Compiled (Module_type { name; sig_; _ }) ->
-        pre_env := Env.add_module_type !pre_env name sig_
+        pre_env := Env.add_module_type !pre_env name (Lazy.from_val sig_)
       | `Compiled (Val _ | Exception _) -> ()
       | `Written ({ txt = Type decl; loc } : Module_type.Item.t) ->
         let cn = Canonical_name.create self decl.name.txt in
@@ -2635,7 +2645,7 @@ and elaborate_sig_items
              !pre_env
              name.txt
              { path = Module_path.child self (Name name.txt)
-             ; sig_ = None
+             ; sig_ = Lazy.from_val None
              ; real = None
              ; views = []
              }
@@ -2724,7 +2734,11 @@ and elaborate_sig_items
          := add_local_module
               !ordered
               name.txt
-              { path = sub_self; sig_ = Some sub_sig; real = None; views = [] };
+              { path = sub_self
+              ; sig_ = Lazy.from_val (Some sub_sig)
+              ; real = None
+              ; views = []
+              };
          results.(idx)
          <- Some
               (Compiled_sig.Item.Module
@@ -2788,7 +2802,8 @@ and elaborate_sig_items
              sub_mty
          in
          Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
-         ordered := Env.add_module_type !ordered name.txt sub_sig;
+         ordered
+         := Env.add_module_type !ordered name.txt (Lazy.from_val sub_sig);
          results.(idx)
          <- Some
               (Compiled_sig.Item.Module_type
@@ -3116,7 +3131,7 @@ and compile_seal
                       env
                       pname
                       { path = pself
-                      ; sig_ = Some p_self_sig
+                      ; sig_ = Lazy.from_val (Some p_self_sig)
                       ; real = None
                       ; views = []
                       }
@@ -3129,7 +3144,7 @@ and compile_seal
                       env
                       pname
                       { path = ppath
-                      ; sig_ = None
+                      ; sig_ = Lazy.from_val None
                       ; real = Some pscope
                       ; views = []
                       }
@@ -3546,7 +3561,7 @@ let compile_functor_seals
             env
             pname.txt
             { path = param_self
-            ; sig_ = Some param_self_sig
+            ; sig_ = Lazy.from_val (Some param_self_sig)
             ; real = None
             ; views = []
             }

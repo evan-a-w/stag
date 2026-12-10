@@ -24,6 +24,11 @@ module Const : sig
 
   (** Its axes of a mode. *)
   val of_mode : Mode.Const.t -> t
+
+  (** The point of an arrow side written with the mode parameter it is the
+      argument of: its axes, [global] ([Arrow_modes.Side.fix] keeps the locality
+      a side is written with) and [writable], as declared arrows. *)
+  val to_mode : t -> Mode.Const.t
 end
 
 module On_axis : sig

@@ -447,15 +447,6 @@ val expand_aliases_for_viewpoint
   -> Type.ty
   -> Type.ty
 
-(** Substitutes [params] by [args] across [body] (handling type, row, and mode
-    parameters). *)
-val substitute_compiled_params
-  :  Fresh.t
-  -> params:Type.arg list
-  -> args:Type.arg list
-  -> Type.ty
-  -> Type.ty
-
 (** As [elaborate] without splices, resolved at [module_] but seen from
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed

@@ -760,6 +760,17 @@ functor record's `params`/`result`) stays as the compiler's input. The perf
 guard is `lib/driver/test/test_seal_review_round9.ml`, and the review cases
 are in `lib/driver/test/module_type_cases/` (`test_module_type_cases.ml`).
 
+Gap: a signature with an `include` elaborates its earlier submodules and
+module types twice when the `include` reaches them (as `include S with type
+t = M.x` does): once as the `include` sees them (the items before it), then
+with the whole signature in scope (its later types too). Unreached ones are
+elaborated once (lazily), but nesting such signatures, each `include`
+reaching the submodule beside it, still doubles the work per level. Fixing it
+needs one elaboration of each item whose scope is fixed when it is reached:
+separating declaring a signature's names (its types, and the items of its
+`include`s) from elaborating them, so both an `include` and the later items
+see the same, already elaborated, submodule.
+
 ## 3. Coroutines
 
 ### Type

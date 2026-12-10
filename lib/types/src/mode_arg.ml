@@ -13,6 +13,10 @@ module Const = struct
   let of_mode ({ stage; provenance; locality = _ } : Mode.Const.t) =
     { stage; provenance }
   ;;
+
+  let to_mode { stage; provenance } : Mode.Const.t =
+    { stage; provenance; locality = Global; access = Writable }
+  ;;
 end
 
 module On_axis = struct

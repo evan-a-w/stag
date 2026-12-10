@@ -164,6 +164,16 @@ val first_witness
     / [ARow] / [AMode]). *)
 val same_param_kinds : Type.arg list -> Type.arg list -> bool
 
+(** [body] with a declaration's [params] substituted by [args], one of each
+    parameter's kind (raises otherwise): a mode parameter by a variable, or
+    fixed to a constant argument as [Mode_arg.Const.to_mode]. *)
+val substitute_params
+  :  Fresh.t
+  -> params:Type.arg list
+  -> args:Type.arg list
+  -> Type.ty
+  -> Type.ty
+
 (** Replaces root [Self self] with [target] throughout [t] (types,
     abbreviations, [Generic] row/presence bounds while preserving [Var_layout]
     watchers without mutating the original vars, module alias targets, [self]
