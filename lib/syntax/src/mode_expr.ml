@@ -95,7 +95,7 @@ type desc =
 
 and t = desc Located.t [@@deriving sexp_of, compare, equal]
 
-let rec to_string (t : t) =
+let rec to_string ?(bracketed = false) (t : t) =
   match t.txt with
   | Var name -> Var_name.to_string name
   | Atoms atoms -> atoms_to_string atoms
@@ -105,12 +105,13 @@ let rec to_string (t : t) =
     sprintf "meet(%s, %s)" (Var_name.to_string a) (Var_name.to_string b)
   | Exclave t -> sprintf "exclave(%s)" (to_string t)
   | Bounded (base, bounds) ->
-    sprintf
-      "(%s)"
-      (String.concat
-         ~sep:" "
-         (Option.to_list (Option.map base ~f:to_string)
-          @ List.map bounds ~f:Bound.to_string))
+    let text =
+      String.concat
+        ~sep:" "
+        (Option.to_list (Option.map base ~f:(fun base -> to_string base))
+         @ List.map bounds ~f:Bound.to_string)
+    in
+    if bracketed then text else "(" ^ text ^ ")"
 ;;
 
 let inline_not_here =

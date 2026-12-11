@@ -78,7 +78,7 @@ val side
   -> [ `Name of string
      | `Anonymous
      | `Atoms of (Mode.Axis.Any.t * int) list
-     | `Inline of string
+     | `Inline of string Mode_inline.t
      ]
 
 (** Whether two variables print as one. *)

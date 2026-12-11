@@ -182,8 +182,8 @@ Without the marker, they are programs.
   235 |   | Cons * (_, rest), true -> drop (Int.pred n) rest
                                             ^^^^^^^^
   Error: Unbound value Int.pred
-  File "stag/stdlib/core/list.stagi", line 52, characters 4-19:
-  52 | val length_plus_one : list['a] @ _ -> int @ _ @@ const
+  File "stag/stdlib/core/list.stagi", line 53, characters 4-19:
+  53 | val length_plus_one : list['a] @ _ -> int @ _ @@ const
            ^^^^^^^^^^^^^^^
   Error: The value length_plus_one of the signature is not defined by the module
   [1]

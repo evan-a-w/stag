@@ -253,6 +253,7 @@ and type_expr t : Type_expr.t =
                              ; pick t [ Mode_expr.Atom.Static; Gc; External ]
                              ]))) ))
          ; (fun t -> Arrow (moded t, moded t))
+         ; (fun t -> Curried_arrow (moded t, side_mode t, moded t))
          ; (fun t -> Tuple (list t ~min:2 ~max:3 type_expr))
          ; (fun t ->
              Code

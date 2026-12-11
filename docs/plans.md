@@ -51,23 +51,17 @@ types that unification can't relate. Left:
   declarations, which they aren't (variants and records are nominal).
 
 Signature modes (`exclave(m)`, inline bounds, `default @@ m`), left after
-milestone 1:
-- A `val`'s curried arrow written without its curry now reads back as the
-  partial application holding the arguments before it (`Curried_capture`,
-  milestone 2), so Option's `iter` and `both` match their short forms
-  (`test_sig_modes.ml`); `stdlib/core/*.stagi` are still the long forms,
-  regenerated once `default @@` is emitted.
+milestone 4:
 - `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
-  exclave('m)` shares `'m` between the arguments. Under submoding it is as
-  general as the implementation's two independent arguments (`'m` can be
-  their join, which `exclave` preserves), but `match_value` can't take a
-  variable as the join of two, so `print-interface` (`Mode_printing`'s
-  `polar`) keeps them apart and writes the result's bounds in `with`. Merging
-  them needs `sub_value` to solve a variable bounded below by several as
-  their join.
-- A curried result's mode is written `-> @(m)`, whose parser takes no `<=`
-  or `>=` bounds, so a bracketed inline mode there is bracketed twice
-  (`@(('m0 >= gc))`); `@('m0 >= gc)` could parse as the same.
+  exclave('m)` shares `'m` between the arguments, so it is less general than
+  the implementation's two independent arguments, and `print-interface`
+  (`Mode_printing`'s `polar`) keeps them apart: the partial application holds
+  the first argument at `'m`, so it is at least the second argument's mode
+  too (a `global` partial application takes no `local` second argument;
+  `test_sig_modes.ml`). `Mode.Var.Generality` is right to reject it, so the
+  same holds of `Option.value`, `Option.first_some` and `List.append`. Only
+  classes no curry holds (a callback's result and the last argument, say)
+  could be written as one, their join; none of `Option`'s are.
 - An inline mode is only a function type's side's (its variable's polarity
   comes from where the side is in the type): a binding's or an expression's
   annotation (`(x : t @ exclave('m))`), a declaration's type and `with`

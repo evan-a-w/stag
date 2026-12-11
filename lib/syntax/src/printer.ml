@@ -374,7 +374,8 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
           let arrow =
             match mode with
             | None -> text " ->"
-            | Some mode -> text (" -> @(" ^ Mode_expr.to_string mode ^ ")")
+            | Some mode ->
+              text (" -> @(" ^ Mode_expr.to_string ~bracketed:true mode ^ ")")
           in
           type_expr roots ~prec:1 domain ^^ arrow ^^ line ^^ acc)
     in

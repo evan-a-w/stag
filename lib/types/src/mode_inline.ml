@@ -114,7 +114,9 @@ let is_base t =
   && List.is_empty t.at_least
 ;;
 
-let to_string t ~name =
+let map_base t ~f = { t with base = Option.map t.base ~f }
+
+let to_string ?(bracketed = false) t ~name =
   let bounds =
     List.filter_map
       [ "<=", t.at_most; ">=", t.at_least ]
@@ -131,5 +133,6 @@ let to_string t ~name =
   match base, bounds with
   | Some base, [] -> base
   | base, bounds ->
-    "(" ^ String.concat ~sep:" " (Option.to_list base @ bounds) ^ ")"
+    let text = String.concat ~sep:" " (Option.to_list base @ bounds) in
+    if bracketed then text else "(" ^ text ^ ")"
 ;;

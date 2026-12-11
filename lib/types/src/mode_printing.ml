@@ -563,8 +563,8 @@ let default_point (Mode.Axis.Any.T axis) =
      solution); without a mode ([fixed]) if bounded from below by the default
      alone; as its [base] when bounded by it alone on every axis, unless that
      would raise [base] to a result's floor. Contravariant classes bounding one
-     covariant class alike stay apart: as one (their join), [match_value] can't
-     match them against the module's (docs/plans.md). *)
+     covariant class alike stay apart: as one (their join), a curry holding the
+     first would be at least the others too (docs/plans.md). *)
 let polar_forms
   t
   ~(printed : Printed.t list)
@@ -1252,9 +1252,9 @@ let side t var =
   | Some atoms -> `Atoms atoms
   | None when Hashtbl.mem t.polar_forms.inline rep ->
     `Inline
-      (Mode_inline.to_string
+      (Mode_inline.map_base
          (Hashtbl.find_exn t.polar_forms.inline rep)
-         ~name:(name t))
+         ~f:(name t))
   | None when Hash_set.mem t.anonymous rep || Hash_set.mem t.elided rep ->
     `Anonymous
   | None -> `Name (name t rep)

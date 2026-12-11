@@ -676,6 +676,98 @@ let%expect_test "exclave(...) and bounded modes" =
     |}]
 ;;
 
+let%expect_test "a curried arrow's brackets are its bounds'" =
+  (* Each the same as its mode bracketed twice, which prints bracketed once. *)
+  List.iter
+    [ "int -> @('m >= gc) int -> int"
+    ; "int -> @(('m >= gc)) int -> int"
+    ; "int -> @(<= global) int -> int"
+    ; "int -> @(exclave('m)) int -> int"
+    ; "int -> @(exclave('m) >= nonportable gc) int -> int"
+    ; "int -> @(local 'm <= portable >= gc) int -> int"
+    ; "int -> @((exclave('m) <= regional) >= gc) int -> int"
+    ; "int -> @(_ <= global) int -> int"
+    ]
+    ~f:ty;
+  [%expect
+    {|
+    (Curried_arrow (Con int ()) (Bounded ((Var (Named m))) ((At_least (Gc))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Bounded ((Var (Named m))) ((At_least (Gc))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Bounded () ((At_most (Global))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Exclave (Var (Named m)))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ())
+     (Bounded ((Exclave (Var (Named m)))) ((At_least (Nonportable Gc))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ())
+     (Bounded ((Var_at Local (Named m))) ((At_most (Portable)) (At_least (Gc))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ())
+     (Bounded ((Bounded ((Exclave (Var (Named m)))) ((At_most (Regional)))))
+      ((At_least (Gc))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Bounded ((Var Anonymous)) ((At_most (Global))))
+     (Arrow (Con int ()) (Con int ())))
+    |}];
+  (* Without bounds, as before. *)
+  List.iter
+    [ "int -> @('m) int -> int"
+    ; "int -> @(local) int -> int"
+    ; "int -> @(local 'm) int -> int"
+    ; "int -> @(_) int -> int"
+    ; "int -> @(local external) int -> int"
+    ]
+    ~f:ty;
+  [%expect
+    {|
+    (Curried_arrow (Con int ()) (Var (Named m))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Atoms (Local))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Var_at Local (Named m))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Var Anonymous)
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Atoms (Local External))
+     (Arrow (Con int ()) (Con int ())))
+    |}];
+  List.iter
+    [ "int -> @() int -> int"
+    ; "int -> @('m <=) int -> int"
+    ; "int -> @('m 'n) int -> int"
+    ; "int -> @('m >= gc int -> int"
+    ]
+    ~f:ty;
+  [%expect
+    {|
+    t.stag:1:9-10: expected a mode like `local`, or a mode variable like `'m`, found `)`
+    t.stag:1:14-15: expected a mode like `global`, found `)`
+    t.stag:1:12-14: a mode has at most one mode variable
+    t.stag:1:18-21: unknown mode `int`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
+    |}];
+  print
+    {|
+module type S = sig
+  val f : int -> @(('m >= gc)) int -> int
+  val g : int @ 'm -> @(exclave('m) >= nonportable gc) int -> int
+  val h : int -> @(<= global) int -> int
+  val i : int -> @('m) int -> int
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val f : int -> @('m >= gc) int -> int
+      val g : int @ 'm -> @(exclave('m) >= nonportable gc) int -> int
+      val h : int -> @(<= global) int -> int
+      val i : int -> @('m) int -> int
+    end
+    |}]
+;;
+
 let%expect_test "printing exclave(...) and bounded modes" =
   print
     {|

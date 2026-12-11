@@ -193,7 +193,7 @@ let%expect_test "shared prelude units give what unshared ones do" =
        @ mode_error.stag:2:10-47))
      (Typecheck
       ((Mode_error
-        ("Mode mismatch" (var m432) (axis locality) (lower Local)
+        ("Mode mismatch" (var m473) (axis locality) (lower Local)
          (upper Regional)
          (lower_because
           (("it is allocated by [stack_]" mode_error.stag:2:18-42)

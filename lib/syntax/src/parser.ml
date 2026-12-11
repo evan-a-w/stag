@@ -467,22 +467,8 @@ let rec mode_expr t : Mode_expr.t =
   | Lparen ->
     let open_loc = loc t in
     advance t;
-    let base =
-      match bound_start t with
-      | Some _ -> None
-      | None -> Some (mode_expr t)
-    in
-    let rec bounds acc =
-      match bound_start t with
-      | None -> List.rev acc
-      | Some bound ->
-        advance t;
-        advance t;
-        let atoms = mode_atoms t in
-        if List.is_empty atoms then expected t "a mode like `global`";
-        bounds (bound atoms :: acc)
-    in
-    let bounds = bounds [] in
+    let base = bounds_base t in
+    let bounds = mode_bounds t in
     if List.is_empty bounds then expected t "`<=` or `>=`";
     close t Rparen ~opener:Lparen ~open_loc;
     since t start (Mode_expr.Bounded (base, bounds))
@@ -504,6 +490,40 @@ let rec mode_expr t : Mode_expr.t =
           "only a locality may be written with a mode variable, as in `local \
            'm`: the variable gives the stage and provenance")
   | _ -> expected t "a mode like `local`, or a mode variable like `'m`"
+
+(* After a bracket: the mode the bounds after it apply to, unless they start. *)
+and bounds_base t =
+  match bound_start t with
+  | Some _ -> None
+  | None -> Some (mode_expr t)
+
+(* [<= global >= gc], possibly none. *)
+and mode_bounds t =
+  let rec loop acc =
+    match bound_start t with
+    | None -> List.rev acc
+    | Some bound ->
+      advance t;
+      advance t;
+      let atoms = mode_atoms t in
+      if List.is_empty atoms then expected t "a mode like `global`";
+      loop (bound atoms :: acc)
+  in
+  loop []
+;;
+
+(** A curried arrow's [@(m)], after the [@]: its brackets are the bounds' too,
+    as in [@('m <= global)], [@(<= global)] or [@(exclave('m) >= gc)]. *)
+let curried_mode t : Mode_expr.t =
+  let start = loc t in
+  let open_loc = loc t in
+  expect t Lparen;
+  let base = bounds_base t in
+  let bounds = mode_bounds t in
+  close t Rparen ~opener:Lparen ~open_loc;
+  match base, bounds with
+  | Some base, [] -> base
+  | base, bounds -> since t start (Mode_expr.Bounded (base, bounds))
 ;;
 
 (** A side of a constraint: a mode, or a term of a variable on one axis:
@@ -635,10 +655,7 @@ and moded_type_expr t : Type_expr.t =
     if is t At
     then (
       advance t;
-      let open_loc = loc t in
-      expect t Lparen;
-      let mode = mode_expr t in
-      close t Rparen ~opener:Lparen ~open_loc;
+      let mode = curried_mode t in
       let codomain = moded_type_expr t in
       located
         ~loc:(Loc.merge domain.loc codomain.loc)

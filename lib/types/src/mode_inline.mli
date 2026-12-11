@@ -51,6 +51,10 @@ val fit
 (** Whether it is its base alone: written as its name. *)
 val is_base : _ t -> bool
 
+val map_base : 'a t -> f:('a -> 'b) -> 'b t
+
 (** As written after [@]: [exclave('m0)], [('m0 <= regional >= portable)],
-    [(<= global)]. *)
-val to_string : 'base t -> name:('base -> string) -> string
+    [(<= global)]. If [bracketed] (default [false]), as written already inside
+    brackets, as a curried arrow's [-> @(...)], so bounds aren't bracketed
+    again: [-> @('m0 >= gc)]. *)
+val to_string : ?bracketed:bool -> 'base t -> name:('base -> string) -> string

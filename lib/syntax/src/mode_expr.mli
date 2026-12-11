@@ -73,7 +73,10 @@ type desc =
 
 and t = desc Located.t [@@deriving sexp_of, compare, equal]
 
-val to_string : t -> string
+(** If [bracketed] (default [false]), as written already inside brackets, as a
+    curried arrow's [-> @(...)]: a [Bounded] mode isn't bracketed again,
+    [-> @('m >= gc)]. *)
+val to_string : ?bracketed:bool -> t -> string
 
 (** Why an [Exclave] or [Bounded] mode isn't one here. *)
 val inline_not_here : string

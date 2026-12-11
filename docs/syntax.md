@@ -715,6 +715,10 @@ A type's side, after `@`, may also be a mode computed from a variable:
   global)` is `nonportable external global read_only`, `(>= nonportable gc)` is
   `nonportable gc global writable`.
 
+A curried arrow's `-> @(...)` takes these too, its brackets also the bounds':
+`a @ 'm -> @('m >= gc) b -> c`, `-> @(<= global)`, `-> @(exclave('m) >=
+nonportable gc)` (`-> @(('m >= gc))` is the same, printed bracketed once).
+
 The side is then a variable of its own, related to `m`'s as the side is used:
 where the type gives a value out (a function's result), at least the computed
 mode (`release(locality('m)) <= locality('n)` and `'m <= 'n` on the other axes

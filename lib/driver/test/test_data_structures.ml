@@ -146,8 +146,8 @@ let read (u : unit) =
     {|
     This expression has type Core.Map.t[int, string, external] but an expression was expected of type Core.Map.t[int, string, gc]
     Their modes differ: This is external, but must be at most gc, because a type is used at one with another mode
-    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:4:87-96), then it is passed to a function (at t.stag:4:40-96), but must be at most gc, because a type is used at one with another mode, then it is annotated 'm9 <= 'm11 (at <core>/map.stagi:9:868-879)
-    This is external, because a type is used at one with another mode, then it is annotated 'm5 <= 'm8 (at <core>/map.stagi:10:593-603), then the function returns it (at t.stag:8:8-45), then s is used (at t.stag:9:24-25), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:9:24-25)
+    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:4:87-96), then it is passed to a function (at t.stag:4:40-96), but must be at most gc, because a type is used at one with another mode, then it is annotated 'm5 <= 'm7 (at <core>/map.stagi:10:565-575)
+    This is external, because a type is used at one with another mode, then it is annotated 'm4 <= 'm5 (at <core>/map.stagi:11:393-403), then the function returns it (at t.stag:8:8-45), then s is used (at t.stag:9:24-25), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:9:24-25)
     |}]
 ;;
 
@@ -213,14 +213,14 @@ let read (u : unit) =
     ];
   [%expect
     {|
-    This is external, because a type is used at one with another mode, then it is annotated 'm1 <= 'm2 (at <core>/map.stagi:6:202-212), then the function returns it (at t.stag:8:8-33), then k is used (at t.stag:9:29-30), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:9:29-30)
+    This is external, because a type is used at one with another mode, then it is annotated 'm1 <= 'm2 (at <core>/map.stagi:7:193-203), then the function returns it (at t.stag:8:8-33), then k is used (at t.stag:9:29-30), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:9:29-30)
     This expression has type Core.Map.t[string, int, external] but an expression was expected of type Core.Map.t[string, int, gc]
-    Their modes differ: This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:50-59), then it is passed to a function (at t.stag:5:2-59), then it is annotated 'm7 <= 'm11 (at <core>/map.stagi:9:774-785), but must be at most gc, because a type is used at one with another mode
+    Their modes differ: This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:50-59), then it is passed to a function (at t.stag:5:2-59), then it is annotated 'm1 <= 'm7 (at <core>/map.stagi:10:486-496), but must be at most gc, because a type is used at one with another mode
     This expression has type Core.Map.t[string, int, external] but an expression was expected of type Core.Map.t[string, int, 'm0]
-    Their modes differ: This is external, because a type is used at one with another mode, but must be at most gc, because it is annotated gc (at t.stag:4:29-31), then it is annotated 'm5 <= 'm2 (at <core>/map.stagi:10:578-588)
+    Their modes differ: This is external, because a type is used at one with another mode, but must be at most gc, because it is annotated gc (at t.stag:4:29-31), then it is annotated 'm4 <= 'm2 (at <core>/map.stagi:11:378-388)
     This expression has type string -> int but an expression was expected of type string @ local external -> int
     Their modes differ: This is external, because the types are unified, but must be at most gc, because it is annotated gc (at t.stag:4:29-31)
-    This is external, because the types are unified, then it is annotated 'm1 <= 'm2 (at <core>/lru.stagi:9:103-113), then the function returns it (at t.stag:7:8-33), then b is used (at t.stag:8:21-22), then it is dereferenced (at t.stag:8:21-24), then k is used (at t.stag:8:55-56), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:8:55-56)
+    This is external, because the types are unified, then it is annotated 'm1 <= 'm2 (at <core>/lru.stagi:10:94-104), then the function returns it (at t.stag:7:8-33), then b is used (at t.stag:8:21-22), then it is dereferenced (at t.stag:8:21-24), then k is used (at t.stag:8:55-56), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:8:55-56)
     |}]
 ;;
 
@@ -438,9 +438,9 @@ let read (u : unit) =
     {|
     This expression has type Core.Lru.t[string, string, gc] but an expression was expected of type Core.Lru.t[string, string, external]
     Their modes differ: The modes external and gc must be equal, because the types are unified
-    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:43-52), then it is passed to a function (at t.stag:5:22-52), but must be at most gc, because the types are unified, then it is annotated 'm5 <= 'm1 (at <core>/lru.stagi:5:344-354)
-    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:39-48), then it is passed to a function (at t.stag:5:22-48), but must be at most gc, because the types are unified, then it is annotated 'm3 <= 'm1 (at <core>/lru.stagi:5:273-283)
-    This is external, because the types are unified, then it is annotated 'm1 <= 'm4 (at <core>/lru.stagi:4:184-194), then the function returns it (at t.stag:7:8-30), then s is used (at t.stag:8:24-25), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:8:24-25)
+    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:43-52), then it is passed to a function (at t.stag:5:22-52), but must be at most gc, because the types are unified, then it is annotated ('m0 <= global writable) (at <core>/lru.stagi:6:82-106)
+    This is external, because it is annotated external (at t.stag:2:31-39), then e is used (at t.stag:2:47-48), then the function returns it (at t.stag:2:23-48), then the function returns it (at t.stag:5:39-48), then it is passed to a function (at t.stag:5:22-48), but must be at most gc, because the types are unified, then it is annotated ('m0 <= global writable) (at <core>/lru.stagi:6:49-73)
+    This is external, because the types are unified, then the function returns it (at t.stag:7:8-30), then s is used (at t.stag:8:24-25), but must be at most gc, because it is stored into a cell, which holds only what fits its modality (at t.stag:8:24-25)
     |}]
 ;;
 

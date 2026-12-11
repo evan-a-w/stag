@@ -834,6 +834,50 @@ end
     |}]
 ;;
 
+(* Why [print-interface] keeps [both]'s arguments apart rather than writing them
+   as one variable, their join: the partial application holds the first argument
+   at the shared variable, so it is at least the second's mode too, which the
+   separate form leaves free. A [global] partial application then takes no
+   [local] second argument. *)
+let%expect_test "sharing a variable between curried arguments is less general" =
+  let check signature =
+    show
+      (sprintf
+         {|
+module M : sig
+  %s
+end = struct %s end
+module N : sig
+  val both : option['a] @ 'm -> option['b] @ 'n -> option['a * 'b] @ 'r with 'm <= 'r and release(locality('m)) <= locality('r) and 'n <= 'r and release(locality('n)) <= locality('r)
+end = M
+let partial = M.both (Some 1)
+let use (y : string @ local) = exclave_ partial (Some y)
+|}
+         signature
+         option_impls)
+  in
+  check
+    "val both : option['a] @ 'm -> option['b] @ 'n -> option['a * 'b] @ 'r \
+     with 'm <= 'r and release(locality('m)) <= locality('r) and 'n <= 'r and \
+     release(locality('n)) <= locality('r)";
+  check
+    "val both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @ \
+     exclave('m)";
+  [%expect
+    {|
+    module M : sig
+      val both : option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
+    end
+    module N : sig
+      val both : option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
+    end
+    val partial : option[string] @ '_m0 -> option[int * string] @ '_m1 with local portable <= '_m0 and '_m0 <= '_m1
+    val use : string @ 'm0 -> option[int * string] @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+    The value both has type option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ exclave('m0), which is not as general as the type option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) of the signature
+    This is local, because it is annotated local (at t.stag:29:22-27), then y is passed to the function (at t.stag:29:31-56), then y is used (at t.stag:29:54-55), then it is held (at t.stag:29:54-55), then it is passed to a function (at t.stag:29:40-56), but must be at most global, because partial is a toplevel (at t.stag:28:14-29), then the function returns it (at t.stag:28:14-29), then it is a partial application, written without a mode, holding the arguments before it (at t.stag:3:32-80)
+    |}]
+;;
+
 let%expect_test "the short forms against the implementations, the curry \
                  unwritten"
   =

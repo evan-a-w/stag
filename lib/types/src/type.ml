@@ -2467,10 +2467,13 @@ module Printer = struct
       | Unwritten
       | Var_name of string (** A mode variable alone, like ['m]. *)
       | Written of string
+      | Inline of string Mode_inline.t
 
-    let to_string = function
+    (* [bracketed]: inside a curried arrow's [-> @(...)]. *)
+    let to_string ?bracketed = function
       | Unwritten -> None
       | Var_name text | Written text -> Some text
+      | Inline form -> Some (Mode_inline.to_string ?bracketed form ~name:Fn.id)
     ;;
   end
 
@@ -2509,7 +2512,7 @@ module Printer = struct
             Unwritten
           | `Anonymous -> Written "_"
           | `Name name -> Var_name name
-          | `Inline text -> Written text
+          | `Inline form -> Inline form
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
       (* In a declaration, a mode parameter alone is [global]. *)
@@ -2518,6 +2521,7 @@ module Printer = struct
         | Var_name _ when t.declaration && Mode.Locality.equal locality Global
           -> name
         | Unwritten -> Unwritten
+        | Inline _ -> assert false
         | Var_name name | Written name ->
           if t.declaration && Mode.Locality.equal locality Global
           then Written name
@@ -2908,13 +2912,14 @@ module Printer = struct
                   Mode.Locality.equal (Mode.Var.upper var).locality Local
                 | Var _, Fixed _ -> false))
       in
-      let compute_res_mode () =
+      let compute_res_mode ~bracketed =
         match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
         | _ when bare -> None
-        | text, false -> Mode_text.to_string text
+        | text, false -> Mode_text.to_string ~bracketed text
         | Unwritten, true -> Some "global"
         | Var_name name, true -> Some name
         | Written text, true -> Some (text ^ " global")
+        | Inline _, true -> assert false
       in
       let res_curried =
         if not res_is_arrow
@@ -2934,7 +2939,7 @@ module Printer = struct
       in
       if curried_mode_candidate
       then (
-        let res_mode = compute_res_mode () in
+        let res_mode = compute_res_mode ~bracketed:true in
         let ty2 =
           ty_to_string
             t
@@ -2961,7 +2966,10 @@ module Printer = struct
             res
         in
         let res =
-          Option.value_map (compute_res_mode ()) ~default:"" ~f:(( ^ ) " @ ")
+          Option.value_map
+            (compute_res_mode ~bracketed:false)
+            ~default:""
+            ~f:(( ^ ) " @ ")
         in
         parens_if (prec > 0) (sprintf "%s -> %s%s" ty1 ty2 res))
     | TTuple [] -> "()"

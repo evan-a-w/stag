@@ -214,7 +214,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
   [%expect
     {|
     default @@ const
-    val value : string @ 'm0 -> @(('m0 >= gc)) <'a @ _>{..'b} @ (<= global gc) -> list[Stag.Toplevel.t] @ ('m0 >= nonportable gc) with 'm0 <= global
+    val value : string @ 'm0 -> @('m0 >= gc) <'a @ _>{..'b} @ (<= global gc) -> list[Stag.Toplevel.t] @ ('m0 >= nonportable gc) with 'm0 <= global
     val c1 : <(<'a @ 'm1>{x?'b : immut 'c @ 'm2; ..'d} @ 'm0 -> <('c @ 'm5 -> 'a * <'e @ 'm7>{x : 'e @ 'm8 <- _; ..'f} @ 'm6) @ 'm4>{..'g} @ 'm3) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm9] with 'm0 <= 'm3 and 'm0 <= global and 'm1 <= 'm6 and release(locality('m1)) <= locality('m6) and 'm1 <= regional and portable <= 'm2 and stage('m5) <= stage('m2) and provenance('m5) <= provenance('m2) and meet(locality('m5), regional) <= locality('m2) and access('m5) <= access('m2) and 'm8 <= 'm7 and nonportable <= 'm6 and gc <= 'm3 and nonportable gc <= 'm9 and 'm9 <= 'm4 and release(locality('m9)) <= locality('m4)
     sealed
     |}]
@@ -1035,7 +1035,7 @@ let two (f : string @ 'm -> unit) (g : string @ 'm -> unit) : unit with gc <= 'm
     val apply : ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> 'a @ 'm0 -> 'b @ 'm1
     val twice : ('a @ 'm0 -> 'a @ 'm1) @ _ -> 'a @ exclave('m0) -> 'a @ 'm1 with 'm1 <= 'm0 and 'm1 <= regional
     val length : string @ (<= global) -> int @ _
-    val same : string @ 'm0 -> @(('m0 >= gc)) string @ 'm0 -> int @ _ with 'm0 <= global
+    val same : string @ 'm0 -> @('m0 >= gc) string @ 'm0 -> int @ _ with 'm0 <= global
     val two : (string @ (>= gc) -> unit) @ _ -> (string @ (>= gc) -> unit) @ _ -> unit @ _
     sealed
     as general
