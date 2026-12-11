@@ -115,26 +115,8 @@ let constrain t ~base var ~(variance : Variance.t) =
   List.fold_result Mode.Axis.Any.all ~init:() ~f:(fun () (T axis as any) ->
     let f = t.functions.(Mode.Axis.Any.index any) in
     let top = Array.length f - 1 in
-    let morphisms =
-      List.filter_map Mode.Written_morphism.all ~f:(fun written ->
-        let morphism = Mode.Written_morphism.morphism written in
-        Option.some_if
-          (Mode.Axis.Any.equal (Mode.Morphism.src morphism) any
-           && Mode.Axis.Any.equal (Mode.Morphism.dst morphism) any)
-          morphism)
-    in
-    (* [f] as [combine c (g x)], [g] one of [morphisms]' maps by [map], unless
-       [f] is the constant [c]. *)
-    let decompose ~c ~combine ~map =
-      if Array.for_all f ~f:(Int.equal c)
-      then Some None
-      else
-        List.find morphisms ~f:(fun morphism ->
-          Array.for_alli f ~f:(fun x fx -> combine c (map morphism x) = fx))
-        |> Option.map ~f:Option.some
-    in
-    let related ~c ~combine ~map ~relate =
-      match decompose ~c ~combine ~map, base with
+    let related ~direction ~relate =
+      match Mode_inline.decompose ~direction any f, base with
       | Some None, _ -> Ok ()
       | Some (Some morphism), Some base -> checked (relate base morphism)
       | Some (Some _), None | None, _ ->
@@ -160,11 +142,8 @@ let constrain t ~base var ~(variance : Variance.t) =
           then checked (Mode.Var.at_least var axis (point axis c) reason)
           else Ok ()
         in
-        related
-          ~c
-          ~combine:Int.max
-          ~map:Mode.Morphism.left
-          ~relate:(fun base m -> Mode.Var.relate base m var reason))
+        related ~direction:Lower ~relate:(fun base m ->
+          Mode.Var.relate base m var reason))
     in
     if not upper
     then Ok ()
@@ -175,68 +154,6 @@ let constrain t ~base var ~(variance : Variance.t) =
         then checked (Mode.Var.at_most var axis (point axis c) reason)
         else Ok ()
       in
-      related
-        ~c
-        ~combine:Int.min
-        ~map:Mode.Morphism.right
-        ~relate:(fun base m -> Mode.Var.relate var m base reason)))
-;;
-
-let side_variances ~con start =
-  let sides = Int.Table.create () in
-  let side (variance : Variance.t) (side : Arrow_modes.Side.t) =
-    Option.iter (Arrow_modes.Side.var side) ~f:(fun var ->
-      Hashtbl.update sides (Mode.Var.id var) ~f:(fun before ->
-        Variance.join (Option.value before ~default:Variance.Bivariant) variance))
-  in
-  let visited = Int.Table.create () in
-  let first_visit id variance =
-    let before =
-      Option.value (Hashtbl.find visited id) ~default:Variance.Bivariant
-    in
-    let after = Variance.join before variance in
-    Hashtbl.set visited ~key:id ~data:after;
-    not (Variance.equal before after)
-  in
-  let rec ty (variance : Variance.t) (ty' : Type.ty) =
-    match ty' with
-    | TVar { id; state = Link target; _ } ->
-      if first_visit id variance then ty variance target
-    | TVar _ -> ()
-    | TCon (name, args) ->
-      let declared = con name in
-      List.iteri args ~f:(fun i arg ->
-        let inner =
-          Option.bind declared ~f:(fun declared -> List.nth declared i)
-          |> Option.value ~default:Variance.Invariant
-        in
-        match (arg : Type.arg) with
-        | ATy t -> ty (Variance.compose ~outer:variance inner) t
-        | ARow r -> row r
-        | AMode _ -> ())
-    | TArrow (arg, res, modes) ->
-      let contravariant = Variance.compose ~outer:variance Contravariant in
-      side contravariant modes.arg;
-      side variance modes.res;
-      side contravariant modes.curry;
-      ty contravariant arg;
-      ty variance res
-    | TTuple tys -> List.iter tys ~f:(ty variance)
-    | TCode { inner; context; mode = _ } ->
-      ty Invariant inner;
-      row context
-    | TRecord { id; row = r } | TVariant { id; row = r } ->
-      if first_visit id Invariant then row r
-  and row (row' : Type.row) =
-    match row' with
-    | REmpty -> ()
-    | RExtend (_, _, _, _, t, rest) ->
-      ty Invariant t;
-      row rest
-    | RVar { id; state = Link target; _ } ->
-      if first_visit id Invariant then row target
-    | RVar _ -> ()
-  in
-  ty Covariant start;
-  sides
+      related ~direction:Upper ~relate:(fun base m ->
+        Mode.Var.relate var m base reason)))
 ;;

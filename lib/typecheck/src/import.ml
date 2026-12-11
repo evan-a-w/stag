@@ -9,6 +9,7 @@ module Curried_capture = Stag_types.Curried_capture
 module Entry_modes = Stag_types.Entry_modes
 module Mode_relation = Stag_types.Mode_relation
 module Mode_arg = Stag_types.Mode_arg
+module Mode_inline = Stag_types.Mode_inline
 module Mode_arg_position = Stag_types.Mode_arg_position
 module Member_modality = Stag_types.Member_modality
 module Variance = Stag_types.Variance

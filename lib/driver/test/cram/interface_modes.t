@@ -29,16 +29,16 @@ at exactly its inferred modes.
   type r2 = { s : string @@ gc; t : string }
   type f = { run : (int -> int) @@ portable }
   val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
-  val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val stage_only : string @ 'm0 -> string @ exclave('m0)
   val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-  val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
-  val deref : ptr[string] @ _ -> string @ 'm0 with nonportable gc <= 'm0
-  val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-  val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val make_cell : string @ ('m0 <= global) -> cell[string, 'm0] with portable <= 'm0
+  val deref : ptr[string] @ _ -> string
+  val boxed : string @ 'm0 -> box[string] @ ('m0 >= gc) with 'm0 <= global
+  val unbox : box[string] @ 'm0 -> string @ exclave('m0)
   val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
-  val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+  val borrow : 'a @ 'm0 -> 'a @ ('m0 >= portable) with local <= 'm0
   val run : f @ _ -> int @ _ -> int @ _
-  val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2)
+  val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ ('m2 <= regional >= portable) -> 'a @ 'm0) @ _ -> 'c @ 'm2 -> 'b @ 'm1 with 'm0 <= regional
   val mut count : int @@ static
   val ext : int -> int
   val k : int
@@ -51,14 +51,14 @@ at exactly its inferred modes.
     val id : string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0)
     val stage_only : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-    val make_cell : string @ 'm0 -> cell[string, 'm2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm2 and nonportable gc <= 'm1
-    val deref : ptr[string] @ _ -> string @ 'm0 with nonportable gc <= 'm0
+    val make_cell : string @ 'm0 -> cell[string, 'm1] with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm1
+    val deref : ptr[string] @ _ -> string
     val boxed : string @ 'm0 -> box[string] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
     val unbox : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val field : r2 @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
     val borrow : 'a @ 'm0 -> 'a @ 'm1 with local <= 'm0 and 'm0 <= 'm1
     val run : f @ _ -> int @ _ -> int @ _
-    val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2)
+    val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm0) @ _ -> 'c @ 'm3 -> 'b @ 'm1 with 'm0 <= regional and portable <= 'm2 and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2)
     val mut count : int
     val ext : int -> int
     val k : int
@@ -220,7 +220,7 @@ local argument and take its result at portable, with or without the interface.
   $ stag print-interface g.stag | tee g.stagi
   default @@ const
   val double : int @ _ -> int @ _
-  val boxed : int @ _ -> box[int] @ 'm0 with gc <= 'm0
+  val boxed : int @ _ -> box[int] @ (>= gc)
   $ cat > h.stag <<'X'
   > let local_arg (x @ local) = G.double x
   > let p @ portable = G.double 1
@@ -324,9 +324,9 @@ Context entries have separate read (`@ r`) and write (`<- w`) modes:
   $ stag print-interface entry_modes.stag > entry_modes.stagi
   $ cat entry_modes.stagi
   default @@ const
-  val rw : <unit>{x : mut ptr[int] @ local <- global} @ 'm0 -> <int @ 'm2>{..'a} @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm2 and gc <= 'm1
-  val write_only : <unit>{x : mut ptr[int] <- regional} @ 'm0 -> <unit>{x : mut ptr[int] <- regional} @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val read_write_poly : <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ 'm0 -> <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3)
+  val rw : <unit>{x : mut ptr[int] @ local <- global} @ 'm0 -> <int @ 'm1>{..'a} @ ('m0 >= gc) with 'm0 <= global and nonportable gc <= 'm1
+  val write_only : <unit>{x : mut ptr[int] <- regional} @ 'm0 -> <unit>{x : mut ptr[int] <- regional} @ exclave('m0)
+  val read_write_poly : <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ 'm0 -> <int>{x : mut ptr[int] @ 'm1 <- 'm2} @ exclave('m0)
   $ stag check entry_modes.stag > /dev/null
   $ cat > bad_write_local.stag <<'X'
   > let f (c : <unit>{x : mut ptr[int] <- local}) =
@@ -365,9 +365,9 @@ interface printed seals its implementation:
   end
   $ stag print-interface if_assigned.stag
   default @@ const
-  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with 'm0 <= 'm7 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2)
-  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with 'm0 <= 'm5 and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2)
-  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 where ..'c <= {..'d} except [g] under [closure 'm6] with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
+  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm7>{..'f} @ ('m0 >= gc) where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm9 under [closure 'm8]), ..'e <= {..'f} except [g; x] under [closure 'm8] with 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm7 and nonportable <= 'm4 and nonportable gc <= 'm9 and provenance('m9) <= provenance('m4) and meet(locality('m9), regional) <= locality('m4) and access('m9) <= access('m4) and 'm9 <= 'm8 and meet(locality('m8), regional) <= locality('m2)
+  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm5>{..'e} @ ('m0 >= gc) where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm6 under [region]), ..'d <= {..'e} except [x] under [region] with 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm5 and nonportable <= 'm5 and local nonportable gc <= 'm6 and provenance('m6) <= provenance('m2) and access('m6) <= access('m2)
+  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm4>{..'d} @ ('m0 >= gc) where ..'c <= {..'d} except [g] under [closure 'm5] with 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm4 and nonportable gc <= 'm5 and meet(locality('m5), regional) <= locality('m2)
   $ printf '[%%%%generated]\n' > if_assigned.stagi
   $ stag check if_assigned.stag
   --- if_assigned.stagi
@@ -375,9 +375,9 @@ interface printed seals its implementation:
   @@ -1,1 +1,5 @@
   -[%%generated]
   +[%%generated
-  +  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm8>{..'f} @ 'm7 @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm10 under [closure 'm9]), ..'e <= {..'f} except [g; x] under [closure 'm9] with 'm0 <= 'm7 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm8 and nonportable <= 'm4 and gc <= 'm7 and nonportable gc <= 'm10 and provenance('m10) <= provenance('m4) and meet(locality('m10), regional) <= locality('m4) and access('m10) <= access('m4) and 'm10 <= 'm9 and meet(locality('m9), regional) <= locality('m2)
-  +  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm6>{..'e} @ 'm5 @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm7 under [region]), ..'d <= {..'e} except [x] under [region] with 'm0 <= 'm5 and 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and local nonportable gc <= 'm7 and provenance('m7) <= provenance('m2) and access('m7) <= access('m2)
-  +  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm5>{..'d} @ 'm4 @@ const where ..'c <= {..'d} except [g] under [closure 'm6] with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm5 and gc <= 'm4 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
+  +  val use : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; x?'c : mut?'d ptr[int @@ 'm6] @ 'm4 <- 'm5; ..'e} @ 'm0 -> <'a @ 'm7>{..'f} @ ('m0 >= gc) @@ const where 'd => assign(x : ptr[int @@ 'm6] @ 'm5 <= 'm9 under [closure 'm8]), ..'e <= {..'f} except [g; x] under [closure 'm8] with 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm7 and nonportable <= 'm4 and nonportable gc <= 'm9 and provenance('m9) <= provenance('m4) and meet(locality('m9), regional) <= locality('m4) and access('m9) <= access('m4) and 'm9 <= 'm8 and meet(locality('m8), regional) <= locality('m2)
+  +  val use_reg : <'a @ 'm1>{x?'b : mut?'c ptr[int @@ 'm4] @ 'm2 <- 'm3; ..'d} @ 'm0 -> <int @ 'm5>{..'e} @ ('m0 >= gc) @@ const where 'c => assign(x : ptr[int @@ 'm4] @ 'm3 <= 'm6 under [region]), ..'d <= {..'e} except [x] under [region] with 'm0 <= global and 'm1 <= regional and regional nonportable <= 'm2 and 'm4 <= 'm5 and nonportable <= 'm5 and local nonportable gc <= 'm6 and provenance('m6) <= provenance('m2) and access('m6) <= access('m2)
+  +  val wrap : <'a @ 'm1>{g?'b : immut (unit @ _ -> 'a @ 'm3) @ 'm2; ..'c} @ 'm0 -> <'a @ 'm4>{..'d} @ ('m0 >= gc) @@ const where ..'c <= {..'d} except [g] under [closure 'm5] with 'm0 <= global and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and nonportable <= 'm2 and nonportable <= 'm3 and 'm3 <= 'm4 and nonportable gc <= 'm5 and meet(locality('m5), regional) <= locality('m2)
   +]
   File "if_assigned.stagi", line 1, characters 0-13:
   1 | [%%generated]

@@ -58,9 +58,16 @@ milestone 1:
   (`test_sig_modes.ml`); `stdlib/core/*.stagi` are still the long forms,
   regenerated once `default @@` is emitted.
 - `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
-  exclave('m)` shares `'m` between the arguments, which the implementation's
-  two independent arguments are more general than; the result of a join of
-  two variables can't be written inline.
+  exclave('m)` shares `'m` between the arguments. Under submoding it is as
+  general as the implementation's two independent arguments (`'m` can be
+  their join, which `exclave` preserves), but `match_value` can't take a
+  variable as the join of two, so `print-interface` (`Mode_printing`'s
+  `polar`) keeps them apart and writes the result's bounds in `with`. Merging
+  them needs `sub_value` to solve a variable bounded below by several as
+  their join.
+- A curried result's mode is written `-> @(m)`, whose parser takes no `<=`
+  or `>=` bounds, so a bracketed inline mode there is bracketed twice
+  (`@(('m0 >= gc))`); `@('m0 >= gc)` could parse as the same.
 - An inline mode is only a function type's side's (its variable's polarity
   comes from where the side is in the type): a binding's or an expression's
   annotation (`(x : t @ exclave('m))`), a declaration's type and `with`

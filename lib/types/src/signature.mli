@@ -148,9 +148,13 @@ val to_string_hum
     modalities other than the default, so the text reads back as a signature of
     exactly these items: unconstrained modes of function types' sides of types
     satisfying [crosses] (crossing every mode axis) are left out. Each signature
-    starts with a [default @@ m] if that saves writing modalities. *)
+    starts with a [default @@ m] if that saves writing modalities. With [polar]
+    (by default), a [val]'s type is written as general as its scheme under
+    submoding, as [match_value] matches it ([Type.Printer.create]'s [polar]),
+    rather than as exactly its scheme. *)
 val interface_to_string_hum
   :  ?of_prelude:bool
+  -> ?polar:bool
   -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)
   -> t
@@ -167,6 +171,7 @@ val interface_lines
   -> ?abbreviation:(Canonical_name.t -> bool)
   -> ?of_prelude:bool
   -> ?active_default:Value_modality.t
+  -> ?polar:bool
   -> ?crosses:(Type.ty -> bool)
   -> ?crosses_access:(Type.ty -> bool)
   -> t

@@ -210,7 +210,7 @@ and manifest types of a sealed submodule named as the signature writes them.
   $ stag print-interface e.stag | tee e.stagi
   type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
   type c2['m0 : mode] = C of ptr[int @@ 'm0]
-  val get : cell[int, external] @ 'm0 -> ptr[int @@ external] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val get : cell[int, external] @ 'm0 -> ptr[int @@ external] @ exclave('m0) @@ const
   module O : sig
     module P : sig
       type q

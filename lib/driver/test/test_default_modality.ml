@@ -59,7 +59,7 @@ let s = Int.to_string 3
     {|
     default @@ const
     val f : int @ _ -> int @ _
-    val g : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val g : 'a @ 'm0 -> 'a @ exclave('m0)
     val h : int @ _ -> int @ _
     val s : string @@ nonportable
     sealed
@@ -95,7 +95,7 @@ end
   [%expect
     {|
     val f : int @ _ -> int @ _ @@ const
-    val g : 'a @ 'm0 -> 'a @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val g : 'a @ 'm0 -> 'a @ exclave('m0) @@ const
     val s : string
     val p : ptr[int]
     module N : sig
@@ -197,7 +197,7 @@ end
     val k : int
     [%%generated
       val f : int @ _ -> int @ _
-      val g : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+      val g : 'a @ 'm0 -> 'a @ exclave('m0)
       val s : string @@ nonportable
       module N : sig
         default @@ const

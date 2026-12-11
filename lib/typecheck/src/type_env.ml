@@ -2193,7 +2193,7 @@ let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
     then Ok ()
     else (
       let variances =
-        Inline_mode.side_variances ~con:(Fresh.cons t.fresh).variances ty
+        Type.side_variances ~con:(Fresh.cons t.fresh).variances ty
       in
       List.fold_result inline ~init:() ~f:(fun () (var, base, inline) ->
         Inline_mode.constrain

@@ -409,7 +409,7 @@ end
     {|
     ((Signature_value_mismatch (name id)
       (got
-       "'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'b : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable <= 'm1")
+       "'a @ 'm0 -> 'b @ _ -> 'a @ (exclave('m0) >= nonportable) with 'b : pointer_free")
       (expected "'a -> 'b -> 'a with 'a : pointer_free")
       (defined_at t.stag:3:2-67))
      @ t.stag:2:15-61)
@@ -424,7 +424,7 @@ end
     {|
     ((Signature_value_mismatch (name id)
       (got
-       "'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'b : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable <= 'm1")
+       "'a @ 'm0 -> 'b @ _ -> 'a @ (exclave('m0) >= nonportable) with 'b : pointer_free")
       (expected "'a -> 'b -> 'a") (defined_at t.stag:3:2-67))
      @ t.stag:2:15-38)
     |}]

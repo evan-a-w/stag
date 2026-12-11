@@ -496,6 +496,17 @@ val has_weak_variable : ty -> bool
     is still a scheme. *)
 val has_generic_variable : ty -> bool
 
+(** The variance of each arrow side's variable in a type, by [Mode.Var.id]: the
+    join of its occurrences', [con] giving types' parameters'. Sides elsewhere
+    (an entry's, a code type's) aren't given one. A link [opaque] gives the
+    arguments of is taken as a type of them not known, as an abbreviation
+    printed by name. *)
+val side_variances
+  :  ?opaque:(ty -> arg list option)
+  -> con:Variance.of_con
+  -> ty
+  -> Variance.t Int.Table.t
+
 (** Renders types for humans. Variables are named in order of appearance,
     consistently across the types one printer renders; weak (unbound) ones are
     prefixed with [_]. A cyclic type is written [(t as 'a)], with ['a] in [t]
@@ -525,7 +536,10 @@ module Printer : sig
       without a mode is printed so, unless [curried_moded]. With [signature],
       unprinted arrow [curry] modes in contravariant or invariant positions read
       back as [regional], so variables constrained below them print their
-      implied [regional] upper bound. *)
+      implied [regional] upper bound, and a mode variable may be written inline
+      ([Mode_printing.create]'s [inline]); with [polar], as general under
+      submoding ([Mode_printing.create]'s [polar]), as a [val] of an interface
+      is matched. *)
   val create
     :  ?type_name:(Canonical_name.t -> string)
     -> ?modes:bool
@@ -537,6 +551,7 @@ module Printer : sig
     -> ?name_modes:bool
     -> ?crosses_access:(ty -> bool)
     -> ?curried_moded:bool
+    -> ?polar:bool
     -> unit
     -> t
 

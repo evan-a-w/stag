@@ -29,9 +29,11 @@ val stale_diagnostic : Loc.t -> Diagnostic.t
 
 (** The interface of the module at [path] of [checked], as print-interface
     prints it: [None] if it isn't a module of the program. With [of_prelude],
-    [checked] is the prelude's, whose names are printed as within it. *)
+    [checked] is the prelude's, whose names are printed as within it. [polar] is
+    [Signature.interface_to_string_hum]'s. *)
 val print
   :  ?of_prelude:bool
+  -> ?polar:bool
   -> Typecheck.Checked.t
   -> path:string list
   -> string option

@@ -715,6 +715,7 @@ let rec block
   ~of_prelude
   ~modes
   ?(interface = false)
+  ?(polar = false)
   ?(in_module_type = false)
   ?crosses
   ~crosses_access
@@ -749,6 +750,7 @@ let rec block
            ~of_prelude
            ~modes
            ~interface
+           ~polar
            ~in_module_type
            ?crosses
            ~crosses_access
@@ -760,6 +762,7 @@ and lines
   ~of_prelude
   ~modes
   ~interface
+  ~polar
   ~in_module_type
   ?crosses
   ~crosses_access
@@ -775,9 +778,10 @@ and lines
       && (abbreviations name || Scope.declares_in_enclosing enclosing name)
     else abbreviations name
   in
-  let printed ?(declaration = false) f =
+  let printed ?(declaration = false) ?(polar = false) f =
     let printer =
       Type.Printer.create
+        ~polar
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~signature:(interface || in_module_type)
@@ -801,6 +805,7 @@ and lines
          ~of_prelude
          ~modes
          ~interface
+         ~polar
          ~in_module_type
          ?crosses
          ~crosses_access
@@ -872,20 +877,24 @@ and lines
   | Value ({ name; mut_; scheme; _ } as value) when interface || in_module_type
     ->
     let line, weak =
-      printed (fun printer ->
-        let ty = Type.Printer.ty printer scheme in
-        sprintf
-          "val %s%s : %s%s"
-          (if mut_ then "mut " else "")
-          name
-          ty
-          (match
-             Value_modality.written
-               (value_modality value ~crosses_access)
-               ~default
-           with
-           | [] -> ""
-           | atoms -> " @@ " ^ String.concat ~sep:" " atoms))
+      (* An interface's [val] is matched by submoding, a module type's by
+         equivalence, and a [mut] one is assigned too. *)
+      printed
+        ~polar:(polar && (not in_module_type) && not mut_)
+        (fun printer ->
+          let ty = Type.Printer.ty printer scheme in
+          sprintf
+            "val %s%s : %s%s"
+            (if mut_ then "mut " else "")
+            name
+            ty
+            (match
+               Value_modality.written
+                 (value_modality value ~crosses_access)
+                 ~default
+             with
+             | [] -> ""
+             | atoms -> " @@ " ^ String.concat ~sep:" " atoms))
     in
     (* A weak variable has no syntax: no interface gives its type. One fixed to
        a point prints as that constant, which reads back as it. *)
@@ -1060,6 +1069,7 @@ let interface_lines
   ?(abbreviation = Fn.const true)
   ?(of_prelude = false)
   ?active_default
+  ?(polar = true)
   ?crosses
   ?(crosses_access = fun _ -> false)
   t
@@ -1090,6 +1100,7 @@ let interface_lines
         ~of_prelude
         ~modes:true
         ~interface:true
+        ~polar
         ?crosses
         ~crosses_access
         ~abbreviations:(fun type_name ->
@@ -1098,8 +1109,8 @@ let interface_lines
         (List.filter items ~f:only))
 ;;
 
-let interface_to_string_hum ?of_prelude ?crosses ?crosses_access t ~path =
-  interface_lines ?of_prelude ?crosses ?crosses_access t ~path
+let interface_to_string_hum ?of_prelude ?polar ?crosses ?crosses_access t ~path =
+  interface_lines ?of_prelude ?polar ?crosses ?crosses_access t ~path
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

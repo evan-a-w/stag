@@ -37,7 +37,7 @@ Core.Lru.t abstract.
 
   $ stag print-interface stdlib/core/option.stag | head -3
   default @@ const
-  val some : 'a @ 'm0 -> option['a] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val some : 'a @ 'm0 -> option['a] @ exclave('m0)
   val is_some : option['a] @ _ -> bool @ _
 
   $ for f in $(ls stdlib/core/*.stag | LC_ALL=C sort); do

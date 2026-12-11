@@ -262,10 +262,11 @@ let stale_diagnostic loc =
      .corrected file"
 ;;
 
-let print ?of_prelude (checked : Typecheck.Checked.t) ~path =
+let print ?of_prelude ?polar (checked : Typecheck.Checked.t) ~path =
   let crosses, crosses_access = checked.interface_crossing ~path () in
   Signature.interface_to_string_hum
     ?of_prelude
+    ?polar
     ~crosses
     ~crosses_access
     (Typecheck.Checked.implementation checked ~path)

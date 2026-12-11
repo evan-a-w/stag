@@ -1987,6 +1987,69 @@ let sexp_of_bound { row; shadowed; locks = _; loc = _; viewpoint = _ } =
   [%sexp { row : row; shadowed : String.Set.t }]
 ;;
 
+let side_variances ?(opaque = fun _ -> None) ~con start =
+  let sides = Int.Table.create () in
+  let side (variance : Variance.t) (side : Arrow_modes.Side.t) =
+    Option.iter (Arrow_modes.Side.var side) ~f:(fun var ->
+      Hashtbl.update sides (Mode.Var.id var) ~f:(fun before ->
+        Variance.join (Option.value before ~default:Variance.Bivariant) variance))
+  in
+  let visited = Int.Table.create () in
+  let first_visit id variance =
+    let before =
+      Option.value (Hashtbl.find visited id) ~default:Variance.Bivariant
+    in
+    let after = Variance.join before variance in
+    Hashtbl.set visited ~key:id ~data:after;
+    not (Variance.equal before after)
+  in
+  let rec ty (variance : Variance.t) (ty' : ty) =
+    match ty' with
+    | TVar { id; state = Link target; _ } ->
+      if first_visit id variance
+      then (
+        match opaque ty' with
+        | Some args -> con_args variance ~declared:None args
+        | None -> ty variance target)
+    | TVar _ -> ()
+    | TCon (name, args) -> con_args variance ~declared:(con name) args
+    | TArrow (arg, res, modes) ->
+      let contravariant = Variance.compose ~outer:variance Contravariant in
+      side contravariant modes.arg;
+      side variance modes.res;
+      side contravariant modes.curry;
+      ty contravariant arg;
+      ty variance res
+    | TTuple tys -> List.iter tys ~f:(ty variance)
+    | TCode { inner; context; mode = _ } ->
+      ty Invariant inner;
+      row context
+    | TRecord { id; row = r } | TVariant { id; row = r } ->
+      if first_visit id Invariant then row r
+  and con_args variance ~declared args =
+    List.iteri args ~f:(fun i arg ->
+      let inner =
+        Option.bind declared ~f:(fun declared -> List.nth declared i)
+        |> Option.value ~default:Variance.Invariant
+      in
+      match (arg : arg) with
+      | ATy t -> ty (Variance.compose ~outer:variance inner) t
+      | ARow r -> row r
+      | AMode _ -> ())
+  and row (row' : row) =
+    match row' with
+    | REmpty -> ()
+    | RExtend (_, _, _, _, t, rest) ->
+      ty Invariant t;
+      row rest
+    | RVar { id; state = Link target; _ } ->
+      if first_visit id Invariant then row target
+    | RVar _ -> ()
+  in
+  ty Covariant start;
+  sides
+;;
+
 module Printer = struct
   module Bounded = struct
     type t =
@@ -2042,6 +2105,8 @@ module Printer = struct
     ; curried_moded : bool
     ; signature : bool
     ; mutable relation : Mode_relation.t
+    ; mutable side_polarities : Variance.t Int.Table.t
+    (* Of the type being rendered, as [side_variances] gives them read back. *)
     }
 
   let create
@@ -2055,6 +2120,7 @@ module Printer = struct
     ?(name_modes = false)
     ?(crosses_access = fun _ -> false)
     ?(curried_moded = false)
+    ?(polar = false)
     ()
     =
     { type_name
@@ -2073,7 +2139,13 @@ module Printer = struct
     ; elided = Int.Hash_set.create ()
     ; counting = None
     ; modes =
-        Option.some_if modes (Mode_printing.create ~name_all:name_modes ())
+        Option.some_if
+          modes
+          (Mode_printing.create
+             ~name_all:name_modes
+             ~inline:signature
+             ~polar
+             ())
     ; pointer_free = Queue.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()
@@ -2083,6 +2155,7 @@ module Printer = struct
     ; curried_moded
     ; signature
     ; relation = Submode
+    ; side_polarities = Int.Table.create ()
     }
   ;;
 
@@ -2340,7 +2413,7 @@ module Printer = struct
     match Arrow_modes.Side.var side, t.modes, t.counting with
     | Some var, Some modes, None ->
       (match Mode_printing.side modes var with
-       | `Name _ | `Anonymous -> side
+       | `Name _ | `Anonymous | `Inline _ -> side
        | `Atoms atoms ->
          let point axis =
            List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
@@ -2421,7 +2494,13 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Arg
               | `Res -> `Res)
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (crosses_access_checked t ty))
+           ~polarity:
+             (match position with
+              | `Arg | `Res ->
+                Hashtbl.find t.side_polarities (Mode.Var.id var)
+                |> Option.value ~default:Variance.Invariant
+              | `Code -> Invariant);
          Written "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2430,6 +2509,7 @@ module Printer = struct
             Unwritten
           | `Anonymous -> Written "_"
           | `Name name -> Var_name name
+          | `Inline text -> Written text
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
       (* In a declaration, a mode parameter alone is [global]. *)
@@ -2453,13 +2533,14 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (crosses_access_checked t ty))
+           ~polarity:Invariant;
          at (Written "_")
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> at (Written "_")
           | `Name name -> at (Var_name name)
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
   ;;
 
   let mode_side ?curried t side ~ty ~position =
@@ -2509,12 +2590,18 @@ module Printer = struct
     | Var var, _, Some modes ->
       (match t.counting with
        | Some _ ->
-         Mode_printing.count modes var ~side:`Mode_arg ~reads_access:false;
+         Mode_printing.count
+           modes
+           var
+           ~side:`Mode_arg
+           ~reads_access:false
+           ~polarity:Invariant;
          Some "_"
        | None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> Some "_"
           | `Name name -> Some name
+          | `Inline _ -> assert false
           | `Atoms atoms ->
             let point axis =
               List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
@@ -2945,13 +3032,14 @@ module Printer = struct
            modes
            var
            ~side:`Arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~polarity:Invariant;
          "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> "_"
           | `Name name -> name
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
     | Var_at { var; locality } ->
       let at name = locality_atom locality ^ " " ^ name in
       (match t.modes, t.counting with
@@ -2961,13 +3049,14 @@ module Printer = struct
            modes
            var
            ~side:`Mode_arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~polarity:Invariant;
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> at "_"
           | `Name name -> at name
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
 
   and locks_suffix t ?ty locks =
     match locks with
@@ -3212,7 +3301,8 @@ module Printer = struct
   (* Renders with [render] once, on a copy, to find the assignment variables
      named once, so in no bound either, to elide, then for real. The copy prints
      the bounds it reaches, not those queued before, which print with [t]. *)
-  let eliding t ~render =
+  let eliding ?(side_polarities = Int.Table.create ()) t ~render =
+    t.side_polarities <- side_polarities;
     let counts = Int.Table.create () in
     let copy =
       { t with
@@ -3239,7 +3329,14 @@ module Printer = struct
   ;;
 
   let ty ?(atomic = false) t ty =
-    eliding t ~render:(fun t ->
+    let side_polarities =
+      side_variances
+        ty
+        ~con:(fun _ -> None)
+        ~opaque:(fun ty ->
+          Option.map (abbreviation t ty) ~f:(fun (_, { args; _ }) -> args))
+    in
+    eliding ~side_polarities t ~render:(fun t ->
       Hashtbl.clear t.introduced;
       ty_to_string ~on_spine:true t ~prec:(if atomic then 2 else 0) ty)
   ;;

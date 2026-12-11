@@ -45,6 +45,13 @@ module Printed = struct
              ; hi = { var = b; axis }
              }))
   ;;
+
+  let vars = function
+    | Lower (n, _) | Upper (n, _) -> [ n.var ]
+    | Plain (a, b) -> [ a; b ]
+    | Relation { lo; hi; _ } -> [ lo.var; hi.var ]
+    | Meet (args, c, _) -> c :: args
+  ;;
 end
 
 (* A constraint not added yet, printed [unless] its guards are pointer-free, or,
@@ -90,6 +97,30 @@ module Partial = struct
     }
 end
 
+module Polar = struct
+  type t =
+    { merged : int Int.Table.t (** Classes written as another, by it. *)
+    ; inline : int Mode_inline.t Int.Table.t
+    ; fixed : Int.Hash_set.t (** Written without a mode, as the default. *)
+    ; anonymous : Int.Hash_set.t
+    }
+
+  let none () =
+    { merged = Int.Table.create ()
+    ; inline = Int.Table.create ()
+    ; fixed = Int.Hash_set.create ()
+    ; anonymous = Int.Hash_set.create ()
+    }
+  ;;
+
+  let written_out t rep =
+    Hashtbl.mem t.merged rep
+    || Hashtbl.mem t.inline rep
+    || Hash_set.mem t.fixed rep
+    || Hash_set.mem t.anonymous rep
+  ;;
+end
+
 (* [internal] are the nodes, not of the variables counted, in meets with theirs
    (and so on): kept by their schemes, and named where [Mode_meets.eliminate]
    can't eliminate them. *)
@@ -108,13 +139,17 @@ type t =
   ; atoms : (Mode.Axis.Any.t * int) list Int.Table.t
   ; names : string Int.Table.t
   ; anonymous : Int.Hash_set.t
+  ; polarities : Variance.t Int.Table.t
+  ; mutable polar_forms : Polar.t
   ; name_all : bool
+  ; inline_modes : bool
+  ; polar : bool
   ; mutable weak : bool
   ; mutable printed : Printed.t list
   ; mutable guarded : Guarded.t list
   }
 
-let create ?(name_all = false) () =
+let create ?(name_all = false) ?(inline = false) ?(polar = false) () =
   { vars = Int.Table.create ()
   ; internal = Mode_node.Table.create ()
   ; order = Int.Table.create ()
@@ -129,16 +164,28 @@ let create ?(name_all = false) () =
   ; atoms = Int.Table.create ()
   ; names = Int.Table.create ()
   ; anonymous = Int.Hash_set.create ()
+  ; polarities = Int.Table.create ()
+  ; polar_forms = Polar.none ()
   ; name_all
+  ; inline_modes = inline
+  ; polar
   ; weak = false
   ; printed = []
   ; guarded = []
   }
 ;;
 
-let count t var ~(side : [ `Arg | `Res | `Res_at | `Mode_arg ]) ~reads_access =
+let count
+  t
+  var
+  ~(side : [ `Arg | `Res | `Res_at | `Mode_arg ])
+  ~reads_access
+  ~polarity
+  =
   let id = Mode.Var.id var in
   Hashtbl.set t.vars ~key:id ~data:var;
+  Hashtbl.update t.polarities id ~f:(fun before ->
+    Variance.join (Option.value before ~default:Variance.Bivariant) polarity);
   if reads_access then Hash_set.add t.access_read id;
   (match side with
    | `Arg -> Hash_set.add t.on_arrows id
@@ -400,6 +447,305 @@ let guarded t closure ~ids ~solver_nodes ~is_node =
     in
     Option.map kind ~f:(fun kind -> { Guarded.kind; guards; holds }))
   |> List.dedup_and_sort ~compare:Guarded.compare
+;;
+
+(* What the printed constraints say of a class: bounds, and relations on one
+   axis of the forms [Mode_inline] writes; any other ([Meet]s, the [static] and
+   [const] ones between axes) makes it [unwritable]. *)
+module Polar_info = struct
+  module Edge = struct
+    type t =
+      | Every_axis (** A [Printed.Plain]. *)
+      | On of Mode.Axis.Any.t * Written.t
+  end
+
+  type t =
+    { lowers : (Mode.Axis.Any.t * int) list
+    ; uppers : (Mode.Axis.Any.t * int) list
+    ; incoming : (int * Edge.t) list
+    ; outgoing : (int * Edge.t) list
+    ; unwritable : bool
+    }
+
+  let empty =
+    { lowers = []
+    ; uppers = []
+    ; incoming = []
+    ; outgoing = []
+    ; unwritable = false
+    }
+  ;;
+
+  let of_printed (printed : Printed.t list) =
+    let infos = Int.Table.create () in
+    let update var ~f =
+      Hashtbl.update infos var ~f:(fun info ->
+        f (Option.value info ~default:empty))
+    in
+    let edge lo hi edge =
+      update lo ~f:(fun info ->
+        { info with outgoing = (hi, edge) :: info.outgoing });
+      update hi ~f:(fun info ->
+        { info with incoming = (lo, edge) :: info.incoming })
+    in
+    let unwritable var =
+      update var ~f:(fun info -> { info with unwritable = true })
+    in
+    List.iter printed ~f:(function
+      | Lower (n, p) ->
+        update n.var ~f:(fun info ->
+          { info with lowers = (n.axis, p) :: info.lowers })
+      | Upper (n, p) ->
+        update n.var ~f:(fun info ->
+          { info with uppers = (n.axis, p) :: info.uppers })
+      | Plain (lo, hi) -> edge lo hi Every_axis
+      | Relation { lo; written = (Plain _ | Meet _ | Release) as written; hi }
+        when Mode.Axis.Any.equal lo.axis hi.axis ->
+        edge lo.var hi.var (On (lo.axis, written))
+      | Relation { lo; hi; _ } ->
+        unwritable lo.var;
+        unwritable hi.var
+      | Meet (args, c, _) -> List.iter (c :: args) ~f:unwritable);
+    infos
+  ;;
+
+  let on axis points =
+    List.filter_map points ~f:(fun (axis', p) ->
+      Option.some_if (Mode.Axis.Any.equal axis axis') p)
+  ;;
+
+  let lower t axis = List.fold (on axis t.lowers) ~init:0 ~f:Int.max
+
+  let upper t axis =
+    List.fold (on axis t.uppers) ~init:(Mode.Axis.Any.size axis - 1) ~f:Int.min
+  ;;
+
+  (* On [axis], by the point of the other end of [edges]: the least they raise a
+     node to from [Lower], or the greatest they let it be from [Upper]. [None]
+     if none relates the axis. *)
+  let table edges axis ~(direction : Mode_inline.Direction.t) =
+    let adjoint, combine =
+      match direction with
+      | Lower -> Mode.Morphism.left, Int.max
+      | Upper -> Mode.Morphism.right, Int.min
+    in
+    let size = Mode.Axis.Any.size axis in
+    List.filter_map edges ~f:(fun (_, (edge : Edge.t)) ->
+      match edge with
+      | Every_axis -> Some (Array.init size ~f:Fn.id)
+      | On (axis', written) when Mode.Axis.Any.equal axis axis' ->
+        Some (Array.init size ~f:(adjoint (Written.morphism written)))
+      | On _ -> None)
+    |> List.reduce ~f:(Array.map2_exn ~f:combine)
+  ;;
+end
+
+let default_point (Mode.Axis.Any.T axis) =
+  let module C = (val Mode.Axis.chain axis) in
+  C.index (Mode.Const.get Arrow_modes.default_const axis)
+;;
+
+(* The classes of [reps] [settle] writes with no name of their own. Only a class
+   whose occurrences are all covariant ([Lower]: read back bounded from below
+   alone) or all contravariant ([Upper]), as [Type.side_variances] gives the
+   sides read back, and generic, in no constraint but those [printed] (not
+   [excluded]), and in those only bounded on its side, is:
+
+   - Bounded only by points, or by them and a single class [base] through
+     [Mode_inline]'s functions on each axis, written inline as that, which reads
+     back as a fresh variable with just those constraints, so the same scheme
+     when written once ([(<= global)], [exclave('m0)]). Where it doesn't read an
+     axis, a [base] relates it too as read back, so only as [base] itself, and
+     only if [printed] relates it so too ([Printed.Plain]).
+   - With [polar] (of a [val] matched by submoding, not by equivalence), written
+     as what is as general under submoding: inline when written more than once
+     too (each occurrence's fresh variable can be the others' least or greatest
+     solution); without a mode ([fixed]) if bounded from below by the default
+     alone; as its [base] when bounded by it alone on every axis, unless that
+     would raise [base] to a result's floor. Contravariant classes bounding one
+     covariant class alike stay apart: as one (their join), [match_value] can't
+     match them against the module's (docs/plans.md). *)
+let polar_forms
+  t
+  ~(printed : Printed.t list)
+  ~reps
+  ~members
+  ~live
+  ~hidden
+  ~base_lower
+  ~lower
+  ~excluded
+  =
+  let polar = Polar.none () in
+  let infos = Polar_info.of_printed printed in
+  let info rep =
+    Hashtbl.find infos rep |> Option.value ~default:Polar_info.empty
+  in
+  let rank = Int.Table.create () in
+  List.iteri reps ~f:(fun i rep -> Hashtbl.set rank ~key:rep ~data:i);
+  let count rep =
+    List.sum (module Int) (members rep) ~f:(fun id ->
+      Hashtbl.find t.counts id |> Option.value ~default:0)
+  in
+  let single rep =
+    match members rep with
+    | [ _ ] -> count rep = 1
+    | _ -> false
+  in
+  let generic rep =
+    List.for_all (members rep) ~f:(fun id ->
+      Hashtbl.find t.vars id |> Option.exists ~f:Mode.Var.is_generic)
+  in
+  let named rep =
+    (not (Hashtbl.mem t.atoms rep))
+    && (not (Hash_set.mem t.anonymous rep))
+    && generic rep
+  in
+  let direction rep : Mode_inline.Direction.t option =
+    if excluded rep || (info rep).unwritable || not (named rep)
+    then None
+    else (
+      match
+        List.fold (members rep) ~init:Variance.Bivariant ~f:(fun acc id ->
+          Variance.join
+            acc
+            (Hashtbl.find t.polarities id |> Option.value ~default:Invariant))
+      with
+      | Covariant -> Some Lower
+      | Contravariant -> Some Upper
+      | Bivariant | Invariant -> None)
+  in
+  let has wanted rep =
+    [%equal: Mode_inline.Direction.t option] (direction rep) (Some wanted)
+  in
+  let edges rep (direction : Mode_inline.Direction.t) =
+    match direction with
+    | Lower -> (info rep).incoming
+    | Upper -> (info rep).outgoing
+  in
+  let one_sided rep (direction : Mode_inline.Direction.t) =
+    let info = info rep in
+    match direction with
+    | Lower -> List.is_empty info.uppers && List.is_empty info.outgoing
+    | Upper -> List.is_empty info.lowers && List.is_empty info.incoming
+  in
+  let axes rep = List.filter Mode.Axis.Any.all ~f:(live rep) in
+  let floor rep axis = base_lower { Mode_node.var = rep; axis } in
+  let bound rep (direction : Mode_inline.Direction.t) axis =
+    match direction with
+    | Lower -> Int.max (floor rep axis) (Polar_info.lower (info rep) axis)
+    | Upper -> Polar_info.upper (info rep) axis
+  in
+  let sources rep direction =
+    List.map (edges rep direction) ~f:fst
+    |> List.dedup_and_sort
+         ~compare:(Comparable.lift Int.compare ~f:(Hashtbl.find_exn rank))
+  in
+  let bases = Int.Hash_set.create () in
+  let into rep = Hashtbl.find polar.merged rep |> Option.value ~default:rep in
+  let decide v (direction : Mode_inline.Direction.t) =
+    let combine =
+      match direction with
+      | Lower -> Int.max
+      | Upper -> Int.min
+    in
+    match
+      List.map (sources v direction) ~f:into
+      |> List.dedup_and_sort ~compare:Int.compare
+    with
+    | [ base ]
+      when (single v || t.polar)
+           && base <> v
+           && named base
+           && not (Polar.written_out polar base) ->
+      let edges = edges v direction in
+      let relates_unread =
+        List.is_empty (hidden v)
+        || List.exists edges ~f:(fun (_, (edge : Polar_info.Edge.t)) ->
+          match edge with
+          | Every_axis -> true
+          | On _ -> false)
+      in
+      let targets =
+        List.map (axes v) ~f:(fun axis ->
+          let size = Mode.Axis.Any.size axis in
+          let c = bound v direction axis in
+          ( axis
+          , match Polar_info.table edges axis ~direction with
+            | Some table -> Array.map table ~f:(combine c)
+            | None -> Array.create ~len:size c ))
+      in
+      let fit ~floor =
+        Mode_inline.fit ~base:(Some base) ~direction ~floor targets
+        |> Option.filter ~f:(fun (form : _ Mode_inline.t) ->
+          not
+            (form.exclave
+             && List.mem
+                  (hidden v)
+                  (Mode.Axis.Any.T Locality)
+                  ~equal:Mode.Axis.Any.equal))
+      in
+      (match fit ~floor:(floor v) with
+       | Some form when Mode_inline.is_base form ->
+         let raises_base =
+           List.exists (axes v) ~f:(fun axis ->
+             floor v axis > lower { Mode_node.var = base; axis })
+         in
+         if t.polar && relates_unread && not raises_base
+         then (
+           Hashtbl.set polar.merged ~key:v ~data:base;
+           Hash_set.add bases base)
+         else (
+           match fit ~floor:(fun _ -> 0) with
+           | Some form when (not (Mode_inline.is_base form)) && relates_unread
+             ->
+             Hashtbl.set polar.inline ~key:v ~data:form;
+             Hash_set.add bases base
+           | Some _ | None -> ())
+       | Some form when relates_unread ->
+         Hashtbl.set polar.inline ~key:v ~data:form;
+         Hash_set.add bases base
+       | Some _ | None -> ())
+    | [] ->
+      let bounds =
+        List.map (axes v) ~f:(fun axis -> axis, bound v direction axis)
+      in
+      let unbounded =
+        List.for_all bounds ~f:(fun (axis, b) ->
+          match direction with
+          | Lower -> b = floor v axis
+          | Upper -> b = Mode.Axis.Any.size axis - 1)
+      in
+      if unbounded
+      then (if t.polar && not t.name_all then Hash_set.add polar.anonymous v)
+      else if t.polar
+              && [%equal: Mode_inline.Direction.t] direction Lower
+              && List.for_all bounds ~f:(fun (axis, b) ->
+                b = default_point axis)
+      then Hash_set.add polar.fixed v
+      else if single v || t.polar
+      then
+        Option.iter
+          (Mode_inline.fit
+             ~base:None
+             ~direction
+             ~floor:(floor v)
+             (List.map bounds ~f:(fun (axis, b) ->
+                axis, Array.create ~len:(Mode.Axis.Any.size axis) b)))
+          ~f:(fun form -> Hashtbl.set polar.inline ~key:v ~data:form)
+    | _ :: _ :: _ | [ _ ] -> ()
+  in
+  if t.inline_modes
+  then
+    List.iter
+      (List.filter reps ~f:(has Lower) @ List.filter reps ~f:(has Upper))
+      ~f:(fun v ->
+        let direction = Option.value_exn (direction v) in
+        if (not (Polar.written_out polar v))
+           && (not (Hash_set.mem bases v))
+           && one_sided v direction
+        then decide v direction);
+  polar
 ;;
 
 (* The variables are grouped into classes equal on every axis they read, each
@@ -783,6 +1129,8 @@ let settle t =
     | Relation { lo; hi; _ } ->
       Hash_set.add related lo.var;
       Hash_set.add related hi.var);
+  let guarded = Hash_set.copy related in
+  let class_members = members in
   let bounded = Mode_node.Hash_set.create () in
   List.iter printed ~f:(function
     | Meet (args, c, _) -> List.iter (c :: args) ~f:(Hash_set.add related)
@@ -832,6 +1180,32 @@ let settle t =
                 Hash_set.mem bounded { Mode_node.var = rep; axis })))
        && Option.equal Int.equal (Hashtbl.find members rep) (Some 1)
     then Hash_set.add t.anonymous rep);
+  let polar =
+    polar_forms
+      t
+      ~printed
+      ~reps
+      ~members:class_members
+      ~live
+      ~hidden
+      ~base_lower
+      ~lower:(Mode_closure.lower closure)
+      ~excluded:(Hash_set.mem guarded)
+  in
+  t.polar_forms <- polar;
+  Hashtbl.iteri polar.merged ~f:(fun ~key:merged ~data:into ->
+    List.iter (class_members merged) ~f:(fun id ->
+      Hashtbl.set t.rep ~key:id ~data:into));
+  Hash_set.iter polar.anonymous ~f:(Hash_set.add t.anonymous);
+  Hash_set.iter polar.fixed ~f:(fun rep ->
+    Hashtbl.set
+      t.atoms
+      ~key:rep
+      ~data:(List.map (axes rep) ~f:(fun axis -> axis, default_point axis)));
+  let printed =
+    List.filter printed ~f:(fun printed ->
+      not (List.exists (Printed.vars printed) ~f:(Polar.written_out polar)))
+  in
   let rank = Int.Table.create () in
   List.iteri reps ~f:(fun i rep -> Hashtbl.set rank ~key:rep ~data:i);
   let rank = Hashtbl.find_exn rank in
@@ -876,6 +1250,11 @@ let side t var =
   let rep = rep t var in
   match Hashtbl.find t.atoms rep with
   | Some atoms -> `Atoms atoms
+  | None when Hashtbl.mem t.polar_forms.inline rep ->
+    `Inline
+      (Mode_inline.to_string
+         (Hashtbl.find_exn t.polar_forms.inline rep)
+         ~name:(name t))
   | None when Hash_set.mem t.anonymous rep || Hash_set.mem t.elided rep ->
     `Anonymous
   | None -> `Name (name t rep)

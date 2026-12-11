@@ -101,7 +101,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature |}];
+    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature |}];
   show
     {|
 module M : sig
@@ -135,7 +135,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value check has type ptr[r @@ _] @ _ -> string @ 'm0 with nonportable gc <= 'm0, which is not as general as the type ptr[r @@ 'm0] -> string of the signature (a mode variable is constrained by an outer binding: it is annotated meet(provenance('a), provenance('b)) <= provenance('c) (at t.stag:4:23-60)) |}]
+    {| The value check has type ptr[r @@ _] @ _ -> string @ (>= nonportable gc), which is not as general as the type ptr[r @@ 'm0] -> string of the signature (a mode variable is constrained by an outer binding: it is annotated meet(provenance('a), provenance('b)) <= provenance('c) (at t.stag:4:23-60)) |}]
 ;;
 
 let%expect_test "S2: type declaration mode parameter constraints added by impl \
@@ -165,7 +165,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value stash has type ptr[int] @ 'm0 -> unit @ _ with 'm0 <= global, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
+    {| The value stash has type ptr[int] @ (<= global) -> unit @ _, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
 ;;
 
 let%expect_test "curried mode propagation through -> @(mode) and parenthesized \
@@ -651,10 +651,10 @@ end
   [%expect
     {|
     module type S = sig
-      val arg : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
-      val res : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
-      val callback : (string @ 'm0 -> unit) -> string @ 'm1 -> unit with 'm1 <= 'm0 and release(locality('m1)) <= locality('m0)
-      val alone : unit -> string @ 'm0 with nonportable external <= 'm0
+      val arg : string @ 'm0 -> string @ ('m0 >= portable) with 'm0 <= global
+      val res : string @ 'm0 -> string @ ('m0 >= gc)
+      val callback : (string @ exclave('m0) -> unit) -> string @ 'm0 -> unit
+      val alone : unit -> string @ (>= nonportable external)
       val exclave_arg : string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and meet(locality('m0), regional) <= locality('m1)
       val both_ways : ptr[string -> string @ 'm0] -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0)
     end

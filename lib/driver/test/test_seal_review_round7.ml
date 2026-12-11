@@ -130,7 +130,7 @@ end
 |};
   [%expect
     {|
-    The value id has type 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type ptr[int] @ 'm0 -> ptr[int] @ 'm1 of the signature
+    The value id has type 'a @ 'm0 -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ 'm0 -> ptr[int] @ 'm1 of the signature
     The value w has type ptr[int] -> ptr[int], which is not as general as the type ptr[int] @ read_only -> ptr[int] of the signature
     The value p has type 'a -> 'a, which is not as general as the type 'a @ read_only -> 'a of the signature
     The value l has type string -> string, which is not as general as the type string @ local -> string of the signature

@@ -45,7 +45,7 @@ reads back. So does a `let mut` holding `read_only` values.
   > X
   $ stag print-interface ro.stag | tee ro.stagi
   val shared : ptr[int]
-  val view : ptr[int] @ 'm0 -> ptr[int] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and read_only <= 'm1
+  val view : ptr[int] @ 'm0 -> ptr[int] @ (exclave('m0) >= read_only) @@ const
   val ro : ptr[int] @@ read_only
   val mut held : ptr[int] @@ read_only
   val n : int @@ const
@@ -161,7 +161,7 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  val d : (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ exclave('m0) @@ const
   val e : ptr[int] @ local read_only -> int -> int @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -

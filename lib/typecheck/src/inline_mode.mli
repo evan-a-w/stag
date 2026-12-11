@@ -31,8 +31,3 @@ val constrain
   -> Mode.Var.t
   -> variance:Variance.t
   -> (unit, Typecheck_error.t) Result.t
-
-(** The variance of each arrow side's variable in a type, by [Mode.Var.id]: the
-    join of its occurrences', [con] giving types' parameters'. Sides elsewhere
-    (an entry's, a code type's) aren't given one. *)
-val side_variances : con:Variance.of_con -> Type.ty -> Variance.t Int.Table.t
