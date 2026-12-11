@@ -322,7 +322,6 @@ module Path_segment = struct
       | Name
       | Apply
       | Struct_arg
-      | Sig_stub
     [@@deriving sexp_of, equal, compare, hash, enumerate]
   end
 
@@ -331,7 +330,7 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 6
+let version = 7
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0

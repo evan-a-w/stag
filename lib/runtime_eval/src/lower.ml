@@ -745,7 +745,7 @@ let resolve_intrinsic t (expr : Typed.Expr.t) : Intrinsic.t option =
           | Some Intrinsic.Erase ->
             (match viewpoint.root with
              | Prelude -> Some Intrinsic.Erase
-             | Program -> None)
+             | Program | Self _ -> None)
           | other -> other)
        | Some _ | None -> None)
     | _ -> None

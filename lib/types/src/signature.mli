@@ -76,7 +76,12 @@ module Item : sig
         }
     | Module_type of
         { name : string
-        ; lines : string list (** Of [module type name = ...], printed. *)
+        ; body : module_type
+        }
+    | Module_functor of
+        { name : string
+        ; params : (string * Module_path.t * module_type) list
+        ; result : module_type
         }
     | Functor of
         { name : string
@@ -85,6 +90,29 @@ module Item : sig
             functor a signature declares. *)
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
+        }
+
+  and module_type =
+    | Sig of
+        { self : Module_path.t
+        ; items : t list
+        }
+    | Functor of
+        { params : (string * Module_path.t * module_type) list
+        ; result : module_type
+        }
+  [@@deriving sexp_of]
+end
+
+module Module_type : sig
+  type t = Item.module_type =
+    | Sig of
+        { self : Module_path.t
+        ; items : Item.t list
+        }
+    | Functor of
+        { params : (string * Module_path.t * t) list
+        ; result : t
         }
   [@@deriving sexp_of]
 end

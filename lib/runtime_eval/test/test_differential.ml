@@ -27,7 +27,7 @@ let non_prelude_toplevels (driver : Driver.t) =
     scc.members)
   |> List.filter ~f:(fun (top : Typed.Toplevel.t) ->
     match Typed.Toplevel_ident.name top.ident with
-    | { module_ = { root = Prelude; _ }; _ } -> false
+    | { module_ = { root = Prelude | Self _; _ }; _ } -> false
     | { module_ = { root = Program; _ }; _ } -> true)
 ;;
 

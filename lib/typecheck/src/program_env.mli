@@ -22,6 +22,23 @@ module Run_check : sig
   type t
 end
 
+module Compiled_seal : sig
+  (** A seal's signature, elaborated once, with the errors of its elaboration
+      until its check reports them, and the named module types it uses. *)
+  type t =
+    { uninstantiated : Compiled_sig.t
+    ; instantiated : Compiled_sig.t
+    ; errors : Typecheck_error.t Queue.t
+    ; module_types : Canonical_name.t list
+    }
+
+  (** Reports the errors of its elaboration not yet reported, with [report]. *)
+  val report_errors
+    :  t
+    -> report:(Typecheck_error.t -> Error_sink.Reported.t)
+    -> unit
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -80,6 +97,14 @@ type t = private
       deferred (functor applications), are in. *)
   ; late_splice_entries : Splice_seal.Late.t
   (** Reported once every include of the program is expanded. *)
+  ; mutable next_self_id : int
+  ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; compiling_module_types : Canonical_name.Hash_set.t
+  ; compiled_seals : Compiled_seal.t Module_path.Table.t
+  ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
+  (** Of the seals being elaborated, the errors of their elaboration. *)
+  ; seal_module_types : Canonical_name.t list Module_path.Table.t
+  ; module_types_used : Canonical_name.t Queue.t Stack.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -335,3 +360,63 @@ val splice_body_status
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
   -> [ `Expanded | `Failed of Error_sink.Reported.t | `Unchecked ]
+
+(** Fresh [Self] root id for compiled signatures, scoped to this check. *)
+val fresh_self_id : t -> int
+
+(** Cached compiled named module types for this check. *)
+val find_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t option
+
+val set_compiled_module_type : t -> Canonical_name.t -> Compiled_sig.t -> unit
+val is_compiling_module_type : t -> Canonical_name.t -> bool
+val with_compiling_module_type : t -> Canonical_name.t -> f:(unit -> 'a) -> 'a
+
+(** Cached compiled seals for this check, keyed by sealed module path. *)
+val find_compiled_seal : t -> Module_path.t -> Compiled_seal.t option
+
+val set_compiled_seal : t -> Module_path.t -> Compiled_seal.t -> unit
+val is_compiling_seal : t -> Module_path.t -> bool
+
+(** The errors of the elaboration of the seal of [path], while it is being
+    elaborated. *)
+val compiling_seal_errors
+  :  t
+  -> Module_path.t
+  -> Typecheck_error.t Queue.t option
+
+(** [f ()], elaborating the seal of [path], whose errors are [errors]. *)
+val with_compiling_seal
+  :  t
+  -> Module_path.t
+  -> errors:Typecheck_error.t Queue.t
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** Declares a signature-declared value directly as a finished
+    [Toplevel_binding.t] ([State.Done]) without synthesising or re-typechecking
+    stub syntax. *)
+val declare_compiled_val
+  :  t
+  -> Module_scope.t
+  -> in_prelude:bool
+  -> Compiled_sig.Val.t
+  -> unit
+
+(** Uses the seals of the named module type [name] ([use_seals]), which the
+    signatures [collecting_module_types] elaborates use. *)
+val use_module_type : t -> Canonical_name.t -> unit
+
+(** [f ()], and the named module types it uses ([use_module_type]), in order. *)
+val collecting_module_types : t -> f:(unit -> 'a) -> 'a * Canonical_name.t list
+
+(** Records the named module types referenced by the seal or parameter signature
+    of [path]. *)
+val record_seal_module_types
+  :  t
+  -> Module_path.t
+  -> Canonical_name.t list
+  -> unit
+
+(** If any named module type referenced by the seal or parameter signature of
+    [path] failed to compile, returns its error witness. *)
+val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option

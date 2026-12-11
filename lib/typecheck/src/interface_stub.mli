@@ -1,31 +1,16 @@
 open! Import
 
-(** A module checked against its interface only: its implementation is made of
-    the interface's items, a [val] declared of its signature's type and mode,
-    bound to code raising [Failure] (an initialization error if run at compile
-    time), and it is not matched against the interface. Code using it from
-    outside sees only the interface, so it is checked as it would be against the
-    real implementation, but can't be run.
+(** A module checked against its interface only: [declare name mty] declares the
+    module [name] as made of [mty]'s items, compiled ([Compiled_sig.t]) and
+    declared when first opened, as a functor's parameter's are. Its values have
+    no code: they can't be run at compile time
+    ([Typecheck_error.Kind.Compile_time_use_of_interface_stub]), and it is not
+    matched against [mty]. Code using it from outside sees only the interface,
+    so it is checked as it would be against the real implementation, but can't
+    be run. It is a [Sealed_module] of body [Interface_stub]. *)
+val declare : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t
 
-    [sealed name mty] is the stub of the module [name] sealed by [mty], or
-    [None] if [mty] has items it can't stub: [include] or [module] of module
-    types other than [sig ... end] and those declared earlier in it (by a single
-    name), and [with module]. *)
-val sealed : Syntax.Name.t -> Syntax.Module_type.t -> Syntax.Toplevel.t option
-
-(** Synthetic filename used by stubbed module values. *)
-val file : Loc.File.t
-
-(** Whether a sealed module with these attributes is a stub. *)
-val is_stub : Syntax.Attribute.t list -> bool
-
-(** [toplevel], a sealed module or functor, marked as a stub: not matched
-    against its signature. *)
-val mark : Syntax.Toplevel.t -> Syntax.Toplevel.t
-
-(** The stub implementation of elaborated signature items, as [sealed]'s. *)
-val of_items : Syntax.Module_type.Item.t list -> Syntax.Toplevel.t list option
-
-(** Whether [error] was raised by compile-time evaluation hitting a stubbed
-    module value. *)
+(** Whether [error] comes from compile-time code that needed what checking
+    against an interface leaves out: a stubbed module's values, or the
+    representation of a type its interface makes abstract. *)
 val is_error : Typecheck_error.t -> bool

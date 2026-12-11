@@ -46,7 +46,7 @@ let unrooted path = (Module_path.public path).segments
 
 (* As written, its applications' arguments from the root. *)
 let rec segment_text : Module_path.segment -> string = function
-  | Name name | Sig_stub (name, _) -> name
+  | Name name -> name
   | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
   | Apply (functor_, args) ->
     segment_text functor_
@@ -82,6 +82,10 @@ let root_path t =
   match path.root, builtin with
   | Prelude, _ | Program, true -> `Prelude names
   | Program, false -> `Program names
+  | Self id, _ ->
+    raise_s
+      [%message
+        "Decl_ref.root_path: unexpected Module_path.Root.Self" (id : int)]
 ;;
 
 let to_string_hum = function

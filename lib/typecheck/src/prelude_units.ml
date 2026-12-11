@@ -125,14 +125,14 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
 let unit_of_module (path : Module_path.t) =
   match path.root with
   | Prelude -> Some (unit_of_path path)
-  | Program -> None
+  | Program | Self _ -> None
 ;;
 
 let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
   let builtins =
     Module_scope.create_root
       ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
-      ~declare:(fun _ _ ~generated_by:_ -> ())
+      ~declare:(fun _ _ ~generated_by:_ () -> ())
       ~force:no_splices
       ~report:(fun error ->
         raise_s
@@ -150,9 +150,10 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
     Queue.enqueue
       (Hashtbl.find_or_add items unit ~default:Queue.create)
       (module_, toplevel);
-    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-    | External { symbol; _ } -> Queue.enqueue externals (symbol.txt, symbol.loc)
-    | _ -> ()
+    (match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+     | External { symbol; _ } -> Queue.enqueue externals (symbol.txt, symbol.loc)
+     | _ -> ());
+    fun () -> ()
   in
   let scope =
     Module_scope.create_root
@@ -169,8 +170,6 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
       ()
   in
   Timings.record Module_scope (fun () -> Module_scope.add scope toplevels);
-  (* Views declare their members when first iterated: before units are split. *)
-  Module_scope.iter_declarations scope ~f:(fun _ _ ~generated_by:_ -> ());
   let id_block = max_id / (Hashtbl.length index + 1) in
   let id_block =
     Option.value_map id_block_override ~default:id_block ~f:(Int.min id_block)
@@ -255,14 +254,11 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
     ~fresh
     ~limit:(first_id + t.id_block)
     ~what:(sprintf "The prelude unit %s" name);
-  (* The functors of signatures' functor items it made are its check's own. The
-     instances it made are kept with their declarations. *)
+  (* The instances it made are kept with their declarations. *)
   let own_path (path : Module_path.t) =
-    (not (Module_path.mentions_sig_stub path))
-    &&
     match path.root with
     | Prelude -> String.equal (group t (unit_of_path path)) name
-    | Program -> false
+    | Program | Self _ -> false
   in
   let own_name (name : Canonical_name.t) = own_path name.module_ in
   let own_ident (ident : Typed.Ident.t) =
@@ -475,5 +471,5 @@ let find toplevels ~const_toplevels ~interpreter ~(settings : Settings.t) =
 ;;
 
 module Private = struct
-  let expansion_count t = Module_scope.expansion_count t.scope
+  let instance_count t = Module_scope.instance_count t.scope
 end

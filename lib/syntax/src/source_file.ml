@@ -101,7 +101,7 @@ let sealed (toplevel : Syntax.Toplevel.t) interface ~path : Syntax.Toplevel.t =
     { toplevel with
       txt =
         Sealed_module
-          (name, Interface.module_type interface ~file:path, toplevels)
+          (name, Interface.module_type interface ~file:path, Struct toplevels)
     }
   | _ -> toplevel
 ;;

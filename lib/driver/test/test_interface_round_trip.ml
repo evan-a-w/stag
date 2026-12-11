@@ -518,7 +518,7 @@ let cube x = .~(P.power 3 .< x >.)
       val mul : int @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
     end
     module P = Power(Int_ring)
-    val cube : Int_ring.t @ _ -> int @ _ @@ const
+    val cube : Int_ring.t @ _ -> Int_ring.t @ _ @@ const
     sealed
     |}]
 ;;
@@ -555,7 +555,7 @@ end
     {|
     module type S = sig
       type t
-      val id : 'a @ 'm -> 'a @ 'm
+      val id : 'a @ 'm0 -> 'a @ 'm0
       val ro : ptr[int] @@ read_only
     end
     module Outer (O : sig

@@ -373,7 +373,7 @@ module Int_ord = struct
 end
 
 module M = Max (Int_ord)
-let m = M.max 3 9                           (* val m : int = 9 *)
+let m = M.max 3 9                           (* val m : Int_ord.t = 9 *)
 (* Applicative: Max(Int_ord) is the same module wherever written. *)
 let n : Max(Int_ord).t = M.max 1 2
 

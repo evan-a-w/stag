@@ -204,7 +204,7 @@ module B : sig module type S = T end = struct module type S = S0 end
       val x : int
     end
     module type S0 = sig
-      val x : int @@ writable nonportable
+      val x : int
     end
     module type T = sig
       val x : int

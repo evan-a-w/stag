@@ -274,7 +274,11 @@ module Ty_wire = struct
       out
       (match root with
        | Prelude -> 0
-       | Program -> 1);
+       | Program -> 1
+       | Self id ->
+         raise_s
+           [%message
+             "Code_wire: cannot serialize Module_path.Root.Self" (id : int)]);
     Out.count out segments;
     List.iter segments ~f:(write_segment out)
 
@@ -291,10 +295,6 @@ module Ty_wire = struct
       List.iter args ~f:(write_path out)
     | Struct_arg (name, i) ->
       tag Struct_arg;
-      Out.string out name;
-      Out.u32 out i
-    | Sig_stub (name, i) ->
-      tag Sig_stub;
       Out.string out name;
       Out.u32 out i
   ;;
@@ -317,9 +317,6 @@ module Ty_wire = struct
     | Struct_arg ->
       let name = In.string r in
       Struct_arg (name, In.u32 r)
-    | Sig_stub ->
-      let name = In.string r in
-      Sig_stub (name, In.u32 r)
   ;;
 
   let write_entry out (entry : Entry.t) =

@@ -19,9 +19,12 @@ come first, in this order:
 2. *(done)* Performance quick wins: skip `guarded_implied` when no active
    dormant constraint is reachable; deduplicate `Graph.add_edge'`; build
    compiled tests at `-O0` against a cached runtime archive.
-3. After functors: `Compiled_sig.t` (section 2, "Compiled signatures");
-   one prelude pipeline; split
-   `typecheck.ml` and `module_scope.ml`; merge `Abstract_layout` with the
+3. After functors: *(done)* `Compiled_sig.t` (section 2, "Compiled
+   signatures"); one prelude pipeline; split `typecheck.ml` and
+   `module_scope.ml` (begun: `Splice_subst`, `Compile_time`, `Code_scope`,
+   `Toplevel_declare`, `Type_expr_paths` are out; the rest of `module_scope.ml`
+   closes over its private `module_` record, so splitting it further first
+   needs that record in a module of its own); merge `Abstract_layout` with the
    reaches-cell table.
 4. Later: incremental `Mode_model.reduce`; an on-disk stdlib cache.
 
@@ -38,10 +41,6 @@ exception's views are compared by `Type.same_ty_structurally` (records,
 variants and rows by their entries; distinct nominal types by their
 declarations, coinductively), since two views' types are distinct nominal
 types that unification can't relate. Left:
-- The item walk of `equivalent_module_types` is syntactic
-  (`Syntax.Module_type.t`, its structural pass alpha-renaming written
-  names); it should compare `Compiled_sig.t`s semantically once those exist
-  (step 3).
 - `match_value` shares the pieces of `Type_equivalence` but not its driver:
   it checks one direction, with subtyping (`sub_value`) and its own error
   reporting. Once errors carry the reason a check failed, both should be one
@@ -418,10 +417,8 @@ together, shipping as two PRs (functors first):
      per library.
    - A module type's paths see only the module types and modules declared
      before it (as in OCaml), wherever it is expanded, so module types defined
-     in terms of each other are reported as "Unbound". Expansions
-     of named module types are cached per described module (`self`), so a
-     chain of doubling includes costs quadratically, not linearly;
-     module types local to a signature aren't cached.
+     in terms of each other are reported as "Unbound". A module type
+     is compiled once, where it is defined (`Compiled_sig.t`).
    - Within a signature, a module's or module type's signature sees only
      the modules and aliases declared before it (as in OCaml), but all of the
      signature's types; a signature's own type paths see all its items. A
@@ -468,10 +465,10 @@ together, shipping as two PRs (functors first):
      and print-interface shows the instance as a plain module.
    - A functor is not a module (`module A = F`, `F.x` are errors) nor a value.
    - A signature's functor item is matched as OCaml's (parameters
-     contravariantly, result covariantly), against a hidden functor
-     `F#sigN` made of the signature's parameters and stubs of its result
-     (errors leave its name out); its parameters' values' modes, as their
-     signatures give them, are matched too. Tested in prelude units and
+     contravariantly, result covariantly), by comparing compiled functor
+     signatures directly (`Sig_match.match_compiled_functors`); its
+     parameters' values' modes, as their signatures give them, are matched
+     too. Tested in prelude units and
      through `stag-build`'s stubs (`build_functors.t`).
    - A sealed module path argument (`F (V)`, `V : T = A`) is matched through
      its seal, and is its own instance, distinct from `F (A)`.
@@ -481,17 +478,17 @@ together, shipping as two PRs (functors first):
      types are fresh: `M1.F(A).u` and `M2.F(A).u` (`M2 : S = Impl`) are
      distinct, and neither is `Impl.F(A).u`. The code is `Impl.F(A)`'s,
      emitted once. Re-sealing a view (`module M3 : S' = M1`) matches `S'`'s
-     functor item against `M1.F` applied to the parameter stubs via
-     `view_instance` (making `M1.F(stub.O)`), so sharing constraints like
-     `type u = M1.F(O).u` match directly, and all signature matching goes
+     functor item against `M1.F`'s compiled functor signature directly
+     (`Sig_match.match_compiled_functors`), so sharing constraints like
+     `type u = M1.F(O).u` match, and all signature matching goes
      through seal-respecting lookups (`seen_toplevel_entry` / `resolved_seen`),
      never bypassing seals. Module-type equivalence (`equivalent_module_types`)
-     is structural (no printed-form comparison), including `Functor, Functor`
-     with parameter alpha-renaming and modality normalization; `with module M
+     compares compiled signatures semantically, binding their `Self` roots
+     and functor parameters to shared binders; `with module M
      = P` strengthens abstract types and checks manifest types of `M` against
-     `P` (`check_with_modules`).
+     `P` (`Compiled_sig_elab`'s eager manifest check).
    - Paths are represented structurally as `Module_path.t` (`Name | Apply |
-     Struct_arg | Sig_stub`), supporting chained applicative paths
+     Struct_arg`), supporting chained applicative paths
      (`F(A).G(B).u`) and exact segment inspection (including
      `Prelude_units.unit_of_path` and `Decl_ref.root_path`). Functor
      applications in signatures (including with sibling module arguments) check
@@ -521,14 +518,14 @@ together, shipping as two PRs (functors first):
      paths reach them (`find_sub`), but a path from outside does not
      (`M.O` is unbound outside `M = F(A)`), and they are not in its
      signature, nor matched as seals (the application matches them).
-   - The functor's generic body sees each parameter as a stub module made
-     from its signature (`Interface_stub.of_items`): values, submodules'
-     values and `val mut` cells are declared by the signature's types, with
-     their constraints and modalities (`Toplevel_binding.declared`,
-     `Mode_rules.Toplevel.declared`). A functor declared by a signature
-     (`Module_scope.functor_.declared`) instantiates to the stubs of its
-     result with the parameters and itself substituted, so its instances
-     are typed too.
+   - The functor's generic body sees each parameter as a module declared
+     from its compiled signature (`Module_scope.populate_declared`): values,
+     submodules' values and `val mut` cells are declared by the signature's
+     types, with their constraints and modalities
+     (`Toplevel_binding.declared`, `Mode_rules.Toplevel.declared`). A functor
+     declared by a signature (`Module_scope.functor_.compiled`) instantiates
+     to its compiled result with the parameters and itself substituted, so
+     its instances are typed too.
    - Instances are cached per functor and canonical arguments, but every
      application checks its argument against the parameter's signature as
      seen from its own site (`instantiate` and `view_instance` enqueue the
@@ -720,70 +717,54 @@ struct quote could give a package).
 
 ### Compiled signatures
 
-Today a module type stays syntax until it is used. `elaborate_sig` rewrites
-it into syntax items (paths resolved, `with` applied), `match_items`
-elaborates each item's types again at every match, and functor parameters,
-`.stagi` stubs and a signature's functor items are made by synthesising
-syntax (`Interface_stub`) and checking it as a module. So a module type is
-checked only where used, once per use (its errors repeated, and reported at
-the use); one that is never used is never checked; and printing it can only
-print syntax (an instance's unnameable paths, as `A#1.t`, leak).
+*(Done.)* A module type is compiled once, where it is defined, into a
+`Compiled_sig.t` (`Compiled_sig_elab`): `sig`, paths, `with type` and
+`with module`, `include` and functor types by one code path. Items are
+elaborated declarations (types as `Type.ty`, `val`s as schemes with their
+modes, `where` bounds and layouts, exceptions, nested modules and module
+types, functors as their compiled parameters and result), named relative to
+a dedicated `Self` root of `Module_path.t`, so nothing of the enclosing scope
+is captured and nothing is substituted by name. Each module type's errors
+are reported once, at its definition, and uses meeting them are explained by
+the stored witness (`Compiled_sig.Dropped`, `Program_env.failed_seal_witness`).
 
-`Compiled_sig.t` replaces this: a module type compiled once, where it is
-defined, into elaborated items.
+What uses it:
 
-- `Module_type.elaborate : scope -> Module_type.t -> Compiled_sig.t`
-  elaborates `sig`, `Path`, `With` (type and module), `include` and functor
-  types (parameters and results alike) by one code path, with no
-  `Interface_stub` fallback. Items: types as declarations of `Type.ty`,
-  `val`s as schemes with their modes, `where` bounds and layouts,
-  exceptions, nested modules and module types as compiled signatures, and
-  functors as their compiled parameters and result.
-- A signature's own items are named relative to a dedicated self binder (a
-  `Self` root of `Module_path.t`), not the enclosing module's path, so no
-  name of the enclosing scope can be captured and nothing is substituted by
-  name.
-- `register` compiles each module type once and stores
-  `(Compiled_sig.t, Error_sink.Reported.t option)`. Seal matching, the
-  declaration of functor parameters, `with` constraints and `.stagi` stubs
-  instantiate it (`Self` mapped to a module's path); uses that meet its
-  errors again are explained by the stored witness, not by deduplicating
-  errors by location.
-- No hidden modules: a signature's functor item is matched by comparing
-  compiled functor signatures directly (parameters contravariantly), so
-  `Sig_stub` goes.
-- Printing a module type prints the compiled signature, as values' types
-  are printed, so unnameable paths are expanded or shown as `<...>` as
-  `Type.Printer` does.
+- Seals and views: a sealed module's seal and a view's members come from the
+  instantiated compiled signature, declared per viewing check
+  (`Module_scope.register_compiled_sig`, `hooks.declare_item`); prelude units
+  no longer iterate views when split.
+- Functor parameters and signature functor items: declared modules
+  (`Module_scope.declared`, `populate_declared`), populated from the compiled
+  parameter signature when first opened. A signature's functor item is matched
+  by comparing compiled functor signatures directly (parameters
+  contravariantly, Decision 3: `Sig_match.match_compiled_functors`), with no
+  hidden modules (`Sig_stub` is gone from `Module_path.t` and the wire format).
+- `.stagi` separate checking: `Interface_stub.declare` makes a library module
+  (or file) a declared module of its interface's compiled signature, so
+  everything a module type expresses (`include`, `with module`, qualified
+  module type paths, functors) is stubbable. Its values are declared
+  (`Program_env.declare_compiled_val`) without code, runtime-only
+  (`Toplevel_binding.Runtime_only.Interface_stub`): a compile-time use of one,
+  or of a toplevel that may use one, is
+  `Compile_time_use_of_interface_stub`, on which `stag-build` falls back to
+  checking the whole program (`Interface_stub.is_error`). The stub is a
+  `Sealed_module` whose body is `Interface_stub` (not `Struct`), which no
+  source can write.
+- Printing a module type prints the compiled signature.
 
-Decisions, with the answers assumed for now:
+The syntax a functor and a seal are written with (`Written_seal`, the
+functor record's `params`/`result`) stays as the compiler's input. The perf
+guard is `lib/driver/test/test_seal_review_round9.ml`, and the review cases
+are in `lib/driver/test/module_type_cases/` (`test_module_type_cases.ml`).
 
-1. Naming a signature's own types: `Type.TCon` names a type by a string,
-   which can't carry a self binder without encoding it in the string.
-   *Assumed:* first move `TCon` (and `Type_env`'s keys) to
-   `Canonical_name.t` (done: stage 1, branch `tcon-canonical-name`; see the
-   path-strings gap at the end of this file), then add the `Self` root.
-2. Instantiation: parameters, seals and stubs declare already elaborated
-   declarations into `Type_env` and `Module_scope` directly, keeping the
-   viewpoint and seal identities (`Decl_name.View`, `Seal_check`) that
-   checking synthesised syntax gives today.
-3. A signature's functor items: compared as compiled functor signatures
-   (*assumed*), replacing the hidden functors made to match them; this
-   changes how functor subtyping is decided and needs its own review.
-4. `.stagi` stubs: compile-time uses of a stubbed module must still fail
-   cleanly, so stub values are made from the compiled signature, not from
-   synthesised syntax.
-
-Order: after closed code values (section 4), with the split of
-`typecheck.ml` and `module_scope.ml` (step 3 of the list at the top). Stages,
-each landing green: `TCon` on `Canonical_name.t`; `Compiled_sig.t` built
-beside the syntax path and checked where module types are defined (errors
-explained by its witness at uses); matching and parameters on it; `with`,
-`include` and functor items on it; `.stagi` stubs; delete `Interface_stub`'s
-syntax synthesis and `Sig_stub`. A perf check (module types defined and
-included many times) guards each stage. The review cases are in
-`lib/driver/test/module_type_cases/`, printed by
-`test_module_type_cases.ml`.
+Each submodule, module type and module alias of a signature is elaborated
+once, when first needed (by an `include`, an alias or in order), seeing the
+signature's types. Its types are declared in order, after its `include`s
+are expanded (so a type sees the types a later `include` adds), except that
+when what an `include` or alias elaborates looks up one of them, those before
+the `include` are declared then (`Type_env.declaring_on_demand`): a type
+declared after the `include` is unbound there, as in OCaml.
 
 ## 3. Coroutines
 

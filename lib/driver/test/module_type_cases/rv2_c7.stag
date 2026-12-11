@@ -1,0 +1,6 @@
+module type A = sig type u = int  val y : u end
+module type B = sig type u val y : u end
+module L : sig module H (X : B) : sig val z : int end end = struct module H (X : A) = struct let z = X.y end end
+module Q = struct type u = bool let y = true end
+module R = L.H(Q)
+let w : int = R.z

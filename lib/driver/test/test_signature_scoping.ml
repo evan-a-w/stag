@@ -31,7 +31,7 @@ let n : int = X.z|};
           type t = int
         end
         module M = A
-        type z = M.t
+        type z = A.t
       end
       module X : sig
         module A : sig
@@ -181,8 +181,8 @@ let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
           type t = int
         end
         module M = A
-        module N = M
-        type z = N.t
+        module N = A
+        type z = A.t
         module B : sig
           module K = A
           type u = A.t
@@ -197,7 +197,7 @@ let n : int = Int.add (1 : X.z) (Int.add (1 : X.B.u) (1 : X.B.v))|};
           type t = int
         end
         module M = A
-        module N = X.M
+        module N = A
         type z = A.t
         module B : sig
           module K = A
@@ -535,7 +535,7 @@ end|}
         type t = int
       end
       module type S = sig
-        val y : A.t
+        val y : M.A.t
         module type T = sig
           val v : M.A.t
           type w = t

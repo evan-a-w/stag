@@ -109,16 +109,15 @@ module Path = struct
 
   let last t = Segment.name (List.last_exn t)
 
-  (** The segments naming the modules of [path] as written (a signature's
-      functor's stub as the functor), its applications' arguments by [arg]. *)
+  (** The segments naming the modules of [path], its applications' arguments by
+      [arg]. *)
   let rec written_segments (path : Module_path.t) ~arg =
     List.map path.segments ~f:(written_segment ~arg) |> Option.all
 
   and written_segment ~arg : Module_path.segment -> Segment.t option = function
     | Name name -> Some (Name name)
     | Struct_arg (name, i) -> Some (Struct_arg (name, i))
-    | Sig_stub (name, _) -> Some (Name name)
-    | Apply ((Name functor_ | Sig_stub (functor_, _)), args) ->
+    | Apply (Name functor_, args) ->
       Some (Apply (functor_, List.map args ~f:arg))
     | Apply ((Apply _ | Struct_arg _), _) -> None
   ;;
@@ -139,22 +138,22 @@ module Decl_path = struct
   let rec of_module_path (path : Module_path.t) =
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some (_ :: _ as segments) -> Root segments
-    | Program, (Some [] | None) | Prelude, _ -> Resolved_module path
+    | Program, (Some [] | None) | Prelude, _ | Self _, _ -> Resolved_module path
   ;;
 
   (** A path naming the member of canonical name [name], for messages about
       names that are not found: as written from the root (the prelude's from its
       root module), unless not written. *)
   let of_canonical (name : Canonical_name.t) =
-    match Path.written_segments name.module_ ~arg:of_module_path with
-    | Some segments ->
+    match
+      name.module_.root, Path.written_segments name.module_ ~arg:of_module_path
+    with
+    | Prelude, Some segments ->
       Path
-        ((match name.module_.root with
-          | Prelude -> [ Path.Segment.Name Prelude_path.root ]
-          | Program -> [])
-         @ segments
-         @ [ Name name.name ])
-    | None -> Resolved (Decl_name.of_canonical name)
+        ((Path.Segment.Name Prelude_path.root :: segments) @ [ Name name.name ])
+    | Program, Some segments -> Path (segments @ [ Name name.name ])
+    | Self _, _ | (Prelude | Program), None ->
+      Resolved (Decl_name.of_canonical name)
   ;;
 
   (** As [of_canonical], for a local's name too. *)
@@ -169,7 +168,7 @@ module Decl_path = struct
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some segments ->
       Some (Root (segments @ [ Path.Segment.Name name ]))
-    | Program, None | Prelude, _ -> None
+    | Program, None | Prelude, _ | Self _, _ -> None
   ;;
 
   (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
@@ -194,14 +193,15 @@ module Decl_path = struct
          not
            (Set.mem root_modules first
             || String.equal first Prelude_path.intrinsic_module)
-       | { root = Prelude | Program; segments = _ } -> true)
+       | { root = Prelude | Program; segments = _ } -> true
+       | { root = Self _; segments = _ } -> false)
       && List.for_all path.segments ~f:named_segment
     and named_segment : Module_path.segment -> bool = function
       | Name _ -> true
       | Apply (functor_, args) ->
         named_segment functor_
         && List.for_all args ~f:(fun arg -> named (Module_path.public arg))
-      | Struct_arg _ | Sig_stub _ -> false
+      | Struct_arg _ -> false
     in
     let rec source segments =
       String.concat ~sep:"." (List.map segments ~f:segment_source)
@@ -211,7 +211,7 @@ module Decl_path = struct
         ^ String.concat
             (List.map args ~f:(fun arg ->
                "(." ^ source (Module_path.public arg).segments ^ ")"))
-      | (Name _ | Struct_arg _ | Sig_stub _) as segment ->
+      | (Name _ | Struct_arg _) as segment ->
         Module_path.Segment.to_string segment
     in
     if named name.module_
@@ -640,7 +640,7 @@ module Defs = struct
     (** What parsed of an exception declaration with a syntax error, whose
         arguments may be missing. *)
     | Module of Name.t * toplevel list
-    | Sealed_module of Name.t * module_type * toplevel list
+    | Sealed_module of Name.t * module_type * sealed_body
     (** [module M : S = struct ... end] *)
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     (** [module N = M.Sub], or [module N : S = M]. *)
@@ -683,6 +683,13 @@ module Defs = struct
 
   (** [(X : S)]. *)
   and functor_param = Name.t * module_type
+
+  (** What a [Sealed_module] is made of. *)
+  and sealed_body =
+    | Struct of toplevel list (** [struct ... end] *)
+    | Interface_stub
+    (** Unknown: the module is known by its interface only. Not written in
+        source: [Driver.Module_group.against_interfaces] makes these. *)
 
   and module_arg =
     | Arg_path of Decl_path.t Located.t
@@ -1058,6 +1065,20 @@ module Module_arg = struct
   let sexp_of_t = sexp_of_module_arg
 end
 
+module Sealed_body = struct
+  type t = sealed_body =
+    | Struct of toplevel list
+    | Interface_stub
+
+  let sexp_of_t = sexp_of_sealed_body
+
+  (** The declarations of a [Struct]; none of an [Interface_stub]. *)
+  let toplevels = function
+    | Struct toplevels -> toplevels
+    | Interface_stub -> []
+  ;;
+end
+
 (** [n in [a; b]] of [let%bench "name" n in [a; b] = e]. *)
 module Bench_param = struct
   type t = bench_param =
@@ -1086,7 +1107,7 @@ module Toplevel = struct
         }
     | Malformed_exception of Name.t * Type_expr.t list
     | Module of Name.t * t list
-    | Sealed_module of Name.t * module_type * t list
+    | Sealed_module of Name.t * module_type * sealed_body
     | Module_alias of Name.t * module_type option * Decl_path.t Located.t
     | Module_type of Name.t * module_type
     | Functor of

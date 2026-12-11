@@ -82,14 +82,22 @@ let%expect_test "vars" =
      (["occurs inside its own definition"]), here only the written forms are
      compared. *)
   mt "val f : ('a -> 'a as 'a) -> int" "val f : ('b -> 'b as 'b) -> int";
-  [%expect {| ok |}];
+  [%expect
+    {|
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 2 1))))) @
+     t.stag:3:30-46)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 23 1))))) @
+     t.stag:5:30-46)
+    |}];
   mt
     "val f : ('a -> 'a as 'a) -> int"
     "val f : (('a -> 'a) -> ('a -> 'a) as 'a) -> int";
   [%expect
     {|
-    ((Signature_module_type_mismatch (name T) (defined_at t.stag:5:2-73)) @
-     t.stag:3:2-57)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 2 1))))) @
+     t.stag:3:30-46)
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 23 1))))) @
+     t.stag:5:30-62)
     |}];
   mt "val f : 'a @ 'm -> 'a @ 'n" "val f : 'a @ 'm -> 'a @ 'm";
   [%expect
@@ -304,11 +312,12 @@ end
     ((Unification_error
       (Bound_var
        ("Has pointers"
-        (because ("its type turned out to be string, which has pointers"))
+        (because
+         (("its type turned out to be string, which has pointers" t.stag:7:61-64)))
         (bound
          ((reason ("it is annotated 'a : pointer_free" t.stag:6:33-76))
-          (instance ()))))))
-     @ t.stag:7:61-64)
+          (instance (t.stag:7:51-57)))))))
+     @ t.stag:7:51-57)
     |}]
 ;;
 

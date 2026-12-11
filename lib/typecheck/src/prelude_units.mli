@@ -109,6 +109,6 @@ val prepare
 val check_program_ids : t -> Program_env.t -> fresh:Fresh.t -> unit
 
 module Private : sig
-  (** How many expansions of named module types the prelude keeps. *)
-  val expansion_count : t -> int
+  (** How many functor instances the shared prelude has made. *)
+  val instance_count : t -> int
 end

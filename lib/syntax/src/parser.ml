@@ -2431,7 +2431,7 @@ and item t : Toplevel.t =
        expect t Struct;
        let toplevels = toplevels t ~in_struct:true in
        close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
-       since t start (Toplevel.Sealed_module (name, mty, toplevels)))
+       since t start (Toplevel.Sealed_module (name, mty, Struct toplevels)))
   | (Module | Module_inline) as keyword ->
     advance t;
     let name = uident t ~what:"a module name" in

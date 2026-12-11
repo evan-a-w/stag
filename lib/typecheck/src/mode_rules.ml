@@ -363,6 +363,37 @@ let annotated ?why ctx annot ~var =
   mode
 ;;
 
+let annotate_sig
+  ?(exact = false)
+  ?(why = sprintf "it is annotated %s")
+  ctx
+  mode
+  ~stage
+  ~provenance
+  ~access
+  ~loc
+  =
+  let fix (type a) (axis : a Mode.Axis.t) (point : a) =
+    let reason = reason ~loc (why (Mode.Axis.point_to_string axis point)) in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.at_most mode axis point reason
+       |> Result.bind ~f:(fun () ->
+         if exact then Mode.Var.at_least mode axis point reason else Ok ()))
+  in
+  fix Stage stage;
+  fix Provenance provenance;
+  fix Locality Global;
+  fix Access access
+;;
+
+let annotated_sig ?why ctx ~stage ~provenance ~access ~loc =
+  let mode = Ctx.fresh ctx in
+  annotate_sig ~exact:true ?why ctx mode ~stage ~provenance ~access ~loc;
+  mode
+;;
+
 let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
   match annot with
   | None -> f expected
@@ -385,6 +416,35 @@ let annotated_use ?why ctx (expected : Expected.t) ~annot ~var ~loc f =
       match expected.region with
       | Returns result | Ends result ->
         annotate ?why ctx given_to annot ~var;
+        Ctx.add_crossing ~ty:used_expr.ty ctx ~loc (fun crossing ->
+          Mode.Var.submode
+            ~crossing
+            given_to
+            result
+            (reason ~loc "it is given to the caller"))
+      | Nontail -> ());
+    result
+;;
+
+let annotated_sig_use ?why ctx (expected : Expected.t) ~sig_mode ~loc f =
+  match sig_mode with
+  | None -> f expected
+  | Some (stage, provenance, access, mode_loc) ->
+    let given_to = Ctx.fresh ctx in
+    let region : Tail.t =
+      match expected.region with
+      | Returns _ -> Returns given_to
+      | Ends _ -> Ends given_to
+      | Nontail -> Nontail
+    in
+    let used = Expected.annotated ctx expected ~region in
+    let result = f used in
+    Result.iter result ~f:(fun (used_expr : Typed.Expr.t) ->
+      joins ctx expected used.mode ~ty:used_expr.ty ~loc ~why:"it is used";
+      annotate_sig ?why ctx used.mode ~stage ~provenance ~access ~loc:mode_loc;
+      match expected.region with
+      | Returns result | Ends result ->
+        annotate_sig ?why ctx given_to ~stage ~provenance ~access ~loc:mode_loc;
         Ctx.add_crossing ~ty:used_expr.ty ctx ~loc (fun crossing ->
           Mode.Var.submode
             ~crossing

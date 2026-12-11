@@ -8,6 +8,15 @@ open! Import
     [instantiate fresh ~rank] is applied to share their instances. *)
 val instantiate : ?at:Loc.t -> Fresh.t -> rank:Type.Rank.t -> Type.ty -> Type.ty
 
+(** Like [instantiate], sharing one instantiation across all [args] (type, row
+    and mode arguments). *)
+val instantiate_args
+  :  ?at:Loc.t
+  -> Fresh.t
+  -> rank:Type.Rank.t
+  -> Type.arg list
+  -> Type.arg list
+
 (** Marks unbound variables of [tys] with rank greater than [rank] as [Generic],
     in place, along with those reached through their bounds and equalities.
     Variables that are not generalized but may still be used lose their bounds

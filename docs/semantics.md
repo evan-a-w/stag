@@ -882,7 +882,7 @@ every later stage uses.
   compiled separately: the program is checked whole, so changing an
   implementation still rechecks its dependents.
 - **Functors** are compile-time module functions with structured paths
-  (`Module_path.t` segments: `Name`, `Apply`, `Struct_arg`, `Sig_stub`). A
+  (`Module_path.t` segments: `Name`, `Apply`, `Struct_arg`). A
   functor's generic body is checked once against typed parameter stubs made
   from its parameter signatures (preserving modalities, `val mut`, and mode /
   code-type `where` bounds). Each distinct application to canonical module

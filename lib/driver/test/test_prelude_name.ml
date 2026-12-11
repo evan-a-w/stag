@@ -15,6 +15,7 @@ let rec module_items (items : Signature.Item.t list) = function
       | Module _
       | Module_alias _
       | Module_type _
+      | Module_functor _
       | Functor _ -> None)
 ;;
 
@@ -47,6 +48,7 @@ let resolutions (items : Signature.Item.t list) ~name =
     | Module _
     | Module_alias _
     | Module_type _
+    | Module_functor _
     | Functor _ -> [])
 ;;
 
@@ -64,7 +66,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
   List.iter Prelude_name.all ~f:(fun (canonical : Canonical_name.t) ->
     let found =
       match canonical.module_.root with
-      | Program -> []
+      | Program | Self _ -> []
       | Prelude ->
         (match module_items signature canonical.module_.segments with
          | None -> []

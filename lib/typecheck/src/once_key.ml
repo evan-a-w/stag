@@ -136,6 +136,7 @@ module Error_key = struct
           }
       | Module_alias_cycle of string
       | Module_type_cycle of string
+      | Signature_cycle of Module_path.t
       | Splice_in_signature
       | Functor_as_module of string
       | Functor_instantiated_infinitely of Canonical_name.t
@@ -178,6 +179,10 @@ module Error_key = struct
       | Functor_signature_result_mismatch of
           { name : string
           ; error : t
+          }
+      | Compile_time_use_of_interface_stub of
+          { toplevel : Canonical_name.t
+          ; interface : Module_path.t
           }
       | Compile_time_use_of_param of
           { toplevel : Canonical_name.t
@@ -401,6 +406,7 @@ module Error_key = struct
         Signature_module_alias_mismatch { name; expected }
       | Module_alias_cycle s -> Module_alias_cycle s
       | Module_type_cycle s -> Module_type_cycle s
+      | Signature_cycle s -> Signature_cycle s
       | Splice_in_signature -> Splice_in_signature
       | Functor_as_module s -> Functor_as_module s
       | Functor_instantiated_infinitely s -> Functor_instantiated_infinitely s
@@ -426,6 +432,8 @@ module Error_key = struct
           { name; param; impl_param; error = of_kind error }
       | Functor_signature_result_mismatch { name; error } ->
         Functor_signature_result_mismatch { name; error = of_kind error }
+      | Compile_time_use_of_interface_stub { toplevel; interface } ->
+        Compile_time_use_of_interface_stub { toplevel; interface }
       | Compile_time_use_of_param { toplevel; param; direct } ->
         Compile_time_use_of_param { toplevel; param; direct }
       | Signature_immutable s -> Signature_immutable s

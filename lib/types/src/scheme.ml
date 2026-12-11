@@ -239,6 +239,21 @@ let instantiate ?at fresh ~rank =
     ty
 ;;
 
+let instantiate_args ?at fresh ~rank args =
+  let pending = Queue.create () in
+  let mapper =
+    instantiator ?at fresh ~rank ~pending ~seen_kept:(Int.Hash_set.create ())
+  in
+  let args =
+    List.map args ~f:(function
+      | Type.ATy ty -> Type.ATy (Type.map_ty mapper ty)
+      | ARow row -> ARow (Type.map_row mapper row)
+      | AMode mode -> AMode (Mode_arg.map mode ~f:mapper.mode))
+  in
+  add_instance_bounds fresh mapper pending;
+  args
+;;
+
 module Visitor = struct
   type t =
     { ty : (Type.ty, Nothing.t) Type.Var.t -> unit

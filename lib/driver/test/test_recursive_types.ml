@@ -717,7 +717,7 @@ let f (x : 'a) = (x : M.t['a])
     ((Infinite_type_layout u) @ t.stag:3:5-6)
     ((Infinite_type_layout u) @ t.stag:7:5-6)
     ((Infinite_type_layout v) @ t.stag:8:5-6)
-    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 25 1))))) @
+    ((Unification_error (Occurs_check_failed (ATy (TVar (Unbound 26 1))))) @
      t.stag:3:17-30)
     |}]
 ;;
@@ -1118,6 +1118,7 @@ let h (z : t%d[int]) = g z
         | Module _
         | Module_alias _
         | Module_type _
+        | Module_functor _
         | Functor _ -> ()))
   in
   check ~step:(fun t -> sprintf "[`L of %s | `R of %s]" t t);

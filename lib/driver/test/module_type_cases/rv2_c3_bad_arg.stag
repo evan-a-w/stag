@@ -1,0 +1,8 @@
+module type S = sig type t val x : t end
+module type FSint = functor (Y : S) -> S with type t = int
+module type FS = functor (Y : S) -> S
+module type A = sig module F : FSint end
+module type B = sig module F : FS end
+module K (X : A) = struct end
+module J (X : B) = struct module R = K(X) end
+module L : sig module H (X : A) : sig end end = struct module H (X : B) = struct end end

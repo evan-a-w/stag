@@ -1183,13 +1183,14 @@ and toplevel roots ~indent (t : Toplevel.t) =
     ^^ module_type roots ~indent mty
     ^^ text " = "
     ^^ decl_path roots target
-  | Sealed_module (name, mty, members) ->
+  | Sealed_module (name, mty, body) ->
     text ("module " ^ name.txt ^ " : ")
     ^^ module_type roots ~indent mty
     ^^ text " = struct"
-    ^^ (match members with
-        | [] -> text " "
-        | _ ->
+    ^^ (match body with
+        | Struct [] -> text " "
+        | Interface_stub -> text " (* interface stub *) "
+        | Struct members ->
           nest 2 (hardline ^^ toplevels roots ~indent:(indent + 2) members)
           ^^ hardline)
     ^^ text module_close

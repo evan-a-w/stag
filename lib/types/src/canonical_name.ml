@@ -32,7 +32,7 @@ let path { module_; name } = Module_path.child module_ (Name name)
 let of_path (path : Module_path.t) =
   match Module_path.split_last path with
   | Some (module_, Name name) -> Some { module_; name }
-  | Some (_, (Apply _ | Struct_arg _ | Sig_stub _)) | None -> None
+  | Some (_, (Apply _ | Struct_arg _)) | None -> None
 ;;
 
 let to_string_hum ?shadowed ?root_modules ?kind t =

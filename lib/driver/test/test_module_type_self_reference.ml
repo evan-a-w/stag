@@ -209,21 +209,13 @@ let%expect_test "a module type defined in terms of itself" =
 module M = struct module type S = sig module N : M.S end end
 module U : M.S = struct module N = struct end end
 |};
-  [%expect
-    {|
-    Unbound module type M.S
-    The module type M.S is defined in terms of itself
-    |}];
+  [%expect {| Unbound module type M.S |}];
   show
     {|
 module M = struct module type F = functor (X : sig end) -> M.F end
 module U : sig module H : M.F end = struct module H (X : sig end) = struct end end
 |};
-  [%expect
-    {|
-    Unbound module type M.F
-    The module type M.F is defined in terms of itself
-    |}];
+  [%expect {| Unbound module type M.F |}];
   show
     {|
 module M = struct
@@ -232,9 +224,5 @@ module M = struct
 end
 module U : sig module H : M.G end = struct module H (X : sig end) (Y : sig end) = struct end end
 |};
-  [%expect
-    {|
-    Unbound module type M.G
-    The module type M.G is defined in terms of itself
-    |}]
+  [%expect {| Unbound module type M.G |}]
 ;;

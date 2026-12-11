@@ -43,6 +43,21 @@ module Muted = struct
     }
 end
 
+module Compiled_seal = struct
+  type t =
+    { uninstantiated : Compiled_sig.t
+    ; instantiated : Compiled_sig.t
+    ; errors : Typecheck_error.t Queue.t
+    ; module_types : Canonical_name.t list
+    }
+
+  let report_errors t ~report =
+    while not (Queue.is_empty t.errors) do
+      ignore (report (Queue.dequeue_exn t.errors) : Error_sink.Reported.t)
+    done
+  ;;
+end
+
 module Sinks = struct
   type t =
     { reports : Report.t Error_sink.t
@@ -85,6 +100,15 @@ type t =
   ; splice_agreement : Splice_agreement.t
   ; syntax_splices : Syntax_splice.t Loc.Table.t
   ; late_splice_entries : Splice_seal.Late.t
+  ; mutable next_self_id : int
+  ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; compiling_module_types : Canonical_name.Hash_set.t
+  ; compiled_seals : Compiled_seal.t Module_path.Table.t
+  ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
+      (* Of the seals being elaborated, the errors of their elaboration. *)
+  ; seal_module_types : Canonical_name.t list Module_path.Table.t
+  ; module_types_used : Canonical_name.t Queue.t Stack.t
+  (* Of the signatures being elaborated, the named module types they use. *)
   }
 
 let allocation_id t =
@@ -636,6 +660,13 @@ let create
       ; splice_agreement = Splice_agreement.create ()
       ; syntax_splices = Loc.Table.create ()
       ; late_splice_entries = Splice_seal.Late.create ()
+      ; next_self_id = 0
+      ; compiled_module_types = Canonical_name.Table.create ()
+      ; compiling_module_types = Canonical_name.Hash_set.create ()
+      ; compiled_seals = Module_path.Table.create ()
+      ; compiling_seals = Module_path.Table.create ()
+      ; seal_module_types = Module_path.Table.create ()
+      ; module_types_used = Stack.create ()
       }
   in
   Lazy.force t
@@ -744,4 +775,194 @@ let record_splice_failure t ~viewpoint ~loc ~code reported =
 
 let splice_body_status t ~viewpoint ~loc ~code =
   Splice_agreement.body_status t.splice_agreement ~viewpoint ~loc ~code
+;;
+
+let fresh_self_id t =
+  let id = t.next_self_id in
+  t.next_self_id <- id + 1;
+  id
+;;
+
+let find_compiled_module_type t name = Hashtbl.find t.compiled_module_types name
+
+let set_compiled_module_type t name sig_ =
+  Hashtbl.set t.compiled_module_types ~key:name ~data:sig_
+;;
+
+let is_compiling_module_type t name = Hash_set.mem t.compiling_module_types name
+
+let with_compiling_module_type t name ~f =
+  Hash_set.add t.compiling_module_types name;
+  Exn.protect ~f ~finally:(fun () ->
+    Hash_set.remove t.compiling_module_types name)
+;;
+
+let find_compiled_seal t path = Hashtbl.find t.compiled_seals path
+
+let set_compiled_seal t path seal =
+  Hashtbl.set t.compiled_seals ~key:path ~data:seal
+;;
+
+let is_compiling_seal t path = Hashtbl.mem t.compiling_seals path
+let compiling_seal_errors t path = Hashtbl.find t.compiling_seals path
+
+let with_compiling_seal t path ~errors ~f =
+  Hashtbl.add_exn t.compiling_seals ~key:path ~data:errors;
+  Exn.protect ~f ~finally:(fun () -> Hashtbl.remove t.compiling_seals path)
+;;
+
+let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
+  let name = Module_scope.canonical_name module_ v.name in
+  if not (Hashtbl.mem t.toplevels name)
+  then (
+    let ident = fresh_toplevel_ident t name in
+    if in_prelude then Typed.Toplevel_ident.mark_prelude_toplevel ident;
+    if v.mut_
+    then Hash_set.add t.mutable_idents (Typed.Toplevel_ident.to_ident ident);
+    add_info t (Typed.Toplevel_ident.to_ident ident) ~ty:v.scheme ~level:0;
+    let shown =
+      (* A scope's path is the program's: only a signature's paths have a [Self]
+         root. *)
+      if Module_path.mentions_self (Canonical_name.path name)
+      then
+        raise_s
+          [%message
+            "declare_compiled_val: a [Self] path" (name : Canonical_name.t)];
+      Canonical_name.to_string_hum name
+    in
+    (* Each variable is fresh: bounding it once per axis can't conflict. *)
+    let fresh_ok result =
+      Result.iter_error result ~f:(fun error ->
+        raise_s
+          [%message
+            "declare_compiled_val" (shown : string) (error : Mode.Error.t)])
+    in
+    let declared_mode = Mode.Var.create t.modes ~rank:0 in
+    let fix (type a) (axis : a Mode.Axis.t) (point : a) =
+      let reason =
+        Mode.Reason.create
+          ~loc:v.mode_loc
+          (sprintf
+             "the signature gives %s mode %s"
+             shown
+             (Mode.Axis.point_to_string axis point))
+      in
+      fresh_ok
+        (let%bind.Result () =
+           Mode.Var.at_most declared_mode axis point reason
+         in
+         Mode.Var.at_least declared_mode axis point reason)
+    in
+    fix Stage v.stage;
+    fix Provenance v.provenance;
+    fix Locality Global;
+    fix Access v.access;
+    let mode, held =
+      if v.mut_
+      then (
+        let cell = Mode.Var.create t.modes ~rank:0 in
+        fresh_ok
+          (Mode.Var.at_least
+             cell
+             Stage
+             Nonportable
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is mutable" shown)));
+        fresh_ok
+          (Mode.Var.at_most
+             cell
+             Locality
+             Global
+             (Mode.Reason.create ~loc:v.loc (sprintf "%s is a toplevel" shown)));
+        Binding.of_mode cell, Some (Binding.of_mode declared_mode))
+      else Binding.of_mode declared_mode, None
+    in
+    let runtime_only : Toplevel_binding.Runtime_only.t option =
+      match Module_scope.param_of module_ with
+      | Some param -> Some (Param param)
+      | None when v.mut_ -> Some (Mutable name)
+      | None ->
+        Option.map (Module_scope.interface_stub_of module_) ~f:(fun stub ->
+          Toplevel_binding.Runtime_only.Interface_stub stub)
+    in
+    let component = Component.create () in
+    Component.finish component;
+    let kind : Toplevel_binding.Kind.t = if v.mut_ then Mut else Value in
+    let typed_kind : Typed.Toplevel.Kind.t = if v.mut_ then Mut else Value in
+    let placeholder_expr : Syntax.Expr.t =
+      Located.create ~loc:v.loc (Syntax.Expr.Lit Unit)
+    in
+    let typed : Typed.Toplevel.t =
+      { ident
+      ; kind = typed_kind
+      ; scheme = v.scheme
+      ; body =
+          { Typed.Expr.desc = Lit Unit
+          ; ty = v.scheme
+          ; loc = v.loc
+          ; made = Typed.Expr.Made.none
+          }
+      ; partials = []
+      ; export = None
+      ; viewpoint = Module_scope.path module_
+      }
+    in
+    let toplevel =
+      Toplevel_binding.create
+        ~ident
+        ~module_
+        ~kind
+        ~annot:None
+        ~mode:None
+        ~declared:true
+        ~loc:v.loc
+        ~expr:placeholder_expr
+        ~export:None
+        ~generated:None
+    in
+    Toplevel_binding.set_state
+      toplevel
+      (Done
+         { entry =
+             Env.Entry.toplevel
+               ~defining:false
+               ~ident
+               ~scheme:v.scheme
+               ~mode
+               ~held
+         ; typed
+         ; component
+         ; runtime_only
+         ; awaiting = None
+         });
+    Type_env.ensure_types t.type_env v.scheme;
+    Hashtbl.set t.toplevels ~key:name ~data:(Lazy.from_val toplevel))
+;;
+
+let use_module_type t name =
+  use_seals t (Module_type name);
+  Stack.iter t.module_types_used ~f:(fun used -> Queue.enqueue used name)
+;;
+
+let collecting_module_types t ~f =
+  let used = Queue.create () in
+  Stack.push t.module_types_used used;
+  let result =
+    Exn.protect ~f ~finally:(fun () ->
+      ignore (Stack.pop_exn t.module_types_used : Canonical_name.t Queue.t))
+  in
+  ( result
+  , Queue.to_list used |> List.stable_dedup ~compare:Canonical_name.compare )
+;;
+
+let record_seal_module_types t path names =
+  if not (List.is_empty names)
+  then Hashtbl.set t.seal_module_types ~key:path ~data:names
+;;
+
+let failed_seal_witness t path =
+  let%bind.Option names = Hashtbl.find t.seal_module_types path in
+  List.find_map names ~f:(fun name ->
+    Option.bind
+      (Hashtbl.find t.compiled_module_types name)
+      ~f:Compiled_sig.witness)
 ;;

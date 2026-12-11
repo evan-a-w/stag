@@ -45,6 +45,61 @@ val declare
   -> Syntax.Type_decl.t
   -> unit
 
+(** Declares a signature-local syntax type under a [Self]-mentioning canonical
+    [name] for checking in [Type_env] without publishing it to the program's
+    constructors, fields, references, or [on_type_decl]. *)
+val declare_sig
+  :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
+  -> ?wrap_error:(Typecheck_error.t -> Typecheck_error.t)
+  -> ?failed:Error_sink.Reported.t
+  -> t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Syntax.Type_decl.t
+  -> unit
+
+(** Declares an already-compiled [Signature.Type_decl.t] under a
+    [Self]-mentioning canonical [name]. *)
+val declare_compiled
+  :  t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Signature.Type_decl.t
+  -> unit
+
+(** Declares an already-elaborated [Signature.Type_decl.t] at a canonical path
+    of [module_], populating its constructors, fields, declared members, and
+    reflection info without re-elaborating surface syntax. *)
+val declare_compiled_type
+  :  ?reflected:Reflected_decl.t
+  -> t
+  -> Module_scope.t
+  -> loc:Loc.t
+  -> Signature.Type_decl.t
+  -> unit
+
+(** Declares an already-elaborated [Signature.Constructor.t] as an exception of
+    [module_]. *)
+val declare_compiled_exception
+  :  t
+  -> Module_scope.t
+  -> loc:Loc.t
+  -> Signature.Constructor.t
+  -> unit
+
+(** Whether a type of canonical name [name] is declared in [t]. *)
+val has_type : t -> Canonical_name.t -> bool
+
+(** The cached [Reflected_decl.t] of a checked type declaration, if any. *)
+val reflected : t -> Canonical_name.t -> Reflected_decl.t option
+
+(** Sets how [t] looks up a seal's compiled signature when viewing sealed types
+    and exceptions. *)
+val set_seal_lookup
+  :  t
+  -> (viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option)
+  -> unit
+
 (** Declares the exception [name], a constructor of [exn], a member of
     [module_]. Its constructor's [index] is [0]: exceptions are told apart by
     canonical name. A [malformed] one, whose syntax error is the parser's, is
@@ -290,6 +345,16 @@ val record_member_reference
   -> loc:Loc.t
   -> unit
 
+(** Records a reference to type [name] at [loc] to be resolved against
+    [declared_types] when [references] is read (for signature items compiled
+    before their implementation declarations exist). *)
+val record_pending_type_reference
+  :  t
+  -> module_:Module_scope.t
+  -> Canonical_name.t
+  -> loc:Loc.t
+  -> unit
+
 (** By location of the name, if [create]d to record them. *)
 val references : t -> (Loc.t * Name_reference.t) list option
 
@@ -372,6 +437,16 @@ val open_type_for_viewpoint
   -> Type.ty
   -> Type.ty
 
+(** Expands all transparent type aliases (including across unsealed modules and
+    inside [Generic] bounds) visible from [viewpoint] within [ty], preserving
+    abbreviations. *)
+val expand_aliases_for_viewpoint
+  :  Fresh.t
+  -> t
+  -> viewpoint:Module_scope.t
+  -> Type.ty
+  -> Type.ty
+
 (** As [elaborate] without splices, resolved at [module_] but seen from
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed
@@ -402,6 +477,17 @@ val params : t -> Canonical_name.t -> Type.arg list option
     whether it added anything: names not found are looked up again after it. By
     default, nothing. *)
 val set_import : t -> (Module_path.t -> bool) -> unit
+
+(** Runs [f] with [declare] declaring what is declared in the module [module_]
+    but not yet: a name of it not found calls [declare], then is looked up
+    again. Nested for the same module (as an [include] of a signature is), the
+    outer [declare] runs first. *)
+val declaring_on_demand
+  :  t
+  -> Module_path.t
+  -> declare:(unit -> unit)
+  -> f:(unit -> 'a)
+  -> 'a
 
 (** Of the declarations, constructors and fields of some names. *)
 module Slice : sig

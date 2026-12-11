@@ -388,7 +388,7 @@ end
   [%expect
     {|
     module type S = sig
-      val f : 'a @ 'm -> 'a @ 'm
+      val f : 'a -> 'a
     end
     module Impl : sig
       module F (X : sig
@@ -461,18 +461,16 @@ end
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m112) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m89) (axis access) (lower Read_only) (upper Writable)
        (lower_because
-        (("the signature gives Impl.F(O).p mode read_only" t.stag:2:40-49)
-         ("Impl.F(O).p is used" t.stag:5:52-68)))
+        (("the signature gives V1.F(O).p mode read_only" t.stag:2:40-49)
+         ("V1.F(O).p is given the signature's mode" t.stag:5:52-68)))
        (upper_because
         (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
           t.stag:5:60-68)))))
-     @ t.stag:5:60-68)
+     @ t.stag:5:52-68)
     ((Mode_error
-      ("Mode mismatch" (var m116) (axis access) (lower Read_only)
-       (upper Writable)
+      ("Mode mismatch" (var m94) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives F.S.p mode read_only" t.stag:2:40-49)
          ("F.S.p is used" t.stag:6:51-67)))
@@ -506,11 +504,11 @@ end
     ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
       (error
        (Mode_error
-        ("Mode mismatch" (var m154) (axis access) (lower Read_only)
+        ("Mode mismatch" (var m108) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
           (("the signature gives X.p mode read_only" t.stag:2:56-65)
-           ("X.p is used" t.stag:3:20-36)))
+           ("X.p is given the signature's mode" t.stag:3:20-36)))
          (upper_because
           (("the signature gives p mode writable (the value's mode needs `@@ read_only`)"
             t.stag:3:28-36)))))))
@@ -564,7 +562,7 @@ let main _ = M.p2.* <- 99
        (Base_types_not_equal int string)))
      @ t.stag:22:31-35)
     ((Mode_error
-      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m124) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Secret.p mode read_only" t.stag:6:22-31)
@@ -621,7 +619,7 @@ let main _ = M.p2.* <- 99
        (Base_types_not_equal int string)))
      @ t.stag:24:31-35)
     ((Mode_error
-      ("Mode mismatch" (var m122) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m124) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Secret.Pub.p mode read_only" t.stag:7:24-33)
@@ -710,7 +708,7 @@ end
     {|
     ((Functor_argument_mismatch (functor_ F) (param O)
       (error (Signature_missing (kind value) (name x))))
-     @ t.stag:8:7-8)
+     @ t.stag:6:10-16)
     |}]
 ;;
 
@@ -928,16 +926,16 @@ end
     {|
     module type S1 = sig
       val id : 'a -> 'a
-      val p : ptr[int] @@ global nonportable
+      val p : ptr[int]
     end
     module type S2 = sig
-      val id : 'b -> 'b
-      val p : ptr[int] @@ nonportable global
+      val id : 'a -> 'a
+      val p : ptr[int]
     end
     module M : sig
       module type T = sig
         val id : 'a -> 'a
-        val p : ptr[int] @@ global nonportable
+        val p : ptr[int]
       end
     end
     module type Pair_sig = functor (A : sig
@@ -1164,17 +1162,17 @@ let bad_var _ = match M.b with M.Box p -> p.*
      @ t.stag:26:25-28)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 66 1))) (AMode (Var 134))))
+       (TCon ptr ((ATy (TVar (Unbound 63 1))) (AMode (Var 127))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:27:16-21)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 71 1))) (AMode (Var 144))))
+       (TCon ptr ((ATy (TVar (Unbound 68 1))) (AMode (Var 137))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:28:16-23)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 79 1))) (AMode (Var 155))))
+       (TCon ptr ((ATy (TVar (Unbound 76 1))) (AMode (Var 148))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:29:42-45)
     |}];
@@ -1281,12 +1279,7 @@ end = struct
   module type F = functor (Y : T) (X : T) -> sig val f : Y.t -> int end
 end
 |};
-  [%expect
-    {|
-    ((Signature_module_type_mismatch (name F) (defined_at t.stag:6:2-71)) @
-     t.stag:4:2-71)
-    ((Duplicate_signature_item (Module X)) @ t.stag:4:35-36)
-    |}];
+  [%expect {| ((Duplicate_signature_item (Module X)) @ t.stag:4:35-36) |}];
   (* Repro B1: sealing a functor with duplicate parameter names does not ICE. *)
   check
     {|
@@ -1420,7 +1413,7 @@ end
     {|
     ((Unification_error
       (Type_mismatch (TCon Outer.Secret.Pub.a ())
-       (TCon ptr ((ATy (TVar (Unbound 62 1))) (AMode (Var 113))))
+       (TCon ptr ((ATy (TVar (Unbound 57 1))) (AMode (Var 106))))
        (Base_types_not_equal Outer.Secret.Pub.a ptr)))
      @ t.stag:26:14-19)
     |}]
@@ -1695,12 +1688,12 @@ let y : R2.M.Sub.t = 1
       module Sub = Real
     end
     module R = F(A)
-    val x : int
+    val x : Real.t
     module B : sig
       module Sub = Real
     end
     module R2 = F(B)
-    val y : int
+    val y : Real.t
     |}];
   (* Negative cases: concrete alias target missing type, wrong arity, or
      manifest mismatch. *)
@@ -2073,7 +2066,8 @@ module Check : HAS_F = Foo.M
       end
     end
     |}];
-  (* Doubly nested outer seals also don't hide Sig_stub parameters. *)
+  (* Doubly nested outer seals also don't hide a signature's functor's
+     parameters. *)
   check
     {|
 module type S = sig type t  val x : t end
@@ -2343,5 +2337,225 @@ module Check : HAS_F = B
         val y : X.t
       end
     end
+    |}]
+;;
+
+(* A functor's result aliasing a module its signature only describes (a
+   parameter, a submodule of one, or a module of the result) is matched as that
+   module's signature describes it. *)
+
+let aliasing_impl =
+  {|
+module type S = sig type t  val x : t end
+module type S2 = sig module Sub : S end
+module Impl : sig
+  module F (X : S) : sig module A = X end
+  module G (X : S) (Y : S) : sig module A = X end
+  module H (X : S2) : sig module A = X.Sub end
+  module K (X : S) : sig module B : S  module A = B end
+end = struct
+  module F (X : S) = struct module A = X end
+  module G (X : S) (Y : S) = struct module A = X end
+  module H (X : S2) = struct module A = X.Sub end
+  module K (X : S) = struct module B = X  module A = B end
+end
+|}
+;;
+
+let%expect_test "a sealed functor's result aliasing its parameter" =
+  check
+    (aliasing_impl
+     ^ {|
+module Ok : sig
+  module F (X : S) : sig module A : sig type t = X.t  val x : t end end
+  module G (X : S) (Y : S) : sig module A : sig type t = X.t  val x : t end end
+  module H (X : S2) : sig module A : sig type t = X.Sub.t  val x : t end end
+  module K (X : S) : sig module B : S  module A : sig type t = B.t  val x : t end end
+end = Impl
+module Same : sig
+  module F (X : S) : sig module A = X end
+  module H (X : S2) : sig module A = X.Sub end
+end = Impl
+module Y = struct type t = string  let x = "hello" end
+module FY = Ok.F(Y)
+let y : string = FY.A.x
+|}
+    );
+  [%expect
+    {|
+    module type S = sig
+      type t
+      val x : t
+    end
+    module type S2 = sig
+      module Sub : sig
+        type t
+        val x : t
+      end
+    end
+    module Impl : sig
+      module F (X : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module G (X : sig
+        type t
+        val x : t
+      end) (Y : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module H (X : sig
+        module Sub : sig
+          type t
+          val x : t
+        end
+      end) : sig
+        module A = X.Sub
+      end
+      module K (X : sig
+        type t
+        val x : t
+      end) : sig
+        module B : sig
+          type t
+          val x : t
+        end
+        module A = B
+      end
+    end
+    module Ok : sig
+      module F (X : sig
+        type t
+        val x : t
+      end) : sig
+        module A : sig
+          type t = X.t
+          val x : X.t
+        end
+      end
+      module G (X : sig
+        type t
+        val x : t
+      end) (Y : sig
+        type t
+        val x : t
+      end) : sig
+        module A : sig
+          type t = X.t
+          val x : X.t
+        end
+      end
+      module H (X : sig
+        module Sub : sig
+          type t
+          val x : t
+        end
+      end) : sig
+        module A : sig
+          type t = X.Sub.t
+          val x : X.Sub.t
+        end
+      end
+      module K (X : sig
+        type t
+        val x : t
+      end) : sig
+        module B : sig
+          type t
+          val x : t
+        end
+        module A : sig
+          type t = B.t
+          val x : B.t
+        end
+      end
+    end
+    module Same : sig
+      module F (X : sig
+        type t
+        val x : t
+      end) : sig
+        module A = X
+      end
+      module H (X : sig
+        module Sub : sig
+          type t
+          val x : t
+        end
+      end) : sig
+        module A = X.Sub
+      end
+    end
+    module Y : sig
+      type t = string
+      val x : string
+    end
+    module FY = Ok.F(Y)
+    val y : string
+    |}];
+  check
+    (aliasing_impl
+     ^ {|
+module Bad_f : sig
+  module F (X : S) : sig module A : sig type t = int  val x : t end end
+end = Impl
+module Bad_g : sig
+  module G (X : S) (Y : S) : sig module A : sig type t = Y.t  val x : t end end
+end = Impl
+module Bad_h : sig
+  module H (X : S2) : sig module A : sig type t = int  val x : t end end
+end = Impl
+module Bad_k : sig
+  module K (X : S) : sig module B : S  module A : sig type t = int  val x : t end end
+end = Impl
+module Bad_alias : sig
+  module G (X : S) (Y : S) : sig module A = Y end
+end = Impl
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:17:2-71)
+    ((Functor_signature_result_mismatch (name G)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:20:2-79)
+    ((Functor_signature_result_mismatch (name H)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:23:2-72)
+    ((Functor_signature_result_mismatch (name K)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:26:2-85)
+    ((Functor_signature_result_mismatch (name G)
+      (error (Signature_module_alias_mismatch (name A) (expected <Y>))))
+     @ t.stag:29:2-49)
+    |}]
+;;
+
+let%expect_test "a string can't be used as an int through a functor's result \
+                 aliasing its parameter"
+  =
+  run
+    {|
+module type S = sig type t  val x : t end
+module type R0 = sig module F (X : S) : sig module A = X end end
+module type R = sig module F (X : S) : sig module A : sig type t = int  val x : t end end end
+module Impl : R0 = struct module F (X : S) = struct module A = X end end
+module M : R = Impl
+module Y = struct type t = string  let x = "hello" end
+module FY = M.F(Y)
+let n : int = add FY.A.x 1
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:2:20-26))))
+     @ t.stag:4:20-89)
     |}]
 ;;

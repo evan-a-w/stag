@@ -466,7 +466,7 @@ let set_ok u = N.w <- "ok"
   [%expect
     {|
     ((Mode_error
-      ("Mode mismatch" (var m81) (axis stage) (lower Nonportable) (upper Const)
+      ("Mode mismatch" (var m83) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
         (("the signature gives M.s mode nonportable" t.stag:4:20-31)
          ("M.s is used" t.stag:12:16-19)))
@@ -475,7 +475,7 @@ let set_ok u = N.w <- "ok"
          ("it is bound by an annotated let" t.stag:12:8-13)))))
      @ t.stag:12:16-19)
     ((Mode_error
-      ("Mode mismatch" (var m85) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m87) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("the signature gives M.f mode portable" t.stag:5:30-38)
          ("M.f is used" t.stag:13:16-19)))
@@ -484,7 +484,7 @@ let set_ok u = N.w <- "ok"
          ("it is bound by an annotated let" t.stag:13:8-13)))))
      @ t.stag:13:16-19)
     ((Mode_error
-      ("Mode mismatch" (var m102) (axis stage) (lower Nonportable) (upper Const)
+      ("Mode mismatch" (var m104) (axis stage) (lower Nonportable) (upper Const)
        (lower_because
         (("cell is mutable" t.stag:21:19-23)
          ("it is assigned to N.w" t.stag:21:12-23)))
@@ -539,7 +539,7 @@ end
     ((Invalid_mode "a signature item's modality can't be a variable") @
      t.stag:6:20-22)
     ((Mode_error
-      ("Mode mismatch" (var m134) (axis stage) (lower Portable) (upper Const)
+      ("Mode mismatch" (var m131) (axis stage) (lower Portable) (upper Const)
        (lower_because
         (("it is annotated portable" t.stag:9:14-22)
          ("the values n holds are read at the signature's mode" t.stag:7:2-29)))
@@ -819,12 +819,11 @@ let n : int = N.x
 |};
   [%expect
     {|
-    ((Type_arg_kind_mismatch (type_name t) (param (Mode p))) @ t.stag:5:12-15)
+    ((Signature_type_mismatch (name t) (defined_at t.stag:8:2-25)) @
+     t.stag:3:2-12)
     ((Invalid_constraint
       "The parameters of type t have different kinds in the signature")
      @ t.stag:7:11-41)
-    ((Signature_type_mismatch (name t) (defined_at t.stag:8:2-25)) @
-     t.stag:7:11-41)
     |}]
 ;;
 
@@ -865,6 +864,43 @@ let z = Int.add N.k 1
       (Type_mismatch (TCon int ()) (TCon N.K.t ())
        (Base_types_not_equal int N.K.t)))
      @ t.stag:28:16-19)
+    |}]
+;;
+
+let%expect_test "with module of a view strengthens to the view's types" =
+  check
+    {|
+module M = struct type t = int end
+module V : sig type t end = M
+module type S = sig module A : sig type t end end
+module X : S with module A = V = struct module A = V end
+let from_view (x : V.t) : X.A.t = x
+let from_target (x : M.t) : X.A.t = x
+|};
+  [%expect
+    {|
+    ((Unification_error
+      (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
+     @ t.stag:7:36-37)
+    |}]
+;;
+
+let%expect_test "with module of a view is not its target" =
+  check
+    {|
+module M = struct type t = int end
+module V : sig type t end = M
+module type S = sig module A : sig type t end end
+module X : S with module A = V = struct module A = M end
+let leak (x : int) : X.A.t = x
+|};
+  [%expect
+    {|
+    ((Signature_type_mismatch (name t) (defined_at t.stag:2:18-30)) @
+     t.stag:5:11-30)
+    ((Unification_error
+      (Type_mismatch (TCon V.t ()) (TCon int ()) (Base_types_not_equal V.t int)))
+     @ t.stag:6:29-30)
     |}]
 ;;
 
@@ -1076,7 +1112,7 @@ let%expect_test "a signature's cyclic abbreviation is reported, not dropped" =
     {|
 module M : sig type t = t  val x : t end = struct type t = int  let x = 1 end
 |};
-  [%expect {| ((Cyclic_type_alias M.t) @ t.stag:2:15-25) |}]
+  [%expect {| ((Cyclic_type_alias M.t) @ t.stag:2:20-21) |}]
 ;;
 
 let%expect_test "a value's type is shown as seen through its seals" =

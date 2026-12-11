@@ -10,7 +10,7 @@ let constructor_refs =
      let qualify = Canonical_name.create in
      let rec add ~(module_ : Module_path.t) (item : Syntax.Toplevel.t) =
        match item.txt with
-       | Module (name, items) | Sealed_module (name, _, items) ->
+       | Module (name, items) | Sealed_module (name, _, Struct items) ->
          List.iter
            items
            ~f:(add ~module_:(Module_path.child module_ (Name name.txt)))
@@ -38,6 +38,7 @@ let constructor_refs =
        | Functor _
        | Module_apply _
        | Include _
+       | Sealed_module (_, _, Interface_stub)
        | Attribute _ -> ()
      in
      List.iter

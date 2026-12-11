@@ -858,7 +858,9 @@ module C : ORD = M                    (* a sealed view of M *)
   scope's, as in OCaml.
 - `with type T = ty` defines an abstract type `T` (possibly of a nested module,
   `M.t`); `with module M = P` makes the abstract types of `M` (recursively)
-  aliases of `P`'s.
+  aliases of `P`'s. It constrains only types (and the submodules holding
+  them): `M`'s values, exceptions and functors are still provided by the
+  module the signature seals, so `P` need not have them, unlike in OCaml.
 - A `let mut` exported by a plain `val` is read-only outside; `val mut` keeps
   it writable. It is still mutable, so reading it is `nonportable`
   and a plain `val` of it can't be `@@ portable` or `@@ const`.

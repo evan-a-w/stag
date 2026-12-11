@@ -353,7 +353,6 @@ module VB = V.G (B)
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
     F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
-    F.G.q=(F.X.t{abstract} * F.G.Y.t{abstract})
     (path_name <fun>)
     (show_expr <fun>)
     (show_arg <fun>)
@@ -395,7 +394,6 @@ let main = (X.w, X.r, Y.w)
     );
   [%expect
     {|
-    Impl.F.O.t{abstract}
     Impl.F.O.t{abstract}
     Impl.F.O.t{abstract}
     (path_name <fun>)

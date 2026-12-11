@@ -1,0 +1,293 @@
+open! Import
+
+(** A module type compiled once where it is defined: its items carry elaborated
+    types, schemes, modes, and declarations named relative to a dedicated [Self]
+    root rather than any enclosing module path. *)
+
+module Val : sig
+  type t =
+    { name : string
+    ; mut_ : bool
+    ; scheme : Type.ty
+    ; stage : Mode.Stage.t
+    ; provenance : Mode.Provenance.t
+    ; access : Mode.Access.t
+    ; loc : Loc.t
+    ; name_loc : Loc.t
+    ; mode_loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Type_decl : sig
+  type t =
+    { decl : Signature.Type_decl.t
+    ; reflected : (Reflected_decl.t option[@sexp.opaque])
+    ; loc : Loc.t
+    ; name_loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Exception : sig
+  type t =
+    { ctor : Signature.Constructor.t
+    ; loc : Loc.t
+    ; name_loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Module_alias : sig
+  type t =
+    { name : string
+    ; target : Module_path.t
+    ; views : Syntax.Decl_name.View.t list
+    ; loc : Loc.t
+    ; name_loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+(** What of a signature failed to elaborate, left out of its items: the members
+    its dropped items declare, or all of it, each with the witness of the error
+    that dropped it. *)
+module Dropped : sig
+  type t =
+    | Intact
+    | Items of Error_sink.Reported.t Namespace.Name.Map.t
+    (** Some of its items, declaring these members (maybe none, as modules). *)
+    | All of Error_sink.Reported.t
+  [@@deriving sexp_of]
+
+  val is_dropped : t -> bool
+  val union : t -> t -> t
+
+  (** The witness of the error that dropped the item declaring the member. *)
+  val witness_of : t -> Namespace.Name.t -> Error_sink.Reported.t option
+
+  (** Whether a dropped item declares the member. *)
+  val declares : t -> Namespace.Name.t -> bool
+end
+
+type t =
+  | Sig of
+      { self : Module_path.t
+      ; items : item list
+      ; dropped : Dropped.t
+      ; witness : Error_sink.Reported.t option
+      }
+  | Functor of
+      { params : param list
+      ; result : t
+      ; witness : Error_sink.Reported.t option
+      }
+
+and param =
+  { name : string
+  ; self : int
+  ; sig_ : t
+  ; loc : Loc.t
+  }
+
+and item =
+  | Type of Type_decl.t
+  | Val of Val.t
+  | Exception of Exception.t
+  | Module of
+      { name : string
+      ; sig_ : t
+      ; loc : Loc.t
+      ; name_loc : Loc.t
+      }
+  | Module_alias of Module_alias.t
+  | Module_type of
+      { name : string
+      ; sig_ : t
+      ; loc : Loc.t
+      ; name_loc : Loc.t
+      }
+[@@deriving sexp_of]
+
+module Param : sig
+  type nonrec t = param =
+    { name : string
+    ; self : int
+    ; sig_ : t
+    ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Item : sig
+  type nonrec t = item =
+    | Type of Type_decl.t
+    | Val of Val.t
+    | Exception of Exception.t
+    | Module of
+        { name : string
+        ; sig_ : t
+        ; loc : Loc.t
+        ; name_loc : Loc.t
+        }
+    | Module_alias of Module_alias.t
+    | Module_type of
+        { name : string
+        ; sig_ : t
+        ; loc : Loc.t
+        ; name_loc : Loc.t
+        }
+  [@@deriving sexp_of]
+end
+
+val witness : t -> Error_sink.Reported.t option
+val with_witness : t -> Error_sink.Reported.t option -> t
+val dropped : t -> Dropped.t
+val is_dropped : t -> bool
+
+(** Whether [t] (or any nested [Sig]) contains a [Val] item. *)
+val has_values : t -> bool
+
+val find_val : t -> string -> Val.t option
+val find_type : t -> string -> Type_decl.t option
+val find_exception : t -> string -> Exception.t option
+val find_module : t -> string -> t option
+val find_module_type : t -> string -> t option
+val find_module_alias : t -> string -> Module_alias.t option
+
+(** [t], if a signature of its own [Self] (not yet instantiated), as describing
+    the module at [target]. *)
+val instantiate_top : Fresh.t -> target:Module_path.t -> t -> t
+
+(** Descends [t] along [segments] (entering [Module] items, instantiating
+    [Functor] items on [Apply], or selecting a functor parameter). *)
+val descend : Fresh.t -> t -> Module_path.segment list -> t option
+
+val first_witness
+  :  Error_sink.Reported.t option
+  -> Error_sink.Reported.t option
+  -> Error_sink.Reported.t option
+
+(** Whether two parameter lists have the same length and parameter kinds ([ATy]
+    / [ARow] / [AMode]). *)
+val same_param_kinds : Type.arg list -> Type.arg list -> bool
+
+(** [body] with a declaration's [params] substituted by [args], one of each
+    parameter's kind (raises otherwise): a mode parameter by a variable, or
+    fixed to a constant argument as [Mode_arg.Const.to_mode]. *)
+val substitute_params
+  :  Fresh.t
+  -> params:Type.arg list
+  -> args:Type.arg list
+  -> Type.ty
+  -> Type.ty
+
+(** Replaces root [Self self] with [target] throughout [t] (types,
+    abbreviations, [Generic] row/presence bounds while preserving [Var_layout]
+    watchers without mutating the original vars, module alias targets, [self]
+    paths), leaving distinct [Self id'] binders of nested [Module_type]s and
+    inner [Functor] parameters untouched. *)
+val substitute_root : Fresh.t -> self:int -> target:Module_path.t -> t -> t
+
+val substitute_root_ty
+  :  Fresh.t
+  -> self:int
+  -> target:Module_path.t
+  -> Type.ty
+  -> Type.ty
+
+(** Applies [Module_path.substitute] throughout [t]. *)
+val substitute_paths : Fresh.t -> (Module_path.t * Module_path.t) list -> t -> t
+
+val substitute_paths_ty
+  :  Fresh.t
+  -> (Module_path.t * Module_path.t) list
+  -> Type.ty
+  -> Type.ty
+
+(** Applies [Module_path.substitute] to all paths in [decl], cycle-safely and
+    preserving bounds and [Var_layout] watchers. *)
+val substitute_paths_type_decl
+  :  Fresh.t
+  -> (Module_path.t * Module_path.t) list
+  -> Signature.Type_decl.t
+  -> Signature.Type_decl.t
+
+(** Rewrites matching [TCon] nodes throughout [ty] (including inside [Generic]
+    row/presence bounds while preserving [Var_layout] watchers and cycles). *)
+val rewrite_ty_cons
+  :  Fresh.t
+  -> needs_rewrite:(Canonical_name.t -> bool)
+  -> rewrite_con:
+       (Canonical_name.t
+        -> Type.arg list
+        -> [ `Unchanged | `Replace of Type.ty ])
+  -> Type.ty
+  -> Type.ty
+
+(** Applies [f] to every type occurring in [t] (type declaration kinds, value
+    schemes, exception arguments, and recursively in submodules, module types,
+    and functors). *)
+val map_types : (Type.ty -> Type.ty) -> t -> t
+
+(** Replaces expanded [Link] abbreviations matching [should_unexpand] back with
+    unexpanded [TCon (name, args)] nodes throughout [ty]. *)
+val unexpand_abbreviations
+  :  Fresh.t
+  -> (Canonical_name.t -> bool)
+  -> Type.ty
+  -> Type.ty
+
+(** Strengthens abstract types of [t] (recursively into submodules matched by
+    [submodule_target]) to aliases of [target]'s types, expanding references
+    throughout [t] while preserving abbreviations. *)
+val strengthen
+  :  Fresh.t
+  -> target:Module_path.t
+  -> submodule_target:(prefix:string list -> Module_path.t option)
+  -> resolve_type:(Canonical_name.t -> Type.arg list -> Type.ty)
+  -> t
+  -> t
+
+(** Applies [with type <module_path>.<name> = <rhs>] to [t]: replaces the
+    abstract type declaration with an [Alias] and rewrites all references to
+    that type across [t] to expand to [rhs] while preserving [Type.abbreviation]
+    so printing still shows the type's own name. Returns the updated signature
+    and the constrained type's canonical name. *)
+val apply_with_type
+  :  ?reflected:Reflected_decl.t
+  -> Fresh.t
+  -> module_path:string list
+  -> name:string
+  -> params:Type.arg list
+  -> rhs:Type.ty
+  -> loc:Loc.t
+  -> t
+  -> (t * Canonical_name.t, string) Result.t
+
+(** Applies [with module <name> = ...] to [t], strengthening abstract types in
+    submodule [name] (recursively) using [resolve_type] and checking manifest
+    types using [check_manifest]. Returns the updated signature and all newly
+    strengthened [(canonical_name, updated_decl)] pairs.
+
+    Only types and the submodules holding them are constrained: values,
+    exceptions, module types and functors of [name] are left as the signature
+    declares them, for the module it seals to provide, so the constraint adds
+    type equations and nothing else is relied on of the module it names (unlike
+    OCaml's, which requires that module to include all of [name]'s signature). *)
+val apply_with_module
+  :  Fresh.t
+  -> name:string
+  -> loc:Loc.t
+  -> has_submodule:(prefix:string list -> bool)
+  -> resolve_type:
+       (prefix:string list
+        -> decl:Signature.Type_decl.t
+        -> [ `Found of Type.ty | `Missing | `Mismatch of Loc.t ])
+  -> check_manifest:
+       (prefix:string list -> decl:Signature.Type_decl.t -> loc:Loc.t -> unit)
+  -> report:(Typecheck_error.t -> unit)
+  -> t
+  -> t * (Canonical_name.t * Signature.Type_decl.t) list
+
+val to_signature_module_type : t -> Signature.Module_type.t

@@ -178,11 +178,10 @@ let%expect_test "compile-time uses of a stubbed module fail" =
   [%expect
     {|
     (math/ops.stag)
-    File "bin/main.stag", line 1, characters 8-44:
+    File "bin/main.stag", line 1, characters 19-32:
     1 | let n = .~(let _ = Math.Ops.make 1 in .<1>.)
-                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This toplevel splice failed at compile time: ("Lower: cannot compute layout" (ty Math.Ops.t)
-     (error (Abstract_type Math.Ops.t)))
+                           ^^^^^^^^^^^^^
+    Error: The value Math.Ops.make is used at compile time, but Math is checked by its interface only, without its code
     As the whole program:
     module Math : sig
       module Ops : sig
@@ -307,7 +306,7 @@ let f : int = Lib.A.W.v|}
     |}]
 ;;
 
-let%expect_test "an interface that can't be stubbed leaves the implementation" =
+let%expect_test "an interface including another library's module type" =
   check
     [ "base/stag", "(library (name base))"
     ; "base/sigs.stag", {|module type S = sig val v : int end|}
@@ -320,7 +319,7 @@ let%expect_test "an interface that can't be stubbed leaves the implementation" =
     ~target:"main";
   [%expect
     {|
-    ()
+    (lib/a.stag)
     module Base : sig
       module Sigs : sig
         module type S = sig
@@ -590,10 +589,10 @@ let leak (x : ptr[int]) = Lib.M.id x|}
     5 | let write_q _ = Inst.q.* <- 88
                         ^^^^^^^^
     Error: This is read_only, because the signature gives Lib.M.F(Main.A).q mode read_only (at lib/m.stagi:2:56-65), then Lib.M.F(Main.A).q is used (at bin/main.stag:5:16-22), then it is read from a pointer's cell, which may hold it (at bin/main.stag:5:16-24), then it is dereferenced (at bin/main.stag:5:16-24), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at bin/main.stag:5:16-24)
-    File "bin/main.stag", line 6, characters 35-36:
+    File "bin/main.stag", line 6, characters 26-34:
     6 | let leak (x : ptr[int]) = Lib.M.id x
-                                           ^
-    Error: This type has pointers, because its type turned out to be ptr[int], which has pointers, but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
+                                  ^^^^^^^^
+    Error: This type has pointers, because its type turned out to be ptr[int], which has pointers (at bin/main.stag:6:35-36), but must be pointer-free, because it is annotated 'a : pointer_free (at lib/m.stagi:3:9-40)
     |}]
 ;;
 
@@ -695,5 +694,214 @@ let ans : int = R.res|}
       val ans : int
     end
     (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "compile-time uses of a stubbed value, directly or not" =
+  let main source =
+    check ~whole:false (math () @ [ "bin/main.stag", source ]) ~target:"main"
+  in
+  main
+    {|let f (n : int) = Math.Ops.to_int (Math.Ops.make n)
+let n = .~(let _ = f 1 in .<1>.)|};
+  main {|let n = .~(let _ = Math.Ops.count in .<1>.)|};
+  main {|let n = .~(let _ = .<Math.Ops.make 1>. in .<1>.)|};
+  [%expect
+    {|
+    (math/ops.stag)
+    File "bin/main.stag", line 2, characters 19-20:
+    2 | let n = .~(let _ = f 1 in .<1>.)
+                           ^
+    Error: The toplevel Main.f is used at compile time, but it may use a value of Math when run, and Math is checked by its interface only, without its code
+    (math/ops.stag)
+    File "bin/main.stag", line 1, characters 19-33:
+    1 | let n = .~(let _ = Math.Ops.count in .<1>.)
+                           ^^^^^^^^^^^^^^
+    Error: The mutable toplevel Math.Ops.count is used at compile time: mutable toplevels exist only at runtime
+    (math/ops.stag)
+    module Math : sig
+      module Ops : sig
+        type t
+        val make : int -> t
+        val add : t -> t -> t
+        val to_int : t -> int
+        val mut count : int
+        exception Overflow of t
+        type shape = Circle of int | Square of int
+      end
+    end
+    module Main : sig
+      val n : int
+    end
+    |}]
+;;
+
+let%expect_test "includes, [with module], qualified module types and functors \
+                 in an interface"
+  =
+  check
+    [ "base/stag", "(library (name base))"
+    ; ( "base/sigs.stag"
+      , {|module type S = sig type t val v : t end
+module type HAS = sig module M : S end
+module Int_s = struct type t = int let v = 3 end|}
+      )
+    ; "lib/stag", "(library (name lib) (libraries base))"
+    ; ( "lib/a.stag"
+      , {|module type T = sig type u val w : u end
+type u = string
+let w = "w"
+let v = 1
+module B = struct type t = int let v = 2 end
+module H = struct module M = Base.Sigs.Int_s end
+module F (X : Base.Sigs.S) = struct type t = X.t let get = X.v end
+module G (X : Base.Sigs.S) (Y : Base.Sigs.S) = struct let pair = (X.v, Y.v) end|}
+      )
+    ; ( "lib/a.stagi"
+      , {|module type T = sig type u val w : u end
+include T with type u = string
+include sig val v : int end
+module B : Base.Sigs.S with type t = int
+module H : Base.Sigs.HAS with module M = Base.Sigs.Int_s
+module F (X : Base.Sigs.S) : sig type t = X.t val get : t end
+module G (X : Base.Sigs.S) (Y : Base.Sigs.S) : sig val pair : X.t * Y.t end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib base))"
+    ; ( "bin/main.stag"
+      , {|let a : string = Lib.A.w
+let b : int = Lib.A.v
+let c : int = Lib.A.B.v
+let d : int = Lib.A.H.M.v
+module I = Lib.A.F (Base.Sigs.Int_s)
+let e : int = I.get
+module J = Lib.A.G (Base.Sigs.Int_s) (Lib.A.B)
+let f : int * int = J.pair|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/a.stag)
+    module Base : sig
+      module Sigs : sig
+        module type S = sig
+          type t
+          val v : t
+        end
+        module type HAS = sig
+          module M : sig
+            type t
+            val v : t
+          end
+        end
+        module Int_s : sig
+          type t = int
+          val v : int
+        end
+      end
+    end
+    module Lib : sig
+      module A : sig
+        module type T = sig
+          type u
+          val w : u
+        end
+        type u = string
+        val w : u
+        val v : int
+        module B : sig
+          type t = int
+          val v : t
+        end
+        module H : sig
+          module M : sig
+            type t = Base.Sigs.Int_s.t
+            val v : t
+          end
+        end
+        module F (X : sig
+          type t
+          val v : t
+        end) : sig
+          type t = X.t
+          val get : X.t
+        end
+        module G (X : sig
+          type t
+          val v : t
+        end) (Y : sig
+          type t
+          val v : t
+        end) : sig
+          val pair : X.t * Y.t
+        end
+      end
+    end
+    module Main : sig
+      val a : string
+      val b : int
+      val c : int
+      val d : int
+      module I = Lib.A.F(Base.Sigs.Int_s)
+      val e : int
+      module J = Lib.A.G(Base.Sigs.Int_s)(Lib.A.B)
+      val f : int * int
+    end
+    (the same as the whole program)
+    |}]
+;;
+
+let%expect_test "a library interface's own functors" =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; ( "lib/m.stag"
+      , {|module type S = sig type t val x : t end
+module Make (X : S) = struct type t = X.t let y = X.x end|}
+      )
+    ; ( "lib/lib.stagi"
+      , {|module M : sig
+  module type S = sig type t val x : t end
+  module Make (X : S) : sig type t = X.t val y : t end
+end|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; ( "bin/main.stag"
+      , {|module R = Lib.M.Make (struct type t = int let x = 4 end)
+let y : int = R.y
+let n = .~(let _ = R.y in .<1>.)|}
+      )
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/m.stag)
+    File "bin/main.stag", line 3, characters 19-22:
+    3 | let n = .~(let _ = R.y in .<1>.)
+                           ^^^
+    Error: The value Lib.M.Make(Main.R#1).y is used at compile time, but Lib is checked by its interface only, without its code
+    As the whole program:
+    module Lib : sig
+      module M : sig
+        module type S = sig
+          type t
+          val x : t
+        end
+        module Make (X : sig
+          type t
+          val x : t
+        end) : sig
+          type t = X.t
+          val y : X.t
+        end
+      end
+    end
+    module Main : sig
+      module R : sig
+        type t = int
+        val y : int
+      end
+      val y : int
+      val n : int
+    end
     |}]
 ;;

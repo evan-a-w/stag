@@ -79,7 +79,7 @@ module M : S = struct type u['m : mode] = { e : box[int] @@ 'm } end
   [%expect
     {|
     module type S = sig
-      type u['m : mode] = {e : box[int] @@ 'm}
+      type u['m0 : mode] = { e : box[int] @@ 'm0 }
     end
     module M : sig
       type u['m0 : mode] = { e : box[int] @@ 'm0 }

@@ -49,8 +49,8 @@ end
         2:6 -> a.stag 2:6-2:7
         4:6 4:6-4:7 ```stag A.F.y : A.F.O.t ```
         4:6 -> a.stag 8:6-8:7
-        4:12 4:10-4:13 ```stag type O.t ```
-        4:12 no definition
+        4:12 4:10-4:13 ```stag type A.F.O.t ```
+        4:12 -> a.stag 1:7-1:8
         7:6 7:6-7:8 ```stag A.F.id : A.F.O.t -> A.F.O.t ```
         7:6 -> a.stag 7:6-7:8
         7:10 7:10-7:11 ```stag a : A.F.O.t ```
@@ -195,20 +195,20 @@ let r = M.make M.y
         ];
       [%expect
         {|
-        2:6 2:6-2:7 ```stag Lib.Box.F.O.x : O.t ```
+        2:6 2:6-2:7 ```stag Lib.Box.F.O.x : Lib.Box.F.O.t ```
         2:6 -> lib/box.stag 2:6-2:7
-        4:21 4:19-4:22 ```stag type O.t ```
-        4:21 no definition
-        5:6 5:6-5:7 ```stag Lib.Box.F.y : O.t ```
+        4:21 4:19-4:22 ```stag type Lib.Box.F.O.t ```
+        4:21 -> lib/box.stag 1:7-1:8
+        5:6 5:6-5:7 ```stag Lib.Box.F.y : Lib.Box.F.O.t ```
         5:6 -> lib/box.stag 5:6-5:7
-        5:12 5:10-5:13 ```stag type O.t ```
-        5:12 no definition
-        6:6 6:6-6:10 ```stag Lib.Box.F.make : O.t -> t ```
+        5:12 5:10-5:13 ```stag type Lib.Box.F.O.t ```
+        5:12 -> lib/box.stag 1:7-1:8
+        6:6 6:6-6:10 ```stag Lib.Box.F.make : Lib.Box.F.O.t -> Lib.Box.F.t ```
         6:6 -> lib/box.stag 6:6-6:10
-        6:15 6:13-6:16 ```stag type O.t ```
-        6:15 no definition
-        6:20 6:20-6:21 ```stag type t ```
-        6:20 no definition
+        6:15 6:13-6:16 ```stag type Lib.Box.F.O.t ```
+        6:15 -> lib/box.stag 1:7-1:8
+        6:20 6:20-6:21 ```stag type Lib.Box.F.t ```
+        6:20 -> lib/box.stag 4:7-4:8
         |}];
       Client.did_open client "app/main.stag";
       [%expect {| |}];
@@ -265,9 +265,9 @@ end
         ];
       [%expect
         {|
-        3:8 3:8-3:9 ```stag A.Outer.F.O.x : O.t ```
+        3:8 3:8-3:9 ```stag A.Outer.F.O.x : A.Outer.F.O.t ```
         3:8 -> a.stag 10:8-10:9
-        5:8 5:8-5:9 ```stag A.Outer.F.y : O.t ```
+        5:8 5:8-5:9 ```stag A.Outer.F.y : A.Outer.F.O.t ```
         5:8 -> a.stag 12:8-12:9
         12:8 12:8-12:9 ```stag A.Outer.F.y : A.Outer.F.O.t ```
         12:8 -> a.stag 12:8-12:9

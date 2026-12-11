@@ -536,13 +536,20 @@ let rec declarations
       Hashtbl.set values ~key:(canonical name) ~data:(name, [], body)
     | Type _ | Exception _ | Malformed_exception _ -> ()
     | External { name; _ } -> set t.values name
-    | Module (name, toplevels) | Sealed_module (name, _, toplevels) ->
+    | Module (name, toplevels) ->
       declarations
         t
         ~up_to_date
         ~values
         ~prefix:(Module_path.child prefix (Name name.txt))
         toplevels
+    | Sealed_module (name, _, body) ->
+      declarations
+        t
+        ~up_to_date
+        ~values
+        ~prefix:(Module_path.child prefix (Name name.txt))
+        (Syntax.Sealed_body.toplevels body)
     | Functor { name; params; result = _; body } ->
       let prefix = Module_path.child prefix (Name name.txt) in
       List.iter params ~f:(fun (param, mty) ->
@@ -607,6 +614,7 @@ let find_value (signature : Signature.t) (canonical : Canonical_name.t) =
                   ~f:(fun param_items -> find param_items param_rest))
                (find items rest)
            | [] -> find items [])
+        | Module_functor _ -> None
         | _ -> None)
   in
   find signature canonical.module_.segments
@@ -658,10 +666,10 @@ let rec sig_vals t ~signature ~prefix (toplevels : Syntax.Toplevel.t list) =
   List.iter toplevels ~f:(fun (toplevel : Syntax.Toplevel.t) ->
     match toplevel.txt with
     | Attributed (toplevel, _) -> sig_vals t ~signature ~prefix [ toplevel ]
-    | Sealed_module (name, mty, toplevels) ->
+    | Sealed_module (name, mty, body) ->
       let prefix = Module_path.child prefix (Name name.txt) in
       sig_mty t ~signature ~prefix mty;
-      sig_vals t ~signature ~prefix toplevels
+      sig_vals t ~signature ~prefix (Syntax.Sealed_body.toplevels body)
     | Module (name, toplevels) ->
       sig_vals
         t
@@ -728,13 +736,13 @@ let rec files ~prefix (group : Driver.Module_group.t) =
 let has_apply (path : Module_path.t) =
   List.exists path.segments ~f:(function
     | Apply _ -> true
-    | Name _ | Struct_arg _ | Sig_stub _ -> false)
+    | Name _ | Struct_arg _ -> false)
 ;;
 
 let rec unapply_segment : Module_path.Segment.t -> Module_path.Segment.t
   = function
   | Apply (functor_, _) -> unapply_segment functor_
-  | (Name _ | Struct_arg _ | Sig_stub _) as segment -> segment
+  | (Name _ | Struct_arg _) as segment -> segment
 ;;
 
 let unapply_path (path : Module_path.t) =
@@ -764,9 +772,10 @@ let create
     ::
     (match toplevel.txt with
      | Module (_, members)
-     | Sealed_module (_, _, members)
+     | Sealed_module (_, _, Struct members)
      | Functor { body = members; _ } ->
        List.concat_map members ~f:toplevel_files
+     | Sealed_module (_, _, Interface_stub) -> []
      | Module_apply { args; _ } ->
        List.concat_map args ~f:(function
          | Arg_path _ -> []
@@ -821,9 +830,10 @@ let create
         List.iter args ~f:(Syntax_at.expr syntax));
       Syntax_at.expr syntax body
     | Module (_, toplevels)
-    | Sealed_module (_, _, toplevels)
+    | Sealed_module (_, _, Struct toplevels)
     | Functor { body = toplevels; _ } ->
       List.iter toplevels ~f:syntax_of_toplevel
+    | Sealed_module (_, _, Interface_stub) -> ()
     | Module_apply { args; _ } ->
       List.iter args ~f:(function
         | Arg_path _ -> ()
@@ -862,8 +872,7 @@ let create
                    || t.of_prelude ->
               Type
                 (Option.value_exn
-                   (Canonical_name.of_path
-                      (Module_path.as_written (Canonical_name.path target))))
+                   (Canonical_name.of_path (Canonical_name.path target)))
             | Some _ | None -> Written_type path
           in
           add
@@ -988,7 +997,7 @@ let hover t ~file ~offset =
     | Prelude when t.of_prelude ->
       Canonical_name.to_string
         { name with module_ = { name.module_ with root = Program } }
-    | Prelude | Program -> Canonical_name.to_string name
+    | Prelude | Program | Self _ -> Canonical_name.to_string name
   in
   let label =
     Option.map entry.label ~f:(function

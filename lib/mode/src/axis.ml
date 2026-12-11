@@ -14,6 +14,7 @@ struct
   let le a b = compare a b <= 0
   let join a b = if le a b then b else a
   let meet a b = if le a b then a else b
+  let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))
 end
 
 module Stage = struct
@@ -67,6 +68,11 @@ let chain (type a) (t : a t) : (module Chain with type t = a) =
   | Provenance -> (module Provenance)
   | Locality -> (module Locality)
   | Access -> (module Access)
+;;
+
+let point_to_string (type a) (t : a t) (point : a) =
+  let module C = (val chain t) in
+  C.to_string point
 ;;
 
 module Any = struct
