@@ -1,0 +1,3 @@
+module type S = sig module N : sig type t end module A = N end
+module F (X : S) = struct module C = X.A type u = C.t end
+module type T = sig module B : S module C = B.N type v = C.t end

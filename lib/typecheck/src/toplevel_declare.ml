@@ -177,136 +177,159 @@ let declare
     if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
     Hashtbl.add_exn program.toplevels ~key:name ~data:toplevel
   in
-  match toplevel.txt, generated_by with
-  | Type decl, Some splice when Module_scope.Splice.defines_type splice ->
-    Type_env.set_definition
-      program.type_env
-      (Module_scope.canonical_name module_ decl.name.txt)
-      decl.kind
-      ~loc:(Module_scope.Splice.loc splice)
-      ~wrap_error:(fun error ->
-        match generated with
-        | None -> error
-        | Some generated -> Generated.wrap_error generated error)
-  | Type decl, _ ->
-    Type_env.declare
-      program.type_env
-      module_
-      decl
-      ~lazily:in_prelude
-      ~wrap_error
-  | Exception (name, args), _ ->
-    Type_env.declare_exception
-      program.type_env
-      module_
-      name
-      args
-      ~malformed:false
-      ~wrap_error
-  | Malformed_exception (name, args), _ ->
-    Type_env.declare_exception
-      program.type_env
-      module_
-      name
-      args
-      ~malformed:true
-      ~wrap_error
-  | Let (name, args, annot, expr), _ | Let_nonrec (name, args, annot, expr), _
-    ->
-    let kind : Toplevel_binding.Kind.t =
-      match Nonempty_list.of_list args with
-      | None -> Value
-      | Some args -> Function args
-    in
-    let nonrec_ =
-      match toplevel.txt with
-      | Let_nonrec _ -> true
-      | _ -> false
-    in
-    add_toplevel ~nonrec_ ~export kind name annot expr
-  | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
-  | Module_alias (name, mty, _), _ ->
-    let check = Seal_check.submodule (Module_scope.path module_) name.txt in
-    alias check ~check:(fun () ->
-      match Module_scope.resolve_alias module_ name.txt with
-      | Error error ->
-        ignore (Program_env.report program error : Error_sink.Reported.t)
-      | Ok _ -> ());
-    if Option.is_some mty then sealed name
-  | Sealed_module (name, _, _), _ ->
-    if not (Module_scope.is_param module_ name.txt) then sealed name
-  | Module_apply { name; mty = Some _; _ }, _ -> sealed name
-  | Functor { name; params; result; body = _ }, _ ->
-    let functor_path =
-      Module_path.child (Module_scope.path module_) (Name name.txt)
-    in
-    seal
-      (Seal_check.submodule (Module_scope.path module_) name.txt)
-      ~match_:(Option.some_if (Option.is_some result) (module_, name.txt))
-      ~check:(fun () ->
-        let functor_ = Module_scope.enter module_ name.txt in
-        let report error =
-          Program_env.report program (Module_scope.within module_ error)
-        in
-        let seals =
-          List.filter_map
-            (List.map params ~f:(fun (param, _) ->
-               Module_scope.enter functor_ param.txt)
-             @ [ functor_ ])
-            ~f:(Compiled_sig_elab.report_seal_errors fresh program ~report)
-        in
-        let used =
-          List.concat_map seals ~f:(fun (seal : Program_env.Compiled_seal.t) ->
-            seal.module_types)
-          |> List.stable_dedup ~compare:Canonical_name.compare
-        in
-        Program_env.record_seal_module_types program functor_path used;
-        List.iter params ~f:(fun (param, _) ->
-          Program_env.record_seal_module_types
-            program
-            (Module_path.child functor_path (Name param.txt))
-            used))
-  | Module_type (name, mty), _ ->
-    if defer_module_types
-    then (
-      let canon_name =
-        Canonical_name.create (Module_scope.path module_) name.txt
-      in
-      seal (Seal_check.Module_type canon_name) ~match_:None ~check:(fun () ->
+  (match toplevel.txt, generated_by with
+   | Type decl, Some splice when Module_scope.Splice.defines_type splice ->
+     Type_env.set_definition
+       program.type_env
+       (Module_scope.canonical_name module_ decl.name.txt)
+       decl.kind
+       ~loc:(Module_scope.Splice.loc splice)
+       ~wrap_error:(fun error ->
+         match generated with
+         | None -> error
+         | Some generated -> Generated.wrap_error generated error)
+   | Type decl, _ ->
+     Type_env.declare
+       program.type_env
+       module_
+       decl
+       ~lazily:in_prelude
+       ~wrap_error
+   | Exception (name, args), _ ->
+     Type_env.declare_exception
+       program.type_env
+       module_
+       name
+       args
+       ~malformed:false
+       ~wrap_error
+   | Malformed_exception (name, args), _ ->
+     Type_env.declare_exception
+       program.type_env
+       module_
+       name
+       args
+       ~malformed:true
+       ~wrap_error
+   | Let (name, args, annot, expr), _ | Let_nonrec (name, args, annot, expr), _
+     ->
+     let kind : Toplevel_binding.Kind.t =
+       match Nonempty_list.of_list args with
+       | None -> Value
+       | Some args -> Function args
+     in
+     let nonrec_ =
+       match toplevel.txt with
+       | Let_nonrec _ -> true
+       | _ -> false
+     in
+     add_toplevel ~nonrec_ ~export kind name annot expr
+   | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
+   | External { name; ty; symbol }, _ ->
+     (match Hashtbl.find program.exports symbol.txt with
+      | Some other_loc ->
         ignore
-          (Compiled_sig_elab.compile_named
-             fresh
+          (Program_env.report
              program
-             ~name:canon_name
-             ~scope:(Module_scope.module_type_scope module_ name.txt)
-             mty
-           : Compiled_sig.t)))
-  | External { name; ty; symbol }, _ ->
-    (match Hashtbl.find program.exports symbol.txt with
-     | Some other_loc ->
-       ignore
-         (Program_env.report
-            program
-            (wrap_error
-               (Typecheck_error.create
-                  ~loc:symbol.loc
-                  (Export_external_collision { symbol = symbol.txt; other_loc })))
-          : Error_sink.Reported.t)
-     | None -> ());
-    if not (Hashtbl.mem program.externals symbol.txt)
-    then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
-    let at_compile_time =
-      Compile_time_c_calls.policy
-        program.compile_time_c_calls
-        ~external_:(Module_scope.canonical_name module_ name.txt)
-    in
-    add_toplevel
-      (External { ty; symbol; at_compile_time })
-      name
-      Syntax.Annot.none
-      (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
-  | ( ( Module _ | Module_splice _
-      | Module_apply { mty = None; _ }
-      | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ )
-    , _ ) -> ()
+             (wrap_error
+                (Typecheck_error.create
+                   ~loc:symbol.loc
+                   (Export_external_collision { symbol = symbol.txt; other_loc })))
+           : Error_sink.Reported.t)
+      | None -> ());
+     if not (Hashtbl.mem program.externals symbol.txt)
+     then Hashtbl.set program.externals ~key:symbol.txt ~data:symbol.loc;
+     let at_compile_time =
+       Compile_time_c_calls.policy
+         program.compile_time_c_calls
+         ~external_:(Module_scope.canonical_name module_ name.txt)
+     in
+     add_toplevel
+       (External { ty; symbol; at_compile_time })
+       name
+       Syntax.Annot.none
+       (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
+   | ( ( Module _
+       | Module_splice _
+       | Module_alias _
+       | Sealed_module _
+       | Module_apply _
+       | Functor _
+       | Module_type _
+       | Include _
+       | Expect_test _
+       | Bench _
+       | Attributed _
+       | Attribute _ )
+     , _ ) -> ());
+  fun () ->
+    match toplevel.txt with
+    | Module_alias (name, mty, _) ->
+      let check = Seal_check.submodule (Module_scope.path module_) name.txt in
+      alias check ~check:(fun () ->
+        match Module_scope.resolve_alias module_ name.txt with
+        | Error error ->
+          ignore (Program_env.report program error : Error_sink.Reported.t)
+        | Ok _ -> ());
+      if Option.is_some mty then sealed name
+    | Sealed_module (name, _, _) ->
+      if not (Module_scope.is_param module_ name.txt) then sealed name
+    | Module_apply { name; mty = Some _; _ } -> sealed name
+    | Functor { name; params; result; body = _ } ->
+      let functor_path =
+        Module_path.child (Module_scope.path module_) (Name name.txt)
+      in
+      seal
+        (Seal_check.submodule (Module_scope.path module_) name.txt)
+        ~match_:(Option.some_if (Option.is_some result) (module_, name.txt))
+        ~check:(fun () ->
+          let functor_ = Module_scope.enter module_ name.txt in
+          let report error =
+            Program_env.report program (Module_scope.within module_ error)
+          in
+          let seals =
+            List.filter_map
+              (List.map params ~f:(fun (param, _) ->
+                 Module_scope.enter functor_ param.txt)
+               @ [ functor_ ])
+              ~f:(Compiled_sig_elab.report_seal_errors fresh program ~report)
+          in
+          let used =
+            List.concat_map
+              seals
+              ~f:(fun (seal : Program_env.Compiled_seal.t) -> seal.module_types)
+            |> List.stable_dedup ~compare:Canonical_name.compare
+          in
+          Program_env.record_seal_module_types program functor_path used;
+          List.iter params ~f:(fun (param, _) ->
+            Program_env.record_seal_module_types
+              program
+              (Module_path.child functor_path (Name param.txt))
+              used))
+    | Module_type (name, mty) ->
+      if defer_module_types
+      then (
+        let canon_name =
+          Canonical_name.create (Module_scope.path module_) name.txt
+        in
+        seal (Seal_check.Module_type canon_name) ~match_:None ~check:(fun () ->
+          ignore
+            (Compiled_sig_elab.compile_named
+               fresh
+               program
+               ~name:canon_name
+               ~scope:(Module_scope.module_type_scope module_ name.txt)
+               mty
+             : Compiled_sig.t)))
+    | Type _
+    | Exception _
+    | Malformed_exception _
+    | Let _
+    | Let_nonrec _
+    | Let_mut _
+    | External _
+    | Module _
+    | Module_splice _
+    | Module_apply { mty = None; _ }
+    | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ -> ()
 ;;

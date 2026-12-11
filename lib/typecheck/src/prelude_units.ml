@@ -132,7 +132,7 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
   let builtins =
     Module_scope.create_root
       ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
-      ~declare:(fun _ _ ~generated_by:_ -> ())
+      ~declare:(fun _ _ ~generated_by:_ () -> ())
       ~force:no_splices
       ~report:(fun error ->
         raise_s
@@ -150,9 +150,10 @@ let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
     Queue.enqueue
       (Hashtbl.find_or_add items unit ~default:Queue.create)
       (module_, toplevel);
-    match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-    | External { symbol; _ } -> Queue.enqueue externals (symbol.txt, symbol.loc)
-    | _ -> ()
+    (match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+     | External { symbol; _ } -> Queue.enqueue externals (symbol.txt, symbol.loc)
+     | _ -> ());
+    fun () -> ()
   in
   let scope =
     Module_scope.create_root

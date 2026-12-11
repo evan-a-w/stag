@@ -192,7 +192,7 @@ and state =
 
 (* Shared by the modules of a root. *)
 and program =
-  { declare : t -> Toplevel.t -> generated_by:splice option -> unit
+  { declare : t -> Toplevel.t -> generated_by:splice option -> unit -> unit
   ; force : splice -> (Toplevel.t list, Force_error.t) Result.t
   ; report : Typecheck_error.t -> Error_sink.Reported.t
   ; report_always : Typecheck_error.t -> Error_sink.Reported.t
@@ -884,8 +884,17 @@ let applied (path : Decl_path.t) args : Decl_path.t =
     raise_s [%message "Module_scope.applied: a functor's path is as written"]
 ;;
 
-(* Adds [toplevels] to [module_], in place of the include [parent] if given. *)
+(* Adds [toplevels] to [module_], in place of the include [parent] if given: all
+   of them and their modules, then declares them, then runs the checks their
+   declarations return, which may name any of them. *)
 let rec register module_ toplevels ~parent ~generated_by =
+  let declarations = Queue.create () in
+  register_into ~declarations module_ toplevels ~parent ~generated_by;
+  Queue.to_list declarations
+  |> List.map ~f:(fun declare -> declare ())
+  |> List.iter ~f:(fun check -> check ())
+
+and register_into ~declarations module_ toplevels ~parent ~generated_by =
   let prefix, into, warnings =
     match parent with
     | None -> [], module_.entries, module_.warnings
@@ -950,13 +959,23 @@ let rec register module_ toplevels ~parent ~generated_by =
          (match toplevel.txt with
           | Module (name, toplevels) ->
             let module_ = submodule scope name ~splice:None in
-            register module_ toplevels ~parent:None ~generated_by
+            register_into
+              ~declarations
+              module_
+              toplevels
+              ~parent:None
+              ~generated_by
           | Sealed_module (name, mty, body) ->
             let module_ = submodule scope name ~splice:None in
             module_.seal <- Some (Written_seal (mty, unrecursive scope name));
             (match body with
              | Struct toplevels ->
-               register module_ toplevels ~parent:None ~generated_by
+               register_into
+                 ~declarations
+                 module_
+                 toplevels
+                 ~parent:None
+                 ~generated_by
              | Interface_stub ->
                module_.declared <- Some { kind = Interface; populated = false })
           | Module_alias (name, mty, target) ->
@@ -981,7 +1000,14 @@ let rec register module_ toplevels ~parent ~generated_by =
                  Written_seal (mty, unrecursive scope name))
           | Functor { name; params; result; body } ->
             ignore
-              (functor_module scope name ~params ~result ~body ~generated_by
+              (functor_module
+                 ~declarations
+                 scope
+                 name
+                 ~params
+                 ~result
+                 ~body
+                 ~generated_by
                : module_)
           | Module_apply { name; mty; functor_ = target; args } ->
             let args =
@@ -996,7 +1022,12 @@ let rec register module_ toplevels ~parent ~generated_by =
                       ~segment:(Struct_arg (name.txt, i))
                       ~splice:None
                   in
-                  register module_ toplevels.txt ~parent:None ~generated_by;
+                  register_into
+                    ~declarations
+                    module_
+                    toplevels.txt
+                    ~parent:None
+                    ~generated_by;
                   Decl_path.Resolved_module module_.path)
             in
             let module_ =
@@ -1060,11 +1091,13 @@ let rec register module_ toplevels ~parent ~generated_by =
           | Attributed _
           | Attribute _ -> ());
          (* Declared once its module is, which its signature's check needs. *)
-         module_.program.declare scope written ~generated_by;
+         Queue.enqueue declarations (fun () ->
+           module_.program.declare scope written ~generated_by);
          warnings)
      : Warning.Settings.t)
 
 and functor_module
+  ?declarations
   ?program
   ?add
   ?segment
@@ -1097,6 +1130,12 @@ and functor_module
   functor_.seal
   <- Option.map result ~f:(fun result ->
        Written_seal (result, unrecursive scope name));
+  let register module_ toplevels ~parent ~generated_by =
+    match declarations with
+    | Some declarations ->
+      register_into ~declarations module_ toplevels ~parent ~generated_by
+    | None -> register module_ toplevels ~parent ~generated_by
+  in
   register
     functor_
     (List.map params ~f:param_toplevel)
@@ -1289,7 +1328,8 @@ let force (splice : splice) : Forced.t =
                in_module.program.declare
                  splice.scope
                  toplevel
-                 ~generated_by:(Some splice);
+                 ~generated_by:(Some splice)
+                 ();
                List.iter (members toplevel) ~f:(fun (member, _) ->
                  if not ([%compare.equal: Member.t] member type_member)
                  then
@@ -4065,10 +4105,19 @@ let find_path
     | None ->
       Ok (Resolved.Found (through_strengthened t namespace name), blocked)
     | Some (module_, erroneous) ->
+      let pending =
+        match module_at t module_, hooks_of t with
+        | Some sealed, Some hooks -> hooks.seal_pending (at_end_from t sealed)
+        | None, _ | _, None -> false
+      in
+      (* Reached while its signature is elaborated: one that needs itself. *)
       Error
         (Typecheck_error.create
            ~loc
-           (Hidden_by_signature { error = unbound path; module_; erroneous }))
+           (if pending
+            then Signature_cycle module_
+            else
+              Hidden_by_signature { error = unbound path; module_; erroneous }))
   in
   match path with
   | Resolved_module _ -> Error (Typecheck_error.create ~loc (unbound path))

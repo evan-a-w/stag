@@ -265,3 +265,332 @@ module type U = sig module A : sig type t type z end end with module A = B
 |};
   [%expect {| ((Signature_missing (kind type) (name z)) @ t.stag:3:16-74) |}]
 ;;
+
+(* A path through a signature's module alias names its target. *)
+
+let aliasing =
+  {|
+module type S = sig module N : sig type t end  module A = N end
+|}
+;;
+
+let%expect_test "an alias through a declared module's alias" =
+  check
+    (aliasing
+     ^ {|
+module type T = sig module B : S  module C = B.A  type v = C.t end
+module L : sig module F (X : S) : sig module A = X.A end end = struct
+  module F (X : S) = struct module A = X.N end
+end
+module L2 : sig module F (X : S) : sig module A = X.N end end = struct
+  module F (X : S) = struct module A = X.A end
+end
+|}
+    );
+  [%expect
+    {|
+    module type S = sig
+      module N : sig
+        type t
+      end
+      module A = N
+    end
+    module type T = sig
+      module B : sig
+        module N : sig
+          type t
+        end
+        module A = N
+      end
+      module C = B.N
+      type v = C.t
+    end
+    module L : sig
+      module F (X : sig
+        module N : sig
+          type t
+        end
+        module A = N
+      end) : sig
+        module A = X.N
+      end
+    end
+    module L2 : sig
+      module F (X : sig
+        module N : sig
+          type t
+        end
+        module A = N
+      end) : sig
+        module A = X.N
+      end
+    end
+    |}]
+;;
+
+let%expect_test "an alias through a parameter's alias" =
+  check
+    {|
+module type S = sig module N : sig type t end end
+module type T = sig module P : S  module A = P.N end
+module L : sig module F (X : T) : sig module B = X.A end end = struct
+  module F (X : T) = struct module B = X.P.N end
+end
+module L2 : sig module F (X : T) : sig module B = X.P.N end end = struct
+  module F (X : T) = struct module B = X.A end
+end
+module type U = sig module F (X : T) : sig module B = X.A end end
+module type V = sig module F (X : T) : sig module B = X.P.N end end
+module Q : U = L
+module R : V = Q
+|};
+  [%expect
+    {|
+    module type S = sig
+      module N : sig
+        type t
+      end
+    end
+    module type T = sig
+      module P : sig
+        module N : sig
+          type t
+        end
+      end
+      module A = P.N
+    end
+    module L : sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    module L2 : sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    module type U = sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    module type V = sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    module Q : sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    module R : sig
+      module F (X : sig
+        module P : sig
+          module N : sig
+            type t
+          end
+        end
+        module A = P.N
+      end) : sig
+        module B = X.P.N
+      end
+    end
+    |}]
+;;
+
+let%expect_test "an alias of another module is not the alias" =
+  check
+    {|
+module type S = sig module N : sig type t end end
+module type T = sig module P : S  module A = P.N end
+module L : sig module F (X : T) : sig module B = X.A end end = struct
+  module F (X : T) = struct module B = X.P end
+end
+module type W = sig module B : S  module C = B.M end
+module type Z = sig module B : S  module C = B.N.Q end
+|};
+  [%expect
+    {|
+    ((Signature_module_alias_mismatch (name B) (expected <X.P.N>)) @
+     t.stag:4:38-52)
+    ((Unbound_module B.M) @ t.stag:7:45-48)
+    ((Unbound_module B.N.Q) @ t.stag:8:45-50)
+    |}]
+;;
+
+let%expect_test "an alias's mismatch names it as the signature does" =
+  check
+    (aliasing
+     ^ {|
+module L3 : sig module F (X : S) : sig module N : sig type t end  module A = N end end
+= struct
+  module F (X : S) = struct module N = struct type t = int end  module A = X.N end
+end
+module type R = sig type t end
+module K : sig module G (X : R) : sig module N = X end end = struct
+  module G (X : R) = struct module N = struct type t = X.t end end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Signature_module_alias_mismatch (name A) (expected "<L3.F(X).N>")) @
+     t.stag:4:66-78)
+    ((Signature_module_alias_mismatch (name N) (expected <X>)) @ t.stag:9:38-50)
+    |}]
+;;
+
+let%expect_test "a type naming a sealed module whose signature names it" =
+  check
+    {|
+type c = d
+module A : sig type t = c end = struct type t = c end
+type d = A.t
+|};
+  [%expect {| ((Signature_cycle A) @ t.stag:4:9-12) |}];
+  check {|
+type c = A.t
+module A : sig type t = c end = struct type t = c end
+|};
+  [%expect {| ((Signature_cycle A) @ t.stag:2:9-12) |}]
+;;
+
+let%expect_test "a signature naming a type defined after it" =
+  check
+    {|
+type c = d
+module A : sig type t = c  val v : t end = struct type t = c  let v = 3 end
+type d = int
+let x : int = A.v
+module B : sig type t = e end = struct type t = e end
+type e = bool
+let y : B.t = true
+|};
+  [%expect
+    {|
+    type c = d
+    module A : sig
+      type t = c
+      val v : t
+    end
+    type d = int
+    val x : int
+    module B : sig
+      type t = e
+    end
+    type e = bool
+    val y : B.t
+    |}]
+;;
+
+let%expect_test "a cyclic alias in a signature, and a chain of aliases" =
+  check {|
+module type T = sig module A = A end
+|};
+  [%expect {| ((Module_alias_cycle T.A) @ t.stag:2:31-32) |}];
+  check
+    {|
+module type S = sig module N : sig type t end  module A = N end
+module type T = sig module B : S  module C = B.A  module D = C  type w = D.t end
+|};
+  [%expect
+    {|
+    module type S = sig
+      module N : sig
+        type t
+      end
+      module A = N
+    end
+    module type T = sig
+      module B : sig
+        module N : sig
+          type t
+        end
+        module A = N
+      end
+      module C = B.N
+      module D = B.N
+      type w = C.t
+    end
+    |}]
+;;
+
+let%expect_test "a signature's type naming a later module's type" =
+  check
+    {|
+module type T = sig
+  type c = d
+  module A : sig type t = int end
+  type d = A.t
+end
+module M : T = struct
+  type c = d
+  module A = struct type t = int end
+  type d = A.t
+end
+let x : M.c = 1
+|};
+  [%expect
+    {|
+    module type T = sig
+      type c = d
+      module A : sig
+        type t = int
+      end
+      type d = A.t
+    end
+    module M : sig
+      type c = d
+      module A : sig
+        type t = int
+      end
+      type d = A.t
+    end
+    val x : M.c
+    |}];
+  check
+    {|
+module type T = sig
+  type c = d
+  module A : sig type t = c end
+  type d = A.t
+end
+|};
+  [%expect {| ((Cyclic_type_alias T.A.t) @ t.stag:4:22-23) |}]
+;;

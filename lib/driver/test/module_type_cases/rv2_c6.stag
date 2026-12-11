@@ -1,0 +1,4 @@
+module type S = sig type t val x : t end
+module type A = sig module F (Y : S) : sig type t = int val x : t end end
+module type B = sig module F (Y : S) : sig type t val x : t end end
+module L : sig module H (X : A) : sig end end = struct module H (X : B) = struct end end

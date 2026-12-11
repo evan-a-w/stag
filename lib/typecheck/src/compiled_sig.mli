@@ -155,6 +155,10 @@ val find_module : t -> string -> t option
 val find_module_type : t -> string -> t option
 val find_module_alias : t -> string -> Module_alias.t option
 
+(** [t], if a signature of its own [Self] (not yet instantiated), as describing
+    the module at [target]. *)
+val instantiate_top : Fresh.t -> target:Module_path.t -> t -> t
+
 (** Descends [t] along [segments] (entering [Module] items, instantiating
     [Functor] items on [Apply], or selecting a functor parameter). *)
 val descend : Fresh.t -> t -> Module_path.segment list -> t option

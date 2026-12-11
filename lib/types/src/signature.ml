@@ -182,6 +182,7 @@ module Scope = struct
     ; types : String.Set.t
     ; modules : (Module_path.t * Item.t list option) String.Map.t
     (** To their canonical paths, and their items, unless aliases. *)
+    ; aliases : String.Set.t (** The names of [modules] that are aliases. *)
     ; functors : Module_path.Set.t
     (** The paths of [modules] that are functors, whose members no path
         projects. *)
@@ -238,6 +239,17 @@ module Scope = struct
               (name, (Option.value implementation ~default:(child name), None))
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
+    ; aliases =
+        List.filter_map items ~f:(function
+          | Module_alias { name; _ } -> Some name
+          | Module _
+          | Module_functor _
+          | Functor _
+          | Value _
+          | Type _
+          | Exception _
+          | Module_type _ -> None)
+        |> String.Set.of_list
     }
   ;;
 
@@ -255,10 +267,18 @@ module Scope = struct
         List.map params ~f:(fun (name, param_path, body) ->
           name, (param_path, sig_items body))
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
+    ; aliases = String.Set.empty
     }
   ;;
 
-  let without_module t name = { t with modules = Map.remove t.modules name }
+  (* [t] naming modules by their declarations only, as an alias's target is
+     named: one alias named through another could name it through itself. *)
+  let without_aliases t =
+    { t with
+      modules =
+        Map.filter_keys t.modules ~f:(fun name -> not (Set.mem t.aliases name))
+    }
+  ;;
 
   (* The module [first], the first segment of a written path, names from the
      innermost of [enclosing] that has it, and the module path [rest] from it
@@ -842,7 +862,7 @@ let rec lines
   | Module_alias { name; target } ->
     let alias_enclosing =
       match enclosing with
-      | inner :: rest -> Scope.without_module inner name :: rest
+      | inner :: rest -> Scope.without_aliases inner :: rest
       | [] -> []
     in
     [ sprintf

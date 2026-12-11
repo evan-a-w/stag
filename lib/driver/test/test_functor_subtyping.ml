@@ -889,3 +889,162 @@ module P (I : R0) = struct module M : R = I end
      @ t.stag:12:2-71)
     |}]
 ;;
+
+(* The matched side's equations hold where the other side's types are named: a
+   signature's parameter's, contravariantly, and an implementation's result's,
+   covariantly. *)
+
+let equations =
+  {|
+module type A = sig type u = int  val y : u end
+module type B = sig type u  val y : u end
+module type S = sig type t  val x : t end
+|}
+;;
+
+let%expect_test "a parameter accepting more sees the signature parameter's \
+                 equations"
+  =
+  check
+    (equations
+     ^ {|
+module L : sig
+  module H (X : A) : sig end
+  module I (X : A) : sig val z : int end
+end = struct
+  module H (Z : B) = struct end
+  module I (Z : B) = struct let z = Z.y end
+end
+|}
+    );
+  [%expect
+    {|
+    module type A = sig
+      type u = int
+      val y : u
+    end
+    module type B = sig
+      type u
+      val y : u
+    end
+    module type S = sig
+      type t
+      val x : t
+    end
+    module L : sig
+      module H (X : sig
+        type u = int
+        val y : int
+      end) : sig end
+      module I (X : sig
+        type u = int
+        val y : int
+      end) : sig
+        val z : int
+      end
+    end
+    |}]
+;;
+
+let%expect_test "a parameter needing more is rejected, whichever its name" =
+  check
+    (equations
+     ^ {|
+module L : sig module H (X : B) : sig val z : int end end = struct
+  module H (X : A) = struct let z = X.y end
+end
+module M : sig module H (Z : B) : sig val z : int end end = struct
+  module H (X : A) = struct let z = X.y end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name H) (param X) (impl_param X)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:3:20-26))))
+     @ t.stag:6:15-53)
+    ((Functor_signature_param_mismatch (name H) (param Z) (impl_param X)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:3:20-26))))
+     @ t.stag:9:15-53)
+    |}]
+;;
+
+let%expect_test "a result's type of the parameter is not the parameter's \
+                 equation when the parameter has none"
+  =
+  check
+    (equations
+     ^ {|
+module M : sig module H (Z : B) : sig val z : Z.u end end = struct
+  module H (Z : B) = struct let z = Z.y end
+end
+module N : sig module H (X : B) : sig val z : int end end = M
+module O : sig module H (X : A) : sig val z : int end end = M
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name H)
+      (error
+       (Signature_value_mismatch (name z) (got X.u) (expected int)
+        (defined_at t.stag:6:38-49))))
+     @ t.stag:9:15-53)
+    |}]
+;;
+
+let%expect_test "a sealed functor re-sealed by a weaker signature, and not by \
+                 a stronger one"
+  =
+  check
+    (equations
+     ^ {|
+module M : sig module F (Y : S) : S with type t = int end = struct
+  module F (Y : S) = struct type t = int let x = 1 end
+end
+module N : sig module F (Y : S) : S end = M
+module P : sig module F (Y : S) : S end = struct
+  module F (Y : S) = struct type t = int let x = 1 end
+end
+module Q : sig module F (Y : S) : S with type t = int end = P
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name F)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:4:20-26))))
+     @ t.stag:13:15-53)
+    |}]
+;;
+
+let%expect_test "functor items of parameters and module types" =
+  check
+    (equations
+     ^ {|
+module type FSint = functor (Y : S) -> S with type t = int
+module type FS = functor (Y : S) -> S
+module type FA = sig module F : FSint end
+module type FB = sig module F : FS end
+module type GA = sig module F (Y : S) : sig type t = int  val x : t end end
+module type GB = sig module F (Y : S) : sig type t  val x : t end end
+module K (X : FA) = struct end
+module L : sig
+  module H (X : FA) : sig end
+  module I (X : GA) : sig end
+end = struct
+  module H (X : FB) = struct end
+  module I (X : GB) = struct end
+end
+module M : FA = struct module F (Y : S) = struct type t = int let x = 1 end end
+module N : FB = M
+module J (X : FB) = struct module R = K(X) end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_argument_mismatch (functor_ K) (param X)
+      (error
+       (Functor_signature_result_mismatch (name F)
+        (error (Signature_type_mismatch (name t) (defined_at t.stag:4:20-26))))))
+     @ t.stag:22:38-39)
+    |}]
+;;

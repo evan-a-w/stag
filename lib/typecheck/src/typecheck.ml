@@ -4021,12 +4021,6 @@ let rec failed_seal_in_ancestors
      | None -> None)
 ;;
 
-let instantiate_top_compiled fresh ~target = function
-  | Compiled_sig.Sig { self = { root = Self id; segments = [] }; _ } as s ->
-    Compiled_sig.substitute_root fresh ~self:id ~target s
-  | (Sig _ | Functor _) as s -> s
-;;
-
 (* Checks the sealed module [name] of [module_] against its signature: a sealed
    module's body (or a functor's, its result) from within it, and a sealed
    alias's target as the alias's module sees it, through the target's own seals. *)
@@ -4095,7 +4089,7 @@ let match_seal t program module_ ~name =
              | Path _ | Root _ -> Some path)
             ~f:(fun path ->
               let target_sig =
-                instantiate_top_compiled
+                Compiled_sig.instantiate_top
                   t
                   ~target:(Module_scope.path target)
                   uninstantiated
@@ -4413,7 +4407,7 @@ let add_prelude ?seal ?alias fresh (program : Program_env.t) toplevels ~warnings
   let builtins =
     Module_scope.create_root
       ~types:(List.map Type_env.builtins ~f:(fun decl -> decl.name.txt))
-      ~declare:(fun _ _ ~generated_by:_ -> ())
+      ~declare:(fun _ _ ~generated_by:_ () -> ())
       ~force:Prelude_units.no_splices
       ~report:invalid_prelude
       ()
@@ -4579,8 +4573,9 @@ let rec check_unit
       ~made
       ~check:check_unit
       ();
-    List.iter items ~f:(fun (module_, toplevel) ->
-      declare module_ toplevel ~generated_by:None);
+    List.map items ~f:(fun (module_, toplevel) ->
+      declare module_ toplevel ~generated_by:None)
+    |> List.iter ~f:(fun check -> check ());
     let pending = Pending.create () in
     List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
       let check () =

@@ -70,11 +70,12 @@ end
 
     [declare] is called on each declaration added to it or its modules, with the
     scope at its position and the splice that generated it, if any, before its
-    names become visible. [force] generates a splice's declarations, once, the
-    first time they are needed: when a path goes through a spliced module, when
-    a name is not found among a module's members known so far, from a position
-    after includes that may define it, and by [iter_declarations]. Needing a
-    splice's declarations while forcing it is an error.
+    names become visible; the checks it returns run once the declarations added
+    with it are all declared. [force] generates a splice's declarations, once,
+    the first time they are needed: when a path goes through a spliced module,
+    when a name is not found among a module's members known so far, from a
+    position after includes that may define it, and by [iter_declarations].
+    Needing a splice's declarations while forcing it is an error.
 
     Errors not returned are passed to [report]: a splice's error, once, after
     which it generates nothing, and those of declarations whose names are not
@@ -118,7 +119,8 @@ val create_root
   -> ?path:Module_path.t
   -> ?warnings:Warning.Settings.t
   -> types:string list
-  -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> declare:
+       (t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit -> unit)
   -> force:(Splice.t -> (Syntax.Toplevel.t list, Force_error.t) Result.t)
   -> report:(Typecheck_error.t -> Error_sink.Reported.t)
   -> ?report_always:(Typecheck_error.t -> Error_sink.Reported.t)
@@ -633,7 +635,8 @@ end
 val create_layer
   :  ?compiled:Compiled_hooks.t
   -> t
-  -> declare:(t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit)
+  -> declare:
+       (t -> Syntax.Toplevel.t -> generated_by:Splice.t option -> unit -> unit)
   -> owns:(Module_path.t -> bool)
   -> made:Made.t
   -> import:(Module_path.t -> unit)

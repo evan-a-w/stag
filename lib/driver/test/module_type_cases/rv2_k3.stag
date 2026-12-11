@@ -1,0 +1,2 @@
+module type S = sig type t end
+module L : sig module G (X : S) : sig module N = X end end = struct module G (X : S) = struct module N = struct type t = X.t end end end

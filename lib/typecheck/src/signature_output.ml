@@ -17,12 +17,6 @@ let compiled_module_type_item ~name (compiled : Compiled_sig.t)
   Module_type { name; body = Compiled_sig.to_signature_module_type compiled }
 ;;
 
-let instantiate_top fresh ~target = function
-  | Compiled_sig.Sig { self = { root = Self id; segments = [] }; _ } as s ->
-    Compiled_sig.substitute_root fresh ~self:id ~target s
-  | (Sig _ | Functor _) as s -> s
-;;
-
 (* Renders a compiled signature (already instantiated) into [Signature.Item.t]
    items for printing a functor item inside a sealed signature. *)
 let rec compiled_items_direct fresh ~path (compiled : Compiled_sig.t)
@@ -83,7 +77,7 @@ and compiled_functor_item fresh ~name ~functor_path ~params ~result
         List.fold (List.rev !rev_subs) ~init:p.sig_ ~f:(fun acc (sid, path) ->
           Compiled_sig.substitute_root fresh ~self:sid ~target:path acc)
       in
-      let p_sig = instantiate_top fresh ~target:p_path p_sig in
+      let p_sig = Compiled_sig.instantiate_top fresh ~target:p_path p_sig in
       rev_subs := (p.self, p_path) :: !rev_subs;
       p.name, compiled_items_direct fresh ~path:p_path p_sig)
   in
@@ -91,7 +85,9 @@ and compiled_functor_item fresh ~name ~functor_path ~params ~result
     List.fold (List.rev !rev_subs) ~init:result ~f:(fun acc (sid, path) ->
       Compiled_sig.substitute_root fresh ~self:sid ~target:path acc)
   in
-  let res_sig = instantiate_top fresh ~target:functor_path res_sig in
+  let res_sig =
+    Compiled_sig.instantiate_top fresh ~target:functor_path res_sig
+  in
   Functor
     { name
     ; implementation = Some functor_path
