@@ -39,17 +39,6 @@ module Seen : sig
     -> [ `Missing | `Failed | `Found of Signature.Type_decl.t * Loc.t ]
 end
 
-(** Whether the elaborated type declaration [defined] matches the non-abstract
-    declaration [decl] up to alias expansion and renaming of parameters. *)
-val matches_type_decl
-  :  Fresh.t
-  -> Program_env.t
-  -> viewpoint:Module_scope.t
-  -> rank:int
-  -> Signature.Type_decl.t
-  -> Signature.Type_decl.t
-  -> bool
-
 (** Checks the compiled signature [compiled] (instantiated at [target]'s path)
     against what [target] defines as seen from [viewpoint], where [path] names
     it, if a path does. [target] is a structure (a functor's is its body's), so

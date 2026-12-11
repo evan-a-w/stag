@@ -4,6 +4,7 @@ type 'other t =
   | Sig of
       { path : Module_path.t
       ; sig_ : Compiled_sig.t
+      ; describes : 'other option
       }
   | Other of 'other
 
@@ -33,7 +34,7 @@ and step fresh ~lookup ~member ~following parent segment =
     Result.of_option (member other name) ~error:Unresolved.Unbound
   | Other _, (Apply _ | Struct_arg _) | Sig _, Struct_arg _ -> unbound
   | Sig { sig_ = Functor _; _ }, (Name _ | Apply _) -> unbound
-  | Sig { path; sig_ = Sig { items; _ } }, Name name ->
+  | Sig { path; sig_ = Sig { items; _ }; describes }, Name name ->
     (match
        List.find_map items ~f:(function
          | Compiled_sig.Item.Module { name = name'; sig_; _ }
@@ -44,10 +45,18 @@ and step fresh ~lookup ~member ~following parent segment =
      with
      | Some (`Sig sig_) ->
        let path = Module_path.child path segment in
+       let describes =
+         Option.bind describes ~f:(fun other ->
+           match member other name with
+           | Some (Other other) -> Some other
+           | Some (Sig { describes; _ }) -> describes
+           | None -> None)
+       in
        Ok
          (Sig
             { path
             ; sig_ = Compiled_sig.instantiate_top fresh ~target:path sig_
+            ; describes
             })
      | Some (`Alias target) ->
        if Set.mem following target
@@ -60,9 +69,11 @@ and step fresh ~lookup ~member ~following parent segment =
            ~following:(Set.add following target)
            target
      | None -> unbound)
-  | Sig { path; sig_ = Sig _ as sig_ }, Apply _ ->
+  | Sig { path; sig_ = Sig _ as sig_; describes = _ }, Apply _ ->
     (match Compiled_sig.descend fresh sig_ [ segment ] with
-     | Some sig_ -> Ok (Sig { path = Module_path.child path segment; sig_ })
+     | Some sig_ ->
+       Ok
+         (Sig { path = Module_path.child path segment; sig_; describes = None })
      | None -> unbound)
 ;;
 

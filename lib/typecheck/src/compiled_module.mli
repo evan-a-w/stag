@@ -9,6 +9,9 @@ type 'other t =
   | Sig of
       { path : Module_path.t (** The path its types are named by. *)
       ; sig_ : Compiled_sig.t
+      ; describes : 'other option
+      (** The module it is the signature of, if known: kept through its
+          submodules, not through aliases or functor applications. *)
       }
   | Other of 'other (** A module no compiled signature describes. *)
 

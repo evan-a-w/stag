@@ -143,12 +143,6 @@ let rec register_compiled_types type_env scope = function
   | Functor _ -> ()
 ;;
 
-let find_item_in_sig (sig_ : Compiled_sig.t) ~f =
-  match sig_ with
-  | Sig { items; _ } -> List.find_map items ~f
-  | Functor _ -> None
-;;
-
 let rec descend_real_module ~viewpoint target = function
   | [] -> Some target
   | sub :: rest ->
@@ -168,15 +162,27 @@ module Env_module = struct
 
   let of_entry (entry : Env.mod_entry) : t Compiled_module.t =
     match Env.sig_ entry, entry.real with
-    | Some sig_, _ -> Sig { path = entry.path; sig_ }
+    | Some sig_, real ->
+      Sig
+        { path = entry.path
+        ; sig_
+        ; describes = Option.map real ~f:(fun real -> Real real)
+        }
     | None, Some real -> Other (Real real)
     | None, None -> Other (Path entry.path)
   ;;
 
   let to_entry (entry : Env.mod_entry) : t Compiled_module.t -> Env.mod_entry
     = function
-    | Sig { path; sig_ } ->
-      { path; sig_ = Lazy.from_val (Some sig_); real = None; views = [] }
+    | Sig { path; sig_; describes } ->
+      { path
+      ; sig_ = Lazy.from_val (Some sig_)
+      ; real =
+          (match describes with
+           | Some (Real real) -> Some real
+           | Some (Path _) | None -> None)
+      ; views = []
+      }
     | Other (Real real) ->
       { path = Module_scope.path real
       ; sig_ = Lazy.from_val None
@@ -1290,7 +1296,7 @@ and resolve_functor_app_module
                   let applied : Env.mod_entry =
                     { path = applied_path
                     ; sig_ = Lazy.from_val (Some sig_)
-                    ; real = None
+                    ; real
                     ; views = []
                     }
                   in
@@ -1303,20 +1309,7 @@ and resolve_functor_app_module
                        applied
                        rest_names
                    with
-                   | Ok sub ->
-                     let real =
-                       (* Its real module, unless reached through an alias. *)
-                       if Module_path.equal
-                            sub.path
-                            (Module_path.append
-                               applied_path
-                               (names_segments rest_names))
-                       then
-                         Option.bind real ~f:(fun real ->
-                           descend_real_module ~viewpoint real rest_names)
-                       else sub.real
-                     in
-                     `Resolved { sub with real }
+                   | Ok sub -> `Resolved sub
                    | Error unresolved ->
                      `Error
                        (report

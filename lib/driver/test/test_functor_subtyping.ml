@@ -1048,3 +1048,151 @@ module J (X : FB) = struct module R = K(X) end
      @ t.stag:22:38-39)
     |}]
 ;;
+
+let submodule_equations =
+  {|
+module type A = sig module Y : sig type t = int  val v : t end  module Z = Y end
+module type B = sig module Y : sig type t  val v : t end  module Z = Y end
+|}
+;;
+
+let%expect_test "a parameter accepting more sees the equations of the \
+                 signature parameter's submodules and their aliases"
+  =
+  check
+    (submodule_equations
+     ^ {|
+module L : sig
+  module H (X : A) : sig val z : int end
+  module I (X : A) : sig type t = int end
+  module J (X : A) : sig type t = int end
+end = struct
+  module H (X : B) = struct let z = X.Y.v end
+  module I (X : B) = struct type t = X.Y.t end
+  module J (X : B) = struct type t = X.Z.t end
+end
+module M : sig
+  module H (X : B) : sig val z : int end
+  module I (X : B) : sig type t = int end
+  module J (X : B) : sig type t = int end
+end = struct
+  module H (X : B) = struct let z = X.Y.v end
+  module I (X : B) = struct type t = X.Y.t end
+  module J (X : B) = struct type t = X.Z.t end
+end
+|}
+    );
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name H)
+      (error
+       (Signature_value_mismatch (name z) (got X.Y.t) (expected int)
+        (defined_at t.stag:19:28-41))))
+     @ t.stag:15:2-40)
+    ((Functor_signature_result_mismatch (name I)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:20:28-42))))
+     @ t.stag:16:2-41)
+    ((Functor_signature_result_mismatch (name J)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:21:28-42))))
+     @ t.stag:17:2-41)
+    |}]
+;;
+
+let%expect_test "dependent parameters are matched by position, not by name" =
+  check
+    {|
+module type B = sig type u  val y : u end
+module D : sig
+  module H (X : B) (Y : sig type w = X.u end) : sig val g : X.u -> X.u end
+end = struct
+  module H (X : B) (Y : sig type w end) = struct let g (y : Y.w) = y end
+end
+module P : sig module H (X : B) (Y : B) : sig val g : X.u -> Y.u end end =
+struct
+  module H (X : B) (Y : B) = struct let g (y : Y.u) = y end
+end
+module Q : sig module H (X : B) (Y : B) : sig val g : X.u -> X.u end end =
+struct
+  module H (Y : B) (X : B) = struct let g (y : X.u) = y end
+end
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name H)
+      (error
+       (Signature_value_mismatch (name g) (got "Y.u -> Y.u")
+        (expected "X.u -> Y.u") (defined_at t.stag:10:36-55))))
+     @ t.stag:8:15-68)
+    ((Functor_signature_result_mismatch (name H)
+      (error
+       (Signature_value_mismatch (name g) (got "Y.u -> Y.u")
+        (expected "X.u -> X.u") (defined_at t.stag:14:36-55))))
+     @ t.stag:12:15-68)
+    |}]
+;;
+
+let%expect_test "higher-order functors' parameters are matched contravariantly" =
+  check
+    {|
+module type A = sig type u = int  val y : u end
+module type B = sig type u  val y : u end
+module type FA = functor (X : A) -> sig val v : int end
+module type FB = functor (X : B) -> sig val v : X.u end
+module Unsound : sig module G (F : FA) : sig end end = struct
+  module G (F : FB) = struct end
+end
+module Sound : sig module G (F : FB) : sig end end = struct
+  module G (F : FA) = struct end
+end
+|};
+  [%expect
+    {|
+    ((Functor_signature_param_mismatch (name G) (param F) (impl_param F)
+      (error
+       (Functor_signature_param_mismatch (name F) (param X) (impl_param X)
+        (error (Signature_type_mismatch (name u) (defined_at t.stag:3:20-26))))))
+     @ t.stag:6:21-48)
+    |}]
+;;
+
+let%expect_test "the signature parameter's equations do not reach past a seal \
+                 in the result"
+  =
+  check
+    {|
+module type A = sig type u = int  val y : u end
+module type B = sig type u  val y : u end
+module Sealed : sig
+  module H (X : A) : sig module M : sig type t = int  val v : t end end
+end = struct
+  module H (X : B) = struct
+    module M : sig type t  val v : t end = struct type t = X.u let v = X.y end
+  end
+end
+module Aliased : sig
+  module H (X : A) : sig module M : sig type u = int  val y : int end end
+end = struct
+  module H (X : B) = struct module M = X end
+end
+module Own : sig
+  module H (X : B) : sig module M : sig type u = int end end
+end = struct
+  module H (X : B) = struct module M = X end
+end
+module Resealed : sig module H (X : A) : sig module M : A end end = struct
+  module H (X : B) = struct module M : B = X end
+end
+|};
+  [%expect
+    {|
+    ((Functor_signature_result_mismatch (name H)
+      (error (Signature_type_mismatch (name t) (defined_at t.stag:8:19-25))))
+     @ t.stag:5:2-71)
+    ((Functor_signature_result_mismatch (name H)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:3:20-26))))
+     @ t.stag:17:2-60)
+    ((Functor_signature_result_mismatch (name H)
+      (error (Signature_type_mismatch (name u) (defined_at t.stag:3:20-26))))
+     @ t.stag:21:22-61)
+    |}]
+;;

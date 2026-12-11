@@ -177,12 +177,29 @@ module Module_type = struct
 end
 
 module Scope = struct
+  module Module_entry = struct
+    type t =
+      | Alias of Module_path.t
+      | Declared of
+          { path : Module_path.t
+          ; items : Item.t list option
+          }
+
+    let path = function
+      | Alias path | Declared { path; _ } -> path
+    ;;
+
+    (* [None] for an alias, which may have any of its target's. *)
+    let items = function
+      | Alias _ -> None
+      | Declared { items; _ } -> items
+    ;;
+  end
+
   type t =
     { path : Module_path.t option
     ; types : String.Set.t
-    ; modules : (Module_path.t * Item.t list option) String.Map.t
-    (** To their canonical paths, and their items, unless aliases. *)
-    ; aliases : String.Set.t (** The names of [modules] that are aliases. *)
+    ; modules : Module_entry.t String.Map.t (** To their canonical paths. *)
     ; functors : Module_path.Set.t
     (** The paths of [modules] that are functors, whose members no path
         projects. *)
@@ -229,27 +246,22 @@ module Scope = struct
           | Module { name; implementation; items } ->
             Some
               ( name
-              , (Option.value implementation ~default:(child name), Some items)
-              )
-          | Module_alias { name; target } -> Some (name, (target, None))
+              , Module_entry.Declared
+                  { path = Option.value implementation ~default:(child name)
+                  ; items = Some items
+                  } )
+          | Module_alias { name; target } -> Some (name, Alias target)
           | Module_functor { name; result; _ } ->
-            Some (name, (child name, sig_items result))
+            Some (name, Declared { path = child name; items = sig_items result })
           | Functor { name; implementation; _ } ->
             Some
-              (name, (Option.value implementation ~default:(child name), None))
+              ( name
+              , Declared
+                  { path = Option.value implementation ~default:(child name)
+                  ; items = None
+                  } )
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
-    ; aliases =
-        List.filter_map items ~f:(function
-          | Module_alias { name; _ } -> Some name
-          | Module _
-          | Module_functor _
-          | Functor _
-          | Value _
-          | Type _
-          | Exception _
-          | Module_type _ -> None)
-        |> String.Set.of_list
     }
   ;;
 
@@ -265,9 +277,10 @@ module Scope = struct
     ; types = String.Set.empty
     ; modules =
         List.map params ~f:(fun (name, param_path, body) ->
-          name, (param_path, sig_items body))
+          ( name
+          , Module_entry.Declared { path = param_path; items = sig_items body }
+          ))
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
-    ; aliases = String.Set.empty
     }
   ;;
 
@@ -276,7 +289,9 @@ module Scope = struct
   let without_aliases t =
     { t with
       modules =
-        Map.filter_keys t.modules ~f:(fun name -> not (Set.mem t.aliases name))
+        Map.filter t.modules ~f:(function
+          | Alias _ -> false
+          | Declared _ -> true)
     }
   ;;
 
@@ -288,9 +303,10 @@ module Scope = struct
   ;;
 
   let find_projected enclosing (first : Module_path.segment) rest =
-    let%bind.Option path, _ =
+    let%bind.Option path =
       List.find_map enclosing ~f:(fun t ->
         Map.find t.modules (Module_path.Segment.name first))
+      |> Option.map ~f:Module_entry.path
     in
     let path =
       match first, Module_path.split_last path with
@@ -377,8 +393,8 @@ module Scope = struct
     List.exists enclosing ~f:(fun t ->
       Option.exists t.path ~f:(fun scope_path ->
         Module_path.is_prefix path ~prefix:scope_path)
-      || Map.exists t.modules ~f:(fun (module_path, _) ->
-        Module_path.is_prefix path ~prefix:module_path))
+      || Map.exists t.modules ~f:(fun entry ->
+        Module_path.is_prefix path ~prefix:(Module_entry.path entry)))
 
   and is_nameable enclosing (path : Module_path.t) =
     let via_enclosing =
@@ -387,8 +403,10 @@ module Scope = struct
           match Module_path.chop_prefix path ~prefix:scope_path with
           | Some rest -> List.for_all rest ~f:(segment_is_nameable enclosing)
           | None -> false)
-        || Map.exists t.modules ~f:(fun (module_path, _) ->
-          match Module_path.chop_prefix path ~prefix:module_path with
+        || Map.exists t.modules ~f:(fun entry ->
+          match
+            Module_path.chop_prefix path ~prefix:(Module_entry.path entry)
+          with
           | Some rest -> List.for_all rest ~f:(segment_is_nameable enclosing)
           | None -> false))
     in
@@ -411,7 +429,9 @@ module Scope = struct
     && List.exists enclosing ~f:(fun t ->
       (Option.equal Module_path.equal t.path (Some module_)
        && Set.mem t.types name)
-      || Map.exists t.modules ~f:(fun (module_path, items) ->
+      || Map.exists t.modules ~f:(fun entry ->
+        let module_path = Module_entry.path entry in
+        let items = Module_entry.items entry in
         (match Module_path.chop_prefix module_ ~prefix:module_path with
          | Some rest -> declares items (rest @ [ Name name ])
          | None -> false)
@@ -514,8 +534,8 @@ module Scope = struct
       let candidates =
         List.concat_map enclosing ~f:(fun t ->
           Map.to_alist t.modules
-          |> List.filter_map ~f:(fun (name, (module_path, _)) ->
-            Module_path.chop_prefix target ~prefix:module_path
+          |> List.filter_map ~f:(fun (name, entry) ->
+            Module_path.chop_prefix target ~prefix:(Module_entry.path entry)
             |> Option.map ~f:(fun rest -> Module_path.Segment.Name name :: rest)))
         |> List.stable_sort
              ~compare:(Comparable.lift Int.compare ~f:List.length)
@@ -546,7 +566,9 @@ module Scope = struct
   let through_modules enclosing (path : Module_path.t) ~target =
     List.concat_map enclosing ~f:(fun t ->
       Map.to_alist t.modules
-      |> List.concat_map ~f:(fun (name, (module_path, items)) ->
+      |> List.concat_map ~f:(fun (name, entry) ->
+        let module_path = Module_entry.path entry in
+        let items = Module_entry.items entry in
         let direct =
           match Module_path.chop_prefix path ~prefix:module_path with
           | Some rest

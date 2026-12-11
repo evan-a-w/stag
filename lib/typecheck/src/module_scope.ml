@@ -999,16 +999,14 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
             <- Option.map mty ~f:(fun mty ->
                  Written_seal (mty, unrecursive scope name))
           | Functor { name; params; result; body } ->
-            ignore
-              (functor_module
-                 ~declarations
-                 scope
-                 name
-                 ~params
-                 ~result
-                 ~body
-                 ~generated_by
-               : module_)
+            functor_module
+              ~declarations
+              scope
+              name
+              ~params
+              ~result
+              ~body
+              ~generated_by
           | Module_apply { name; mty; functor_ = target; args } ->
             let args =
               List.mapi args ~f:(fun i (arg : Module_arg.t) ->
@@ -1096,18 +1094,7 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
          warnings)
      : Warning.Settings.t)
 
-and functor_module
-  ?declarations
-  ?program
-  ?add
-  ?segment
-  scope
-  name
-  ~params
-  ~result
-  ~body
-  ~generated_by
-  =
+and functor_module ~declarations scope name ~params ~result ~body ~generated_by =
   let seen_params = String.Hash_set.create () in
   let params =
     List.filter params ~f:(fun ((param : Name.t), _) ->
@@ -1117,7 +1104,7 @@ and functor_module
         Hash_set.add seen_params param.txt;
         true))
   in
-  let functor_ = submodule ?program ?add ?segment scope name ~splice:None in
+  let functor_ = submodule scope name ~splice:None in
   let param_members =
     Member.Hash_set.of_list
       (List.map params ~f:(fun ((param : Name.t), _) ->
@@ -1130,13 +1117,8 @@ and functor_module
   functor_.seal
   <- Option.map result ~f:(fun result ->
        Written_seal (result, unrecursive scope name));
-  let register module_ toplevels ~parent ~generated_by =
-    match declarations with
-    | Some declarations ->
-      register_into ~declarations module_ toplevels ~parent ~generated_by
-    | None -> register module_ toplevels ~parent ~generated_by
-  in
-  register
+  register_into
+    ~declarations
     functor_
     (List.map params ~f:param_toplevel)
     ~parent:None
@@ -1145,8 +1127,7 @@ and functor_module
   List.iter params ~f:(fun (param, _) ->
     (Hashtbl.find_exn functor_.modules (Name param.txt)).declared
     <- Some { kind = Param; populated = false });
-  register functor_ body ~parent:None ~generated_by;
-  functor_
+  register_into ~declarations functor_ body ~parent:None ~generated_by
 ;;
 
 let add t toplevels =

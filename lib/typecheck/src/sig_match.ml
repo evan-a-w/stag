@@ -80,9 +80,12 @@ module Compiled_modules = struct
             (Compiled_module.Sig
                { path
                ; sig_ = Compiled_sig.instantiate_top fresh ~target:path sig_
+               ; describes = None
                })
         | None ->
           if Module_path.mentions_self path
+             || Map.existsi t ~f:(fun ~key ~data:_ ->
+               Module_path.is_prefix path ~prefix:key)
           then None
           else
             Option.map (Module_scope.at_path viewpoint path) ~f:(fun real ->
@@ -146,7 +149,7 @@ let expand_ty fresh (program : Program_env.t) ~viewpoint ~known ty =
   |> Type_env.expand_aliases_for_viewpoint fresh program.type_env ~viewpoint
 ;;
 
-let matches_type_decl_knowing
+let matches_type_decl
   ~known
   t
   (program : Program_env.t)
@@ -434,8 +437,6 @@ let check_value_type
            (Signature_value_mismatch
               { name; got; expected; outer_reasons; defined_at })))
 ;;
-
-let matches_type_decl = matches_type_decl_knowing ~known:Compiled_modules.empty
 
 (* The value of [toplevel] as [viewpoint] sees it, checked against
    [compiled_val]. *)
@@ -825,7 +826,7 @@ let rec equivalent_module_types
                 Compiled_sig.same_param_kinds ta.decl.params tb.decl.params
               | Abstract, _ | _, Abstract -> false
               | _ ->
-                matches_type_decl_knowing
+                matches_type_decl
                   ~known:Compiled_modules.empty
                   t
                   program
@@ -1356,7 +1357,7 @@ and match_compiled_sigs
                | Abstract, _ ->
                  Compiled_sig.same_param_kinds decl.params defined.params
                | (Alias _ | Variant _ | Record _), Abstract ->
-                 matches_type_decl_knowing
+                 matches_type_decl
                    ~known
                    t
                    program
@@ -1367,7 +1368,7 @@ and match_compiled_sigs
                      kind = Alias (Type.TCon (got_name, defined.params))
                    }
                | (Alias _ | Variant _ | Record _), _ ->
-                 matches_type_decl_knowing
+                 matches_type_decl
                    ~known
                    t
                    program
@@ -1481,7 +1482,7 @@ and match_compiled_sigs
                ~got
            | Some (`Alias target) ->
              (match Compiled_modules.resolve t ~viewpoint known target with
-              | Ok (Sig { path; sig_ = got }) ->
+              | Ok (Sig { path; sig_ = got; describes = _ }) ->
                 match_compiled ~got_path:path ~got
               | Ok (Other real) ->
                 match_real_module
@@ -1908,7 +1909,7 @@ and match_sig_with_mismatched
              | Abstract ->
                Compiled_sig.same_param_kinds decl.params defined.params
              | Alias _ | Variant _ | Record _ ->
-               matches_type_decl_knowing
+               matches_type_decl
                  ~known
                  t
                  program
