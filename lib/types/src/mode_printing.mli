@@ -32,12 +32,28 @@ val count
     their implied [regional] upper bound. *)
 val bound_curry : t -> Mode.Var.t -> unit
 
+(** Records [var], counted as the result of a curried arrow, as the partial
+    application holding [captured], the arguments before it on its arrow spine,
+    with the arrow's [curry] if it reads back as what [Curried_capture.curry]
+    gives ([None] if it reads back as any). [settle] leaves it out ([elided])
+    if, written without a mode, it reads back as it is: no other occurrence, and
+    in the closure of the constraints exactly [Curried_capture]'s. *)
+val partial
+  :  t
+  -> Mode.Var.t
+  -> captured:Arrow_modes.Side.t list
+  -> curry:Arrow_modes.Side.t option
+  -> unit
+
+(** Whether [settle] left out the variable, to be written without a mode. *)
+val elided : t -> Mode.Var.t -> bool
+
 (** After counting a rendering: groups the variables counted so far. *)
 val settle : t -> unit
 
 (** How to print the variable of an arrow side or mode argument: its name, [_]
-    if it is written once, or, if related to nothing and fixed on every axis it
-    has, its points, which a written constant reads back as. *)
+    if it is written once or [elided], or, if related to nothing and fixed on
+    every axis it has, its points, which a written constant reads back as. *)
 val side
   :  t
   -> Mode.Var.t

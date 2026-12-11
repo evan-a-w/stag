@@ -53,6 +53,7 @@ val default_const : Mode.Const.t
     held by what it types. *)
 val default_curry : Side.t
 
+val default_curry_const : Mode.Const.t
 val default : t
 val fresh : Mode.Id_source.t -> rank:int -> t
 

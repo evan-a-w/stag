@@ -51,12 +51,12 @@ let%expect_test "instances at a pointer-free type cross everywhere" =
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val mk : 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and gc <= 'm1
     val pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val g_mk : 'a @ 'm0 -> ('b @ _ -> 'a @ 'm2) @ 'm1 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val g_mk : 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_get : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val g_put : 'a @ 'm0 -> (('a -> unit) @ _ -> unit @ _) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global gc writable and gc <= 'm1
     val g_pair : 'a * 'a @ 'm0 -> 'a * 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -376,7 +376,7 @@ let f2 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : '_a
-    val f : 'a @ 'm0 -> ('_b @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and local <= 'm2 and gc <= 'm1 and 'm2 <= global unless pointer_free('_b) and 'm2 <= writable unless pointer_free('_b)
+    val f : 'a @ _ -> '_b @ 'm0 -> unit @ _ with local <= 'm0 and 'm0 <= global unless pointer_free('_b) and 'm0 <= writable unless pointer_free('_b)
     val f2 : '_a @ '_m0 -> unit @ '_m1 with local <= '_m0 and '_m0 <= global unless pointer_free('_a) and '_m0 <= writable unless pointer_free('_a)
     |}];
   (* Once the layout has pointers, the constraint is added. *)
@@ -408,7 +408,7 @@ let f3 = f 1
     {|
     val loop : 'a @ 'm0 -> 'b @ _ with portable <= 'm0
     val r : string
-    val f : 'a @ 'm0 -> (string @ 'm2 -> unit @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= global and gc <= 'm1
+    val f : 'a @ _ -> string @ 'm0 -> unit @ _ with 'm0 <= global
     val s : string
     val f3 : string @ '_m0 -> unit @ '_m1 with '_m0 <= global
     |}]

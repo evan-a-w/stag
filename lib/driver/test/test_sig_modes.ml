@@ -101,7 +101,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value leak has type 'a @ 'm0 -> @('m1) 'b @ _ -> 'a @ 'm2 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and gc <= 'm1, which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature |}];
+    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature |}];
   show
     {|
 module M : sig
@@ -334,7 +334,7 @@ end
     type u = int
     module M : sig
       module type S = sig
-        val c : <u>{f : immut int @ local -> (int -> int) @ local}
+        val c : <u>{f : immut int @ local -> int -> int}
       end
     end
     |}];
@@ -475,7 +475,7 @@ let%expect_test "a pointer_free constraint names a variable of its type" =
     The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     The constrained variable 'a is not in the type: ..'a is a row variable, constrained as ..'a : pointer_free
     The constrained variable 'b is not in the type
-    val f : 'a @ 'm0 -> ('b @ 'm2 -> 'b @ 'm3) @ 'm1 with 'a : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val f : 'a @ _ -> 'b @ 'm0 -> 'b @ 'm1 with 'a : pointer_free and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     |}]
@@ -524,8 +524,13 @@ end = struct %s end
        option_impls);
   [%expect
     {|
-    The value iter has type ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> unit @ _ with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and release(locality('m0)) <= locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1), which is not as general as the type ('a @ 'm1 -> unit @ 'm2) @ 'm0 -> option['a] @ 'm3 -> unit @ 'm4 with portable <= 'm1 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) of the signature
-    The value both has type option['a] @ 'm0 -> @('m1) option['b] @ 'm2 -> option['a * 'b] @ 'm3 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3), which is not as general as the type option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) of the signature
+    module O : sig
+      val some : 'a @ 'm0 -> option['a] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+      val value_exn : option['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1
+      val to_list : option['a] @ 'm0 -> list['a] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
+      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0)
+      val both : option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    end
     |}]
 ;;
 
@@ -737,5 +742,130 @@ let i @ const = A.f|}
     2 | let i @ const = A.f
                         ^^^
     Error: This is nonportable, because the signature gives A.f mode nonportable (at a.stagi:1:8-24), then A.f is used (at b.stag:2:16-19), but must be at most const, because it is annotated const (at b.stag:2:8-13), then it is bound by an annotated let (at b.stag:2:8-13)
+    |}]
+;;
+
+let%expect_test "an unwritten curried result is the partial application \
+                 holding the arguments before it"
+  =
+  Mode_helpers.round_trip
+    ~show:`Signature
+    {|
+let plus (a : int) (b : int) = Int.add a b
+let first (a : string) (b : string) = a
+let plus3 (a : int) (b : int) (c : int) = Int.add (Int.add a b) c
+let apply2 f x y = f x y
+let fold o init f =
+  match o with
+  | Some x -> f init x
+  | None -> init
+let returned (a : int) = fun (b : int) -> Int.add a b
+|};
+  [%expect
+    {|
+    val plus : int @ _ -> int @ _ -> int @ _
+    val first : string @ 'm0 -> string @ _ -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val plus3 : int @ _ -> int @ _ -> int @ _ -> int @ _
+    val apply2 : ('a @ 'm0 -> ('b @ 'm1 -> 'c @ 'm2) @ _) @ _ -> 'a @ 'm3 -> 'b @ 'm4 -> 'c @ 'm5 with portable <= 'm0 and portable <= 'm1 and 'm2 <= 'm5 and stage('m3) <= stage('m0) and provenance('m3) <= provenance('m0) and meet(locality('m3), regional) <= locality('m0) and access('m3) <= access('m0) and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1)
+    val fold : option['a] @ 'm0 -> 'b @ 'm1 -> ('b @ 'm2 -> ('a @ 'm3 -> 'b @ 'm4) @ _) @ _ -> 'b @ 'm5 with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and meet(locality('m0), regional) <= locality('m3) and access('m0) <= access('m3) and stage('m0) <= stage('m5) and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and meet(locality('m1), regional) <= locality('m2) and access('m1) <= access('m2) and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and portable <= 'm2 and portable <= 'm3 and 'm4 <= 'm5
+    val returned : int @ _ -> int @ _ -> int @ _
+    |}]
+;;
+
+let%expect_test "an elided curried result reads back as written" =
+  show
+    {|
+module M : sig
+  val add : int -> int -> int
+  val first : string @ 'm -> string -> string @ exclave('m)
+  val apply2 : ('a -> 'b -> 'c) -> 'a -> 'b -> 'c
+  val add3 : int -> int -> int -> int
+end = struct
+  let add (a : int) (b : int) = Int.add a b
+  let first (a : string) (b : string) = a
+  let apply2 f x y = f x y
+  let add3 (a : int) (b : int) (c : int) = Int.add (Int.add a b) c
+end
+let partial = M.add 1
+let applied = M.apply2 (fun (x : int) (y : int) -> Int.add x y) 1 2
+let applied_partially = M.apply2 M.add 1
+let local_partial (s @ local) = M.first s "b"
+|};
+  [%expect
+    {|
+    module M : sig
+      val add : int -> int -> int
+      val first : string @ 'm0 -> string -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+      val apply2 : ('a -> 'b -> 'c) -> 'a -> 'b -> 'c
+      val add3 : int -> int -> int -> int
+    end
+    val partial : int -> int
+    val applied : int
+    val applied_partially : int -> int
+    val local_partial : string @ 'm0 -> string @ 'm1 with local <= 'm0 and 'm0 <= 'm1
+    |}]
+;;
+
+let%expect_test "a curried result keeps its mode only if it is more than it \
+                 holds"
+  =
+  show
+    {|
+module M : sig
+  val bounded : string @ 'm -> @('c) string -> string with 'm <= 'c and release(locality('m)) <= locality('c) and gc <= 'c and 'c <= global
+  val raised : string @ 'm -> @('c) string -> string with 'm <= 'c and release(locality('m)) <= locality('c) and nonportable gc <= 'c
+  val holds_access : string @ 'm -> @('c) string -> string with 'm <= 'c and release(locality('m)) <= locality('c) and portable gc <= 'c
+  val exact : string @ 'm -> @('c) string -> string with stage('m) <= stage('c) and provenance('m) <= provenance('c) and release(locality('m)) <= locality('c) and portable gc <= 'c
+end = struct
+  let bounded (a : string) (b : string) = b
+  let raised (a : string) (b : string) = b
+  let holds_access (a : string) (b : string) = b
+  let exact (a : string) (b : string) = b
+end
+|};
+  [%expect
+    {|
+    module M : sig
+      val bounded : string @ 'm0 -> (string -> string) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1 and 'm1 <= global
+      val raised : string @ 'm0 -> (string -> string) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1
+      val holds_access : string @ 'm0 -> (string -> string) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+      val exact : string @ _ -> string -> string
+    end
+    |}]
+;;
+
+let%expect_test "the short forms against the implementations, the curry \
+                 unwritten"
+  =
+  show
+    (sprintf
+       {|
+module O : sig
+  default @@ const
+  val iter : ('a @ ('m <= regional >= portable) -> unit @ _) @ _ -> option['a] @ 'm -> unit @ _
+  val both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @ exclave('m)
+end = struct %s end
+module P : sig
+  default @@ const
+  val both : option['a] @ 'm -> option['b] @ 'n -> option['a * 'b] @ 'r with 'm <= 'r and release(locality('m)) <= locality('r) and 'n <= 'r and release(locality('n)) <= locality('r)
+end = struct %s end
+let pair (a @ local) (b @ local) = exclave_ O.both (Some a) (Some b)
+let pair' (a @ local) b = exclave_ P.both (Some a) (Some b)
+let partial = O.both (Some 1)
+|}
+       option_impls
+       option_impls);
+  [%expect
+    {|
+    module O : sig
+      val iter : ('a @ 'm0 -> unit @ _) @ _ -> option['a] @ 'm1 -> unit @ _ with portable <= 'm0 and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and meet(locality('m1), regional) <= locality('m0) and access('m1) <= access('m0)
+      val both : option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    end
+    module P : sig
+      val both : option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
+    end
+    val pair : 'a @ 'm0 -> 'b @ 'm1 -> option['a * 'b] @ 'm2 with local <= 'm0 and 'm0 <= 'm2 and local <= 'm1 and 'm1 <= 'm2
+    val pair' : 'a @ 'm0 -> 'b @ 'm1 -> option['a * 'b] @ 'm2 with local <= 'm0 and 'm0 <= 'm2 and 'm1 <= 'm2
+    val partial : option['_a] @ '_m0 -> option[int * '_a] @ '_m1 with '_m0 <= '_m1 and '_m0 <= global
     |}]
 ;;

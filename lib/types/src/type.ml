@@ -2603,14 +2603,7 @@ module Printer = struct
         && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
       | _ -> [%equal: Mode.Locality.t option] curry_locality (Some expected)
     in
-    let expected_curry : Mode.Locality.t =
-      match curried.locality with
-      | Local -> Local
-      | Global | Regional ->
-        (match Arrow_modes.default_curry with
-         | Fixed const -> const.locality
-         | Var _ | Var_at _ -> Regional)
-    in
+    let expected_curry = Curried_capture.curry ~upper:curried.locality in
     let ignoring_access (const : Mode.Const.t) =
       if crosses_access t res_ty
       then { const with access = curried.access }
@@ -2636,6 +2629,7 @@ module Printer = struct
 
   let rec ty_to_string
     ?curried
+    ?captured
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
     t
@@ -2661,8 +2655,8 @@ module Printer = struct
            id
            ~name:(fun () -> cycle_name t id canonical)
            ~render:(fun () ->
-             structure ?curried ~polarity ~on_spine t ~prec canonical)
-       | _ -> structure ?curried ~polarity ~on_spine t ~prec canonical)
+             structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
+       | _ -> structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
 
   and abbreviated
     ?(polarity = Variance.Covariant)
@@ -2678,6 +2672,7 @@ module Printer = struct
 
   and structure
     ?(curried = Arrow_modes.default_const)
+    ?(captured = [])
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
     t
@@ -2752,9 +2747,38 @@ module Printer = struct
                 lower, lower)
         else Arrow_modes.default_const
       in
+      let res_captured =
+        if res_is_arrow then captured @ [ modes.arg ] else []
+      in
+      (* A curried result read back written without a mode as it is
+         ([Curried_capture]), decided once the rendering is counted. *)
+      let partial =
+        res_is_arrow
+        && (not t.curried_moded)
+        && (not t.declaration)
+        &&
+        match t.modes, modes.res with
+        | Some mode_printer, Var var ->
+          (match t.counting with
+           | Some _ ->
+             Mode_printing.partial
+               mode_printer
+               var
+               ~captured:res_captured
+               ~curry:
+                 (Option.some_if
+                    (t.signature
+                     && not (Mode_relation.unwritten_curry_is_any t.relation))
+                    modes.curry);
+             false
+           | None -> Mode_printing.elided mode_printer var)
+        | _ -> false
+      in
       let global = curried_global t ~curried modes.res in
       let bare =
-        (not t.curried_moded) && curried_default t ~curried modes ~res_ty:res
+        partial
+        || ((not t.curried_moded)
+            && curried_default t ~curried modes ~res_ty:res)
       in
       let unwritten =
         (is_default_side ~curried t modes.res ~ty:res && not global) || bare
@@ -2828,6 +2852,7 @@ module Printer = struct
           ty_to_string
             t
             ~curried:res_curried
+            ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
             ~prec:0
@@ -2842,6 +2867,7 @@ module Printer = struct
           ty_to_string
             t
             ~curried:res_curried
+            ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
             ~prec:(if unwritten then 0 else 1)

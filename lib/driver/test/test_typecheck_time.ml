@@ -167,18 +167,19 @@ let%expect_test "printing the modes of a signature with meets takes at most \
     ("no meet"
      (growth
       ((allocated_words Quadratic) (mode.graph Quadratic) (syntax.format Linear)
-       (typecheck.types Linear) (types.mode_model Quadratic)
+       (typecheck.types Linear) (types.mode_model Linear)
        (types.traversal Linear) (types.unify Linear))))
     (named
      (growth
       ((allocated_words Quadratic) (mode.graph Quadratic) (syntax.format Linear)
-       (typecheck.types Linear) (types.mode_model Quadratic)
+       (typecheck.types Linear) (types.mode_model Linear)
        (types.traversal Linear) (types.unify Linear))))
     (unnamed
      (growth
       ((allocated_words Linear) (mode.graph Linear) (syntax.format Linear)
        (typecheck.types Linear) (types.mode_meets Linear)
-       (types.mode_model Worse) (types.traversal Linear) (types.unify Linear))))
+       (types.mode_model Quadratic) (types.traversal Linear)
+       (types.unify Linear))))
     |}]
 ;;
 
@@ -218,13 +219,13 @@ let%expect_test "printing the modes of a deep chain of meets takes at most \
      (growth
       ((allocated_words Quadratic) (mode.graph Quadratic)
        (syntax.format Quadratic) (typecheck.types Linear)
-       (types.mode_meets Quadratic) (types.mode_model Worse)
+       (types.mode_meets Quadratic) (types.mode_model Quadratic)
        (types.traversal Linear) (types.unify Linear))))
     (ptr
      (growth
       ((allocated_words Quadratic) (mode.graph Quadratic)
        (syntax.format Quadratic) (typecheck.types Linear)
-       (types.mode_meets Quadratic) (types.mode_model Worse)
+       (types.mode_meets Quadratic) (types.mode_model Quadratic)
        (types.traversal Linear) (types.unify Linear))))
     |}]
 ;;

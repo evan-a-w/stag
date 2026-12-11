@@ -45,7 +45,7 @@ let qualified = forget used in .< Int.add 1 2 >.
     {|
     val argument : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _ with 'm1 <= 'm0
     val inside : 'a @ _ -> <'b @ 'm0>{x : 'b @ 'm1 <- _; ..'c} @ _ with 'm1 <= 'm0
-    val two : 'a @ 'm0 -> ('b @ _ -> <int @ 'm2>{x : int @ _ <- _; y : int @ _ <- _; ..'c} @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2 and gc <= 'm1
+    val two : 'a @ _ -> 'b @ _ -> <int @ 'm0>{x : int @ _ <- _; y : int @ _ <- _; ..'c} @ _ with portable <= 'm0
     val filled : 'a @ _ -> <int @ 'm0>{x : int @ _ <- _; ..'b} @ _ with portable <= 'm0
     val used : int
     val spliced : int @ _ -> int @ _
@@ -931,9 +931,9 @@ let c (n : int) y z = let j = match n with %s in .< ident .~j >.
   [%expect
     {|
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ 'm0 -> (<'a @ 'm3>{..'b} @ 'm2 -> (<'a @ 'm6>{..'b} @ 'm5 -> <'a @ 'm8>{..'c} @ 'm7) @ 'm4) @ 'm1 where ..'b <= {..'c} with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm7 and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm8 and release(locality('m3)) <= locality('m8) and 'm5 <= 'm7 and 'm5 <= global and 'm6 <= 'm8 and release(locality('m6)) <= locality('m8) and nonportable <= 'm8 and gc <= 'm7 and gc <= 'm4 and gc <= 'm1
+    val c : int @ _ -> <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'b} @ 'm2 -> <'a @ 'm5>{..'c} @ 'm4 where ..'b <= {..'c} with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and nonportable <= 'm5 and gc <= 'm4
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ 'm0 -> (<'a @ 'm3>{..'b} @ 'm2 -> (<'a @ 'm6>{..'b} @ 'm5 -> <'a @ 'm8>{..'c} @ 'm7) @ 'm4) @ 'm1 where ..'b <= {..'c} with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm7 and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm8 and release(locality('m3)) <= locality('m8) and 'm5 <= 'm7 and 'm5 <= global and 'm6 <= 'm8 and release(locality('m6)) <= locality('m8) and nonportable <= 'm8 and gc <= 'm7 and gc <= 'm4 and gc <= 'm1
+    val c : int @ _ -> <'a @ 'm1>{..'b} @ 'm0 -> <'a @ 'm3>{..'b} @ 'm2 -> <'a @ 'm5>{..'c} @ 'm4 where ..'b <= {..'c} with 'm0 <= 'm4 and 'm0 <= global and 'm1 <= 'm5 and release(locality('m1)) <= locality('m5) and 'm2 <= 'm4 and 'm2 <= global and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and nonportable <= 'm5 and gc <= 'm4
     |}]
 ;;
 

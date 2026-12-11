@@ -120,7 +120,7 @@ it as the .stagi then matches.
   exception Bad of string
   val mut count : int @@ static
   val area : shape @ _ -> int @ _ @@ const
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) ('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> @('m7) 'c @ 'm8 -> 'b @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm2 <= 'm9 and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and gc <= 'm7 and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5)
+  val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 @@ const with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2)
   val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
   val code : <int @ _>{..'a} @@ const
   module Inner : sig

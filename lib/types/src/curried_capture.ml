@@ -1,0 +1,83 @@
+open! Import
+
+let morphism (axis : Mode.Axis.Any.t) =
+  match axis with
+  | T Stage | T Provenance -> Some (Mode.Morphism.identity axis)
+  | T Locality -> Some Mode.Morphism.release
+  | T Access -> None
+;;
+
+let floor : Mode.Const.t =
+  { Mode.Const.min with stage = Portable; provenance = Gc }
+;;
+
+let hold ~held partial reason =
+  List.fold_result Mode.Axis.Any.all ~init:() ~f:(fun () axis ->
+    match morphism axis with
+    | None -> Ok ()
+    | Some m -> Mode.Var.relate held m partial reason)
+;;
+
+let index (T axis : Mode.Axis.Any.t) (const : Mode.Const.t) =
+  let module C = (val Mode.Axis.chain axis) in
+  C.index (Mode.Const.get const axis)
+;;
+
+let joined axis ~init ~held =
+  match morphism axis with
+  | None -> init
+  | Some m ->
+    List.fold held ~init ~f:(fun acc point ->
+      Int.max acc (Mode.Morphism.left m point))
+;;
+
+let bounds axis ~(held : int option list) =
+  let lower =
+    joined axis ~init:(index axis floor) ~held:(List.filter_opt held)
+  in
+  let upper =
+    match morphism axis, Option.all held with
+    | Some _, Some held ->
+      joined axis ~init:(index axis Arrow_modes.default_const) ~held
+    | None, _ | _, None -> Mode_node.max axis
+  in
+  lower, upper
+;;
+
+let known (side : Arrow_modes.Side.t) (T axis as any : Mode.Axis.Any.t) =
+  let module C = (val Mode.Axis.chain axis) in
+  match Arrow_modes.Side.on_axis side axis with
+  | Point (point, _) -> Some (C.index point)
+  | Var var ->
+    let lower = index any (Mode.Var.lower var) in
+    Option.some_if (lower = index any (Mode.Var.upper var)) lower
+;;
+
+let constrain partial ~captured reason =
+  List.fold_result Mode.Axis.Any.all ~init:() ~f:(fun () (T axis as any) ->
+    let module C = (val Mode.Axis.chain axis) in
+    let%bind.Result () =
+      match morphism any with
+      | None -> Ok ()
+      | Some m ->
+        List.fold_result captured ~init:() ~f:(fun () side ->
+          match Arrow_modes.Side.on_axis side axis with
+          | Var held -> Mode.Var.relate held m partial reason
+          | Point _ -> Ok ())
+    in
+    let lower, upper =
+      bounds any ~held:(List.map captured ~f:(fun side -> known side any))
+    in
+    let%bind.Result () =
+      Mode.Var.at_least partial axis (C.of_index_exn lower) reason
+    in
+    if upper < Mode_node.max any
+    then Mode.Var.at_most partial axis (C.of_index_exn upper) reason
+    else Ok ())
+;;
+
+let curry ~(upper : Mode.Locality.t) : Mode.Locality.t =
+  match upper with
+  | Local -> Local
+  | Global | Regional -> Arrow_modes.default_curry_const.locality
+;;

@@ -83,6 +83,13 @@ module Guarded = struct
   ;;
 end
 
+module Partial = struct
+  type t =
+    { captured : Arrow_modes.Side.t list
+    ; curry : Arrow_modes.Side.t option
+    }
+end
+
 (* [internal] are the nodes, not of the variables counted, in meets with theirs
    (and so on): kept by their schemes, and named where [Mode_meets.eliminate]
    can't eliminate them. *)
@@ -95,6 +102,8 @@ type t =
   ; on_arrows : Int.Hash_set.t
   ; access_read : Int.Hash_set.t
   ; curry_ceilings : Mode.Var.Node.t Int.Table.t
+  ; partials : Partial.t Int.Table.t
+  ; elided : Int.Hash_set.t
   ; rep : int Int.Table.t
   ; atoms : (Mode.Axis.Any.t * int) list Int.Table.t
   ; names : string Int.Table.t
@@ -114,6 +123,8 @@ let create ?(name_all = false) () =
   ; on_arrows = Int.Hash_set.create ()
   ; access_read = Int.Hash_set.create ()
   ; curry_ceilings = Int.Table.create ()
+  ; partials = Int.Table.create ()
+  ; elided = Int.Hash_set.create ()
   ; rep = Int.Table.create ()
   ; atoms = Int.Table.create ()
   ; names = Int.Table.create ()
@@ -151,6 +162,132 @@ let bound_curry t var =
       t.curry_ceilings
       ~key:(Mode.Var.id var)
       ~data:(Mode.Var.node var Locality)
+;;
+
+let partial t var ~captured ~curry =
+  Hashtbl.set
+    t.partials
+    ~key:(Mode.Var.id var)
+    ~data:{ Partial.captured; curry }
+;;
+
+let elided t var = Hash_set.mem t.elided (Mode.Var.id var)
+
+(* Whether the curry reads back as [Curried_capture.curry] gives of a partial
+   application at most [upper]. *)
+let curry_reads_back (curry : Arrow_modes.Side.t option) ~upper =
+  match curry with
+  | None -> true
+  | Some curry ->
+    let expected =
+      Curried_capture.curry ~upper:(Mode.Locality.of_index_exn upper)
+    in
+    (match Arrow_modes.Side.on_axis curry Locality with
+     | Point (locality, _) -> Mode.Locality.equal locality expected
+     | Var var ->
+       let lower = (Mode.Var.lower var).locality
+       and upper = (Mode.Var.upper var).locality in
+       (match expected with
+        | Local -> Mode.Locality.equal upper Local
+        | Global | Regional ->
+          Mode.Locality.equal lower expected
+          && Mode.Locality.equal upper expected))
+;;
+
+(* The nodes a [partial]'s node [c] holds on its axis, with the morphism raising
+   one raises [c] by; held points raise nothing. *)
+let held_nodes (partial : Partial.t) (T axis as any : Mode.Axis.Any.t) =
+  match Curried_capture.morphism any with
+  | None -> []
+  | Some m ->
+    List.filter_map partial.captured ~f:(fun side ->
+      match Arrow_modes.Side.on_axis side axis with
+      | Point _ -> None
+      | Var var -> Some ({ Mode_node.var = Mode.Var.id var; axis = any }, m))
+;;
+
+(* Whether [id], a [partial], is on its own exactly the partial application
+   holding its [captured] in [closure]: written once, in no meet or constraint
+   not added yet, as [Curried_capture.bounds] gives on each axis, with its
+   [curry] as an unwritten one's, and raising no other node. What raises it is
+   left to [raised_only_by_held]. *)
+let is_partial_alone t closure ~in_meets ~guarded id (partial : Partial.t) =
+  let counted (side : Arrow_modes.Side.t) =
+    match Arrow_modes.Side.var side with
+    | None -> true
+    | Some var -> Hashtbl.mem t.vars (Mode.Var.id var)
+  in
+  Option.equal Int.equal (Hashtbl.find t.counts id) (Some 1)
+  && (not (Hash_set.mem in_meets id))
+  && (not (Hash_set.mem guarded id))
+  && List.for_all partial.captured ~f:counted
+  && List.for_all Mode.Axis.Any.all ~f:(fun (T axis as any) ->
+    let module C = (val Mode.Axis.chain axis) in
+    let c = { Mode_node.var = id; axis = any } in
+    let held ~var =
+      List.map partial.captured ~f:(fun side ->
+        match Arrow_modes.Side.on_axis side axis with
+        | Point (point, _) -> Some (C.index point)
+        | Var held -> var { Mode_node.var = Mode.Var.id held; axis = any })
+    in
+    let lower, _ =
+      Curried_capture.bounds
+        any
+        ~held:(held ~var:(fun node -> Some (Mode_closure.lower closure node)))
+    in
+    let _, upper =
+      Curried_capture.bounds
+        any
+        ~held:
+          (held ~var:(fun node ->
+             let lower = Mode_closure.lower closure node in
+             Option.some_if (lower = Mode_closure.upper closure node) lower))
+    in
+    Mode_closure.lower closure c = lower
+    && Mode_closure.upper closure c = upper
+    && (match axis with
+        | Locality -> curry_reads_back partial.curry ~upper
+        | Stage | Provenance | Access -> true)
+    && List.for_all
+         (Mode_closure.reached closure c)
+         ~f:(fun (n : Mode_node.t) -> n.var = id))
+;;
+
+(* Of [candidates], the partials raised by raising any node of [nodes] just as
+   by what they hold, no more and no less: raising [lo] to [p] raises [c] to the
+   join of its lower bound and what the nodes it holds are raised to, through
+   their morphisms. Only the nodes a raise reaches are visited. *)
+let raised_only_by_held closure ~nodes candidates =
+  let holders = Mode_node.Table.create () in
+  let partial_nodes = Mode_node.Hash_set.create () in
+  List.iter candidates ~f:(fun (id, partial) ->
+    List.iter Mode.Axis.Any.all ~f:(fun axis ->
+      let c = { Mode_node.var = id; axis } in
+      Hash_set.add partial_nodes c;
+      List.iter (held_nodes partial axis) ~f:(fun (h, m) ->
+        Hashtbl.add_multi holders ~key:h ~data:(c, m))));
+  let failed = Int.Hash_set.create () in
+  List.iter nodes ~f:(fun (lo : Mode_node.t) ->
+    List.iter (Mode_closure.domain closure lo) ~f:(fun p ->
+      let expected = Mode_node.Table.create () in
+      let raised = Mode_closure.raised_alist closure lo p in
+      List.iter raised ~f:(fun (n, _) ->
+        let point = Mode_closure.raise closure lo p n in
+        if Hash_set.mem partial_nodes n
+        then Hashtbl.update expected n ~f:(Option.value ~default:Int.min_value);
+        List.iter (Hashtbl.find_multi holders n) ~f:(fun (c, m) ->
+          let by = Mode.Morphism.left m point in
+          Hashtbl.update expected c ~f:(function
+            | None -> by
+            | Some e -> Int.max e by)));
+      Hashtbl.iteri expected ~f:(fun ~key:(c : Mode_node.t) ~data:by ->
+        if not (Mode_node.equal c lo)
+        then (
+          let lower = Mode_closure.lower closure c in
+          if Mode_closure.raise closure lo p c <> Int.max lower by
+          then Hash_set.add failed c.var))));
+  List.filter_map candidates ~f:(fun (id, _) ->
+    Option.some_if (not (Hash_set.mem failed id)) id)
 ;;
 
 (* Whether [b] is at least [a] on the axis. *)
@@ -355,6 +492,32 @@ let settle t =
          |> List.map ~f:(fun node -> node, regional))
       ()
   in
+  Hash_set.clear t.elided;
+  let in_meets = Int.Hash_set.create () in
+  List.iter meets ~f:(fun { Mode_meets.Meet.args; result } ->
+    List.iter (result :: args) ~f:(fun (n : Mode_node.t) ->
+      Hash_set.add in_meets n.var));
+  let solver_nodes_all = List.concat_map all_ids ~f:solver_nodes in
+  let guarded_ids = Int.Hash_set.create () in
+  List.iter
+    (Mode.Var.Node.Guarded.among solver_nodes_all)
+    ~f:(fun { Mode.Var.Node.Guarded.kind; _ } ->
+      match kind with
+      | Edge (lo, _, hi) ->
+        Hash_set.add guarded_ids (Mode.Var.Node.var_id lo);
+        Hash_set.add guarded_ids (Mode.Var.Node.var_id hi)
+      | Upper (n, _) | Lower (n, _) ->
+        Hash_set.add guarded_ids (Mode.Var.Node.var_id n));
+  let closure_nodes = List.map solver_nodes_all ~f:of_solver in
+  let candidates =
+    Hashtbl.to_alist t.partials
+    |> List.filter ~f:(fun (id, partial) ->
+      Hashtbl.mem t.vars id
+      && is_partial_alone t closure ~in_meets ~guarded:guarded_ids id partial)
+  in
+  List.iter
+    (raised_only_by_held closure ~nodes:closure_nodes candidates)
+    ~f:(Hash_set.add t.elided);
   let read var (Mode.Axis.Any.T axis) =
     match axis with
     | Locality -> Hash_set.mem t.on_arrows var
@@ -362,9 +525,11 @@ let settle t =
     | Stage | Provenance -> true
   in
   let read_nodes =
-    List.concat_map (Hashtbl.keys t.vars) ~f:(fun var ->
-      List.filter_map Mode.Axis.Any.all ~f:(fun axis ->
-        Option.some_if (read var axis) { Mode_node.var; axis }))
+    List.concat_map
+      (List.filter (Hashtbl.keys t.vars) ~f:(Fn.non (Hash_set.mem t.elided)))
+      ~f:(fun var ->
+        List.filter_map Mode.Axis.Any.all ~f:(fun axis ->
+          Option.some_if (read var axis) { Mode_node.var; axis }))
   in
   (* A node no position reads is eliminated from the meets as the internal ones
      are. If they can't be, those constrained other than by meets are printed as
@@ -405,7 +570,8 @@ let settle t =
   in
   let ids =
     List.filter all_ids ~f:(fun id ->
-      Hashtbl.mem t.vars id || Hash_set.mem internal id)
+      (Hashtbl.mem t.vars id && not (Hash_set.mem t.elided id))
+      || Hash_set.mem internal id)
   in
   let hideable = [ Mode.Axis.Any.T Locality; T Access ] in
   let live var axis =
@@ -710,7 +876,8 @@ let side t var =
   let rep = rep t var in
   match Hashtbl.find t.atoms rep with
   | Some atoms -> `Atoms atoms
-  | None when Hash_set.mem t.anonymous rep -> `Anonymous
+  | None when Hash_set.mem t.anonymous rep || Hash_set.mem t.elided rep ->
+    `Anonymous
   | None -> `Name (name t rep)
 ;;
 

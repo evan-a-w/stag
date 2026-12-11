@@ -5,6 +5,7 @@ module Stamp_counter = Stag_common.Stamp_counter
 module Type = Stag_types.Type
 module Watcher = Stag_types.Watcher
 module Arrow_modes = Stag_types.Arrow_modes
+module Curried_capture = Stag_types.Curried_capture
 module Entry_modes = Stag_types.Entry_modes
 module Mode_relation = Stag_types.Mode_relation
 module Mode_arg = Stag_types.Mode_arg

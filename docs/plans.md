@@ -52,14 +52,11 @@ types that unification can't relate. Left:
 
 Signature modes (`exclave(m)`, inline bounds, `default @@ m`), left after
 milestone 1:
-- A `val`'s curried arrow written without its curry (`val iter : (...) @ _
-  -> option['a] @ 'm -> unit @ _`) leaves the curry unbounded, so it is not
-  the stdlib's `@('m2)` form with `'m0 <= 'm2 and release(locality('m0)) <=
-  locality('m2) and gc <= 'm2`, and Option's `iter` and `both` don't match
-  it (`test_sig_modes.ml`). Writing the curry with `with` does. Either an
-  unwritten curry should read back as the curried function's own curry
-  (`exclave(join of the arguments before) >= gc`), or `-> @(m)` should take
-  an inline mode.
+- A `val`'s curried arrow written without its curry now reads back as the
+  partial application holding the arguments before it (`Curried_capture`,
+  milestone 2), so Option's `iter` and `both` match their short forms
+  (`test_sig_modes.ml`); `stdlib/core/*.stagi` are still the long forms,
+  regenerated once `default @@` is emitted.
 - `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
   exclave('m)` shares `'m` between the arguments, which the implementation's
   two independent arguments are more general than; the result of a join of
