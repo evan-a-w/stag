@@ -1183,3 +1183,130 @@ let d (x : int) = A.f x
     end
     |}]
 ;;
+
+(* [b.stag]'s interface, printed with [a.stag] sealed by its own printed
+   interface, seals [b.stag] too. *)
+let round_trip_two ~a ~b =
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    Driver.check_files ~interpreter:Treewalk.interpreter files
+    |> Result.map_error ~f:(fun errors ->
+      List.map errors ~f:(fun error ->
+        Diagnostic.to_string_hum
+          ~contents:(fun path ->
+            List.find_map files ~f:(fun (file : Source_file.t) ->
+              Option.some_if (String.equal file.path path) file.contents))
+          (Diagnostic.of_driver_error error)))
+  in
+  let interface files ~path =
+    match check files with
+    | Error errors ->
+      List.iter errors ~f:print_string;
+      None
+    | Ok driver ->
+      let interface =
+        Option.value_exn
+          (Stag_driver.Interface_file.print (Driver.checked driver) ~path)
+      in
+      print_string interface;
+      Some interface
+  in
+  Option.iter
+    (interface [ "a.stag", a ] ~path:[ "A" ])
+    ~f:(fun a_stagi ->
+      let files = [ "a.stag", a; "a.stagi", a_stagi; "b.stag", b ] in
+      Option.iter (interface files ~path:[ "B" ]) ~f:(fun b_stagi ->
+        match check (files @ [ "b.stagi", b_stagi ]) with
+        | Ok (_ : Driver.t) -> print_endline "sealed"
+        | Error errors -> List.iter errors ~f:print_string))
+;;
+
+(* [A.k]'s argument is a variable, so [f]'s result written without a mode would
+   read back as a partial application that may be [local], with an unbounded
+   curry: it is written with its mode. *)
+let%expect_test "a returned function value re-exported from another module" =
+  round_trip_two
+    ~a:
+      {|
+let g (y : int) = y
+let r : ptr[int -> int] = Ptr.make g
+let k (x : int) = r.*
+|}
+    ~b:{|
+let f = A.k
+let applied (x : int) = A.k x
+|};
+  [%expect
+    {|
+    val g : int @ _ -> int @ _ @@ const
+    val r : ptr[int -> int]
+    val k : int @ _ -> (int -> int) @ global @@ const
+    default @@ const
+    val f : int @ _ -> (int -> int) @ global
+    val applied : int @ _ -> (int -> int) @ global
+    sealed
+    |}]
+;;
+
+(* Of arguments at points, the partial application is known: written without a
+   mode, the result reads back as it is. *)
+let%expect_test "a returned function value of a point-moded argument \
+                 re-exported from another module"
+  =
+  round_trip_two
+    ~a:
+      {|
+let g (y : int) = y
+let r : ptr[int -> int] = Ptr.make g
+let k : int -> (int -> int) @ global = fun x -> r.*
+let l : int -> int -> int = fun x y -> x
+let m : int @ local -> int -> int = fun x y -> y
+|}
+    ~b:{|
+let f = A.k
+let f2 = A.l
+let f3 = A.m
+|};
+  [%expect
+    {|
+    default @@ const
+    val g : int @ _ -> int @ _
+    val r : ptr[int -> int] @@ nonportable
+    val k : int -> int -> int
+    val l : int -> int -> int
+    val m : int @ local -> int -> int
+    default @@ const
+    val f : int -> int -> int
+    val f2 : int -> int -> int
+    val f3 : int @ local -> int -> int
+    sealed
+    |}]
+;;
+
+(* A gap (docs/plans.md): the argument of the function in [option] is bounded on
+   access ([writable]), which the interface leaves out as [int] crosses access,
+   so it doesn't seal. *)
+let%expect_test "a returned function value in an option" =
+  round_trip
+    {|
+let g (y : int) = y
+let r : ptr[int -> int] = Ptr.make g
+let f9 (x : int) = Some r.*
+|};
+  [%expect
+    {|
+    val g : int @ _ -> int @ _ @@ const
+    val r : ptr[int -> int]
+    val f9 : int @ _ -> option[int @ 'm0 -> int @ 'm1] @@ const with 'm0 <= global gc and nonportable gc <= 'm1
+    File "a.stagi", line 3, characters 0-107:
+    3 | val f9 : int @ _ -> option[int @ 'm0 -> int @ 'm1] @@ const with 'm0 <= global gc and nonportable gc <= 'm1
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f9 has type int @ _ -> option[int @ 'm0 -> int @ 'm1] @ (>= nonportable gc) with 'm0 <= global gc writable and nonportable gc <= 'm1, which is not as general as the type int @ 'm0 -> option[int @ 'm1 -> int @ 'm2] with 'm1 <= global gc and nonportable gc <= 'm2 of the signature
+    File "a.stag", line 4, characters 0-27:
+    4 | let f9 (x : int) = Some r.*
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    |}]
+;;

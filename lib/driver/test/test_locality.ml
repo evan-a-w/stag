@@ -650,7 +650,7 @@ let i (r : r) (p @ local) = r.g p 2 [@nontail]
 |};
   [%expect
     {|
-    type r = { f : int -> int -> int; g : ptr[int] @ local -> (int -> int) @ local }
+    type r = { f : int -> int -> int; g : ptr[int] @ local -> int -> int }
     val plus : ptr[int] @ local -> int -> int
     val one : int -> int -> int
     val v : r
@@ -748,7 +748,7 @@ let v = { f = f; g = f }
 |};
   [%expect
     {|
-    type r = { f : ptr[int] @ local -> (int -> int) @ global; g : ptr[int] @ local -> (int -> int) @ local }
+    type r = { f : ptr[int] @ local -> (int -> int) @ global; g : ptr[int] @ local -> int -> int }
     val same : int -> int
     val f : 'a @ local -> (int -> int) @ global
     val v : r
@@ -763,7 +763,7 @@ let v : r = { f = f; g = f }
 |};
   [%expect
     {|
-    type r = { f : ptr[int] @ local -> (int -> int) @ global; g : ptr[int] @ local -> (int -> int) @ local }
+    type r = { f : ptr[int] @ local -> (int -> int) @ global; g : ptr[int] @ local -> int -> int }
     val same : int -> int
     val f : 'a @ local -> (int -> int) @ global
     val v : r

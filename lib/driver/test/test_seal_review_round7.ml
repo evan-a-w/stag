@@ -21,7 +21,7 @@ let g (k @ local) = exclave_ stack_ (fun (y : int) -> Int.add (k ()) y)
 let set (u : unit) = N.f <- g
 |};
   [%expect
-    {| The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature |}]
+    {| The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature |}]
 ;;
 
 let%expect_test "an exception view of a transparent target can't forge \

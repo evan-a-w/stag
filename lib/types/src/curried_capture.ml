@@ -44,13 +44,16 @@ let bounds axis ~(held : int option list) =
   lower, upper
 ;;
 
-let known (side : Arrow_modes.Side.t) (T axis as any : Mode.Axis.Any.t) =
+let fixed var any =
+  let lower = index any (Mode.Var.lower var) in
+  Option.some_if (lower = index any (Mode.Var.upper var)) lower
+;;
+
+let known (side : Arrow_modes.Side.t) (T axis as any : Mode.Axis.Any.t) ~var =
   let module C = (val Mode.Axis.chain axis) in
   match Arrow_modes.Side.on_axis side axis with
   | Point (point, _) -> Some (C.index point)
-  | Var var ->
-    let lower = index any (Mode.Var.lower var) in
-    Option.some_if (lower = index any (Mode.Var.upper var)) lower
+  | Var held -> var held any
 ;;
 
 let constrain partial ~captured reason =
@@ -66,7 +69,9 @@ let constrain partial ~captured reason =
           | Point _ -> Ok ())
     in
     let lower, upper =
-      bounds any ~held:(List.map captured ~f:(fun side -> known side any))
+      bounds
+        any
+        ~held:(List.map captured ~f:(fun side -> known side any ~var:fixed))
     in
     let%bind.Result () =
       Mode.Var.at_least partial axis (C.of_index_exn lower) reason
@@ -76,10 +81,32 @@ let constrain partial ~captured reason =
     else Ok ())
 ;;
 
+let known_upper axis ~held =
+  match morphism axis, Option.all held with
+  | Some _, Some _ -> Some (snd (bounds axis ~held))
+  | None, _ | _, None -> None
+;;
+
 let curry ~(upper : Mode.Locality.t) : Mode.Locality.t =
   match upper with
   | Local -> Local
   | Global | Regional -> Arrow_modes.default_curry_const.locality
+;;
+
+let unwritten_curry ~held =
+  curry ~upper:(Mode.Locality.of_index_exn (snd (bounds (T Locality) ~held)))
+;;
+
+let unwritten_curry_of captured ~known:var =
+  unwritten_curry
+    ~held:
+      (List.map captured ~f:(fun side ->
+         known side (T Locality) ~var:(fun held _ ->
+           Option.map (var held) ~f:Mode.Locality.index)))
+;;
+
+let fixed_locality var =
+  Option.map (fixed var (T Locality)) ~f:Mode.Locality.of_index_exn
 ;;
 
 let curry_of (partial : Arrow_modes.Side.t) =
@@ -88,4 +115,12 @@ let curry_of (partial : Arrow_modes.Side.t) =
       (match Arrow_modes.Side.on_axis partial Locality with
        | Point (locality, _) -> locality
        | Var var -> (Mode.Var.upper var).locality)
+;;
+
+let curry_reads_back (curry : Arrow_modes.Side.t) ~expected =
+  match Arrow_modes.Side.on_axis curry Locality with
+  | Point (locality, _) -> Mode.Locality.equal locality expected
+  | Var var ->
+    Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
+    && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
 ;;

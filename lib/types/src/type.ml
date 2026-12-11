@@ -2658,13 +2658,29 @@ module Printer = struct
     | Var_at _, None -> not t.declaration
   ;;
 
-  (* Whether a curried arrow's result, after arguments joining to [curried], is
-     what it reads back as written without a mode: [curried], and a [curry]
-     unbounded if that is [local], else the default. Then it is printed so, as
-     writing its mode would bound the curry. *)
+  (* What the arguments [captured] are known to be on [axis] as read back: a
+     variable printed by name or [_] is not known. *)
+  let held t captured (T axis : Mode.Axis.Any.t) =
+    let module C = (val Mode.Axis.chain axis) in
+    List.map captured ~f:(fun side ->
+      match Arrow_modes.Side.on_axis (effective t side) axis with
+      | Point (point, _) -> Some (C.index point)
+      | Var var ->
+        (match t.modes with
+         | Some _ -> None
+         | None -> Some (C.index (Mode.Const.get (Mode.Var.lower var) axis))))
+  ;;
+
+  (* Whether a curried arrow's result, after the arguments [captured], is what
+     it reads back as written without a mode: in a declaration [curried], their
+     join, with the default [curry]; else the partial application holding them
+     ([Curried_capture]), so exactly its upper bound, each of them known, with
+     [Curried_capture.unwritten_curry]. Then it is printed so, as writing its
+     mode would bound the curry. *)
   let curried_default
     t
     ~(curried : Mode.Const.t)
+    ~captured
     ({ res; curry; _ } : Arrow_modes.t)
     ~res_ty
     =
@@ -2676,34 +2692,31 @@ module Printer = struct
         Option.some_if (Mode.Const.equal lower (Mode.Var.upper var)) lower
       | (Var _ | Var_at _), _ -> None
     in
-    let curry_locality : Mode.Locality.t option =
-      match curry with
-      | Fixed const -> Some const.locality
-      | Var_at { locality; _ } -> Some locality
-      | Var var ->
-        let lower = (Mode.Var.lower var).locality in
-        Option.some_if
-          (Mode.Locality.equal lower (Mode.Var.upper var).locality)
-          lower
-    in
-    (* Without modes, an unpinned curry is shown as any point it may be. *)
     let curry_within expected =
-      match curry, t.modes with
-      | Var var, None when not t.declaration ->
-        Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
-        && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
-      | _ -> [%equal: Mode.Locality.t option] curry_locality (Some expected)
+      Curried_capture.curry_reads_back curry ~expected
     in
-    let expected_curry = Curried_capture.curry ~upper:curried.locality in
-    let ignoring_access (const : Mode.Const.t) =
-      if crosses_access t res_ty
-      then { const with access = curried.access }
-      else const
-    in
-    [%equal: Mode.Const.t option]
-      (Option.map (fixed res) ~f:ignoring_access)
-      (Some curried)
-    && curry_within expected_curry
+    match fixed res with
+    | None -> false
+    | Some res when t.declaration ->
+      let res =
+        if crosses_access t res_ty
+        then { res with access = curried.access }
+        else res
+      in
+      Mode.Const.equal res curried
+      && curry_within Arrow_modes.default_curry_const.locality
+    | Some res ->
+      List.for_all Mode.Axis.Any.all ~f:(fun (T axis as any) ->
+        let module C = (val Mode.Axis.chain axis) in
+        (match axis with
+         | Access -> crosses_access t res_ty
+         | Stage | Provenance | Locality -> false)
+        || [%equal: int option]
+             (Curried_capture.known_upper any ~held:(held t captured any))
+             (Some (C.index (Mode.Const.get res axis))))
+      && curry_within
+           (Curried_capture.unwritten_curry
+              ~held:(held t captured (T Locality)))
   ;;
 
   (* The first [Link] with an abbreviation printed by name, on the way to the
@@ -2867,25 +2880,27 @@ module Printer = struct
       in
       let global = curried_global t ~curried modes.res in
       (* A curried arrow's result written without a mode reads back as its
-         partial application, with the curry [Curried_capture.curry_of] gives of
-         it. Where the printing is read back, one not [bare] whose curry can't
-         be that, a function value returned, is written with a mode, even the
-         default's. *)
+         partial application, with the curry [Curried_capture.unwritten_curry]
+         gives of the arguments before it. Where the printing is read back, one
+         not [bare] whose curry can't be that, a function value returned, is
+         written with a mode, even the default's. *)
       let curry_reads_back =
         (not res_is_arrow)
-        ||
-        let expected = Curried_capture.curry_of modes.res in
-        match modes.curry with
-        | Fixed const -> Mode.Locality.equal const.locality expected
-        | Var_at { locality; _ } -> Mode.Locality.equal locality expected
-        | Var var ->
-          Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
-          && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
+        || Curried_capture.curry_reads_back
+             modes.curry
+             ~expected:
+               (Curried_capture.unwritten_curry
+                  ~held:(held t res_captured (T Locality)))
       in
       let bare =
         partial
         || ((not t.curried_moded)
-            && curried_default t ~curried modes ~res_ty:res)
+            && curried_default
+                 t
+                 ~curried
+                 ~captured:res_captured
+                 modes
+                 ~res_ty:res)
       in
       let moded_function_value =
         res_is_arrow

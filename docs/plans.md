@@ -62,16 +62,15 @@ milestone 4:
   same holds of `Option.value`, `Option.first_some` and `List.append`. Only
   classes no curry holds (a callback's result and the last argument, say)
   could be written as one, their join; none of `Option`'s are.
-- A curried arrow's result is printed bare when `Mode_printing` elides it as a
-  partial application (`is_partial_alone`), without checking that its curry
-  is the one `Curried_capture.curry_of` reads back. A real partial
-  application's curry is fixed from its partial's upper bound when it is
-  made, and that bound may tighten later, so the two can't simply be
-  compared; a hand-built result raised only by constants with a function
-  value's curry prints bare (`test_mode_printing.ml`). The programs found
-  (`let f x = r.*`) print the mode. The partial application should carry
-  its curry as a function of the partial (one source of truth), so the
-  printer can compare them.
+- A function value's argument in a type argument, as `f9 (x : int) = Some
+  r.*` returns (`r : ptr[int -> int]`), is bounded on access (`'m0 <= global
+  gc writable`), and `print-interface` leaves the access bound out, as `int`
+  crosses access (`crosses_access_checked`). Checking against a type
+  argument doesn't cross modes, so the printed interface doesn't seal (`not
+  as general`); written with `writable` it does. Not a regression (main
+  prints the same, with the option's own mode written as `@ 'm0`;
+  `test_interface_round_trip.ml`). Crossing should be decided per
+  occurrence by where checking crosses it, not by the variable's type alone.
 - A callback partially applied inside its higher-order function: for
   `let curry3 f x y = f x y` (and `flip f x y = f y x`), `print-interface`
   writes `('a @ ('m0 <= regional >= portable) -> ('b @ ... -> 'c @ 'm2) @

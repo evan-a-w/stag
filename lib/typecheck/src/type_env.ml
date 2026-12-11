@@ -2212,7 +2212,10 @@ let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
       Option.iter curry ~f:(fun curry ->
         let fixed : Mode.Const.t =
           { Arrow_modes.default_const with
-            locality = Curried_capture.curry_of (Var partial)
+            locality =
+              Curried_capture.unwritten_curry_of
+                captured
+                ~known:Curried_capture.fixed_locality
           }
         in
         Mode.Error.ok_exn

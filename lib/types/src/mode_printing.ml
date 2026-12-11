@@ -220,27 +220,6 @@ let partial t var ~captured ~curry =
 
 let elided t var = Hash_set.mem t.elided (Mode.Var.id var)
 
-(* Whether the curry reads back as [Curried_capture.curry] gives of a partial
-   application at most [upper]. *)
-let curry_reads_back (curry : Arrow_modes.Side.t option) ~upper =
-  match curry with
-  | None -> true
-  | Some curry ->
-    let expected =
-      Curried_capture.curry ~upper:(Mode.Locality.of_index_exn upper)
-    in
-    (match Arrow_modes.Side.on_axis curry Locality with
-     | Point (locality, _) -> Mode.Locality.equal locality expected
-     | Var var ->
-       let lower = (Mode.Var.lower var).locality
-       and upper = (Mode.Var.upper var).locality in
-       (match expected with
-        | Local -> Mode.Locality.equal upper Local
-        | Global | Regional ->
-          Mode.Locality.equal lower expected
-          && Mode.Locality.equal upper expected))
-;;
-
 (* The nodes a [partial]'s node [c] holds on its axis, with the morphism raising
    one raises [c] by; held points raise nothing. *)
 let held_nodes (partial : Partial.t) (T axis as any : Mode.Axis.Any.t) =
@@ -282,18 +261,20 @@ let is_partial_alone t closure ~in_meets ~guarded id (partial : Partial.t) =
         any
         ~held:(held ~var:(fun node -> Some (Mode_closure.lower closure node)))
     in
-    let _, upper =
-      Curried_capture.bounds
-        any
-        ~held:
-          (held ~var:(fun node ->
-             let lower = Mode_closure.lower closure node in
-             Option.some_if (lower = Mode_closure.upper closure node) lower))
+    let known =
+      held ~var:(fun node ->
+        let lower = Mode_closure.lower closure node in
+        Option.some_if (lower = Mode_closure.upper closure node) lower)
     in
+    let _, upper = Curried_capture.bounds any ~held:known in
     Mode_closure.lower closure c = lower
     && Mode_closure.upper closure c = upper
     && (match axis with
-        | Locality -> curry_reads_back partial.curry ~upper
+        | Locality ->
+          Option.for_all partial.curry ~f:(fun curry ->
+            Curried_capture.curry_reads_back
+              curry
+              ~expected:(Curried_capture.unwritten_curry ~held:known))
         | Stage | Provenance | Access -> true)
     && List.for_all
          (Mode_closure.reached closure c)

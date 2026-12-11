@@ -11,7 +11,7 @@ curries included, is the signature's exactly. Through a `.stagi`:
   > val go : (unit -> int) @ local -> int
   > X
   $ stag check n.stag 2>&1 | grep Error
-  Error: The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
+  Error: The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
 
 Through a view:
 
@@ -30,7 +30,7 @@ Through a view:
   > end
   > X
   $ stag check v.stag 2>&1 | grep Error
-  Error: The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
+  Error: The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
 
 A value's access is part of its interface: a `read_only` value prints with
 `@@ read_only` (the default being `writable`), so print-interface's output
@@ -161,7 +161,7 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ exclave('m0) @@ const
+  val d : (ptr[int] @ local read_only -> int -> int) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ exclave('m0) @@ const
   val e : ptr[int] @ local read_only -> int -> int @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -

@@ -359,10 +359,10 @@ let%expect_test "a relation no inline mode writes stays in [with]" =
 ;;
 
 (* A curried arrow's result written without a mode reads back as the partial
-   application holding the arguments before it ([Curried_capture]). A result
-   raised only by constants is elided as one whatever its curry: the gap in
-   docs/plans.md. Programs returning function values are in
-   test_interface_round_trip.ml. *)
+   application holding the arguments before it ([Curried_capture]), with the
+   curry [Curried_capture.unwritten_curry] gives: of an argument not known, an
+   unbounded one. A function value's curry isn't that, so its mode is written.
+   Programs returning function values are in test_interface_round_trip.ml. *)
 let function_value = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
 
 (* A function value's curry, as [Type_env] gives a function returning one. *)
@@ -376,7 +376,7 @@ let%expect_test "a function value result bounded from below by the default" =
   print (arrow ~curry:value_curry a Type.int r function_value);
   [%expect
     {|
-    polar: int @ _ -> int -> int
+    polar: int @ _ -> (int -> int) @ global
     exact: int @ _ -> (int -> int) @ (>= nonportable gc)
     |}]
 ;;
@@ -393,8 +393,8 @@ let%expect_test "a function value result fixed at the default" =
   print (arrow ~curry:value_curry a Type.int r function_value);
   [%expect
     {|
-    polar: int @ _ -> int -> int
-    exact: int @ _ -> int -> int
+    polar: int @ _ -> (int -> int) @ global
+    exact: int @ _ -> (int -> int) @ global
     |}]
 ;;
 
@@ -417,7 +417,7 @@ let%expect_test "a function value result returned by a function of two \
        (arrow ~curry:value_curry b Type.int r function_value));
   [%expect
     {|
-    polar: int @ _ -> int @ _ -> int -> int
+    polar: int @ _ -> int @ _ -> (int -> int) @ global
     exact: int @ _ -> int @ _ -> (int -> int) @ (>= nonportable gc)
     |}]
 ;;
