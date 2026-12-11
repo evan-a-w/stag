@@ -522,16 +522,7 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Var", 1 -> Var (arg 0 mode_var)
-           | "Atoms", 1 ->
-             arg 0 (fun c : Mode_expr.desc ->
-               let atoms = list mode_atom c in
-               if List.is_empty atoms
-                  || List.contains_dup
-                       (List.map atoms ~f:Mode_expr.Atom.axis)
-                       ~compare:Mode_expr.Axis.compare
-               then
-                 unexpected ~expected:"atoms of distinct axes, at least one" c
-               else Atoms atoms)
+           | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
            | "Var_at", 2 ->
              let locality =
                arg 0 (fun c ->
@@ -543,7 +534,28 @@ let decode
              in
              Var_at (locality, arg 1 mode_var)
            | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
+           | "Exclave", 1 -> Exclave (arg 0 mode_expr)
+           | "Bounded", 2 ->
+             Bounded (arg 0 (option mode_expr), arg 1 (list mode_bound))
            | _ -> raise Bad_arguments))
+  and mode_atoms cursor =
+    let atoms = list mode_atom cursor in
+    if List.is_empty atoms
+       || List.contains_dup
+            (List.map atoms ~f:Mode_expr.Atom.axis)
+            ~compare:Mode_expr.Axis.compare
+    then unexpected ~expected:"atoms of distinct axes, at least one" cursor
+    else atoms
+  and mode_bound cursor : Mode_expr.Bound.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Bound.t
+      cursor
+      ~f:(fun ctor constructor values : Mode_expr.Bound.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "At_most", 1 -> At_most (arg 0 mode_atoms)
+        | "At_least", 1 -> At_least (arg 0 mode_atoms)
+        | _ -> raise Bad_arguments)
   and row ~(labels : Ident_kind.t) cursor : Type_expr.row =
     Located.create
       ~loc

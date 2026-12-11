@@ -374,7 +374,8 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
           let arrow =
             match mode with
             | None -> text " ->"
-            | Some mode -> text (" -> @(" ^ Mode_expr.to_string mode ^ ")")
+            | Some mode ->
+              text (" -> @(" ^ Mode_expr.to_string ~bracketed:true mode ^ ")")
           in
           type_expr roots ~prec:1 domain ^^ arrow ^^ line ^^ acc)
     in
@@ -1351,6 +1352,7 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Include mty -> text "include " ^^ module_type roots ~indent mty
+  | Default_modality mode -> text ("default @@ " ^ Mode_expr.to_string mode)
 
 and splice_toplevel roots ~indent ~keyword ~prefix e expansion =
   match (expansion : _ Located.t option) with

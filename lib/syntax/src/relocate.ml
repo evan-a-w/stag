@@ -195,7 +195,20 @@ and lock_desc (g : Type_expr.Bound.Lock.t) (w : Type_expr.Bound.Lock.t) =
   | Region, Region | Exclave, Exclave -> Some g
   | (Closure _ | Region | Exclave), _ -> None
 
-and mode_expr m m' = located (same Mode_expr.equal_desc) m m'
+and mode_expr m m' = located mode_desc m m'
+
+and mode_desc (g : Mode_expr.desc) (w : Mode_expr.desc) : Mode_expr.desc option =
+  match g, w with
+  | Exclave m, Exclave m' ->
+    let+ m = mode_expr m m' in
+    Mode_expr.Exclave m
+  | Bounded (base, bounds), Bounded (base', bounds') ->
+    let* base = option mode_expr base base' in
+    let+ bounds = same (List.equal Mode_expr.Bound.equal) bounds bounds' in
+    Mode_expr.Bounded (base, bounds)
+  | (Var _ | Atoms _ | Var_at _ | Meet_vars _), _ ->
+    same Mode_expr.equal_desc g w
+  | (Exclave _ | Bounded _), _ -> None
 
 and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
   match term, term' with
@@ -610,6 +623,87 @@ and type_decl
   in
   { Type_decl.name = n; params; kind; nonrec_ }
 
+and module_type g w = located module_type_desc g w
+
+and module_type_desc (g : Module_type.desc) (w : Module_type.desc) =
+  match g, w with
+  | Path p, Path p' ->
+    let+ p = decl_path_desc p p' in
+    Module_type.Path p
+  | Sig items, Sig items' ->
+    let+ items = list sig_item items items' in
+    Module_type.Sig items
+  | With (s, c), With (s', c') ->
+    let* s = module_type s s' in
+    let+ c = module_constraint c c' in
+    Module_type.With (s, c)
+  | Functor (p, s), Functor (p', s') ->
+    let* p = functor_param p p' in
+    let+ s = module_type s s' in
+    Module_type.Functor (p, s)
+  | (Path _ | Sig _ | With _ | Functor _), _ -> None
+
+and functor_param p p' = pair name module_type p p'
+
+and module_constraint
+  (g : Module_type.Constraint.t)
+  (w : Module_type.Constraint.t)
+  =
+  match g, w with
+  | With_type (ns, d), With_type (ns', d') ->
+    let* ns = list name ns ns' in
+    let+ d = type_decl d d' in
+    Module_type.Constraint.With_type (ns, d)
+  | With_module (n, p), With_module (n', p') ->
+    let* n = name n n' in
+    let+ p = decl_path p p' in
+    Module_type.Constraint.With_module (n, p)
+  | (With_type _ | With_module _), _ -> None
+
+and sig_item g w = located sig_item_desc g w
+
+and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
+  match g, w with
+  | Type d, Type d' ->
+    let+ d = type_decl d d' in
+    Module_type.Item.Type d
+  | Val { name = n; mut_; ty }, Val { name = n'; mut_ = mut'; ty = ty' }
+    when Bool.equal mut_ mut' ->
+    let* n = name n n' in
+    let+ ty = type_expr ty ty' in
+    Module_type.Item.Val { name = n; mut_; ty }
+  | Exception (n, ts), Exception (n', ts') ->
+    let* n = name n n' in
+    let+ ts = list type_expr ts ts' in
+    Module_type.Item.Exception (n, ts)
+  | Module (n, s), Module (n', s') ->
+    let* n = name n n' in
+    let+ s = module_type s s' in
+    Module_type.Item.Module (n, s)
+  | Module_alias (n, p), Module_alias (n', p') ->
+    let* n = name n n' in
+    let+ p = decl_path p p' in
+    Module_type.Item.Module_alias (n, p)
+  | Module_type (n, s), Module_type (n', s') ->
+    let* n = name n n' in
+    let+ s = module_type s s' in
+    Module_type.Item.Module_type (n, s)
+  | Include s, Include s' ->
+    let+ s = module_type s s' in
+    Module_type.Item.Include s
+  | Default_modality m, Default_modality m' ->
+    let+ m = mode_expr m m' in
+    Module_type.Item.Default_modality m
+  | ( ( Type _
+      | Val _
+      | Exception _
+      | Module _
+      | Module_alias _
+      | Module_type _
+      | Include _
+      | Default_modality _ )
+    , _ ) -> None
+
 and toplevel g w = located toplevel_desc g w
 
 and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
@@ -648,21 +742,24 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
     let* n = name n n' in
     let+ ts = toplevels ts ts' in
     Toplevel.Module (n, ts)
-  | Sealed_module (n, s, Struct ts), Sealed_module (n', s', Struct ts')
-    when Module_type.equal s s' ->
+  | Sealed_module (n, s, Struct ts), Sealed_module (n', s', Struct ts') ->
     let* n = name n n' in
+    let* s = module_type s s' in
     let+ ts = toplevels ts ts' in
     Toplevel.Sealed_module (n, s, Struct ts)
   | Sealed_module (n, s, Interface_stub), Sealed_module (n', s', Interface_stub)
-    when Module_type.equal s s' ->
-    let+ n = name n n' in
+    ->
+    let* n = name n n' in
+    let+ s = module_type s s' in
     Toplevel.Sealed_module (n, s, Interface_stub)
-  | Module_alias (n, s, p), Module_alias (n', s', p')
-    when Option.equal Module_type.equal s s' && Decl_path.equal p.txt p'.txt ->
-    let+ n = name n n' in
+  | Module_alias (n, s, p), Module_alias (n', s', p') ->
+    let* n = name n n' in
+    let* s = option module_type s s' in
+    let+ p = decl_path p p' in
     Toplevel.Module_alias (n, s, p)
-  | Module_type (n, s), Module_type (n', s') when Module_type.equal s s' ->
-    let+ n = name n n' in
+  | Module_type (n, s), Module_type (n', s') ->
+    let* n = name n n' in
+    let+ s = module_type s s' in
     Toplevel.Module_type (n, s)
   | ( Functor { name = n; params; result; body }
     , Functor { name = n'; params = params'; result = result'; body = body' } )

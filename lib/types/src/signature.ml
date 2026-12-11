@@ -681,40 +681,6 @@ module Scope = struct
   ;;
 end
 
-let value_modality_atoms
-  ~(stage : Stag_mode.Stage.t)
-  ~(provenance : Stag_mode.Provenance.t)
-  ~(access : Stag_mode.Access.t)
-  =
-  let stage_atom =
-    match stage with
-    | Const | Portable -> [ Stag_mode.Stage.to_string stage ]
-    | Nonportable -> []
-  in
-  let default_provenance : Stag_mode.Provenance.t =
-    match stage with
-    | Const -> Static
-    | Portable | Nonportable -> Gc
-  in
-  let provenance_atom =
-    if Stag_mode.Provenance.equal provenance default_provenance
-    then []
-    else [ Stag_mode.Provenance.to_string provenance ]
-  in
-  let access_atom =
-    match access with
-    | Writable -> []
-    | Read_only -> [ Stag_mode.Access.to_string access ]
-  in
-  stage_atom @ provenance_atom @ access_atom
-;;
-
-let value_modality ~stage ~provenance ~access =
-  match value_modality_atoms ~stage ~provenance ~access with
-  | [] -> ""
-  | atoms -> " @@ " ^ String.concat ~sep:" " atoms
-;;
-
 let append_chunk lines chunk =
   match List.rev lines, chunk with
   | last :: before, first :: rest ->
@@ -722,11 +688,82 @@ let append_chunk lines chunk =
   | _ -> lines @ chunk
 ;;
 
-let rec lines
+(* A value's modality as written: access is the default's if its type crosses
+   it, as no use observes it. *)
+let value_modality
+  { Value.stage; provenance; access; scheme; _ }
+  ~crosses_access
+  : Value_modality.Of_val.t
+  =
+  let crosses_access = crosses_access scheme in
+  { modality =
+      { stage
+      ; provenance
+      ; access =
+          (if crosses_access then Value_modality.default.access else access)
+      }
+  ; crosses_access
+  }
+;;
+
+(* The lines of a signature's [items]. Its [val]s written without a modality
+   read back as [active]'s, if given (a [default @@ m] before them, not written
+   here), else as the language default's or, in an interface, as a
+   [default @@ m] written first if that saves writing modalities. *)
+let rec block
+  ?active
   ~of_prelude
   ~modes
   ?(interface = false)
+  ?(polar = false)
   ?(in_module_type = false)
+  ?crosses
+  ~crosses_access
+  ~abbreviations
+  enclosing
+  items
+  =
+  let emitted =
+    match active with
+    | Some _ -> None
+    | None when not interface -> None
+    | None ->
+      Value_modality.block_default
+        (List.filter_map items ~f:(function
+          | Item.Value value -> Some (value_modality value ~crosses_access)
+          | _ -> None))
+        ~base:Value_modality.default
+  in
+  let default =
+    Option.first_some emitted active
+    |> Option.value ~default:Value_modality.default
+  in
+  (match emitted with
+   | None -> []
+   | Some emitted ->
+     [ "default @@ " ^ String.concat ~sep:" " (Value_modality.atoms emitted) ])
+  @ List.concat_map
+      items
+      ~f:
+        (lines
+           ~default
+           ~of_prelude
+           ~modes
+           ~interface
+           ~polar
+           ~in_module_type
+           ?crosses
+           ~crosses_access
+           ~abbreviations
+           enclosing)
+
+and lines
+  ~default
+  ~of_prelude
+  ~modes
+  ~interface
+  ~polar
+  ~in_module_type
   ?crosses
   ~crosses_access
   ~abbreviations
@@ -741,9 +778,10 @@ let rec lines
       && (abbreviations name || Scope.declares_in_enclosing enclosing name)
     else abbreviations name
   in
-  let printed ?(declaration = false) f =
+  let printed ?(declaration = false) ?(polar = false) f =
     let printer =
       Type.Printer.create
+        ~polar
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~signature:(interface || in_module_type)
@@ -762,19 +800,19 @@ let rec lines
     [ line ]
   in
   let indented ?(in_module_type = in_module_type) enclosing items =
-    List.concat_map items ~f:(fun item ->
-      List.map
-        (lines
-           ~of_prelude
-           ~modes
-           ~interface
-           ~in_module_type
-           ?crosses
-           ~crosses_access
-           ~abbreviations
-           enclosing
-           item)
-        ~f:(fun line -> "  " ^ line))
+    List.map
+      (block
+         ~of_prelude
+         ~modes
+         ~interface
+         ~polar
+         ~in_module_type
+         ?crosses
+         ~crosses_access
+         ~abbreviations
+         enclosing
+         items)
+      ~f:(fun line -> "  " ^ line)
   in
   (* [binder] is how what [body] describes is written: its [Self]'s members
      nothing in scope names are named through it. *)
@@ -836,20 +874,27 @@ let rec lines
     List.fold (param_chunks @ [ result_lines ]) ~init ~f:append_chunk
   in
   function
-  | Value { name; mut_; scheme; stage; provenance; access }
-    when interface || in_module_type ->
+  | Value ({ name; mut_; scheme; _ } as value) when interface || in_module_type
+    ->
     let line, weak =
-      printed (fun printer ->
-        let ty = Type.Printer.ty printer scheme in
-        sprintf
-          "val %s%s : %s%s"
-          (if mut_ then "mut " else "")
-          name
-          ty
-          (value_modality
-             ~stage
-             ~provenance
-             ~access:(if crosses_access scheme then Writable else access)))
+      (* An interface's [val] is matched by submoding, a module type's by
+         equivalence, and a [mut] one is assigned too. *)
+      printed
+        ~polar:(polar && (not in_module_type) && not mut_)
+        (fun printer ->
+          let ty = Type.Printer.ty printer scheme in
+          sprintf
+            "val %s%s : %s%s"
+            (if mut_ then "mut " else "")
+            name
+            ty
+            (match
+               Value_modality.written
+                 (value_modality value ~crosses_access)
+                 ~default
+             with
+             | [] -> ""
+             | atoms -> " @@ " ^ String.concat ~sep:" " atoms))
     in
     (* A weak variable has no syntax: no interface gives its type. One fixed to
        a point prints as that constant, which reads back as it. *)
@@ -997,15 +1042,13 @@ let to_string_hum
   t
   =
   Timings.record Signature (fun () ->
-    List.concat_map
+    block
+      ~of_prelude
+      ~modes
+      ~crosses_access
+      ~abbreviations:(declares_type t)
+      [ Scope.create (Module_path.program []) t ]
       t
-      ~f:
-        (lines
-           ~of_prelude
-           ~modes
-           ~crosses_access
-           ~abbreviations:(declares_type t)
-           [ Scope.create (Module_path.program []) t ])
     |> List.map ~f:(fun line -> line ^ "\n")
     |> String.concat)
 ;;
@@ -1025,6 +1068,8 @@ let interface_lines
   ?(only = Fn.const true)
   ?(abbreviation = Fn.const true)
   ?(of_prelude = false)
+  ?active_default
+  ?(polar = true)
   ?crosses
   ?(crosses_access = fun _ -> false)
   t
@@ -1050,22 +1095,22 @@ let interface_lines
     let root = Module_path.program [] in
     find t ~enclosing:[ Scope.create root t ] ~prefix:root path
     |> Option.map ~f:(fun (items, enclosing) ->
-      List.filter items ~f:only
-      |> List.concat_map
-           ~f:
-             (lines
-                ~of_prelude
-                ~modes:true
-                ~interface:true
-                ?crosses
-                ~crosses_access
-                ~abbreviations:(fun type_name ->
-                  declares_type t type_name && abbreviation type_name)
-                enclosing))
+      block
+        ?active:active_default
+        ~of_prelude
+        ~modes:true
+        ~interface:true
+        ~polar
+        ?crosses
+        ~crosses_access
+        ~abbreviations:(fun type_name ->
+          declares_type t type_name && abbreviation type_name)
+        enclosing
+        (List.filter items ~f:only))
 ;;
 
-let interface_to_string_hum ?of_prelude ?crosses ?crosses_access t ~path =
-  interface_lines ?of_prelude ?crosses ?crosses_access t ~path
+let interface_to_string_hum ?of_prelude ?polar ?crosses ?crosses_access t ~path =
+  interface_lines ?of_prelude ?polar ?crosses ?crosses_access t ~path
   |> Option.map ~f:(fun lines ->
     List.map lines ~f:(fun line -> line ^ "\n") |> String.concat)
 ;;

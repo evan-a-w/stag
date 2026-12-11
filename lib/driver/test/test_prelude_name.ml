@@ -100,6 +100,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Mode_expr.t: variant type
     prelude.Stag.Mode_expr.Atom.t: variant type
     prelude.Stag.Mode_expr.Axis.t: variant type
+    prelude.Stag.Mode_expr.Bound.t: variant type
     prelude.Stag.Mode_expr.Constraint.t: variant type
     prelude.Stag.Mode_expr.Layout_var.t: variant type
     prelude.Stag.Mode_expr.Term.t: variant type

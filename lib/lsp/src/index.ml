@@ -499,7 +499,12 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
           ~data:name.loc
       | Module (name, mty) ->
         sig_value_decls t ~prefix:(Module_path.child prefix (Name name.txt)) mty
-      | Type _ | Exception _ | Module_alias _ | Module_type _ | Include _ -> ())
+      | Type _
+      | Exception _
+      | Module_alias _
+      | Module_type _
+      | Include _
+      | Default_modality _ -> ())
   | With (mty, _) -> sig_value_decls t ~prefix mty
   | Functor ((param, param_mty), result) ->
     sig_value_decls
@@ -659,7 +664,12 @@ and sig_items t ~(signature : Signature.t) ~prefix items =
         ~signature
         ~prefix:(Module_path.child prefix (Name name.txt))
         mty
-    | Type _ | Exception _ | Module_alias _ | Module_type _ | Include _ -> ())
+    | Type _
+    | Exception _
+    | Module_alias _
+    | Module_type _
+    | Include _
+    | Default_modality _ -> ())
 ;;
 
 let rec sig_vals t ~signature ~prefix (toplevels : Syntax.Toplevel.t list) =

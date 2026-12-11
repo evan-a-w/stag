@@ -11,7 +11,7 @@ curries included, is the signature's exactly. Through a `.stagi`:
   > val go : (unit -> int) @ local -> int
   > X
   $ stag check n.stag 2>&1 | grep Error
-  Error: The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
+  Error: The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
 
 Through a view:
 
@@ -30,7 +30,7 @@ Through a view:
   > end
   > X
   $ stag check v.stag 2>&1 | grep Error
-  Error: The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
+  Error: The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature
 
 A value's access is part of its interface: a `read_only` value prints with
 `@@ read_only` (the default being `writable`), so print-interface's output
@@ -45,7 +45,7 @@ reads back. So does a `let mut` holding `read_only` values.
   > X
   $ stag print-interface ro.stag | tee ro.stagi
   val shared : ptr[int]
-  val view : ptr[int] @ 'm0 -> ptr[int] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and read_only <= 'm1
+  val view : ptr[int] @ 'm0 -> ptr[int] @ (exclave('m0) >= read_only) @@ const
   val ro : ptr[int] @@ read_only
   val mut held : ptr[int] @@ read_only
   val n : int @@ const
@@ -80,13 +80,14 @@ signature says. An abstract type crosses as the interface sees it.
   > let k (x : int) : int @ read_only = x
   > X
   $ stag print-interface cross.stag | tee cross.stagi
+  default @@ const
   module M : sig
     type t
     val mk : int -> t
   end
-  val g : int @ _ -> int @ _ @@ const
-  val h : M.t @ 'm0 -> int @ _ @@ const with read_only <= 'm0
-  val k : int @ _ -> int @ _ @@ const
+  val g : int @ _ -> int @ _
+  val h : M.t @ 'm0 -> int @ _ with read_only <= 'm0
+  val k : int @ _ -> int @ _
   $ stag check cross.stag > /dev/null
   $ stag print-interface cross.stag | diff cross.stagi -
 
@@ -160,8 +161,8 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-  val e : ptr[int] @ local read_only -> (int -> int) @ local @@ portable static
+  val d : (ptr[int] @ local read_only -> int -> int) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ exclave('m0) @@ const
+  val e : ptr[int] @ local read_only -> int -> int @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -
   $ cat > use_axes.stag <<'X'

@@ -50,6 +50,42 @@ types that unification can't relate. Left:
   becoming expansion); this needs nominal types to be expandable to their
   declarations, which they aren't (variants and records are nominal).
 
+Signature modes (`exclave(m)`, inline bounds, `default @@ m`), left after
+milestone 4:
+- `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
+  exclave('m)` shares `'m` between the arguments, so it is less general than
+  the implementation's two independent arguments, and `print-interface`
+  (`Mode_printing`'s `polar`) keeps them apart: the partial application holds
+  the first argument at `'m`, so it is at least the second argument's mode
+  too (a `global` partial application takes no `local` second argument;
+  `test_sig_modes.ml`). `Mode.Var.Generality` is right to reject it, so the
+  same holds of `Option.value`, `Option.first_some` and `List.append`. Only
+  classes no curry holds (a callback's result and the last argument, say)
+  could be written as one, their join; none of `Option`'s are.
+- A function value's argument in a type argument, as `f9 (x : int) = Some
+  r.*` returns (`r : ptr[int -> int]`), is bounded on access (`'m0 <= global
+  gc writable`), and `print-interface` leaves the access bound out, as `int`
+  crosses access (`crosses_access_checked`). Checking against a type
+  argument doesn't cross modes, so the printed interface doesn't seal (`not
+  as general`); written with `writable` it does. Not a regression (main
+  prints the same, with the option's own mode written as `@ 'm0`;
+  `test_interface_round_trip.ml`). Crossing should be decided per
+  occurrence by where checking crosses it, not by the variable's type alone.
+- A callback partially applied inside its higher-order function: for
+  `let curry3 f x y = f x y` (and `flip f x y = f y x`), `print-interface`
+  writes `('a @ ('m0 <= regional >= portable) -> ('b @ ... -> 'c @ 'm2) @
+  (<= regional)) @ _ -> 'a @ 'm0 -> ...`, bounding the callback's partial
+  application and so its first argument by `regional`. The implementation
+  takes a callback of a `local` first argument with a `local` one
+  (`A.curry3 (fun (x : int @ local) y -> y) a 2`, `a` local); through the
+  interface it is rejected: the printed interface seals, but is less general
+  than the implementation, which `print-interface` should not be. Not a
+  regression (main prints the same).
+- An inline mode is only a function type's side's (its variable's polarity
+  comes from where the side is in the type): a binding's or an expression's
+  annotation (`(x : t @ exclave('m))`), a declaration's type and `with`
+  constraints reject it.
+
 ## 1. Places and offsets
 
 ### Background

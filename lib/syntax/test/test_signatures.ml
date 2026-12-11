@@ -188,3 +188,45 @@ end
     t.stag:1:56-61: expected `closure m`, `region` or `exclave`, found `stack`
     |}]
 ;;
+
+let%expect_test "default @@ modality" =
+  print
+    {|
+module type S = sig
+  default @@ const
+  val x : int
+  val y : int @@ portable
+  default @@ portable
+  val w : int
+  module N : sig
+    default @@ portable gc
+    val z : int
+  end
+  type default = int
+  val default : default
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      default @@ const
+      val x : int
+      val y : int @@ portable
+      default @@ portable
+      val w : int
+      module N : sig
+        default @@ portable gc
+        val z : int
+      end
+      type default = int
+      val default : default
+    end
+    |}];
+  print_error "module type S = sig default end";
+  print_error "module type S = sig default @@ end";
+  [%expect
+    {|
+    t.stag:1:20-27: expected a signature item, found `default`
+    t.stag:1:31-34: expected a mode like `local`, or a mode variable like `'m`, found `end`
+    |}]
+;;

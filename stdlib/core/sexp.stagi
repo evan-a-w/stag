@@ -1,77 +1,81 @@
+default @@ const
 type t = Atom of string | List of list[t]
-val equal : t @ 'm0 -> @('m1) t @ 'm2 -> bool @ _ @@ const with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1 and portable <= 'm2
-val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-val to_string_hum : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
+val equal : t @ 'm0 -> t @ 'm1 -> bool @ _ with portable <= 'm0 and portable <= 'm1
+val to_string : t @ (<= global) -> string
+val to_string_hum : t @ (<= global) -> string
 module Of_sexp_error : sig
+  default @@ const
   type t = { message : string; sexp : Sexp.t }
-  val create : string @ 'm0 -> @('m1) Sexp.t @ 'm2 -> t @ 'm3 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3)
-  val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-  val sexp_of_t : t @ 'm0 -> Sexp.t @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-  val t_of_sexp_exn : Sexp.t @ 'm0 -> t @ 'm1 @@ const with 'm0 <= global gc and nonportable gc <= 'm1
-  val t_of_sexp : Sexp.t @ 'm0 -> result[t, t] @ 'm1 @@ const with 'm0 <= global gc and nonportable gc <= 'm1
+  val create : string @ 'm0 -> Sexp.t @ 'm1 -> t @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
+  val to_string : t @ (<= global) -> string
+  val sexp_of_t : t @ 'm0 -> Sexp.t @ ('m0 >= gc) with 'm0 <= global
+  val t_of_sexp_exn : Sexp.t @ (<= global gc) -> t
+  val t_of_sexp : Sexp.t @ (<= global gc) -> result[t, t]
 end
 exception Of_sexp_error of Of_sexp_error.t
 module Parse_error : sig
+  default @@ const
   type t = { message : string; offset : int; line : int; col : int }
-  val create : string @ 'm0 -> @('m1) int @ 'm2 -> @('m3) string @ 'm4 -> t @ 'm5 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5)
-  val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-  val sexp_of_t : t @ 'm0 -> Sexp.t @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm1
-  val t_of_sexp_exn : Sexp.t @ 'm0 -> t @ 'm1 @@ const with 'm0 <= global gc and nonportable gc <= 'm1
-  val t_of_sexp : Sexp.t @ 'm0 -> result[t, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= global gc and nonportable gc <= 'm1
+  val create : string @ _ -> int @ _ -> string @ 'm0 -> t @ exclave('m0)
+  val to_string : t @ (<= global) -> string
+  val sexp_of_t : t @ 'm0 -> Sexp.t @ ('m0 >= nonportable gc) with 'm0 <= global
+  val t_of_sexp_exn : Sexp.t @ (<= global gc) -> t
+  val t_of_sexp : Sexp.t @ (<= global gc) -> result[t, Of_sexp_error.t]
 end
-val of_string : string @ 'm0 -> result[t, Parse_error.t] @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-val of_string_many : string @ 'm0 -> result[list[t], Parse_error.t] @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
+val of_string : string @ (<= global) -> result[t, Parse_error.t]
+val of_string_many : string @ (<= global) -> result[list[t], Parse_error.t]
 exception Parse_error of Parse_error.t
-val of_string_exn : string @ 'm0 -> t @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-val of_string_many_exn : string @ 'm0 -> list[t] @ 'm1 @@ const with 'm0 <= global and nonportable gc <= 'm1
-val of_sexp_exn : ('a @ 'm1 -> result['b, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> 'b @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and nonportable gc <= 'm5
-val sexp_of_unit : unit @ _ -> t @ _ @@ const
-val unit_of_sexp : t @ 'm0 -> result[unit, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global
-val sexp_of_bool : bool @ _ -> t @ _ @@ const
-val bool_of_sexp : t @ 'm0 -> result[bool, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global
-val sexp_of_int : int @ _ -> t @ 'm0 @@ const with nonportable gc <= 'm0
-val int_of_sexp : t @ 'm0 -> result[int, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global
-val sexp_of_char : char @ _ -> t @ 'm0 @@ const with nonportable gc <= 'm0
-val char_of_sexp : t @ 'm0 -> result[char, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global
-val sexp_of_string : string @ 'm0 -> t @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-val string_of_sexp : t @ 'm0 -> result[string, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global
-val sexp_of_list : ('a @ 'm1 -> t @ 'm2) @ 'm0 -> @('m3) list['a] @ 'm4 -> t @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and stage('m4) <= stage('m5) and gc <= 'm5
-val sexp_of_ptr : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) ptr['a @@ 'm5] @ 'm4 -> 'b @ 'm6 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm6 and gc <= 'm3 and access('m4) <= access('m1) and 'm5 <= 'm1
-val sexp_of_box : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) box['a] @ 'm4 -> 'b @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1)
-val list_of_sexp : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) t @ 'm4 -> result[list['a], Of_sexp_error.t] @ 'm5 @@ const with 'm0 <= 'm3 and stage('m0) <= stage('m5) and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm1 and 'm4 <= 'm5 and 'm4 <= global and gc <= 'm5
-val sexp_of_option : ('a @ 'm1 -> t @ 'm2) @ 'm0 -> @('m3) option['a] @ 'm4 -> t @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and stage('m4) <= stage('m5) and gc <= 'm5
-val option_of_sexp : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) t @ 'm4 -> result[option['a], Of_sexp_error.t] @ 'm5 @@ const with 'm0 <= 'm3 and stage('m0) <= stage('m5) and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm1 and 'm4 <= 'm5 and 'm4 <= global
-val sexp_of_pair : ('a @ 'm1 -> t @ 'm2) @ 'm0 -> @('m3) ('b @ 'm5 -> t @ 'm6) @ 'm4 -> @('m7) 'a * 'b @ 'm8 -> t @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and portable <= 'm1 and 'm2 <= 'm9 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm9 and 'm6 <= global and gc <= 'm7 and stage('m8) <= stage('m1) and provenance('m8) <= provenance('m1) and meet(locality('m8), regional) <= locality('m1) and access('m8) <= access('m1) and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and stage('m8) <= stage('m9) and gc <= 'm9
-val pair_of_sexp : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) (t @ 'm5 -> result['b, Of_sexp_error.t] @ 'm6) @ 'm4 -> @('m7) t @ 'm8 -> result['a * 'b, Of_sexp_error.t] @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and portable <= 'm1 and 'm2 <= 'm9 and release(locality('m2)) <= locality('m9) and 'm2 <= regional and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm9 and release(locality('m6)) <= locality('m9) and 'm6 <= regional and gc <= 'm7 and 'm8 <= 'm1 and 'm8 <= 'm5 and 'm8 <= 'm9 and 'm8 <= global
-val sexp_of_triple : ('a @ 'm1 -> t @ 'm2) @ 'm0 -> @('m3) ('b @ 'm5 -> t @ 'm6) @ 'm4 -> @('m7) ('c @ 'm9 -> t @ 'm10) @ 'm8 -> @('m11) 'a * 'b * 'c @ 'm12 -> t @ 'm13 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm11 and release(locality('m0)) <= locality('m11) and portable <= 'm1 and 'm2 <= 'm13 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and 'm4 <= 'm11 and release(locality('m4)) <= locality('m11) and portable <= 'm5 and 'm6 <= 'm13 and 'm6 <= global and gc <= 'm7 and 'm8 <= 'm11 and release(locality('m8)) <= locality('m11) and portable <= 'm9 and 'm10 <= 'm13 and 'm10 <= global and gc <= 'm11 and stage('m12) <= stage('m1) and provenance('m12) <= provenance('m1) and meet(locality('m12), regional) <= locality('m1) and access('m12) <= access('m1) and stage('m12) <= stage('m5) and provenance('m12) <= provenance('m5) and meet(locality('m12), regional) <= locality('m5) and access('m12) <= access('m5) and stage('m12) <= stage('m9) and provenance('m12) <= provenance('m9) and meet(locality('m12), regional) <= locality('m9) and access('m12) <= access('m9) and stage('m12) <= stage('m13) and gc <= 'm13
-val triple_of_sexp : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) (t @ 'm5 -> result['b, Of_sexp_error.t] @ 'm6) @ 'm4 -> @('m7) (t @ 'm9 -> result['c, Of_sexp_error.t] @ 'm10) @ 'm8 -> @('m11) t @ 'm12 -> result['a * 'b * 'c, Of_sexp_error.t] @ 'm13 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm0 <= 'm11 and release(locality('m0)) <= locality('m11) and portable <= 'm1 and 'm2 <= 'm13 and release(locality('m2)) <= locality('m13) and 'm2 <= regional and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and 'm4 <= 'm11 and release(locality('m4)) <= locality('m11) and portable <= 'm5 and 'm6 <= 'm13 and release(locality('m6)) <= locality('m13) and 'm6 <= regional and gc <= 'm7 and 'm8 <= 'm11 and release(locality('m8)) <= locality('m11) and portable <= 'm9 and 'm10 <= 'm13 and release(locality('m10)) <= locality('m13) and 'm10 <= regional and gc <= 'm11 and 'm12 <= 'm1 and 'm12 <= 'm5 and 'm12 <= 'm9 and 'm12 <= 'm13 and 'm12 <= global
-val sexp_of_result : ('a @ 'm1 -> t @ 'm2) @ 'm0 -> @('m3) ('b @ 'm5 -> t @ 'm6) @ 'm4 -> @('m7) result['a, 'b] @ 'm8 -> t @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and portable <= 'm1 and 'm2 <= 'm9 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm9 and 'm6 <= global and gc <= 'm7 and stage('m8) <= stage('m1) and provenance('m8) <= provenance('m1) and meet(locality('m8), regional) <= locality('m1) and access('m8) <= access('m1) and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5) and stage('m8) <= stage('m9) and gc <= 'm9
-val result_of_sexp : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) (t @ 'm5 -> result['b, Of_sexp_error.t] @ 'm6) @ 'm4 -> @('m7) t @ 'm8 -> result[result['a, 'b], Of_sexp_error.t] @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and portable <= 'm1 and 'm2 <= 'm9 and 'm2 <= global and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm9 and 'm6 <= global and gc <= 'm7 and 'm8 <= 'm1 and 'm8 <= 'm5 and 'm8 <= 'm9 and 'm8 <= global
-val sexp_of_t : t @ 'm0 -> t @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-val t_of_sexp : t @ 'm0 -> result[t, Of_sexp_error.t] @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-val unit_of_sexp_exn : t @ 'm0 -> unit @ _ @@ const with 'm0 <= global gc
-val bool_of_sexp_exn : t @ 'm0 -> bool @ _ @@ const with 'm0 <= global gc
-val int_of_sexp_exn : t @ 'm0 -> int @ _ @@ const with 'm0 <= global gc
-val char_of_sexp_exn : t @ 'm0 -> char @ _ @@ const with 'm0 <= global gc
-val string_of_sexp_exn : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global gc and nonportable gc <= 'm1
-val list_of_sexp_exn : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) t @ 'm4 -> list['a] @ 'm5 @@ const with 'm0 <= 'm3 and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc and gc <= 'm3 and 'm4 <= 'm1 and 'm4 <= global gc and nonportable gc <= 'm5
-val ptr_of_sexp : ('a @ 'm1 -> result['b, 'c] @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> result[ptr['b @@ 'm6], 'c] @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm6 and 'm2 <= 'm5 and 'm2 <= global writable and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and nonportable gc <= 'm5
-val ptr_of_sexp_exn : ('a @ 'm1 -> result['b, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> ptr['b @@ 'm6] @ 'm5 @@ const with 'm0 <= 'm3 and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm6 and 'm2 <= global gc writable and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and nonportable gc <= 'm5
-val box_of_sexp : ('a @ 'm1 -> result['b, 'c] @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> result[box['b], 'c] @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and gc <= 'm5
-val box_of_sexp_exn : ('a @ 'm1 -> result['b, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> box['b] @ 'm5 @@ const with 'm0 <= 'm3 and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and nonportable gc <= 'm5
-val option_of_sexp_exn : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) t @ 'm4 -> option['a] @ 'm5 @@ const with 'm0 <= 'm3 and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc and gc <= 'm3 and 'm4 <= 'm1 and 'm4 <= global gc and nonportable gc <= 'm5
-val result_of_sexp_exn : (t @ 'm1 -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m3) (t @ 'm5 -> result['b, Of_sexp_error.t] @ 'm6) @ 'm4 -> @('m7) t @ 'm8 -> result['a, 'b] @ 'm9 @@ const with 'm0 <= 'm3 and 'm0 <= 'm7 and 'm0 <= global and portable <= 'm1 and 'm2 <= 'm9 and 'm2 <= global gc and gc <= 'm3 and 'm4 <= 'm7 and 'm4 <= global and portable <= 'm5 and 'm6 <= 'm9 and 'm6 <= global gc and gc <= 'm7 and 'm8 <= 'm1 and 'm8 <= 'm5 and 'm8 <= global gc and nonportable gc <= 'm9
-val t_of_sexp_exn : t @ 'm0 -> t @ 'm1 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-val derive : Stag.Type.t['a] @ 'm0 -> list[Stag.Toplevel.t] @ 'm1 @@ const with 'm0 <= global gc writable and nonportable gc <= 'm1
-val sexp_of : Stag.Type.t['a] @ 'm0 -> Stag.Expr.t @ 'm1 @@ const with 'm0 <= global gc writable and nonportable gc <= 'm1
-val of_sexp : Stag.Type.t['a] @ 'm0 -> Stag.Expr.t @ 'm1 @@ const with 'm0 <= global gc writable and nonportable gc <= 'm1
-val of_sexp_raising : Stag.Type.t['a] @ 'm0 -> Stag.Expr.t @ 'm1 @@ const with 'm0 <= global gc writable and nonportable gc <= 'm1
+val of_string_exn : string @ (<= global) -> t
+val of_string_many_exn : string @ (<= global) -> list[t]
+val of_sexp_exn : ('a @ ('m0 <= regional >= portable) -> result['b, Of_sexp_error.t] @ 'm1) @ _ -> 'a @ 'm0 -> 'b @ ('m1 >= nonportable gc) with 'm1 <= global gc
+val sexp_of_unit : unit @ _ -> t @ _
+val unit_of_sexp : t @ 'm0 -> result[unit, Of_sexp_error.t] @ ('m0 >= portable) with 'm0 <= global
+val sexp_of_bool : bool @ _ -> t @ _
+val bool_of_sexp : t @ 'm0 -> result[bool, Of_sexp_error.t] @ ('m0 >= portable) with 'm0 <= global
+val sexp_of_int : int @ _ -> t
+val int_of_sexp : t @ 'm0 -> result[int, Of_sexp_error.t] @ ('m0 >= portable) with 'm0 <= global
+val sexp_of_char : char @ _ -> t
+val char_of_sexp : t @ 'm0 -> result[char, Of_sexp_error.t] @ ('m0 >= portable) with 'm0 <= global
+val sexp_of_string : string @ 'm0 -> t @ exclave('m0)
+val string_of_sexp : t @ 'm0 -> result[string, Of_sexp_error.t] @ ('m0 >= portable) with 'm0 <= global
+val sexp_of_list : ('a @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> list['a] @ 'm0 -> t @ 'm1 with stage('m0) <= stage('m1) and gc <= 'm1
+val sexp_of_ptr : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ptr['a @@ 'm3] @ 'm2 -> 'b @ 'm1 with portable <= 'm0 and access('m2) <= access('m0) and 'm3 <= 'm0
+val sexp_of_box : ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> box['a] @ 'm0 -> 'b @ 'm1
+val list_of_sexp : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ ('m2 <= global)) @ 'm0 -> @('m0 >= gc) t @ 'm1 -> result[list['a], Of_sexp_error.t] @ 'm2 with stage('m0) <= stage('m2) and 'm0 <= global and 'm1 <= 'm2 and 'm1 <= global and gc <= 'm2
+val sexp_of_option : ('a @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> option['a] @ 'm0 -> t @ 'm1 with stage('m0) <= stage('m1) and gc <= 'm1
+val option_of_sexp : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ ('m2 <= global)) @ 'm0 -> @('m0 >= gc) t @ 'm1 -> result[option['a], Of_sexp_error.t] @ 'm2 with stage('m0) <= stage('m2) and 'm0 <= global and 'm1 <= 'm2 and 'm1 <= global
+val sexp_of_pair : ('a @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> ('b @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> 'a * 'b @ 'm0 -> t @ 'm1 with stage('m0) <= stage('m1) and gc <= 'm1
+val pair_of_sexp : (t @ ('m0 >= portable) -> result['a, Of_sexp_error.t] @ 'm1) @ _ -> (t @ ('m0 >= portable) -> result['b, Of_sexp_error.t] @ 'm2) @ _ -> t @ 'm0 -> result['a * 'b, Of_sexp_error.t] @ 'm3 with 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm1 <= regional and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm2 <= regional and 'm0 <= 'm3 and 'm0 <= global
+val sexp_of_triple : ('a @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> ('b @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> ('c @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> 'a * 'b * 'c @ 'm0 -> t @ 'm1 with stage('m0) <= stage('m1) and gc <= 'm1
+val triple_of_sexp : (t @ ('m0 >= portable) -> result['a, Of_sexp_error.t] @ 'm1) @ _ -> (t @ ('m0 >= portable) -> result['b, Of_sexp_error.t] @ 'm2) @ _ -> (t @ ('m0 >= portable) -> result['c, Of_sexp_error.t] @ 'm3) @ _ -> t @ 'm0 -> result['a * 'b * 'c, Of_sexp_error.t] @ 'm4 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm1 <= regional and 'm2 <= 'm4 and release(locality('m2)) <= locality('m4) and 'm2 <= regional and 'm3 <= 'm4 and release(locality('m3)) <= locality('m4) and 'm3 <= regional and 'm0 <= 'm4 and 'm0 <= global
+val sexp_of_result : ('a @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> ('b @ ('m0 <= regional >= portable) -> t @ ('m1 <= global)) @ _ -> result['a, 'b] @ 'm0 -> t @ 'm1 with stage('m0) <= stage('m1) and gc <= 'm1
+val result_of_sexp : (t @ ('m0 >= portable) -> result['a, Of_sexp_error.t] @ ('m1 <= global)) @ _ -> (t @ ('m0 >= portable) -> result['b, Of_sexp_error.t] @ ('m1 <= global)) @ _ -> t @ 'm0 -> result[result['a, 'b], Of_sexp_error.t] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
+val sexp_of_t : t @ 'm0 -> t @ exclave('m0)
+val t_of_sexp : t @ 'm0 -> result[t, Of_sexp_error.t] @ exclave('m0)
+val unit_of_sexp_exn : t @ (<= global gc) -> unit @ _
+val bool_of_sexp_exn : t @ (<= global gc) -> bool @ _
+val int_of_sexp_exn : t @ (<= global gc) -> int @ _
+val char_of_sexp_exn : t @ (<= global gc) -> char @ _
+val string_of_sexp_exn : t @ (<= global gc) -> string
+val list_of_sexp_exn : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m0 >= gc) t @ 'm1 -> list['a] @ ('m2 >= nonportable gc) with 'm0 <= global and 'm2 <= global gc and 'm1 <= global gc
+val ptr_of_sexp : ('a @ ('m0 <= regional >= portable) -> result['b, 'c] @ 'm1) @ _ -> 'a @ 'm0 -> result[ptr['b @@ 'm2], 'c] @ ('m1 >= nonportable gc) with 'm1 <= 'm2 and 'm1 <= global writable
+val ptr_of_sexp_exn : ('a @ ('m1 <= regional >= portable) -> result['b, Of_sexp_error.t] @ ('m2 <= global gc writable)) @ 'm0 -> @('m0 >= gc) 'a @ 'm1 -> ptr['b @@ 'm2] with 'm0 <= global
+val box_of_sexp : ('a @ ('m0 <= regional >= portable) -> result['b, 'c] @ 'm1) @ _ -> 'a @ 'm0 -> result[box['b], 'c] @ ('m1 >= gc) with 'm1 <= global
+val box_of_sexp_exn : ('a @ ('m1 <= regional >= portable) -> result['b, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m0 >= gc) 'a @ 'm1 -> box['b] @ ('m2 >= nonportable gc) with 'm0 <= global and 'm2 <= global gc
+val option_of_sexp_exn : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m0 >= gc) t @ 'm1 -> option['a] @ ('m2 >= nonportable gc) with 'm0 <= global and 'm2 <= global gc and 'm1 <= global gc
+val result_of_sexp_exn : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ ('m2 <= global gc)) @ 'm0 -> @('m0 >= gc) (t @ ('m1 >= portable) -> result['b, Of_sexp_error.t] @ ('m2 <= global gc)) @ ('m3 <= global) -> @('m3) t @ 'm1 -> result['a, 'b] @ 'm2 with 'm0 <= 'm3 and 'm0 <= global and gc <= 'm3 and 'm1 <= global gc and nonportable gc <= 'm2
+val t_of_sexp_exn : t @ 'm0 -> t @ exclave('m0)
+val derive : Stag.Type.t['a] @ (<= global gc writable) -> list[Stag.Toplevel.t]
+val sexp_of : Stag.Type.t['a] @ (<= global gc writable) -> Stag.Expr.t
+val of_sexp : Stag.Type.t['a] @ (<= global gc writable) -> Stag.Expr.t
+val of_sexp_raising : Stag.Type.t['a] @ (<= global gc writable) -> Stag.Expr.t
 module Deriving : sig
-  val field : string @ 'm0 -> @('m1) t @ 'm2 -> t @ 'm3 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= global and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global and gc <= 'm3
-  val catch : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) 'a @ 'm4 -> result['b, Of_sexp_error.t] @ 'm5 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and portable <= 'm1 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm2 <= regional and gc <= 'm3 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and nonportable gc <= 'm5
-  val capitalize : t @ 'm0 -> t @ 'm1 @@ const with 'm0 <= 'm1 and 'm0 <= global and nonportable gc <= 'm1
-  val variant_error : string @ 'm0 -> @('m1) list[string] @ 'm2 -> @('m3) list[string] @ 'm4 -> @('m5) t @ 'm6 -> 'a @ 'm7 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= global and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and gc <= 'm3 and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and gc <= 'm5 and 'm6 <= global gc and nonportable gc <= 'm7
-  val poly_variant_error : string @ 'm0 -> @('m1) list[string] @ 'm2 -> @('m3) list[string] @ 'm4 -> @('m5) t @ 'm6 -> 'a @ 'm7 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= 'm5 and 'm0 <= global and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and gc <= 'm3 and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and gc <= 'm5 and 'm6 <= global gc and nonportable gc <= 'm7
-  val tuple_error : string @ 'm0 -> @('m1) int @ 'm2 -> @('m3) t @ 'm4 -> 'a @ 'm5 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and 'm4 <= global gc and nonportable gc <= 'm5
-  val record_fields : string @ 'm0 -> @('m1) list[string] @ 'm2 -> @('m3) t @ 'm4 -> list[t] @ 'm5 @@ const with 'm0 <= 'm1 and 'm0 <= 'm3 and 'm0 <= global and gc <= 'm1 and 'm2 <= 'm3 and 'm2 <= global and gc <= 'm3 and 'm4 <= global gc and nonportable gc <= 'm5
+  default @@ const
+  val field : string @ 'm0 -> @('m0 >= gc) t @ ('m1 <= global) -> t @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
+  val catch : ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> 'a @ 'm0 -> result['b, Of_sexp_error.t] @ (exclave('m1) >= nonportable gc) with 'm1 <= regional
+  val capitalize : t @ 'm0 -> t @ ('m0 >= nonportable gc) with 'm0 <= global
+  val variant_error : string @ 'm0 -> @('m0 >= gc) list[string] @ _ -> list[string] @ _ -> t @ (<= global gc) -> 'a with 'm0 <= global
+  val poly_variant_error : string @ 'm0 -> @('m0 >= gc) list[string] @ _ -> list[string] @ _ -> t @ (<= global gc) -> 'a with 'm0 <= global
+  val tuple_error : string @ _ -> int @ _ -> t @ (<= global gc) -> 'a
+  val record_fields : string @ 'm0 -> @('m0 >= gc) list[string] @ ('m1 <= global) -> @('m1) t @ (<= global gc) -> list[t] with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
 end

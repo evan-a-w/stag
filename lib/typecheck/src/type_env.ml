@@ -552,6 +552,18 @@ let find_type t module_ path ~loc =
 type env = t
 
 module Annotation_vars = struct
+  (* A curried arrow's result written without a mode, constrained once the
+     annotation's constraints are, as what they fix of the arguments it holds
+     bounds it; with its arrow's [curry] in a signature, which that decides. *)
+  module Partial = struct
+    type t =
+      { partial : Mode.Var.t
+      ; curry : Mode.Var.t option
+      ; captured : Arrow_modes.Side.t list
+      ; loc : Loc.t
+      }
+  end
+
   type t =
     { fresh : Fresh.t
     ; layouts : Var_layout.t
@@ -562,10 +574,17 @@ module Annotation_vars = struct
     ; presences : Type.presence String.Table.t
     ; signature : bool
     ; relation : Mode_relation.t
+    ; inline : (Mode.Var.t * Mode.Var.t option * Inline_mode.t) Queue.t
+    ; partials : Partial.t Queue.t
+    (** Each side written [exclave(m)] or with bounds, not yet constrained, as
+        that depends on where the side is in the type it is of: its variable,
+        and its base's. *)
     }
 
   let create ?(signature = false) (env : env) ~rank =
     { fresh = env.fresh
+    ; inline = Queue.create ()
+    ; partials = Queue.create ()
     ; layouts = Set_once.get_exn env.layouts
     ; rank
     ; tys = String.Table.create ()
@@ -804,10 +823,10 @@ module Vars = struct
   (* Unwritten, in an annotation any (it is never printed, so reads back as what
      it annotates has), in a declaration the default. In a signature's [val],
      what its implementation is checked against, not a variable each use
-     instantiates: a curried arrow whose result may be local (holding a local
-     argument) is unbounded, as a curried function's partial applications are;
-     else the default, as a function value's, which the result's mode says how
-     local it is. *)
+     instantiates: of a curried arrow's result written with a mode,
+     [Curried_capture.curry]; else the default, as a function value's, which the
+     result's mode says how local it is. A curried result written without a mode
+     has its own ([partial]). *)
   let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
     match t with
     | Annotation vars
@@ -815,14 +834,10 @@ module Vars = struct
            || Mode_relation.unwritten_curry_is_any vars.relation ->
       Var (Annotation_vars.fresh_mode vars)
     | Annotation _ when curried_result ->
-      let may_be_local =
-        match Arrow_modes.Side.on_axis res Locality with
-        | Point (locality, _) -> Mode.Locality.equal locality Local
-        | Var var -> Mode.Locality.equal (Mode.Var.upper var).locality Local
-      in
-      if may_be_local
-      then Fixed { Arrow_modes.default_const with locality = Local }
-      else Arrow_modes.default_curry
+      Fixed
+        { Arrow_modes.default_const with
+          locality = Curried_capture.curry_of res
+        }
     | Annotation _ | Params _ -> Arrow_modes.default_curry
   ;;
 
@@ -847,6 +862,33 @@ module Vars = struct
   (* An arrow side written without a mode: the default. *)
   let unwritten t ~default ~loc =
     fixed t default ~reason:"its type is written without a mode" ~loc
+  ;;
+
+  (* A curried arrow's result written without a mode, with its arrow's [curry]:
+     in an annotation, the partial application holding [captured]
+     ([Curried_capture]), constrained by [elaborate] after the annotation's
+     constraints; in a declaration, which has no variables, [curried], the
+     arguments' join. *)
+  let partial t ~curried ~captured ~loc
+    : Arrow_modes.Side.t * Arrow_modes.Side.t
+    =
+    match t with
+    | Params _ -> Fixed curried, Arrow_modes.default_curry
+    | Annotation vars ->
+      let partial = Annotation_vars.fresh_mode vars in
+      let curry = Annotation_vars.fresh_mode vars in
+      let free_curry =
+        (not vars.signature)
+        || Mode_relation.unwritten_curry_is_any vars.relation
+      in
+      Queue.enqueue
+        vars.partials
+        { partial
+        ; curry = Option.some_if (not free_curry) curry
+        ; captured
+        ; loc
+        };
+      Var partial, Var curry
   ;;
 
   let mode_side t ({ txt; loc } : Syntax.Mode_expr.t) ~default
@@ -892,6 +934,29 @@ module Vars = struct
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
     | Meet_vars _ ->
       error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
+    | Exclave _ | Bounded _ ->
+      let%bind.Result inline = Inline_mode.of_syntax { txt; loc } ~default in
+      (match t with
+       | Params _ ->
+         error
+           ~loc
+           (Invalid_mode
+              "a declaration's mode is not `exclave(...)` or bounded: write \
+               the mode it is")
+       | Annotation vars ->
+         let%map.Result base =
+           match Inline_mode.base inline with
+           | None -> Ok None
+           | Some name ->
+             Result.map (Annotation_vars.mode vars name ~loc) ~f:Option.some
+         in
+         (match base with
+          | Some base when Inline_mode.is_identity inline ->
+            Arrow_modes.Side.Var base
+          | _ ->
+            let var = Annotation_vars.fresh_mode vars in
+            Queue.enqueue vars.inline (var, base, inline);
+            Var var))
     | Atoms atoms ->
       let%map.Result const = Mode_atoms.declared atoms ~default ~loc in
       fixed
@@ -946,6 +1011,8 @@ module Vars = struct
         ~loc
         (Invalid_mode "`meet(...)` is not a mode argument of a declaration")
     | _, Var_at _ -> error ~loc Locality_in_mode_argument
+    | _, (Exclave _ | Bounded _) ->
+      error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
            match Syntax.Mode_expr.Atom.axis atom with
@@ -977,8 +1044,9 @@ module Vars = struct
     = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
-    | Mode { txt = Atoms _ | Meet_vars _; _ }
-    | Axis (_, { txt = Atoms _ | Meet_vars _; _ }) -> None
+    | Mode { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }
+    | Axis (_, { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }) ->
+      None
     | Meet (t, _)
     | Meet_terms (t, _)
     | Release t
@@ -1021,6 +1089,11 @@ module Vars = struct
         (Typecheck_error.create
            ~loc
            (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
+    | Axis (_, { txt = Exclave _ | Bounded _; _ }) ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.inline_not_here))
     | Mode _ | Axis (_, { txt = Atoms _; _ }) | Meet_terms _ ->
       Error
         (Typecheck_error.create
@@ -1113,6 +1186,8 @@ module Vars = struct
          error ~loc (Invalid_mode "a constraint must be on a mode variable"))
     | Annotation vars, Mode lower, Mode upper ->
       (match lower.txt, upper.txt with
+       | (Exclave _ | Bounded _), _ | _, (Exclave _ | Bounded _) ->
+         error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
        | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
@@ -1390,6 +1465,7 @@ let seen_as_alias (decl : Decl.t) ~viewpoint =
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
   ?(curried = Arrow_modes.default_const)
+  ?(captured = [])
   t
   module_
   vars
@@ -1423,19 +1499,32 @@ let rec elaborate'
       in
       let default = Arrow_modes.default_const in
       let%bind.Result ty1, side1, syntax1 = side ty1 ~default ~elaborate in
-      (* A curried declaration's partial applications hold its arguments so far,
-         so are as they are on every axis, as in OxCaml: so is a function
-         result's default, written with a mode or not. *)
-      let%bind.Result ty2, side2, syntax2 =
-        let var_bounds var = Mode.Var.lower var, Mode.Var.upper var in
+      (* A curried arrow's partial applications hold the arguments so far on its
+         result spine, as in OxCaml, whether its results are written with modes
+         or not. Written with a mode, its unwritten axes are the arguments'
+         join. *)
+      let captured = captured @ [ side1 ] in
+      let var_bounds var = Mode.Var.lower var, Mode.Var.upper var in
+      let%bind.Result ty2, side2, curry, syntax2 =
         match ty2.txt with
         | Arrow _ | Curried_arrow _ ->
           (* A named argument adds nothing: its locality isn't known. *)
           let curried = Arrow_modes.join_known curried side1 ~var:var_bounds in
-          side
-            ty2
-            ~default:curried
-            ~elaborate:(elaborate' ~curried t module_ vars ~splices ~expansions)
+          let%map.Result elaborated, syntax =
+            elaborate'
+              ~curried
+              ~captured
+              t
+              module_
+              vars
+              ~splices
+              ~expansions
+              ty2
+          in
+          let side2, curry =
+            Vars.partial vars ~curried ~captured ~loc:ty2.loc
+          in
+          elaborated, side2, curry, syntax
         | Moded (({ txt = Arrow _ | Curried_arrow _; _ } as inner), mode) ->
           let curried = Arrow_modes.join_known curried side1 ~var:var_bounds in
           let%bind.Result side2 = Vars.mode_side vars mode ~default:curried in
@@ -1443,26 +1532,31 @@ let rec elaborate'
             Arrow_modes.override_known curried side2 ~var:var_bounds
           in
           let%map.Result elaborated, syntax =
-            elaborate' ~curried t module_ vars ~splices ~expansions inner
+            elaborate'
+              ~curried
+              ~captured
+              t
+              module_
+              vars
+              ~splices
+              ~expansions
+              inner
           in
-          elaborated, side2, { ty2 with txt = Type_expr.Moded (syntax, mode) }
-        | _ -> side ty2 ~default ~elaborate
+          ( elaborated
+          , side2
+          , Vars.curry vars ~res:side2 ~curried_result:false
+          , { ty2 with txt = Type_expr.Moded (syntax, mode) } )
+        | _ ->
+          let%map.Result elaborated, side2, syntax =
+            side ty2 ~default ~elaborate
+          in
+          ( elaborated
+          , side2
+          , Vars.curry vars ~res:side2 ~curried_result:false
+          , syntax )
       in
       let%map.Result () = result_floor side2 ~loc:syntax2.loc in
-      ( Type.TArrow
-          ( ty1
-          , ty2
-          , { arg = side1
-            ; res = side2
-            ; curry =
-                Vars.curry
-                  vars
-                  ~res:side2
-                  ~curried_result:
-                    (match syntax2.txt with
-                     | Arrow _ | Curried_arrow _ -> true
-                     | _ -> false)
-            } )
+      ( Type.TArrow (ty1, ty2, { arg = side1; res = side2; curry })
       , Type_expr.Arrow (syntax1, syntax2) )
     | Curried_arrow (ty1, mode, ty2) ->
       (match vars with
@@ -1507,7 +1601,15 @@ let rec elaborate'
               Arrow_modes.override_known curried_default side2 ~var:var_bounds
             in
             let%bind.Result ty2, syntax2 =
-              elaborate' ~curried t module_ vars ~splices ~expansions ty2
+              elaborate'
+                ~curried
+                ~captured:(captured @ [ side1 ])
+                t
+                module_
+                vars
+                ~splices
+                ~expansions
+                ty2
             in
             let%map.Result () = result_floor side2 ~loc:mode.loc in
             ( Type.TArrow
@@ -2064,14 +2166,62 @@ and expand t (decl : Decl.t) ~args ~expansions body =
     Ok (Type.TVar knot, syntax))
 ;;
 
-let elaborate t module_ vars expr ~splices =
-  elaborate'
-    t
-    module_
-    (Annotation vars)
-    ~splices
-    ~expansions:(Canonical_name.Table.create ())
-    expr
+let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
+  let elaborated =
+    elaborate'
+      t
+      module_
+      (Annotation vars)
+      ~splices
+      ~expansions:(Canonical_name.Table.create ())
+      expr
+  in
+  let inline = Queue.to_list vars.inline in
+  Queue.clear vars.inline;
+  let partials = Queue.to_list vars.partials in
+  Queue.clear vars.partials;
+  let%bind.Result ty, syntax = elaborated in
+  (* Only with inline modes: reading variances forces the declarations of the
+     types it names, which may be inline type splices not yet due. *)
+  let%map.Result () =
+    if List.is_empty inline
+    then Ok ()
+    else (
+      let variances =
+        Type.side_variances ~con:(Fresh.cons t.fresh).variances ty
+      in
+      List.fold_result inline ~init:() ~f:(fun () (var, base, inline) ->
+        Inline_mode.constrain
+          inline
+          ~base
+          var
+          ~variance:
+            (Hashtbl.find variances (Mode.Var.id var)
+             |> Option.value ~default:Variance.Invariant)))
+  in
+  List.iter
+    partials
+    ~f:(fun { Annotation_vars.Partial.partial; curry; captured; loc } ->
+      let reason =
+        Mode.Reason.create
+          ~loc
+          "it is a partial application, written without a mode, holding the \
+           arguments before it"
+      in
+      Mode.Error.ok_exn (Curried_capture.constrain partial ~captured reason);
+      Option.iter curry ~f:(fun curry ->
+        let fixed : Mode.Const.t =
+          { Arrow_modes.default_const with
+            locality =
+              Curried_capture.unwritten_curry_of
+                captured
+                ~known:Curried_capture.fixed_locality
+          }
+        in
+        Mode.Error.ok_exn
+          (let%bind.Result () = Mode.Var.at_least_const curry fixed reason in
+           Mode.Var.at_most_const curry fixed reason)));
+  ty, syntax
 ;;
 
 let elaborate_declared t module_ expr =

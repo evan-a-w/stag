@@ -103,7 +103,7 @@ let bad u = store_param (Ptr.make "a") (ext "b")
 |};
   [%expect
     {|
-    val store_param : ptr['a @@ 'm1] @ 'm0 -> ('a @ 'm3 -> unit @ _) @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm0 <= writable and portable <= 'm1 and 'm3 <= 'm1 and 'm3 <= global writable and gc <= 'm2
+    val store_param : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val bad : 'a @ _ -> unit @ _
     |}]
@@ -372,7 +372,7 @@ let g = k 1
 |};
   [%expect
     {|
-    val k : int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val k : int @ _ -> int @ _ -> int @ _
     val g : int @ '_m0 -> int @ '_m1
     |}]
 ;;

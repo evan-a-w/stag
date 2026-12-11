@@ -555,18 +555,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 mode_var)
-           | "Atoms", 1 ->
-             arg 0 (fun value : Mode_expr.desc ->
-               let atoms = list mode_atom value in
-               if List.is_empty atoms
-                  || List.contains_dup
-                       (List.map atoms ~f:Mode_expr.Atom.axis)
-                       ~compare:Mode_expr.Axis.compare
-               then
-                 unexpected
-                   ~expected:"atoms of distinct axes, at least one"
-                   value
-               else Atoms atoms)
+           | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
            | "Var_at", 2 ->
              let locality =
                arg 0 (fun value ->
@@ -578,7 +567,30 @@ module Of_value = struct
              in
              Var_at (locality, arg 1 mode_var)
            | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
+           | "Exclave", 1 -> Exclave (arg 0 (mode_expr ~loc))
+           | "Bounded", 2 ->
+             Bounded (arg 0 (option (mode_expr ~loc)), arg 1 (list mode_bound))
            | _ -> raise Bad_arguments))
+
+  and mode_atoms value =
+    let atoms = list mode_atom value in
+    if List.is_empty atoms
+       || List.contains_dup
+            (List.map atoms ~f:Mode_expr.Atom.axis)
+            ~compare:Mode_expr.Axis.compare
+    then unexpected ~expected:"atoms of distinct axes, at least one" value
+    else atoms
+
+  and mode_bound value : Mode_expr.Bound.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Bound.t
+      value
+      ~f:(fun constructor args : Mode_expr.Bound.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "At_most", 1 -> At_most (arg 0 mode_atoms)
+        | "At_least", 1 -> At_least (arg 0 mode_atoms)
+        | _ -> raise Bad_arguments)
 
   and row ~(labels : Ident_kind.t) value ~loc : Type_expr.row =
     Located.create

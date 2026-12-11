@@ -236,13 +236,20 @@ closure's own mode is the mode of the arrow value, like any value's.
   Axes not written are the default's, so `int @ local -> int` is
   `int @ local nonportable gc -> int @ global nonportable gc`. An arrow's
   `curry`, never written, is free in an annotation. As in OxCaml, the result
-  of a curried arrow written without a mode is as local as the arguments
-  before it (`ptr[int] @ local -> int -> int` is
-  `ptr[int] @ local -> (int -> int) @ local`), as it is the closure of a
-  partial application holding them. In a declaration its
-  `curry` is fixed `regional`, as a declaration can't tell a partial application from a function value
-  returned, so a tail call through it given a `local` argument must be marked
-  `[@nontail]`.
+  of a curried arrow written without a mode is the closure of a partial
+  application holding the arguments before it (`Curried_capture`), as an
+  implementation's partial applications are: at least each argument (its
+  locality released, access not held, as functions cross it) and
+  `portable gc`, and, where every argument is fixed, exactly their join. So
+  `ptr[int] @ local -> int -> int` is `ptr[int] @ local -> (int -> int) @
+  local`, and `('a -> 'b -> 'c) -> 'a -> 'b -> 'c` takes `fun x y -> ...`
+  whatever `x` is. This holds in signatures and annotations alike. In a
+  signature's `val`, such an arrow's `curry` is unbounded if the partial
+  application may be `local`, else `regional`; in a declaration (which has no
+  variables) the result is the fixed arguments' join, and its `curry` is fixed
+  `regional`, as a declaration can't tell a partial application from a
+  function value returned, so a tail call through it given a `local` argument
+  must be marked `[@nontail]`.
 - **Decisions made while checking a function.** Whether a variable is
   embedded in a quote, and whether a `let` is `const` enough to generalise,
   can't wait for the function's uses. They take the lower bound the mode would
@@ -286,7 +293,26 @@ their own, by interfaces and separately checked code.
 - a weak (not generalized) variable is named `'_m0`, as weak type variables,
   and shown with its current constraints;
 - a variable only on `ptr` cells and mode arguments prints no locality, which
-  no position reads; relations through it still print.
+  no position reads; relations through it still print;
+- a curried arrow's result is left out (`a -> b -> c`) when, by the closure
+  of the constraints, it is exactly what that reads back as: the partial
+  application holding the arguments before it (`Curried_capture`), written
+  nowhere else, in no other relation, raised by nothing but what it holds,
+  its `curry` as an unwritten one's. Any other (`'c <= global`, a variable
+  shared with an argument) keeps its mode (`a @ 'm0 -> @('m1) b -> c`).
+- a variable read back bounded from one side only (its occurrences all
+  covariant, or all contravariant) by points and at most one other variable
+  through `exclave` or bounds is written inline (`option['a] @ exclave('m0)`,
+  `t @ (<= global)`, `-> @('m0 >= gc)`), which reads back as a fresh variable
+  with just those constraints. In an interface (`print-interface`, whose
+  `val`s are matched by submoding rather than by equivalence), one so written
+  more than once is inline too, one bounded by its base alone is written as
+  its base, and a result bounded below by the default alone is left out: each
+  as general under submoding. Arguments bounding one result alike stay apart
+  (`'m0 <= 'm2 and 'm1 <= 'm2`) rather than sharing a variable, their join:
+  a partial application holding the first would be at least the second too.
+  `print-interface` also starts a signature with `default @@ m` (see
+  syntax.md) where that saves writing modalities.
 
 A toplevel whose uses see an `external` value (its own, or of a mutable global
 what it holds) shows it (`val g : string @ external`), parenthesizing an arrow

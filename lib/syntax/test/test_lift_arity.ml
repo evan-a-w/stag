@@ -56,7 +56,8 @@ let%expect_test "Lift.indirect_arity matches the prelude's declarations" =
            : bool)];
   [%expect
     {|
-    ((prelude.Stag.Mode_expr.Term.Meet 2)
+    ((prelude.Stag.Mode_expr.Exclave 1) (prelude.Stag.Mode_expr.Bounded 2)
+     (prelude.Stag.Mode_expr.Term.Meet 2)
      (prelude.Stag.Mode_expr.Term.Meet_terms 2)
      (prelude.Stag.Mode_expr.Term.Release 1)
      (prelude.Stag.Mode_expr.Term.Static_if_const 1)

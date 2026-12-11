@@ -123,6 +123,7 @@ let collect ?(walk_expansion = Fn.const true) f =
       name ~declaration:true Module module_name;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
     | Module_type (_, mty) | Include mty -> walk_module_type ~quoted mty
+    | Default_modality _ -> ()
   and walk_toplevel ~quoted (toplevel : Syntax.Toplevel.t) =
     let add = add ~quoted in
     let name ?declaration kind (name : Syntax.Name.t) =

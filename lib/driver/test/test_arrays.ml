@@ -48,8 +48,8 @@ let set (a : array[int]) i v = a.[i] <- v
     type node = Node of int * array[node]
     val mk_node : int @ _ -> node @ 'm0 with nonportable gc <= 'm0
     val child_count : node @ _ -> int @ _
-    val idx : array[int] @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and gc <= 'm1
-    val set : array[int] @ 'm0 -> (int @ 'm2 -> (int @ _ -> unit @ _) @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm3 and gc <= 'm1
+    val idx : array[int] @ _ -> int @ _ -> int @ _
+    val set : array[int] @ 'm0 -> int @ _ -> int @ _ -> unit @ _ with 'm0 <= writable
     |}];
   check_errors {|
 let a = [| fun x -> x |]

@@ -60,6 +60,10 @@ module Stag = struct
       let t = name [ "Stag"; "Mode_expr"; "Axis" ] "t"
     end
 
+    module Bound = struct
+      let t = name [ "Stag"; "Mode_expr"; "Bound" ] "t"
+    end
+
     module Constraint = struct
       let t = name [ "Stag"; "Mode_expr"; "Constraint" ] "t"
     end

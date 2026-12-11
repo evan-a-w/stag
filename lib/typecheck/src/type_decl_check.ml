@@ -20,6 +20,7 @@ let member_modality
           parameter")
   | Meet_vars _ ->
     error (Invalid_mode "a modality of a declaration is not a `meet(...)`")
+  | Exclave _ | Bounded _ -> error (Invalid_mode Mode_expr.inline_not_here)
   | Var Anonymous -> error (Mode_variable_in_declaration Anonymous)
   | Var (Named name) ->
     (match
@@ -89,12 +90,14 @@ let error ~type_name (decl : Type_decl.t) =
               ~loc
               (Mode_variable_in_declaration (Named name))))
   in
-  let check_mode ({ txt; loc } : Mode_expr.t) =
+  let rec check_mode ({ txt; loc } : Mode_expr.t) =
     match txt with
     | Atoms _ -> None
     | Var name | Var_at (_, name) -> check_mode_var ~loc name
     | Meet_vars (a, b) ->
       Option.first_some (check_mode_var ~loc a) (check_mode_var ~loc b)
+    | Exclave inner -> check_mode inner
+    | Bounded (base, _) -> Option.bind base ~f:check_mode
   in
   let check_ty_var ~allow_mode ~loc name =
     match Map.find param_kinds name with

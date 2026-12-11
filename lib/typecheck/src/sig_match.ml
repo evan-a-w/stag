@@ -238,34 +238,13 @@ let matches_exception
       | Error (_ : Nothing.t) -> .)
 ;;
 
-(* Whether [expected], a signature's type, bounds a curry on the result spine
-   that [got], its implementation's, leaves unbounded: as of a curried
-   function's partial applications, which a signature may bound more than its
-   implementation does (its own uses may need them unbounded). [got] bounding
-   one [expected] leaves unbounded returns a function value where [expected] has
-   a curried function. *)
-let curries_relate ~(got : Type.ty) ~(expected : Type.ty) =
-  let seen = Type.Link_pairs.Directional.create () in
-  let rec go ~(got : Type.ty) ~(expected : Type.ty) =
-    if Type.Link_pairs.Directional.ty seen got expected
-    then true
-    else (
-      match Type.canonical_ty got, Type.canonical_ty expected with
-      | TArrow (_, got_res, got_modes), TArrow (_, res, modes) ->
-        Result.is_ok (Arrow_modes.sub_curry modes.curry got_modes.curry)
-        && go ~got:got_res ~expected:res
-      | _ -> true)
-  in
-  go ~got ~expected
-;;
-
 (* A value of type [got] used at [expected], a signature's type: by variance,
    its arguments taking at least what [expected]'s do and its results giving at
    most what they give, as OCaml's signature matching. On the arrows of the
    result spine, the axes their sides' types cross are ignored, and the curries
-   are left to [curries_relate]. Types are related by [Unify.sub_ty], then the
-   signature's variables made equal to the implementation's they are related to
-   ([Unify.fix_join]), so that what is attached to those (kinds, layouts)
+   are left to [Curry_bounds.relate]. Types are related by [Unify.sub_ty], then
+   the signature's variables made equal to the implementation's they are related
+   to ([Unify.fix_join]), so that what is attached to those (kinds, layouts)
    reaches the signature's, whose printing then differs. With [exact] (a
    [val mut], whose values flow both ways), the two are unified. *)
 let sub_value t (scope : Scope.t) ~exact ~(got : Type.ty) ~(expected : Type.ty) =
@@ -341,7 +320,7 @@ end
 
 (* A hint at the modality a signature needs to give a value of these modes. *)
 let modality_suggestion ~stage ~provenance ~access =
-  match Signature.value_modality_atoms ~stage ~provenance ~access with
+  match Value_modality.atoms { stage; provenance; access } with
   | [] -> " (the value's mode needs no modality)"
   | atoms ->
     sprintf " (the value's mode needs `@@ %s`)" (String.concat ~sep:" " atoms)
@@ -375,7 +354,7 @@ let check_value_type
   in
   let expected = Scheme.instantiate t ~rank:scope.rank expanded_scheme in
   let expected_printed ~print = print (display expanded_scheme) in
-  match compiled_val.mut_ || curries_relate ~got ~expected with
+  match compiled_val.mut_ || Curry_bounds.relate ~got ~expected with
   | false ->
     let suggested =
       expected_printed ~print:(fun ty ->

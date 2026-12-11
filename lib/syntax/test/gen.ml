@@ -123,25 +123,39 @@ let rec row ?(label = label) t ~entry : Type_expr.row =
          , row ~label t ~entry )
      | _ -> Extend (label t, entry t, row ~label t ~entry))
 
+and mode_atoms t : Mode_expr.Atom.t list =
+  List.filter_map
+    [ [ Mode_expr.Atom.Global; Regional; Local ]
+    ; [ Const; Portable; Nonportable ]
+    ; [ Static; Gc; External ]
+    ]
+    ~f:(fun atoms -> Option.some_if (bool t) (pick t atoms))
+  |> function
+  | [] -> [ Mode_expr.Atom.Local ]
+  | atoms -> atoms
+
 and mode_expr t : Mode_expr.t =
   loc
     (if int t 4 = 0
      then Mode_expr.Var (Named (pick t [ "m"; "n" ]))
-     else
-       Atoms
-         (List.filter_map
-            [ [ Mode_expr.Atom.Global; Regional; Local ]
-            ; [ Const; Portable; Nonportable ]
-            ; [ Static; Gc; External ]
-            ]
-            ~f:(fun atoms -> Option.some_if (bool t) (pick t atoms))
-          |> function
-          | [] -> [ Mode_expr.Atom.Local ]
-          | atoms -> atoms))
+     else Atoms (mode_atoms t))
+
+(* A mode after [@], which may also be [exclave(m)] or bounds. *)
+and side_mode t : Mode_expr.t =
+  match int t 6 with
+  | 0 -> loc (Mode_expr.Exclave (side_mode t))
+  | 1 ->
+    let bound t : Mode_expr.Bound.t =
+      if bool t then At_most (mode_atoms t) else At_least (mode_atoms t)
+    in
+    loc
+      (Mode_expr.Bounded
+         (Option.some_if (bool t) (side_mode t), list t ~min:1 ~max:2 bound))
+  | _ -> mode_expr t
 
 and moded t : Type_expr.t =
   let ty = type_expr t in
-  if int t 3 = 0 then loc (Type_expr.Moded (ty, mode_expr t)) else ty
+  if int t 3 = 0 then loc (Type_expr.Moded (ty, side_mode t)) else ty
 
 and maybe_modality t : Type_expr.t =
   let ty = type_expr t in
@@ -149,7 +163,7 @@ and maybe_modality t : Type_expr.t =
 
 and annot t : Annot.t =
   { ty = Option.some_if (bool t) (annot_type t)
-  ; mode = Option.some_if (int t 3 = 0) (mode_expr t)
+  ; mode = Option.some_if (int t 3 = 0) (side_mode t)
   }
 
 (* An annotation's type, maybe with mode constraints. *)
@@ -239,6 +253,7 @@ and type_expr t : Type_expr.t =
                              ; pick t [ Mode_expr.Atom.Static; Gc; External ]
                              ]))) ))
          ; (fun t -> Arrow (moded t, moded t))
+         ; (fun t -> Curried_arrow (moded t, side_mode t, moded t))
          ; (fun t -> Tuple (list t ~min:2 ~max:3 type_expr))
          ; (fun t ->
              Code
@@ -439,7 +454,7 @@ and type_decl t : Type_decl.t =
 
 and toplevel t : Toplevel.t =
   loc
-    (match int t 14 with
+    (match int t 15 with
      | 0 -> Toplevel.Let (name t, list t ~min:0 ~max:2 binding, annot t, expr t)
      | 1 | 2 -> Type (type_decl t)
      | 3 -> Expect_test { name = loc (string t); body = expr t }
@@ -472,7 +487,28 @@ and toplevel t : Toplevel.t =
         | { txt = Attribute _ as floating; _ } -> floating
         | toplevel -> Attributed (toplevel, attribute t))
      | 13 -> Attribute (attribute t)
+     | 14 ->
+       Module_type
+         (loc (uident t), loc (Module_type.Sig (list t ~min:0 ~max:4 sig_item)))
      | _ -> Let (name t, [], Annot.none, expr t))
+
+(* Module types are not traversed, so their types have no splices: arrows
+   between variables, their sides maybe moded. *)
+and sig_item t : Module_type.Item.t =
+  let side t =
+    let var = loc (Type_expr.Var (pick t [ "a"; "b" ]) : Type_expr.desc) in
+    if bool t then loc (Type_expr.Moded (var, side_mode t)) else var
+  in
+  loc
+    (if int t 3 = 0
+     then
+       Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
+     else (
+       let ty = loc (Type_expr.Arrow (side t, side t)) in
+       let ty =
+         if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
+       in
+       Val { name = name t; mut_ = bool t; ty }))
 
 and expansion t =
   if t.size > 0 && bool t

@@ -115,14 +115,15 @@ it as the .stagi then matches.
   > end
   > X
   $ stag print-interface shapes.stag | tee shapes.stagi
+  default @@ const
   type shape = Circle of int | Rect of int * int
   type box['a] = { contents : 'a; size : int }
   exception Bad of string
   val mut count : int @@ static
-  val area : shape @ _ -> int @ _ @@ const
-  val compose : ('a @ 'm1 -> 'b @ 'm2) @ 'm0 -> @('m3) ('c @ 'm5 -> 'a @ 'm6) @ 'm4 -> @('m7) 'c @ 'm8 -> 'b @ 'm9 @@ const with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm7 and release(locality('m0)) <= locality('m7) and 'm2 <= 'm9 and gc <= 'm3 and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and portable <= 'm5 and 'm6 <= 'm1 and 'm6 <= regional and gc <= 'm7 and stage('m8) <= stage('m5) and provenance('m8) <= provenance('m5) and meet(locality('m8), regional) <= locality('m5) and access('m8) <= access('m5)
-  val borrow : 'a @ 'm0 -> 'a @ 'm1 @@ const with local <= 'm0 and 'm0 <= 'm1
-  val code : <int @ _>{..'a} @@ const
+  val area : shape @ _ -> int @ _
+  val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ ('m2 <= regional >= portable) -> 'a @ 'm0) @ _ -> 'c @ 'm2 -> 'b @ 'm1 with 'm0 <= regional
+  val borrow : 'a @ 'm0 -> 'a @ ('m0 >= portable) with local <= 'm0
+  val code : <int @ _>{..'a}
   module Inner : sig
     type t = shape
     val unit_circle : t @@ const
@@ -272,16 +273,17 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   $ stag-build build
   --- math/math.stagi
   +++ _stag/math/math.stagi.corrected
-  @@ -1,1 +1,10 @@
+  @@ -1,1 +1,11 @@
   -[%%generated]
   +[%%generated
   +  module Helpers : sig
   +    val double : int @ _ -> int @ _ @@ const
   +  end
   +  module Ops : sig
+  +    default @@ const
   +    type t = int
-  +    val of_int : int @ _ -> t @ _ @@ const
-  +    val quadruple : t @ _ -> int @ _ @@ const
+  +    val of_int : int @ _ -> t @ _
+  +    val quadruple : t @ _ -> int @ _
   +  end
   +]
   File "math/math.stagi", line 1, characters 0-13:
@@ -297,9 +299,10 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
       val double : int @ _ -> int @ _ @@ const
     end
     module Ops : sig
+      default @@ const
       type t = int
-      val of_int : int @ _ -> t @ _ @@ const
-      val quadruple : t @ _ -> int @ _ @@ const
+      val of_int : int @ _ -> t @ _
+      val quadruple : t @ _ -> int @ _
     end
   ]
   $ stag-build build
@@ -351,14 +354,15 @@ with [%%generated] respects foo.stagi's seal):
   $ stag-build build
   --- mylib/mylib.stagi
   +++ _stag/mylib/mylib.stagi.corrected
-  @@ -1,1 +1,8 @@
+  @@ -1,1 +1,9 @@
   -[%%generated]
   +[%%generated
   +  module Foo : sig
+  +    default @@ const
   +    type t
   +    type u = string
-  +    val x : t @@ const
-  +    val y : u @@ const
+  +    val x : t
+  +    val y : u
   +  end
   +]
   File "mylib/mylib.stagi", line 1, characters 0-13:
@@ -394,20 +398,20 @@ with [%%generated] respects foo.stagi's seal):
   $ stag-build build
   --- mylib/mylib.stagi
   +++ _stag/mylib/mylib.stagi.corrected
-  @@ -4,5 +4,6 @@
+  @@ -5,5 +5,6 @@
        type u = string
-       val x : t @@ const
-       val y : u @@ const
-  +    val z : int @@ const
+       val x : t
+       val y : u
+  +    val z : int
      end
    ]
-  File "mylib/mylib.stagi", lines 1-8, characters 0-1:
+  File "mylib/mylib.stagi", lines 1-9, characters 0-1:
   1 | [%%generated
   2 |   module Foo : sig
-  3 |     type t
+  3 |     default @@ const
     | ...
-  7 |   end
-  8 | ]
+  8 |   end
+  9 | ]
   Error: This [%%generated] block is out of date: its correction is written to the .corrected file
   [1]
   $ stag-build promote

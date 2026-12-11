@@ -46,9 +46,9 @@ let int_part (n : int @ local) = Int.add n
 |};
   [%expect
     {|
-    val app : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and gc <= 'm1 and 'm1 <= global
+    val app : string @ 'm0 -> string @ _ -> string with 'm0 <= global
     val part : string @ 'm0 -> (string @ _ -> string) @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and gc <= 'm1
-    val part_local : string @ 'm0 -> (string @ _ -> string) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and gc <= 'm1
+    val part_local : string @ 'm0 -> string @ _ -> string with local <= 'm0
     val int_part : int @ 'm0 -> (int @ _ -> int) @ 'm1 with local <= 'm0 and gc <= 'm1
     |}];
   show {|
@@ -79,7 +79,7 @@ let set (n : ptr[int] @ local) = Core.List.iter (fun x -> n.* <- x) [1; 2] [@non
   [%expect
     {|
     val is_empty : string @ 'm0 -> bool @ _ with local <= 'm0
-    val equal : string @ 'm0 -> (string @ 'm2 -> bool @ _) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and local <= 'm2 and gc <= 'm1
+    val equal : string @ 'm0 -> string @ 'm1 -> bool @ _ with local <= 'm0 and local <= 'm1
     val upper : string @ 'm0 -> string @ 'm1 with local <= 'm0 and nonportable gc <= 'm1
     val iter : string @ 'm0 -> unit @ _ with local <= 'm0
     val count : string @ 'm0 -> int @ _ with local <= 'm0

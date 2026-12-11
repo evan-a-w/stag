@@ -21,7 +21,7 @@ let g (k @ local) = exclave_ stack_ (fun (y : int) -> Int.add (k ()) y)
 let set (u : unit) = N.f <- g
 |};
   [%expect
-    {| The value f has type (unit -> int) @ regional -> (int -> int) @ local, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature |}]
+    {| The value f has type (unit -> int) @ regional -> int -> int, which is not as general as the type (unit -> int) @ local -> (int -> int) @ local of the signature |}]
 ;;
 
 let%expect_test "an exception view of a transparent target can't forge \
@@ -130,7 +130,7 @@ end
 |};
   [%expect
     {|
-    The value id has type 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1), which is not as general as the type ptr[int] @ 'm0 -> ptr[int] @ 'm1 of the signature
+    The value id has type 'a @ 'm0 -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ 'm0 -> ptr[int] @ 'm1 of the signature
     The value w has type ptr[int] -> ptr[int], which is not as general as the type ptr[int] @ read_only -> ptr[int] of the signature
     The value p has type 'a -> 'a, which is not as general as the type 'a @ read_only -> 'a of the signature
     The value l has type string -> string, which is not as general as the type string @ local -> string of the signature

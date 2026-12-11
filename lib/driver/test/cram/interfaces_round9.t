@@ -20,7 +20,7 @@ with the printed signature, then with print-interface's, accepts both ways.
     val s : ptr[int] @ local external -> (int -> int) @ local portable gc
   end
   $ { echo "module S : sig"; stag check mono.stag | sed '1d;$d'; echo "end = Mono"
-  >   echo "module P : sig"; stag print-interface mono.stag | sed 's/ @@ const//'; echo "end = S"; } > rt.stag
+  >   echo "module P : sig"; stag print-interface mono.stag | sed -e '/^default @@ const$/d' -e 's/ @@ const//'; echo "end = S"; } > rt.stag
   $ stag check mono.stag rt.stag | sed -n '/^module Rt/,$p'
   module Rt : sig
     module S : sig
@@ -116,5 +116,6 @@ the arguments' join prints bare:
     val e : ptr[int] @ external -> int -> int
   end
   $ stag print-interface crossing.stag
-  val a : ptr[int] @ read_only -> int -> int @@ const
-  val e : ptr[int] @ 'm0 -> @('m1) int @ _ -> int @ _ @@ const with external <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+  default @@ const
+  val a : ptr[int] @ read_only -> int -> int
+  val e : ptr[int] @ 'm0 -> int @ _ -> int @ _ with external <= 'm0

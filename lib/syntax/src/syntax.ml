@@ -724,6 +724,9 @@ module Defs = struct
     | Module_alias of Name.t * Decl_path.t Located.t (** [module N = M] *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Include of module_type
+    | Default_modality of Mode_expr.t
+    (** [default @@ m]: the modality of the [val]s after it in its signature
+        written without one. *)
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -1039,6 +1042,7 @@ module Module_type = struct
       | Module_alias of Name.t * Decl_path.t Located.t
       | Module_type of Name.t * module_type
       | Include of module_type
+      | Default_modality of Mode_expr.t
 
     let sexp_of_t = sexp_of_sig_item
   end

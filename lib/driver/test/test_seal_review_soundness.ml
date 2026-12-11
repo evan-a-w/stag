@@ -845,7 +845,7 @@ let ro : ptr[int] @ read_only = p
 let main = M.step (fun (q : ptr[int]) -> q.* <- 42) p; M.step (fun _ -> ()) ro; print_int p.*
 |};
   [%expect
-    {| The value step has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> @('m2) ptr[int] @ 'm3 -> unit @ _ with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and portable <= 'm1 and gc <= 'm2 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1), which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:17-64), then p is used (at t.stag:6:63-64), then its type turned out to be ptr[int], which has pointers, then it is passed to a function (at t.stag:6:59-64)) |}];
+    {| The value step has type (ptr[int] @ ('m1 <= regional >= portable) -> unit @ _) @ 'm0 -> @('m2) ptr[int] @ 'm1 -> unit @ _ with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and 'm0 <= global and gc <= 'm2, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> ptr[int] @ 'm0 -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:17-64), then p is used (at t.stag:6:63-64), then its type turned out to be ptr[int], which has pointers, then it is passed to a function (at t.stag:6:59-64)) |}];
   show
     {|
 module M : sig
@@ -863,7 +863,7 @@ let main = M.set (fun (b : box[int]) -> saved.* <- Some b); make_escape (); let 
 |};
   [%expect
     {|
-    The value set has type (box[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (box[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:7:22-36), then b is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
+    The value set has type (box[int] @ (>= portable) -> unit @ _) @ (<= global) -> unit @ _, which is not as general as the type (box[int] @ (>= portable) -> unit) -> unit of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:7:22-36), then b is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
     The value call has type box[int] @ _ -> unit @ _, which is not as general as the type box[int] @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: b is passed to the function (at t.stag:8:15-21), then b is used (at t.stag:8:20-21), then its type turned out to be box[int], which has pointers, then it is passed to a function (at t.stag:8:15-21))
     |}];
   (* Strings, through an external value. *)
@@ -882,7 +882,7 @@ let main = M.set (fun (s : string) -> print_endline s); M.call ext
 |};
   [%expect
     {|
-    The value set has type (string @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (string @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:7:22-36), then s is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
+    The value set has type (string @ (>= portable) -> unit @ _) @ (<= global) -> unit @ _, which is not as general as the type (string @ (>= portable) -> unit) -> unit of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:7:22-36), then s is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35))
     The value call has type string @ _ -> unit @ _, which is not as general as the type string @ 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: s is passed to the function (at t.stag:8:15-21), then s is used (at t.stag:8:20-21), then its type turned out to be string, which has pointers, then it is passed to a function (at t.stag:8:15-21))
     |}];
   (* [set] polymorphic, [call] fixed: [call]'s read_only argument reaches
@@ -899,7 +899,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value set has type (ptr[int] @ 'm1 -> unit @ _) @ 'm0 -> unit @ _ with 'm0 <= global and portable <= 'm1, which is not as general as the type (ptr[int] @ 'm0 -> unit) -> unit with portable <= 'm0 of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:7:22-36), then p is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35)) |}];
+    {| The value set has type (ptr[int] @ (>= portable) -> unit @ _) @ (<= global) -> unit @ _, which is not as general as the type (ptr[int] @ (>= portable) -> unit) -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:7:22-36), then p is used (at t.stag:7:34-35), then it is passed to a function (at t.stag:7:32-35)) |}];
   (* Without the weak variable, the same shapes match. *)
   show
     {|

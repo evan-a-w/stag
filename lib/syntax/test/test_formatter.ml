@@ -998,3 +998,20 @@ let%expect_test "a broken or-pattern's alternatives start at the arm's bar" =
       | _ -> 0
     |}]
 ;;
+
+let%expect_test "a curried arrow's bounded mode is bracketed once" =
+  test
+    {|module type S = sig
+  val f : option['a] @ 'm -> @(('m >= gc)) 'a -> 'a
+  val g : option['a] @ 'm -> @(exclave('m) >= nonportable gc) 'a @ (<= global) -> 'a
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val f : option['a] @ 'm -> @('m >= gc) 'a -> 'a
+      val g :
+        option['a] @ 'm -> @(exclave('m) >= nonportable gc) 'a @ (<= global) -> 'a
+    end
+    |}]
+;;

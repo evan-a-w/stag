@@ -338,8 +338,62 @@ let starts_external t =
   | _ -> false
 ;;
 
-(** [@ 'm], [@ local portable] or [@ local 'm], after the [@]. *)
-let mode_expr t : Mode_expr.t =
+(** Atoms of a mode, at most one of each axis, up to what isn't one. *)
+let mode_atoms t =
+  let rec loop acc =
+    match peek t with
+    | Lident ("and" | "where" | "under" | "as") when not (List.is_empty acc) ->
+      List.rev acc
+    | Lident "default" when Token.equal (peek_at t 1) At_at -> List.rev acc
+    | External when (not (List.is_empty acc)) && starts_external t ->
+      List.rev acc
+    | (Lident _ | External) as token ->
+      let name = Token.to_string token in
+      (match Mode_expr.Atom.of_string name with
+       | None ->
+         fail
+           (loc t)
+           (sprintf
+              "unknown mode `%s`, expected one of %s"
+              name
+              (String.concat
+                 ~sep:", "
+                 (List.map Mode_expr.Atom.all ~f:(fun atom ->
+                    "`" ^ Mode_expr.Atom.to_string atom ^ "`"))))
+       | Some atom ->
+         (match
+            List.find acc ~f:(fun other ->
+              Mode_expr.Axis.equal
+                (Mode_expr.Atom.axis other)
+                (Mode_expr.Atom.axis atom))
+          with
+          | Some other ->
+            fail
+              (loc t)
+              (sprintf
+                 "`%s` and `%s` are both %s modes"
+                 (Mode_expr.Atom.to_string other)
+                 name
+                 (Mode_expr.Axis.to_string (Mode_expr.Atom.axis atom)))
+          | None ->
+            advance t;
+            loop (atom :: acc)))
+    | _ -> List.rev acc
+  in
+  loop []
+;;
+
+(* [<=] or [>=], each two tokens, as the bound of the atoms after it. *)
+let bound_start t : (Mode_expr.Atom.t list -> Mode_expr.Bound.t) option =
+  match peek t, peek_at t 1 with
+  | Less, Equal -> Some (fun atoms -> At_most atoms)
+  | Greater, Equal -> Some (fun atoms -> At_least atoms)
+  | _ -> None
+;;
+
+(** [@ 'm], [@ local portable] or [@ local 'm], after the [@]; or
+    [@ exclave(m)], or bounds, [@ (m <= global >= gc)]. *)
+let rec mode_expr t : Mode_expr.t =
   let start = loc t in
   let starts_var t =
     match peek t with
@@ -403,47 +457,23 @@ let mode_expr t : Mode_expr.t =
     let b = var t in
     close t Rparen ~opener:Lparen ~open_loc;
     since t start (Mode_expr.Meet_vars (a, b))
+  | Lident "exclave" when Token.equal (peek_at t 1) Lparen ->
+    advance t;
+    let open_loc = loc t in
+    advance t;
+    let inner = mode_expr t in
+    close t Rparen ~opener:Lparen ~open_loc;
+    since t start (Mode_expr.Exclave inner)
+  | Lparen ->
+    let open_loc = loc t in
+    advance t;
+    let base = bounds_base t in
+    let bounds = mode_bounds t in
+    if List.is_empty bounds then expected t "`<=` or `>=`";
+    close t Rparen ~opener:Lparen ~open_loc;
+    since t start (Mode_expr.Bounded (base, bounds))
   | Lident _ | External ->
-    let rec loop acc =
-      match peek t with
-      | Lident ("and" | "where" | "under" | "as") when not (List.is_empty acc)
-        -> List.rev acc
-      | External when (not (List.is_empty acc)) && starts_external t ->
-        List.rev acc
-      | (Lident _ | External) as token ->
-        let name = Token.to_string token in
-        (match Mode_expr.Atom.of_string name with
-         | None ->
-           fail
-             (loc t)
-             (sprintf
-                "unknown mode `%s`, expected one of %s"
-                name
-                (String.concat
-                   ~sep:", "
-                   (List.map Mode_expr.Atom.all ~f:(fun atom ->
-                      "`" ^ Mode_expr.Atom.to_string atom ^ "`"))))
-         | Some atom ->
-           (match
-              List.find acc ~f:(fun other ->
-                Mode_expr.Axis.equal
-                  (Mode_expr.Atom.axis other)
-                  (Mode_expr.Atom.axis atom))
-            with
-            | Some other ->
-              fail
-                (loc t)
-                (sprintf
-                   "`%s` and `%s` are both %s modes"
-                   (Mode_expr.Atom.to_string other)
-                   name
-                   (Mode_expr.Axis.to_string (Mode_expr.Atom.axis atom)))
-            | None ->
-              advance t;
-              loop (atom :: acc)))
-      | _ -> List.rev acc
-    in
-    let atoms = loop [] in
+    let atoms = mode_atoms t in
     if not (starts_var t)
     then since t start (Mode_expr.Atoms atoms)
     else (
@@ -460,6 +490,40 @@ let mode_expr t : Mode_expr.t =
           "only a locality may be written with a mode variable, as in `local \
            'm`: the variable gives the stage and provenance")
   | _ -> expected t "a mode like `local`, or a mode variable like `'m`"
+
+(* After a bracket: the mode the bounds after it apply to, unless they start. *)
+and bounds_base t =
+  match bound_start t with
+  | Some _ -> None
+  | None -> Some (mode_expr t)
+
+(* [<= global >= gc], possibly none. *)
+and mode_bounds t =
+  let rec loop acc =
+    match bound_start t with
+    | None -> List.rev acc
+    | Some bound ->
+      advance t;
+      advance t;
+      let atoms = mode_atoms t in
+      if List.is_empty atoms then expected t "a mode like `global`";
+      loop (bound atoms :: acc)
+  in
+  loop []
+;;
+
+(** A curried arrow's [@(m)], after the [@]: its brackets are the bounds' too,
+    as in [@('m <= global)], [@(<= global)] or [@(exclave('m) >= gc)]. *)
+let curried_mode t : Mode_expr.t =
+  let start = loc t in
+  let open_loc = loc t in
+  expect t Lparen;
+  let base = bounds_base t in
+  let bounds = mode_bounds t in
+  close t Rparen ~opener:Lparen ~open_loc;
+  match base, bounds with
+  | Some base, [] -> base
+  | base, bounds -> since t start (Mode_expr.Bounded (base, bounds))
 ;;
 
 (** A side of a constraint: a mode, or a term of a variable on one axis:
@@ -591,10 +655,7 @@ and moded_type_expr t : Type_expr.t =
     if is t At
     then (
       advance t;
-      let open_loc = loc t in
-      expect t Lparen;
-      let mode = mode_expr t in
-      close t Rparen ~opener:Lparen ~open_loc;
+      let mode = curried_mode t in
       let codomain = moded_type_expr t in
       located
         ~loc:(Loc.merge domain.loc codomain.loc)
@@ -659,6 +720,7 @@ and type_app t : Type_expr.t =
   in
   (match peek t with
    | Lident ("where" | "as") -> ()
+   | Lident "default" when Token.equal (peek_at t 1) At_at -> ()
    | Lident _ | Uident _ ->
      fail
        (loc t)
@@ -2778,6 +2840,10 @@ and sig_item t : Module_type.Item.t =
   | Include ->
     advance t;
     since t start (Module_type.Item.Include (module_type t))
+  | Lident "default" when Token.equal (peek_at t 1) At_at ->
+    advance t;
+    advance t;
+    since t start (Module_type.Item.Default_modality (mode_expr t))
   | _ -> expected t "a signature item"
 
 and close_recovering t (token : Token.t) ~(opener : Token.t) ~open_loc =

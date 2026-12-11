@@ -438,7 +438,7 @@ let call_unsealed (a : int) = N.h a 2
     val call : int @ _ -> int @ _
     val call_nontail : int @ _ -> int @ _
     module N : sig
-      val h : 'a @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with local <= 'm0 and 'm0 <= 'm1 and gc <= 'm1
+      val h : 'a @ 'm0 -> int @ _ -> int @ _ with local <= 'm0
     end
     val call_unsealed : int @ _ -> int @ _
     |}]

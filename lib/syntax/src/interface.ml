@@ -43,7 +43,7 @@ let declared_name (item : Module_type.Item.t) =
   | Exception (name, _) -> Some (Exception, name.txt)
   | Module (name, _) | Module_alias (name, _) -> Some (Module, name.txt)
   | Module_type (name, _) -> Some (Module_type, name.txt)
-  | Include _ -> None
+  | Include _ | Default_modality _ -> None
 ;;
 
 let print_generated ~name ~lines =

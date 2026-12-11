@@ -658,7 +658,7 @@ let _ = slot <- Some (M.mk 1)
   [%expect
     {|
     val mut slot : option[M.t]
-    val same : 'a @ 'm0 -> ('a @ 'm2 -> 'a @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val same : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     val need_global : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     val need_writable : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= writable
     val need_pf : 'a @ 'm0 -> 'a @ 'm1 with 'a : pointer_free and access('m0) <= access('m1)
@@ -762,7 +762,7 @@ let _ = slot <- Some M.q
   [%expect
     {|
     val mut slot : option[<int @ '_m0>{m : mut M.t}] with portable <= '_m0
-    val same : 'a @ 'm0 -> ('a @ 'm2 -> 'a @ 'm3) @ 'm1 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3) and gc <= 'm1
+    val same : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     module M : sig
       type t
       val mk : int -> t

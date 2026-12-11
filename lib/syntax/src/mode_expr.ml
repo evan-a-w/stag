@@ -68,23 +68,55 @@ module Var_name = struct
   ;;
 end
 
+let atoms_to_string atoms =
+  String.concat ~sep:" " (List.map atoms ~f:Atom.to_string)
+;;
+
+module Bound = struct
+  type t =
+    | At_most of Atom.t list
+    | At_least of Atom.t list
+  [@@deriving sexp_of, compare, equal]
+
+  let to_string = function
+    | At_most atoms -> "<= " ^ atoms_to_string atoms
+    | At_least atoms -> ">= " ^ atoms_to_string atoms
+  ;;
+end
+
 type desc =
   | Var of Var_name.t
   | Atoms of Atom.t list
   | Var_at of Atom.t * Var_name.t
   | Meet_vars of Var_name.t * Var_name.t
+  | Exclave of t
+  | Bounded of t option * Bound.t list
 [@@deriving sexp_of, compare, equal]
 
-type t = desc Located.t [@@deriving sexp_of, compare, equal]
+and t = desc Located.t [@@deriving sexp_of, compare, equal]
 
-let to_string (t : t) =
+let rec to_string ?(bracketed = false) (t : t) =
   match t.txt with
   | Var name -> Var_name.to_string name
-  | Atoms atoms -> String.concat ~sep:" " (List.map atoms ~f:Atom.to_string)
+  | Atoms atoms -> atoms_to_string atoms
   | Var_at (locality, name) ->
     Atom.to_string locality ^ " " ^ Var_name.to_string name
   | Meet_vars (a, b) ->
     sprintf "meet(%s, %s)" (Var_name.to_string a) (Var_name.to_string b)
+  | Exclave t -> sprintf "exclave(%s)" (to_string t)
+  | Bounded (base, bounds) ->
+    let text =
+      String.concat
+        ~sep:" "
+        (Option.to_list (Option.map base ~f:(fun base -> to_string base))
+         @ List.map bounds ~f:Bound.to_string)
+    in
+    if bracketed then text else "(" ^ text ^ ")"
+;;
+
+let inline_not_here =
+  "`exclave(...)` and bounds like `('m <= global)` are only the mode of a \
+   function type's argument or result, as in `t @ 'm -> u @ exclave('m)`"
 ;;
 
 let meet_vars_not_mode_argument =
@@ -178,6 +210,8 @@ module Term = struct
               | `Right -> "right"))
     in
     match t with
+    | Mode { txt = Exclave _ | Bounded _; _ }
+    | Axis (_, { txt = Exclave _ | Bounded _; _ }) -> Error inline_not_here
     | Mode { txt = Var_at _ | Meet_vars _; _ }
     | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error var_at_in_constraint
@@ -259,6 +293,8 @@ module Constraint = struct
 
   let check_submode ~(lower : Term.t) ~(upper : Term.t) =
     match lower, upper with
+    | Mode { txt = Exclave _ | Bounded _; _ }, _
+    | _, Mode { txt = Exclave _ | Bounded _; _ } -> Error inline_not_here
     | Mode { txt = Var_at _ | Meet_vars _; _ }, _
     | _, Mode { txt = Var_at _ | Meet_vars _; _ } -> Error var_at_in_constraint
     | Mode { txt = Atoms _; _ }, Mode { txt = Atoms _; _ } ->
@@ -274,6 +310,7 @@ module Constraint = struct
       let side = if phys_equal term lower then `Left else `Right in
       (match Term.axis term ~side, mode.txt with
        | Error message, _ -> Error message
+       | Ok _, (Exclave _ | Bounded _) -> Error inline_not_here
        | Ok _, (Var_at _ | Meet_vars _) -> Error var_at_in_constraint
        | Ok axis, Var _ ->
          Error

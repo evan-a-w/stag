@@ -1987,6 +1987,69 @@ let sexp_of_bound { row; shadowed; locks = _; loc = _; viewpoint = _ } =
   [%sexp { row : row; shadowed : String.Set.t }]
 ;;
 
+let side_variances ?(opaque = fun _ -> None) ~con start =
+  let sides = Int.Table.create () in
+  let side (variance : Variance.t) (side : Arrow_modes.Side.t) =
+    Option.iter (Arrow_modes.Side.var side) ~f:(fun var ->
+      Hashtbl.update sides (Mode.Var.id var) ~f:(fun before ->
+        Variance.join (Option.value before ~default:Variance.Bivariant) variance))
+  in
+  let visited = Int.Table.create () in
+  let first_visit id variance =
+    let before =
+      Option.value (Hashtbl.find visited id) ~default:Variance.Bivariant
+    in
+    let after = Variance.join before variance in
+    Hashtbl.set visited ~key:id ~data:after;
+    not (Variance.equal before after)
+  in
+  let rec ty (variance : Variance.t) (ty' : ty) =
+    match ty' with
+    | TVar { id; state = Link target; _ } ->
+      if first_visit id variance
+      then (
+        match opaque ty' with
+        | Some args -> con_args variance ~declared:None args
+        | None -> ty variance target)
+    | TVar _ -> ()
+    | TCon (name, args) -> con_args variance ~declared:(con name) args
+    | TArrow (arg, res, modes) ->
+      let contravariant = Variance.compose ~outer:variance Contravariant in
+      side contravariant modes.arg;
+      side variance modes.res;
+      side contravariant modes.curry;
+      ty contravariant arg;
+      ty variance res
+    | TTuple tys -> List.iter tys ~f:(ty variance)
+    | TCode { inner; context; mode = _ } ->
+      ty Invariant inner;
+      row context
+    | TRecord { id; row = r } | TVariant { id; row = r } ->
+      if first_visit id Invariant then row r
+  and con_args variance ~declared args =
+    List.iteri args ~f:(fun i arg ->
+      let inner =
+        Option.bind declared ~f:(fun declared -> List.nth declared i)
+        |> Option.value ~default:Variance.Invariant
+      in
+      match (arg : arg) with
+      | ATy t -> ty (Variance.compose ~outer:variance inner) t
+      | ARow r -> row r
+      | AMode _ -> ())
+  and row (row' : row) =
+    match row' with
+    | REmpty -> ()
+    | RExtend (_, _, _, _, t, rest) ->
+      ty Invariant t;
+      row rest
+    | RVar { id; state = Link target; _ } ->
+      if first_visit id Invariant then row target
+    | RVar _ -> ()
+  in
+  ty Covariant start;
+  sides
+;;
+
 module Printer = struct
   module Bounded = struct
     type t =
@@ -2042,6 +2105,8 @@ module Printer = struct
     ; curried_moded : bool
     ; signature : bool
     ; mutable relation : Mode_relation.t
+    ; mutable side_polarities : Variance.t Int.Table.t
+    (* Of the type being rendered, as [side_variances] gives them read back. *)
     }
 
   let create
@@ -2055,6 +2120,7 @@ module Printer = struct
     ?(name_modes = false)
     ?(crosses_access = fun _ -> false)
     ?(curried_moded = false)
+    ?(polar = false)
     ()
     =
     { type_name
@@ -2073,7 +2139,13 @@ module Printer = struct
     ; elided = Int.Hash_set.create ()
     ; counting = None
     ; modes =
-        Option.some_if modes (Mode_printing.create ~name_all:name_modes ())
+        Option.some_if
+          modes
+          (Mode_printing.create
+             ~name_all:name_modes
+             ~inline:signature
+             ~polar
+             ())
     ; pointer_free = Queue.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()
@@ -2083,6 +2155,7 @@ module Printer = struct
     ; curried_moded
     ; signature
     ; relation = Submode
+    ; side_polarities = Int.Table.create ()
     }
   ;;
 
@@ -2340,7 +2413,7 @@ module Printer = struct
     match Arrow_modes.Side.var side, t.modes, t.counting with
     | Some var, Some modes, None ->
       (match Mode_printing.side modes var with
-       | `Name _ | `Anonymous -> side
+       | `Name _ | `Anonymous | `Inline _ -> side
        | `Atoms atoms ->
          let point axis =
            List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
@@ -2394,10 +2467,13 @@ module Printer = struct
       | Unwritten
       | Var_name of string (** A mode variable alone, like ['m]. *)
       | Written of string
+      | Inline of string Mode_inline.t
 
-    let to_string = function
+    (* [bracketed]: inside a curried arrow's [-> @(...)]. *)
+    let to_string ?bracketed = function
       | Unwritten -> None
       | Var_name text | Written text -> Some text
+      | Inline form -> Some (Mode_inline.to_string ?bracketed form ~name:Fn.id)
     ;;
   end
 
@@ -2421,7 +2497,13 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Arg
               | `Res -> `Res)
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (crosses_access_checked t ty))
+           ~polarity:
+             (match position with
+              | `Arg | `Res ->
+                Hashtbl.find t.side_polarities (Mode.Var.id var)
+                |> Option.value ~default:Variance.Invariant
+              | `Code -> Invariant);
          Written "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
@@ -2430,6 +2512,7 @@ module Printer = struct
             Unwritten
           | `Anonymous -> Written "_"
           | `Name name -> Var_name name
+          | `Inline form -> Inline form
           | `Atoms _ -> assert false))
     | Var_at { var; locality } ->
       (* In a declaration, a mode parameter alone is [global]. *)
@@ -2438,6 +2521,7 @@ module Printer = struct
         | Var_name _ when t.declaration && Mode.Locality.equal locality Global
           -> name
         | Unwritten -> Unwritten
+        | Inline _ -> assert false
         | Var_name name | Written name ->
           if t.declaration && Mode.Locality.equal locality Global
           then Written name
@@ -2453,13 +2537,14 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
-           ~reads_access:(not (crosses_access_checked t ty));
+           ~reads_access:(not (crosses_access_checked t ty))
+           ~polarity:Invariant;
          at (Written "_")
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> at (Written "_")
           | `Name name -> at (Var_name name)
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
   ;;
 
   let mode_side ?curried t side ~ty ~position =
@@ -2509,12 +2594,18 @@ module Printer = struct
     | Var var, _, Some modes ->
       (match t.counting with
        | Some _ ->
-         Mode_printing.count modes var ~side:`Mode_arg ~reads_access:false;
+         Mode_printing.count
+           modes
+           var
+           ~side:`Mode_arg
+           ~reads_access:false
+           ~polarity:Invariant;
          Some "_"
        | None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> Some "_"
           | `Name name -> Some name
+          | `Inline _ -> assert false
           | `Atoms atoms ->
             let point axis =
               List.Assoc.find atoms axis ~equal:Mode.Axis.Any.equal
@@ -2567,13 +2658,29 @@ module Printer = struct
     | Var_at _, None -> not t.declaration
   ;;
 
-  (* Whether a curried arrow's result, after arguments joining to [curried], is
-     what it reads back as written without a mode: [curried], and a [curry]
-     unbounded if that is [local], else the default. Then it is printed so, as
-     writing its mode would bound the curry. *)
+  (* What the arguments [captured] are known to be on [axis] as read back: a
+     variable printed by name or [_] is not known. *)
+  let held t captured (T axis : Mode.Axis.Any.t) =
+    let module C = (val Mode.Axis.chain axis) in
+    List.map captured ~f:(fun side ->
+      match Arrow_modes.Side.on_axis (effective t side) axis with
+      | Point (point, _) -> Some (C.index point)
+      | Var var ->
+        (match t.modes with
+         | Some _ -> None
+         | None -> Some (C.index (Mode.Const.get (Mode.Var.lower var) axis))))
+  ;;
+
+  (* Whether a curried arrow's result, after the arguments [captured], is what
+     it reads back as written without a mode: in a declaration [curried], their
+     join, with the default [curry]; else the partial application holding them
+     ([Curried_capture]), so exactly its upper bound, each of them known, with
+     [Curried_capture.unwritten_curry]. Then it is printed so, as writing its
+     mode would bound the curry. *)
   let curried_default
     t
     ~(curried : Mode.Const.t)
+    ~captured
     ({ res; curry; _ } : Arrow_modes.t)
     ~res_ty
     =
@@ -2585,41 +2692,31 @@ module Printer = struct
         Option.some_if (Mode.Const.equal lower (Mode.Var.upper var)) lower
       | (Var _ | Var_at _), _ -> None
     in
-    let curry_locality : Mode.Locality.t option =
-      match curry with
-      | Fixed const -> Some const.locality
-      | Var_at { locality; _ } -> Some locality
-      | Var var ->
-        let lower = (Mode.Var.lower var).locality in
-        Option.some_if
-          (Mode.Locality.equal lower (Mode.Var.upper var).locality)
-          lower
-    in
-    (* Without modes, an unpinned curry is shown as any point it may be. *)
     let curry_within expected =
-      match curry, t.modes with
-      | Var var, None when not t.declaration ->
-        Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
-        && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
-      | _ -> [%equal: Mode.Locality.t option] curry_locality (Some expected)
+      Curried_capture.curry_reads_back curry ~expected
     in
-    let expected_curry : Mode.Locality.t =
-      match curried.locality with
-      | Local -> Local
-      | Global | Regional ->
-        (match Arrow_modes.default_curry with
-         | Fixed const -> const.locality
-         | Var _ | Var_at _ -> Regional)
-    in
-    let ignoring_access (const : Mode.Const.t) =
-      if crosses_access t res_ty
-      then { const with access = curried.access }
-      else const
-    in
-    [%equal: Mode.Const.t option]
-      (Option.map (fixed res) ~f:ignoring_access)
-      (Some curried)
-    && curry_within expected_curry
+    match fixed res with
+    | None -> false
+    | Some res when t.declaration ->
+      let res =
+        if crosses_access t res_ty
+        then { res with access = curried.access }
+        else res
+      in
+      Mode.Const.equal res curried
+      && curry_within Arrow_modes.default_curry_const.locality
+    | Some res ->
+      List.for_all Mode.Axis.Any.all ~f:(fun (T axis as any) ->
+        let module C = (val Mode.Axis.chain axis) in
+        (match axis with
+         | Access -> crosses_access t res_ty
+         | Stage | Provenance | Locality -> false)
+        || [%equal: int option]
+             (Curried_capture.known_upper any ~held:(held t captured any))
+             (Some (C.index (Mode.Const.get res axis))))
+      && curry_within
+           (Curried_capture.unwritten_curry
+              ~held:(held t captured (T Locality)))
   ;;
 
   (* The first [Link] with an abbreviation printed by name, on the way to the
@@ -2636,6 +2733,7 @@ module Printer = struct
 
   let rec ty_to_string
     ?curried
+    ?captured
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
     t
@@ -2661,8 +2759,8 @@ module Printer = struct
            id
            ~name:(fun () -> cycle_name t id canonical)
            ~render:(fun () ->
-             structure ?curried ~polarity ~on_spine t ~prec canonical)
-       | _ -> structure ?curried ~polarity ~on_spine t ~prec canonical)
+             structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
+       | _ -> structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
 
   and abbreviated
     ?(polarity = Variance.Covariant)
@@ -2678,6 +2776,7 @@ module Printer = struct
 
   and structure
     ?(curried = Arrow_modes.default_const)
+    ?(captured = [])
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
     t
@@ -2752,12 +2851,66 @@ module Printer = struct
                 lower, lower)
         else Arrow_modes.default_const
       in
+      let res_captured =
+        if res_is_arrow then captured @ [ modes.arg ] else []
+      in
+      (* A curried result read back written without a mode as it is
+         ([Curried_capture]), decided once the rendering is counted. *)
+      let partial =
+        res_is_arrow
+        && (not t.curried_moded)
+        && (not t.declaration)
+        &&
+        match t.modes, modes.res with
+        | Some mode_printer, Var var ->
+          (match t.counting with
+           | Some _ ->
+             Mode_printing.partial
+               mode_printer
+               var
+               ~captured:res_captured
+               ~curry:
+                 (Option.some_if
+                    (t.signature
+                     && not (Mode_relation.unwritten_curry_is_any t.relation))
+                    modes.curry);
+             false
+           | None -> Mode_printing.elided mode_printer var)
+        | _ -> false
+      in
       let global = curried_global t ~curried modes.res in
+      (* A curried arrow's result written without a mode reads back as its
+         partial application, with the curry [Curried_capture.unwritten_curry]
+         gives of the arguments before it. Where the printing is read back, one
+         not [bare] whose curry can't be that, a function value returned, is
+         written with a mode, even the default's. *)
+      let curry_reads_back =
+        (not res_is_arrow)
+        || Curried_capture.curry_reads_back
+             modes.curry
+             ~expected:
+               (Curried_capture.unwritten_curry
+                  ~held:(held t res_captured (T Locality)))
+      in
       let bare =
-        (not t.curried_moded) && curried_default t ~curried modes ~res_ty:res
+        partial
+        || ((not t.curried_moded)
+            && curried_default
+                 t
+                 ~curried
+                 ~captured:res_captured
+                 modes
+                 ~res_ty:res)
+      in
+      let moded_function_value =
+        res_is_arrow
+        && (Option.is_some t.modes || t.curried_moded)
+        && (not bare)
+        && not curry_reads_back
       in
       let unwritten =
-        (is_default_side ~curried t modes.res ~ty:res && not global) || bare
+        (not moded_function_value)
+        && ((is_default_side ~curried t modes.res ~ty:res && not global) || bare)
       in
       let curry_requires_local =
         match modes.curry with
@@ -2797,13 +2950,16 @@ module Printer = struct
                   Mode.Locality.equal (Mode.Var.upper var).locality Local
                 | Var _, Fixed _ -> false))
       in
-      let compute_res_mode () =
+      let compute_res_mode ~bracketed =
         match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
         | _ when bare -> None
-        | text, false -> Mode_text.to_string text
+        | Unwritten, _ when moded_function_value ->
+          Some (locality_atom (side_locality t modes.res))
+        | text, false -> Mode_text.to_string ~bracketed text
         | Unwritten, true -> Some "global"
         | Var_name name, true -> Some name
         | Written text, true -> Some (text ^ " global")
+        | Inline _, true -> assert false
       in
       let res_curried =
         if not res_is_arrow
@@ -2823,11 +2979,12 @@ module Printer = struct
       in
       if curried_mode_candidate
       then (
-        let res_mode = compute_res_mode () in
+        let res_mode = compute_res_mode ~bracketed:true in
         let ty2 =
           ty_to_string
             t
             ~curried:res_curried
+            ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
             ~prec:0
@@ -2842,13 +2999,17 @@ module Printer = struct
           ty_to_string
             t
             ~curried:res_curried
+            ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
             ~prec:(if unwritten then 0 else 1)
             res
         in
         let res =
-          Option.value_map (compute_res_mode ()) ~default:"" ~f:(( ^ ) " @ ")
+          Option.value_map
+            (compute_res_mode ~bracketed:false)
+            ~default:""
+            ~f:(( ^ ) " @ ")
         in
         parens_if (prec > 0) (sprintf "%s -> %s%s" ty1 ty2 res))
     | TTuple [] -> "()"
@@ -2919,13 +3080,14 @@ module Printer = struct
            modes
            var
            ~side:`Arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~polarity:Invariant;
          "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> "_"
           | `Name name -> name
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
     | Var_at { var; locality } ->
       let at name = locality_atom locality ^ " " ^ name in
       (match t.modes, t.counting with
@@ -2935,13 +3097,14 @@ module Printer = struct
            modes
            var
            ~side:`Mode_arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)));
+           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~polarity:Invariant;
          at "_"
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous -> at "_"
           | `Name name -> at name
-          | `Atoms _ -> assert false))
+          | `Atoms _ | `Inline _ -> assert false))
 
   and locks_suffix t ?ty locks =
     match locks with
@@ -3186,7 +3349,8 @@ module Printer = struct
   (* Renders with [render] once, on a copy, to find the assignment variables
      named once, so in no bound either, to elide, then for real. The copy prints
      the bounds it reaches, not those queued before, which print with [t]. *)
-  let eliding t ~render =
+  let eliding ?(side_polarities = Int.Table.create ()) t ~render =
+    t.side_polarities <- side_polarities;
     let counts = Int.Table.create () in
     let copy =
       { t with
@@ -3213,7 +3377,14 @@ module Printer = struct
   ;;
 
   let ty ?(atomic = false) t ty =
-    eliding t ~render:(fun t ->
+    let side_polarities =
+      side_variances
+        ty
+        ~con:(fun _ -> None)
+        ~opaque:(fun ty ->
+          Option.map (abbreviation t ty) ~f:(fun (_, { args; _ }) -> args))
+    in
+    eliding ~side_polarities t ~render:(fun t ->
       Hashtbl.clear t.introduced;
       ty_to_string ~on_spine:true t ~prec:(if atomic then 2 else 0) ty)
   ;;
