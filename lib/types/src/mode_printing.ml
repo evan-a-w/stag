@@ -133,6 +133,9 @@ type t =
   ; on_arrows : Int.Hash_set.t
   ; access_read : Int.Hash_set.t
   ; curry_ceilings : Mode.Var.Node.t Int.Table.t
+  ; callback_curries : (Mode.Var.t * Mode.Var.t) Queue.t
+  ; curried_callbacks : int Int.Table.t
+  ; curried_callback_res : Int.Hash_set.t
   ; partials : Partial.t Int.Table.t
   ; elided : Int.Hash_set.t
   ; rep : int Int.Table.t
@@ -158,6 +161,9 @@ let create ?(name_all = false) ?(inline = false) ?(polar = false) () =
   ; on_arrows = Int.Hash_set.create ()
   ; access_read = Int.Hash_set.create ()
   ; curry_ceilings = Int.Table.create ()
+  ; callback_curries = Queue.create ()
+  ; curried_callbacks = Int.Table.create ()
+  ; curried_callback_res = Int.Hash_set.create ()
   ; partials = Int.Table.create ()
   ; elided = Int.Hash_set.create ()
   ; rep = Int.Table.create ()
@@ -201,6 +207,7 @@ let count
 
 let portable = Mode.Stage.index Portable
 let regional = Mode.Locality.index Regional
+let local = Mode.Locality.index Local
 
 let bound_curry t var =
   if Mode.Locality.compare (Mode.Var.lower var).locality Regional <= 0
@@ -209,6 +216,14 @@ let bound_curry t var =
       t.curry_ceilings
       ~key:(Mode.Var.id var)
       ~data:(Mode.Var.node var Locality)
+;;
+
+let callback_curry t ~res ~curry = Queue.enqueue t.callback_curries (res, curry)
+
+let is_curried_callback t ~res ~curry =
+  match Hashtbl.find t.curried_callbacks (Mode.Var.id curry) with
+  | Some res_id -> Int.equal res_id (Mode.Var.id res)
+  | None -> false
 ;;
 
 let partial t var ~captured ~curry =
@@ -237,7 +252,15 @@ let held_nodes (partial : Partial.t) (T axis as any : Mode.Axis.Any.t) =
    not added yet, as [Curried_capture.bounds] gives on each axis, with its
    [curry] as an unwritten one's, and raising no other node. What raises it is
    left to [raised_only_by_held]. *)
-let is_partial_alone t closure ~in_meets ~guarded id (partial : Partial.t) =
+let is_partial_alone
+  t
+  closure
+  ~in_meets
+  ~guarded
+  ~bounded_curries
+  id
+  (partial : Partial.t)
+  =
   let counted (side : Arrow_modes.Side.t) =
     match Arrow_modes.Side.var side with
     | None -> true
@@ -272,9 +295,14 @@ let is_partial_alone t closure ~in_meets ~guarded id (partial : Partial.t) =
     && (match axis with
         | Locality ->
           Option.for_all partial.curry ~f:(fun curry ->
-            Curried_capture.curry_reads_back
-              curry
-              ~expected:(Curried_capture.unwritten_curry ~held:known))
+            let expected = Curried_capture.unwritten_curry ~held:known in
+            Curried_capture.curry_reads_back curry ~expected
+            &&
+            match curry with
+            | Var var ->
+              (not (Hash_set.mem bounded_curries (Mode.Var.id var)))
+              || Mode.Locality.compare expected Regional <= 0
+            | Fixed _ | Var_at _ -> true)
         | Stage | Provenance | Access -> true)
     && List.for_all
          (Mode_closure.reached closure c)
@@ -806,25 +834,120 @@ let settle t =
       Int.compare (Hashtbl.find_exn t.order a) (Hashtbl.find_exn t.order b))
   in
   let all_ids = by_order (Hashtbl.keys t.vars @ Hash_set.to_list internal) in
-  let closure =
-    Mode_closure.create
-      (List.concat_map all_ids ~f:solver_nodes)
-      ~floors:
-        (List.filter_map all_ids ~f:(fun id ->
-           Option.some_if
-             (Hash_set.mem t.results id)
-             ({ Mode_node.var = id; axis = T Stage }, portable)))
-      ~ceilings:
-        (Hashtbl.data t.curry_ceilings
-         |> List.map ~f:(fun node -> node, regional))
-      ()
+  let floors =
+    List.filter_map all_ids ~f:(fun id ->
+      Option.some_if
+        (Hash_set.mem t.results id)
+        ({ Mode_node.var = id; axis = T Stage }, portable))
   in
-  Hash_set.clear t.elided;
   let in_meets = Int.Hash_set.create () in
   List.iter meets ~f:(fun { Mode_meets.Meet.args; result } ->
     List.iter (result :: args) ~f:(fun (n : Mode_node.t) ->
       Hash_set.add in_meets n.var));
   let solver_nodes_all = List.concat_map all_ids ~f:solver_nodes in
+  let closure_nodes = List.map solver_nodes_all ~f:of_solver in
+  Hashtbl.clear t.curried_callbacks;
+  Hash_set.clear t.curried_callback_res;
+  let extra_ceilings =
+    if Queue.is_empty t.callback_curries
+    then []
+    else (
+      let callback_entries = Queue.to_list t.callback_curries in
+      let curry_solver_nodes =
+        List.map callback_entries ~f:(fun (_, curry_var) ->
+          Mode.Var.node curry_var Locality)
+      in
+      let probe_guarded = Int.Hash_set.create () in
+      List.iter
+        (Mode.Var.Node.Guarded.among (solver_nodes_all @ curry_solver_nodes))
+        ~f:(fun { Mode.Var.Node.Guarded.kind; _ } ->
+          match kind with
+          | Edge (lo, _, hi) ->
+            Hash_set.add probe_guarded (Mode.Var.Node.var_id lo);
+            Hash_set.add probe_guarded (Mode.Var.Node.var_id hi)
+          | Upper (n, _) | Lower (n, _) ->
+            Hash_set.add probe_guarded (Mode.Var.Node.var_id n));
+      let probe =
+        Mode_closure.create
+          (solver_nodes_all @ curry_solver_nodes)
+          ~floors
+          ~ceilings:
+            (Hashtbl.data t.curry_ceilings
+             |> List.map ~f:(fun node -> node, regional))
+          ()
+      in
+      let ceilings = Int.Table.create () in
+      let add_ceiling curry_var =
+        if Mode.Locality.compare (Mode.Var.lower curry_var).locality Regional
+           <= 0
+        then
+          Hashtbl.set
+            ceilings
+            ~key:(Mode.Var.id curry_var)
+            ~data:(Mode.Var.node curry_var Locality)
+      in
+      (* A callback arrow prints as [-> @(res)] when its [curry] is raised to
+         [local] by [res] and by no other counted node without also raising
+         [res] to [local]; then reading back [curry = join regional res] loses
+         no generality and drops no constraint. *)
+      let by_curry = Int.Table.create () in
+      List.iter callback_entries ~f:(fun (res_var, curry_var) ->
+        Hashtbl.add_multi
+          by_curry
+          ~key:(Mode.Var.id curry_var)
+          ~data:(res_var, curry_var));
+      Hashtbl.iteri by_curry ~f:(fun ~key:curry_id ~data:entries ->
+        let distinct_res =
+          List.map entries ~f:(fun (res_var, _) -> Mode.Var.id res_var)
+          |> List.dedup_and_sort ~compare:Int.compare
+        in
+        match entries, distinct_res with
+        | (res_var, curry_var) :: _, [ res_id ] ->
+          let res_node = { Mode_node.var = res_id; axis = T Locality } in
+          let curry_node = { Mode_node.var = curry_id; axis = T Locality } in
+          let curry_solver = Mode.Var.node curry_var Locality in
+          let ok =
+            Hashtbl.mem t.vars res_id
+            && Mode.Var.is_generic curry_var
+            && (not (Mode.Var.Node.has_outer_constraint curry_solver))
+            && (not (Hashtbl.mem t.curry_ceilings curry_id))
+            && (not (Hash_set.mem in_meets curry_id))
+            && List.is_empty (Mode.Var.Node.meets curry_solver)
+            && (not (Hash_set.mem probe_guarded curry_id))
+            && Mode_closure.upper probe res_node = local
+            && Mode_closure.upper probe curry_node = local
+            && Mode_closure.lower probe res_node < local
+            && Mode_closure.lower probe curry_node < local
+            && Mode_closure.raise probe res_node local curry_node = local
+            && List.for_all
+                 (Mode_closure.reached probe curry_node)
+                 ~f:(fun (n : Mode_node.t) -> n.var = curry_id)
+            && List.for_all closure_nodes ~f:(fun n ->
+              List.for_all (Mode_closure.domain probe n) ~f:(fun p ->
+                Mode_closure.raise probe n p curry_node < local
+                || Mode_closure.raise probe n p res_node = local))
+          in
+          if ok
+          then (
+            Hashtbl.set t.curried_callbacks ~key:curry_id ~data:res_id;
+            Hash_set.add t.curried_callback_res res_id)
+          else add_ceiling curry_var
+        | (_, curry_var) :: _, _ -> add_ceiling curry_var
+        | [], _ -> ());
+      Hashtbl.data ceilings)
+  in
+  let all_curry_ceilings = Hashtbl.data t.curry_ceilings @ extra_ceilings in
+  let bounded_curries =
+    List.map all_curry_ceilings ~f:Mode.Var.Node.var_id |> Int.Hash_set.of_list
+  in
+  let closure =
+    Mode_closure.create
+      solver_nodes_all
+      ~floors
+      ~ceilings:(List.map all_curry_ceilings ~f:(fun node -> node, regional))
+      ()
+  in
+  Hash_set.clear t.elided;
   let guarded_ids = Int.Hash_set.create () in
   List.iter
     (Mode.Var.Node.Guarded.among solver_nodes_all)
@@ -835,12 +958,18 @@ let settle t =
         Hash_set.add guarded_ids (Mode.Var.Node.var_id hi)
       | Upper (n, _) | Lower (n, _) ->
         Hash_set.add guarded_ids (Mode.Var.Node.var_id n));
-  let closure_nodes = List.map solver_nodes_all ~f:of_solver in
   let candidates =
     Hashtbl.to_alist t.partials
     |> List.filter ~f:(fun (id, partial) ->
       Hashtbl.mem t.vars id
-      && is_partial_alone t closure ~in_meets ~guarded:guarded_ids id partial)
+      && is_partial_alone
+           t
+           closure
+           ~in_meets
+           ~guarded:guarded_ids
+           ~bounded_curries
+           id
+           partial)
   in
   List.iter
     (raised_only_by_held closure ~nodes:closure_nodes candidates)
@@ -1171,7 +1300,11 @@ let settle t =
       ~hidden
       ~base_lower
       ~lower:(Mode_closure.lower closure)
-      ~excluded:(Hash_set.mem guarded)
+      ~excluded:(fun rep ->
+        Hash_set.mem guarded rep
+        || List.exists
+             (class_members rep)
+             ~f:(Hash_set.mem t.curried_callback_res))
   in
   t.polar_forms <- polar;
   Hashtbl.iteri polar.merged ~f:(fun ~key:merged ~data:into ->

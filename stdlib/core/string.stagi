@@ -12,7 +12,7 @@ val init : int @ _ -> (int @ (>= portable) -> char @ _) @ _ -> string
 val make : int @ _ -> char @ _ -> string
 val to_list : string @ 'm0 -> list[char] @ 'm1 with stage('m0) <= stage('m1) and 'm0 <= global and gc <= 'm1
 val of_list : list[char] @ _ -> string
-val fold_left : ('a @ 'm0 -> (char @ (>= portable) -> 'a @ 'm1) @ (<= regional)) @ _ -> 'a @ 'm2 -> string @ _ -> 'a @ 'm3 with 'm1 <= 'm0 and 'm1 <= 'm3 and 'm1 <= global and 'm2 <= 'm0 and 'm2 <= 'm3 and 'm2 <= global
+val fold_left : ('a @ 'm0 -> @(_) char @ (>= portable) -> 'a @ 'm1) @ _ -> 'a @ 'm2 -> string @ _ -> 'a @ 'm3 with 'm1 <= 'm0 and 'm1 <= 'm3 and 'm1 <= global and 'm2 <= 'm0 and 'm2 <= 'm3 and 'm2 <= global
 val iter : (char -> unit) @ _ -> string @ _ -> unit @ _
 val map : (char @ (>= portable) -> char @ _) @ _ -> string @ _ -> string
 val lowercase : string @ _ -> string

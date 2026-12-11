@@ -161,7 +161,7 @@ arguments matches it, and prints back bare.
     val f12 : ptr[int] @ local read_only -> int -> int
     val a : ptr[int] @ local external -> int -> int
   end
-  val d : (ptr[int] @ local read_only -> int -> int) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ local) @ exclave('m0) @@ const
+  val d : (ptr[int] @ local read_only -> (int -> int) @ 'm1) @ 'm0 -> (ptr[int] @ local read_only -> (int -> int) @ 'm1) @ exclave('m0) @@ const with local nonportable gc <= 'm1 and 'm1 <= gc
   val e : ptr[int] @ local read_only -> int -> int @@ portable static
   $ stag check axes.stag > /dev/null
   $ stag print-interface axes.stag | diff axes.stagi -

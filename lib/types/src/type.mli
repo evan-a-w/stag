@@ -530,16 +530,19 @@ module Printer : sig
       function type's side of a type satisfying [crosses] (none by default),
       which crosses every mode axis, is written without its mode when it is an
       unconstrained variable: it reads back as general. With [modes], the access
-      of an arrow side whose type [crosses_access] (by default none) is
-      unobservable, so left unprinted. [name_modes] names every mode variable,
-      even one written once. A curried arrow's result that reads back as written
-      without a mode is printed so, unless [curried_moded]. With [signature],
-      unprinted arrow [curry] modes in contravariant or invariant positions read
-      back as [regional], so variables constrained below them print their
-      implied [regional] upper bound, and a mode variable may be written inline
-      ([Mode_printing.create]'s [inline]); with [polar], as general under
-      submoding ([Mode_printing.create]'s [polar]), as a [val] of an interface
-      is matched. *)
+      of a side whose type [crosses_access] (by default none) is unobservable
+      where checking crosses it (the result spine of a non-[exact] value and
+      subtyped code types), so left unprinted; with [exact] ([val mut], module
+      types), nothing crosses. [name_modes] names every mode variable, even one
+      written once. A curried arrow's result that reads back as written without
+      a mode is printed so, unless [curried_moded]. With [signature], unprinted
+      arrow [curry] modes in contravariant or invariant positions print as
+      [-> @(...)] where their read-back [curry = join regional res] loses no
+      generality, else read back as [regional] so variables constrained below
+      them print their implied [regional] upper bound, and a mode variable may
+      be written inline ([Mode_printing.create]'s [inline]); with [polar], as
+      general under submoding ([Mode_printing.create]'s [polar]), as a [val] of
+      an interface is matched. *)
   val create
     :  ?type_name:(Canonical_name.t -> string)
     -> ?modes:bool
@@ -552,6 +555,7 @@ module Printer : sig
     -> ?crosses_access:(ty -> bool)
     -> ?curried_moded:bool
     -> ?polar:bool
+    -> ?exact:bool
     -> unit
     -> t
 

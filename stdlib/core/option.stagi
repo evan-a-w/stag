@@ -9,11 +9,11 @@ val map : ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> option['a] @ '
 val bind : option['a] @ 'm0 -> ('a @ ('m0 <= regional >= portable) -> option['b] @ 'm1) @ _ -> option['b] @ 'm1 with stage('m0) <= stage('m1)
 val join : option[option['a]] @ 'm0 -> option['a] @ exclave('m0)
 val iter : ('a @ ('m0 <= regional >= portable) -> unit @ _) @ _ -> option['a] @ 'm0 -> unit @ _
-val fold : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> 'a @ 'm2) @ (<= regional)) @ _ -> 'a @ 'm0 -> option['b] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m1) <= stage('m2)
+val fold : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'a @ 'm2) @ _ -> 'a @ 'm0 -> option['b] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m1) <= stage('m2)
 val exists : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> option['a] @ 'm0 -> bool @ _
 val for_all : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> option['a] @ 'm0 -> bool @ _
 val filter : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> option['a] @ 'm0 -> option['a] @ exclave('m0)
 val first_some : option['a] @ 'm0 -> option['a] @ 'm1 -> option['a] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
 val both : option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
 val to_list : option['a] @ 'm0 -> list['a] @ ('m0 >= gc) with 'm0 <= global
-val equal : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> bool @ _) @ (<= regional)) @ _ -> option['a] @ 'm0 -> option['b] @ 'm1 -> bool @ _
+val equal : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> bool @ _) @ _ -> option['a] @ 'm0 -> option['b] @ 'm1 -> bool @ _
