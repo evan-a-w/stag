@@ -354,7 +354,12 @@ let annotate
       ctx.report
         (Typecheck_error.create
            ~loc
-           (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)))
+           (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument))
+    | Exclave _ | Bounded _ ->
+      ctx.report
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.inline_not_here)))
 ;;
 
 let annotated ?why ctx annot ~var =
@@ -688,7 +693,7 @@ module Binding = struct
             | Global | Regional | Local -> Some (T Locality)
             | Static | Gc | External -> Some (T Provenance)
             | Writable | Read_only -> Some (T Access))
-        | Var _ | Var_at _ | Meet_vars _ ->
+        | Var _ | Var_at _ | Meet_vars _ | Exclave _ | Bounded _ ->
           [ T Stage; T Locality; T Provenance; T Access ]
       in
       List.iter Mode.Axis.Any.all ~f:(fun (T axis as any) ->

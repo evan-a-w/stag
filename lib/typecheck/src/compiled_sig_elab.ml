@@ -120,7 +120,7 @@ let written_members (item : Module_type.Item.t) : Namespace.Name.t list =
   | Type decl -> members_of_type decl
   | Exception (name, _) -> [ Constructor, name.txt ]
   | Module_type (name, _) -> [ Module_type, name.txt ]
-  | Module _ | Module_alias _ | Include _ -> []
+  | Module _ | Module_alias _ | Include _ | Default_modality _ -> []
 ;;
 
 let names_segments names =
@@ -2290,6 +2290,10 @@ and elaborate_sig_items
     note_witness w;
     w
   in
+  let raw_items =
+    Sig_val.apply_defaults raw_items ~report:(fun error ->
+      ignore (report_here error : Error_sink.Reported.t))
+  in
   let declared =
     ref
       (Set.fold
@@ -2677,7 +2681,7 @@ and elaborate_sig_items
                    before := Env.fail_module !before name.txt witness);
                 [ `Module_alias (item, name, resolved) ]
               | Type _ | Val _ | Exception _ -> [ `Written item ]
-              | Include _ -> assert false)))
+              | Include _ | Default_modality _ -> assert false)))
   in
   (* Keep only the last [val] of each name, as in OCaml. *)
   let flat_entries =
@@ -2743,7 +2747,11 @@ and elaborate_sig_items
              in
              drop_item witness item)
        | Val _ | Exception _ -> env_at.(idx) <- Some !ordered
-       | Module _ | Module_alias _ | Module_type _ | Include _ -> assert false)
+       | Module _
+       | Module_alias _
+       | Module_type _
+       | Include _
+       | Default_modality _ -> assert false)
     | `Module ((item : Module_type.Item.t), (name : Name.t), sub_sig) ->
       let sub_sig = force sub_sig in
       Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
@@ -2804,17 +2812,9 @@ and elaborate_sig_items
       in
       (match item.txt with
        | Val { name; mut_; ty } ->
-         (match ty.txt with
-          | Modality (_, { txt = Var _ | Var_at _ | Meet_vars _; loc }) ->
-            drop_item
-              (report_here
-                 (Typecheck_error.create
-                    ~loc
-                    (Invalid_mode
-                       "a signature item's modality can't be a variable")))
-              item
-          | _ ->
-            let sig_val = Sig_val.create ~mut_ ty in
+         (match Sig_val.create ~mut_ ty with
+          | Error error -> drop_item (report_here error) item
+          | Ok sig_val ->
             (match
                Type_expr_paths.map_type_paths
                  sig_val.ty
@@ -2844,129 +2844,117 @@ and elaborate_sig_items
                     ~viewpoint
                 with
                 | Ok (scheme, _) ->
-                  let mode_error =
-                    match sig_val.mode.txt with
-                    | Atoms atoms ->
-                      Option.map (Mode_atoms.invalid atoms) ~f:(fun why ->
-                        Typecheck_error.create
-                          ~loc:sig_val.mode.loc
-                          (Invalid_mode why))
-                    | Var _ | Var_at _ | Meet_vars _ -> None
+                  let stage = Sig_val.stage sig_val in
+                  let provenance = Sig_val.provenance sig_val in
+                  let access = Sig_val.access sig_val in
+                  let rec collect_curried
+                    args
+                    partials
+                    (syn : Syntax.Type_expr.t)
+                    (ty : Type.ty)
+                    =
+                    match syn.txt, Type.canonical_ty ty with
+                    | (Constrained (inner, _) | Bounded (inner, _)), _ ->
+                      collect_curried args partials inner ty
+                    | ( (Arrow (_, syn_res) | Curried_arrow (_, _, syn_res))
+                      , TArrow (arg_ty, res_ty, { arg; res; curry = _ }) ) ->
+                      (match syn_res.txt with
+                       | Arrow _ | Curried_arrow _ ->
+                         collect_curried
+                           ((arg_ty, arg) :: args)
+                           (res :: partials)
+                           syn_res
+                           res_ty
+                       | _ ->
+                         List.rev ((arg_ty, arg) :: args), List.rev partials)
+                    | _ -> List.rev args, List.rev partials
                   in
-                  (match mode_error with
-                   | Some err -> drop_item (report_here err) item
-                   | None ->
-                     let stage = Sig_val.stage sig_val in
-                     let provenance = Sig_val.provenance sig_val in
-                     let access = Sig_val.access sig_val in
-                     let rec collect_curried
-                       args
-                       partials
-                       (syn : Syntax.Type_expr.t)
-                       (ty : Type.ty)
-                       =
-                       match syn.txt, Type.canonical_ty ty with
-                       | (Constrained (inner, _) | Bounded (inner, _)), _ ->
-                         collect_curried args partials inner ty
-                       | ( (Arrow (_, syn_res) | Curried_arrow (_, _, syn_res))
-                         , TArrow (arg_ty, res_ty, { arg; res; curry = _ }) ) ->
-                         (match syn_res.txt with
-                          | Arrow _ | Curried_arrow _ ->
-                            collect_curried
-                              ((arg_ty, arg) :: args)
-                              (res :: partials)
-                              syn_res
-                              res_ty
-                          | _ ->
-                            List.rev ((arg_ty, arg) :: args), List.rev partials)
-                       | _ -> List.rev args, List.rev partials
-                     in
-                     let curried_args, curried_partials =
-                       collect_curried [] [] sig_val.ty scheme
-                     in
-                     if not (List.is_empty curried_partials)
-                     then (
-                       let mode_err = ref None in
-                       ignore
-                         (Mode.Private.Undo.atomically (fun () ->
-                            let ctx =
-                              Mode_rules.Ctx.create
-                                ~modes:(Fresh.modes fresh)
-                                ~rank:1
-                                ~holds:(fun ~loc result ->
-                                  match result with
-                                  | Ok () -> true
-                                  | Error err ->
-                                    if Option.is_none !mode_err
-                                    then
-                                      mode_err
-                                      := Some
-                                           (Typecheck_error.create
-                                              ~loc
-                                              (Mode_error err));
-                                    false)
-                                ~crossing:
-                                  (Type_env.mode_crossing
-                                     ~viewpoint
-                                     program.type_env)
-                                ~report:(fun err ->
-                                  if Option.is_none !mode_err
-                                  then mode_err := Some err)
-                                ~allocated:(fun _ -> None)
-                                ~locks:[]
-                            in
-                            let closure =
-                              Mode_rules.annotated_sig
-                                ~why:
-                                  (sprintf
-                                     "the signature gives %s mode %s"
-                                     name.txt)
-                                ctx
-                                ~stage
-                                ~provenance
-                                ~access
-                                ~loc:sig_val.mode.loc
-                            in
-                            let arg_modes =
-                              List.map curried_args ~f:(fun (_, side) ->
-                                Arrow_modes.Side.to_var
-                                  (Fresh.modes fresh)
-                                  ~rank:1
-                                  side)
-                            in
-                            let partial_modes =
-                              List.map curried_partials ~f:(fun side ->
-                                Arrow_modes.Side.to_var
-                                  (Fresh.modes fresh)
-                                  ~rank:1
-                                  side)
-                            in
-                            ignore
-                              (Mode_rules.Function.partial_applications
-                                 ctx
-                                 ~closure
-                                 ~arg_modes
-                                 ~partial_modes
-                                 ~loc:item.loc
-                               : Typed.Allocation.Id.t list);
-                            Error ())
-                          : (unit, unit) Result.t);
-                       Option.iter !mode_err ~f:(fun err ->
-                         ignore (report_here err : Error_sink.Reported.t)));
-                     Scheme.generalize fresh ~rank:0 [ scheme ];
-                     results.(idx)
-                     <- Some
-                          (Compiled_sig.Item.Val
-                             { name = name.txt
-                             ; mut_ = sig_val.mut_
-                             ; scheme
-                             ; stage
-                             ; provenance
-                             ; access
-                             ; loc = item.loc
-                             ; name_loc = name.loc
-                             ; mode_loc = sig_val.mode.loc
-                             }))
+                  let curried_args, curried_partials =
+                    collect_curried [] [] sig_val.ty scheme
+                  in
+                  if not (List.is_empty curried_partials)
+                  then (
+                    let mode_err = ref None in
+                    ignore
+                      (Mode.Private.Undo.atomically (fun () ->
+                         let ctx =
+                           Mode_rules.Ctx.create
+                             ~modes:(Fresh.modes fresh)
+                             ~rank:1
+                             ~holds:(fun ~loc result ->
+                               match result with
+                               | Ok () -> true
+                               | Error err ->
+                                 if Option.is_none !mode_err
+                                 then
+                                   mode_err
+                                   := Some
+                                        (Typecheck_error.create
+                                           ~loc
+                                           (Mode_error err));
+                                 false)
+                             ~crossing:
+                               (Type_env.mode_crossing
+                                  ~viewpoint
+                                  program.type_env)
+                             ~report:(fun err ->
+                               if Option.is_none !mode_err
+                               then mode_err := Some err)
+                             ~allocated:(fun _ -> None)
+                             ~locks:[]
+                         in
+                         let closure =
+                           Mode_rules.annotated_sig
+                             ~why:
+                               (sprintf
+                                  "the signature gives %s mode %s"
+                                  name.txt)
+                             ctx
+                             ~stage
+                             ~provenance
+                             ~access
+                             ~loc:sig_val.mode.loc
+                         in
+                         let arg_modes =
+                           List.map curried_args ~f:(fun (_, side) ->
+                             Arrow_modes.Side.to_var
+                               (Fresh.modes fresh)
+                               ~rank:1
+                               side)
+                         in
+                         let partial_modes =
+                           List.map curried_partials ~f:(fun side ->
+                             Arrow_modes.Side.to_var
+                               (Fresh.modes fresh)
+                               ~rank:1
+                               side)
+                         in
+                         ignore
+                           (Mode_rules.Function.partial_applications
+                              ctx
+                              ~closure
+                              ~arg_modes
+                              ~partial_modes
+                              ~loc:item.loc
+                            : Typed.Allocation.Id.t list);
+                         Error ())
+                       : (unit, unit) Result.t);
+                    Option.iter !mode_err ~f:(fun err ->
+                      ignore (report_here err : Error_sink.Reported.t)));
+                  Scheme.generalize fresh ~rank:0 [ scheme ];
+                  results.(idx)
+                  <- Some
+                       (Compiled_sig.Item.Val
+                          { name = name.txt
+                          ; mut_ = sig_val.mut_
+                          ; scheme
+                          ; stage
+                          ; provenance
+                          ; access
+                          ; loc = item.loc
+                          ; name_loc = name.loc
+                          ; mode_loc = sig_val.mode.loc
+                          })
                 | Error err -> drop_item (report_here err) item)))
        | Exception (name, args) ->
          (match
@@ -3012,7 +3000,12 @@ and elaborate_sig_items
                        ; loc = item.loc
                        ; name_loc = name.loc
                        })))
-       | Type _ | Module _ | Module_alias _ | Module_type _ | Include _ -> ()));
+       | Type _
+       | Module _
+       | Module_alias _
+       | Module_type _
+       | Include _
+       | Default_modality _ -> ()));
   let items = Array.to_list results |> List.filter_opt in
   Compiled_sig.Sig { self; items; dropped = !dropped; witness = !witness }
 

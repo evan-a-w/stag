@@ -50,6 +50,25 @@ types that unification can't relate. Left:
   becoming expansion); this needs nominal types to be expandable to their
   declarations, which they aren't (variants and records are nominal).
 
+Signature modes (`exclave(m)`, inline bounds, `default @@ m`), left after
+milestone 1:
+- A `val`'s curried arrow written without its curry (`val iter : (...) @ _
+  -> option['a] @ 'm -> unit @ _`) leaves the curry unbounded, so it is not
+  the stdlib's `@('m2)` form with `'m0 <= 'm2 and release(locality('m0)) <=
+  locality('m2) and gc <= 'm2`, and Option's `iter` and `both` don't match
+  it (`test_sig_modes.ml`). Writing the curry with `with` does. Either an
+  unwritten curry should read back as the curried function's own curry
+  (`exclave(join of the arguments before) >= gc`), or `-> @(m)` should take
+  an inline mode.
+- `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
+  exclave('m)` shares `'m` between the arguments, which the implementation's
+  two independent arguments are more general than; the result of a join of
+  two variables can't be written inline.
+- An inline mode is only a function type's side's (its variable's polarity
+  comes from where the side is in the type): a binding's or an expression's
+  annotation (`(x : t @ exclave('m))`), a declaration's type and `with`
+  constraints reject it.
+
 ## 1. Places and offsets
 
 ### Background

@@ -61,6 +61,8 @@ let indirect_constructors =
   ; stag [ "Expr" ] "Forget", 2
   ; stag [ "Expr" ] "Attributed", 2
   ; stag [ "Toplevel" ] "Attributed", 2
+  ; stag [ "Mode_expr" ] "Exclave", 1
+  ; stag [ "Mode_expr" ] "Bounded", 2
   ]
 ;;
 
@@ -147,7 +149,14 @@ module Make (B : Builder) = struct
     | Anonymous -> con (stag [ "Mode_expr"; "Var_name" ] "Anonymous") []
   ;;
 
-  let mode_expr ({ txt; loc = _ } : Mode_expr.t) =
+  let mode_bound : Mode_expr.Bound.t -> _ = function
+    | At_most atoms ->
+      con (stag [ "Mode_expr"; "Bound" ] "At_most") [ list mode_atom atoms ]
+    | At_least atoms ->
+      con (stag [ "Mode_expr"; "Bound" ] "At_least") [ list mode_atom atoms ]
+  ;;
+
+  let rec mode_expr ({ txt; loc = _ } : Mode_expr.t) =
     match txt with
     | Var var -> con (stag [ "Mode_expr" ] "Var") [ mode_var var ]
     | Atoms atoms -> con (stag [ "Mode_expr" ] "Atoms") [ list mode_atom atoms ]
@@ -155,6 +164,11 @@ module Make (B : Builder) = struct
       con (stag [ "Mode_expr" ] "Var_at") [ mode_atom locality; mode_var var ]
     | Meet_vars (a, b) ->
       con (stag [ "Mode_expr" ] "Meet_vars") [ mode_var a; mode_var b ]
+    | Exclave m -> con (stag [ "Mode_expr" ] "Exclave") [ mode_expr m ]
+    | Bounded (base, bounds) ->
+      con
+        (stag [ "Mode_expr" ] "Bounded")
+        [ option mode_expr base; list mode_bound bounds ]
   ;;
 
   let mode_axis (axis : Mode_expr.Axis.t) =

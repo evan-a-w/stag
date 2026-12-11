@@ -313,7 +313,21 @@ module Stag = struct
       type t = Named of string | Anonymous
     end
 
-    type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t
+    (* A clause of a [Bounded] mode: [<= atoms] meets with them, [>= atoms]
+       joins with them. *)
+    module Bound = struct
+      type t = At_most of list[Atom.t] | At_least of list[Atom.t]
+    end
+
+    (* [Exclave m] is [exclave(m)], [Bounded] is [(m <= global >= gc)], its
+       mode optional. *)
+    type t =
+      | Var of Var_name.t
+      | Atoms of list[Atom.t]
+      | Var_at of Atom.t * Var_name.t
+      | Meet_vars of Var_name.t * Var_name.t
+      | Exclave of ptr[t]
+      | Bounded of ptr[option[t] * list[Bound.t]]
 
     (* A side of a constraint [lower <= upper]: a mode, on every axis, or a
        variable on one axis, [Axis], under functions: [meet] and [release] on

@@ -704,6 +704,25 @@ keeps a side polymorphic: `(f : int @ 'm -> int @ 'n)`. In a signature `val`,
 while keeping its `curry` unbounded (unlike `a @ 'm0 -> (b -> c) @ 'm1`, which
 describes a function returning a function value).
 
+A type's side, after `@`, may also be a mode computed from a variable:
+
+- `exclave(m)`: `m` with its locality released (`regional` becomes `local`, as
+  a value of a region seen from the enclosing one, what `exclave_` returns):
+  `val some : 'a @ 'm -> option['a] @ exclave('m)`.
+- `(m <= atoms)` and `(m >= atoms)`: `m` met (`<=`) or joined (`>=`) with the
+  atoms on their axes, the others as `m`'s; several apply left to right, as in
+  `('m <= regional >= portable)`. Without `m`, the first's identity: `(<=
+  global)` is `nonportable external global read_only`, `(>= nonportable gc)` is
+  `nonportable gc global writable`.
+
+The side is then a variable of its own, related to `m`'s as the side is used:
+where the type gives a value out (a function's result), at least the computed
+mode (`release(locality('m)) <= locality('n)` and `'m <= 'n` on the other axes
+for `exclave('m)`); where it takes one in (an argument), at most; both where it
+is either. A mode a value is taken in at can't be at most a join with a
+variable (`t @ ('m >= gc) -> ...`), which no constraint says: write it with
+`with`.
+
 ```ocaml
 let x @ const = 1                       (* a binder's mode *)
 let f (x @ local) (y : int @ 'm) : int @ global = ...
@@ -898,6 +917,10 @@ module C : ORD = M                    (* a sealed view of M *)
   type (see [modes.md](modes.md#signature-mode-generality)); the error shows
   the value's modes with its `with` constraints, to copy. A `val mut`'s type,
   written to as well as read, must be the module's exactly.
+- `default @@ m` (atoms, as a `val`'s modality) gives the `val`s after it in
+  its own `sig ... end` (or interface file) written without a modality `@@ m`;
+  a later `default` replaces it, and it doesn't reach a nested or included
+  signature. `default` is a keyword only before `@@`.
 - A curried arrow's result written without a mode (`val f : int @ local -> int
   -> int`) and one written with it (`(int -> int) @ local`) differ in what a
   partial application may be, so `print-interface` keeps each as written. Either

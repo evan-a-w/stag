@@ -156,7 +156,8 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
                shadowed
              | Include mty ->
                module_type ~shadowed mty;
-               shadowed)
+               shadowed
+             | Default_modality _ -> shadowed)
          : String.Set.t)
     | With (inner, With_type (_, decl)) ->
       module_type ~shadowed inner;

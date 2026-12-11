@@ -170,7 +170,10 @@ let%expect_test "the prelude's signature" =
         module Var_name : sig
           type t = Named of string | Anonymous
         end
-        type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t
+        module Bound : sig
+          type t = At_most of list[Atom.t] | At_least of list[Atom.t]
+        end
+        type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t | Exclave of ptr[t] | Bounded of ptr[option[t] * list[Bound.t]]
         module Term : sig
           type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
@@ -780,13 +783,14 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 154)
+    ((constructors 158)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
        prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
        prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+       prelude.Stag.Mode_expr.Bounded prelude.Stag.Mode_expr.Exclave
        prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Var_at
        prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
@@ -794,6 +798,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Atom.Writable prelude.Stag.Mode_expr.Axis.Access
        prelude.Stag.Mode_expr.Axis.Locality
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
+       prelude.Stag.Mode_expr.Bound.At_least prelude.Stag.Mode_expr.Bound.At_most
        prelude.Stag.Mode_expr.Constraint.Pointer_free
        prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
        prelude.Stag.Mode_expr.Term.Axis

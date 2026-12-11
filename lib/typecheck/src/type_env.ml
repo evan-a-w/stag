@@ -562,10 +562,15 @@ module Annotation_vars = struct
     ; presences : Type.presence String.Table.t
     ; signature : bool
     ; relation : Mode_relation.t
+    ; inline : (Mode.Var.t * Mode.Var.t option * Inline_mode.t) Queue.t
+    (** Each side written [exclave(m)] or with bounds, not yet constrained, as
+        that depends on where the side is in the type it is of: its variable,
+        and its base's. *)
     }
 
   let create ?(signature = false) (env : env) ~rank =
     { fresh = env.fresh
+    ; inline = Queue.create ()
     ; layouts = Set_once.get_exn env.layouts
     ; rank
     ; tys = String.Table.create ()
@@ -892,6 +897,29 @@ module Vars = struct
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
     | Meet_vars _ ->
       error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
+    | Exclave _ | Bounded _ ->
+      let%bind.Result inline = Inline_mode.of_syntax { txt; loc } ~default in
+      (match t with
+       | Params _ ->
+         error
+           ~loc
+           (Invalid_mode
+              "a declaration's mode is not `exclave(...)` or bounded: write \
+               the mode it is")
+       | Annotation vars ->
+         let%map.Result base =
+           match Inline_mode.base inline with
+           | None -> Ok None
+           | Some name ->
+             Result.map (Annotation_vars.mode vars name ~loc) ~f:Option.some
+         in
+         (match base with
+          | Some base when Inline_mode.is_identity inline ->
+            Arrow_modes.Side.Var base
+          | _ ->
+            let var = Annotation_vars.fresh_mode vars in
+            Queue.enqueue vars.inline (var, base, inline);
+            Var var))
     | Atoms atoms ->
       let%map.Result const = Mode_atoms.declared atoms ~default ~loc in
       fixed
@@ -946,6 +974,8 @@ module Vars = struct
         ~loc
         (Invalid_mode "`meet(...)` is not a mode argument of a declaration")
     | _, Var_at _ -> error ~loc Locality_in_mode_argument
+    | _, (Exclave _ | Bounded _) ->
+      error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
     | _, Atoms atoms ->
       if List.exists atoms ~f:(fun atom ->
            match Syntax.Mode_expr.Atom.axis atom with
@@ -977,8 +1007,9 @@ module Vars = struct
     = function
     | Mode { txt = Var name | Var_at (_, name); _ }
     | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
-    | Mode { txt = Atoms _ | Meet_vars _; _ }
-    | Axis (_, { txt = Atoms _ | Meet_vars _; _ }) -> None
+    | Mode { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }
+    | Axis (_, { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }) ->
+      None
     | Meet (t, _)
     | Meet_terms (t, _)
     | Release t
@@ -1021,6 +1052,11 @@ module Vars = struct
         (Typecheck_error.create
            ~loc
            (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
+    | Axis (_, { txt = Exclave _ | Bounded _; _ }) ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.inline_not_here))
     | Mode _ | Axis (_, { txt = Atoms _; _ }) | Meet_terms _ ->
       Error
         (Typecheck_error.create
@@ -1113,6 +1149,8 @@ module Vars = struct
          error ~loc (Invalid_mode "a constraint must be on a mode variable"))
     | Annotation vars, Mode lower, Mode upper ->
       (match lower.txt, upper.txt with
+       | (Exclave _ | Bounded _), _ | _, (Exclave _ | Bounded _) ->
+         error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
        | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
@@ -2064,14 +2102,38 @@ and expand t (decl : Decl.t) ~args ~expansions body =
     Ok (Type.TVar knot, syntax))
 ;;
 
-let elaborate t module_ vars expr ~splices =
-  elaborate'
-    t
-    module_
-    (Annotation vars)
-    ~splices
-    ~expansions:(Canonical_name.Table.create ())
-    expr
+let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
+  let elaborated =
+    elaborate'
+      t
+      module_
+      (Annotation vars)
+      ~splices
+      ~expansions:(Canonical_name.Table.create ())
+      expr
+  in
+  let inline = Queue.to_list vars.inline in
+  Queue.clear vars.inline;
+  let%bind.Result ty, syntax = elaborated in
+  (* Only with inline modes: reading variances forces the declarations of the
+     types it names, which may be inline type splices not yet due. *)
+  let%map.Result () =
+    if List.is_empty inline
+    then Ok ()
+    else (
+      let variances =
+        Inline_mode.side_variances ~con:(Fresh.cons t.fresh).variances ty
+      in
+      List.fold_result inline ~init:() ~f:(fun () (var, base, inline) ->
+        Inline_mode.constrain
+          inline
+          ~base
+          var
+          ~variance:
+            (Hashtbl.find variances (Mode.Var.id var)
+             |> Option.value ~default:Variance.Invariant)))
+  in
+  ty, syntax
 ;;
 
 let elaborate_declared t module_ expr =

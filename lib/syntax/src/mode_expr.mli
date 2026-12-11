@@ -44,6 +44,17 @@ module Var_name : sig
   val to_string : t -> string
 end
 
+(** A clause of a [Bounded] mode, on the axes of its atoms (non-empty, at most
+    one of each axis). *)
+module Bound : sig
+  type t =
+    | At_most of Atom.t list (** [<= atoms]: met with them. *)
+    | At_least of Atom.t list (** [>= atoms]: joined with them. *)
+  [@@deriving sexp_of, compare, equal]
+
+  val to_string : t -> string
+end
+
 type desc =
   | Var of Var_name.t (** [@ 'm], standing for every axis. *)
   | Atoms of Atom.t list (** Non-empty, at most one of each axis. *)
@@ -51,11 +62,21 @@ type desc =
   (** [@ local 'm]: a locality, and a variable for the other axes. *)
   | Meet_vars of Var_name.t * Var_name.t
   (** [@@ meet('m, 'n)]: a mode argument, the meet of two variables. *)
+  | Exclave of t
+  (** [@ exclave(m)]: [m] with its locality released, as a value of a region
+      seen from the enclosing one ([regional] becomes [local]). *)
+  | Bounded of t option * Bound.t list
+  (** [@ (m <= global >= gc)]: [m] with each bound applied in turn (non-empty).
+      Without [m], the first bound's identity: the greatest mode before [<=],
+      the least before [>=]. *)
 [@@deriving sexp_of, compare, equal]
 
-type t = desc Located.t [@@deriving sexp_of, compare, equal]
+and t = desc Located.t [@@deriving sexp_of, compare, equal]
 
 val to_string : t -> string
+
+(** Why an [Exclave] or [Bounded] mode isn't one here. *)
+val inline_not_here : string
 
 (** Why [meet('m, 'n)] isn't a mode here. *)
 val meet_vars_not_mode_argument : string

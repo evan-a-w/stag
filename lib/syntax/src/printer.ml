@@ -1351,6 +1351,7 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Include mty -> text "include " ^^ module_type roots ~indent mty
+  | Default_modality mode -> text ("default @@ " ^ Mode_expr.to_string mode)
 
 and splice_toplevel roots ~indent ~keyword ~prefix e expansion =
   match (expansion : _ Located.t option) with

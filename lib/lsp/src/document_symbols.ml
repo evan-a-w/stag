@@ -178,6 +178,7 @@ let of_interface text interface =
           name.txt
       ]
     | Include mty -> of_module_type mty
+    | Default_modality _ -> []
   in
   List.concat_map (Interface.items interface) ~f:of_item
 ;;

@@ -102,8 +102,8 @@ let%expect_test "random syntax round trips" =
   print_s [%sexp (!counts : Counts.t)];
   [%expect
     {|
-    ((30 ((lines 607349) (over_width 366782)))
-     (80 ((lines 488118) (over_width 94539))))
+    ((30 ((lines 610125) (over_width 368178)))
+     (80 ((lines 492628) (over_width 97314))))
     |}]
 ;;
 
@@ -118,7 +118,7 @@ let%expect_test "deep random syntax round trips" =
   print_s [%sexp (!counts : Counts.t)];
   [%expect
     {|
-    ((30 ((lines 121644) (over_width 106720)))
-     (80 ((lines 116447) (over_width 82252))))
+    ((30 ((lines 121361) (over_width 105986)))
+     (80 ((lines 116113) (over_width 81323))))
     |}]
 ;;

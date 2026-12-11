@@ -57,6 +57,10 @@ module Stag : sig
       val t : Canonical_name.t
     end
 
+    module Bound : sig
+      val t : Canonical_name.t
+    end
+
     module Constraint : sig
       val t : Canonical_name.t
     end

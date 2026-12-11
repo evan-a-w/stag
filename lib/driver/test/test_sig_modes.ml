@@ -480,3 +480,262 @@ let%expect_test "a pointer_free constraint names a variable of its type" =
     The constrained variable ..'a is not in the type: 'a is a type variable, constrained as 'a : pointer_free
     |}]
 ;;
+
+(* [exclave(m)], inline bounds and [default @@ m]. The implementations are
+   stdlib/core/option.stag's. *)
+
+let option_impls =
+  {|
+  let some x = Some x
+  let value_exn o =
+    match o with
+    | Some x -> x
+    | None -> raise (Failure "Option.value_exn: None")
+  let iter f o =
+    match o with
+    | Some x -> f x
+    | None -> ()
+  let both o1 o2 =
+    match (o1, o2) with
+    | Some x, Some y ->
+      let p = (x, y) in
+      Some p
+    | _ -> None
+  let to_list o =
+    match o with
+    | Some x -> [x]
+    | None -> []
+|}
+;;
+
+let%expect_test "exclave and bounds against the implementations" =
+  show
+    (sprintf
+       {|
+module O : sig
+  default @@ const
+  val some : 'a @ 'm -> option['a] @ exclave('m)
+  val value_exn : option['a] @ 'm -> 'a @ (exclave('m) >= nonportable gc)
+  val to_list : option['a] @ ('m <= global) -> list['a] @ ('m >= gc)
+  val iter : ('a @ ('m <= regional >= portable) -> unit @ _) @ _ -> option['a] @ 'm -> unit @ _
+  val both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @ exclave('m)
+end = struct %s end
+|}
+       option_impls);
+  [%expect
+    {|
+    The value iter has type ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> unit @ _ with stage('m0) <= stage('m2) and provenance('m0) <= provenance('m2) and release(locality('m0)) <= locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1), which is not as general as the type ('a @ 'm1 -> unit @ 'm2) @ 'm0 -> option['a] @ 'm3 -> unit @ 'm4 with portable <= 'm1 and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) of the signature
+    The value both has type option['a] @ 'm0 -> @('m1) option['b] @ 'm2 -> option['a * 'b] @ 'm3 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3), which is not as general as the type option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) of the signature
+    |}]
+;;
+
+(* Whether vals [a] and [b] are equivalent, each direction checked by matching a
+   module type of one against the other's. *)
+let equivalent ~label a b =
+  let matches a b =
+    match
+      Mode_helpers.signature
+        (sprintf
+           {|
+type t
+module X : sig
+  module type T = sig %s end
+end = struct
+  module type T = sig %s end
+end
+|}
+           a
+           b)
+    with
+    | Ok _ -> true
+    | Error _ -> false
+  in
+  print_s
+    [%message
+      label
+        ~new_matches_old:(matches a b : bool)
+        ~old_matches_new:(matches b a : bool)]
+;;
+
+let%expect_test "the new forms against the stdlib's with-forms" =
+  equivalent
+    ~label:"to_string"
+    "default @@ const val to_string : t @ (<= global) -> string"
+    "val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and \
+     nonportable gc <= 'm1";
+  equivalent
+    ~label:"to_string, its result bounded"
+    "default @@ const val to_string : t @ (<= global) -> string @ (>= \
+     nonportable gc)"
+    "val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and \
+     nonportable gc <= 'm1";
+  equivalent
+    ~label:"some"
+    "default @@ const val some : 'a @ 'm -> option['a] @ exclave('m)"
+    "val some : 'a @ 'm0 -> option['a] @ 'm1 @@ const with 'm0 <= 'm1 and \
+     release(locality('m0)) <= locality('m1)";
+  equivalent
+    ~label:"value_exn"
+    "default @@ const val value_exn : option['a] @ 'm -> 'a @ (exclave('m) >= \
+     nonportable gc)"
+    "val value_exn : option['a] @ 'm0 -> 'a @ 'm1 @@ const with 'm0 <= 'm1 and \
+     release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1";
+  equivalent
+    ~label:"to_list"
+    "default @@ const val to_list : option['a] @ ('m <= global) -> list['a] @ \
+     ('m >= gc)"
+    "val to_list : option['a] @ 'm0 -> list['a] @ 'm1 @@ const with 'm0 <= 'm1 \
+     and 'm0 <= global and gc <= 'm1";
+  equivalent
+    ~label:"iter"
+    "default @@ const val iter : ('a @ ('m <= regional >= portable) -> unit @ \
+     _) @ _ -> option['a] @ 'm -> unit @ _"
+    "val iter : ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> \
+     unit @ _ @@ const with 'm0 <= 'm2 and release(locality('m0)) <= \
+     locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= \
+     stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), \
+     regional) <= locality('m1) and access('m3) <= access('m1)";
+  equivalent
+    ~label:"iter, its curry written"
+    "default @@ const val iter : ('a @ ('m <= regional >= portable) -> unit @ \
+     _) @ 'f -> @('c) option['a] @ 'm -> unit @ _ with 'f <= 'c and \
+     release(locality('f)) <= locality('c) and gc <= 'c"
+    "val iter : ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> \
+     unit @ _ @@ const with 'm0 <= 'm2 and release(locality('m0)) <= \
+     locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= \
+     stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), \
+     regional) <= locality('m1) and access('m3) <= access('m1)";
+  equivalent
+    ~label:"both"
+    "default @@ const val both : option['a] @ 'm -> option['b] @ 'm -> \
+     option['a * 'b] @ exclave('m)"
+    "val both : option['a] @ 'm0 -> @('m1) option['b] @ 'm2 -> option['a * 'b] \
+     @ 'm3 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= \
+     locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) \
+     and gc <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3)";
+  [%expect
+    {|
+    (to_string (new_matches_old false) (old_matches_new false))
+    ("to_string, its result bounded" (new_matches_old true)
+     (old_matches_new true))
+    (some (new_matches_old true) (old_matches_new true))
+    (value_exn (new_matches_old true) (old_matches_new true))
+    (to_list (new_matches_old true) (old_matches_new true))
+    (iter (new_matches_old false) (old_matches_new false))
+    ("iter, its curry written" (new_matches_old true) (old_matches_new true))
+    (both (new_matches_old false) (old_matches_new false))
+    |}]
+;;
+
+let%expect_test "where a side is, which way its mode bounds it" =
+  (* A side giving a value out (a result, an argument of an argument) is at
+     least the mode written, one taking a value in at most; both where it is
+     either (a [ptr]'s contents). [exclave('m)] at most is
+     [meet(_, regional) <= 'm], [release]'s adjoint. *)
+  show
+    {|
+module type S = sig
+  val arg : string @ ('m <= global) -> string @ 'm
+  val res : string @ 'm -> string @ ('m >= gc)
+  val callback : (string @ exclave('m) -> unit) -> string @ 'm -> unit
+  val alone : unit -> string @ (<= global)
+  val exclave_arg : string @ exclave('m) -> string @ 'm
+  val both_ways : ptr[string -> string @ ('m <= global)] -> string @ 'm
+end
+|};
+  [%expect
+    {|
+    module type S = sig
+      val arg : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
+      val res : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and gc <= 'm1
+      val callback : (string @ 'm0 -> unit) -> string @ 'm1 -> unit with 'm1 <= 'm0 and release(locality('m1)) <= locality('m0)
+      val alone : unit -> string @ 'm0 with nonportable external <= 'm0
+      val exclave_arg : string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and meet(locality('m0), regional) <= locality('m1)
+      val both_ways : ptr[string -> string @ 'm0] -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0)
+    end
+    |}];
+  show "let f (x : string @ ('m >= gc)) = x";
+  show "module type S = sig val f : ptr[string -> string @ ('m >= gc)] end";
+  show "type r = { f : string -> string @ exclave('m) }";
+  [%expect
+    {|
+    This mode is invalid: `exclave(...)` and bounds like `('m <= global)` are only the mode of a function type's argument or result, as in `t @ 'm -> u @ exclave('m)`
+    This mode is invalid: `('m >= gc)` can't be the mode here: it would bound a mode from above by a mode variable joined with a mode, which no constraint can say; write `>=` with a variable only in a mode a value of the type gives out, as a function's result's
+    This mode is invalid: a declaration's mode is not `exclave(...)` or bounded: write the mode it is
+    |}]
+;;
+
+let%expect_test "default @@ m is lexical to its signature" =
+  show
+    {|
+module type Inc = sig
+  val g : string -> string
+end
+module M : sig
+  val before : string -> string
+  default @@ const
+  val f : string -> string
+  val own : string -> string @@ portable
+  module N : sig
+    val nested : string -> string
+  end
+  include Inc
+  default @@ portable
+  val later : string -> string
+end = struct
+  let before s = s
+  let f s = s
+  let own s = s
+  module N = struct let nested s = s end
+  let g s = s
+  let later s = s
+end
+let before @ const = M.before
+let f @ const = M.f
+let own @ portable = M.own
+let own_const @ const = M.own
+let nested @ const = M.N.nested
+let g @ const = M.g
+let later @ portable = M.later
+let later_const @ const = M.later
+|};
+  [%expect
+    {|
+    This is nonportable, because the signature gives M.before mode nonportable (at t.stag:6:15-31), then M.before is used (at t.stag:24:21-29), but must be at most const, because it is annotated const (at t.stag:24:13-18), then it is bound by an annotated let (at t.stag:24:13-18)
+    This is portable, because the signature gives M.own mode portable (at t.stag:9:32-40), then M.own is used (at t.stag:27:24-29), but must be at most const, because it is annotated const (at t.stag:27:16-21), then it is bound by an annotated let (at t.stag:27:16-21)
+    This is nonportable, because the signature gives M.N.nested mode nonportable (at t.stag:11:17-33), then M.N.nested is used (at t.stag:28:21-31), but must be at most const, because it is annotated const (at t.stag:28:13-18), then it is bound by an annotated let (at t.stag:28:13-18)
+    This is nonportable, because the signature gives M.g mode nonportable (at t.stag:3:10-26), then M.g is used (at t.stag:29:16-19), but must be at most const, because it is annotated const (at t.stag:29:8-13), then it is bound by an annotated let (at t.stag:29:8-13)
+    This is portable, because the signature gives M.later mode portable (at t.stag:14:13-21), then M.later is used (at t.stag:31:26-33), but must be at most const, because it is annotated const (at t.stag:31:18-23), then it is bound by an annotated let (at t.stag:31:18-23)
+    |}];
+  show "module type S = sig default @@ 'm val x : string end";
+  show "module type S = sig default @@ local val x : string end";
+  show "module type S = sig val x : string @@ exclave(const) end";
+  [%expect
+    {|
+    This mode is invalid: a signature item's modality can't be a variable
+    module type S = sig
+      val x : string
+    end
+    This mode is invalid: `exclave(...)` and bounds like `('m <= global)` are only the mode of a function type's argument or result, as in `t @ 'm -> u @ exclave('m)`
+    |}]
+;;
+
+let%expect_test "default @@ m in an interface file" =
+  File_check.check_files
+    [ "a.stag", {|let f s = s
+let g s = s|}
+    ; ( "a.stagi"
+      , {|val f : string -> string
+default @@ const
+val g : string -> string|} )
+    ; "b.stag", {|let h @ const = A.g
+let i @ const = A.f|}
+    ];
+  [%expect
+    {|
+    File "b.stag", line 2, characters 16-19:
+    2 | let i @ const = A.f
+                        ^^^
+    Error: This is nonportable, because the signature gives A.f mode nonportable (at a.stagi:1:8-24), then A.f is used (at b.stag:2:16-19), but must be at most const, because it is annotated const (at b.stag:2:8-13), then it is bound by an annotated let (at b.stag:2:8-13)
+    |}]
+;;
