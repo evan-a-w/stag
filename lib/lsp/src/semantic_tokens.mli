@@ -6,6 +6,7 @@ open! Import
 module Token_type : sig
   type t =
     | Namespace
+    | Interface (** Module types. *)
     | Type
     | Type_parameter
     | Enum_member (** Constructors, exceptions and polymorphic variant tags. *)

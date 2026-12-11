@@ -28,5 +28,6 @@
   stag_typecheck
   stag_mode
   stag_driver
+  stag_doc_blocks
   stag_build
   stag_syntax_round_trip))

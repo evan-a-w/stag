@@ -3,6 +3,7 @@ open! Import
 module Token_type = struct
   type t =
     | Namespace
+    | Interface
     | Type
     | Type_parameter
     | Enum_member
@@ -20,6 +21,7 @@ module Token_type = struct
 
   let to_lsp = function
     | Namespace -> "namespace"
+    | Interface -> "interface"
     | Type -> "type"
     | Type_parameter -> "typeParameter"
     | Enum_member -> "enumMember"
@@ -133,10 +135,11 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
 
 let of_kind : Syntax_names.Kind.t -> Token_type.t = function
   | Module -> Namespace
+  | Module_type -> Interface
   | Type -> Type
   | Constructor | Poly_tag -> Enum_member
   | Field | Poly_field -> Property
-  | Value | Pattern_var -> Variable
+  | Value | Forgotten | Pattern_var -> Variable
   | Let { is_function } -> if is_function then Function else Variable
   | Parameter -> Parameter
 ;;
@@ -184,7 +187,7 @@ let compute text ~file ~occurrences ~is_function =
     | Lident _ | Uident _ | Label _ -> true
     | _ -> false
   in
-  (* The dotted path starting [loc], eg. [M.N.x]. *)
+  (* The dotted path starting [loc], eg. [M.N.x] or [F(A).t]. *)
   let name_tokens (loc : Loc.t) =
     match
       Array.binary_search
@@ -196,25 +199,45 @@ let compute text ~file ~occurrences ~is_function =
     with
     | None -> [||]
     | Some first ->
+      let n = Array.length tokens in
+      let in_loc i = i < n && tokens.(i).loc.stop.#offset <= loc.stop.#offset in
       let first =
-        if Stag_syntax.Token.equal tokens.(first).token Root
+        if in_loc first && Stag_syntax.Token.equal tokens.(first).token Root
         then first + 1
         else first
       in
-      let rec stop i =
-        if i + 2 < Array.length tokens
-           && Stag_syntax.Token.equal tokens.(i + 1).token Dot
-           && is_name (i + 2)
-           && tokens.(i + 2).loc.stop.#offset <= loc.stop.#offset
-        then stop (i + 2)
-        else i
-      in
-      if is_name first && tokens.(first).loc.stop.#offset <= loc.stop.#offset
-      then
-        Array.filteri
-          (Array.sub tokens ~pos:first ~len:(stop first - first + 1))
-          ~f:(fun i _ -> i % 2 = 0)
-      else [||]
+      if not (in_loc first && is_name first)
+      then [||]
+      else (
+        let acc = Queue.create () in
+        let rec skip_parens i depth =
+          if not (in_loc i)
+          then i
+          else (
+            match tokens.(i).token with
+            | Lparen -> skip_parens (i + 1) (depth + 1)
+            | Rparen ->
+              if depth = 1 then i + 1 else skip_parens (i + 1) (depth - 1)
+            | _ ->
+              if is_name i then Queue.enqueue acc tokens.(i);
+              skip_parens (i + 1) depth)
+        in
+        let rec step i =
+          Queue.enqueue acc tokens.(i);
+          let rec after_args j =
+            if in_loc j && Stag_syntax.Token.equal tokens.(j).token Lparen
+            then after_args (skip_parens (j + 1) 1)
+            else j
+          in
+          let next = after_args (i + 1) in
+          if in_loc next
+             && Stag_syntax.Token.equal tokens.(next).token Dot
+             && in_loc (next + 1)
+             && is_name (next + 1)
+          then step (next + 1)
+        in
+        step first;
+        Queue.to_array acc)
   in
   List.iter
     occurrences

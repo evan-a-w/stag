@@ -526,6 +526,15 @@ let record_pending_type_reference t ~module_ name ~loc =
     Queue.enqueue pending (module_, name, loc))
 ;;
 
+let record_module_type_reference t ~module_ ~declaration name ~loc =
+  Option.iter t.references ~f:(fun references ->
+    if (not (Loc.is_none loc))
+       && (not (Loc.is_none declaration))
+       && not (Module_scope.in_instance module_ && Hashtbl.mem references loc)
+    then
+      Hashtbl.set references ~key:loc ~data:{ Name_reference.name; declaration })
+;;
+
 let references t =
   Option.map t.references ~f:(fun references ->
     Option.iter t.pending_type_references ~f:(fun pending ->

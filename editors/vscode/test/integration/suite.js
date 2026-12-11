@@ -83,6 +83,9 @@ exports.run = async function () {
   const file = path.join(folder, "a.stag");
   const document = await vscode.workspace.openTextDocument(file);
   assert.strictEqual(document.languageId, "stag");
+  const stagiFile = path.join(folder, "a.stagi");
+  const stagiDocument = await vscode.workspace.openTextDocument(stagiFile);
+  assert.strictEqual(stagiDocument.languageId, "stag");
   assert.ok(vscode.workspace.isTrusted, "the test workspace is trusted");
   const extension = vscode.extensions.getExtension("stag.stag");
   const api = await extension.activate();
@@ -95,6 +98,10 @@ exports.run = async function () {
     encoding: "utf8",
   });
   assert.notStrictEqual(document.getText(), expected);
+  const expectedStagi = execFileSync(process.env.STAG_EXE, ["fmt", stagiFile], {
+    encoding: "utf8",
+  });
+  assert.notStrictEqual(stagiDocument.getText(), expectedStagi);
 
   // The server.
   const errorsOf = (uri) =>
@@ -127,6 +134,12 @@ exports.run = async function () {
   assert.ok(tokens && tokens.data.length > 0, "semantic tokens");
   assert.strictEqual(await formatted(document), expected);
   console.log("formatted by the server:", JSON.stringify(document.getText()));
+  assert.strictEqual(await formatted(stagiDocument), expectedStagi);
+  const stagiTokens = await vscode.commands.executeCommand(
+    "vscode.provideDocumentSemanticTokens",
+    stagiDocument.uri,
+  );
+  assert.ok(stagiTokens && stagiTokens.data.length > 0, "stagi semantic tokens");
   assert.deepStrictEqual(reports, [], "the server starts");
   assert.strictEqual(api.liveServerProcesses(), 1);
 

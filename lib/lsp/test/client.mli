@@ -16,6 +16,7 @@ val with_server
   -> ?files:(string * string) list
   -> ?symlinks:(string * string) list
   -> ?executable:string
+  -> ?on_diagnostics:(Lsp_types.PublishDiagnosticsParams.t -> unit)
   -> (t -> unit)
   -> unit
 

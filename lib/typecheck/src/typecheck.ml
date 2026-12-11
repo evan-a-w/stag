@@ -4210,6 +4210,7 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
                t
                program
                ~name:canon_name
+               ~name_loc:name.loc
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t))

@@ -74,6 +74,7 @@ type t = private
   (** Declared by a signature (of a functor's parameter, or of a module known by
       its interface only): its code is a placeholder. *)
   ; loc : Loc.t
+  ; name_loc : Loc.t
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -96,6 +97,7 @@ val create
   -> mode:Syntax.Mode_expr.t option
   -> declared:bool
   -> loc:Loc.t
+  -> name_loc:Loc.t
   -> expr:Syntax.Expr.t
   -> export:string Located.t option
   -> generated:Generated.t option

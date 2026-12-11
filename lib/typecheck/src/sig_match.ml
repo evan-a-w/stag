@@ -722,6 +722,7 @@ module Seen = struct
                    t
                    program
                    ~name:cn
+                   ~name_loc:name'.loc
                    ~scope:(Module_scope.module_type_scope module_ name)
                    mty
                in

@@ -17,3 +17,10 @@ let y = (.Some 1, {.M.x = 2}, r.(.M.x), (* c *).raise, .~.Gen.c)
 (*                                             ^ punctuation.accessor.root.stag
 (*                                                     ^^ keyword.control.splice.stag
 (*                                                       ^ punctuation.accessor.root.stag
+let z = (p.*.x, (p.*).x, [|1|].x, a.[0].x, let.x, a->.x)
+(*          ^ punctuation.accessor.stag - punctuation.accessor.root
+(*                   ^ punctuation.accessor.stag - punctuation.accessor.root
+(*                            ^ punctuation.accessor.stag - punctuation.accessor.root
+(*                                     ^ punctuation.accessor.stag - punctuation.accessor.root
+(*                                            ^ punctuation.accessor.root.stag
+(*                                                   ^ punctuation.accessor.root.stag

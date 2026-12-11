@@ -1021,6 +1021,7 @@ module Toplevel = struct
     ; partials : Allocation.Id.t list [@sexp.list]
     ; export : (string * C_signature.t) option [@sexp.option]
     ; viewpoint : Module_path.t [@sexp_drop_if fun _ -> true]
+    ; name_loc : Loc.t [@sexp_drop_if fun _ -> true]
     }
   [@@deriving sexp_of]
 

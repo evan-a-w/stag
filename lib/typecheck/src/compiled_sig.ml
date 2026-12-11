@@ -205,10 +205,15 @@ let find_module t name =
     | _ -> None)
 ;;
 
-let find_module_type t name =
+let find_module_type_with_loc t name =
   find_item t ~f:(function
-    | Module_type { name = n; sig_; _ } when String.equal n name -> Some sig_
+    | Module_type { name = n; sig_; name_loc; _ } when String.equal n name ->
+      Some (sig_, name_loc)
     | _ -> None)
+;;
+
+let find_module_type t name =
+  Option.map (find_module_type_with_loc t name) ~f:fst
 ;;
 
 let find_module_alias t name =

@@ -153,6 +153,7 @@ val find_type : t -> string -> Type_decl.t option
 val find_exception : t -> string -> Exception.t option
 val find_module : t -> string -> t option
 val find_module_type : t -> string -> t option
+val find_module_type_with_loc : t -> string -> (t * Loc.t) option
 val find_module_alias : t -> string -> Module_alias.t option
 
 (** [t], if a signature of its own [Self] (not yet instantiated), as describing

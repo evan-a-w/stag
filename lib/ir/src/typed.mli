@@ -694,6 +694,7 @@ module Toplevel : sig
     ; partials : Allocation.Id.t list (** As [Expr.Made.partials]. *)
     ; export : (string * C_signature.t) option
     ; viewpoint : Module_path.t
+    ; name_loc : Loc.t (** Of the declared binder name. *)
     }
   [@@deriving sexp_of]
 end

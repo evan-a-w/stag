@@ -22,6 +22,7 @@ async function main() {
     JSON.stringify({ "stag.serverPath": exe }),
   );
   fs.writeFileSync(path.join(workspace, "a.stag"), "let   x =1\n");
+  fs.writeFileSync(path.join(workspace, "a.stagi"), "val   x : int\n");
   try {
     await runTests({
       extensionDevelopmentPath: extension,

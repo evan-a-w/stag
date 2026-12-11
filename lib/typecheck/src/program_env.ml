@@ -904,6 +904,7 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
       ; partials = []
       ; export = None
       ; viewpoint = Module_scope.path module_
+      ; name_loc = v.name_loc
       }
     in
     let toplevel =
@@ -915,6 +916,7 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
         ~mode:None
         ~declared:true
         ~loc:v.loc
+        ~name_loc:v.name_loc
         ~expr:placeholder_expr
         ~export:None
         ~generated:None

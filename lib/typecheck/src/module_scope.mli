@@ -753,12 +753,15 @@ val body_scope : t -> t option
 val module_type_work : Work.t
 
 (** Resolves a named module type [path] from [t], returning its canonical name,
-    definition syntax, and the scope where it was defined. *)
+    the location of its declared name, its definition syntax, and the scope
+    where it was defined. *)
 val find_module_type
   :  t
   -> Syntax.Decl_path.t
   -> loc:Loc.t
-  -> (Canonical_name.t * Syntax.Module_type.t * t, Typecheck_error.t) Result.t
+  -> ( Canonical_name.t * Loc.t * Syntax.Module_type.t * t
+       , Typecheck_error.t )
+       Result.t
 
 (** Resolves a module [path] from [t] respecting module declaration order
     (aliases followed). *)

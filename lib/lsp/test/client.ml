@@ -7,6 +7,7 @@ type t =
   ; mutable next_id : int
   ; contents : string String.Table.t
   ; mutable encoding : Text.Encoding.t
+  ; on_diagnostics : (Lsp_types.PublishDiagnosticsParams.t -> unit) option
   }
 
 let rec remove path =
@@ -85,7 +86,10 @@ let flush t =
     match packet with
     | Notification notification ->
       (match Lsp.Server_notification.of_jsonrpc notification with
-       | Ok (PublishDiagnostics params) -> print_diagnostics t params
+       | Ok (PublishDiagnostics params) ->
+         (match t.on_diagnostics with
+          | Some f -> f params
+          | None -> print_diagnostics t params)
        | _ -> print_json t (Jsonrpc.Notification.yojson_of_t notification))
     | Request request ->
       printf "request %s\n" request.method_;
@@ -226,6 +230,7 @@ let with_server
   ?(files = [])
   ?(symlinks = [])
   ?executable
+  ?on_diagnostics
   f
   =
   let root = Filename_unix.realpath (Filename_unix.temp_dir "stag_lsp" "") in
@@ -250,6 +255,7 @@ let with_server
     ; next_id = 0
     ; encoding = Utf_16
     ; contents = String.Table.create ()
+    ; on_diagnostics
     }
   in
   Exn.protect

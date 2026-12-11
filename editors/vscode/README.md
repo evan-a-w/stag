@@ -1,7 +1,7 @@
 # stag for VS Code
 
 Syntax highlighting, editing support and a language server client for
-stag (`.stag` files).
+stag (`.stag` and `.stagi` files).
 
 - Highlighting follows the lexer (`lib/syntax/src/lexer.ml`). Quotes `.< >.` are
   `meta.quote.stag` and splices `.~` are `meta.splice.stag`, so they can be
@@ -44,8 +44,9 @@ Without node: `nix shell nixpkgs#nodejs_22 -c npm ...`.
 ## Test
 
 ```sh
-./test.sh                # grammar tests, the grammar over all .stag files and
-                         # against the lexer (`stag dump-tokens`), tsc
+./test.sh                # grammar tests, the grammar over all .stag/.stagi files
+                         # and docs/learn_stag.md, against the lexer
+                         # (`stag dump-tokens`), tsc
 ./test.sh --integration  # also the client in VS Code, against the dune build
 ```
 

@@ -3,12 +3,14 @@ open! Import
 module Kind = struct
   type t =
     | Module
+    | Module_type
     | Type
     | Constructor
     | Field
     | Poly_field
     | Poly_tag
     | Value
+    | Forgotten
     | Let of { is_function : bool }
     | Parameter
     | Pattern_var
@@ -38,10 +40,22 @@ let rec is_function_type (ty : Syntax.Type_expr.t) =
   match ty.txt with
   | Arrow _ | Curried_arrow _ -> true
   | Moded (inner, _)
+  | Write_mode (inner, _)
   | Modality (inner, _)
   | Constrained (inner, _)
-  | Bounded (inner, _) -> is_function_type inner
-  | _ -> false
+  | Bounded (inner, _)
+  | Recursive (inner, _) -> is_function_type inner
+  | Var _
+  | Con _
+  | Tuple _
+  | Code _
+  | Record _
+  | Variant _
+  | Mut _
+  | Immut _
+  | Maybe_mut _
+  | Maybe_present _
+  | Splice _ -> false
 ;;
 
 let collect ?(walk_expansion = Fn.const true) f =
@@ -85,16 +99,25 @@ let collect ?(walk_expansion = Fn.const true) f =
   and walk_module_type ~quoted (mty : Syntax.Module_type.t) =
     let add = add ~quoted in
     match mty.txt with
-    | Path _ -> ()
+    | Path path -> decl_path ~add ~kind:Kind.Module_type ~loc:mty.loc path
     | Sig items -> List.iter items ~f:(walk_sig_item ~quoted)
-    | Functor ((_, param), result) ->
+    | Functor ((param_name, param), result) ->
+      add
+        ~declaration:true
+        ~kind:Kind.Module
+        ~loc:param_name.loc
+        [ param_name.txt ];
       walk_module_type ~quoted param;
       walk_module_type ~quoted result
     | With (mty, constraint_) ->
       walk_module_type ~quoted mty;
       (match constraint_ with
-       | With_type (_, decl) -> walk_type_decl ~quoted decl
-       | With_module (_, path) ->
+       | With_type (modules, decl) ->
+         List.iter modules ~f:(fun (m : Syntax.Name.t) ->
+           add ~kind:Kind.Module ~loc:m.loc [ m.txt ]);
+         walk_type_decl ~quoted decl
+       | With_module (lhs, path) ->
+         add ~kind:Kind.Module ~loc:lhs.loc [ lhs.txt ];
          decl_path ~add ~kind:Module ~loc:path.loc path.txt)
   and walk_sig_item ~quoted (item : Syntax.Module_type.Item.t) =
     let add = add ~quoted in
@@ -122,7 +145,10 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Module_alias (module_name, target) ->
       name ~declaration:true Module module_name;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
-    | Module_type (_, mty) | Include mty -> walk_module_type ~quoted mty
+    | Module_type (mty_name, mty) ->
+      name ~declaration:true Kind.Module_type mty_name;
+      walk_module_type ~quoted mty
+    | Include mty -> walk_module_type ~quoted mty
     | Default_modality _ -> ()
   and walk_toplevel ~quoted (toplevel : Syntax.Toplevel.t) =
     let add = add ~quoted in
@@ -179,7 +205,9 @@ let collect ?(walk_expansion = Fn.const true) f =
       name ~declaration:true Module module_name;
       Option.iter mty ~f:module_type;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
-    | Module_type (_, mty) -> module_type mty
+    | Module_type (mty_name, mty) ->
+      name ~declaration:true Kind.Module_type mty_name;
+      module_type mty
     | Functor { name = module_name; params; result; body } ->
       name ~declaration:true Module module_name;
       List.iter params ~f:(fun (param, mty) ->
@@ -376,7 +404,8 @@ let collect ?(walk_expansion = Fn.const true) f =
       List.iter steps ~f:(fun (step : Syntax.Offset_step.t) ->
         match step with
         | Field path -> decl_path ~add ~kind:Kind.Field ~loc:path.loc path.txt
-        | Poly_field _ -> ())
+        | Poly_field label ->
+          add ~kind:Kind.Poly_field ~loc:label.loc [ label.txt ])
     | At_offset (expr, offset) ->
       recurse expr;
       recurse offset
@@ -418,18 +447,32 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Annotated (expr, annot) ->
       recurse expr;
       Option.iter annot.ty ~f:type_expr
-    | Forget (_, expr) | In_viewpoint { expr; _ } -> recurse expr
+    | Forget (names, expr) ->
+      List.iter names ~f:(fun (name : Syntax.Name.t) ->
+        add ~kind:Kind.Forgotten ~loc:name.loc [ name.txt ]);
+      recurse expr
+    | In_viewpoint { viewpoint = _; sealed_ty = _; expr } -> recurse expr
   in
-  f ~walk_toplevels ~walk_sig_items:(List.iter ~f:(walk_sig_item ~quoted:false));
+  f
+    ~walk_toplevels
+    ~walk_module_type:(walk_module_type ~quoted:false)
+    ~walk_sig_items:(List.iter ~f:(walk_sig_item ~quoted:false));
   Queue.to_list occurrences
 ;;
 
 let of_toplevels ?walk_expansion toplevels =
-  collect ?walk_expansion (fun ~walk_toplevels ~walk_sig_items:_ ->
-    walk_toplevels toplevels)
+  collect
+    ?walk_expansion
+    (fun ~walk_toplevels ~walk_module_type:_ ~walk_sig_items:_ ->
+       walk_toplevels toplevels)
+;;
+
+let of_module_type mty =
+  collect (fun ~walk_toplevels:_ ~walk_module_type ~walk_sig_items:_ ->
+    walk_module_type mty)
 ;;
 
 let of_interface interface =
-  collect (fun ~walk_toplevels:_ ~walk_sig_items ->
+  collect (fun ~walk_toplevels:_ ~walk_module_type:_ ~walk_sig_items ->
     walk_sig_items (Interface.items interface))
 ;;

@@ -150,6 +150,7 @@ let declare
     let scope =
       if nonrec_ then Module_scope.without module_ Value name.txt else module_
     in
+    let name_loc = name.loc in
     let name = Module_scope.canonical_name module_ name.txt in
     let decl_loc = toplevel.loc in
     let toplevel =
@@ -170,6 +171,7 @@ let declare
            ~mode:annot.mode
            ~declared:false
            ~loc:decl_loc
+           ~name_loc
            ~expr
            ~export
            ~generated)
@@ -318,6 +320,7 @@ let declare
                fresh
                program
                ~name:canon_name
+               ~name_loc:name.loc
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t)))

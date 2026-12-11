@@ -10,7 +10,7 @@ let n = 1_000 -1 -> 12a x-1 f -1 1__2 _1
 (*                               ^^^^ constant.numeric.integer.stag
 (*                                    ^^ variable.other.stag
 let n = a - b
-(*        ^ invalid.illegal.character.stag
+(*        ^ keyword.operator.minus.stag
 let c = 'a' 'a '_a '_' '\n' '\'' '\\' '\065' '\x41' '\q' x'
 (*      ^ string.quoted.single.stag punctuation.definition.string.begin.stag
 (*       ^ string.quoted.single.stag

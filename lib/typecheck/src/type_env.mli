@@ -355,6 +355,16 @@ val record_pending_type_reference
   -> loc:Loc.t
   -> unit
 
+(** Records that the name at [loc] is the module type [name], declared at
+    [declaration]. *)
+val record_module_type_reference
+  :  t
+  -> module_:Module_scope.t
+  -> declaration:Loc.t
+  -> Canonical_name.t
+  -> loc:Loc.t
+  -> unit
+
 (** By location of the name, if [create]d to record them. *)
 val references : t -> (Loc.t * Name_reference.t) list option
 

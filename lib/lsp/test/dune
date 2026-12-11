@@ -2,9 +2,11 @@
  (name test_lsp)
  (preprocess
   (pps ppx_jane))
- (inline_tests)
+ (inline_tests
+  (deps %{project_root}/docs/learn_stag.md))
  (libraries
   stag_lsp
+  stag_doc_blocks
   stag_eval
   stag_build
   stag_common

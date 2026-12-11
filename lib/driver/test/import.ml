@@ -22,6 +22,7 @@ module Generated_syntax = Stag_eval.Generated_syntax
 module Typecheck = Stag_typecheck.Typecheck
 module Typecheck_error = Stag_typecheck.Typecheck_error
 module Diagnostic = Stag_driver.Diagnostic
+module Doc_blocks = Stag_doc_blocks.Doc_blocks
 module Driver = Stag_driver.Driver
 module Expect_test_runner = Stag_driver.Expect_test_runner
 module Prelude = Stag_eval.Prelude

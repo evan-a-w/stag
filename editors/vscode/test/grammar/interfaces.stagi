@@ -1,0 +1,49 @@
+(* SYNTAX TEST "source.stag" "interface files (.stagi), module types, functors and generated sections"
+default @@ const
+(* <------ variable.other.stag
+(*      ^^ keyword.operator.mode.stag
+(*         ^^^^^ variable.other.stag
+module type Ord = sig
+(* <----- storage.type.module.stag
+(*     ^^^^ storage.type.type.stag
+(*          ^^^ entity.name.type.module.stag
+(*                ^^^ keyword.other.sig.stag
+  type t
+(*^^^^ storage.type.type.stag
+(*     ^ entity.name.type.stag
+  val compare : t -> t -> int
+(*^^^ keyword.other.val.stag
+(*    ^^^^^^^ entity.name.function.stag
+  val mut count : int @@ static
+(*^^^ keyword.other.val.stag
+(*    ^^^ keyword.other.mut.stag
+(*        ^^^^^ entity.name.function.stag
+(*                    ^^ keyword.operator.mode.stag
+end
+(* <-- keyword.other.end.stag
+module type F = functor (X : Ord) -> sig
+(*              ^^^^^^^ keyword.other.functor.stag
+  val f : int @ ('m <= global >= gc) -> int with 'm <= 'n where 'p => 'a = 'b
+(*                  ^^ keyword.operator.comparison.stag
+(*                            ^^ keyword.operator.comparison.stag
+(*                                                  ^^ keyword.operator.comparison.stag
+(*                                                                 ^^ keyword.operator.implies.stag
+end
+  [%%generated
+(*^ meta.generated.stag punctuation.section.generated.begin.stag
+(* ^^^^^^^^^^^ meta.generated.stag keyword.other.generated.stag
+    val of_string : string @ _ -> option[int] @ _
+(*  ^^^ meta.generated.stag keyword.other.val.stag
+(*      ^^^^^^^^^ meta.generated.stag entity.name.function.stag
+(*                                ^^^^^^ meta.generated.stag entity.name.type.stag
+(*                                      ^ meta.generated.stag punctuation.section.brackets.begin.stag
+(*                                          ^ meta.generated.stag punctuation.section.brackets.end.stag
+    val mut readings : int @@ static
+(*  ^^^ meta.generated.stag keyword.other.val.stag
+(*      ^^^ meta.generated.stag keyword.other.mut.stag
+(*          ^^^^^^^^ meta.generated.stag entity.name.function.stag
+  ]
+(*^ meta.generated.stag punctuation.section.generated.end.stag
+val after : int
+(* <--- keyword.other.val.stag - meta.generated
+(*  ^^^^^ entity.name.function.stag - meta.generated

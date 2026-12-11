@@ -31,7 +31,8 @@
           "stag"
         ],
         "extensions": [
-          ".stag"
+          ".stag",
+          ".stagi"
         ],
         "configuration": "./language-configuration.json"
       }
@@ -67,7 +68,7 @@
     "bundle": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node20 --minify --sourcemap",
     "compile": "npm run build:grammar && npm run typecheck && npm run bundle",
     "typecheck": "tsc -p . --noEmit",
-    "test:grammar": "vscode-tmgrammar-test 'test/grammar/*.stag' && vscode-tmgrammar-snap 'test/snap/*.stag'",
+    "test:grammar": "vscode-tmgrammar-test 'test/grammar/*.stag' && vscode-tmgrammar-test 'test/grammar/*.stagi' && vscode-tmgrammar-snap 'test/snap/*.stag'",
     "test:repo": "node test/scan-repo.js",
     "test:lexer": "node test/lexer-diff.js",
     "gen:corpus": "node scripts/gen-corpus.js",

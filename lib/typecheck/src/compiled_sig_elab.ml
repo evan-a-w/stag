@@ -21,7 +21,8 @@ module Env = struct
     ; modules : mod_entry String.Map.t
     ; late_modules : mod_entry String.Map.t
     ; failed_modules : Error_sink.Reported.t String.Map.t
-    ; module_types : Compiled_sig.t Lazy.t String.Map.t
+    ; module_types :
+        (Canonical_name.t * Loc.t * Compiled_sig.t Lazy.t) String.Map.t
     ; legacy_remaps : (Module_path.t * Module_path.t) list
     ; written_paths : Decl_path.t Canonical_name.Table.t
     ; self_module : string option
@@ -1059,7 +1060,14 @@ and elaborate_path
   in
   match path with
   | Path [ Name name ] when Map.mem env.module_types name ->
-    instantiate (force (Map.find_exn env.module_types name))
+    let canon_name, name_loc, compiled = Map.find_exn env.module_types name in
+    Type_env.record_module_type_reference
+      program.type_env
+      ~module_:scope
+      ~declaration:name_loc
+      canon_name
+      ~loc;
+    instantiate (force compiled)
   | path ->
     let in_env =
       match path with
@@ -1073,7 +1081,20 @@ and elaborate_path
             with
             | Ok sub ->
               let%bind.Option sub_sig = Env.sig_ sub in
-              Compiled_sig.find_module_type sub_sig (List.last_exn rest)
+              let last = List.last_exn rest in
+              let%map.Option compiled, name_loc =
+                Compiled_sig.find_module_type_with_loc sub_sig last
+              in
+              let mod_path =
+                Option.value_map sub.real ~default:sub.path ~f:Module_scope.path
+              in
+              Type_env.record_module_type_reference
+                program.type_env
+                ~module_:scope
+                ~declaration:name_loc
+                (Canonical_name.create mod_path last)
+                ~loc;
+              compiled
             | Error _ -> None)
          | Some ([] | [ _ ]) | None -> None)
       | Root _ | Resolved _ | Resolved_module _ -> None
@@ -1083,7 +1104,16 @@ and elaborate_path
      | None ->
        (match Module_scope.find_module_type scope path ~loc with
         | Error error -> dropped (report error)
-        | Ok (canon_name, def_mty, def_scope) ->
+        | Ok (canon_name, name_loc, def_mty, def_scope) ->
+          (match path with
+           | Path _ | Root _ ->
+             Type_env.record_module_type_reference
+               program.type_env
+               ~module_:scope
+               ~declaration:name_loc
+               canon_name
+               ~loc
+           | Resolved _ | Resolved_module _ -> ());
           Program_env.use_module_type program canon_name;
           let from_seal =
             match Module_scope.view viewpoint canon_name.module_ with
@@ -1117,6 +1147,7 @@ and elaborate_path
                      fresh
                      program
                      ~name:canon_name
+                     ~name_loc
                      ~scope:def_scope
                      def_mty
                in
@@ -2401,8 +2432,13 @@ and elaborate_sig_items
         e
         name
         { path = target; sig_ = Lazy.from_val None; real = None; views }
-    | Module_type { name; sig_; _ } ->
-      Env.add_module_type e name (Lazy.from_val sig_)
+    | Module_type { name; sig_; name_loc; _ } ->
+      Env.add_module_type
+        e
+        name
+        ( Canonical_name.create (Option.value display_path ~default:self) name
+        , name_loc
+        , Lazy.from_val sig_ )
     | Val _ | Exception _ -> e
   in
   (* Step 2: declare the signature's types in the type environment, in order:
@@ -2440,8 +2476,14 @@ and elaborate_sig_items
            !pre_env
            name
            { path = target; sig_ = Lazy.from_val None; real = None; views }
-    | `Compiled (Module_type { name; sig_; _ }) ->
-      pre_env := Env.add_module_type !pre_env name (Lazy.from_val sig_)
+    | `Compiled (Module_type { name; sig_; name_loc; _ }) ->
+      pre_env
+      := Env.add_module_type
+           !pre_env
+           name
+           ( Canonical_name.create (Option.value display_path ~default:self) name
+           , name_loc
+           , Lazy.from_val sig_ )
     | `Compiled (Val _ | Exception _) -> ()
     | `Written ({ txt = Type decl; loc } : Module_type.Item.t) ->
       let cn = Canonical_name.create self decl.name.txt in
@@ -2629,6 +2671,17 @@ and elaborate_sig_items
               | Module_type (name, sub_mty) ->
                 let _sub_id, sub_self = fresh_self program in
                 let env = with_written_types !before in
+                let canon_name =
+                  Canonical_name.create
+                    (Option.value display_path ~default:self)
+                    name.txt
+                in
+                Type_env.record_module_type_reference
+                  program.type_env
+                  ~module_:scope
+                  ~declaration:name.loc
+                  canon_name
+                  ~loc:name.loc;
                 let sub_sig =
                   lazy
                     (elaborate_mty
@@ -2643,7 +2696,11 @@ and elaborate_sig_items
                        ~report:report_here
                        sub_mty)
                 in
-                before := Env.add_module_type !before name.txt sub_sig;
+                before
+                := Env.add_module_type
+                     !before
+                     name.txt
+                     (canon_name, name.loc, sub_sig);
                 [ `Module_type (item, name, sub_sig) ]
               | Module_alias (name, target) ->
                 let resolved =
@@ -2776,7 +2833,15 @@ and elaborate_sig_items
     | `Module_type ((item : Module_type.Item.t), (name : Name.t), sub_sig) ->
       let sub_sig = force sub_sig in
       Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
-      ordered := Env.add_module_type !ordered name.txt (Lazy.from_val sub_sig);
+      ordered
+      := Env.add_module_type
+           !ordered
+           name.txt
+           ( Canonical_name.create
+               (Option.value display_path ~default:self)
+               name.txt
+           , name.loc
+           , Lazy.from_val sub_sig );
       results.(idx)
       <- Some
            (Compiled_sig.Item.Module_type
@@ -2998,10 +3063,17 @@ and compile_named
   fresh
   (program : Program_env.t)
   ~name
+  ~name_loc
   ~scope
   (mty : Module_type.t)
   : Compiled_sig.t
   =
+  Type_env.record_module_type_reference
+    program.type_env
+    ~module_:scope
+    ~declaration:name_loc
+    name
+    ~loc:name_loc;
   match Program_env.find_compiled_module_type program name with
   | Some cached -> cached
   | None ->

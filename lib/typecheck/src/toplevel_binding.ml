@@ -59,6 +59,7 @@ type t =
   ; mode : Syntax.Mode_expr.t option
   ; declared : bool
   ; loc : Loc.t
+  ; name_loc : Loc.t
   ; expr : Syntax.Expr.t
   ; kind : Kind.t
   ; export : string Located.t option
@@ -90,6 +91,7 @@ let create
   ~mode
   ~declared
   ~loc
+  ~name_loc
   ~expr
   ~export
   ~generated
@@ -101,6 +103,7 @@ let create
   ; mode
   ; declared
   ; loc
+  ; name_loc
   ; expr
   ; export
   ; generated

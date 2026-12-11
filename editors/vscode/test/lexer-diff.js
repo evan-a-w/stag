@@ -8,6 +8,7 @@ const { execFile, execFileSync } = require("child_process");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const { extractDocBlocks } = require("./doc-blocks");
 const { loadGrammar, tokenize } = require("./tokenize");
 
 const repo = execFileSync("git", ["rev-parse", "--show-toplevel"], {
@@ -56,7 +57,7 @@ const regions = new Set(["comment", "string", "quoted_string", "char"]);
 
 function inputs() {
   const result = [];
-  const files = execFileSync("git", ["ls-files", "--", "*.stag"], {
+  const files = execFileSync("git", ["ls-files", "--", "*.stag", "*.stagi"], {
     cwd: repo,
     encoding: "utf8",
   })
@@ -67,6 +68,9 @@ function inputs() {
       name: file,
       text: fs.readFileSync(path.join(repo, file), "utf8"),
     });
+  }
+  for (const block of extractDocBlocks(repo, "docs/learn_stag.md")) {
+    result.push({ name: block.name, text: block.text });
   }
   const corpus = fs.readFileSync(path.join(__dirname, "corpus.txt"), "utf8");
   for (const chunk of corpus.split(/^%%%% /m).slice(1)) {
@@ -104,6 +108,13 @@ function inputs() {
     "x \r y \t\r\n z",
     ".x f .M.x r.x M.x (e).x [a].x {}.x \"s\".x x'.x _.x 1.x (.x) [.x] {.x}",
     ">.x ..x .<.x>. .~.x .{.x} (* *).x (* *) .x x(* *).x \n.x \t.x .é .1 .`a",
+    "p.*.x a*.x p.*.@o &p.*.@o [|1; 2|].x a.[0].x a.[%expect] a.[%%generated]",
+    "[%%generated val x : option[int] ] [%%generatedx] [@nontail] [@@export \"f\"] [@@@warning \"-a\"]",
+    "[@a.b] [@a .b] [@let.x] x <- 1 'm <= global >= gc 'p => a = b",
+    "<int @ ('m <= global >= gc)>{x : mut?'a int <- local; -y; ..'r}",
+    "[-`A; ..'r] a - b -1 --1 ? 'a val mut x : int let nonrec f = 1",
+    "module type S = sig val x : int end functor (X : S) -> S external f : int = \"f\"",
+    "stack_ exclave_ region_ global_ forget ...x >..x a*).x (*.*).x",
   ];
   edgeCases.forEach((text, i) =>
     result.push({ name: `edge case ${i}: ${JSON.stringify(text)}`, text }),
@@ -118,10 +129,12 @@ function inputs() {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const alphabet = [
-    ..."'\"\\(*){}|.<>~-_aA0`\n é%[]",
+    ..."'\"\\(*){}|.<>~-_aA0`\n é%[]&?@",
     "(*", "*)", "{|", "|}", "{a|", "|a}", ".<", ">.", ".~", "\r\n", "\\\n",
-    "let", "%expect", "%expect_test", "'a'", "'\\", "\\x4", "12",
-    "end", "%inline",
+    "let", "%expect", "%expect_test", "%%generated", "'a'", "'\\", "\\x4", "12",
+    "end", "%inline", "<-", "<=", ">=", "=>", ".*", ".@", ".[", "[|", "|]",
+    "@@", "mut", "val", "sig", "functor", "nonrec", "external", "forget",
+    "stack_", "exclave_", "region_", "global_",
   ];
   for (let i = 0; i < randomCount; i++) {
     const length = 1 + Math.floor(random() * 16);

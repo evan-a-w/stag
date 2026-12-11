@@ -11,4 +11,5 @@ module Pipeline_config = Stag_build.Pipeline_config
 module Program = Stag_build.Program
 module Project = Stag_build.Project
 module Diagnostic = Stag_driver.Diagnostic
+module Doc_blocks = Stag_doc_blocks.Doc_blocks
 module Work = Stag_common.Work

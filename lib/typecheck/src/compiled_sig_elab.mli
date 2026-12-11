@@ -23,6 +23,7 @@ val compile_named
   :  Fresh.t
   -> Program_env.t
   -> name:Canonical_name.t
+  -> name_loc:Loc.t
   -> scope:Module_scope.t
   -> Syntax.Module_type.t
   -> Compiled_sig.t

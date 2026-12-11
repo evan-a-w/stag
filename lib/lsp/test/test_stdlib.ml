@@ -4,7 +4,7 @@ open! Import
 let checkout =
   ("stag/stag-stdlib", "")
   :: List.map
-       (Prelude.Sources.embedded.prelude :: Prelude.Sources.embedded.core)
+       (Prelude.Sources.files Prelude.Sources.embedded)
        ~f:(fun { path; contents } ->
          ( "stag/" ^ Option.value_exn (Stdlib_checkout.checkout_path path)
          , contents ))
@@ -53,6 +53,19 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
       opened stag/stdlib/core/sexp_parser.stag
       opened stag/stdlib/core/sexp_printer.stag
       opened stag/stdlib/core/string.stag
+      opened stag/stdlib/core/bool.stagi
+      opened stag/stdlib/core/char.stagi
+      opened stag/stdlib/core/int.stagi
+      opened stag/stdlib/core/list.stagi
+      opened stag/stdlib/core/lru.stagi
+      opened stag/stdlib/core/map.stagi
+      opened stag/stdlib/core/option.stagi
+      opened stag/stdlib/core/result.stagi
+      opened stag/stdlib/core/sexp.stagi
+      opened stag/stdlib/core/sexp_derive.stagi
+      opened stag/stdlib/core/sexp_parser.stagi
+      opened stag/stdlib/core/sexp_printer.stagi
+      opened stag/stdlib/core/string.stagi
       |}];
     let prelude = "stag/stdlib/prelude/prelude.stag" in
     let list = "stag/stdlib/core/list.stag" in
@@ -102,6 +115,8 @@ let%expect_test "errors in the prelude's sources are located in them" =
          ~with_:"let succc");
     [%expect
       {|
+      diagnostics stag/stdlib/core/int.stagi:
+        21:4-21:8 error: The value succ of the signature is not defined by the module
       diagnostics stag/stdlib/core/list.stag (version 3):
         15:32-15:40 error: Unbound value Int.succ
         79:20-79:28 error: Unbound value Int.succ
@@ -175,6 +190,7 @@ let%expect_test "errors in the prelude's sources are located in them" =
       ("let x = Prim.Nope.nope\n" ^ contents prelude);
     [%expect
       {|
+      diagnostics stag/stdlib/core/int.stagi: none
       diagnostics stag/stdlib/core/list.stag (version 3): none
       diagnostics stag/stdlib/core/sexp.stag: none
       diagnostics stag/stdlib/core/sexp_parser.stag: none
@@ -332,6 +348,18 @@ let%expect_test "programs in a checkout see its sources, with unsaved edits, \
         list
         ~version:2
         ("let length_plus_one l = Int.succ (length l)\n" ^ contents list);
+      [%expect
+        {|
+        diagnostics stag/tests/b.stag (version 1):
+          0:8-0:33 error: Unbound value Core.List.length_plus_one (the signature of Core.List hides it)
+        |}];
+      let list_i = "stag/stdlib/core/list.stagi" in
+      Client.did_open client list_i;
+      Client.did_change
+        client
+        list_i
+        ~version:2
+        (contents list_i ^ "val length_plus_one : list['a] @ _ -> int @ _\n");
       [%expect {| diagnostics stag/tests/b.stag (version 1): none |}];
       let line, character = position b "length_plus_one" in
       Client.print_definition client "stag/tests/b.stag" ~line ~character;
@@ -451,6 +479,8 @@ let%expect_test "two checkouts" =
       ( "other/" ^ String.chop_prefix_exn file ~prefix:"stag/"
       , if String.equal file "stag/stdlib/core/list.stag"
         then contents ^ "let length_plus_one l = Int.succ (length l)\n"
+        else if String.equal file "stag/stdlib/core/list.stagi"
+        then contents ^ "val length_plus_one : list['a] @ _ -> int @ _\n"
         else contents ))
   in
   Client.with_server
@@ -705,18 +735,31 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/proj/lib/stag
         stag/stdlib/prelude/prelude.stag
         stag/stdlib/core/bool.stag
+        stag/stdlib/core/bool.stagi
         stag/stdlib/core/char.stag
+        stag/stdlib/core/char.stagi
         stag/stdlib/core/int.stag
+        stag/stdlib/core/int.stagi
         stag/stdlib/core/list.stag
+        stag/stdlib/core/list.stagi
         stag/stdlib/core/lru.stag
+        stag/stdlib/core/lru.stagi
         stag/stdlib/core/map.stag
+        stag/stdlib/core/map.stagi
         stag/stdlib/core/option.stag
+        stag/stdlib/core/option.stagi
         stag/stdlib/core/result.stag
+        stag/stdlib/core/result.stagi
         stag/stdlib/core/sexp.stag
+        stag/stdlib/core/sexp.stagi
         stag/stdlib/core/sexp_derive.stag
+        stag/stdlib/core/sexp_derive.stagi
         stag/stdlib/core/sexp_parser.stag
+        stag/stdlib/core/sexp_parser.stagi
         stag/stdlib/core/sexp_printer.stag
+        stag/stdlib/core/sexp_printer.stagi
         stag/stdlib/core/string.stag
+        stag/stdlib/core/string.stagi
         |}];
       let stanza = "(executable (name app) (libraries lib))" in
       Out_channel.write_all
@@ -724,4 +767,172 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         ~data:stanza;
       build ();
       [%expect {| checks |}])
+;;
+
+let%expect_test "stdlib .stagi files support hover, definition, symbols, \
+                 semantic tokens and diagnostics"
+  =
+  Client.with_server ~files:checkout (fun client ->
+    let bool_i = "stag/stdlib/core/bool.stagi" in
+    let int_i = "stag/stdlib/core/int.stagi" in
+    let sexp_i = "stag/stdlib/core/sexp.stagi" in
+    Client.did_open client bool_i;
+    Client.did_open client int_i;
+    Client.did_open client sexp_i;
+    [%expect {| |}];
+    at client int_i "val succ" ~offset:4 ~f:Client.print_hover;
+    at client int_i "val succ" ~offset:4 ~f:Client.print_definition;
+    at client sexp_i "Of_sexp_error.t" ~offset:14 ~f:Client.print_hover;
+    at client sexp_i "Of_sexp_error.t" ~offset:14 ~f:Client.print_definition;
+    [%expect
+      {|
+      21:4 21:4-21:8 ```stag Core.Int.succ : int -> int ```
+      21:4 -> stag/stdlib/core/int.stag 22:4-22:8
+      14:41 14:27-14:42 ```stag type Core.Sexp.Of_sexp_error.t ```
+      14:41 -> stag/stdlib/core/sexp.stag 17:7-17:8
+      |}];
+    (match
+       Client.request
+         client
+         "textDocument/documentSymbol"
+         (Client.text_document client bool_i)
+     with
+     | None -> print_endline "none"
+     | Some json ->
+       let symbols =
+         match json with
+         | `List items ->
+           List.map items ~f:(fun item ->
+             let sym = Lsp_types.DocumentSymbol.t_of_yojson item in
+             let kind =
+               match sym.kind with
+               | Function -> "Function"
+               | Variable -> "Variable"
+               | Module -> "Module"
+               | Interface -> "Interface"
+               | Class -> "Class"
+               | Enum -> "Enum"
+               | Struct -> "Struct"
+               | Constructor -> "Constructor"
+               | other ->
+                 Yojson.Safe.to_string (Lsp_types.SymbolKind.yojson_of_t other)
+             in
+             sym.name, kind)
+         | _ -> []
+       in
+       print_s [%sexp (symbols : (string * string) list)]);
+    [%expect
+      {|
+      ((not Function) (equal Function) (compare Function) (to_string Function)
+       (of_string Function) (of_string_exn Function))
+      |}];
+    Client.print_semantic_tokens client bool_i;
+    [%expect
+      {|
+      0:0+7 Variable "default"
+      0:8+2 Operator "@@"
+      0:11+5 Variable "const"
+      1:0+3 Keyword "val"
+      1:4+3 Function (declaration) "not"
+      1:10+4 Type "bool"
+      1:15+1 Operator "@"
+      1:19+2 Operator "->"
+      1:22+4 Type "bool"
+      2:0+3 Keyword "val"
+      2:4+5 Function (declaration) "equal"
+      2:12+4 Type "bool"
+      2:17+1 Operator "@"
+      2:21+2 Operator "->"
+      2:25+4 Type "bool"
+      2:30+1 Operator "@"
+      2:34+2 Operator "->"
+      2:37+4 Type "bool"
+      2:43+1 Operator "@"
+      2:45+3 Type_parameter "'m0"
+      2:49+4 Keyword "with"
+      2:54+2 Variable "gc"
+      2:57+1 Operator "<"
+      2:58+1 Operator "="
+      2:60+3 Type_parameter "'m0"
+      2:64+3 Variable "and"
+      2:68+3 Type_parameter "'m0"
+      2:72+1 Operator "<"
+      2:73+1 Operator "="
+      2:75+6 Variable "global"
+      3:0+3 Keyword "val"
+      3:4+7 Function (declaration) "compare"
+      3:14+4 Type "bool"
+      3:19+1 Operator "@"
+      3:23+2 Operator "->"
+      3:26+4 Type "bool"
+      3:31+1 Operator "@"
+      3:35+2 Operator "->"
+      3:38+3 Type "int"
+      3:42+1 Operator "@"
+      4:0+3 Keyword "val"
+      4:4+9 Function (declaration) "to_string"
+      4:16+4 Type "bool"
+      4:21+1 Operator "@"
+      4:25+2 Operator "->"
+      4:28+6 Type "string"
+      4:35+1 Operator "@"
+      5:0+3 Keyword "val"
+      5:4+9 Function (declaration) "of_string"
+      5:16+6 Type "string"
+      5:23+1 Operator "@"
+      5:27+2 Operator "->"
+      5:30+6 Type "option"
+      5:37+4 Type "bool"
+      5:43+1 Operator "@"
+      6:0+3 Keyword "val"
+      6:4+13 Function (declaration) "of_string_exn"
+      6:20+6 Type "string"
+      6:27+1 Operator "@"
+      6:31+2 Operator "->"
+      6:34+4 Type "bool"
+      6:39+1 Operator "@"
+      |}];
+    Client.did_change
+      client
+      bool_i
+      ~version:2
+      (String.substr_replace_first
+         (contents bool_i)
+         ~pattern:"val not : bool @ _ -> bool"
+         ~with_:"val not : string -> bool");
+    [%expect
+      {|
+      diagnostics stag/stdlib/core/bool.stagi (version 2):
+        1:0-1:24 error: The value not has type bool -> bool, which is not as general as the type string -> bool of the signature
+          related stag/stdlib/core/bool.stag 0:0-0:23: The module defines it here
+      diagnostics stag/stdlib/core/option.stag:
+        7:25-7:36 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/result.stag:
+        7:26-7:35 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/sexp.stag:
+        399:51-399:69 error: This expression has type bool but an expression was expected of type string
+        400:52-400:70 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/sexp_parser.stag:
+        33:30-33:58 error: This expression has type bool but an expression was expected of type string
+        121:26-121:54 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/sexp_printer.stag:
+        48:20-48:42 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/string.stag:
+        63:26-63:63 error: This expression has type bool but an expression was expected of type string
+      diagnostics stag/stdlib/core/string.stagi:
+        21:0-21:77 error: The value exists has type (char -> string) -> string -> bool, which is not as general as the type (char -> bool) -> string -> bool of the signature
+          related stag/stdlib/core/string.stag 63:0-63:63: The module defines it here
+      |}];
+    Client.did_change client bool_i ~version:3 (contents bool_i);
+    [%expect
+      {|
+      diagnostics stag/stdlib/core/bool.stagi (version 3): none
+      diagnostics stag/stdlib/core/option.stag: none
+      diagnostics stag/stdlib/core/result.stag: none
+      diagnostics stag/stdlib/core/sexp.stag: none
+      diagnostics stag/stdlib/core/sexp_parser.stag: none
+      diagnostics stag/stdlib/core/sexp_printer.stag: none
+      diagnostics stag/stdlib/core/string.stag: none
+      diagnostics stag/stdlib/core/string.stagi: none
+      |}])
 ;;

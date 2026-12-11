@@ -1,0 +1,69 @@
+(* SYNTAX TEST "source.stag" "mutability, places, arrays, modes, externals and attributes"
+let nonrec id x = x
+(* <--- keyword.other.let.stag
+(*  ^^^^^^ keyword.other.nonrec.stag
+(*         ^^ entity.name.function.stag
+let mut total = 0
+(* <--- keyword.other.let.stag
+(*  ^^^ keyword.other.mut.stag
+(*      ^^^^^ entity.name.function.stag
+external c_labs : int -> int = "labs"
+(* <-------- keyword.other.external.stag
+(*       ^^^^^^ entity.name.function.stag
+(*                             ^^^^^^ string.quoted.double.stag
+  [@@@warning "-unused"]
+(*^ meta.attribute.stag punctuation.section.attribute.begin.stag
+(* ^^^ meta.attribute.stag punctuation.definition.attribute.stag
+(*    ^^^^^^^ meta.attribute.stag entity.name.attribute.stag
+(*            ^^^^^^^^^ meta.attribute.stag string.quoted.double.stag
+(*                     ^ meta.attribute.stag punctuation.section.attribute.end.stag
+  [@@export "stag_rt_init"]
+(*^ meta.attribute.stag punctuation.section.attribute.begin.stag
+(* ^^ meta.attribute.stag punctuation.definition.attribute.stag
+(*   ^^^^^^ meta.attribute.stag entity.name.attribute.stag
+(*          ^^^^^^^^^^^^^^ meta.attribute.stag string.quoted.double.stag
+(*                        ^ meta.attribute.stag punctuation.section.attribute.end.stag
+let f x =
+  total <- Int.add total 1;
+(*      ^^ keyword.operator.assign.stag - meta.type.code
+  let a = [| 10; 20; 30 |] in
+(*        ^^ punctuation.section.array.begin.stag
+(*                      ^^ punctuation.section.array.end.stag
+  a.[1] <- 99;
+(* ^^ punctuation.section.index.begin.stag
+(*    ^ punctuation.section.brackets.end.stag
+(*      ^^ keyword.operator.assign.stag
+  let q = &p.*.@o in
+(*        ^ keyword.operator.address.stag
+(*          ^^ keyword.operator.deref.stag
+(*            ^^ punctuation.accessor.offset.stag
+  let v = (p.*.key, a*.key, [|1|].x, a.[0].x) in
+(*            ^ punctuation.accessor.stag - punctuation.accessor.root
+(*             ^^^ variable.other.property.stag
+(*                    ^ punctuation.accessor.root.stag
+(*                               ^ punctuation.accessor.stag - punctuation.accessor.root
+(*                                        ^ punctuation.accessor.stag - punctuation.accessor.root
+  let y = stack_ (exclave_ (region_ (global_ (forget x (g x [@nontail]))))) in
+(*        ^^^^^^ keyword.other.stack_.stag
+(*                ^^^^^^^^ keyword.other.exclave_.stag
+(*                          ^^^^^^^ keyword.other.region_.stag
+(*                                   ^^^^^^^ keyword.other.global_.stag
+(*                                            ^^^^^^ keyword.other.forget.stag
+(*                                                          ^ meta.attribute.stag punctuation.section.attribute.begin.stag
+(*                                                           ^ meta.attribute.stag punctuation.definition.attribute.stag
+(*                                                            ^^^^^^^ meta.attribute.stag entity.name.attribute.stag
+(*                                                                   ^ meta.attribute.stag punctuation.section.attribute.end.stag
+  y
+let c : <int @ ('m <= global >= gc)>{x?'p : mut?'a int <- local; -y; ..'r} = c
+(*      ^ meta.type.code.stag punctuation.definition.code-type.begin.stag
+(*                 ^^ meta.type.code.stag keyword.operator.comparison.stag
+(*                           ^^ meta.type.code.stag keyword.operator.comparison.stag
+(*                                 ^ meta.type.code.stag punctuation.definition.code-type.end.stag
+(*                                  ^ meta.type.code.context.stag punctuation.section.braces.begin.stag
+(*                                    ^ meta.type.code.context.stag keyword.operator.optional.stag
+(*                                     ^^ meta.type.code.context.stag entity.name.type.parameter.stag
+(*                                          ^^^ meta.type.code.context.stag keyword.other.mut.stag
+(*                                             ^ meta.type.code.context.stag keyword.operator.optional.stag
+(*                                                     ^^ meta.type.code.context.stag keyword.operator.assign.stag
+(*                                                               ^ meta.type.code.context.stag keyword.operator.minus.stag
+(*                                                                       ^ meta.type.code.context.stag punctuation.section.braces.end.stag

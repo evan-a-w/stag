@@ -67,7 +67,7 @@ type module_ =
   ; splice : splice option (* Of a spliced module. *)
   ; alias : alias option
   ; mutable seal : seal option
-  ; module_types : (Module_type.t * t) String.Table.t
+  ; module_types : (Loc.t * Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
   ; mutable functor_ : functor_ option
@@ -1054,7 +1054,8 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
               module_.module_types
               ~key:name.txt
               ~data:
-                ( mty
+                ( name.loc
+                , mty
                 , { scope with hidden = Some (Member Module_type, name.txt) } )
           | Module_splice (name, expr, expansion) ->
             ignore
@@ -1366,8 +1367,9 @@ let declared_later ~modules (t : t) ((kind, name) : Member.t) =
   match t.position, kind with
   | End, _ -> false
   | At _, Member Module_type ->
-    Option.exists (Hashtbl.find t.module_.module_types name) ~f:(fun (_, at) ->
-      later at)
+    Option.exists
+      (Hashtbl.find t.module_.module_types name)
+      ~f:(fun (_, _, at) -> later at)
   | At _, Module when modules ->
     Option.exists
       (Option.bind
@@ -1658,7 +1660,7 @@ let rec register_compiled_sig
                  ; through_params = Module_path.Set.empty
                  }
              : module_))
-      | Module_type { name; sig_ = _; loc; name_loc = _ } ->
+      | Module_type { name; sig_ = _; loc; name_loc } ->
         if declare_structural
         then (
           add_member (Member Module_type) name;
@@ -1667,7 +1669,8 @@ let rec register_compiled_sig
             module_.module_types
             ~key:name
             ~data:
-              ( empty_mty
+              ( name_loc
+              , empty_mty
               , { scope with hidden = Some (Member Module_type, name) } ));
         hooks.declare_item scope item)
 ;;
@@ -4334,7 +4337,7 @@ let named_sig scope (path : Decl_path.t) ~loc =
       Option.bind (module_at scope module_) ~f:(fun module_ ->
         Hashtbl.find module_.module_types mty_name)
     with
-    | Some (mty, scope) -> Ok (name, mty, scope)
+    | Some (name_loc, mty, scope) -> Ok (name, name_loc, mty, scope)
     | None -> Error (Typecheck_error.create ~loc (Unbound_module_type path)))
 ;;
 
@@ -4947,9 +4950,8 @@ let without t namespace name =
 ;;
 
 let module_type_scope t name =
-  with_viewer
-    ~viewer:(viewer_of t)
-    (snd (Hashtbl.find_exn t.module_.module_types name))
+  let _, _, scope = Hashtbl.find_exn t.module_.module_types name in
+  with_viewer ~viewer:(viewer_of t) scope
 ;;
 
 let resolve_alias t name =

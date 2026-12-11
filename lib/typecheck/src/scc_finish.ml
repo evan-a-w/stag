@@ -476,6 +476,7 @@ let finish_scc
                ; partials
                ; export = None
                ; viewpoint = Module_scope.path member.module_
+               ; name_loc = member.name_loc
                }
            | In_progress { body = None; _ } | Unchecked | Done _ -> None))
   in
@@ -709,6 +710,7 @@ let finish_scc
           ; partials
           ; export
           ; viewpoint = Module_scope.path member.module_
+          ; name_loc = member.name_loc
           }
         in
         Toplevel_binding.set_state

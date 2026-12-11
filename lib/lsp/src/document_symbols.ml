@@ -1,15 +1,5 @@
 open! Import
 
-let rec is_function_type (ty : Syntax.Type_expr.t) =
-  match ty.txt with
-  | Arrow _ | Curried_arrow _ -> true
-  | Moded (inner, _)
-  | Modality (inner, _)
-  | Constrained (inner, _)
-  | Bounded (inner, _) -> is_function_type inner
-  | _ -> false
-;;
-
 let symbol
   text
   ?(children = [])
@@ -50,6 +40,55 @@ let type_decl_symbol
   in
   let symbol_kind, children = symbols kind in
   symbol text ~children ~kind:symbol_kind ~loc ~name_loc:name.loc name.txt
+;;
+
+let rec of_module_type text (mty : Syntax.Module_type.t) =
+  match mty.txt with
+  | Sig items -> List.concat_map items ~f:(of_sig_item text)
+  | Functor (_, result) -> of_module_type text result
+  | With (mty, _) -> of_module_type text mty
+  | Path _ -> []
+
+and of_sig_item text (item : Syntax.Module_type.Item.t) =
+  let symbol = symbol text in
+  let loc = item.loc in
+  match item.txt with
+  | Val { name; mut_ = _; ty } ->
+    [ symbol
+        ~kind:(if Syntax_names.is_function_type ty then Function else Variable)
+        ~loc
+        ~name_loc:name.loc
+        name.txt
+    ]
+  | Type decl -> [ type_decl_symbol text ~loc decl ]
+  | Exception (name, _) ->
+    [ symbol
+        ~detail:"exception"
+        ~kind:Constructor
+        ~loc
+        ~name_loc:name.loc
+        name.txt
+    ]
+  | Module (name, mty) ->
+    [ symbol
+        ~children:(of_module_type text mty)
+        ~kind:Module
+        ~loc
+        ~name_loc:name.loc
+        name.txt
+    ]
+  | Module_alias (name, _) ->
+    [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
+  | Module_type (name, mty) ->
+    [ symbol
+        ~children:(of_module_type text mty)
+        ~kind:Interface
+        ~loc
+        ~name_loc:name.loc
+        name.txt
+    ]
+  | Include mty -> of_module_type text mty
+  | Default_modality _ -> []
 ;;
 
 let of_toplevels text toplevels =
@@ -98,6 +137,35 @@ let of_toplevels text toplevels =
           ~name_loc:name.loc
           name.txt
       ]
+    | Sealed_module (name, _, body) ->
+      [ symbol
+          ~children:
+            (List.concat_map (Syntax.Sealed_body.toplevels body) ~f:of_toplevel)
+          ~kind:Module
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Module_alias (name, _, _) ->
+      [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
+    | Module_type (name, mty) ->
+      [ symbol
+          ~children:(of_module_type text mty)
+          ~kind:Interface
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Functor { name; params = _; result = _; body } ->
+      [ symbol
+          ~children:(List.concat_map body ~f:of_toplevel)
+          ~kind:Module
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
+    | Module_apply { name; mty = _; functor_ = _; args = _ } ->
+      [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
     | Module_splice (name, _, expansion) ->
       [ symbol
           ~children:(of_expansion expansion)
@@ -119,12 +187,7 @@ let of_toplevels text toplevels =
       [ symbol ~detail:"bench" ~kind:Event ~loc ~name_loc:name.loc name.txt ]
     | Include (_, expansion) -> of_expansion expansion
     | Attributed (toplevel, _) -> of_toplevel toplevel
-    | Attribute _
-    | Sealed_module _
-    | Module_alias _
-    | Module_type _
-    | Functor _
-    | Module_apply _ -> []
+    | Attribute _ -> []
   and of_expansion expansion =
     Option.value_map expansion ~default:[] ~f:(fun expansion ->
       List.concat_map expansion.txt ~f:of_toplevel)
@@ -133,52 +196,5 @@ let of_toplevels text toplevels =
 ;;
 
 let of_interface text interface =
-  let symbol = symbol text in
-  let rec of_module_type (mty : Syntax.Module_type.t) =
-    match mty.txt with
-    | Sig items -> List.concat_map items ~f:of_item
-    | Functor (_, result) -> of_module_type result
-    | With (mty, _) -> of_module_type mty
-    | Path _ -> []
-  and of_item (item : Syntax.Module_type.Item.t) =
-    let loc = item.loc in
-    match item.txt with
-    | Val { name; mut_ = _; ty } ->
-      [ symbol
-          ~kind:(if is_function_type ty then Function else Variable)
-          ~loc
-          ~name_loc:name.loc
-          name.txt
-      ]
-    | Type decl -> [ type_decl_symbol text ~loc decl ]
-    | Exception (name, _) ->
-      [ symbol
-          ~detail:"exception"
-          ~kind:Constructor
-          ~loc
-          ~name_loc:name.loc
-          name.txt
-      ]
-    | Module (name, mty) ->
-      [ symbol
-          ~children:(of_module_type mty)
-          ~kind:Module
-          ~loc
-          ~name_loc:name.loc
-          name.txt
-      ]
-    | Module_alias (name, _) ->
-      [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
-    | Module_type (name, mty) ->
-      [ symbol
-          ~children:(of_module_type mty)
-          ~kind:Interface
-          ~loc
-          ~name_loc:name.loc
-          name.txt
-      ]
-    | Include mty -> of_module_type mty
-    | Default_modality _ -> []
-  in
-  List.concat_map (Interface.items interface) ~f:of_item
+  List.concat_map (Interface.items interface) ~f:(of_sig_item text)
 ;;

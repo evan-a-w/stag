@@ -5,6 +5,13 @@ t = ... end].
 The toolchain (dune, ocamlformat, clang, ...) is only available in the flake's
 dev shell: run commands through it, eg. `nix develop -c dune build`.
 
+Whenever adding or changing syntax, tokens, AST nodes, or language constructs,
+keep editor tooling up to date as part of the same change: update the language
+server (`lib/lsp/` — document symbols, syntax names, semantic tokens, index,
+and checker) and the VS Code extension (`editors/vscode/syntaxes/stag.tmLanguage.yaml`,
+`editors/vscode/package.json`, and its grammar/lexer tests), and verify with
+`dune build @lib/lsp/test/runtest` and `./editors/vscode/test.sh`.
+
 Always run ocamlformat after you finish (eg. nix develop -c ocamlformat --inplace bin/*/*.ml lib/*/*/*.ml lib/*/*/*.mli).
 
 Prefer to write explicit interfaces for new files in the mli, rather than just
