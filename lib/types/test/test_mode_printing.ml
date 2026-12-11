@@ -1,5 +1,6 @@
 open! Import
 module Mode_printing = Stag_types.Mode_printing
+module Curried_capture = Stag_types.Curried_capture
 
 let ok_exn = function
   | Ok () -> ()
@@ -244,7 +245,8 @@ let%expect_test "an argument bounded by another and a point" =
 ;;
 
 let%expect_test "arguments joined into a result stay apart, as match_value \
-                 takes no join" =
+                 takes no join"
+  =
   (* [Option.value]: ['a <= 'r] and ['b <= 'r], released on locality. *)
   let a = var () in
   let b = var () in
@@ -353,5 +355,110 @@ let%expect_test "a relation no inline mode writes stays in [with]" =
     {|
     polar: string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1)
     exact: string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1)
+    |}]
+;;
+
+(* A curried arrow's result written without a mode reads back as the partial
+   application holding the arguments before it ([Curried_capture]). A result
+   raised only by constants is elided as one whatever its curry: the gap in
+   docs/plans.md. Programs returning function values are in
+   test_interface_round_trip.ml. *)
+let function_value = Type.TArrow (Type.int, Type.int, Arrow_modes.default)
+
+(* A function value's curry, as [Type_env] gives a function returning one. *)
+let value_curry : Arrow_modes.Side.t = Fixed Arrow_modes.default_curry_const
+
+let%expect_test "a function value result bounded from below by the default" =
+  let a = var () in
+  let r = var () in
+  at_least r Stage Nonportable;
+  at_least r Provenance Gc;
+  print (arrow ~curry:value_curry a Type.int r function_value);
+  [%expect
+    {|
+    polar: int @ _ -> int -> int
+    exact: int @ _ -> (int -> int) @ (>= nonportable gc)
+    |}]
+;;
+
+let%expect_test "a function value result fixed at the default" =
+  let a = var () in
+  let r = var () in
+  at_least r Stage Nonportable;
+  at_least r Provenance Gc;
+  at_most r Stage Nonportable;
+  at_most r Provenance Gc;
+  at_most r Locality Global;
+  at_most r Access Writable;
+  print (arrow ~curry:value_curry a Type.int r function_value);
+  [%expect
+    {|
+    polar: int @ _ -> int -> int
+    exact: int @ _ -> int -> int
+    |}]
+;;
+
+let%expect_test "a function value result returned by a function of two \
+                 arguments"
+  =
+  let a = var () in
+  let b = var () in
+  let partial = var () in
+  let r = var () in
+  ok_exn (Curried_capture.constrain partial ~captured:[ Var a ] reason);
+  at_least r Stage Nonportable;
+  at_least r Provenance Gc;
+  print
+    (arrow
+       ~curry:(Fixed { Arrow_modes.default_const with locality = Local })
+       a
+       Type.int
+       partial
+       (arrow ~curry:value_curry b Type.int r function_value));
+  [%expect
+    {|
+    polar: int @ _ -> int @ _ -> int -> int
+    exact: int @ _ -> int @ _ -> (int -> int) @ (>= nonportable gc)
+    |}]
+;;
+
+let%expect_test "a partial application result is written without a mode only \
+                 with the curry it reads back with"
+  =
+  let print_with ~curry =
+    let a = var () in
+    let partial = var () in
+    ok_exn (Curried_capture.constrain partial ~captured:[ Var a ] reason);
+    print
+      (arrow
+         ~curry:(Fixed { Arrow_modes.default_const with locality = curry })
+         a
+         Type.int
+         partial
+         (arrow (var ()) Type.int (var ()) Type.int))
+  in
+  print_with ~curry:Local;
+  print_with ~curry:Regional;
+  [%expect
+    {|
+    polar: int @ _ -> int @ _ -> int @ _
+    exact: int @ _ -> int @ _ -> int @ _
+    polar: int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    exact: int @ 'm0 -> (int @ _ -> int @ _) @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    |}]
+;;
+
+let%expect_test "a function value result whose curry may be any point reads \
+                 back as a partial application"
+  =
+  let a = var () in
+  let r = var () in
+  at_least r Stage Nonportable;
+  at_least r Provenance Gc;
+  print (arrow ~curry:(Var (var ())) a Type.int r function_value);
+  [%expect
+    {|
+    polar: int @ _ -> int -> int
+    exact: int @ _ -> @(>= nonportable gc) int -> int
     |}]
 ;;

@@ -81,3 +81,11 @@ let curry ~(upper : Mode.Locality.t) : Mode.Locality.t =
   | Local -> Local
   | Global | Regional -> Arrow_modes.default_curry_const.locality
 ;;
+
+let curry_of (partial : Arrow_modes.Side.t) =
+  curry
+    ~upper:
+      (match Arrow_modes.Side.on_axis partial Locality with
+       | Point (locality, _) -> locality
+       | Var var -> (Mode.Var.upper var).locality)
+;;

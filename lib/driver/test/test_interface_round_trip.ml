@@ -1093,3 +1093,93 @@ let compose f g x = f (g x)
     as general
     |}]
 ;;
+
+(* A function returning a function value, not a partial application of its own,
+   has its result written with a mode: written without one, it would read back
+   as a partial application, whose curry lets a tail call give it further
+   arguments. *)
+let%expect_test "returned function values" =
+  round_trip
+    ~as_general:true
+    {|
+let g (y : int) = y
+let add (a : int) (b : int) = Int.add a b
+let r : ptr[int -> int] = Ptr.make g
+type fn = { run : int -> int }
+let q : ptr[fn] = Ptr.make { run = g }
+let f (x : int) = r.*
+let h (x : int) (z : int) = r.*
+let k (x : int) = q.*.run
+let closure (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
+let global_closure (x : int) = fun (y : int) -> Int.add x y
+let partial (x : int) = add x
+let unapplied (x : int) = add
+let either (x : bool) = match x with | true -> r.* | false -> g
+|};
+  [%expect
+    {|
+    default @@ const
+    val g : int @ _ -> int @ _
+    val add : int @ _ -> int @ _ -> int @ _
+    val r : ptr[int -> int] @@ nonportable
+    type fn = { run : int -> int }
+    val q : ptr[fn] @@ nonportable
+    val f : int @ _ -> (int -> int) @ global
+    val h : int @ _ -> int @ _ -> (int -> int) @ global
+    val k : int @ _ -> (int -> int) @ global
+    val closure : int @ _ -> (int @ _ -> int @ _) @ (>= local gc)
+    val global_closure : int @ _ -> int @ _ -> int @ _
+    val partial : int @ _ -> (int @ _ -> int @ _) @ (>= gc)
+    val unapplied : int @ _ -> (int @ 'm0 -> (int @ _ -> int @ _) @ (exclave('m0) >= gc)) @ _
+    val either : bool @ _ -> (int @ (<= global gc) -> int) @ global
+    sealed
+    as general
+    |}]
+;;
+
+let%expect_test "returned function values, used through the interface" =
+  let source =
+    {|
+let g (y : int) = y
+let r : ptr[int -> int] = Ptr.make g
+let f (x : int) = r.*
+let h (x : int) (z : int) = r.*
+|}
+  in
+  let interface =
+    let driver =
+      Driver.check_files
+        ~interpreter:Treewalk.interpreter
+        [ { Source_file.path = "a.stag"; contents = source } ]
+      |> Result.ok
+      |> Option.value_exn
+    in
+    Option.value_exn
+      (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
+  in
+  let user =
+    {|
+let a = A.f 1 2
+let b = A.h 1 2 3
+let c = (A.f 1) 2
+let d (x : int) = A.f x
+|}
+  in
+  File_check.check_files
+    [ "a.stag", source; "a.stagi", interface; "b.stag", user ];
+  [%expect
+    {|
+    module A : sig
+      val g : int -> int
+      val r : ptr[int -> int]
+      val f : int -> int -> int
+      val h : int -> int -> int -> int
+    end
+    module B : sig
+      val a : int
+      val b : int
+      val c : int
+      val d : int -> int -> int
+    end
+    |}]
+;;

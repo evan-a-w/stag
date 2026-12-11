@@ -834,14 +834,9 @@ module Vars = struct
            || Mode_relation.unwritten_curry_is_any vars.relation ->
       Var (Annotation_vars.fresh_mode vars)
     | Annotation _ when curried_result ->
-      let upper : Mode.Locality.t =
-        match Arrow_modes.Side.on_axis res Locality with
-        | Point (locality, _) -> locality
-        | Var var -> (Mode.Var.upper var).locality
-      in
       Fixed
         { Arrow_modes.default_const with
-          locality = Curried_capture.curry ~upper
+          locality = Curried_capture.curry_of res
         }
     | Annotation _ | Params _ -> Arrow_modes.default_curry
   ;;
@@ -2217,8 +2212,7 @@ let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
       Option.iter curry ~f:(fun curry ->
         let fixed : Mode.Const.t =
           { Arrow_modes.default_const with
-            locality =
-              Curried_capture.curry ~upper:(Mode.Var.upper partial).locality
+            locality = Curried_capture.curry_of (Var partial)
           }
         in
         Mode.Error.ok_exn

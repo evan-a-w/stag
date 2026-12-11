@@ -62,6 +62,26 @@ milestone 4:
   same holds of `Option.value`, `Option.first_some` and `List.append`. Only
   classes no curry holds (a callback's result and the last argument, say)
   could be written as one, their join; none of `Option`'s are.
+- A curried arrow's result is printed bare when `Mode_printing` elides it as a
+  partial application (`is_partial_alone`), without checking that its curry
+  is the one `Curried_capture.curry_of` reads back. A real partial
+  application's curry is fixed from its partial's upper bound when it is
+  made, and that bound may tighten later, so the two can't simply be
+  compared; a hand-built result raised only by constants with a function
+  value's curry prints bare (`test_mode_printing.ml`). The programs found
+  (`let f x = r.*`) print the mode. The partial application should carry
+  its curry as a function of the partial (one source of truth), so the
+  printer can compare them.
+- A callback partially applied inside its higher-order function: for
+  `let curry3 f x y = f x y` (and `flip f x y = f y x`), `print-interface`
+  writes `('a @ ('m0 <= regional >= portable) -> ('b @ ... -> 'c @ 'm2) @
+  (<= regional)) @ _ -> 'a @ 'm0 -> ...`, bounding the callback's partial
+  application and so its first argument by `regional`. The implementation
+  takes a callback of a `local` first argument with a `local` one
+  (`A.curry3 (fun (x : int @ local) y -> y) a 2`, `a` local); through the
+  interface it is rejected: the printed interface seals, but is less general
+  than the implementation, which `print-interface` should not be. Not a
+  regression (main prints the same).
 - An inline mode is only a function type's side's (its variable's polarity
   comes from where the side is in the type): a binding's or an expression's
   annotation (`(x : t @ exclave('m))`), a declaration's type and `with`

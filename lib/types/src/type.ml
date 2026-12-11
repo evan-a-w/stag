@@ -2866,13 +2866,36 @@ module Printer = struct
         | _ -> false
       in
       let global = curried_global t ~curried modes.res in
+      (* A curried arrow's result written without a mode reads back as its
+         partial application, with the curry [Curried_capture.curry_of] gives of
+         it. Where the printing is read back, one not [bare] whose curry can't
+         be that, a function value returned, is written with a mode, even the
+         default's. *)
+      let curry_reads_back =
+        (not res_is_arrow)
+        ||
+        let expected = Curried_capture.curry_of modes.res in
+        match modes.curry with
+        | Fixed const -> Mode.Locality.equal const.locality expected
+        | Var_at { locality; _ } -> Mode.Locality.equal locality expected
+        | Var var ->
+          Mode.Locality.compare (Mode.Var.lower var).locality expected <= 0
+          && Mode.Locality.compare expected (Mode.Var.upper var).locality <= 0
+      in
       let bare =
         partial
         || ((not t.curried_moded)
             && curried_default t ~curried modes ~res_ty:res)
       in
+      let moded_function_value =
+        res_is_arrow
+        && (Option.is_some t.modes || t.curried_moded)
+        && (not bare)
+        && not curry_reads_back
+      in
       let unwritten =
-        (is_default_side ~curried t modes.res ~ty:res && not global) || bare
+        (not moded_function_value)
+        && ((is_default_side ~curried t modes.res ~ty:res && not global) || bare)
       in
       let curry_requires_local =
         match modes.curry with
@@ -2915,6 +2938,8 @@ module Printer = struct
       let compute_res_mode ~bracketed =
         match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
         | _ when bare -> None
+        | Unwritten, _ when moded_function_value ->
+          Some (locality_atom (side_locality t modes.res))
         | text, false -> Mode_text.to_string ~bracketed text
         | Unwritten, true -> Some "global"
         | Var_name name, true -> Some name

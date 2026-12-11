@@ -23,12 +23,22 @@ let written interface =
   |> Item_namespace.Name.Set.of_list
 ;;
 
+module Block = struct
+  (* [active_default] is the modality of the [val]s written without one at its
+     start, as its lines are to be printed: the [default @@ m]s before it set
+     it, and the blocks, whose lines start with none, keep it. *)
+  type t =
+    { block : Interface.Generated.t
+    ; items : (Signature.Item.t list, Diagnostic.t) Result.t
+    ; active_default : Value_modality.t
+    }
+end
+
 (* For each block, the items of the module [items] it is to hold, or why it
    can't. *)
 let blocks items interface ~written =
-  let blocks = Interface.generated interface in
   let block_names =
-    List.filter_map blocks ~f:(fun block ->
+    List.filter_map (Interface.generated interface) ~f:(fun block ->
       Option.map block.name ~f:(fun name -> name.txt))
   in
   let undeclared item = not (Set.mem written (Signature.declared_name item)) in
@@ -36,21 +46,17 @@ let blocks items interface ~written =
     String.equal (snd (Signature.declared_name item)) name
   in
   let unnamed_seen = ref false in
-  List.map blocks ~f:(fun (block : Interface.Generated.t) ->
-    let error message =
-      block, Error (Diagnostic.create ~loc:block.loc message)
-    in
+  let block_items (block : Interface.Generated.t) =
+    let error message = Error (Diagnostic.create ~loc:block.loc message) in
     match block.name with
     | None when !unnamed_seen ->
       error "An interface can have only one unnamed [%%generated] block"
     | None ->
       unnamed_seen := true;
-      ( block
-      , Ok
-          (List.filter items ~f:(fun item ->
-             undeclared item
-             && not (List.exists block_names ~f:(fun name -> named name item))))
-      )
+      Ok
+        (List.filter items ~f:(fun item ->
+           undeclared item
+           && not (List.exists block_names ~f:(fun name -> named name item))))
     | Some name ->
       if List.count block_names ~f:(String.equal name.txt) > 1
       then error (sprintf "Several [%%%%generated %s] blocks" name.txt)
@@ -70,22 +76,20 @@ let blocks items interface ~written =
             (sprintf
                "Every item named %s is declared elsewhere in the interface"
                name.txt)
-        | items -> block, Ok items))
-;;
-
-(* For each block, the modality of the [val]s written without one at its start,
-   as its lines are to be printed: the [default @@ m]s before it set it, and the
-   blocks, whose lines start with none, keep it. *)
-let active_defaults interface =
-  List.filter_map
-    (List.folding_map
-       interface
-       ~init:Value_modality.default
-       ~f:(fun active (part : Interface.Part.t) ->
-         match part with
-         | Item item -> Sig_val.default_after [ item ] ~active, None
-         | Generated _ -> active, Some active))
-    ~f:Fn.id
+        | items -> Ok items)
+  in
+  List.folding_map
+    interface
+    ~init:Value_modality.default
+    ~f:(fun active (part : Interface.Part.t) ->
+      match part with
+      | Item item -> Sig_val.default_after [ item ] ~active, None
+      | Generated block ->
+        ( active
+        , Some
+            { Block.block; items = block_items block; active_default = active }
+        ))
+  |> List.filter_opt
 ;;
 
 let generated_concrete_types ~path items =
@@ -145,17 +149,13 @@ let correction
      | None -> None, []
      | Some items ->
        let written = written interface in
-       let blocks =
-         List.zip_exn
-           (blocks items interface ~written)
-           (active_defaults interface)
-       in
+       let blocks = blocks items interface ~written in
        let errors =
-         List.filter_map blocks ~f:(fun ((_, result), _) -> Result.error result)
+         List.filter_map blocks ~f:(fun block -> Result.error block.items)
        in
        let generated =
-         List.concat_map blocks ~f:(fun ((_, result), _) ->
-           Result.ok result |> Option.value ~default:[])
+         List.concat_map blocks ~f:(fun block ->
+           Result.ok block.items |> Option.value ~default:[])
        in
        let generated_types = generated_concrete_types ~path generated in
        let crosses, crosses_access =
@@ -179,10 +179,8 @@ let correction
        let stale =
          List.filter_map
            blocks
-           ~f:
-             (fun
-               (((block : Interface.Generated.t), result), active_default) ->
-             let%bind.Option items = Result.ok result in
+           ~f:(fun { Block.block; items; active_default } ->
+             let%bind.Option items = Result.ok items in
              let%bind.Option lines =
                Signature.interface_lines
                  implementation

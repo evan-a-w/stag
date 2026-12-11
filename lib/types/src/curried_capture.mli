@@ -45,3 +45,6 @@ val constrain
     [upper]: unbounded if it may be [local], as of a curried function, else the
     default. *)
 val curry : upper:Mode.Locality.t -> Mode.Locality.t
+
+(** [curry] of a partial application at [partial], by its upper bound. *)
+val curry_of : Arrow_modes.Side.t -> Mode.Locality.t
