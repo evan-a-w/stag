@@ -73,6 +73,21 @@ let blocks items interface ~written =
         | items -> block, Ok items))
 ;;
 
+(* For each block, the modality of the [val]s written without one at its start,
+   as its lines are to be printed: the [default @@ m]s before it set it, and the
+   blocks, whose lines start with none, keep it. *)
+let active_defaults interface =
+  List.filter_map
+    (List.folding_map
+       interface
+       ~init:Value_modality.default
+       ~f:(fun active (part : Interface.Part.t) ->
+         match part with
+         | Item item -> Sig_val.default_after [ item ] ~active, None
+         | Generated _ -> active, Some active))
+    ~f:Fn.id
+;;
+
 let generated_concrete_types ~path items =
   let rec go ~module_path =
     List.concat_map ~f:(function
@@ -130,12 +145,16 @@ let correction
      | None -> None, []
      | Some items ->
        let written = written interface in
-       let blocks = blocks items interface ~written in
+       let blocks =
+         List.zip_exn
+           (blocks items interface ~written)
+           (active_defaults interface)
+       in
        let errors =
-         List.filter_map blocks ~f:(fun (_, result) -> Result.error result)
+         List.filter_map blocks ~f:(fun ((_, result), _) -> Result.error result)
        in
        let generated =
-         List.concat_map blocks ~f:(fun (_, result) ->
+         List.concat_map blocks ~f:(fun ((_, result), _) ->
            Result.ok result |> Option.value ~default:[])
        in
        let generated_types = generated_concrete_types ~path generated in
@@ -160,13 +179,16 @@ let correction
        let stale =
          List.filter_map
            blocks
-           ~f:(fun ((block : Interface.Generated.t), result) ->
+           ~f:
+             (fun
+               (((block : Interface.Generated.t), result), active_default) ->
              let%bind.Option items = Result.ok result in
              let%bind.Option lines =
                Signature.interface_lines
                  implementation
                  ~path
                  ~only:(List.mem items ~equal:phys_equal)
+                 ~active_default
                  ~abbreviation
                  ~crosses
                  ~crosses_access

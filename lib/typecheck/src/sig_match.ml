@@ -320,7 +320,7 @@ end
 
 (* A hint at the modality a signature needs to give a value of these modes. *)
 let modality_suggestion ~stage ~provenance ~access =
-  match Signature.value_modality_atoms ~stage ~provenance ~access with
+  match Value_modality.atoms { stage; provenance; access } with
   | [] -> " (the value's mode needs no modality)"
   | atoms ->
     sprintf " (the value's mode needs `@@ %s`)" (String.concat ~sep:" " atoms)

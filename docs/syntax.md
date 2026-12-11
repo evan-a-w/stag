@@ -930,7 +930,10 @@ module C : ORD = M                    (* a sealed view of M *)
 - A module type sees the module types before it, in a signature too; its own
   name in it, or a cycle, is an error or the enclosing scope's.
 - `print-interface` leaves out the default modality (so prints `@@ const` for
-  most functions, which compile-time code may then use), and the unconstrained
+  most functions, which compile-time code may then use), starts a signature
+  with `default @@ m` where that saves writing modalities (a `val` of the
+  language default then printing `@@ nonportable`; a `[%%generated]` block's
+  `val`s follow the `default @@ m` before it), and the unconstrained
   mode (`@ _`) of a function type's side whose type crosses every mode axis
   (holds no pointers, as the interface sees it): read back as the default, it
   is as general.

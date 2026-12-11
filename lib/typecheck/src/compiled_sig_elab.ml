@@ -2829,9 +2829,9 @@ and elaborate_sig_items
                     ~viewpoint
                 with
                 | Ok (scheme, _) ->
-                  let stage = Sig_val.stage sig_val in
-                  let provenance = Sig_val.provenance sig_val in
-                  let access = Sig_val.access sig_val in
+                  let { Value_modality.stage; provenance; access } =
+                    sig_val.modality
+                  in
                   let rec collect_curried
                     args
                     partials
@@ -2898,7 +2898,7 @@ and elaborate_sig_items
                              ~stage
                              ~provenance
                              ~access
-                             ~loc:sig_val.mode.loc
+                             ~loc:sig_val.modality_loc
                          in
                          let arg_modes =
                            List.map curried_args ~f:(fun (_, side) ->
@@ -2938,7 +2938,7 @@ and elaborate_sig_items
                           ; access
                           ; loc = item.loc
                           ; name_loc = name.loc
-                          ; mode_loc = sig_val.mode.loc
+                          ; mode_loc = sig_val.modality_loc
                           })
                 | Error err -> drop_item (report_here err) item)))
        | Exception (name, args) ->

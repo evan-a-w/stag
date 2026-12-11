@@ -20,6 +20,7 @@ module Unification_error = Stag_types.Unification_error
 module Type_key = Stag_types.Type_key
 module Scheme = Stag_types.Scheme
 module Signature = Stag_types.Signature
+module Value_modality = Stag_types.Value_modality
 module Syntax = Stag_syntax.Syntax
 module Prim = Stag_ir.Prim
 module Typed = Stag_ir.Typed

@@ -80,13 +80,14 @@ signature says. An abstract type crosses as the interface sees it.
   > let k (x : int) : int @ read_only = x
   > X
   $ stag print-interface cross.stag | tee cross.stagi
+  default @@ const
   module M : sig
     type t
     val mk : int -> t
   end
-  val g : int @ _ -> int @ _ @@ const
-  val h : M.t @ 'm0 -> int @ _ @@ const with read_only <= 'm0
-  val k : int @ _ -> int @ _ @@ const
+  val g : int @ _ -> int @ _
+  val h : M.t @ 'm0 -> int @ _ with read_only <= 'm0
+  val k : int @ _ -> int @ _
   $ stag check cross.stag > /dev/null
   $ stag print-interface cross.stag | diff cross.stagi -
 
