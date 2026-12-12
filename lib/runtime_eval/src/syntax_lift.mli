@@ -4,11 +4,10 @@ open! Import
     [Stag.Type_ref.Path.t], and [Prim.Value.t] values via [Lift.Make] into
     [Stag_runtime] memory.
 
-    All [write_*] functions require [(dst_s, dst_p)] to be GC-rooted storage of
-    the target type's [Layout.t] (e.g. a [Scalar_stack]/[Shadow_stack] slot or a
-    rooted heap block). Intermediate heap allocations are stored into rooted
-    slots before recursing, so a GC triggered mid-lift never sweeps a partially
-    constructed value. *)
+    All [write_*] functions require [dst] to be GC-rooted storage of the target
+    type's [Layout.t] (e.g. a unified shadow-frame slot or a rooted heap block).
+    Intermediate heap allocations are stored into rooted slots before recursing,
+    so a GC triggered mid-lift never sweeps a partially constructed value. *)
 
 val type_expr
   :  state:Runtime_state.t
@@ -19,8 +18,7 @@ val type_expr
 val write_type_expr
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Type_expr.t
   -> unit
 
@@ -33,8 +31,7 @@ val type_decl_kind
 val write_type_decl_kind
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Type_decl.Kind.t
   -> unit
 
@@ -47,8 +44,7 @@ val pattern
 val write_pattern
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Pattern.t
   -> unit
 
@@ -61,8 +57,7 @@ val expr
 val write_expr
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Expr.t
   -> unit
 
@@ -75,8 +70,7 @@ val toplevel
 val write_toplevel
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Toplevel.t
   -> unit
 
@@ -89,8 +83,7 @@ val program
 val write_program
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Syntax.Program.t
   -> unit
 
@@ -103,8 +96,7 @@ val type_ref_path
 val write_type_ref_path
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> [ `Prelude of string list | `Program of string list ]
   -> unit
 
@@ -119,8 +111,7 @@ val write_reflected_decl
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
   -> decl_type:Typed.Record_type.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Reflected_decl.t option
   -> unit
 
@@ -133,7 +124,6 @@ val of_prim
 val write_prim
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> Prim.Value.t
   -> unit

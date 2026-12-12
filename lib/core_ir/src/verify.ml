@@ -163,17 +163,80 @@ let check_dst ~ctx (dst : (Vreg.t * Ty.t) option) (expected : Ty.t option) =
           (exp : Ty.t)]
 ;;
 
+let check_bitmap_bounds ~what ~size_words ~ptr_bitmap =
+  if Bitmap.ptrdata_words ptr_bitmap > size_words
+  then
+    Or_error.error_s
+      [%message
+        "Core_ir.Verify: ptr_bitmap exceeds size_words"
+          (what : string)
+          (size_words : int)
+          ~ptrdata_words:(Bitmap.ptrdata_words ptr_bitmap : int)]
+  else Ok ()
+;;
+
+let check_type_desc_ref
+  ~what
+  (program : Program.t)
+  ~size_words
+  ~ptr_bitmap
+  ~desc
+  =
+  let%bind () = check_bitmap_bounds ~what ~size_words ~ptr_bitmap in
+  let needs_desc =
+    (not (Bitmap.is_empty ptr_bitmap))
+    && (not (Bitmap.is_all_ones ptr_bitmap ~size_words))
+    && not (Bitmap.fits_inline ptr_bitmap ~size_words)
+  in
+  match needs_desc, desc with
+  | false, None -> Ok ()
+  | false, Some sid ->
+    Or_error.error_s
+      [%message
+        "Core_ir.Verify: unexpected type_desc for inline/homogeneous layout"
+          (what : string)
+          (sid : Static_id.t)
+          (size_words : int)]
+  | true, None ->
+    Or_error.error_s
+      [%message
+        "Core_ir.Verify: missing type_desc for >50-word mixed layout"
+          (what : string)
+          (size_words : int)]
+  | true, Some sid ->
+    let%bind s = find_static ~what program sid in
+    (match s.kind with
+     | Type_desc { size_words = dw; ptr_bitmap = dbm }
+       when dw = size_words && Bitmap.equal dbm ptr_bitmap -> Ok ()
+     | _ ->
+       Or_error.error_s
+         [%message
+           "Core_ir.Verify: type_desc mismatch"
+             (what : string)
+             (sid : Static_id.t)
+             (size_words : int)
+             (ptr_bitmap : Bitmap.t)
+             ~got:(s.kind : Static_data.Kind.t)])
+;;
+
 let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
   let fn_ctx = sprintf "fn %s (fn%d)" fn.name (Fn_id.to_int fn.id) in
   let%bind () =
-    if fn.shadow_slots < 0
-    then
-      Or_error.error_s
-        [%message
-          "Core_ir.Verify: negative shadow_slots"
-            (fn_ctx : string)
-            (fn.shadow_slots : int)]
-    else Ok ()
+    match fn.frame with
+    | None -> Ok ()
+    | Some { bytes; ptr_bitmap } ->
+      let%bind () =
+        if bytes <= 0 || bytes % 8 <> 0
+        then
+          Or_error.error_s
+            [%message
+              "Core_ir.Verify: invalid frame bytes (must be positive multiple \
+               of 8)"
+                (fn_ctx : string)
+                (bytes : int)]
+        else Ok ()
+      in
+      check_bitmap_bounds ~what:fn_ctx ~size_words:(bytes / 8) ~ptr_bitmap
   in
   let%bind () =
     if fn.exn_slots < 0
@@ -302,8 +365,7 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
     Array.iter fn.blocks ~f:(fun (bb : Block.t) ->
       Array.iter bb.instrs ~f:(fun (ins : Instr.t) ->
         match ins.dst, ins.op with
-        | ( Some (v, _)
-          , (Scalar_slot_addr _ | Shadow_slot_addr _ | Exn_slot_addr _) ) ->
+        | Some (v, _), (Scalar_slot_addr _ | Frame_addr | Exn_slot_addr _) ->
           ignore (add v : bool)
         | _ -> ()));
     let changed = ref true in
@@ -395,28 +457,15 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
     | Fn_addr fid ->
       let%bind (_ : Func.t) = find_fn ~what:ctx program fid in
       check_dst ~ctx ins.dst (Some (Ptr Raw))
-    | Global_scalar_addr gid ->
+    | Global_addr gid ->
       let%bind g = find_global ~what:ctx program gid in
       let%bind () =
-        if g.scalar_bytes > 0
+        if g.bytes > 0
         then Ok ()
         else
           Or_error.error_s
             [%message
-              "Core_ir.Verify: global_scalar_addr on global with 0 scalar_bytes"
-                (ctx : string)
-                (gid : Global_id.t)]
-      in
-      check_dst ~ctx ins.dst (Some (Ptr Raw))
-    | Global_ptr_addr gid ->
-      let%bind g = find_global ~what:ctx program gid in
-      let%bind () =
-        if g.ptr_words > 0
-        then Ok ()
-        else
-          Or_error.error_s
-            [%message
-              "Core_ir.Verify: global_ptr_addr on global with 0 ptr_words"
+              "Core_ir.Verify: global_addr on global with 0 bytes"
                 (ctx : string)
                 (gid : Global_id.t)]
       in
@@ -427,6 +476,17 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
           ~what:ctx
           ~idx:(Scalar_slot.to_int slot)
           ~len:(Array.length fn.scalar_slots)
+      in
+      check_dst ~ctx ins.dst (Some (Ptr Raw))
+    | Frame_addr ->
+      let%bind () =
+        match fn.frame with
+        | Some _ -> Ok ()
+        | None ->
+          Or_error.error_s
+            [%message
+              "Core_ir.Verify: frame_addr in function without frame"
+                (ctx : string)]
       in
       check_dst ~ctx ins.dst (Some (Ptr Raw))
     | Exn_slot_addr slot ->
@@ -593,50 +653,20 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
       let%bind () = check_ty_eq ~ctx ~expected:(Ptr Raw) ~got:td in
       let%bind () = check_ty_eq ~ctx ~expected:I64 ~got:tb in
       check_dst ~ctx ins.dst None
-    | Memzero_ptrs { dst; count } ->
-      let%bind td = use dst in
-      let%bind tc = use count in
-      let%bind () = check_ty_eq ~ctx ~expected:(Ptr Raw) ~got:td in
-      let%bind () = check_ty_eq ~ctx ~expected:I64 ~got:tc in
-      check_dst ~ctx ins.dst None
-    | Shadow_load slot ->
-      let%bind () =
-        check_bounds
-          ~what:ctx
-          ~idx:(Shadow_slot.to_int slot)
-          ~len:fn.shadow_slots
+    | Clear_region_ptrs { first_word; count } ->
+      let frame_words =
+        Option.value_map fn.frame ~default:0 ~f:Func.Frame_desc.size_words
       in
-      check_dst ~ctx ins.dst (Some (Ptr Gc))
-    | Shadow_store { slot; value } ->
       let%bind () =
-        check_bounds
-          ~what:ctx
-          ~idx:(Shadow_slot.to_int slot)
-          ~len:fn.shadow_slots
-      in
-      let%bind tv = use value in
-      let%bind () = check_ty_eq ~ctx ~expected:(Ptr Gc) ~got:tv in
-      check_dst ~ctx ins.dst None
-    | Shadow_slot_addr slot ->
-      let%bind () =
-        check_bounds
-          ~what:ctx
-          ~idx:(Shadow_slot.to_int slot)
-          ~len:fn.shadow_slots
-      in
-      check_dst ~ctx ins.dst (Some (Ptr Raw))
-    | Clear_region_ptrs { first; count } ->
-      let first_idx = Shadow_slot.to_int first in
-      let%bind () =
-        if first_idx < 0 || count < 0 || first_idx + count > fn.shadow_slots
+        if first_word < 0 || count < 0 || first_word + count > frame_words
         then
           Or_error.error_s
             [%message
               "Core_ir.Verify: clear_region_ptrs out of bounds"
                 (ctx : string)
-                (first_idx : int)
+                (first_word : int)
                 (count : int)
-                ~shadow_slots:(fn.shadow_slots : int)]
+                (frame_words : int)]
         else Ok ()
       in
       check_dst ~ctx ins.dst None
@@ -644,6 +674,13 @@ let check_fn (program : Program.t) (fn : Func.t) : unit Or_error.t =
     | Gc_alloc { header } | Region_alloc { header } ->
       let%bind th = use header in
       let%bind () = check_ty_eq ~ctx ~expected:I64 ~got:th in
+      check_dst ~ctx ins.dst (Some (Ptr Gc))
+    | Gc_alloc_array { desc; capacity } | Region_alloc_array { desc; capacity }
+      ->
+      let%bind td = use desc in
+      let%bind tc = use capacity in
+      let%bind () = check_ty_eq ~ctx ~expected:(Ptr Raw) ~got:td in
+      let%bind () = check_ty_eq ~ctx ~expected:I64 ~got:tc in
       check_dst ~ctx ins.dst (Some (Ptr Gc))
     | Region_enter -> check_dst ~ctx ins.dst (Some I64)
     | Region_exit mark ->
@@ -894,33 +931,86 @@ let check_program (program : Program.t) : unit Or_error.t =
             Or_error.error_s
               [%message
                 "Core_ir.Verify: negative Zero_buf length" (i : int) (len : int)]
-        | Scanned { scalar_words = _; ptr_words } ->
-          Array.fold ptr_words ~init:(Ok ()) ~f:(fun acc p ->
+        | Type_desc { size_words; ptr_bitmap } ->
+          if size_words < 0 || Bitmap.ptrdata_words ptr_bitmap > size_words
+          then
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: invalid Type_desc"
+                  (i : int)
+                  (size_words : int)
+                  (ptr_bitmap : Bitmap.t)]
+          else Ok ()
+        | Array_desc { elem_bytes; elem_bitmap } ->
+          if elem_bytes <= 0
+             || elem_bytes % 8 <> 0
+             || Bitmap.ptrdata_words elem_bitmap > elem_bytes / 8
+          then
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: invalid Array_desc"
+                  (i : int)
+                  (elem_bytes : int)
+                  (elem_bitmap : Bitmap.t)]
+          else Ok ()
+        | Scanned { words; ptr_bitmap; header_desc } ->
+          let size_words = Array.length words in
+          let%bind () =
+            check_type_desc_ref
+              ~what:(sprintf "static s%d" i)
+              program
+              ~size_words
+              ~ptr_bitmap
+              ~desc:header_desc
+          in
+          Array.foldi words ~init:(Ok ()) ~f:(fun wi acc w ->
             let%bind () = acc in
-            match p with
-            | Static_data.Ptr_word.Null -> Ok ()
-            | Tag n ->
-              if n > 0 && n < 4096
-              then Ok ()
-              else
+            if Bitmap.mem ptr_bitmap wi
+            then (
+              match w with
+              | Static_data.Word.Null -> Ok ()
+              | Tag n ->
+                if n > 0 && n < 4096
+                then Ok ()
+                else
+                  Or_error.error_s
+                    [%message
+                      "Core_ir.Verify: static scanned ptr word tag out of range"
+                        (i : int)
+                        (wi : int)
+                        (n : int)]
+              | Static_addr sid ->
+                let%bind target =
+                  find_static ~what:"static ptr word" program sid
+                in
+                (match Static_data.addr_space target with
+                 | Gc -> Ok ()
+                 | Raw ->
+                   Or_error.error_s
+                     [%message
+                       "Core_ir.Verify: static scanned ptr word points to Raw \
+                        static"
+                         (i : int)
+                         (wi : int)
+                         (sid : Static_id.t)])
+              | Int64 _ | Fn_addr _ ->
                 Or_error.error_s
                   [%message
-                    "Core_ir.Verify: static scanned ptr_word tag out of range"
+                    "Core_ir.Verify: non-pointer word at pointer bitmap index"
                       (i : int)
-                      (n : int)]
-            | Static_addr sid ->
-              let%bind target =
-                find_static ~what:"static ptr_word" program sid
-              in
-              (match Static_data.addr_space target with
-               | Gc -> Ok ()
-               | Raw ->
-                 Or_error.error_s
-                   [%message
-                     "Core_ir.Verify: static scanned ptr_word points to Raw \
-                      static"
-                       (i : int)
-                       (sid : Static_id.t)])))
+                      (wi : int)
+                      (w : Static_data.Word.t)])
+            else (
+              match w with
+              | Static_data.Word.Int64 _ | Fn_addr _ | Static_addr _ | Null ->
+                Ok ()
+              | Tag n ->
+                Or_error.error_s
+                  [%message
+                    "Core_ir.Verify: Tag word at non-pointer bitmap index"
+                      (i : int)
+                      (wi : int)
+                      (n : int)])))
   in
   let%bind () =
     Map.fold
@@ -930,17 +1020,26 @@ let check_program (program : Program.t) : unit Or_error.t =
         let%bind () = acc in
         let i = Global_id.to_int gid in
         if (not (Global_id.equal g.id gid))
-           || g.scalar_bytes < 0
-           || (not (is_power_of_two g.scalar_align))
-           || g.ptr_words < 0
+           || g.bytes < 0
+           || not (is_power_of_two g.align)
         then
           Or_error.error_s
             [%message "Core_ir.Verify: invalid global" (i : int) (g : Global.t)]
         else (
+          let size_words = (g.bytes + 7) / 8 in
+          let%bind () =
+            check_bitmap_bounds
+              ~what:(sprintf "global g%d" i)
+              ~size_words
+              ~ptr_bitmap:g.ptr_bitmap
+          in
+          let%bind () =
+            check_names_defined ~what:"global" program (Global.iter_names g)
+          in
           match g.init with
           | Zero -> Ok ()
           | Bytes bytes ->
-            if String.length bytes = g.scalar_bytes && g.ptr_words = 0
+            if String.length bytes = g.bytes && Bitmap.is_empty g.ptr_bitmap
             then Ok ()
             else
               Or_error.error_s
@@ -950,20 +1049,18 @@ let check_program (program : Program.t) : unit Or_error.t =
                     ~bytes_len:(String.length bytes : int)
                     (g : Global.t)]
           | Words words ->
-            let expected_words = (g.scalar_bytes + 7) / 8 in
-            if g.ptr_words <> 0
-               || g.scalar_bytes <= 0
-               || Array.length words <> expected_words
+            if (not (Bitmap.is_empty g.ptr_bitmap))
+               || g.bytes <= 0
+               || Array.length words <> size_words
             then
               Or_error.error_s
                 [%message
                   "Core_ir.Verify: global Words init mismatch"
                     (i : int)
                     ~words_len:(Array.length words : int)
-                    (expected_words : int)
+                    ~expected_words:(size_words : int)
                     (g : Global.t)]
-            else
-              check_names_defined ~what:"global" program (Global.iter_names g)))
+            else Ok ()))
   in
   let%bind () =
     Array.foldi
@@ -1107,7 +1204,7 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
         let%bind () = acc in
         match s.kind with
         | C_string _ | Zero_buf _ -> Ok ()
-        | Bytes _ | Scanned _ ->
+        | Bytes _ | Scanned _ | Type_desc _ | Array_desc _ ->
           Or_error.error_s
             [%message
               "Freestanding verification failed: managed static data not \
@@ -1129,14 +1226,14 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
       ~init:(Ok ())
       ~f:(fun ~key:_ ~data:(g : Global.t) acc ->
         let%bind () = acc in
-        if g.ptr_words > 0
+        if not (Bitmap.is_empty g.ptr_bitmap)
         then
           Or_error.error_s
             [%message
               "Freestanding verification failed: global contains traced GC \
                pointers"
                 ~name:(g.name : string)
-                ~ptr_words:(g.ptr_words : int)]
+                ~ptr_bitmap:(g.ptr_bitmap : Bitmap.t)]
         else Ok ())
   in
   Map.fold
@@ -1145,14 +1242,14 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
     ~f:(fun ~key:_ ~data:(fn : Func.t) acc ->
       let%bind () = acc in
       let%bind () =
-        if fn.shadow_slots > 0
-        then
+        match fn.frame with
+        | Some frame ->
           Or_error.error_s
             [%message
               "Freestanding verification failed: function uses shadow stack"
                 ~fn:(fn.name : string)
-                ~shadow_slots:(fn.shadow_slots : int)]
-        else Ok ()
+                (frame : Func.Frame_desc.t)]
+        | None -> Ok ()
       in
       let%bind () =
         if fn.exn_slots > 0
@@ -1176,22 +1273,21 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
                   "Freestanding verification failed: runtime call not allowed"
                     ~fn:(fn.name : string)
                     ~runtime_fn:(rfn : Runtime_fn.t)]
-            | Gc_alloc _ ->
+            | Gc_alloc _ | Gc_alloc_array _ ->
               Or_error.error_s
                 [%message
                   "Freestanding verification failed: GC allocation not allowed"
                     ~fn:(fn.name : string)]
-            | Region_alloc _ | Region_enter | Region_exit _ ->
+            | Region_alloc _
+            | Region_alloc_array _
+            | Region_enter
+            | Region_exit _ ->
               Or_error.error_s
                 [%message
                   "Freestanding verification failed: region operation not \
                    allowed"
                     ~fn:(fn.name : string)]
-            | Shadow_load _
-            | Shadow_store _
-            | Shadow_slot_addr _
-            | Clear_region_ptrs _
-            | Clear_all_dead_region_ptrs ->
+            | Frame_addr | Clear_region_ptrs _ | Clear_all_dead_region_ptrs ->
               Or_error.error_s
                 [%message
                   "Freestanding verification failed: shadow stack operation \
@@ -1203,7 +1299,7 @@ let check_freestanding (program : Program.t) : unit Or_error.t =
                   "Freestanding verification failed: exception handling not \
                    allowed"
                     ~fn:(fn.name : string)]
-            | Global_ptr_addr _ | Memzero_ptrs _ | Addr_space_cast _
+            | Addr_space_cast _
             | Null_ptr Gc
             | Int_to_ptr { addr_space = Gc; _ } ->
               Or_error.error_s

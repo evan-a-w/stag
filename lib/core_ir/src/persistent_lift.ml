@@ -103,21 +103,82 @@ let read_bytes_i64_le buf off : int64 =
   !acc
 ;;
 
-let scalar_words_of_bytes buf =
-  let len = Bytes.length buf in
-  assert (len % 8 = 0);
-  Array.init (len / 8) ~f:(fun i ->
-    Static_data.Word.Int64 (read_bytes_i64_le buf (i * 8)))
+let write_i64_le buf off (v : int64) =
+  for i = 0 to 7 do
+    let byte =
+      Int64.shift_right_logical v (i * 8)
+      |> Int64.bit_and 0xffL
+      |> Int64.to_int_exn
+    in
+    Bytes.set buf (off + i) (Char.of_int_exn byte)
+  done
 ;;
 
-let read_padded_scalars ~src_s ~scalar_bytes =
-  let padded = round_up_word scalar_bytes in
+let read_padded_bytes ~src ~bytes =
+  let padded = round_up_word bytes in
   let buf = Bytes.make padded '\000' in
-  if scalar_bytes > 0
+  if bytes > 0
   then (
-    let raw = Layout_mem.read_bytes src_s ~len:scalar_bytes in
-    Bytes.blit ~src:raw ~src_pos:0 ~dst:buf ~dst_pos:0 ~len:scalar_bytes);
+    let raw = Layout_mem.read_bytes src ~len:bytes in
+    Bytes.blit ~src:raw ~src_pos:0 ~dst:buf ~dst_pos:0 ~len:bytes);
   buf
+;;
+
+let build_static_words ~buf ~relocs =
+  let len = Bytes.length buf in
+  assert (len % 8 = 0);
+  let n = len / 8 in
+  assert (Array.length relocs = n);
+  Array.init n ~f:(fun i ->
+    match relocs.(i) with
+    | Some w -> w
+    | None -> Static_data.Word.Int64 (read_bytes_i64_le buf (i * 8)))
+;;
+
+let init_ptr_relocs_static ~src ~bitmap ~relocs ~word_off =
+  Bitmap.iter_set bitmap ~f:(fun w ->
+    let addr = Memory.load_addr (Addr.add src (w * 8)) in
+    let word =
+      if Addr.is_non_pointer addr
+      then (
+        let n =
+          Nativeint.to_int_exn (Type_layout_util.addr_to_nativeint addr)
+        in
+        if n = 0 then Static_data.Word.Null else Static_data.Word.Tag n)
+      else Static_data.Word.Null
+    in
+    relocs.(word_off + w) <- Some word)
+;;
+
+let sanitize_ptr_words_in_bytes ~src ~bitmap ~dst_bytes ~dst_byte_off =
+  Bitmap.iter_set bitmap ~f:(fun w ->
+    let addr = Memory.load_addr (Addr.add src (w * 8)) in
+    if not (Addr.is_non_pointer addr)
+    then write_i64_le dst_bytes (dst_byte_off + (w * 8)) 0L)
+;;
+
+let read_type_desc_from_memory desc_addr =
+  let size_words = Stag_runtime.Type_desc.Fixed.size_words desc_addr in
+  let ptrdata_words = Stag_runtime.Type_desc.Fixed.ptrdata_words desc_addr in
+  let bm_words = (ptrdata_words + 63) / 64 in
+  let words =
+    Array.init bm_words ~f:(fun i ->
+      Int64_u.to_int64 (Stag_runtime.Type_desc.Fixed.bitmap_word desc_addr i))
+  in
+  size_words, Bitmap.of_words words
+;;
+
+let read_array_desc_from_memory desc_addr =
+  let elem_bytes = Stag_runtime.Type_desc.Array.elem_bytes desc_addr in
+  let elem_ptrdata_words =
+    Stag_runtime.Type_desc.Array.elem_ptrdata_words desc_addr
+  in
+  let bm_words = (elem_ptrdata_words + 63) / 64 in
+  let words =
+    Array.init bm_words ~f:(fun i ->
+      Int64_u.to_int64 (Stag_runtime.Type_desc.Array.bitmap_word desc_addr i))
+  in
+  elem_bytes, Bitmap.of_words words
 ;;
 
 let peel_arrows rt_types ~count ty =
@@ -173,7 +234,7 @@ let intrinsic_partial_signature
 ;;
 
 let callable_partial_frame (arg_layouts : Layout.t array) =
-  let fb = Frame_layout.Builder.create () in
+  let fb = Frame_layout.Builder.create ~with_owner:false () in
   let _env = Frame_layout.Builder.alloc fb Eval_slot.unit_layout in
   let arg_slots = Array.map arg_layouts ~f:(Frame_layout.Builder.alloc fb) in
   let frame = Frame_layout.Builder.finalize fb in
@@ -189,35 +250,20 @@ let package_slots_and_layout rt_types (psig : Type.package_sig) =
   slots, pkg_layout
 ;;
 
-let write_i64_le buf off (v : int64) =
-  for i = 0 to 7 do
-    let byte =
-      Int64.shift_right_logical v (i * 8)
-      |> Int64.bit_and 0xffL
-      |> Int64.to_int_exn
-    in
-    Bytes.set buf (off + i) (Char.of_int_exn byte)
-  done
-;;
-
 (* Calls [f] on each pointer word of a value, with the type of the value it
    holds and that value's layout. *)
-let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
+let iter_ptr_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
   let resolver = Runtime_types.resolver rt_types in
-  let rec go ~ty ~layout ~src_s ~src_p =
-    if Layout.ptr_words layout = 0
+  let rec go ~ty ~layout ~src =
+    if not (Layout.has_ptrs layout)
     then Ok ()
     else (
       let ty = Type_layout_util.expand_ty rt_types ty in
       let part ~ty ~(place : Layout.Place.t) =
-        go
-          ~ty
-          ~layout:place.layout
-          ~src_s:(Addr.add src_s place.scalar_offset)
-          ~src_p:(Addr.add src_p (place.ptr_index * 8))
+        go ~ty ~layout:place.layout ~src:(Addr.add src place.offset)
       in
       match ty with
-      | TCode _ | TArrow _ | TPackage _ -> f ~ty ~layout src_p
+      | TCode _ | TArrow _ | TPackage _ -> f ~ty ~layout src
       | TTuple elem_tys ->
         List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
           let%bind () = acc in
@@ -230,13 +276,13 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
       | TVariant { row; _ } ->
         let entries = Mono_type.Subst.sorted_concrete_row_entries row in
         let disc = Layout.discriminant layout |> Option.value_exn in
-        let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+        let case = Layout_mem.read_discriminant disc ~src in
         let _, ty = List.nth_exn entries case in
         part ~ty ~place:(Layout.place layout [ Case case; Field 0 ])
       | TCon (type_name, args) ->
         (match Builtin_type.find_kind type_name, args with
          | Some (String | Exn), [] | Some (Box | Ptr | Array), _ ->
-           f ~ty ~layout src_p
+           f ~ty ~layout src
          | ( ( Some
                  ( Int
                  | Bool
@@ -258,7 +304,7 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
                 | Field_ref
                 | Value_ref
                 | Module_ref
-                | Sealed_expr ) -> f ~ty ~layout src_p
+                | Sealed_expr ) -> f ~ty ~layout src
             | Some (List | Option) | None ->
               let decl =
                 Runtime_types.Resolver.find resolver type_name
@@ -277,7 +323,7 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
                        ~place:(Layout.place layout [ Field i ]))
                | Variant ctors ->
                  let disc = Layout.discriminant layout |> Option.value_exn in
-                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                 let case = Layout_mem.read_discriminant disc ~src in
                  let ctor = List.nth_exn ctors case in
                  List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                    let%bind () = acc in
@@ -291,7 +337,7 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
             "Persistent_lift: unsupported pointer-holding type"
               ~ty:(Type.to_string_hum other : string)])
   in
-  go ~ty ~layout ~src_s ~src_p
+  go ~ty ~layout ~src
 ;;
 
 (* Whether an unboxed value of [ty] may contain any [Builtin_type.Kind.Exn_tag]
@@ -358,21 +404,17 @@ let ty_may_contain_exn_tag rt_types ty =
   go ~active_cons:Canonical_name.Set.empty ~active_nodes:Int.Set.empty ty
 ;;
 
-(* Calls [f] on the scalar address of each inline [Builtin_type.Kind.Exn_tag]
-   leaf within a value (without crossing pointer boundaries). *)
-let iter_exn_tag_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t =
+(* Calls [f] on the address of each inline [Builtin_type.Kind.Exn_tag] leaf
+   within a value (without crossing pointer boundaries). *)
+let iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
   let resolver = Runtime_types.resolver rt_types in
-  let rec go ~ty ~layout ~src_s ~src_p =
-    if Layout.scalar_bytes layout = 0
+  let rec go ~ty ~layout ~src =
+    if Layout.bytes layout = 0
     then Ok ()
     else (
       let ty = Type_layout_util.expand_ty rt_types ty in
       let part ~ty ~(place : Layout.Place.t) =
-        go
-          ~ty
-          ~layout:place.layout
-          ~src_s:(Addr.add src_s place.scalar_offset)
-          ~src_p:(Addr.add src_p (place.ptr_index * 8))
+        go ~ty ~layout:place.layout ~src:(Addr.add src place.offset)
       in
       match ty with
       | TVar _ | TCode _ | TArrow _ | TPackage _ -> Ok ()
@@ -388,12 +430,12 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t 
       | TVariant { row; _ } ->
         let entries = Mono_type.Subst.sorted_concrete_row_entries row in
         let disc = Layout.discriminant layout |> Option.value_exn in
-        let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+        let case = Layout_mem.read_discriminant disc ~src in
         let _, ty = List.nth_exn entries case in
         part ~ty ~place:(Layout.place layout [ Case case; Field 0 ])
       | TCon (type_name, args) ->
         (match Builtin_type.find_kind type_name, args with
-         | Some Exn_tag, [] -> f src_s
+         | Some Exn_tag, [] -> f src
          | ( Some
                ( Int
                | Bool
@@ -437,7 +479,7 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t 
                        ~place:(Layout.place layout [ Field i ]))
                | Variant ctors ->
                  let disc = Layout.discriminant layout |> Option.value_exn in
-                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                 let case = Layout_mem.read_discriminant disc ~src in
                  let ctor = List.nth_exn ctors case in
                  List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                    let%bind () = acc in
@@ -446,7 +488,7 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src_s ~src_p ~f : unit Or_error.t 
                      ~place:(Layout.place layout [ Case case; Field j ]))
                | Alias _ | Abstract -> Ok ()))))
   in
-  go ~ty ~layout ~src_s ~src_p
+  go ~ty ~layout ~src
 ;;
 
 let prepare_snapshot t (g : Compiled.Global.t) ~ident
@@ -500,7 +542,7 @@ let collect_reachable_fns
   : unit Or_error.t
   =
   let%bind snap = prepare_snapshot t g ~ident in
-  if Layout.ptr_words snap.layout = 0
+  if not (Layout.has_ptrs snap.layout)
   then Ok ()
   else (
     let%bind state = require_state t ~what:(sprintf "scan %s" g.name) in
@@ -537,52 +579,52 @@ let collect_reachable_fns
         ~word:(Addr.diff at (Type_layout_util.addr_of_nativeint start) / 8)
         leaf
     in
-    let add_value_leaves block ~ty ~layout ~src_s ~src_p =
-      iter_ptr_leaves
-        rt_types
-        ~ty
-        ~layout
-        ~src_s
-        ~src_p
-        ~f:(fun ~ty ~layout:_ at ->
-          add_leaf block ~at (Value (Type_layout_util.expand_ty rt_types ty)))
+    let add_value_leaves block ~ty ~layout ~src =
+      iter_ptr_leaves rt_types ~ty ~layout ~src ~f:(fun ~ty ~layout:_ at ->
+        add_leaf block ~at (Value (Type_layout_util.expand_ty rt_types ty)))
     in
-    let rec walk_value ~ty ~layout ~src_s ~src_p : unit Or_error.t =
-      if Layout.ptr_words layout = 0
+    let add_exn_tag_leaves (start, block) ~ty ~layout ~src =
+      if not (ty_may_contain_exn_tag rt_types ty)
+      then Ok ()
+      else (
+        let start_addr = Type_layout_util.addr_of_nativeint start in
+        iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f:(fun at ->
+          Persisted_block.add_exn_tag
+            block
+            ~byte_offset:(Addr.diff at start_addr);
+          Ok ()))
+    in
+    let rec walk_value ~ty ~layout ~src : unit Or_error.t =
+      if not (Layout.has_ptrs layout)
       then Ok ()
       else (
         let ty = Type_layout_util.expand_ty rt_types ty in
         match ty with
         | TVar _ | TCode _ -> Ok ()
         | TPackage psig ->
-          let addr = Memory.load_addr src_p in
+          let addr = Memory.load_addr src in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
             let%bind slots, pkg_layout =
               package_slots_and_layout rt_types psig
             in
-            let pkg_p = Layout_mem.block_ptrs pkg_layout addr in
             List.foldi slots ~init:(Ok ()) ~f:(fun i acc { kind; path = _ } ->
               let%bind () = acc in
               let place = Layout.place pkg_layout [ Field i ] in
+              let slot_addr = Addr.add addr place.offset in
               match kind with
               | Val slot_ty ->
-                walk_value
-                  ~ty:slot_ty
-                  ~layout:place.layout
-                  ~src_s:(Addr.add addr place.scalar_offset)
-                  ~src_p:(Addr.add pkg_p (place.ptr_index * 8))
+                walk_value ~ty:slot_ty ~layout:place.layout ~src:slot_addr
               | Mut slot_ty ->
                 walk_value
                   ~ty:(Type.ptr slot_ty)
                   ~layout:Eval_slot.ptr_layout
-                  ~src_s:(Addr.null ())
-                  ~src_p:(Addr.add pkg_p (place.ptr_index * 8))
+                  ~src:slot_addr
               | Exn -> Ok ()))
         | TCon (type_name, args) ->
           let walk_box_or_ptr ~is_ptr args =
-            let addr = Memory.load_addr src_p in
+            let addr = Memory.load_addr src in
             if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
             then Ok ()
             else (
@@ -592,23 +634,24 @@ let collect_reachable_fns
               let%bind elem_layout =
                 Type_layout_util.layout_of_ty rt_types elem_ty
               in
-              let elem_p = Layout_mem.block_ptrs elem_layout addr in
               let%bind () =
                 match is_ptr, heap_block addr with
                 | true, Some block ->
-                  add_value_leaves
+                  let%bind () =
+                    add_value_leaves
+                      block
+                      ~ty:elem_ty
+                      ~layout:elem_layout
+                      ~src:addr
+                  in
+                  add_exn_tag_leaves
                     block
                     ~ty:elem_ty
                     ~layout:elem_layout
-                    ~src_s:addr
-                    ~src_p:elem_p
+                    ~src:addr
                 | true, None | false, _ -> Ok ()
               in
-              walk_value
-                ~ty:elem_ty
-                ~layout:elem_layout
-                ~src_s:addr
-                ~src_p:elem_p)
+              walk_value ~ty:elem_ty ~layout:elem_layout ~src:addr)
           in
           (match Builtin_type.find_kind type_name, args with
            | Some (String | Int | Bool | Char | Unit | Raw_ptr | Exn_tag), []
@@ -616,7 +659,7 @@ let collect_reachable_fns
            | Some Box, args -> walk_box_or_ptr ~is_ptr:false args
            | Some Ptr, args -> walk_box_or_ptr ~is_ptr:true args
            | Some Array, args ->
-             let hdr = Memory.load_addr src_p in
+             let hdr = Memory.load_addr src in
              if Addr.is_non_pointer hdr || not (visit_addr ~ty hdr)
              then Ok ()
              else (
@@ -627,7 +670,6 @@ let collect_reachable_fns
                  Type_layout_util.layout_of_ty rt_types elem_ty
                in
                let len = Array_mem.length hdr in
-               let cap = Array_mem.capacity hdr in
                let data_ptr = Array_mem.data_ptr hdr in
                let%bind hdr_block =
                  match heap_block hdr with
@@ -647,45 +689,58 @@ let collect_reachable_fns
                  then None
                  else heap_block data_ptr
                in
-               if len = 0 || Layout.ptr_words elem_layout = 0
+               let elem_has_ptrs = Layout.has_ptrs elem_layout in
+               let elem_may_have_exn_tag =
+                 ty_may_contain_exn_tag rt_types elem_ty
+               in
+               if len = 0 || ((not elem_has_ptrs) && not elem_may_have_exn_tag)
                then Ok ()
                else (
-                 (* Slots past [len] are unreachable: lifted as null. Pointers
-                    can't address elements with pointers, which pop and clear
-                    zero. *)
+                 (* Slots past [len] are unreachable: lifted as null. Pop and
+                    clear zero dead element pointer words. *)
                  let rec loop i =
                    if i >= len
                    then Ok ()
                    else (
-                     let es = Array_mem.elem_scalars ~elem_layout ~data_ptr i in
-                     let ep =
-                       Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i
+                     let elem_addr =
+                       Array_mem.elem_addr ~elem_layout ~buf:data_ptr i
                      in
                      let%bind () =
                        match buffer_block with
                        | Some block ->
-                         add_value_leaves
+                         let%bind () =
+                           if elem_has_ptrs
+                           then
+                             add_value_leaves
+                               block
+                               ~ty:elem_ty
+                               ~layout:elem_layout
+                               ~src:elem_addr
+                           else Ok ()
+                         in
+                         add_exn_tag_leaves
                            block
                            ~ty:elem_ty
                            ~layout:elem_layout
-                           ~src_s:es
-                           ~src_p:ep
+                           ~src:elem_addr
                        | None ->
                          Or_error.error_string
                            "Persistent_lift: array buffer outside the heap"
                      in
                      let%bind () =
-                       walk_value
-                         ~ty:elem_ty
-                         ~layout:elem_layout
-                         ~src_s:es
-                         ~src_p:ep
+                       if elem_has_ptrs
+                       then
+                         walk_value
+                           ~ty:elem_ty
+                           ~layout:elem_layout
+                           ~src:elem_addr
+                       else Ok ()
                      in
                      loop (i + 1))
                  in
                  loop 0))
            | Some Exn, [] ->
-             let addr = Memory.load_addr src_p in
+             let addr = Memory.load_addr src in
              if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
              then Ok ()
              else (
@@ -695,18 +750,14 @@ let collect_reachable_fns
                    (Runtime_state.exn_table state)
                    exn_id
                in
-               let p_s = Runtime_objects.exn_payload_scalars addr in
-               let p_p =
-                 Runtime_objects.exn_payload_ptrs desc.payload_layout addr
-               in
+               let payload = Runtime_objects.exn_payload addr in
                Array.foldi desc.arg_tys ~init:(Ok ()) ~f:(fun i acc arg_ty ->
                  let%bind () = acc in
                  let place = Layout.place desc.payload_layout [ Field i ] in
                  walk_value
                    ~ty:arg_ty
                    ~layout:place.layout
-                   ~src_s:(Addr.add p_s place.scalar_offset)
-                   ~src_p:(Addr.add p_p (place.ptr_index * 8))))
+                   ~src:(Addr.add payload place.offset)))
            | ( ( Some
                    ( Int
                    | Bool
@@ -745,11 +796,10 @@ let collect_reachable_fns
                        walk_value
                          ~ty:(subst field.ty)
                          ~layout:place.layout
-                         ~src_s:(Addr.add src_s place.scalar_offset)
-                         ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+                         ~src:(Addr.add src place.offset))
                  | Variant ctors ->
                    let disc = Layout.discriminant layout |> Option.value_exn in
-                   let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                   let case = Layout_mem.read_discriminant disc ~src in
                    let ctor = List.nth_exn ctors case in
                    List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                      let%bind () = acc in
@@ -757,11 +807,10 @@ let collect_reachable_fns
                      walk_value
                        ~ty:(subst arg_ty)
                        ~layout:place.layout
-                       ~src_s:(Addr.add src_s place.scalar_offset)
-                       ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+                       ~src:(Addr.add src place.offset))
                  | Alias _ | Abstract -> Ok ())))
         | TArrow _ ->
-          let addr = Memory.load_addr src_p in
+          let addr = Memory.load_addr src in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
@@ -778,45 +827,28 @@ let collect_reachable_fns
                  List.foldi applied ~init:(Ok ()) ~f:(fun i acc snap ->
                    let%bind () = acc in
                    let arg_ty = List.nth_exn arg_tys i in
-                   Runtime_state.with_snapshot
-                     state
-                     snap
-                     ~f:(fun ~scalars ~ptrs ->
-                       walk_value
-                         ~ty:arg_ty
-                         ~layout:snap.layout
-                         ~src_s:scalars
-                         ~src_p:ptrs))
+                   Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+                     walk_value ~ty:arg_ty ~layout:snap.layout ~src:addr))
                | Some (External { signature; applied; _ }) ->
                  List.foldi applied ~init:(Ok ()) ~f:(fun i acc snap ->
                    let%bind () = acc in
                    let arg_ty = c_arg_ty (List.nth_exn signature.args i) in
-                   Runtime_state.with_snapshot
-                     state
-                     snap
-                     ~f:(fun ~scalars ~ptrs ->
-                       walk_value
-                         ~ty:arg_ty
-                         ~layout:snap.layout
-                         ~src_s:scalars
-                         ~src_p:ptrs))
+                   Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+                     walk_value ~ty:arg_ty ~layout:snap.layout ~src:addr))
                | Some (Intrinsic _) -> Ok ()
                | None ->
                  Or_error.error_string
                    "Persistent_lift.collect_reachable_fns: unexpected handle \
                     for arrow type")
-            | Scanned ->
+            | Bytes | Inline_bitmap | Desc_fixed ->
               let tag = Runtime_objects.closure_tag addr in
               if tag >= 0
               then (
                 let fn_id = Compiled.Fn_id.of_int tag in
                 mark_fn fn_id;
                 let fn = Eval_lower.fn t.eval_lower fn_id in
-                let env_s = Runtime_objects.closure_env_scalars addr in
-                let env_p =
-                  Runtime_objects.closure_env_ptrs fn.env_layout addr
-                in
-                walk_env_fields fn ~env_s ~env_p)
+                let env = Runtime_objects.closure_env addr in
+                walk_env_fields fn ~env)
               else (
                 match
                   Runtime_objects.Partial_table.find_entry
@@ -826,13 +858,9 @@ let collect_reachable_fns
                 | Fn desc ->
                   mark_fn desc.fn_id;
                   let fn = Eval_lower.fn t.eval_lower desc.fn_id in
-                  let p_s = Runtime_objects.Partial_desc.payload_scalars addr in
-                  let p_p =
-                    Runtime_objects.Partial_desc.payload_ptrs desc addr
-                  in
-                  let env_s = Addr.add p_s desc.env_slot.scalar_offset in
-                  let env_p = Addr.add p_p (desc.env_slot.ptr_index * 8) in
-                  let%bind () = walk_env_fields fn ~env_s ~env_p in
+                  let payload = Runtime_objects.Partial_desc.payload addr in
+                  let env = Addr.add payload desc.env_slot.offset in
+                  let%bind () = walk_env_fields fn ~env in
                   Array.foldi
                     desc.arg_slots
                     ~init:(Ok ())
@@ -841,8 +869,7 @@ let collect_reachable_fns
                       walk_value
                         ~ty:fn.param_tys.(i)
                         ~layout:slot.layout
-                        ~src_s:(Addr.add p_s slot.scalar_offset)
-                        ~src_p:(Addr.add p_p (slot.ptr_index * 8)))
+                        ~src:(Addr.add payload slot.offset))
                 | Intrinsic desc ->
                   let%bind applied_tys, _, _ =
                     intrinsic_partial_signature
@@ -851,14 +878,7 @@ let collect_reachable_fns
                       ~applied_count:(Array.length desc.arg_slots)
                       ~remaining_ty:ty
                   in
-                  let p_s =
-                    Runtime_objects.Intrinsic_partial_desc.payload_scalars addr
-                  in
-                  let p_p =
-                    Runtime_objects.Intrinsic_partial_desc.payload_ptrs
-                      desc
-                      addr
-                  in
+                  let payload = Addr.add addr 8 in
                   Array.foldi
                     desc.arg_slots
                     ~init:(Ok ())
@@ -867,9 +887,8 @@ let collect_reachable_fns
                       walk_value
                         ~ty:applied_tys.(i)
                         ~layout:slot.layout
-                        ~src_s:(Addr.add p_s slot.scalar_offset)
-                        ~src_p:(Addr.add p_p (slot.ptr_index * 8))))
-            | Bytes | Free ->
+                        ~src:(Addr.add payload slot.offset)))
+            | Ptr_only | Desc_array | Free ->
               Or_error.error_string
                 "Persistent_lift.collect_reachable_fns: unexpected block kind \
                  for arrow type")
@@ -880,8 +899,7 @@ let collect_reachable_fns
             walk_value
               ~ty:elem_ty
               ~layout:place.layout
-              ~src_s:(Addr.add src_s place.scalar_offset)
-              ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+              ~src:(Addr.add src place.offset))
         | TRecord { row; _ } ->
           let entries = Mono_type.Subst.sorted_concrete_row_entries row in
           List.foldi entries ~init:(Ok ()) ~f:(fun i acc (_, field_ty) ->
@@ -890,38 +908,35 @@ let collect_reachable_fns
             walk_value
               ~ty:field_ty
               ~layout:place.layout
-              ~src_s:(Addr.add src_s place.scalar_offset)
-              ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+              ~src:(Addr.add src place.offset))
         | TVariant { row; _ } ->
           let entries = Mono_type.Subst.sorted_concrete_row_entries row in
           let disc = Layout.discriminant layout |> Option.value_exn in
-          let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+          let case = Layout_mem.read_discriminant disc ~src in
           let _, payload_ty = List.nth_exn entries case in
           let place = Layout.place layout [ Case case; Field 0 ] in
           walk_value
             ~ty:payload_ty
             ~layout:place.layout
-            ~src_s:(Addr.add src_s place.scalar_offset)
-            ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-    and walk_env_fields (fn : Compiled.Fn.t) ~env_s ~env_p =
+            ~src:(Addr.add src place.offset))
+    and walk_env_fields (fn : Compiled.Fn.t) ~env =
       Array.foldi fn.env_fields ~init:(Ok ()) ~f:(fun i acc field ->
         let%bind () = acc in
         let place = Layout.place fn.env_layout [ Field i ] in
         walk_value
           ~ty:(field_ty_of_env_field field)
           ~layout:place.layout
-          ~src_s:(Addr.add env_s place.scalar_offset)
-          ~src_p:(Addr.add env_p (place.ptr_index * 8)))
+          ~src:(Addr.add env place.offset))
     in
-    Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
-      walk_value ~ty:g.ty ~layout:g.layout ~src_s:scalars ~src_p:ptrs))
+    Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+      walk_value ~ty:g.ty ~layout:g.layout ~src:addr))
 ;;
 
-let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p =
+let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
   let resolver = Runtime_types.resolver rt_types in
   let visited = Static_visit_key.Hash_set.create () in
-  let rec go ~ty ~layout ~src_s ~src_p : bool =
-    if Layout.ptr_words layout = 0
+  let rec go ~ty ~layout ~src : bool =
+    if not (Layout.has_ptrs layout)
     then true
     else (
       let ty = Type_layout_util.expand_ty rt_types ty in
@@ -929,7 +944,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
       | TVar _ -> true
       | TCode _ -> false
       | TPackage psig ->
-        let addr = Memory.load_addr src_p in
+        let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
         then true
         else (
@@ -946,7 +961,6 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
             let pkg_layout =
               Or_error.ok_exn (Type_layout_util.package_layout rt_types slots)
             in
-            let pkg_p = Layout_mem.block_ptrs pkg_layout addr in
             List.for_alli slots ~f:(fun i { kind; path = _ } ->
               match kind with
               | Val slot_ty ->
@@ -954,8 +968,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                 go
                   ~ty:slot_ty
                   ~layout:place.layout
-                  ~src_s:(Addr.add addr place.scalar_offset)
-                  ~src_p:(Addr.add pkg_p (place.ptr_index * 8))
+                  ~src:(Addr.add addr place.offset)
               | Mut _ -> false
               | Exn -> true)))
       | TCon (type_name, args) ->
@@ -964,7 +977,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
          | Some Offset, _ -> true
          | Some (Ptr | Array), _ -> false
          | Some Box, args ->
-           let addr = Memory.load_addr src_p in
+           let addr = Memory.load_addr src in
            if Addr.is_non_pointer addr
            then true
            else (
@@ -982,13 +995,9 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                let elem_layout =
                  Type_layout_util.layout_of_ty_exn rt_types elem_ty
                in
-               go
-                 ~ty:elem_ty
-                 ~layout:elem_layout
-                 ~src_s:addr
-                 ~src_p:(Layout_mem.block_ptrs elem_layout addr)))
+               go ~ty:elem_ty ~layout:elem_layout ~src:addr))
          | Some Exn, [] ->
-           let addr = Memory.load_addr src_p in
+           let addr = Memory.load_addr src in
            if Addr.is_non_pointer addr
            then true
            else (
@@ -1005,17 +1014,13 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                    (Runtime_state.exn_table state)
                    (Runtime_objects.exn_id addr)
                in
-               let p_s = Runtime_objects.exn_payload_scalars addr in
-               let p_p =
-                 Runtime_objects.exn_payload_ptrs desc.payload_layout addr
-               in
+               let payload = Runtime_objects.exn_payload addr in
                Array.for_alli desc.arg_tys ~f:(fun i arg_ty ->
                  let place = Layout.place desc.payload_layout [ Field i ] in
                  go
                    ~ty:arg_ty
                    ~layout:place.layout
-                   ~src_s:(Addr.add p_s place.scalar_offset)
-                   ~src_p:(Addr.add p_p (place.ptr_index * 8)))))
+                   ~src:(Addr.add payload place.offset))))
          | ( ( Some
                  ( Int
                  | Bool
@@ -1050,22 +1055,20 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                    go
                      ~ty:(subst field.ty)
                      ~layout:place.layout
-                     ~src_s:(Addr.add src_s place.scalar_offset)
-                     ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+                     ~src:(Addr.add src place.offset))
                | Variant ctors ->
                  let disc = Layout.discriminant layout |> Option.value_exn in
-                 let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                 let case = Layout_mem.read_discriminant disc ~src in
                  let ctor = List.nth_exn ctors case in
                  List.for_alli ctor.args ~f:(fun j arg_ty ->
                    let place = Layout.place layout [ Case case; Field j ] in
                    go
                      ~ty:(subst arg_ty)
                      ~layout:place.layout
-                     ~src_s:(Addr.add src_s place.scalar_offset)
-                     ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+                     ~src:(Addr.add src place.offset))
                | Alias _ | Abstract -> true)))
       | TArrow _ ->
-        let addr = Memory.load_addr src_p in
+        let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
         then true
         else (
@@ -1089,39 +1092,22 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                  let arg_tys = Prim.args prim in
                  List.for_alli applied ~f:(fun i snap ->
                    let arg_ty = List.nth_exn arg_tys i in
-                   Runtime_state.with_snapshot
-                     state
-                     snap
-                     ~f:(fun ~scalars ~ptrs ->
-                       go
-                         ~ty:arg_ty
-                         ~layout:snap.layout
-                         ~src_s:scalars
-                         ~src_p:ptrs))
+                   Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+                     go ~ty:arg_ty ~layout:snap.layout ~src:addr))
                | Some (External { signature; applied; _ }) ->
                  List.for_alli applied ~f:(fun i snap ->
                    let arg_ty = c_arg_ty (List.nth_exn signature.args i) in
-                   Runtime_state.with_snapshot
-                     state
-                     snap
-                     ~f:(fun ~scalars ~ptrs ->
-                       go
-                         ~ty:arg_ty
-                         ~layout:snap.layout
-                         ~src_s:scalars
-                         ~src_p:ptrs))
+                   Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+                     go ~ty:arg_ty ~layout:snap.layout ~src:addr))
                | Some (Intrinsic _) -> true
                | None -> false)
-            | Scanned ->
+            | Bytes | Inline_bitmap | Desc_fixed ->
               let tag = Runtime_objects.closure_tag addr in
               if tag >= 0
               then (
                 let fn = Eval_lower.fn eval_lower (Compiled.Fn_id.of_int tag) in
-                let env_s = Runtime_objects.closure_env_scalars addr in
-                let env_p =
-                  Runtime_objects.closure_env_ptrs fn.env_layout addr
-                in
-                env_fields_pure fn ~env_s ~env_p)
+                let env = Runtime_objects.closure_env addr in
+                env_fields_pure fn ~env)
               else (
                 match
                   Runtime_objects.Partial_table.find_entry
@@ -1130,19 +1116,14 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                 with
                 | Fn desc ->
                   let fn = Eval_lower.fn eval_lower desc.fn_id in
-                  let p_s = Runtime_objects.Partial_desc.payload_scalars addr in
-                  let p_p =
-                    Runtime_objects.Partial_desc.payload_ptrs desc addr
-                  in
-                  let env_s = Addr.add p_s desc.env_slot.scalar_offset in
-                  let env_p = Addr.add p_p (desc.env_slot.ptr_index * 8) in
-                  env_fields_pure fn ~env_s ~env_p
+                  let payload = Runtime_objects.Partial_desc.payload addr in
+                  let env = Addr.add payload desc.env_slot.offset in
+                  env_fields_pure fn ~env
                   && Array.for_alli desc.arg_slots ~f:(fun i slot ->
                     go
                       ~ty:fn.param_tys.(i)
                       ~layout:slot.layout
-                      ~src_s:(Addr.add p_s slot.scalar_offset)
-                      ~src_p:(Addr.add p_p (slot.ptr_index * 8)))
+                      ~src:(Addr.add payload slot.offset))
                 | Intrinsic desc ->
                   (match
                      intrinsic_partial_signature
@@ -1153,102 +1134,38 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src_s ~src_p 
                    with
                    | Error _ -> false
                    | Ok (applied_tys, _, _) ->
-                     let p_s =
-                       Runtime_objects.Intrinsic_partial_desc.payload_scalars
-                         addr
-                     in
-                     let p_p =
-                       Runtime_objects.Intrinsic_partial_desc.payload_ptrs
-                         desc
-                         addr
-                     in
+                     let payload = Addr.add addr 8 in
                      Array.for_alli desc.arg_slots ~f:(fun i slot ->
                        go
                          ~ty:applied_tys.(i)
                          ~layout:slot.layout
-                         ~src_s:(Addr.add p_s slot.scalar_offset)
-                         ~src_p:(Addr.add p_p (slot.ptr_index * 8)))))
-            | Bytes | Free -> false))
+                         ~src:(Addr.add payload slot.offset))))
+            | Ptr_only | Desc_array | Free -> false))
       | TTuple elem_tys ->
         List.for_alli elem_tys ~f:(fun i elem_ty ->
           let place = Layout.place layout [ Field i ] in
-          go
-            ~ty:elem_ty
-            ~layout:place.layout
-            ~src_s:(Addr.add src_s place.scalar_offset)
-            ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+          go ~ty:elem_ty ~layout:place.layout ~src:(Addr.add src place.offset))
       | TRecord { row; _ } ->
         let entries = Mono_type.Subst.sorted_concrete_row_entries row in
         List.for_alli entries ~f:(fun i (_, field_ty) ->
           let place = Layout.place layout [ Field i ] in
-          go
-            ~ty:field_ty
-            ~layout:place.layout
-            ~src_s:(Addr.add src_s place.scalar_offset)
-            ~src_p:(Addr.add src_p (place.ptr_index * 8)))
+          go ~ty:field_ty ~layout:place.layout ~src:(Addr.add src place.offset))
       | TVariant { row; _ } ->
         let entries = Mono_type.Subst.sorted_concrete_row_entries row in
         let disc = Layout.discriminant layout |> Option.value_exn in
-        let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+        let case = Layout_mem.read_discriminant disc ~src in
         let _, payload_ty = List.nth_exn entries case in
         let place = Layout.place layout [ Case case; Field 0 ] in
-        go
-          ~ty:payload_ty
-          ~layout:place.layout
-          ~src_s:(Addr.add src_s place.scalar_offset)
-          ~src_p:(Addr.add src_p (place.ptr_index * 8)))
-  and env_fields_pure (fn : Compiled.Fn.t) ~env_s ~env_p =
+        go ~ty:payload_ty ~layout:place.layout ~src:(Addr.add src place.offset))
+  and env_fields_pure (fn : Compiled.Fn.t) ~env =
     Array.for_alli fn.env_fields ~f:(fun i (field_ty, is_cell) ->
       if is_cell
       then false
       else (
         let place = Layout.place fn.env_layout [ Field i ] in
-        go
-          ~ty:field_ty
-          ~layout:place.layout
-          ~src_s:(Addr.add env_s place.scalar_offset)
-          ~src_p:(Addr.add env_p (place.ptr_index * 8))))
+        go ~ty:field_ty ~layout:place.layout ~src:(Addr.add env place.offset)))
   in
-  go ~ty ~layout ~src_s ~src_p
-;;
-
-let init_non_ptr_words_static ~src_p ~count ~ptrs ~ptr_off =
-  for i = 0 to count - 1 do
-    let addr = Memory.load_addr (Addr.add src_p (i * 8)) in
-    if Addr.is_non_pointer addr
-    then (
-      let w = Nativeint.to_int_exn (Type_layout_util.addr_to_nativeint addr) in
-      ptrs.(ptr_off + i)
-      <- (if w = 0
-          then Static_data.Ptr_word.Null
-          else Static_data.Ptr_word.Tag w))
-  done
-;;
-
-let init_non_ptr_words_dyn b ~src_p ~count ~dst_p =
-  for i = 0 to count - 1 do
-    let addr = Memory.load_addr (Addr.add src_p (i * 8)) in
-    if Addr.is_non_pointer addr
-    then (
-      let w = Nativeint.to_int_exn (Type_layout_util.addr_to_nativeint addr) in
-      let v =
-        if w = 0
-        then Builder.null_ptr b Gc
-        else
-          Builder.emit_val
-            b
-            (Ptr Gc)
-            (Int_to_ptr { value = Builder.const_int b w; addr_space = Gc })
-      in
-      Builder.store b ~ptr:dst_p ~offset:(i * 8) ~value:v (Ptr Gc))
-    else
-      Builder.store
-        b
-        ~ptr:dst_p
-        ~offset:(i * 8)
-        ~value:(Builder.null_ptr b Gc)
-        (Ptr Gc)
-  done
+  go ~ty ~layout ~src
 ;;
 
 let lift_exn_id prog state eval_exn_id : int64 =
@@ -1292,7 +1209,7 @@ let lower_persistent_global
   in
   let entry_bb, _ = Builder.new_block b () in
   Builder.switch_to b entry_bb;
-  let state_addr = Builder.emit_val b (Ptr Raw) (Global_scalar_addr state_g) in
+  let state_addr = Builder.emit_val b (Ptr Raw) (Global_addr state_g) in
   let cur_state = Builder.load b ~ptr:state_addr ~offset:0 I8 in
   let done_bb, _ = Builder.new_block b () in
   let run_bb, _ = Builder.new_block b () in
@@ -1312,10 +1229,10 @@ let lower_persistent_global
   Builder.terminate b (Return None);
   Builder.switch_to b run_bb;
   let%map () =
-    if Layout.ptr_words g.layout = 0
+    if not (Layout.has_ptrs g.layout)
     then (
-      let sb = Layout.scalar_bytes g.layout in
-      if sb > 0
+      let total_bytes = Layout.bytes g.layout in
+      if total_bytes > 0
       then (
         let%map bytes =
           if ty_may_contain_exn_tag rt_types g.ty
@@ -1323,68 +1240,52 @@ let lower_persistent_global
             let%bind state =
               require_state t ~what:(sprintf "lower %s" g.name)
             in
-            let raw = Bytes.copy snap.scalars in
+            let raw = Bytes.copy snap.bytes in
             let%map () =
-              Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
+              Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
                 iter_exn_tag_leaves
                   rt_types
                   ~ty:g.ty
                   ~layout:g.layout
-                  ~src_s:scalars
-                  ~src_p:ptrs
+                  ~src:addr
                   ~f:(fun at ->
                     let eval_exn_id = Int64_u.to_int (Memory.load_64 at) in
                     let core_exn_id = lift_exn_id prog state eval_exn_id in
-                    write_i64_le raw (Addr.diff at scalars) core_exn_id;
+                    write_i64_le raw (Addr.diff at addr) core_exn_id;
                     Ok ()))
             in
             raw)
-          else Ok snap.scalars
+          else Ok snap.bytes
         in
         let sid = Prog_ctx.intern_bytes prog (Bytes.to_string bytes) in
         let src_gc = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
         let src_raw = Builder.as_raw b src_gc in
-        let dst_raw =
-          Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
-        in
-        Builder.memcpy_const b ~dst:dst_raw ~src:src_raw ~bytes:sb)
+        let dst_raw = Builder.emit_val b (Ptr Raw) (Global_addr data_g) in
+        Builder.memcpy_const b ~dst:dst_raw ~src:src_raw ~bytes:total_bytes)
       else Ok ())
     else (
       let%bind state = require_state t ~what:(sprintf "lower %s" g.name) in
-      let emit_scalar_bytes b ~bytes ~dst_s =
+      let emit_bytes b ~bytes ~dst =
         let len = Bytes.length bytes in
         if len > 0
         then (
           let sid = Prog_ctx.intern_bytes prog (Bytes.to_string bytes) in
           let src_gc = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
           let src_raw = Builder.as_raw b src_gc in
-          Builder.memcpy_const b ~dst:dst_s ~src:src_raw ~bytes:len)
+          Builder.memcpy_const b ~dst ~src:src_raw ~bytes:len)
       in
-      let emit_scalar_copy b ~src_s ~scalar_bytes ~dst_s =
-        if scalar_bytes > 0
-        then (
-          let raw = Layout_mem.read_bytes src_s ~len:scalar_bytes in
-          emit_scalar_bytes b ~bytes:raw ~dst_s)
-      in
-      let patch_exn_tags_in_bytes
-        ~ty
-        ~layout
-        ~src_s
-        ~src_p
-        ~dst_bytes
-        ~dst_offset
+      let patch_exn_tags_in_bytes ~ty ~layout ~src ~dst_bytes ~dst_offset
         : unit Or_error.t
         =
-        iter_exn_tag_leaves rt_types ~ty ~layout ~src_s ~src_p ~f:(fun at ->
+        iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f:(fun at ->
           let eval_exn_id = Int64_u.to_int (Memory.load_64 at) in
           let core_exn_id = lift_exn_id prog state eval_exn_id in
-          write_i64_le dst_bytes (dst_offset + Addr.diff at src_s) core_exn_id;
+          write_i64_le dst_bytes (dst_offset + Addr.diff at src) core_exn_id;
           Ok ())
       in
       let patch_env_exn_tags_in_bytes
         (fn : Compiled.Fn.t)
-        ~env_s
-        ~env_p
+        ~env
         ~dst_bytes
         ~dst_offset
         : unit Or_error.t
@@ -1401,10 +1302,9 @@ let lower_persistent_global
               patch_exn_tags_in_bytes
                 ~ty:field_ty
                 ~layout:place.layout
-                ~src_s:(Addr.add env_s place.scalar_offset)
-                ~src_p:(Addr.add env_p (place.ptr_index * 8))
+                ~src:(Addr.add env place.offset)
                 ~dst_bytes
-                ~dst_offset:(dst_offset + place.scalar_offset)))
+                ~dst_offset:(dst_offset + place.offset)))
       in
       (* --- Pure-static emission into immortal Static_data --- *)
       let rec emit_static_ptr_val ~ty ~addr : Static_id.t Or_error.t =
@@ -1434,39 +1334,36 @@ let lower_persistent_global
                 in
                 let sid = Prog_ctx.reserve_static_id prog in
                 Hashtbl.set t.static_visited ~key ~data:sid;
-                let sb = Layout.scalar_bytes elem_layout in
-                let pw = Layout.ptr_words elem_layout in
-                let scalars =
-                  read_padded_scalars ~src_s:addr ~scalar_bytes:sb
-                in
-                let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-                let src_p = Layout_mem.block_ptrs elem_layout addr in
-                init_non_ptr_words_static ~src_p ~count:pw ~ptrs ~ptr_off:0;
+                let total_bytes = Layout.bytes elem_layout in
+                let buf = read_padded_bytes ~src:addr ~bytes:total_bytes in
+                let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+                let ptr_bitmap = Layout.ptr_bitmap elem_layout in
+                init_ptr_relocs_static
+                  ~src:addr
+                  ~bitmap:ptr_bitmap
+                  ~relocs
+                  ~word_off:0;
                 let%bind () =
                   patch_exn_tags_in_bytes
                     ~ty:elem_ty
                     ~layout:elem_layout
-                    ~src_s:addr
-                    ~src_p
-                    ~dst_bytes:scalars
+                    ~src:addr
+                    ~dst_bytes:buf
                     ~dst_offset:0
                 in
                 let%map () =
                   emit_static_inline
                     ~ty:elem_ty
                     ~layout:elem_layout
-                    ~src_s:addr
-                    ~src_p
-                    ~ptrs
-                    ~ptr_off:0
+                    ~src:addr
+                    ~relocs
+                    ~byte_off:0
                 in
-                Prog_ctx.define_static
+                Prog_ctx.define_static_scanned
                   prog
                   sid
-                  (Scanned
-                     { scalar_words = scalar_words_of_bytes scalars
-                     ; ptr_words = ptrs
-                     });
+                  ~words:(build_static_words ~buf ~relocs)
+                  ~ptr_bitmap;
                 sid
               | Some Exn, [] ->
                 let eval_exn_id = Runtime_objects.exn_id addr in
@@ -1478,49 +1375,46 @@ let lower_persistent_global
                 let core_exn_id = lift_exn_id prog state eval_exn_id in
                 let sid = Prog_ctx.reserve_static_id prog in
                 Hashtbl.set t.static_visited ~key ~data:sid;
-                let p_s = Runtime_objects.exn_payload_scalars addr in
-                let p_p =
-                  Runtime_objects.exn_payload_ptrs desc.payload_layout addr
-                in
-                let sb = Layout.scalar_bytes desc.payload_layout in
-                let pw = Layout.ptr_words desc.payload_layout in
-                let payload_scalars =
-                  read_padded_scalars ~src_s:p_s ~scalar_bytes:sb
-                in
-                let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-                init_non_ptr_words_static ~src_p:p_p ~count:pw ~ptrs ~ptr_off:0;
+                let payload = Runtime_objects.exn_payload addr in
+                let payload_bytes = Layout.bytes desc.payload_layout in
+                let buf = read_padded_bytes ~src:payload ~bytes:payload_bytes in
+                let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+                let payload_bm = Layout.ptr_bitmap desc.payload_layout in
+                init_ptr_relocs_static
+                  ~src:payload
+                  ~bitmap:payload_bm
+                  ~relocs
+                  ~word_off:0;
                 let%map () =
                   Array.foldi desc.arg_tys ~init:(Ok ()) ~f:(fun i acc arg_ty ->
                     let%bind () = acc in
                     let place = Layout.place desc.payload_layout [ Field i ] in
-                    let arg_s = Addr.add p_s place.scalar_offset in
-                    let arg_p = Addr.add p_p (place.ptr_index * 8) in
+                    let arg_src = Addr.add payload place.offset in
                     let%bind () =
                       patch_exn_tags_in_bytes
                         ~ty:arg_ty
                         ~layout:place.layout
-                        ~src_s:arg_s
-                        ~src_p:arg_p
-                        ~dst_bytes:payload_scalars
-                        ~dst_offset:place.scalar_offset
+                        ~src:arg_src
+                        ~dst_bytes:buf
+                        ~dst_offset:place.offset
                     in
                     emit_static_inline
                       ~ty:arg_ty
                       ~layout:place.layout
-                      ~src_s:arg_s
-                      ~src_p:arg_p
-                      ~ptrs
-                      ~ptr_off:place.ptr_index)
+                      ~src:arg_src
+                      ~relocs
+                      ~byte_off:place.offset)
                 in
-                let scalar_words =
+                let words =
                   Array.append
                     [| Static_data.Word.Int64 core_exn_id |]
-                    (scalar_words_of_bytes payload_scalars)
+                    (build_static_words ~buf ~relocs)
                 in
-                Prog_ctx.define_static
+                Prog_ctx.define_static_scanned
                   prog
                   sid
-                  (Scanned { scalar_words; ptr_words = ptrs });
+                  ~words
+                  ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1);
                 sid
               | ( ( Some
                       ( Int
@@ -1603,23 +1497,25 @@ let lower_persistent_global
              in
              let sid = Prog_ctx.reserve_static_id prog in
              Hashtbl.set t.static_visited ~key ~data:sid;
-             let sb = Layout.scalar_bytes pkg_layout in
-             let pw = Layout.ptr_words pkg_layout in
-             let scalars = read_padded_scalars ~src_s:addr ~scalar_bytes:sb in
+             let total_bytes = Layout.bytes pkg_layout in
+             let buf = read_padded_bytes ~src:addr ~bytes:total_bytes in
+             let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+             let ptr_bitmap = Layout.ptr_bitmap pkg_layout in
+             init_ptr_relocs_static
+               ~src:addr
+               ~bitmap:ptr_bitmap
+               ~relocs
+               ~word_off:0;
              List.iteri slots ~f:(fun i { kind; path = _ } ->
                match kind with
                | Exn ->
                  let place = Layout.place pkg_layout [ Field i ] in
                  let eval_exn_id =
-                   Int64_u.to_int
-                     (Memory.load_64 (Addr.add addr place.scalar_offset))
+                   Int64_u.to_int (Memory.load_64 (Addr.add addr place.offset))
                  in
                  let core_exn_id = lift_exn_id prog state eval_exn_id in
-                 write_i64_le scalars place.scalar_offset core_exn_id
+                 write_i64_le buf place.offset core_exn_id
                | Val _ | Mut _ -> ());
-             let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-             let src_p = Layout_mem.block_ptrs pkg_layout addr in
-             init_non_ptr_words_static ~src_p ~count:pw ~ptrs ~ptr_off:0;
              let%map () =
                List.foldi
                  slots
@@ -1629,36 +1525,31 @@ let lower_persistent_global
                    let place = Layout.place pkg_layout [ Field i ] in
                    match kind with
                    | Val slot_ty ->
-                     let slot_s = Addr.add addr place.scalar_offset in
-                     let slot_p = Addr.add src_p (place.ptr_index * 8) in
+                     let slot_src = Addr.add addr place.offset in
                      let%bind () =
                        patch_exn_tags_in_bytes
                          ~ty:slot_ty
                          ~layout:place.layout
-                         ~src_s:slot_s
-                         ~src_p:slot_p
-                         ~dst_bytes:scalars
-                         ~dst_offset:place.scalar_offset
+                         ~src:slot_src
+                         ~dst_bytes:buf
+                         ~dst_offset:place.offset
                      in
                      emit_static_inline
                        ~ty:slot_ty
                        ~layout:place.layout
-                       ~src_s:slot_s
-                       ~src_p:slot_p
-                       ~ptrs
-                       ~ptr_off:place.ptr_index
+                       ~src:slot_src
+                       ~relocs
+                       ~byte_off:place.offset
                    | Mut _ ->
                      Or_error.error_string
                        "Persistent_lift: Mut slot in static package"
                    | Exn -> Ok ())
              in
-             Prog_ctx.define_static
+             Prog_ctx.define_static_scanned
                prog
                sid
-               (Scanned
-                  { scalar_words = scalar_words_of_bytes scalars
-                  ; ptr_words = ptrs
-                  });
+               ~words:(build_static_words ~buf ~relocs)
+               ~ptr_bitmap;
              sid
            | other ->
              Or_error.error_s
@@ -1727,7 +1618,7 @@ let lower_persistent_global
            | None ->
              Or_error.error_string
                "Persistent_lift: unexpected handle for arrow type")
-        | Scanned ->
+        | Bytes | Inline_bitmap | Desc_fixed ->
           let tag = Runtime_objects.closure_tag addr in
           if tag >= 0
           then (
@@ -1741,35 +1632,26 @@ let lower_persistent_global
             | _ ->
               let sid = Prog_ctx.reserve_static_id prog in
               Hashtbl.set t.static_visited ~key:visit_key ~data:sid;
-              let env_s = Runtime_objects.closure_env_scalars addr in
-              let env_p = Runtime_objects.closure_env_ptrs fn.env_layout addr in
-              let sb = Layout.scalar_bytes fn.env_layout in
-              let pw = Layout.ptr_words fn.env_layout in
-              let env_scalars =
-                read_padded_scalars ~src_s:env_s ~scalar_bytes:sb
-              in
+              let env = Runtime_objects.closure_env addr in
+              let env_bytes = Layout.bytes fn.env_layout in
+              let buf = read_padded_bytes ~src:env ~bytes:env_bytes in
+              let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+              let env_bm = Layout.ptr_bitmap fn.env_layout in
+              init_ptr_relocs_static ~src:env ~bitmap:env_bm ~relocs ~word_off:0;
               let%bind () =
-                patch_env_exn_tags_in_bytes
-                  fn
-                  ~env_s
-                  ~env_p
-                  ~dst_bytes:env_scalars
-                  ~dst_offset:0
+                patch_env_exn_tags_in_bytes fn ~env ~dst_bytes:buf ~dst_offset:0
               in
-              let scalar_words =
+              let%map () = emit_static_env_fields fn ~env ~relocs ~byte_off:0 in
+              let words =
                 Array.append
                   [| Static_data.Word.Fn_addr info.apply_ids.(0) |]
-                  (scalar_words_of_bytes env_scalars)
+                  (build_static_words ~buf ~relocs)
               in
-              let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-              init_non_ptr_words_static ~src_p:env_p ~count:pw ~ptrs ~ptr_off:0;
-              let%map () =
-                emit_static_env_fields fn ~env_s ~env_p ~ptrs ~ptr_off:0
-              in
-              Prog_ctx.define_static
+              Prog_ctx.define_static_scanned
                 prog
                 sid
-                (Scanned { scalar_words; ptr_words = ptrs });
+                ~words
+                ~ptr_bitmap:(Bitmap.shift env_bm ~words:1);
               sid)
           else (
             match
@@ -1782,66 +1664,62 @@ let lower_persistent_global
               let info = Hashtbl.find_exn prog.eval_fn_map desc.fn_id in
               let sid = Prog_ctx.reserve_static_id prog in
               Hashtbl.set t.static_visited ~key:visit_key ~data:sid;
-              let p_s = Runtime_objects.Partial_desc.payload_scalars addr in
-              let p_p = Runtime_objects.Partial_desc.payload_ptrs desc addr in
-              let sb = desc.payload_layout.scalar_bytes in
-              let pw = desc.payload_layout.ptr_words in
-              let payload_scalars =
-                read_padded_scalars ~src_s:p_s ~scalar_bytes:sb
-              in
-              let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-              init_non_ptr_words_static ~src_p:p_p ~count:pw ~ptrs ~ptr_off:0;
-              let env_s = Addr.add p_s desc.env_slot.scalar_offset in
-              let env_p = Addr.add p_p (desc.env_slot.ptr_index * 8) in
+              let payload = Runtime_objects.Partial_desc.payload addr in
+              let payload_bytes = desc.payload_layout.bytes in
+              let buf = read_padded_bytes ~src:payload ~bytes:payload_bytes in
+              let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+              let payload_bm = desc.payload_layout.ptr_bitmap in
+              init_ptr_relocs_static
+                ~src:payload
+                ~bitmap:payload_bm
+                ~relocs
+                ~word_off:0;
+              let env = Addr.add payload desc.env_slot.offset in
               let%bind () =
                 patch_env_exn_tags_in_bytes
                   fn
-                  ~env_s
-                  ~env_p
-                  ~dst_bytes:payload_scalars
-                  ~dst_offset:desc.env_slot.scalar_offset
+                  ~env
+                  ~dst_bytes:buf
+                  ~dst_offset:desc.env_slot.offset
               in
               let%bind () =
                 emit_static_env_fields
                   fn
-                  ~env_s
-                  ~env_p
-                  ~ptrs
-                  ~ptr_off:desc.env_slot.ptr_index
+                  ~env
+                  ~relocs
+                  ~byte_off:desc.env_slot.offset
               in
               let%map () =
                 Array.foldi desc.arg_slots ~init:(Ok ()) ~f:(fun i acc slot ->
                   let%bind () = acc in
-                  let arg_s = Addr.add p_s slot.scalar_offset in
-                  let arg_p = Addr.add p_p (slot.ptr_index * 8) in
+                  let arg_src = Addr.add payload slot.offset in
                   let%bind () =
                     patch_exn_tags_in_bytes
                       ~ty:fn.param_tys.(i)
                       ~layout:slot.layout
-                      ~src_s:arg_s
-                      ~src_p:arg_p
-                      ~dst_bytes:payload_scalars
-                      ~dst_offset:slot.scalar_offset
+                      ~src:arg_src
+                      ~dst_bytes:buf
+                      ~dst_offset:slot.offset
                   in
                   emit_static_inline
                     ~ty:fn.param_tys.(i)
                     ~layout:slot.layout
-                    ~src_s:arg_s
-                    ~src_p:arg_p
-                    ~ptrs
-                    ~ptr_off:slot.ptr_index)
+                    ~src:arg_src
+                    ~relocs
+                    ~byte_off:slot.offset)
               in
-              let scalar_words =
+              let words =
                 Array.append
                   [| Static_data.Word.Fn_addr
                        info.apply_ids.(desc.applied_count)
                   |]
-                  (scalar_words_of_bytes payload_scalars)
+                  (build_static_words ~buf ~relocs)
               in
-              Prog_ctx.define_static
+              Prog_ctx.define_static_scanned
                 prog
                 sid
-                (Scanned { scalar_words; ptr_words = ptrs });
+                ~words
+                ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1);
               sid
             | Intrinsic desc ->
               let k = Array.length desc.arg_slots in
@@ -1861,52 +1739,47 @@ let lower_persistent_global
               in
               let sid = Prog_ctx.reserve_static_id prog in
               Hashtbl.set t.static_visited ~key:visit_key ~data:sid;
-              let p_s =
-                Runtime_objects.Intrinsic_partial_desc.payload_scalars addr
-              in
-              let p_p =
-                Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc addr
-              in
-              let sb = desc.payload_layout.scalar_bytes in
-              let pw = desc.payload_layout.ptr_words in
-              let payload_scalars =
-                read_padded_scalars ~src_s:p_s ~scalar_bytes:sb
-              in
-              let ptrs = Array.create ~len:pw Static_data.Ptr_word.Null in
-              init_non_ptr_words_static ~src_p:p_p ~count:pw ~ptrs ~ptr_off:0;
+              let payload = Addr.add addr 8 in
+              let payload_bytes = desc.payload_layout.bytes in
+              let buf = read_padded_bytes ~src:payload ~bytes:payload_bytes in
+              let relocs = Array.create ~len:(Bytes.length buf / 8) None in
+              let payload_bm = desc.payload_layout.ptr_bitmap in
+              init_ptr_relocs_static
+                ~src:payload
+                ~bitmap:payload_bm
+                ~relocs
+                ~word_off:0;
               let%map () =
                 Array.foldi desc.arg_slots ~init:(Ok ()) ~f:(fun i acc slot ->
                   let%bind () = acc in
-                  let arg_s = Addr.add p_s slot.scalar_offset in
-                  let arg_p = Addr.add p_p (slot.ptr_index * 8) in
+                  let arg_src = Addr.add payload slot.offset in
                   let%bind () =
                     patch_exn_tags_in_bytes
                       ~ty:applied_tys.(i)
                       ~layout:slot.layout
-                      ~src_s:arg_s
-                      ~src_p:arg_p
-                      ~dst_bytes:payload_scalars
-                      ~dst_offset:slot.scalar_offset
+                      ~src:arg_src
+                      ~dst_bytes:buf
+                      ~dst_offset:slot.offset
                   in
                   emit_static_inline
                     ~ty:applied_tys.(i)
                     ~layout:slot.layout
-                    ~src_s:arg_s
-                    ~src_p:arg_p
-                    ~ptrs
-                    ~ptr_off:slot.ptr_index)
+                    ~src:arg_src
+                    ~relocs
+                    ~byte_off:slot.offset)
               in
-              let scalar_words =
+              let words =
                 Array.append
                   [| Static_data.Word.Fn_addr apply_ids.(k) |]
-                  (scalar_words_of_bytes payload_scalars)
+                  (build_static_words ~buf ~relocs)
               in
-              Prog_ctx.define_static
+              Prog_ctx.define_static_scanned
                 prog
                 sid
-                (Scanned { scalar_words; ptr_words = ptrs });
+                ~words
+                ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1);
               sid)
-        | Bytes | Free ->
+        | Ptr_only | Desc_array | Free ->
           Or_error.error_string
             "Persistent_lift: unexpected block kind for arrow"
       and emit_static_applied_snapshots
@@ -1924,63 +1797,58 @@ let lower_persistent_global
         let arg_slots, frame = callable_partial_frame arg_layouts in
         let sid = Prog_ctx.reserve_static_id prog in
         Hashtbl.set t.static_visited ~key:visit_key ~data:sid;
-        let scalars = Bytes.make frame.scalar_bytes '\000' in
-        let ptrs =
-          Array.create ~len:frame.ptr_words Static_data.Ptr_word.Null
-        in
+        let buf = Bytes.make frame.bytes '\000' in
+        let relocs = Array.create ~len:(frame.bytes / 8) None in
         let%map () =
           Array.foldi applied_arr ~init:(Ok ()) ~f:(fun i acc snap ->
             let%bind () = acc in
             let slot = arg_slots.(i) in
-            let sb = Bytes.length snap.scalars in
-            if sb > 0
+            let len = Bytes.length snap.bytes in
+            if len > 0
             then
               Bytes.blit
-                ~src:snap.scalars
+                ~src:snap.bytes
                 ~src_pos:0
-                ~dst:scalars
-                ~dst_pos:slot.scalar_offset
-                ~len:sb;
-            Runtime_state.with_snapshot state snap ~f:(fun ~scalars:s ~ptrs:p ->
-              init_non_ptr_words_static
-                ~src_p:p
-                ~count:(Layout.ptr_words slot.layout)
-                ~ptrs
-                ~ptr_off:slot.ptr_index;
+                ~dst:buf
+                ~dst_pos:slot.offset
+                ~len;
+            Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+              let slot_bm = Layout.ptr_bitmap slot.layout in
+              if not (Bitmap.is_empty slot_bm)
+              then (
+                assert (slot.offset % 8 = 0);
+                init_ptr_relocs_static
+                  ~src:addr
+                  ~bitmap:slot_bm
+                  ~relocs
+                  ~word_off:(slot.offset / 8));
               let%bind () =
                 patch_exn_tags_in_bytes
                   ~ty:arg_tys.(i)
                   ~layout:slot.layout
-                  ~src_s:s
-                  ~src_p:p
-                  ~dst_bytes:scalars
-                  ~dst_offset:slot.scalar_offset
+                  ~src:addr
+                  ~dst_bytes:buf
+                  ~dst_offset:slot.offset
               in
               emit_static_inline
                 ~ty:arg_tys.(i)
                 ~layout:slot.layout
-                ~src_s:s
-                ~src_p:p
-                ~ptrs
-                ~ptr_off:slot.ptr_index))
+                ~src:addr
+                ~relocs
+                ~byte_off:slot.offset))
         in
-        let scalar_words =
+        let words =
           Array.append
             [| Static_data.Word.Fn_addr apply_fn_id |]
-            (scalar_words_of_bytes scalars)
+            (build_static_words ~buf ~relocs)
         in
-        Prog_ctx.define_static
+        Prog_ctx.define_static_scanned
           prog
           sid
-          (Scanned { scalar_words; ptr_words = ptrs });
+          ~words
+          ~ptr_bitmap:(Bitmap.shift frame.ptr_bitmap ~words:1);
         sid
-      and emit_static_env_fields
-        (fn : Compiled.Fn.t)
-        ~env_s
-        ~env_p
-        ~ptrs
-        ~ptr_off
-        =
+      and emit_static_env_fields (fn : Compiled.Fn.t) ~env ~relocs ~byte_off =
         Array.foldi
           fn.env_fields
           ~init:(Ok ())
@@ -1995,24 +1863,24 @@ let lower_persistent_global
               emit_static_inline
                 ~ty:field_ty
                 ~layout:place.layout
-                ~src_s:(Addr.add env_s place.scalar_offset)
-                ~src_p:(Addr.add env_p (place.ptr_index * 8))
-                ~ptrs
-                ~ptr_off:(ptr_off + place.ptr_index)))
-      and emit_static_inline ~ty ~layout ~src_s ~src_p ~ptrs ~ptr_off
+                ~src:(Addr.add env place.offset)
+                ~relocs
+                ~byte_off:(byte_off + place.offset)))
+      and emit_static_inline ~ty ~layout ~src ~relocs ~byte_off
         : unit Or_error.t
         =
-        if Layout.ptr_words layout = 0
+        if not (Layout.has_ptrs layout)
         then Ok ()
         else (
           let ty = Type_layout_util.expand_ty rt_types ty in
           let emit_static_leaf () =
-            let addr = Memory.load_addr src_p in
+            assert (byte_off % 8 = 0);
+            let addr = Memory.load_addr src in
             if Addr.is_non_pointer addr
             then Ok ()
             else (
               let%map sid = emit_static_ptr_val ~ty ~addr in
-              ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid)
+              relocs.(byte_off / 8) <- Some (Static_data.Word.Static_addr sid))
           in
           match ty with
           | TArrow _ | TPackage _ -> emit_static_leaf ()
@@ -2023,10 +1891,9 @@ let lower_persistent_global
               emit_static_inline
                 ~ty:elem_ty
                 ~layout:place.layout
-                ~src_s:(Addr.add src_s place.scalar_offset)
-                ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                ~ptrs
-                ~ptr_off:(ptr_off + place.ptr_index))
+                ~src:(Addr.add src place.offset)
+                ~relocs
+                ~byte_off:(byte_off + place.offset))
           | TRecord { row; _ } ->
             let entries = Mono_type.Subst.sorted_concrete_row_entries row in
             List.foldi entries ~init:(Ok ()) ~f:(fun i acc (_, field_ty) ->
@@ -2035,23 +1902,21 @@ let lower_persistent_global
               emit_static_inline
                 ~ty:field_ty
                 ~layout:place.layout
-                ~src_s:(Addr.add src_s place.scalar_offset)
-                ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                ~ptrs
-                ~ptr_off:(ptr_off + place.ptr_index))
+                ~src:(Addr.add src place.offset)
+                ~relocs
+                ~byte_off:(byte_off + place.offset))
           | TVariant { row; _ } ->
             let entries = Mono_type.Subst.sorted_concrete_row_entries row in
             let disc = Layout.discriminant layout |> Option.value_exn in
-            let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+            let case = Layout_mem.read_discriminant disc ~src in
             let _, payload_ty = List.nth_exn entries case in
             let place = Layout.place layout [ Case case; Field 0 ] in
             emit_static_inline
               ~ty:payload_ty
               ~layout:place.layout
-              ~src_s:(Addr.add src_s place.scalar_offset)
-              ~src_p:(Addr.add src_p (place.ptr_index * 8))
-              ~ptrs
-              ~ptr_off:(ptr_off + place.ptr_index)
+              ~src:(Addr.add src place.offset)
+              ~relocs
+              ~byte_off:(byte_off + place.offset)
           | TCon (type_name, args) ->
             (match Builtin_type.find_kind type_name, args with
              | Some (String | Exn), [] | Some Box, _ -> emit_static_leaf ()
@@ -2096,17 +1961,14 @@ let lower_persistent_global
                          emit_static_inline
                            ~ty:(subst field.ty)
                            ~layout:place.layout
-                           ~src_s:(Addr.add src_s place.scalar_offset)
-                           ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                           ~ptrs
-                           ~ptr_off:(ptr_off + place.ptr_index))
+                           ~src:(Addr.add src place.offset)
+                           ~relocs
+                           ~byte_off:(byte_off + place.offset))
                    | Variant ctors ->
                      let disc =
                        Layout.discriminant layout |> Option.value_exn
                      in
-                     let case =
-                       Layout_mem.read_discriminant disc ~src_s ~src_p
-                     in
+                     let case = Layout_mem.read_discriminant disc ~src in
                      let ctor = List.nth_exn ctors case in
                      List.foldi ctor.args ~init:(Ok ()) ~f:(fun j acc arg_ty ->
                        let%bind () = acc in
@@ -2114,10 +1976,9 @@ let lower_persistent_global
                        emit_static_inline
                          ~ty:(subst arg_ty)
                          ~layout:place.layout
-                         ~src_s:(Addr.add src_s place.scalar_offset)
-                         ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                         ~ptrs
-                         ~ptr_off:(ptr_off + place.ptr_index))
+                         ~src:(Addr.add src place.offset)
+                         ~relocs
+                         ~byte_off:(byte_off + place.offset))
                    | Alias _ | Abstract -> Ok ())))
           | other ->
             Or_error.error_s
@@ -2140,9 +2001,9 @@ let lower_persistent_global
             Prog_ctx.add_global
               prog
               ~name:(sprintf "persistent_node_%d" node_idx)
-              ~scalar_bytes:0
-              ~scalar_align:1
-              ~ptr_words:1
+              ~bytes:8
+              ~align:8
+              ~ptr_bitmap:(Bitmap.single 0)
               ~mutable_:true
           in
           let ensure_fn = Prog_ctx.reserve_fn_id prog in
@@ -2157,9 +2018,7 @@ let lower_persistent_global
           let ret_bb, _ = Builder.new_block nb () in
           let init_bb, _ = Builder.new_block nb () in
           Builder.switch_to nb entry_bb;
-          let node_slot =
-            Builder.emit_val nb (Ptr Raw) (Global_ptr_addr g_node)
-          in
+          let node_slot = Builder.emit_val nb (Ptr Raw) (Global_addr g_node) in
           let existing = Builder.load nb ~ptr:node_slot ~offset:0 (Ptr Gc) in
           let is_null = Builder.icmp nb Eq existing (Builder.null_ptr nb Gc) in
           Builder.terminate
@@ -2189,8 +2048,8 @@ let lower_persistent_global
       let call_node b fn =
         Builder.emit_val b (Ptr Gc) (Direct_call { callee = fn; args = [] })
       in
-      let rec emit_dyn_ptr_val b ~ty ~layout ~src_s ~src_p : Vreg.t Or_error.t =
-        let addr = Memory.load_addr src_p in
+      let rec emit_dyn_ptr_val b ~ty ~layout ~src : Vreg.t Or_error.t =
+        let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
         then (
           let w =
@@ -2210,8 +2069,7 @@ let lower_persistent_global
                   ~rt_types
                   ~ty
                   ~layout
-                  ~src_s
-                  ~src_p
+                  ~src
         then (
           let%map sid = emit_static_ptr_val ~ty ~addr in
           Builder.emit_val b (Ptr Gc) (Static_addr sid))
@@ -2264,56 +2122,152 @@ let lower_persistent_global
             Or_error.error_string "Persistent_lift: heap block not collected"
         in
         let pending = Persisted_block.take_pending block in
+        let pending_exn_tags = Persisted_block.take_pending_exn_tags block in
         match Hashtbl.find t.dyn_nodes node_key with
         | Some (_, ensure_fn) ->
           (* Words first reached by a later [Jit.add]: unsupported, as the
              block's node is built already. *)
-          if List.is_empty pending
+          if List.is_empty pending && List.is_empty pending_exn_tags
           then Ok ensure_fn
           else
             Or_error.error_string
               "Persistent_lift: a block lifted before is reached at new words"
         | None ->
           let hdr = Header.load start in
+          let patch_recorded_exn_tags ~raw ~raw_base_offset =
+            List.iter pending_exn_tags ~f:(fun byte_off ->
+              let eval_exn_id =
+                Int64_u.to_int (Memory.load_64 (Addr.add start byte_off))
+              in
+              let core_exn_id = lift_exn_id prog state eval_exn_id in
+              write_i64_le raw (byte_off - raw_base_offset) core_exn_id)
+          in
+          let alloc_fixed_block ~bytes ~ptr_bitmap ~header_v nb ~node_slot =
+            let blk =
+              Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = header_v })
+            in
+            let blk_raw = Builder.as_raw nb blk in
+            if bytes > 0
+            then (
+              let raw = Layout_mem.read_bytes start ~len:bytes in
+              sanitize_ptr_words_in_bytes
+                ~src:start
+                ~bitmap:ptr_bitmap
+                ~dst_bytes:raw
+                ~dst_byte_off:0;
+              patch_recorded_exn_tags ~raw ~raw_base_offset:0;
+              emit_bytes nb ~bytes:raw ~dst:blk_raw);
+            (* Published before its leaves, as [ensure_dyn_node]. *)
+            Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
+            fill_block_leaves nb ~start_key ~blk_raw pending
+          in
           (match Header.kind hdr with
-           (* Pointer-free blocks may be [Bytes]: all scalar words, kept with
-              their byte length. Each count is the header's own, so fits. *)
-           | Scanned | Bytes ->
-             let size_words = Header.size_words hdr in
-             let sw = Header.scalar_words hdr in
-             let pw = size_words - sw in
-             let header =
-               match Header.kind hdr with
-               | Bytes ->
-                 Int64_u.to_int64
-                   (Header.to_int64
-                      (Header.bytes ~length:(Header.length hdr) Unmarked))
-               | _ -> header_scanned_i64 ~size_words ~scalar_words:sw
+           | Bytes ->
+             let length = Header.length hdr in
+             let header_i64 =
+               Int64_u.to_int64
+                 (Header.to_int64 (Header.bytes ~length Unmarked))
              in
              with_dyn_node ~node_key (fun nb ~node_slot ->
+               alloc_fixed_block
+                 ~bytes:length
+                 ~ptr_bitmap:Bitmap.empty
+                 ~header_v:(Builder.const_i64 nb header_i64)
+                 nb
+                 ~node_slot)
+           | Ptr_only ->
+             let size_words = Header.size_words hdr in
+             let header_i64 =
+               Int64_u.to_int64
+                 (Header.to_int64 (Header.ptr_only ~size_words Unmarked))
+             in
+             with_dyn_node ~node_key (fun nb ~node_slot ->
+               alloc_fixed_block
+                 ~bytes:(size_words * 8)
+                 ~ptr_bitmap:(Bitmap.all_ones size_words)
+                 ~header_v:(Builder.const_i64 nb header_i64)
+                 nb
+                 ~node_slot)
+           | Inline_bitmap ->
+             let size_words = Header.size_words hdr in
+             let bm =
+               Bitmap.of_words
+                 [| Int64_u.to_int64 (Header.inline_bitmap_bits hdr) |]
+             in
+             let header_i64 =
+               Int64_u.to_int64
+                 (Header.to_int64 (Header.with_color hdr Unmarked))
+             in
+             with_dyn_node ~node_key (fun nb ~node_slot ->
+               alloc_fixed_block
+                 ~bytes:(size_words * 8)
+                 ~ptr_bitmap:bm
+                 ~header_v:(Builder.const_i64 nb header_i64)
+                 nb
+                 ~node_slot)
+           | Desc_fixed ->
+             let size_words, bm =
+               read_type_desc_from_memory (Header.desc_addr hdr)
+             in
+             with_dyn_node ~node_key (fun nb ~node_slot ->
+               let header_v =
+                 emit_fixed_header
+                   prog
+                   nb
+                   ~bytes:(size_words * 8)
+                   ~ptr_bitmap:bm
+               in
+               alloc_fixed_block
+                 ~bytes:(size_words * 8)
+                 ~ptr_bitmap:bm
+                 ~header_v
+                 nb
+                 ~node_slot)
+           | Desc_array ->
+             let elem_bytes, elem_bitmap =
+               read_array_desc_from_memory (Header.desc_addr hdr)
+             in
+             let capacity = Int64_u.to_int (Memory.load_64 start) in
+             let desc_sid =
+               Prog_ctx.intern_array_desc prog ~elem_bytes ~elem_bitmap
+             in
+             with_dyn_node ~node_key (fun nb ~node_slot ->
+               let desc_v =
+                 Builder.emit_val nb (Ptr Raw) (Static_addr desc_sid)
+               in
                let blk =
                  Builder.emit_val
                    nb
                    (Ptr Gc)
-                   (Gc_alloc { header = Builder.const_i64 nb header })
+                   (Gc_alloc_array
+                      { desc = desc_v
+                      ; capacity = Builder.const_int nb capacity
+                      })
                in
                let blk_raw = Builder.as_raw nb blk in
-               emit_scalar_copy
-                 nb
-                 ~src_s:start
-                 ~scalar_bytes:(sw * 8)
-                 ~dst_s:blk_raw;
-               if pw > 0
-               then
-                 init_non_ptr_words_dyn
+               if capacity > 0 && elem_bytes > 0
+               then (
+                 let elem_src = Addr.add start 8 in
+                 let total_elem_bytes = capacity * elem_bytes in
+                 let raw =
+                   Layout_mem.read_bytes elem_src ~len:total_elem_bytes
+                 in
+                 for i = 0 to capacity - 1 do
+                   let off = i * elem_bytes in
+                   sanitize_ptr_words_in_bytes
+                     ~src:(Addr.add elem_src off)
+                     ~bitmap:elem_bitmap
+                     ~dst_bytes:raw
+                     ~dst_byte_off:off
+                 done;
+                 patch_recorded_exn_tags ~raw ~raw_base_offset:8;
+                 emit_bytes
                    nb
-                   ~src_p:(Addr.add start (sw * 8))
-                   ~count:pw
-                   ~dst_p:(Builder.ptr_add_const nb Raw blk_raw (sw * 8));
-               (* Published before its leaves, as [ensure_dyn_node]. *)
+                   ~bytes:raw
+                   ~dst:(Builder.ptr_add_const nb Raw blk_raw 8));
                Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
                fill_block_leaves nb ~start_key ~blk_raw pending)
-           | kind ->
+           | (Free | Handle) as kind ->
              Or_error.error_s
                [%message
                  "Persistent_lift: unexpected block kind for a pointer"
@@ -2331,7 +2285,7 @@ let lower_persistent_global
               match (leaf : Persisted_block.Leaf.t) with
               | Value ty ->
                 let%bind layout = Type_layout_util.layout_of_ty rt_types ty in
-                emit_dyn_ptr_val nb ~ty ~layout ~src_s:at ~src_p:at
+                emit_dyn_ptr_val nb ~ty ~layout ~src:at
               | Array_buffer ->
                 (match heap_block_start addr with
                  | Some start -> emit_block_ref nb ~start ~addr
@@ -2422,53 +2376,45 @@ let lower_persistent_global
                 let%bind elem_layout =
                   Type_layout_util.layout_of_ty rt_types elem_ty
                 in
-                let sb = Layout.scalar_bytes elem_layout in
-                let sw = round_up_word sb / 8 in
-                let pw = Layout.ptr_words elem_layout in
-                let src_p = Layout_mem.block_ptrs elem_layout addr in
+                let elem_bytes = Layout.bytes elem_layout in
+                let elem_bm = Layout.ptr_bitmap elem_layout in
                 with_dyn_node ~node_key (fun nb ~node_slot ->
-                  let hdr =
-                    Builder.const_i64
-                      nb
-                      (header_scanned_i64
-                         ~size_words:(sw + pw)
-                         ~scalar_words:sw)
-                  in
+                  let hdr = emit_layout_header prog nb elem_layout in
                   let blk =
                     Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
                   in
                   let blk_raw = Builder.as_raw nb blk in
-                  let dst_p = Builder.ptr_add_const nb Raw blk_raw (sw * 8) in
                   let%bind () =
-                    if sb > 0
+                    if elem_bytes > 0
                     then (
-                      let raw = Layout_mem.read_bytes addr ~len:sb in
+                      let raw = Layout_mem.read_bytes addr ~len:elem_bytes in
+                      sanitize_ptr_words_in_bytes
+                        ~src:addr
+                        ~bitmap:elem_bm
+                        ~dst_bytes:raw
+                        ~dst_byte_off:0;
                       let%map () =
                         patch_exn_tags_in_bytes
                           ~ty:elem_ty
                           ~layout:elem_layout
-                          ~src_s:addr
-                          ~src_p
+                          ~src:addr
                           ~dst_bytes:raw
                           ~dst_offset:0
                       in
-                      emit_scalar_bytes nb ~bytes:raw ~dst_s:blk_raw)
+                      emit_bytes nb ~bytes:raw ~dst:blk_raw)
                     else Ok ()
                   in
-                  if pw > 0
-                  then init_non_ptr_words_dyn nb ~src_p ~count:pw ~dst_p;
                   (* Publish into the global root before populating children so
                      GC tracing and cyclic self-references see a valid block. *)
                   Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
-                  if pw > 0
+                  if Layout.has_ptrs elem_layout
                   then
                     emit_dyn_inline_ptrs
                       nb
                       ~ty:elem_ty
                       ~layout:elem_layout
-                      ~src_s:addr
-                      ~src_p
-                      ~dst_p
+                      ~src:addr
+                      ~dst:blk_raw
                   else Ok ())
               | Some Exn, [] ->
                 let eval_exn_id = Runtime_objects.exn_id addr in
@@ -2478,20 +2424,17 @@ let lower_persistent_global
                     eval_exn_id
                 in
                 let core_exn_id = lift_exn_id prog state eval_exn_id in
-                let p_s = Runtime_objects.exn_payload_scalars addr in
-                let p_p =
-                  Runtime_objects.exn_payload_ptrs desc.payload_layout addr
-                in
-                let sb = Layout.scalar_bytes desc.payload_layout in
-                let sw = round_up_word sb / 8 in
-                let pw = Layout.ptr_words desc.payload_layout in
+                let payload = Runtime_objects.exn_payload addr in
+                let payload_bytes = Layout.bytes desc.payload_layout in
+                let payload_words = round_up_word payload_bytes / 8 in
+                let payload_bm = Layout.ptr_bitmap desc.payload_layout in
                 with_dyn_node ~node_key (fun nb ~node_slot ->
                   let hdr =
-                    Builder.const_i64
+                    emit_fixed_header
+                      prog
                       nb
-                      (header_scanned_i64
-                         ~size_words:(1 + sw + pw)
-                         ~scalar_words:(1 + sw))
+                      ~bytes:((1 + payload_words) * 8)
+                      ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1)
                   in
                   let blk =
                     Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
@@ -2503,14 +2446,18 @@ let lower_persistent_global
                     ~offset:0
                     ~value:(Builder.const_i64 nb core_exn_id)
                     I64;
-                  let dst_s_base = Builder.ptr_add_const nb Raw blk_raw 8 in
-                  let dst_p_base =
-                    Builder.ptr_add_const nb Raw blk_raw ((1 + sw) * 8)
-                  in
+                  let dst_payload = Builder.ptr_add_const nb Raw blk_raw 8 in
                   let%bind () =
-                    if sb > 0
+                    if payload_bytes > 0
                     then (
-                      let raw = Layout_mem.read_bytes p_s ~len:sb in
+                      let raw =
+                        Layout_mem.read_bytes payload ~len:payload_bytes
+                      in
+                      sanitize_ptr_words_in_bytes
+                        ~src:payload
+                        ~bitmap:payload_bm
+                        ~dst_bytes:raw
+                        ~dst_byte_off:0;
                       let%map () =
                         Array.foldi
                           desc.arg_tys
@@ -2523,19 +2470,13 @@ let lower_persistent_global
                             patch_exn_tags_in_bytes
                               ~ty:arg_ty
                               ~layout:place.layout
-                              ~src_s:(Addr.add p_s place.scalar_offset)
-                              ~src_p:(Addr.add p_p (place.ptr_index * 8))
+                              ~src:(Addr.add payload place.offset)
                               ~dst_bytes:raw
-                              ~dst_offset:place.scalar_offset)
+                              ~dst_offset:place.offset)
                       in
-                      emit_scalar_bytes nb ~bytes:raw ~dst_s:dst_s_base)
+                      emit_bytes nb ~bytes:raw ~dst:dst_payload)
                     else Ok ()
                   in
-                  init_non_ptr_words_dyn
-                    nb
-                    ~src_p:p_p
-                    ~count:pw
-                    ~dst_p:dst_p_base;
                   Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
                   Array.foldi desc.arg_tys ~init:(Ok ()) ~f:(fun i acc arg_ty ->
                     let%bind () = acc in
@@ -2544,14 +2485,9 @@ let lower_persistent_global
                       nb
                       ~ty:arg_ty
                       ~layout:place.layout
-                      ~src_s:(Addr.add p_s place.scalar_offset)
-                      ~src_p:(Addr.add p_p (place.ptr_index * 8))
-                      ~dst_p:
-                        (Builder.ptr_add_const
-                           nb
-                           Raw
-                           dst_p_base
-                           (place.ptr_index * 8))))
+                      ~src:(Addr.add payload place.offset)
+                      ~dst:
+                        (Builder.ptr_add_const nb Raw dst_payload place.offset)))
               | ( ( Some
                       ( Int
                       | Bool
@@ -2575,25 +2511,23 @@ let lower_persistent_global
              let%bind slots, pkg_layout =
                package_slots_and_layout rt_types psig
              in
-             let sb = Layout.scalar_bytes pkg_layout in
-             let sw = round_up_word sb / 8 in
-             let pw = Layout.ptr_words pkg_layout in
-             let src_p = Layout_mem.block_ptrs pkg_layout addr in
+             let pkg_bytes = Layout.bytes pkg_layout in
+             let pkg_bm = Layout.ptr_bitmap pkg_layout in
              with_dyn_node ~node_key (fun nb ~node_slot ->
-               let hdr =
-                 Builder.const_i64
-                   nb
-                   (header_scanned_i64 ~size_words:(sw + pw) ~scalar_words:sw)
-               in
+               let hdr = emit_layout_header prog nb pkg_layout in
                let blk =
                  Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
                in
                let blk_raw = Builder.as_raw nb blk in
-               let dst_p_base = Builder.ptr_add_const nb Raw blk_raw (sw * 8) in
                let%bind () =
-                 if sb > 0
+                 if pkg_bytes > 0
                  then (
-                   let raw = Layout_mem.read_bytes addr ~len:sb in
+                   let raw = Layout_mem.read_bytes addr ~len:pkg_bytes in
+                   sanitize_ptr_words_in_bytes
+                     ~src:addr
+                     ~bitmap:pkg_bm
+                     ~dst_bytes:raw
+                     ~dst_byte_off:0;
                    let%map () =
                      List.foldi
                        slots
@@ -2605,28 +2539,25 @@ let lower_persistent_global
                          | Exn ->
                            let eval_exn_id =
                              Int64_u.to_int
-                               (Memory.load_64
-                                  (Addr.add addr place.scalar_offset))
+                               (Memory.load_64 (Addr.add addr place.offset))
                            in
                            let core_exn_id =
                              lift_exn_id prog state eval_exn_id
                            in
-                           write_i64_le raw place.scalar_offset core_exn_id;
+                           write_i64_le raw place.offset core_exn_id;
                            Ok ()
                          | Val slot_ty ->
                            patch_exn_tags_in_bytes
                              ~ty:slot_ty
                              ~layout:place.layout
-                             ~src_s:(Addr.add addr place.scalar_offset)
-                             ~src_p:(Addr.add src_p (place.ptr_index * 8))
+                             ~src:(Addr.add addr place.offset)
                              ~dst_bytes:raw
-                             ~dst_offset:place.scalar_offset
+                             ~dst_offset:place.offset
                          | Mut _ -> Ok ())
                    in
-                   emit_scalar_bytes nb ~bytes:raw ~dst_s:blk_raw)
+                   emit_bytes nb ~bytes:raw ~dst:blk_raw)
                  else Ok ()
                in
-               init_non_ptr_words_dyn nb ~src_p ~count:pw ~dst_p:dst_p_base;
                Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
                List.foldi
                  slots
@@ -2640,27 +2571,15 @@ let lower_persistent_global
                        nb
                        ~ty:slot_ty
                        ~layout:place.layout
-                       ~src_s:(Addr.add addr place.scalar_offset)
-                       ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                       ~dst_p:
-                         (Builder.ptr_add_const
-                            nb
-                            Raw
-                            dst_p_base
-                            (place.ptr_index * 8))
+                       ~src:(Addr.add addr place.offset)
+                       ~dst:(Builder.ptr_add_const nb Raw blk_raw place.offset)
                    | Mut slot_ty ->
                      emit_dyn_inline_ptrs
                        nb
                        ~ty:(Type.ptr slot_ty)
                        ~layout:Eval_slot.ptr_layout
-                       ~src_s:(Addr.null ())
-                       ~src_p:(Addr.add src_p (place.ptr_index * 8))
-                       ~dst_p:
-                         (Builder.ptr_add_const
-                            nb
-                            Raw
-                            dst_p_base
-                            (place.ptr_index * 8))
+                       ~src:(Addr.add addr place.offset)
+                       ~dst:(Builder.ptr_add_const nb Raw blk_raw place.offset)
                    | Exn -> Ok ()))
            | other ->
              Or_error.error_s
@@ -2676,25 +2595,24 @@ let lower_persistent_global
              is emitted statically via [emit_static_arrow]. *)
           Or_error.error_string
             "Persistent_lift: unreachable dynamic Callable handle"
-        | Scanned ->
+        | Bytes | Inline_bitmap | Desc_fixed ->
           let tag = Runtime_objects.closure_tag addr in
           if tag >= 0
           then (
             let fn_id = Compiled.Fn_id.of_int tag in
             let fn = Eval_lower.fn t.eval_lower fn_id in
             let info = Hashtbl.find_exn prog.eval_fn_map fn_id in
-            let env_s = Runtime_objects.closure_env_scalars addr in
-            let env_p = Runtime_objects.closure_env_ptrs fn.env_layout addr in
-            let sb = Layout.scalar_bytes fn.env_layout in
-            let sw = round_up_word sb / 8 in
-            let pw = Layout.ptr_words fn.env_layout in
+            let env = Runtime_objects.closure_env addr in
+            let env_bytes = Layout.bytes fn.env_layout in
+            let env_words = round_up_word env_bytes / 8 in
+            let env_bm = Layout.ptr_bitmap fn.env_layout in
             with_dyn_node ~node_key (fun nb ~node_slot ->
               let hdr =
-                Builder.const_i64
+                emit_fixed_header
+                  prog
                   nb
-                  (header_scanned_i64
-                     ~size_words:(1 + sw + pw)
-                     ~scalar_words:(1 + sw))
+                  ~bytes:((1 + env_words) * 8)
+                  ~ptr_bitmap:(Bitmap.shift env_bm ~words:1)
               in
               let blk =
                 Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
@@ -2704,26 +2622,28 @@ let lower_persistent_global
                 Builder.emit_val nb (Ptr Raw) (Fn_addr info.apply_ids.(0))
               in
               Builder.store nb ~ptr:blk_raw ~offset:0 ~value:fn_ptr (Ptr Raw);
-              let dst_s = Builder.ptr_add_const nb Raw blk_raw 8 in
-              let dst_p = Builder.ptr_add_const nb Raw blk_raw ((1 + sw) * 8) in
+              let dst_env = Builder.ptr_add_const nb Raw blk_raw 8 in
               let%bind () =
-                if sb > 0
+                if env_bytes > 0
                 then (
-                  let raw = Layout_mem.read_bytes env_s ~len:sb in
+                  let raw = Layout_mem.read_bytes env ~len:env_bytes in
+                  sanitize_ptr_words_in_bytes
+                    ~src:env
+                    ~bitmap:env_bm
+                    ~dst_bytes:raw
+                    ~dst_byte_off:0;
                   let%map () =
                     patch_env_exn_tags_in_bytes
                       fn
-                      ~env_s
-                      ~env_p
+                      ~env
                       ~dst_bytes:raw
                       ~dst_offset:0
                   in
-                  emit_scalar_bytes nb ~bytes:raw ~dst_s)
+                  emit_bytes nb ~bytes:raw ~dst:dst_env)
                 else Ok ()
               in
-              init_non_ptr_words_dyn nb ~src_p:env_p ~count:pw ~dst_p;
               Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
-              emit_dyn_env_fields nb fn ~env_s ~env_p ~dst_p))
+              emit_dyn_env_fields nb fn ~env ~dst:dst_env))
           else (
             match
               Runtime_objects.Partial_table.find_entry
@@ -2733,18 +2653,17 @@ let lower_persistent_global
             | Fn desc ->
               let fn = Eval_lower.fn t.eval_lower desc.fn_id in
               let info = Hashtbl.find_exn prog.eval_fn_map desc.fn_id in
-              let p_s = Runtime_objects.Partial_desc.payload_scalars addr in
-              let p_p = Runtime_objects.Partial_desc.payload_ptrs desc addr in
-              let sb = desc.payload_layout.scalar_bytes in
-              let sw = sb / 8 in
-              let pw = desc.payload_layout.ptr_words in
+              let payload = Runtime_objects.Partial_desc.payload addr in
+              let payload_bytes = desc.payload_layout.bytes in
+              let payload_words = Frame_layout.size_words desc.payload_layout in
+              let payload_bm = desc.payload_layout.ptr_bitmap in
               with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
-                  Builder.const_i64
+                  emit_fixed_header
+                    prog
                     nb
-                    (header_scanned_i64
-                       ~size_words:(1 + sw + pw)
-                       ~scalar_words:(1 + sw))
+                    ~bytes:((1 + payload_words) * 8)
+                    ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1)
                 in
                 let blk =
                   Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
@@ -2757,23 +2676,25 @@ let lower_persistent_global
                     (Fn_addr info.apply_ids.(desc.applied_count))
                 in
                 Builder.store nb ~ptr:blk_raw ~offset:0 ~value:fn_ptr (Ptr Raw);
-                let dst_s = Builder.ptr_add_const nb Raw blk_raw 8 in
-                let dst_p =
-                  Builder.ptr_add_const nb Raw blk_raw ((1 + sw) * 8)
-                in
-                let env_s = Addr.add p_s desc.env_slot.scalar_offset in
-                let env_p = Addr.add p_p (desc.env_slot.ptr_index * 8) in
+                let dst_payload = Builder.ptr_add_const nb Raw blk_raw 8 in
+                let env = Addr.add payload desc.env_slot.offset in
                 let%bind () =
-                  if sb > 0
+                  if payload_bytes > 0
                   then (
-                    let raw = Layout_mem.read_bytes p_s ~len:sb in
+                    let raw =
+                      Layout_mem.read_bytes payload ~len:payload_bytes
+                    in
+                    sanitize_ptr_words_in_bytes
+                      ~src:payload
+                      ~bitmap:payload_bm
+                      ~dst_bytes:raw
+                      ~dst_byte_off:0;
                     let%bind () =
                       patch_env_exn_tags_in_bytes
                         fn
-                        ~env_s
-                        ~env_p
+                        ~env
                         ~dst_bytes:raw
-                        ~dst_offset:desc.env_slot.scalar_offset
+                        ~dst_offset:desc.env_slot.offset
                     in
                     let%map () =
                       Array.foldi
@@ -2784,28 +2705,25 @@ let lower_persistent_global
                           patch_exn_tags_in_bytes
                             ~ty:fn.param_tys.(i)
                             ~layout:slot.layout
-                            ~src_s:(Addr.add p_s slot.scalar_offset)
-                            ~src_p:(Addr.add p_p (slot.ptr_index * 8))
+                            ~src:(Addr.add payload slot.offset)
                             ~dst_bytes:raw
-                            ~dst_offset:slot.scalar_offset)
+                            ~dst_offset:slot.offset)
                     in
-                    emit_scalar_bytes nb ~bytes:raw ~dst_s)
+                    emit_bytes nb ~bytes:raw ~dst:dst_payload)
                   else Ok ()
                 in
-                init_non_ptr_words_dyn nb ~src_p:p_p ~count:pw ~dst_p;
                 Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
                 let%bind () =
                   emit_dyn_env_fields
                     nb
                     fn
-                    ~env_s
-                    ~env_p
-                    ~dst_p:
+                    ~env
+                    ~dst:
                       (Builder.ptr_add_const
                          nb
                          Raw
-                         dst_p
-                         (desc.env_slot.ptr_index * 8))
+                         dst_payload
+                         desc.env_slot.offset)
                 in
                 Array.foldi desc.arg_slots ~init:(Ok ()) ~f:(fun i acc slot ->
                   let%bind () = acc in
@@ -2813,10 +2731,8 @@ let lower_persistent_global
                     nb
                     ~ty:fn.param_tys.(i)
                     ~layout:slot.layout
-                    ~src_s:(Addr.add p_s slot.scalar_offset)
-                    ~src_p:(Addr.add p_p (slot.ptr_index * 8))
-                    ~dst_p:
-                      (Builder.ptr_add_const nb Raw dst_p (slot.ptr_index * 8))))
+                    ~src:(Addr.add payload slot.offset)
+                    ~dst:(Builder.ptr_add_const nb Raw dst_payload slot.offset)))
             | Intrinsic desc ->
               let k = Array.length desc.arg_slots in
               let%bind applied_tys, param_layouts, result_layout =
@@ -2833,22 +2749,17 @@ let lower_persistent_global
                   ~param_layouts
                   ~result_layout
               in
-              let p_s =
-                Runtime_objects.Intrinsic_partial_desc.payload_scalars addr
-              in
-              let p_p =
-                Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc addr
-              in
-              let sb = desc.payload_layout.scalar_bytes in
-              let sw = sb / 8 in
-              let pw = desc.payload_layout.ptr_words in
+              let payload = Addr.add addr 8 in
+              let payload_bytes = desc.payload_layout.bytes in
+              let payload_words = Frame_layout.size_words desc.payload_layout in
+              let payload_bm = desc.payload_layout.ptr_bitmap in
               with_dyn_node ~node_key (fun nb ~node_slot ->
                 let hdr =
-                  Builder.const_i64
+                  emit_fixed_header
+                    prog
                     nb
-                    (header_scanned_i64
-                       ~size_words:(1 + sw + pw)
-                       ~scalar_words:(1 + sw))
+                    ~bytes:((1 + payload_words) * 8)
+                    ~ptr_bitmap:(Bitmap.shift payload_bm ~words:1)
                 in
                 let blk =
                   Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
@@ -2858,14 +2769,18 @@ let lower_persistent_global
                   Builder.emit_val nb (Ptr Raw) (Fn_addr apply_ids.(k))
                 in
                 Builder.store nb ~ptr:blk_raw ~offset:0 ~value:fn_ptr (Ptr Raw);
-                let dst_s = Builder.ptr_add_const nb Raw blk_raw 8 in
-                let dst_p =
-                  Builder.ptr_add_const nb Raw blk_raw ((1 + sw) * 8)
-                in
+                let dst_payload = Builder.ptr_add_const nb Raw blk_raw 8 in
                 let%bind () =
-                  if sb > 0
+                  if payload_bytes > 0
                   then (
-                    let raw = Layout_mem.read_bytes p_s ~len:sb in
+                    let raw =
+                      Layout_mem.read_bytes payload ~len:payload_bytes
+                    in
+                    sanitize_ptr_words_in_bytes
+                      ~src:payload
+                      ~bitmap:payload_bm
+                      ~dst_bytes:raw
+                      ~dst_byte_off:0;
                     let%map () =
                       Array.foldi
                         desc.arg_slots
@@ -2875,15 +2790,13 @@ let lower_persistent_global
                           patch_exn_tags_in_bytes
                             ~ty:applied_tys.(i)
                             ~layout:slot.layout
-                            ~src_s:(Addr.add p_s slot.scalar_offset)
-                            ~src_p:(Addr.add p_p (slot.ptr_index * 8))
+                            ~src:(Addr.add payload slot.offset)
                             ~dst_bytes:raw
-                            ~dst_offset:slot.scalar_offset)
+                            ~dst_offset:slot.offset)
                     in
-                    emit_scalar_bytes nb ~bytes:raw ~dst_s)
+                    emit_bytes nb ~bytes:raw ~dst:dst_payload)
                   else Ok ()
                 in
-                init_non_ptr_words_dyn nb ~src_p:p_p ~count:pw ~dst_p;
                 Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
                 Array.foldi desc.arg_slots ~init:(Ok ()) ~f:(fun i acc slot ->
                   let%bind () = acc in
@@ -2891,13 +2804,11 @@ let lower_persistent_global
                     nb
                     ~ty:applied_tys.(i)
                     ~layout:slot.layout
-                    ~src_s:(Addr.add p_s slot.scalar_offset)
-                    ~src_p:(Addr.add p_p (slot.ptr_index * 8))
-                    ~dst_p:
-                      (Builder.ptr_add_const nb Raw dst_p (slot.ptr_index * 8)))))
-        | Bytes | Free ->
+                    ~src:(Addr.add payload slot.offset)
+                    ~dst:(Builder.ptr_add_const nb Raw dst_payload slot.offset))))
+        | Ptr_only | Desc_array | Free ->
           Or_error.error_string "Persistent_lift: unexpected block kind"
-      and emit_dyn_env_fields b (fn : Compiled.Fn.t) ~env_s ~env_p ~dst_p =
+      and emit_dyn_env_fields b (fn : Compiled.Fn.t) ~env ~dst =
         Array.foldi fn.env_fields ~init:(Ok ()) ~f:(fun i acc field ->
           let%bind () = acc in
           let place = Layout.place fn.env_layout [ Field i ] in
@@ -2905,75 +2816,53 @@ let lower_persistent_global
             b
             ~ty:(field_ty_of_env_field field)
             ~layout:place.layout
-            ~src_s:(Addr.add env_s place.scalar_offset)
-            ~src_p:(Addr.add env_p (place.ptr_index * 8))
-            ~dst_p:(Builder.ptr_add_const b Raw dst_p (place.ptr_index * 8)))
-      and emit_dyn_inline b ~ty ~layout ~src_s ~src_p ~dst_s ~dst_p
-        : unit Or_error.t
-        =
-        let sb = Layout.scalar_bytes layout in
-        let pw = Layout.ptr_words layout in
+            ~src:(Addr.add env place.offset)
+            ~dst:(Builder.ptr_add_const b Raw dst place.offset))
+      and emit_dyn_inline b ~ty ~layout ~src ~dst : unit Or_error.t =
+        let total_bytes = Layout.bytes layout in
         let%bind () =
-          if sb > 0
+          if total_bytes > 0
           then (
-            let raw = Layout_mem.read_bytes src_s ~len:sb in
+            let raw = Layout_mem.read_bytes src ~len:total_bytes in
+            sanitize_ptr_words_in_bytes
+              ~src
+              ~bitmap:(Layout.ptr_bitmap layout)
+              ~dst_bytes:raw
+              ~dst_byte_off:0;
             let%map () =
               patch_exn_tags_in_bytes
                 ~ty
                 ~layout
-                ~src_s
-                ~src_p
+                ~src
                 ~dst_bytes:raw
                 ~dst_offset:0
             in
-            emit_scalar_bytes b ~bytes:raw ~dst_s)
+            emit_bytes b ~bytes:raw ~dst)
           else Ok ()
         in
-        if pw > 0
-        then (
-          init_non_ptr_words_dyn b ~src_p ~count:pw ~dst_p;
-          emit_dyn_inline_ptrs b ~ty ~layout ~src_s ~src_p ~dst_p)
+        if Layout.has_ptrs layout
+        then emit_dyn_inline_ptrs b ~ty ~layout ~src ~dst
         else Ok ()
-      and emit_dyn_inline_ptrs b ~ty ~layout ~src_s ~src_p ~dst_p
-        : unit Or_error.t
-        =
-        iter_ptr_leaves
-          rt_types
-          ~ty
-          ~layout
-          ~src_s
-          ~src_p
-          ~f:(fun ~ty ~layout at ->
-            if Addr.is_non_pointer (Memory.load_addr at)
-            then Ok ()
-            else (
-              let%map v = emit_dyn_ptr_val b ~ty ~layout ~src_s:at ~src_p:at in
-              Builder.store
-                b
-                ~ptr:dst_p
-                ~offset:(Addr.diff at src_p)
-                ~value:v
-                (Ptr Gc)))
+      and emit_dyn_inline_ptrs b ~ty ~layout ~src ~dst : unit Or_error.t =
+        iter_ptr_leaves rt_types ~ty ~layout ~src ~f:(fun ~ty ~layout at ->
+          if Addr.is_non_pointer (Memory.load_addr at)
+          then Ok ()
+          else (
+            let%map v = emit_dyn_ptr_val b ~ty ~layout ~src:at in
+            Builder.store
+              b
+              ~ptr:dst
+              ~offset:(Addr.diff at src)
+              ~value:v
+              (Ptr Gc)))
       in
-      let dst_s =
-        if Layout.scalar_bytes g.layout = 0
+      let dst_raw =
+        if Layout.bytes g.layout = 0
         then Builder.null_ptr b Raw
-        else Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+        else Builder.emit_val b (Ptr Raw) (Global_addr data_g)
       in
-      let dst_p =
-        if Layout.ptr_words g.layout = 0
-        then Builder.null_ptr b Raw
-        else Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
-      in
-      Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
-        emit_dyn_inline
-          b
-          ~ty:g.ty
-          ~layout:g.layout
-          ~src_s:scalars
-          ~src_p:ptrs
-          ~dst_s
-          ~dst_p))
+      Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+        emit_dyn_inline b ~ty:g.ty ~layout:g.layout ~src:addr ~dst:dst_raw))
   in
   Builder.store
     b

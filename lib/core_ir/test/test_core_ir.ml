@@ -78,165 +78,148 @@ let fib n =
   print_fn prog "fib";
   [%expect
     {|
-    fn @fib(fn0) (v0: i64) -> i64 [scalars=[ss0:96@8, ss1:8@8]] {
+    fn @fib(fn0) (v0: i64) -> i64 [scalars=[ss0:104@8, ss1:8@8]] {
       bb0:
         v1: ptr = scalar_slot_addr ss0
-        store.i64 [v1 + 0], v0
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
+        store.i64 [v3 + 0], v0
         jump bb1
       bb1:
-        v2: ptr = scalar_slot_addr ss1
-        v3: ptr = null.raw
-        v4: ptr = null.raw
+        v4: ptr = scalar_slot_addr ss1
         v5: ptr = scalar_slot_addr ss0
-        v6: i64 = const.i64 8
+        v6: i64 = const.i64 16
         v7: ptr = ptr_add v5, v6
-        v8: ptr = null.raw
-        v9: ptr = scalar_slot_addr ss0
-        v10: i64 = const.i64 16
-        v11: ptr = ptr_add v9, v10
-        v12: ptr = null.raw
-        v13: ptr = scalar_slot_addr ss0
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = const.i64 24
+        v10: ptr = ptr_add v8, v9
+        v11: ptr = scalar_slot_addr ss0
+        v12: i64 = const.i64 8
+        v13: ptr = ptr_add v11, v12
         v14: i64 = load.i64 [v13 + 0]
-        store.i64 [v11 + 0], v14
-        v15: ptr = null.raw
-        v16: ptr = scalar_slot_addr ss0
-        v17: i64 = const.i64 24
-        v18: ptr = ptr_add v16, v17
-        v19: i64 = const.i64 2
-        store.i64 [v18 + 0], v19
-        v20: ptr = null.raw
-        v21: ptr = scalar_slot_addr ss0
-        v22: i64 = const.i64 16
-        v23: ptr = ptr_add v21, v22
-        v24: ptr = null.raw
-        v25: ptr = scalar_slot_addr ss0
-        v26: i64 = const.i64 24
-        v27: ptr = ptr_add v25, v26
-        v28: i64 = load.i64 [v27 + 0]
-        v29: i64 = load.i64 [v23 + 0]
-        v30: i8 = icmp.slt v29, v28
-        store.i8 [v7 + 0], v30
-        v31: ptr = null.raw
-        v32: ptr = scalar_slot_addr ss0
-        v33: i64 = const.i64 8
-        v34: ptr = ptr_add v32, v33
-        v35: i8 = load.i8 [v34 + 0]
-        v36: i8 = const.i8 0
-        v37: i8 = icmp.ne v35, v36
-        br v37, bb3, bb2
+        store.i64 [v10 + 0], v14
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 32
+        v17: ptr = ptr_add v15, v16
+        v18: i64 = const.i64 2
+        store.i64 [v17 + 0], v18
+        v19: ptr = scalar_slot_addr ss0
+        v20: i64 = const.i64 24
+        v21: ptr = ptr_add v19, v20
+        v22: ptr = scalar_slot_addr ss0
+        v23: i64 = const.i64 32
+        v24: ptr = ptr_add v22, v23
+        v25: i64 = load.i64 [v24 + 0]
+        v26: i64 = load.i64 [v21 + 0]
+        v27: i8 = icmp.slt v26, v25
+        store.i8 [v7 + 0], v27
+        v28: ptr = scalar_slot_addr ss0
+        v29: i64 = const.i64 16
+        v30: ptr = ptr_add v28, v29
+        v31: i8 = load.i8 [v30 + 0]
+        v32: i8 = const.i8 0
+        v33: i8 = icmp.ne v31, v32
+        br v33, bb3, bb2
       bb2:
-        v41: i8 = load.i8 [v34 + 0]
-        v42: i8 = const.i8 0
-        v43: i8 = icmp.eq v41, v42
-        br v43, bb6, bb5
+        v38: i8 = load.i8 [v30 + 0]
+        v39: i8 = const.i8 0
+        v40: i8 = icmp.eq v38, v39
+        br v40, bb6, bb5
       bb3:
-        v38: ptr = null.raw
-        v39: ptr = scalar_slot_addr ss0
-        v40: i64 = load.i64 [v39 + 0]
-        store.i64 [v2 + 0], v40
+        v34: ptr = scalar_slot_addr ss0
+        v35: i64 = const.i64 8
+        v36: ptr = ptr_add v34, v35
+        v37: i64 = load.i64 [v36 + 0]
+        store.i64 [v4 + 0], v37
         jump bb4
       bb4:
-        v130: i64 = load.i64 [v2 + 0]
-        ret v130
+        v113: i64 = load.i64 [v4 + 0]
+        ret v113
       bb5:
-        v129: ptr = static_addr s1
-        rt_call stag_match_failure(v129)
+        v112: ptr = static_addr s1
+        rt_call stag_match_failure(v112)
         unreachable
       bb6:
-        v44: ptr = null.raw
-        v45: ptr = scalar_slot_addr ss0
-        v46: i64 = const.i64 32
-        v47: ptr = ptr_add v45, v46
-        v48: ptr = null.raw
-        v49: ptr = scalar_slot_addr ss0
-        v50: i64 = const.i64 40
-        v51: ptr = ptr_add v49, v50
-        v52: ptr = null.raw
-        v53: ptr = scalar_slot_addr ss0
-        v54: i64 = const.i64 48
-        v55: ptr = ptr_add v53, v54
-        v56: ptr = null.raw
-        v57: ptr = scalar_slot_addr ss0
-        v58: i64 = load.i64 [v57 + 0]
-        store.i64 [v55 + 0], v58
-        v59: ptr = null.raw
-        v60: ptr = scalar_slot_addr ss0
-        v61: i64 = const.i64 56
-        v62: ptr = ptr_add v60, v61
-        v63: i64 = const.i64 1
-        store.i64 [v62 + 0], v63
-        v64: ptr = null.raw
-        v65: ptr = scalar_slot_addr ss0
-        v66: i64 = const.i64 48
-        v67: ptr = ptr_add v65, v66
-        v68: ptr = null.raw
-        v69: ptr = scalar_slot_addr ss0
-        v70: i64 = const.i64 56
-        v71: ptr = ptr_add v69, v70
-        v72: i64 = load.i64 [v71 + 0]
-        v73: i64 = load.i64 [v67 + 0]
-        v74: i64 = sub v73, v72
-        store.i64 [v51 + 0], v74
-        v75: ptr = null.raw
-        v76: ptr = scalar_slot_addr ss0
-        v77: i64 = const.i64 40
-        v78: ptr = ptr_add v76, v77
-        v79: i64 = load.i64 [v78 + 0]
-        v80: i64 = call @fib(fn0)(v79)
-        store.i64 [v47 + 0], v80
-        v81: ptr = null.raw
-        v82: ptr = scalar_slot_addr ss0
-        v83: i64 = const.i64 64
-        v84: ptr = ptr_add v82, v83
-        v85: ptr = null.raw
-        v86: ptr = scalar_slot_addr ss0
-        v87: i64 = const.i64 72
-        v88: ptr = ptr_add v86, v87
-        v89: ptr = null.raw
-        v90: ptr = scalar_slot_addr ss0
-        v91: i64 = const.i64 80
-        v92: ptr = ptr_add v90, v91
-        v93: ptr = null.raw
-        v94: ptr = scalar_slot_addr ss0
+        v41: ptr = scalar_slot_addr ss0
+        v42: i64 = const.i64 40
+        v43: ptr = ptr_add v41, v42
+        v44: ptr = scalar_slot_addr ss0
+        v45: i64 = const.i64 48
+        v46: ptr = ptr_add v44, v45
+        v47: ptr = scalar_slot_addr ss0
+        v48: i64 = const.i64 56
+        v49: ptr = ptr_add v47, v48
+        v50: ptr = scalar_slot_addr ss0
+        v51: i64 = const.i64 8
+        v52: ptr = ptr_add v50, v51
+        v53: i64 = load.i64 [v52 + 0]
+        store.i64 [v49 + 0], v53
+        v54: ptr = scalar_slot_addr ss0
+        v55: i64 = const.i64 64
+        v56: ptr = ptr_add v54, v55
+        v57: i64 = const.i64 1
+        store.i64 [v56 + 0], v57
+        v58: ptr = scalar_slot_addr ss0
+        v59: i64 = const.i64 56
+        v60: ptr = ptr_add v58, v59
+        v61: ptr = scalar_slot_addr ss0
+        v62: i64 = const.i64 64
+        v63: ptr = ptr_add v61, v62
+        v64: i64 = load.i64 [v63 + 0]
+        v65: i64 = load.i64 [v60 + 0]
+        v66: i64 = sub v65, v64
+        store.i64 [v46 + 0], v66
+        v67: ptr = scalar_slot_addr ss0
+        v68: i64 = const.i64 48
+        v69: ptr = ptr_add v67, v68
+        v70: i64 = load.i64 [v69 + 0]
+        v71: i64 = call @fib(fn0)(v70)
+        store.i64 [v43 + 0], v71
+        v72: ptr = scalar_slot_addr ss0
+        v73: i64 = const.i64 72
+        v74: ptr = ptr_add v72, v73
+        v75: ptr = scalar_slot_addr ss0
+        v76: i64 = const.i64 80
+        v77: ptr = ptr_add v75, v76
+        v78: ptr = scalar_slot_addr ss0
+        v79: i64 = const.i64 88
+        v80: ptr = ptr_add v78, v79
+        v81: ptr = scalar_slot_addr ss0
+        v82: i64 = const.i64 8
+        v83: ptr = ptr_add v81, v82
+        v84: i64 = load.i64 [v83 + 0]
+        store.i64 [v80 + 0], v84
+        v85: ptr = scalar_slot_addr ss0
+        v86: i64 = const.i64 96
+        v87: ptr = ptr_add v85, v86
+        v88: i64 = const.i64 2
+        store.i64 [v87 + 0], v88
+        v89: ptr = scalar_slot_addr ss0
+        v90: i64 = const.i64 88
+        v91: ptr = ptr_add v89, v90
+        v92: ptr = scalar_slot_addr ss0
+        v93: i64 = const.i64 96
+        v94: ptr = ptr_add v92, v93
         v95: i64 = load.i64 [v94 + 0]
-        store.i64 [v92 + 0], v95
-        v96: ptr = null.raw
-        v97: ptr = scalar_slot_addr ss0
-        v98: i64 = const.i64 88
-        v99: ptr = ptr_add v97, v98
-        v100: i64 = const.i64 2
-        store.i64 [v99 + 0], v100
-        v101: ptr = null.raw
-        v102: ptr = scalar_slot_addr ss0
-        v103: i64 = const.i64 80
-        v104: ptr = ptr_add v102, v103
-        v105: ptr = null.raw
+        v96: i64 = load.i64 [v91 + 0]
+        v97: i64 = sub v96, v95
+        store.i64 [v77 + 0], v97
+        v98: ptr = scalar_slot_addr ss0
+        v99: i64 = const.i64 80
+        v100: ptr = ptr_add v98, v99
+        v101: i64 = load.i64 [v100 + 0]
+        v102: i64 = call @fib(fn0)(v101)
+        store.i64 [v74 + 0], v102
+        v103: ptr = scalar_slot_addr ss0
+        v104: i64 = const.i64 40
+        v105: ptr = ptr_add v103, v104
         v106: ptr = scalar_slot_addr ss0
-        v107: i64 = const.i64 88
+        v107: i64 = const.i64 72
         v108: ptr = ptr_add v106, v107
         v109: i64 = load.i64 [v108 + 0]
-        v110: i64 = load.i64 [v104 + 0]
-        v111: i64 = sub v110, v109
-        store.i64 [v88 + 0], v111
-        v112: ptr = null.raw
-        v113: ptr = scalar_slot_addr ss0
-        v114: i64 = const.i64 72
-        v115: ptr = ptr_add v113, v114
-        v116: i64 = load.i64 [v115 + 0]
-        v117: i64 = call @fib(fn0)(v116)
-        store.i64 [v84 + 0], v117
-        v118: ptr = null.raw
-        v119: ptr = scalar_slot_addr ss0
-        v120: i64 = const.i64 32
-        v121: ptr = ptr_add v119, v120
-        v122: ptr = null.raw
-        v123: ptr = scalar_slot_addr ss0
-        v124: i64 = const.i64 64
-        v125: ptr = ptr_add v123, v124
-        v126: i64 = load.i64 [v125 + 0]
-        v127: i64 = load.i64 [v121 + 0]
-        v128: i64 = add v127, v126
-        store.i64 [v2 + 0], v128
+        v110: i64 = load.i64 [v105 + 0]
+        v111: i64 = add v110, v109
+        store.i64 [v4 + 0], v111
         jump bb4
     }
     |}]
@@ -307,157 +290,140 @@ let count_with_region n acc =
     ((has_direct_call false) (has_tail_call false) (jumps_to_loop_header true)
      (reg_has_region_exit true) (reg_clears_dead_ptrs true)
      (reg_jumps_to_loop_header true))
-    fn @count(fn0) (v0: i64, v1: i64) -> i64 [scalars=[ss0:88@8, ss1:8@8]] {
+    fn @count(fn0) (v0: i64, v1: i64) -> i64 [scalars=[ss0:96@8, ss1:8@8]] {
       bb0:
         v2: ptr = scalar_slot_addr ss0
-        store.i64 [v2 + 0], v0
-        v3: ptr = scalar_slot_addr ss0
-        v4: i64 = const.i64 8
-        v5: ptr = ptr_add v3, v4
-        store.i64 [v5 + 0], v1
+        v3: i64 = const.i64 8
+        v4: ptr = ptr_add v2, v3
+        store.i64 [v4 + 0], v0
+        v5: ptr = scalar_slot_addr ss0
+        v6: i64 = const.i64 16
+        v7: ptr = ptr_add v5, v6
+        store.i64 [v7 + 0], v1
         jump bb1
       bb1:
-        v6: ptr = scalar_slot_addr ss1
-        v7: ptr = null.raw
-        v8: ptr = null.raw
+        v8: ptr = scalar_slot_addr ss1
         v9: ptr = scalar_slot_addr ss0
-        v10: i64 = const.i64 16
+        v10: i64 = const.i64 24
         v11: ptr = ptr_add v9, v10
-        v12: ptr = null.raw
-        v13: ptr = scalar_slot_addr ss0
-        v14: i64 = const.i64 24
-        v15: ptr = ptr_add v13, v14
-        v16: ptr = null.raw
-        v17: ptr = scalar_slot_addr ss0
+        v12: ptr = scalar_slot_addr ss0
+        v13: i64 = const.i64 32
+        v14: ptr = ptr_add v12, v13
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 8
+        v17: ptr = ptr_add v15, v16
         v18: i64 = load.i64 [v17 + 0]
-        store.i64 [v15 + 0], v18
-        v19: ptr = null.raw
-        v20: ptr = scalar_slot_addr ss0
-        v21: i64 = const.i64 32
-        v22: ptr = ptr_add v20, v21
-        v23: i64 = const.i64 0
-        store.i64 [v22 + 0], v23
-        v24: ptr = null.raw
-        v25: ptr = scalar_slot_addr ss0
-        v26: i64 = const.i64 24
-        v27: ptr = ptr_add v25, v26
-        v28: ptr = null.raw
-        v29: ptr = scalar_slot_addr ss0
-        v30: i64 = const.i64 32
-        v31: ptr = ptr_add v29, v30
-        v32: i64 = load.i64 [v31 + 0]
-        v33: i64 = load.i64 [v27 + 0]
-        v34: i8 = icmp.eq v33, v32
-        store.i8 [v11 + 0], v34
-        v35: ptr = null.raw
-        v36: ptr = scalar_slot_addr ss0
-        v37: i64 = const.i64 16
-        v38: ptr = ptr_add v36, v37
-        v39: i8 = load.i8 [v38 + 0]
-        v40: i8 = const.i8 0
-        v41: i8 = icmp.ne v39, v40
-        br v41, bb3, bb2
+        store.i64 [v14 + 0], v18
+        v19: ptr = scalar_slot_addr ss0
+        v20: i64 = const.i64 40
+        v21: ptr = ptr_add v19, v20
+        v22: i64 = const.i64 0
+        store.i64 [v21 + 0], v22
+        v23: ptr = scalar_slot_addr ss0
+        v24: i64 = const.i64 32
+        v25: ptr = ptr_add v23, v24
+        v26: ptr = scalar_slot_addr ss0
+        v27: i64 = const.i64 40
+        v28: ptr = ptr_add v26, v27
+        v29: i64 = load.i64 [v28 + 0]
+        v30: i64 = load.i64 [v25 + 0]
+        v31: i8 = icmp.eq v30, v29
+        store.i8 [v11 + 0], v31
+        v32: ptr = scalar_slot_addr ss0
+        v33: i64 = const.i64 24
+        v34: ptr = ptr_add v32, v33
+        v35: i8 = load.i8 [v34 + 0]
+        v36: i8 = const.i8 0
+        v37: i8 = icmp.ne v35, v36
+        br v37, bb3, bb2
       bb2:
-        v47: i8 = load.i8 [v38 + 0]
-        v48: i8 = const.i8 0
-        v49: i8 = icmp.eq v47, v48
-        br v49, bb6, bb5
+        v42: i8 = load.i8 [v34 + 0]
+        v43: i8 = const.i8 0
+        v44: i8 = icmp.eq v42, v43
+        br v44, bb6, bb5
       bb3:
-        v42: ptr = null.raw
-        v43: ptr = scalar_slot_addr ss0
-        v44: i64 = const.i64 8
-        v45: ptr = ptr_add v43, v44
-        v46: i64 = load.i64 [v45 + 0]
-        store.i64 [v6 + 0], v46
+        v38: ptr = scalar_slot_addr ss0
+        v39: i64 = const.i64 16
+        v40: ptr = ptr_add v38, v39
+        v41: i64 = load.i64 [v40 + 0]
+        store.i64 [v8 + 0], v41
         jump bb4
       bb4:
-        v123: i64 = load.i64 [v6 + 0]
-        ret v123
+        v106: i64 = load.i64 [v8 + 0]
+        ret v106
       bb5:
-        v122: ptr = static_addr s2
-        rt_call stag_match_failure(v122)
+        v105: ptr = static_addr s2
+        rt_call stag_match_failure(v105)
         unreachable
       bb6:
-        v50: ptr = null.raw
+        v45: ptr = scalar_slot_addr ss0
+        v46: i64 = const.i64 48
+        v47: ptr = ptr_add v45, v46
+        v48: ptr = scalar_slot_addr ss0
+        v49: i64 = const.i64 56
+        v50: ptr = ptr_add v48, v49
         v51: ptr = scalar_slot_addr ss0
-        v52: i64 = const.i64 40
+        v52: i64 = const.i64 8
         v53: ptr = ptr_add v51, v52
-        v54: ptr = null.raw
+        v54: i64 = load.i64 [v53 + 0]
+        store.i64 [v50 + 0], v54
         v55: ptr = scalar_slot_addr ss0
-        v56: i64 = const.i64 48
+        v56: i64 = const.i64 64
         v57: ptr = ptr_add v55, v56
-        v58: ptr = null.raw
+        v58: i64 = const.i64 1
+        store.i64 [v57 + 0], v58
         v59: ptr = scalar_slot_addr ss0
-        v60: i64 = load.i64 [v59 + 0]
-        store.i64 [v57 + 0], v60
-        v61: ptr = null.raw
+        v60: i64 = const.i64 56
+        v61: ptr = ptr_add v59, v60
         v62: ptr = scalar_slot_addr ss0
-        v63: i64 = const.i64 56
+        v63: i64 = const.i64 64
         v64: ptr = ptr_add v62, v63
-        v65: i64 = const.i64 1
-        store.i64 [v64 + 0], v65
-        v66: ptr = null.raw
-        v67: ptr = scalar_slot_addr ss0
-        v68: i64 = const.i64 48
-        v69: ptr = ptr_add v67, v68
-        v70: ptr = null.raw
+        v65: i64 = load.i64 [v64 + 0]
+        v66: i64 = load.i64 [v61 + 0]
+        v67: i64 = sub v66, v65
+        store.i64 [v47 + 0], v67
+        v68: ptr = scalar_slot_addr ss0
+        v69: i64 = const.i64 72
+        v70: ptr = ptr_add v68, v69
         v71: ptr = scalar_slot_addr ss0
-        v72: i64 = const.i64 56
+        v72: i64 = const.i64 80
         v73: ptr = ptr_add v71, v72
-        v74: i64 = load.i64 [v73 + 0]
-        v75: i64 = load.i64 [v69 + 0]
-        v76: i64 = sub v75, v74
-        store.i64 [v53 + 0], v76
-        v77: ptr = null.raw
+        v74: ptr = scalar_slot_addr ss0
+        v75: i64 = const.i64 16
+        v76: ptr = ptr_add v74, v75
+        v77: i64 = load.i64 [v76 + 0]
+        store.i64 [v73 + 0], v77
         v78: ptr = scalar_slot_addr ss0
-        v79: i64 = const.i64 64
+        v79: i64 = const.i64 88
         v80: ptr = ptr_add v78, v79
-        v81: ptr = null.raw
+        v81: i64 = const.i64 1
+        store.i64 [v80 + 0], v81
         v82: ptr = scalar_slot_addr ss0
-        v83: i64 = const.i64 72
+        v83: i64 = const.i64 80
         v84: ptr = ptr_add v82, v83
-        v85: ptr = null.raw
-        v86: ptr = scalar_slot_addr ss0
-        v87: i64 = const.i64 8
-        v88: ptr = ptr_add v86, v87
-        v89: i64 = load.i64 [v88 + 0]
-        store.i64 [v84 + 0], v89
-        v90: ptr = null.raw
+        v85: ptr = scalar_slot_addr ss0
+        v86: i64 = const.i64 88
+        v87: ptr = ptr_add v85, v86
+        v88: i64 = load.i64 [v87 + 0]
+        v89: i64 = load.i64 [v84 + 0]
+        v90: i64 = add v89, v88
+        store.i64 [v70 + 0], v90
         v91: ptr = scalar_slot_addr ss0
-        v92: i64 = const.i64 80
+        v92: i64 = const.i64 8
         v93: ptr = ptr_add v91, v92
-        v94: i64 = const.i64 1
-        store.i64 [v93 + 0], v94
-        v95: ptr = null.raw
-        v96: ptr = scalar_slot_addr ss0
-        v97: i64 = const.i64 72
-        v98: ptr = ptr_add v96, v97
-        v99: ptr = null.raw
-        v100: ptr = scalar_slot_addr ss0
-        v101: i64 = const.i64 80
-        v102: ptr = ptr_add v100, v101
-        v103: i64 = load.i64 [v102 + 0]
-        v104: i64 = load.i64 [v98 + 0]
-        v105: i64 = add v104, v103
-        store.i64 [v80 + 0], v105
-        v106: ptr = null.raw
-        v107: ptr = scalar_slot_addr ss0
-        v108: ptr = null.raw
-        v109: ptr = scalar_slot_addr ss0
-        v110: i64 = const.i64 40
-        v111: ptr = ptr_add v109, v110
-        v112: i64 = load.i64 [v111 + 0]
-        store.i64 [v107 + 0], v112
-        v113: ptr = null.raw
-        v114: ptr = scalar_slot_addr ss0
-        v115: i64 = const.i64 8
-        v116: ptr = ptr_add v114, v115
-        v117: ptr = null.raw
-        v118: ptr = scalar_slot_addr ss0
-        v119: i64 = const.i64 64
-        v120: ptr = ptr_add v118, v119
-        v121: i64 = load.i64 [v120 + 0]
-        store.i64 [v116 + 0], v121
+        v94: ptr = scalar_slot_addr ss0
+        v95: i64 = const.i64 48
+        v96: ptr = ptr_add v94, v95
+        v97: i64 = load.i64 [v96 + 0]
+        store.i64 [v93 + 0], v97
+        v98: ptr = scalar_slot_addr ss0
+        v99: i64 = const.i64 16
+        v100: ptr = ptr_add v98, v99
+        v101: ptr = scalar_slot_addr ss0
+        v102: i64 = const.i64 72
+        v103: ptr = ptr_add v101, v102
+        v104: i64 = load.i64 [v103 + 0]
+        store.i64 [v100 + 0], v104
         jump bb1
     }
     |}]
@@ -490,7 +456,7 @@ let run (_ : unit) =
     Map.count prog.statics ~f:(fun s ->
       match s.kind with
       | Scanned _ -> true
-      | Bytes _ | C_string _ | Zero_buf _ -> false)
+      | Bytes _ | Type_desc _ | Array_desc _ | C_string _ | Zero_buf _ -> false)
   in
   let has_indirect_call =
     has_op (find_fn_exn prog "apply") ~f:(function
@@ -515,64 +481,67 @@ let run (_ : unit) =
        add3_apply_0 add3_apply_1 add3_apply_2 make_adder make_adder_apply_0 f
        f_apply_0 apply apply_apply_0 apply_apply_1 stag_main))
      (static_closures 7) (has_indirect_call true))
-    fn @apply(fn8) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:16@8, ss1:8@8], shadows=2] {
+    fn @apply(fn8) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8], frame=40B[1,3]] {
       bb0:
-        v2: ptr = shadow_slot_addr sh0
+        v2: ptr = frame_addr
+        v3: i64 = const.i64 8
+        v4: ptr = ptr_add v2, v3
+        store.gcptr [v4 + 0], v0
+        v5: ptr = frame_addr
+        v6: i64 = const.i64 16
+        v7: ptr = ptr_add v5, v6
+        store.i64 [v7 + 0], v1
+        jump bb1
+      bb1:
+        v8: ptr = scalar_slot_addr ss0
+        v9: ptr = frame_addr
+        v10: i64 = const.i64 24
+        v11: ptr = ptr_add v9, v10
+        v12: ptr = frame_addr
+        v13: i64 = const.i64 8
+        v14: ptr = ptr_add v12, v13
+        v15: gcptr = load.gcptr [v14 + 0]
+        store.gcptr [v11 + 0], v15
+        v16: ptr = frame_addr
+        v17: i64 = const.i64 32
+        v18: ptr = ptr_add v16, v17
+        v19: ptr = frame_addr
+        v20: i64 = const.i64 16
+        v21: ptr = ptr_add v19, v20
+        v22: i64 = load.i64 [v21 + 0]
+        store.i64 [v18 + 0], v22
+        v23: ptr = frame_addr
+        v24: i64 = const.i64 24
+        v25: ptr = ptr_add v23, v24
+        v26: gcptr = load.gcptr [v25 + 0]
+        v27: ptr = addrspace_cast.raw v26
+        v28: ptr = load.ptr [v27 + 0]
+        v29: ptr = frame_addr
+        v30: i64 = const.i64 32
+        v31: ptr = ptr_add v29, v30
+        v32: i64 = load.i64 [v31 + 0]
+        tail_call_indirect<i64> v28(v26, v32)
+    }
+    fn @add3_apply_0(fn1) (v0: gcptr, v1: i64) -> gcptr [scalars=[ss0:8@8], frame=8B[0]] {
+      bb0:
+        v2: ptr = frame_addr
         store.gcptr [v2 + 0], v0
         v3: ptr = scalar_slot_addr ss0
         store.i64 [v3 + 0], v1
-        jump bb1
-      bb1:
-        v4: ptr = scalar_slot_addr ss1
-        v5: ptr = null.raw
-        v6: ptr = shadow_slot_addr sh1
-        v7: ptr = null.raw
-        v8: ptr = shadow_slot_addr sh0
-        v9: ptr = null.raw
-        v10: gcptr = load.gcptr [v8 + 0]
-        store.gcptr [v6 + 0], v10
-        v11: ptr = null.raw
-        v12: ptr = scalar_slot_addr ss0
-        v13: i64 = const.i64 8
-        v14: ptr = ptr_add v12, v13
-        v15: ptr = null.raw
-        v16: ptr = scalar_slot_addr ss0
-        v17: i64 = load.i64 [v16 + 0]
-        store.i64 [v14 + 0], v17
-        v18: ptr = shadow_slot_addr sh1
-        v19: gcptr = load.gcptr [v18 + 0]
-        v20: ptr = addrspace_cast.raw v19
-        v21: ptr = load.ptr [v20 + 0]
-        v22: ptr = null.raw
-        v23: ptr = scalar_slot_addr ss0
-        v24: i64 = const.i64 8
-        v25: ptr = ptr_add v23, v24
-        v26: i64 = load.i64 [v25 + 0]
-        tail_call_indirect<i64> v21(v19, v26)
-    }
-    fn @add3_apply_0(fn1) (v0: gcptr, v1: i64) -> gcptr [scalars=[ss0:8@8], shadows=1] {
-      bb0:
-        shadow_store sh0, v0
-        v2: ptr = scalar_slot_addr ss0
-        store.i64 [v2 + 0], v1
-        v3: ptr = null.raw
-        v4: i64 = const.i64 8589935104
+        v4: i64 = const.i64 4100
         v5: gcptr = gc_alloc v4
         v6: ptr = addrspace_cast.raw v5
         v7: ptr = fn_addr @add3_apply_1(fn2)
         store.ptr [v6 + 0], v7
         v8: i64 = const.i64 8
         v9: ptr = ptr_add v6, v8
-        v10: i64 = const.i64 16
-        v11: ptr = ptr_add v6, v10
-        v12: gcptr = shadow_load sh0
-        v13: ptr = addrspace_cast.raw v12
-        v14: i64 = const.i64 8
-        v15: ptr = ptr_add v13, v14
-        v16: i64 = const.i64 8
-        v17: ptr = ptr_add v13, v16
-        v18: i64 = load.i64 [v2 + 0]
-        store.i64 [v9 + 0], v18
+        v10: ptr = frame_addr
+        v11: gcptr = load.gcptr [v10 + 0]
+        v12: ptr = addrspace_cast.raw v11
+        v13: i64 = const.i64 8
+        v14: ptr = ptr_add v12, v13
+        v15: i64 = load.i64 [v3 + 0]
+        store.i64 [v9 + 0], v15
         ret v5
     }
     |}]
@@ -609,144 +578,149 @@ let use (_ : unit) =
   print_fn prog "opt_int";
   [%expect
     {|
-    fn @opt_str(fn2) (v0: gcptr) -> gcptr [shadows=4] {
+    fn @opt_str(fn2) (v0: gcptr) -> gcptr [frame=40B[1,2,3,4]] {
       bb0:
-        v1: ptr = shadow_slot_addr sh0
-        store.gcptr [v1 + 0], v0
+        v1: ptr = frame_addr
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
+        store.gcptr [v3 + 0], v0
         jump bb1
       bb1:
-        v2: ptr = null.raw
-        v3: ptr = shadow_slot_addr sh3
-        v4: ptr = shadow_slot_addr sh1
-        v5: ptr = null.raw
-        v6: ptr = shadow_slot_addr sh0
-        v7: ptr = null.raw
-        v8: gcptr = load.gcptr [v6 + 0]
-        store.gcptr [v4 + 0], v8
-        v9: ptr = shadow_slot_addr sh1
-        v10: ptr = null.raw
-        v11: i64 = const.i64 1
-        v12: gcptr = load.gcptr [v9 + 0]
-        v13: i64 = ptr_to_int v12
-        v14: i64 = const.i64 4096
-        v15: i8 = icmp.ult v13, v14
-        br v15, bb3, bb5(v11)
+        v4: ptr = frame_addr
+        v5: i64 = const.i64 32
+        v6: ptr = ptr_add v4, v5
+        v7: ptr = frame_addr
+        v8: i64 = const.i64 16
+        v9: ptr = ptr_add v7, v8
+        v10: ptr = frame_addr
+        v11: i64 = const.i64 8
+        v12: ptr = ptr_add v10, v11
+        v13: gcptr = load.gcptr [v12 + 0]
+        store.gcptr [v9 + 0], v13
+        v14: ptr = frame_addr
+        v15: i64 = const.i64 16
+        v16: ptr = ptr_add v14, v15
+        v17: i64 = const.i64 1
+        v18: gcptr = load.gcptr [v16 + 0]
+        v19: i64 = ptr_to_int v18
+        v20: i64 = const.i64 4096
+        v21: i8 = icmp.ult v19, v20
+        br v21, bb3, bb5(v17)
       bb2:
-        v26: i64 = const.i64 1
-        v27: gcptr = load.gcptr [v9 + 0]
-        v28: i64 = ptr_to_int v27
-        v29: i64 = const.i64 4096
-        v30: i8 = icmp.ult v28, v29
-        br v30, bb9, bb11(v26)
+        v32: i64 = const.i64 1
+        v33: gcptr = load.gcptr [v16 + 0]
+        v34: i64 = ptr_to_int v33
+        v35: i64 = const.i64 4096
+        v36: i8 = icmp.ult v34, v35
+        br v36, bb9, bb11(v32)
       bb3:
-        v17: i64 = const.i64 0
-        v18: i64 = sub v13, v17
-        v19: i64 = const.i64 0
-        v20: i8 = icmp.ule v18, v19
-        br v20, bb4, bb5(v11)
-      bb4:
-        v21: i64 = const.i64 0
-        v22: i64 = add v21, v18
-        jump bb5(v22)
-      bb5(v16: i64):
         v23: i64 = const.i64 0
-        v24: i8 = icmp.eq v16, v23
-        br v24, bb6, bb2
+        v24: i64 = sub v19, v23
+        v25: i64 = const.i64 0
+        v26: i8 = icmp.ule v24, v25
+        br v26, bb4, bb5(v17)
+      bb4:
+        v27: i64 = const.i64 0
+        v28: i64 = add v27, v24
+        jump bb5(v28)
+      bb5(v22: i64):
+        v29: i64 = const.i64 0
+        v30: i8 = icmp.eq v22, v29
+        br v30, bb6, bb2
       bb6:
-        v25: gcptr = static_addr s8
-        store.gcptr [v3 + 0], v25
+        v31: gcptr = static_addr s8
+        store.gcptr [v6 + 0], v31
         jump bb7
       bb7:
-        v47: gcptr = load.gcptr [v3 + 0]
-        ret v47
+        v55: gcptr = load.gcptr [v6 + 0]
+        ret v55
       bb8:
-        v46: ptr = static_addr s9
-        rt_call stag_match_failure(v46)
+        v54: ptr = static_addr s9
+        rt_call stag_match_failure(v54)
         unreachable
       bb9:
-        v32: i64 = const.i64 0
-        v33: i64 = sub v28, v32
-        v34: i64 = const.i64 0
-        v35: i8 = icmp.ule v33, v34
-        br v35, bb10, bb11(v26)
+        v38: i64 = const.i64 0
+        v39: i64 = sub v34, v38
+        v40: i64 = const.i64 0
+        v41: i8 = icmp.ule v39, v40
+        br v41, bb10, bb11(v32)
       bb10:
-        v36: i64 = const.i64 0
-        v37: i64 = add v36, v33
-        jump bb11(v37)
-      bb11(v31: i64):
-        v38: i64 = const.i64 1
-        v39: i8 = icmp.eq v31, v38
-        br v39, bb12, bb8
+        v42: i64 = const.i64 0
+        v43: i64 = add v42, v39
+        jump bb11(v43)
+      bb11(v37: i64):
+        v44: i64 = const.i64 1
+        v45: i8 = icmp.eq v37, v44
+        br v45, bb12, bb8
       bb12:
-        v40: ptr = shadow_slot_addr sh2
-        v41: ptr = null.raw
-        v42: gcptr = load.gcptr [v9 + 0]
-        store.gcptr [v40 + 0], v42
-        v43: ptr = shadow_slot_addr sh2
-        v44: ptr = null.raw
-        v45: gcptr = load.gcptr [v43 + 0]
-        store.gcptr [v3 + 0], v45
+        v46: ptr = frame_addr
+        v47: i64 = const.i64 24
+        v48: ptr = ptr_add v46, v47
+        v49: gcptr = load.gcptr [v16 + 0]
+        store.gcptr [v48 + 0], v49
+        v50: ptr = frame_addr
+        v51: i64 = const.i64 24
+        v52: ptr = ptr_add v50, v51
+        v53: gcptr = load.gcptr [v52 + 0]
+        store.gcptr [v6 + 0], v53
         jump bb7
     }
-    fn @opt_int(fn0) (v0: ptr, v1: ptr) -> i64 [scalars=[ss0:40@8, ss1:8@8]] {
+    fn @opt_int(fn0) (v0: ptr) -> i64 [scalars=[ss0:48@8, ss1:8@8]] {
       bb0:
-        v2: ptr = null.raw
-        v3: ptr = scalar_slot_addr ss0
+        v1: ptr = scalar_slot_addr ss0
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
         v4: i64 = const.i64 16
         memcpy v3, v0, v4
         jump bb1
       bb1:
         v5: ptr = scalar_slot_addr ss1
-        v6: ptr = null.raw
-        v7: ptr = null.raw
-        v8: ptr = scalar_slot_addr ss0
-        v9: i64 = const.i64 16
-        v10: ptr = ptr_add v8, v9
-        v11: ptr = null.raw
-        v12: ptr = scalar_slot_addr ss0
-        v13: i64 = const.i64 16
-        memcpy v10, v12, v13
-        v14: ptr = null.raw
-        v15: ptr = scalar_slot_addr ss0
-        v16: i64 = const.i64 16
-        v17: ptr = ptr_add v15, v16
-        v18: i8 = load.i8 [v17 + 0]
-        v19: i64 = zext.i64 v18
-        v20: i64 = const.i64 0
-        v21: i8 = icmp.eq v19, v20
-        br v21, bb3, bb2
+        v6: ptr = scalar_slot_addr ss0
+        v7: i64 = const.i64 24
+        v8: ptr = ptr_add v6, v7
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 8
+        v11: ptr = ptr_add v9, v10
+        v12: i64 = const.i64 16
+        memcpy v8, v11, v12
+        v13: ptr = scalar_slot_addr ss0
+        v14: i64 = const.i64 24
+        v15: ptr = ptr_add v13, v14
+        v16: i8 = load.i8 [v15 + 0]
+        v17: i64 = zext.i64 v16
+        v18: i64 = const.i64 0
+        v19: i8 = icmp.eq v17, v18
+        br v19, bb3, bb2
       bb2:
-        v23: i8 = load.i8 [v17 + 0]
-        v24: i64 = zext.i64 v23
-        v25: i64 = const.i64 1
-        v26: i8 = icmp.eq v24, v25
-        br v26, bb6, bb5
+        v21: i8 = load.i8 [v15 + 0]
+        v22: i64 = zext.i64 v21
+        v23: i64 = const.i64 1
+        v24: i8 = icmp.eq v22, v23
+        br v24, bb6, bb5
       bb3:
-        v22: i64 = const.i64 0
-        store.i64 [v5 + 0], v22
+        v20: i64 = const.i64 0
+        store.i64 [v5 + 0], v20
         jump bb4
       bb4:
-        v40: i64 = load.i64 [v5 + 0]
-        ret v40
+        v36: i64 = load.i64 [v5 + 0]
+        ret v36
       bb5:
-        v39: ptr = static_addr s7
-        rt_call stag_match_failure(v39)
+        v35: ptr = static_addr s7
+        rt_call stag_match_failure(v35)
         unreachable
       bb6:
-        v27: i64 = const.i64 8
-        v28: ptr = ptr_add v17, v27
-        v29: ptr = null.raw
-        v30: ptr = scalar_slot_addr ss0
-        v31: i64 = const.i64 32
-        v32: ptr = ptr_add v30, v31
-        v33: i64 = load.i64 [v28 + 0]
-        store.i64 [v32 + 0], v33
-        v34: ptr = null.raw
-        v35: ptr = scalar_slot_addr ss0
-        v36: i64 = const.i64 32
-        v37: ptr = ptr_add v35, v36
-        v38: i64 = load.i64 [v37 + 0]
-        store.i64 [v5 + 0], v38
+        v25: i64 = const.i64 8
+        v26: ptr = ptr_add v15, v25
+        v27: ptr = scalar_slot_addr ss0
+        v28: i64 = const.i64 40
+        v29: ptr = ptr_add v27, v28
+        v30: i64 = load.i64 [v26 + 0]
+        store.i64 [v29 + 0], v30
+        v31: ptr = scalar_slot_addr ss0
+        v32: i64 = const.i64 40
+        v33: ptr = ptr_add v31, v32
+        v34: i64 = load.i64 [v33 + 0]
+        store.i64 [v5 + 0], v34
         jump bb4
     }
     |}]
@@ -773,124 +747,113 @@ let classify p =
   [%expect
     {|
     (has_match_failure true)
-    fn @classify(fn0) (v0: ptr, v1: ptr) -> i64 [scalars=[ss0:72@8, ss1:8@8]] {
+    fn @classify(fn0) (v0: ptr) -> i64 [scalars=[ss0:80@8, ss1:8@8]] {
       bb0:
-        v2: ptr = null.raw
-        v3: ptr = scalar_slot_addr ss0
+        v1: ptr = scalar_slot_addr ss0
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
         v4: i64 = const.i64 16
         memcpy v3, v0, v4
         jump bb1
       bb1:
         v5: ptr = scalar_slot_addr ss1
-        v6: ptr = null.raw
-        v7: ptr = null.raw
-        v8: ptr = scalar_slot_addr ss0
-        v9: i64 = const.i64 16
-        v10: ptr = ptr_add v8, v9
-        v11: ptr = null.raw
-        v12: ptr = scalar_slot_addr ss0
-        v13: i64 = const.i64 16
-        memcpy v10, v12, v13
-        v14: ptr = null.raw
-        v15: ptr = scalar_slot_addr ss0
-        v16: i64 = const.i64 16
-        v17: ptr = ptr_add v15, v16
-        v18: i64 = load.i64 [v17 + 0]
-        v19: i64 = const.i64 0
-        v20: i8 = icmp.eq v18, v19
-        br v20, bb4, bb3
+        v6: ptr = scalar_slot_addr ss0
+        v7: i64 = const.i64 24
+        v8: ptr = ptr_add v6, v7
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 8
+        v11: ptr = ptr_add v9, v10
+        v12: i64 = const.i64 16
+        memcpy v8, v11, v12
+        v13: ptr = scalar_slot_addr ss0
+        v14: i64 = const.i64 24
+        v15: ptr = ptr_add v13, v14
+        v16: i64 = load.i64 [v15 + 0]
+        v17: i64 = const.i64 0
+        v18: i8 = icmp.eq v16, v17
+        br v18, bb4, bb3
       bb2:
-        v29: i64 = load.i64 [v17 + 0]
-        v30: i64 = const.i64 1
-        v31: i8 = icmp.eq v29, v30
-        br v31, bb9, bb8
+        v27: i64 = load.i64 [v15 + 0]
+        v28: i64 = const.i64 1
+        v29: i8 = icmp.eq v27, v28
+        br v29, bb9, bb8
       bb3:
-        v23: i64 = const.i64 8
-        v24: ptr = ptr_add v17, v23
-        v25: i64 = load.i64 [v24 + 0]
-        v26: i64 = const.i64 0
-        v27: i8 = icmp.eq v25, v26
-        br v27, bb6, bb2
-      bb4:
         v21: i64 = const.i64 8
-        v22: ptr = ptr_add v17, v21
+        v22: ptr = ptr_add v15, v21
+        v23: i64 = load.i64 [v22 + 0]
+        v24: i64 = const.i64 0
+        v25: i8 = icmp.eq v23, v24
+        br v25, bb6, bb2
+      bb4:
+        v19: i64 = const.i64 8
+        v20: ptr = ptr_add v15, v19
         jump bb5
       bb5:
-        v28: i64 = const.i64 0
-        store.i64 [v5 + 0], v28
+        v26: i64 = const.i64 0
+        store.i64 [v5 + 0], v26
         jump bb7
       bb6:
         jump bb5
       bb7:
-        v86: i64 = load.i64 [v5 + 0]
-        ret v86
+        v74: i64 = load.i64 [v5 + 0]
+        ret v74
       bb8:
-        v44: ptr = null.raw
-        v45: ptr = scalar_slot_addr ss0
-        v46: i64 = const.i64 40
-        v47: ptr = ptr_add v45, v46
-        v48: i64 = load.i64 [v17 + 0]
-        store.i64 [v47 + 0], v48
-        v49: i64 = const.i64 8
-        v50: ptr = ptr_add v17, v49
-        v51: ptr = null.raw
-        v52: ptr = scalar_slot_addr ss0
-        v53: i64 = const.i64 48
-        v54: ptr = ptr_add v52, v53
-        v55: i64 = load.i64 [v50 + 0]
-        store.i64 [v54 + 0], v55
-        v56: ptr = null.raw
+        v40: ptr = scalar_slot_addr ss0
+        v41: i64 = const.i64 48
+        v42: ptr = ptr_add v40, v41
+        v43: i64 = load.i64 [v15 + 0]
+        store.i64 [v42 + 0], v43
+        v44: i64 = const.i64 8
+        v45: ptr = ptr_add v15, v44
+        v46: ptr = scalar_slot_addr ss0
+        v47: i64 = const.i64 56
+        v48: ptr = ptr_add v46, v47
+        v49: i64 = load.i64 [v45 + 0]
+        store.i64 [v48 + 0], v49
+        v50: ptr = scalar_slot_addr ss0
+        v51: i64 = const.i64 64
+        v52: ptr = ptr_add v50, v51
+        v53: ptr = scalar_slot_addr ss0
+        v54: i64 = const.i64 48
+        v55: ptr = ptr_add v53, v54
+        v56: i64 = load.i64 [v55 + 0]
+        store.i64 [v52 + 0], v56
         v57: ptr = scalar_slot_addr ss0
-        v58: i64 = const.i64 56
+        v58: i64 = const.i64 72
         v59: ptr = ptr_add v57, v58
-        v60: ptr = null.raw
-        v61: ptr = scalar_slot_addr ss0
-        v62: i64 = const.i64 40
-        v63: ptr = ptr_add v61, v62
-        v64: i64 = load.i64 [v63 + 0]
-        store.i64 [v59 + 0], v64
-        v65: ptr = null.raw
-        v66: ptr = scalar_slot_addr ss0
-        v67: i64 = const.i64 64
-        v68: ptr = ptr_add v66, v67
-        v69: ptr = null.raw
-        v70: ptr = scalar_slot_addr ss0
-        v71: i64 = const.i64 48
-        v72: ptr = ptr_add v70, v71
-        v73: i64 = load.i64 [v72 + 0]
-        store.i64 [v68 + 0], v73
-        v74: ptr = null.raw
-        v75: ptr = scalar_slot_addr ss0
-        v76: i64 = const.i64 56
-        v77: ptr = ptr_add v75, v76
-        v78: ptr = null.raw
-        v79: ptr = scalar_slot_addr ss0
-        v80: i64 = const.i64 64
-        v81: ptr = ptr_add v79, v80
-        v82: i64 = load.i64 [v81 + 0]
-        v83: i64 = load.i64 [v77 + 0]
-        v84: i64 = add v83, v82
-        store.i64 [v5 + 0], v84
+        v60: ptr = scalar_slot_addr ss0
+        v61: i64 = const.i64 56
+        v62: ptr = ptr_add v60, v61
+        v63: i64 = load.i64 [v62 + 0]
+        store.i64 [v59 + 0], v63
+        v64: ptr = scalar_slot_addr ss0
+        v65: i64 = const.i64 64
+        v66: ptr = ptr_add v64, v65
+        v67: ptr = scalar_slot_addr ss0
+        v68: i64 = const.i64 72
+        v69: ptr = ptr_add v67, v68
+        v70: i64 = load.i64 [v69 + 0]
+        v71: i64 = load.i64 [v66 + 0]
+        v72: i64 = add v71, v70
+        store.i64 [v5 + 0], v72
         jump bb7
       bb9:
-        v32: i64 = const.i64 8
-        v33: ptr = ptr_add v17, v32
-        v34: ptr = null.raw
-        v35: ptr = scalar_slot_addr ss0
-        v36: i64 = const.i64 32
-        v37: ptr = ptr_add v35, v36
-        v38: i64 = load.i64 [v33 + 0]
-        store.i64 [v37 + 0], v38
-        v39: ptr = null.raw
-        v40: ptr = scalar_slot_addr ss0
-        v41: i64 = const.i64 32
-        v42: ptr = ptr_add v40, v41
-        v43: i64 = load.i64 [v42 + 0]
-        store.i64 [v5 + 0], v43
+        v30: i64 = const.i64 8
+        v31: ptr = ptr_add v15, v30
+        v32: ptr = scalar_slot_addr ss0
+        v33: i64 = const.i64 40
+        v34: ptr = ptr_add v32, v33
+        v35: i64 = load.i64 [v31 + 0]
+        store.i64 [v34 + 0], v35
+        v36: ptr = scalar_slot_addr ss0
+        v37: i64 = const.i64 40
+        v38: ptr = ptr_add v36, v37
+        v39: i64 = load.i64 [v38 + 0]
+        store.i64 [v5 + 0], v39
         jump bb7
       bb10:
-        v85: ptr = static_addr s1
-        rt_call stag_match_failure(v85)
+        v73: ptr = static_addr s1
+        rt_call stag_match_failure(v73)
         unreachable
     }
     |}]
@@ -931,9 +894,9 @@ let array_ops (_ : unit) =
       | Memcpy _ -> true
       | _ -> false)
   in
-  let has_memzero_ptrs =
+  let has_memzero =
     has_op fn ~f:(function
-      | Memzero_ptrs _ -> true
+      | Memzero _ -> true
       | _ -> false)
   in
   let has_invalid_arg_raise =
@@ -945,13 +908,13 @@ let array_ops (_ : unit) =
     [%message
       (has_gc_alloc : bool)
         (has_memcpy : bool)
-        (has_memzero_ptrs : bool)
+        (has_memzero : bool)
         (has_invalid_arg_raise : bool)
         ~blocks:(Array.length fn.blocks : int)];
   [%expect
     {|
-    ((has_gc_alloc true) (has_memcpy true) (has_memzero_ptrs true)
-     (has_invalid_arg_raise true) (blocks 50))
+    ((has_gc_alloc true) (has_memcpy true) (has_memzero true)
+     (has_invalid_arg_raise true) (blocks 47))
     |}]
 ;;
 
@@ -1006,60 +969,58 @@ let use_region (_ : unit) =
     {|
     ((has_region_enter true) (has_region_exit true) (has_region_alloc true)
      (has_clear_ptrs true))
-    fn @make_local(fn0) (v0: i64) -> gcptr [scalars=[ss0:16@8, ss1:8@8], shadows=1] {
+    fn @make_local(fn0) (v0: i64) -> gcptr [scalars=[ss0:24@8, ss1:8@8], frame=8B[0]] {
       bb0:
         v1: ptr = scalar_slot_addr ss0
-        store.i64 [v1 + 0], v0
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
+        store.i64 [v3 + 0], v0
         jump bb1
       bb1:
-        v2: i64 = region_enter
-        v3: ptr = scalar_slot_addr ss1
-        store.i64 [v3 + 0], v2
-        v4: ptr = null.raw
-        v5: ptr = shadow_slot_addr sh0
-        v6: ptr = scalar_slot_addr ss1
-        v7: i64 = load.i64 [v6 + 0]
-        v8: i64 = const.i64 0
-        v9: i8 = icmp.ne v7, v8
-        br v9, bb2, bb3
+        v4: i64 = region_enter
+        v5: ptr = scalar_slot_addr ss1
+        store.i64 [v5 + 0], v4
+        v6: ptr = frame_addr
+        v7: ptr = scalar_slot_addr ss1
+        v8: i64 = load.i64 [v7 + 0]
+        v9: i64 = const.i64 0
+        v10: i8 = icmp.ne v8, v9
+        br v10, bb2, bb3
       bb2:
-        region_exit v7
-        store.i64 [v6 + 0], v8
+        region_exit v8
+        store.i64 [v7 + 0], v9
         jump bb3
       bb3:
         clear_all_dead_region_ptrs
-        v10: ptr = null.raw
         v11: ptr = scalar_slot_addr ss0
-        v12: i64 = const.i64 8
+        v12: i64 = const.i64 16
         v13: ptr = ptr_add v11, v12
-        v14: ptr = null.raw
-        v15: ptr = scalar_slot_addr ss0
-        v16: i64 = load.i64 [v15 + 0]
-        store.i64 [v13 + 0], v16
-        v17: i64 = const.i64 4294967552
-        v18: gcptr = region_alloc v17
-        store.gcptr [v5 + 0], v18
-        v19: ptr = addrspace_cast.raw v18
-        v20: i64 = const.i64 8
-        v21: ptr = ptr_add v19, v20
-        v22: ptr = null.raw
-        v23: ptr = scalar_slot_addr ss0
-        v24: i64 = const.i64 8
-        v25: ptr = ptr_add v23, v24
+        v14: ptr = scalar_slot_addr ss0
+        v15: i64 = const.i64 8
+        v16: ptr = ptr_add v14, v15
+        v17: i64 = load.i64 [v16 + 0]
+        store.i64 [v13 + 0], v17
+        v18: i64 = const.i64 2052
+        v19: gcptr = region_alloc v18
+        store.gcptr [v6 + 0], v19
+        v20: ptr = addrspace_cast.raw v19
+        v21: ptr = scalar_slot_addr ss0
+        v22: i64 = const.i64 16
+        v23: ptr = ptr_add v21, v22
+        v24: i64 = load.i64 [v23 + 0]
+        store.i64 [v20 + 0], v24
+        v25: ptr = scalar_slot_addr ss1
         v26: i64 = load.i64 [v25 + 0]
-        store.i64 [v19 + 0], v26
-        v27: ptr = scalar_slot_addr ss1
-        v28: i64 = load.i64 [v27 + 0]
-        v29: i64 = const.i64 0
-        v30: i8 = icmp.ne v28, v29
-        br v30, bb4, bb5
+        v27: i64 = const.i64 0
+        v28: i8 = icmp.ne v26, v27
+        br v28, bb4, bb5
       bb4:
-        region_exit v28
-        store.i64 [v27 + 0], v29
+        region_exit v26
+        store.i64 [v25 + 0], v27
         jump bb5
       bb5:
-        v31: gcptr = load.gcptr [v5 + 0]
-        ret v31
+        v29: gcptr = load.gcptr [v6 + 0]
+        ret v29
     }
     |}]
 ;;
@@ -1115,170 +1076,155 @@ let test_raise x =
     {|
     ((has_exn_push true) (has_exn_pop true) (has_exn_setjmp true)
      (exn_names (Division_by_zero Invalid_argument Failure Sys_error Boom)))
-    fn @rec_loop(fn0) (v0: i64) -> i64 [scalars=[ss0:80@8, ss1:8@8], shadows=1, exns=1] {
+    fn @rec_loop(fn0) (v0: i64) -> i64 [scalars=[ss0:88@8, ss1:8@8], frame=8B[0], exns=1] {
       bb0:
         v1: ptr = scalar_slot_addr ss0
-        store.i64 [v1 + 0], v0
+        v2: i64 = const.i64 8
+        v3: ptr = ptr_add v1, v2
+        store.i64 [v3 + 0], v0
         jump bb1
       bb1:
-        v2: ptr = scalar_slot_addr ss1
-        v3: ptr = null.raw
-        v4: ptr = null.raw
+        v4: ptr = scalar_slot_addr ss1
         v5: ptr = scalar_slot_addr ss0
-        v6: i64 = const.i64 8
+        v6: i64 = const.i64 16
         v7: ptr = ptr_add v5, v6
-        v8: ptr = null.raw
-        v9: ptr = scalar_slot_addr ss0
-        v10: i64 = const.i64 16
-        v11: ptr = ptr_add v9, v10
-        v12: ptr = null.raw
-        v13: ptr = scalar_slot_addr ss0
+        v8: ptr = scalar_slot_addr ss0
+        v9: i64 = const.i64 24
+        v10: ptr = ptr_add v8, v9
+        v11: ptr = scalar_slot_addr ss0
+        v12: i64 = const.i64 8
+        v13: ptr = ptr_add v11, v12
         v14: i64 = load.i64 [v13 + 0]
-        store.i64 [v11 + 0], v14
-        v15: ptr = null.raw
-        v16: ptr = scalar_slot_addr ss0
-        v17: i64 = const.i64 24
-        v18: ptr = ptr_add v16, v17
-        v19: i64 = const.i64 0
-        store.i64 [v18 + 0], v19
-        v20: ptr = null.raw
-        v21: ptr = scalar_slot_addr ss0
-        v22: i64 = const.i64 16
-        v23: ptr = ptr_add v21, v22
-        v24: ptr = null.raw
-        v25: ptr = scalar_slot_addr ss0
-        v26: i64 = const.i64 24
-        v27: ptr = ptr_add v25, v26
-        v28: i64 = load.i64 [v27 + 0]
-        v29: i64 = load.i64 [v23 + 0]
-        v30: i8 = icmp.eq v29, v28
-        store.i8 [v7 + 0], v30
-        v31: ptr = null.raw
-        v32: ptr = scalar_slot_addr ss0
-        v33: i64 = const.i64 8
-        v34: ptr = ptr_add v32, v33
-        v35: i8 = load.i8 [v34 + 0]
-        v36: i8 = const.i8 0
-        v37: i8 = icmp.ne v35, v36
-        br v37, bb3, bb2
+        store.i64 [v10 + 0], v14
+        v15: ptr = scalar_slot_addr ss0
+        v16: i64 = const.i64 32
+        v17: ptr = ptr_add v15, v16
+        v18: i64 = const.i64 0
+        store.i64 [v17 + 0], v18
+        v19: ptr = scalar_slot_addr ss0
+        v20: i64 = const.i64 24
+        v21: ptr = ptr_add v19, v20
+        v22: ptr = scalar_slot_addr ss0
+        v23: i64 = const.i64 32
+        v24: ptr = ptr_add v22, v23
+        v25: i64 = load.i64 [v24 + 0]
+        v26: i64 = load.i64 [v21 + 0]
+        v27: i8 = icmp.eq v26, v25
+        store.i8 [v7 + 0], v27
+        v28: ptr = scalar_slot_addr ss0
+        v29: i64 = const.i64 16
+        v30: ptr = ptr_add v28, v29
+        v31: i8 = load.i8 [v30 + 0]
+        v32: i8 = const.i8 0
+        v33: i8 = icmp.ne v31, v32
+        br v33, bb3, bb2
       bb2:
-        v39: i8 = load.i8 [v34 + 0]
-        v40: i8 = const.i8 0
-        v41: i8 = icmp.eq v39, v40
-        br v41, bb6, bb5
+        v35: i8 = load.i8 [v30 + 0]
+        v36: i8 = const.i8 0
+        v37: i8 = icmp.eq v35, v36
+        br v37, bb6, bb5
       bb3:
-        v38: i64 = const.i64 0
-        store.i64 [v2 + 0], v38
+        v34: i64 = const.i64 0
+        store.i64 [v4 + 0], v34
         jump bb4
       bb4:
-        v122: i64 = load.i64 [v2 + 0]
-        ret v122
+        v107: i64 = load.i64 [v4 + 0]
+        ret v107
       bb5:
-        v121: ptr = static_addr s3
-        rt_call stag_match_failure(v121)
+        v106: ptr = static_addr s3
+        rt_call stag_match_failure(v106)
         unreachable
       bb6:
         exn_push ex0
-        v42: i32 = exn_setjmp ex0
-        v43: i32 = const.i32 0
-        v44: i8 = icmp.eq v42, v43
-        br v44, bb7, bb8
+        v38: i32 = exn_setjmp ex0
+        v39: i32 = const.i32 0
+        v40: i8 = icmp.eq v38, v39
+        br v40, bb7, bb8
       bb7:
-        v45: ptr = null.raw
-        v46: ptr = scalar_slot_addr ss0
-        v47: i64 = const.i64 32
-        v48: ptr = ptr_add v46, v47
-        v49: ptr = null.raw
-        v50: ptr = scalar_slot_addr ss0
-        v51: i64 = const.i64 40
-        v52: ptr = ptr_add v50, v51
-        v53: ptr = null.raw
-        v54: ptr = scalar_slot_addr ss0
-        v55: i64 = load.i64 [v54 + 0]
-        store.i64 [v52 + 0], v55
-        v56: ptr = null.raw
-        v57: ptr = scalar_slot_addr ss0
-        v58: i64 = const.i64 48
-        v59: ptr = ptr_add v57, v58
-        v60: i64 = const.i64 1
-        store.i64 [v59 + 0], v60
-        v61: ptr = null.raw
-        v62: ptr = scalar_slot_addr ss0
-        v63: i64 = const.i64 40
-        v64: ptr = ptr_add v62, v63
-        v65: ptr = null.raw
-        v66: ptr = scalar_slot_addr ss0
-        v67: i64 = const.i64 48
-        v68: ptr = ptr_add v66, v67
-        v69: i64 = load.i64 [v68 + 0]
-        v70: i64 = load.i64 [v64 + 0]
-        v71: i64 = sub v70, v69
-        store.i64 [v48 + 0], v71
+        v41: ptr = scalar_slot_addr ss0
+        v42: i64 = const.i64 40
+        v43: ptr = ptr_add v41, v42
+        v44: ptr = scalar_slot_addr ss0
+        v45: i64 = const.i64 48
+        v46: ptr = ptr_add v44, v45
+        v47: ptr = scalar_slot_addr ss0
+        v48: i64 = const.i64 8
+        v49: ptr = ptr_add v47, v48
+        v50: i64 = load.i64 [v49 + 0]
+        store.i64 [v46 + 0], v50
+        v51: ptr = scalar_slot_addr ss0
+        v52: i64 = const.i64 56
+        v53: ptr = ptr_add v51, v52
+        v54: i64 = const.i64 1
+        store.i64 [v53 + 0], v54
+        v55: ptr = scalar_slot_addr ss0
+        v56: i64 = const.i64 48
+        v57: ptr = ptr_add v55, v56
+        v58: ptr = scalar_slot_addr ss0
+        v59: i64 = const.i64 56
+        v60: ptr = ptr_add v58, v59
+        v61: i64 = load.i64 [v60 + 0]
+        v62: i64 = load.i64 [v57 + 0]
+        v63: i64 = sub v62, v61
+        store.i64 [v43 + 0], v63
         exn_pop ex0
-        v72: ptr = null.raw
-        v73: ptr = scalar_slot_addr ss0
-        v74: i64 = const.i64 32
-        v75: ptr = ptr_add v73, v74
-        v76: ptr = null.raw
-        v77: ptr = scalar_slot_addr ss0
-        v78: i64 = const.i64 56
-        v79: ptr = ptr_add v77, v78
-        v80: i64 = load.i64 [v75 + 0]
-        store.i64 [v79 + 0], v80
-        v81: ptr = null.raw
-        v82: ptr = scalar_slot_addr ss0
-        v83: i64 = const.i64 64
-        v84: ptr = ptr_add v82, v83
-        v85: ptr = null.raw
-        v86: ptr = scalar_slot_addr ss0
-        v87: i64 = const.i64 56
-        v88: ptr = ptr_add v86, v87
-        v89: i64 = load.i64 [v88 + 0]
-        store.i64 [v84 + 0], v89
-        v90: ptr = null.raw
-        v91: ptr = scalar_slot_addr ss0
-        v92: ptr = null.raw
-        v93: ptr = scalar_slot_addr ss0
-        v94: i64 = const.i64 64
-        v95: ptr = ptr_add v93, v94
-        v96: i64 = load.i64 [v95 + 0]
-        store.i64 [v91 + 0], v96
+        v64: ptr = scalar_slot_addr ss0
+        v65: i64 = const.i64 40
+        v66: ptr = ptr_add v64, v65
+        v67: ptr = scalar_slot_addr ss0
+        v68: i64 = const.i64 64
+        v69: ptr = ptr_add v67, v68
+        v70: i64 = load.i64 [v66 + 0]
+        store.i64 [v69 + 0], v70
+        v71: ptr = scalar_slot_addr ss0
+        v72: i64 = const.i64 72
+        v73: ptr = ptr_add v71, v72
+        v74: ptr = scalar_slot_addr ss0
+        v75: i64 = const.i64 64
+        v76: ptr = ptr_add v74, v75
+        v77: i64 = load.i64 [v76 + 0]
+        store.i64 [v73 + 0], v77
+        v78: ptr = scalar_slot_addr ss0
+        v79: i64 = const.i64 8
+        v80: ptr = ptr_add v78, v79
+        v81: ptr = scalar_slot_addr ss0
+        v82: i64 = const.i64 72
+        v83: ptr = ptr_add v81, v82
+        v84: i64 = load.i64 [v83 + 0]
+        store.i64 [v80 + 0], v84
         jump bb1
       bb8:
-        v98: gcptr = rt_call stag_take_pending_exn()
-        shadow_store sh0, v98
-        v99: ptr = shadow_slot_addr sh0
-        v100: ptr = null.raw
-        v101: gcptr = load.gcptr [v99 + 0]
-        v102: i64 = rt_call stag_exn_id(v101)
-        v103: i64 = const.i64 4
-        v104: i8 = icmp.eq v102, v103
-        br v104, bb11, bb10
+        v86: gcptr = rt_call stag_take_pending_exn()
+        v87: ptr = frame_addr
+        store.gcptr [v87 + 0], v86
+        v88: ptr = frame_addr
+        v89: gcptr = load.gcptr [v88 + 0]
+        v90: i64 = rt_call stag_exn_id(v89)
+        v91: i64 = const.i64 4
+        v92: i8 = icmp.eq v90, v91
+        br v92, bb11, bb10
       bb9:
-        v97: ptr = static_addr s2
-        rt_call stag_match_failure(v97)
+        v85: ptr = static_addr s2
+        rt_call stag_match_failure(v85)
         unreachable
       bb10:
-        v120: gcptr = shadow_load sh0
-        raise v120
+        v104: ptr = frame_addr
+        v105: gcptr = load.gcptr [v104 + 0]
+        raise v105
       bb11:
-        v105: ptr = addrspace_cast.raw v101
-        v106: i64 = const.i64 8
-        v107: ptr = ptr_add v105, v106
-        v108: i64 = const.i64 16
-        v109: ptr = ptr_add v105, v108
-        v110: ptr = null.raw
-        v111: ptr = scalar_slot_addr ss0
-        v112: i64 = const.i64 72
-        v113: ptr = ptr_add v111, v112
-        v114: i64 = load.i64 [v107 + 0]
-        store.i64 [v113 + 0], v114
-        v115: ptr = null.raw
-        v116: ptr = scalar_slot_addr ss0
-        v117: i64 = const.i64 72
-        v118: ptr = ptr_add v116, v117
-        v119: i64 = load.i64 [v118 + 0]
-        store.i64 [v2 + 0], v119
+        v93: ptr = addrspace_cast.raw v89
+        v94: i64 = const.i64 8
+        v95: ptr = ptr_add v93, v94
+        v96: ptr = scalar_slot_addr ss0
+        v97: i64 = const.i64 80
+        v98: ptr = ptr_add v96, v97
+        v99: i64 = load.i64 [v95 + 0]
+        store.i64 [v98 + 0], v99
+        v100: ptr = scalar_slot_addr ss0
+        v101: i64 = const.i64 80
+        v102: ptr = ptr_add v100, v101
+        v103: i64 = load.i64 [v102 + 0]
+        store.i64 [v4 + 0], v103
         jump bb12
       bb12:
         jump bb4
@@ -1313,7 +1259,7 @@ let mutate (_ : unit) =
   let fn = find_fn_exn prog "mutate" in
   let has_global_access =
     has_op fn ~f:(function
-      | Global_scalar_addr _ -> true
+      | Global_addr _ -> true
       | _ -> false)
   in
   print_s
@@ -1393,40 +1339,38 @@ let call_c (_ : unit) =
     {|
     ((externs ((abs (i32) (i32)) (strlen (ptr) (i64))))
      (extern_call_fns (call_c extern_abs_apply_0 extern_strlen_apply_0)))
-    fn @extern_abs_apply_0(fn6) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], shadows=1] {
+    fn @extern_abs_apply_0(fn6) (v0: gcptr, v1: i64) -> i64 [scalars=[ss0:8@8, ss1:8@8], frame=8B[0]] {
       bb0:
-        shadow_store sh0, v0
-        v2: ptr = scalar_slot_addr ss0
-        store.i64 [v2 + 0], v1
-        v3: ptr = null.raw
-        v4: gcptr = shadow_load sh0
-        v5: ptr = addrspace_cast.raw v4
-        v6: i64 = const.i64 8
-        v7: ptr = ptr_add v5, v6
-        v8: i64 = const.i64 8
-        v9: ptr = ptr_add v5, v8
-        v10: ptr = scalar_slot_addr ss1
-        v11: ptr = null.raw
-        v12: i64 = load.i64 [v2 + 0]
-        v13: i64 = const.i64 -2147483648
-        v14: i8 = icmp.slt v12, v13
-        v15: i64 = const.i64 2147483647
-        v16: i8 = icmp.sgt v12, v15
-        v17: i8 = or v14, v16
-        br v17, bb1, bb2
+        v2: ptr = frame_addr
+        store.gcptr [v2 + 0], v0
+        v3: ptr = scalar_slot_addr ss0
+        store.i64 [v3 + 0], v1
+        v4: ptr = frame_addr
+        v5: gcptr = load.gcptr [v4 + 0]
+        v6: ptr = addrspace_cast.raw v5
+        v7: i64 = const.i64 8
+        v8: ptr = ptr_add v6, v7
+        v9: ptr = scalar_slot_addr ss1
+        v10: i64 = load.i64 [v3 + 0]
+        v11: i64 = const.i64 -2147483648
+        v12: i8 = icmp.slt v10, v11
+        v13: i64 = const.i64 2147483647
+        v14: i8 = icmp.sgt v10, v13
+        v15: i8 = or v12, v14
+        br v15, bb1, bb2
       bb1:
-        v18: i64 = const.i64 2
-        v19: ptr = static_addr s1
-        v20: gcptr = rt_call stag_alloc_exn_string(v18, v19)
-        raise v20
+        v16: i64 = const.i64 2
+        v17: ptr = static_addr s1
+        v18: gcptr = rt_call stag_alloc_exn_string(v16, v17)
+        raise v18
       bb2:
-        v21: i32 = trunc.i32 v12
+        v19: i32 = trunc.i32 v10
         rt_call stag_flush()
-        v22: i32 = extern_call extern.abs(ext0)(v21)
-        v23: i64 = sext.i64 v22
-        store.i64 [v10 + 0], v23
-        v24: i64 = load.i64 [v10 + 0]
-        ret v24
+        v20: i32 = extern_call extern.abs(ext0)(v19)
+        v21: i64 = sext.i64 v20
+        store.i64 [v9 + 0], v21
+        v22: i64 = load.i64 [v9 + 0]
+        ret v22
     }
     |}]
 ;;
@@ -1699,64 +1643,52 @@ let%bench "sqn" n in [5] = sq n
     fn @bench_body_0(fn2) () -> void [scalars=[ss0:8@8, ss1:8@8]] {
       bb0:
         v0: ptr = scalar_slot_addr ss1
-        v1: ptr = null.raw
-        v2: ptr = null.raw
+        v1: ptr = scalar_slot_addr ss0
+        v2: i64 = const.i64 5
+        store.i64 [v1 + 0], v2
+        opaque v1
         v3: ptr = scalar_slot_addr ss0
-        v4: i64 = const.i64 5
-        store.i64 [v3 + 0], v4
-        opaque v3
-        v5: ptr = null.raw
-        v6: ptr = scalar_slot_addr ss0
-        v7: i64 = load.i64 [v6 + 0]
-        v8: i64 = call @sq(fn0)(v7)
-        store.i64 [v0 + 0], v8
+        v4: i64 = load.i64 [v3 + 0]
+        v5: i64 = call @sq(fn0)(v4)
+        store.i64 [v0 + 0], v5
         opaque v0
         ret
     }
     fn @bench_body_1(fn4) () -> void [scalars=[ss0:8@8, ss1:8@8]] {
       bb0:
         v0: ptr = scalar_slot_addr ss1
-        v1: ptr = null.raw
-        v2: ptr = null.raw
-        v3: ptr = scalar_slot_addr ss0
-        v4: ptr = global_scalar_addr $k(g0)
-        v5: ptr = null.raw
-        v6: i64 = load.i64 [v4 + 0]
-        store.i64 [v3 + 0], v6
-        opaque v3
-        v7: ptr = null.raw
-        v8: ptr = scalar_slot_addr ss0
-        v9: i64 = load.i64 [v8 + 0]
-        v10: i64 = call @sq(fn0)(v9)
-        store.i64 [v0 + 0], v10
+        v1: ptr = scalar_slot_addr ss0
+        v2: ptr = global_addr $k(g0)
+        v3: i64 = load.i64 [v2 + 0]
+        store.i64 [v1 + 0], v3
+        opaque v1
+        v4: ptr = scalar_slot_addr ss0
+        v5: i64 = load.i64 [v4 + 0]
+        v6: i64 = call @sq(fn0)(v5)
+        store.i64 [v0 + 0], v6
         opaque v0
         ret
     }
-    fn @bench_body_2(fn6) (v0: ptr, v1: ptr) -> void [scalars=[ss0:16@8, ss1:8@8]] {
+    fn @bench_body_2(fn6) (v0: ptr) -> void [scalars=[ss0:16@8, ss1:8@8]] {
       bb0:
-        v2: ptr = scalar_slot_addr ss0
-        v3: ptr = null.raw
-        v4: i64 = load.i64 [v0 + 0]
-        store.i64 [v2 + 0], v4
-        opaque v2
-        v5: ptr = scalar_slot_addr ss1
-        v6: ptr = null.raw
-        v7: ptr = null.raw
-        v8: ptr = scalar_slot_addr ss0
-        v9: i64 = const.i64 8
-        v10: ptr = ptr_add v8, v9
-        v11: ptr = null.raw
-        v12: ptr = scalar_slot_addr ss0
-        v13: i64 = load.i64 [v12 + 0]
-        store.i64 [v10 + 0], v13
-        v14: ptr = null.raw
-        v15: ptr = scalar_slot_addr ss0
-        v16: i64 = const.i64 8
-        v17: ptr = ptr_add v15, v16
-        v18: i64 = load.i64 [v17 + 0]
-        v19: i64 = call @sq(fn0)(v18)
-        store.i64 [v5 + 0], v19
-        opaque v5
+        v1: ptr = scalar_slot_addr ss0
+        v2: i64 = load.i64 [v0 + 0]
+        store.i64 [v1 + 0], v2
+        opaque v1
+        v3: ptr = scalar_slot_addr ss1
+        v4: ptr = scalar_slot_addr ss0
+        v5: i64 = const.i64 8
+        v6: ptr = ptr_add v4, v5
+        v7: ptr = scalar_slot_addr ss0
+        v8: i64 = load.i64 [v7 + 0]
+        store.i64 [v6 + 0], v8
+        v9: ptr = scalar_slot_addr ss0
+        v10: i64 = const.i64 8
+        v11: ptr = ptr_add v9, v10
+        v12: i64 = load.i64 [v11 + 0]
+        v13: i64 = call @sq(fn0)(v12)
+        store.i64 [v3 + 0], v13
+        opaque v3
         ret
     }
     |}]

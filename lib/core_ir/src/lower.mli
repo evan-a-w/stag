@@ -74,7 +74,9 @@ module Jit : sig
       ; program_object : Object.t option (** [None] if it would be empty. *)
       ; run_object : Object.t
       ; entry : Fn_id.t
-      (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
+      (** Writes the code's result to its first argument [dst] (with its second
+          argument holding the captured locals block from
+          [stag_code_erase_run]). *)
       ; owner_cell : Global_id.t
       (** Of the run object: a word holding the address of its owner handle,
           which its functions hold in a shadow slot and its closures and partial

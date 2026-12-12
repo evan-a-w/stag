@@ -170,32 +170,27 @@ let%expect_test "Runtime_error, Runtime_state idempotence, immortal closures, \
     let region_block = Runtime_state.alloc_region_block state int_layout in
     Memory.store_64 region_block (Int64_u.of_int 12345);
     let msg_str =
-      Runtime_state.with_temp_value state box_layout ~f:(fun ~scalars ~ptrs ->
-        Memory.store_addr ptrs region_block;
+      Runtime_state.with_temp_value state box_layout ~f:(fun ~addr ->
+        Memory.store_addr addr region_block;
         Value.to_string_for_message_mem
           ~state
           ~runtime_types:rt
           ~ty:box_int_ty
           ~layout:box_layout
-          ~src_s:scalars
-          ~src_p:ptrs)
+          ~src:addr)
     in
     Rt.region_exit (Runtime_state.rt state) mark;
     print_s [%message "region_formatted" (msg_str : string)];
     (* Runtime_error wrapping a Value.t exception *)
     let exn_val =
-      Runtime_state.with_temp_value
-        state
-        Slot.ptr_layout
-        ~f:(fun ~scalars ~ptrs ->
-          Prim_eval.store_prim_exn ~state ~dst_p:ptrs (Failure "kaboom");
-          Value.of_memory
-            ~state
-            ~runtime_types:rt
-            ~ty:Type.exn
-            ~layout:Slot.ptr_layout
-            ~src_s:scalars
-            ~src_p:ptrs)
+      Runtime_state.with_temp_value state Slot.ptr_layout ~f:(fun ~addr ->
+        Prim_eval.store_prim_exn ~state ~dst:addr (Failure "kaboom");
+        Value.of_memory
+          ~state
+          ~runtime_types:rt
+          ~ty:Type.exn
+          ~layout:Slot.ptr_layout
+          ~src:addr)
     in
     let re = Runtime_error.raise_exn ~loc:test_loc exn_val in
     let err = Runtime_error.to_error re in
@@ -229,6 +224,13 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
   =
   with_state (fun state ->
     let c = C_call.create () in
+    let with_frame frame ~f =
+      let desc = Runtime_state.frame_desc_of_layout state frame in
+      let addr = Rt.shadow_push_frame (Runtime_state.rt state) ~desc in
+      Exn.protect
+        ~f:(fun () -> f addr)
+        ~finally:(fun () -> Rt.shadow_pop_frame (Runtime_state.rt state))
+    in
     let call_int_to_int
       ~symbol
       ~arg_kind
@@ -242,39 +244,26 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         Layout.of_shape (Scalar { scalar = I64; valid = None })
         |> Or_error.ok_exn
       in
-      let b = Frame_layout.Builder.create () in
+      let b = Frame_layout.Builder.create ~with_owner:false () in
       let s0 = Frame_layout.Builder.alloc b int_layout in
       let dst = Frame_layout.Builder.alloc b int_layout in
       let frame = Frame_layout.Builder.finalize b in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      Exn.protect
-        ~finally:(fun () ->
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_64 (Addr.add fs s0.scalar_offset) (Int64_u.of_int64 n);
-          match
-            C_call.call_slots
-              c
-              ~symbol
-              ~signature:sig_
-              ~at_compile_time
-              ~is_compile_time
-              ~frame_s:fs
-              ~frame_p:(Addr.null ())
-              ~arg_slots:[| s0 |]
-              ~dst_s:(Addr.add fs dst.scalar_offset)
-              ~dst_p:(Addr.null ())
-          with
-          | Ok () ->
-            Ok
-              (Int64_u.to_int64
-                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
-          | Error err -> Error err)
+      with_frame frame ~f:(fun f ->
+        Memory.store_64 (Addr.add f s0.offset) (Int64_u.of_int64 n);
+        match
+          C_call.call_slots
+            c
+            ~symbol
+            ~signature:sig_
+            ~at_compile_time
+            ~is_compile_time
+            ~frame:f
+            ~arg_slots:[| s0 |]
+            ~dst:(Addr.add f dst.offset)
+        with
+        | Ok () ->
+          Ok (Int64_u.to_int64 (Memory.load_64 (Addr.add f dst.offset)))
+        | Error err -> Error err)
     in
     let call_str_to_int ~symbol ~res_kind s =
       let sig_ : C_signature.t = { args = [ String ]; result = res_kind } in
@@ -282,43 +271,28 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         Layout.of_shape (Scalar { scalar = I64; valid = None })
         |> Or_error.ok_exn
       in
-      let b = Frame_layout.Builder.create () in
+      let b = Frame_layout.Builder.create ~with_owner:false () in
       let s0 = Frame_layout.Builder.alloc b Slot.ptr_layout in
       let dst = Frame_layout.Builder.alloc b int_layout in
       let frame = Frame_layout.Builder.finalize b in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
-      Exn.protect
-        ~finally:(fun () ->
-          Rt.shadow_pop_frame (Runtime_state.rt state);
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_addr
-            (Addr.add fp (s0.ptr_index * 8))
-            (Runtime_state.alloc_string state s);
-          match
-            C_call.call_slots
-              c
-              ~symbol
-              ~signature:sig_
-              ~at_compile_time:Allowed
-              ~is_compile_time:false
-              ~frame_s:fs
-              ~frame_p:fp
-              ~arg_slots:[| s0 |]
-              ~dst_s:(Addr.add fs dst.scalar_offset)
-              ~dst_p:(Addr.null ())
-          with
-          | Ok () ->
-            Ok
-              (Int64_u.to_int64
-                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
-          | Error err -> Error err)
+      with_frame frame ~f:(fun f ->
+        Memory.store_addr
+          (Addr.add f s0.offset)
+          (Runtime_state.alloc_string state s);
+        match
+          C_call.call_slots
+            c
+            ~symbol
+            ~signature:sig_
+            ~at_compile_time:Allowed
+            ~is_compile_time:false
+            ~frame:f
+            ~arg_slots:[| s0 |]
+            ~dst:(Addr.add f dst.offset)
+        with
+        | Ok () ->
+          Ok (Int64_u.to_int64 (Memory.load_64 (Addr.add f dst.offset)))
+        | Error err -> Error err)
     in
     let abs_ok =
       call_int_to_int
@@ -400,47 +374,32 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
         Layout.of_shape (Scalar { scalar = I64; valid = None })
         |> Or_error.ok_exn
       in
-      let b = Frame_layout.Builder.create () in
+      let b = Frame_layout.Builder.create ~with_owner:false () in
       let s0 = Frame_layout.Builder.alloc b Slot.ptr_layout in
       let s1 = Frame_layout.Builder.alloc b int_layout in
       let s2 = Frame_layout.Builder.alloc b int_layout in
       let dst = Frame_layout.Builder.alloc b int_layout in
       let frame = Frame_layout.Builder.finalize b in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
-      Exn.protect
-        ~finally:(fun () ->
-          Rt.shadow_pop_frame (Runtime_state.rt state);
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_addr
-            (Addr.add fp (s0.ptr_index * 8))
-            (Runtime_state.alloc_string state "9223372036854775808");
-          Memory.store_64 (Addr.add fs s1.scalar_offset) #0L;
-          Memory.store_64 (Addr.add fs s2.scalar_offset) #10L;
-          match
-            C_call.call_slots
-              c
-              ~symbol:"strtoull"
-              ~signature:sig_
-              ~at_compile_time:Allowed
-              ~is_compile_time:false
-              ~frame_s:fs
-              ~frame_p:fp
-              ~arg_slots:[| s0; s1; s2 |]
-              ~dst_s:(Addr.add fs dst.scalar_offset)
-              ~dst_p:(Addr.null ())
-          with
-          | Ok () ->
-            Ok
-              (Int64_u.to_int64
-                 (Memory.load_64 (Addr.add fs dst.scalar_offset)))
-          | Error err -> Error err)
+      with_frame frame ~f:(fun f ->
+        Memory.store_addr
+          (Addr.add f s0.offset)
+          (Runtime_state.alloc_string state "9223372036854775808");
+        Memory.store_64 (Addr.add f s1.offset) #0L;
+        Memory.store_64 (Addr.add f s2.offset) #10L;
+        match
+          C_call.call_slots
+            c
+            ~symbol:"strtoull"
+            ~signature:sig_
+            ~at_compile_time:Allowed
+            ~is_compile_time:false
+            ~frame:f
+            ~arg_slots:[| s0; s1; s2 |]
+            ~dst:(Addr.add f dst.offset)
+        with
+        | Ok () ->
+          Ok (Int64_u.to_int64 (Memory.load_64 (Addr.add f dst.offset)))
+        | Error err -> Error err)
     in
     (* Curried call_snapshots with strcmp("abc", "abd") *)
     let strcmp_snap =
@@ -463,30 +422,24 @@ let%expect_test "C_call: slots, snapshots, policy, missing symbol, ranges, \
             Runtime_objects.Value_snapshot.of_memory
               ~ty:Type.string
               ~layout:Slot.ptr_layout
-              ~src_s:(Addr.null ())
-              ~src_p:fp
+              ~src:fp
           in
-          Runtime_state.with_temp_value
-            state
-            int_layout
-            ~f:(fun ~scalars ~ptrs ->
-              match
-                C_call.call_snapshots
-                  c
-                  ~symbol:"strcmp"
-                  ~signature:sig_
-                  ~at_compile_time:Allowed
-                  ~is_compile_time:false
-                  ~applied:[ snap0 ]
-                  ~last_s:(Addr.null ())
-                  ~last_p:(Addr.add fp 8)
-                  ~dst_s:scalars
-                  ~dst_p:ptrs
-              with
-              | Ok () ->
-                let n = Int64_u.to_int (Memory.load_64 scalars) in
-                Ok (Int.sign n)
-              | Error err -> Error err))
+          Runtime_state.with_temp_value state int_layout ~f:(fun ~addr ->
+            match
+              C_call.call_snapshots
+                c
+                ~symbol:"strcmp"
+                ~signature:sig_
+                ~at_compile_time:Allowed
+                ~is_compile_time:false
+                ~applied:[ snap0 ]
+                ~last:(Addr.add fp 8)
+                ~dst:addr
+            with
+            | Ok () ->
+              let n = Int64_u.to_int (Memory.load_64 addr) in
+              Ok (Int.sign n)
+            | Error err -> Error err))
     in
     print_s
       [%message
@@ -546,6 +499,13 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
     let byte_layout =
       Layout.of_shape (Scalar { scalar = I8; valid = None }) |> Or_error.ok_exn
     in
+    let with_frame frame ~f =
+      let desc = Runtime_state.frame_desc_of_layout state frame in
+      let addr = Rt.shadow_push_frame (Runtime_state.rt state) ~desc in
+      Exn.protect
+        ~f:(fun () -> f addr)
+        ~finally:(fun () -> Rt.shadow_pop_frame (Runtime_state.rt state))
+    in
     (* Test store_prim_exn for all 4 prelude exceptions + Value formatting after
        GC *)
     let formatted_exns =
@@ -556,164 +516,107 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
         ; Sys_error "enoent"
         ]
         ~f:(fun exn ->
-          Runtime_state.with_temp_value
-            state
-            Slot.ptr_layout
-            ~f:(fun ~scalars ~ptrs ->
-              Prim_eval.store_prim_exn ~state ~dst_p:ptrs exn;
-              ignore (Runtime_state.collect state : Rt.Gc_stats.t);
-              Value.to_string_for_message_mem
-                ~state
-                ~runtime_types:rt
-                ~ty:Type.exn
-                ~layout:Slot.ptr_layout
-                ~src_s:scalars
-                ~src_p:ptrs))
+          Runtime_state.with_temp_value state Slot.ptr_layout ~f:(fun ~addr ->
+            Prim_eval.store_prim_exn ~state ~dst:addr exn;
+            ignore (Runtime_state.collect state : Rt.Gc_stats.t);
+            Value.to_string_for_message_mem
+              ~state
+              ~runtime_types:rt
+              ~ty:Type.exn
+              ~layout:Slot.ptr_layout
+              ~src:addr))
     in
     print_s [%message (formatted_exns : string list)];
     (* Fast-path Prim_ops *)
     let run_int_binop op a b =
-      let bld = Frame_layout.Builder.create () in
+      let bld = Frame_layout.Builder.create ~with_owner:false () in
       let s0 = Frame_layout.Builder.alloc bld int_layout in
       let s1 = Frame_layout.Builder.alloc bld int_layout in
       let dst = Frame_layout.Builder.alloc bld int_layout in
       let frame = Frame_layout.Builder.finalize bld in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      Exn.protect
-        ~finally:(fun () ->
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_64 (Addr.add fs s0.scalar_offset) (Int64_u.of_int a);
-          Memory.store_64 (Addr.add fs s1.scalar_offset) (Int64_u.of_int b);
-          let raised = ref None in
-          Prim_eval.eval_prim_op
-            op
-            ~frame_s:fs
-            ~frame_p:(Addr.null ())
-            ~arg_slots:[| s0; s1 |]
-            ~dst_s:(Addr.add fs dst.scalar_offset)
-            ~dst_p:(Addr.null ())
-            ~raise_prim_exn:(fun e -> raised := Some e);
-          match !raised with
-          | Some e -> Error e
-          | None ->
-            Ok (Int64_u.to_int (Memory.load_64 (Addr.add fs dst.scalar_offset))))
+      with_frame frame ~f:(fun f ->
+        Memory.store_64 (Addr.add f s0.offset) (Int64_u.of_int a);
+        Memory.store_64 (Addr.add f s1.offset) (Int64_u.of_int b);
+        let raised = ref None in
+        Prim_eval.eval_prim_op
+          op
+          ~frame:f
+          ~arg_slots:[| s0; s1 |]
+          ~dst:(Addr.add f dst.offset)
+          ~raise_prim_exn:(fun e -> raised := Some e);
+        match !raised with
+        | Some e -> Error e
+        | None -> Ok (Int64_u.to_int (Memory.load_64 (Addr.add f dst.offset))))
     in
     let run_str_op op s1 s2 =
-      let bld = Frame_layout.Builder.create () in
+      let bld = Frame_layout.Builder.create ~with_owner:false () in
       let p0 = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let p1 = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let dst = Frame_layout.Builder.alloc bld int_layout in
       let frame = Frame_layout.Builder.finalize bld in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
-      Exn.protect
-        ~finally:(fun () ->
-          Rt.shadow_pop_frame (Runtime_state.rt state);
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_addr
-            (Addr.add fp (p0.ptr_index * 8))
-            (Runtime_state.alloc_string state s1);
-          Memory.store_addr
-            (Addr.add fp (p1.ptr_index * 8))
-            (Runtime_state.alloc_string state s2);
-          Prim_eval.eval_prim_op
-            op
-            ~frame_s:fs
-            ~frame_p:fp
-            ~arg_slots:[| p0; p1 |]
-            ~dst_s:(Addr.add fs dst.scalar_offset)
-            ~dst_p:(Addr.null ())
-            ~raise_prim_exn:(fun e ->
-              raise_s [%message "unexpected" (e : Prim.Exception.t)]);
-          match op with
-          | String_equal ->
-            `Bool
-              (Layout_mem.load_scalar_int I8 (Addr.add fs dst.scalar_offset)
-               <> 0)
-          | String_compare ->
-            `Int
-              (Int64_u.to_int (Memory.load_64 (Addr.add fs dst.scalar_offset)))
-          | _ -> assert false)
+      with_frame frame ~f:(fun f ->
+        Memory.store_addr
+          (Addr.add f p0.offset)
+          (Runtime_state.alloc_string state s1);
+        Memory.store_addr
+          (Addr.add f p1.offset)
+          (Runtime_state.alloc_string state s2);
+        Prim_eval.eval_prim_op
+          op
+          ~frame:f
+          ~arg_slots:[| p0; p1 |]
+          ~dst:(Addr.add f dst.offset)
+          ~raise_prim_exn:(fun e ->
+            raise_s [%message "unexpected" (e : Prim.Exception.t)]);
+        match op with
+        | String_equal ->
+          `Bool (Layout_mem.load_scalar_int I8 (Addr.add f dst.offset) <> 0)
+        | String_compare ->
+          `Int (Int64_u.to_int (Memory.load_64 (Addr.add f dst.offset)))
+        | _ -> assert false)
     in
     let run_char_of_code n =
-      let bld = Frame_layout.Builder.create () in
+      let bld = Frame_layout.Builder.create ~with_owner:false () in
       let s0 = Frame_layout.Builder.alloc bld int_layout in
       let dst = Frame_layout.Builder.alloc bld byte_layout in
       let frame = Frame_layout.Builder.finalize bld in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      Exn.protect
-        ~finally:(fun () ->
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_64 (Addr.add fs s0.scalar_offset) (Int64_u.of_int n);
-          let raised = ref None in
-          Prim_eval.eval_prim_op
-            Char_of_code
-            ~frame_s:fs
-            ~frame_p:(Addr.null ())
-            ~arg_slots:[| s0 |]
-            ~dst_s:(Addr.add fs dst.scalar_offset)
-            ~dst_p:(Addr.null ())
-            ~raise_prim_exn:(fun e -> raised := Some e);
-          match !raised with
-          | Some e -> Error e
-          | None ->
-            Ok (Layout_mem.load_scalar_int I8 (Addr.add fs dst.scalar_offset)))
+      with_frame frame ~f:(fun f ->
+        Memory.store_64 (Addr.add f s0.offset) (Int64_u.of_int n);
+        let raised = ref None in
+        Prim_eval.eval_prim_op
+          Char_of_code
+          ~frame:f
+          ~arg_slots:[| s0 |]
+          ~dst:(Addr.add f dst.offset)
+          ~raise_prim_exn:(fun e -> raised := Some e);
+        match !raised with
+        | Some e -> Error e
+        | None -> Ok (Layout_mem.load_scalar_int I8 (Addr.add f dst.offset)))
     in
     let run_string_get s i =
-      let bld = Frame_layout.Builder.create () in
+      let bld = Frame_layout.Builder.create ~with_owner:false () in
       let p0 = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let s1 = Frame_layout.Builder.alloc bld int_layout in
       let dst = Frame_layout.Builder.alloc bld byte_layout in
       let frame = Frame_layout.Builder.finalize bld in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
-      Exn.protect
-        ~finally:(fun () ->
-          Rt.shadow_pop_frame (Runtime_state.rt state);
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_addr
-            (Addr.add fp (p0.ptr_index * 8))
-            (Runtime_state.alloc_string state s);
-          Memory.store_64 (Addr.add fs s1.scalar_offset) (Int64_u.of_int i);
-          let raised = ref None in
-          Prim_eval.eval_prim_op
-            String_get
-            ~frame_s:fs
-            ~frame_p:fp
-            ~arg_slots:[| p0; s1 |]
-            ~dst_s:(Addr.add fs dst.scalar_offset)
-            ~dst_p:(Addr.null ())
-            ~raise_prim_exn:(fun e -> raised := Some e);
-          match !raised with
-          | Some e -> Error e
-          | None ->
-            Ok
-              (Char.of_int_exn
-                 (Layout_mem.load_scalar_int I8 (Addr.add fs dst.scalar_offset))))
+      with_frame frame ~f:(fun f ->
+        Memory.store_addr
+          (Addr.add f p0.offset)
+          (Runtime_state.alloc_string state s);
+        Memory.store_64 (Addr.add f s1.offset) (Int64_u.of_int i);
+        let raised = ref None in
+        Prim_eval.eval_prim_op
+          String_get
+          ~frame:f
+          ~arg_slots:[| p0; s1 |]
+          ~dst:(Addr.add f dst.offset)
+          ~raise_prim_exn:(fun e -> raised := Some e);
+        match !raised with
+        | Some e -> Error e
+        | None ->
+          Ok
+            (Char.of_int_exn
+               (Layout_mem.load_scalar_int I8 (Addr.add f dst.offset))))
     in
     print_s
       [%message
@@ -758,78 +661,61 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
     in
     let io : Prim.Io.t = { output = ignore; argv = [ "a"; "b" ] } in
     let concat_res =
-      let bld = Frame_layout.Builder.create () in
+      let bld = Frame_layout.Builder.create ~with_owner:false () in
       let sep_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let lst_slot = Frame_layout.Builder.alloc bld list_layout in
       let dst_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
       let frame = Frame_layout.Builder.finalize bld in
-      let mark = Scalar_stack.enter (Runtime_state.scalar_stack state) in
-      let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
-      Exn.protect
-        ~finally:(fun () ->
-          Rt.shadow_pop_frame (Runtime_state.rt state);
-          Scalar_stack.exit (Runtime_state.scalar_stack state) mark)
-        ~f:(fun () ->
-          let fs =
-            Scalar_stack.alloc
-              (Runtime_state.scalar_stack state)
-              frame.scalar_bytes
-          in
-          Memory.store_addr
-            (Addr.add fp (sep_slot.ptr_index * 8))
-            (Runtime_state.alloc_string state ", ");
-          Syntax_lift.write_prim
-            ~state
-            ~runtime_types:rt
-            ~dst_s:(Addr.add fs lst_slot.scalar_offset)
-            ~dst_p:(Addr.add fp (lst_slot.ptr_index * 8))
-            (String_list [ "one"; "two"; "three" ]);
-          Or_error.ok_exn
-            (Prim_eval.eval_prim_slots
-               ~state
-               ~runtime_types:rt
-               ~io
-               ~is_compile_time:false
-               ~loc:test_loc
-               concat_prim
-               ~frame_s:fs
-               ~frame_p:fp
-               ~arg_slots:[| sep_slot; lst_slot |]
-               ~dst_s:(Addr.add fs dst_slot.scalar_offset)
-               ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8))
-               ~raise_prim_exn:(fun e ->
-                 raise_s [%message (e : Prim.Exception.t)]));
-          let via_slots =
-            Runtime_state.read_string
-              (Memory.load_addr (Addr.add fp (dst_slot.ptr_index * 8)))
-          in
-          let sep_snap =
-            Runtime_objects.Value_snapshot.of_memory
-              ~ty:Type.string
-              ~layout:Slot.ptr_layout
-              ~src_s:(Addr.null ())
-              ~src_p:(Addr.add fp (sep_slot.ptr_index * 8))
-          in
-          Or_error.ok_exn
-            (Prim_eval.eval_prim_snapshots
-               ~state
-               ~runtime_types:rt
-               ~io
-               ~is_compile_time:false
-               ~loc:test_loc
-               concat_prim
-               ~applied:[ sep_snap ]
-               ~last_s:(Addr.add fs lst_slot.scalar_offset)
-               ~last_p:(Addr.add fp (lst_slot.ptr_index * 8))
-               ~dst_s:(Addr.add fs dst_slot.scalar_offset)
-               ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8))
-               ~raise_prim_exn:(fun e ->
-                 raise_s [%message (e : Prim.Exception.t)]));
-          let via_snapshots =
-            Runtime_state.read_string
-              (Memory.load_addr (Addr.add fp (dst_slot.ptr_index * 8)))
-          in
-          via_slots, via_snapshots)
+      with_frame frame ~f:(fun f ->
+        Memory.store_addr
+          (Addr.add f sep_slot.offset)
+          (Runtime_state.alloc_string state ", ");
+        Syntax_lift.write_prim
+          ~state
+          ~runtime_types:rt
+          ~dst:(Addr.add f lst_slot.offset)
+          (String_list [ "one"; "two"; "three" ]);
+        Or_error.ok_exn
+          (Prim_eval.eval_prim_slots
+             ~state
+             ~runtime_types:rt
+             ~io
+             ~is_compile_time:false
+             ~loc:test_loc
+             concat_prim
+             ~frame:f
+             ~arg_slots:[| sep_slot; lst_slot |]
+             ~dst:(Addr.add f dst_slot.offset)
+             ~raise_prim_exn:(fun e ->
+               raise_s [%message (e : Prim.Exception.t)]));
+        let via_slots =
+          Runtime_state.read_string
+            (Memory.load_addr (Addr.add f dst_slot.offset))
+        in
+        let sep_snap =
+          Runtime_objects.Value_snapshot.of_memory
+            ~ty:Type.string
+            ~layout:Slot.ptr_layout
+            ~src:(Addr.add f sep_slot.offset)
+        in
+        Or_error.ok_exn
+          (Prim_eval.eval_prim_snapshots
+             ~state
+             ~runtime_types:rt
+             ~io
+             ~is_compile_time:false
+             ~loc:test_loc
+             concat_prim
+             ~applied:[ sep_snap ]
+             ~last:(Addr.add f lst_slot.offset)
+             ~dst:(Addr.add f dst_slot.offset)
+             ~raise_prim_exn:(fun e ->
+               raise_s [%message (e : Prim.Exception.t)]));
+        let via_snapshots =
+          Runtime_state.read_string
+            (Memory.load_addr (Addr.add f dst_slot.offset))
+        in
+        via_slots, via_snapshots)
     in
     let argv_prim =
       Prim.find (Syntax.Path.of_list_exn [ "argv" ]) |> Option.value_exn
@@ -842,16 +728,9 @@ let%expect_test "Prim_eval: all 21 fast-path Prim_ops, store_prim_exn GC \
         ~is_compile_time:true
         ~loc:test_loc
         argv_prim
-        ~frame_s:(Addr.null ())
-        ~frame_p:(Addr.null ())
-        ~arg_slots:
-          [| { Slot.scalar_offset = 0
-             ; ptr_index = 0
-             ; layout = Slot.unit_layout
-             }
-          |]
-        ~dst_s:(Addr.null ())
-        ~dst_p:(Addr.null ())
+        ~frame:(Addr.null ())
+        ~arg_slots:[| { Slot.offset = 0; layout = Slot.unit_layout } |]
+        ~dst:(Addr.null ())
         ~raise_prim_exn:(fun _ -> ())
       |> Result.map_error ~f:(fun err ->
         match Runtime_error.of_error err with
@@ -909,16 +788,12 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
   Typed.Ident.set_info f2 ~owner { ty = scheme_f; level = 0; mode = None };
   Typed.Ident.set_info pv_id ~owner { ty = scheme_pv; level = 0; mode = None };
   let make_int_snap n =
-    let scalars = Bytes.create 8 in
-    Stdlib.Bytes.set_int64_le scalars 0 (Int64.of_int n);
+    let bytes = Bytes.create 8 in
+    Stdlib.Bytes.set_int64_le bytes 0 (Int64.of_int n);
     let int_layout =
       Layout.of_shape (Scalar { scalar = I64; valid = None }) |> Or_error.ok_exn
     in
-    { Runtime_objects.Value_snapshot.ty = Type.int
-    ; layout = int_layout
-    ; scalars
-    ; ptrs = [||]
-    }
+    { Runtime_objects.Value_snapshot.ty = Type.int; layout = int_layout; bytes }
   in
   let mk_expr desc ty : Typed.Expr.t =
     { desc; ty; loc = test_loc; made = Typed.Expr.Made.none }
@@ -1048,8 +923,8 @@ let%expect_test "Lower Part A: persistent Poly_fn capture isolation, Mut/mono \
       | Persistent pid ->
         let v =
           match Lower.persistent_entry lower pid with
-          | Some (Value { snap; capture_ty = _ }) ->
-            Int64.to_int_trunc (Stdlib.Bytes.get_int64_le snap.scalars 0)
+          | Some (Value { snap; capture_ty = _; capture_modes = _ }) ->
+            Int64.to_int_trunc (Stdlib.Bytes.get_int64_le snap.bytes 0)
           | _ -> -1
         in
         Some (g.id, pid.name, v)
@@ -1147,16 +1022,17 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
         Type.unit
     in
     (* Frame has 1 ptr slot holding a cell block containing a string *)
-    let bld = Frame_layout.Builder.create () in
+    let bld = Frame_layout.Builder.create ~with_owner:false () in
     let cell_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
     let dst_slot = Frame_layout.Builder.alloc bld Slot.ptr_layout in
     let frame = Frame_layout.Builder.finalize bld in
-    let fp = Rt.shadow_push (Runtime_state.rt state) ~slots:frame.ptr_words in
+    let desc = Runtime_state.frame_desc_of_layout state frame in
+    let fp = Rt.shadow_push_frame (Runtime_state.rt state) ~desc in
     Exn.protect
       ~finally:(fun () -> Rt.shadow_pop_frame (Runtime_state.rt state))
       ~f:(fun () ->
         let cell = Runtime_state.alloc_heap_block state Slot.ptr_layout in
-        Memory.store_addr (Addr.add fp (cell_slot.ptr_index * 8)) cell;
+        Memory.store_addr (Addr.add fp cell_slot.offset) cell;
         let str = Runtime_state.alloc_string state "from_cell" in
         Memory.store_addr cell str;
         let captures : Compiled.Quote_capture.t array =
@@ -1189,16 +1065,14 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
              ~stamps
              ~budget
              ~find_persistent:(fun _ -> None)
-             ~frame_s:(Addr.null ())
-             ~frame_p:fp
-             ~env_s:(Addr.null ())
-             ~env_p:(Addr.null ())
+             ~frame:fp
+             ~env:(Addr.null ())
              ~self_closure:(Addr.null ())
              ~body:outer_body
              ~viewpoint:(Module_path.program [])
              ~captures
              ~level:0
-             ~eval_splice:(fun idx ~dst_p ->
+             ~eval_splice:(fun idx ~dst ->
                assert (idx = 0);
                let h =
                  Runtime_state.alloc_handle
@@ -1210,17 +1084,15 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
                    ; viewpoint = Module_path.program []
                    }
                in
-               Memory.store_addr dst_p h;
+               Memory.store_addr dst h;
                (* Trigger GC mid-quote to verify Fn closure block and cell
                   string stay rooted *)
                ignore (Runtime_state.collect state : Rt.Gc_stats.t);
                Ok ())
              ~splice_sealed_ty:(fun _ -> Type.int)
-             ~dst_p:(Addr.add fp (dst_slot.ptr_index * 8)));
+             ~dst:(Addr.add fp dst_slot.offset));
         ignore (Runtime_state.collect state : Rt.Gc_stats.t);
-        let code_addr =
-          Memory.load_addr (Addr.add fp (dst_slot.ptr_index * 8))
-        in
+        let code_addr = Memory.load_addr (Addr.add fp dst_slot.offset) in
         let code =
           Runtime_state.get_handle
             state
@@ -1232,13 +1104,12 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
           Map.to_alist code.persistent
           |> List.map ~f:(fun (id, entry) ->
             match entry with
-            | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
+            | Runtime_objects.Persistent_entry.Value
+                { snap; capture_ty = _; capture_modes = _ } ->
+              let ptr = (Runtime_objects.Value_snapshot.live_ptrs snap).(0) in
               if Value_name.equal id.name x_cell_id.name
-              then id.name, Runtime_state.read_string snap.ptrs.(0)
-              else
-                ( id.name
-                , sprintf "fn_id=%d" (Runtime_objects.closure_tag snap.ptrs.(0))
-                )
+              then id.name, Runtime_state.read_string ptr
+              else id.name, sprintf "fn_id=%d" (Runtime_objects.closure_tag ptr)
             | _ -> id.name, "other")
         in
         print_s

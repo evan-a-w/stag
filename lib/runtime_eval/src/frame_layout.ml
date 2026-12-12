@@ -1,10 +1,18 @@
 open! Import
 
-type t =
-  { scalar_bytes : int
-  ; ptr_words : int
-  }
-[@@deriving sexp_of, equal]
+module T = struct
+  type t =
+    { bytes : int
+    ; ptr_bitmap : Bitmap.t
+    }
+  [@@deriving sexp_of, equal, compare, hash]
+end
+
+include T
+include Hashable.Make_plain (T)
+
+let empty = { bytes = 0; ptr_bitmap = Bitmap.empty }
+let[@inline] [@zero_alloc] size_words t = t.bytes / 8
 
 let round_up n ~align =
   if align <= 1
@@ -18,41 +26,37 @@ module Builder = struct
   type frame_layout = t
 
   type t =
-    { mutable scalar_bytes : int
-    ; mutable ptr_words : int
+    { mutable bytes : int
+    ; mutable ptr_bitmap : Bitmap.t
     }
 
-  let create () = { scalar_bytes = 0; ptr_words = 0 }
-  let ptr_words t = t.ptr_words
+  let create ~with_owner () =
+    if with_owner
+    then { bytes = 8; ptr_bitmap = Bitmap.single 0 }
+    else { bytes = 0; ptr_bitmap = Bitmap.empty }
+  ;;
+
+  let word_count t = (t.bytes + 7) / 8
+  let align_to_word t = t.bytes <- round_up t.bytes ~align:8
 
   let alloc t layout =
-    let bytes = Layout.scalar_bytes layout in
-    let ptrs = Layout.ptr_words layout in
-    if bytes = 0 && ptrs = 0
-    then { Slot.scalar_offset = 0; ptr_index = 0; layout }
+    let size = Layout.bytes layout in
+    if size = 0
+    then { Slot.offset = 0; layout }
     else (
-      let scalar_offset =
-        if bytes = 0
-        then 0
-        else (
-          let offset =
-            round_up t.scalar_bytes ~align:(Layout.scalar_align layout)
-          in
-          t.scalar_bytes <- offset + bytes;
-          offset)
-      in
-      let ptr_index =
-        if ptrs = 0
-        then 0
-        else (
-          let index = t.ptr_words in
-          t.ptr_words <- index + ptrs;
-          index)
-      in
-      { Slot.scalar_offset; ptr_index; layout })
+      let align = Layout.align layout in
+      let offset = round_up t.bytes ~align in
+      t.bytes <- offset + size;
+      if Layout.has_ptrs layout
+      then (
+        let shifted =
+          Bitmap.shift (Layout.ptr_bitmap layout) ~words:(offset / 8)
+        in
+        t.ptr_bitmap <- Bitmap.union t.ptr_bitmap shifted);
+      { Slot.offset; layout })
   ;;
 
   let finalize t : frame_layout =
-    { scalar_bytes = round_up t.scalar_bytes ~align:8; ptr_words = t.ptr_words }
+    { bytes = round_up t.bytes ~align:8; ptr_bitmap = t.ptr_bitmap }
   ;;
 end

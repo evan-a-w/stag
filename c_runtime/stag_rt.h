@@ -22,18 +22,24 @@ extern "C" {
 #endif
 
 /* =========================================================================
- * Block Headers & Pointer Tagging
- * Matches lib/runtime/src/header.ml and lib/runtime/src/memory.ml.
+ * Block Headers, Type Descriptors & Pointer Tagging
+ * Matches lib/runtime/src/header.ml, lib/runtime/src/type_desc.ml,
+ * lib/runtime/src/memory.ml, and stag_runtime/header.stag.
  *
  * Bit layout of 64-bit header word stored at ((uint64_t *)block)[-1]:
- *   bits [0..1]  : color (0 = Unmarked, 1 = Marked, 2 = Immortal)
- *   bits [2..7]  : kind  (0 = Scanned, 1 = Bytes, 2 = Free, 3 = Handle)
- *   For Scanned / Free / Handle:
- *     bits [8..31]  : scalar_words (24 bits; 0 for Free, 1 for Handle)
- *     bits [32..63] : size_words   (32 bits, payload words excluding header)
- *   For Bytes:
- *     bits [8..63]  : exact byte length (56 bits)
- *                     size_words = (length + 7) / 8
+ *   bits [0..1] : color (0 = Unmarked, 1 = Marked, 2 = Immortal)
+ *   bits [2..4] : kind  (3 bits; bits [5..7] reserved/0):
+ *     0 = Ptr_only      : bits [8..63] = size_words (all words are GC ptrs)
+ *     1 = Bytes         : bits [8..63] = exact byte length (no ptrs);
+ *                         size_words = (length + 7) / 8
+ *     2 = Free          : bits [32..63] = size_words
+ *     3 = Handle        : bits [8..31] = 1, bits [32..63] = size_words = refs+1
+ *                         (word 0 = OCaml ID, words 1..refs = traced ptrs)
+ *     4 = Inline_bitmap : bits [8..13] = size_words (0..50),
+ *                         bits [14..63] = 50-bit ptr bitmap
+ *     5 = Desc_fixed    : bits [8..63] = 56-bit ptr to static stag_type_desc_t
+ *     6 = Desc_array    : bits [8..63] = 56-bit ptr to static stag_array_desc_t
+ *                         (payload word 0 = uint64_t capacity; elems at +8)
  * ========================================================================= */
 
 #define STAG_NON_POINTER_LIMIT ((uintptr_t)4096U)
@@ -42,24 +48,40 @@ extern "C" {
 #define STAG_COLOR_MARKED   ((uint8_t)1U)
 #define STAG_COLOR_IMMORTAL ((uint8_t)2U)
 
-#define STAG_KIND_SCANNED   ((uint8_t)0U)
-#define STAG_KIND_BYTES     ((uint8_t)1U)
-#define STAG_KIND_FREE      ((uint8_t)2U)
-#define STAG_KIND_HANDLE    ((uint8_t)3U)
+#define STAG_KIND_PTR_ONLY      ((uint8_t)0U)
+#define STAG_KIND_BYTES         ((uint8_t)1U)
+#define STAG_KIND_FREE          ((uint8_t)2U)
+#define STAG_KIND_HANDLE        ((uint8_t)3U)
+#define STAG_KIND_INLINE_BITMAP ((uint8_t)4U)
+#define STAG_KIND_DESC_FIXED    ((uint8_t)5U)
+#define STAG_KIND_DESC_ARRAY    ((uint8_t)6U)
 
-#define STAG_HEADER_MAX_SIZE_WORDS   ((uint64_t)0xFFFFFFFFULL)
-#define STAG_HEADER_MAX_SCALAR_WORDS ((uint64_t)0x00FFFFFFULL)
-#define STAG_HEADER_MAX_LENGTH       ((uint64_t)0x00FFFFFFFFFFFFFFULL)
+#define STAG_HEADER_MAX_SIZE_WORDS     ((uint64_t)0xFFFFFFFFULL)
+#define STAG_HEADER_MAX_PTR_ONLY_WORDS ((uint64_t)0x00FFFFFFFFFFFFFFULL)
+#define STAG_HEADER_MAX_LENGTH         ((uint64_t)0x00FFFFFFFFFFFFFFULL)
+#define STAG_HEADER_MAX_INLINE_WORDS   ((uint32_t)50U)
+#define STAG_HEADER_INLINE_BITMAP_MASK ((UINT64_C(1) << 50) - 1ULL)
 
-/* Requires scalar_words <= size_words and scalar_words <= STAG_HEADER_MAX_SCALAR_WORDS.
- * Allocators (stag_rt_gc_alloc, stag_rt_region_alloc, stag_rt_static_alloc) validate
- * scalar_words <= size_words before allocating. */
-static inline uint64_t stag_header_scanned(uint32_t size_words,
-                                           uint32_t scalar_words,
-                                           uint8_t color) {
-  return ((uint64_t)size_words << 32) |
-         (((uint64_t)scalar_words & STAG_HEADER_MAX_SCALAR_WORDS) << 8) |
-         ((uint64_t)STAG_KIND_SCANNED << 2) |
+typedef struct stag_type_desc {
+  uint32_t size_words;
+  uint32_t ptrdata_words;
+  uint64_t bitmap[];
+} stag_type_desc_t;
+
+typedef struct stag_array_desc {
+  uint32_t elem_bytes;
+  uint32_t elem_ptrdata_words;
+  uint64_t elem_bitmap[];
+} stag_array_desc_t;
+
+static inline size_t stag_bitmap_word_count(uint32_t ptrdata_words) {
+  return (size_t)(((uint64_t)ptrdata_words + 63ULL) >> 6);
+}
+
+/* Requires size_words <= STAG_HEADER_MAX_PTR_ONLY_WORDS. */
+static inline uint64_t stag_header_ptr_only(uint64_t size_words, uint8_t color) {
+  return ((size_words & STAG_HEADER_MAX_PTR_ONLY_WORDS) << 8) |
+         ((uint64_t)STAG_KIND_PTR_ONLY << 2) |
          ((uint64_t)color & 3ULL);
 }
 
@@ -78,13 +100,40 @@ static inline uint64_t stag_header_free(uint32_t size_words) {
 
 /* Matches lib/runtime/src/header.ml [Header.handle ~refs]:
  *   size_words = refs + 1 (word 0 = scalar handle ID; words 1..refs = traced)
- *   scalar_words = 1, kind = Handle, color = Unmarked.
+ *   low = 1, kind = Handle, color = Unmarked.
  * Requires refs < STAG_HEADER_MAX_SIZE_WORDS (0xFFFFFFFF). */
 static inline uint64_t stag_header_handle(uint32_t refs) {
   return (((uint64_t)refs + 1ULL) << 32) |
          (UINT64_C(1) << 8) |
          ((uint64_t)STAG_KIND_HANDLE << 2) |
          (uint64_t)STAG_COLOR_UNMARKED;
+}
+
+/* Requires size_words <= STAG_HEADER_MAX_INLINE_WORDS (50) and no bit >= size_words
+ * set in bitmap. */
+static inline uint64_t stag_header_inline_bitmap(uint32_t size_words,
+                                                 uint64_t bitmap,
+                                                 uint8_t color) {
+  return ((bitmap & STAG_HEADER_INLINE_BITMAP_MASK) << 14) |
+         (((uint64_t)size_words & 0x3FULL) << 8) |
+         ((uint64_t)STAG_KIND_INLINE_BITMAP << 2) |
+         ((uint64_t)color & 3ULL);
+}
+
+/* Requires desc != NULL and ((uintptr_t)desc >> 56) == 0. */
+static inline uint64_t stag_header_desc_fixed(const stag_type_desc_t *desc,
+                                              uint8_t color) {
+  return ((uint64_t)(uintptr_t)desc << 8) |
+         ((uint64_t)STAG_KIND_DESC_FIXED << 2) |
+         ((uint64_t)color & 3ULL);
+}
+
+/* Requires desc != NULL and ((uintptr_t)desc >> 56) == 0. */
+static inline uint64_t stag_header_desc_array(const stag_array_desc_t *desc,
+                                              uint8_t color) {
+  return ((uint64_t)(uintptr_t)desc << 8) |
+         ((uint64_t)STAG_KIND_DESC_ARRAY << 2) |
+         ((uint64_t)color & 3ULL);
 }
 
 static inline uint8_t stag_header_kind(uint64_t header) {
@@ -103,23 +152,72 @@ static inline uint64_t stag_header_bytes_len(uint64_t header) {
   return header >> 8;
 }
 
-static inline uint64_t stag_header_size_words(uint64_t header) {
-  if (stag_header_kind(header) == STAG_KIND_BYTES) {
-    uint64_t len = stag_header_bytes_len(header);
-    return (len + 7ULL) >> 3;
-  }
-  return header >> 32;
+static inline uint32_t stag_header_inline_size_words(uint64_t header) {
+  return (uint32_t)((header >> 8) & 0x3FULL);
 }
 
-static inline uint64_t stag_header_scalar_words(uint64_t header) {
-  uint8_t kind = stag_header_kind(header);
-  if (kind == STAG_KIND_SCANNED) {
-    return (header >> 8) & STAG_HEADER_MAX_SCALAR_WORDS;
+static inline uint64_t stag_header_inline_bitmap_bits(uint64_t header) {
+  return header >> 14;
+}
+
+static inline const stag_type_desc_t *stag_header_type_desc(uint64_t header) {
+  return (const stag_type_desc_t *)(uintptr_t)(header >> 8);
+}
+
+static inline const stag_array_desc_t *stag_header_array_desc(uint64_t header) {
+  return (const stag_array_desc_t *)(uintptr_t)(header >> 8);
+}
+
+/* Payload word count for any non-array header (all kinds except DESC_ARRAY). */
+static inline uint64_t stag_fixed_header_size_words(uint64_t header) {
+  switch (stag_header_kind(header)) {
+    case STAG_KIND_PTR_ONLY:
+      return header >> 8;
+    case STAG_KIND_BYTES: {
+      uint64_t len = stag_header_bytes_len(header);
+      return (len + 7ULL) >> 3;
+    }
+    case STAG_KIND_FREE:
+    case STAG_KIND_HANDLE:
+      return header >> 32;
+    case STAG_KIND_INLINE_BITMAP:
+      return (uint64_t)stag_header_inline_size_words(header);
+    case STAG_KIND_DESC_FIXED:
+      return (uint64_t)stag_header_type_desc(header)->size_words;
+    default:
+      return 0ULL;
   }
-  if (kind == STAG_KIND_HANDLE) {
-    return 1ULL;
+}
+
+/* Payload word count for any live block, reading payload word 0 (capacity) only
+ * for STAG_KIND_DESC_ARRAY. */
+static inline uint64_t stag_block_size_words(const void *block, uint64_t header) {
+  if (stag_header_kind(header) == STAG_KIND_DESC_ARRAY) {
+    const stag_array_desc_t *desc = stag_header_array_desc(header);
+    uint64_t capacity = 0;
+    memcpy(&capacity, block, sizeof(capacity));
+    return 1ULL + (((capacity * (uint64_t)desc->elem_bytes) + 7ULL) >> 3);
   }
-  return stag_header_size_words(header);
+  return stag_fixed_header_size_words(header);
+}
+
+static inline bool stag_header_has_ptrs(uint64_t header) {
+  switch (stag_header_kind(header)) {
+    case STAG_KIND_PTR_ONLY:
+      return (header >> 8) > 0ULL;
+    case STAG_KIND_HANDLE:
+      return (header >> 32) > 1ULL;
+    case STAG_KIND_INLINE_BITMAP:
+      return stag_header_inline_bitmap_bits(header) != 0ULL;
+    case STAG_KIND_DESC_FIXED:
+      return stag_header_type_desc(header)->ptrdata_words > 0U;
+    case STAG_KIND_DESC_ARRAY:
+      return stag_header_array_desc(header)->elem_ptrdata_words > 0U;
+    case STAG_KIND_BYTES:
+    case STAG_KIND_FREE:
+    default:
+      return false;
+  }
 }
 
 static inline uint64_t stag_header_load(const void *block) {
@@ -174,7 +272,8 @@ typedef void (*stag_root_visit_fn)(void *userdata,
 
 /* Exception block layout (matching lib/runtime_eval/src/runtime_objects.mli):
  *   word 0 (scalar): int64_t exn_id
- *   remaining words: payload scalars, then payload pointers */
+ *   bytes [8..]: payload in its mixed layout (for built-in string exceptions,
+ *                word 1 is the string pointer) */
 #define STAG_EXN_DIVISION_BY_ZERO ((int64_t)0)
 #define STAG_EXN_INVALID_ARGUMENT ((int64_t)1)
 #define STAG_EXN_FAILURE          ((int64_t)2)
@@ -240,10 +339,23 @@ typedef void (*stag_block_visit_fn)(void *block, void *userdata);
 /* GC & Heap */
 void stag_rt_set_gc_config(stag_rt_t *rt, size_t space_overhead, size_t min_words);
 void *stag_rt_gc_alloc(stag_rt_t *rt, uint64_t header);
+void *stag_rt_gc_alloc_array(stag_rt_t *rt,
+                             const stag_array_desc_t *desc,
+                             uint64_t capacity);
 void stag_rt_gc_collect(stag_rt_t *rt);
 const char *stag_rt_gc_check_invariants(stag_rt_t *rt);
 stag_gc_stats_t stag_rt_gc_stats(const stag_rt_t *rt);
 size_t stag_rt_gc_mark_stack_capacity(const stag_rt_t *rt);
+
+/* Runtime-owned descriptor interning (freed on stag_rt_destroy). */
+const stag_type_desc_t *stag_rt_intern_type_desc(stag_rt_t *rt,
+                                                 uint32_t size_words,
+                                                 uint32_t ptrdata_words,
+                                                 const uint64_t *bitmap);
+const stag_array_desc_t *stag_rt_intern_array_desc(stag_rt_t *rt,
+                                                   uint32_t elem_bytes,
+                                                   uint32_t elem_ptrdata_words,
+                                                   const uint64_t *elem_bitmap);
 
 void *stag_rt_heap_block_start(const stag_rt_t *rt, const void *addr);
 bool stag_rt_heap_owns(const stag_rt_t *rt, const void *addr);
@@ -263,10 +375,11 @@ void stag_rt_set_handle_finalizer(stag_rt_t *rt,
 
 /* Static / Immortal data.
  * Blocks have STAG_COLOR_IMMORTAL, are never traced or freed by GC, and are
- * freed on stag_rt_destroy. Scanned static blocks must not point into the heap
- * or data stack; Bytes static blocks may store mutable globals whose pointer
- * slots are registered as roots. Zero-size allocations return stag_empty_block
- * or stag_empty_bytes (shared atoms not owned by any single instance). */
+ * freed on stag_rt_destroy. Pointer-bearing static blocks must not point into
+ * the heap or data stack; Bytes static blocks may store mutable globals whose
+ * pointer slots are registered as roots. Zero-size allocations return
+ * stag_empty_block or stag_empty_bytes (shared atoms not owned by any single
+ * instance). */
 void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header);
 bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr);
 void stag_rt_static_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
@@ -279,14 +392,21 @@ stag_region_mark_t stag_rt_region_enter(stag_rt_t *rt);
 void stag_rt_region_exit(stag_rt_t *rt, stag_region_mark_t mark);
 bool stag_rt_region_mark_is_live(const stag_rt_t *rt, stag_region_mark_t mark);
 void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header);
+void *stag_rt_region_alloc_array(stag_rt_t *rt,
+                                 const stag_array_desc_t *desc,
+                                 uint64_t capacity);
 bool stag_rt_data_stack_contains(const stag_rt_t *rt, const void *addr);
 bool stag_rt_data_stack_live_contains(const stag_rt_t *rt, const void *addr);
 void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt, void **slots, size_t count);
+void stag_rt_clear_dead_region_ptrs_frame(const stag_rt_t *rt,
+                                          void *frame,
+                                          uint64_t frame_desc);
 size_t stag_rt_data_stack_depth(const stag_rt_t *rt);
 size_t stag_rt_data_stack_segment_count(const stag_rt_t *rt);
 void stag_rt_data_stack_iter(const stag_rt_t *rt, stag_block_visit_fn fn, void *userdata);
 
 /* Shadow Stack */
+void *stag_rt_shadow_push_frame(stag_rt_t *rt, uint64_t frame_desc);
 void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots);
 void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots);
 void stag_rt_shadow_pop_frame(stag_rt_t *rt);
@@ -297,6 +417,8 @@ void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index);
 void stag_rt_shadow_set(stag_rt_t *rt, size_t abs_index, void *ptr);
 
 /* Global & Extra Roots */
+void stag_rt_register_global_roots_desc(stag_rt_t *rt, void *base, uint64_t desc);
+void stag_rt_unregister_global_roots_desc(stag_rt_t *rt, void *base);
 void stag_rt_register_global_roots(stag_rt_t *rt, void **ptrs, size_t count);
 void stag_rt_unregister_global_roots(stag_rt_t *rt, void **ptrs);
 void stag_rt_set_extra_roots(stag_rt_t *rt,
@@ -352,7 +474,7 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_desc, uint64_t layout_desc_len,
                         const void *layout_static_ptrs,
                         const char *loc,
-                        void *dst_s, void **dst_p,
+                        void *dst,
                         const void *seal_table,
                         int64_t caller_vp_id,
                         uint64_t root_ty_id);
@@ -377,6 +499,7 @@ void stag_rt_shutdown(void);
 /* GC & Heap */
 void stag_gc_set_config(size_t space_overhead, size_t min_words);
 void *stag_gc_alloc(uint64_t header);
+void *stag_gc_alloc_array(const stag_array_desc_t *desc, uint64_t capacity);
 void stag_gc_collect(void);
 const char *stag_gc_check_invariants(void);
 stag_gc_stats_t stag_gc_stats(void);
@@ -393,14 +516,20 @@ bool stag_heap_owns(const void *addr);
 stag_region_mark_t stag_region_enter(void);
 void stag_region_exit(stag_region_mark_t mark);
 void *stag_region_alloc(uint64_t header);
+void *stag_region_alloc_array(const stag_array_desc_t *desc, uint64_t capacity);
 bool stag_data_stack_contains(const void *addr);
 bool stag_data_stack_live_contains(const void *addr);
 void stag_clear_dead_region_ptrs(void **slots, size_t count);
+void stag_clear_dead_region_ptrs_frame(void *frame, uint64_t frame_desc);
 
 /* Shadow Stack & Global Roots */
+void *stag_shadow_push_frame(uint64_t frame_desc);
+void stag_shadow_pop_frame(void);
 void **stag_shadow_push(size_t n_slots);
 void stag_shadow_pop(size_t n_slots);
 size_t stag_shadow_depth(void);
+void stag_register_global_roots_desc(void *base, uint64_t desc);
+void stag_unregister_global_roots_desc(void *base);
 void stag_register_global_roots(void **ptrs, size_t count);
 /* Unregisters the range starting at [ptrs] that [stag_register_global_roots]
    registered. */
@@ -437,8 +566,9 @@ void *stag_quote_build(const void *tmpl_bytes, uint64_t tmpl_len,
                        void *const *splices, uint64_t num_splices,
                        int64_t level);
 /* As stag_quote_build, with the values the code captures, for Stag.Code.run:
-   the template's capture table describes each, [capture_srcs] holds its
-   { scalars, pointers } addresses. */
+   the template's capture table describes each, [capture_srcs[i]] holds its
+   source address (or for a polymorphic capture, a pointer to its owner handle
+   slot, or NULL). */
 void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len,
                                 const void *static_ptrs,
                                 void *const *splices, uint64_t num_splices,
@@ -451,7 +581,7 @@ void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,
                      const char *loc,
-                     void *dst_s, void **dst_p,
+                     void *dst,
                      const void *seal_table,
                      int64_t caller_vp_id,
                      uint64_t root_ty_id);
@@ -493,9 +623,9 @@ void stag_quote_install_handle_finalizer(void);
 /* Compiles the serialized typed AST [ast_bytes] run at [site] of [program] (a
    [Stag_jit.Program_source.t] sexp) with the stag_jit_runner library [lib]
    (or $STAG_JIT_LIB), capturing [captures] (of stag_code_erase_run), and runs
-   it, writing its result to [dst_s]/[dst_p]. */
+   it, writing its result to [dst]. */
 void stag_jit_run(const char *program, const char *lib, int64_t site,
-                  void *ast_bytes, void *captures, void *dst_s, void *dst_p);
+                  void *ast_bytes, void *captures, void *dst);
 
 /* =========================================================================
  * Integer Primitives (64-bit signed, trap-free)
@@ -510,7 +640,7 @@ int64_t stag_int_compare(int64_t a, int64_t b);
  *
  * String layout: Header.bytes (exact byte length in bits [8..63]) followed by
  * raw bytes at offset 0 (not NUL-terminated).
- * list[string] layout: Nil = NULL; Cons = Scanned(size=2, scalar=0) {hd, tl}.
+ * list[string] layout: Nil = NULL; Cons = Ptr_only(size=2) {hd, tl}.
  * option[string] layout: None = NULL; Some s = s.
  * ========================================================================= */
 

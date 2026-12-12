@@ -206,9 +206,7 @@ let%expect_test "a used segment too small for a frame is replaced" =
   (* Segment 1 (64 KiB) is now too small for a 12,000-slot (96 KiB) frame:
      replaced, while still rooting real heap blocks across GC. *)
   let big = Rt.shadow_push rt ~slots:12_000 in
-  let blk =
-    Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:2 Unmarked)
-  in
+  let blk = Rt.gc_alloc rt (Header.bytes ~length:16 Unmarked) in
   Memory.store_64 blk #4242L;
   Memory.store_addr (Addr.add big (11_999 * 8)) blk;
   let stats = Rt.gc_collect rt in

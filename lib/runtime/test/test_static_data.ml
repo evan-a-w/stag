@@ -6,8 +6,8 @@ let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
 let word block i = Addr.add block (i * 8)
 let small n = Addr.of_word (Nativeint_u.of_int n)
 
-let scanned ~size ~scalars =
-  Header.scanned ~size_words:size ~scalar_words:scalars
+let scanned ?rt ~size ~scalars color =
+  mixed_header ?rt ~size_words:size ~scalar_words:scalars color
 ;;
 
 let normalize_addrs s =
@@ -82,9 +82,9 @@ let%expect_test "immortal blocks, bump allocated" =
   Rt.destroy rt;
   [%expect
     {|
-    ((Scanned (size_words 2) (scalar_words 1) (color Immortal))
+    ((Inline_bitmap (size_words 2) (bitmap (1)) (color Immortal))
      (Bytes (length 5) (color Immortal))
-     (Scanned (size_words 1) (scalar_words 0) (color Immortal)))
+     (Ptr_only (size_words 1) (color Immortal)))
     ((a_to_c true) (a_scalar 7) (bump_offsets (24 16))
      (contains (true true false true false)) (invariants (Ok ())))
     (blocks 3)
@@ -108,8 +108,7 @@ let%expect_test "blocks larger than a segment get one of their own" =
   Rt.destroy rt;
   [%expect
     {|
-    ((Scanned (size_words 1) (scalar_words 1) (color Immortal))
-     (Scanned (size_words 1) (scalar_words 1) (color Immortal))
+    ((Bytes (length 8) (color Immortal)) (Bytes (length 8) (color Immortal))
      (Bytes (length 100000) (color Immortal)))
     ((a_and_c_adjacent true) (owns_big_end true) (big_tail 123456)
      (invariants (Ok ())))
@@ -145,7 +144,7 @@ let%expect_test "zero-size blocks are shared, by heaps too" =
   [%expect
     {|
     ((same (true true true true))
-     (scanned_header (Scanned (size_words 0) (scalar_words 0) (color Immortal)))
+     (scanned_header (Ptr_only (size_words 0) (color Immortal)))
      (bytes_header (Bytes (length 0) (color Immortal))) (in_static false)
      (block_start true))
     |}]
@@ -175,29 +174,26 @@ let%expect_test "errors" =
     |}]
 ;;
 
-let%expect_test "globals: scalars, then pointer slots that are roots" =
+let%expect_test "globals: single unified base with bitmap-driven roots" =
   let rt = Rt.create ~gc_config:manual () in
-  (* An i8, an i64 and two pointers: 16 bytes of scalars, then two slots. *)
-  let global =
-    Rt.alloc_global rt (layout (struct_ [ scalar I8; ptr; scalar I64; ptr ]))
-  in
+  (* An i8 (@0), ptr (@8), i64 (@16), ptr (@24): 32 bytes, ptrs at words 1 & 3. *)
+  let global_layout = layout (struct_ [ scalar I8; ptr; scalar I64; ptr ]) in
+  let global = Rt.alloc_global rt global_layout in
   let nothing = Rt.alloc_global rt (layout (struct_ [])) in
   let only_scalars = Rt.alloc_global rt (layout (scalar I32)) in
   let a = Rt.gc_alloc rt (scanned ~size:1 ~scalars:1 Unmarked) in
   let b = Rt.gc_alloc rt (scanned ~size:1 ~scalars:1 Unmarked) in
-  Memory.store_addr (Rt.Global.ptrs global) a;
-  Memory.store_addr (Addr.add (Rt.Global.ptrs global) 8) b;
+  Memory.store_addr (Addr.add (Rt.Global.addr global) 8) a;
+  Memory.store_addr (Addr.add (Rt.Global.addr global) 24) b;
   let stats_rooted = Rt.gc_collect rt in
   print_s
     [%message
       ""
-        ~ptrs_from_scalars:
-          (Addr.diff (Rt.Global.ptrs global) (Rt.Global.scalars global) : int)
-        ~header:(Header.load (Rt.Global.block global) : Header.t)
+        ~header:(Header.load (Rt.Global.addr global) : Header.t)
         ~empty_global_is_empty_bytes:
-          (Addr.equal (Rt.Global.block nothing) (Rt.empty_bytes ()) : bool)
+          (Addr.equal (Rt.Global.addr nothing) (Rt.empty_bytes ()) : bool)
         ~only_scalars_header:
-          (Header.load (Rt.Global.block only_scalars) : Header.t)
+          (Header.load (Rt.Global.addr only_scalars) : Header.t)
         ~marked_while_rooted:(stats_rooted.marked_blocks : int)];
   Rt.remove_global rt global;
   let stats_removed = Rt.gc_collect rt in
@@ -212,9 +208,9 @@ let%expect_test "globals: scalars, then pointer slots that are roots" =
   Rt.destroy rt;
   [%expect
     {|
-    ((ptrs_from_scalars 16) (header (Bytes (length 32) (color Immortal)))
+    ((header (Bytes (length 32) (color Immortal)))
      (empty_global_is_empty_bytes true)
-     (only_scalars_header (Bytes (length 8) (color Immortal)))
+     (only_scalars_header (Bytes (length 4) (color Immortal)))
      (marked_while_rooted 2))
     (removed (freed_after_remove 2))
     (Error "Rt.remove_global: already removed")
@@ -227,8 +223,8 @@ let%expect_test "a global keeps what its slots point to alive, until removed" =
   let cell = Rt.gc_alloc rt (scanned ~size:2 ~scalars:1 Unmarked) in
   let other = Rt.gc_alloc rt (scanned ~size:1 ~scalars:1 Unmarked) in
   Memory.store_addr (word cell 1) other;
-  Memory.store_addr (Rt.Global.ptrs global) cell;
-  Memory.store_64 (Rt.Global.scalars global) #42L;
+  Memory.store_addr (Rt.Global.addr global) cell;
+  Memory.store_64 (Addr.add (Rt.Global.addr global) 8) #42L;
   let collect () =
     let stats = Rt.gc_collect rt in
     print_s [%sexp (stats : Rt.Gc_stats.t)];
@@ -239,7 +235,8 @@ let%expect_test "a global keeps what its slots point to alive, until removed" =
     [%message
       ""
         ~scalar:
-          (Int64_u.to_int (Memory.load_64 (Rt.Global.scalars global)) : int)];
+          (Int64_u.to_int (Memory.load_64 (Addr.add (Rt.Global.addr global) 8))
+           : int)];
   Rt.remove_global rt global;
   collect ();
   Rt.destroy rt;

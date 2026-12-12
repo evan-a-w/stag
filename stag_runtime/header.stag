@@ -1,5 +1,6 @@
-(* 64-bit block headers, pointer tagging, 64-bit bounds, and empty atoms.
-   Matches c_runtime/stag_rt.h bit for bit. *)
+(* 64-bit block headers, type/array descriptors, validation, bitmap iteration,
+   pointer tagging, 64-bit bounds, and empty atoms.
+   Matches c_runtime/stag_rt.h and lib/runtime/src/header.ml bit for bit. *)
 
 let non_pointer_limit = 4096
 
@@ -7,26 +8,28 @@ let color_unmarked = 0
 let color_marked = 1
 let color_immortal = 2
 
-let kind_scanned = 0
+let kind_ptr_only = 0
 let kind_bytes = 1
 let kind_free = 2
 let kind_handle = 3
+let kind_inline_bitmap = 4
+let kind_desc_fixed = 5
+let kind_desc_array = 6
 
 let max_size_words = 4294967295
-let max_scalar_words = 16777215
+let max_inline_words = 50
 
 (* 64-bit bounds (folded to constants by LLVM -O2). *)
 let u64_max (_ : unit) : int = Int.neg 1
 let i64_min (_ : unit) : int = Unsafe.Int.lsl 1 63
 let i64_max (_ : unit) : int = Unsafe.Int.lsr (Int.neg 1) 1
 let max_length (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 56) 1
+let inline_bitmap_mask (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 50) 1
 
-let make_scanned (size_w : int) (scalar_w : int) (c : int) : int =
+let make_ptr_only (size_w : int) (c : int) : int =
   Int.bor
-    (Unsafe.Int.lsl size_w 32)
-    (Int.bor
-       (Unsafe.Int.lsl (Int.band scalar_w max_scalar_words) 8)
-       (Int.bor (Unsafe.Int.lsl kind_scanned 2) (Int.band c 3)))
+    (Unsafe.Int.lsl (Int.band size_w (max_length ())) 8)
+    (Int.bor (Unsafe.Int.lsl kind_ptr_only 2) (Int.band c 3))
 
 let make_bytes (length : int) (c : int) : int =
   Int.bor
@@ -36,6 +39,23 @@ let make_bytes (length : int) (c : int) : int =
 let make_free (size_w : int) : int =
   Int.bor (Unsafe.Int.lsl size_w 32) (Unsafe.Int.lsl kind_free 2)
 
+let make_inline_bitmap (size_w : int) (bitmap : int) (c : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl (Int.band bitmap (inline_bitmap_mask ())) 14)
+    (Int.bor
+       (Unsafe.Int.lsl (Int.band size_w 63) 8)
+       (Int.bor (Unsafe.Int.lsl kind_inline_bitmap 2) (Int.band c 3)))
+
+let make_desc_fixed (desc : Unsafe.Raw_ptr.t) (c : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl (Unsafe.Raw_ptr.to_int desc) 8)
+    (Int.bor (Unsafe.Int.lsl kind_desc_fixed 2) (Int.band c 3))
+
+let make_desc_array (desc : Unsafe.Raw_ptr.t) (c : int) : int =
+  Int.bor
+    (Unsafe.Int.lsl (Unsafe.Raw_ptr.to_int desc) 8)
+    (Int.bor (Unsafe.Int.lsl kind_desc_array 2) (Int.band c 3))
+
 let kind (h : int) : int = Int.band (Unsafe.Int.lsr h 2) 63
 let color (h : int) : int = Int.band h 3
 
@@ -43,20 +63,269 @@ let with_color (h : int) (c : int) : int =
   Int.bor (Int.band h (Int.bnot 3)) (Int.band c 3)
 
 let bytes_len (h : int) : int = Unsafe.Int.lsr h 8
+let inline_size_words (h : int) : int = Int.band (Unsafe.Int.lsr h 8) 63
+let inline_bitmap_bits (h : int) : int = Unsafe.Int.lsr h 14
 
-let size_words (h : int) : int =
-  match Int.equal (kind h) kind_bytes with
-  | true -> Unsafe.Int.lsr (Int.add (bytes_len h) 7) 3
-  | false -> Unsafe.Int.lsr h 32
+let desc_ptr (h : int) : Unsafe.Raw_ptr.t =
+  Unsafe.Raw_ptr.of_int (Unsafe.Int.lsr h 8)
 
-let scalar_words (h : int) : int =
+(* Descriptor struct layouts:
+   stag_type_desc_t  { u32 size_words @0; u32 ptrdata_words @4; u64 bitmap[] @8 }
+   stag_array_desc_t { u32 elem_bytes @0; u32 elem_ptrdata_words @4; u64 elem_bitmap[] @8 } *)
+let load_u32 (p : Unsafe.Raw_ptr.t) (off : int) : int =
+  Unsafe.Raw_ptr.load_u32 p off
+
+let type_desc_size_words (td : Unsafe.Raw_ptr.t) : int = load_u32 td 0
+let type_desc_ptrdata_words (td : Unsafe.Raw_ptr.t) : int = load_u32 td 4
+let type_desc_bitmap_ptr (td : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add td 8
+
+let array_desc_elem_bytes (ad : Unsafe.Raw_ptr.t) : int = load_u32 ad 0
+let array_desc_elem_ptrdata_words (ad : Unsafe.Raw_ptr.t) : int = load_u32 ad 4
+let array_desc_bitmap_ptr (ad : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add ad 8
+
+let fixed_size_words (h : int) : int =
   let k = kind h in
-  match Int.equal k kind_scanned with
-  | true -> Int.band (Unsafe.Int.lsr h 8) max_scalar_words
+  match Int.equal k kind_ptr_only with
+  | true -> Unsafe.Int.lsr h 8
+  | false ->
+    (match Int.equal k kind_bytes with
+     | true -> Unsafe.Int.lsr (Int.add (bytes_len h) 7) 3
+     | false ->
+       (match Int.equal k kind_inline_bitmap with
+        | true -> inline_size_words h
+        | false ->
+          (match Int.equal k kind_desc_fixed with
+           | true -> type_desc_size_words (desc_ptr h)
+           | false ->
+             (match Int.equal k kind_free with
+              | true -> Unsafe.Int.lsr h 32
+              | false ->
+                (match Int.equal k kind_handle with
+                 | true -> Unsafe.Int.lsr h 32
+                 | false -> 0)))))
+
+let block_size_words (block : Unsafe.Raw_ptr.t) (h : int) : int =
+  match Int.equal (kind h) kind_desc_array with
+  | true ->
+    let ad = desc_ptr h in
+    let elem_bytes = array_desc_elem_bytes ad in
+    let cap = Unsafe.Raw_ptr.load_i64 block 0 in
+    Int.add 1 (Unsafe.Int.lsr (Int.add (Int.mul cap elem_bytes) 7) 3)
+  | false -> fixed_size_words h
+
+let has_ptrs (h : int) : bool =
+  let k = kind h in
+  match Int.equal k kind_ptr_only with
+  | true -> Int.ugt (Unsafe.Int.lsr h 8) 0
   | false ->
     (match Int.equal k kind_handle with
-     | true -> 1
-     | false -> size_words h)
+     | true -> Int.ugt (Unsafe.Int.lsr h 32) 1
+     | false ->
+       (match Int.equal k kind_inline_bitmap with
+        | true -> Bool.not (Int.equal (inline_bitmap_bits h) 0)
+        | false ->
+          (match Int.equal k kind_desc_fixed with
+           | true -> Int.ugt (type_desc_ptrdata_words (desc_ptr h)) 0
+           | false ->
+             (match Int.equal k kind_desc_array with
+              | true -> Int.ugt (array_desc_elem_ptrdata_words (desc_ptr h)) 0
+              | false -> false))))
+
+(* =========================================================================
+ * Single-Source-of-Truth Header Validation
+ * ========================================================================= *)
+
+let bitmap_tail_is_clean (bm_ptr : Unsafe.Raw_ptr.t) (ptrdata_words : int) : bool =
+  let rem = Int.band ptrdata_words 63 in
+  match Int.equal rem 0 with
+  | true -> true
+  | false ->
+    let last_wi = Unsafe.Int.lsr ptrdata_words 6 in
+    let last = Unsafe.Raw_ptr.load_i64 bm_ptr (Int.mul last_wi 8) in
+    let valid_mask = Int.sub (Unsafe.Int.lsl 1 rem) 1 in
+    Int.equal (Int.band last (Int.bnot valid_mask)) 0
+
+let validate_array_desc (ad : Unsafe.Raw_ptr.t) : bool =
+  match Unsafe.Raw_ptr.is_null ad with
+  | true -> false
+  | false ->
+    let addr = Unsafe.Raw_ptr.to_int ad in
+    (match Bool.not (Int.equal (Int.band addr 7) 0) with
+     | true -> false
+     | false ->
+       (match Bool.not (Int.equal (Unsafe.Int.lsr addr 56) 0) with
+        | true -> false
+        | false ->
+          let eb = array_desc_elem_bytes ad in
+          let pd = array_desc_elem_ptrdata_words ad in
+          (match Int.equal pd 0 with
+           | true -> true
+           | false ->
+             (match Bool.not (Int.equal (Int.band eb 7) 0) with
+              | true -> false
+              | false ->
+                (match Int.ugt (Int.mul pd 8) eb with
+                 | true -> false
+                 | false -> bitmap_tail_is_clean (array_desc_bitmap_ptr ad) pd)))))
+
+let validate_block_header
+    (h : int)
+    (allow_handle : bool)
+    (allow_immortal : bool)
+    (allow_marked : bool)
+  : bool =
+  let c = color h in
+  let color_ok =
+    match Int.ugt c color_immortal with
+    | true -> false
+    | false ->
+      (match Int.equal c color_marked with
+       | true -> allow_marked
+       | false ->
+         (match Int.equal c color_immortal with
+          | true -> allow_immortal
+          | false -> true))
+  in
+  match color_ok with
+  | false -> false
+  | true ->
+    let k = kind h in
+    (match Int.equal k kind_ptr_only with
+     | true -> true
+     | false ->
+       (match Int.equal k kind_bytes with
+        | true -> true
+        | false ->
+          (match Int.equal k kind_handle with
+           | true ->
+             (match allow_handle with
+              | false -> false
+              | true ->
+                let sw = Unsafe.Int.lsr h 32 in
+                let low = Int.band (Unsafe.Int.lsr h 8) 16777215 in
+                (match Int.ult sw 1 with
+                 | true -> false
+                 | false -> Int.equal low 1))
+           | false ->
+             (match Int.equal k kind_inline_bitmap with
+              | true ->
+                let sw = inline_size_words h in
+                (match Int.ugt sw max_inline_words with
+                 | true -> false
+                 | false ->
+                   let bits = inline_bitmap_bits h in
+                   let mask =
+                     match Int.equal sw 0 with
+                     | true -> 0
+                     | false -> Int.sub (Unsafe.Int.lsl 1 sw) 1
+                   in
+                   Int.equal (Int.band bits (Int.bnot mask)) 0)
+              | false ->
+                (match Int.equal k kind_desc_fixed with
+                 | true ->
+                   let td = desc_ptr h in
+                   (match Unsafe.Raw_ptr.is_null td with
+                    | true -> false
+                    | false ->
+                      (match Bool.not (Int.equal (Int.band (Unsafe.Raw_ptr.to_int td) 7) 0) with
+                       | true -> false
+                       | false ->
+                         let sw = type_desc_size_words td in
+                         let pd = type_desc_ptrdata_words td in
+                         (match Int.ugt pd sw with
+                          | true -> false
+                          | false ->
+                            (match Int.equal pd 0 with
+                             | true -> true
+                             | false -> bitmap_tail_is_clean (type_desc_bitmap_ptr td) pd))))
+                 | false ->
+                   (match Int.equal k kind_desc_array with
+                    | true -> validate_array_desc (desc_ptr h)
+                    | false -> false))))))
+
+let validate_fixed_header
+    (h : int)
+    (allow_handle : bool)
+    (allow_immortal : bool)
+    (allow_marked : bool)
+  : bool =
+  match Int.equal (kind h) kind_desc_array with
+  | true -> false
+  | false -> validate_block_header h allow_handle allow_immortal allow_marked
+
+(* =========================================================================
+ * Single-Source-of-Truth Bitmap Iteration (zero closures, uses os_ctz64)
+ * ========================================================================= *)
+
+let next_ptr_in_bitmap_loop
+    (bm_ptr : Unsafe.Raw_ptr.t)
+    (n_words : int)
+    (wi : int)
+    (bit_off : int)
+  : int =
+  match Int.uge wi n_words with
+  | true -> Int.neg 1
+  | false ->
+    let raw = Unsafe.Raw_ptr.load_i64 bm_ptr (Int.mul wi 8) in
+    let shifted = Unsafe.Int.lsr raw bit_off in
+    (match Int.equal shifted 0 with
+     | true -> next_ptr_in_bitmap_loop bm_ptr n_words (Int.add wi 1) 0
+     | false ->
+       let tz = Os.os_ctz64 shifted in
+       Int.add (Int.mul wi 64) (Int.add bit_off tz))
+
+let next_ptr_in_bitmap
+    (bm_ptr : Unsafe.Raw_ptr.t)
+    (ptrdata_words : int)
+    (from_word : int)
+  : int =
+  match Int.uge from_word ptrdata_words with
+  | true -> Int.neg 1
+  | false ->
+    let n_words = Unsafe.Int.lsr (Int.add ptrdata_words 63) 6 in
+    let wi = Unsafe.Int.lsr from_word 6 in
+    let bit_off = Int.band from_word 63 in
+    next_ptr_in_bitmap_loop bm_ptr n_words wi bit_off
+
+let next_ptr_in_fixed (desc : int) (from_word : int) : int =
+  let k = kind desc in
+  match Int.equal k kind_ptr_only with
+  | true ->
+    let n = Unsafe.Int.lsr desc 8 in
+    (match Int.ult from_word n with
+     | true -> from_word
+     | false -> Int.neg 1)
+  | false ->
+    (match Int.equal k kind_handle with
+     | true ->
+       let n = Unsafe.Int.lsr desc 32 in
+       let w =
+         match Int.ult from_word 1 with
+         | true -> 1
+         | false -> from_word
+       in
+       (match Int.ult w n with
+        | true -> w
+        | false -> Int.neg 1)
+     | false ->
+       (match Int.equal k kind_inline_bitmap with
+        | true ->
+          (match Int.uge from_word max_inline_words with
+           | true -> Int.neg 1
+           | false ->
+             let shifted = Unsafe.Int.lsr (inline_bitmap_bits desc) from_word in
+             (match Int.equal shifted 0 with
+              | true -> Int.neg 1
+              | false -> Int.add from_word (Os.os_ctz64 shifted)))
+        | false ->
+          (match Int.equal k kind_desc_fixed with
+           | true ->
+             let td = desc_ptr desc in
+             next_ptr_in_bitmap
+               (type_desc_bitmap_ptr td)
+               (type_desc_ptrdata_words td)
+               from_word
+           | false -> Int.neg 1)))
 
 let load (block : Unsafe.Raw_ptr.t) : int =
   Unsafe.Raw_ptr.load_i64 block (Int.neg 8)
@@ -83,7 +352,7 @@ let ensure_empty_atoms (_ : unit) : unit =
   match g_empty_inited with
   | true -> ()
   | false ->
-    Unsafe.Raw_ptr.store_i64 g_empty_block_buf 0 (make_scanned 0 0 color_immortal);
+    Unsafe.Raw_ptr.store_i64 g_empty_block_buf 0 (make_ptr_only 0 color_immortal);
     Unsafe.Raw_ptr.store_i64 g_empty_block_buf 8 0;
     Unsafe.Raw_ptr.store_i64 g_empty_bytes_buf 0 (make_bytes 0 color_immortal);
     Unsafe.Raw_ptr.store_i64 g_empty_bytes_buf 8 0;

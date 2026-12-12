@@ -24,11 +24,12 @@ end
 module Repr : sig
   type t =
     | Default
-    (** A struct's fields sorted by alignment, largest first. A union's cases
-        tagged or niche-filled, whichever is smaller. *)
+    (** A struct's fields in declaration order with natural alignment. A union's
+        cases tagged or niche-filled, whichever is smaller. *)
     | C
     (** A struct's fields in declaration order, with C padding. A union as
-        [struct { int32_t tag; union { ... } }]. Pointer-free only. *)
+        [struct { int32_t tag; union { ... } }] (with non-overlapping pointer
+        and scalar words). *)
   [@@deriving sexp_of, equal, compare, hash]
 end
 

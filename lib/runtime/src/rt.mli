@@ -44,9 +44,7 @@ module Global : sig
   type t
 
   val layout : t -> Layout.t
-  val scalars : t -> Memory.Addr.t [@@zero_alloc]
-  val ptrs : t -> Memory.Addr.t [@@zero_alloc]
-  val block : t -> Memory.Addr.t [@@zero_alloc]
+  val addr : t -> Memory.Addr.t [@@zero_alloc]
   val removed : t -> bool
 end
 
@@ -82,8 +80,30 @@ val initial_quote_stamp : int
 val set_gc_config : t -> Gc_config.t -> unit
 
 (** Allocates a block on the GC heap, collecting first if the policy says to.
-    Raises on a [Free], [Handle], or [Marked] header. *)
+    Raises on a [Free], [Handle], [Desc_array], or [Marked] header. *)
 val gc_alloc : t -> Header.t -> Memory.Addr.t
+
+(** Allocates a dynamic mixed array ([Desc_array]) on the GC heap with payload
+    word 0 initialized to [capacity] and elements zeroed. *)
+val gc_alloc_array : t -> desc:Memory.Addr.t -> capacity:int -> Memory.Addr.t
+
+(** Interns a persistent [stag_type_desc_t] owned by [t]. *)
+val alloc_type_desc
+  :  t
+  -> size_words:int
+  -> ptr_bitmap:Bitmap.t
+  -> Memory.Addr.t
+
+(** Interns a persistent [stag_array_desc_t] owned by [t]. *)
+val alloc_array_desc
+  :  t
+  -> elem_bytes:int
+  -> elem_bitmap:Bitmap.t
+  -> Memory.Addr.t
+
+(** Builds the fixed header for [layout], interning a [stag_type_desc_t] if
+    needed ([> 50] words). *)
+val header_of_layout : t -> Layout.t -> Header.Color.t -> Header.t
 
 val gc_collect : t -> Gc_stats.t
 val gc_stats : t -> Gc_stats.t
@@ -119,10 +139,25 @@ val remove_global : t -> Global.t -> unit
 val region_enter : t -> Region_mark.t [@@zero_alloc]
 val region_exit : t -> Region_mark.t -> unit [@@zero_alloc]
 val region_alloc : t -> Header.t -> Memory.Addr.t [@@zero_alloc]
+
+val region_alloc_array
+  :  t
+  -> desc:Memory.Addr.t
+  -> capacity:int
+  -> Memory.Addr.t
+[@@zero_alloc]
+
 val data_stack_contains : t -> Memory.Addr.t -> bool [@@zero_alloc]
 val data_stack_live_contains : t -> Memory.Addr.t -> bool [@@zero_alloc]
 
 val clear_dead_region_ptrs : t -> Memory.Addr.t -> count:int -> unit
+[@@zero_alloc]
+
+val clear_dead_region_ptrs_frame
+  :  t
+  -> frame:Memory.Addr.t
+  -> desc:Header.t
+  -> unit
 [@@zero_alloc]
 
 val data_stack_depth : t -> int [@@zero_alloc]
@@ -130,6 +165,7 @@ val data_stack_segment_count : t -> int [@@zero_alloc]
 
 (** {2 Shadow Stack} *)
 
+val shadow_push_frame : t -> desc:Header.t -> Memory.Addr.t [@@zero_alloc]
 val shadow_push : t -> slots:int -> Memory.Addr.t [@@zero_alloc]
 val shadow_pop : t -> slots:int -> unit [@@zero_alloc]
 val shadow_pop_frame : t -> unit [@@zero_alloc]
@@ -156,4 +192,6 @@ module For_testing : sig
   val mark_stack_capacity : t -> int [@@zero_alloc]
   val register_global_roots : t -> Memory.Addr.t -> count:int -> unit
   val unregister_global_roots : t -> Memory.Addr.t -> unit
+  val register_global_roots_desc : t -> Memory.Addr.t -> desc:Header.t -> unit
+  val unregister_global_roots_desc : t -> Memory.Addr.t -> unit
 end

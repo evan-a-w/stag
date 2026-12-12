@@ -3,9 +3,13 @@ open Or_error.Let_syntax
 
 let round_up_word n = (n + 7) land lnot 7
 
-let header_scanned_i64 ~size_words ~scalar_words =
-  let h = Header.scanned ~size_words ~scalar_words Unmarked in
-  Int64_u.to_int64 (Header.to_int64 h)
+let clear_word0_bit (bm : Bitmap.t) =
+  let words = Bitmap.to_words bm in
+  if Array.length words = 0
+  then bm
+  else (
+    words.(0) <- Int64.bit_and words.(0) (Int64.bit_not 1L);
+    Bitmap.of_words words)
 ;;
 
 module Global_init_state = struct
@@ -47,9 +51,6 @@ module Fn_info = struct
     ; needs_region : bool
     ; uses_caller_region : bool
     ; owner_cell : Global_id.t option
-    (** With run-time code generation, the cell of the owner of the run object
-        the function is the run's own of ([Lower.Jit]): its closures and partial
-        applications carry the owner, its frames hold it. *)
     }
 end
 
@@ -101,10 +102,36 @@ module Intrinsic_apply_key = struct
   include Hashable.Make_plain (T)
 end
 
+module Type_desc_key = struct
+  module T = struct
+    type t =
+      { size_words : int
+      ; ptr_bitmap : Bitmap.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Array_desc_key = struct
+  module T = struct
+    type t =
+      { elem_bytes : int
+      ; elem_bitmap : Bitmap.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 module Scanned_constant = struct
   type t =
-    { scalar_words : Static_data.Word.t array
-    ; ptr_words : Static_data.Ptr_word.t array
+    { words : Static_data.Word.t array
+    ; ptr_bitmap : Bitmap.t
     }
   [@@deriving sexp_of, compare]
 
@@ -143,6 +170,8 @@ module Prog_ctx = struct
     ; undefined_statics : Static_id.Hash_set.t
     ; bytes_memo : Static_id.t String.Table.t
     ; cstr_memo : Static_id.t String.Table.t
+    ; type_desc_memo : Static_id.t Type_desc_key.Table.t
+    ; array_desc_memo : Static_id.t Array_desc_key.Table.t
     ; mutable constant_memo : Static_id.t Scanned_constant.Map.t
     ; mutable globals : Global.t Global_id.Map.t
     ; mutable next_global_id : int
@@ -161,12 +190,8 @@ module Prog_ctx = struct
         (Fn_id.t array * Static_id.t) Intrinsic_apply_key.Table.t
     ; extern_apply_memo : (Fn_id.t array * Static_id.t) Extern_key.Table.t
     ; expect_points : string Located.t Queue.t option
-    (** With a test harness, the [[%expect]]s lowered, by the index their
-        markers name. *)
     ; runtime_codegen : Runtime_codegen.t option
     ; run_sites : Type.ty Queue.t
-    (** The type each [Stag.Code.run] lowered runs at, by the index it passes
-        [Runtime_fn.Jit_run]. *)
     ; mutable run_site_memo : int Map.M(Type_key.Moded).t
     ; vp_paths : Module_path.t Queue.t
     ; vp_path_memo : int Module_path.Table.t
@@ -207,6 +232,8 @@ module Prog_ctx = struct
     ; undefined_statics = Static_id.Hash_set.create ()
     ; bytes_memo = String.Table.create ()
     ; cstr_memo = String.Table.create ()
+    ; type_desc_memo = Type_desc_key.Table.create ()
+    ; array_desc_memo = Array_desc_key.Table.create ()
     ; constant_memo = Scanned_constant.Map.empty
     ; globals = Global_id.Map.empty
     ; next_global_id = 0
@@ -251,8 +278,6 @@ module Prog_ctx = struct
       idx)
   ;;
 
-  (* The index of [data] in [queue], shared with what has the same [key] in
-     [memo] if it has one. *)
   let intern_closed queue ~memo ~key data =
     let add () =
       let id = Queue.length queue in
@@ -484,57 +509,65 @@ module Prog_ctx = struct
       add_static t (Static_data.Kind.C_string s))
   ;;
 
-  let add_static_scanned t ~scalar_words ~ptr_words =
-    add_static t (Static_data.Kind.Scanned { scalar_words; ptr_words })
+  let intern_type_desc t ~size_words ~ptr_bitmap =
+    let key = { Type_desc_key.size_words; ptr_bitmap } in
+    Hashtbl.find_or_add t.type_desc_memo key ~default:(fun () ->
+      add_static t (Static_data.Kind.Type_desc { size_words; ptr_bitmap }))
   ;;
 
-  let intern_constant t ~scalar_words ~ptr_words =
-    let key = { Scanned_constant.scalar_words; ptr_words } in
+  let intern_array_desc t ~elem_bytes ~elem_bitmap =
+    let key = { Array_desc_key.elem_bytes; elem_bitmap } in
+    Hashtbl.find_or_add t.array_desc_memo key ~default:(fun () ->
+      add_static t (Static_data.Kind.Array_desc { elem_bytes; elem_bitmap }))
+  ;;
+
+  let maybe_type_desc t ~size_words ~ptr_bitmap =
+    if Bitmap.is_empty ptr_bitmap
+       || Bitmap.is_all_ones ptr_bitmap ~size_words
+       || Bitmap.fits_inline ptr_bitmap ~size_words
+    then None
+    else Some (intern_type_desc t ~size_words ~ptr_bitmap)
+  ;;
+
+  let define_static_scanned t id ~words ~ptr_bitmap =
+    let size_words = Array.length words in
+    let header_desc = maybe_type_desc t ~size_words ~ptr_bitmap in
+    define_static
+      t
+      id
+      (Static_data.Kind.Scanned { words; ptr_bitmap; header_desc })
+  ;;
+
+  let add_static_scanned t ~words ~ptr_bitmap =
+    let id = reserve_static_id t in
+    define_static_scanned t id ~words ~ptr_bitmap;
+    id
+  ;;
+
+  let intern_constant t ~words ~ptr_bitmap =
+    let key = { Scanned_constant.words; ptr_bitmap } in
     match Map.find t.constant_memo key with
     | Some sid -> sid
     | None ->
-      let sid = add_static_scanned t ~scalar_words ~ptr_words in
+      let sid = add_static_scanned t ~words ~ptr_bitmap in
       t.constant_memo <- Map.set t.constant_memo ~key ~data:sid;
       sid
   ;;
 
-  let add_global_with_init
-    t
-    ~init
-    ~name
-    ~scalar_bytes
-    ~scalar_align
-    ~ptr_words
-    ~mutable_
-    =
+  let add_global_with_init t ~init ~name ~bytes ~align ~ptr_bitmap ~mutable_ =
     let id = Global_id.of_int t.next_global_id in
     t.next_global_id <- t.next_global_id + 1;
-    let scalar_align = Int.max 1 scalar_align in
+    let align = Int.max 1 align in
     t.globals
     <- Map.add_exn
          t.globals
          ~key:id
-         ~data:
-           { Global.id
-           ; name
-           ; scalar_bytes
-           ; scalar_align
-           ; ptr_words
-           ; mutable_
-           ; init
-           };
+         ~data:{ Global.id; name; bytes; align; ptr_bitmap; mutable_; init };
     id
   ;;
 
-  let add_global t ~name ~scalar_bytes ~scalar_align ~ptr_words ~mutable_ =
-    add_global_with_init
-      t
-      ~init:Zero
-      ~name
-      ~scalar_bytes
-      ~scalar_align
-      ~ptr_words
-      ~mutable_
+  let add_global t ~name ~bytes ~align ~ptr_bitmap ~mutable_ =
+    add_global_with_init t ~init:Zero ~name ~bytes ~align ~ptr_bitmap ~mutable_
   ;;
 
   let intern_exn t name =
@@ -609,80 +642,102 @@ module Prog_ctx = struct
   ;;
 end
 
+let emit_fixed_header (prog : Prog_ctx.t) b ~bytes ~ptr_bitmap =
+  let size_words = (bytes + 7) / 8 in
+  if Bitmap.is_empty ptr_bitmap
+  then
+    Builder.const_i64
+      b
+      (Header.bytes ~length:bytes Unmarked
+       |> Header.to_int64
+       |> Int64_u.to_int64)
+  else if Bitmap.is_all_ones ptr_bitmap ~size_words
+  then
+    Builder.const_i64
+      b
+      (Header.ptr_only ~size_words Unmarked
+       |> Header.to_int64
+       |> Int64_u.to_int64)
+  else if Bitmap.fits_inline ptr_bitmap ~size_words
+  then
+    Builder.const_i64
+      b
+      (Header.inline_bitmap
+         ~size_words
+         ~bitmap:(Int64_u.of_int64 (Bitmap.inline_bits ptr_bitmap))
+         Unmarked
+       |> Header.to_int64
+       |> Int64_u.to_int64)
+  else (
+    let desc_sid = Prog_ctx.intern_type_desc prog ~size_words ~ptr_bitmap in
+    let desc_ptr = Builder.emit_val b (Ptr Raw) (Static_addr desc_sid) in
+    let desc_i = Builder.emit_val b I64 (Ptr_to_int desc_ptr) in
+    let shifted = Builder.binop b I64 Shl desc_i (Builder.const_i64 b 8L) in
+    Builder.binop
+      b
+      I64
+      Or
+      shifted
+      (Builder.const_i64
+         b
+         (Int64.of_int (Header.low_byte ~kind:Desc_fixed Unmarked))))
+;;
+
+let emit_layout_header prog b layout =
+  emit_fixed_header
+    prog
+    b
+    ~bytes:(Layout.bytes layout)
+    ~ptr_bitmap:(Layout.ptr_bitmap layout)
+;;
+
+module Slot_base = struct
+  type t =
+    | None_
+    | Scalar of Scalar_slot.t
+    | Frame of int
+
+  let emit b = function
+    | None_ -> Builder.null_ptr b Raw
+    | Scalar s -> Builder.emit_val b (Ptr Raw) (Scalar_slot_addr s)
+    | Frame off -> Builder.frame_slot_addr b off
+  ;;
+end
+
 module Fn_ctx = struct
   type t =
     { prog : Prog_ctx.t
     ; b : Builder.t
     ; current_eval_fn : Compiled.Fn_id.t option
     ; loop_header : Block_id.t option
-    ; frame_scalar_slot : Scalar_slot.t option
-    ; frame_shadow_base : Shadow_slot.t
-    ; frame_ptr_words : int
-    ; env_scalar_slot : Scalar_slot.t option
-    ; env_shadow_base : Shadow_slot.t option
+    ; frame_base : Slot_base.t
+    ; frame_has_ptrs : bool
+    ; env_base : Slot_base.t
     ; env_layout : Layout.t
     ; param_slots : Eval_slot.t array
     ; fn_region_slot : Scalar_slot.t option
     ; inner_regions : Scalar_slot.t list ref
     ; ret_layout : Layout.t
-    ; ret_out : (Vreg.t * Vreg.t) option
-    ; ret_dst_s_slot : Scalar_slot.t option
-    ; ret_dst_p_slot : Shadow_slot.t option
+    ; ret_out : Vreg.t option
+    ; ret_dst_base : Slot_base.t
     ; opaque_constants : bool
     ; owner_cell : Global_id.t option
     }
 
-  let slot_s t (slot : Eval_slot.t) =
-    if Layout.scalar_bytes slot.layout = 0
+  let slot_addr t (slot : Eval_slot.t) =
+    if Layout.bytes slot.layout = 0
     then Builder.null_ptr t.b Raw
     else (
-      let base =
-        Builder.emit_val
-          t.b
-          (Ptr Raw)
-          (Scalar_slot_addr (Option.value_exn t.frame_scalar_slot))
-      in
-      Builder.ptr_add_const t.b Raw base slot.scalar_offset)
+      let base = Slot_base.emit t.b t.frame_base in
+      Builder.ptr_add_const t.b Raw base slot.offset)
   ;;
 
-  let slot_p t (slot : Eval_slot.t) =
-    if Layout.ptr_words slot.layout = 0
-    then Builder.null_ptr t.b Raw
-    else (
-      let sh =
-        Shadow_slot.of_int
-          (Shadow_slot.to_int t.frame_shadow_base + slot.ptr_index)
-      in
-      Builder.emit_val t.b (Ptr Raw) (Shadow_slot_addr sh))
-  ;;
-
-  let env_s t =
-    match t.env_scalar_slot with
-    | None -> Builder.null_ptr t.b Raw
-    | Some s -> Builder.emit_val t.b (Ptr Raw) (Scalar_slot_addr s)
-  ;;
-
-  let env_p t =
-    match t.env_shadow_base with
-    | None -> Builder.null_ptr t.b Raw
-    | Some s -> Builder.emit_val t.b (Ptr Raw) (Shadow_slot_addr s)
-  ;;
+  let env_addr t = Slot_base.emit t.b t.env_base
 
   let ret_dst t =
     match t.ret_out with
-    | Some pair -> pair
-    | None ->
-      let dst_s =
-        match t.ret_dst_s_slot with
-        | Some s -> Builder.emit_val t.b (Ptr Raw) (Scalar_slot_addr s)
-        | None -> Builder.null_ptr t.b Raw
-      in
-      let dst_p =
-        match t.ret_dst_p_slot with
-        | Some s -> Builder.emit_val t.b (Ptr Raw) (Shadow_slot_addr s)
-        | None -> Builder.null_ptr t.b Raw
-      in
-      dst_s, dst_p
+    | Some v -> v
+    | None -> Slot_base.emit t.b t.ret_dst_base
   ;;
 
   let alloc_with_header t ~(placement : Compiled.Placement.t) header =
@@ -692,14 +747,15 @@ module Fn_ctx = struct
       Builder.emit_val t.b (Ptr Gc) (Region_alloc { header })
   ;;
 
+  let alloc_array_block t ~(placement : Compiled.Placement.t) ~desc ~capacity =
+    match placement with
+    | Heap -> Builder.emit_val t.b (Ptr Gc) (Gc_alloc_array { desc; capacity })
+    | Region | Caller_region ->
+      Builder.emit_val t.b (Ptr Gc) (Region_alloc_array { desc; capacity })
+  ;;
+
   let alloc_layout_block t ~placement layout =
-    let sw = round_up_word (Layout.scalar_bytes layout) / 8 in
-    let pw = Layout.ptr_words layout in
-    let hdr =
-      Builder.const_i64
-        t.b
-        (header_scanned_i64 ~size_words:(sw + pw) ~scalar_words:sw)
-    in
+    let hdr = emit_layout_header t.prog t.b layout in
     alloc_with_header t ~placement hdr
   ;;
 
@@ -757,15 +813,15 @@ module Fn_ctx = struct
     Builder.terminate t.b (Raise exn)
   ;;
 
-  let emit_return_from_dst t ~dst_s ~dst_p =
+  let emit_return_from_dst t ~dst =
     exit_fn_region t;
     match Calling_conv.classify t.ret_layout with
     | Unit | Indirect -> Builder.terminate t.b (Return None)
     | Scalar ty ->
-      let v = Builder.load t.b ~ptr:dst_s ~offset:0 ty in
+      let v = Builder.load t.b ~ptr:dst ~offset:0 ty in
       Builder.terminate t.b (Return (Some v))
     | Ptr ->
-      let v = Builder.load t.b ~ptr:dst_p ~offset:0 (Ptr Gc) in
+      let v = Builder.load t.b ~ptr:dst ~offset:0 (Ptr Gc) in
       Builder.terminate t.b (Return (Some v))
   ;;
 
@@ -820,24 +876,24 @@ module Fn_ctx = struct
         [%message "Core_ir.Lower: non-integer scalar in write_plan" (ty : Ty.t)]
   ;;
 
-  let read_discriminant t (disc : Layout.Discriminant.t) ~src_s ~src_p =
+  let read_discriminant t (disc : Layout.Discriminant.t) ~src =
     match disc with
     | Uninhabited ->
       Builder.terminate t.b Unreachable;
       Ok None
     | Single { case } -> Ok (Some (Builder.const_int t.b case))
-    | Tag (Scalar { scalar_offset; scalar }) ->
-      let%map v = load_scalar_u64 t scalar ~ptr:src_s ~offset:scalar_offset in
+    | Tag (Scalar { offset; scalar }) ->
+      let%map v = load_scalar_u64 t scalar ~ptr:src ~offset in
       Some v
-    | Tag (Ptr { ptr_index }) ->
-      let p = Builder.load t.b ~ptr:src_p ~offset:(ptr_index * 8) (Ptr Gc) in
+    | Tag (Ptr { offset }) ->
+      let p = Builder.load t.b ~ptr:src ~offset (Ptr Gc) in
       Ok (Some (Builder.emit_val t.b I64 (Ptr_to_int p)))
     | Niche { leaf; untagged; first; last; start } ->
       let range_len = Int64.of_int (last - first) in
       let untagged_v = Builder.const_int t.b untagged in
       (match leaf with
-       | Ptr { ptr_index } ->
-         let p = Builder.load t.b ~ptr:src_p ~offset:(ptr_index * 8) (Ptr Gc) in
+       | Ptr { offset } ->
+         let p = Builder.load t.b ~ptr:src ~offset (Ptr Gc) in
          let w = Builder.emit_val t.b I64 (Ptr_to_int p) in
          let limit = Builder.const_i64 t.b 4096L in
          let is_non_ptr = Builder.icmp t.b Ult w limit in
@@ -873,10 +929,8 @@ module Fn_ctx = struct
          Builder.terminate t.b (Jump { target = join_bb; args = [ c ] });
          Builder.switch_to t.b join_bb;
          Ok (Some (List.hd_exn join_params))
-       | Scalar { scalar_offset; scalar } ->
-         let%map v =
-           load_scalar_u64 t scalar ~ptr:src_s ~offset:scalar_offset
-         in
+       | Scalar { offset; scalar } ->
+         let%map v = load_scalar_u64 t scalar ~ptr:src ~offset in
          let start_v = Builder.const_int t.b start in
          let raw_delta = Builder.binop t.b I64 Sub v start_v in
          let delta =
@@ -915,24 +969,16 @@ module Fn_ctx = struct
          Some (List.hd_exn join_params))
   ;;
 
-  let write_plan_zero_ptrs
-    t
-    ({ ptr_index; ptr_words; _ } : Layout.Write_plan.t)
-    ~dst_p
-    =
-    if ptr_words > 0
-    then (
-      let p = Builder.ptr_add_const t.b Raw dst_p (ptr_index * 8) in
-      Builder.memzero_ptrs_const t.b ~dst:p ~count:ptr_words)
+  let write_plan_zero_ptrs t ({ ptr_offsets; _ } : Layout.Write_plan.t) ~dst =
+    Builder.zero_ptr_offsets t.b ~dst ptr_offsets
   ;;
 
-  let write_plan_tag t ({ discriminant; _ } : Layout.Write_plan.t) ~dst_s ~dst_p
-    =
+  let write_plan_tag t ({ discriminant; _ } : Layout.Write_plan.t) ~dst =
     match discriminant with
     | None -> Ok ()
-    | Some (Scalar { scalar_offset; scalar }, value) ->
-      store_scalar_int t scalar ~ptr:dst_s ~offset:scalar_offset value
-    | Some (Ptr { ptr_index }, value) ->
+    | Some (Scalar { offset; scalar }, value) ->
+      store_scalar_int t scalar ~ptr:dst ~offset value
+    | Some (Ptr { offset }, value) ->
       let n = Builder.const_int t.b value in
       let p =
         Builder.emit_val
@@ -940,28 +986,28 @@ module Fn_ctx = struct
           (Ptr Gc)
           (Int_to_ptr { value = n; addr_space = Gc })
       in
-      Builder.store t.b ~ptr:dst_p ~offset:(ptr_index * 8) ~value:p (Ptr Gc);
+      Builder.store t.b ~ptr:dst ~offset ~value:p (Ptr Gc);
       Ok ()
   ;;
 
-  let write_discriminant t plan ~dst_s ~dst_p =
-    write_plan_zero_ptrs t plan ~dst_p;
-    write_plan_tag t plan ~dst_s ~dst_p
+  let write_discriminant t plan ~dst =
+    write_plan_zero_ptrs t plan ~dst;
+    write_plan_tag t plan ~dst
   ;;
 
-  let emit_arg_values t layout ~src_s ~src_p =
+  let emit_arg_values t layout ~src =
     match Calling_conv.classify layout with
     | Unit -> []
-    | Scalar ty -> [ Builder.load t.b ~ptr:src_s ~offset:0 ty ]
-    | Ptr -> [ Builder.load t.b ~ptr:src_p ~offset:0 (Ptr Gc) ]
-    | Indirect -> [ src_s; src_p ]
+    | Scalar ty -> [ Builder.load t.b ~ptr:src ~offset:0 ty ]
+    | Ptr -> [ Builder.load t.b ~ptr:src ~offset:0 (Ptr Gc) ]
+    | Indirect -> [ src ]
   ;;
 
-  let store_call_result t layout ~result ~dst_s ~dst_p =
+  let store_call_result t layout ~result ~dst =
     match Calling_conv.classify layout, result with
     | (Unit | Indirect), None -> ()
-    | Scalar ty, Some v -> Builder.store t.b ~ptr:dst_s ~offset:0 ~value:v ty
-    | Ptr, Some v -> Builder.store t.b ~ptr:dst_p ~offset:0 ~value:v (Ptr Gc)
+    | Scalar ty, Some v -> Builder.store t.b ~ptr:dst ~offset:0 ~value:v ty
+    | Ptr, Some v -> Builder.store t.b ~ptr:dst ~offset:0 ~value:v (Ptr Gc)
     | _ -> raise_s [%message "Core_ir.Lower: call result mismatch with layout"]
   ;;
 end

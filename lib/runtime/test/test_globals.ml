@@ -51,16 +51,12 @@ let%expect_test "registered global roots keep heap blocks alive until \
   let slot i = Addr.add base (i * 8) in
   let blocks = Array.create ~len:5 (Addr.null ()) in
   for i = 0 to 4 do
-    let b =
-      Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:2 Unmarked)
-    in
+    let b = Rt.gc_alloc rt (Header.bytes ~length:16 Unmarked) in
     Memory.store_64 b (Int64_u.of_int (1000 + i));
     Memory.store_addr (slot i) (if i = 2 then Addr.add b 8 else b);
     blocks.(i) <- b
   done;
-  let unrooted =
-    Rt.gc_alloc rt (Header.scanned ~size_words:1 ~scalar_words:1 Unmarked)
-  in
+  let unrooted = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
   Rt.For_testing.register_global_roots rt base ~count:5;
   let stats1 = Rt.gc_collect rt in
   let inv1 = check_invariants_sexp rt in
@@ -119,9 +115,7 @@ let%expect_test "global roots reject data-stack pointers in check_invariants" =
   let base = Memory.Chunk.base chunk in
   Rt.For_testing.register_global_roots rt base ~count:1;
   let mark = Rt.region_enter rt in
-  let local =
-    Rt.region_alloc rt (Header.scanned ~size_words:1 ~scalar_words:1 Unmarked)
-  in
+  let local = Rt.region_alloc rt (Header.bytes ~length:8 Unmarked) in
   Memory.store_addr base local;
   let inv_bad = check_invariants_sexp rt in
   Memory.store_addr base (Addr.null ());
@@ -175,9 +169,7 @@ let%expect_test "C-backed extra root slots: push, pop, get, set, growth, and \
   let n = 500 in
   let blocks = Array.create ~len:n (Addr.null ()) in
   for i = 0 to n - 1 do
-    let b =
-      Rt.gc_alloc rt (Header.scanned ~size_words:1 ~scalar_words:1 Unmarked)
-    in
+    let b = Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) in
     Memory.store_64 b (Int64_u.of_int i);
     let idx = Rt.root_slot_push rt b in
     assert (idx = i);
@@ -193,9 +185,7 @@ let%expect_test "C-backed extra root slots: push, pop, get, set, growth, and \
   in
   (* Extra root slots have holds_locals = false. *)
   let mark = Rt.region_enter rt in
-  let local =
-    Rt.region_alloc rt (Header.scanned ~size_words:1 ~scalar_words:1 Unmarked)
-  in
+  let local = Rt.region_alloc rt (Header.bytes ~length:8 Unmarked) in
   let local_idx = Rt.root_slot_push rt local in
   let inv_local = check_invariants_sexp rt in
   Rt.root_slot_set rt local_idx (Addr.null ());

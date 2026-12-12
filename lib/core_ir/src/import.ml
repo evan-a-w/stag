@@ -21,6 +21,7 @@ module Typed = Stag_ir.Typed
 module C_signature = Stag_ir.C_signature
 module C_int = Stag_ir.C_int
 module Memory = Stag_runtime.Memory
+module Bitmap = Stag_runtime.Bitmap
 module Header = Stag_runtime.Header
 module Shape = Stag_runtime.Shape
 module Layout = Stag_runtime.Layout

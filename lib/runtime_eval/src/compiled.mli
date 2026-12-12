@@ -6,15 +6,16 @@ open! Import
 
     - {b Destination-rooting}: every expression evaluates into a caller-provided
       destination whose pointer words are already rooted (a frame [Slot.t] on
-      [Shadow_stack], a global's rooted storage, or a newly allocated block).
-    - {b Frame & global zeroing}: all [Shadow_stack] pointer words of a frame
-      must be zeroed on frame entry, and global storage starts zeroed.
+      the unified shadow frame stack, a global's rooted storage, or a newly
+      allocated block).
+    - {b Frame & global zeroing}: all words of a frame are zeroed on frame
+      entry, and global storage starts zeroed.
     - {b Region pointer clearing}:
-      [Region { body; clear_ptrs = (first, count) }] records the contiguous
-      range of [Shadow_stack] pointer slots allocated inside [body]. Immediately
-      after exiting the region's [Data_stack] frame, the evaluator must zero
-      those [count] pointer words starting at [first] so no stale pointers into
-      freed region memory remain visible to the GC.
+      [Region { body; clear_words = (first, count) }] records the contiguous
+      range of 8-byte words allocated inside [body] (word-aligned at entry and
+      exit). Immediately after exiting the region's [Data_stack] frame, the
+      evaluator must zero those [count] words starting at [first] so no stale
+      pointers into freed region memory remain visible to the GC.
     - {b Match exception handlers}: value arms of a [Match] may carry
       [tail = true] even when [exception_cases] is non-empty; the evaluator must
       uninstall the exception handler once [scrutinee] succeeds and before
@@ -494,7 +495,7 @@ module Expr : sig
         ; arr_slot : Slot.t
         ; idx : t
         ; idx_slot : Slot.t
-        ; elem_layout : Layout.t (** Pointer-free. *)
+        ; elem_layout : Layout.t
         ; loc : Loc.t
         }
     | Interior of
@@ -565,7 +566,6 @@ module Expr : sig
     | Store of
         { ptr : t
         ; ptr_slot : Slot.t
-        ; root_layout : Layout.t
         ; place : Layout.Place.t
         ; value : t
         ; value_slot : Slot.t
@@ -606,9 +606,9 @@ module Expr : sig
         }
     | Region of
         { body : t
-        ; clear_ptrs : int * int
-        (** [(first_ptr, count)] of [Shadow_stack] pointer slots allocated
-            inside [body] to zero immediately after exiting the region. *)
+        ; clear_words : int * int
+        (** [(first_word, count)] of 8-byte frame words allocated inside [body]
+            to zero immediately after exiting the region. *)
         }
     | Exclave of t
     | Match of
@@ -640,20 +640,17 @@ module Expr : sig
     | Package_get of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Package_get_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         ; content_layout : Layout.t
         }
     | Package_set_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         ; content_layout : Layout.t
         ; value : t
@@ -662,7 +659,6 @@ module Expr : sig
     | Package_addr_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Fresh_exn of { name : Canonical_name.t }
@@ -682,7 +678,6 @@ module Expr : sig
     | Pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
 
@@ -700,7 +695,6 @@ module Expr : sig
     | Mut_pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Exn_static of Canonical_name.t
@@ -711,7 +705,6 @@ module Expr : sig
     | Exn_pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
 

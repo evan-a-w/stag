@@ -8,19 +8,14 @@ module Value_snapshot : sig
   type t =
     { ty : Mono_type.Mono_ty.t
     ; layout : Layout.t
-    ; scalars : bytes
-    ; ptrs : Memory.Addr.t array
+    ; bytes : bytes
     }
   [@@deriving sexp_of]
 
-  val of_memory
-    :  ty:Type.ty
-    -> layout:Layout.t
-    -> src_s:Memory.Addr.t
-    -> src_p:Memory.Addr.t
-    -> t
-
-  val write_to_memory : t -> dst_s:Memory.Addr.t -> dst_p:Memory.Addr.t -> unit
+  val of_memory : ty:Type.ty -> layout:Layout.t -> src:Memory.Addr.t -> t
+  val of_ptr : ty:Type.ty -> Memory.Addr.t -> t
+  val write_to_memory : t -> dst:Memory.Addr.t -> unit
+  val live_ptrs : t -> Memory.Addr.t array
 end
 
 (** Descriptor for a partial-application block stored in [Heap] or [Data_stack].
@@ -40,8 +35,7 @@ module Partial_desc : sig
   [@@deriving sexp_of]
 
   val tag_word : t -> int [@@zero_alloc]
-  val payload_scalars : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
-  val payload_ptrs : t -> Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
+  val payload : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
 end
 
 (** Descriptor for a partial-application block of an intrinsic stored in [Heap]
@@ -59,8 +53,7 @@ module Intrinsic_partial_desc : sig
   [@@deriving sexp_of]
 
   val tag_word : t -> int [@@zero_alloc]
-  val payload_scalars : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
-  val payload_ptrs : t -> Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
+  val payload : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
 end
 
 module Partial_table : sig
@@ -105,7 +98,7 @@ val generative_exn_id_base : int
 val is_generative_exn_id : int -> bool
 
 (** Descriptor for a fast exception block in [Heap]. Word 0 holds [id], followed
-    by [payload_layout]'s scalars (at offset 8) and pointers. *)
+    by [payload_layout] at byte offset 8. *)
 module Exn_desc : sig
   type t =
     { id : int
@@ -149,11 +142,9 @@ end
 (** Reading tags and payload bases of closure and exception blocks. *)
 
 val closure_tag : Memory.Addr.t -> int [@@zero_alloc]
-val closure_env_scalars : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
-val closure_env_ptrs : Layout.t -> Memory.Addr.t -> Memory.Addr.t
+val closure_env : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
 val exn_id : Memory.Addr.t -> int [@@zero_alloc]
-val exn_payload_scalars : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
-val exn_payload_ptrs : Layout.t -> Memory.Addr.t -> Memory.Addr.t
+val exn_payload : Memory.Addr.t -> Memory.Addr.t [@@zero_alloc]
 
 module Callable : sig
   type t =

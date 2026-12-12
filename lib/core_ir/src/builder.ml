@@ -16,7 +16,8 @@ type t =
   ; mutable export : (string * C_signature.t) option
   ; params : (Vreg.t * Ty.t) Queue.t
   ; scalar_slots : Func.Scalar_slot_decl.t Queue.t
-  ; mutable shadow_slots : int
+  ; mutable frame_bytes : int
+  ; mutable frame_ptr_bitmap : Bitmap.t
   ; mutable exn_slots : int
   ; mutable next_vreg : int
   ; vreg_tys : Ty.t Vreg.Table.t
@@ -25,6 +26,8 @@ type t =
   ; mutable current : Block_builder.t option
   }
 
+let round_up_word n = (n + 7) land lnot 7
+
 let create ~id ~name ~ret =
   { id
   ; name
@@ -32,7 +35,8 @@ let create ~id ~name ~ret =
   ; export = None
   ; params = Queue.create ()
   ; scalar_slots = Queue.create ()
-  ; shadow_slots = 0
+  ; frame_bytes = 0
+  ; frame_ptr_bitmap = Bitmap.empty
   ; exn_slots = 0
   ; next_vreg = 0
   ; vreg_tys = Vreg.Table.create ()
@@ -63,10 +67,31 @@ let alloc_scalar_slot t ~bytes ~align =
   Scalar_slot.of_int idx
 ;;
 
-let alloc_shadow_slots t count =
-  let first = t.shadow_slots in
-  t.shadow_slots <- t.shadow_slots + count;
-  Shadow_slot.of_int first
+let alloc_frame_region t ~bytes ~ptr_bitmap =
+  let padded = round_up_word bytes in
+  if padded = 0
+  then 0
+  else (
+    let offset = t.frame_bytes in
+    t.frame_bytes <- offset + padded;
+    if not (Bitmap.is_empty ptr_bitmap)
+    then
+      t.frame_ptr_bitmap
+      <- Bitmap.union
+           t.frame_ptr_bitmap
+           (Bitmap.shift ptr_bitmap ~words:(offset / 8));
+    offset)
+;;
+
+let alloc_frame_ptr t =
+  alloc_frame_region t ~bytes:8 ~ptr_bitmap:(Bitmap.single 0)
+;;
+
+let alloc_frame_layout t layout =
+  alloc_frame_region
+    t
+    ~bytes:(Layout.bytes layout)
+    ~ptr_bitmap:(Layout.ptr_bitmap layout)
 ;;
 
 let alloc_exn_slot t =
@@ -74,8 +99,6 @@ let alloc_exn_slot t =
   t.exn_slots <- t.exn_slots + 1;
   Exn_slot.of_int idx
 ;;
-
-let shadow_slot_count t = t.shadow_slots
 
 let ensure_block_cap t idx =
   if idx >= Array.length t.block_arr
@@ -180,6 +203,23 @@ let store t ~ptr ~offset ~value ty =
   emit_void t (Store { ptr; offset; value; ty })
 ;;
 
+let frame_addr t = emit_val t (Ptr Raw) Frame_addr
+
+let frame_slot_addr t offset =
+  let base = frame_addr t in
+  ptr_add_const t Raw base offset
+;;
+
+let load_frame_ptr t offset =
+  let base = frame_addr t in
+  load t ~ptr:base ~offset (Ptr Gc)
+;;
+
+let store_frame_ptr t offset value =
+  let base = frame_addr t in
+  store t ~ptr:base ~offset ~value (Ptr Gc)
+;;
+
 let memcpy_const t ~dst ~src ~bytes =
   if bytes > 0
   then (
@@ -194,38 +234,62 @@ let memzero_const t ~dst ~bytes =
     emit_void t (Memzero { dst; bytes = n }))
 ;;
 
-let memzero_ptrs_const t ~dst ~count =
-  if count > 0
-  then (
-    let n = const_int t count in
-    emit_void t (Memzero_ptrs { dst; count = n }))
+let zero_ptr_offsets t ~dst offsets =
+  match offsets with
+  | [] -> ()
+  | _ ->
+    (* Coalesce contiguous 8-byte runs of >= 4 pointers into [Memzero]. *)
+    let flush_run start count =
+      if count >= 4
+      then (
+        let p = ptr_add_const t Raw dst start in
+        memzero_const t ~dst:p ~bytes:(count * 8))
+      else (
+        let null = null_ptr t Gc in
+        for i = 0 to count - 1 do
+          store t ~ptr:dst ~offset:(start + (i * 8)) ~value:null (Ptr Gc)
+        done)
+    in
+    let rec go start count = function
+      | [] -> flush_run start count
+      | off :: rest ->
+        if off = start + (count * 8)
+        then go start (count + 1) rest
+        else (
+          flush_run start count;
+          go off 1 rest)
+    in
+    (match offsets with
+     | first :: rest -> go first 1 rest
+     | [] -> ())
 ;;
 
-let copy_layout t layout ~src_s ~src_p ~dst_s ~dst_p =
-  let sb = Layout.scalar_bytes layout in
-  let sa = Layout.scalar_align layout in
-  let pw = Layout.ptr_words layout in
-  (match sb, sa with
-   | 0, _ -> ()
-   | 1, _ ->
-     let v = load t ~ptr:src_s ~offset:0 I8 in
-     store t ~ptr:dst_s ~offset:0 ~value:v I8
-   | 2, 2 ->
-     let v = load t ~ptr:src_s ~offset:0 I16 in
-     store t ~ptr:dst_s ~offset:0 ~value:v I16
-   | 4, 4 ->
-     let v = load t ~ptr:src_s ~offset:0 I32 in
-     store t ~ptr:dst_s ~offset:0 ~value:v I32
-   | 8, 8 ->
-     let v = load t ~ptr:src_s ~offset:0 I64 in
-     store t ~ptr:dst_s ~offset:0 ~value:v I64
-   | _ -> memcpy_const t ~dst:dst_s ~src:src_s ~bytes:sb);
-  if pw = 1
-  then (
-    let p = load t ~ptr:src_p ~offset:0 (Ptr Gc) in
-    store t ~ptr:dst_p ~offset:0 ~value:p (Ptr Gc))
-  else if pw > 1
-  then memcpy_const t ~dst:dst_p ~src:src_p ~bytes:(pw * 8)
+let copy_layout t layout ~src ~dst =
+  let bytes = Layout.bytes layout in
+  if bytes = 0
+  then ()
+  else if Layout.has_ptrs layout
+  then
+    if bytes = 8 && Layout.is_ptr_only layout
+    then (
+      let p = load t ~ptr:src ~offset:0 (Ptr Gc) in
+      store t ~ptr:dst ~offset:0 ~value:p (Ptr Gc))
+    else memcpy_const t ~dst ~src ~bytes
+  else (
+    match bytes, Layout.align layout with
+    | 1, _ ->
+      let v = load t ~ptr:src ~offset:0 I8 in
+      store t ~ptr:dst ~offset:0 ~value:v I8
+    | 2, 2 ->
+      let v = load t ~ptr:src ~offset:0 I16 in
+      store t ~ptr:dst ~offset:0 ~value:v I16
+    | 4, 4 ->
+      let v = load t ~ptr:src ~offset:0 I32 in
+      store t ~ptr:dst ~offset:0 ~value:v I32
+    | 8, 8 ->
+      let v = load t ~ptr:src ~offset:0 I64 in
+      store t ~ptr:dst ~offset:0 ~value:v I64
+    | _ -> memcpy_const t ~dst ~src ~bytes)
 ;;
 
 let finalize t ~entry : Func.t =
@@ -239,12 +303,21 @@ let finalize t ~entry : Func.t =
       ; term
       })
   in
+  let frame =
+    if t.frame_bytes = 0
+    then None
+    else
+      Some
+        { Func.Frame_desc.bytes = t.frame_bytes
+        ; ptr_bitmap = t.frame_ptr_bitmap
+        }
+  in
   { Func.id = t.id
   ; name = t.name
   ; params = Queue.to_list t.params
   ; ret = t.ret
   ; scalar_slots = Queue.to_array t.scalar_slots
-  ; shadow_slots = t.shadow_slots
+  ; frame
   ; exn_slots = t.exn_slots
   ; export = t.export
   ; entry

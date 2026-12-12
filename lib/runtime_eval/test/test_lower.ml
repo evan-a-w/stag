@@ -95,23 +95,22 @@ let check_and_lower source =
    plan, placement, capture, and tail flag. *)
 module Pretty = struct
   let layout_size (l : Layout.t) =
-    [%sexp { s : int = Layout.scalar_bytes l; p : int = Layout.ptr_words l }]
+    [%sexp { bytes : int = Layout.bytes l; ptrdata : int = Layout.ptrdata l }]
   ;;
 
-  let slot ({ Slot.scalar_offset; ptr_index; layout } : Slot.t) =
+  let slot ({ Slot.offset; layout } : Slot.t) =
     Sexp.List
       [ Atom "slot"
-      ; Atom (sprintf "s%d+%d" scalar_offset (Layout.scalar_bytes layout))
-      ; Atom (sprintf "p%d+%d" ptr_index (Layout.ptr_words layout))
+      ; Atom (sprintf "@%d+%d" offset (Layout.bytes layout))
+      ; Atom (sprintf "pd%d" (Layout.ptrdata layout))
       ]
   ;;
 
-  let place ({ Layout.Place.scalar_offset; ptr_index; layout } : Layout.Place.t)
-    =
+  let place ({ Layout.Place.offset; layout } : Layout.Place.t) =
     Sexp.List
       [ Atom "place"
-      ; Atom (sprintf "s%d+%d" scalar_offset (Layout.scalar_bytes layout))
-      ; Atom (sprintf "p%d+%d" ptr_index (Layout.ptr_words layout))
+      ; Atom (sprintf "@%d+%d" offset (Layout.bytes layout))
+      ; Atom (sprintf "pd%d" (Layout.ptrdata layout))
       ]
   ;;
 
@@ -505,9 +504,7 @@ module Pretty = struct
           { content : Sexp.t = layout_size content_layout
           ; ptr : Sexp.t = expr ptr
           }]
-    | Store
-        { ptr; ptr_slot = _; root_layout = _; place = p; value; value_slot = _ }
-      ->
+    | Store { ptr; ptr_slot = _; place = p; value; value_slot = _ } ->
       [%sexp
         Store
           { ptr : Sexp.t = expr ptr
@@ -547,8 +544,8 @@ module Pretty = struct
           { global : Compiled.Global_id.t; value : Sexp.t = expr value }]
     | Seq { first; first_slot = _; second } ->
       [%sexp Seq { first : Sexp.t = expr first; second : Sexp.t = expr second }]
-    | Region { body; clear_ptrs } ->
-      [%sexp Region { clear_ptrs : int * int; body : Sexp.t = expr body }]
+    | Region { body; clear_words } ->
+      [%sexp Region { clear_words : int * int; body : Sexp.t = expr body }]
     | Exclave e -> List [ Atom "Exclave"; expr e ]
     | Match
         { scrutinee
@@ -603,8 +600,7 @@ module Pretty = struct
                   | Mut_capture cp -> [%sexp Mut_capture (place cp : Sexp.t)]
                   | Mut_global { global; loc = _ } ->
                     [%sexp Mut_global (global : Compiled.Global_id.t)]
-                  | Mut_pkg_slot { pkg; pkg_slot; pkg_layout = _; place = sp }
-                    ->
+                  | Mut_pkg_slot { pkg; pkg_slot; place = sp } ->
                     [%sexp
                       Mut_pkg_slot
                         { pkg_slot : Sexp.t = slot pkg_slot
@@ -616,8 +612,7 @@ module Pretty = struct
                     [%sexp
                       Exn_tag_expr
                         { slot : Sexp.t = slot s; expr : Sexp.t = expr e }]
-                  | Exn_pkg_slot { pkg; pkg_slot; pkg_layout = _; place = sp }
-                    ->
+                  | Exn_pkg_slot { pkg; pkg_slot; place = sp } ->
                     [%sexp
                       Exn_pkg_slot
                         { pkg_slot : Sexp.t = slot pkg_slot
@@ -627,15 +622,14 @@ module Pretty = struct
                 in
                 Sexp.List [ place p; s ])
           }]
-    | Package_get { pkg; pkg_slot; pkg_layout = _; place = p } ->
+    | Package_get { pkg; pkg_slot; place = p } ->
       [%sexp
         Package_get
           { pkg_slot : Sexp.t = slot pkg_slot
           ; place : Sexp.t = place p
           ; pkg : Sexp.t = expr pkg
           }]
-    | Package_get_mut
-        { pkg; pkg_slot; pkg_layout = _; place = p; content_layout } ->
+    | Package_get_mut { pkg; pkg_slot; place = p; content_layout } ->
       [%sexp
         Package_get_mut
           { pkg_slot : Sexp.t = slot pkg_slot
@@ -644,14 +638,7 @@ module Pretty = struct
           ; pkg : Sexp.t = expr pkg
           }]
     | Package_set_mut
-        { pkg
-        ; pkg_slot
-        ; pkg_layout = _
-        ; place = p
-        ; content_layout
-        ; value
-        ; value_slot
-        } ->
+        { pkg; pkg_slot; place = p; content_layout; value; value_slot } ->
       [%sexp
         Package_set_mut
           { pkg_slot : Sexp.t = slot pkg_slot
@@ -661,7 +648,7 @@ module Pretty = struct
           ; pkg : Sexp.t = expr pkg
           ; value : Sexp.t = expr value
           }]
-    | Package_addr_mut { pkg; pkg_slot; pkg_layout = _; place = p } ->
+    | Package_addr_mut { pkg; pkg_slot; place = p } ->
       [%sexp
         Package_addr_mut
           { pkg_slot : Sexp.t = slot pkg_slot
@@ -675,7 +662,7 @@ module Pretty = struct
         | Static cn -> [%sexp Static (cn : Canonical_name.t)]
         | Tag_expr { expr = e; slot = s } ->
           [%sexp Tag_expr { slot : Sexp.t = slot s; expr : Sexp.t = expr e }]
-        | Pkg_slot { pkg; pkg_slot; pkg_layout = _; place = p } ->
+        | Pkg_slot { pkg; pkg_slot; place = p } ->
           [%sexp
             Pkg_slot
               { pkg_slot : Sexp.t = slot pkg_slot
@@ -768,68 +755,67 @@ let fib_tail (n : int) (a : int) (b : int) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name fib) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 96) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name fib) (params ((slot @8+8 pd0)))
+       (frame ((bytes 104) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @16+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_lt) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 2)))))))
+            ((op Int_lt) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 2)))))))
           (cases
-           (((Lit (Bool true)) => (Local (slot s0+8 p0+0)))
+           (((Lit (Bool true)) => (Local (slot @8+8 pd0)))
             ((Lit (Bool false)) =>
              (Prim_op
-              ((op Int_add) (arg_slots ((slot s32+8 p0+0) (slot s64+8 p0+0)))
+              ((op Int_add) (arg_slots ((slot @40+8 pd0) (slot @72+8 pd0)))
                (args
                 ((Call_direct
-                  ((fn 0) (tail false) (arg_slots ((slot s40+8 p0+0)))
+                  ((fn 0) (tail false) (arg_slots ((slot @48+8 pd0)))
                    (args
                     ((Prim_op
                       ((op Int_sub)
-                       (arg_slots ((slot s48+8 p0+0) (slot s56+8 p0+0)))
-                       (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))))))
+                       (arg_slots ((slot @56+8 pd0) (slot @64+8 pd0)))
+                       (args ((Local (slot @8+8 pd0)) (Lit (Int 1))))))))))
                  (Call_direct
-                  ((fn 0) (tail false) (arg_slots ((slot s72+8 p0+0)))
+                  ((fn 0) (tail false) (arg_slots ((slot @80+8 pd0)))
                    (args
                     ((Prim_op
                       ((op Int_sub)
-                       (arg_slots ((slot s80+8 p0+0) (slot s88+8 p0+0)))
-                       (args ((Local (slot s0+8 p0+0)) (Lit (Int 2)))))))))))))))))
+                       (arg_slots ((slot @88+8 pd0) (slot @96+8 pd0)))
+                       (args ((Local (slot @8+8 pd0)) (Lit (Int 2)))))))))))))))))
           (exception_cases ())))))
       ((id 1) (name fib_tail)
-       (params ((slot s0+8 p0+0) (slot s8+8 p0+0) (slot s16+8 p0+0)))
-       (frame ((scalar_bytes 104) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials (Heap Heap)) (result ((s 8) (p 0))) (result_ty int)
+       (params ((slot @8+8 pd0) (slot @16+8 pd0) (slot @24+8 pd0)))
+       (frame ((bytes 112) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Heap Heap)) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s24+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @32+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_equal) (arg_slots ((slot s32+8 p0+0) (slot s40+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_equal) (arg_slots ((slot @40+8 pd0) (slot @48+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
-           (((Lit (Bool true)) => (Local (slot s8+8 p0+0)))
+           (((Lit (Bool true)) => (Local (slot @16+8 pd0)))
             ((Lit (Bool false)) =>
              (Call_direct
               ((fn 1) (tail true)
-               (arg_slots
-                ((slot s48+8 p0+0) (slot s72+8 p0+0) (slot s80+8 p0+0)))
+               (arg_slots ((slot @56+8 pd0) (slot @80+8 pd0) (slot @88+8 pd0)))
                (args
                 ((Prim_op
-                  ((op Int_sub) (arg_slots ((slot s56+8 p0+0) (slot s64+8 p0+0)))
-                   (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))
-                 (Local (slot s16+8 p0+0))
+                  ((op Int_sub) (arg_slots ((slot @64+8 pd0) (slot @72+8 pd0)))
+                   (args ((Local (slot @8+8 pd0)) (Lit (Int 1))))))
+                 (Local (slot @24+8 pd0))
                  (Prim_op
-                  ((op Int_add) (arg_slots ((slot s88+8 p0+0) (slot s96+8 p0+0)))
-                   (args ((Local (slot s8+8 p0+0)) (Local (slot s16+8 p0+0)))))))))))))
+                  ((op Int_add) (arg_slots ((slot @96+8 pd0) (slot @104+8 pd0)))
+                   (args ((Local (slot @16+8 pd0)) (Local (slot @24+8 pd0)))))))))))))
           (exception_cases ())))))))
     (globals
-     (((id 0) (name fib) (layout ((s 0) (p 1))) (ty "int -> int")
+     (((id 0) (name fib) (layout ((bytes 8) (ptrdata 8))) (ty "int -> int")
        (kind (Function 0)))
-      ((id 1) (name fib_tail) (layout ((s 0) (p 1)))
+      ((id 1) (name fib_tail) (layout ((bytes 8) (ptrdata 8)))
        (ty "int -> int -> int -> int") (kind (Function 1)))))
     |}]
 ;;
@@ -871,309 +857,323 @@ let test_lists =
   [%expect
     {|
     (fns
-     (((id 0) (name rev_append) (params ((slot s0+0 p0+1) (slot s0+0 p1+1)))
-       (frame ((scalar_bytes 24) (ptr_words 11))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 0) (p 1))) (result_ty list[int])
+     (((id 0) (name rev_append) (params ((slot @8+8 pd8) (slot @16+8 pd8)))
+       (frame ((bytes 120) (ptr_bitmap (0 1 2 3 4 6 7 9 10 11 12 14))))
+       (env ((bytes 0) (ptrdata 0))) (partials (Caller_region))
+       (result ((bytes 8) (ptrdata 8))) (result_ty list[int])
        (body
         (Match
-         ((scrutinee_slot (slot s0+0 p2+1)) (scrutinee_ty list[int])
-          (scrutinee (Local (slot s0+0 p0+1)))
+         ((scrutinee_slot (slot @24+8 pd8)) (scrutinee_ty list[int])
+          (scrutinee (Local (slot @8+8 pd8)))
           (cases
            (((Construct
               ((case 0)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
                (args ())))
-             => (Local (slot s0+0 p1+1)))
+             => (Local (slot @16+8 pd8)))
             ((Construct
               ((case 1)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+0 p0+1) (Bind (slot s0+0 p3+1)))))))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @0+8 pd8) (Bind (slot @32+8 pd8)))))))
              =>
              (Match
-              ((scrutinee_slot (slot s0+8 p4+1)) (scrutinee_ty "int * list[int]")
+              ((scrutinee_slot (slot @40+16 pd16))
+               (scrutinee_ty "int * list[int]")
                (scrutinee
-                (Deref ((content ((s 8) (p 1))) (ptr (Local (slot s0+0 p3+1))))))
+                (Deref
+                 ((content ((bytes 16) (ptrdata 16)))
+                  (ptr (Local (slot @32+8 pd8))))))
                (cases
-                (((Tuple ((place s0+8 p0+0) (Bind (slot s8+8 p0+0)))
-                   ((place s8+0 p0+1) (Bind (slot s0+0 p6+1))))
+                (((Tuple ((place @0+8 pd0) (Bind (slot @64+8 pd0)))
+                   ((place @8+8 pd8) (Bind (slot @72+8 pd8))))
                   =>
                   (Call_direct
                    ((fn 0) (tail true)
-                    (arg_slots ((slot s0+0 p7+1) (slot s0+0 p8+1)))
+                    (arg_slots ((slot @80+8 pd8) (slot @88+8 pd8)))
                     (args
-                     ((Local (slot s0+0 p6+1))
+                     ((Local (slot @72+8 pd8))
                       (Construct
                        ((case 1)
-                        (write_plan
-                         (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                        (write_plan (((ptr_offsets (0)) (discriminant ()))))
                         (args
-                         (((place s0+0 p0+1)
+                         (((place @0+8 pd8)
                            (Box_make
-                            ((placement Heap) (content ((s 8) (p 1)))
+                            ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                              (value
-                              (Tuple ((place s0+8 p0+0) (Local (slot s8+8 p0+0)))
-                               ((place s8+0 p0+1) (Local (slot s0+0 p1+1)))))))))))))))))))
+                              (Tuple ((place @0+8 pd0) (Local (slot @64+8 pd0)))
+                               ((place @8+8 pd8) (Local (slot @16+8 pd8)))))))))))))))))))
                (exception_cases ()))))))
           (exception_cases ())))))
-      ((id 1) (name rev_append) (params ((slot s0+0 p0+1) (slot s0+0 p1+1)))
-       (frame ((scalar_bytes 0) (ptr_words 14))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 0) (p 1))) (result_ty list[string])
+      ((id 1) (name rev_append) (params ((slot @8+8 pd8) (slot @16+8 pd8)))
+       (frame ((bytes 120) (ptr_bitmap (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14))))
+       (env ((bytes 0) (ptrdata 0))) (partials (Caller_region))
+       (result ((bytes 8) (ptrdata 8))) (result_ty list[string])
        (body
         (Match
-         ((scrutinee_slot (slot s0+0 p2+1)) (scrutinee_ty list[string])
-          (scrutinee (Local (slot s0+0 p0+1)))
+         ((scrutinee_slot (slot @24+8 pd8)) (scrutinee_ty list[string])
+          (scrutinee (Local (slot @8+8 pd8)))
           (cases
            (((Construct
               ((case 0)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
                (args ())))
-             => (Local (slot s0+0 p1+1)))
+             => (Local (slot @16+8 pd8)))
             ((Construct
               ((case 1)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+0 p0+1) (Bind (slot s0+0 p3+1)))))))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @0+8 pd8) (Bind (slot @32+8 pd8)))))))
              =>
              (Match
-              ((scrutinee_slot (slot s0+0 p4+2))
+              ((scrutinee_slot (slot @40+16 pd16))
                (scrutinee_ty "string * list[string]")
                (scrutinee
-                (Deref ((content ((s 0) (p 2))) (ptr (Local (slot s0+0 p3+1))))))
+                (Deref
+                 ((content ((bytes 16) (ptrdata 16)))
+                  (ptr (Local (slot @32+8 pd8))))))
                (cases
-                (((Tuple ((place s0+0 p0+1) (Bind (slot s0+0 p7+1)))
-                   ((place s0+0 p1+1) (Bind (slot s0+0 p8+1))))
+                (((Tuple ((place @0+8 pd8) (Bind (slot @64+8 pd8)))
+                   ((place @8+8 pd8) (Bind (slot @72+8 pd8))))
                   =>
                   (Call_direct
                    ((fn 1) (tail true)
-                    (arg_slots ((slot s0+0 p9+1) (slot s0+0 p10+1)))
+                    (arg_slots ((slot @80+8 pd8) (slot @88+8 pd8)))
                     (args
-                     ((Local (slot s0+0 p8+1))
+                     ((Local (slot @72+8 pd8))
                       (Construct
                        ((case 1)
-                        (write_plan
-                         (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                        (write_plan (((ptr_offsets (0)) (discriminant ()))))
                         (args
-                         (((place s0+0 p0+1)
+                         (((place @0+8 pd8)
                            (Box_make
-                            ((placement Heap) (content ((s 0) (p 2)))
+                            ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                              (value
-                              (Tuple ((place s0+0 p0+1) (Local (slot s0+0 p7+1)))
-                               ((place s0+0 p1+1) (Local (slot s0+0 p1+1)))))))))))))))))))
+                              (Tuple ((place @0+8 pd8) (Local (slot @64+8 pd8)))
+                               ((place @8+8 pd8) (Local (slot @16+8 pd8)))))))))))))))))))
                (exception_cases ()))))))
           (exception_cases ())))))
-      ((id 2) (name length) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 24) (ptr_words 7))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 2) (name length) (params ((slot @8+8 pd8)))
+       (frame ((bytes 88) (ptr_bitmap (0 1 2 3 5 6 7 10))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s0+0 p1+1)) (scrutinee_ty list[int])
-          (scrutinee (Local (slot s0+0 p0+1)))
+         ((scrutinee_slot (slot @16+8 pd8)) (scrutinee_ty list[int])
+          (scrutinee (Local (slot @8+8 pd8)))
           (cases
            (((Construct
               ((case 0)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
                (args ())))
              => (Lit (Int 0)))
             ((Construct
               ((case 1)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+0 p0+1) (Bind (slot s0+0 p2+1)))))))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @0+8 pd8) (Bind (slot @24+8 pd8)))))))
              =>
              (Match
-              ((scrutinee_slot (slot s0+8 p3+1)) (scrutinee_ty "int * list[int]")
+              ((scrutinee_slot (slot @32+16 pd16))
+               (scrutinee_ty "int * list[int]")
                (scrutinee
-                (Deref ((content ((s 8) (p 1))) (ptr (Local (slot s0+0 p2+1))))))
+                (Deref
+                 ((content ((bytes 16) (ptrdata 16)))
+                  (ptr (Local (slot @24+8 pd8))))))
                (cases
-                (((Tuple ((place s0+8 p0+0) Any)
-                   ((place s8+0 p0+1) (Bind (slot s0+0 p5+1))))
+                (((Tuple ((place @0+8 pd0) Any)
+                   ((place @8+8 pd8) (Bind (slot @56+8 pd8))))
                   =>
                   (Prim_op
-                   ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
+                   ((op Int_add) (arg_slots ((slot @64+8 pd0) (slot @72+8 pd0)))
                     (args
                      ((Lit (Int 1))
                       (Call_direct
-                       ((fn 2) (tail false) (arg_slots ((slot s0+0 p6+1)))
-                        (args ((Local (slot s0+0 p5+1)))))))))))))
+                       ((fn 2) (tail false) (arg_slots ((slot @80+8 pd8)))
+                        (args ((Local (slot @56+8 pd8)))))))))))))
                (exception_cases ()))))))
           (exception_cases ())))))
-      ((id 3) (name length) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 16) (ptr_words 8))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 3) (name length) (params ((slot @8+8 pd8)))
+       (frame ((bytes 88) (ptr_bitmap (0 1 2 3 4 5 6 7 10))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s0+0 p1+1)) (scrutinee_ty list[string])
-          (scrutinee (Local (slot s0+0 p0+1)))
+         ((scrutinee_slot (slot @16+8 pd8)) (scrutinee_ty list[string])
+          (scrutinee (Local (slot @8+8 pd8)))
           (cases
            (((Construct
               ((case 0)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
                (args ())))
              => (Lit (Int 0)))
             ((Construct
               ((case 1)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+0 p0+1) (Bind (slot s0+0 p2+1)))))))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @0+8 pd8) (Bind (slot @24+8 pd8)))))))
              =>
              (Match
-              ((scrutinee_slot (slot s0+0 p3+2))
+              ((scrutinee_slot (slot @32+16 pd16))
                (scrutinee_ty "string * list[string]")
                (scrutinee
-                (Deref ((content ((s 0) (p 2))) (ptr (Local (slot s0+0 p2+1))))))
+                (Deref
+                 ((content ((bytes 16) (ptrdata 16)))
+                  (ptr (Local (slot @24+8 pd8))))))
                (cases
-                (((Tuple ((place s0+0 p0+1) Any)
-                   ((place s0+0 p1+1) (Bind (slot s0+0 p6+1))))
+                (((Tuple ((place @0+8 pd8) Any)
+                   ((place @8+8 pd8) (Bind (slot @56+8 pd8))))
                   =>
                   (Prim_op
-                   ((op Int_add) (arg_slots ((slot s0+8 p0+0) (slot s8+8 p0+0)))
+                   ((op Int_add) (arg_slots ((slot @64+8 pd0) (slot @72+8 pd0)))
                     (args
                      ((Lit (Int 1))
                       (Call_direct
-                       ((fn 3) (tail false) (arg_slots ((slot s0+0 p7+1)))
-                        (args ((Local (slot s0+0 p6+1)))))))))))))
+                       ((fn 3) (tail false) (arg_slots ((slot @80+8 pd8)))
+                        (args ((Local (slot @56+8 pd8)))))))))))))
                (exception_cases ()))))))
           (exception_cases ())))))))
     (globals
-     (((id 0) (name test_lists) (layout ((s 24) (p 0))) (ty "int * int * int")
+     (((id 0) (name test_lists) (layout ((bytes 24) (ptrdata 0)))
+       (ty "int * int * int")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 16) (ptr_words 24)))
+         ((mutable_ false)
+          (frame
+           ((bytes 208)
+            (ptr_bitmap
+             (0 1 3 4 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25))))
           (init
            (Let
-            ((slot (slot s0+0 p0+1))
+            ((slot (slot @0+8 pd8))
              (body
               (Construct
-               ((case 1)
-                (write_plan (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+               ((case 1) (write_plan (((ptr_offsets (0)) (discriminant ()))))
                 (args
-                 (((place s0+0 p0+1)
+                 (((place @0+8 pd8)
                    (Box_make
-                    ((placement Heap) (content ((s 8) (p 1)))
+                    ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                      (value
-                      (Tuple ((place s0+8 p0+0) (Lit (Int 1)))
-                       ((place s8+0 p0+1)
+                      (Tuple ((place @0+8 pd0) (Lit (Int 1)))
+                       ((place @8+8 pd8)
                         (Construct
                          ((case 1)
-                          (write_plan
-                           (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                          (write_plan (((ptr_offsets (0)) (discriminant ()))))
                           (args
-                           (((place s0+0 p0+1)
+                           (((place @0+8 pd8)
                              (Box_make
-                              ((placement Heap) (content ((s 8) (p 1)))
+                              ((placement Heap)
+                               (content ((bytes 16) (ptrdata 16)))
                                (value
-                                (Tuple ((place s0+8 p0+0) (Lit (Int 2)))
-                                 ((place s8+0 p0+1)
+                                (Tuple ((place @0+8 pd0) (Lit (Int 2)))
+                                 ((place @8+8 pd8)
                                   (Construct
                                    ((case 0)
                                     (write_plan
-                                     (((ptr_index 0) (ptr_words 1)
-                                       (discriminant (((Ptr (ptr_index 0)) 0))))))
+                                     (((ptr_offsets (0))
+                                       (discriminant (((Ptr (offset 0)) 0))))))
                                     (args ()))))))))))))))))))))))))
              (in_
               (Let
-               ((slot (slot s0+0 p5+1))
+               ((slot (slot @56+8 pd8))
                 (body
                  (Construct
-                  ((case 1)
-                   (write_plan (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                  ((case 1) (write_plan (((ptr_offsets (0)) (discriminant ()))))
                    (args
-                    (((place s0+0 p0+1)
+                    (((place @0+8 pd8)
                       (Box_make
-                       ((placement Heap) (content ((s 0) (p 2)))
+                       ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                         (value
-                         (Tuple ((place s0+0 p0+1) (Lit (String a)))
-                          ((place s0+0 p1+1)
+                         (Tuple ((place @0+8 pd8) (Lit (String a)))
+                          ((place @8+8 pd8)
                            (Construct
                             ((case 1)
-                             (write_plan
-                              (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                             (write_plan (((ptr_offsets (0)) (discriminant ()))))
                              (args
-                              (((place s0+0 p0+1)
+                              (((place @0+8 pd8)
                                 (Box_make
-                                 ((placement Heap) (content ((s 0) (p 2)))
+                                 ((placement Heap)
+                                  (content ((bytes 16) (ptrdata 16)))
                                   (value
-                                   (Tuple ((place s0+0 p0+1) (Lit (String b)))
-                                    ((place s0+0 p1+1)
+                                   (Tuple ((place @0+8 pd8) (Lit (String b)))
+                                    ((place @8+8 pd8)
                                      (Construct
                                       ((case 0)
                                        (write_plan
-                                        (((ptr_index 0) (ptr_words 1)
-                                          (discriminant
-                                           (((Ptr (ptr_index 0)) 0))))))
+                                        (((ptr_offsets (0))
+                                          (discriminant (((Ptr (offset 0)) 0))))))
                                        (args ()))))))))))))))))))))))))
                 (in_
                  (Let
-                  ((slot (slot s0+0 p12+1))
+                  ((slot (slot @112+8 pd8))
                    (body
                     (Call_direct
                      ((fn 0) (tail false)
-                      (arg_slots ((slot s0+0 p13+1) (slot s0+0 p14+1)))
+                      (arg_slots ((slot @120+8 pd8) (slot @128+8 pd8)))
                       (args
-                       ((Local (slot s0+0 p0+1))
+                       ((Local (slot @0+8 pd8))
                         (Construct
                          ((case 0)
                           (write_plan
-                           (((ptr_index 0) (ptr_words 1)
-                             (discriminant (((Ptr (ptr_index 0)) 0))))))
+                           (((ptr_offsets (0))
+                             (discriminant (((Ptr (offset 0)) 0))))))
                           (args ()))))))))
                    (in_
                     (Let
-                     ((slot (slot s0+0 p15+1))
+                     ((slot (slot @136+8 pd8))
                       (body
                        (Call_direct
                         ((fn 0) (tail false)
-                         (arg_slots ((slot s0+0 p16+1) (slot s0+0 p17+1)))
+                         (arg_slots ((slot @144+8 pd8) (slot @152+8 pd8)))
                          (args
-                          ((Local (slot s0+0 p0+1))
+                          ((Local (slot @0+8 pd8))
                            (Construct
                             ((case 0)
                              (write_plan
-                              (((ptr_index 0) (ptr_words 1)
-                                (discriminant (((Ptr (ptr_index 0)) 0))))))
+                              (((ptr_offsets (0))
+                                (discriminant (((Ptr (offset 0)) 0))))))
                              (args ()))))))))
                       (in_
                        (Let
-                        ((slot (slot s0+0 p18+1))
+                        ((slot (slot @160+8 pd8))
                          (body
                           (Call_direct
                            ((fn 1) (tail false)
-                            (arg_slots ((slot s0+0 p19+1) (slot s0+0 p20+1)))
+                            (arg_slots ((slot @168+8 pd8) (slot @176+8 pd8)))
                             (args
-                             ((Local (slot s0+0 p5+1))
+                             ((Local (slot @56+8 pd8))
                               (Construct
                                ((case 0)
                                 (write_plan
-                                 (((ptr_index 0) (ptr_words 1)
-                                   (discriminant (((Ptr (ptr_index 0)) 0))))))
+                                 (((ptr_offsets (0))
+                                   (discriminant (((Ptr (offset 0)) 0))))))
                                 (args ()))))))))
                          (in_
                           (Tuple
-                           ((place s0+8 p0+0)
+                           ((place @0+8 pd0)
                             (Call_direct
-                             ((fn 2) (tail false) (arg_slots ((slot s0+0 p21+1)))
-                              (args ((Local (slot s0+0 p0+1)))))))
-                           ((place s8+8 p0+0)
+                             ((fn 2) (tail false) (arg_slots ((slot @184+8 pd8)))
+                              (args ((Local (slot @0+8 pd8)))))))
+                           ((place @8+8 pd0)
                             (Call_direct
-                             ((fn 2) (tail false) (arg_slots ((slot s0+0 p22+1)))
-                              (args ((Local (slot s0+0 p0+1)))))))
-                           ((place s16+8 p0+0)
+                             ((fn 2) (tail false) (arg_slots ((slot @192+8 pd8)))
+                              (args ((Local (slot @0+8 pd8)))))))
+                           ((place @16+8 pd0)
                             (Call_direct
-                             ((fn 3) (tail false) (arg_slots ((slot s0+0 p23+1)))
-                              (args ((Local (slot s0+0 p5+1))))))))))))))))))))))))))))))
+                             ((fn 3) (tail false) (arg_slots ((slot @200+8 pd8)))
+                              (args ((Local (slot @56+8 pd8))))))))))))))))))))))))))))))
     |}]
 ;;
 
@@ -1228,215 +1228,214 @@ let test_variants =
   [%expect
     {|
     (fns
-     (((id 0) (name open_variant_handler) (params ((slot s0+8 p0+1)))
-       (frame ((scalar_bytes 24) (ptr_words 4))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name open_variant_handler) (params ((slot @8+16 pd8)))
+       (frame ((bytes 64) (ptr_bitmap (0 1 3 6 7))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+8 p1+1))
+         ((scrutinee_slot (slot @24+16 pd8))
           (scrutinee_ty "[`A of int | `B of string]")
-          (scrutinee (Local (slot s0+8 p0+1)))
+          (scrutinee (Local (slot @8+16 pd8)))
           (cases
            (((Construct
               ((case 0)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+8 p0+0) (Bind (slot s16+8 p0+0)))))))
-             => (Local (slot s16+8 p0+0)))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @8+8 pd0) (Bind (slot @40+8 pd0)))))))
+             => (Local (slot @40+8 pd0)))
             ((Construct
               ((case 1)
                (discriminant
-                (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                 (last 0) (start 0)))
-               (args (((place s0+0 p0+1) (Bind (slot s0+0 p2+1)))))))
+                (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                 (start 0)))
+               (args (((place @0+8 pd8) (Bind (slot @48+8 pd8)))))))
              =>
              (Prim_op
-              ((op String_length) (arg_slots ((slot s0+0 p3+1)))
-               (args ((Local (slot s0+0 p2+1)))))))
+              ((op String_length) (arg_slots ((slot @56+8 pd8)))
+               (args ((Local (slot @48+8 pd8)))))))
             (Any => (Lit (Int 0)))))
           (exception_cases ())))))
-      ((id 1) (name narrow) (params ((slot s0+16 p0+0) (slot s0+0 p0+1)))
-       (frame ((scalar_bytes 48) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
+      ((id 1) (name narrow) (params ((slot @8+16 pd0) (slot @24+8 pd8)))
+       (frame ((bytes 72) (ptr_bitmap (0 3 7)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Caller_region)) (result ((bytes 8) (ptrdata 0)))
+       (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s16+16 p0+0)) (scrutinee_ty "[`A | `B of int]")
-          (scrutinee (Local (slot s0+16 p0+0)))
+         ((scrutinee_slot (slot @32+16 pd0)) (scrutinee_ty "[`A | `B of int]")
+          (scrutinee (Local (slot @8+16 pd0)))
           (cases
            (((Construct
-              ((case 0)
-               (discriminant (Tag (Scalar (scalar_offset 0) (scalar I8))))
+              ((case 0) (discriminant (Tag (Scalar (offset 0) (scalar I8))))
                (args ())))
              => (Lit (Int 1)))
             ((Bind_variant_narrow
-              ((slot (slot s32+8 p0+0))
-               (src_discriminant (Tag (Scalar (scalar_offset 0) (scalar I8))))
+              ((slot (slot @48+8 pd0))
+               (src_discriminant (Tag (Scalar (offset 0) (scalar I8))))
                (cases
-                (((src_case 1) (src_payload (place s8+8 p0+0))
-                  (dst_write_plan
-                   (((ptr_index 0) (ptr_words 0) (discriminant ()))))
-                  (dst_payload (place s0+8 p0+0)))))))
+                (((src_case 1) (src_payload (place @8+8 pd0))
+                  (dst_write_plan (((ptr_offsets ()) (discriminant ()))))
+                  (dst_payload (place @0+8 pd0)))))))
              =>
              (Call_indirect
-              ((fn_slot (slot s0+0 p1+1)) (fn (Local (slot s0+0 p0+1)))
-               (arg_slot (slot s40+8 p0+0)) (arg (Local (slot s32+8 p0+0)))
+              ((fn_slot (slot @56+8 pd8)) (fn (Local (slot @24+8 pd8)))
+               (arg_slot (slot @64+8 pd0)) (arg (Local (slot @48+8 pd0)))
                (tail true))))))
           (exception_cases ())))))
-      ((id 2) (name <fun>) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 2) (name <fun>) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+8 p0+0)) (scrutinee_ty "[`B of int]")
-          (scrutinee (Local (slot s0+8 p0+0)))
+         ((scrutinee_slot (slot @16+8 pd0)) (scrutinee_ty "[`B of int]")
+          (scrutinee (Local (slot @8+8 pd0)))
           (cases
            (((Construct
               ((case 0) (discriminant (Single (case 0)))
-               (args (((place s0+8 p0+0) (Bind (slot s16+8 p0+0)))))))
-             => (Local (slot s16+8 p0+0)))))
+               (args (((place @0+8 pd0) (Bind (slot @24+8 pd0)))))))
+             => (Local (slot @24+8 pd0)))))
           (exception_cases ())))))))
     (globals
-     (((id 0) (name poly_rec_ops) (layout ((s 16) (p 1)))
+     (((id 0) (name poly_rec_ops) (layout ((bytes 24) (ptrdata 16)))
        (ty "int * string * bool")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 120) (ptr_words 11)))
+         ((mutable_ false)
+          (frame ((bytes 216) (ptr_bitmap (1 3 5 7 11 12 15 18 20 23 25))))
           (init
            (Let
-            ((slot (slot s0+8 p0+1))
+            ((slot (slot @0+16 pd16))
              (body
-              (Record ((place s0+8 p0+0) (Lit (Int 1)))
-               ((place s8+0 p0+1) (Lit (String x)))))
+              (Record ((place @0+8 pd0) (Lit (Int 1)))
+               ((place @8+8 pd8) (Lit (String x)))))
              (in_
               (Let
-               ((slot (slot s8+8 p1+1))
+               ((slot (slot @16+16 pd16))
                 (body
                  (Record_update
-                  ((base_slot (slot s16+8 p2+1)) (base (Local (slot s0+8 p0+1)))
-                   (copy_fields (((place s8+0 p0+1) -> (place s8+0 p0+1))))
-                   (updates (((place s0+8 p0+0) (Lit (Int 2))))))))
+                  ((base_slot (slot @32+16 pd16))
+                   (base (Local (slot @0+16 pd16)))
+                   (copy_fields (((place @8+8 pd8) -> (place @8+8 pd8))))
+                   (updates (((place @0+8 pd0) (Lit (Int 2))))))))
                 (in_
                  (Let
-                  ((slot (slot s24+16 p3+1))
+                  ((slot (slot @48+24 pd16))
                    (body
                     (Poly_extend
-                     ((added (((place s8+1 p1+0) (Lit (Bool true)))))
-                      (base (Local (slot s8+8 p1+1)))
+                     ((added (((place @16+1 pd0) (Lit (Bool true)))))
+                      (base (Local (slot @16+16 pd16)))
                       (copy_fields
-                       (((place s0+8 p0+0) -> (place s0+8 p0+0))
-                        ((place s8+0 p0+1) -> (place s8+0 p0+1)))))))
+                       (((place @0+8 pd0) -> (place @0+8 pd0))
+                        ((place @8+8 pd8) -> (place @8+8 pd8)))))))
                    (in_
                     (Let
-                     ((slot (slot s56+1 p5+1))
+                     ((slot (slot @96+16 pd8))
                       (body
                        (Poly_restrict
-                        ((base (Local (slot s24+16 p3+1)))
+                        ((base (Local (slot @48+24 pd16)))
                          (copy_fields
-                          (((place s8+0 p0+1) -> (place s0+0 p0+1))
-                           ((place s8+1 p1+0) -> (place s0+1 p1+0)))))))
+                          (((place @8+8 pd8) -> (place @0+8 pd8))
+                           ((place @16+1 pd0) -> (place @8+1 pd0)))))))
                       (in_
                        (Match
-                        ((scrutinee_slot (slot s80+16 p7+1))
+                        ((scrutinee_slot (slot @136+24 pd16))
                          (scrutinee_ty "{`a : int; `b : string; `c : bool}")
-                         (scrutinee (Local (slot s24+16 p3+1)))
+                         (scrutinee (Local (slot @48+24 pd16)))
                          (cases
                           (((Poly_record_rest
                              ((fields
-                               (((place s0+8 p0+0) (Bind (slot s104+8 p0+0)))))
-                              (rest_slot (slot s96+1 p8+1))
+                               (((place @0+8 pd0) (Bind (slot @176+8 pd0)))))
+                              (rest_slot (slot @160+16 pd8))
                               (rest_copy
-                               (((place s8+0 p0+1) -> (place s0+0 p0+1))
-                                ((place s8+1 p1+0) -> (place s0+1 p1+0))))))
+                               (((place @8+8 pd8) -> (place @0+8 pd8))
+                                ((place @16+1 pd0) -> (place @8+1 pd0))))))
                             =>
-                            (Tuple ((place s0+8 p0+0) (Local (slot s104+8 p0+0)))
-                             ((place s8+0 p0+1)
+                            (Tuple ((place @0+8 pd0) (Local (slot @176+8 pd0)))
+                             ((place @8+8 pd8)
                               (Field
-                               ((expr (Local (slot s96+1 p8+1)))
-                                (place (place s0+0 p0+1)))))
-                             ((place s8+1 p1+0)
+                               ((expr (Local (slot @160+16 pd8)))
+                                (place (place @0+8 pd8)))))
+                             ((place @16+1 pd0)
                               (Field
-                               ((expr (Local (slot s56+1 p5+1)))
-                                (place (place s0+1 p1+0)))))))))
+                               ((expr (Local (slot @96+16 pd8)))
+                                (place (place @8+1 pd0)))))))))
                          (exception_cases ()))))))))))))))))))))
-      ((id 1) (name test_variants) (layout ((s 32) (p 0)))
+      ((id 1) (name test_variants) (layout ((bytes 32) (ptrdata 0)))
        (ty "int * int * int * int")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 128) (ptr_words 5)))
+         ((mutable_ false) (frame ((bytes 168) (ptr_bitmap (1 6 9 11 16))))
           (init
            (Let
-            ((slot (slot s0+8 p0+0))
+            ((slot (slot @0+8 pd0))
              (body
               (Call_direct
-               ((fn 0) (tail false) (arg_slots ((slot s8+8 p0+1)))
+               ((fn 0) (tail false) (arg_slots ((slot @8+16 pd8)))
                 (args
                  ((Construct
                    ((case 0)
                     (write_plan
-                     (((ptr_index 0) (ptr_words 1)
-                       (discriminant (((Ptr (ptr_index 0)) 0))))))
-                    (args (((place s0+8 p0+0) (Lit (Int 42))))))))))))
+                     (((ptr_offsets (0)) (discriminant (((Ptr (offset 0)) 0))))))
+                    (args (((place @8+8 pd0) (Lit (Int 42))))))))))))
              (in_
               (Let
-               ((slot (slot s24+8 p0+0))
+               ((slot (slot @32+8 pd0))
                 (body
                  (Match
-                  ((scrutinee_slot (slot s32+1 p0+0)) (scrutinee_ty bool)
+                  ((scrutinee_slot (slot @40+1 pd0)) (scrutinee_ty bool)
                    (scrutinee (Lit (Bool true)))
                    (cases
                     (((Lit (Bool true)) =>
                       (Call_direct
-                       ((fn 0) (tail false) (arg_slots ((slot s40+8 p1+1)))
+                       ((fn 0) (tail false) (arg_slots ((slot @48+16 pd8)))
                         (args
                          ((Construct
                            ((case 0)
                             (write_plan
-                             (((ptr_index 0) (ptr_words 1)
-                               (discriminant (((Ptr (ptr_index 0)) 0))))))
-                            (args (((place s0+8 p0+0) (Lit (Int 1))))))))))))
+                             (((ptr_offsets (0))
+                               (discriminant (((Ptr (offset 0)) 0))))))
+                            (args (((place @8+8 pd0) (Lit (Int 1))))))))))))
                      ((Lit (Bool false)) =>
                       (Call_direct
-                       ((fn 0) (tail false) (arg_slots ((slot s56+8 p2+1)))
+                       ((fn 0) (tail false) (arg_slots ((slot @72+16 pd8)))
                         (args
                          ((Construct
                            ((case 1)
-                            (write_plan
-                             (((ptr_index 0) (ptr_words 1) (discriminant ()))))
-                            (args (((place s0+0 p0+1) (Lit (String hi))))))))))))))
+                            (write_plan (((ptr_offsets (0)) (discriminant ()))))
+                            (args (((place @0+8 pd8) (Lit (String hi))))))))))))))
                    (exception_cases ()))))
                 (in_
                  (Let
-                  ((slot (slot s64+8 p0+0))
+                  ((slot (slot @96+8 pd0))
                    (body
                     (Call_direct
                      ((fn 1) (tail false)
-                      (arg_slots ((slot s72+16 p0+0) (slot s0+0 p4+1)))
+                      (arg_slots ((slot @104+16 pd0) (slot @128+8 pd8)))
                       (args
                        ((Construct
                          ((case 1)
                           (write_plan
-                           (((ptr_index 0) (ptr_words 0)
-                             (discriminant
-                              (((Scalar (scalar_offset 0) (scalar I8)) 1))))))
-                          (args (((place s8+8 p0+0) (Lit (Int 10)))))))
+                           (((ptr_offsets ())
+                             (discriminant (((Scalar (offset 0) (scalar I8)) 1))))))
+                          (args (((place @8+8 pd0) (Lit (Int 10)))))))
                         (Make_closure
-                         ((fn 2) (placement Region) (env ((s 0) (p 0)))
+                         ((fn 2) (placement Region) (env ((bytes 0) (ptrdata 0)))
                           (captures ()))))))))
                    (in_
                     (Let
-                     ((slot (slot s96+16 p0+0))
+                     ((slot (slot @136+16 pd0))
                       (body
-                       (Record ((place s0+8 p0+0) (Lit (Int 10)))
-                        ((place s8+8 p0+0) (Lit (Int 20)))))
+                       (Record ((place @0+8 pd0) (Lit (Int 10)))
+                        ((place @8+8 pd0) (Lit (Int 20)))))
                       (in_
-                       (Tuple ((place s0+8 p0+0) (Local (slot s0+8 p0+0)))
-                        ((place s8+8 p0+0) (Local (slot s24+8 p0+0)))
-                        ((place s16+8 p0+0) (Local (slot s64+8 p0+0)))
-                        ((place s24+8 p0+0)
+                       (Tuple ((place @0+8 pd0) (Local (slot @0+8 pd0)))
+                        ((place @8+8 pd0) (Local (slot @32+8 pd0)))
+                        ((place @16+8 pd0) (Local (slot @96+8 pd0)))
+                        ((place @24+8 pd0)
                          (Field
-                          ((expr (Local (slot s96+16 p0+0)))
-                           (place (place s0+8 p0+0)))))))))))))))))))))))))
+                          ((expr (Local (slot @136+16 pd0)))
+                           (place (place @0+8 pd0)))))))))))))))))))))))))
     |}]
 ;;
 
@@ -1474,73 +1473,77 @@ let test_let_mut =
   [%expect
     {|
     (fns
-     (((id 0) (name test_store) (params ((slot s0+0 p0+1) (slot s0+0 p1+1)))
-       (frame ((scalar_bytes 16) (ptr_words 4))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 0) (p 0))) (result_ty unit)
+     (((id 0) (name test_store) (params ((slot @8+8 pd8) (slot @16+8 pd8)))
+       (frame ((bytes 56) (ptr_bitmap (0 1 2 3 5))))
+       (env ((bytes 0) (ptrdata 0))) (partials (Heap))
+       (result ((bytes 0) (ptrdata 0))) (result_ty unit)
        (body
         (Seq
          ((first
            (Store
-            ((ptr (Local (slot s0+0 p1+1))) (place (place s0+8 p0+0))
+            ((ptr (Local (slot @16+8 pd8))) (place (place @0+8 pd0))
              (value (Lit (Int 7))))))
           (second
            (Store
-            ((ptr (Local (slot s0+0 p0+1))) (place (place s16+8 p0+0))
+            ((ptr (Local (slot @8+8 pd8))) (place (place @16+8 pd0))
              (value (Lit (Int 42))))))))))
-      ((id 1) (name inc) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 3))) (env ((s 0) (p 1)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 1) (name inc) (params ((slot @0+0 pd0)))
+       (frame ((bytes 56) (ptr_bitmap (0 3 5 6)))) (env ((bytes 8) (ptrdata 8)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Seq
          ((first
            (Store
-            ((ptr (Capture (place s0+0 p0+1))) (place (place s0+8 p0+0))
+            ((ptr (Capture (place @0+8 pd8))) (place (place @0+8 pd0))
              (value
               (Prim_op
-               ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
+               ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @32+8 pd0)))
                 (args
                  ((Deref
-                   ((content ((s 8) (p 0))) (ptr (Capture (place s0+0 p0+1)))))
+                   ((content ((bytes 8) (ptrdata 0)))
+                    (ptr (Capture (place @0+8 pd8)))))
                   (Lit (Int 1))))))))))
           (second
-           (Deref ((content ((s 8) (p 0))) (ptr (Capture (place s0+0 p0+1))))))))))))
+           (Deref
+            ((content ((bytes 8) (ptrdata 0))) (ptr (Capture (place @0+8 pd8))))))))))))
     (globals
-     (((id 0) (name test_store) (layout ((s 0) (p 1)))
+     (((id 0) (name test_store) (layout ((bytes 8) (ptrdata 8)))
        (ty "ptr[outer] -> ptr[int] -> unit") (kind (Function 0)))
-      ((id 1) (name test_let_mut) (layout ((s 16) (p 0))) (ty "int * int")
+      ((id 1) (name test_let_mut) (layout ((bytes 16) (ptrdata 0)))
+       (ty "int * int")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 40) (ptr_words 2)))
+         ((mutable_ false) (frame ((bytes 56) (ptr_bitmap (4 6))))
           (init
            (Let_mut
-            ((slot (slot s0+8 p0+0)) (body (Lit (Int 0)))
+            ((slot (slot @0+8 pd0)) (body (Lit (Int 0)))
              (in_
               (Seq
                ((first
                  (Assign_local
-                  ((slot (slot s0+8 p0+0))
+                  ((slot (slot @0+8 pd0))
                    (value
                     (Prim_op
                      ((op Int_add)
-                      (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-                      (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))))))
+                      (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+                      (args ((Local (slot @0+8 pd0)) (Lit (Int 1))))))))))
                 (second
                  (Let_mut_cell
-                  ((slot (slot s0+0 p0+1)) (content ((s 8) (p 0)))
+                  ((slot (slot @32+8 pd8)) (content ((bytes 8) (ptrdata 0)))
                    (placement Region) (body (Lit (Int 10)))
                    (in_
-                    (Tuple ((place s0+8 p0+0) (Local (slot s0+8 p0+0)))
-                     ((place s8+8 p0+0)
+                    (Tuple ((place @0+8 pd0) (Local (slot @0+8 pd0)))
+                     ((place @8+8 pd0)
                       (Call_indirect
-                       ((fn_slot (slot s0+0 p1+1))
+                       ((fn_slot (slot @48+8 pd8))
                         (fn
                          (Make_closure
-                          ((fn 1) (placement Region) (env ((s 0) (p 1)))
+                          ((fn 1) (placement Region)
+                           (env ((bytes 8) (ptrdata 8)))
                            (captures
-                            (((src (Local (slot s0+0 p0+1)))
-                              (dst (place s0+0 p0+1))))))))
-                        (arg_slot (slot s0+0 p0+0)) (arg (Lit Unit))
-                        (tail false)))))))))))))))))))))
+                            (((src (Local (slot @32+8 pd8)))
+                              (dst (place @0+8 pd8))))))))
+                        (arg_slot (slot @0+0 pd0)) (arg (Lit Unit)) (tail false)))))))))))))))))))))
     |}]
 ;;
 
@@ -1591,98 +1594,100 @@ let call_nontail (n : int) = f n [@nontail]
   [%expect
     {|
     (fns
-     (((id 0) (name mk) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+     (((id 0) (name mk) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Heap) (content ((s 8) (p 0)))
-          (value (Local (slot s0+8 p0+0)))))))
-      ((id 1) (name mk) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+         ((placement Heap) (content ((bytes 8) (ptrdata 0)))
+          (value (Local (slot @8+8 pd0)))))))
+      ((id 1) (name mk) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Heap) (content ((s 8) (p 0)))
-          (value (Local (slot s0+8 p0+0)))))))
-      ((id 2) (name sum) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 0) (ptr_words 2))) (env ((s 0) (p 0))) (partials ())
-       (result ((s 8) (p 0))) (result_ty int)
-       (body (Deref ((content ((s 8) (p 0))) (ptr (Local (slot s0+0 p0+1)))))))
-      ((id 3) (name f) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+         ((placement Heap) (content ((bytes 8) (ptrdata 0)))
+          (value (Local (slot @8+8 pd0)))))))
+      ((id 2) (name sum) (params ((slot @8+8 pd8)))
+       (frame ((bytes 24) (ptr_bitmap (0 1 2)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
+       (body
+        (Deref ((content ((bytes 8) (ptrdata 0))) (ptr (Local (slot @8+8 pd8)))))))
+      ((id 3) (name f) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))))
-      ((id 4) (name make_in_caller) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+         ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+          (args ((Local (slot @8+8 pd0)) (Lit (Int 1))))))))
+      ((id 4) (name make_in_caller) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Exclave
          (Box_make
-          ((placement Caller_region) (content ((s 8) (p 0)))
-           (value (Local (slot s0+8 p0+0))))))))
-      ((id 5) (name call_tail) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+          ((placement Caller_region) (content ((bytes 8) (ptrdata 0)))
+           (value (Local (slot @8+8 pd0))))))))
+      ((id 5) (name call_tail) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 3) (tail true) (arg_slots ((slot s8+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0))))))))
-      ((id 6) (name call_nontail) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+         ((fn 3) (tail true) (arg_slots ((slot @16+8 pd0)))
+          (args ((Local (slot @8+8 pd0))))))))
+      ((id 6) (name call_nontail) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 3) (tail false) (arg_slots ((slot s8+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0))))))))))
+         ((fn 3) (tail false) (arg_slots ((slot @16+8 pd0)))
+          (args ((Local (slot @8+8 pd0))))))))))
     (globals
-     (((id 0) (name test_modes) (layout ((s 8) (p 1))) (ty "box[int] * int")
+     (((id 0) (name test_modes) (layout ((bytes 16) (ptrdata 8)))
+       (ty "box[int] * int")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 48) (ptr_words 3)))
+         ((mutable_ false) (frame ((bytes 72) (ptr_bitmap (0 3 6))))
           (init
            (Let
-            ((slot (slot s0+0 p0+1))
+            ((slot (slot @0+8 pd8))
              (body
               (Call_direct
-               ((fn 0) (tail false) (arg_slots ((slot s0+8 p0+0)))
+               ((fn 0) (tail false) (arg_slots ((slot @8+8 pd0)))
                 (args ((Lit (Int 1)))))))
              (in_
               (Let
-               ((slot (slot s8+8 p0+0))
+               ((slot (slot @16+8 pd0))
                 (body
                  (Region
-                  ((clear_ptrs (1 2))
+                  ((clear_words (3 6))
                    (body
                     (Let
-                     ((slot (slot s0+0 p1+1))
+                     ((slot (slot @24+8 pd8))
                       (body
                        (Call_direct
-                        ((fn 1) (tail false) (arg_slots ((slot s16+8 p0+0)))
+                        ((fn 1) (tail false) (arg_slots ((slot @32+8 pd0)))
                          (args ((Lit (Int 2)))))))
                       (in_
                        (Prim_op
                         ((op Int_add)
-                         (arg_slots ((slot s24+8 p0+0) (slot s32+8 p0+0)))
+                         (arg_slots ((slot @40+8 pd0) (slot @56+8 pd0)))
                          (args
                           ((Call_direct
-                            ((fn 2) (tail false) (arg_slots ((slot s0+0 p2+1)))
-                             (args ((Local (slot s0+0 p1+1))))))
+                            ((fn 2) (tail false) (arg_slots ((slot @48+8 pd8)))
+                             (args ((Local (slot @24+8 pd8))))))
                            (Call_direct
-                            ((fn 3) (tail false) (arg_slots ((slot s40+8 p0+0)))
+                            ((fn 3) (tail false) (arg_slots ((slot @64+8 pd0)))
                              (args ((Lit (Int 3)))))))))))))))))
                 (in_
-                 (Tuple ((place s8+0 p0+1) (Local (slot s0+0 p0+1)))
-                  ((place s0+8 p1+0) (Local (slot s8+8 p0+0)))))))))))))))
-      ((id 1) (name make_in_caller) (layout ((s 0) (p 1)))
+                 (Tuple ((place @0+8 pd8) (Local (slot @0+8 pd8)))
+                  ((place @8+8 pd0) (Local (slot @16+8 pd0)))))))))))))))
+      ((id 1) (name make_in_caller) (layout ((bytes 8) (ptrdata 8)))
        (ty "int -> box[int] @ local") (kind (Function 4)))
-      ((id 2) (name call_tail) (layout ((s 0) (p 1))) (ty "int -> int")
+      ((id 2) (name call_tail) (layout ((bytes 8) (ptrdata 8))) (ty "int -> int")
        (kind (Function 5)))
-      ((id 3) (name call_nontail) (layout ((s 0) (p 1))) (ty "int -> int")
-       (kind (Function 6)))))
+      ((id 3) (name call_nontail) (layout ((bytes 8) (ptrdata 8)))
+       (ty "int -> int") (kind (Function 6)))))
     |}]
 ;;
 
@@ -1728,174 +1733,170 @@ let test_misc =
   [%expect
     {|
     (fns
-     (((id 0) (name even) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 1) (p 0))) (result_ty bool)
+     (((id 0) (name even) (params ((slot @8+8 pd0)))
+       (frame ((bytes 64) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 1) (ptrdata 0))) (result_ty bool)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @16+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_equal) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
            (((Lit (Bool true)) => (Lit (Bool true)))
             ((Lit (Bool false)) =>
              (Call_direct
-              ((fn 1) (tail true) (arg_slots ((slot s32+8 p0+0)))
+              ((fn 1) (tail true) (arg_slots ((slot @40+8 pd0)))
                (args
                 ((Prim_op
-                  ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                   (args ((Local (slot s0+8 p0+0)) (Lit (Int 1)))))))))))))
+                  ((op Int_sub) (arg_slots ((slot @48+8 pd0) (slot @56+8 pd0)))
+                   (args ((Local (slot @8+8 pd0)) (Lit (Int 1)))))))))))))
           (exception_cases ())))))
-      ((id 1) (name odd) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 1) (p 0))) (result_ty bool)
+      ((id 1) (name odd) (params ((slot @8+8 pd0)))
+       (frame ((bytes 64) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 1) (ptrdata 0))) (result_ty bool)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @16+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_equal) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
            (((Lit (Bool true)) => (Lit (Bool false)))
             ((Lit (Bool false)) =>
              (Call_direct
-              ((fn 0) (tail true) (arg_slots ((slot s32+8 p0+0)))
+              ((fn 0) (tail true) (arg_slots ((slot @40+8 pd0)))
                (args
                 ((Prim_op
-                  ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                   (args ((Local (slot s0+8 p0+0)) (Lit (Int 1)))))))))))))
+                  ((op Int_sub) (arg_slots ((slot @48+8 pd0) (slot @56+8 pd0)))
+                   (args ((Local (slot @8+8 pd0)) (Lit (Int 1)))))))))))))
           (exception_cases ())))))))
     (globals
-     (((id 0) (name test_misc) (layout ((s 16) (p 3)))
+     (((id 0) (name test_misc) (layout ((bytes 48) (ptrdata 24)))
        (ty "list[int] * list[string] * list[bool] * option[unit] * int * bool")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 80) (ptr_words 14)))
+         ((mutable_ false)
+          (frame ((bytes 192) (ptr_bitmap (0 1 3 4 5 6 7 8 9 11 14 16 19 22))))
           (init
            (Let
-            ((slot (slot s0+0 p0+1))
+            ((slot (slot @0+8 pd8))
              (body
               (Construct
-               ((case 1)
-                (write_plan (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+               ((case 1) (write_plan (((ptr_offsets (0)) (discriminant ()))))
                 (args
-                 (((place s0+0 p0+1)
+                 (((place @0+8 pd8)
                    (Box_make
-                    ((placement Heap) (content ((s 8) (p 1)))
+                    ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                      (value
-                      (Tuple ((place s0+8 p0+0) (Lit (Int 1)))
-                       ((place s8+0 p0+1) (Global 1))))))))))))
+                      (Tuple ((place @0+8 pd0) (Lit (Int 1)))
+                       ((place @8+8 pd8) (Global 1))))))))))))
              (in_
               (Let
-               ((slot (slot s0+0 p3+1))
+               ((slot (slot @32+8 pd8))
                 (body
                  (Construct
-                  ((case 1)
-                   (write_plan (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                  ((case 1) (write_plan (((ptr_offsets (0)) (discriminant ()))))
                    (args
-                    (((place s0+0 p0+1)
+                    (((place @0+8 pd8)
                       (Box_make
-                       ((placement Heap) (content ((s 0) (p 2)))
+                       ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                         (value
-                         (Tuple ((place s0+0 p0+1) (Lit (String x)))
-                          ((place s0+0 p1+1) (Global 2))))))))))))
+                         (Tuple ((place @0+8 pd8) (Lit (String x)))
+                          ((place @8+8 pd8) (Global 2))))))))))))
                 (in_
                  (Let
-                  ((slot (slot s0+0 p7+1))
+                  ((slot (slot @64+8 pd8))
                    (body
                     (Construct
                      ((case 1)
-                      (write_plan
-                       (((ptr_index 0) (ptr_words 1) (discriminant ()))))
+                      (write_plan (((ptr_offsets (0)) (discriminant ()))))
                       (args
-                       (((place s0+0 p0+1)
+                       (((place @0+8 pd8)
                          (Box_make
-                          ((placement Heap) (content ((s 1) (p 1)))
+                          ((placement Heap) (content ((bytes 16) (ptrdata 16)))
                            (value
-                            (Tuple ((place s0+1 p0+0) (Lit (Bool true)))
-                             ((place s1+0 p0+1)
+                            (Tuple ((place @0+1 pd0) (Lit (Bool true)))
+                             ((place @8+8 pd8)
                               (Construct
                                ((case 0)
                                 (write_plan
-                                 (((ptr_index 0) (ptr_words 1)
-                                   (discriminant (((Ptr (ptr_index 0)) 0))))))
+                                 (((ptr_offsets (0))
+                                   (discriminant (((Ptr (offset 0)) 0))))))
                                 (args ()))))))))))))))
                    (in_
                     (Let
-                     ((slot (slot s16+8 p0+0))
+                     ((slot (slot @96+8 pd0))
                       (body
                        (Match
-                        ((scrutinee_slot (slot s24+8 p0+0)) (scrutinee_ty int)
+                        ((scrutinee_slot (slot @104+8 pd0)) (scrutinee_ty int)
                          (scrutinee
                           (Intrinsic_call
                            ((intrinsic Raise)
                             (arg
                              (Construct_exn
-                              ((name Boom) (payload ((s 8) (p 1)))
+                              ((name Boom) (payload ((bytes 16) (ptrdata 16)))
                                (arg_tys (int string))
                                (args
-                                (((place s0+8 p0+0) (Lit (Int 1)))
-                                 ((place s8+0 p0+1) (Lit (String err)))))))))))
+                                (((place @0+8 pd0) (Lit (Int 1)))
+                                 ((place @8+8 pd8) (Lit (String err)))))))))))
                          (cases
-                          (((Bind (slot s40+8 p0+0)) =>
-                            (Local (slot s40+8 p0+0)))))
+                          (((Bind (slot @136+8 pd0)) =>
+                            (Local (slot @136+8 pd0)))))
                          (exception_cases
                           (((Construct_exn
-                             ((name Boom) (payload ((s 8) (p 1)))
+                             ((name Boom) (payload ((bytes 16) (ptrdata 16)))
                               (args
-                               (((place s0+8 p0+0) (Bind (slot s48+8 p0+0)))
-                                ((place s8+0 p0+1) (Bind (slot s0+0 p12+1)))))))
+                               (((place @0+8 pd0) (Bind (slot @144+8 pd0)))
+                                ((place @8+8 pd8) (Bind (slot @152+8 pd8)))))))
                             =>
                             (Prim_op
                              ((op Int_add)
-                              (arg_slots ((slot s56+8 p0+0) (slot s64+8 p0+0)))
+                              (arg_slots ((slot @160+8 pd0) (slot @168+8 pd0)))
                               (args
-                               ((Local (slot s48+8 p0+0))
+                               ((Local (slot @144+8 pd0))
                                 (Prim_op
                                  ((op String_length)
-                                  (arg_slots ((slot s0+0 p13+1)))
-                                  (args ((Local (slot s0+0 p12+1))))))))))))))))
+                                  (arg_slots ((slot @176+8 pd8)))
+                                  (args ((Local (slot @152+8 pd8))))))))))))))))
                       (in_
-                       (Tuple ((place s8+0 p0+1) (Local (slot s0+0 p0+1)))
-                        ((place s8+0 p1+1) (Local (slot s0+0 p3+1)))
-                        ((place s8+0 p2+1) (Local (slot s0+0 p7+1)))
-                        ((place s8+1 p3+0)
+                       (Tuple ((place @0+8 pd8) (Local (slot @0+8 pd8)))
+                        ((place @8+8 pd8) (Local (slot @32+8 pd8)))
+                        ((place @16+8 pd8) (Local (slot @64+8 pd8)))
+                        ((place @24+1 pd0)
                          (Construct
                           ((case 0)
                            (write_plan
-                            (((ptr_index 0) (ptr_words 0)
+                            (((ptr_offsets ())
                               (discriminant
-                               (((Scalar (scalar_offset 0) (scalar I8)) 0))))))
+                               (((Scalar (offset 0) (scalar I8)) 0))))))
                            (args ()))))
-                        ((place s0+8 p3+0) (Local (slot s16+8 p0+0)))
-                        ((place s9+1 p3+0)
+                        ((place @32+8 pd0) (Local (slot @96+8 pd0)))
+                        ((place @40+1 pd0)
                          (Call_direct
-                          ((fn 0) (tail false) (arg_slots ((slot s72+8 p0+0)))
+                          ((fn 0) (tail false) (arg_slots ((slot @184+8 pd0)))
                            (args ((Lit (Int 4)))))))))))))))))))))))))
-      ((id 1) (name empty) (layout ((s 0) (p 1))) (ty list[int])
+      ((id 1) (name empty) (layout ((bytes 8) (ptrdata 8))) (ty list[int])
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 0) (ptr_words 0)))
+         ((mutable_ false) (frame ((bytes 0) (ptr_bitmap ())))
           (init
            (Construct
             ((case 0)
              (write_plan
-              (((ptr_index 0) (ptr_words 1)
-                (discriminant (((Ptr (ptr_index 0)) 0))))))
+              (((ptr_offsets (0)) (discriminant (((Ptr (offset 0)) 0))))))
              (args ()))))))))
-      ((id 2) (name empty) (layout ((s 0) (p 1))) (ty list[string])
+      ((id 2) (name empty) (layout ((bytes 8) (ptrdata 8))) (ty list[string])
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 0) (ptr_words 0)))
+         ((mutable_ false) (frame ((bytes 0) (ptr_bitmap ())))
           (init
            (Construct
             ((case 0)
              (write_plan
-              (((ptr_index 0) (ptr_words 1)
-                (discriminant (((Ptr (ptr_index 0)) 0))))))
+              (((ptr_offsets (0)) (discriminant (((Ptr (offset 0)) 0))))))
              (args ()))))))))))
     |}]
 ;;
@@ -1940,200 +1941,201 @@ let test_closures =
   [%expect
     {|
     (fns
-     (((id 0) (name nested_captures) (params ((slot s0+8 p0+0) (slot s0+0 p0+1)))
-       (frame ((scalar_bytes 16) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name nested_captures) (params ((slot @8+8 pd0) (slot @16+8 pd8)))
+       (frame ((bytes 40) (ptr_bitmap (0 2 3)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Caller_region)) (result ((bytes 8) (ptrdata 0)))
+       (result_ty int)
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p1+1))
+         ((fn_slot (slot @24+8 pd8))
           (fn
            (Make_closure
-            ((fn 1) (placement Heap) (env ((s 8) (p 1)))
+            ((fn 1) (placement Heap) (env ((bytes 16) (ptrdata 16)))
              (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0)))
-               ((src (Local (slot s0+0 p0+1))) (dst (place s8+0 p0+1))))))))
-          (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 2))) (tail true)))))
-      ((id 1) (name f) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 1))) (env ((s 8) (p 1)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+              (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0)))
+               ((src (Local (slot @16+8 pd8))) (dst (place @8+8 pd8))))))))
+          (arg_slot (slot @32+8 pd0)) (arg (Lit (Int 2))) (tail true)))))
+      ((id 1) (name f) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0 2)))) (env ((bytes 16) (ptrdata 16)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p0+1))
+         ((fn_slot (slot @16+8 pd8))
           (fn
            (Make_closure
-            ((fn 2) (placement Heap) (env ((s 16) (p 1)))
+            ((fn 2) (placement Heap) (env ((bytes 24) (ptrdata 24)))
              (captures
-              (((src (Outer_capture (place s0+8 p0+0))) (dst (place s0+8 p0+0)))
-               ((src (Local (slot s0+8 p0+0))) (dst (place s8+8 p0+0)))
-               ((src (Outer_capture (place s8+0 p0+1))) (dst (place s16+0 p0+1))))))))
-          (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 1))) (tail true)))))
-      ((id 2) (name g) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 1))) (env ((s 16) (p 1)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+              (((src (Outer_capture (place @0+8 pd0))) (dst (place @0+8 pd0)))
+               ((src (Local (slot @8+8 pd0))) (dst (place @8+8 pd0)))
+               ((src (Outer_capture (place @8+8 pd8))) (dst (place @16+8 pd8))))))))
+          (arg_slot (slot @24+8 pd0)) (arg (Lit (Int 1))) (tail true)))))
+      ((id 2) (name g) (params ((slot @8+8 pd0)))
+       (frame ((bytes 72) (ptr_bitmap (0 8)))) (env ((bytes 24) (ptrdata 24)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s32+8 p0+0)))
+         ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @40+8 pd0)))
           (args
            ((Prim_op
-             ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-              (args ((Capture (place s0+8 p0+0)) (Capture (place s8+8 p0+0))))))
+             ((op Int_add) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+              (args ((Capture (place @0+8 pd0)) (Capture (place @8+8 pd0))))))
             (Prim_op
-             ((op Int_add) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
+             ((op Int_add) (arg_slots ((slot @48+8 pd0) (slot @56+8 pd0)))
               (args
-               ((Local (slot s0+8 p0+0))
+               ((Local (slot @8+8 pd0))
                 (Prim_op
-                 ((op String_length) (arg_slots ((slot s0+0 p0+1)))
-                  (args ((Capture (place s16+0 p0+1))))))))))))))))
-      ((id 3) (name rec_local_with_capture) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+                 ((op String_length) (arg_slots ((slot @64+8 pd8)))
+                  (args ((Capture (place @16+8 pd8))))))))))))))))
+      ((id 3) (name rec_local_with_capture) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0 2)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p0+1))
+         ((fn_slot (slot @16+8 pd8))
           (fn
            (Make_closure
-            ((fn 4) (placement Heap) (env ((s 8) (p 0)))
-             (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-          (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 5))) (tail true)))))
-      ((id 4) (name loop) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 56) (ptr_words 1))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+            ((fn 4) (placement Heap) (env ((bytes 8) (ptrdata 0)))
+             (captures (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+          (arg_slot (slot @24+8 pd0)) (arg (Lit (Int 5))) (tail true)))))
+      ((id 4) (name loop) (params ((slot @8+8 pd0)))
+       (frame ((bytes 72) (ptr_bitmap (0 5)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @16+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_equal) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
-           (((Lit (Bool true)) => (Capture (place s0+8 p0+0)))
+           (((Lit (Bool true)) => (Capture (place @0+8 pd0)))
             ((Lit (Bool false)) =>
              (Call_indirect
-              ((fn_slot (slot s0+0 p0+1)) (fn Self_closure)
-               (arg_slot (slot s32+8 p0+0))
+              ((fn_slot (slot @40+8 pd8)) (fn Self_closure)
+               (arg_slot (slot @48+8 pd0))
                (arg
                 (Prim_op
-                 ((op Int_sub) (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                  (args ((Local (slot s0+8 p0+0)) (Lit (Int 1)))))))
+                 ((op Int_sub) (arg_slots ((slot @56+8 pd0) (slot @64+8 pd0)))
+                  (args ((Local (slot @8+8 pd0)) (Lit (Int 1)))))))
                (tail true))))))
           (exception_cases ())))))
-      ((id 5) (name poly_outer) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 4))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 16) (p 1))) (result_ty "int * int * string")
+      ((id 5) (name poly_outer) (params ((slot @8+8 pd0)))
+       (frame ((bytes 64) (ptr_bitmap (0 2 4 6 7))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 24) (ptrdata 24))) (result_ty "int * int * string")
        (body
         (Tuple
-         ((place s0+8 p0+0)
+         ((place @0+8 pd0)
           (Call_indirect
-           ((fn_slot (slot s0+0 p0+1))
+           ((fn_slot (slot @16+8 pd8))
             (fn
              (Make_closure
-              ((fn 6) (placement Region) (env ((s 8) (p 0)))
+              ((fn 6) (placement Region) (env ((bytes 8) (ptrdata 0)))
                (captures
-                (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-            (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 1))) (tail false))))
-         ((place s8+8 p0+0)
+                (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+            (arg_slot (slot @24+8 pd0)) (arg (Lit (Int 1))) (tail false))))
+         ((place @8+8 pd0)
           (Call_indirect
-           ((fn_slot (slot s0+0 p1+1))
+           ((fn_slot (slot @32+8 pd8))
             (fn
              (Make_closure
-              ((fn 6) (placement Region) (env ((s 8) (p 0)))
+              ((fn 6) (placement Region) (env ((bytes 8) (ptrdata 0)))
                (captures
-                (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-            (arg_slot (slot s16+8 p0+0)) (arg (Lit (Int 2))) (tail false))))
-         ((place s16+0 p0+1)
+                (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+            (arg_slot (slot @40+8 pd0)) (arg (Lit (Int 2))) (tail false))))
+         ((place @16+8 pd8)
           (Call_indirect
-           ((fn_slot (slot s0+0 p2+1))
+           ((fn_slot (slot @48+8 pd8))
             (fn
              (Make_closure
-              ((fn 7) (placement Region) (env ((s 8) (p 0)))
+              ((fn 7) (placement Region) (env ((bytes 8) (ptrdata 0)))
                (captures
-                (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-            (arg_slot (slot s0+0 p3+1)) (arg (Lit (String hi))) (tail false)))))))
-      ((id 6) (name poly_inner) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+                (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+            (arg_slot (slot @56+8 pd8)) (arg (Lit (String hi))) (tail false)))))))
+      ((id 6) (name poly_inner) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Let
-         ((slot (slot s8+8 p0+0)) (body (Capture (place s0+8 p0+0)))
-          (in_ (Local (slot s0+8 p0+0)))))))
-      ((id 7) (name poly_inner) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 8) (ptr_words 1))) (env ((s 8) (p 0))) (partials ())
-       (result ((s 0) (p 1))) (result_ty string)
+         ((slot (slot @16+8 pd0)) (body (Capture (place @0+8 pd0)))
+          (in_ (Local (slot @8+8 pd0)))))))
+      ((id 7) (name poly_inner) (params ((slot @8+8 pd8)))
+       (frame ((bytes 24) (ptr_bitmap (0 1)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty string)
        (body
         (Let
-         ((slot (slot s0+8 p0+0)) (body (Capture (place s0+8 p0+0)))
-          (in_ (Local (slot s0+0 p0+1)))))))
-      ((id 8) (name poly_outer) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 16) (ptr_words 5))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 16) (p 1))) (result_ty "int * int * string")
+         ((slot (slot @16+8 pd0)) (body (Capture (place @0+8 pd0)))
+          (in_ (Local (slot @8+8 pd8)))))))
+      ((id 8) (name poly_outer) (params ((slot @8+8 pd8)))
+       (frame ((bytes 64) (ptr_bitmap (0 1 2 4 6 7))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 24) (ptrdata 24))) (result_ty "int * int * string")
        (body
         (Tuple
-         ((place s0+8 p0+0)
+         ((place @0+8 pd0)
           (Call_indirect
-           ((fn_slot (slot s0+0 p1+1))
+           ((fn_slot (slot @16+8 pd8))
             (fn
              (Make_closure
-              ((fn 9) (placement Region) (env ((s 0) (p 1)))
+              ((fn 9) (placement Region) (env ((bytes 8) (ptrdata 8)))
                (captures
-                (((src (Local (slot s0+0 p0+1))) (dst (place s0+0 p0+1))))))))
-            (arg_slot (slot s0+8 p0+0)) (arg (Lit (Int 1))) (tail false))))
-         ((place s8+8 p0+0)
+                (((src (Local (slot @8+8 pd8))) (dst (place @0+8 pd8))))))))
+            (arg_slot (slot @24+8 pd0)) (arg (Lit (Int 1))) (tail false))))
+         ((place @8+8 pd0)
           (Call_indirect
-           ((fn_slot (slot s0+0 p2+1))
+           ((fn_slot (slot @32+8 pd8))
             (fn
              (Make_closure
-              ((fn 9) (placement Region) (env ((s 0) (p 1)))
+              ((fn 9) (placement Region) (env ((bytes 8) (ptrdata 8)))
                (captures
-                (((src (Local (slot s0+0 p0+1))) (dst (place s0+0 p0+1))))))))
-            (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 2))) (tail false))))
-         ((place s16+0 p0+1)
+                (((src (Local (slot @8+8 pd8))) (dst (place @0+8 pd8))))))))
+            (arg_slot (slot @40+8 pd0)) (arg (Lit (Int 2))) (tail false))))
+         ((place @16+8 pd8)
           (Call_indirect
-           ((fn_slot (slot s0+0 p3+1))
+           ((fn_slot (slot @48+8 pd8))
             (fn
              (Make_closure
-              ((fn 10) (placement Region) (env ((s 0) (p 1)))
+              ((fn 10) (placement Region) (env ((bytes 8) (ptrdata 8)))
                (captures
-                (((src (Local (slot s0+0 p0+1))) (dst (place s0+0 p0+1))))))))
-            (arg_slot (slot s0+0 p4+1)) (arg (Lit (String hi))) (tail false)))))))
-      ((id 9) (name poly_inner) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 8) (ptr_words 1))) (env ((s 0) (p 1))) (partials ())
-       (result ((s 8) (p 0))) (result_ty int)
+                (((src (Local (slot @8+8 pd8))) (dst (place @0+8 pd8))))))))
+            (arg_slot (slot @56+8 pd8)) (arg (Lit (String hi))) (tail false)))))))
+      ((id 9) (name poly_inner) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0 2)))) (env ((bytes 8) (ptrdata 8)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Let
-         ((slot (slot s0+0 p0+1)) (body (Capture (place s0+0 p0+1)))
-          (in_ (Local (slot s0+8 p0+0)))))))
-      ((id 10) (name poly_inner) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 0) (ptr_words 2))) (env ((s 0) (p 1))) (partials ())
-       (result ((s 0) (p 1))) (result_ty string)
+         ((slot (slot @16+8 pd8)) (body (Capture (place @0+8 pd8)))
+          (in_ (Local (slot @8+8 pd0)))))))
+      ((id 10) (name poly_inner) (params ((slot @8+8 pd8)))
+       (frame ((bytes 24) (ptr_bitmap (0 1 2)))) (env ((bytes 8) (ptrdata 8)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty string)
        (body
         (Let
-         ((slot (slot s0+0 p1+1)) (body (Capture (place s0+0 p0+1)))
-          (in_ (Local (slot s0+0 p0+1)))))))))
+         ((slot (slot @16+8 pd8)) (body (Capture (place @0+8 pd8)))
+          (in_ (Local (slot @8+8 pd8)))))))))
     (globals
-     (((id 0) (name test_closures) (layout ((s 48) (p 2)))
+     (((id 0) (name test_closures) (layout ((bytes 64) (ptrdata 64)))
        (ty "int * int * (int * int * string) * (int * int * string)")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 24) (ptr_words 2)))
+         ((mutable_ false) (frame ((bytes 40) (ptr_bitmap (1 4))))
           (init
            (Tuple
-            ((place s0+8 p0+0)
+            ((place @0+8 pd0)
              (Call_direct
-              ((fn 0) (tail false)
-               (arg_slots ((slot s0+8 p0+0) (slot s0+0 p0+1)))
+              ((fn 0) (tail false) (arg_slots ((slot @0+8 pd0) (slot @8+8 pd8)))
                (args ((Lit (Int 1)) (Lit (String a)))))))
-            ((place s8+8 p0+0)
+            ((place @8+8 pd0)
              (Call_direct
-              ((fn 3) (tail false) (arg_slots ((slot s8+8 p0+0)))
+              ((fn 3) (tail false) (arg_slots ((slot @16+8 pd0)))
                (args ((Lit (Int 3)))))))
-            ((place s16+16 p0+1)
+            ((place @16+24 pd24)
              (Call_direct
-              ((fn 5) (tail false) (arg_slots ((slot s16+8 p0+0)))
+              ((fn 5) (tail false) (arg_slots ((slot @24+8 pd0)))
                (args ((Lit (Int 10)))))))
-            ((place s32+16 p1+1)
+            ((place @40+24 pd24)
              (Call_direct
-              ((fn 8) (tail false) (arg_slots ((slot s0+0 p1+1)))
+              ((fn 8) (tail false) (arg_slots ((slot @32+8 pd8)))
                (args ((Lit (String z)))))))))))))))
     |}]
 ;;
@@ -2163,16 +2165,17 @@ let quote_capture (n : int) =
   [%expect
     {|
     (fns
-     (((id 0) (name power) (params ((slot s0+8 p0+0) (slot s0+0 p0+1)))
-       (frame ((scalar_bytes 56) (ptr_words 4))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 0) (p 1))) (result_ty <int>{})
+     (((id 0) (name power) (params ((slot @8+8 pd0) (slot @16+8 pd8)))
+       (frame ((bytes 96) (ptr_bitmap (0 2 6 10 11))))
+       (env ((bytes 0) (ptrdata 0))) (partials (Heap))
+       (result ((bytes 8) (ptrdata 8))) (result_ty <int>{})
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @24+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_equal) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_equal) (arg_slots ((slot @32+8 pd0) (slot @40+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
            (((Lit (Bool true)) =>
              (Quote ((placement Heap) (level 0) (splices ()) (captures ()))))
@@ -2180,34 +2183,34 @@ let quote_capture (n : int) =
              (Quote
               ((placement Heap) (level 0)
                (splices
-                (((slot s0+0 p1+1) (Local (slot s0+0 p0+1)))
-                 ((slot s0+0 p3+1)
+                (((slot @48+8 pd8) (Local (slot @16+8 pd8)))
+                 ((slot @88+8 pd8)
                   (Call_direct
                    ((fn 0) (tail false)
-                    (arg_slots ((slot s32+8 p0+0) (slot s0+0 p2+1)))
+                    (arg_slots ((slot @56+8 pd0) (slot @80+8 pd8)))
                     (args
                      ((Prim_op
                        ((op Int_sub)
-                        (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                        (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))
-                      (Local (slot s0+0 p0+1)))))))))
+                        (arg_slots ((slot @64+8 pd0) (slot @72+8 pd0)))
+                        (args ((Local (slot @8+8 pd0)) (Lit (Int 1))))))
+                      (Local (slot @16+8 pd8)))))))))
                (captures ()))))))
           (exception_cases ())))))
-      ((id 1) (name quote_capture) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 8) (ptr_words 0))) (env ((s 0) (p 0))) (partials ())
-       (result ((s 0) (p 1))) (result_ty <int>{})
+      ((id 1) (name quote_capture) (params ((slot @8+8 pd0)))
+       (frame ((bytes 16) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty <int>{})
        (body
         (Quote
          ((placement Heap) (level 0) (splices ())
           (captures
            (((name n)
              (kind
-              (Value ((src (Local (slot s0+8 p0+0))) (is_cell false) (ty int)))))))))))))
+              (Value ((src (Local (slot @8+8 pd0))) (is_cell false) (ty int)))))))))))))
     (globals
-     (((id 0) (name power) (layout ((s 0) (p 1)))
+     (((id 0) (name power) (layout ((bytes 8) (ptrdata 8)))
        (ty "int -> <int>{} -> <int>{}") (kind (Function 0)))
-      ((id 1) (name quote_capture) (layout ((s 0) (p 1))) (ty "int -> <int>{}")
-       (kind (Function 1)))))
+      ((id 1) (name quote_capture) (layout ((bytes 8) (ptrdata 8)))
+       (ty "int -> <int>{}") (kind (Function 1)))))
     |}]
 ;;
 
@@ -2261,66 +2264,65 @@ let test_apps =
   [%expect
     {|
     (fns
-     (((id 0) (name add2) (params ((slot s0+8 p0+0) (slot s8+8 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name add2) (params ((slot @8+8 pd0) (slot @16+8 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Caller_region)) (result ((bytes 8) (ptrdata 0)))
+       (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0)) (Local (slot s8+8 p0+0))))))))
-      ((id 1) (name make_adder) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty "int -> int")
+         ((op Int_add) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+          (args ((Local (slot @8+8 pd0)) (Local (slot @16+8 pd0))))))))
+      ((id 1) (name make_adder) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty "int -> int")
        (body
         (Seq
-         ((first
-           (Prim_call ((prim print_int) (args ((Local (slot s0+8 p0+0)))))))
+         ((first (Prim_call ((prim print_int) (args ((Local (slot @8+8 pd0)))))))
           (second
            (Make_closure
-            ((fn 2) (placement Heap) (env ((s 8) (p 0)))
-             (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))))))
-      ((id 2) (name <fun>) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+            ((fn 2) (placement Heap) (env ((bytes 8) (ptrdata 0)))
+             (captures (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))))))
+      ((id 2) (name <fun>) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-          (args ((Capture (place s0+8 p0+0)) (Local (slot s0+8 p0+0))))))))))
+         ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+          (args ((Capture (place @0+8 pd0)) (Local (slot @8+8 pd0))))))))))
     (globals
-     (((id 0) (name test_apps) (layout ((s 16) (p 0))) (ty "int * int")
+     (((id 0) (name test_apps) (layout ((bytes 16) (ptrdata 0))) (ty "int * int")
        (kind
         (Value
-         ((mutable_ false) (frame ((scalar_bytes 32) (ptr_words 4)))
+         ((mutable_ false) (frame ((bytes 64) (ptr_bitmap (0 1 3 6))))
           (init
            (Let
-            ((slot (slot s0+0 p0+1))
+            ((slot (slot @0+8 pd8))
              (body
               (Call_indirect
-               ((fn_slot (slot s0+0 p1+1)) (fn (Global 1))
-                (arg_slot (slot s0+8 p0+0)) (arg (Lit (Int 1))) (tail false))))
+               ((fn_slot (slot @8+8 pd8)) (fn (Global 1))
+                (arg_slot (slot @16+8 pd0)) (arg (Lit (Int 1))) (tail false))))
              (in_
               (Tuple
-               ((place s0+8 p0+0)
+               ((place @0+8 pd0)
                 (Call_indirect
-                 ((fn_slot (slot s0+0 p2+1)) (fn (Local (slot s0+0 p0+1)))
-                  (arg_slot (slot s8+8 p0+0)) (arg (Lit (Int 2))) (tail false))))
-               ((place s8+8 p0+0)
+                 ((fn_slot (slot @24+8 pd8)) (fn (Local (slot @0+8 pd8)))
+                  (arg_slot (slot @32+8 pd0)) (arg (Lit (Int 2))) (tail false))))
+               ((place @8+8 pd0)
                 (Call_indirect
-                 ((fn_slot (slot s0+0 p3+1))
+                 ((fn_slot (slot @48+8 pd8))
                   (fn
                    (Call_direct
-                    ((fn 1) (tail false) (arg_slots ((slot s16+8 p0+0)))
+                    ((fn 1) (tail false) (arg_slots ((slot @40+8 pd0)))
                      (args ((Lit (Int 3)))))))
-                  (arg_slot (slot s24+8 p0+0)) (arg (Lit (Int 4))) (tail false)))))))))))))
-      ((id 1) (name add2) (layout ((s 0) (p 1))) (ty "int -> int -> int")
-       (kind (Function 0)))))
-    (compile_expr (bindings ((x (slot s0+8 p0+0)) (y (slot s8+8 p0+0))))
-     (frame ((scalar_bytes 32) (ptr_words 0))) (result ((s 8) (p 0)))
+                  (arg_slot (slot @56+8 pd0)) (arg (Lit (Int 4))) (tail false)))))))))))))
+      ((id 1) (name add2) (layout ((bytes 8) (ptrdata 8)))
+       (ty "int -> int -> int") (kind (Function 0)))))
+    (compile_expr (bindings ((x (slot @0+8 pd0)) (y (slot @8+8 pd0))))
+     (frame ((bytes 32) (ptr_bitmap ()))) (result ((bytes 8) (ptrdata 0)))
      (body
       (Prim_op
-       ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-        (args ((Local (slot s0+8 p0+0)) (Local (slot s8+8 p0+0))))))))
+       ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+        (args ((Local (slot @0+8 pd0)) (Local (slot @8+8 pd0))))))))
     |}]
 ;;
 
@@ -2366,10 +2368,17 @@ let test_sort =
        : (Compiled.Fn_id.t * string * Frame_layout.t * Mono_type.Mono_ty.t) list)];
   [%expect
     {|
-    ((0 sort ((scalar_bytes 24) (ptr_words 11)) list[int])
-     (1 insert ((scalar_bytes 96) (ptr_words 17)) list[int])
-     (2 sort ((scalar_bytes 0) (ptr_words 14)) list[string])
-     (3 insert ((scalar_bytes 24) (ptr_words 26)) list[string]))
+    ((0 sort ((bytes 120) (ptr_bitmap (0 1 2 3 4 6 7 9 10 12 13 14))) list[int])
+     (1 insert
+      ((bytes 240) (ptr_bitmap (0 1 3 4 5 7 8 10 11 13 16 18 21 23 24 26 27 29)))
+      list[int])
+     (2 sort ((bytes 120) (ptr_bitmap (0 1 2 3 4 5 6 7 8 9 10 11 12 13 14)))
+      list[string])
+     (3 insert
+      ((bytes 240)
+       (ptr_bitmap
+        (0 1 2 3 4 5 6 7 8 9 10 11 12 13 16 17 18 19 21 22 23 24 25 26 27 28 29)))
+      list[string]))
     |}]
 ;;
 
@@ -2578,26 +2587,27 @@ let update_poly (r : { `x : int; `y : int }) : { `x : string; `y : int } =
   [%expect
     {|
     (fns
-     (((id 0) (name update_nominal) (params ((slot s0+16 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 1))) (result_ty bx[string])
+     (((id 0) (name update_nominal) (params ((slot @8+16 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 16) (ptrdata 8))) (result_ty bx[string])
        (body
         (Record_update
-         ((base_slot (slot s16+16 p0+0)) (base (Local (slot s0+16 p0+0)))
-          (copy_fields (((place s8+8 p0+0) -> (place s0+8 p1+0))))
-          (updates (((place s8+0 p0+1) (Lit (String s)))))))))
-      ((id 1) (name update_poly) (params ((slot s0+16 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 1))) (result_ty "{`x : string; `y : int}")
+         ((base_slot (slot @24+16 pd0)) (base (Local (slot @8+16 pd0)))
+          (copy_fields (((place @8+8 pd0) -> (place @8+8 pd0))))
+          (updates (((place @0+8 pd8) (Lit (String s)))))))))
+      ((id 1) (name update_poly) (params ((slot @8+16 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 16) (ptrdata 8)))
+       (result_ty "{`x : string; `y : int}")
        (body
         (Record_update
-         ((base_slot (slot s16+16 p0+0)) (base (Local (slot s0+16 p0+0)))
-          (copy_fields (((place s8+8 p0+0) -> (place s0+8 p1+0))))
-          (updates (((place s8+0 p0+1) (Lit (String s)))))))))))
+         ((base_slot (slot @24+16 pd0)) (base (Local (slot @8+16 pd0)))
+          (copy_fields (((place @8+8 pd0) -> (place @8+8 pd0))))
+          (updates (((place @0+8 pd8) (Lit (String s)))))))))))
     (globals
-     (((id 0) (name update_nominal) (layout ((s 0) (p 1)))
+     (((id 0) (name update_nominal) (layout ((bytes 8) (ptrdata 8)))
        (ty "bx[int] -> bx[string]") (kind (Function 0)))
-      ((id 1) (name update_poly) (layout ((s 0) (p 1)))
+      ((id 1) (name update_poly) (layout ((bytes 8) (ptrdata 8)))
        (ty "{`x : int; `y : int} -> {`x : string; `y : int}")
        (kind (Function 1)))))
     |}]
@@ -2631,132 +2641,134 @@ let test_self_in_closure (x : int) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name test_self_in_closure) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 72) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name test_self_in_closure) (params ((slot @8+8 pd0)))
+       (frame ((bytes 96) (ptr_bitmap (0 9 11)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s24+8 p0+0)))
+         ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @32+8 pd0)))
           (args
            ((Call_direct
-             ((fn 1) (tail false) (arg_slots ((slot s16+8 p0+0)))
-              (args ((Local (slot s0+8 p0+0))))))
+             ((fn 1) (tail false) (arg_slots ((slot @24+8 pd0)))
+              (args ((Local (slot @8+8 pd0))))))
             (Prim_op
-             ((op Int_add) (arg_slots ((slot s32+8 p0+0) (slot s56+8 p0+0)))
+             ((op Int_add) (arg_slots ((slot @40+8 pd0) (slot @64+8 pd0)))
               (args
                ((Call_direct
                  ((fn 3) (tail false)
-                  (arg_slots ((slot s40+8 p0+0) (slot s48+8 p0+0)))
-                  (args ((Local (slot s0+8 p0+0)) (Lit (Int 1))))))
+                  (arg_slots ((slot @48+8 pd0) (slot @56+8 pd0)))
+                  (args ((Local (slot @8+8 pd0)) (Lit (Int 1))))))
                 (Prim_op
-                 ((op String_length) (arg_slots ((slot s0+0 p0+1)))
+                 ((op String_length) (arg_slots ((slot @72+8 pd8)))
                   (args
                    ((Call_direct
                      ((fn 5) (tail false)
-                      (arg_slots ((slot s64+8 p0+0) (slot s0+0 p1+1)))
-                      (args ((Local (slot s0+8 p0+0)) (Lit (String hi))))))))))))))))))))
-      ((id 1) (name rec_mono) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+                      (arg_slots ((slot @80+8 pd0) (slot @88+8 pd8)))
+                      (args ((Local (slot @8+8 pd0)) (Lit (String hi))))))))))))))))))))
+      ((id 1) (name rec_mono) (params ((slot @8+8 pd0)))
+       (frame ((bytes 48) (ptr_bitmap (0 5)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @16+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_le) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_le) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
            (((Lit (Bool true)) => (Lit (Int 0)))
             ((Lit (Bool false)) =>
              (Call_indirect
-              ((fn_slot (slot s0+0 p0+1))
+              ((fn_slot (slot @40+8 pd8))
                (fn
                 (Make_closure
-                 ((fn 2) (placement Heap) (env ((s 8) (p 0)))
+                 ((fn 2) (placement Heap) (env ((bytes 8) (ptrdata 0)))
                   (captures
-                   (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-               (arg_slot (slot s0+0 p0+0)) (arg (Lit Unit)) (tail true))))))
+                   (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+               (arg_slot (slot @0+0 pd0)) (arg (Lit Unit)) (tail true))))))
           (exception_cases ())))))
-      ((id 2) (name <fun>) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 2) (name <fun>) (params ((slot @0+0 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 1) (tail true) (arg_slots ((slot s0+8 p0+0)))
+         ((fn 1) (tail true) (arg_slots ((slot @8+8 pd0)))
           (args
            ((Prim_op
-             ((op Int_sub) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-              (args ((Capture (place s0+8 p0+0)) (Lit (Int 1))))))))))))
-      ((id 3) (name rec_poly) (params ((slot s0+8 p0+0) (slot s8+8 p0+0)))
-       (frame ((scalar_bytes 40) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 8) (p 0))) (result_ty int)
+             ((op Int_sub) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+              (args ((Capture (place @0+8 pd0)) (Lit (Int 1))))))))))))
+      ((id 3) (name rec_poly) (params ((slot @8+8 pd0) (slot @16+8 pd0)))
+       (frame ((bytes 56) (ptr_bitmap (0 6)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Caller_region)) (result ((bytes 8) (ptrdata 0)))
+       (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s16+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @24+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_le) (arg_slots ((slot s24+8 p0+0) (slot s32+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_le) (arg_slots ((slot @32+8 pd0) (slot @40+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
-           (((Lit (Bool true)) => (Local (slot s8+8 p0+0)))
+           (((Lit (Bool true)) => (Local (slot @16+8 pd0)))
             ((Lit (Bool false)) =>
              (Call_indirect
-              ((fn_slot (slot s0+0 p0+1))
+              ((fn_slot (slot @48+8 pd8))
                (fn
                 (Make_closure
-                 ((fn 4) (placement Heap) (env ((s 16) (p 0)))
+                 ((fn 4) (placement Heap) (env ((bytes 16) (ptrdata 0)))
                   (captures
-                   (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0)))
-                    ((src (Local (slot s8+8 p0+0))) (dst (place s8+8 p0+0))))))))
-               (arg_slot (slot s0+0 p0+0)) (arg (Lit Unit)) (tail true))))))
+                   (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0)))
+                    ((src (Local (slot @16+8 pd0))) (dst (place @8+8 pd0))))))))
+               (arg_slot (slot @0+0 pd0)) (arg (Lit Unit)) (tail true))))))
           (exception_cases ())))))
-      ((id 4) (name <fun>) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 16) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 4) (name <fun>) (params ((slot @0+0 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 16) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_direct
-         ((fn 3) (tail true) (arg_slots ((slot s0+8 p0+0) (slot s24+8 p0+0)))
+         ((fn 3) (tail true) (arg_slots ((slot @8+8 pd0) (slot @32+8 pd0)))
           (args
            ((Prim_op
-             ((op Int_sub) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-              (args ((Capture (place s0+8 p0+0)) (Lit (Int 1))))))
-            (Capture (place s8+8 p0+0))))))))
-      ((id 5) (name rec_poly) (params ((slot s0+8 p0+0) (slot s0+0 p0+1)))
-       (frame ((scalar_bytes 32) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials (Caller_region)) (result ((s 0) (p 1))) (result_ty string)
+             ((op Int_sub) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+              (args ((Capture (place @0+8 pd0)) (Lit (Int 1))))))
+            (Capture (place @8+8 pd0))))))))
+      ((id 5) (name rec_poly) (params ((slot @8+8 pd0) (slot @16+8 pd8)))
+       (frame ((bytes 56) (ptr_bitmap (0 2 6)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Caller_region)) (result ((bytes 8) (ptrdata 8)))
+       (result_ty string)
        (body
         (Match
-         ((scrutinee_slot (slot s8+1 p0+0)) (scrutinee_ty bool)
+         ((scrutinee_slot (slot @24+1 pd0)) (scrutinee_ty bool)
           (scrutinee
            (Prim_op
-            ((op Int_le) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Local (slot s0+8 p0+0)) (Lit (Int 0)))))))
+            ((op Int_le) (arg_slots ((slot @32+8 pd0) (slot @40+8 pd0)))
+             (args ((Local (slot @8+8 pd0)) (Lit (Int 0)))))))
           (cases
-           (((Lit (Bool true)) => (Local (slot s0+0 p0+1)))
+           (((Lit (Bool true)) => (Local (slot @16+8 pd8)))
             ((Lit (Bool false)) =>
              (Call_indirect
-              ((fn_slot (slot s0+0 p1+1))
+              ((fn_slot (slot @48+8 pd8))
                (fn
                 (Make_closure
-                 ((fn 6) (placement Heap) (env ((s 8) (p 1)))
+                 ((fn 6) (placement Heap) (env ((bytes 16) (ptrdata 16)))
                   (captures
-                   (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0)))
-                    ((src (Local (slot s0+0 p0+1))) (dst (place s8+0 p0+1))))))))
-               (arg_slot (slot s0+0 p0+0)) (arg (Lit Unit)) (tail true))))))
+                   (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0)))
+                    ((src (Local (slot @16+8 pd8))) (dst (place @8+8 pd8))))))))
+               (arg_slot (slot @0+0 pd0)) (arg (Lit Unit)) (tail true))))))
           (exception_cases ())))))
-      ((id 6) (name <fun>) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 1))) (env ((s 8) (p 1)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty string)
+      ((id 6) (name <fun>) (params ((slot @0+0 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0 4)))) (env ((bytes 16) (ptrdata 16)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty string)
        (body
         (Call_direct
-         ((fn 5) (tail true) (arg_slots ((slot s0+8 p0+0) (slot s0+0 p0+1)))
+         ((fn 5) (tail true) (arg_slots ((slot @8+8 pd0) (slot @32+8 pd8)))
           (args
            ((Prim_op
-             ((op Int_sub) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-              (args ((Capture (place s0+8 p0+0)) (Lit (Int 1))))))
-            (Capture (place s8+0 p0+1))))))))))
+             ((op Int_sub) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+              (args ((Capture (place @0+8 pd0)) (Lit (Int 1))))))
+            (Capture (place @8+8 pd8))))))))))
     (globals
-     (((id 0) (name test_self_in_closure) (layout ((s 0) (p 1)))
+     (((id 0) (name test_self_in_closure) (layout ((bytes 8) (ptrdata 8)))
        (ty "int -> int") (kind (Function 0)))))
     |}]
 ;;
@@ -2797,82 +2809,73 @@ let test_gen_val_fn (u : unit) : int =
     {|
     ("h specializations"
      ((1
-       ((scalar_bytes 16) (scalar_align 8) (ptr_words 0) (inhabited true)
+       ((bytes 16) (align 8) (ptr_bitmap ()) (inhabited true)
         (niche
-         ((leaf (Scalar (scalar_offset 0) (scalar I8))) (start 2)
-          (available 254)))
+         ((leaf (Scalar (offset 0) (scalar I8))) (start 2) (available 254)))
         (desc
          (Struct (repr Default)
           (places
-           (((scalar_offset 0) (ptr_index 0)
+           (((offset 0)
              (layout
-              ((scalar_bytes 16) (scalar_align 8) (ptr_words 0) (inhabited true)
+              ((bytes 16) (align 8) (ptr_bitmap ()) (inhabited true)
                (niche
-                ((leaf (Scalar (scalar_offset 0) (scalar I8))) (start 2)
+                ((leaf (Scalar (offset 0) (scalar I8))) (start 2)
                  (available 254)))
                (desc
                 (Union
                  (cases
-                  (((scalar_offset 1) (ptr_index 0)
+                  (((offset 0)
                     (layout
-                     ((scalar_bytes 0) (scalar_align 1) (ptr_words 0)
-                      (inhabited true)
-                      (desc (Struct (repr Default) (places ()) (reserved 0))))))
-                   ((scalar_offset 8) (ptr_index 0)
+                     ((bytes 0) (align 1) (ptr_bitmap ()) (inhabited true)
+                      (desc (Struct (repr Default) (places ()))))))
+                   ((offset 8)
                     (layout
-                     ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)
-                      (inhabited true)
+                     ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
                       (desc
                        (Struct (repr Default)
                         (places
-                         (((scalar_offset 0) (ptr_index 0)
+                         (((offset 0)
                            (layout
-                            ((scalar_bytes 8) (scalar_align 8) (ptr_words 0)
-                             (inhabited true) (desc (Scalar I64)))))))
-                        (reserved 0))))))))
-                 (discriminant (Tag (Scalar (scalar_offset 0) (scalar I8)))))))))))
-          (reserved 0))))
+                            ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
+                             (desc (Scalar I64))))))))))))))
+                 (discriminant (Tag (Scalar (offset 0) (scalar I8))))))))))))))
        "option[int] * int")
       (2
-       ((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-        (niche ((leaf (Ptr (ptr_index 0))) (start 1) (available 4095)))
+       ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+        (niche ((leaf (Ptr (offset 0))) (start 1) (available 4095)))
         (desc
          (Struct (repr Default)
           (places
-           (((scalar_offset 0) (ptr_index 0)
+           (((offset 0)
              (layout
-              ((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-               (niche ((leaf (Ptr (ptr_index 0))) (start 1) (available 4095)))
+              ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+               (niche ((leaf (Ptr (offset 0))) (start 1) (available 4095)))
                (desc
                 (Union
                  (cases
-                  (((scalar_offset 0) (ptr_index 0)
+                  (((offset 0)
                     (layout
-                     ((scalar_bytes 0) (scalar_align 1) (ptr_words 0)
-                      (inhabited true)
-                      (desc (Struct (repr Default) (places ()) (reserved 0))))))
-                   ((scalar_offset 0) (ptr_index 0)
+                     ((bytes 0) (align 1) (ptr_bitmap ()) (inhabited true)
+                      (desc (Struct (repr Default) (places ()))))))
+                   ((offset 0)
                     (layout
-                     ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)
-                      (inhabited true)
+                     ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
                       (niche
-                       ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
+                       ((leaf (Ptr (offset 0))) (start 0) (available 4096)))
                       (desc
                        (Struct (repr Default)
                         (places
-                         (((scalar_offset 0) (ptr_index 0)
+                         (((offset 0)
                            (layout
-                            ((scalar_bytes 0) (scalar_align 1) (ptr_words 1)
+                            ((bytes 8) (align 8) (ptr_bitmap (0))
                              (inhabited true)
                              (niche
-                              ((leaf (Ptr (ptr_index 0))) (start 0)
+                              ((leaf (Ptr (offset 0))) (start 0)
                                (available 4096)))
-                             (desc Ptr))))))
-                        (reserved 0))))))))
+                             (desc Ptr)))))))))))))
                  (discriminant
-                  (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0)
-                   (last 0) (start 0))))))))))
-          (reserved 0))))
+                  (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                   (start 0)))))))))))))
        "option[string] * string")))
     |}]
 ;;
@@ -2911,14 +2914,15 @@ let test_quote_captures (n : int) =
   [%expect
     {|
     (fns
-     (((id 0) (name test_quote_captures) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 8) (ptr_words 9))) (env ((s 0) (p 0))) (partials ())
-       (result ((s 0) (p 6)))
+     (((id 0) (name test_quote_captures) (params ((slot @8+8 pd0)))
+       (frame ((bytes 88) (ptr_bitmap (0 2 3 4 5 6 7 8 9 10))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 48) (ptrdata 48)))
        (result_ty
         "<int>{fst : immut int * int -> int} * <option[int]>{} * <int>{} * <int>{} * <<int>{}>{} * <int>{}")
        (body
         (Let
-         ((slot (slot s0+0 p0+1))
+         ((slot (slot @16+8 pd8))
           (body
            (Quote
             ((placement Heap) (level 0) (splices ())
@@ -2937,33 +2941,33 @@ let test_quote_captures (n : int) =
                     (((name n)
                       (kind
                        (Value
-                        ((src (Local (slot s0+8 p0+0))) (is_cell false) (ty int))))))))))))))))
+                        ((src (Local (slot @8+8 pd0))) (is_cell false) (ty int))))))))))))))))
           (in_
            (Let
-            ((slot (slot s0+0 p1+1))
+            ((slot (slot @24+8 pd8))
              (body
               (Quote
                ((placement Heap) (level 0)
-                (splices (((slot s0+0 p2+1) (Local (slot s0+0 p0+1)))))
+                (splices (((slot @32+8 pd8) (Local (slot @16+8 pd8)))))
                 (captures ()))))
              (in_
               (Let
-               ((slot (slot s0+0 p3+1))
+               ((slot (slot @40+8 pd8))
                 (body
                  (Quote
                   ((placement Heap) (level 0)
                    (splices
-                    (((slot s0+0 p4+1)
+                    (((slot @48+8 pd8)
                       (Quote
                        ((placement Heap) (level 0) (splices ()) (captures ()))))))
                    (captures
                     (((name n)
                       (kind
                        (Value
-                        ((src (Local (slot s0+8 p0+0))) (is_cell false) (ty int))))))))))
+                        ((src (Local (slot @8+8 pd0))) (is_cell false) (ty int))))))))))
                 (in_
                  (Let
-                  ((slot (slot s0+0 p5+1))
+                  ((slot (slot @56+8 pd8))
                    (body
                     (Quote
                      ((placement Heap) (level 0) (splices ())
@@ -2971,25 +2975,26 @@ let test_quote_captures (n : int) =
                        (((name n)
                          (kind
                           (Value
-                           ((src (Local (slot s0+8 p0+0))) (is_cell false)
+                           ((src (Local (slot @8+8 pd0))) (is_cell false)
                             (ty int))))))))))
                    (in_
                     (Let
-                     ((slot (slot s0+0 p6+1))
+                     ((slot (slot @64+8 pd8))
                       (body
                        (Call_indirect
-                        ((fn_slot (slot s0+0 p7+1))
+                        ((fn_slot (slot @72+8 pd8))
                          (fn
                           (Make_closure
-                           ((fn 1) (placement Region) (env ((s 8) (p 0)))
+                           ((fn 1) (placement Region)
+                            (env ((bytes 8) (ptrdata 0)))
                             (captures
-                             (((src (Local (slot s0+8 p0+0)))
-                               (dst (place s0+8 p0+0))))))))
-                         (arg_slot (slot s0+0 p0+0)) (arg (Lit Unit))
+                             (((src (Local (slot @8+8 pd0)))
+                               (dst (place @0+8 pd0))))))))
+                         (arg_slot (slot @0+0 pd0)) (arg (Lit Unit))
                          (tail false))))
                       (in_
-                       (Tuple ((place s0+0 p0+1) (Local (slot s0+0 p1+1)))
-                        ((place s0+0 p1+1)
+                       (Tuple ((place @0+8 pd8) (Local (slot @24+8 pd8)))
+                        ((place @8+8 pd8)
                          (Quote
                           ((placement Heap) (level 0) (splices ())
                            (captures
@@ -2997,21 +3002,21 @@ let test_quote_captures (n : int) =
                               (kind
                                (Generic_value
                                 ((scheme option['a]) (captures ()))))))))))
-                        ((place s0+0 p2+1)
+                        ((place @16+8 pd8)
                          (Quote
                           ((placement Heap) (level 0)
                            (splices
-                            (((slot s0+0 p8+1)
+                            (((slot @80+8 pd8)
                               (Quote
                                ((placement Heap) (level 0) (splices ())
                                 (captures ()))))))
                            (captures ()))))
-                        ((place s0+0 p3+1) (Local (slot s0+0 p3+1)))
-                        ((place s0+0 p4+1) (Local (slot s0+0 p5+1)))
-                        ((place s0+0 p5+1) (Local (slot s0+0 p6+1)))))))))))))))))))))
-      ((id 1) (name <fun>) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 0) (ptr_words 0))) (env ((s 8) (p 0))) (partials ())
-       (result ((s 0) (p 1))) (result_ty <int>{})
+                        ((place @24+8 pd8) (Local (slot @40+8 pd8)))
+                        ((place @32+8 pd8) (Local (slot @56+8 pd8)))
+                        ((place @40+8 pd8) (Local (slot @64+8 pd8)))))))))))))))))))))
+      ((id 1) (name <fun>) (params ((slot @0+0 pd0)))
+       (frame ((bytes 8) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty <int>{})
        (body
         (Quote
          ((placement Heap) (level 0) (splices ())
@@ -3019,9 +3024,9 @@ let test_quote_captures (n : int) =
            (((name n)
              (kind
               (Value
-               ((src (Outer_capture (place s0+8 p0+0))) (is_cell false) (ty int)))))))))))))
+               ((src (Outer_capture (place @0+8 pd0))) (is_cell false) (ty int)))))))))))))
     (globals
-     (((id 0) (name test_quote_captures) (layout ((s 0) (p 1)))
+     (((id 0) (name test_quote_captures) (layout ((bytes 8) (ptrdata 8)))
        (ty
         "int -> <int>{fst : immut int * int -> int} * <option[int]>{} * <int>{} * <int>{} * <<int>{}>{} * <int>{}")
        (kind (Function 0)))))
@@ -3059,76 +3064,75 @@ let use_local (n : int) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name use_global) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+     (((id 0) (name use_global) (params ((slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Call_direct
-         ((fn 1) (tail true) (arg_slots ((slot s8+8 p0+0)))
-          (args ((Local (slot s0+8 p0+0))))))))
-      ((id 1) (name outer) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+         ((fn 1) (tail true) (arg_slots ((slot @16+8 pd0)))
+          (args ((Local (slot @8+8 pd0))))))))
+      ((id 1) (name outer) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0 2)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p0+1))
+         ((fn_slot (slot @16+8 pd8))
           (fn
            (Make_closure
-            ((fn 2) (placement Heap) (env ((s 8) (p 0)))
-             (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-          (arg_slot (slot s8+8 p0+0)) (arg (Local (slot s0+8 p0+0))) (tail true)))))
-      ((id 2) (name inner) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+            ((fn 2) (placement Heap) (env ((bytes 8) (ptrdata 0)))
+             (captures (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+          (arg_slot (slot @24+8 pd0)) (arg (Local (slot @8+8 pd0))) (tail true)))))
+      ((id 2) (name inner) (params ((slot @8+8 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Heap) (content ((s 8) (p 0)))
+         ((placement Heap) (content ((bytes 8) (ptrdata 0)))
           (value
            (Prim_op
-            ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Capture (place s0+8 p0+0)) (Local (slot s0+8 p0+0)))))))))))
-      ((id 3) (name use_local) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 2))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+            ((op Int_add) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Capture (place @0+8 pd0)) (Local (slot @8+8 pd0)))))))))))
+      ((id 3) (name use_local) (params ((slot @8+8 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0 2 4)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Region
-         ((clear_ptrs (0 2))
+         ((clear_words (2 3))
           (body
            (Let
-            ((slot (slot s0+0 p0+1))
+            ((slot (slot @16+8 pd8))
              (body
               (Call_direct
-               ((fn 4) (tail false) (arg_slots ((slot s8+8 p0+0)))
-                (args ((Local (slot s0+8 p0+0)))))))
+               ((fn 4) (tail false) (arg_slots ((slot @24+8 pd0)))
+                (args ((Local (slot @8+8 pd0)))))))
              (in_
-              (Deref ((content ((s 8) (p 0))) (ptr (Local (slot s0+0 p0+1)))))))))))))
-      ((id 4) (name outer) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+              (Deref
+               ((content ((bytes 8) (ptrdata 0))) (ptr (Local (slot @16+8 pd8)))))))))))))
+      ((id 4) (name outer) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0 2)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p0+1))
+         ((fn_slot (slot @16+8 pd8))
           (fn
            (Make_closure
-            ((fn 5) (placement Heap) (env ((s 8) (p 0)))
-             (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))
-          (arg_slot (slot s8+8 p0+0)) (arg (Local (slot s0+8 p0+0))) (tail true)))))
-      ((id 5) (name inner) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 0) (p 1))) (result_ty box[int])
+            ((fn 5) (placement Heap) (env ((bytes 8) (ptrdata 0)))
+             (captures (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))
+          (arg_slot (slot @24+8 pd0)) (arg (Local (slot @8+8 pd0))) (tail true)))))
+      ((id 5) (name inner) (params ((slot @8+8 pd0)))
+       (frame ((bytes 40) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8))) (result_ty box[int])
        (body
         (Box_make
-         ((placement Heap) (content ((s 8) (p 0)))
+         ((placement Heap) (content ((bytes 8) (ptrdata 0)))
           (value
            (Prim_op
-            ((op Int_add) (arg_slots ((slot s16+8 p0+0) (slot s24+8 p0+0)))
-             (args ((Capture (place s0+8 p0+0)) (Local (slot s0+8 p0+0)))))))))))))
+            ((op Int_add) (arg_slots ((slot @24+8 pd0) (slot @32+8 pd0)))
+             (args ((Capture (place @0+8 pd0)) (Local (slot @8+8 pd0)))))))))))))
     (globals
-     (((id 0) (name use_global) (layout ((s 0) (p 1))) (ty "int -> box[int]")
-       (kind (Function 0)))
-      ((id 1) (name use_local) (layout ((s 0) (p 1))) (ty "int -> int")
+     (((id 0) (name use_global) (layout ((bytes 8) (ptrdata 8)))
+       (ty "int -> box[int]") (kind (Function 0)))
+      ((id 1) (name use_local) (layout ((bytes 8) (ptrdata 8))) (ty "int -> int")
        (kind (Function 3)))))
     |}]
 ;;
@@ -3226,43 +3230,44 @@ let extract (c : choice) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name extract) (params ((slot s0+8 p0+2)))
-       (frame ((scalar_bytes 40) (ptr_words 6))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name extract) (params ((slot @8+24 pd24)))
+       (frame ((bytes 96) (ptr_bitmap (0 1 3 4 6 8 11))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Match
-         ((scrutinee_slot (slot s8+8 p2+2)) (scrutinee_ty choice)
-          (scrutinee (Local (slot s0+8 p0+2)))
+         ((scrutinee_slot (slot @32+24 pd24)) (scrutinee_ty choice)
+          (scrutinee (Local (slot @8+24 pd24)))
           (cases
            (((Or
               (Construct
                ((case 0)
                 (discriminant
-                 (Niche (leaf (Ptr (ptr_index 0))) (untagged 0) (first 1)
-                  (last 1) (start 0)))
+                 (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                  (start 0)))
                 (args
-                 (((place s0+8 p0+0) (Bind (slot s16+8 p0+0)))
-                  ((place s8+0 p0+1) (Bind (slot s0+0 p4+1)))))))
+                 (((place @8+8 pd0) (Bind (slot @56+8 pd0)))
+                  ((place @16+8 pd8) (Bind (slot @64+8 pd8)))))))
               (Construct
                ((case 1)
                 (discriminant
-                 (Niche (leaf (Ptr (ptr_index 0))) (untagged 0) (first 1)
-                  (last 1) (start 0)))
+                 (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0)
+                  (start 0)))
                 (args
-                 (((place s8+0 p1+1) (Bind (slot s0+0 p4+1)))
-                  ((place s0+8 p2+0) (Bind (slot s16+8 p0+0))))))))
+                 (((place @0+8 pd8) (Bind (slot @64+8 pd8)))
+                  ((place @8+8 pd0) (Bind (slot @56+8 pd0))))))))
              =>
              (Prim_op
-              ((op Int_add) (arg_slots ((slot s24+8 p0+0) (slot s32+8 p0+0)))
+              ((op Int_add) (arg_slots ((slot @72+8 pd0) (slot @80+8 pd0)))
                (args
-                ((Local (slot s16+8 p0+0))
+                ((Local (slot @56+8 pd0))
                  (Prim_op
-                  ((op String_length) (arg_slots ((slot s0+0 p5+1)))
-                   (args ((Local (slot s0+0 p4+1)))))))))))))
+                  ((op String_length) (arg_slots ((slot @88+8 pd8)))
+                   (args ((Local (slot @64+8 pd8)))))))))))))
           (exception_cases ())))))))
     (globals
-     (((id 0) (name extract) (layout ((s 0) (p 1))) (ty "choice -> int")
-       (kind (Function 0)))))
+     (((id 0) (name extract) (layout ((bytes 8) (ptrdata 8)))
+       (ty "choice -> int") (kind (Function 0)))))
     |}]
 ;;
 
@@ -3294,79 +3299,79 @@ let dynamic_over (u : unit) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name indirect_over) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 32) (ptr_words 3))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name indirect_over) (params ((slot @8+8 pd8)))
+       (frame ((bytes 64) (ptr_bitmap (0 1 2 5)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p2+1))
+         ((fn_slot (slot @40+8 pd8))
           (fn
            (Call_indirect
-            ((fn_slot (slot s0+0 p1+1)) (fn (Local (slot s0+0 p0+1)))
-             (arg_slot (slot s0+8 p0+0))
+            ((fn_slot (slot @16+8 pd8)) (fn (Local (slot @8+8 pd8)))
+             (arg_slot (slot @24+8 pd0))
              (arg
               (Let
-               ((slot (slot s0+0 p0+0))
+               ((slot (slot @0+0 pd0))
                 (body (Prim_call ((prim print_int) (args ((Lit (Int 1)))))))
                 (in_ (Lit (Int 10))))))
              (tail false))))
-          (arg_slot (slot s16+8 p0+0))
+          (arg_slot (slot @48+8 pd0))
           (arg
            (Let
-            ((slot (slot s0+0 p0+0))
+            ((slot (slot @0+0 pd0))
              (body (Prim_call ((prim print_int) (args ((Lit (Int 2)))))))
              (in_ (Lit (Int 20))))))
           (tail true)))))
-      ((id 1) (name dynamic_over) (params ((slot s0+0 p0+0)))
-       (frame ((scalar_bytes 32) (ptr_words 1))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+      ((id 1) (name dynamic_over) (params ((slot @0+0 pd0)))
+       (frame ((bytes 48) (ptr_bitmap (0 3)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Call_indirect
-         ((fn_slot (slot s0+0 p0+1))
+         ((fn_slot (slot @24+8 pd8))
           (fn
            (Call_direct
-            ((fn 2) (tail false) (arg_slots ((slot s0+0 p0+0) (slot s0+8 p0+0)))
+            ((fn 2) (tail false) (arg_slots ((slot @0+0 pd0) (slot @8+8 pd0)))
              (args
               ((Lit Unit)
                (Let
-                ((slot (slot s0+0 p0+0))
+                ((slot (slot @0+0 pd0))
                  (body (Prim_call ((prim print_int) (args ((Lit (Int 1)))))))
                  (in_ (Lit (Int 10))))))))))
-          (arg_slot (slot s16+8 p0+0))
+          (arg_slot (slot @32+8 pd0))
           (arg
            (Let
-            ((slot (slot s0+0 p0+0))
+            ((slot (slot @0+0 pd0))
              (body (Prim_call ((prim print_int) (args ((Lit (Int 2)))))))
              (in_ (Lit (Int 20))))))
           (tail true)))))
-      ((id 2) (name make_f) (params ((slot s0+0 p0+0) (slot s0+8 p0+0)))
-       (frame ((scalar_bytes 16) (ptr_words 0))) (env ((s 0) (p 0)))
-       (partials (Heap)) (result ((s 0) (p 1))) (result_ty "int -> int")
+      ((id 2) (name make_f) (params ((slot @0+0 pd0) (slot @8+8 pd0)))
+       (frame ((bytes 24) (ptr_bitmap (0)))) (env ((bytes 0) (ptrdata 0)))
+       (partials (Heap)) (result ((bytes 8) (ptrdata 8)))
+       (result_ty "int -> int")
        (body
         (Let
-         ((slot (slot s0+0 p0+0))
-          (body (Prim_call ((prim print_int) (args ((Local (slot s0+8 p0+0)))))))
+         ((slot (slot @0+0 pd0))
+          (body (Prim_call ((prim print_int) (args ((Local (slot @8+8 pd0)))))))
           (in_
            (Make_closure
-            ((fn 3) (placement Heap) (env ((s 8) (p 0)))
-             (captures
-              (((src (Local (slot s0+8 p0+0))) (dst (place s0+8 p0+0))))))))))))
-      ((id 3) (name <fun>) (params ((slot s0+8 p0+0)))
-       (frame ((scalar_bytes 24) (ptr_words 0))) (env ((s 8) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+            ((fn 3) (placement Heap) (env ((bytes 8) (ptrdata 0)))
+             (captures (((src (Local (slot @8+8 pd0))) (dst (place @0+8 pd0))))))))))))
+      ((id 3) (name <fun>) (params ((slot @8+8 pd0)))
+       (frame ((bytes 32) (ptr_bitmap (0)))) (env ((bytes 8) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Prim_op
-         ((op Int_add) (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
-          (args ((Capture (place s0+8 p0+0)) (Local (slot s0+8 p0+0))))))))))
+         ((op Int_add) (arg_slots ((slot @16+8 pd0) (slot @24+8 pd0)))
+          (args ((Capture (place @0+8 pd0)) (Local (slot @8+8 pd0))))))))))
     (globals
-     (((id 0) (name indirect_over) (layout ((s 0) (p 1)))
+     (((id 0) (name indirect_over) (layout ((bytes 8) (ptrdata 8)))
        (ty "(int -> int -> int) -> int") (kind (Function 0)))
-      ((id 1) (name dynamic_over) (layout ((s 0) (p 1))) (ty "unit -> int")
-       (kind (Function 1)))))
+      ((id 1) (name dynamic_over) (layout ((bytes 8) (ptrdata 8)))
+       (ty "unit -> int") (kind (Function 1)))))
     |}]
 ;;
 
-let%expect_test "Region records contiguous clear_ptrs excluding outer locals" =
+let%expect_test "Region records contiguous clear_words excluding outer locals" =
   let lower, find_top, _ =
     check_and_lower
       {|
@@ -3390,65 +3395,67 @@ let region_clear (s : string) : int =
   [%expect
     {|
     (fns
-     (((id 0) (name region_clear) (params ((slot s0+0 p0+1)))
-       (frame ((scalar_bytes 40) (ptr_words 13))) (env ((s 0) (p 0)))
-       (partials ()) (result ((s 8) (p 0))) (result_ty int)
+     (((id 0) (name region_clear) (params ((slot @8+8 pd8)))
+       (frame ((bytes 152) (ptr_bitmap (0 1 2 3 5 6 7 8 10 11 13 14 17 18))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
        (body
         (Let
-         ((slot (slot s0+0 p1+1))
+         ((slot (slot @16+8 pd8))
           (body
            (Box_make
-            ((placement Region) (content ((s 0) (p 1)))
-             (value (Local (slot s0+0 p0+1))))))
+            ((placement Region) (content ((bytes 8) (ptrdata 8)))
+             (value (Local (slot @8+8 pd8))))))
           (in_
            (Let
-            ((slot (slot s0+8 p0+0))
+            ((slot (slot @32+8 pd0))
              (body
               (Region
-               ((clear_ptrs (3 8))
+               ((clear_words (5 10))
                 (body
                  (Let
-                  ((slot (slot s0+0 p3+1))
+                  ((slot (slot @40+8 pd8))
                    (body
                     (Box_make
-                     ((placement Region) (content ((s 0) (p 1)))
+                     ((placement Region) (content ((bytes 8) (ptrdata 8)))
                       (value (Lit (String temp1))))))
                    (in_
                     (Let
-                     ((slot (slot s0+0 p5+1))
+                     ((slot (slot @56+8 pd8))
                       (body
                        (Box_make
-                        ((placement Region) (content ((s 0) (p 1)))
+                        ((placement Region) (content ((bytes 8) (ptrdata 8)))
                          (value (Lit (String temp2))))))
                       (in_
                        (Prim_op
                         ((op Int_add)
-                         (arg_slots ((slot s8+8 p0+0) (slot s16+8 p0+0)))
+                         (arg_slots ((slot @72+8 pd0) (slot @96+8 pd0)))
                          (args
                           ((Prim_op
-                            ((op String_length) (arg_slots ((slot s0+0 p7+1)))
+                            ((op String_length) (arg_slots ((slot @80+8 pd8)))
                              (args
                               ((Deref
-                                ((content ((s 0) (p 1)))
-                                 (ptr (Local (slot s0+0 p3+1)))))))))
+                                ((content ((bytes 8) (ptrdata 8)))
+                                 (ptr (Local (slot @40+8 pd8)))))))))
                            (Prim_op
-                            ((op String_length) (arg_slots ((slot s0+0 p9+1)))
+                            ((op String_length) (arg_slots ((slot @104+8 pd8)))
                              (args
                               ((Deref
-                                ((content ((s 0) (p 1)))
-                                 (ptr (Local (slot s0+0 p5+1)))))))))))))))))))))))
+                                ((content ((bytes 8) (ptrdata 8)))
+                                 (ptr (Local (slot @56+8 pd8)))))))))))))))))))))))
              (in_
               (Prim_op
-               ((op Int_add) (arg_slots ((slot s24+8 p0+0) (slot s32+8 p0+0)))
+               ((op Int_add) (arg_slots ((slot @120+8 pd0) (slot @128+8 pd0)))
                 (args
-                 ((Local (slot s0+8 p0+0))
+                 ((Local (slot @32+8 pd0))
                   (Prim_op
-                   ((op String_length) (arg_slots ((slot s0+0 p11+1)))
+                   ((op String_length) (arg_slots ((slot @136+8 pd8)))
                     (args
                      ((Deref
-                       ((content ((s 0) (p 1))) (ptr (Local (slot s0+0 p1+1)))))))))))))))))))))))
+                       ((content ((bytes 8) (ptrdata 8)))
+                        (ptr (Local (slot @16+8 pd8)))))))))))))))))))))))
     (globals
-     (((id 0) (name region_clear) (layout ((s 0) (p 1))) (ty "string -> int")
-       (kind (Function 0)))))
+     (((id 0) (name region_clear) (layout ((bytes 8) (ptrdata 8)))
+       (ty "string -> int") (kind (Function 0)))))
     |}]
 ;;

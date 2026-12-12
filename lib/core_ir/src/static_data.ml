@@ -5,26 +5,14 @@ module Word = struct
     | Int64 of int64
     | Fn_addr of Fn_id.t
     | Static_addr of Static_id.t
-  [@@deriving sexp_of, compare, equal]
-
-  let iter_names t ~(f : Name.t -> unit) =
-    match t with
-    | Int64 _ -> ()
-    | Fn_addr fid -> f (Fn fid)
-    | Static_addr sid -> f (Static sid)
-  ;;
-end
-
-module Ptr_word = struct
-  type t =
     | Null
-    | Static_addr of Static_id.t
     | Tag of int
   [@@deriving sexp_of, compare, equal]
 
   let iter_names t ~(f : Name.t -> unit) =
     match t with
-    | Null | Tag _ -> ()
+    | Int64 _ | Null | Tag _ -> ()
+    | Fn_addr fid -> f (Fn fid)
     | Static_addr sid -> f (Static sid)
   ;;
 end
@@ -33,8 +21,17 @@ module Kind = struct
   type t =
     | Bytes of string
     | Scanned of
-        { scalar_words : Word.t array
-        ; ptr_words : Ptr_word.t array
+        { words : Word.t array
+        ; ptr_bitmap : Bitmap.t
+        ; header_desc : Static_id.t option
+        }
+    | Type_desc of
+        { size_words : int
+        ; ptr_bitmap : Bitmap.t
+        }
+    | Array_desc of
+        { elem_bytes : int
+        ; elem_bitmap : Bitmap.t
         }
     | C_string of string
     | Zero_buf of int
@@ -49,14 +46,14 @@ type t =
 
 let addr_space t : Addr_space.t =
   match t.kind with
-  | C_string _ | Zero_buf _ -> Raw
+  | C_string _ | Zero_buf _ | Type_desc _ | Array_desc _ -> Raw
   | Bytes _ | Scanned _ -> Gc
 ;;
 
 let iter_names t ~f =
   match t.kind with
-  | Scanned { scalar_words; ptr_words } ->
-    Array.iter scalar_words ~f:(Word.iter_names ~f);
-    Array.iter ptr_words ~f:(Ptr_word.iter_names ~f)
-  | Bytes _ | C_string _ | Zero_buf _ -> ()
+  | Scanned { words; ptr_bitmap = _; header_desc } ->
+    Option.iter header_desc ~f:(fun sid -> f (Name.Static sid));
+    Array.iter words ~f:(Word.iter_names ~f)
+  | Bytes _ | Type_desc _ | Array_desc _ | C_string _ | Zero_buf _ -> ()
 ;;

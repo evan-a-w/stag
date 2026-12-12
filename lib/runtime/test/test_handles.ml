@@ -87,9 +87,7 @@ let report rt =
   | Error error -> print_endline (normalize_addrs (Error.to_string_hum error))
 ;;
 
-let scanned rt =
-  Rt.gc_alloc rt (Header.scanned ~size_words:1 ~scalar_words:0 Unmarked)
-;;
+let scanned rt = Rt.gc_alloc rt (Header.ptr_only ~size_words:1 Unmarked)
 
 let%expect_test "handle reachability and slot reuse" =
   let rt = create_rt () in
@@ -163,7 +161,7 @@ let%expect_test "refs keep their blocks alive, and die with the handle" =
   let rt = create_rt () in
   let root = Rt.shadow_push rt ~slots:1 in
   let capture =
-    Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:1 Unmarked)
+    Rt.gc_alloc rt (Header.inline_bitmap ~size_words:2 ~bitmap:#2L Unmarked)
   in
   store_word capture 42;
   let handle = Rt.alloc_handle rt captures_kind [| capture |] in
@@ -171,7 +169,7 @@ let%expect_test "refs keep their blocks alive, and die with the handle" =
     [%message
       ""
         ~size_words:(Header.size_words (Header.load handle) : int)
-        ~scalar_words:(Header.scalar_words (Header.load handle) : int)
+        ~has_ptrs:(Header.has_ptrs (Header.load handle) : bool)
         ~ref_is_capture:
           (Addr.equal (Memory.load_addr (Addr.add handle 8)) capture : bool)];
   (* The handle is the capture's only root. *)
@@ -194,7 +192,7 @@ let%expect_test "refs keep their blocks alive, and die with the handle" =
   Rt.destroy rt;
   [%expect
     {|
-    ((size_words 2) (scalar_words 1) (ref_is_capture true))
+    ((size_words 2) (has_ptrs true) (ref_is_capture true))
     ((marked 2) (freed 0) (capture true) (handle true))
     ((marked 0) (freed 2) (capture false) (handle false))
     |}]
@@ -535,9 +533,7 @@ let%expect_test "alloc_handle rejects a ref into the data stack" =
       ignore (Addr.is_null (Rt.alloc_handle rt captures_kind payload) : bool))
   in
   let mark = Rt.region_enter rt in
-  let local =
-    Rt.region_alloc rt (Header.scanned ~size_words:1 ~scalar_words:0 Unmarked)
-  in
+  let local = Rt.region_alloc rt (Header.ptr_only ~size_words:1 Unmarked) in
   alloc_raises [| local |];
   Rt.region_exit rt mark;
   alloc_raises [| Rt.empty_block (); local |];

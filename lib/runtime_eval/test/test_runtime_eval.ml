@@ -843,8 +843,8 @@ let%expect_test "printing" =
         (Type_layout_util.layout_of_ty_exn
            (Lower.runtime_types (Lower.create ()))
            Type.int)
-        ~f:(fun ~scalars ~ptrs ->
-          Memory.store_64 scalars (Int64_u.of_int n);
+        ~f:(fun ~addr ->
+          Memory.store_64 addr (Int64_u.of_int n);
           Value.of_memory
             ~state:(Runtime_eval.runtime_state rt)
             ~runtime_types:(Lower.runtime_types (Lower.create ()))
@@ -853,8 +853,7 @@ let%expect_test "printing" =
               (Type_layout_util.layout_of_ty_exn
                  (Lower.runtime_types (Lower.create ()))
                  Type.int)
-            ~src_s:scalars
-            ~src_p:ptrs)
+            ~src:addr)
     in
     let out =
       Runtime_eval.eval_expr rt ~bindings:[ x_ident, arg ] expr
@@ -1352,24 +1351,9 @@ let added = adder 0
     |}]
 ;;
 
-let%expect_test "[&] of a part with both scalars and pointers fails to lower, \
-                 once monomorphised"
+let%expect_test "[&] of a part with both scalars and pointers succeeds and \
+                 agrees with Treewalk"
   =
-  let eval source =
-    let driver = check_with ~interpreter:Runtime_eval.interpreter source in
-    (match Driver.eval driver with
-     | Ok () -> print_endline "ok"
-     | Error error ->
-       let loc =
-         Option.value_map
-           (Runtime_error.of_error error)
-           ~default:"?"
-           ~f:(fun error -> Loc.to_string error.loc)
-       in
-       printf "%s: %s\n" loc (format_eval_error error));
-    Runtime_eval.destroy
-      (Runtime_eval.of_interpreter (Driver.interpreter driver))
-  in
   let source ~at =
     sprintf
       {|
@@ -1380,44 +1364,42 @@ let read = (field (Ptr.make { a = 1; b = %s })).*
 |}
       at
   in
-  eval (source ~at:"2");
-  eval (source ~at:"\"s\"");
-  eval (source ~at:"{ c = 2; d = \"\" }");
-  eval
-    {|
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"2")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"\"s\"")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"{ c = 2; d = \"hi\" }")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff
+         ~tops:[ "whole"; "part"; "mixed" ]
+         {|
 type inner = { c : int; d : string }
-let whole = let mut x = { c = 1; d = "" } in (&x).*.c
-let part = let mut x = { c = 1; d = "" } in (&x.d).*
+let whole = let mut x = { c = 1; d = "a" } in (&x).*.c
+let part = let mut x = { c = 1; d = "b" } in (&x.d).*
 type o = { n : int; i : inner }
-let mixed = let mut x = { n = 1; i = { c = 1; d = "" } } in (&x.i).*.c
-|};
+let mixed = let mut x = { n = 1; i = { c = 7; d = "c" } } in ((&x.i).*.c, (&x.i).*.d)
+|}
+       : [ `Ok of (string * string) list * string | `Error of string ])];
   [%expect
     {|
-    ok
-    ok
-    test.stag:4:29-35: This has no address to take: its type inner has both scalars and pointers, which are stored apart
-    test.stag:6:60-66: This has no address to take: its type inner has both scalars and pointers, which are stored apart
+    (Ok (((read 2)) ""))
+    (Ok (((read "\"s\"")) ""))
+    (Ok (((read "{c = 2; d = \"hi\"}")) ""))
+    (Ok (((whole 1) (part "\"b\"") (mixed "(7, \"c\")")) ""))
     |}]
 ;;
 
-let%expect_test "an offset to a part with both scalars and pointers fails to \
-                 lower, once monomorphised"
+let%expect_test "an offset to a part with both scalars and pointers succeeds \
+                 and agrees with Treewalk"
   =
-  let eval source =
-    let driver = check_with ~interpreter:Runtime_eval.interpreter source in
-    (match Driver.eval driver with
-     | Ok () -> print_endline "ok"
-     | Error error ->
-       let loc =
-         Option.value_map
-           (Runtime_error.of_error error)
-           ~default:"?"
-           ~f:(fun error -> Loc.to_string error.loc)
-       in
-       printf "%s: %s\n" loc (format_eval_error error));
-    Runtime_eval.destroy
-      (Runtime_eval.of_interpreter (Driver.interpreter driver))
-  in
   let source ~at =
     sprintf
       {|
@@ -1428,22 +1410,35 @@ let read = field (Ptr.make { a = 1; b = %s })
 |}
       at
   in
-  eval (source ~at:"2");
-  eval (source ~at:"\"s\"");
-  eval (source ~at:"{ c = 2; d = \"\" }");
-  eval
-    {|
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"2")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"\"s\"")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff ~tops:[ "read" ] (source ~at:"{ c = 2; d = \"ok\" }")
+       : [ `Ok of (string * string) list * string | `Error of string ])];
+  print_s
+    [%sexp
+      (run_diff
+         ~tops:[ "scalar"; "mixed" ]
+         {|
 type inner = { c : int; d : string }
 type o = { n : int; i : inner }
-let scalar = (Ptr.make { n = 1; i = { c = 2; d = "" } }).*.@(.i.c)
-let mixed = (Ptr.make { n = 1; i = { c = 2; d = "" } }).*.@(.i)
-|};
+let scalar = (Ptr.make { n = 1; i = { c = 2; d = "x" } }).*.@(.i.c)
+let mixed = (Ptr.make { n = 1; i = { c = 2; d = "y" } }).*.@(.i)
+|}
+       : [ `Ok of (string * string) list * string | `Error of string ])];
   [%expect
     {|
-    ok
-    ok
-    test.stag:4:34-38: This offset is to no address: its part's type inner has both scalars and pointers, which are stored apart
-    test.stag:5:59-63: This offset is to no address: its part's type inner has both scalars and pointers, which are stored apart
+    (Ok (((read 2)) ""))
+    (Ok (((read "\"s\"")) ""))
+    (Ok (((read "{c = 2; d = \"ok\"}")) ""))
+    (Ok (((scalar 2) (mixed "{c = 2; d = \"y\"}")) ""))
     |}]
 ;;
 
@@ -1650,5 +1645,502 @@ let f (u : unit) = g ()
     {|
     ((finds true) (blind false))
     ((finds true) (blind false))
+    |}]
+;;
+
+let run_diff_gc_stress ~tops source =
+  let gc_config : Rt.Gc_config.t = { space_overhead = 1; min_words = 16 } in
+  let rt_driver =
+    check_with
+      ~interpreter:(Stag_runtime_eval.interpreter_with_config ~gc_config ())
+      source
+  in
+  let tw_driver = check_with ~interpreter:Treewalk.interpreter source in
+  Or_error.ok_exn (Driver.eval rt_driver);
+  Or_error.ok_exn (Driver.eval tw_driver);
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  let gcs = Runtime_eval.gc_collections rt in
+  Or_error.ok_exn (Runtime_eval.check_invariants rt);
+  let depth = Runtime_eval.shadow_stack_depth rt in
+  if depth <> 0
+  then raise_s [%message "Non-zero shadow_stack_depth" (depth : int)];
+  let rt_vals =
+    List.map tops ~f:(fun name ->
+      let v =
+        Runtime_eval.find
+          rt
+          ~ident:(Typed.Toplevel_ident.to_ident (find_top rt_driver name))
+        |> Or_error.ok_exn
+      in
+      let s = Value.to_string_hum v in
+      Value.release v;
+      name, s)
+  in
+  let tw_vals =
+    List.map tops ~f:(fun name ->
+      let v =
+        Interpreter.find
+          (Driver.interpreter tw_driver)
+          ~ident:(Typed.Toplevel_ident.to_ident (find_top tw_driver name))
+        |> Or_error.ok_exn
+      in
+      name, Interpreter.Value.to_string_hum v)
+  in
+  if not ([%equal: (string * string) list] rt_vals tw_vals)
+  then
+    raise_s
+      [%message
+        "Differential mismatch under GC stress"
+          (rt_vals : (string * string) list)
+          (tw_vals : (string * string) list)];
+  let _ = Runtime_eval.collect rt in
+  Or_error.ok_exn (Runtime_eval.check_invariants rt);
+  let roots = Runtime_eval.live_root_count rt in
+  Runtime_eval.destroy rt;
+  rt_vals, gcs > 0, roots
+;;
+
+let%expect_test "mixed layout: &r, &r.field, and offset/.@o on mixed records \
+                 and tuples across GC"
+  =
+  let source =
+    {|
+type rec3 = { a : int; b : string; c : int }
+type outer = { head : int; mid : rec3; pair : (int * string); tail : int }
+
+let make_outer (k : int) =
+  let tag = String.concat "" ["s-"; Int.to_string k] in
+  let ptag = String.concat "" ["p-"; Int.to_string k] in
+  Ptr.make { head = k; mid = { a = Int.mul k 10; b = tag; c = Int.mul k 100 }; pair = (Int.add k 1, ptag); tail = Int.add k 2 }
+
+(* Interior pointers to whole mixed sub-records, sub-fields, and mixed tuples *)
+let p_mid = &(make_outer 3).*.mid
+let p_pair = &(make_outer 4).*.pair
+let p_b = &(make_outer 5).*.mid.b
+let p_whole =
+  let r = make_outer 6 in
+  &r.*
+
+(* Mutate through interior pointers and offsets while allocating to trigger GC *)
+let mutated =
+  let r = make_outer 7 in
+  let o_mid = (.mid) in
+  let o_b = (.mid.b) in
+  let o_pair = (.pair) in
+  let before = (r.*.@o_mid, r.*.@o_b, r.*.@o_pair) in
+  r.*.@o_mid <- { a = 77; b = String.concat "" ["updated"; "-mid"]; c = 777 };
+  r.*.@o_pair <- (88, String.concat "" ["updated"; "-pair"]);
+  let p_m = &r.*.mid in
+  p_m.* <- { a = 99; b = String.concat "" ["ptr"; "-mid"]; c = 999 };
+  (before, r.*.@o_mid, r.*.@o_b, r.*.@o_pair)
+
+let read_pinned = (p_mid.*, p_pair.*, p_b.*, p_whole.*.mid, p_whole.*.pair)
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "mutated"; "read_pinned" ] source
+  in
+  print_s
+    [%message
+      "" (vals : (string * string) list) (triggered_gc : bool) (roots : int)];
+  [%expect
+    {|
+    ((vals
+      ((mutated
+        "(({a = 70; b = \"s-7\"; c = 700}, \"s-7\", (8, \"p-7\")), {a = 99; b = \"ptr-mid\"; c = 999}, \"ptr-mid\", (88, \"updated-pair\"))")
+       (read_pinned
+        "({a = 30; b = \"s-3\"; c = 300}, (5, \"p-4\"), \"s-5\", {a = 60; b = \"s-6\"; c = 600}, (7, \"p-6\"))")))
+     (triggered_gc true) (roots 0))
+    |}]
+;;
+
+let%expect_test "mixed layout: array[int * string] literal, make, get, set, \
+                 push with growth + GC, pop, clear, copy, and Desc_array \
+                 header"
+  =
+  let source =
+    {|
+let mk (i : int) : (int * string) =
+  (i, String.concat "" ["item-"; Int.to_string i])
+
+let lit_arr : array[int * string] = [| mk 1; mk 2; mk 3 |]
+
+let made_arr : array[int * string] = Array.make 4 (mk 10)
+
+let exercise =
+  let a = Array.make 0 (0, "") in
+  let fill (i : int) : unit =
+    match Int.equal i 40 with
+    | true -> ()
+    | false ->
+      Array.push a (mk i);
+      fill (Int.add i 1)
+  in
+  fill 0;
+  let g0 = Array.get a 0 in
+  let g19 = Array.get a 19 in
+  let g39 = Array.get a 39 in
+  Array.set a 19 (999, String.concat "" ["replaced-"; "19"]);
+  let g19_after = Array.get a 19 in
+  let p1 = Array.pop a in
+  let p2 = Array.pop a in
+  let copied = Array.copy a in
+  let len_before_clear = Array.length a in
+  Array.clear a;
+  let len_after_clear = Array.length a in
+  let pop_empty = Array.pop a in
+  Array.push a (mk 777);
+  let after_repush = Array.get a 0 in
+  let copy_len = Array.length copied in
+  let copy_19 = Array.get copied 19 in
+  let copy_last = Array.get copied (Int.sub copy_len 1) in
+  (lit_arr.[1], made_arr.[2], g0, g19, g39, g19_after, p1, p2,
+   len_before_clear, len_after_clear, pop_empty, after_repush,
+   copy_len, copy_19, copy_last)
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "exercise" ] source
+  in
+  (* Also inspect the raw backing buffer header of [lit_arr] and [made_arr] to
+     confirm mixed arrays use [Desc_array] headers and pass GC invariants. *)
+  let driver = check_with ~interpreter:Runtime_eval.interpreter source in
+  Or_error.ok_exn (Driver.eval driver);
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  let state = Runtime_eval.runtime_state rt in
+  let check_header name =
+    let v =
+      Runtime_eval.find
+        rt
+        ~ident:(Typed.Toplevel_ident.to_ident (find_top driver name))
+      |> Or_error.ok_exn
+    in
+    let snap = Value.snapshot v in
+    let ptrs = Runtime_objects.Value_snapshot.live_ptrs snap in
+    let hdr_blk = ptrs.(0) in
+    let hdr_kind = Header.kind (Header.load hdr_blk) in
+    let data_blk = Memory.load_addr (Memory.Addr.add hdr_blk 16) in
+    let data_kind = Header.kind (Header.load data_blk) in
+    let data_cap = Int64_u.to_int (Memory.load_64 data_blk) in
+    Value.release v;
+    name, hdr_kind, data_kind, data_cap
+  in
+  let kinds = [ check_header "lit_arr"; check_header "made_arr" ] in
+  let _ = Runtime_state.collect state in
+  let inv = Runtime_eval.check_invariants rt in
+  Runtime_eval.destroy rt;
+  print_s
+    [%message
+      ""
+        (vals : (string * string) list)
+        (triggered_gc : bool)
+        (roots : int)
+        (kinds : (string * Header.Kind.t * Header.Kind.t * int) list)
+        (inv : unit Or_error.t)];
+  [%expect
+    {|
+    ((vals
+      ((exercise
+        "((2, \"item-2\"), (10, \"item-10\"), (0, \"item-0\"), (19, \"item-19\"), (39, \"item-39\"), (999, \"replaced-19\"), Some ((39, \"item-39\")), Some ((38, \"item-38\")), 38, 0, None, (777, \"item-777\"), 38, (999, \"replaced-19\"), (37, \"item-37\"))")))
+     (triggered_gc true) (roots 0)
+     (kinds
+      ((lit_arr Inline_bitmap Desc_array 3)
+       (made_arr Inline_bitmap Desc_array 4)))
+     (inv (Ok ())))
+    |}]
+;;
+
+let%expect_test "mixed layout: large mixed structs (> 50 words) exercise \
+                 Desc_fixed heap blocks, frames, and closures under GC stress"
+  =
+  (* Build a 60-field mixed record (30 ints + 30 strings = 60 words > 50 inline
+     bitmap words), so its heap blocks, stack frames, and closure environments
+     must all use [Desc_fixed] descriptors. *)
+  let field_decls =
+    List.init 60 ~f:(fun i ->
+      if i % 2 = 0 then sprintf "f%d : int" i else sprintf "f%d : string" i)
+    |> String.concat ~sep:"; "
+  in
+  let mk_fields expr_prefix =
+    List.init 60 ~f:(fun i ->
+      if i % 2 = 0
+      then sprintf "f%d = Int.add %s %d" i expr_prefix i
+      else
+        sprintf
+          "f%d = String.concat \"\" [\"s\"; Int.to_string (Int.add %s %d)]"
+          i
+          expr_prefix
+          i)
+    |> String.concat ~sep:"; "
+  in
+  let source =
+    sprintf
+      {|
+type big = { %s }
+
+let make_big (k : int) : big = { %s }
+
+let check_big (b : big) : (int * string * int * string * int * string) =
+  (b.f0, b.f1, b.f30, b.f31, b.f58, b.f59)
+
+(* Heap-allocated Desc_fixed block via Ptr.make *)
+let big_ptr : ptr[big] = Ptr.make (make_big 100)
+
+(* Closure capturing a > 50-word mixed struct (Desc_fixed closure block!) *)
+let make_big_closure (k : int) : (int -> (int * string * int * string)) =
+  let captured = make_big k in
+  fun (delta : int) ->
+    (Int.add captured.f0 delta, captured.f1, Int.add captured.f58 delta, captured.f59)
+
+let res_frame =
+  let local_big = make_big 10 in
+  check_big local_big
+
+let res_heap =
+  let p_f59 = &big_ptr.*.f59 in
+  let p_f58 = &big_ptr.*.f58 in
+  (check_big big_ptr.*, p_f58.*, p_f59.*)
+
+let res_closure =
+  let f = make_big_closure 200 in
+  f 5
+|}
+      field_decls
+      (mk_fields "k")
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "res_frame"; "res_heap"; "res_closure" ] source
+  in
+  (* Confirm [big_ptr] actually uses [Desc_fixed] header in Runtime_eval. *)
+  let driver = check_with ~interpreter:Runtime_eval.interpreter source in
+  Or_error.ok_exn (Driver.eval driver);
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter driver) in
+  let v =
+    Runtime_eval.find
+      rt
+      ~ident:(Typed.Toplevel_ident.to_ident (find_top driver "big_ptr"))
+    |> Or_error.ok_exn
+  in
+  let snap = Value.snapshot v in
+  let big_blk = (Runtime_objects.Value_snapshot.live_ptrs snap).(0) in
+  let big_kind = Header.kind (Header.load big_blk) in
+  Value.release v;
+  let _ = Runtime_eval.collect rt in
+  let inv = Runtime_eval.check_invariants rt in
+  Runtime_eval.destroy rt;
+  print_s
+    [%message
+      ""
+        (vals : (string * string) list)
+        (triggered_gc : bool)
+        (roots : int)
+        (big_kind : Header.Kind.t)
+        (inv : unit Or_error.t)];
+  [%expect
+    {|
+    ((vals
+      ((res_frame "(10, \"s11\", 40, \"s41\", 68, \"s69\")")
+       (res_heap
+        "((100, \"s101\", 130, \"s131\", 158, \"s159\"), 158, \"s159\")")
+       (res_closure "(205, \"s201\", 263, \"s259\")")))
+     (triggered_gc true) (roots 0) (big_kind Desc_fixed) (inv (Ok ())))
+    |}]
+;;
+
+let%expect_test "mixed layout: closures, packages, exceptions, quotes, and \
+                 Stag.Code.run"
+  =
+  let source =
+    {|
+type item = { id : int; label : string; weight : int }
+
+let mk_item (n : int) : item =
+  { id = n; label = String.concat "" ["lbl-"; Int.to_string n]; weight = Int.mul n 3 }
+
+(* 1. Closures (heap + region + partial application + tail call) capturing mixed values *)
+let closure_res =
+  let it = mk_item 4 in
+  let pair = (40, String.concat "" ["cap-"; "pair"]) in
+  let f (a : int * string) (b : item) : (int * string * int * string) =
+    match a with
+    | (x, xs) -> (Int.add x it.id, String.concat ":" [it.label; xs; b.label], Int.add it.weight b.weight, match pair with | (_, ps) -> ps)
+  in
+  let partial = f (10, String.concat "" ["arg-"; "1"]) in
+  let loop (n : int) (acc : item) : item =
+    match Int.equal n 0 with
+    | true -> acc
+    | false ->
+      let next = { id = Int.add acc.id 1; label = String.concat "" ["step-"; Int.to_string n]; weight = Int.add acc.weight 2 } in
+      loop (Int.sub n 1) next
+  in
+  let tail_item = loop 5 (mk_item 1) in
+  (partial (mk_item 5), tail_item)
+
+(* 2. First-class module packages with mixed immutable, mutable, and exception slots *)
+module type MIXED_PKG = sig
+  val fixed : item
+  val mut current : (int * string)
+  exception Boom of item * (int * string)
+  val read : unit -> (item * (int * string))
+end
+
+let make_pkg (k : int) : (module MIXED_PKG) =
+  let module M = struct
+    let fixed = mk_item k
+    let mut current = (k, String.concat "" ["init-"; Int.to_string k])
+    exception Boom of item * (int * string)
+    let read (_ : unit) = (fixed, current)
+  end in
+  (module M : MIXED_PKG)
+
+let pkg_res =
+  let p = make_pkg 9 in
+  let module P = (val p) in
+  let r1 = P.read () in
+  P.current <- (99, String.concat "" ["mut-"; "pkg"]);
+  let r2 = P.read () in
+  let caught =
+    match raise (P.Boom (P.fixed, P.current)) with
+    | () -> (0, "")
+    | exception P.Boom (it, pr) ->
+      match pr with | (n, s) -> (Int.add it.id n, String.concat "/" [it.label; s])
+  in
+  (r1, r2, caught)
+
+(* 3. Static exceptions carrying mixed payloads *)
+exception Static_mixed of int * item * string
+
+let exn_res =
+  match raise (Static_mixed (12, mk_item 7, String.concat "" ["err-"; "msg"])) with
+  | () -> (0, "", "")
+  | exception Static_mixed (code, it, msg) ->
+    (Int.add code it.weight, it.label, msg)
+
+(* 4. Quotes, splices, and Stag.Code.run persisting mixed values *)
+let quote_res =
+  let persisted_item : item @ portable = { id = 11; label = "lbl-11"; weight = 33 } in
+  let persisted_boxed : (int * box[int * string]) @ portable = (22, Box.make (33, "q-val")) in
+  let inner = .< (persisted_item.id, persisted_item.label, persisted_item.weight) >. in
+  let code =
+    .<
+      match .~(inner) with
+      | (a, b, w) ->
+        match persisted_boxed with
+        | (c, bx) ->
+          match bx.* with
+          | (d, s) -> (Int.add (Int.add a c) (Int.add d w), String.concat "+" [b; s])
+    >.
+  in
+  Stag.Code.run code
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress
+      ~tops:[ "closure_res"; "pkg_res"; "exn_res"; "quote_res" ]
+      source
+  in
+  print_s
+    [%message
+      "" (vals : (string * string) list) (triggered_gc : bool) (roots : int)];
+  [%expect
+    {|
+    ((vals
+      ((closure_res
+        "((14, \"lbl-4:arg-1:lbl-5\", 27, \"cap-pair\"), {id = 6; label = \"step-1\"; weight = 13})")
+       (pkg_res
+        "(({id = 9; label = \"lbl-9\"; weight = 27}, (9, \"init-9\")), ({id = 9; label = \"lbl-9\"; weight = 27}, (99, \"mut-pkg\")), (108, \"lbl-9/mut-pkg\"))")
+       (exn_res "(33, \"lbl-7\", \"err-msg\")")
+       (quote_res "(99, \"lbl-11+q-val\")")))
+     (triggered_gc true) (roots 0))
+    |}]
+;;
+
+let%expect_test "mixed layout: Runtime_eval tail-call env staging with \
+                 region-allocated closures (heap-only and data-stack envs)"
+  =
+  let source =
+    {|
+let churn (n : int) : int =
+  let go (i : int) (acc : int) : int =
+    match Int.lt i n with
+    | true ->
+      let s = String.append "g" (Int.to_string i) in
+      go (Int.add i 1) (Int.add acc (String.length s))
+    | false -> acc
+  in
+  go 0 0
+
+(* Helper that tail-calls a region-allocated closure passed from an outer region. *)
+let call_local_tail (f : (int -> (int * string)) @ local) (x : int) : (int * string) =
+  f x
+
+(* 1. Region-allocated closure + partial-self tail call with heap-only mixed env
+      (scalars + heap strings, no data-stack pointers). *)
+let tail_heap_mixed_env (k : int) : (int * string) =
+  let a = Int.add k 1 in
+  let s = String.append "heap-" (Int.to_string k) in
+  let pair = (Int.add k 2, String.append "mix-" (Int.to_string k)) in
+  let go (n : int) (acc : int) : (int * string) =
+    match Int.equal n 0 with
+    | true ->
+      let _ = churn 60 in
+      (match pair with
+       | (p_n, p_s) ->
+         (Int.add (Int.add a p_n) acc, String.concat ":" [s; p_s]))
+    | false ->
+      let p = go (Int.sub n 1) in
+      p (Int.add acc 1)
+  in
+  let r1 =
+    region_ (
+      let f =
+        stack_ (fun (delta : int) ->
+          let p = go 10 in
+          p delta)
+      in
+      call_local_tail f 5
+    )
+  in
+  r1
+
+(* 2. Region-allocated closure + partial-self tail call capturing BOTH an outer
+      data-stack box AND heap strings/scalars. *)
+let tail_ds_mixed_env (k : int) : (int * string) =
+  region_ (
+    let outer_b = stack_ (Box.make (Int.mul k 2, String.append "ds-" (Int.to_string k))) in
+    let tag = Int.add k 100 in
+    let hs = String.append "hs-" (Int.to_string k) in
+    let go (n : int) (acc : int) : (int * string) =
+      match Int.equal n 0 with
+      | true ->
+        let _ = churn 60 in
+        (match outer_b.* with
+         | (bn, bs) ->
+           (Int.add (Int.add tag bn) acc, String.concat "+" [hs; bs]))
+      | false ->
+        go (Int.sub n 1) (Int.add acc 1)
+    in
+    let f =
+      stack_ (fun (delta : int) -> go 5 delta)
+    in
+    call_local_tail f 3
+  )
+
+let res_heap_env = tail_heap_mixed_env 7
+let res_ds_env = tail_ds_mixed_env 9
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "res_heap_env"; "res_ds_env" ] source
+  in
+  print_s
+    [%message
+      "" (vals : (string * string) list) (triggered_gc : bool) (roots : int)];
+  [%expect
+    {|
+    ((vals
+      ((res_heap_env "(32, \"heap-7:mix-7\")")
+       (res_ds_env "(135, \"hs-9+ds-9\")")))
+     (triggered_gc true) (roots 0))
     |}]
 ;;

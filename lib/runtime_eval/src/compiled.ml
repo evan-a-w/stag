@@ -572,7 +572,6 @@ module Expr = struct
     | Store of
         { ptr : t
         ; ptr_slot : Slot.t
-        ; root_layout : Layout.t
         ; place : Layout.Place.t
         ; value : t
         ; value_slot : Slot.t
@@ -613,7 +612,7 @@ module Expr = struct
         }
     | Region of
         { body : t
-        ; clear_ptrs : int * int
+        ; clear_words : int * int
         }
     | Exclave of t
     | Match of
@@ -644,20 +643,17 @@ module Expr = struct
     | Package_get of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Package_get_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         ; content_layout : Layout.t
         }
     | Package_set_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         ; content_layout : Layout.t
         ; value : t
@@ -666,7 +662,6 @@ module Expr = struct
     | Package_addr_mut of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Fresh_exn of { name : Canonical_name.t }
@@ -686,7 +681,6 @@ module Expr = struct
     | Pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
 
@@ -704,7 +698,6 @@ module Expr = struct
     | Mut_pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
     | Exn_static of Canonical_name.t
@@ -715,7 +708,6 @@ module Expr = struct
     | Exn_pkg_slot of
         { pkg : t
         ; pkg_slot : Slot.t
-        ; pkg_layout : Layout.t
         ; place : Layout.Place.t
         }
 

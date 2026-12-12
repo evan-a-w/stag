@@ -7,9 +7,25 @@ val create : id:Fn_id.t -> name:string -> ret:Ty.t option -> t
 val set_export : t -> (string * C_signature.t) option -> unit
 val add_param : t -> Ty.t -> Vreg.t
 val alloc_scalar_slot : t -> bytes:int -> align:int -> Scalar_slot.t
-val alloc_shadow_slots : t -> int -> Shadow_slot.t
+
+(** Reserves [bytes] (rounded up to a multiple of 8, placed at an 8-byte aligned
+    offset) in the function's unified shadow frame, unioning [ptr_bitmap]
+    shifted by [offset / 8]. Returns the byte offset from [Frame_addr]. *)
+val alloc_frame_region : t -> bytes:int -> ptr_bitmap:Bitmap.t -> int
+
+(** Reserves a single 8-byte GC pointer word in the function's unified shadow
+    frame and returns its byte offset from [Frame_addr]. *)
+val alloc_frame_ptr : t -> int
+
+(** Reserves space for [layout] in the function's unified shadow frame and
+    returns its byte offset from [Frame_addr]. *)
+val alloc_frame_layout : t -> Layout.t -> int
+
 val alloc_exn_slot : t -> Exn_slot.t
-val shadow_slot_count : t -> int
+val frame_addr : t -> Vreg.t
+val frame_slot_addr : t -> int -> Vreg.t
+val load_frame_ptr : t -> int -> Vreg.t
+val store_frame_ptr : t -> int -> Vreg.t -> unit
 val new_block : t -> ?params:Ty.t list -> unit -> Block_id.t * Vreg.t list
 val block_params : t -> Block_id.t -> (Vreg.t * Ty.t) list
 val switch_to : t -> Block_id.t -> unit
@@ -33,15 +49,6 @@ val load : t -> ptr:Vreg.t -> offset:int -> Ty.t -> Vreg.t
 val store : t -> ptr:Vreg.t -> offset:int -> value:Vreg.t -> Ty.t -> unit
 val memcpy_const : t -> dst:Vreg.t -> src:Vreg.t -> bytes:int -> unit
 val memzero_const : t -> dst:Vreg.t -> bytes:int -> unit
-val memzero_ptrs_const : t -> dst:Vreg.t -> count:int -> unit
-
-val copy_layout
-  :  t
-  -> Layout.t
-  -> src_s:Vreg.t
-  -> src_p:Vreg.t
-  -> dst_s:Vreg.t
-  -> dst_p:Vreg.t
-  -> unit
-
+val zero_ptr_offsets : t -> dst:Vreg.t -> int list -> unit
+val copy_layout : t -> Layout.t -> src:Vreg.t -> dst:Vreg.t -> unit
 val finalize : t -> entry:Block_id.t -> Func.t

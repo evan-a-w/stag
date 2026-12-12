@@ -8,16 +8,10 @@ val decode
   :  ?decl_ref:(Memory.Addr.t -> Decl_ref.t option)
   -> state:Runtime_state.t
   -> runtime_types:Runtime_types.t
-  -> format_value:
-       (ty:Type.ty
-        -> layout:Layout.t
-        -> src_s:Memory.Addr.t
-        -> src_p:Memory.Addr.t
-        -> string)
+  -> format_value:(ty:Type.ty -> layout:Layout.t -> src:Memory.Addr.t -> string)
   -> loc:Loc.t
   -> 'a Generated_syntax.t
   -> ty:Type.ty
   -> layout:Layout.t
-  -> src_s:Memory.Addr.t
-  -> src_p:Memory.Addr.t
+  -> src:Memory.Addr.t
   -> 'a Or_error.t

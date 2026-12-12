@@ -1,6 +1,15 @@
 open! Import
 open Ir_builder_intf
 
+module Local_type_desc_key = struct
+  module T = struct
+    type t = int * Bitmap.t [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 let sanitize_sym s =
   String.map s ~f:(fun c ->
     if Char.is_alphanum c || Char.(c = '_') then c else '_')
@@ -11,11 +20,7 @@ let mangled_fn_name (fn : Core_ir.Fn.t) =
 ;;
 
 let mangled_static_name = Linking.static_symbol
-let mangled_global_scalar_name = Linking.global_scalar_symbol
-
-let mangled_global_ptr_name (id : Core_ir.Global_id.t) =
-  sprintf "stag_g_%d_ptrs" (Core_ir.Global_id.to_int id)
-;;
+let mangled_global_name = Linking.global_symbol
 
 let addr_space_int : Core_ir.Addr_space.t -> int = function
   | Raw -> 0
@@ -95,12 +100,15 @@ module Rt_helper = struct
     | Rt_shutdown
     | Register_exn_names
     | Register_static_blocks
-    | Register_global_roots
-    | Unregister_global_roots
-    | Shadow_push
-    | Shadow_pop
+    | Register_global_roots_desc
+    | Unregister_global_roots_desc
+    | Shadow_push_frame
+    | Shadow_pop_frame
+    | Clear_dead_region_ptrs_frame
     | Gc_alloc
+    | Gc_alloc_array
     | Region_alloc
+    | Region_alloc_array
     | Region_enter
     | Region_exit
     | Exn_push
@@ -114,12 +122,15 @@ module Rt_helper = struct
     | Rt_shutdown -> "stag_rt_shutdown"
     | Register_exn_names -> "stag_register_exn_names"
     | Register_static_blocks -> "stag_register_static_blocks"
-    | Register_global_roots -> "stag_register_global_roots"
-    | Unregister_global_roots -> "stag_unregister_global_roots"
-    | Shadow_push -> "stag_shadow_push"
-    | Shadow_pop -> "stag_shadow_pop"
+    | Register_global_roots_desc -> "stag_register_global_roots_desc"
+    | Unregister_global_roots_desc -> "stag_unregister_global_roots_desc"
+    | Shadow_push_frame -> "stag_shadow_push_frame"
+    | Shadow_pop_frame -> "stag_shadow_pop_frame"
+    | Clear_dead_region_ptrs_frame -> "stag_clear_dead_region_ptrs_frame"
     | Gc_alloc -> "stag_gc_alloc"
+    | Gc_alloc_array -> "stag_gc_alloc_array"
     | Region_alloc -> "stag_region_alloc"
+    | Region_alloc_array -> "stag_region_alloc_array"
     | Region_enter -> "stag_region_enter"
     | Region_exit -> "stag_region_exit"
     | Exn_push -> "stag_exn_push"
@@ -130,16 +141,20 @@ module Rt_helper = struct
 
   let sig_ : t -> Extern_sig.t = function
     | Rt_init -> { params = [ I32, None; Ptr, None ]; ret = Void, None }
-    | Rt_shutdown -> { params = []; ret = Void, None }
+    | Rt_shutdown | Shadow_pop_frame -> { params = []; ret = Void, None }
     | Register_exn_names ->
       { params = [ I64, None; Ptr, None; I64, None ]; ret = Void, None }
-    | Register_static_blocks | Register_global_roots ->
+    | Register_static_blocks
+    | Register_global_roots_desc
+    | Clear_dead_region_ptrs_frame ->
       { params = [ Ptr, None; I64, None ]; ret = Void, None }
-    | Shadow_push | Gc_alloc | Region_alloc ->
+    | Shadow_push_frame | Gc_alloc | Region_alloc ->
       { params = [ I64, None ]; ret = Ptr, None }
-    | Shadow_pop | Region_exit -> { params = [ I64, None ]; ret = Void, None }
+    | Gc_alloc_array | Region_alloc_array ->
+      { params = [ Ptr, None; I64, None ]; ret = Ptr, None }
+    | Region_exit -> { params = [ I64, None ]; ret = Void, None }
     | Region_enter -> { params = []; ret = I64, None }
-    | Exn_push | Exn_pop | Raise | Unregister_global_roots ->
+    | Exn_push | Exn_pop | Raise | Unregister_global_roots_desc ->
       { params = [ Ptr, None ]; ret = Void, None }
     | Setjmp -> { params = [ Ptr, None ]; ret = I32, None }
   ;;
@@ -151,12 +166,15 @@ module Rt_helper = struct
     | Rt_shutdown
     | Register_exn_names
     | Register_static_blocks
-    | Register_global_roots
-    | Unregister_global_roots
-    | Shadow_push
-    | Shadow_pop
+    | Register_global_roots_desc
+    | Unregister_global_roots_desc
+    | Shadow_push_frame
+    | Shadow_pop_frame
+    | Clear_dead_region_ptrs_frame
     | Gc_alloc
+    | Gc_alloc_array
     | Region_alloc
+    | Region_alloc_array
     | Region_enter
     | Region_exit
     | Exn_push
@@ -167,7 +185,7 @@ end
 let emitted_reserved_symbols =
   [ "main"
   ; "stag_exn_names"
-  ; "stag_static_bytes"
+  ; "stag_static_blocks"
   ; "stag_empty_block"
   ; "stag_empty_bytes"
   ]
@@ -184,6 +202,7 @@ let reserved_extern_prefixes =
   [ "stag_fn_"
   ; "stag_s_"
   ; "stag_g_"
+  ; "stag_local_desc_"
   ; "stag_exn_name_"
   ; "stag_jit_entry_"
   ; "stag_jit_program_"
@@ -486,6 +505,19 @@ module Make (B : Ir_builder_intf.S) = struct
       |> Or_error.map ~f:Array.of_list
     in
     (* Pass 2: declare all static globals *)
+    let desc_struct_ty bm_word_count =
+      if bm_word_count = 0
+      then B.struct_ty b ~packed:false [ ty_i32; ty_i32 ]
+      else
+        B.struct_ty
+          b
+          ~packed:false
+          [ ty_i32; ty_i32; B.array_ty b ty_i64 bm_word_count ]
+    in
+    let static_word_ty = function
+      | Core_ir.Static_data.Word.Int64 _ | Tag _ -> ty_i64
+      | Fn_addr _ | Static_addr _ | Null -> ty_raw
+    in
     let static_globals =
       Map.map program.statics ~f:(fun (s : Core_ir.Static_data.t) ->
         let name = mangled_static_name s.id in
@@ -499,6 +531,14 @@ module Make (B : Ir_builder_intf.S) = struct
         | Zero_buf len ->
           let ty = B.array_ty b ty_i8 len in
           B.declare_global b ~name ~linkage ~constant:false ~ty ~align:8
+        | Type_desc { size_words = _; ptr_bitmap } ->
+          let bm_words = Bitmap.to_words ptr_bitmap in
+          let ty = desc_struct_ty (Array.length bm_words) in
+          B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8
+        | Array_desc { elem_bytes = _; elem_bitmap } ->
+          let bm_words = Bitmap.to_words elem_bitmap in
+          let ty = desc_struct_ty (Array.length bm_words) in
+          B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8
         | Bytes str ->
           let len = String.length str in
           let padded_len = if len = 0 then 8 else (len + 7) / 8 * 8 in
@@ -509,37 +549,143 @@ module Make (B : Ir_builder_intf.S) = struct
               [ ty_i64; B.array_ty b ty_i8 padded_len ]
           in
           B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8
-        | Scanned { scalar_words; ptr_words } ->
-          let scalar_tys =
-            Array.to_list scalar_words
-            |> List.map ~f:(function
-              | Core_ir.Static_data.Word.Int64 _ -> ty_i64
-              | Fn_addr _ | Static_addr _ -> ty_raw)
-          in
-          let ptr_tys =
-            Array.to_list ptr_words
-            |> List.map ~f:(function
-              | Core_ir.Static_data.Ptr_word.Null | Static_addr _ -> ty_raw
-              | Tag _ -> ty_i64)
-          in
-          let payload_tys = scalar_tys @ ptr_tys in
+        | Scanned { words; ptr_bitmap = _; header_desc } ->
+          let word_tys = Array.to_list words |> List.map ~f:static_word_ty in
           let fields =
-            match payload_tys with
+            match word_tys with
             | [] -> [ ty_i64; ty_i64 ]
-            | _ -> ty_i64 :: payload_tys
+            | _ -> ty_i64 :: word_tys
           in
           let ty = B.struct_ty b ~packed:false fields in
-          B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8)
+          B.declare_global
+            b
+            ~name
+            ~linkage
+            ~constant:(Option.is_none header_desc)
+            ~ty
+            ~align:8)
     in
     let static_raw_const (sid : Core_ir.Static_id.t) =
       let g_ptr = B.const_global_ptr b (Map.find_exn static_globals sid) in
       match (Map.find_exn program.statics sid).kind with
-      | C_string _ | Zero_buf _ -> g_ptr
+      | C_string _ | Zero_buf _ | Type_desc _ | Array_desc _ -> g_ptr
       | Bytes _ | Scanned _ -> B.const_gep_bytes b g_ptr 8
+    in
+    let static_word_const = function
+      | Core_ir.Static_data.Word.Int64 n -> B.const_int b ty_i64 n
+      | Fn_addr fid -> B.const_fn_ptr b (Map.find_exn user_fns fid)
+      | Static_addr sid -> static_raw_const sid
+      | Null -> B.const_null b ty_raw
+      | Tag n -> B.const_int b ty_i64 (Int64.of_int n)
+    in
+    let const_fixed_header_i64 ~size_words ~ptr_bitmap ~color =
+      let hdr =
+        if Bitmap.is_empty ptr_bitmap
+        then Header.bytes ~length:(size_words * 8) color
+        else if Bitmap.is_all_ones ptr_bitmap ~size_words
+        then Header.ptr_only ~size_words color
+        else
+          Header.inline_bitmap
+            ~size_words
+            ~bitmap:(Int64_u.of_int64 (Bitmap.inline_bits ptr_bitmap))
+            color
+      in
+      hdr |> Header.to_int64 |> Int64_u.to_int64
+    in
+    let emit_desc_fixed_header_gv ~desc_gv ~color =
+      let desc_ptr = B.global_value b desc_gv in
+      let desc_i =
+        B.build_ptr_to_int
+          b
+          desc_ptr
+          ~from_ty:ty_raw
+          ~to_ty:ty_i64
+          ~name:"desc_i"
+      in
+      let shifted =
+        B.build_binop
+          b
+          Shl
+          ty_i64
+          desc_i
+          (B.const_value (B.const_int b ty_i64 8L))
+          ~name:"desc_shl"
+      in
+      let tag = Int64.of_int (Header.low_byte ~kind:Desc_fixed color) in
+      B.build_binop
+        b
+        Or
+        ty_i64
+        shifted
+        (B.const_value (B.const_int b ty_i64 tag))
+        ~name:"desc_hdr"
+    in
+    let emit_desc_fixed_header_val ~desc_sid ~color =
+      emit_desc_fixed_header_gv
+        ~desc_gv:(Map.find_exn static_globals desc_sid)
+        ~color
+    in
+    let const_desc_init ~first_u32 ~ptrdata_words ~bm_words =
+      let c0 = B.const_int b ty_i32 (Int64.of_int first_u32) in
+      let c1 = B.const_int b ty_i32 (Int64.of_int ptrdata_words) in
+      if Array.length bm_words = 0
+      then B.const_struct b ~packed:false [ c0; c1 ]
+      else (
+        let bm_arr =
+          B.const_array
+            b
+            ty_i64
+            (Array.to_list bm_words |> List.map ~f:(B.const_int b ty_i64))
+        in
+        B.const_struct b ~packed:false [ c0; c1; bm_arr ])
+    in
+    let local_type_descs : B.global Local_type_desc_key.Table.t =
+      Local_type_desc_key.Table.create ()
+    in
+    let next_local_desc = ref 0 in
+    let intern_local_type_desc ~size_words ~ptr_bitmap =
+      Hashtbl.find_or_add
+        local_type_descs
+        (size_words, ptr_bitmap)
+        ~default:(fun () ->
+          let id = !next_local_desc in
+          incr next_local_desc;
+          let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
+          let bm_words = Bitmap.to_words ptr_bitmap in
+          let ty = desc_struct_ty (Array.length bm_words) in
+          let gv =
+            B.declare_global
+              b
+              ~name:(sprintf "stag_local_desc_%d" id)
+              ~linkage:Private
+              ~constant:true
+              ~ty
+              ~align:8
+          in
+          B.set_initializer
+            b
+            gv
+            (const_desc_init ~first_u32:size_words ~ptrdata_words ~bm_words);
+          gv)
+    in
+    let emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color =
+      if Bitmap.is_empty ptr_bitmap
+         || Bitmap.is_all_ones ptr_bitmap ~size_words
+         || Bitmap.fits_inline ptr_bitmap ~size_words
+      then
+        B.const_value
+          (B.const_int
+             b
+             ty_i64
+             (const_fixed_header_i64 ~size_words ~ptr_bitmap ~color))
+      else (
+        let desc_gv = intern_local_type_desc ~size_words ~ptr_bitmap in
+        emit_desc_fixed_header_gv ~desc_gv ~color)
     in
     (* Pass 3: initialize the static globals the object defines (what it only
        declares may name what it doesn't) *)
-    let static_bytes_ptrs = Queue.create () in
+    let static_blocks_ptrs = Queue.create () in
+    let desc_fixed_statics = Queue.create () in
     Map.iter program.statics ~f:(fun (s : Core_ir.Static_data.t) ->
       let g = Map.find_exn static_globals s.id in
       if not (static_is_extern s.id)
@@ -548,6 +694,20 @@ module Make (B : Ir_builder_intf.S) = struct
         | C_string str -> B.set_initializer b g (B.const_bytes b (str ^ "\000"))
         | Zero_buf len ->
           B.set_initializer b g (B.const_zero b (B.array_ty b ty_i8 len))
+        | Type_desc { size_words; ptr_bitmap } ->
+          let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
+          let bm_words = Bitmap.to_words ptr_bitmap in
+          B.set_initializer
+            b
+            g
+            (const_desc_init ~first_u32:size_words ~ptrdata_words ~bm_words)
+        | Array_desc { elem_bytes; elem_bitmap } ->
+          let ptrdata_words = Bitmap.ptrdata_words elem_bitmap in
+          let bm_words = Bitmap.to_words elem_bitmap in
+          B.set_initializer
+            b
+            g
+            (const_desc_init ~first_u32:elem_bytes ~ptrdata_words ~bm_words)
         | Bytes str ->
           let len = String.length str in
           let padded_len = if len = 0 then 8 else (len + 7) / 8 * 8 in
@@ -566,52 +726,60 @@ module Make (B : Ir_builder_intf.S) = struct
           in
           B.set_initializer b g init;
           Queue.enqueue
-            static_bytes_ptrs
+            static_blocks_ptrs
             (B.const_gep_bytes b (B.const_global_ptr b g) 8)
-        | Scanned { scalar_words; ptr_words } ->
-          let scalar_count = Array.length scalar_words in
-          let ptr_count = Array.length ptr_words in
-          let size_words = scalar_count + ptr_count in
+        | Scanned { words; ptr_bitmap; header_desc } ->
+          let size_words = Array.length words in
           let hdr =
-            Header.scanned ~size_words ~scalar_words:scalar_count Immortal
-            |> Header.to_int64
-            |> Int64_u.to_int64
+            match header_desc with
+            | Some desc_sid ->
+              Queue.enqueue desc_fixed_statics (g, desc_sid);
+              0L
+            | None ->
+              const_fixed_header_i64 ~size_words ~ptr_bitmap ~color:Immortal
           in
-          let scalar_consts =
-            Array.to_list scalar_words
-            |> List.map ~f:(function
-              | Core_ir.Static_data.Word.Int64 n -> B.const_int b ty_i64 n
-              | Fn_addr fid -> B.const_fn_ptr b (Map.find_exn user_fns fid)
-              | Static_addr sid -> static_raw_const sid)
+          let payload_consts =
+            Array.to_list words |> List.map ~f:static_word_const
           in
-          let ptr_consts =
-            Array.to_list ptr_words
-            |> List.map ~f:(function
-              | Core_ir.Static_data.Ptr_word.Null -> B.const_null b ty_raw
-              | Static_addr sid -> static_raw_const sid
-              | Tag n -> B.const_int b ty_i64 (Int64.of_int n))
-          in
-          let payload_consts = scalar_consts @ ptr_consts in
           let fields =
             match payload_consts with
             | [] -> [ B.const_int b ty_i64 hdr; B.const_int b ty_i64 0L ]
             | _ -> B.const_int b ty_i64 hdr :: payload_consts
           in
-          B.set_initializer b g (B.const_struct b ~packed:false fields)));
+          B.set_initializer b g (B.const_struct b ~packed:false fields);
+          Queue.enqueue
+            static_blocks_ptrs
+            (B.const_gep_bytes b (B.const_global_ptr b g) 8)));
+    let patch_desc_fixed_statics () =
+      Queue.iter desc_fixed_statics ~f:(fun (gv, desc_sid) ->
+        let hdr_v = emit_desc_fixed_header_val ~desc_sid ~color:Immortal in
+        B.build_store
+          b
+          ~volatile:false
+          ~addr_space:0
+          ty_i64
+          ~value:hdr_v
+          ~ptr:(B.global_value b gv))
+    in
     let global_linkage (g : Core_ir.Global.t) =
       internal_linkage Internal ~extern:(global_is_extern g.id)
     in
     (* Pass 4: declare program globals *)
-    let global_scalars =
+    let global_vars =
       Map.map program.globals ~f:(fun (g : Core_ir.Global.t) ->
-        if g.scalar_bytes > 0
+        if g.bytes > 0
         then (
-          let align = Int.max 8 g.scalar_align in
-          let name = mangled_global_scalar_name g.id in
+          let align = Int.max 8 g.align in
+          let alloc_bytes =
+            if Bitmap.is_empty g.ptr_bitmap
+            then g.bytes
+            else (g.bytes + 7) / 8 * 8
+          in
+          let name = mangled_global_name g.id in
           let gv =
             match g.init with
             | Zero ->
-              let ty = B.array_ty b ty_i8 g.scalar_bytes in
+              let ty = B.array_ty b ty_i8 alloc_bytes in
               let gv =
                 B.declare_global
                   b
@@ -624,7 +792,8 @@ module Make (B : Ir_builder_intf.S) = struct
               B.set_initializer b gv (B.const_zero b ty);
               gv
             | Bytes bytes ->
-              let ty = B.array_ty b ty_i8 g.scalar_bytes in
+              let pad = alloc_bytes - String.length bytes in
+              let ty = B.array_ty b ty_i8 alloc_bytes in
               let gv =
                 B.declare_global
                   b
@@ -634,14 +803,14 @@ module Make (B : Ir_builder_intf.S) = struct
                   ~ty
                   ~align
               in
-              B.set_initializer b gv (B.const_bytes b bytes);
+              let data =
+                if pad > 0 then bytes ^ String.make pad '\000' else bytes
+              in
+              B.set_initializer b gv (B.const_bytes b data);
               gv
             | Words words ->
               let field_tys =
-                Array.to_list words
-                |> List.map ~f:(function
-                  | Core_ir.Static_data.Word.Int64 _ -> ty_i64
-                  | Fn_addr _ | Static_addr _ -> ty_raw)
+                Array.to_list words |> List.map ~f:static_word_ty
               in
               let ty = B.struct_ty b ~packed:false field_tys in
               let gv =
@@ -658,12 +827,7 @@ module Make (B : Ir_builder_intf.S) = struct
               if not (global_is_extern g.id)
               then (
                 let field_consts =
-                  Array.to_list words
-                  |> List.map ~f:(function
-                    | Core_ir.Static_data.Word.Int64 n -> B.const_int b ty_i64 n
-                    | Fn_addr fid ->
-                      B.const_fn_ptr b (Map.find_exn user_fns fid)
-                    | Static_addr sid -> static_raw_const sid)
+                  Array.to_list words |> List.map ~f:static_word_const
                 in
                 B.set_initializer
                   b
@@ -674,25 +838,7 @@ module Make (B : Ir_builder_intf.S) = struct
           Some gv)
         else None)
     in
-    let global_ptrs =
-      Map.map program.globals ~f:(fun (g : Core_ir.Global.t) ->
-        if g.ptr_words > 0
-        then (
-          let ty = B.array_ty b ty_raw g.ptr_words in
-          let gv =
-            B.declare_global
-              b
-              ~name:(mangled_global_ptr_name g.id)
-              ~linkage:(global_linkage g)
-              ~constant:false
-              ~ty
-              ~align:8
-          in
-          B.set_initializer b gv (B.const_zero b ty);
-          Some gv)
-        else None)
-    in
-    (* Pass 5: exception name table and static bytes block table *)
+    (* Pass 5: exception name table and static blocks table *)
     let exn_names_table =
       let first_exn, exn_names =
         match jit with
@@ -733,8 +879,8 @@ module Make (B : Ir_builder_intf.S) = struct
         B.set_initializer b table (B.const_array b ty_raw name_ptrs);
         Some (first_exn, table, n))
     in
-    let static_bytes_table =
-      let ptrs = Queue.to_list static_bytes_ptrs in
+    let static_blocks_table =
+      let ptrs = Queue.to_list static_blocks_ptrs in
       let n = List.length ptrs in
       if freestanding || n = 0
       then None
@@ -743,7 +889,7 @@ module Make (B : Ir_builder_intf.S) = struct
         let table =
           B.declare_global
             b
-            ~name:"stag_static_bytes"
+            ~name:"stag_static_blocks"
             ~linkage:Private
             ~constant:true
             ~ty:table_ty
@@ -801,23 +947,26 @@ module Make (B : Ir_builder_intf.S) = struct
             ~align:16
             ~name:(sprintf "exn%d" i))
       in
-      let shadow_base =
-        if fn.shadow_slots > 0
-        then
-          B.build_call
-            b
-            ~must_tail:false
-            ~callee:(rt_helper Shadow_push)
-            ~args:
-              [ ( ty_i64
-                , None
-                , B.const_value
-                    (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots)) )
-              ]
-            ~ret:(ty_raw, None)
-            ~attrs:[]
-            ~name:"sh_base"
-        else None
+      let frame_info =
+        match fn.frame with
+        | None -> None
+        | Some { bytes; ptr_bitmap } ->
+          let size_words = (bytes + 7) / 8 in
+          let desc_v =
+            emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color:Unmarked
+          in
+          let base =
+            B.build_call
+              b
+              ~must_tail:false
+              ~callee:(rt_helper Shadow_push_frame)
+              ~args:[ ty_i64, None, desc_v ]
+              ~ret:(ty_raw, None)
+              ~attrs:[]
+              ~name:"frame_base"
+            |> Option.value_exn
+          in
+          Some (base, desc_v)
       in
       let reachable, rpo = compute_rpo fn in
       let n_blocks = Array.length fn.blocks in
@@ -871,19 +1020,14 @@ module Make (B : Ir_builder_intf.S) = struct
         B.build_addrspace_cast b v ~from_ty:ty_raw ~to_ty:ty_gc ~name:"gc"
       in
       let emit_shadow_pop () =
-        if fn.shadow_slots > 0
+        if Option.is_some frame_info
         then
           ignore
             (B.build_call
                b
                ~must_tail:false
-               ~callee:(rt_helper Shadow_pop)
-               ~args:
-                 [ ( ty_i64
-                   , None
-                   , B.const_value
-                       (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots)) )
-                 ]
+               ~callee:(rt_helper Shadow_pop_frame)
+               ~args:[]
                ~ret:(ty_void, None)
                ~attrs:[]
                ~name:""
@@ -931,7 +1075,7 @@ module Make (B : Ir_builder_intf.S) = struct
           let raw = static_raw_const sid in
           let c =
             match (Map.find_exn program.statics sid).kind with
-            | C_string _ | Zero_buf _ -> raw
+            | C_string _ | Zero_buf _ | Type_desc _ | Array_desc _ -> raw
             | Bytes _ | Scanned _ ->
               B.const_addrspace_cast b raw ~from_ty:ty_raw ~to_ty:ty_gc
           in
@@ -939,12 +1083,12 @@ module Make (B : Ir_builder_intf.S) = struct
         | Fn_addr fid ->
           let f = Map.find_exn user_fns fid in
           record_dst (Some (B.fn_value b f))
-        | Global_scalar_addr gid ->
-          let g = Option.value_exn (Map.find_exn global_scalars gid) in
+        | Global_addr gid ->
+          let g = Option.value_exn (Map.find_exn global_vars gid) in
           record_dst (Some (B.global_value b g))
-        | Global_ptr_addr gid ->
-          let g = Option.value_exn (Map.find_exn global_ptrs gid) in
-          record_dst (Some (B.global_value b g))
+        | Frame_addr ->
+          let base, _ = Option.value_exn frame_info in
+          record_dst (Some base)
         | Scalar_slot_addr slot ->
           record_dst (Some scalar_allocas.(Core_ir.Scalar_slot.to_int slot))
         | Exn_slot_addr slot ->
@@ -1106,91 +1250,35 @@ module Make (B : Ir_builder_intf.S) = struct
             ~volatile
             ~dst:(get_val dst)
             ~bytes:(get_val bytes)
-        | Memzero_ptrs { dst; count } ->
-          let bytes =
-            B.build_binop
-              b
-              Shl
-              ty_i64
-              (get_val count)
-              (B.const_value (B.const_int b ty_i64 3L))
-              ~name:"mzp_b"
-          in
-          B.build_memset_zero b ~volatile ~dst:(get_val dst) ~bytes
-        | Shadow_load slot ->
-          let base = Option.value_exn shadow_base in
-          let sp =
-            B.build_gep_ptr
-              b
-              base
-              (Core_ir.Shadow_slot.to_int slot)
-              ~name:"shl_p"
-          in
-          let raw =
-            B.build_load b ~volatile ~addr_space:0 ty_raw sp ~name:"shl_r"
-          in
-          let gc =
-            B.build_addrspace_cast
-              b
-              raw
-              ~from_ty:ty_raw
-              ~to_ty:ty_gc
-              ~name:dst_name
-          in
-          record_dst (Some gc)
-        | Shadow_store { slot; value } ->
-          let base = Option.value_exn shadow_base in
-          let sp =
-            B.build_gep_ptr
-              b
-              base
-              (Core_ir.Shadow_slot.to_int slot)
-              ~name:"shs_p"
-          in
-          let raw = cast_gc_to_raw (get_val value) in
-          B.build_store b ~volatile ~addr_space:0 ty_raw ~value:raw ~ptr:sp
-        | Shadow_slot_addr slot ->
-          let base = Option.value_exn shadow_base in
-          let sp =
-            B.build_gep_ptr
-              b
-              base
-              (Core_ir.Shadow_slot.to_int slot)
-              ~name:dst_name
-          in
-          record_dst (Some sp)
-        | Clear_region_ptrs { first; count } ->
+        | Clear_region_ptrs { first_word; count } ->
           if count > 0
           then (
-            let base = Option.value_exn shadow_base in
+            let base, _ = Option.value_exn frame_info in
             let sp =
-              B.build_gep_ptr
-                b
-                base
-                (Core_ir.Shadow_slot.to_int first)
-                ~name:"clr_p"
+              if first_word = 0
+              then base
+              else
+                B.build_gep_bytes_const
+                  b
+                  ~addr_space:0
+                  base
+                  (first_word * 8)
+                  ~name:"clr_p"
             in
             let bytes =
               B.const_value (B.const_int b ty_i64 (Int64.of_int (count * 8)))
             in
             B.build_memset_zero b ~volatile ~dst:sp ~bytes)
         | Clear_all_dead_region_ptrs ->
-          (match shadow_base with
+          (match frame_info with
            | None -> ()
-           | Some base ->
+           | Some (base, desc_v) ->
              ignore
                (B.build_call
                   b
                   ~must_tail:false
-                  ~callee:(rt_fn_handle Clear_dead_region_ptrs)
-                  ~args:
-                    [ ty_raw, None, base
-                    ; ( ty_i64
-                      , None
-                      , B.const_value
-                          (B.const_int b ty_i64 (Int64.of_int fn.shadow_slots))
-                      )
-                    ]
+                  ~callee:(rt_helper Clear_dead_region_ptrs_frame)
+                  ~args:[ ty_raw, None, base; ty_i64, None, desc_v ]
                   ~ret:(ty_void, None)
                   ~attrs:[]
                   ~name:""
@@ -1216,6 +1304,28 @@ module Make (B : Ir_builder_intf.S) = struct
               ~name:dst_name
           in
           record_dst (Some gc)
+        | Gc_alloc_array { desc; capacity } ->
+          let raw =
+            B.build_call
+              b
+              ~must_tail:false
+              ~callee:(rt_helper Gc_alloc_array)
+              ~args:
+                [ ty_raw, None, get_val desc; ty_i64, None, get_val capacity ]
+              ~ret:(ty_raw, None)
+              ~attrs:[]
+              ~name:"gca_arr"
+            |> Option.value_exn
+          in
+          let gc =
+            B.build_addrspace_cast
+              b
+              raw
+              ~from_ty:ty_raw
+              ~to_ty:ty_gc
+              ~name:dst_name
+          in
+          record_dst (Some gc)
         | Region_alloc { header } ->
           let raw =
             B.build_call
@@ -1226,6 +1336,28 @@ module Make (B : Ir_builder_intf.S) = struct
               ~ret:(ty_raw, None)
               ~attrs:[]
               ~name:"rga"
+            |> Option.value_exn
+          in
+          let gc =
+            B.build_addrspace_cast
+              b
+              raw
+              ~from_ty:ty_raw
+              ~to_ty:ty_gc
+              ~name:dst_name
+          in
+          record_dst (Some gc)
+        | Region_alloc_array { desc; capacity } ->
+          let raw =
+            B.build_call
+              b
+              ~must_tail:false
+              ~callee:(rt_helper Region_alloc_array)
+              ~args:
+                [ ty_raw, None, get_val desc; ty_i64, None, get_val capacity ]
+              ~ret:(ty_raw, None)
+              ~attrs:[]
+              ~name:"rga_arr"
             |> Option.value_exn
           in
           let gc =
@@ -1760,7 +1892,8 @@ module Make (B : Ir_builder_intf.S) = struct
               ~attrs:[]
               ~name:""
             : B.value option));
-       Option.iter static_bytes_table ~f:(fun (table, count) ->
+       patch_desc_fixed_statics ();
+       Option.iter static_blocks_table ~f:(fun (table, count) ->
          ignore
            (B.build_call
               b
@@ -1777,21 +1910,23 @@ module Make (B : Ir_builder_intf.S) = struct
               ~name:""
             : B.value option));
        Map.iter program.globals ~f:(fun (g : Core_ir.Global.t) ->
-         if g.ptr_words > 0
+         if not (Bitmap.is_empty g.ptr_bitmap)
          then (
-           let gv = Option.value_exn (Map.find_exn global_ptrs g.id) in
+           let gv = Option.value_exn (Map.find_exn global_vars g.id) in
+           let size_words = (g.bytes + 7) / 8 in
+           let desc_v =
+             emit_local_fixed_desc_i64
+               ~size_words
+               ~ptr_bitmap:g.ptr_bitmap
+               ~color:Unmarked
+           in
            ignore
              (B.build_call
                 b
                 ~must_tail:false
-                ~callee:(rt_helper Register_global_roots)
+                ~callee:(rt_helper Register_global_roots_desc)
                 ~args:
-                  [ ty_raw, None, B.global_value b gv
-                  ; ( ty_i64
-                    , None
-                    , B.const_value
-                        (B.const_int b ty_i64 (Int64.of_int g.ptr_words)) )
-                  ]
+                  [ ty_raw, None, B.global_value b gv; ty_i64, None, desc_v ]
                 ~ret:(ty_void, None)
                 ~attrs:[]
                 ~name:""
@@ -1847,9 +1982,8 @@ module Make (B : Ir_builder_intf.S) = struct
       let defined_ptr_globals =
         Map.data program.globals
         |> List.filter_map ~f:(fun (g : Core_ir.Global.t) ->
-          if g.ptr_words > 0 && not (global_is_extern g.id)
-          then
-            Some (Option.value_exn (Map.find_exn global_ptrs g.id), g.ptr_words)
+          if (not (Bitmap.is_empty g.ptr_bitmap)) && not (global_is_extern g.id)
+          then Some (Option.value_exn (Map.find_exn global_vars g.id), g)
           else None)
       in
       let define_void_fn ~name ~params =
@@ -1914,10 +2048,17 @@ module Make (B : Ir_builder_intf.S) = struct
         B.build_ret b None
       in
       let register_global_roots () =
-        List.iter defined_ptr_globals ~f:(fun (gv, words) ->
+        List.iter defined_ptr_globals ~f:(fun (gv, g) ->
+          let size_words = (g.bytes + 7) / 8 in
+          let desc_v =
+            emit_local_fixed_desc_i64
+              ~size_words
+              ~ptr_bitmap:g.ptr_bitmap
+              ~color:Unmarked
+          in
           call
-            (rt_helper Register_global_roots)
-            [ ty_raw, None, B.global_value b gv; i64 words ])
+            (rt_helper Register_global_roots_desc)
+            [ ty_raw, None, B.global_value b gv; ty_i64, None, desc_v ])
       in
       match object_kind with
       | `Program ->
@@ -1934,7 +2075,8 @@ module Make (B : Ir_builder_intf.S) = struct
                 ; ty_raw, None, B.global_value b table
                 ; i64 count
                 ]);
-            Option.iter static_bytes_table ~f:(fun (table, count) ->
+            patch_desc_fixed_statics ();
+            Option.iter static_blocks_table ~f:(fun (table, count) ->
               call
                 (rt_helper Register_static_blocks)
                 [ ty_raw, None, B.global_value b table; i64 count ]);
@@ -1943,7 +2085,7 @@ module Make (B : Ir_builder_intf.S) = struct
       | `Run ->
         let name = Linking.entry_symbol m in
         let entry_fn, dst =
-          define_void_fn ~name ~params:[ "dst_s"; "dst_p"; "captures" ]
+          define_void_fn ~name ~params:[ "dst"; "captures" ]
         in
         with_registration
           entry_fn
@@ -1959,7 +2101,7 @@ module Make (B : Ir_builder_intf.S) = struct
         B.position_at_end b (B.append_block b fini_fn ~name:"entry");
         List.iter defined_ptr_globals ~f:(fun (gv, _) ->
           call
-            (rt_helper Unregister_global_roots)
+            (rt_helper Unregister_global_roots_desc)
             [ ty_raw, None, B.global_value b gv ]);
         B.build_ret b None);
     Ok (B.finish b)

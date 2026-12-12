@@ -6,5 +6,6 @@ module Source_file = Stag_syntax.Source_file
 module Typed = Stag_ir.Typed
 module C_signature = Stag_ir.C_signature
 module Driver = Stag_driver.Driver
+module Bitmap = Stag_runtime.Bitmap
 module Runtime_eval = Stag_runtime_eval
 module Core_ir = Stag_core_ir

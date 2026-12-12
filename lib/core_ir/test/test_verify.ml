@@ -7,7 +7,7 @@ let empty_program fn : Core_ir.Program.t =
     ; params = []
     ; ret = None
     ; scalar_slots = [||]
-    ; shadow_slots = 0
+    ; frame = None
     ; exn_slots = 0
     ; export = None
     ; entry = Core_ir.Block_id.of_int 0
@@ -55,7 +55,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = Some I64
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -79,7 +79,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I8 ]
        ; ret = Some I64
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -122,7 +122,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -146,7 +146,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = Some I64
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -173,7 +173,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, Ptr Raw; v 1, I8 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -199,7 +199,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I64 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -227,7 +227,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -253,7 +253,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I8 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -270,27 +270,23 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
               }
            |]
        });
-  (* 9. Out-of-bounds Shadow_slot *)
+  (* 9. Frame_addr in function without frame *)
   check_err
-    "oob_shadow_slot"
+    "frame_addr_without_frame"
     (empty_program
        { id = Core_ir.Fn_id.of_int 0
        ; name = "f"
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 1
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
        ; blocks =
            [| { id = bb 0
               ; params = []
-              ; instrs =
-                  [| { dst = Some (v 0, Ptr Gc)
-                     ; op = Shadow_load (Core_ir.Shadow_slot.of_int 1)
-                     }
-                  |]
+              ; instrs = [| { dst = Some (v 0, Ptr Raw); op = Frame_addr } |]
               ; term = Return None
               }
            |]
@@ -304,7 +300,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -329,7 +325,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I8 ]
        ; ret = Some I64
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -350,7 +346,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = Some I64
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -366,7 +362,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 2
+       ; frame = Some { bytes = 16; ptr_bitmap = Bitmap.all_ones 2 }
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -375,9 +371,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
               ; params = []
               ; instrs =
                   [| { dst = None
-                     ; op =
-                         Clear_region_ptrs
-                           { first = Core_ir.Shadow_slot.of_int 1; count = 2 }
+                     ; op = Clear_region_ptrs { first_word = 1; count = 2 }
                      }
                   |]
               ; term = Return None
@@ -393,7 +387,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I64 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -421,7 +415,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -442,7 +436,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = []
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -458,9 +452,9 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
               }
            |]
        });
-  (* 17. Global_scalar_addr on global with 0 scalar_bytes *)
+  (* 17. Global_addr on global with 0 bytes *)
   check_err
-    "global_scalar_addr_zero"
+    "global_addr_zero"
     (let base =
        empty_program
          { id = Core_ir.Fn_id.of_int 0
@@ -468,7 +462,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; params = []
          ; ret = None
          ; scalar_slots = [||]
-         ; shadow_slots = 0
+         ; frame = None
          ; exn_slots = 0
          ; export = None
          ; entry = bb 0
@@ -477,7 +471,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
                 ; params = []
                 ; instrs =
                     [| { dst = Some (v 0, Ptr Raw)
-                       ; op = Global_scalar_addr (Core_ir.Global_id.of_int 0)
+                       ; op = Global_addr (Core_ir.Global_id.of_int 0)
                        }
                     |]
                 ; term = Return None
@@ -490,17 +484,17 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          Core_ir.Global_id.Map.singleton
            (Core_ir.Global_id.of_int 0)
            { Core_ir.Global.id = Core_ir.Global_id.of_int 0
-           ; name = "ptr_only"
-           ; scalar_bytes = 0
-           ; scalar_align = 1
-           ; ptr_words = 1
+           ; name = "empty"
+           ; bytes = 0
+           ; align = 1
+           ; ptr_bitmap = Bitmap.empty
            ; mutable_ = false
            ; init = Zero
            }
      });
-  (* 18. Global_ptr_addr on global with 0 ptr_words *)
+  (* 18. Scanned static referencing non-Type_desc header_desc *)
   check_err
-    "global_ptr_addr_zero"
+    "bad_header_desc"
     (let base =
        empty_program
          { id = Core_ir.Fn_id.of_int 0
@@ -508,35 +502,33 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; params = []
          ; ret = None
          ; scalar_slots = [||]
-         ; shadow_slots = 0
+         ; frame = None
          ; exn_slots = 0
          ; export = None
          ; entry = bb 0
          ; blocks =
-             [| { id = bb 0
-                ; params = []
-                ; instrs =
-                    [| { dst = Some (v 0, Ptr Raw)
-                       ; op = Global_ptr_addr (Core_ir.Global_id.of_int 0)
-                       }
-                    |]
-                ; term = Return None
-                }
-             |]
+             [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
          }
      in
+     let s0 = Core_ir.Static_id.of_int 0 in
+     let s1 = Core_ir.Static_id.of_int 1 in
      { base with
-       globals =
-         Core_ir.Global_id.Map.singleton
-           (Core_ir.Global_id.of_int 0)
-           { Core_ir.Global.id = Core_ir.Global_id.of_int 0
-           ; name = "scalar_only"
-           ; scalar_bytes = 8
-           ; scalar_align = 8
-           ; ptr_words = 0
-           ; mutable_ = false
-           ; init = Zero
-           }
+       statics =
+         Core_ir.Static_id.Map.of_alist_exn
+           [ s0, { Core_ir.Static_data.id = s0; kind = Bytes "not a desc" }
+           ; ( s1
+             , { Core_ir.Static_data.id = s1
+               ; kind =
+                   Scanned
+                     { words =
+                         Array.create
+                           ~len:52
+                           (Core_ir.Static_data.Word.Int64 0L)
+                     ; ptr_bitmap = Bitmap.single 0
+                     ; header_desc = Some s0
+                     }
+               } )
+           ]
      });
   (* 19. No-op Addr_space_cast *)
   check_err
@@ -547,7 +539,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, Ptr Raw ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -572,7 +564,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I8 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -600,7 +592,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, I8 ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -628,7 +620,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, Ptr Raw ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -643,7 +635,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; params = []
          ; ret = None
          ; scalar_slots = [| { bytes = 16; align = 8 } |]
-         ; shadow_slots = 0
+         ; frame = None
          ; exn_slots = 0
          ; export = None
          ; entry = bb 0
@@ -671,17 +663,16 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
      { base with
        functions = Map.add_exn base.functions ~key:callee.id ~data:callee
      });
-  (* 23. Tail_call passing a VReg derived from Shadow_slot_addr via
-     Addr_space_cast *)
+  (* 23. Tail_call passing a VReg derived from Frame_addr via Addr_space_cast *)
   check_err
-    "tail_call_escapes_shadow_slot"
+    "tail_call_escapes_frame_addr"
     (let callee : Core_ir.Fn.t =
        { id = Core_ir.Fn_id.of_int 2
        ; name = "callee"
        ; params = [ v 0, Ptr Gc ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -696,7 +687,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; params = []
          ; ret = None
          ; scalar_slots = [||]
-         ; shadow_slots = 1
+         ; frame = Some { bytes = 8; ptr_bitmap = Bitmap.single 0 }
          ; exn_slots = 0
          ; export = None
          ; entry = bb 0
@@ -704,9 +695,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
              [| { id = bb 0
                 ; params = []
                 ; instrs =
-                    [| { dst = Some (v 0, Ptr Raw)
-                       ; op = Shadow_slot_addr (Core_ir.Shadow_slot.of_int 0)
-                       }
+                    [| { dst = Some (v 0, Ptr Raw); op = Frame_addr }
                      ; { dst = Some (v 1, Ptr Gc)
                        ; op = Addr_space_cast { value = v 0; to_ = Gc }
                        }
@@ -732,7 +721,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
        ; params = [ v 0, Ptr Raw ]
        ; ret = None
        ; scalar_slots = [||]
-       ; shadow_slots = 0
+       ; frame = None
        ; exn_slots = 0
        ; export = None
        ; entry = bb 0
@@ -747,7 +736,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
          ; params = []
          ; ret = None
          ; scalar_slots = [||]
-         ; shadow_slots = 0
+         ; frame = None
          ; exn_slots = 1
          ; export = None
          ; entry = bb 0
@@ -781,7 +770,7 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
     branch_cond_type: ERR ("Core_ir.Verify: type mismatch" (ctx "fn f (fn0) bb0 term") (expected I8)
     block_arg_count: ERR ("Core_ir.Verify: argument count mismatch" (ctx "fn f (fn0) bb0 term")
     block_arg_type: ERR ("Core_ir.Verify: type mismatch" (ctx "fn f (fn0) bb0 term") (expected I64)
-    oob_shadow_slot: ERR ("Core_ir.Verify: out of bounds" (what "fn f (fn0) bb0#0") (idx 1) (len 1))
+    frame_addr_without_frame: ERR ("Core_ir.Verify: frame_addr in function without frame"
     oob_scalar_slot: ERR ("Core_ir.Verify: out of bounds" (what "fn f (fn0) bb0#0") (idx 0) (len 0))
     return_type_mismatch: ERR ("Core_ir.Verify: type mismatch" (ctx "fn f (fn0) bb0 term") (expected I64)
     missing_return_val: ERR ("Core_ir.Verify: missing return value" (ctx "fn f (fn0) bb0 term")
@@ -789,13 +778,13 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
     dup_switch_case: ERR ("Core_ir.Verify: duplicate switch case" (ctx "fn f (fn0) bb0 term")
     entry_block_params: ERR ("Core_ir.Verify: entry block must not have parameters" (fn_ctx "fn f (fn0)")
     unreachable_use_before_def: ERR ("Core_ir.Verify: Vreg use not dominated by definition" (fn_ctx "fn f (fn0)")
-    global_scalar_addr_zero: ERR ("Core_ir.Verify: global_scalar_addr on global with 0 scalar_bytes"
-    global_ptr_addr_zero: ERR ("Core_ir.Verify: global_ptr_addr on global with 0 ptr_words"
+    global_addr_zero: ERR ("Core_ir.Verify: global_addr on global with 0 bytes"
+    bad_header_desc: ERR ("Core_ir.Verify: type_desc mismatch" (what "static s1") (sid 0)
     noop_addrspace_cast: ERR ("Core_ir.Verify: no-op addrspace_cast" (ctx "fn f (fn0) bb0#0")
     switch_i8_oob: ERR ("Core_ir.Verify: switch case out of range for scrutinee type"
     switch_i8_dup_mod: ERR ("Core_ir.Verify: duplicate switch case" (ctx "fn f (fn0) bb0 term")
     tail_call_escapes_scalar_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
-    tail_call_escapes_shadow_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    tail_call_escapes_frame_addr: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
     tail_call_escapes_exn_slot: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
     |}]
 ;;
@@ -819,13 +808,13 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
       ~init_fns:[]
       ~entry_fn:None
   in
-  let simple_fn ?(params = []) instrs : Core_ir.Fn.t =
+  let simple_fn ?(params = []) ?frame instrs : Core_ir.Fn.t =
     { id = Core_ir.Fn_id.of_int 0
     ; name = "f"
     ; params
     ; ret = None
     ; scalar_slots = [||]
-    ; shadow_slots = 0
+    ; frame
     ; exn_slots = 0
     ; export = None
     ; entry = bb 0
@@ -868,7 +857,12 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
     (freestanding_prog
        ~statics:
          [| { id = Core_ir.Static_id.of_int 0
-            ; kind = Scanned { scalar_words = [| Int64 0L |]; ptr_words = [||] }
+            ; kind =
+                Scanned
+                  { words = [| Int64 0L |]
+                  ; ptr_bitmap = Bitmap.empty
+                  ; header_desc = None
+                  }
             }
          |]
        (simple_fn [||]));
@@ -876,29 +870,29 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
     "exn_names"
     (freestanding_prog ~exn_names:[| "Division_by_zero" |] (simple_fn [||]));
   check_fs
-    "global_ptr_addr"
+    "global_with_ptrs"
     (freestanding_prog
        ~globals:
          [| { id = Core_ir.Global_id.of_int 0
             ; name = "g"
-            ; scalar_bytes = 0
-            ; scalar_align = 1
-            ; ptr_words = 1
+            ; bytes = 8
+            ; align = 8
+            ; ptr_bitmap = Bitmap.single 0
             ; mutable_ = false
             ; init = Zero
             }
          |]
        (simple_fn
           [| { dst = Some (v 0, Ptr Raw)
-             ; op = Global_ptr_addr (Core_ir.Global_id.of_int 0)
+             ; op = Global_addr (Core_ir.Global_id.of_int 0)
              }
           |]));
   check_fs
-    "memzero_ptrs"
+    "frame_with_ptrs"
     (freestanding_prog
        (simple_fn
-          ~params:[ v 0, Ptr Raw; v 1, I64 ]
-          [| { dst = None; op = Memzero_ptrs { dst = v 0; count = v 1 } } |]));
+          ~frame:{ bytes = 8; ptr_bitmap = Bitmap.single 0 }
+          [| { dst = Some (v 0, Ptr Raw); op = Frame_addr } |]));
   check_fs
     "addr_space_cast"
     (freestanding_prog
@@ -927,8 +921,8 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
     static_bytes: ERR ("Freestanding verification failed: managed static data not allowed" (id 0))
     static_scanned: ERR ("Freestanding verification failed: managed static data not allowed" (id 0))
     exn_names: ERR ("Freestanding verification failed: exception names table not allowed"
-    global_ptr_addr: ERR ("Freestanding verification failed: global contains traced GC pointers"
-    memzero_ptrs: ERR ("Freestanding verification failed: GC pointer operation not allowed"
+    global_with_ptrs: ERR ("Freestanding verification failed: global contains traced GC pointers"
+    frame_with_ptrs: ERR ("Freestanding verification failed: function uses shadow stack" (fn f)
     addr_space_cast: ERR ("Freestanding verification failed: GC pointer operation not allowed"
     null_ptr_gc: ERR ("Freestanding verification failed: GC pointer operation not allowed"
     int_to_ptr_gc: ERR ("Freestanding verification failed: GC pointer operation not allowed"

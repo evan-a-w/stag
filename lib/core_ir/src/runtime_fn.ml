@@ -54,7 +54,6 @@ type t =
   | Code_erase
   | Code_erase_run
   | Jit_run
-  | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index
   | Test_marker
@@ -121,7 +120,6 @@ let c_name = function
   | Code_erase -> "stag_code_erase"
   | Code_erase_run -> "stag_code_erase_run"
   | Jit_run -> "stag_jit_run"
-  | Clear_dead_region_ptrs -> "stag_clear_dead_region_ptrs"
   | Data_stack_contains -> "stag_data_stack_contains"
   | Test_start_index -> "stag_test_start_index"
   | Test_marker -> "stag_test_marker"
@@ -185,10 +183,9 @@ let param_tys : t -> Ty.t list = function
     [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Raw; I64 ]
   | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
   | Code_erase ->
-    [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Raw; Ptr Gc; I64; I64 ]
+    [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Gc; I64; I64 ]
   | Code_erase_run -> [ Ptr Gc; Ptr Raw; Ptr Raw ]
-  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc; Ptr Raw; Ptr Raw ]
-  | Clear_dead_region_ptrs -> [ Ptr Raw; I64 ]
+  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc; Ptr Raw ]
 ;;
 
 let ret_ty : t -> Ty.t option = function
@@ -251,8 +248,7 @@ let ret_ty : t -> Ty.t option = function
   | Bench_ready
   | Bench_start
   | Bench_stop
-  | Bench_exn
-  | Clear_dead_region_ptrs -> None
+  | Bench_exn -> None
 ;;
 
 let is_noreturn = function

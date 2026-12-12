@@ -96,6 +96,10 @@ void stag_os_call_finalizer(void *fn, void *block, void *userdata) {
   cb(block, userdata);
 }
 
+int64_t stag_os_ctz64(uint64_t x) {
+  return (x == 0ULL) ? 64 : (int64_t)__builtin_ctzll(x);
+}
+
 stag_gc_stats_t stag_gc_stats(void) {
   stag_gc_stats_t stats;
   memset(&stats, 0, sizeof(stats));

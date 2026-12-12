@@ -1,23 +1,28 @@
 open! Import
 
-(** Owns the C-backed [Stag_runtime.Rt], scalar stack, root table, and object
-    intern tables for one runtime evaluator instance. *)
+(** Owns the C-backed [Stag_runtime.Rt], root table, descriptor caches, and
+    object intern tables for one runtime evaluator instance. *)
 
 type t
 
 val create : ?gc_config:Rt.Gc_config.t -> unit -> t
 
-(** Frees all off-heap memory (C runtime, scalar stack, root table). Idempotent;
-    also registered as an OCaml finaliser. Using [t] afterwards raises. *)
+(** Frees all off-heap memory (C runtime, root table). Idempotent; also
+    registered as an OCaml finaliser. Using [t] afterwards raises. *)
 val destroy : t -> unit
 
 val rt : t -> Rt.t
-val scalar_stack : t -> Scalar_stack.t
 val root_table : t -> Root_table.t
 val exn_table : t -> Runtime_objects.Exn_table.t
 val partial_table : t -> Runtime_objects.Partial_table.t
 val check_invariants : t -> unit Or_error.t
 val collect : t -> Rt.Gc_stats.t
+
+(** {2 Cached headers and descriptors} *)
+
+val header_of_layout : t -> Layout.t -> Header.t
+val frame_desc_of_layout : t -> Frame_layout.t -> Header.t
+val array_desc_of_layout : t -> Layout.t -> Memory.Addr.t
 
 (** {2 Allocation helpers} *)
 
@@ -32,6 +37,13 @@ val alloc_with_header
   :  t
   -> placement:Compiled.Placement.t
   -> Header.t
+  -> Memory.Addr.t
+
+val alloc_array_block
+  :  t
+  -> placement:Compiled.Placement.t
+  -> desc:Memory.Addr.t
+  -> capacity:int
   -> Memory.Addr.t
 
 val alloc_block
@@ -82,24 +94,19 @@ val free_global : t -> Rt.Global.t -> unit
     payload. *)
 val set_fn_owner : t -> (Compiled.Fn_id.t -> Run_owner.t option) -> unit
 
-(** {2 Root management & temporary stack slots} *)
+(** {2 Root management & temporary stack frames} *)
 
 val register_root : t -> Memory.Addr.t array -> Root_table.Id.t
 val unregister_root : t -> Root_table.Id.t -> unit
 val defer_unregister_root : t -> Root_table.Id.t -> unit
 
-(** Runs [f] with zeroed temporary [Scalar_stack] and shadow-stack storage of
-    [layout], popped on return or exception. *)
-val with_temp_value
-  :  t
-  -> Layout.t
-  -> f:(scalars:Memory.Addr.t -> ptrs:Memory.Addr.t -> 'a)
-  -> 'a
+(** Runs [f] with a zeroed temporary unified shadow frame of [layout], popped on
+    return or exception. *)
+val with_temp_value : t -> Layout.t -> f:(addr:Memory.Addr.t -> 'a) -> 'a
 
-(** Runs [f] with [snapshot] materialised in temporary [Scalar_stack] and
-    shadow-stack storage. *)
+(** Runs [f] with [snapshot] materialised in a temporary unified shadow frame. *)
 val with_snapshot
   :  t
   -> Runtime_objects.Value_snapshot.t
-  -> f:(scalars:Memory.Addr.t -> ptrs:Memory.Addr.t -> 'a)
+  -> f:(addr:Memory.Addr.t -> 'a)
   -> 'a

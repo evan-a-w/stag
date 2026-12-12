@@ -4,6 +4,7 @@
    each reference they make, the index of the static in [bytes]' references. */
 
 #include <caml/alloc.h>
+#include <caml/fail.h>
 #include <caml/memory.h>
 #include <caml/mlvalues.h>
 #include <stdint.h>
@@ -18,10 +19,10 @@ CAMLprim value stag_code_wire_test_through_c(value v_bytes,
   size_t num_statics = (size_t)Long_val(v_num_statics);
   stag_rt_t *rt = stag_rt_create();
   void **statics = stag_rt_static_alloc(
-      rt, stag_header_scanned((uint32_t)num_statics, 0U, STAG_COLOR_IMMORTAL));
+      rt, stag_header_ptr_only((uint64_t)num_statics, STAG_COLOR_IMMORTAL));
   for (size_t i = 0; i < num_statics; i++) {
     statics[i] = stag_rt_static_alloc(
-        rt, stag_header_scanned(1U, 1U, STAG_COLOR_IMMORTAL));
+        rt, stag_header_bytes(8ULL, STAG_COLOR_IMMORTAL));
   }
   void **roots = stag_rt_shadow_push(rt, 2U);
   roots[0] = stag_rt_quote_deserialize(rt, String_val(v_bytes),
@@ -57,9 +58,12 @@ CAMLprim value stag_code_wire_test_through_c(value v_bytes,
 CAMLprim value stag_code_wire_test_c_reads(value v_bytes, value v_num_captures) {
   CAMLparam2(v_bytes, v_num_captures);
   size_t num_captures = (size_t)Long_val(v_num_captures);
+  if (num_captures > 4U) {
+    caml_invalid_argument("stag_code_wire_test_c_reads: num_captures > 4");
+  }
   stag_rt_t *rt = stag_rt_create();
   int64_t word = 0;
-  void *srcs[8] = {&word, NULL, &word, NULL, &word, NULL, &word, NULL};
+  void *srcs[4] = {&word, &word, &word, &word};
   void **roots = stag_rt_shadow_push(rt, 1U);
   roots[0] = stag_rt_quote_build_captured(
       rt, String_val(v_bytes), caml_string_length(v_bytes), NULL, NULL, 0U, 0,

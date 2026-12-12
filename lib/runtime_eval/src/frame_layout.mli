@@ -1,25 +1,35 @@
 open! Import
 
-(** Finalized size of a function or expression frame on [Data_stack] and
-    [Shadow_stack]. [scalar_bytes] is rounded up to a multiple of 8 bytes (0 if
-    the frame holds no scalar data). *)
+(** Finalized layout of a unified stack frame or partial-application payload.
+    [bytes] is always a multiple of 8 bytes, and [ptr_bitmap] marks every 8-byte
+    word holding a GC-traced pointer. *)
 type t =
-  { scalar_bytes : int
-  ; ptr_words : int
+  { bytes : int
+  ; ptr_bitmap : Bitmap.t
   }
-[@@deriving sexp_of, equal]
+[@@deriving sexp_of, equal, compare, hash]
+
+include Hashable.S_plain with type t := t
+
+val empty : t
+val size_words : t -> int [@@zero_alloc]
 
 module Builder : sig
   type frame_layout := t
   type t
 
-  val create : unit -> t
+  (** Creates a frame layout builder. When [with_owner] is [true], reserves word
+      0 ([offset = 0], bit 0 in [ptr_bitmap]) for the frame's [env_owner]. *)
+  val create : with_owner:bool -> unit -> t
 
-  (** Number of pointer slots allocated in the frame so far. *)
-  val ptr_words : t -> int
+  (** Number of 8-byte words covered by allocations so far: [(bytes + 7) / 8]. *)
+  val word_count : t -> int
 
-  (** Reserves a [Slot.t] for a value of [layout]. Zero-size layouts take 0
-      scalar bytes and 0 pointer words. *)
+  (** Pads the current byte cursor up to the next 8-byte boundary. *)
+  val align_to_word : t -> unit
+
+  (** Reserves a [Slot.t] for a value of [layout]. Zero-size layouts return
+      [{ offset = 0; layout }] without advancing the cursor. *)
   val alloc : t -> Layout.t -> Slot.t
 
   val finalize : t -> frame_layout

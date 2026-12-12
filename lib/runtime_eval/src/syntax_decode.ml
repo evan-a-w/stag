@@ -7,16 +7,11 @@ module Cursor = struct
   type t =
     { ty : Type.ty
     ; layout : Layout.t
-    ; src_s : Addr.t
-    ; src_p : Addr.t
+    ; addr : Addr.t
     }
 
   let sub t ~ty ~(place : Layout.Place.t) =
-    { ty
-    ; layout = place.layout
-    ; src_s = Addr.add t.src_s place.scalar_offset
-    ; src_p = Addr.add t.src_p (place.ptr_index * 8)
-    }
+    { ty; layout = place.layout; addr = Addr.add t.addr place.offset }
   ;;
 end
 
@@ -72,14 +67,13 @@ let decode
   (kind : a Generated_syntax.t)
   ~ty
   ~layout
-  ~src_s
-  ~src_p
+  ~src
   : a Or_error.t
   =
-  let root = { Cursor.ty; layout; src_s; src_p } in
+  let root = { Cursor.ty; layout; addr = src } in
   let resolver = Runtime_types.resolver runtime_types in
   let format_cursor (c : Cursor.t) =
-    format_value ~ty:c.ty ~layout:c.layout ~src_s:c.src_s ~src_p:c.src_p
+    format_value ~ty:c.ty ~layout:c.layout ~src:c.addr
   in
   let unexpected ~expected cursor =
     raise (Malformed { expected; got = format_cursor cursor; within = [] })
@@ -103,14 +97,9 @@ let decode
              (Some expected) ->
       (match extract_single_ty_arg args with
        | Some inner_ty ->
-         let addr = Memory.load_addr cursor.src_p in
+         let addr = Memory.load_addr cursor.addr in
          let inner_layout = layout_of_ty_exn runtime_types inner_ty in
-         Some
-           { Cursor.ty = inner_ty
-           ; layout = inner_layout
-           ; src_s = addr
-           ; src_p = Layout_mem.block_ptrs inner_layout addr
-           }
+         Some { Cursor.ty = inner_ty; layout = inner_layout; addr }
        | None -> None)
     | _ -> None
   in
@@ -124,12 +113,7 @@ let decode
       (match decl.kind with
        | Variant constructors ->
          let disc = Layout.discriminant cursor.layout |> Option.value_exn in
-         let case =
-           Layout_mem.read_discriminant
-             disc
-             ~src_s:cursor.src_s
-             ~src_p:cursor.src_p
-         in
+         let case = Layout_mem.read_discriminant disc ~src:cursor.addr in
          let ctor = List.nth_exn constructors case in
          let canon_name = qualify_member ~type_name:type_name' ctor.name in
          let hum_name = Canonical_name.to_string_hum canon_name in
@@ -225,25 +209,25 @@ let decode
   let int (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
     | TCon (name, args) when expect_prim Int name args ->
-      Int64_u.to_int64 (Memory.load_64 cursor.src_s)
+      Int64_u.to_int64 (Memory.load_64 cursor.addr)
     | _ -> unexpected ~expected:"an int" cursor
   in
   let bool (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
     | TCon (name, args) when expect_prim Bool name args ->
-      Layout_mem.load_scalar_int I8 cursor.src_s <> 0
+      Layout_mem.load_scalar_int I8 cursor.addr <> 0
     | _ -> unexpected ~expected:"a bool" cursor
   in
   let char (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
     | TCon (name, args) when expect_prim Char name args ->
-      Char.of_int_exn (Layout_mem.load_scalar_int I8 cursor.src_s)
+      Char.of_int_exn (Layout_mem.load_scalar_int I8 cursor.addr)
     | _ -> unexpected ~expected:"a char" cursor
   in
   let string (cursor : Cursor.t) =
     match expand_ty runtime_types cursor.ty with
     | TCon (name, args) when expect_prim String name args ->
-      Runtime_state.read_string (Memory.load_addr cursor.src_p)
+      Runtime_state.read_string (Memory.load_addr cursor.addr)
     | _ -> unexpected ~expected:"a string" cursor
   in
   let pair f g (cursor : Cursor.t) =
@@ -310,7 +294,7 @@ let decode
              arg 0 (fun (c : Cursor.t) : Decl_path.t ->
                match expand_ty runtime_types c.ty with
                | TCon (n, _) when Prelude_type.is_ref_name n ->
-                 let addr = Memory.load_addr c.src_p in
+                 let addr = Memory.load_addr c.addr in
                  (match
                     match decl_ref with
                     | Some decl_ref -> decl_ref addr
@@ -778,7 +762,7 @@ let decode
                            Prelude_type.equal
                            (Prelude_type.find n)
                            (Some Sealed_expr) ->
-                    let addr = Memory.load_addr c.src_p in
+                    let addr = Memory.load_addr c.addr in
                     (match
                        Runtime_state.get_handle
                          state

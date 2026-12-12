@@ -42,16 +42,13 @@ end
 module Global = struct
   type t =
     { layout : Layout.t
-    ; block : Addr.t
-    ; ptrs : Addr.t
+    ; addr : Addr.t
     ; mutable removed : bool
     }
 
   let layout t = t.layout
-  let[@inline] [@zero_alloc] block t = t.block
+  let[@inline] [@zero_alloc] addr t = t.addr
   let removed t = t.removed
-  let[@inline] [@zero_alloc] scalars t = t.block
-  let[@inline] [@zero_alloc] ptrs t = t.ptrs
 end
 
 module Handle_ref = struct
@@ -117,6 +114,30 @@ external gc_alloc_raw
   = "stag_rt_ocaml_gc_alloc_bc" "stag_rt_ocaml_gc_alloc"
 [@@noalloc]
 
+external gc_alloc_array_raw
+  :  raw
+  -> (Nativeint_u.t[@unboxed])
+  -> int
+  -> (Nativeint_u.t[@unboxed])
+  = "stag_rt_ocaml_gc_alloc_array_bc" "stag_rt_ocaml_gc_alloc_array"
+[@@noalloc]
+
+external intern_type_desc_raw
+  :  raw
+  -> int
+  -> int
+  -> int64 array
+  -> nativeint
+  = "stag_rt_ocaml_intern_type_desc"
+
+external intern_array_desc_raw
+  :  raw
+  -> int
+  -> int
+  -> int64 array
+  -> nativeint
+  = "stag_rt_ocaml_intern_array_desc"
+
 external gc_collect_raw : raw -> unit = "stag_rt_ocaml_gc_collect" [@@noalloc]
 external gc_stats_raw : raw -> Gc_stats.t = "stag_rt_ocaml_gc_stats"
 
@@ -180,6 +201,23 @@ external static_owns_raw
   = "stag_rt_ocaml_static_owns_bc" "stag_rt_ocaml_static_owns"
 [@@noalloc]
 
+external register_global_roots_desc_raw
+  :  raw
+  -> (Nativeint_u.t[@unboxed])
+  -> (Int64_u.t[@unboxed])
+  -> unit
+  = "stag_rt_ocaml_register_global_roots_desc_bc"
+    "stag_rt_ocaml_register_global_roots_desc"
+[@@noalloc]
+
+external unregister_global_roots_desc_raw
+  :  raw
+  -> (Nativeint_u.t[@unboxed])
+  -> unit
+  = "stag_rt_ocaml_unregister_global_roots_desc_bc"
+    "stag_rt_ocaml_unregister_global_roots_desc"
+[@@noalloc]
+
 external register_global_roots_raw
   :  raw
   -> (Nativeint_u.t[@unboxed])
@@ -217,6 +255,14 @@ external region_alloc_raw
   = "stag_rt_ocaml_region_alloc_bc" "stag_rt_ocaml_region_alloc"
 [@@noalloc]
 
+external region_alloc_array_raw
+  :  raw
+  -> (Nativeint_u.t[@unboxed])
+  -> int
+  -> (Nativeint_u.t[@unboxed])
+  = "stag_rt_ocaml_region_alloc_array_bc" "stag_rt_ocaml_region_alloc_array"
+[@@noalloc]
+
 external data_stack_contains_raw
   :  raw
   -> (Nativeint_u.t[@unboxed])
@@ -241,6 +287,15 @@ external clear_dead_region_ptrs_raw
     "stag_rt_ocaml_clear_dead_region_ptrs"
 [@@noalloc]
 
+external clear_dead_region_ptrs_frame_raw
+  :  raw
+  -> (Nativeint_u.t[@unboxed])
+  -> (Int64_u.t[@unboxed])
+  -> unit
+  = "stag_rt_ocaml_clear_dead_region_ptrs_frame_bc"
+    "stag_rt_ocaml_clear_dead_region_ptrs_frame"
+[@@noalloc]
+
 external data_stack_depth_raw : raw -> int = "stag_rt_ocaml_data_stack_depth"
 [@@noalloc]
 
@@ -248,6 +303,13 @@ external data_stack_segment_count_raw
   :  raw
   -> int
   = "stag_rt_ocaml_data_stack_segment_count"
+[@@noalloc]
+
+external shadow_push_frame_raw
+  :  raw
+  -> (Int64_u.t[@unboxed])
+  -> (Nativeint_u.t[@unboxed])
+  = "stag_rt_ocaml_shadow_push_frame_bc" "stag_rt_ocaml_shadow_push_frame"
 [@@noalloc]
 
 external shadow_push_raw
@@ -391,18 +453,89 @@ let[@inline] [@zero_alloc] is_destroyed t = t.destroyed
 let[@inline] [@zero_alloc] empty_block () = Addr.of_word (empty_block_raw ())
 let[@inline] [@zero_alloc] empty_bytes () = Addr.of_word (empty_bytes_raw ())
 
+let alloc_type_desc t ~size_words ~ptr_bitmap =
+  check_live t ~name:"alloc_type_desc";
+  let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
+  if size_words < 0 || size_words > Header.max_size_words
+  then fail [%message "Rt.alloc_type_desc: size_words" (size_words : int)];
+  if ptrdata_words > size_words
+  then
+    fail
+      [%message
+        "Rt.alloc_type_desc: ptrdata_words > size_words"
+          (ptrdata_words : int)
+          (size_words : int)];
+  let words = Bitmap.to_words ptr_bitmap in
+  Addr.of_word
+    (Nativeint_u.of_nativeint
+       (intern_type_desc_raw t.raw size_words ptrdata_words words))
+;;
+
+let alloc_array_desc t ~elem_bytes ~elem_bitmap =
+  check_live t ~name:"alloc_array_desc";
+  let elem_ptrdata_words = Bitmap.ptrdata_words elem_bitmap in
+  if elem_bytes < 0 || elem_bytes > Header.max_size_words
+  then fail [%message "Rt.alloc_array_desc: elem_bytes" (elem_bytes : int)];
+  if elem_ptrdata_words > 0
+     && (elem_bytes % 8 <> 0 || elem_ptrdata_words * 8 > elem_bytes)
+  then
+    fail
+      [%message
+        "Rt.alloc_array_desc: invalid elem_bytes for pointer bitmap"
+          (elem_bytes : int)
+          (elem_ptrdata_words : int)];
+  let words = Bitmap.to_words elem_bitmap in
+  Addr.of_word
+    (Nativeint_u.of_nativeint
+       (intern_array_desc_raw t.raw elem_bytes elem_ptrdata_words words))
+;;
+
+let header_of_layout t layout color =
+  Block.header
+    (Block.fixed layout)
+    ~length:0
+    ~alloc_type_desc:(alloc_type_desc t)
+    ~alloc_array_desc:(alloc_array_desc t)
+    color
+;;
+
+let[@inline] [@zero_alloc] check_fixed_alloc_kind ~name header =
+  match Header.kind header with
+  | Free -> fail [%message name "a Free header" (header : Header.t)]
+  | Handle -> fail [%message name "a Handle header" (header : Header.t)]
+  | Desc_array ->
+    fail
+      [%message name "use array allocator for Desc_array" (header : Header.t)]
+  | Ptr_only | Bytes | Inline_bitmap | Desc_fixed -> ()
+;;
+
 let gc_alloc t header =
   check_live t ~name:"gc_alloc";
   (match Header.kind header with
    | Free -> fail [%message "Rt.gc_alloc: a Free header" (header : Header.t)]
    | Handle ->
      fail [%message "Rt.gc_alloc: use Rt.alloc_handle" (header : Header.t)]
-   | Scanned | Bytes -> ());
+   | Desc_array ->
+     fail [%message "Rt.gc_alloc: use Rt.gc_alloc_array" (header : Header.t)]
+   | Ptr_only | Bytes | Inline_bitmap | Desc_fixed -> ());
   (match Header.color header with
    | Marked ->
      fail [%message "Rt.gc_alloc: a Marked header" (header : Header.t)]
    | Unmarked | Immortal -> ());
   let addr = Addr.of_word (gc_alloc_raw t.raw (Header.to_int64 header)) in
+  drain_freed_handles t;
+  addr
+;;
+
+let gc_alloc_array t ~desc ~capacity =
+  check_live t ~name:"gc_alloc_array";
+  if Addr.is_null desc || not (Addr.is_aligned desc 8)
+  then fail [%message "Rt.gc_alloc_array: invalid descriptor address"];
+  if capacity < 0
+  then fail [%message "Rt.gc_alloc_array: negative capacity" (capacity : int)];
+  let addr =
+    Addr.of_word (gc_alloc_array_raw t.raw (Addr.to_word desc) capacity)
+  in
   drain_freed_handles t;
   addr
 ;;
@@ -465,12 +598,31 @@ let[@inline] [@zero_alloc] clear_dead_region_ptrs t slots ~count =
   then clear_dead_region_ptrs_raw t.raw (Addr.to_word slots) count
 ;;
 
+let[@inline] [@zero_alloc] clear_dead_region_ptrs_frame t ~frame ~desc =
+  check_live t ~name:"clear_dead_region_ptrs_frame";
+  check_fixed_alloc_kind ~name:"Rt.clear_dead_region_ptrs_frame" desc;
+  clear_dead_region_ptrs_frame_raw
+    t.raw
+    (Addr.to_word frame)
+    (Header.to_int64 desc)
+;;
+
 let[@inline] [@zero_alloc] data_stack_depth t =
   if t.destroyed then 0 else data_stack_depth_raw t.raw
 ;;
 
 let[@inline] [@zero_alloc] data_stack_segment_count t =
   if t.destroyed then 0 else data_stack_segment_count_raw t.raw
+;;
+
+let[@inline] [@zero_alloc] shadow_push_frame t ~desc =
+  check_live t ~name:"shadow_push_frame";
+  check_fixed_alloc_kind ~name:"Rt.shadow_push_frame" desc;
+  (match Header.color desc with
+   | Marked ->
+     fail [%message "Rt.shadow_push_frame: a Marked header" (desc : Header.t)]
+   | Unmarked | Immortal -> ());
+  Addr.of_word (shadow_push_frame_raw t.raw (Header.to_int64 desc))
 ;;
 
 let[@inline] [@zero_alloc] shadow_push t ~slots =
@@ -761,7 +913,9 @@ let static_alloc t header =
      fail [%message "Rt.static_alloc: a Free header" (header : Header.t)]
    | Handle ->
      fail [%message "Rt.static_alloc: a Handle header" (header : Header.t)]
-   | Scanned | Bytes -> ());
+   | Desc_array ->
+     fail [%message "Rt.static_alloc: a Desc_array header" (header : Header.t)]
+   | Ptr_only | Bytes | Inline_bitmap | Desc_fixed -> ());
   Addr.of_word (static_alloc_raw t.raw (Header.to_int64 header))
 ;;
 
@@ -771,20 +925,22 @@ let[@inline] [@zero_alloc] static_owns t addr =
 
 let alloc_global t layout =
   check_live t ~name:"alloc_global";
-  let scalar_bytes = round_up (Layout.scalar_bytes layout) ~align:8 in
-  let ptr_words = Layout.ptr_words layout in
-  let bytes = scalar_bytes + (ptr_words * 8) in
-  let block = static_alloc t (Header.bytes ~length:bytes Immortal) in
-  let ptrs = Addr.add block scalar_bytes in
-  if ptr_words > 0
-  then register_global_roots_raw t.raw (Addr.to_word ptrs) ptr_words;
-  { Global.layout; block; ptrs; removed = false }
+  let bytes = Layout.bytes layout in
+  let addr = static_alloc t (Header.bytes ~length:bytes Immortal) in
+  if Layout.has_ptrs layout
+  then (
+    let desc = header_of_layout t layout Unmarked in
+    register_global_roots_desc_raw
+      t.raw
+      (Addr.to_word addr)
+      (Header.to_int64 desc));
+  { Global.layout; addr; removed = false }
 ;;
 
 let remove_global t (global : Global.t) =
   if global.removed then fail [%message "Rt.remove_global: already removed"];
-  if (not t.destroyed) && Layout.ptr_words global.layout > 0
-  then unregister_global_roots_raw t.raw (Addr.to_word global.ptrs);
+  if (not t.destroyed) && Layout.has_ptrs global.layout
+  then unregister_global_roots_desc_raw t.raw (Addr.to_word global.addr);
   global.removed <- true
 ;;
 
@@ -807,8 +963,22 @@ let[@inline] [@zero_alloc] region_alloc t header =
      fail [%message "Rt.region_alloc: a Free header" (header : Header.t)]
    | Handle ->
      fail [%message "Rt.region_alloc: a Handle header" (header : Header.t)]
-   | Scanned | Bytes -> ());
+   | Desc_array ->
+     fail
+       [%message
+         "Rt.region_alloc: use Rt.region_alloc_array" (header : Header.t)]
+   | Ptr_only | Bytes | Inline_bitmap | Desc_fixed -> ());
   Addr.of_word (region_alloc_raw t.raw (Header.to_int64 header))
+;;
+
+let[@inline] [@zero_alloc] region_alloc_array t ~desc ~capacity =
+  check_live t ~name:"region_alloc_array";
+  if Addr.is_null desc || not (Addr.is_aligned desc 8)
+  then fail [%message "Rt.region_alloc_array: invalid descriptor address"];
+  if Int.(capacity < 0)
+  then
+    fail [%message "Rt.region_alloc_array: negative capacity" (capacity : int)];
+  Addr.of_word (region_alloc_array_raw t.raw (Addr.to_word desc) capacity)
 ;;
 
 let[@inline] [@zero_alloc] root_slot_push t addr =
@@ -888,5 +1058,21 @@ module For_testing = struct
   let unregister_global_roots t ptrs =
     check_live t ~name:"For_testing.unregister_global_roots";
     unregister_global_roots_raw t.raw (Addr.to_word ptrs)
+  ;;
+
+  let register_global_roots_desc t base ~desc =
+    check_live t ~name:"For_testing.register_global_roots_desc";
+    check_fixed_alloc_kind
+      ~name:"Rt.For_testing.register_global_roots_desc"
+      desc;
+    register_global_roots_desc_raw
+      t.raw
+      (Addr.to_word base)
+      (Header.to_int64 desc)
+  ;;
+
+  let unregister_global_roots_desc t base =
+    check_live t ~name:"For_testing.unregister_global_roots_desc";
+    unregister_global_roots_desc_raw t.raw (Addr.to_word base)
   ;;
 end

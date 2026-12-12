@@ -134,11 +134,10 @@ let read_bytes_i64_le buf off : int64 =
   !acc
 ;;
 
-let scalar_words_of_bytes buf =
-  let len = Bytes.length buf in
-  assert (len % 8 = 0);
-  Array.init (len / 8) ~f:(fun i ->
-    Static_data.Word.Int64 (read_bytes_i64_le buf (i * 8)))
+let write_bitmap (w : Bin_writer.t) (bm : Bitmap.t) =
+  let words = Bitmap.to_words bm in
+  Bin_writer.write_u32 w (Array.length words);
+  Array.iter words ~f:(fun word -> Bin_writer.write_u64 w word)
 ;;
 
 type t =
@@ -214,17 +213,22 @@ let expect_prim_ty runtime_types ty (expected : Builtin_type.Kind.t) =
           ~got:(Type.to_string_hum expanded : string)]
 ;;
 
-let write_scalar_discriminant ~scalars ~off (scalar : Shape.Scalar.t) value =
+let write_scalar_discriminant ~buf ~off (scalar : Shape.Scalar.t) value =
   match scalar with
-  | I8 -> write_bytes_u8 scalars off value
-  | I16 -> write_bytes_u16_le scalars off value
-  | I32 -> write_bytes_u32_le scalars off value
-  | I64 | Code -> write_bytes_i64_le scalars off (Int64.of_int value)
+  | I8 -> write_bytes_u8 buf off value
+  | I16 -> write_bytes_u16_le buf off value
+  | I32 -> write_bytes_u32_le buf off value
+  | I64 | Code -> write_bytes_i64_le buf off (Int64.of_int value)
   | F32 | F64 ->
     raise_s
       [%message
         "Static_lift: float discriminant not supported"
           (scalar : Shape.Scalar.t)]
+;;
+
+let set_ptr_word relocs ~off (word : Static_data.Word.t) =
+  assert (off % 8 = 0);
+  relocs.(off / 8) <- Some word
 ;;
 
 let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
@@ -234,7 +238,7 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
     let short_name_sid =
       Prog_ctx.intern_bytes t.prog (Decl_ref.short_name ref_)
     in
-    let ptr_words =
+    let words =
       match ref_ with
       | Decl { kind = Type; _ } ->
         let path_word =
@@ -254,16 +258,15 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
             let path_box_sid =
               emit_boxed_node t ~ty:type_ref_path_ty path_node
             in
-            Static_data.Ptr_word.Static_addr path_box_sid)
-          else Static_data.Ptr_word.Null
+            Static_data.Word.Static_addr path_box_sid)
+          else Static_data.Word.Null
         in
-        [| Static_data.Ptr_word.Static_addr short_name_sid; path_word |]
+        [| Static_data.Word.Static_addr short_name_sid; path_word |]
       | Decl { kind = Constructor | Field | Value; _ } | Module _ ->
-        [| Static_data.Ptr_word.Static_addr short_name_sid |]
+        [| Static_data.Word.Static_addr short_name_sid |]
     in
-    let sid =
-      Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words
-    in
+    let ptr_bitmap = Bitmap.all_ones (Array.length words) in
+    let sid = Prog_ctx.add_static_scanned t.prog ~words ~ptr_bitmap in
     Hashtbl.set t.decl_ref_memo ~key:ref_ ~data:sid;
     Hashtbl.set t.decl_refs ~key:sid ~data:ref_;
     sid
@@ -271,56 +274,51 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
 and emit_sealed_expr t (_ : Syntax.Sealed_expr.t) : Static_id.t =
   Prog_ctx.intern_constant
     t.prog
-    ~scalar_words:[| Static_data.Word.Int64 0L |]
-    ~ptr_words:[||]
+    ~words:[| Static_data.Word.Int64 0L |]
+    ~ptr_bitmap:Bitmap.empty
 
 and emit_boxed_node ?(intern = true) t ~ty (node : Node.t) : Static_id.t =
   let rt_types = runtime_types t in
   let layout = Type_layout_util.layout_of_ty_exn rt_types ty in
-  let scalars =
-    Bytes.make (round_up_word (Layout.scalar_bytes layout)) '\000'
+  let total_bytes = round_up_word (Layout.bytes layout) in
+  let size_words = total_bytes / 8 in
+  let buf = Bytes.make total_bytes '\000' in
+  let relocs = Array.create ~len:size_words None in
+  emit_node_into t ~ty ~layout ~buf ~relocs ~off:0 node;
+  let words =
+    Array.init size_words ~f:(fun i ->
+      match relocs.(i) with
+      | Some w -> w
+      | None -> Static_data.Word.Int64 (read_bytes_i64_le buf (i * 8)))
   in
-  let ptrs =
-    Array.create ~len:(Layout.ptr_words layout) Static_data.Ptr_word.Null
-  in
-  emit_node_into t ~ty ~layout ~scalars ~scalar_off:0 ~ptrs ~ptr_off:0 node;
-  let scalar_words = scalar_words_of_bytes scalars in
+  let ptr_bitmap = Layout.ptr_bitmap layout in
   if intern
-  then Prog_ctx.intern_constant t.prog ~scalar_words ~ptr_words:ptrs
-  else Prog_ctx.add_static_scanned t.prog ~scalar_words ~ptr_words:ptrs
+  then Prog_ctx.intern_constant t.prog ~words ~ptr_bitmap
+  else Prog_ctx.add_static_scanned t.prog ~words ~ptr_bitmap
 
-and emit_node_into
-  t
-  ~ty
-  ~layout
-  ~scalars
-  ~scalar_off
-  ~ptrs
-  ~ptr_off
-  (node : Node.t)
-  =
+and emit_node_into t ~ty ~layout ~buf ~relocs ~off (node : Node.t) =
   let rt_types = runtime_types t in
   let resolver = Runtime_types.resolver rt_types in
   match node with
   | Int n ->
     expect_prim_ty rt_types ty Int;
-    write_bytes_i64_le scalars scalar_off n
+    write_bytes_i64_le buf off n
   | Bool b ->
     expect_prim_ty rt_types ty Bool;
-    write_bytes_u8 scalars scalar_off (if b then 1 else 0)
+    write_bytes_u8 buf off (if b then 1 else 0)
   | Char c ->
     expect_prim_ty rt_types ty Char;
-    write_bytes_u8 scalars scalar_off (Char.to_int c)
+    write_bytes_u8 buf off (Char.to_int c)
   | Unit -> expect_prim_ty rt_types ty Unit
   | String s ->
     expect_prim_ty rt_types ty String;
     let sid = Prog_ctx.intern_bytes t.prog s in
-    ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
+    set_ptr_word relocs ~off (Static_data.Word.Static_addr sid)
   | Ref ref_ ->
     (match Type_layout_util.expand_ty rt_types ty with
      | TCon (name, _) when Prelude_type.is_ref_name name ->
        let sid = emit_decl_ref t ref_ in
-       ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
+       set_ptr_word relocs ~off (Static_data.Word.Static_addr sid)
      | expanded ->
        raise_s
          [%message
@@ -336,10 +334,9 @@ and emit_node_into
            t
            ~ty:elem_ty
            ~layout:place.layout
-           ~scalars
-           ~scalar_off:(scalar_off + place.scalar_offset)
-           ~ptrs
-           ~ptr_off:(ptr_off + place.ptr_index)
+           ~buf
+           ~relocs
+           ~off:(off + place.offset)
            elem)
      | expanded ->
        raise_s
@@ -366,10 +363,9 @@ and emit_node_into
            t
            ~ty:field_ty
            ~layout:place.layout
-           ~scalars
-           ~scalar_off:(scalar_off + place.scalar_offset)
-           ~ptrs
-           ~ptr_off:(ptr_off + place.ptr_index)
+           ~buf
+           ~relocs
+           ~off:(off + place.offset)
            field_node)
      | expanded ->
        raise_s
@@ -393,7 +389,7 @@ and emit_node_into
          Type_layout_util.extract_single_ty_arg args |> Option.value_exn
        in
        let sid = emit_boxed_node t ~ty:elem_ty inner in
-       ptrs.(ptr_off) <- Static_data.Ptr_word.Static_addr sid
+       set_ptr_word relocs ~off (Static_data.Word.Static_addr sid)
      | expanded ->
        raise_s
          [%message
@@ -442,9 +438,8 @@ and emit_node_into
                   ~expected:(List.length arg_tys : int)
                   ~got:(List.length arg_nodes : int)];
           let plan = Layout.write_plan layout [] ~case in
-          for i = 0 to plan.ptr_words - 1 do
-            ptrs.(ptr_off + plan.ptr_index + i) <- Static_data.Ptr_word.Null
-          done;
+          List.iter plan.ptr_offsets ~f:(fun rel_off ->
+            set_ptr_word relocs ~off:(off + rel_off) Static_data.Word.Null);
           List.iteri
             (List.zip_exn arg_nodes arg_tys)
             ~f:(fun j (arg_node, arg_ty) ->
@@ -453,24 +448,21 @@ and emit_node_into
                 t
                 ~ty:arg_ty
                 ~layout:place.layout
-                ~scalars
-                ~scalar_off:(scalar_off + place.scalar_offset)
-                ~ptrs
-                ~ptr_off:(ptr_off + place.ptr_index)
+                ~buf
+                ~relocs
+                ~off:(off + place.offset)
                 arg_node);
           (match plan.discriminant with
            | None -> ()
-           | Some (Scalar { scalar_offset; scalar }, value) ->
-             write_scalar_discriminant
-               ~scalars
-               ~off:(scalar_off + scalar_offset)
-               scalar
-               value
-           | Some (Ptr { ptr_index }, value) ->
-             ptrs.(ptr_off + ptr_index)
-             <- (if value = 0
-                 then Static_data.Ptr_word.Null
-                 else Static_data.Ptr_word.Tag value))
+           | Some (Scalar { offset; scalar }, value) ->
+             write_scalar_discriminant ~buf ~off:(off + offset) scalar value
+           | Some (Ptr { offset }, value) ->
+             set_ptr_word
+               relocs
+               ~off:(off + offset)
+               (if value = 0
+                then Static_data.Word.Null
+                else Static_data.Word.Tag value))
         | Record _ | Alias _ | Abstract ->
           raise_s
             [%message
@@ -522,7 +514,7 @@ let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t Or_error.t =
           emit_boxed_node t ~ty:type_expr_ty node))
       else (
         t.emitted_dummy_static <- true;
-        Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||])
+        Prog_ctx.add_static_scanned t.prog ~words:[||] ~ptr_bitmap:Bitmap.empty)
     in
     Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
     Ok sid)
@@ -552,7 +544,7 @@ let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
         (Node_lift.annot { annot with ty = None })
     | None ->
       t.emitted_dummy_static <- true;
-      Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||]
+      Prog_ctx.add_static_scanned t.prog ~words:[||] ~ptr_bitmap:Bitmap.empty
   in
   Hashtbl.set t.annots ~key:sid ~data:annot;
   sid
@@ -634,11 +626,12 @@ let emit_quote_template
     if Queue.is_empty static_ptrs
     then None
     else (
-      let ptr_words =
+      let words =
         Queue.to_array static_ptrs
-        |> Array.map ~f:(fun sid -> Static_data.Ptr_word.Static_addr sid)
+        |> Array.map ~f:(fun sid -> Static_data.Word.Static_addr sid)
       in
-      Some (Prog_ctx.intern_constant t.prog ~scalar_words:[||] ~ptr_words))
+      let ptr_bitmap = Bitmap.all_ones (Array.length words) in
+      Some (Prog_ctx.intern_constant t.prog ~words ~ptr_bitmap))
   in
   { Template.bytes = tmpl_sid
   ; length = String.length bytes
@@ -770,18 +763,16 @@ let expand_ty_for_erase rt_types ty =
 
 module Lift_field_desc = struct
   type t =
-    { scalar_offset : int
-    ; ptr_index : int
+    { byte_offset : int
     ; ty_id : int
     }
 end
 
 module Lift_case_desc = struct
   type t =
-    { zero_ptr_index : int
-    ; zero_ptr_words : int
+    { zero_ptr_offsets : int list
     ; disc_kind : int
-    ; disc_pos : int
+    ; disc_offset : int
     ; disc_val : int64
     ; fields : Lift_field_desc.t list
     }
@@ -795,19 +786,16 @@ module Lift_ty_desc = struct
     | Char
     | String
     | Raw_ptr
-    | Static_copy of
-        { scalar_bytes : int
-        ; ptr_words : int
-        }
+    | Static_copy of { bytes : int }
     | Box of
         { elem_ty_id : int
-        ; elem_scalar_bytes : int
-        ; elem_ptr_words : int
+        ; elem_bytes : int
+        ; elem_bitmap : Bitmap.t
         }
     | Ptr of
         { elem_ty_id : int
-        ; elem_scalar_bytes : int
-        ; elem_ptr_words : int
+        ; elem_bytes : int
+        ; elem_bitmap : Bitmap.t
         }
     | Product of Lift_field_desc.t list
     | Variant of Lift_case_desc.t list
@@ -868,12 +856,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
           let%bind layout = Type_layout_util.layout_of_ty rt_types ty in
           let%map desc =
             if Mono_type.Key.equal key annot_key
-            then
-              Ok
-                (Lift_ty_desc.Static_copy
-                   { scalar_bytes = Layout.scalar_bytes layout
-                   ; ptr_words = Layout.ptr_words layout
-                   })
+            then Ok (Lift_ty_desc.Static_copy { bytes = Layout.bytes layout })
             else (
               match ty with
               | TTuple elem_tys ->
@@ -882,11 +865,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                     let%bind acc in
                     let place = Layout.place layout [ Field i ] in
                     let%map ty_id = intern_ty elem_ty in
-                    { Lift_field_desc.scalar_offset = place.scalar_offset
-                    ; ptr_index = place.ptr_index
-                    ; ty_id
-                    }
-                    :: acc)
+                    { Lift_field_desc.byte_offset = place.offset; ty_id } :: acc)
                   >>| List.rev
                 in
                 Lift_ty_desc.Product fields
@@ -900,10 +879,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                       let%bind acc in
                       let place = Layout.place layout [ Field i ] in
                       let%map ty_id = intern_ty field_ty in
-                      { Lift_field_desc.scalar_offset = place.scalar_offset
-                      ; ptr_index = place.ptr_index
-                      ; ty_id
-                      }
+                      { Lift_field_desc.byte_offset = place.offset; ty_id }
                       :: acc)
                   >>| List.rev
                 in
@@ -924,9 +900,9 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                     Type_layout_util.layout_of_ty rt_types elem_ty
                   in
                   let%map elem_ty_id = intern_ty elem_ty in
-                  let elem_scalar_bytes = Layout.scalar_bytes elem_layout in
-                  let elem_ptr_words = Layout.ptr_words elem_layout in
-                  make ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words
+                  let elem_bytes = Layout.bytes elem_layout in
+                  let elem_bitmap = Layout.ptr_bitmap elem_layout in
+                  make ~elem_ty_id ~elem_bytes ~elem_bitmap
                 in
                 (match Builtin_type.find_kind type_name, args with
                  | Some Unit, [] -> Ok Lift_ty_desc.Unit
@@ -936,19 +912,13 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                  | Some String, [] -> Ok Lift_ty_desc.String
                  | Some Box, args ->
                    emit_box_or_ptr
-                     ~make:
-                       (fun
-                         ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words ->
-                       Lift_ty_desc.Box
-                         { elem_ty_id; elem_scalar_bytes; elem_ptr_words })
+                     ~make:(fun ~elem_ty_id ~elem_bytes ~elem_bitmap ->
+                       Lift_ty_desc.Box { elem_ty_id; elem_bytes; elem_bitmap })
                      args
                  | Some Ptr, args ->
                    emit_box_or_ptr
-                     ~make:
-                       (fun
-                         ~elem_ty_id ~elem_scalar_bytes ~elem_ptr_words ->
-                       Lift_ty_desc.Ptr
-                         { elem_ty_id; elem_scalar_bytes; elem_ptr_words })
+                     ~make:(fun ~elem_ty_id ~elem_bytes ~elem_bitmap ->
+                       Lift_ty_desc.Ptr { elem_ty_id; elem_bytes; elem_bitmap })
                      args
                  | ( ( Some
                          ( Int
@@ -975,10 +945,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                            && List.is_empty args
                    then
                      Ok
-                       (Lift_ty_desc.Static_copy
-                          { scalar_bytes = Layout.scalar_bytes layout
-                          ; ptr_words = Layout.ptr_words layout
-                          })
+                       (Lift_ty_desc.Static_copy { bytes = Layout.bytes layout })
                    else (
                      let%bind decl =
                        match Runtime_types.Resolver.find resolver type_name with
@@ -1000,9 +967,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                              let%bind acc in
                              let place = Layout.place layout [ Field i ] in
                              let%map ty_id = intern_ty (subst field.ty) in
-                             { Lift_field_desc.scalar_offset =
-                                 place.scalar_offset
-                             ; ptr_index = place.ptr_index
+                             { Lift_field_desc.byte_offset = place.offset
                              ; ty_id
                              }
                              :: acc)
@@ -1020,21 +985,19 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                            ~f:(fun case acc (ctor : Signature.Constructor.t) ->
                              let%bind acc in
                              let plan = Layout.write_plan layout [] ~case in
-                             let%bind disc_kind, disc_pos, disc_val =
+                             let%bind disc_kind, disc_offset, disc_val =
                                match plan.discriminant with
                                | None -> Ok (0, 0, 0L)
-                               | Some (Scalar { scalar_offset; scalar = I8 }, v)
-                                 -> Ok (1, scalar_offset, Int64.of_int v)
-                               | Some (Scalar { scalar_offset; scalar = I16 }, v)
-                                 -> Ok (2, scalar_offset, Int64.of_int v)
-                               | Some (Scalar { scalar_offset; scalar = I32 }, v)
-                                 -> Ok (3, scalar_offset, Int64.of_int v)
-                               | Some
-                                   ( Scalar
-                                       { scalar_offset; scalar = I64 | Code }
-                                   , v ) -> Ok (4, scalar_offset, Int64.of_int v)
-                               | Some (Ptr { ptr_index }, v) ->
-                                 Ok (5, ptr_index, Int64.of_int v)
+                               | Some (Scalar { offset; scalar = I8 }, v) ->
+                                 Ok (1, offset, Int64.of_int v)
+                               | Some (Scalar { offset; scalar = I16 }, v) ->
+                                 Ok (2, offset, Int64.of_int v)
+                               | Some (Scalar { offset; scalar = I32 }, v) ->
+                                 Ok (3, offset, Int64.of_int v)
+                               | Some (Scalar { offset; scalar = I64 | Code }, v)
+                                 -> Ok (4, offset, Int64.of_int v)
+                               | Some (Ptr { offset }, v) ->
+                                 Ok (5, offset, Int64.of_int v)
                                | Some (Scalar { scalar = F32 | F64; _ }, _) ->
                                  Or_error.error_string
                                    "Static_lift.emit_erase_layout_desc: \
@@ -1050,18 +1013,16 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                                      Layout.place layout [ Case case; Field j ]
                                    in
                                    let%map ty_id = intern_ty (subst arg_ty) in
-                                   { Lift_field_desc.scalar_offset =
-                                       place.scalar_offset
-                                   ; ptr_index = place.ptr_index
+                                   { Lift_field_desc.byte_offset = place.offset
                                    ; ty_id
                                    }
                                    :: acc)
                                >>| List.rev
                              in
-                             { Lift_case_desc.zero_ptr_index = plan.ptr_index
-                             ; zero_ptr_words = plan.ptr_words
+                             { Lift_case_desc.zero_ptr_offsets =
+                                 plan.ptr_offsets
                              ; disc_kind
-                             ; disc_pos
+                             ; disc_offset
                              ; disc_val
                              ; fields
                              }
@@ -1091,13 +1052,12 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
       let w = Bin_writer.create ~cap:1024 () in
       Bin_writer.write_u32 w num_types;
       Bin_writer.write_u32 w root_id;
-      Bin_writer.write_u32 w (Layout.scalar_bytes root_layout);
-      Bin_writer.write_u32 w (Layout.ptr_words root_layout);
+      Bin_writer.write_u32 w (Layout.bytes root_layout);
+      write_bitmap w (Layout.ptr_bitmap root_layout);
       let write_fields fields =
         Bin_writer.write_u32 w (List.length fields);
         List.iter fields ~f:(fun (f : Lift_field_desc.t) ->
-          Bin_writer.write_u32 w f.scalar_offset;
-          Bin_writer.write_u32 w f.ptr_index;
+          Bin_writer.write_u32 w f.byte_offset;
           Bin_writer.write_u32 w f.ty_id)
       in
       for i = 0 to num_types - 1 do
@@ -1108,20 +1068,19 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
         | Char -> Bin_writer.write_u8 w 3
         | String -> Bin_writer.write_u8 w 4
         | Raw_ptr -> Bin_writer.write_u8 w 5
-        | Static_copy { scalar_bytes; ptr_words } ->
+        | Static_copy { bytes } ->
           Bin_writer.write_u8 w 6;
-          Bin_writer.write_u32 w scalar_bytes;
-          Bin_writer.write_u32 w ptr_words
-        | Box { elem_ty_id; elem_scalar_bytes; elem_ptr_words } ->
+          Bin_writer.write_u32 w bytes
+        | Box { elem_ty_id; elem_bytes; elem_bitmap } ->
           Bin_writer.write_u8 w 7;
           Bin_writer.write_u32 w elem_ty_id;
-          Bin_writer.write_u32 w elem_scalar_bytes;
-          Bin_writer.write_u32 w elem_ptr_words
-        | Ptr { elem_ty_id; elem_scalar_bytes; elem_ptr_words } ->
+          Bin_writer.write_u32 w elem_bytes;
+          write_bitmap w elem_bitmap
+        | Ptr { elem_ty_id; elem_bytes; elem_bitmap } ->
           Bin_writer.write_u8 w 8;
           Bin_writer.write_u32 w elem_ty_id;
-          Bin_writer.write_u32 w elem_scalar_bytes;
-          Bin_writer.write_u32 w elem_ptr_words
+          Bin_writer.write_u32 w elem_bytes;
+          write_bitmap w elem_bitmap
         | Product fields ->
           Bin_writer.write_u8 w 9;
           write_fields fields
@@ -1129,10 +1088,11 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
           Bin_writer.write_u8 w 10;
           Bin_writer.write_u32 w (List.length cases);
           List.iter cases ~f:(fun (c : Lift_case_desc.t) ->
-            Bin_writer.write_u32 w c.zero_ptr_index;
-            Bin_writer.write_u32 w c.zero_ptr_words;
+            Bin_writer.write_u32 w (List.length c.zero_ptr_offsets);
+            List.iter c.zero_ptr_offsets ~f:(fun off ->
+              Bin_writer.write_u32 w off);
             Bin_writer.write_u8 w c.disc_kind;
-            Bin_writer.write_u32 w c.disc_pos;
+            Bin_writer.write_u32 w c.disc_offset;
             Bin_writer.write_u64 w c.disc_val;
             write_fields c.fields)
         | Sealed_expr -> Bin_writer.write_u8 w 11
@@ -1143,8 +1103,8 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
       let lsp_sid =
         Prog_ctx.intern_constant
           t.prog
-          ~scalar_words:[||]
-          ~ptr_words:[| Static_data.Ptr_word.Static_addr annot_none_sid |]
+          ~words:[| Static_data.Word.Static_addr annot_none_sid |]
+          ~ptr_bitmap:(Bitmap.single 0)
       in
       let result = desc_sid, String.length bytes, lsp_sid in
       t.erase_layout_desc <- Some result;

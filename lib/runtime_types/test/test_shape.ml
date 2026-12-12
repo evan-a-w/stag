@@ -51,8 +51,9 @@ let layout t ty =
   | Ok layout ->
     print_s
       [%sexp
-        (Layout.scalar_bytes layout : int)
-        , (Layout.ptr_words layout : int)
+        (Layout.bytes layout : int)
+        , (Stag_runtime.Bitmap.to_word_indices (Layout.ptr_bitmap layout)
+           : int list)
         , (Layout.discriminant layout : Layout.Discriminant.t option)]
 ;;
 
@@ -94,7 +95,7 @@ let%expect_test "compound" =
        ((Scalar (scalar I64) (valid ())) (Scalar (scalar I8) (valid ((0 1))))))))
     (Ok Ptr)
     (Ok Ptr)
-    (16 0 ())
+    (16 () ())
     |}]
 ;;
 
@@ -124,7 +125,7 @@ let%expect_test "declarations" =
      (Struct (repr Default)
       (fields
        ((Scalar (scalar I64) (valid ())) (Scalar (scalar I64) (valid ()))))))
-    (16 0 ())
+    (16 () ())
     (Ok
      (Union (repr Default)
       (cases
@@ -137,7 +138,7 @@ let%expect_test "declarations" =
           ((Struct (repr Default)
             (fields
              ((Scalar (scalar I64) (valid ())) (Scalar (scalar I64) (valid ()))))))))))))
-    (24 0 ((Tag (Scalar (scalar_offset 0) (scalar I8)))))
+    (24 () ((Tag (Scalar (offset 0) (scalar I8)))))
     (Ok (Scalar (scalar I8) (valid ((0 1)))))
     |}]
 ;;
@@ -182,7 +183,7 @@ let%expect_test "parameters" =
                (fields
                 ((Scalar (scalar I64) (valid ()))
                  (Scalar (scalar I64) (valid ())))))))))))))))
-    (2 0 ((Single (case 0))))
+    (2 () ((Single (case 0))))
     (Ok
      (Union (repr Default)
       (cases
@@ -237,7 +238,7 @@ let%expect_test "structural" =
       (cases
        ((Struct (repr Default) (fields ((Struct (repr Default) (fields ())))))
         (Struct (repr Default) (fields ((Scalar (scalar I64) (valid ())))))))))
-    (16 0 ((Tag (Scalar (scalar_offset 0) (scalar I8)))))
+    (16 () ((Tag (Scalar (offset 0) (scalar I8)))))
     (Error (Unresolved_row 1))
     (Error (Unresolved_presence 2))
     |}]
@@ -280,7 +281,7 @@ let%expect_test "recursion" =
     (Error (Recursive (t t)))
     (Error (Recursive (t wrap t)))
     (Ok (Union (repr Default) (cases ((Struct (repr Default) (fields (Ptr)))))))
-    (0 1 ((Single (case 0))))
+    (8 (0) ((Single (case 0))))
     (Error (Recursive ("record 7" "record 7")))
     |}]
 ;;
@@ -644,9 +645,8 @@ let%expect_test "regular recursion behind pointers" =
       (cases
        ((Struct (repr Default) (fields ()))
         (Struct (repr Default) (fields (Ptr)))))))
-    (8 1
-     ((Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0) (last 0)
-       (start 0))))
+    (16 (1)
+     ((Niche (leaf (Ptr (offset 8))) (untagged 1) (first 0) (last 0) (start 0))))
     |}]
 ;;
 
@@ -1042,12 +1042,10 @@ let%expect_test "prelude meta types" =
      (Error (Wrong_arity (name prelude.Stag.Value_ref.t) (expected 0) (got 1))))
     (prelude.Stag.Sealed_expr.t[int]
      (Error (Wrong_arity (name prelude.Stag.Sealed_expr.t) (expected 0) (got 1))))
-    (0 1
-     ((Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0) (last 0)
-       (start 0))))
-    (0 1
-     ((Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0) (last 0)
-       (start 0))))
+    (8 (0)
+     ((Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0) (start 0))))
+    (8 (0)
+     ((Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 0) (start 0))))
     |}]
 ;;
 

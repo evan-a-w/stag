@@ -34,10 +34,8 @@ let eval_quote
   ~stamps
   ~budget
   ~find_persistent
-  ~frame_s
-  ~frame_p
-  ~env_s
-  ~env_p
+  ~frame
+  ~env
   ~self_closure
   ~body
   ~viewpoint
@@ -45,7 +43,7 @@ let eval_quote
   ~level
   ~eval_splice
   ~splice_sealed_ty
-  ~dst_p
+  ~dst
   =
   let capture_map =
     Array.fold
@@ -76,47 +74,35 @@ let eval_quote
       let snap =
         match src, is_cell with
         | Self_closure, false ->
-          { Runtime_objects.Value_snapshot.ty
-          ; layout = Slot.ptr_layout
-          ; scalars = Bytes.create 0
-          ; ptrs = [| self_closure |]
-          }
+          Runtime_objects.Value_snapshot.of_ptr ~ty self_closure
         | Self_closure, true ->
           raise_s [%message "Quote_eval: Self_closure cannot be a cell"]
         | Local slot, false ->
           Runtime_objects.Value_snapshot.of_memory
             ~ty
             ~layout:slot.layout
-            ~src_s:(Addr.add frame_s slot.scalar_offset)
-            ~src_p:(Addr.add frame_p (slot.ptr_index * 8))
+            ~src:(Addr.add frame slot.offset)
         | Local slot, true ->
-          let cell_addr =
-            Memory.load_addr (Addr.add frame_p (slot.ptr_index * 8))
-          in
+          let cell_addr = Memory.load_addr (Addr.add frame slot.offset) in
           let content_layout = layout_of_ty_exn runtime_types ty in
           Runtime_objects.Value_snapshot.of_memory
             ~ty
             ~layout:content_layout
-            ~src_s:cell_addr
-            ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
+            ~src:cell_addr
         | Outer_capture place, false ->
           Runtime_objects.Value_snapshot.of_memory
             ~ty
             ~layout:place.layout
-            ~src_s:(Addr.add env_s place.scalar_offset)
-            ~src_p:(Addr.add env_p (place.ptr_index * 8))
+            ~src:(Addr.add env place.offset)
         | Outer_capture place, true ->
-          let cell_addr =
-            Memory.load_addr (Addr.add env_p (place.ptr_index * 8))
-          in
+          let cell_addr = Memory.load_addr (Addr.add env place.offset) in
           let content_layout = layout_of_ty_exn runtime_types ty in
           Runtime_objects.Value_snapshot.of_memory
             ~ty
             ~layout:content_layout
-            ~src_s:cell_addr
-            ~src_p:(Layout_mem.block_ptrs content_layout cell_addr)
+            ~src:cell_addr
       in
-      root_ptrs snap.ptrs;
+      root_ptrs (Runtime_objects.Value_snapshot.live_ptrs snap);
       Ok
         (Runtime_objects.Persistent_entry.Value
            { snap; capture_ty; capture_modes })
@@ -131,12 +117,7 @@ let eval_quote
       root_addr block;
       Ok
         (Runtime_objects.Persistent_entry.Value
-           { snap =
-               { ty
-               ; layout = Slot.ptr_layout
-               ; scalars = Bytes.create 0
-               ; ptrs = [| block |]
-               }
+           { snap = Runtime_objects.Value_snapshot.of_ptr ~ty block
            ; capture_ty
            ; capture_modes
            })
@@ -373,7 +354,7 @@ let eval_quote
       incr splice_idx;
       let slot = Rt.shadow_push rt ~slots:1 in
       incr pushed_roots;
-      let%bind () = eval_splice idx ~dst_p:slot in
+      let%bind () = eval_splice idx ~dst:slot in
       let code_addr = Memory.load_addr slot in
       let%bind ({ expr = code_expr
                 ; persistent = code_persistent
@@ -435,5 +416,5 @@ let eval_quote
           ; viewpoint
           }
       in
-      Memory.store_addr dst_p handle)
+      Memory.store_addr dst handle)
 ;;

@@ -30,6 +30,7 @@ stag_rt_t *stag_rt_create(void) {
   }
   stag_heap_init_rt(rt);
   stag_static_init_rt(rt);
+  stag_desc_pool_init_rt(rt);
   stag_stack_init_rt(rt);
   stag_gc_init_rt(rt);
   stag_exn_init_rt(rt);
@@ -55,6 +56,7 @@ void stag_rt_destroy(stag_rt_t *rt) {
     stag_quote_shutdown_rt(rt);
     stag_stack_shutdown_rt(rt);
     stag_static_shutdown_rt(rt);
+    stag_desc_pool_shutdown_rt(rt);
     stag_heap_shutdown_rt(rt);
     rt->initialized = false;
   }
@@ -222,15 +224,16 @@ int64_t stag_exn_id(const void *exn_block) {
   return id;
 }
 
+/* Loads payload pointer word [1 + ptr_index] from an exception block (used for
+ * built-in string exceptions where word 1 is the message pointer; general
+ * user exceptions use mixed layouts starting at byte offset 8). */
 void *stag_exn_payload_ptr(const void *exn_block, size_t ptr_index) {
-  uint64_t h = stag_header_load(exn_block);
-  uint64_t scalar_words = stag_header_scalar_words(h);
-  return stag_load_ptr(exn_block, (size_t)scalar_words + ptr_index);
+  return stag_load_ptr(exn_block, 1U + ptr_index);
 }
 
 void *stag_rt_alloc_exn_unit(stag_rt_t *rt, int64_t exn_id) {
   void *block = stag_rt_gc_alloc(
-      rt, stag_header_scanned(1U, 1U, STAG_COLOR_UNMARKED));
+      rt, stag_header_bytes(8ULL, STAG_COLOR_UNMARKED));
   memcpy(block, &exn_id, sizeof(exn_id));
   return block;
 }
@@ -242,7 +245,7 @@ void *stag_rt_alloc_exn_string_len(stag_rt_t *rt,
   void **roots = stag_rt_shadow_push(rt, 1U);
   roots[0] = stag_rt_string_alloc(rt, msg, len);
   void *block = stag_rt_gc_alloc(
-      rt, stag_header_scanned(2U, 1U, STAG_COLOR_UNMARKED));
+      rt, stag_header_inline_bitmap(2U, UINT64_C(0x2), STAG_COLOR_UNMARKED));
   memcpy(block, &exn_id, sizeof(exn_id));
   stag_store_ptr(block, 1U, roots[0]);
   stag_rt_shadow_pop(rt, 1U);
@@ -309,9 +312,9 @@ static void stag_rt_fprint_uncaught_exn(stag_rt_t *rt, FILE *out, void *exn_bloc
     fprintf(out, "Uncaught exception <exn#%" PRId64 ">", id);
   }
   uint64_t h = stag_header_load(exn_block);
-  if (stag_header_kind(h) == STAG_KIND_SCANNED &&
-      stag_header_size_words(h) == 2ULL &&
-      stag_header_scalar_words(h) == 1ULL) {
+  if (stag_header_kind(h) == STAG_KIND_INLINE_BITMAP &&
+      stag_header_inline_size_words(h) == 2U &&
+      stag_header_inline_bitmap_bits(h) == UINT64_C(0x2)) {
     void *payload = stag_load_ptr(exn_block, 1U);
     if (!stag_is_non_pointer(payload) &&
         (payload == stag_empty_bytes() ||

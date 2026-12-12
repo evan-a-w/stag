@@ -50,10 +50,10 @@ static void stag_jit_load(const char *lib) {
   stag_jit_compile = compile;
 }
 
-typedef void (*stag_jit_entry_fn)(void *dst_s, void *dst_p, void *captures);
+typedef void (*stag_jit_entry_fn)(void *dst, void *captures);
 
 void stag_jit_run(const char *program, const char *lib, int64_t site,
-                  void *ast_bytes, void *captures, void *dst_s, void *dst_p) {
+                  void *ast_bytes, void *captures, void *dst) {
   if (stag_jit_compile == NULL) {
     stag_jit_load(lib);
   }
@@ -79,5 +79,5 @@ void stag_jit_run(const char *program, const char *lib, int64_t site,
     owner->block = block;
   }
   *owner->cell = owner->block;
-  ((stag_jit_entry_fn)entry)(dst_s, dst_p, captures);
+  ((stag_jit_entry_fn)entry)(dst, captures);
 }

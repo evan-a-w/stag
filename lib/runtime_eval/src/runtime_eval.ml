@@ -52,12 +52,9 @@ module Frame = struct
   type t =
     { fn : Compiled.Fn.t option
     ; caller_has_region : bool
-    ; raw_p : Addr.t
-    ; ptr_words : int
-    ; frame_s : Addr.t
-    ; frame_p : Addr.t
-    ; env_s : Addr.t
-    ; env_p : Addr.t
+    ; frame : Addr.t
+    ; frame_desc : Header.t
+    ; env : Addr.t
     ; fn_region : Rt.Region_mark.t option ref
     ; fn_region_exited : bool ref
     ; inner_regions : Region_entry.t list ref
@@ -153,9 +150,8 @@ end
 module Call_state = struct
   type t =
     { mutable fn : Compiled.Fn.t
-    ; mutable s_mark : Scalar_stack.Mark.t option
-    ; mutable frame_s : Addr.t
-    ; mutable raw_p : Addr.t
+    ; mutable frame : Addr.t
+    ; mutable frame_desc : Header.t
     ; mutable shadow_pushed : bool
     }
 end
@@ -171,45 +167,33 @@ module Tail_scratch = struct
     { mutable next_fn : Compiled.Fn.t option
     ; mutable next_env_owner : Addr.t
     ; mutable next_loc : Loc.t
-    ; mutable scalars : bytes
-    ; mutable ptrs : Addr.t array
+    ; mutable bytes : bytes
     ; mutable has_staged_env : bool
-    ; mutable env_scalars : bytes
-    ; mutable env_ptrs : Addr.t array
+    ; mutable env_bytes : bytes
     }
 
   let create () =
     { next_fn = None
     ; next_env_owner = Addr.null ()
     ; next_loc = Loc.none
-    ; scalars = Bytes.create 64
-    ; ptrs = Array.create ~len:16 (Addr.null ())
+    ; bytes = Bytes.create 64
     ; has_staged_env = false
-    ; env_scalars = Bytes.create 64
-    ; env_ptrs = Array.create ~len:16 (Addr.null ())
+    ; env_bytes = Bytes.create 64
     }
   ;;
 
-  let ensure_capacity t ~scalar_bytes ~ptr_words =
-    if Bytes.length t.scalars < scalar_bytes
+  let ensure_capacity t ~bytes =
+    if Bytes.length t.bytes < bytes
     then (
-      let cap = Int.max scalar_bytes (Bytes.length t.scalars * 2) in
-      t.scalars <- Bytes.create cap);
-    if Array.length t.ptrs < ptr_words
-    then (
-      let cap = Int.max ptr_words (Array.length t.ptrs * 2) in
-      t.ptrs <- Array.create ~len:cap (Addr.null ()))
+      let cap = Int.max bytes (Bytes.length t.bytes * 2) in
+      t.bytes <- Bytes.create cap)
   ;;
 
-  let ensure_env_capacity t ~scalar_bytes ~ptr_words =
-    if Bytes.length t.env_scalars < scalar_bytes
+  let ensure_env_capacity t ~bytes =
+    if Bytes.length t.env_bytes < bytes
     then (
-      let cap = Int.max scalar_bytes (Bytes.length t.env_scalars * 2) in
-      t.env_scalars <- Bytes.create cap);
-    if Array.length t.env_ptrs < ptr_words
-    then (
-      let cap = Int.max ptr_words (Array.length t.env_ptrs * 2) in
-      t.env_ptrs <- Array.create ~len:cap (Addr.null ()))
+      let cap = Int.max bytes (Bytes.length t.env_bytes * 2) in
+      t.env_bytes <- Bytes.create cap)
   ;;
 end
 
@@ -367,14 +351,7 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
   Hashtbl.clear t.expr_unit_cache
 ;;
 
-let[@inline] slot_s frame_s (slot : Slot.t) =
-  Addr.add frame_s slot.scalar_offset
-;;
-
-let[@inline] slot_p frame_p (slot : Slot.t) =
-  Addr.add frame_p (slot.ptr_index * 8)
-;;
-
+let[@inline] slot_addr frame (slot : Slot.t) = Addr.add frame slot.offset
 let[@inline] io t : Prim.Io.t = { output = t.output; argv = t.argv }
 
 let[@cold] raise_runtime_error ~loc message =
@@ -389,14 +366,14 @@ let[@cold] raise_reached_error ~loc =
 ;;
 
 let raise_stag_exn t ~loc exn_addr =
-  Memory.store_addr (Rt.Global.ptrs t.pending_exn) exn_addr;
+  Memory.store_addr (Rt.Global.addr t.pending_exn) exn_addr;
   raise (Stag_raised loc)
 ;;
 
 let raise_prim_exn t ~loc exn =
   Prim_eval.store_prim_exn
     ~state:t.state
-    ~dst_p:(Rt.Global.ptrs t.pending_exn)
+    ~dst:(Rt.Global.addr t.pending_exn)
     exn;
   raise (Stag_raised loc)
 ;;
@@ -405,19 +382,15 @@ let catch_eval t ~f =
   try Ok (f ()) with
   | Eval_failed err -> Error err
   | Stag_raised loc ->
-    let pending_p = Rt.Global.ptrs t.pending_exn in
-    let exn_addr = Memory.load_addr pending_p in
+    let pending = Rt.Global.addr t.pending_exn in
+    let exn_addr = Memory.load_addr pending in
     let exn_val =
       Value.of_snapshot
         ~state:t.state
         ~runtime_types:(Lower.runtime_types t.lower)
-        { ty = Type.exn
-        ; layout = Slot.ptr_layout
-        ; scalars = Bytes.create 0
-        ; ptrs = [| exn_addr |]
-        }
+        (Runtime_objects.Value_snapshot.of_ptr ~ty:Type.exn exn_addr)
     in
-    Memory.store_addr pending_p (Addr.null ());
+    Memory.store_addr pending (Addr.null ());
     Error (Runtime_error.to_error (Runtime_error.raise_exn ~loc exn_val))
 ;;
 
@@ -464,47 +437,29 @@ let copy_bytes_to_mem ~src ~src_off ~dst ~len =
   done
 ;;
 
-let copy_ptrs_to_array ~src ~dst ~dst_off ~count =
-  for i = 0 to count - 1 do
-    dst.(dst_off + i) <- Memory.load_addr (Addr.add src (i * 8))
-  done
-;;
-
-let copy_array_to_ptrs ~src ~src_off ~dst ~count =
-  for i = 0 to count - 1 do
-    Memory.store_addr (Addr.add dst (i * 8)) src.(src_off + i)
-  done
-;;
-
-let total_param_sizes (params : Slot.t array) =
-  let mutable s = 0 in
-  let mutable p = 0 in
+let total_param_bytes (params : Slot.t array) =
+  let mutable total = 0 in
   for i = 0 to Array.length params - 1 do
-    let layout = params.(i).layout in
-    s <- s + Layout.scalar_bytes layout;
-    p <- p + Layout.ptr_words layout
+    total <- total + Layout.bytes params.(i).layout
   done;
-  s, p
+  total
 ;;
 
-let env_bases t (fn : Compiled.Fn.t) env_owner =
+let env_base t env_owner =
   if Addr.is_non_pointer env_owner
-  then #(Addr.null (), Addr.null ())
+  then Addr.null ()
   else (
     let tag = Runtime_objects.closure_tag env_owner in
     if tag >= 0
-    then
-      #( Runtime_objects.closure_env_scalars env_owner
-       , Runtime_objects.closure_env_ptrs fn.env_layout env_owner )
+    then Runtime_objects.closure_env env_owner
     else (
       let desc =
         Runtime_objects.Partial_table.find
           (Runtime_state.partial_table t.state)
           (-(tag + 1))
       in
-      let p_s = Runtime_objects.Partial_desc.payload_scalars env_owner in
-      let p_p = Runtime_objects.Partial_desc.payload_ptrs desc env_owner in
-      #(slot_s p_s desc.env_slot, slot_p p_p desc.env_slot)))
+      let payload = Runtime_objects.Partial_desc.payload env_owner in
+      slot_addr payload desc.env_slot))
 ;;
 
 let stage_env_if_local t (fn : Compiled.Fn.t) env_owner =
@@ -513,16 +468,11 @@ let stage_env_if_local t (fn : Compiled.Fn.t) env_owner =
   if (not (Addr.is_non_pointer env_owner))
      && Rt.data_stack_contains rt env_owner
   then (
-    let sb = Layout.scalar_bytes fn.env_layout in
-    let pw = Layout.ptr_words fn.env_layout in
-    Tail_scratch.ensure_env_capacity scratch ~scalar_bytes:sb ~ptr_words:pw;
-    let #(env_s, env_p) = env_bases t fn env_owner in
-    if sb > 0
-    then
-      copy_mem_to_bytes ~src:env_s ~dst:scratch.env_scalars ~dst_off:0 ~len:sb;
-    if pw > 0
-    then
-      copy_ptrs_to_array ~src:env_p ~dst:scratch.env_ptrs ~dst_off:0 ~count:pw;
+    let len = Layout.bytes fn.env_layout in
+    Tail_scratch.ensure_env_capacity scratch ~bytes:len;
+    let env = env_base t env_owner in
+    if len > 0
+    then copy_mem_to_bytes ~src:env ~dst:scratch.env_bytes ~dst_off:0 ~len;
     scratch.has_staged_env <- true)
   else scratch.has_staged_env <- false
 ;;
@@ -531,22 +481,22 @@ let install_tail_env_owner
   t
   (scratch : Tail_scratch.t)
   (fn : Compiled.Fn.t)
+  ~has_staged_env
   ~cur_fn_region
   ~next_env_owner
-  ~dst_raw_p
+  ~dst_frame
   =
   let rt = Runtime_state.rt t.state in
-  if (not scratch.has_staged_env)
-     || Rt.data_stack_live_contains rt next_env_owner
-  then Memory.store_addr dst_raw_p next_env_owner
+  if (not has_staged_env) || Rt.data_stack_live_contains rt next_env_owner
+  then Memory.store_addr dst_frame next_env_owner
   else (
-    let sb = Layout.scalar_bytes fn.env_layout in
-    let pw = Layout.ptr_words fn.env_layout in
+    let len = Layout.bytes fn.env_layout in
+    let live_ptrs =
+      Layout_mem.extract_live_ptrs fn.env_layout scratch.env_bytes
+    in
     let mutable has_local_ptr = false in
-    for i = 0 to pw - 1 do
-      let a = scratch.env_ptrs.(i) in
-      if (not (Addr.is_non_pointer a)) && Rt.data_stack_contains rt a
-      then has_local_ptr <- true
+    for i = 0 to Array.length live_ptrs - 1 do
+      if Rt.data_stack_contains rt live_ptrs.(i) then has_local_ptr <- true
     done;
     if has_local_ptr
     then (
@@ -559,11 +509,14 @@ let install_tail_env_owner
           ~fn_id:fn.id
           ~env_layout:fn.env_layout
       in
-      Memory.store_addr dst_raw_p blk)
-    else if pw > 0
+      Memory.store_addr dst_frame blk)
+    else if Array.length live_ptrs > 0
     then (
-      let tmp = Rt.shadow_push rt ~slots:pw in
-      copy_array_to_ptrs ~src:scratch.env_ptrs ~src_off:0 ~dst:tmp ~count:pw;
+      let n = Array.length live_ptrs in
+      let tmp = Rt.shadow_push rt ~slots:n in
+      for i = 0 to n - 1 do
+        Memory.store_addr (Addr.add tmp (i * 8)) live_ptrs.(i)
+      done;
       Exn.protect
         ~finally:(fun () -> Rt.shadow_pop_frame rt)
         ~f:(fun () ->
@@ -574,7 +527,7 @@ let install_tail_env_owner
               ~fn_id:fn.id
               ~env_layout:fn.env_layout
           in
-          Memory.store_addr dst_raw_p blk))
+          Memory.store_addr dst_frame blk))
     else (
       let blk =
         Runtime_state.alloc_closure_block
@@ -583,58 +536,39 @@ let install_tail_env_owner
           ~fn_id:fn.id
           ~env_layout:fn.env_layout
       in
-      Memory.store_addr dst_raw_p blk);
-    let blk = Memory.load_addr dst_raw_p in
-    if sb > 0
+      Memory.store_addr dst_frame blk);
+    let blk = Memory.load_addr dst_frame in
+    if len > 0
     then
       copy_bytes_to_mem
-        ~src:scratch.env_scalars
+        ~src:scratch.env_bytes
         ~src_off:0
-        ~dst:(Runtime_objects.closure_env_scalars blk)
-        ~len:sb;
-    if pw > 0
-    then
-      copy_array_to_ptrs
-        ~src:scratch.env_ptrs
-        ~src_off:0
-        ~dst:(Runtime_objects.closure_env_ptrs fn.env_layout blk)
-        ~count:pw)
+        ~dst:(Runtime_objects.closure_env blk)
+        ~len)
 ;;
 
 let stage_direct_tail_call
   t
   ~callee:(fn : Compiled.Fn.t)
   ~loc
-  ~frame_s
-  ~frame_p
+  ~frame
   ~(arg_slots : Slot.t array)
   =
   let scratch = t.tail_scratch in
-  let total_s, total_p = total_param_sizes fn.params in
-  Tail_scratch.ensure_capacity scratch ~scalar_bytes:total_s ~ptr_words:total_p;
-  let mutable s_off = 0 in
-  let mutable p_off = 0 in
+  let total = total_param_bytes fn.params in
+  Tail_scratch.ensure_capacity scratch ~bytes:total;
+  let mutable off = 0 in
   for i = 0 to Array.length fn.params - 1 do
     let src_slot = arg_slots.(i) in
-    let layout = fn.params.(i).layout in
-    let sb = Layout.scalar_bytes layout in
-    let pw = Layout.ptr_words layout in
-    if sb > 0
+    let len = Layout.bytes fn.params.(i).layout in
+    if len > 0
     then (
       copy_mem_to_bytes
-        ~src:(slot_s frame_s src_slot)
-        ~dst:scratch.scalars
-        ~dst_off:s_off
-        ~len:sb;
-      s_off <- s_off + sb);
-    if pw > 0
-    then (
-      copy_ptrs_to_array
-        ~src:(slot_p frame_p src_slot)
-        ~dst:scratch.ptrs
-        ~dst_off:p_off
-        ~count:pw;
-      p_off <- p_off + pw)
+        ~src:(slot_addr frame src_slot)
+        ~dst:scratch.bytes
+        ~dst_off:off
+        ~len;
+      off <- off + len)
   done;
   scratch.has_staged_env <- false;
   scratch.next_fn <- Some fn;
@@ -647,29 +581,19 @@ let stage_closure_tail_call
   ~callee:(fn : Compiled.Fn.t)
   ~env_owner
   ~loc
-  ~frame_s
-  ~frame_p
+  ~frame
   ~(arg_slot : Slot.t)
   =
   let scratch = t.tail_scratch in
-  let layout = fn.params.(0).layout in
-  let sb = Layout.scalar_bytes layout in
-  let pw = Layout.ptr_words layout in
-  Tail_scratch.ensure_capacity scratch ~scalar_bytes:sb ~ptr_words:pw;
-  if sb > 0
+  let len = Layout.bytes fn.params.(0).layout in
+  Tail_scratch.ensure_capacity scratch ~bytes:len;
+  if len > 0
   then
     copy_mem_to_bytes
-      ~src:(slot_s frame_s arg_slot)
-      ~dst:scratch.scalars
+      ~src:(slot_addr frame arg_slot)
+      ~dst:scratch.bytes
       ~dst_off:0
-      ~len:sb;
-  if pw > 0
-  then
-    copy_ptrs_to_array
-      ~src:(slot_p frame_p arg_slot)
-      ~dst:scratch.ptrs
-      ~dst_off:0
-      ~count:pw;
+      ~len;
   stage_env_if_local t fn env_owner;
   scratch.next_fn <- Some fn;
   scratch.next_env_owner <- env_owner;
@@ -682,105 +606,60 @@ let stage_partial_tail_call
   ~partial_addr
   ~(prev_desc : Runtime_objects.Partial_desc.t)
   ~loc
-  ~frame_s
-  ~frame_p
+  ~frame
   ~(arg_slot : Slot.t)
   =
   let scratch = t.tail_scratch in
-  let total_s, total_p = total_param_sizes fn.params in
-  Tail_scratch.ensure_capacity scratch ~scalar_bytes:total_s ~ptr_words:total_p;
-  let prev_s = Runtime_objects.Partial_desc.payload_scalars partial_addr in
-  let prev_p =
-    Runtime_objects.Partial_desc.payload_ptrs prev_desc partial_addr
-  in
-  let mutable s_off = 0 in
-  let mutable p_off = 0 in
+  let total = total_param_bytes fn.params in
+  Tail_scratch.ensure_capacity scratch ~bytes:total;
+  let prev = Runtime_objects.Partial_desc.payload partial_addr in
+  let mutable off = 0 in
   for i = 0 to prev_desc.applied_count - 1 do
     let src_slot = prev_desc.arg_slots.(i) in
-    let layout = fn.params.(i).layout in
-    let sb = Layout.scalar_bytes layout in
-    let pw = Layout.ptr_words layout in
-    if sb > 0
+    let len = Layout.bytes fn.params.(i).layout in
+    if len > 0
     then (
       copy_mem_to_bytes
-        ~src:(slot_s prev_s src_slot)
-        ~dst:scratch.scalars
-        ~dst_off:s_off
-        ~len:sb;
-      s_off <- s_off + sb);
-    if pw > 0
-    then (
-      copy_ptrs_to_array
-        ~src:(slot_p prev_p src_slot)
-        ~dst:scratch.ptrs
-        ~dst_off:p_off
-        ~count:pw;
-      p_off <- p_off + pw)
+        ~src:(slot_addr prev src_slot)
+        ~dst:scratch.bytes
+        ~dst_off:off
+        ~len;
+      off <- off + len)
   done;
-  let last_layout = fn.params.(prev_desc.applied_count).layout in
-  let last_sb = Layout.scalar_bytes last_layout in
-  let last_pw = Layout.ptr_words last_layout in
-  if last_sb > 0
+  let last_len = Layout.bytes fn.params.(prev_desc.applied_count).layout in
+  if last_len > 0
   then
     copy_mem_to_bytes
-      ~src:(slot_s frame_s arg_slot)
-      ~dst:scratch.scalars
-      ~dst_off:s_off
-      ~len:last_sb;
-  if last_pw > 0
-  then
-    copy_ptrs_to_array
-      ~src:(slot_p frame_p arg_slot)
-      ~dst:scratch.ptrs
-      ~dst_off:p_off
-      ~count:last_pw;
+      ~src:(slot_addr frame arg_slot)
+      ~dst:scratch.bytes
+      ~dst_off:off
+      ~len:last_len;
   stage_env_if_local t fn partial_addr;
   scratch.next_fn <- Some fn;
   scratch.next_env_owner <- partial_addr;
   scratch.next_loc <- loc
 ;;
 
-let install_staged_params
-  (scratch : Tail_scratch.t)
-  (fn : Compiled.Fn.t)
-  ~frame_s
-  ~frame_p
+let install_staged_params (scratch : Tail_scratch.t) (fn : Compiled.Fn.t) ~frame
   =
-  let mutable s_off = 0 in
-  let mutable p_off = 0 in
+  let mutable off = 0 in
   for i = 0 to Array.length fn.params - 1 do
     let dst_slot = fn.params.(i) in
-    let sb = Layout.scalar_bytes dst_slot.layout in
-    let pw = Layout.ptr_words dst_slot.layout in
-    if sb > 0
+    let len = Layout.bytes dst_slot.layout in
+    if len > 0
     then (
       copy_bytes_to_mem
-        ~src:scratch.scalars
-        ~src_off:s_off
-        ~dst:(slot_s frame_s dst_slot)
-        ~len:sb;
-      s_off <- s_off + sb);
-    if pw > 0
-    then (
-      copy_array_to_ptrs
-        ~src:scratch.ptrs
-        ~src_off:p_off
-        ~dst:(slot_p frame_p dst_slot)
-        ~count:pw;
-      p_off <- p_off + pw)
+        ~src:scratch.bytes
+        ~src_off:off
+        ~dst:(slot_addr frame dst_slot)
+        ~len;
+      off <- off + len)
   done
 ;;
 
-let ptrs_have_data_stack data_stack ptr_base ~count =
-  let mutable found = false in
-  let mutable i = 0 in
-  while i < count && not found do
-    let w = Memory.load_addr (Addr.add ptr_base (i * 8)) in
-    if (not (Addr.is_non_pointer w)) && Rt.data_stack_contains data_stack w
-    then found <- true;
-    i <- i + 1
-  done;
-  found
+let addr_is_data_stack rt addr =
+  let w = Memory.load_addr addr in
+  (not (Addr.is_non_pointer w)) && Rt.data_stack_contains rt w
 ;;
 
 let captures_have_data_stack
@@ -793,29 +672,29 @@ let captures_have_data_stack
   let mutable i = 0 in
   while i < Array.length captures && not found do
     let cap = captures.(i) in
-    let pw = Layout.ptr_words cap.dst.layout in
     (match cap.src with
      | Local slot ->
-       if pw > 0
-          && ptrs_have_data_stack rt (slot_p frame.frame_p slot) ~count:pw
+       if Layout_mem.layout_has_data_stack
+            rt
+            cap.dst.layout
+            ~addr:(slot_addr frame.frame slot)
        then found <- true
      | Outer_capture place ->
-       if pw > 0
-          && ptrs_have_data_stack
-               rt
-               (Addr.add frame.env_p (place.ptr_index * 8))
-               ~count:pw
+       if Layout_mem.layout_has_data_stack
+            rt
+            cap.dst.layout
+            ~addr:(Addr.add frame.env place.offset)
        then found <- true
      | Self_closure ->
-       let env_owner = Memory.load_addr frame.raw_p in
+       let env_owner = Memory.load_addr frame.frame in
        let cur_fn = Option.value_exn frame.fn in
        if ((not (Addr.is_non_pointer env_owner))
            && Runtime_objects.closure_tag env_owner >= 0
            && Rt.data_stack_contains rt env_owner)
-          || ptrs_have_data_stack
+          || Layout_mem.layout_has_data_stack
                rt
-               frame.env_p
-               ~count:(Layout.ptr_words cur_fn.env_layout)
+               cur_fn.env_layout
+               ~addr:frame.env
        then found <- true);
     i <- i + 1
   done;
@@ -828,17 +707,16 @@ let materialize_self_closure
   ~(fn : Compiled.Fn.t)
   ~placement
   ~env_owner
-  ~env_s
-  ~env_p
-  ~dst_p
+  ~env
+  ~dst
   =
   if (not (Addr.is_non_pointer env_owner))
      && Runtime_objects.closure_tag env_owner >= 0
-  then Memory.store_addr dst_p env_owner
+  then Memory.store_addr dst env_owner
   else (
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
-      ptrs_have_data_stack rt env_p ~count:(Layout.ptr_words fn.env_layout)
+      Layout_mem.layout_has_data_stack rt fn.env_layout ~addr:env
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk =
@@ -848,20 +726,18 @@ let materialize_self_closure
         ~fn_id:fn.id
         ~env_layout:fn.env_layout
     in
-    Memory.store_addr dst_p blk;
+    Memory.store_addr dst blk;
     Layout_mem.copy
       fn.env_layout
-      ~src_s:env_s
-      ~src_p:env_p
-      ~dst_s:(Runtime_objects.closure_env_scalars blk)
-      ~dst_p:(Runtime_objects.closure_env_ptrs fn.env_layout blk))
+      ~src:env
+      ~dst:(Runtime_objects.closure_env blk))
 ;;
 
 let clear_dangling_frame_ptrs t (frame : Frame.t) =
-  Rt.clear_dead_region_ptrs
+  Rt.clear_dead_region_ptrs_frame
     (Runtime_state.rt t.state)
-    frame.raw_p
-    ~count:(frame.ptr_words + 1)
+    ~frame:frame.frame
+    ~desc:frame.frame_desc
 ;;
 
 let rec captures_use_self_closure (captures : Compiled.Quote_capture.t array) =
@@ -877,44 +753,34 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t)
   : Root_table.Id.t option
   =
   let rt = Runtime_state.rt t.state in
-  let rec count_ptrs = function
-    | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
-      let mutable n = 0 in
-      for i = 0 to Array.length snap.ptrs - 1 do
-        let a = snap.ptrs.(i) in
-        if not (Addr.is_non_pointer a)
-        then (
-          if Rt.data_stack_contains rt a
-          then
-            raise_s
-              [%message
-                "Runtime_eval: persistent splice value points into Data_stack"];
-          n <- n + 1)
+  let rec collect acc = function
+    | Runtime_objects.Persistent_entry.Value { snap; _ } ->
+      let ptrs = Runtime_objects.Value_snapshot.live_ptrs snap in
+      for i = 0 to Array.length ptrs - 1 do
+        if Rt.data_stack_contains rt ptrs.(i)
+        then
+          raise_s
+            [%message
+              "Runtime_eval: persistent splice value points into Data_stack"]
       done;
-      n
+      if Array.length ptrs > 0 then ptrs :: acc else acc
     | Poly_fn { captures; _ } | Poly_value { captures; _ } ->
-      List.fold captures ~init:0 ~f:(fun acc (_, sub) -> acc + count_ptrs sub)
+      List.fold captures ~init:acc ~f:(fun acc (_, sub) -> collect acc sub)
   in
-  let total = count_ptrs entry in
-  if total = 0
-  then None
-  else (
+  match collect [] entry with
+  | [] -> None
+  | arrays ->
+    let total =
+      List.fold arrays ~init:0 ~f:(fun acc a -> acc + Array.length a)
+    in
     let live = Array.create ~len:total (Addr.null ()) in
     let pos = ref 0 in
-    let rec fill = function
-      | Runtime_objects.Persistent_entry.Value { snap; capture_ty = _ } ->
-        for i = 0 to Array.length snap.ptrs - 1 do
-          let a = snap.ptrs.(i) in
-          if not (Addr.is_non_pointer a)
-          then (
-            live.(!pos) <- a;
-            incr pos)
-        done
-      | Poly_fn { captures; _ } | Poly_value { captures; _ } ->
-        List.iter captures ~f:(fun (_, sub) -> fill sub)
-    in
-    fill entry;
-    Some (Runtime_state.register_root t.state live))
+    List.iter arrays ~f:(fun a ->
+      for i = 0 to Array.length a - 1 do
+        live.(!pos) <- a.(i);
+        incr pos
+      done);
+    Some (Runtime_state.register_root t.state live)
 ;;
 
 let is_boxed_mut (g : Compiled.Global.t) =
@@ -945,8 +811,7 @@ let find_matching_case
   (frame : Frame.t)
   ~load_global_ptr
   ~load_global_i64
-  ~src_s
-  ~src_p
+  ~src
   (cases : Compiled.Match_case.t array)
   =
   let n = Array.length cases in
@@ -958,14 +823,11 @@ let find_matching_case
       match
         Pattern_eval.match_pattern
           ~state:t.state
-          ~frame_s:frame.frame_s
-          ~frame_p:frame.frame_p
-          ~env_s:frame.env_s
-          ~env_p:frame.env_p
+          ~frame:frame.frame
+          ~env:frame.env
           ~load_global_ptr
           ~load_global_i64
-          ~src_s
-          ~src_p
+          ~src
           case.pattern
       with
       | Ok true -> Some case.body
@@ -1048,75 +910,52 @@ let run_handle t (fn : Compiled.Fn.t) =
 ;;
 
 (* A run's function holds its run while it runs, as a frame slot. *)
-let hold_owner t (fn : Compiled.Fn.t) ~frame_p =
+let hold_owner t (fn : Compiled.Fn.t) ~frame =
   match fn.owner_slot with
   | None -> ()
-  | Some slot -> Memory.store_addr (slot_p frame_p slot) (run_handle t fn)
+  | Some slot -> Memory.store_addr (slot_addr frame slot) (run_handle t fn)
 ;;
 
-let rec eval_expr
-  t
-  (frame : Frame.t)
-  (expr : Compiled.Expr.t)
-  ~tail
-  ~dst_s
-  ~dst_p
+let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
   : Step_result.t
   =
   match expr with
   | Lit lit ->
     (match lit with
-     | Int n -> Memory.store_64 dst_s (Int64_u.of_int64 n)
-     | Bool b -> Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
-     | Char c -> Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
+     | Int n -> Memory.store_64 dst (Int64_u.of_int64 n)
+     | Bool b -> Memory.store_8 dst (Int8_u.of_int (if b then 1 else 0))
+     | Char c -> Memory.store_8 dst (Int8_u.of_int (Char.to_int c))
      | String s ->
        let addr = Runtime_state.alloc_static_string t.state s in
-       Memory.store_addr dst_p addr
+       Memory.store_addr dst addr
      | Unit -> ());
     Done
   | Local slot ->
-    Layout_mem.copy
-      slot.layout
-      ~src_s:(slot_s frame.frame_s slot)
-      ~src_p:(slot_p frame.frame_p slot)
-      ~dst_s
-      ~dst_p;
+    Layout_mem.copy slot.layout ~src:(slot_addr frame.frame slot) ~dst;
     Done
   | Capture place ->
-    Layout_mem.copy
-      place.layout
-      ~src_s:(Addr.add frame.env_s place.scalar_offset)
-      ~src_p:(Addr.add frame.env_p (place.ptr_index * 8))
-      ~dst_s
-      ~dst_p;
+    Layout_mem.copy place.layout ~src:(Addr.add frame.env place.offset) ~dst;
     Done
   | Self_closure ->
     let fn = Option.value_exn frame.fn in
-    let env_owner = Memory.load_addr frame.raw_p in
+    let env_owner = Memory.load_addr frame.frame in
     materialize_self_closure
       t
       frame
       ~fn
       ~placement:Heap
       ~env_owner
-      ~env_s:frame.env_s
-      ~env_p:frame.env_p
-      ~dst_p;
+      ~env:frame.env
+      ~dst;
     Done
   | Global { id; loc } ->
     let entry = ensure_global_ready t id ~loc in
     let g = Lower.global t.lower id in
     if is_boxed_mut g
     then (
-      let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
-      Layout_mem.copy_from_block g.layout ~src:blk ~dst_s ~dst_p)
-    else
-      Layout_mem.copy
-        g.layout
-        ~src_s:(Rt.Global.scalars entry.storage)
-        ~src_p:(Rt.Global.ptrs entry.storage)
-        ~dst_s
-        ~dst_p;
+      let blk = Memory.load_addr (Rt.Global.addr entry.storage) in
+      Layout_mem.copy g.layout ~src:blk ~dst)
+    else Layout_mem.copy g.layout ~src:(Rt.Global.addr entry.storage) ~dst;
     Done
   | Free_var { name; loc = _ } ->
     raise
@@ -1129,40 +968,33 @@ let rec eval_expr
     let blk =
       Runtime_state.alloc_closure_block t.state ~placement ~fn_id:fn ~env_layout
     in
-    Memory.store_addr dst_p blk;
-    let dst_env_s = Runtime_objects.closure_env_scalars blk in
-    let dst_env_p = Runtime_objects.closure_env_ptrs env_layout blk in
+    Memory.store_addr dst blk;
+    let dst_env = Runtime_objects.closure_env blk in
     for i = 0 to Array.length captures - 1 do
       let cap = captures.(i) in
-      let dst_c_s = Addr.add dst_env_s cap.dst.scalar_offset in
-      let dst_c_p = Addr.add dst_env_p (cap.dst.ptr_index * 8) in
+      let dst_c = Addr.add dst_env cap.dst.offset in
       match cap.src with
       | Local slot ->
         Layout_mem.copy
           cap.dst.layout
-          ~src_s:(slot_s frame.frame_s slot)
-          ~src_p:(slot_p frame.frame_p slot)
-          ~dst_s:dst_c_s
-          ~dst_p:dst_c_p
+          ~src:(slot_addr frame.frame slot)
+          ~dst:dst_c
       | Outer_capture place ->
         Layout_mem.copy
           cap.dst.layout
-          ~src_s:(Addr.add frame.env_s place.scalar_offset)
-          ~src_p:(Addr.add frame.env_p (place.ptr_index * 8))
-          ~dst_s:dst_c_s
-          ~dst_p:dst_c_p
+          ~src:(Addr.add frame.env place.offset)
+          ~dst:dst_c
       | Self_closure ->
         let cur_fn = Option.value_exn frame.fn in
-        let env_owner = Memory.load_addr frame.raw_p in
+        let env_owner = Memory.load_addr frame.frame in
         materialize_self_closure
           t
           frame
           ~fn:cur_fn
           ~placement
           ~env_owner
-          ~env_s:frame.env_s
-          ~env_p:frame.env_p
-          ~dst_p:dst_c_p
+          ~env:frame.env
+          ~dst:dst_c
     done;
     Done
   | Call_direct { fn; args; arg_slots; tail = call_tail; loc } ->
@@ -1170,13 +1002,7 @@ let rec eval_expr
     let callee = Lower.fn t.lower fn in
     if tail && call_tail
     then (
-      stage_direct_tail_call
-        t
-        ~callee
-        ~loc
-        ~frame_s:frame.frame_s
-        ~frame_p:frame.frame_p
-        ~arg_slots;
+      stage_direct_tail_call t ~callee ~loc ~frame:frame.frame ~arg_slots;
       Tail_call)
     else (
       Frame.ensure_region_open (Runtime_state.rt t.state) frame;
@@ -1185,41 +1011,28 @@ let rec eval_expr
         ~loc
         callee
         ~env_owner:(Addr.null ())
-        ~dst_s
-        ~dst_p
-        ~init_params:(fun ~frame_s:callee_s ~frame_p:callee_p ->
+        ~dst
+        ~init_params:(fun ~frame:callee_frame ->
           for i = 0 to Array.length callee.params - 1 do
             let src_slot = arg_slots.(i) in
             let dst_slot = callee.params.(i) in
             Layout_mem.copy
               dst_slot.layout
-              ~src_s:(slot_s frame.frame_s src_slot)
-              ~src_p:(slot_p frame.frame_p src_slot)
-              ~dst_s:(slot_s callee_s dst_slot)
-              ~dst_p:(slot_p callee_p dst_slot)
+              ~src:(slot_addr frame.frame src_slot)
+              ~dst:(slot_addr callee_frame dst_slot)
           done);
       Done)
   | Call_indirect { fn; fn_slot; arg; arg_slot; tail = call_tail; loc } ->
     eval_into_slot t frame fn fn_slot;
     eval_into_slot t frame arg arg_slot;
-    call_indirect
-      t
-      frame
-      ~fn_slot
-      ~arg_slot
-      ~tail:(tail && call_tail)
-      ~loc
-      ~dst_s
-      ~dst_p
+    call_indirect t frame ~fn_slot ~arg_slot ~tail:(tail && call_tail) ~loc ~dst
   | Prim_op { op; args; arg_slots; loc } ->
     eval_args_into_slots t frame args arg_slots;
     Prim_eval.eval_prim_op
       op
-      ~frame_s:frame.frame_s
-      ~frame_p:frame.frame_p
+      ~frame:frame.frame
       ~arg_slots
-      ~dst_s
-      ~dst_p
+      ~dst
       ~raise_prim_exn:(raise_prim_exn t ~loc);
     Done
   | Prim_call { prim; args; arg_slots; loc } ->
@@ -1232,11 +1045,9 @@ let rec eval_expr
          ~is_compile_time:(Phase.is_compile_time t.phase)
          ~loc
          prim
-         ~frame_s:frame.frame_s
-         ~frame_p:frame.frame_p
+         ~frame:frame.frame
          ~arg_slots
-         ~dst_s
-         ~dst_p
+         ~dst
          ~raise_prim_exn:(raise_prim_exn t ~loc)
      with
      | Ok () -> Done
@@ -1249,8 +1060,7 @@ let rec eval_expr
         Runtime_objects.Value_snapshot.of_memory
           ~ty:Type.unit
           ~layout:slot.layout
-          ~src_s:(slot_s frame.frame_s slot)
-          ~src_p:(slot_p frame.frame_p slot))
+          ~src:(slot_addr frame.frame slot))
     in
     let handle =
       Runtime_state.alloc_handle
@@ -1258,7 +1068,7 @@ let rec eval_expr
         Runtime_objects.Callable.handle_kind
         (Prim { prim; applied })
     in
-    Memory.store_addr dst_p handle;
+    Memory.store_addr dst handle;
     Done
   | Prim_val { prim; placement = _ } ->
     let handle =
@@ -1267,26 +1077,20 @@ let rec eval_expr
         Runtime_objects.Callable.handle_kind
         (Prim { prim; applied = [] })
     in
-    Memory.store_addr dst_p handle;
+    Memory.store_addr dst handle;
     Done
   | Ptr_make { value; value_slot; content_layout; placement }
   | Box_make { value; value_slot; content_layout; placement } ->
     eval_into_slot t frame value value_slot;
     let rt = Runtime_state.rt t.state in
+    let src = slot_addr frame.frame value_slot in
     let has_ds_ptr =
-      ptrs_have_data_stack
-        rt
-        (slot_p frame.frame_p value_slot)
-        ~count:(Layout.ptr_words content_layout)
+      Layout_mem.layout_has_data_stack rt content_layout ~addr:src
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk = Runtime_state.alloc_block t.state ~placement content_layout in
-    Memory.store_addr dst_p blk;
-    Layout_mem.copy_to_block
-      content_layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
-      ~dst:blk;
+    Memory.store_addr dst blk;
+    Layout_mem.copy content_layout ~src ~dst:blk;
     Done
   | Intrinsic_call
       { intrinsic; args; arg_slots; intrinsic_info; placement; loc } ->
@@ -1296,10 +1100,10 @@ let rec eval_expr
       match intrinsic with
       | Array_make ->
         let val_slot = arg_slots.(1) in
-        ptrs_have_data_stack
+        Layout_mem.layout_has_data_stack
           rt
-          (slot_p frame.frame_p val_slot)
-          ~count:(Layout.ptr_words val_slot.layout)
+          val_slot.layout
+          ~addr:(slot_addr frame.frame val_slot)
       | _ -> false
     in
     let array_placement =
@@ -1308,8 +1112,7 @@ let rec eval_expr
     let arg_addrs =
       Array.map arg_slots ~f:(fun slot ->
         { Intrinsic_eval.Arg.layout = slot.layout
-        ; s = slot_s frame.frame_s slot
-        ; p = slot_p frame.frame_p slot
+        ; addr = slot_addr frame.frame slot
         })
     in
     (match
@@ -1333,8 +1136,7 @@ let rec eval_expr
          ~loc
          intrinsic
          ~args:arg_addrs
-         ~dst_s
-         ~dst_p
+         ~dst
      with
      | Ok () -> Done
      | Error err -> raise (Eval_failed err))
@@ -1352,10 +1154,10 @@ let rec eval_expr
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
       Array.exists arg_slots ~f:(fun slot ->
-        ptrs_have_data_stack
+        Layout_mem.layout_has_data_stack
           rt
-          (slot_p frame.frame_p slot)
-          ~count:(Layout.ptr_words slot.layout))
+          slot.layout
+          ~addr:(slot_addr frame.frame slot))
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let arg_layouts = Array.map arg_slots ~f:(fun (s : Slot.t) -> s.layout) in
@@ -1369,18 +1171,15 @@ let rec eval_expr
     let blk =
       Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
     in
-    Memory.store_addr dst_p blk;
-    let p_s = Runtime_objects.Intrinsic_partial_desc.payload_scalars blk in
-    let p_p = Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk in
+    Memory.store_addr dst blk;
+    let payload = Runtime_objects.Intrinsic_partial_desc.payload blk in
     for i = 0 to Array.length arg_slots - 1 do
       let src_slot = arg_slots.(i) in
       let dst_slot = desc.arg_slots.(i) in
       Layout_mem.copy
         src_slot.layout
-        ~src_s:(slot_s frame.frame_s src_slot)
-        ~src_p:(slot_p frame.frame_p src_slot)
-        ~dst_s:(slot_s p_s dst_slot)
-        ~dst_p:(slot_p p_p dst_slot)
+        ~src:(slot_addr frame.frame src_slot)
+        ~dst:(slot_addr payload dst_slot)
     done;
     Done
   | Intrinsic_val
@@ -1397,7 +1196,7 @@ let rec eval_expr
         Runtime_objects.Callable.handle_kind
         (Intrinsic { intrinsic; intrinsic_info })
     in
-    Memory.store_addr dst_p handle;
+    Memory.store_addr dst handle;
     Done
   | External_call { symbol; signature; at_compile_time; args; arg_slots; loc }
     ->
@@ -1409,11 +1208,9 @@ let rec eval_expr
          ~signature
          ~at_compile_time
          ~is_compile_time:(Phase.is_compile_time t.phase)
-         ~frame_s:frame.frame_s
-         ~frame_p:frame.frame_p
+         ~frame:frame.frame
          ~arg_slots
-         ~dst_s
-         ~dst_p
+         ~dst
      with
      | Ok () -> Done
      | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
@@ -1426,19 +1223,13 @@ let rec eval_expr
         Runtime_objects.Callable.handle_kind
         (External { symbol; signature; at_compile_time; applied = [] })
     in
-    Memory.store_addr dst_p handle;
+    Memory.store_addr dst handle;
     Done
   | Tuple items | Record items ->
     for i = 0 to Array.length items - 1 do
       let (place : Layout.Place.t), sub_expr = items.(i) in
       ignore
-        (eval_expr
-           t
-           frame
-           sub_expr
-           ~tail:false
-           ~dst_s:(Addr.add dst_s place.scalar_offset)
-           ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+        (eval_expr t frame sub_expr ~tail:false ~dst:(Addr.add dst place.offset)
          : Step_result.t)
     done;
     Done
@@ -1447,10 +1238,10 @@ let rec eval_expr
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
       Array.exists item_slots ~f:(fun slot ->
-        ptrs_have_data_stack
+        Layout_mem.layout_has_data_stack
           rt
-          (slot_p frame.frame_p slot)
-          ~count:(Layout.ptr_words elem_layout))
+          elem_layout
+          ~addr:(slot_addr frame.frame slot))
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     (match
@@ -1458,10 +1249,9 @@ let rec eval_expr
          t.state
          ~placement
          ~elem_layout
-         ~frame_s:frame.frame_s
-         ~frame_p:frame.frame_p
+         ~frame:frame.frame
          ~item_slots
-         ~dst_p
+         ~dst
      with
      | Ok () -> Done
      | Error `Overflow ->
@@ -1469,72 +1259,67 @@ let rec eval_expr
   | Array_index { arr; arr_slot; idx; idx_slot; elem_layout; loc } ->
     eval_into_slot t frame arr arr_slot;
     eval_into_slot t frame idx idx_slot;
-    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    let i = Memory.load_64 (slot_addr frame.frame idx_slot) in
     if not
          (Array_mem.get
             ~elem_layout
-            ~arr_p:(slot_p frame.frame_p arr_slot)
+            ~arr:(slot_addr frame.frame arr_slot)
             ~idx:i
-            ~dst_s
-            ~dst_p)
+            ~dst)
     then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
     Done
   | Element_addr { arr; arr_slot; idx; idx_slot; elem_layout; loc } ->
     eval_into_slot t frame arr arr_slot;
     eval_into_slot t frame idx idx_slot;
-    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    let i = Memory.load_64 (slot_addr frame.frame idx_slot) in
     let addr =
       Array_mem.element_addr
         ~elem_layout
-        ~arr_p:(slot_p frame.frame_p arr_slot)
+        ~arr:(slot_addr frame.frame arr_slot)
         ~idx:i
     in
     if Addr.is_null addr
     then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
-    Memory.store_addr dst_p addr;
+    Memory.store_addr dst addr;
     Done
   | Interior { base; base_slot; offset } ->
     eval_into_slot t frame base base_slot;
     Memory.store_addr
-      dst_p
-      (Addr.add (Memory.load_addr (slot_p frame.frame_p base_slot)) offset);
+      dst
+      (Addr.add (Memory.load_addr (slot_addr frame.frame base_slot)) offset);
     Done
   | Interior_at { base; base_slot; offset; offset_slot } ->
     eval_into_slot t frame base base_slot;
     eval_into_slot t frame offset offset_slot;
     Memory.store_addr
-      dst_p
+      dst
       (Addr.add
-         (Memory.load_addr (slot_p frame.frame_p base_slot))
-         (Int64_u.to_int (Memory.load_64 (slot_s frame.frame_s offset_slot))));
+         (Memory.load_addr (slot_addr frame.frame base_slot))
+         (Int64_u.to_int (Memory.load_64 (slot_addr frame.frame offset_slot))));
     Done
   | Array_index_set
       { arr; arr_slot; idx; idx_slot; value; value_slot; elem_layout; loc } ->
     eval_into_slot t frame arr arr_slot;
     eval_into_slot t frame idx idx_slot;
     eval_into_slot t frame value value_slot;
-    let i = Memory.load_64 (slot_s frame.frame_s idx_slot) in
+    let i = Memory.load_64 (slot_addr frame.frame idx_slot) in
     if not
          (Array_mem.set
             ~elem_layout
-            ~arr_p:(slot_p frame.frame_p arr_slot)
+            ~arr:(slot_addr frame.frame arr_slot)
             ~idx:i
-            ~val_s:(slot_s frame.frame_s value_slot)
-            ~val_p:(slot_p frame.frame_p value_slot))
+            ~value:(slot_addr frame.frame value_slot))
     then raise_prim_exn t ~loc (Invalid_argument "index out of bounds");
     Done
   | Record_update { base; base_slot; copy_fields; updates } ->
     eval_into_slot t frame base base_slot;
-    let base_s = slot_s frame.frame_s base_slot in
-    let base_p = slot_p frame.frame_p base_slot in
+    let base_addr = slot_addr frame.frame base_slot in
     for i = 0 to Array.length copy_fields - 1 do
       let src_place, dst_place = copy_fields.(i) in
       Layout_mem.copy
         src_place.layout
-        ~src_s:(Addr.add base_s src_place.scalar_offset)
-        ~src_p:(Addr.add base_p (src_place.ptr_index * 8))
-        ~dst_s:(Addr.add dst_s dst_place.scalar_offset)
-        ~dst_p:(Addr.add dst_p (dst_place.ptr_index * 8))
+        ~src:(Addr.add base_addr src_place.offset)
+        ~dst:(Addr.add dst dst_place.offset)
     done;
     for i = 0 to Array.length updates - 1 do
       let dst_place, sub_expr = updates.(i) in
@@ -1544,8 +1329,7 @@ let rec eval_expr
            frame
            sub_expr
            ~tail:false
-           ~dst_s:(Addr.add dst_s dst_place.scalar_offset)
-           ~dst_p:(Addr.add dst_p (dst_place.ptr_index * 8))
+           ~dst:(Addr.add dst dst_place.offset)
          : Step_result.t)
     done;
     Done
@@ -1555,49 +1339,39 @@ let rec eval_expr
       eval_into_slot t frame sub_expr slot
     done;
     eval_into_slot t frame base base_slot;
-    let base_s = slot_s frame.frame_s base_slot in
-    let base_p = slot_p frame.frame_p base_slot in
+    let base_addr = slot_addr frame.frame base_slot in
     for i = 0 to Array.length copy_fields - 1 do
       let src_place, dst_place = copy_fields.(i) in
       Layout_mem.copy
         src_place.layout
-        ~src_s:(Addr.add base_s src_place.scalar_offset)
-        ~src_p:(Addr.add base_p (src_place.ptr_index * 8))
-        ~dst_s:(Addr.add dst_s dst_place.scalar_offset)
-        ~dst_p:(Addr.add dst_p (dst_place.ptr_index * 8))
+        ~src:(Addr.add base_addr src_place.offset)
+        ~dst:(Addr.add dst dst_place.offset)
     done;
     for i = 0 to Array.length added - 1 do
       let dst_place, slot, _ = added.(i) in
       Layout_mem.copy
         dst_place.layout
-        ~src_s:(slot_s frame.frame_s slot)
-        ~src_p:(slot_p frame.frame_p slot)
-        ~dst_s:(Addr.add dst_s dst_place.scalar_offset)
-        ~dst_p:(Addr.add dst_p (dst_place.ptr_index * 8))
+        ~src:(slot_addr frame.frame slot)
+        ~dst:(Addr.add dst dst_place.offset)
     done;
     Done
   | Poly_restrict { base; base_slot; copy_fields } ->
     eval_into_slot t frame base base_slot;
-    let base_s = slot_s frame.frame_s base_slot in
-    let base_p = slot_p frame.frame_p base_slot in
+    let base_addr = slot_addr frame.frame base_slot in
     for i = 0 to Array.length copy_fields - 1 do
       let src_place, dst_place = copy_fields.(i) in
       Layout_mem.copy
         src_place.layout
-        ~src_s:(Addr.add base_s src_place.scalar_offset)
-        ~src_p:(Addr.add base_p (src_place.ptr_index * 8))
-        ~dst_s:(Addr.add dst_s dst_place.scalar_offset)
-        ~dst_p:(Addr.add dst_p (dst_place.ptr_index * 8))
+        ~src:(Addr.add base_addr src_place.offset)
+        ~dst:(Addr.add dst dst_place.offset)
     done;
     Done
   | Field { expr = inner; expr_slot; place } ->
     eval_into_slot t frame inner expr_slot;
     Layout_mem.copy
       place.layout
-      ~src_s:(Addr.add (slot_s frame.frame_s expr_slot) place.scalar_offset)
-      ~src_p:(Addr.add (slot_p frame.frame_p expr_slot) (place.ptr_index * 8))
-      ~dst_s
-      ~dst_p;
+      ~src:(Addr.add (slot_addr frame.frame expr_slot) place.offset)
+      ~dst;
     Done
   | Construct { case = _; write_plan; args } ->
     for i = 0 to Array.length args - 1 do
@@ -1607,17 +1381,15 @@ let rec eval_expr
     (match write_plan with
      | None -> ()
      | Some plan ->
-       Layout_mem.zero_plan_ptrs plan ~dst_p;
+       Layout_mem.zero_plan_ptrs plan ~dst;
        for i = 0 to Array.length args - 1 do
          let place, slot, _ = args.(i) in
          Layout_mem.copy
            place.layout
-           ~src_s:(slot_s frame.frame_s slot)
-           ~src_p:(slot_p frame.frame_p slot)
-           ~dst_s:(Addr.add dst_s place.scalar_offset)
-           ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+           ~src:(slot_addr frame.frame slot)
+           ~dst:(Addr.add dst place.offset)
        done;
-       Layout_mem.write_plan_tag plan ~dst_s ~dst_p);
+       Layout_mem.write_plan_tag plan ~dst);
     Done
   | Construct_exn { name; payload_layout; args; arg_tys } ->
     for i = 0 to Array.length args - 1 do
@@ -1634,97 +1406,67 @@ let rec eval_expr
     let blk =
       Runtime_state.alloc_exn_block t.state ~exn_id:desc.id ~payload_layout
     in
-    Memory.store_addr dst_p blk;
-    let p_s = Runtime_objects.exn_payload_scalars blk in
-    let p_p = Runtime_objects.exn_payload_ptrs payload_layout blk in
+    Memory.store_addr dst blk;
+    let payload = Runtime_objects.exn_payload blk in
     for i = 0 to Array.length args - 1 do
       let place, slot, _ = args.(i) in
       Layout_mem.copy
         place.layout
-        ~src_s:(slot_s frame.frame_s slot)
-        ~src_p:(slot_p frame.frame_p slot)
-        ~dst_s:(Addr.add p_s place.scalar_offset)
-        ~dst_p:(Addr.add p_p (place.ptr_index * 8))
+        ~src:(slot_addr frame.frame slot)
+        ~dst:(Addr.add payload place.offset)
     done;
     Done
   | Deref { ptr; ptr_slot; content_layout } ->
     eval_into_slot t frame ptr ptr_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p ptr_slot) in
-    Layout_mem.copy_from_block content_layout ~src:blk ~dst_s ~dst_p;
+    let blk = Memory.load_addr (slot_addr frame.frame ptr_slot) in
+    Layout_mem.copy content_layout ~src:blk ~dst;
     Done
-  | Store { ptr; ptr_slot; root_layout; place; value; value_slot } ->
+  | Store { ptr; ptr_slot; place; value; value_slot } ->
     eval_into_slot t frame ptr ptr_slot;
     eval_into_slot t frame value value_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p ptr_slot) in
-    let target_s = Addr.add blk place.scalar_offset in
-    let target_p =
-      if Layout.ptr_words place.layout > 0
-      then (
-        let ptr_base = Layout_mem.block_ptrs root_layout blk in
-        Addr.add ptr_base (place.ptr_index * 8))
-      else Addr.null ()
-    in
+    let blk = Memory.load_addr (slot_addr frame.frame ptr_slot) in
     Layout_mem.copy
       place.layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
-      ~dst_s:target_s
-      ~dst_p:target_p;
+      ~src:(slot_addr frame.frame value_slot)
+      ~dst:(Addr.add blk place.offset);
     Done
   | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
     eval_into_slot t frame body slot;
-    eval_expr t frame in_ ~tail ~dst_s ~dst_p
+    eval_expr t frame in_ ~tail ~dst
   | Let_mut_cell { slot; value_slot; content_layout; placement; body; in_ } ->
     eval_into_slot t frame body value_slot;
     let rt = Runtime_state.rt t.state in
+    let src = slot_addr frame.frame value_slot in
     let has_ds_ptr =
-      ptrs_have_data_stack
-        rt
-        (slot_p frame.frame_p value_slot)
-        ~count:(Layout.ptr_words content_layout)
+      Layout_mem.layout_has_data_stack rt content_layout ~addr:src
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk = Runtime_state.alloc_block t.state ~placement content_layout in
-    Memory.store_addr (slot_p frame.frame_p slot) blk;
-    Layout_mem.copy_to_block
-      content_layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
-      ~dst:blk;
-    eval_expr t frame in_ ~tail ~dst_s ~dst_p
+    Memory.store_addr (slot_addr frame.frame slot) blk;
+    Layout_mem.copy content_layout ~src ~dst:blk;
+    eval_expr t frame in_ ~tail ~dst
   | Assign_local { slot; value; value_slot } ->
     eval_into_slot t frame value value_slot;
     Layout_mem.copy
       slot.layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
-      ~dst_s:(slot_s frame.frame_s slot)
-      ~dst_p:(slot_p frame.frame_p slot);
+      ~src:(slot_addr frame.frame value_slot)
+      ~dst:(slot_addr frame.frame slot);
     Done
   | Assign_global { global; value; value_slot; loc } ->
     eval_into_slot t frame value value_slot;
     let entry = ensure_global_ready t global ~loc in
     let g = Lower.global t.lower global in
+    let src = slot_addr frame.frame value_slot in
     if is_boxed_mut g
     then (
-      let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
-      Layout_mem.copy_to_block
-        g.layout
-        ~src_s:(slot_s frame.frame_s value_slot)
-        ~src_p:(slot_p frame.frame_p value_slot)
-        ~dst:blk)
-    else
-      Layout_mem.copy
-        g.layout
-        ~src_s:(slot_s frame.frame_s value_slot)
-        ~src_p:(slot_p frame.frame_p value_slot)
-        ~dst_s:(Rt.Global.scalars entry.storage)
-        ~dst_p:(Rt.Global.ptrs entry.storage);
+      let blk = Memory.load_addr (Rt.Global.addr entry.storage) in
+      Layout_mem.copy g.layout ~src ~dst:blk)
+    else Layout_mem.copy g.layout ~src ~dst:(Rt.Global.addr entry.storage);
     Done
   | Seq { first; first_slot; second } ->
     eval_into_slot t frame first first_slot;
-    eval_expr t frame second ~tail ~dst_s ~dst_p
-  | Region { body; clear_ptrs = first_ptr, count } ->
+    eval_expr t frame second ~tail ~dst
+  | Region { body; clear_words = first_word, count } ->
     let rt = Runtime_state.rt t.state in
     let entry : Region_entry.t =
       { mark = Rt.region_enter rt; exited = false }
@@ -1742,10 +1484,13 @@ let rec eval_expr
              frame.inner_regions
              := List.filter others ~f:(fun r -> not (phys_equal r entry)));
           Rt.region_exit rt entry.mark);
-        Layout_mem.zero_ptrs (Addr.add frame.frame_p (first_ptr * 8)) ~count)
+        if count > 0
+        then
+          Memory.fill_zero
+            (Addr.add frame.frame (first_word * 8))
+            ~bytes:(count * 8))
       ~f:(fun () ->
-        ignore
-          (eval_expr t frame body ~tail:false ~dst_s ~dst_p : Step_result.t));
+        ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t));
     Done
   | Exclave inner ->
     let rt = Runtime_state.rt t.state in
@@ -1764,7 +1509,7 @@ let rec eval_expr
         (match !(frame.fn_region) with
          | Some mark ->
            frame.fn_region := None;
-           let env_owner = Memory.load_addr frame.raw_p in
+           let env_owner = Memory.load_addr frame.frame in
            let saved_env =
              match frame.fn with
              | Some fn
@@ -1775,8 +1520,7 @@ let rec eval_expr
                  , Runtime_objects.Value_snapshot.of_memory
                      ~ty:Type.unit
                      ~layout:fn.env_layout
-                     ~src_s:frame.env_s
-                     ~src_p:frame.env_p )
+                     ~src:frame.env )
              | _ -> None
            in
            Rt.region_exit rt mark;
@@ -1791,21 +1535,17 @@ let rec eval_expr
                    ~fn_id:fn.id
                    ~env_layout:fn.env_layout
                in
-               Memory.store_addr frame.raw_p blk;
-               let env_s = Runtime_objects.closure_env_scalars blk in
-               let env_p = Runtime_objects.closure_env_ptrs fn.env_layout blk in
-               Runtime_objects.Value_snapshot.write_to_memory
-                 snap
-                 ~dst_s:env_s
-                 ~dst_p:env_p;
-               { frame with env_s; env_p }
+               Memory.store_addr frame.frame blk;
+               let env = Runtime_objects.closure_env blk in
+               Runtime_objects.Value_snapshot.write_to_memory snap ~dst:env;
+               { frame with env }
              | _ -> frame
            in
            clear_dangling_frame_ptrs t frame;
            frame
          | None -> frame)
     in
-    eval_expr t frame inner ~tail ~dst_s ~dst_p
+    eval_expr t frame inner ~tail ~dst
   | Match
       { scrutinee; scrutinee_slot; scrutinee_ty; cases; exception_cases; loc }
     ->
@@ -1820,8 +1560,7 @@ let rec eval_expr
         ~cases
         ~tail
         ~loc
-        ~dst_s
-        ~dst_p)
+        ~dst)
     else (
       let raised =
         match eval_into_slot t frame scrutinee scrutinee_slot with
@@ -1838,15 +1577,14 @@ let rec eval_expr
           ~cases
           ~tail
           ~loc
-          ~dst_s
-          ~dst_p
+          ~dst
       | Some raised_loc ->
         let rt = Runtime_state.rt t.state in
-        let pending_p = Rt.Global.ptrs t.pending_exn in
-        let exn_addr = Memory.load_addr pending_p in
+        let pending = Rt.Global.addr t.pending_exn in
+        let exn_addr = Memory.load_addr pending in
         let exn_slot = Rt.shadow_push rt ~slots:1 in
         Memory.store_addr exn_slot exn_addr;
-        Memory.store_addr pending_p (Addr.null ());
+        Memory.store_addr pending (Addr.null ());
         let matched_body =
           Exn.protect
             ~finally:(fun () -> Rt.shadow_pop_frame rt)
@@ -1857,32 +1595,25 @@ let rec eval_expr
                   frame
                   ~load_global_ptr:(load_global_ptr t)
                   ~load_global_i64:(load_global_i64 t)
-                  ~src_s:(Addr.null ())
-                  ~src_p:exn_slot
+                  ~src:exn_slot
                   exception_cases
               with
               | Some body -> Some body
               | None ->
-                Memory.store_addr pending_p (Memory.load_addr exn_slot);
+                Memory.store_addr pending (Memory.load_addr exn_slot);
                 None)
         in
         (match matched_body with
-         | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
+         | Some body -> eval_expr t frame body ~tail ~dst
          | None -> raise (Stag_raised raised_loc)))
   | Quote
       { body; viewpoint; types = _; splices; captures; placement = _; level } ->
     let run_quote ~self_closure : Step_result.t =
-      let eval_splice idx ~dst_p:splice_dst_p =
+      let eval_splice idx ~dst:splice_dst =
         let splice_expr, _splice_slot, _sealed_ty = splices.(idx) in
         try
           ignore
-            (eval_expr
-               t
-               frame
-               splice_expr
-               ~tail:false
-               ~dst_s:(Addr.null ())
-               ~dst_p:splice_dst_p
+            (eval_expr t frame splice_expr ~tail:false ~dst:splice_dst
              : Step_result.t);
           Ok ()
         with
@@ -1895,10 +1626,8 @@ let rec eval_expr
           ~stamps:t.stamps
           ~budget:t.budget
           ~find_persistent:(Lower.persistent_entry t.lower)
-          ~frame_s:frame.frame_s
-          ~frame_p:frame.frame_p
-          ~env_s:frame.env_s
-          ~env_p:frame.env_p
+          ~frame:frame.frame
+          ~env:frame.env
           ~self_closure
           ~body
           ~viewpoint
@@ -1908,7 +1637,7 @@ let rec eval_expr
           ~splice_sealed_ty:(fun idx ->
             let _, _, sealed_ty = splices.(idx) in
             sealed_ty)
-          ~dst_p
+          ~dst
       with
       | Ok () -> Done
       | Error err -> raise (Eval_failed err)
@@ -1921,16 +1650,15 @@ let rec eval_expr
         ~finally:(fun () -> Rt.shadow_pop_frame rt)
         ~f:(fun () ->
           let fn = Option.value_exn frame.fn in
-          let env_owner = Memory.load_addr frame.raw_p in
+          let env_owner = Memory.load_addr frame.frame in
           materialize_self_closure
             t
             frame
             ~fn
             ~placement:Heap
             ~env_owner
-            ~env_s:frame.env_s
-            ~env_p:frame.env_p
-            ~dst_p:self_slot;
+            ~env:frame.env
+            ~dst:self_slot;
           run_quote ~self_closure:(Memory.load_addr self_slot)))
     else run_quote ~self_closure:(Addr.null ())
   | Type_val ty_expr ->
@@ -1940,7 +1668,7 @@ let rec eval_expr
         Runtime_objects.Type_val.handle_kind
         ty_expr
     in
-    Memory.store_addr dst_p handle;
+    Memory.store_addr dst handle;
     Done
   | Expect expected ->
     (match t.phase with
@@ -1969,67 +1697,48 @@ let rec eval_expr
       Array.exists slots ~f:(fun (_, slot_op) ->
         match slot_op with
         | Val { slot; _ } ->
-          ptrs_have_data_stack
+          Layout_mem.layout_has_data_stack
             rt
-            (slot_p frame.frame_p slot)
-            ~count:(Layout.ptr_words slot.layout)
+            slot.layout
+            ~addr:(slot_addr frame.frame slot)
         | Mut_local cell_slot ->
-          ptrs_have_data_stack rt (slot_p frame.frame_p cell_slot) ~count:1
+          addr_is_data_stack rt (slot_addr frame.frame cell_slot)
         | Mut_capture cell_place ->
-          ptrs_have_data_stack
-            rt
-            (Addr.add frame.env_p (cell_place.ptr_index * 8))
-            ~count:1
+          addr_is_data_stack rt (Addr.add frame.env cell_place.offset)
         | Mut_global _ | Exn_static _ | Exn_tag_expr _ | Exn_pkg_slot _ -> false
-        | Mut_pkg_slot
-            { pkg_slot; pkg_layout = src_layout; place = src_place; _ } ->
-          let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-          let src_p =
-            Addr.add
-              (Layout_mem.block_ptrs src_layout src_pkg)
-              (src_place.ptr_index * 8)
-          in
-          ptrs_have_data_stack rt src_p ~count:1)
+        | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
+          let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+          addr_is_data_stack rt (Addr.add src_pkg src_place.offset))
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk = Runtime_state.alloc_block t.state ~placement pkg_layout in
-    Memory.store_addr dst_p blk;
-    let blk_p = Layout_mem.block_ptrs pkg_layout blk in
+    Memory.store_addr dst blk;
     for i = 0 to Array.length slots - 1 do
       let dst_place, slot_op = slots.(i) in
-      let slot_dst_s = Addr.add blk dst_place.scalar_offset in
-      let slot_dst_p = Addr.add blk_p (dst_place.ptr_index * 8) in
+      let slot_dst = Addr.add blk dst_place.offset in
       match slot_op with
       | Val { slot; _ } ->
         Layout_mem.copy
           dst_place.layout
-          ~src_s:(slot_s frame.frame_s slot)
-          ~src_p:(slot_p frame.frame_p slot)
-          ~dst_s:slot_dst_s
-          ~dst_p:slot_dst_p
+          ~src:(slot_addr frame.frame slot)
+          ~dst:slot_dst
       | Mut_local cell_slot ->
         Memory.store_addr
-          slot_dst_p
-          (Memory.load_addr (slot_p frame.frame_p cell_slot))
+          slot_dst
+          (Memory.load_addr (slot_addr frame.frame cell_slot))
       | Mut_capture cell_place ->
         Memory.store_addr
-          slot_dst_p
-          (Memory.load_addr (Addr.add frame.env_p (cell_place.ptr_index * 8)))
+          slot_dst
+          (Memory.load_addr (Addr.add frame.env cell_place.offset))
       | Mut_global { global; loc } ->
         let entry = ensure_global_ready t global ~loc in
         Memory.store_addr
-          slot_dst_p
-          (Memory.load_addr (Rt.Global.ptrs entry.storage))
-      | Mut_pkg_slot { pkg_slot; pkg_layout = src_layout; place = src_place; _ }
-        ->
-        let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-        let cell_ptr =
-          Memory.load_addr
-            (Addr.add
-               (Layout_mem.block_ptrs src_layout src_pkg)
-               (src_place.ptr_index * 8))
-        in
-        Memory.store_addr slot_dst_p cell_ptr
+          slot_dst
+          (Memory.load_addr (Rt.Global.addr entry.storage))
+      | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
+        let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+        let cell_ptr = Memory.load_addr (Addr.add src_pkg src_place.offset) in
+        Memory.store_addr slot_dst cell_ptr
       | Exn_static name ->
         let desc =
           Runtime_objects.Exn_table.intern
@@ -2038,60 +1747,42 @@ let rec eval_expr
             ~arg_tys:[||]
             ~payload_layout:Slot.unit_layout
         in
-        Memory.store_64 slot_dst_s (Int64_u.of_int desc.id)
+        Memory.store_64 slot_dst (Int64_u.of_int desc.id)
       | Exn_tag_expr { slot; _ } ->
-        Memory.store_64 slot_dst_s (Memory.load_64 (slot_s frame.frame_s slot))
-      | Exn_pkg_slot { pkg_slot; pkg_layout = _; place = src_place; _ } ->
-        let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-        let exn_id =
-          Memory.load_64 (Addr.add src_pkg src_place.scalar_offset)
-        in
-        Memory.store_64 slot_dst_s exn_id
+        Memory.store_64 slot_dst (Memory.load_64 (slot_addr frame.frame slot))
+      | Exn_pkg_slot { pkg_slot; place = src_place; _ } ->
+        let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+        let exn_id = Memory.load_64 (Addr.add src_pkg src_place.offset) in
+        Memory.store_64 slot_dst exn_id
     done;
     Done
-  | Package_get { pkg; pkg_slot; pkg_layout; place } ->
+  | Package_get { pkg; pkg_slot; place } ->
     eval_into_slot t frame pkg pkg_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-    let blk_p = Layout_mem.block_ptrs pkg_layout blk in
-    Layout_mem.copy
-      place.layout
-      ~src_s:(Addr.add blk place.scalar_offset)
-      ~src_p:(Addr.add blk_p (place.ptr_index * 8))
-      ~dst_s
-      ~dst_p;
+    let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+    Layout_mem.copy place.layout ~src:(Addr.add blk place.offset) ~dst;
     Done
-  | Package_get_mut { pkg; pkg_slot; pkg_layout; place; content_layout } ->
+  | Package_get_mut { pkg; pkg_slot; place; content_layout } ->
     eval_into_slot t frame pkg pkg_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-    let cell =
-      Memory.load_addr
-        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
-    in
-    Layout_mem.copy_from_block content_layout ~src:cell ~dst_s ~dst_p;
+    let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+    let cell = Memory.load_addr (Addr.add blk place.offset) in
+    Layout_mem.copy content_layout ~src:cell ~dst;
     Done
-  | Package_set_mut
-      { pkg; pkg_slot; pkg_layout; place; content_layout; value; value_slot } ->
+  | Package_set_mut { pkg; pkg_slot; place; content_layout; value; value_slot }
+    ->
     eval_into_slot t frame pkg pkg_slot;
     eval_into_slot t frame value value_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-    let cell =
-      Memory.load_addr
-        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
-    in
-    Layout_mem.copy_to_block
+    let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+    let cell = Memory.load_addr (Addr.add blk place.offset) in
+    Layout_mem.copy
       content_layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
+      ~src:(slot_addr frame.frame value_slot)
       ~dst:cell;
     Done
-  | Package_addr_mut { pkg; pkg_slot; pkg_layout; place } ->
+  | Package_addr_mut { pkg; pkg_slot; place } ->
     eval_into_slot t frame pkg pkg_slot;
-    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
-    let cell =
-      Memory.load_addr
-        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
-    in
-    Memory.store_addr dst_p cell;
+    let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+    let cell = Memory.load_addr (Addr.add blk place.offset) in
+    Memory.store_addr dst cell;
     Done
   | Fresh_exn { name } ->
     let id =
@@ -2099,7 +1790,7 @@ let rec eval_expr
         (Runtime_state.exn_table t.state)
         ~name
     in
-    Memory.store_64 dst_s (Int64_u.of_int id);
+    Memory.store_64 dst (Int64_u.of_int id);
     Done
   | Dynamic_exn_construct { source; payload_layout; args; arg_tys } ->
     (match source with
@@ -2121,17 +1812,17 @@ let rec eval_expr
           ~payload_layout
       | Tag_expr { slot; _ } ->
         let tag_id =
-          Int64_u.to_int (Memory.load_64 (slot_s frame.frame_s slot))
+          Int64_u.to_int (Memory.load_64 (slot_addr frame.frame slot))
         in
         Runtime_objects.Exn_table.intern_for_tag
           exn_table
           ~tag_id
           ~arg_tys
           ~payload_layout
-      | Pkg_slot { pkg_slot; pkg_layout = _; place; _ } ->
-        let pkg_blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+      | Pkg_slot { pkg_slot; place; _ } ->
+        let pkg_blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
         let tag_id =
-          Int64_u.to_int (Memory.load_64 (Addr.add pkg_blk place.scalar_offset))
+          Int64_u.to_int (Memory.load_64 (Addr.add pkg_blk place.offset))
         in
         Runtime_objects.Exn_table.intern_for_tag
           exn_table
@@ -2142,37 +1833,28 @@ let rec eval_expr
     let blk =
       Runtime_state.alloc_exn_block t.state ~exn_id:desc.id ~payload_layout
     in
-    Memory.store_addr dst_p blk;
-    let p_s = Runtime_objects.exn_payload_scalars blk in
-    let p_p = Runtime_objects.exn_payload_ptrs payload_layout blk in
+    Memory.store_addr dst blk;
+    let payload = Runtime_objects.exn_payload blk in
     for i = 0 to Array.length args - 1 do
       let arg_place, slot, _ = args.(i) in
       Layout_mem.copy
         arg_place.layout
-        ~src_s:(slot_s frame.frame_s slot)
-        ~src_p:(slot_p frame.frame_p slot)
-        ~dst_s:(Addr.add p_s arg_place.scalar_offset)
-        ~dst_p:(Addr.add p_p (arg_place.ptr_index * 8))
+        ~src:(slot_addr frame.frame slot)
+        ~dst:(Addr.add payload arg_place.offset)
     done;
     Done
 
 and load_global_ptr t gid ~loc =
   let entry = ensure_global_ready t gid ~loc in
-  Memory.load_addr (Rt.Global.ptrs entry.storage)
+  Memory.load_addr (Rt.Global.addr entry.storage)
 
 and load_global_i64 t gid ~loc =
   let entry = ensure_global_ready t gid ~loc in
-  Int64_u.to_int (Memory.load_64 (Rt.Global.scalars entry.storage))
+  Int64_u.to_int (Memory.load_64 (Rt.Global.addr entry.storage))
 
 and eval_into_slot t (frame : Frame.t) expr (slot : Slot.t) =
   ignore
-    (eval_expr
-       t
-       frame
-       expr
-       ~tail:false
-       ~dst_s:(slot_s frame.frame_s slot)
-       ~dst_p:(slot_p frame.frame_p slot)
+    (eval_expr t frame expr ~tail:false ~dst:(slot_addr frame.frame slot)
      : Step_result.t)
 
 and eval_args_into_slots t (frame : Frame.t) args arg_slots =
@@ -2188,22 +1870,19 @@ and eval_value_cases
   ~cases
   ~tail
   ~loc
-  ~dst_s
-  ~dst_p
+  ~dst
   =
-  let src_s = slot_s frame.frame_s scrutinee_slot in
-  let src_p = slot_p frame.frame_p scrutinee_slot in
+  let src = slot_addr frame.frame scrutinee_slot in
   match
     find_matching_case
       t
       frame
       ~load_global_ptr:(load_global_ptr t)
       ~load_global_i64:(load_global_i64 t)
-      ~src_s
-      ~src_p
+      ~src
       cases
   with
-  | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
+  | Some body -> eval_expr t frame body ~tail ~dst
   | None ->
     let formatted =
       Value.to_string_for_message_mem
@@ -2211,8 +1890,7 @@ and eval_value_cases
         ~runtime_types:(Lower.runtime_types t.lower)
         ~ty:scrutinee_ty
         ~layout:scrutinee_slot.layout
-        ~src_s
-        ~src_p
+        ~src
     in
     raise_runtime_error
       ~loc
@@ -2225,12 +1903,11 @@ and call_indirect
   ~(arg_slot : Slot.t)
   ~tail
   ~loc
-  ~dst_s
-  ~dst_p
+  ~dst
   : Step_result.t
   =
-  let callee_addr = Memory.load_addr (slot_p frame.frame_p fn_slot) in
-  dispatch_indirect t frame ~callee_addr ~arg_slot ~tail ~loc ~dst_s ~dst_p
+  let callee_addr = Memory.load_addr (slot_addr frame.frame fn_slot) in
+  dispatch_indirect t frame ~callee_addr ~arg_slot ~tail ~loc ~dst
 
 and dispatch_indirect
   t
@@ -2239,12 +1916,11 @@ and dispatch_indirect
   ~(arg_slot : Slot.t)
   ~tail
   ~loc
-  ~dst_s
-  ~dst_p
+  ~dst
   : Step_result.t
   =
   match Header.kind (Header.load callee_addr) with
-  | Scanned ->
+  | Bytes | Inline_bitmap | Desc_fixed ->
     let tag = Runtime_objects.closure_tag callee_addr in
     if tag >= 0
     then (
@@ -2260,8 +1936,7 @@ and dispatch_indirect
             ~callee
             ~env_owner:callee_addr
             ~loc
-            ~frame_s:frame.frame_s
-            ~frame_p:frame.frame_p
+            ~frame:frame.frame
             ~arg_slot;
           Tail_call)
         else (
@@ -2271,16 +1946,13 @@ and dispatch_indirect
             ~loc
             callee
             ~env_owner:callee_addr
-            ~dst_s
-            ~dst_p
-            ~init_params:(fun ~frame_s:callee_s ~frame_p:callee_p ->
+            ~dst
+            ~init_params:(fun ~frame:callee_frame ->
               let dst_slot = callee.params.(0) in
               Layout_mem.copy
                 dst_slot.layout
-                ~src_s:(slot_s frame.frame_s arg_slot)
-                ~src_p:(slot_p frame.frame_p arg_slot)
-                ~dst_s:(slot_s callee_s dst_slot)
-                ~dst_p:(slot_p callee_p dst_slot));
+                ~src:(slot_addr frame.frame arg_slot)
+                ~dst:(slot_addr callee_frame dst_slot));
           Done)
       else (
         let placement =
@@ -2290,14 +1962,14 @@ and dispatch_indirect
         in
         let rt = Runtime_state.rt t.state in
         let has_ds_ptr =
-          ptrs_have_data_stack
+          Layout_mem.layout_has_data_stack
             rt
-            (Runtime_objects.closure_env_ptrs callee.env_layout callee_addr)
-            ~count:(Layout.ptr_words callee.env_layout)
-          || ptrs_have_data_stack
+            callee.env_layout
+            ~addr:(Runtime_objects.closure_env callee_addr)
+          || Layout_mem.layout_has_data_stack
                rt
-               (slot_p frame.frame_p arg_slot)
-               ~count:(Layout.ptr_words arg_slot.layout)
+               arg_slot.layout
+               ~addr:(slot_addr frame.frame arg_slot)
         in
         let placement =
           Frame.resolve_partial_placement rt frame ~placement ~tail ~has_ds_ptr
@@ -2311,22 +1983,16 @@ and dispatch_indirect
             ~arg_layouts:[| callee.params.(0).layout |]
         in
         let blk = Runtime_state.alloc_partial_block t.state ~placement desc in
-        Memory.store_addr dst_p blk;
-        let p_s = Runtime_objects.Partial_desc.payload_scalars blk in
-        let p_p = Runtime_objects.Partial_desc.payload_ptrs desc blk in
+        Memory.store_addr dst blk;
+        let payload = Runtime_objects.Partial_desc.payload blk in
         Layout_mem.copy
           callee.env_layout
-          ~src_s:(Runtime_objects.closure_env_scalars callee_addr)
-          ~src_p:
-            (Runtime_objects.closure_env_ptrs callee.env_layout callee_addr)
-          ~dst_s:(slot_s p_s desc.env_slot)
-          ~dst_p:(slot_p p_p desc.env_slot);
+          ~src:(Runtime_objects.closure_env callee_addr)
+          ~dst:(slot_addr payload desc.env_slot);
         Layout_mem.copy
           arg_slot.layout
-          ~src_s:(slot_s frame.frame_s arg_slot)
-          ~src_p:(slot_p frame.frame_p arg_slot)
-          ~dst_s:(slot_s p_s desc.arg_slots.(0))
-          ~dst_p:(slot_p p_p desc.arg_slots.(0));
+          ~src:(slot_addr frame.frame arg_slot)
+          ~dst:(slot_addr payload desc.arg_slots.(0));
         Done))
     else (
       match
@@ -2348,43 +2014,32 @@ and dispatch_indirect
               ~partial_addr:callee_addr
               ~prev_desc
               ~loc
-              ~frame_s:frame.frame_s
-              ~frame_p:frame.frame_p
+              ~frame:frame.frame
               ~arg_slot;
             Tail_call)
           else (
-            let prev_s =
-              Runtime_objects.Partial_desc.payload_scalars callee_addr
-            in
-            let prev_p =
-              Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr
-            in
+            let prev = Runtime_objects.Partial_desc.payload callee_addr in
             Frame.ensure_region_open (Runtime_state.rt t.state) frame;
             call_fn
               t
               ~loc
               callee
               ~env_owner:callee_addr
-              ~dst_s
-              ~dst_p
-              ~init_params:(fun ~frame_s:callee_s ~frame_p:callee_p ->
+              ~dst
+              ~init_params:(fun ~frame:callee_frame ->
                 for i = 0 to prev_desc.applied_count - 1 do
                   let src_slot = prev_desc.arg_slots.(i) in
                   let dst_slot = callee.params.(i) in
                   Layout_mem.copy
                     dst_slot.layout
-                    ~src_s:(slot_s prev_s src_slot)
-                    ~src_p:(slot_p prev_p src_slot)
-                    ~dst_s:(slot_s callee_s dst_slot)
-                    ~dst_p:(slot_p callee_p dst_slot)
+                    ~src:(slot_addr prev src_slot)
+                    ~dst:(slot_addr callee_frame dst_slot)
                 done;
                 let last_dst = callee.params.(prev_desc.applied_count) in
                 Layout_mem.copy
                   last_dst.layout
-                  ~src_s:(slot_s frame.frame_s arg_slot)
-                  ~src_p:(slot_p frame.frame_p arg_slot)
-                  ~dst_s:(slot_s callee_s last_dst)
-                  ~dst_p:(slot_p callee_p last_dst));
+                  ~src:(slot_addr frame.frame arg_slot)
+                  ~dst:(slot_addr callee_frame last_dst));
             Done)
         else (
           let placement =
@@ -2394,14 +2049,14 @@ and dispatch_indirect
           in
           let rt = Runtime_state.rt t.state in
           let has_ds_ptr =
-            ptrs_have_data_stack
+            Layout_mem.bitmap_has_data_stack
               rt
-              (Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr)
-              ~count:prev_desc.payload_layout.ptr_words
-            || ptrs_have_data_stack
+              prev_desc.payload_layout.ptr_bitmap
+              ~addr:(Runtime_objects.Partial_desc.payload callee_addr)
+            || Layout_mem.layout_has_data_stack
                  rt
-                 (slot_p frame.frame_p arg_slot)
-                 ~count:(Layout.ptr_words arg_slot.layout)
+                 arg_slot.layout
+                 ~addr:(slot_addr frame.frame arg_slot)
           in
           let placement =
             Frame.resolve_partial_placement
@@ -2423,38 +2078,26 @@ and dispatch_indirect
               ~arg_layouts
           in
           let blk = Runtime_state.alloc_partial_block t.state ~placement desc in
-          Memory.store_addr dst_p blk;
-          let prev_s =
-            Runtime_objects.Partial_desc.payload_scalars callee_addr
-          in
-          let prev_p =
-            Runtime_objects.Partial_desc.payload_ptrs prev_desc callee_addr
-          in
-          let p_s = Runtime_objects.Partial_desc.payload_scalars blk in
-          let p_p = Runtime_objects.Partial_desc.payload_ptrs desc blk in
+          Memory.store_addr dst blk;
+          let prev = Runtime_objects.Partial_desc.payload callee_addr in
+          let payload = Runtime_objects.Partial_desc.payload blk in
           Layout_mem.copy
             callee.env_layout
-            ~src_s:(slot_s prev_s prev_desc.env_slot)
-            ~src_p:(slot_p prev_p prev_desc.env_slot)
-            ~dst_s:(slot_s p_s desc.env_slot)
-            ~dst_p:(slot_p p_p desc.env_slot);
+            ~src:(slot_addr prev prev_desc.env_slot)
+            ~dst:(slot_addr payload desc.env_slot);
           for i = 0 to prev_desc.applied_count - 1 do
             let src_slot = prev_desc.arg_slots.(i) in
             let dst_slot = desc.arg_slots.(i) in
             Layout_mem.copy
               dst_slot.layout
-              ~src_s:(slot_s prev_s src_slot)
-              ~src_p:(slot_p prev_p src_slot)
-              ~dst_s:(slot_s p_s dst_slot)
-              ~dst_p:(slot_p p_p dst_slot)
+              ~src:(slot_addr prev src_slot)
+              ~dst:(slot_addr payload dst_slot)
           done;
           let last_dst = desc.arg_slots.(prev_desc.applied_count) in
           Layout_mem.copy
             arg_slot.layout
-            ~src_s:(slot_s frame.frame_s arg_slot)
-            ~src_p:(slot_p frame.frame_p arg_slot)
-            ~dst_s:(slot_s p_s last_dst)
-            ~dst_p:(slot_p p_p last_dst);
+            ~src:(slot_addr frame.frame arg_slot)
+            ~dst:(slot_addr payload last_dst);
           Done)
       | Intrinsic prev_desc ->
         let prev_count = Array.length prev_desc.arg_layouts in
@@ -2462,13 +2105,8 @@ and dispatch_indirect
         let rt = Runtime_state.rt t.state in
         if new_applied = Intrinsic.arity prev_desc.intrinsic
         then (
-          let prev_s =
-            Runtime_objects.Intrinsic_partial_desc.payload_scalars callee_addr
-          in
-          let prev_p =
-            Runtime_objects.Intrinsic_partial_desc.payload_ptrs
-              prev_desc
-              callee_addr
+          let prev =
+            Runtime_objects.Intrinsic_partial_desc.payload callee_addr
           in
           let args =
             Array.init new_applied ~f:(fun i ->
@@ -2476,22 +2114,20 @@ and dispatch_indirect
               then (
                 let slot = prev_desc.arg_slots.(i) in
                 { Intrinsic_eval.Arg.layout = prev_desc.arg_layouts.(i)
-                ; s = slot_s prev_s slot
-                ; p = slot_p prev_p slot
+                ; addr = slot_addr prev slot
                 })
               else
                 { Intrinsic_eval.Arg.layout = arg_slot.layout
-                ; s = slot_s frame.frame_s arg_slot
-                ; p = slot_p frame.frame_p arg_slot
+                ; addr = slot_addr frame.frame arg_slot
                 })
           in
           let has_ds_ptr =
             match prev_desc.intrinsic with
             | Array_make ->
-              ptrs_have_data_stack
+              Layout_mem.layout_has_data_stack
                 rt
-                (slot_p frame.frame_p arg_slot)
-                ~count:(Layout.ptr_words arg_slot.layout)
+                arg_slot.layout
+                ~addr:(slot_addr frame.frame arg_slot)
             | _ -> false
           in
           let array_placement =
@@ -2518,23 +2154,20 @@ and dispatch_indirect
               ~loc
               prev_desc.intrinsic
               ~args
-              ~dst_s
-              ~dst_p
+              ~dst
           with
           | Ok () -> Done
           | Error err -> raise (Eval_failed err))
         else (
           let has_ds_ptr =
-            ptrs_have_data_stack
+            Layout_mem.bitmap_has_data_stack
               rt
-              (Runtime_objects.Intrinsic_partial_desc.payload_ptrs
-                 prev_desc
-                 callee_addr)
-              ~count:prev_desc.payload_layout.ptr_words
-            || ptrs_have_data_stack
+              prev_desc.payload_layout.ptr_bitmap
+              ~addr:(Runtime_objects.Intrinsic_partial_desc.payload callee_addr)
+            || Layout_mem.layout_has_data_stack
                  rt
-                 (slot_p frame.frame_p arg_slot)
-                 ~count:(Layout.ptr_words arg_slot.layout)
+                 arg_slot.layout
+                 ~addr:(slot_addr frame.frame arg_slot)
           in
           let placement =
             Frame.resolve_intrinsic_box_placement rt frame ~tail ~has_ds_ptr
@@ -2555,38 +2188,24 @@ and dispatch_indirect
           let blk =
             Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
           in
-          Memory.store_addr dst_p blk;
-          let prev_s =
-            Runtime_objects.Intrinsic_partial_desc.payload_scalars callee_addr
+          Memory.store_addr dst blk;
+          let prev =
+            Runtime_objects.Intrinsic_partial_desc.payload callee_addr
           in
-          let prev_p =
-            Runtime_objects.Intrinsic_partial_desc.payload_ptrs
-              prev_desc
-              callee_addr
-          in
-          let p_s =
-            Runtime_objects.Intrinsic_partial_desc.payload_scalars blk
-          in
-          let p_p =
-            Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk
-          in
+          let payload = Runtime_objects.Intrinsic_partial_desc.payload blk in
           for i = 0 to prev_count - 1 do
             let src_slot = prev_desc.arg_slots.(i) in
             let dst_slot = desc.arg_slots.(i) in
             Layout_mem.copy
               dst_slot.layout
-              ~src_s:(slot_s prev_s src_slot)
-              ~src_p:(slot_p prev_p src_slot)
-              ~dst_s:(slot_s p_s dst_slot)
-              ~dst_p:(slot_p p_p dst_slot)
+              ~src:(slot_addr prev src_slot)
+              ~dst:(slot_addr payload dst_slot)
           done;
           let last_dst = desc.arg_slots.(prev_count) in
           Layout_mem.copy
             arg_slot.layout
-            ~src_s:(slot_s frame.frame_s arg_slot)
-            ~src_p:(slot_p frame.frame_p arg_slot)
-            ~dst_s:(slot_s p_s last_dst)
-            ~dst_p:(slot_p p_p last_dst);
+            ~src:(slot_addr frame.frame arg_slot)
+            ~dst:(slot_addr payload last_dst);
           Done))
   | Handle ->
     (match
@@ -2602,8 +2221,7 @@ and dispatch_indirect
            Runtime_objects.Value_snapshot.of_memory
              ~ty:Type.unit
              ~layout:arg_slot.layout
-             ~src_s:(slot_s frame.frame_s arg_slot)
-             ~src_p:(slot_p frame.frame_p arg_slot)
+             ~src:(slot_addr frame.frame arg_slot)
          in
          let handle =
            Runtime_state.alloc_handle
@@ -2611,7 +2229,7 @@ and dispatch_indirect
              Runtime_objects.Callable.handle_kind
              (Prim { prim; applied = applied @ [ snap ] })
          in
-         Memory.store_addr dst_p handle;
+         Memory.store_addr dst handle;
          Done)
        else (
          match
@@ -2623,10 +2241,8 @@ and dispatch_indirect
              ~loc
              prim
              ~applied
-             ~last_s:(slot_s frame.frame_s arg_slot)
-             ~last_p:(slot_p frame.frame_p arg_slot)
-             ~dst_s
-             ~dst_p
+             ~last:(slot_addr frame.frame arg_slot)
+             ~dst
              ~raise_prim_exn:(raise_prim_exn t ~loc)
          with
          | Ok () -> Done
@@ -2636,10 +2252,10 @@ and dispatch_indirect
        then (
          let rt = Runtime_state.rt t.state in
          let has_ds_ptr =
-           ptrs_have_data_stack
+           Layout_mem.layout_has_data_stack
              rt
-             (slot_p frame.frame_p arg_slot)
-             ~count:(Layout.ptr_words arg_slot.layout)
+             arg_slot.layout
+             ~addr:(slot_addr frame.frame arg_slot)
          in
          let placement =
            Frame.resolve_intrinsic_box_placement rt frame ~tail ~has_ds_ptr
@@ -2654,23 +2270,17 @@ and dispatch_indirect
          let blk =
            Runtime_state.alloc_intrinsic_partial_block t.state ~placement desc
          in
-         Memory.store_addr dst_p blk;
-         let p_s = Runtime_objects.Intrinsic_partial_desc.payload_scalars blk in
-         let p_p =
-           Runtime_objects.Intrinsic_partial_desc.payload_ptrs desc blk
-         in
+         Memory.store_addr dst blk;
+         let payload = Runtime_objects.Intrinsic_partial_desc.payload blk in
          Layout_mem.copy
            arg_slot.layout
-           ~src_s:(slot_s frame.frame_s arg_slot)
-           ~src_p:(slot_p frame.frame_p arg_slot)
-           ~dst_s:(slot_s p_s desc.arg_slots.(0))
-           ~dst_p:(slot_p p_p desc.arg_slots.(0));
+           ~src:(slot_addr frame.frame arg_slot)
+           ~dst:(slot_addr payload desc.arg_slots.(0));
          Done)
        else (
          let args =
            [| { Intrinsic_eval.Arg.layout = arg_slot.layout
-              ; s = slot_s frame.frame_s arg_slot
-              ; p = slot_p frame.frame_p arg_slot
+              ; addr = slot_addr frame.frame arg_slot
               }
            |]
          in
@@ -2695,8 +2305,7 @@ and dispatch_indirect
              ~loc
              intrinsic
              ~args
-             ~dst_s
-             ~dst_p
+             ~dst
          with
          | Ok () -> Done
          | Error err -> raise (Eval_failed err))
@@ -2707,8 +2316,7 @@ and dispatch_indirect
            Runtime_objects.Value_snapshot.of_memory
              ~ty:Type.unit
              ~layout:arg_slot.layout
-             ~src_s:(slot_s frame.frame_s arg_slot)
-             ~src_p:(slot_p frame.frame_p arg_slot)
+             ~src:(slot_addr frame.frame arg_slot)
          in
          let handle =
            Runtime_state.alloc_handle
@@ -2721,7 +2329,7 @@ and dispatch_indirect
                 ; applied = applied @ [ snap ]
                 })
          in
-         Memory.store_addr dst_p handle;
+         Memory.store_addr dst handle;
          Done)
        else (
          match
@@ -2732,10 +2340,8 @@ and dispatch_indirect
              ~at_compile_time
              ~is_compile_time:(Phase.is_compile_time t.phase)
              ~applied
-             ~last_s:(slot_s frame.frame_s arg_slot)
-             ~last_p:(slot_p frame.frame_p arg_slot)
-             ~dst_s
-             ~dst_p
+             ~last:(slot_addr frame.frame arg_slot)
+             ~dst
          with
          | Ok () -> Done
          | Error (Sys_error msg) -> raise_prim_exn t ~loc (Sys_error msg)
@@ -2743,31 +2349,22 @@ and dispatch_indirect
          | Error (Runtime_error msg) -> raise_runtime_error ~loc msg)
      | None ->
        raise (Eval_failed (Error.create_s [%message "Applied a non-function"])))
-  | Bytes | Free ->
+  | Ptr_only | Free | Desc_array ->
     raise (Eval_failed (Error.create_s [%message "Applied a non-function"]))
 
-and call_fn
-  t
-  ~loc
-  (init_fn : Compiled.Fn.t)
-  ~env_owner
-  ~init_params
-  ~dst_s
-  ~dst_p
-  =
+and call_fn t ~loc (init_fn : Compiled.Fn.t) ~env_owner ~init_params ~dst =
   (match Budget.enter t.budget ~loc with
    | Ok () -> ()
    | Error err -> raise (Eval_failed err));
   let rt = Runtime_state.rt t.state in
-  let scalar_stack = Runtime_state.scalar_stack t.state in
   let cur_fn_region = ref None in
   let cur_fn_region_exited = ref false in
   let cur_inner_regions = ref [] in
+  let init_desc = Runtime_state.frame_desc_of_layout t.state init_fn.frame in
   let st : Call_state.t =
     { fn = init_fn
-    ; s_mark = Some (Scalar_stack.enter scalar_stack)
-    ; frame_s = Scalar_stack.alloc scalar_stack init_fn.frame.scalar_bytes
-    ; raw_p = Rt.shadow_push rt ~slots:(1 + init_fn.frame.ptr_words)
+    ; frame = Rt.shadow_push_frame rt ~desc:init_desc
+    ; frame_desc = init_desc
     ; shadow_pushed = true
     }
   in
@@ -2787,52 +2384,44 @@ and call_fn
       then (
         st.shadow_pushed <- false;
         Rt.shadow_pop_frame rt);
-      (match st.s_mark with
-       | None -> ()
-       | Some mark ->
-         st.s_mark <- None;
-         Scalar_stack.exit scalar_stack mark);
-      Memory.store_addr (Rt.Global.ptrs t.tail_owner) (Addr.null ());
+      Memory.store_addr (Rt.Global.addr t.tail_owner) (Addr.null ());
       Budget.exit t.budget)
     ~f:(fun () ->
-      Memory.store_addr st.raw_p env_owner;
-      init_params ~frame_s:st.frame_s ~frame_p:(Addr.add st.raw_p 8);
+      Memory.store_addr st.frame env_owner;
+      init_params ~frame:st.frame;
       let rec loop () =
         let fn = st.fn in
-        let raw_p = st.raw_p in
-        let frame_p = Addr.add raw_p 8 in
-        let frame_s = st.frame_s in
-        let env_owner = Memory.load_addr raw_p in
-        let #(env_s, env_p) = env_bases t fn env_owner in
+        let frame_addr = st.frame in
+        let env_owner = Memory.load_addr frame_addr in
+        let env = env_base t env_owner in
         let frame : Frame.t =
           { fn = Some fn
           ; caller_has_region = true
-          ; raw_p
-          ; ptr_words = fn.frame.ptr_words
-          ; frame_s
-          ; frame_p
-          ; env_s
-          ; env_p
+          ; frame = frame_addr
+          ; frame_desc = st.frame_desc
+          ; env
           ; fn_region = cur_fn_region
           ; fn_region_exited = cur_fn_region_exited
           ; inner_regions = cur_inner_regions
           }
         in
-        match eval_expr t frame fn.body ~tail:true ~dst_s ~dst_p with
+        match eval_expr t frame fn.body ~tail:true ~dst with
         | Done -> ()
         | Tail_call ->
           let scratch = t.tail_scratch in
           let next_fn = Option.value_exn scratch.next_fn in
           let next_env_owner = scratch.next_env_owner in
           let next_loc = scratch.next_loc in
+          let has_staged_env = scratch.has_staged_env in
           scratch.next_fn <- None;
           scratch.next_env_owner <- Addr.null ();
+          scratch.has_staged_env <- false;
           (match Budget.tail_step t.budget ~loc:next_loc with
            | Ok () -> ()
            | Error err -> raise (Eval_failed err));
           (* [next_fn]'s run, which the frame popped below may be all that
              holds, stays rooted until [next_fn]'s frame holds it. *)
-          let tail_owner = Rt.Global.ptrs t.tail_owner in
+          let tail_owner = Rt.Global.addr t.tail_owner in
           (match next_fn.owner_slot with
            | None -> ()
            | Some _ ->
@@ -2840,7 +2429,7 @@ and call_fn
              let handle =
                match fn.owner_slot with
                | Some slot when phys_equal next_fn fn ->
-                 Memory.load_addr (slot_p frame_p slot)
+                 Memory.load_addr (slot_addr frame_addr slot)
                | Some _ | None -> run_handle t next_fn
              in
              Memory.store_addr tail_owner handle);
@@ -2857,47 +2446,35 @@ and call_fn
              Rt.region_exit rt mark);
           Rt.shadow_pop_frame rt;
           st.shadow_pushed <- false;
-          (match st.s_mark with
-           | None -> ()
-           | Some mark ->
-             st.s_mark <- None;
-             Scalar_stack.exit scalar_stack mark);
           st.fn <- next_fn;
           cur_fn_region := None;
           cur_fn_region_exited := false;
-          st.s_mark <- Some (Scalar_stack.enter scalar_stack);
-          let next_frame_s =
-            Scalar_stack.alloc scalar_stack next_fn.frame.scalar_bytes
+          let next_desc =
+            Runtime_state.frame_desc_of_layout t.state next_fn.frame
           in
-          st.frame_s <- next_frame_s;
-          let next_raw_p =
-            Rt.shadow_push rt ~slots:(1 + next_fn.frame.ptr_words)
-          in
-          st.raw_p <- next_raw_p;
+          let next_frame = Rt.shadow_push_frame rt ~desc:next_desc in
+          st.frame <- next_frame;
+          st.frame_desc <- next_desc;
           st.shadow_pushed <- true;
           (match next_fn.owner_slot with
            | None -> ()
            | Some slot ->
              Memory.store_addr
-               (slot_p (Addr.add next_raw_p 8) slot)
+               (slot_addr next_frame slot)
                (Memory.load_addr tail_owner);
              Memory.store_addr tail_owner (Addr.null ()));
-          install_staged_params
-            scratch
-            next_fn
-            ~frame_s:next_frame_s
-            ~frame_p:(Addr.add next_raw_p 8);
+          install_staged_params scratch next_fn ~frame:next_frame;
           install_tail_env_owner
             t
             scratch
             next_fn
+            ~has_staged_env
             ~cur_fn_region
             ~next_env_owner
-            ~dst_raw_p:next_raw_p;
-          scratch.has_staged_env <- false;
+            ~dst_frame:next_frame;
           loop ()
       in
-      hold_owner t st.fn ~frame_p:(Addr.add st.raw_p 8);
+      hold_owner t st.fn ~frame:st.frame;
       loop ())
 
 and eval_in_fresh_frame
@@ -2905,18 +2482,14 @@ and eval_in_fresh_frame
   ~(frame_layout : Frame_layout.t)
   ~init_frame
   ~body
-  ~dst_s
-  ~dst_p
+  ~dst
   =
   let rt = Runtime_state.rt t.state in
-  let scalar_stack = Runtime_state.scalar_stack t.state in
   let fn_region = ref (Some (Rt.region_enter rt)) in
   let fn_region_exited = ref false in
   let inner_regions = ref [] in
-  let s_mark = Scalar_stack.enter scalar_stack in
-  let frame_s = Scalar_stack.alloc scalar_stack frame_layout.scalar_bytes in
-  let raw_p = Rt.shadow_push rt ~slots:(1 + frame_layout.ptr_words) in
-  let frame_p = Addr.add raw_p 8 in
+  let frame_desc = Runtime_state.frame_desc_of_layout t.state frame_layout in
+  let frame_addr = Rt.shadow_push_frame rt ~desc:frame_desc in
   Exn.protect
     ~finally:(fun () ->
       List.iter !inner_regions ~f:(fun (r : Region_entry.t) ->
@@ -2929,25 +2502,21 @@ and eval_in_fresh_frame
        | Some mark ->
          fn_region := None;
          Rt.region_exit rt mark);
-      Rt.shadow_pop_frame rt;
-      Scalar_stack.exit scalar_stack s_mark)
+      Rt.shadow_pop_frame rt)
     ~f:(fun () ->
-      init_frame ~frame_s ~frame_p;
+      init_frame ~frame:frame_addr;
       let frame : Frame.t =
         { fn = None
         ; caller_has_region = false
-        ; raw_p
-        ; ptr_words = frame_layout.ptr_words
-        ; frame_s
-        ; frame_p
-        ; env_s = Addr.null ()
-        ; env_p = Addr.null ()
+        ; frame = frame_addr
+        ; frame_desc
+        ; env = Addr.null ()
         ; fn_region
         ; fn_region_exited
         ; inner_regions
         }
       in
-      ignore (eval_expr t frame body ~tail:false ~dst_s ~dst_p : Step_result.t))
+      ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t))
 
 (* Runs [code] at [result_ty], checked anew at it. Its embedded values are
    locals of the frame it runs in, but polymorphic ones become persistent
@@ -2956,8 +2525,7 @@ and run_code
   t
   ({ expr; persistent; level; viewpoint } : Runtime_objects.Code.t)
   ~result_ty
-  ~dst_s
-  ~dst_p
+  ~dst
   =
   let%bind check_code =
     match t.check_code with
@@ -2995,7 +2563,7 @@ and run_code
             let embedded =
               Map.filter_map persistent ~f:(function
                 | Runtime_objects.Persistent_entry.Value
-                    { snap; capture_ty = _ } -> Some snap
+                    { snap; capture_ty = _; capture_modes = _ } -> Some snap
                 | Poly_fn _ | Poly_value _ -> None)
             in
             let%bind expr =
@@ -3033,16 +2601,14 @@ and run_code
       eval_in_fresh_frame
         t
         ~frame_layout:unit.frame
-        ~init_frame:(fun ~frame_s ~frame_p ->
+        ~init_frame:(fun ~frame ->
           List.iteri snaps ~f:(fun i snap ->
             let _, slot = unit.bindings.(i) in
             Runtime_objects.Value_snapshot.write_to_memory
               snap
-              ~dst_s:(slot_s frame_s slot)
-              ~dst_p:(slot_p frame_p slot)))
+              ~dst:(slot_addr frame slot)))
         ~body:unit.body
-        ~dst_s
-        ~dst_p)
+        ~dst)
 
 and ensure_global_ready t gid ~loc : Global_entry.t =
   let entry = global_entry t gid in
@@ -3083,23 +2649,22 @@ and force_global t gid : unit Or_error.t =
   | Failed { error; uncatchable = _ } -> Error error
   | Unevaluated ->
     let g = Lower.global t.lower gid in
-    let dst_s = Rt.Global.scalars entry.storage in
-    let dst_p = Rt.Global.ptrs entry.storage in
+    let dst = Rt.Global.addr entry.storage in
     (match g.kind with
      | Function fn_id ->
        let blk = Runtime_state.alloc_immortal_closure_block t.state ~fn_id in
-       Memory.store_addr dst_p blk;
+       Memory.store_addr dst blk;
        entry.state <- Evaluated;
        Ok ()
      | Persistent ident ->
        (match Lower.persistent_entry t.lower ident with
-        | Some (Value { snap; capture_ty = _ }) ->
+        | Some (Value { snap; capture_ty = _; capture_modes = _ }) ->
           let result =
             if Mono_type.Key.equal
                  (Mono_type.Subst.key_of_concrete_ty snap.ty)
                  (Mono_type.Subst.key_of_concrete_ty g.ty)
             then (
-              Runtime_objects.Value_snapshot.write_to_memory snap ~dst_s ~dst_p;
+              Runtime_objects.Value_snapshot.write_to_memory snap ~dst;
               Ok ())
             else
               Or_error.error_s
@@ -3115,7 +2680,7 @@ and force_global t gid : unit Or_error.t =
              entry.state <- Evaluated;
              Ok ()
            | Error error ->
-             Layout_mem.zero_ptrs dst_p ~count:(Layout.ptr_words g.layout);
+             Layout_mem.zero_ptrs (Layout.ptr_bitmap g.layout) ~dst;
              entry.state <- Failed { error; uncatchable = error };
              Error error)
         | Some (Poly_fn _ | Poly_value _) ->
@@ -3130,8 +2695,8 @@ and force_global t gid : unit Or_error.t =
               "Runtime_eval: missing persistent entry" (ident : Typed.Ident.t)])
      | Value { init; frame = frame_layout; mutable_; loc } ->
        entry.state <- Evaluating;
-       let storage_ptr_words =
-         if mutable_ then 1 else Layout.ptr_words g.layout
+       let storage_bitmap =
+         if mutable_ then Bitmap.single 0 else Layout.ptr_bitmap g.layout
        in
        let result =
          try
@@ -3147,25 +2712,23 @@ and force_global t gid : unit Or_error.t =
                    let blk =
                      Runtime_state.alloc_block t.state ~placement:Heap g.layout
                    in
-                   Memory.store_addr dst_p blk;
+                   Memory.store_addr dst blk;
                    eval_in_fresh_frame
                      t
                      ~frame_layout
-                     ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                     ~init_frame:(fun ~frame:_ -> ())
                      ~body:init
-                     ~dst_s:blk
-                     ~dst_p:(Layout_mem.block_ptrs g.layout blk))
+                     ~dst:blk)
                  else
                    eval_in_fresh_frame
                      t
                      ~frame_layout
-                     ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                     ~init_frame:(fun ~frame:_ -> ())
                      ~body:init
-                     ~dst_s
-                     ~dst_p))
+                     ~dst))
          with
          | exn ->
-           Layout_mem.zero_ptrs dst_p ~count:storage_ptr_words;
+           Layout_mem.zero_ptrs storage_bitmap ~dst;
            entry.state <- Unevaluated;
            raise exn
        in
@@ -3174,7 +2737,7 @@ and force_global t gid : unit Or_error.t =
           entry.state <- Evaluated;
           Ok ()
         | Error error ->
-          Layout_mem.zero_ptrs dst_p ~count:storage_ptr_words;
+          Layout_mem.zero_ptrs storage_bitmap ~dst;
           let uncatchable =
             match Runtime_error.of_error error with
             | Some { kind = Raised exn; loc } ->
@@ -3198,39 +2761,31 @@ and force_global t gid : unit Or_error.t =
 let eval_unit_to_value t ?(bindings = []) ~loc (unit : Compiled.Expr_unit.t)
   : Value.t Or_error.t
   =
-  Runtime_state.with_temp_value
-    t.state
-    unit.result_layout
-    ~f:(fun ~scalars:dst_s ~ptrs:dst_p ->
-      let%map () =
-        catch_eval t ~f:(fun () ->
-          (match Budget.enter t.budget ~loc with
-           | Ok () -> ()
-           | Error err -> raise (Eval_failed err));
-          Exn.protect
-            ~finally:(fun () -> Budget.exit t.budget)
-            ~f:(fun () ->
-              eval_in_fresh_frame
-                t
-                ~frame_layout:unit.frame
-                ~init_frame:(fun ~frame_s ~frame_p ->
-                  List.iteri bindings ~f:(fun i (_, value) ->
-                    let _, slot = unit.bindings.(i) in
-                    Value.write_to_memory
-                      value
-                      ~dst_s:(slot_s frame_s slot)
-                      ~dst_p:(slot_p frame_p slot)))
-                ~body:unit.body
-                ~dst_s
-                ~dst_p))
-      in
-      Value.of_memory
-        ~state:t.state
-        ~runtime_types:(Lower.runtime_types t.lower)
-        ~ty:unit.result_ty
-        ~layout:unit.result_layout
-        ~src_s:dst_s
-        ~src_p:dst_p)
+  Runtime_state.with_temp_value t.state unit.result_layout ~f:(fun ~addr:dst ->
+    let%map () =
+      catch_eval t ~f:(fun () ->
+        (match Budget.enter t.budget ~loc with
+         | Ok () -> ()
+         | Error err -> raise (Eval_failed err));
+        Exn.protect
+          ~finally:(fun () -> Budget.exit t.budget)
+          ~f:(fun () ->
+            eval_in_fresh_frame
+              t
+              ~frame_layout:unit.frame
+              ~init_frame:(fun ~frame ->
+                List.iteri bindings ~f:(fun i (_, value) ->
+                  let _, slot = unit.bindings.(i) in
+                  Value.write_to_memory value ~dst:(slot_addr frame slot)))
+              ~body:unit.body
+              ~dst))
+    in
+    Value.of_memory
+      ~state:t.state
+      ~runtime_types:(Lower.runtime_types t.lower)
+      ~ty:unit.result_ty
+      ~layout:unit.result_layout
+      ~src:dst)
 ;;
 
 let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
@@ -3243,7 +2798,7 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
         Runtime_state.with_temp_value
           t.state
           Slot.ptr_layout
-          ~f:(fun ~scalars:dst_s ~ptrs:dst_p ->
+          ~f:(fun ~addr:dst ->
             let%bind () =
               catch_eval t ~f:(fun () ->
                 (match Budget.enter t.budget ~loc:code.loc with
@@ -3255,12 +2810,11 @@ let splice t ~code ~owner ~level ~viewpoint ~entry ~reflect =
                     eval_in_fresh_frame
                       t
                       ~frame_layout:unit.frame
-                      ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                      ~init_frame:(fun ~frame:_ -> ())
                       ~body:unit.body
-                      ~dst_s
-                      ~dst_p))
+                      ~dst))
             in
-            let code_addr = Memory.load_addr dst_p in
+            let code_addr = Memory.load_addr dst in
             match
               Runtime_state.get_handle
                 t.state
@@ -3321,7 +2875,7 @@ let run_expect_test t ({ body; _ } : Typed.Expect_test.t) ~on_expect =
       Runtime_state.with_temp_value
         t.state
         unit.result_layout
-        ~f:(fun ~scalars:dst_s ~ptrs:dst_p ->
+        ~f:(fun ~addr:dst ->
           catch_eval t ~f:(fun () ->
             (match Budget.enter t.budget ~loc:body.loc with
              | Ok () -> ()
@@ -3332,10 +2886,9 @@ let run_expect_test t ({ body; _ } : Typed.Expect_test.t) ~on_expect =
                 eval_in_fresh_frame
                   t
                   ~frame_layout:unit.frame
-                  ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                  ~init_frame:(fun ~frame:_ -> ())
                   ~body:unit.body
-                  ~dst_s
-                  ~dst_p))))
+                  ~dst))))
 ;;
 
 let cached_expr_unit t ~bindings (expr : Typed.Expr.t) =
@@ -3388,26 +2941,18 @@ let find t ~ident =
     (match entry.state with
      | Evaluated ->
        let g = Lower.global t.lower gid in
-       if is_boxed_mut g
-       then (
-         let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
-         Ok
-           (Value.of_memory
-              ~state:t.state
-              ~runtime_types:(Lower.runtime_types t.lower)
-              ~ty:g.ty
-              ~layout:g.layout
-              ~src_s:blk
-              ~src_p:(Layout_mem.block_ptrs g.layout blk)))
-       else
-         Ok
-           (Value.of_memory
-              ~state:t.state
-              ~runtime_types:(Lower.runtime_types t.lower)
-              ~ty:g.ty
-              ~layout:g.layout
-              ~src_s:(Rt.Global.scalars entry.storage)
-              ~src_p:(Rt.Global.ptrs entry.storage))
+       let src =
+         if is_boxed_mut g
+         then Memory.load_addr (Rt.Global.addr entry.storage)
+         else Rt.Global.addr entry.storage
+       in
+       Ok
+         (Value.of_memory
+            ~state:t.state
+            ~runtime_types:(Lower.runtime_types t.lower)
+            ~ty:g.ty
+            ~layout:g.layout
+            ~src)
      | Unevaluated | Evaluating | Failed _ ->
        Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
   | Some _ | None ->

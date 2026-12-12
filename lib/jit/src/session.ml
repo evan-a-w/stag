@@ -175,8 +175,8 @@ let captures_boxed_as_built
   | Ok pairs ->
     List.map pairs ~f:(fun ((ident, box), (bound, slot)) ->
       let laid_out : Run_code.Capture_box.t =
-        { scalar_bytes = Layout.scalar_bytes slot.layout
-        ; ptr_words = Layout.ptr_words slot.layout
+        { bytes = Layout.bytes slot.layout
+        ; ptr_bitmap = Bitmap.to_words (Layout.ptr_bitmap slot.layout)
         }
       in
       if not (Typed.Ident.equal ident bound)

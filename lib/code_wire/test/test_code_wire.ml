@@ -491,7 +491,7 @@ let captures (body : Typed.Expr.t) =
         Plain
           { ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
           ; binding = Mode.Const.min
-          ; box = { scalar_bytes = 8; ptr_words = 0 }
+          ; box = { bytes = 8; ptr_bitmap = [||] }
           }
     })
 ;;
@@ -514,13 +514,13 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
        (Plain (ty ((instance 0) (entry 0)))
         (binding
          ((stage Const) (provenance Static) (locality Global) (access Writable)))
-        (box ((scalar_bytes 8) (ptr_words 0))))))
+        (box ((bytes 8) (ptr_bitmap ()))))))
      ((ident s/1) (direct true)
       (kind
        (Plain (ty ((instance 0) (entry 1)))
         (binding
          ((stage Const) (provenance Static) (locality Global) (access Writable)))
-        (box ((scalar_bytes 8) (ptr_words 0)))))))
+        (box ((bytes 8) (ptr_bitmap ())))))))
     ((desc
       (Tuple
        (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
@@ -581,7 +581,7 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
           (binding
            ((stage Const) (provenance Static) (locality Global)
             (access Writable)))
-          (box ((scalar_bytes 8) (ptr_words 0))))))))
+          (box ((bytes 8) (ptr_bitmap ()))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty
@@ -599,7 +599,7 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
           (binding
            ((stage Const) (provenance Static) (locality Global)
             (access Writable)))
-          (box ((scalar_bytes 8) (ptr_words 0))))))))
+          (box ((bytes 8) (ptr_bitmap ()))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty (Code (inner 0) (context 1) (mode (Var 0)))))))))

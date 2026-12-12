@@ -841,7 +841,7 @@ void *stag_readdir(const void *path_str) {
     const char *name = entries[i - 1U];
     roots[1] = stag_rt_string_alloc(rt, name, strlen(name));
     void *cell = stag_rt_gc_alloc(
-        rt, stag_header_scanned(2U, 0U, STAG_COLOR_UNMARKED));
+        rt, stag_header_ptr_only(2ULL, STAG_COLOR_UNMARKED));
     stag_store_ptr(cell, 0U, roots[1]);
     stag_store_ptr(cell, 1U, roots[0]);
     roots[0] = cell;
@@ -881,7 +881,7 @@ void *stag_argv(void) {
     const char *arg = (rt->argv[i] != NULL) ? rt->argv[i] : "";
     roots[1] = stag_rt_string_alloc(rt, arg, strlen(arg));
     void *cell = stag_rt_gc_alloc(
-        rt, stag_header_scanned(2U, 0U, STAG_COLOR_UNMARKED));
+        rt, stag_header_ptr_only(2ULL, STAG_COLOR_UNMARKED));
     stag_store_ptr(cell, 0U, roots[1]);
     stag_store_ptr(cell, 1U, roots[0]);
     roots[0] = cell;

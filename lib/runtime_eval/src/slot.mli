@@ -1,14 +1,12 @@
 open! Import
 
-(** A value's location within a stack frame: its scalar byte offset in the
-    frame's [Data_stack] area, its pointer slot index in the frame's
-    [Shadow_stack] area, and its runtime [Layout.t]. *)
+(** A value's location within a unified stack frame: its byte offset from the
+    frame base and its runtime [Layout.t]. *)
 type t =
-  { scalar_offset : int
-  ; ptr_index : int
+  { offset : int
   ; layout : Layout.t
   }
-[@@deriving sexp_of]
+[@@deriving sexp_of, compare, equal]
 
 val unit_layout : Layout.t
 val ptr_layout : Layout.t

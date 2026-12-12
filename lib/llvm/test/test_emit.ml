@@ -556,9 +556,9 @@ let _ = print_int (bad ())
     ; "stag_exit"
     ; "stag_fn_0_entry"
     ; "stag_s_0"
-    ; "stag_g_0_scalar"
+    ; "stag_g_0"
     ; "stag_exn_names"
-    ; "stag_static_bytes"
+    ; "stag_static_blocks"
     ; "stag_string_len"
     ; "stag_empty_block"
     ; "stag_empty_bytes"
@@ -592,12 +592,12 @@ let _ =
      (symbol stag_fn_0_entry))
     stag_s_0: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_s_0))
-    stag_g_0_scalar: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
-     (symbol stag_g_0_scalar))
+    stag_g_0: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_g_0))
     stag_exn_names: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_exn_names))
-    stag_static_bytes: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
-     (symbol stag_static_bytes))
+    stag_static_blocks: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_static_blocks))
     stag_string_len: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_string_len))
     stag_empty_block: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"

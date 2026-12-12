@@ -6,7 +6,6 @@ module Fn_id = Fn_id
 module Global_id = Global_id
 module Static_id = Static_id
 module Scalar_slot = Scalar_slot
-module Shadow_slot = Shadow_slot
 module Exn_slot = Exn_slot
 module Extern_id = Extern_id
 module Runtime_fn = Runtime_fn

@@ -1,35 +1,46 @@
 open! Import
 
-(** How a value of a [Shape.t] is laid out: a scalar part, of [scalar_bytes] (a
-    multiple of [scalar_align]), and a run of [ptr_words] pointer slots. Each
-    part of a value is contiguous within each, so a value's places are given
-    from two bases: in a heap block the pointer base is the scalar base plus the
-    scalar part rounded up to words, elsewhere (eg. a local, whose pointers are
-    roots) the two may be apart.
+(** How a value of a [Shape.t] is laid out in a single contiguous byte range of
+    [bytes] bytes (a multiple of [align]), with scalars and traced pointers
+    interleaved in declaration order (Go/C-style) and a fixed word-level pointer
+    bitmap ([ptr_bitmap], bounded by [ptrdata]). Every place within a value is a
+    single byte offset from the value's base.
 
-    A union is tagged, or niche-filled (one case stored as itself, the others as
-    values its type never has at one of its leaves, as Rust does), whichever is
-    smaller. A case that is uninhabited and of no size is never stored, so takes
-    no room. *)
+    A union is tagged or niche-filled (one case stored as itself, the others as
+    values its type never has at one of its leaves), whichever is smaller.
+    Scalars and pointers never share a word across cases, so each union type has
+    a single fixed pointer bitmap. A case that is uninhabited and of no size is
+    never stored, so takes no room. *)
 
 type t [@@deriving sexp_of, compare, equal, hash]
 
-(** Errs on [repr C] with pointers, a [repr C] union with no cases, a valid
-    range that is empty, exceeds its scalar or is of [Code], or a negative array
-    length. *)
+(** Errs on a [repr C] union with no cases, a valid range that is empty, exceeds
+    its scalar or is of [Code], or a negative array length. *)
 val of_shape : Shape.t -> t Or_error.t
 
-val scalar_bytes : t -> int
-val scalar_align : t -> int
-val ptr_words : t -> int
+(** Total size in bytes, always a multiple of [align]. *)
+val bytes : t -> int
+
+(** Power of 2 [>= 1]; always [>= 8] whenever [has_ptrs t]. *)
+val align : t -> int
+
+(** Byte offset just past the last pointer word (multiple of 8); [0] iff
+    pointer-free. *)
+val ptrdata : t -> int
+
+val ptr_bitmap : t -> Bitmap.t
+val has_ptrs : t -> bool
+
+(** True iff [bytes > 0], [bytes mod 8 = 0], and every word is a pointer. *)
+val is_ptr_only : t -> bool
 
 (** Whether any value has the layout: not of a union all of whose cases are
     uninhabited, nor of a struct with such a field (which still has its fields'
     size), nor a non-empty array of such. *)
 val inhabited : t -> bool
 
-(** Of the same size, alignment and pointer slots, so a value of one can be
-    copied as the other: [Unsafe.transmute] between them is allowed. *)
+(** Of the same size, alignment, [ptrdata] and pointer bitmap, so a value of one
+    can be copied as the other: [Unsafe.transmute] between them is allowed. *)
 val transmutable : t -> t -> bool
 
 module Path : sig
@@ -44,15 +55,11 @@ module Path : sig
   type t = Step.t list [@@deriving sexp_of, compare, equal, hash]
 end
 
-(** Where a part of a value is, from the value's scalar and pointer bases. A
-    case never stored is of no size, at the union's start. A [Default] struct
-    case of a tagged union may be laid out around the tag, its fields after it
-    by smallest alignment first: its layout is then not that of the struct on
-    its own, so it is not [addressable] as a whole, though its fields are. *)
+(** Where a part of a value is, as a byte offset from the value's base. A case
+    never stored is of no size, at offset 0. *)
 module Place : sig
   type nonrec t =
-    { scalar_offset : int
-    ; ptr_index : int
+    { offset : int
     ; layout : t
     }
   [@@deriving sexp_of, compare, equal, hash]
@@ -61,25 +68,15 @@ end
 (** Raises on a path that does not fit [t]. *)
 val place : t -> Path.t -> Place.t
 
-(** Pointer-free or scalar-free, so contiguous: [&] of it is allowed. Also
-    within a union's case: writing a valid value of a part never changes the
-    discriminant, which only uses values the part never has, and as scalars and
-    pointers never share memory, even a write into a case no longer current
-    can't make a pointer of an integer. *)
-val addressable : t -> Path.t -> bool
-
-(** The byte offset of [&] of the part at [path] from where a [t] is stored (its
-    scalars, then its pointers from the next word): its scalars' if it is
-    pointer-free, else its pointers'. A zero-size part's is [0]: its own may be
-    the end of the value, which the GC would not see as within it. [None] if not
-    [addressable], but the whole value ([[]]) always is. *)
-val address_offset : t -> Path.t -> int option
+(** The byte offset of [&] of the part at [path] from the value's base. A
+    zero-size part's is [0]: its own offset may be the end of the value, which
+    the GC would not see as within it. Raises on a path that does not fit [t]. *)
+val address_offset : t -> Path.t -> int
 
 (** Of an [Array], for indices known only at run time. *)
 module Element : sig
   type nonrec t =
-    { scalar_stride : int
-    ; ptr_stride : int
+    { stride : int
     ; layout : t
     }
   [@@deriving sexp_of, compare, equal, hash]
@@ -90,11 +87,15 @@ val element : t -> Element.t option
 module Leaf : sig
   type t =
     | Scalar of
-        { scalar_offset : int
+        { offset : int
         ; scalar : Shape.Scalar.t
         }
-    | Ptr of { ptr_index : int } (** As an unsigned 64 bit value. *)
+    | Ptr of { offset : int }
+    (** As an unsigned 64-bit value at an 8-byte aligned offset. *)
   [@@deriving sexp_of, compare, equal, hash]
+
+  val offset : t -> int
+  val bytes : t -> int
 end
 
 (** Values no value of [t] has at [leaf]: [available] of them from [start],
@@ -133,15 +134,14 @@ end
 (** Of a [Union]. *)
 val discriminant : t -> Discriminant.t option
 
-(** How to write a whole value of a case of the union at a path, from the
-    value's bases: null the union's pointer slots [[ptr_index, ptr_index +
-    ptr_words)], then write the case's contents (at [path @ [Case case]]), then
-    the discriminant, if any. In that order, the slots the case does not use
-    are null, but for a niche slot of its discriminant. *)
+(** How to write a whole value of a case of the union at a path, relative to the
+    root value's base:
+    1. Zero the 8-byte pointer words at every offset in [ptr_offsets].
+    2. Write the case's contents at [place t (path @ [Case case])].
+    3. Write [discriminant], if any, at its leaf offset. *)
 module Write_plan : sig
   type t =
-    { ptr_index : int
-    ; ptr_words : int
+    { ptr_offsets : int list
     ; discriminant : (Leaf.t * int) option
     (** The value to write at the leaf, modulo its width. *)
     }

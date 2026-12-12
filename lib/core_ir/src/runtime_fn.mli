@@ -54,7 +54,6 @@ type t =
   | Code_erase
   | Code_erase_run
   | Jit_run
-  | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index
   | Test_marker

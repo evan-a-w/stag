@@ -169,13 +169,14 @@ let exn_fresh_id (name : Unsafe.Raw_ptr.t) : int =
 let exn_id (exn_block : Unsafe.Raw_ptr.t) : int =
   Unsafe.Raw_ptr.load_i64 exn_block 0
 
+(* Loads payload pointer word [1 + ptr_index] (for built-in string exceptions
+   where word 1 is the message pointer; general user exceptions use mixed
+   layouts starting at byte offset 8). *)
 let exn_payload_ptr (exn_block : Unsafe.Raw_ptr.t) (ptr_index : int) : Unsafe.Raw_ptr.t =
-  let h = Header.load exn_block in
-  let sw = Header.scalar_words h in
-  Header.load_ptr exn_block (Int.add sw ptr_index)
+  Header.load_ptr exn_block (Int.add 1 ptr_index)
 
 let alloc_exn_unit (id : int) : Unsafe.Raw_ptr.t =
-  let block = Gc.alloc (Header.make_scanned 1 1 Header.color_unmarked) in
+  let block = Gc.alloc (Header.make_bytes 8 Header.color_unmarked) in
   Unsafe.Raw_ptr.store_i64 block 0 id;
   block
 
@@ -183,7 +184,7 @@ let alloc_exn_string_len (id : int) (msg : Unsafe.Raw_ptr.t) (len : int) : Unsaf
   let roots = Stack.shadow_push 1 in
   let str = Gc.alloc_bytes_block msg len in
   Unsafe.Raw_ptr.store_ptr roots 0 str;
-  let block = Gc.alloc (Header.make_scanned 2 1 Header.color_unmarked) in
+  let block = Gc.alloc (Header.make_inline_bitmap 2 2 Header.color_unmarked) in
   Unsafe.Raw_ptr.store_i64 block 0 id;
   Header.store_ptr block 1 (Unsafe.Raw_ptr.load_ptr roots 0);
   Stack.shadow_pop 1;
@@ -256,12 +257,12 @@ let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : un
      fprint_exn_name err id;
      let h = Header.load exn_block in
      let has_single_ptr =
-       match Int.equal (Header.kind h) Header.kind_scanned with
+       match Int.equal (Header.kind h) Header.kind_inline_bitmap with
        | false -> false
        | true ->
-         (match Int.equal (Header.size_words h) 2 with
+         (match Int.equal (Header.inline_size_words h) 2 with
           | false -> false
-          | true -> Int.equal (Header.scalar_words h) 1)
+          | true -> Int.equal (Header.inline_bitmap_bits h) 2)
      in
      (match has_single_ptr with
       | false -> ()

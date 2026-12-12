@@ -160,7 +160,7 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
         go ~region_depth ~exited_fn_region sub)
     | Pack { placement; pkg_layout; slots } ->
       note_placement ~region_depth ~exited_fn_region placement;
-      if region_depth = 0 && Layout.ptr_words pkg_layout > 0
+      if region_depth = 0 && Layout.has_ptrs pkg_layout
       then
         if exited_fn_region
         then direct_caller_region := true
@@ -205,7 +205,7 @@ let create () =
 let extend { uses_caller_region; needs_region } (fns : Compiled.Fn.t list) =
   let scanned =
     List.map fns ~f:(fun fn ->
-      let has_env_ptrs = Layout.ptr_words fn.env_layout > 0 in
+      let has_env_ptrs = Layout.has_ptrs fn.env_layout in
       let cr, nr, tail_callees, non_tail_callees =
         scan_expr ~has_env_ptrs fn.body
       in

@@ -877,7 +877,7 @@ let readdir_build_list (roots : Unsafe.Raw_ptr.t) (entries : Unsafe.Raw_ptr.t) (
     let cname = Unsafe.Raw_ptr.load_ptr entries (Int.mul idx 8) in
     let s = string_alloc cname (Os.c_strlen cname) in
     Unsafe.Raw_ptr.store_ptr roots 8 s;
-    let cell = Gc.alloc (Header.make_scanned 2 0 Header.color_unmarked) in
+    let cell = Gc.alloc (Header.make_ptr_only 2 Header.color_unmarked) in
     Header.store_ptr cell 0 (Unsafe.Raw_ptr.load_ptr roots 8);
     Header.store_ptr cell 1 (Unsafe.Raw_ptr.load_ptr roots 0);
     Unsafe.Raw_ptr.store_ptr roots 0 cell;
@@ -930,7 +930,7 @@ let argv_build_list (roots : Unsafe.Raw_ptr.t) (i : int) : unit =
       | false -> string_alloc arg (Os.c_strlen arg)
     in
     Unsafe.Raw_ptr.store_ptr roots 8 s;
-    let cell = Gc.alloc (Header.make_scanned 2 0 Header.color_unmarked) in
+    let cell = Gc.alloc (Header.make_ptr_only 2 Header.color_unmarked) in
     Header.store_ptr cell 0 (Unsafe.Raw_ptr.load_ptr roots 8);
     Header.store_ptr cell 1 (Unsafe.Raw_ptr.load_ptr roots 0);
     Unsafe.Raw_ptr.store_ptr roots 0 cell;

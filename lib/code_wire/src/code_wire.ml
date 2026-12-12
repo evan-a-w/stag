@@ -1247,8 +1247,7 @@ module Writer = struct
       each captures (fun { Capture.ident = i; direct = _; kind } ->
         let%map info = Typed.Ident.info i in
         match kind with
-        | Plain { ty = ty, fixed; binding; box = { scalar_bytes; ptr_words } }
-          ->
+        | Plain { ty = ty, fixed; binding; box = { bytes; ptr_bitmap } } ->
           Out.u8 w (Tags.Capture_kind.to_int Plain);
           Out.string w (Typed.Ident.to_string i);
           Out.i32 w info.level;
@@ -1261,8 +1260,9 @@ module Writer = struct
           in
           ty_ref (Type_table.Builder.ty builder ty);
           Ty_wire.write_const w binding;
-          Out.u32 w scalar_bytes;
-          Out.u32 w ptr_words
+          Out.u32 w bytes;
+          Out.u32 w (Array.length ptr_bitmap);
+          Array.iter ptr_bitmap ~f:(Out.i64 w)
         | Poly { poly_id; sub_captures } ->
           Out.u8 w (Tags.Capture_kind.to_int Poly);
           Out.string w (Typed.Ident.to_string i);
@@ -1726,9 +1726,14 @@ module Reader = struct
                 | Plain ->
                   let ty = ty_ref () in
                   let binding = Ty_wire.read_const r in
-                  let scalar_bytes = In.u32 r in
-                  let ptr_words = In.u32 r in
-                  Plain { ty; binding; box = { scalar_bytes; ptr_words } }
+                  let bytes = In.u32 r in
+                  let bitmap_len = In.u32 r in
+                  if bitmap_len > (String.length r.data - r.pos) / 8
+                  then In.fail r "bitmap word count past the end";
+                  let ptr_bitmap =
+                    Array.init bitmap_len ~f:(fun _ -> In.i64 r)
+                  in
+                  Plain { ty; binding; box = { bytes; ptr_bitmap } }
                 | Poly ->
                   let poly_id = In.u32 r in
                   let sub_captures =
