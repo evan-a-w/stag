@@ -802,7 +802,9 @@ resume : ptr[(a =[y]=> r)['k]] @ local -> a -> step[y, r]
   type because frames differ per literal. It is an ordinary type argument, so
   a record holding a coroutine is parametric in it
   (`type t['k] = { gen : (unit =[int]=> unit)['k] }`).
-- **Identity:** each literal gets a fresh `'k`.
+- **Identity:** each literal gets a fresh nominal `'k`, parameterised by its
+  captured type instantiations. Keep this identity in monomorphisation keys:
+  two literals with identical frame layouts are still different types.
   - **Initially:** unifying two different `'k`s is an error, as with Rust's
     closure types. Pack into a first-class module (section 2) to mix them.
   - **Later:** unify into a lambda set (a tagged union of the frames), as in
@@ -825,9 +827,13 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   returns.
 - `yield` belongs to the nearest enclosing `=>`. Inside a nested `->` it is an
   error.
-- Coroutines are stackless, so only their own body can yield. A helper that
-  wants to yield is a coroutine itself, and the caller forwards its values
-  with `yield_from c a`, built-in sugar implemented with `yield`:
+- **Local yielding helpers:** permit saturated, non-escaping local `let`
+  functions as control flow within the coroutine. Recursive edges must be
+  tail jumps with parallel argument transfer and may not accumulate handlers.
+  Reject non-tail recursion and escaping yielding helpers. Ordinary nested
+  `->` functions remain a boundary.
+- Independent helpers are themselves coroutines. The caller forwards their
+  values with `yield_from c a`, built-in sugar implemented with `yield`:
   ```ocaml
   (* yield_from c a, inside a coroutine of yield type y *)
   let mut c = c in
@@ -881,7 +887,12 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 ### Semantics
 
 - **Copying:** copying a coroutine copies its state (forking it). Captured
-  `let mut` cells are shared between copies.
+  `let mut` cells are shared between copies. Frame-local values, including
+  a suspended `yield_from` child, fork by value. Taking a local address does
+  not by itself make a variable shared. Copying never replays the body.
+- **Exceptions:** preserve lexical handlers across suspension. A handler
+  protects its scrutinee, not its arms. An exception escaping the body sets
+  the frame to `Done` before propagating to the caller.
 - **No `local` values across a yield:**
   - Each resume is a region, and a `yield` ends it.
   - A value `local` to the body cannot be live across a `yield`, so frames
@@ -908,23 +919,49 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 
 - **Typechecker:** the `=>` type, fresh `'k` per literal, `yield` typing,
   `never`, and the `=>>` sugar.
-- **Treewalk:** suspension via OCaml 5 effects. The toolchain is
-  `5.4.0+ox`, so a resume runs the body under a handler and `yield` performs
-  an effect.
-- **Core IR:**
-  - A state machine transform before closure conversion, done by stag itself
-    as Rust does, not with LLVM's `llvm.coro.*`. LLVM's coroutine frames are
-    sized late and heap-allocated by default, which doesn't fit by-value
-    frames.
-  - The frame is an enum of the variables live at each `yield`, overlapping
-    storage between states, plus `Start`, `Done` and `Running`.
-  - `resume` is a `switch` on the state.
-- **LLVM:** frames are ordinary by-value structs. Monomorphisation gives each
-  `'k` its own layout and `resume`.
+- **One shared suspension transform** over checked `Typed.Expr`, before
+  `runtime_eval` performs closure conversion. A Core IR pass alone would
+  miss the interpreters. Build a typed `Suspension_plan` in `stag_eval`:
+  blocks with parameters, branches, jumps, exceptional successors,
+  `Suspend` and `Return`. Split only contexts that can suspend; leave ordinary
+  expressions to the existing evaluators. Preserve evaluation order.
+- **Liveness:** include intermediate results and handler inputs, not just
+  named variables. Use the same live sets to check for `local` values across
+  suspension and to select frame fields. Save handler identities and inputs,
+  not native stack records. Plan quoted bodies at their executing stage after
+  splice settlement, freshening and rechecking.
+- **Treewalk:** save immutable `(block, live payload)` states and reconstruct
+  working bindings on resume. Neither an aliased environment nor a one-shot
+  OCaml effect continuation supports independently resuming two copies.
+- **Runtime evaluator, Core IR and LLVM:** specialise the same plan to
+  `Compiled` blocks. Form a by-value union of live payloads with `Start`,
+  `Done` and `Running` states, then dispatch `resume` by state. Register the
+  concrete frame shape before layout-dependent lowering, not in LLVM.
+- **Unsized modules and `size_of`:** a concrete `'k` awaiting lowering is
+  sized; an unpacked abstract `k : unsized` is not. Compute `frame_bytes`
+  in the concrete operations module before erasure. Fold `Stag.Layout.size_of`
+  to the allocation layout's `bytes` (including padding, excluding a box
+  header), never a separate estimate of live field sizes.
 - **Tests:** generators, futures (an `await` as a yield loop), `=>>`
   closures, copying, resume after `Return`, reentrancy, `local` across a
   `yield` rejected, recursive frames rejected, and differential tests between
-  the treewalk, Core IR and LLVM.
+  treewalk, runtime evaluator, native execution and `Code.run`. Fork twice
+  from one snapshot with different inputs, including inside `yield_from`
+  and protected expressions. Check bounded storage for deep helper loops.
+
+### Incremental checkpointing: copying is not replay safety
+
+`@@ portable` controls staging, not effects. A capture-free function can
+print or call a global that mutates state. Conversely a tracked dependency
+can legitimately refer to mutable graph storage. Restoring a frame does not
+undo writes through aliases, even to a private array allocated before `yield`.
+
+Pure nodes and cutoffs must be deterministic given tracked input versions.
+Automatic replay needs a separate guarantee covering callees, tracked reads,
+immutable or versioned inputs and outputs, and checkpoint-isolated state.
+The static effect/capability design is open. Do not infer replay safety from
+portability, read-only borrows or frame copyability. Restarting an effectful
+expert node from its initial frame does not guarantee exactly-once effects.
 
 ## 4. Running generated code at run time
 
@@ -2222,4 +2259,3 @@ witness (`Error_sink.replace`). Still trusted rather than checked:
   `Typecheck_error.explained_by`, typed and grep-able but not enforced.
 - `Error_sink.create` is public within the library; only `Program_env`
   calls it, by convention.
-
