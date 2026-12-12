@@ -26,7 +26,9 @@ module Occupancy : sig
   end
 
   (** Reserve [[first,stop)] and require all overlaps (including zero bits)
-      to agree. [aligned] means the candidate moves in whole words.
+      to agree. Requires a nonempty, nonnegative interval containing every
+      set bit of [bits] relative to [first]. [aligned] means the candidate
+      starts on a word boundary; only scalar-only candidates may be unaligned.
       On conflict, retry the same candidate at or beyond the returned word
       with the updated search state. *)
   val place

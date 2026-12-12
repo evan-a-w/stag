@@ -17,7 +17,7 @@ and form =
       ; stride : int
       }
   | Slices of slice Int.Map.t
-  | Or of t * t
+  | Or of t Int.Map.t
 
 and slice =
   { first : int
@@ -62,6 +62,20 @@ module View = struct
     }
 
   let run bit lo hi = { bit; next = hi; lo; hi; period = 1 }
+  let rec gcd x y = if y = 0 then x else gcd y (x % y)
+
+  (* The common period can be much larger than the span, or even overflow.
+     Recurse only when it is smaller than the enclosing proof window. *)
+  let union ~bound ~i x y =
+    let lo = Int.max x.lo y.lo
+    and hi = Int.min x.hi y.hi in
+    let quotient = x.period / gcd x.period y.period in
+    let bit = x.bit || y.bit in
+    let next = Int.min x.next y.next in
+    if quotient > Int.min (bound - 1) (hi - lo) / y.period
+    then run bit i next
+    else { bit; lo; hi; next; period = quotient * y.period }
+  ;;
 
   let slice t ~base ~first ~stop =
     { t with
@@ -118,15 +132,12 @@ let rec view_below bound t i : View.t =
           ~base:s.base
           ~first:s.first
           ~stop:(Int.min stop t.extent)
-    | Or (a, b) ->
-      let x = view_below bound a i in
-      let y = view_below bound b i in
-      let period = Int.max x.period y.period in
-      let bit = x.bit || y.bit in
-      let next = Int.min x.next y.next in
-      if period % Int.min x.period y.period = 0
-      then { bit; next; lo = Int.max x.lo y.lo; hi = Int.min x.hi y.hi; period }
-      else View.run bit i next)
+    | Or parts ->
+      Map.fold
+        parts
+        ~init:(View.run false 0 t.extent)
+        ~f:(fun ~key:_ ~data acc ->
+          View.union ~bound ~i acc (view_below bound data i)))
 ;;
 
 let view = view_below Int.max_value
@@ -220,6 +231,22 @@ let slices t =
   | _ -> Int.Map.singleton t.extent { first = 0; base = 0; bits = t }
 ;;
 
+(* Flat, persistent collection: repeated overlapping ORs cannot form a left-deep
+   spine. Union is commutative, so only reindex the smaller side. *)
+let disjunction a b =
+  let parts t =
+    match t.form with
+    | Or ps -> ps
+    | _ -> Int.Map.singleton 0 t
+  in
+  let a = parts a
+  and b = parts b in
+  let large, small = if Map.length a >= Map.length b then a, b else b, a in
+  Or
+    (Map.fold small ~init:large ~f:(fun ~key:_ ~data acc ->
+       Map.set acc ~key:(Map.length acc) ~data))
+;;
+
 let union a b =
   if is_empty a
   then b
@@ -236,7 +263,7 @@ let union a b =
         Slices
           (Map.fold small ~init:big ~f:(fun ~key ~data acc ->
              Map.set acc ~key ~data)))
-      else Or (a, b)
+      else disjunction a b
     in
     { extent = right.extent; form })
 ;;
@@ -293,37 +320,49 @@ module Occupancy = struct
     else { extent = t.pointers; form = Slices t.occupied }
   ;;
 
-  (* A witness rejects not just this offset, but its entire residue class until
-     the candidate or occupied periodic span is exhausted. Once all residues are
-     covered we can jump to the earliest expiration. *)
+  (* Keep a consecutive window of rejected starts per period. Every interval in
+     the window repeats until at least [expiry] (exclusive). A full period
+     covers all residues, so no start before that common expiry can work.
+     Storing windows rather than individual phases also keeps long runs cheap. *)
   module Search = struct
-    type t = int Int.Map.t Int.Map.t
+    module Window = struct
+      type t =
+        { start : int
+        ; stop : int
+        ; expiry : int
+        }
+    end
+
+    type t = Window.t Int.Map.t
 
     let empty = Int.Map.empty
 
-    let exclude (t : t) ~offset ~period ~last =
-      if last - offset < period
-      then t, offset + 1
-      else if period = 1
-      then t, last + 1
+    let exclude (t : t) ~offset ~period ~width ~distance =
+      let stop = offset + width in
+      let expiry = stop + (distance / period * period) in
+      if width >= period
+      then t, expiry
+      else if expiry = stop
+      then t, stop
       else (
-        let residues =
-          Option.value (Map.find t period) ~default:Int.Map.empty
-        in
-        let residues =
-          Map.update residues (offset % period) ~f:(function
-            | None -> last
-            | Some prev -> Int.max prev last)
+        let window : Window.t =
+          match Map.find t period with
+          | Some prev
+            when prev.start <= offset
+                 && offset <= prev.stop
+                 && offset < prev.expiry ->
+            { start = prev.start
+            ; stop = Int.max stop prev.stop
+            ; expiry = Int.min expiry prev.expiry
+            }
+          | _ -> { start = offset; stop; expiry }
         in
         let next =
-          if Map.length residues < period
-          then offset + 1
-          else
-            1
-            + Map.fold residues ~init:last ~f:(fun ~key:_ ~data acc ->
-              Int.min data acc)
+          if window.stop - window.start >= period
+          then Int.max stop window.expiry
+          else stop
         in
-        Map.set t ~key:period ~data:residues, Int.max (offset + 1) next)
+        Map.set t ~key:period ~data:window, next)
     ;;
   end
 
@@ -331,7 +370,10 @@ module Occupancy = struct
      map. An accepted case fills only the gaps: existing overlaps have just been
      proved identical, including their padding. *)
   let place t ~first ~stop ~bits ~aligned ~search =
-    if first < 0 || stop < first || bits.extent > stop - first
+    if first < 0
+       || stop <= first
+       || bits.extent > stop - first
+       || ((not aligned) && not (is_empty bits))
     then
       raise_s
         [%message
@@ -377,39 +419,28 @@ module Occupancy = struct
              if not aligned
              then Error (prev.next, search)
              else (
-               (* A mismatch persists when we move the occupied word forward by
-                  its period and/or the candidate word backward by its period.
-                  Record both progressions. Do not skip a few phases on the
-                  strength of a short uniform run: that leaves holes in the
-                  residue proof. A run at least one period wide proves *all*
-                  phases at once. *)
-               let left = j - first - x.lo
-               and right = prev.hi - j - 1 in
-               let exclude search ~period ~distance ~width =
-                 if width >= period
-                 then search, first + (distance / period * period) + width
-                 else if period = 1
-                 then search, first + 1
-                 else
-                   Search.exclude
-                     search
-                     ~offset:first
-                     ~period
-                     ~last:(first + distance)
-               in
+               (* The candidate's constant run to the left and the occupied run
+                  to the right conflict for their entire relative sweep. That
+                  interval repeats while either run can be translated by a whole
+                  period without crossing its own periodic boundary. *)
+               let local = j - first in
+               let lo = Int.max x.lo (view_below 2 bits local).lo in
+               let width = local - lo + (prev.next - j) in
                let search, a =
-                 exclude
+                 Search.exclude
                    search
+                   ~offset:first
                    ~period:x.period
-                   ~distance:left
-                   ~width:(if y.period = 1 then right + 1 else 0)
+                   ~width
+                   ~distance:(lo - x.lo)
                in
                let search, b =
-                 exclude
+                 Search.exclude
                    search
+                   ~offset:first
                    ~period:y.period
-                   ~distance:right
-                   ~width:(if x.period = 1 then left + 1 else 0)
+                   ~width
+                   ~distance:(prev.hi - prev.next)
                in
                Error (Int.max a b, search))))
     in
@@ -580,13 +611,17 @@ module Fingerprint = struct
         let v = view_below bound bits i in
         let end_ = Int.min stop v.hi in
         let period = Int.min (end_ - i) v.period in
+        let count = (end_ - i) / period in
+        (* Split the period at the final partial copy. Its prefix can then be
+           reused, rather than rehashing the last child at every nesting level. *)
+        let split = i + ((end_ - i) % period) in
+        let prefix = scan v.period split i empty in
         let block =
           if period = 1
           then { scale = 1_000_003; value = Bool.to_int v.bit }
-          else scan v.period (i + period) i empty
+          else scan v.period (i + period) split prefix
         in
-        let count = (end_ - i) / period in
-        scan bound stop (i + (period * count)) (append acc (power block count)))
+        scan bound stop end_ (append (append acc (power block count)) prefix))
     in
     (scan Int.max_value bits.extent 0 empty).value
   ;;

@@ -82,7 +82,7 @@ let naive cases ~minimum ~reserved ~untagged =
 
 (* Test placement given the chosen encoding, not the policy for choosing between
    equally good niches. Get the reservation from the standalone case. *)
-let check ?(require_niche = false) ~c shapes =
+let check ?host_index ~c shapes =
   let shape = if c then c_union shapes else union shapes in
   let root = layout shape in
   let cases = Array.of_list_map shapes ~f:layout in
@@ -96,13 +96,14 @@ let check ?(require_niche = false) ~c shapes =
   let discriminant = Option.value_exn (Layout.discriminant root) in
   let reserved, untagged =
     match discriminant with
-    | Tag leaf when not require_niche ->
+    | Tag leaf when Option.is_none host_index ->
       let expected =
         Layout.Leaf.Scalar { offset = 0; scalar = (if c then I32 else I8) }
       in
       [%test_eq: Layout.Leaf.t] expected leaf;
       expected, None
     | Niche { untagged; leaf; _ } when not c ->
+      Option.iter host_index ~f:(fun i -> [%test_eq: int] i untagged);
       let expected = (Option.value_exn (Layout.niche cases.(untagged))).leaf in
       [%test_eq: Layout.Leaf.t] expected leaf;
       expected, Some untagged
@@ -169,6 +170,199 @@ let%test_unit "reservations inside a case placed before its peers" =
   in
   List.iter hosts ~f:(fun host ->
     List.iter tails ~f:(fun a ->
-      List.iter tails ~f:(fun b ->
-        check ~require_niche:true ~c:false [ a; host; b ])))
+      List.iter tails ~f:(fun b -> check ~host_index:1 ~c:false [ a; host; b ])))
+;;
+
+let%test_unit "periodic case searches across an interior niche" =
+  (* The final copy guarantees a fit without growing the host. When the prefix
+     conflicts, even a scalar-compatible overlap must avoid the reserved high
+     half of the next word. *)
+  List.iter patterns ~f:(fun prefix ->
+    List.iter patterns ~f:(fun pattern ->
+      let candidate = array pattern ~length:4 in
+      let host =
+        struct_
+          [ array prefix ~length:8; i32; scalar I32 ~valid:(0, 1); candidate ]
+      in
+      check ~host_index:1 ~c:false [ candidate; host ]))
+;;
+
+module Occupancy = Bitmap.Occupancy
+
+(* Generate the reference words directly from the mask, never by asking the
+   compressed bitmap for its bits. Include the final stride and extra padding. *)
+let periodic_maps =
+  List.concat_map [ 1; 2; 3; 4 ] ~f:(fun stride ->
+    List.init (1 lsl stride) ~f:(fun mask ->
+      let count = 5 in
+      let pattern = Bitmap.of_words [| Int64.of_int mask |] in
+      let bits = Bitmap.repeat pattern ~stride_words:stride ~count in
+      let dense =
+        Array.init
+          ((count * stride) + 2)
+          ~f:(fun i ->
+            i < count * stride && mask land (1 lsl (i % stride)) <> 0)
+      in
+      bits, dense))
+;;
+
+let seed (bits, dense) ~clip =
+  let put used first stop bits =
+    match
+      Occupancy.place
+        used
+        ~first
+        ~stop
+        ~bits
+        ~aligned:true
+        ~search:Occupancy.Search.empty
+    with
+    | Ok used -> used
+    | Error _ -> failwith "compatible occupancy rejected"
+  in
+  (* Pre-fill a word so that the following insertion leaves two slices of the
+     same repetition, with neither slice boundary necessarily in phase. *)
+  let used =
+    if clip
+    then
+      put
+        Occupancy.empty
+        5
+        6
+        (if dense.(3) then Bitmap.single 0 else Bitmap.empty)
+    else Occupancy.empty
+  in
+  put used 2 (2 + Array.length dense) bits
+;;
+
+let check_skips used occupied ~start ~align ~bytes ~bits ~candidate ~reserved =
+  let at i =
+    if i < 2 || i >= Array.length occupied + 2
+    then None
+    else Some occupied.(i - 2)
+  in
+  let fits off =
+    let ok = ref true in
+    for j = 0 to bytes - 1 do
+      let byte = off + j in
+      if reserved <= byte && byte < reserved + 3 then ok := false;
+      match at (byte / 8) with
+      | Some ptr when not (Bool.equal ptr candidate.(j / 8)) -> ok := false
+      | _ -> ()
+    done;
+    !ok
+  in
+  let expected = ref start in
+  while not (fits !expected) do
+    expected := !expected + align
+  done;
+  let fail off =
+    raise_s
+      [%message
+        "incorrect first fit"
+          (off : int)
+          (!expected : int)
+          (occupied : bool array)
+          (candidate : bool array)
+          (bytes : int)
+          (start : int)
+          (reserved : int)]
+  in
+  let rec retry off search =
+    if off > !expected then fail off;
+    if off < reserved + 3 && off + bytes > reserved
+    then retry (off + align) search
+    else (
+      let first = off / 8 in
+      match
+        Occupancy.place
+          used
+          ~first
+          ~stop:((off + bytes + 7) / 8)
+          ~bits
+          ~aligned:(off % 8 = 0)
+          ~search
+      with
+      | Error (next, search) ->
+        if next <= first then fail off;
+        retry (next * 8) search
+      | Ok result ->
+        if off <> !expected then fail off;
+        let union =
+          List.init
+            (Int.max
+               (Array.length occupied + 2)
+               (first + Array.length candidate))
+            ~f:Fn.id
+          |> List.filter ~f:(fun i ->
+            Option.value (at i) ~default:false
+            || (i >= first
+                && i - first < Array.length candidate
+                && candidate.(i - first)))
+        in
+        [%test_eq: int list]
+          union
+          (Bitmap.to_word_indices (Occupancy.bitmap result)))
+  in
+  retry start Occupancy.Search.empty
+;;
+
+let%test_unit "occupancy retries never skip the first compatible footprint" =
+  List.iter periodic_maps ~f:(fun ((_, occupied) as map) ->
+    List.iter [ false; true ] ~f:(fun clip ->
+      let used = seed map ~clip in
+      List.iter periodic_maps ~f:(fun (bits, candidate) ->
+        (* A three-byte reservation ending at zero excludes nothing. *)
+        List.iter
+          [ 0, -3; 24, -3; 0, 115 ]
+          ~f:(fun (start, reserved) ->
+            check_skips
+              used
+              occupied
+              ~start
+              ~align:8
+              ~bytes:(8 * Array.length candidate)
+              ~bits
+              ~candidate
+              ~reserved));
+      List.iter [ 1; 7; 17 ] ~f:(fun start ->
+        for bytes = 1 to 17 do
+          check_skips
+            used
+            occupied
+            ~start
+            ~align:1
+            ~bytes
+            ~bits:Bitmap.empty
+            ~candidate:(Array.create ~len:((bytes + 7) / 8) false)
+            ~reserved:35
+        done)))
+;;
+
+let%test_unit "occupancy rejects invalid footprints before searching" =
+  let reject first stop bits ~aligned =
+    match
+      Or_error.try_with (fun () ->
+        Occupancy.place
+          Occupancy.empty
+          ~first
+          ~stop
+          ~bits
+          ~aligned
+          ~search:Occupancy.Search.empty)
+    with
+    | Error _ -> ()
+    | Ok _ ->
+      raise_s
+        [%message
+          "invalid footprint accepted"
+            (first : int)
+            (stop : int)
+            (aligned : bool)]
+  in
+  reject (-1) 1 Bitmap.empty ~aligned:true;
+  reject 2 1 Bitmap.empty ~aligned:true;
+  reject 2 2 Bitmap.empty ~aligned:true;
+  reject 2 3 (Bitmap.single 1) ~aligned:true;
+  reject 2 3 (Bitmap.single 0) ~aligned:false
 ;;

@@ -111,6 +111,172 @@ let%expect_test "frame append, hash distribution, occupancy bounds" =
     |}]
 ;;
 
+let%expect_test "nested hash reuse and union of coprime periods" =
+  let rec nest n =
+    if n = 0
+    then Bitmap.single 0
+    else (
+      let child = nest (n - 1) in
+      Bitmap.repeat
+        child
+        ~stride_words:(Bitmap.ptrdata_words child + n)
+        ~count:2)
+  in
+  let test n =
+    let bits = nest n in
+    let hash, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () -> Bitmap.hash bits)
+    in
+    printf
+      "depth=%d consistent=%b bounded allocation=%b\n"
+      n
+      (hash = Bitmap.hash (nest n))
+      (Map.find_exn costs "allocated_words" < n * n * 500)
+  in
+  test 4;
+  test 22;
+  let every n count = Bitmap.repeat (Bitmap.single 0) ~stride_words:n ~count in
+  let compare count =
+    let a = Bitmap.union (every 2 (3 * count)) (every 3 (2 * count)) in
+    let b =
+      Bitmap.repeat (Bitmap.of_words [| 0b011101L |]) ~stride_words:6 ~count
+    in
+    let same, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        Bitmap.equal a b && Bitmap.hash a = Bitmap.hash b)
+    in
+    printf
+      "count=%d consistent=%b bounded work=%b\n"
+      count
+      same
+      (Map.find_exn costs "runtime.bitmap" < 100
+       && Map.find_exn costs "allocated_words" < 100_000)
+  in
+  compare 100;
+  compare 1_000_000;
+  let bits = ref Bitmap.empty in
+  for _ = 1 to 20_000 do
+    bits := Bitmap.union !bits (Bitmap.single 1)
+  done;
+  print_s (Bitmap.sexp_of_t !bits);
+  [%expect
+    {|
+    depth=4 consistent=true bounded allocation=true
+    depth=22 consistent=true bounded allocation=true
+    count=100 consistent=true bounded work=true
+    count=1000000 consistent=true bounded work=true
+    (1)
+    |}]
+;;
+
+let%expect_test "periodic conflicts reject entire intervals of phases" =
+  let test n =
+    let module O = Bitmap.Occupancy in
+    let bits = Bitmap.repeat (Bitmap.all_ones 2) ~stride_words:4 ~count:n in
+    let used =
+      match
+        O.place
+          O.empty
+          ~first:0
+          ~stop:(4 * n)
+          ~bits
+          ~aligned:true
+          ~search:O.Search.empty
+      with
+      | Ok t -> t
+      | Error _ -> assert false
+    in
+    let rec loop search first =
+      match
+        O.place
+          used
+          ~first
+          ~stop:(first + 3)
+          ~bits:Bitmap.empty
+          ~aligned:true
+          ~search
+      with
+      | Ok _ -> first
+      | Error (next, search) -> loop search next
+    in
+    let first, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () -> loop O.Search.empty 0)
+    in
+    printf
+      "n=%d first=%d bounded comparisons=%b\n"
+      n
+      first
+      (Map.find_exn costs "runtime.bitmap" < 100)
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    n=100 first=398 bounded comparisons=true
+    n=1000000 first=3999998 bounded comparisons=true
+    |}]
+;;
+
+let%expect_test "compressed hash agrees with independently generated dense bits"
+  =
+  let check name bits length mem =
+    let words = Array.create ~len:((length + 63) / 64) 0L in
+    for i = 0 to length - 1 do
+      if mem i
+      then (
+        let wi = i / 64 in
+        words.(wi) <- Int64.bit_or words.(wi) (Int64.shift_left 1L (i % 64)))
+    done;
+    let dense = Bitmap.of_words words in
+    printf
+      "%s bits=%b hash=%b\n"
+      name
+      ([%equal: int64 array] (Bitmap.to_words bits) (Bitmap.to_words dense))
+      (Bitmap.hash bits = Bitmap.hash dense)
+  in
+  let inner = Bitmap.repeat (Bitmap.all_ones 2) ~stride_words:5 ~count:4 in
+  let nested = Bitmap.repeat inner ~stride_words:23 ~count:6 in
+  let mem i = i % 23 < 17 && i % 23 % 5 < 2 in
+  check "nested" nested 138 mem;
+  check "shifted" (Bitmap.shift nested ~words:63) 201 (fun i ->
+    i >= 63 && mem (i - 63));
+  let module O = Bitmap.Occupancy in
+  let place used stop bits =
+    match
+      O.place used ~first:0 ~stop ~bits ~aligned:true ~search:O.Search.empty
+    with
+    | Ok used -> used
+    | Error _ -> assert false
+  in
+  (* Clip the first copy through an interior run, preserving the phase of the
+     rest of the padded pattern. *)
+  let occupied = place O.empty 11 (Bitmap.of_words [| 0b10001100011L |]) in
+  check "clipped" (O.bitmap (place occupied 138 nested)) 138 mem;
+  let union length strides =
+    List.fold strides ~init:Bitmap.empty ~f:(fun bits stride_words ->
+      Bitmap.union
+        bits
+        (Bitmap.repeat
+           (Bitmap.single 0)
+           ~stride_words
+           ~count:(1 + ((length - 1) / stride_words))))
+  in
+  let periods name n strides =
+    check name (union n strides) n (fun i ->
+      List.exists strides ~f:(fun stride -> i % stride = 0))
+  in
+  periods "three periods" 311 [ 2; 3; 5 ];
+  periods "lcm exceeds span" 79 [ 11; 13; 17 ];
+  [%expect
+    {|
+    nested bits=true hash=true
+    shifted bits=true hash=true
+    clipped bits=true hash=true
+    three periods bits=true hash=true
+    lcm exceeds span bits=true hash=true
+    |}]
+;;
+
 let%expect_test "empty, single, all_ones, normalization" =
   let b0 = Bitmap.empty in
   let b_norm = Bitmap.of_words [| 0L; 0L; 0L |] in

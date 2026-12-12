@@ -203,6 +203,29 @@ let%expect_test "comparison and hashing preserve nested periodic structure" =
     |}]
 ;;
 
+let%expect_test "a long opposing period still skips contiguous mismatches" =
+  let test length =
+    let used = array ptr ~length in
+    let candidate = array (struct_ [ i64; ptr; array i64 ~length ]) ~length:2 in
+    let t, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        layout (c_union [ used; candidate ]))
+    in
+    printf
+      "length=%d correct offset=%b bounded work=%b\n"
+      length
+      ((Layout.place t [ Case 1 ]).offset = (length + 1) * 8)
+      (Map.find_exn costs "runtime.bitmap" < 100)
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    length=100 correct offset=true bounded work=true
+    length=1000000 correct offset=true bounded work=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect
