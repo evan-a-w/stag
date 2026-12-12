@@ -963,6 +963,26 @@ The static effect/capability design is open. Do not infer replay safety from
 portability, read-only borrows or frame copyability. Restarting an effectful
 expert node from its initial frame does not guarantee exactly-once effects.
 
+### Proposed language-wide effect mode
+
+Attach the effect to **invoking** an arrow or resuming a coroutine, not to
+the value's captures. A function that prints can be constant to construct
+and impure to call. Start with `pure < impure`: a pure callback is acceptable
+where an impure one is allowed, not vice versa. Infer effects through
+indirect calls and preserve them in signatures. Syntax is undecided.
+
+Use ordinary higher-order functions as the first design test. Partially
+applying `List.map` need not run its callback; applying the resulting
+function to a list inherits the callback's effect. Pure comparison functions
+and memoisation over stable inputs should need no coroutine-specific rules.
+
+Investigate scoped capabilities for private mutation and tracked reads.
+A pure implementation may use scratch storage only if its effects cannot
+escape. A dependency read must be mediated by the graph and recorded even
+on cache hits. Neither capability should depend on recognising a function
+by name. Specify aliasing across suspension, observable allocation identity,
+exceptions and nondeterminism before using this mode to justify replay.
+
 ## 4. Running generated code at run time
 
 `Stag.Code.run` works in compiled binaries built with `-runtime-codegen`, by
