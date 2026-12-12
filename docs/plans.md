@@ -49,7 +49,12 @@ means edited locally, not verified. Keep the reproducers when closing items.
   validate occupancy footprints and avoid first-32-pointer hash collisions.
   `64c5bc12` adds periodic skips for word and byte offsets, nested repeat
   comparisons, interval maps for disjoint appends and full-content hashing.
-  Recheck arithmetic at period boundaries and equality/hash consistency.
+  Follow-up review found three scaling cases: an opposing period longer
+  than a uniform occupied run loses the immediate contiguous skip; nested
+  repeats with varying padding hash their child twice per level; OR of
+  strides 2 and 3 expands despite a common period of 6. Preserve compressed
+  structure, reject unaligned pointer-bearing footprints and compare every
+  skipped offset with a naive first-fit oracle.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
