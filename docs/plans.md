@@ -956,12 +956,14 @@ print or call a global that mutates state. Conversely a tracked dependency
 can legitimately refer to mutable graph storage. Restoring a frame does not
 undo writes through aliases, even to a private array allocated before `yield`.
 
-Pure nodes and cutoffs must be deterministic given tracked input versions.
-Automatic replay needs a separate guarantee covering callees, tracked reads,
-immutable or versioned inputs and outputs, and checkpoint-isolated state.
-The static effect/capability design is open. Do not infer replay safety from
-portability, read-only borrows or frame copyability. Restarting an effectful
-expert node from its initial frame does not guarantee exactly-once effects.
+Initially `Incr.node` enables adaptive checkpointing under a **caller
+contract**, not a mode check. Nodes and cutoffs must be deterministic given
+tracked input versions, including through callees. Use immutable or versioned
+inputs and outputs, and isolate mutable state between snapshots. Violations
+can give stale results or repeat effects; memory safety must never depend on
+this promise. `Incr.Expert.node` restarts from fresh unless explicitly opted
+into checkpointing. Restarting does not guarantee exactly-once effects.
+The general effect mode below is not a prerequisite for Incr.
 
 ### Proposed language-wide effect mode
 
