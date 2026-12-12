@@ -4,7 +4,10 @@
 
 **Not ready to merge.** M1 landed in #131. `859414d3` passed Linux
 `@runtest` **before** round 2 review. The fixes and new tests are backed
-up on `origin/feat/mixed-layout` at **`9ea54d5d` (WIP)**. This includes
+up on `origin/feat/mixed-layout` at **`777a147d` (WIP, not verified)**.
+This checkpoint includes in-progress provenance and JIT ownership edits.
+Last Core IR build saw a missing `~widen` argument; check for newer edits
+and rerun Core IR before LLVM. No PR yet. This includes
 the GC parity fixture, reserved identifier fix and revised sparse bitmaps.
 Linux runtime, runtime evaluator, Stag runtime parity and LLVM test targets
 passed at `64c5bc12` (283 s), including the previously failing JIT tests.
