@@ -31,6 +31,13 @@ means edited locally, not verified. Keep the reproducers when closing items.
   the temporary scalar occupancy representation. Test nested shapes, zero
   stride and bitmap carries at bits 63/64. The rerun now reports the
   pointer-free union's expected 34,359,738,368 bytes instead of rejection.
+  Re-audit: delayed maps alone are insufficient. Repeated alternating
+  pointer/scalar shapes with a late mismatch can cause quadratic rescans;
+  equality, hashing, diagnostics and descriptor checks can still force dense
+  maps. Keep periodic structure and sparse coverage until encoding. Reject
+  only the overflowing candidate: `union [unit; array ptr Header.max_size_words]`
+  can fit via a niche even when the tagged alternative overflows. Compare
+  small layouts against independent naive placement and dense pointer maps.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -44,8 +51,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   Re-audit found `runtime_eval/frame_layout.ml` still accumulates unchecked
   sizes and can fail after entering a region but before cleanup is installed.
   Share the transactional frame builder and test region balance on failure.
-  LLVM must reject a missing or mismatched scanned-static descriptor using
-  the verifier's structural check, not blindly pack an inline header.
+  LLVM now shares `Verify.check_statics` to reject missing or mismatched
+  descriptors. Verify externally declared JIT statics still pass.
 - [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
@@ -54,11 +61,13 @@ means edited locally, not verified. Keep the reproducers when closing items.
   pop/clear and reuse, and doubling at the limit.
   `lower_array.ml` also bypasses capacity checks for literals; use the same
   checked allocation plan for literals (including empty), make and push.
-- [ ] **Core IR escapes — under revision.** Hand-built IR can smuggle
+- [ ] **Core IR escapes — patched.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
   and copies too, without rejecting ordinary loads. No source-level repro
-  established. Mixed transfer tests cover self-assignment, projections,
+  established. The new byte-level analysis is intraprocedural; check CFG
+  joins, partial overwrites and false positives on dynamic copies and aliases.
+  Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
 - [ ] **Code wire — v8 and fixtures patched.** v7 pointer counts
@@ -85,6 +94,8 @@ The corpus count change did not recur; retain 270/268. Updated 47→43:
 each of two pushes combines the sign and capacity checks into one unsigned
 comparison and drops a redundant doubling-overflow branch. Recheck growth
 at the boundary against `Array_capacity.grow`.
+The next build caught a missing `~limit` on Treewalk's `Array_capacity.grow`
+during edits. Rebuild after the capacity changes settle.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
