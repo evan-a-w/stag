@@ -8,9 +8,9 @@ up on `origin/feat/mixed-layout` at **`64c5bc12` (WIP)**. This includes
 the GC parity fixture, reserved identifier fix and revised sparse bitmaps.
 Linux runtime, runtime evaluator, Stag runtime parity and LLVM test targets
 passed for that snapshot (283 s), including the previously failing JIT tests.
-This does not cover the subsequent verifier changes or the additional
-8,460 first-fit comparisons and five invalid-footprint tests. Re-run the
-targeted suite below after those edits, then the full suite.
+The additional 8,460 first-fit comparisons and five invalid-footprint tests
+passed in a separate runtime rerun. Re-run the targeted suite below after
+the subsequent verifier and periodic-search changes, then the full suite.
 Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
 for subsequent edits; `main` contains these notes, not the fixes. Do not
 reset the worktree. The Mac run was stopped; continue on Linux. Use one
@@ -60,6 +60,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   strides 2 and 3 expands despite a common period of 6. Preserve compressed
   structure, reject unaligned pointer-bearing footprints and compare every
   skipped offset with a naive first-fit oracle.
+  New work-bound regression: two occupied words every four, then a
+  three-word scalar. Jumps by two record only residues 0 and 2. Represent
+  the entire rejected interval with its expiry, not just the starting phase.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -123,6 +126,11 @@ means edited locally, not verified. Keep the reproducers when closing items.
   indirect targets, ranges and dereference depths, verification before
   JIT splitting, and costs of repeated whole-program analysis. Keep runtime
   effect annotations and ABI signatures in a single typed description.
+  `Runtime_fn.parameters` now supplies both. Follow-up review of the
+  alias fix: joining a local and global destination must preserve possible
+  external writes. Keep disjoint read slices precise until recursive
+  widening, and distinguish copied capture bytes from unrelated fields.
+  Test the intended diagnostic rather than accepting any verifier error.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
