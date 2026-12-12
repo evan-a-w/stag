@@ -55,6 +55,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   and snapshot failures. LLVM shares `Verify.check_statics`, but split JIT
   objects omit transitive dependencies of external declarations. Validate
   only defined initialisers, resolving references against all declarations.
+  Confirmed in `lib/llvm/test/runtime_codegen.t`: `decoded_forms` aborts
+  on undefined `Static 32`, `poly_comprehensive` on `Fn 121` with both
+  runtimes. Rerun this cram test; do not promote the aborts.
 - [ ] **Array parity — patched.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
