@@ -4,7 +4,8 @@
 
 **Not ready to merge.** M1 landed in #131. `859414d3` passed Linux
 `@runtest` **before** round 2 review. The fixes and new tests are backed
-up on `origin/feat/mixed-layout` at **`6836c80f` (WIP, not building)**.
+up on `origin/feat/mixed-layout` at **`226f3e49` (WIP, not building)**,
+including the GC parity cram fixture omitted from `6836c80f`.
 Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
 for subsequent edits; `main` contains these notes, not the fixes. Do not
 reset the worktree. The Mac run was stopped; continue on Linux. Use one
@@ -41,6 +42,11 @@ means edited locally, not verified. Keep the reproducers when closing items.
   (`test_union_placement.ml`, 4,530 cases). Sparse occupancy now shares
   the bitmap representation; review `Bitmap.difference`, periodic search
   and equality/hash consistency.
+  Re-audit at `6836c80f`: a scalar pair against repeated `[i64; ptr]`
+  retries once per period, and a nine-byte scalar bypasses periodic search.
+  Nested repeats can hide inner periods. Building a frame by repeated union
+  produces a deep left spine and quadratic serialisation. Check scaling,
+  validate occupancy footprints and avoid first-32-pointer hash collisions.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -99,6 +105,12 @@ means edited locally, not verified. Keep the reproducers when closing items.
   runtime calls; summarise direct calls over the call graph. Test via
   `test_provenance.ml`, `test_local_runtime_effect.ml` and real lowering
   in `test_lowered_transfers.ml`.
+  Re-audit at `6836c80f`: argument-order replay of output writes misses
+  aliased arguments. Capture-vector payloads copied into retained quotation
+  storage must be distinguished from the borrowed vector. Check missing
+  indirect targets, ranges and dereference depths, verification before
+  JIT splitting, and costs of repeated whole-program analysis. Keep runtime
+  effect annotations and ABI signatures in a single typed description.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
@@ -131,6 +143,9 @@ missing `~limit`, then `Array_buf.create` missing `~layout` and `~dummy`).
 Both applications are patched. The temporary `Pointer_map` module is gone.
 There is no `@lib/treewalk/test/runtest` directory. First build of `6836c80f`
 hit a reserved identifier (`let effect` in `local_runtime_effect.ml`).
+With the local identifier fix, `@lib/core_ir/test/runtest` passed on Linux,
+including the lowered transfer tests. This is not a full-suite result and
+does not cover the follow-up findings on aliasing and runtime effects.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
