@@ -6,6 +6,11 @@
 `@runtest` **before** round 2 review. The fixes and new tests are backed
 up on `origin/feat/mixed-layout` at **`64c5bc12` (WIP)**. This includes
 the GC parity fixture, reserved identifier fix and revised sparse bitmaps.
+Linux runtime, runtime evaluator, Stag runtime parity and LLVM test targets
+passed for that snapshot (283 s), including the previously failing JIT tests.
+This does not cover the subsequent verifier changes or the additional
+8,460 first-fit comparisons and five invalid-footprint tests. Re-run the
+targeted suite below after those edits, then the full suite.
 Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
 for subsequent edits; `main` contains these notes, not the fixes. Do not
 reset the worktree. The Mac run was stopped; continue on Linux. Use one
@@ -73,9 +78,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   only defined initialisers, resolving references against all declarations.
   Confirmed in `lib/llvm/test/runtime_codegen.t`: `decoded_forms` aborts
   on undefined `Static 32`, `poly_comprehensive` on `Fn 121` with both
-  runtimes. The definition-only fix and split-object tests are now local.
-  Rerun this cram test and the JIT eviction tests (`free`, `settled`);
-  do not promote the aborts.
+  runtimes. The definition-only fix and split-object tests passed the LLVM
+  target at `64c5bc12`, including the eviction tests (`free`, `settled`).
 - [ ] **Array parity — patched.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
