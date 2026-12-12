@@ -4,13 +4,13 @@
 
 **Not ready to merge.** M1 landed in #131. `859414d3` passed Linux
 `@runtest` **before** round 2 review. The fixes and new tests are backed
-up on `origin/feat/mixed-layout` at **`64c5bc12` (WIP)**. This includes
+up on `origin/feat/mixed-layout` at **`9ea54d5d` (WIP)**. This includes
 the GC parity fixture, reserved identifier fix and revised sparse bitmaps.
 Linux runtime, runtime evaluator, Stag runtime parity and LLVM test targets
-passed for that snapshot (283 s), including the previously failing JIT tests.
-The additional 8,460 first-fit comparisons and five invalid-footprint tests
-passed in a separate runtime rerun. Re-run the targeted suite below after
-the subsequent verifier and periodic-search changes, then the full suite.
+passed at `64c5bc12` (283 s), including the previously failing JIT tests.
+At `9ea54d5d` the runtime tests passed with all 13,186 placement cases,
+five invalid-footprint checks and periodic scaling regressions. Re-run the
+targeted suite after the verifier and JIT changes, then the full suite.
 Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
 for subsequent edits; `main` contains these notes, not the fixes. Do not
 reset the worktree. The Mac run was stopped; continue on Linux. Use one
@@ -60,9 +60,12 @@ means edited locally, not verified. Keep the reproducers when closing items.
   strides 2 and 3 expands despite a common period of 6. Preserve compressed
   structure, reject unaligned pointer-bearing footprints and compare every
   skipped offset with a naive first-fit oracle.
-  New work-bound regression: two occupied words every four, then a
-  three-word scalar. Jumps by two record only residues 0 and 2. Represent
-  the entire rejected interval with its expiry, not just the starting phase.
+  Two occupied words every four, then a three-word scalar: jumps by two
+  recorded only residues 0 and 2. `9ea54d5d` records entire rejected
+  intervals with expiry; tested at 100 and 1,000,000 repetitions.
+  Nested performance still under review: two copies of `{(ptr,i64)[N];i64}`
+  against two scalar words should skip to word `2N` without walking the
+  inner repetitions. Track inner and outer periodic witnesses separately.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -131,6 +134,10 @@ means edited locally, not verified. Keep the reproducers when closing items.
   external writes. Keep disjoint read slices precise until recursive
   widening, and distinguish copied capture bytes from unrelated fields.
   Test the intended diagnostic rather than accepting any verifier error.
+  JIT now verifies the live program before splitting objects. Recheck
+  ownership on `free`, especially closures retaining earlier run objects.
+  An unresolved Stag apply signature may receive future implementations
+  under the borrowed aggregate ABI; unknown non-ABI calls need rejection.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
