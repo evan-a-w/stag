@@ -29,8 +29,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   can allocate 512 MiB before rejecting the second pointer. Conversely a
   pointer-free C union of unit and `2^32−1` i64s should not be rejected by
   the temporary scalar occupancy representation. Test nested shapes, zero
-  stride and bitmap carries at words 63/64.
-- [ ] **Descriptors and frames — under revision.** LLVM truncated a stride
+  stride and bitmap carries at bits 63/64. The rerun now reports the
+  pointer-free union's expected 34,359,738,368 bytes instead of rejection.
+- [ ] **Descriptors and frames — patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
   verifier and emission. Check 56-bit byte headers, uint32 fixed word counts
@@ -38,6 +39,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   extents before mutating `Builder`; turn overflow into a lowering diagnostic.
   `test_builder.ml` now checks that the first root narrows the size limit
   for the entire frame, including scalar suffixes, without partial mutation.
+  `Block.Repr` owns classification; test the 50,888-byte stride where
+  reserving the capacity word reduces the maximum by one element.
 - [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
@@ -56,11 +59,13 @@ means edited locally, not verified. Keep the reproducers when closing items.
   both readers and the writer. Check alignment, bounds, trailing versus
   interior zero words, bit 64 and permuted first-use capture order. Collect
   twice after dropping the handle: finalisation releases roots after marking.
-- [ ] **JIT lifetime — tests under revision.** Churn alone does not prove
+- [ ] **JIT lifetime — structured lifecycle tests patched.** Churn alone does not prove
   eviction. Verify the producing run object's `fini` and `dlclose` before
   collection, independently of debug wording. Check mixed global survival
   until `fini` and release afterwards. Heap descriptors must outlive the
-  run object; only local frame/global descriptors may be run-local.
+  run object; only local frame/global descriptors may be run-local. Check
+  the producer's events on each runtime at O0/O2. Successful `dlclose`
+  does not imply physical unmapping.
 
 ### Next verification
 
@@ -76,7 +81,8 @@ allocation in `test_timings.ml` awaits verification.
 ```sh
 nix develop -c bash -c 'ulimit -v 8000000; timeout 1800 dune build -j 2 \
   @stag_runtime/test/runtest @lib/common/test/runtest @lib/runtime/test/runtest \
-  @lib/code_wire/test/runtest @lib/core_ir/test/runtest @lib/llvm/test/runtest'
+  @lib/code_wire/test/runtest @lib/runtime_eval/test/runtest \
+  @lib/core_ir/test/runtest @lib/llvm/test/runtest'
 ```
 
 Then check formatting, re-audit fixes, run full Linux `@runtest` including
