@@ -57,7 +57,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   only defined initialisers, resolving references against all declarations.
   Confirmed in `lib/llvm/test/runtime_codegen.t`: `decoded_forms` aborts
   on undefined `Static 32`, `poly_comprehensive` on `Fn 121` with both
-  runtimes. Rerun this cram test; do not promote the aborts.
+  runtimes. The definition-only fix and split-object tests are now local.
+  Rerun this cram test and the JIT eviction tests (`free`, `settled`);
+  do not promote the aborts.
 - [ ] **Array parity — patched.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
@@ -124,7 +126,9 @@ comparison and drops a redundant doubling-overflow branch. Recheck growth
 at the boundary against `Array_capacity.grow`.
 Two builds caught changing Treewalk interfaces mid-edit (`Array_capacity.grow`
 missing `~limit`, then `Array_buf.create` missing `~layout` and `~dummy`).
-Rebuild after the capacity changes settle.
+Both applications are patched. Retry after the sparse `Pointer_map` edits
+settle; the intermediate layout module referenced `Pointer_map.overlay`
+before it existed. There is no `@lib/treewalk/test/runtest` directory.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
