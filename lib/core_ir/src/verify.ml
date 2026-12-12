@@ -180,6 +180,7 @@ let check_bitmap_bounds ~what ~size_words ~ptr_bitmap =
 
 let check_type_desc_ref
   ~what
+  ~resolve
   (program : Program.t)
   ~size_words
   ~ptr_bitmap
@@ -202,6 +203,7 @@ let check_type_desc_ref
         "Core_ir.Verify: missing type_desc for >50-word mixed layout"
           (what : string)
           (size_words : int)]
+  | true, Some _ when not resolve -> Ok ()
   | true, Some sid ->
     let%bind s = find_static ~what program sid in
     (match s.kind with
@@ -873,93 +875,96 @@ let check_statics ?(is_extern = fun _ -> false) (program : Program.t)
                 ~got:(s.id : Static_id.t)]
         else Ok ()
       in
-      if is_extern sid
-      then Ok ()
-      else (
-        let%bind () =
+      let resolve = not (is_extern sid) in
+      let%bind () =
+        if not resolve
+        then Ok ()
+        else
           check_names_defined ~what:"static" program (Static_data.iter_names s)
-        in
-        match s.kind with
-        | Bytes _ | C_string _ -> Ok ()
-        | Zero_buf len ->
-          if len >= 0
-          then Ok ()
-          else
-            Or_error.error_s
-              [%message
-                "Core_ir.Verify: negative Zero_buf length" (i : int) (len : int)]
-        | Type_desc { size_words; ptr_bitmap } ->
-          Type_desc.catch (fun () ->
-            let (_ : Type_desc.t) =
-              Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap
-            in
-            Ok ())
-          |> Or_error.tag ~tag:(sprintf "static s%d" i)
-        | Array_desc { elem_bytes; elem_bitmap } ->
-          Type_desc.catch (fun () ->
-            let (_ : Type_desc.t) =
-              Type_desc.Array.create_aligned_exn ~elem_bytes ~elem_bitmap
-            in
-            Ok ())
-          |> Or_error.tag ~tag:(sprintf "static s%d" i)
-        | Scanned { words; ptr_bitmap; header_desc } ->
-          let size_words = Array.length words in
-          let%bind () =
-            check_type_desc_ref
-              ~what:(sprintf "static s%d" i)
-              program
-              ~size_words
-              ~ptr_bitmap
-              ~desc:header_desc
+      in
+      match s.kind with
+      | Bytes _ | C_string _ -> Ok ()
+      | Zero_buf len ->
+        if len >= 0
+        then Ok ()
+        else
+          Or_error.error_s
+            [%message
+              "Core_ir.Verify: negative Zero_buf length" (i : int) (len : int)]
+      | Type_desc { size_words; ptr_bitmap } ->
+        Type_desc.catch (fun () ->
+          let (_ : Type_desc.t) =
+            Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap
           in
-          Array.foldi words ~init:(Ok ()) ~f:(fun wi acc w ->
-            let%bind () = acc in
-            if Bitmap.mem ptr_bitmap wi
-            then (
-              match w with
-              | Static_data.Word.Null -> Ok ()
-              | Tag n ->
-                if n > 0 && n < 4096
-                then Ok ()
-                else
-                  Or_error.error_s
-                    [%message
-                      "Core_ir.Verify: static scanned ptr word tag out of range"
-                        (i : int)
-                        (wi : int)
-                        (n : int)]
-              | Static_addr sid ->
-                let%bind target =
-                  find_static ~what:"static ptr word" program sid
-                in
-                (match Static_data.addr_space target with
-                 | Gc -> Ok ()
-                 | Raw ->
-                   Or_error.error_s
-                     [%message
-                       "Core_ir.Verify: static scanned ptr word points to Raw \
-                        static"
-                         (i : int)
-                         (wi : int)
-                         (sid : Static_id.t)])
-              | Int64 _ | Fn_addr _ ->
+          Ok ())
+        |> Or_error.tag ~tag:(sprintf "static s%d" i)
+      | Array_desc { elem_bytes; elem_bitmap } ->
+        Type_desc.catch (fun () ->
+          let (_ : Type_desc.t) =
+            Type_desc.Array.create_aligned_exn ~elem_bytes ~elem_bitmap
+          in
+          Ok ())
+        |> Or_error.tag ~tag:(sprintf "static s%d" i)
+      | Scanned { words; ptr_bitmap; header_desc } ->
+        let size_words = Array.length words in
+        let%bind () =
+          check_type_desc_ref
+            ~what:(sprintf "static s%d" i)
+            ~resolve
+            program
+            ~size_words
+            ~ptr_bitmap
+            ~desc:header_desc
+        in
+        Array.foldi words ~init:(Ok ()) ~f:(fun wi acc w ->
+          let%bind () = acc in
+          if Bitmap.mem ptr_bitmap wi
+          then (
+            match w with
+            | Static_data.Word.Null -> Ok ()
+            | Tag n ->
+              if n > 0 && n < 4096
+              then Ok ()
+              else
                 Or_error.error_s
                   [%message
-                    "Core_ir.Verify: non-pointer word at pointer bitmap index"
+                    "Core_ir.Verify: static scanned ptr word tag out of range"
                       (i : int)
                       (wi : int)
-                      (w : Static_data.Word.t)])
-            else (
-              match w with
-              | Static_data.Word.Int64 _ | Fn_addr _ | Static_addr _ | Null ->
-                Ok ()
-              | Tag n ->
-                Or_error.error_s
-                  [%message
-                    "Core_ir.Verify: Tag word at non-pointer bitmap index"
-                      (i : int)
-                      (wi : int)
-                      (n : int)]))))
+                      (n : int)]
+            | Static_addr _ when not resolve -> Ok ()
+            | Static_addr sid ->
+              let%bind target =
+                find_static ~what:"static ptr word" program sid
+              in
+              (match Static_data.addr_space target with
+               | Gc -> Ok ()
+               | Raw ->
+                 Or_error.error_s
+                   [%message
+                     "Core_ir.Verify: static scanned ptr word points to Raw \
+                      static"
+                       (i : int)
+                       (wi : int)
+                       (sid : Static_id.t)])
+            | Int64 _ | Fn_addr _ ->
+              Or_error.error_s
+                [%message
+                  "Core_ir.Verify: non-pointer word at pointer bitmap index"
+                    (i : int)
+                    (wi : int)
+                    (w : Static_data.Word.t)])
+          else (
+            match w with
+            | Static_data.Word.Int64 _ | Fn_addr _ | Static_addr _ | Null ->
+              Ok ()
+            | Tag n ->
+              Or_error.error_s
+                [%message
+                  "Core_ir.Verify: Tag word at non-pointer bitmap index"
+                    (i : int)
+                    (wi : int)
+                    (n : int)])))
 ;;
 
 let check_program (program : Program.t) : unit Or_error.t =

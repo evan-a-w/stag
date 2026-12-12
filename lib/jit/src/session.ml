@@ -38,8 +38,7 @@ end
 (* A compilation whose run object is loaded. *)
 module Loaded = struct
   type t =
-    { m : Jit.Module.t
-    ; run_owner : Runtime_eval.Run_owner.t
+    { run : Jit.Run.t
     ; run_object : Nativeint.t
     ; entry : Nativeint.t
     ; owner : Owner.t
@@ -302,19 +301,15 @@ let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
 (* The entry stays until the object is gone, so a failure leaves it (and the
    session, broken) describing what is loaded. *)
 let unload t key (loaded : Loaded.t) =
+  let m = Jit.Run.module_ loaded.run in
   (try
-     call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol loaded.m));
-     Lifecycle.emit (Finalized loaded.m.id);
+     call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol m));
+     Lifecycle.emit (Finalized m.id);
      dlclose loaded.run_object;
-     Lifecycle.emit (Unloaded loaded.m.id);
+     Lifecycle.emit (Unloaded m.id);
      Hashtbl.remove t.entries key;
      Owner.free loaded.owner;
-     Jit.free
-       t.jit
-       loaded.m
-       (Runtime_eval.Lower.free_run_owner
-          (Runtime_eval.lower t.rt)
-          loaded.run_owner)
+     Jit.free t.jit loaded.run
    with
    | exn ->
      t.broken <- true;
@@ -393,86 +388,72 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
         ~ty
         ~level:0
     in
-    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
-    let%bind unit_ =
-      Runtime_eval.Lower.compile_expr
-        (Runtime_eval.lower t.rt)
-        ~run_owner
-        ~bindings:
-          (List.filter_map code.captures ~f:(fun { ident; kind; _ } ->
-             match kind with
-             | Plain _ -> Some (ident, (ok_exn (Typed.Ident.info ident)).ty)
-             | Poly _ -> None))
-        ~poly_bindings
-        ~level:1
-        typed
-    in
-    let%bind () = captures_boxed_as_built code.captures unit_ in
     let static_bufs =
       match Hashtbl.find t.static_bufs key with
       | Some static_bufs -> static_bufs
       | None -> Jit.Static_bufs.create ()
     in
-    let%bind m =
-      match
-        Or_error.try_with_join (fun () ->
-          Jit.add
-            t.jit
-            unit_
-            ~num_refs:(List.length refs)
-            ~run_owner
-            ~static_bufs)
+    let load_run (m : Jit.Module.t) =
+      if debug
+      then
+        eprintf
+          "stag_jit: compiling the code of run site %d (%d items emitted) (%d \
+           loaded)\n\
+           %!"
+          site
+          (Map.length m.run_object.program.functions
+           + Map.length m.run_object.program.globals
+           + Map.length m.run_object.program.statics)
+          (Hashtbl.length t.entries + 1);
+      if debug
+      then (
+        let statics, exn_names =
+          match m.program_object with
+          | None -> 0, 0
+          | Some o -> Set.length o.statics, Array.length o.exn_names
+        in
+        eprintf
+          "stag_jit: the program gained %d statics, %d exception names and %d \
+           type table entries\n\
+           %!"
+          statics
+          exn_names
+          (Jit.type_table_entries t.jit - type_table_entries));
+      let%bind run_object = load m in
+      (* Entry has not run, so there are no run globals to unregister. *)
+      try
+        let entry = dlsym run_object (Llvm.Linking.entry_symbol m) in
+        let cell = dlsym run_object (Llvm.Linking.owner_cell_symbol m) in
+        if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;
+        refresh_statics t;
+        Ok (run_object, entry, Owner.create ~cell)
       with
-      | Ok m ->
-        if not (Jit.Static_bufs.is_empty static_bufs)
-        then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
-        Ok m
-      | Error _ as error ->
-        t.broken <- true;
-        error
+      | exn ->
+        dlclose run_object;
+        raise exn
     in
-    if debug
-    then
-      eprintf
-        "stag_jit: compiling the code of run site %d (%d items emitted) (%d \
-         loaded)\n\
-         %!"
-        site
-        (Map.length m.run_object.program.functions
-         + Map.length m.run_object.program.globals
-         + Map.length m.run_object.program.statics)
-        (Hashtbl.length t.entries + 1);
-    if debug
-    then (
-      let statics, exn_names =
-        match m.program_object with
-        | None -> 0, 0
-        | Some o -> Set.length o.statics, Array.length o.exn_names
-      in
-      eprintf
-        "stag_jit: the program gained %d statics, %d exception names and %d \
-         type table entries\n\
-         %!"
-        statics
-        exn_names
-        (Jit.type_table_entries t.jit - type_table_entries));
-    (match load m with
-     | Ok run_object ->
-       if not (String.is_empty m.seal_delta) then register_seals m.seal_delta;
-       let loaded =
-         { Loaded.m
-         ; run_owner
-         ; run_object
-         ; entry = dlsym run_object (Llvm.Linking.entry_symbol m)
-         ; owner =
-             Owner.create
-               ~cell:(dlsym run_object (Llvm.Linking.owner_cell_symbol m))
-         ; last_used = 0
-         }
-       in
+    (match
+       Jit.add
+         t.jit
+         typed
+         ~bindings:
+           (List.filter_map code.captures ~f:(fun { ident; kind; _ } ->
+              match kind with
+              | Plain _ -> Some (ident, (ok_exn (Typed.Ident.info ident)).ty)
+              | Poly _ -> None))
+         ~poly_bindings
+         ~level:1
+         ~check:(captures_boxed_as_built code.captures)
+         ~num_refs:(List.length refs)
+         ~static_bufs
+         ~load:load_run
+     with
+     | Ok (run, (run_object, entry, owner)) ->
+       if not (Jit.Static_bufs.is_empty static_bufs)
+       then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
+       let loaded = { Loaded.run; run_object; entry; owner; last_used = 0 } in
        Hashtbl.set t.entries ~key ~data:loaded;
-       refresh_statics t;
-       Lifecycle.emit (Loaded { site; module_id = m.id });
+       Lifecycle.emit (Loaded { site; module_id = (Jit.Run.module_ run).id });
        Ok (use t loaded)
      | Error _ as error ->
        t.broken <- true;

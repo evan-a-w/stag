@@ -226,6 +226,57 @@ let%expect_test "a long opposing period still skips contiguous mismatches" =
     |}]
 ;;
 
+let%expect_test "nested repetitions preserve inner conflict intervals" =
+  let test length =
+    let inner = array (struct_ [ ptr; i64 ]) ~length in
+    let used = array (struct_ [ inner; i64 ]) ~length:2 in
+    let t, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        layout (c_union [ used; array i64 ~length:2 ]))
+    in
+    printf
+      "length=%d first word=%d bounded work=%b\n"
+      length
+      ((Layout.place t [ Case 1 ]).offset / 8)
+      (Map.find_exn costs "runtime.bitmap" < 100)
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    length=100 first word=200 bounded work=true
+    length=1000000 first word=2000000 bounded work=true
+    |}]
+;;
+
+let%expect_test "composing inner conflict windows across enclosing cycles" =
+  let test n m =
+    let inner = array (struct_ [ ptr; i64 ]) ~length:n in
+    let used = array (struct_ [ inner; ptr ]) ~length:m in
+    let t, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        layout (c_union [ used; array i64 ~length:2 ]))
+    in
+    printf
+      "n=%d m=%d relative first word=%d bounded work=%b bounded allocation=%b\n"
+      n
+      m
+      (((Layout.place t [ Case 1 ]).offset / 8) - 1)
+      (Map.find_exn costs "runtime.bitmap" < 200
+       && Map.find_exn costs "runtime.bitmap.witness" < 200)
+      (Map.find_exn costs "allocated_words" < 100_000)
+  in
+  test 4 100;
+  test 4 1_000_000;
+  test 1_000_000 100;
+  [%expect
+    {|
+    n=4 m=100 relative first word=900 bounded work=true bounded allocation=true
+    n=4 m=1000000 relative first word=9000000 bounded work=true bounded allocation=true
+    n=1000000 m=100 relative first word=200000100 bounded work=true bounded allocation=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect

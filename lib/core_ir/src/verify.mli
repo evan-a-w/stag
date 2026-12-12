@@ -2,8 +2,8 @@ open! Import
 
 val check_program : Program.t -> unit Or_error.t
 
-(** Check initialisers of definitions against all declarations. Split JIT
-    objects need not include the dependencies of external initialisers. *)
+(** Check every declaration's layout. Resolve references only in definitions:
+    split JIT objects need not include dependencies of external initialisers. *)
 val check_statics
   :  ?is_extern:(Static_id.t -> bool)
   -> Program.t

@@ -1335,19 +1335,78 @@ module Reader = struct
     include Hashable.Make_plain (T)
   end
 
+  let read_prefix r ~f =
+    let fail = In.fail r in
+    Header.read r;
+    let list f = In.list r f in
+    let instances = Array.of_list (list (fun () -> Ty_wire.read r)) in
+    let ty_ref () : Decoded.Recorded.t =
+      let instance = In.u32 r in
+      let entry = In.u32 r in
+      if instance >= Array.length instances
+      then fail "a type of no instance"
+      else if not (Type_table.is_ty instances.(instance) entry)
+      then fail "a type of an entry that is no type"
+      else { instance; entry }
+    in
+    let capture_index = ref 0 in
+    let captures =
+      Array.of_list
+        (list (fun () ->
+           let index = !capture_index in
+           incr capture_index;
+           let kind_tag = In.tag r (module Tags.Capture_kind) "capture kind" in
+           let name = In.string r in
+           let (_level : int) = In.i32 r in
+           let kind : Decoded.Capture.Kind.t =
+             match kind_tag with
+             | Plain ->
+               let ty = ty_ref () in
+               let binding = Ty_wire.read_const r in
+               let bytes = In.u32 r in
+               let bitmap_len = In.u32 r in
+               if bitmap_len > (String.length r.data - r.pos) / 8
+               then In.fail r "bitmap word count past the end";
+               let ptr_bitmap = Array.init bitmap_len ~f:(fun _ -> In.i64 r) in
+               let box : Run_code.Capture_box.t = { bytes; ptr_bitmap } in
+               (match Capture.check_box box with
+                | Ok () -> Plain { ty; binding; box }
+                | Error err -> In.fail_error r err)
+             | Poly ->
+               let poly_id = In.u32 r in
+               let sub_captures =
+                 list (fun () ->
+                   let sub = In.u32 r in
+                   if sub >= index
+                   then fail "a polymorphic capture referring forward"
+                   else sub)
+               in
+               Poly { poly_id; sub_captures }
+           in
+           f name kind))
+    in
+    instances, ty_ref, captures
+  ;;
+
+  let capture_widths bytes =
+    Or_error.try_with (fun () ->
+      let r = { In.data = bytes; pos = 0 } in
+      let _, _, widths =
+        read_prefix r ~f:(fun _ -> function
+          | Plain { box; _ } -> box.bytes
+          | Poly _ -> 8)
+      in
+      widths)
+  ;;
+
   let read ~(statics : Statics.t) ~stamps ~owner bytes =
     Or_error.try_with (fun () ->
       let r = { In.data = bytes; pos = 0 } in
       let fail = In.fail r in
-      let instances = ref [||] in
-      let ty_ref () : Decoded.Recorded.t =
-        let instance = In.u32 r in
-        let entry = In.u32 r in
-        if instance >= Array.length !instances
-        then fail "a type of no instance"
-        else if not (Type_table.is_ty !instances.(instance) entry)
-        then fail "a type of an entry that is no type"
-        else { instance; entry }
+      let instances, ty_ref, captures =
+        read_prefix r ~f:(fun name kind ->
+          let ident = Typed.Ident.fresh ~owner stamps name in
+          { Decoded.Capture.ident; direct = false; kind })
       in
       let idents = Raw_ident.Table.create () in
       let ident () =
@@ -1387,8 +1446,7 @@ module Reader = struct
           | Some ty -> Some ty
           | None -> fail "unknown sealed type")
       in
-      let captures = ref [||] in
-      let direct = ref [||] in
+      let direct = Array.create ~len:(Array.length captures) false in
       let lit () : Syntax.Lit.t =
         match In.tag r (module Tags.Lit) "literal" with
         | Int -> Int (In.i64 r)
@@ -1403,10 +1461,10 @@ module Reader = struct
         | Persistent_local -> Persistent_local (ident ())
         | Capture ->
           let index = In.u32 r in
-          if index < Array.length !captures
+          if index < Array.length captures
           then (
-            !direct.(index) <- true;
-            Persistent_local !captures.(index).Decoded.Capture.ident)
+            direct.(index) <- true;
+            Persistent_local captures.(index).Decoded.Capture.ident)
           else fail "a capture of no index"
         | Toplevel -> Toplevel (decl_name ())
         | Free -> Free (In.string r)
@@ -1728,49 +1786,6 @@ module Reader = struct
         in
         { desc; ty }
       in
-      Header.read r;
-      instances := Array.of_list (list (fun () -> Ty_wire.read r));
-      let capture_index = ref 0 in
-      captures
-      := Array.of_list
-           (list (fun () ->
-              let index = !capture_index in
-              incr capture_index;
-              let kind_tag =
-                In.tag r (module Tags.Capture_kind) "capture kind"
-              in
-              let name = In.string r in
-              let (_level : int) = In.i32 r in
-              let ident = Typed.Ident.fresh ~owner stamps name in
-              let kind : Decoded.Capture.Kind.t =
-                match kind_tag with
-                | Plain ->
-                  let ty = ty_ref () in
-                  let binding = Ty_wire.read_const r in
-                  let bytes = In.u32 r in
-                  let bitmap_len = In.u32 r in
-                  if bitmap_len > (String.length r.data - r.pos) / 8
-                  then In.fail r "bitmap word count past the end";
-                  let ptr_bitmap =
-                    Array.init bitmap_len ~f:(fun _ -> In.i64 r)
-                  in
-                  let box : Run_code.Capture_box.t = { bytes; ptr_bitmap } in
-                  (match Capture.check_box box with
-                   | Ok () -> Plain { ty; binding; box }
-                   | Error err -> In.fail_error r err)
-                | Poly ->
-                  let poly_id = In.u32 r in
-                  let sub_captures =
-                    list (fun () ->
-                      let sub = In.u32 r in
-                      if sub >= index
-                      then fail "a polymorphic capture referring forward"
-                      else sub)
-                  in
-                  Poly { poly_id; sub_captures }
-              in
-              { Decoded.Capture.ident; direct = false; kind }));
-      direct := Array.create ~len:(Array.length !captures) false;
       let viewpoint =
         let id = In.u32 r in
         if id = Tags.no_viewpoint
@@ -1785,9 +1800,9 @@ module Reader = struct
       if r.pos <> String.length bytes then fail "trailing bytes";
       let captures =
         Array.to_list
-          (Array.mapi !captures ~f:(fun i cap ->
-             { cap with direct = !direct.(i) }))
+          (Array.mapi captures ~f:(fun i cap ->
+             { cap with direct = direct.(i) }))
       in
-      { Decoded.Code.expr; viewpoint; loc; instances = !instances; captures })
+      { Decoded.Code.expr; viewpoint; loc; instances; captures })
   ;;
 end

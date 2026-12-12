@@ -9,6 +9,7 @@ module Scalar_slot = Scalar_slot
 module Exn_slot = Exn_slot
 module Extern_id = Extern_id
 module Runtime_fn = Runtime_fn
+module Local_runtime_effect = Local_runtime_effect
 module Extern_decl = Extern_decl
 module Instr = Instr
 module Terminator = Terminator

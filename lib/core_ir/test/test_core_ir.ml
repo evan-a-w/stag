@@ -46,9 +46,167 @@ let lower_and_verify_exn source =
   prog
 ;;
 
+let%expect_test "JIT verification includes earlier live runs, not freed runs" =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let%expect_test "run" = ()|} in
+  let check ~free =
+    with_driver source ~f:(fun rt checked ~toplevels ->
+      let lower = Runtime_eval.lower rt in
+      let jit =
+        Jit.create
+          lower
+          ~state:(Runtime_eval.runtime_state rt)
+          ~toplevels
+          { program = source; lib = "unused" }
+        |> Or_error.ok_exn
+      in
+      let expr = (List.hd_exn checked.program.expect_tests).body in
+      let add () =
+        Jit.add
+          jit
+          expr
+          ~num_refs:0
+          ~static_bufs:(Jit.Static_bufs.create ())
+          ~load:(fun _ -> Ok ())
+      in
+      let run, () = Or_error.ok_exn (add ()) in
+      let first = Jit.Run.module_ run in
+      (* No later object names this entry. A check limited to just those objects
+         would miss a malformed body in the live program. *)
+      let fn = Map.find_exn first.run_object.program.functions first.entry in
+      let i = Core_ir.Block_id.to_int fn.entry in
+      fn.blocks.(i) <- { (fn.blocks.(i)) with params = fn.params };
+      if free then Jit.free jit run;
+      let second = add () in
+      print_s
+        [%message
+          (free : bool) ~add:(Or_error.ignore_m second : unit Or_error.t)])
+  in
+  check ~free:false;
+  check ~free:true;
+  [%expect
+    {|
+    ((free false)
+     (add
+      (Error
+       ("Core_ir.Verify: entry block must not have parameters"
+        (fn_ctx "fn jit_entry (fn1)") (entry 0)))))
+    ((free true) (add (Ok ())))
+    |}]
+;;
+
+let%expect_test "JIT aborts a failed load and never commits a dead handle" =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let%expect_test "run" = ()|} in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let lower = Runtime_eval.lower rt in
+    let create () =
+      Jit.create
+        lower
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let expr = (List.hd_exn checked.program.expect_tests).body in
+    let add jit ~load =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load
+    in
+    let ok _ = Ok () in
+    let a, b = create (), create () in
+    let first, () = Or_error.ok_exn (add a ~load:ok) in
+    let other, () = Or_error.ok_exn (add b ~load:ok) in
+    let attempt_free jit run =
+      match Jit.free jit run with
+      | exception Invalid_argument msg -> print_endline msg
+      | () -> print_endline "freed"
+    in
+    attempt_free b first;
+    attempt_free a first;
+    attempt_free a first;
+    let second, () = Or_error.ok_exn (add a ~load:ok) in
+    attempt_free a second;
+    let fail _ = Or_error.error_string "loader failed" in
+    print_s [%sexp (Or_error.ignore_m (add b ~load:fail) : unit Or_error.t)];
+    print_s [%sexp (Or_error.ignore_m (add b ~load:ok) : unit Or_error.t)];
+    attempt_free b other);
+  [%expect
+    {|
+    Core_ir.Lower.Jit.free: run not live in this session
+    freed
+    Core_ir.Lower.Jit.free: run not live in this session
+    freed
+    (Error "loader failed")
+    (Error "an earlier JIT addition failed")
+    freed
+    |}]
+;;
+
 let find_fn_exn (prog : Core_ir.Program.t) name =
   List.find_exn (Map.data prog.functions) ~f:(fun (f : Core_ir.Fn.t) ->
     String.equal f.name name)
+;;
+
+let%expect_test "direct JIT links across object lifetimes" =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let f x = Int.add x 1
+let%expect_test "run" = ()|} in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let jit =
+      Jit.create
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let host = (find_fn_exn (Jit.program jit) "f").id in
+    let add ~load =
+      Jit.add
+        jit
+        (List.hd_exn checked.program.expect_tests).body
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load
+      |> Or_error.ok_exn
+    in
+    let first, () = add ~load:(fun _ -> Ok ()) in
+    let old = Jit.Run.module_ first in
+    let second, () =
+      add ~load:(fun m ->
+        let forbidden =
+          Jit.For_testing.not_linkable
+            jit
+            ~run_fns:m.run_object.fns
+            ~run_globals:m.run_object.globals
+        in
+        List.iter [ `Run; `Program ] ~f:(fun from ->
+          let allows name = not (forbidden ~from name) in
+          let links =
+            List.map
+              [ Core_ir.Name.Fn host
+              ; Fn old.entry
+              ; Global old.owner_cell
+              ; Fn m.entry
+              ; Global m.owner_cell
+              ]
+              ~f:allows
+          in
+          print_s [%message (from : [ `Run | `Program ]) (links : bool list)]);
+        Ok ())
+    in
+    Jit.free jit first;
+    Jit.free jit second);
+  [%expect
+    {|
+    ((from Run) (links (true false false true true)))
+    ((from Program) (links (true false false false false)))
+    |}]
 ;;
 
 let print_fn prog name =

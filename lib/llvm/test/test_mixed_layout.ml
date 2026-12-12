@@ -1212,6 +1212,42 @@ let%expect_test "split JIT statics: resolve declarations, not their \
       (Result.is_ok (Llvm.Emit.emit_text ~linking program))
   in
   check "direct declarations present" [| imported; desc; defined |];
+  let external_kind name kind =
+    check name [| { imported with kind }; desc; defined |]
+  in
+  let external_scanned name words ptr_bitmap header_desc =
+    external_kind name (Scanned { words; ptr_bitmap; header_desc })
+  in
+  let large = Array.create ~len:51 (Static_data.Word.Int64 0L) in
+  large.(0) <- Null;
+  external_scanned
+    "omitted external descriptor dependency"
+    large
+    ptr_bitmap
+    (Some (Static_id.of_int 42));
+  external_scanned "external missing descriptor slot" large ptr_bitmap None;
+  external_scanned
+    "external bad bitmap"
+    [| Null |]
+    (Stag_runtime.Bitmap.single 1)
+    None;
+  external_scanned "external bad pointer word" [| Int64 0L |] ptr_bitmap None;
+  let extra name kind =
+    check
+      name
+      [| imported
+       ; desc
+       ; defined
+       ; { Static_data.id = Static_id.of_int 3; kind }
+      |]
+  in
+  extra "external negative buffer" (Zero_buf (-1));
+  extra
+    "external oversized fixed"
+    (Type_desc { size_words = 1 lsl 32; ptr_bitmap });
+  extra
+    "external invalid stride"
+    (Array_desc { elem_bytes = 7; elem_bitmap = ptr_bitmap });
   check "missing direct declaration" [| desc; defined |];
   check "missing descriptor" [| imported; defined |];
   check
@@ -1223,6 +1259,13 @@ let%expect_test "split JIT statics: resolve declarations, not their \
   [%expect
     {|
     direct declarations present: emitted=true
+    omitted external descriptor dependency: emitted=true
+    external missing descriptor slot: emitted=false
+    external bad bitmap: emitted=false
+    external bad pointer word: emitted=false
+    external negative buffer: emitted=false
+    external oversized fixed: emitted=false
+    external invalid stride: emitted=false
     missing direct declaration: emitted=false
     missing descriptor: emitted=false
     wrong external descriptor: emitted=false

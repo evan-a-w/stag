@@ -4915,10 +4915,28 @@ module Jit = struct
       }
   end
 
+  module Run = struct
+    type t =
+      { module_ : Module.t
+      ; owner : Run_owner.t
+      }
+
+    let module_ t = t.module_
+  end
+
+  module Status = struct
+    type t =
+      | Ready
+      | Adding
+      | Broken
+  end
+
   type t =
     { eval_lower : Eval_lower.t
     ; program : Program.t
     ; lowered : Lowered.t
+    ; live_runs : Run.t Int.Table.t
+    ; mutable status : Status.t
     ; mutable next_module : int
     }
 
@@ -4930,7 +4948,7 @@ module Jit = struct
     ?harness
     runtime_codegen
     =
-    let%map program, (_ : string Located.t list), lowered =
+    let%bind program, (_ : string Located.t list), lowered =
       lower_program
         eval_lower
         ~state:(Some state)
@@ -4942,7 +4960,14 @@ module Jit = struct
         ~keep:true
         ()
     in
-    { eval_lower; program; lowered; next_module = 0 }
+    let%map () = Verify.check_program program in
+    { eval_lower
+    ; program
+    ; lowered
+    ; live_runs = Int.Table.create ()
+    ; status = Ready
+    ; next_module = 0
+    }
   ;;
 
   let program t = t.program
@@ -5024,22 +5049,46 @@ module Jit = struct
     , Global_id.Set.of_list (owner_cell :: List.concat globals) )
   ;;
 
-  let names_in (obj : Object.t) : Name.t -> bool = function
-    | Fn fid -> Set.mem obj.fns fid
-    | Static sid -> Set.mem obj.statics sid
-    | Global gid -> Set.mem obj.globals gid
-    | Extern _ -> false
+  (* The same module handed to the loader is the authority on ownership. Derive
+     an ephemeral lookup index, rather than keeping a second mutable set of
+     private names in sync across [add] and [free]. *)
+  let private_names t ~run_fns ~run_globals =
+    let fns = Fn_id.Hash_set.create () in
+    let globals = Global_id.Hash_set.create () in
+    let include_run (obj : Object.t) =
+      Set.iter obj.fns ~f:(Hash_set.add fns);
+      Set.iter obj.globals ~f:(Hash_set.add globals)
+    in
+    Hashtbl.iter t.live_runs ~f:(fun run -> include_run run.module_.run_object);
+    let private_name ~from : Name.t -> bool =
+      let permanent =
+        match from with
+        | `Program -> true
+        | `Run -> false
+      in
+      function
+      | Fn fid -> Hash_set.mem fns fid || (permanent && Set.mem run_fns fid)
+      | Global gid ->
+        Hash_set.mem globals gid || (permanent && Set.mem run_globals gid)
+      | Static _ | Extern _ -> false
+    in
+    private_name
   ;;
+
+  module For_testing = struct
+    let not_linkable = private_names
+  end
 
   (* What an object defining [fns], [statics] and [globals] emits: those and
      everything they name, which it declares. Naming something [prog] doesn't
-     have (freed, say) is an error, as is naming anything of [not_naming]. *)
+     have (freed, say) is an error. Even live definitions belonging to another
+     run object aren't linkable: these are RTLD_LOCAL. *)
   let object_program
     (prog : Prog_ctx.t)
     ~(fns : Fn_id.Set.t)
     ~(statics : Static_id.Set.t)
     ~(globals : Global_id.Set.t)
-    ~(not_naming : Object.t option)
+    ~not_naming
     =
     let functions = ref Fn_id.Map.empty in
     let statics_ = ref Static_id.Map.empty in
@@ -5065,9 +5114,7 @@ module Jit = struct
       | Extern _ -> ()
     in
     let named (name : Name.t) =
-      (match not_naming with
-       | Some obj when names_in obj name -> forbidden := name :: !forbidden
-       | Some _ | None -> ());
+      if not_naming name then forbidden := name :: !forbidden;
       add name
     in
     Set.iter fns ~f:(fun fid ->
@@ -5101,7 +5148,8 @@ module Jit = struct
             ~of_the_run_object:(forbidden : Name.t list)]
   ;;
 
-  let add t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner ~static_bufs =
+  let prepare t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner ~static_bufs
+    =
     Type_desc.catch
     @@ fun () ->
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
@@ -5193,7 +5241,18 @@ module Jit = struct
         in
         Static_bufs.Lowering.finish static_bufs;
         let seal_delta = Prog_ctx.encode_seal_delta prog ~prev_vps ~prev_tys in
-        Prog_ctx.finish_lowering prog;
+        (* Keep the host's entry and initialisers. The persistent maps include
+           the bodies of *all* live definitions, not just those reachable by
+           name: a closure can call a previously loaded function indirectly.
+           After splitting, external declarations lack transitive dependencies
+           and cannot support whole-program verification. *)
+        let live_program =
+          Prog_ctx.finalize_program
+            prog
+            ~init_fns:t.program.init_fns
+            ~entry_fn:t.program.entry_fn
+        in
+        let%bind () = Verify.check_program live_program in
         let run_fns, run_globals =
           run_items
             prog
@@ -5224,13 +5283,14 @@ module Jit = struct
             ~of_int:Static_id.of_int
           |> Static_id.Set.of_list
         in
+        let not_naming = private_names t ~run_fns ~run_globals in
         let%bind run_program =
           object_program
             prog
             ~fns:run_fns
             ~statics:Static_id.Set.empty
             ~globals:run_globals
-            ~not_naming:None
+            ~not_naming:(not_naming ~from:`Run)
         in
         let run_object : Object.t =
           { fns = run_fns
@@ -5247,7 +5307,7 @@ module Jit = struct
             ~fns
             ~statics
             ~globals
-            ~not_naming:(Some run_object)
+            ~not_naming:(not_naming ~from:`Program)
         in
         let program_object : Object.t =
           { fns
@@ -5263,24 +5323,28 @@ module Jit = struct
         in
         let id = t.next_module in
         t.next_module <- id + 1;
-        { Module.id
-        ; program_object =
-            Option.some_if
-              (not
-                 (Set.is_empty program_object.fns
-                  && Set.is_empty program_object.statics
-                  && Set.is_empty program_object.globals
-                  && Array.is_empty program_object.exn_names))
-              program_object
-        ; run_object
-        ; entry
-        ; owner_cell
-        ; poly_captures = Queue.to_list poly_captures
-        ; seal_delta
-        })
+        let m =
+          { Module.id
+          ; program_object =
+              Option.some_if
+                (not
+                   (Set.is_empty program_object.fns
+                    && Set.is_empty program_object.statics
+                    && Set.is_empty program_object.globals
+                    && Array.is_empty program_object.exn_names))
+                program_object
+          ; run_object
+          ; entry
+          ; owner_cell
+          ; poly_captures = Queue.to_list poly_captures
+          ; seal_delta
+          }
+        in
+        { Run.module_ = m; owner = run_owner })
   ;;
 
-  let free t (m : Module.t) (freed : Eval_lower.Freed.t) =
+  let release t ({ module_ = m; owner } : Run.t) =
+    let freed = Eval_lower.free_run_owner t.eval_lower owner in
     let { Lowered.prog
         ; visited = visited_fns, visited_globals
         ; region_summary
@@ -5299,5 +5363,76 @@ module Jit = struct
     Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
     Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog);
     List.iter m.poly_captures ~f:(Prog_ctx.remove_poly_capture prog)
+  ;;
+
+  let free t (run : Run.t) =
+    let id = run.module_.id in
+    match Hashtbl.find t.live_runs id with
+    | Some registered when Run_owner.equal registered.owner run.owner ->
+      Hashtbl.remove t.live_runs id;
+      release t registered
+    | Some _ | None ->
+      invalid_arg "Core_ir.Lower.Jit.free: run not live in this session"
+  ;;
+
+  let commit t (run : Run.t) =
+    Hashtbl.add_exn t.live_runs ~key:run.module_.id ~data:run;
+    t.status <- Ready
+  ;;
+
+  let abort t run =
+    (* The program object may already have registered permanent static blocks.
+       Never reuse this session or its symbol IDs after a failure. *)
+    t.status <- Broken;
+    release t run
+  ;;
+
+  let add
+    ?bindings
+    ?poly_bindings
+    ?level
+    ?(check = fun _ -> Ok ())
+    t
+    expr
+    ~num_refs
+    ~static_bufs
+    ~load
+    =
+    let%bind () =
+      match t.status with
+      | Broken -> Or_error.error_string "an earlier JIT addition failed"
+      | Adding -> Or_error.error_string "a JIT addition is already in progress"
+      | Ready -> Ok ()
+    in
+    let run_owner = Run_owner.create ~freed:(Queue.create ()) in
+    t.status <- Adding;
+    let prepared =
+      Or_error.try_with_join (fun () ->
+        let%bind unit_ =
+          Eval_lower.compile_expr
+            t.eval_lower
+            ~run_owner
+            ?bindings
+            ?poly_bindings
+            ?level
+            expr
+        in
+        let%bind () = check unit_ in
+        prepare t unit_ ~num_refs ~run_owner ~static_bufs)
+    in
+    match prepared with
+    | Error _ as error ->
+      t.status <- Broken;
+      ignore
+        (Eval_lower.free_run_owner t.eval_lower run_owner : Eval_lower.Freed.t);
+      error
+    | Ok run ->
+      (match Or_error.try_with_join (fun () -> load run.module_) with
+       | Error _ as error ->
+         abort t run;
+         error
+       | Ok loaded ->
+         commit t run;
+         Ok (run, loaded))
   ;;
 end

@@ -132,34 +132,68 @@ let c_name = function
   | Bench_exn -> "stag_bench_exn"
 ;;
 
-let param_tys : t -> Ty.t list = function
-  | Int_div | Int_rem | Int_compare -> [ I64; I64 ]
-  | String_alloc -> [ Ptr Raw; I64 ]
-  | String_len
-  | String_data
-  | Int_of_string
+module Param = struct
+  module Flow = struct
+    type t =
+      | Result
+      | Retained
+      | Output
+      | Result_and_output
+  end
+
+  type t =
+    | Borrow of Ty.t
+    | Bits of Ty.t * Flow.t
+    | Pointee of Addr_space.t * Flow.t
+    | Capture_vector
+    | Destination
+
+  let ty : t -> Ty.t = function
+    | Borrow ty | Bits (ty, _) -> ty
+    | Pointee (space, _) -> Ptr space
+    | Capture_vector | Destination -> Ptr Raw
+  ;;
+end
+
+let parameters : t -> Param.t list =
+  let quote_template : Param.t list =
+    [ Pointee (Gc, Retained); Borrow I64; Pointee (Gc, Retained) ]
+  in
+  let quote_build : Param.t list =
+    quote_template @ [ Pointee (Raw, Retained); Borrow I64; Borrow I64 ]
+  in
+  let quote_captured : Param.t list =
+    quote_build @ [ Capture_vector; Borrow I64 ]
+  in
+  function
+  | Int_div | Int_rem | Int_compare ->
+    [ Bits (I64, Result); Bits (I64, Result) ]
+  | String_alloc -> [ Pointee (Raw, Retained); Borrow I64 ]
+  | String_len | Int_of_string | File_exists | Exn_id ->
+    [ Pointee (Gc, Result) ]
+  | String_data | Data_stack_contains -> [ Bits (Ptr Gc, Result) ]
   | Print_string
   | Print_endline
   | Prerr_string
   | Prerr_endline
   | Read_file
-  | File_exists
   | Remove_file
   | Readdir
   | Getenv
-  | Exn_id
-  | Bench_exn
-  | Data_stack_contains -> [ Ptr Gc ]
-  | String_append
-  | String_concat
-  | String_equal
-  | String_compare
-  | Write_file
-  | Rename_file -> [ Ptr Gc; Ptr Gc ]
-  | String_sub -> [ Ptr Gc; I64; I64 ]
-  | String_get | Mkdir -> [ Ptr Gc; I64 ]
-  | String_of_int | Char_of_code | Print_int | Exit | Alloc_exn_unit -> [ I64 ]
-  | String_of_char | String_of_bool | Print_char -> [ I8 ]
+  | Bench_exn -> [ Borrow (Ptr Gc) ]
+  | String_append | String_concat ->
+    [ Pointee (Gc, Retained); Pointee (Gc, Retained) ]
+  | String_equal | String_compare ->
+    [ Pointee (Gc, Result); Pointee (Gc, Result) ]
+  | Write_file | Rename_file -> [ Borrow (Ptr Gc); Borrow (Ptr Gc) ]
+  | String_sub -> [ Pointee (Gc, Retained); Borrow I64; Borrow I64 ]
+  | String_get -> [ Pointee (Gc, Result); Bits (I64, Result) ]
+  | Mkdir -> [ Borrow (Ptr Gc); Borrow I64 ]
+  | String_of_int | Alloc_exn_unit -> [ Bits (I64, Retained) ]
+  | Char_of_code -> [ Bits (I64, Result) ]
+  | Print_int | Exit -> [ Borrow I64 ]
+  | String_of_char | String_of_bool -> [ Bits (I8, Retained) ]
+  | Print_char -> [ Borrow I8 ]
   | Print_newline
   | Flush
   | Flush_stdout
@@ -173,20 +207,41 @@ let param_tys : t -> Ty.t list = function
   | Bench_start
   | Bench_stop
   | Take_pending_exn -> []
-  | Alloc_exn_string -> [ I64; Ptr Raw ]
-  | Alloc_exn_string_len -> [ I64; Ptr Raw; I64 ]
-  | Match_failure | Reached_error | Test_marker | Exn_fresh_id -> [ Ptr Raw ]
-  | Test_marker_exn -> [ Ptr Raw; Ptr Gc ]
-  | Runtime_error -> [ Ptr Raw; Ptr Raw ]
-  | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
-  | Quote_build_captured ->
-    [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64; Ptr Raw; I64 ]
-  | Quote_deserialize -> [ Ptr Gc; I64; Ptr Gc ]
+  | Alloc_exn_string -> [ Bits (I64, Retained); Pointee (Raw, Retained) ]
+  | Alloc_exn_string_len ->
+    [ Bits (I64, Retained); Pointee (Raw, Retained); Borrow I64 ]
+  | Exn_fresh_id -> [ Pointee (Raw, Retained) ]
+  | Match_failure | Reached_error | Test_marker -> [ Borrow (Ptr Raw) ]
+  | Test_marker_exn -> [ Borrow (Ptr Raw); Borrow (Ptr Gc) ]
+  | Runtime_error -> [ Borrow (Ptr Raw); Borrow (Ptr Raw) ]
+  | Quote_build -> quote_build
+  | Quote_build_captured -> quote_captured
+  | Quote_deserialize -> quote_template
   | Code_erase ->
-    [ Ptr Gc; Ptr Gc; I64; Ptr Gc; Ptr Raw; Ptr Raw; Ptr Gc; I64; I64 ]
-  | Code_erase_run -> [ Ptr Gc; Ptr Raw; Ptr Raw ]
-  | Jit_run -> [ Ptr Raw; Ptr Raw; I64; Ptr Gc; Ptr Gc; Ptr Raw ]
+    [ Pointee (Gc, Output)
+    ; Borrow (Ptr Gc)
+    ; Borrow I64
+    ; Pointee (Gc, Output)
+      (* The default annotation is lifted from the static table. *)
+    ; Borrow (Ptr Raw)
+    ; Destination
+    ; Borrow (Ptr Gc)
+    ; Borrow I64
+    ; Borrow I64
+    ]
+  | Code_erase_run ->
+    [ Pointee (Gc, Result_and_output); Borrow (Ptr Raw); Destination ]
+  | Jit_run ->
+    [ Borrow (Ptr Raw)
+    ; Borrow (Ptr Raw)
+    ; Borrow I64
+    ; Pointee (Gc, Output)
+    ; Pointee (Gc, Output)
+    ; Destination
+    ]
 ;;
+
+let param_tys fn = List.map (parameters fn) ~f:Param.ty
 
 let ret_ty : t -> Ty.t option = function
   | Int_div

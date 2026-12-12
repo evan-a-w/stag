@@ -3,73 +3,48 @@ open! Import
 type source =
   | Value of int
   | Contents of int
+  | Capture_payloads of int
+[@@deriving sexp_of]
 
 type t =
   { result : source list
   ; retained : source list
   ; writes : (int * source list) list
   }
+[@@deriving sexp_of]
 
-let of_runtime_fn (fn : Runtime_fn.t) =
-  let make ?(result = []) ?(retained = []) ?(writes = []) () =
-    { result; retained; writes }
+let of_runtime_fn fn =
+  let result = ref [] in
+  let retained = ref [] in
+  let output = ref [] in
+  let destination = ref None in
+  let add src (flow : Runtime_fn.Param.Flow.t) =
+    match flow with
+    | Result -> result := src :: !result
+    | Retained -> retained := src :: !retained
+    | Output -> output := src :: !output
+    | Result_and_output ->
+      result := src :: !result;
+      output := src :: !output
   in
-  match fn with
-  | Int_div | Int_rem | Int_compare -> make ~result:[ Value 0; Value 1 ] ()
-  | Char_of_code | String_data | Data_stack_contains ->
-    make ~result:[ Value 0 ] ()
-  | String_get -> make ~result:[ Contents 0; Value 1 ] ()
-  | String_len | Int_of_string | File_exists | Exn_id ->
-    make ~result:[ Contents 0 ] ()
-  | String_equal | String_compare -> make ~result:[ Contents 0; Contents 1 ] ()
-  | String_of_int | String_of_char | String_of_bool | Alloc_exn_unit ->
-    make ~retained:[ Value 0 ] ()
-  | Alloc_exn_string | Alloc_exn_string_len ->
-    make ~retained:[ Value 0; Contents 1 ] ()
-  | String_append | String_concat ->
-    make ~retained:[ Contents 0; Contents 1 ] ()
-  | String_alloc | String_sub -> make ~retained:[ Contents 0 ] ()
-  | Quote_build | Quote_build_captured ->
-    (* The capture-source vector is borrowed, not copied into the code handle.
-       Its entries point to the values to be boxed, not to retained slots. *)
-    make ~retained:[ Contents 0; Contents 2; Contents 3 ] ()
-  | Quote_deserialize -> make ~retained:[ Contents 0; Contents 2 ] ()
-  | Code_erase -> make ~writes:[ 5, [ Contents 0 ] ] ()
-  | Code_erase_run ->
-    make ~writes:[ 2, [ Contents 0 ] ] ~result:[ Contents 0 ] ()
-  | Jit_run -> make ~writes:[ 5, [ Contents 3; Contents 4 ] ] ()
-  | Exn_fresh_id
-  | Print_string
-  | Print_endline
-  | Print_int
-  | Print_char
-  | Print_newline
-  | Flush
-  | Flush_stdout
-  | Prerr_string
-  | Prerr_endline
-  | Read_line
-  | Read_all_stdin
-  | Read_file
-  | Write_file
-  | Remove_file
-  | Rename_file
-  | Mkdir
-  | Readdir
-  | Getenv
-  | Argv
-  | Exit
-  | Take_pending_exn
-  | Match_failure
-  | Reached_error
-  | Runtime_error
-  | Test_start_index
-  | Test_marker
-  | Test_marker_exn
-  | Bench_next_session
-  | Bench_next_run
-  | Bench_ready
-  | Bench_start
-  | Bench_stop
-  | Bench_exn -> make ()
+  List.iteri (Runtime_fn.parameters fn) ~f:(fun i -> function
+    | Borrow _ -> ()
+    | Bits (_, flow) -> add (Value i) flow
+    | Pointee (_, flow) -> add (Contents i) flow
+    | Capture_vector -> add (Capture_payloads i) Retained
+    | Destination ->
+      if Option.is_some !destination
+      then
+        raise_s
+          [%message "Multiple runtime output destinations" (fn : Runtime_fn.t)];
+      destination := Some i);
+  let writes =
+    match !destination, !output with
+    | None, [] -> []
+    | None, _ ->
+      raise_s
+        [%message "Missing runtime output destination" (fn : Runtime_fn.t)]
+    | Some i, xs -> [ i, List.rev xs ]
+  in
+  { result = List.rev !result; retained = List.rev !retained; writes }
 ;;

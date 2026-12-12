@@ -89,6 +89,11 @@ module Writer : sig
 end
 
 module Reader : sig
+  (** Source widths in template capture-table order: the exact box size in bytes
+      for plain captures, one owner pointer for polymorphic captures. Only the
+      prefix through the capture table is read and validated. *)
+  val capture_widths : string -> int array Or_error.t
+
   (** What the reference array's indices, viewpoint ids and sealed type ids the
       code refers to are. *)
   module Statics : sig

@@ -3075,17 +3075,13 @@ let%expect_test "b" = print_string p_b.*
       |> Or_error.ok_exn
     in
     let _, expr = List.hd_exn added in
-    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
-    let unit_ =
-      Runtime_eval.Lower.compile_expr lower ~run_owner expr |> Or_error.ok_exn
-    in
     print_s
       [%sexp
         (Core_ir.Lower.Jit.add
            jit
-           unit_
+           expr
            ~num_refs:0
-           ~run_owner
+           ~load:(fun _ -> Ok ())
            ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
          |> Or_error.map ~f:ignore
          : unit Or_error.t)]);

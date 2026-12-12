@@ -13,23 +13,59 @@ module Allocation = struct
   ;;
 end
 
+module Span = struct
+  type t =
+    { lo : int
+    ; hi : int
+    }
+  [@@deriving compare, equal, sexp_of]
+
+  let whole slot = { lo = 0; hi = Allocation.size slot }
+
+  let intersect a b =
+    let lo = Int.max a.lo b.lo
+    and hi = Int.min a.hi b.hi in
+    if lo < hi then Some { lo; hi } else None
+  ;;
+end
+
 module Origin = struct
   module T = struct
     type t =
       | Local of Allocation.t
       | Argument of int
-      | Contents of int
+      | Contents of int * Span.t option
+      | Payloads of int
     [@@deriving compare, equal, sexp_of]
   end
 
   include T
   include Comparable.Make_plain (T)
+
+  (* Recursive calls can repeatedly offset their arguments. Widen conflicting
+     slices of a symbolic input to an unbounded read at summary joins, just as
+     we do for outputs. Local memory still has byte-precise intervals. *)
+  let widen a b =
+    let bits = Core.Set.union a b in
+    let ranges = Int.Table.create () in
+    Core.Set.fold bits ~init:bits ~f:(fun acc -> function
+      | Contents (i, span) as origin ->
+        (match Hashtbl.find ranges i with
+         | None ->
+           Hashtbl.set ranges ~key:i ~data:span;
+           acc
+         | Some prev ->
+           Core.Set.add
+             (Core.Set.remove (Core.Set.remove acc origin) (Contents (i, prev)))
+             (Contents (i, None)))
+      | _ -> acc)
+  ;;
 end
 
 let has_local bits =
   Set.exists bits ~f:(function
     | Origin.Local _ -> true
-    | Argument _ | Contents _ -> false)
+    | Argument _ | Contents _ | Payloads _ -> false)
 ;;
 
 module Address = struct
@@ -50,21 +86,24 @@ module Value = struct
   type t =
     { bits : Origin.Set.t
     ; address : Address.t option
+    ; may_be_external : bool
     }
 
   let equal a b =
     Set.equal a.bits b.bits && Option.equal Address.equal a.address b.address
+    && Bool.equal a.may_be_external b.may_be_external
   ;;
 
-  let data bits = { bits; address = None }
+  let data bits = { bits; address = None; may_be_external = true }
   let clean = data Origin.Set.empty
 
   let base root =
-    { bits = Origin.Set.singleton root; address = Some { root; offset = 0 } }
+    { bits = Origin.Set.singleton root; address = Some { root; offset = 0 }; may_be_external=false }
   ;;
 
   let join a b =
     { bits = Set.union a.bits b.bits
+    ; may_be_external = a.may_be_external || b.may_be_external
     ; address =
         (if Option.equal Address.equal a.address b.address
          then a.address
@@ -74,22 +113,6 @@ module Value = struct
 
   let shift t n =
     { t with address = Option.bind t.address ~f:(fun a -> Address.shift a n) }
-  ;;
-end
-
-module Span = struct
-  type t =
-    { lo : int
-    ; hi : int
-    }
-  [@@deriving compare, equal, sexp_of]
-
-  let whole slot = { lo = 0; hi = Allocation.size slot }
-
-  let intersect a b =
-    let lo = Int.max a.lo b.lo
-    and hi = Int.min a.hi b.hi in
-    if lo < hi then Some { lo; hi } else None
   ;;
 end
 
@@ -167,8 +190,8 @@ module Output = struct
     Set.equal a.bits b.bits && Option.equal Span.equal a.span b.span
   ;;
 
-  let join a b =
-    { bits = Set.union a.bits b.bits
+  let join ~widen a b =
+    { bits = (if widen then Origin.widen else Set.union) a.bits b.bits
     ; span = (if Option.equal Span.equal a.span b.span then a.span else None)
     }
   ;;
@@ -194,18 +217,20 @@ module Summary = struct
     }
   ;;
 
-  let join a b =
-    { result = Set.union a.result b.result
-    ; retained = Set.union a.retained b.retained
+  let join ~widen a b =
+    let union = if widen then Origin.widen else Set.union in
+    { result = union a.result b.result
+    ; retained = union a.retained b.retained
     ; writes =
-        Map.merge_skewed a.writes b.writes ~combine:(fun ~key:_ -> Output.join)
+        Map.merge_skewed a.writes b.writes ~combine:(fun ~key:_ -> Output.join ~widen)
     }
   ;;
 
   let runtime fn =
     let source = function
       | Local_runtime_effect.Value i -> Origin.Argument i
-      | Contents i -> Contents i
+      | Contents i -> Contents (i, None)
+      | Capture_payloads i -> Payloads i
     in
     let bits xs = Origin.Set.of_list (List.map xs ~f:source) in
     let e = Local_runtime_effect.of_runtime_fn fn in
@@ -401,12 +426,17 @@ let analyse (fn : Func.t) ~lookup ~signature =
               (range_for addr len slot)
               ~f:(fun _ source -> out := Set.add !out source);
             !out
-          | Argument i | Contents i ->
-            let out = Set.add acc (Origin.Contents i) in
+          | Argument i ->
+            let span = Option.map (shape addr len) ~f:snd in
+            let out = Set.add acc (Origin.Contents (i, span)) in
             Option.value_map
               (Map.find !summary.writes i)
               ~default:out
-              ~f:(fun output -> Set.union out output.bits))
+              ~f:(fun output ->
+                match output.span, span with
+                | Some a, Some b when Option.is_none (Span.intersect a b) -> out
+                | _ -> Set.union out output.bits)
+          | Contents (i, _) | Payloads i -> Set.add acc (Origin.Payloads i))
     in
     let write ~strong dst (addr : Value.t) len origins =
       if not (Option.equal Int.equal len (Some 0))
@@ -418,7 +448,7 @@ let analyse (fn : Func.t) ~lookup ~signature =
           | _ -> false
         in
         if has_local origins && not local_target then escaping_write dst;
-        if Set.is_empty addr.bits then retain origins;
+        if addr.may_be_external then retain origins;
         Set.iter addr.bits ~f:(function
           | Local slot ->
             let span = range_for addr len slot in
@@ -432,10 +462,10 @@ let analyse (fn : Func.t) ~lookup ~signature =
             let writes =
               Map.update !summary.writes i ~f:(function
                 | None -> output
-                | Some prev -> Output.join prev output)
+                | Some prev -> Output.join ~widen:false prev output)
             in
             summary := { !summary with writes }
-          | Contents _ -> retain origins))
+          | Contents _ | Payloads _ -> retain origins))
     in
     let copy dst src bytes =
       let from = value src
@@ -461,22 +491,51 @@ let analyse (fn : Func.t) ~lookup ~signature =
     in
     let apply (s : Summary.t) args =
       let args = Array.of_list args in
+      let region i = function
+        | None -> value args.(i), None
+        | Some (span : Span.t) ->
+          Value.shift (value args.(i)) span.lo, Some (span.hi - span.lo)
+      in
+      let payloads i =
+        (* The capture vector is a borrowed array of source addresses. Boxing
+           copies the values at those addresses, never the addresses themselves.
+           Deeper symbolic reads also widen to Payloads; include the reachable
+           closure beyond the first dereference, stopping at cycles. *)
+        let addresses = read (value args.(i)) None in
+        let rec visit seen pending =
+          let more = Set.diff (read (Value.data pending) None) seen in
+          if Set.is_empty more then seen else visit (Set.union seen more) more
+        in
+        visit Origin.Set.empty addresses
+      in
       let resolve origins =
         Set.fold origins ~init:Origin.Set.empty ~f:(fun acc -> function
           | Origin.Argument i -> Set.union acc (bits args.(i))
-          | Contents i -> Set.union acc (read (value args.(i)) None)
+          | Contents (i, span) ->
+            let addr, len = region i span in
+            Set.union acc (read addr len)
+          | Payloads i -> Set.union acc (payloads i)
           | Local _ -> assert false)
       in
+      (* Output dependencies are unordered. At this call two formal parameters
+         may denote the same storage: saturate weak writes before checking
+         anything retained or returned. No new addresses are generated here:
+         destinations are fixed and writes only union existing input facts. *)
+      if not (Map.is_empty s.writes)
+      then (
+        let changed = ref true in
+        while !changed do
+          let before = !mem
+          and writes = !summary.writes in
+          Map.iteri s.writes ~f:(fun ~key:i ~data:(out : Output.t) ->
+            let addr, len = region i out.span in
+            write ~strong:false args.(i) addr len (resolve out.bits));
+          changed
+          := not
+               (Set.equal !mem before
+                && Map.equal Output.equal writes !summary.writes)
+        done);
       retain (resolve s.retained);
-      Map.iteri s.writes ~f:(fun ~key:i ~data:(out : Output.t) ->
-        let dst = args.(i) in
-        let addr, len =
-          match out.span with
-          | None -> value dst, None
-          | Some span ->
-            Value.shift (value dst) span.lo, Some (span.hi - span.lo)
-        in
-        write ~strong:false dst addr len (resolve out.bits));
       exceptional ();
       Value.data (resolve s.result)
     in

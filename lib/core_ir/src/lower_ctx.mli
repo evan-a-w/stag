@@ -279,7 +279,6 @@ module Prog_ctx : sig
   val define_fn : t -> Func.t -> unit
   val remove_fn : t -> Fn_id.t -> unit
   val remove_global : t -> Global_id.t -> unit
-  val finish_lowering : t -> unit
 
   val finalize_program
     :  t

@@ -67,12 +67,11 @@ let%expect_test "runtime borrows, comparisons and output buffers" =
          in
          return b (B.load b ~ptr:dst ~offset:0 I64))
     |]);
-  check
-    "borrow capture vector"
+  check_sources (fun ~local ->
     [| build 0 "quote" (Some (Ptr Gc)) (fun b ->
          let src = slot b 8
          and vector = slot b 8 in
-         B.store b ~ptr:src ~offset:0 ~value:(B.const_int b 42) I64;
+         B.store b ~ptr:src ~offset:0 ~value:(bits b (source b ~local)) I64;
          B.store b ~ptr:vector ~offset:0 ~value:src (Ptr Raw);
          let zero = B.const_int b 0 in
          let args =
@@ -92,14 +91,79 @@ let%expect_test "runtime borrows, comparisons and output buffers" =
               b
               (Ptr Gc)
               (Runtime_call { fn = Quote_build_captured; args })))
-    |];
+    |]);
   [%expect
     {|
     argument: accepted
     frame: rejected
     argument: accepted
     frame: rejected
-    borrow capture vector: accepted
+    argument: accepted
+    frame: rejected
+    |}]
+;;
+
+let%expect_test "output aliases reach a fixed point regardless of parameter \
+                 order"
+  =
+  (* The first output depends on the third output through the second parameter.
+     Replaying outputs once by index misses the dependency. *)
+  let forward =
+    build 1 "alias" None (fun b ->
+      let dst = B.add_param b (Ptr Raw) in
+      let input = B.add_param b (Ptr Raw) in
+      let output = B.add_param b (Ptr Raw) in
+      let word = B.add_param b I64 in
+      B.store b ~ptr:output ~offset:0 ~value:word I64;
+      let reloaded = B.load b ~ptr:input ~offset:0 I64 in
+      B.store b ~ptr:dst ~offset:0 ~value:reloaded I64;
+      B.terminate b (Return None))
+  in
+  let exercise ~alias ~local =
+    let caller =
+      build 0 "caller" (Some I64) (fun b ->
+        let dst = slot b 8 in
+        let output = slot b 16 in
+        let input = B.ptr_add_const b Raw output (if alias then 0 else 8) in
+        B.store b ~ptr:input ~offset:0 ~value:(B.const_int b 42) I64;
+        let args = [ dst; input; output; bits b (source b ~local) ] in
+        B.emit_void b (Direct_call { callee = forward.id; args });
+        return b (B.load b ~ptr:dst ~offset:0 I64))
+    in
+    [| caller; forward |]
+  in
+  check_sources (exercise ~alias:true);
+  check "disjoint fields" (exercise ~alias:false ~local:true);
+  [%expect
+    {|
+    argument: accepted
+    frame: rejected
+    disjoint fields: accepted
+    |}]
+;;
+
+let%expect_test "callee returns borrowed memory after writing through another \
+                 formal"
+  =
+  let forward =
+    build 1 "alias" (Some I64) (fun b ->
+      let output = B.add_param b (Ptr Raw) in
+      let input = B.add_param b (Ptr Raw) in
+      let word = B.add_param b I64 in
+      B.store b ~ptr:output ~offset:0 ~value:word I64;
+      return b (B.load b ~ptr:input ~offset:0 I64))
+  in
+  check_sources (fun ~local ->
+    let caller =
+      build 0 "caller" (Some I64) (fun b ->
+        let p = slot b 8 in
+        let args = [ p; p; bits b (source b ~local) ] in
+        return b (B.emit_val b I64 (Direct_call { callee = forward.id; args })))
+    in
+    [| caller; forward |]);
+  [%expect {|
+    argument: accepted
+    frame: rejected
     |}]
 ;;
 

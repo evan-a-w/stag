@@ -571,6 +571,46 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
     |}]
 ;;
 
+let%expect_test "template widths preserve table order and count only the poly \
+                 owner"
+  =
+  let ((body, _) as quote) = List.hd_exn (quotes "let f (x : int) = .< x >.") in
+  let capture = List.hd_exn (captures body) in
+  let plain bytes ptr_bitmap =
+    match capture.kind with
+    | Plain p ->
+      { capture with
+        direct = false
+      ; kind = Plain { p with box = { bytes; ptr_bitmap } }
+      }
+    | Poly _ -> assert false
+  in
+  let widths sub_captures =
+    let poly = { capture with kind = Poly { poly_id = 7; sub_captures } } in
+    let captures = [ plain 0 [||]; plain 3 [||]; plain 24 [| 4L |]; poly ] in
+    let written, _, _, _ = ok_exn (write ~captures quote) in
+    Code_wire.Reader.capture_widths written.bytes
+  in
+  print_s [%sexp (ok_exn (widths [ 0; 1; 2 ]) : int array)];
+  print_s [%sexp (Or_error.is_error (widths [ 3 ]) : bool)];
+  [%expect {|
+    (0 3 24 8)
+    true
+    |}]
+;;
+
+let%expect_test "empty capture table and truncated header" =
+  let quote = List.hd_exn (quotes "let f = .< 1 >.") in
+  let written, _, _, _ = ok_exn (write ~captures:[] quote) in
+  let widths = Code_wire.Reader.capture_widths in
+  print_s [%sexp (ok_exn (widths written.bytes) : int array)];
+  print_s [%sexp (Or_error.is_error (widths "") : bool)];
+  [%expect {|
+    ()
+    true
+    |}]
+;;
+
 let%expect_test "writer rejects invalid capture boxes before serialisation" =
   let ((body, _) as quote) = List.hd_exn (quotes "let f (x : int) = .< x >.") in
   let capture = List.hd_exn (captures body) in

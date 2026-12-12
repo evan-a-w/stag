@@ -206,7 +206,7 @@ let periodic_maps =
       bits, dense))
 ;;
 
-let seed (bits, dense) ~clip =
+let add_region used ~base (bits, dense) ~clip =
   let put used first stop bits =
     match
       Occupancy.place
@@ -223,19 +223,29 @@ let seed (bits, dense) ~clip =
   (* Pre-fill a word so that the following insertion leaves two slices of the
      same repetition, with neither slice boundary necessarily in phase. *)
   let used =
-    if clip
-    then
+    match clip with
+    | Some i ->
       put
-        Occupancy.empty
-        5
-        6
-        (if dense.(3) then Bitmap.single 0 else Bitmap.empty)
-    else Occupancy.empty
+        used
+        (base + i)
+        (base + i + 1)
+        (if dense.(i) then Bitmap.single 0 else Bitmap.empty)
+    | None -> used
   in
-  put used 2 (2 + Array.length dense) bits
+  put used base (base + Array.length dense) bits
 ;;
 
-let check_skips used occupied ~start ~align ~bytes ~bits ~candidate ~reserved =
+let check_skips
+  ?first_fit
+  used
+  occupied
+  ~start
+  ~align
+  ~bytes
+  ~bits
+  ~candidate
+  ~reserved
+  =
   let at i =
     if i < 2 || i >= Array.length occupied + 2
     then None
@@ -256,6 +266,7 @@ let check_skips used occupied ~start ~align ~bytes ~bits ~candidate ~reserved =
   while not (fits !expected) do
     expected := !expected + align
   done;
+  Option.iter first_fit ~f:(fun word -> [%test_eq: int] (word * 8) !expected);
   let fail off =
     raise_s
       [%message
@@ -309,8 +320,8 @@ let check_skips used occupied ~start ~align ~bytes ~bits ~candidate ~reserved =
 
 let%test_unit "occupancy retries never skip the first compatible footprint" =
   List.iter periodic_maps ~f:(fun ((_, occupied) as map) ->
-    List.iter [ false; true ] ~f:(fun clip ->
-      let used = seed map ~clip in
+    List.iter [ None; Some 3 ] ~f:(fun clip ->
+      let used = add_region Occupancy.empty ~base:2 map ~clip in
       List.iter periodic_maps ~f:(fun (bits, candidate) ->
         (* A three-byte reservation ending at zero excludes nothing. *)
         List.iter
@@ -337,6 +348,103 @@ let%test_unit "occupancy retries never skip the first compatible footprint" =
             ~candidate:(Array.create ~len:((bytes + 7) / 8) false)
             ~reserved:35
         done)))
+;;
+
+let%test_unit "nested repeats across independently clipped regions" =
+  let nested =
+    List.concat_map [ 2; 3 ] ~f:(fun stride ->
+      List.init stride ~f:(fun phase ->
+        let inner =
+          Bitmap.repeat (Bitmap.single phase) ~stride_words:stride ~count:3
+        in
+        let outer = (3 * stride) + 1 in
+        let bits = Bitmap.repeat inner ~stride_words:outer ~count:3 in
+        let dense =
+          Array.init (3 * outer) ~f:(fun i ->
+            let j = i % outer in
+            j < 3 * stride && j % stride = phase)
+        in
+        bits, dense))
+  in
+  List.iter nested ~f:(fun ((_, a) as left) ->
+    List.iter nested ~f:(fun ((_, b) as right) ->
+      let boundary = 2 + Array.length a in
+      let used = add_region Occupancy.empty ~base:2 left ~clip:(Some 5) in
+      let used = add_region used ~base:boundary right ~clip:(Some 13) in
+      List.iter nested ~f:(fun (bits, candidate) ->
+        List.iter
+          [ 0; 6; boundary - 4; boundary + 1 ]
+          ~f:(fun word ->
+            check_skips
+              used
+              (Array.append a b)
+              ~start:(8 * word)
+              ~align:8
+              ~bytes:(8 * Array.length candidate)
+              ~bits
+              ~candidate
+              ~reserved:(-3)))))
+;;
+
+let%test_unit "first legal start at the expiry of the shorter periodic region" =
+  (* A scalar followed by [stride - 1] pointers repeats until the trailing
+     all-pointer region. A full stride of pointers first fits immediately after
+     the final scalar, not at the end of either region. *)
+  List.iter [ 2; 3; 5 ] ~f:(fun stride ->
+    let length = 7 * stride in
+    let pattern = Bitmap.shift (Bitmap.all_ones (stride - 1)) ~words:1 in
+    let bits = Bitmap.repeat pattern ~stride_words:stride ~count:7 in
+    let a = Array.init length ~f:(fun i -> i % stride <> 0) in
+    let b = Array.create ~len:(length + 3) true in
+    let used = add_region Occupancy.empty ~base:2 (bits, a) ~clip:None in
+    let used =
+      add_region
+        used
+        ~base:(2 + length)
+        (Bitmap.all_ones (Array.length b), b)
+        ~clip:None
+    in
+    let first_fit = 2 + length - stride + 1 in
+    List.iter
+      [ stride; stride + 1 ]
+      ~f:(fun n ->
+        check_skips
+          ~first_fit
+          used
+          (Array.append a b)
+          ~start:16
+          ~align:8
+          ~bytes:(8 * n)
+          ~bits:(Bitmap.all_ones n)
+          ~candidate:(Array.create ~len:n true)
+          ~reserved:(-3)))
+;;
+
+let%test_unit "unequal phase expiries across a change of polarity" =
+  (* Every trial straddles the join until the first legal start. Even starts
+     disagree on the left and odd starts on the right, so extending both
+     exclusions to the later boundary would skip the join itself. *)
+  let alternating phase count =
+    ( Bitmap.repeat (Bitmap.single phase) ~stride_words:2 ~count
+    , Array.init (2 * count) ~f:(fun i -> i % 2 = phase) )
+  in
+  List.iter [ 0; 1 ] ~f:(fun phase ->
+    let ((_, a) as left) = alternating phase 5 in
+    let ((_, b) as right) = alternating (1 - phase) 13 in
+    let bits, candidate = alternating (1 - phase) 8 in
+    let boundary = 2 + Array.length a in
+    let used = add_region Occupancy.empty ~base:2 left ~clip:None in
+    let used = add_region used ~base:boundary right ~clip:None in
+    check_skips
+      ~first_fit:boundary
+      used
+      (Array.append a b)
+      ~start:16
+      ~align:8
+      ~bytes:(8 * Array.length candidate)
+      ~bits
+      ~candidate
+      ~reserved:(-3))
 ;;
 
 let%test_unit "occupancy rejects invalid footprints before searching" =
