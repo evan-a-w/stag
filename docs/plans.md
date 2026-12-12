@@ -2,13 +2,13 @@
 
 ## Resume here: M2 mixed layout — 12/12/2026
 
-**Not ready to merge.** M1 landed in #131. The last pushed M2 baseline
-`feat/mixed-layout` at `859414d3` passed Linux `@runtest` **before** round 2
-review. The fixes below are in the Linux worktree
-`~/.prigh/worktrees/stag/feat-mixed-layout`, including new untracked files.
-Check `git status -sb` there before resuming; `main` contains these notes,
-not the fixes. Do not reset the worktree. The Mac run was stopped; continue
-on Linux. Use one build at a time.
+**Not ready to merge.** M1 landed in #131. `859414d3` passed Linux
+`@runtest` **before** round 2 review. The fixes and new tests are backed
+up on `origin/feat/mixed-layout` at **`6836c80f` (WIP, not building)**.
+Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
+for subsequent edits; `main` contains these notes, not the fixes. Do not
+reset the worktree. The Mac run was stopped; continue on Linux. Use one
+build at a time.
 
 ### Round 2 findings and verification checklist
 
@@ -38,7 +38,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   only the overflowing candidate: `union [unit; array ptr Header.max_size_words]`
   can fit via a niche even when the tagged alternative overflows. Compare
   small layouts against independent naive placement and dense pointer maps
-  (`test_union_placement.ml`, 4,530 cases added, not yet run).
+  (`test_union_placement.ml`, 4,530 cases). Sparse occupancy now shares
+  the bitmap representation; review `Bitmap.difference`, periodic search
+  and equality/hash consistency.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -50,9 +52,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
   `Block.Repr` owns classification; test the 50,888-byte stride where
   reserving the capacity word reduces the maximum by one element.
   Both backends now use `Frame_layout.Builder`. Re-audit found that
-  `Exclave` clears the region mark before snapshotting can fail. Keep one
-  typed region state and check stack depth and budget on tail replacement
-  and snapshot failures. LLVM shares `Verify.check_statics`, but split JIT
+  `Exclave` cleared the region mark before snapshotting could fail. The
+  `Fn_region` state now retains ownership; check stack depth and budget on
+  tail replacement and snapshot failures. LLVM shares `Verify.check_statics`, but split JIT
   objects omit transitive dependencies of external declarations. Validate
   only defined initialisers, resolving references against all declarations.
   Confirmed in `lib/llvm/test/runtime_codegen.t`: `decoded_forms` aborts
@@ -70,7 +72,7 @@ means edited locally, not verified. Keep the reproducers when closing items.
   header cell for zero-stride addresses; verify across indices, growth and
   copying. `test_shape.ml` covers first-added declaration precedence. Check
   chained substitutions, open rows and polymorphic aliases separately.
-- [ ] **Core IR escapes — re-audit failed.** Hand-built IR can smuggle
+- [ ] **Core IR escapes — replacement pass awaiting verification.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
   and copies too, without rejecting ordinary loads. No source-level repro
@@ -89,7 +91,7 @@ means edited locally, not verified. Keep the reproducers when closing items.
   can reconstruct an address. These are verifier examples, not evidence
   of a source-level safety failure. Test real lowered quotations and
   aggregate calls as positive controls.
-  Implementation plan: run `Local_provenance` after structural verification.
+  `Local_provenance` now runs after structural verification.
   Separate parameter addresses from pointee contents. Track sparse half-open
   ranges; strongly overwrite only unique in-bounds locations. Send handler
   facts to the continuation after `Exn_setjmp`. Comparisons carry data
@@ -126,9 +128,9 @@ comparison and drops a redundant doubling-overflow branch. Recheck growth
 at the boundary against `Array_capacity.grow`.
 Two builds caught changing Treewalk interfaces mid-edit (`Array_capacity.grow`
 missing `~limit`, then `Array_buf.create` missing `~layout` and `~dummy`).
-Both applications are patched. Retry after the sparse `Pointer_map` edits
-settle; the intermediate layout module referenced `Pointer_map.overlay`
-before it existed. There is no `@lib/treewalk/test/runtest` directory.
+Both applications are patched. The temporary `Pointer_map` module is gone.
+There is no `@lib/treewalk/test/runtest` directory. First build of `6836c80f`
+hit a reserved identifier (`let effect` in `local_runtime_effect.ml`).
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
