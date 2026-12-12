@@ -448,8 +448,8 @@ let%expect_test "a partial application result is written without a mode only \
     |}]
 ;;
 
-let%expect_test "a function value result whose curry may be any point reads \
-                 back as a partial application"
+let%expect_test "a non-bare curried arrow result keeps its mode even when \
+                 curry is unconstrained"
   =
   let a = var () in
   let r = var () in
@@ -458,7 +458,37 @@ let%expect_test "a function value result whose curry may be any point reads \
   print (arrow ~curry:(Var (var ())) a Type.int r function_value);
   [%expect
     {|
-    polar: int @ _ -> int -> int
+    polar: int @ _ -> (int -> int) @ global
     exact: int @ _ -> @(>= nonportable gc) int -> int
+    |}]
+;;
+
+let%expect_test "a tail-called callback prints as -> @(_) unless another \
+                 variable constrains its curry"
+  =
+  let mk_cb () =
+    let a = var () in
+    let b = var () in
+    let res = var () in
+    let out = var () in
+    let curry = var () in
+    ok_exn (Mode.Var.submode_on res curry Locality reason);
+    let inner = arrow b Type.string out Type.int in
+    let cb = arrow ~curry:(Var curry) a Type.string res inner in
+    cb, res, curry
+  in
+  let cb, _, _ = mk_cb () in
+  print (arrow (var ()) cb (var ()) Type.int);
+  let cb1, res1, curry1 = mk_cb () in
+  let cb2, res2, curry2 = mk_cb () in
+  ok_exn (Mode.Var.submode_on res1 curry2 Locality reason);
+  ok_exn (Mode.Var.submode_on res2 curry1 Locality reason);
+  print (arrow (var ()) cb1 (var ()) (arrow (var ()) cb2 (var ()) Type.int));
+  [%expect
+    {|
+    polar: (string @ _ -> @(_) string @ _ -> int @ _) @ _ -> int @ _
+    exact: (string @ _ -> @(_) string @ _ -> int @ _) @ _ -> int @ _
+    polar: (string @ _ -> (string @ _ -> int @ _) @ (<= regional)) @ _ -> ((string @ _ -> (string @ _ -> int @ _) @ (<= regional)) @ _ -> int @ _) @ _
+    exact: (string @ _ -> (string @ _ -> int @ _) @ (<= regional)) @ _ -> ((string @ _ -> (string @ _ -> int @ _) @ (<= regional)) @ _ -> int @ _) @ _
     |}]
 ;;

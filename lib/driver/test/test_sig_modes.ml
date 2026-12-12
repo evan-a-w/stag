@@ -654,9 +654,9 @@ end
       val arg : string @ 'm0 -> string @ ('m0 >= portable) with 'm0 <= global
       val res : string @ 'm0 -> string @ ('m0 >= gc)
       val callback : (string @ exclave('m0) -> unit) -> string @ 'm0 -> unit
-      val alone : unit -> string @ (>= nonportable external)
-      val exclave_arg : string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and meet(locality('m0), regional) <= locality('m1)
-      val both_ways : ptr[string -> string @ 'm0] -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0)
+      val alone : unit -> string @ (>= nonportable external read_only)
+      val exclave_arg : string @ 'm0 -> string @ ('m0 <= regional)
+      val both_ways : ptr[string -> string @ 'm0] -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and access('m1) <= access('m0)
     end
     |}];
   show "let f (x : string @ ('m >= gc)) = x";

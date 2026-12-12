@@ -215,7 +215,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
     {|
     default @@ const
     val value : string @ 'm0 -> @('m0 >= gc) <'a @ _>{..'b} @ (<= global gc) -> list[Stag.Toplevel.t] @ ('m0 >= nonportable gc) with 'm0 <= global
-    val c1 : <(<'a @ 'm1>{x?'b : immut 'c @ 'm2; ..'d} @ 'm0 -> <('c @ 'm5 -> 'a * <'e @ 'm7>{x : 'e @ 'm8 <- _; ..'f} @ 'm6) @ 'm4>{..'g} @ 'm3) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm9] with 'm0 <= 'm3 and 'm0 <= global and 'm1 <= 'm6 and release(locality('m1)) <= locality('m6) and 'm1 <= regional and portable <= 'm2 and stage('m5) <= stage('m2) and provenance('m5) <= provenance('m2) and meet(locality('m5), regional) <= locality('m2) and access('m5) <= access('m2) and 'm8 <= 'm7 and nonportable <= 'm6 and gc <= 'm3 and nonportable gc <= 'm9 and 'm9 <= 'm4 and release(locality('m9)) <= locality('m4)
+    val c1 : <(<'a @ 'm1>{x?'b : immut 'c @ 'm2; ..'d} @ 'm0 -> <('c @ 'm5 -> 'a * <'e @ 'm7>{x : 'e @ 'm8 <- _; ..'f} @ 'm6) @ 'm4>{..'g} @ 'm3) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm9] with stage('m0) <= stage('m3) and provenance('m0) <= provenance('m3) and 'm0 <= global and 'm1 <= 'm6 and release(locality('m1)) <= locality('m6) and 'm1 <= regional and portable <= 'm2 and stage('m5) <= stage('m2) and provenance('m5) <= provenance('m2) and meet(locality('m5), regional) <= locality('m2) and access('m5) <= access('m2) and 'm8 <= 'm7 and nonportable <= 'm6 and gc <= 'm3 and nonportable gc <= 'm9 and 'm9 <= 'm4 and release(locality('m9)) <= locality('m4)
     sealed
     |}]
 ;;
@@ -802,13 +802,13 @@ let bad_tail (h : holder) = Lib.tail h.cmp "a" "b"
     {|
     default @@ const
     val nontail : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> int @ _) @ _) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> bool @ _
-    val tail : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ (<= regional)) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
+    val tail : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
     ok_user checked
     File "user.stag", line 3, characters 37-42:
     3 | let bad_tail (h : holder) = Lib.tail h.cmp "a" "b"
                                              ^^^^^
-    Error: This expression has type string @ local -> (string @ local -> int) @ local external but an expression was expected of type string -> string -> int
-    Their modes differ: This is local, because a function type fixes it, as a function is used at a type with other modes, but must be at most regional, because it is annotated (<= regional) (at lib.stagi:3:101-114)
+    Error: This expression has type string @ local -> (string @ local -> int) @ local external but an expression was expected of type string -> (string -> int) @ local external
+    Their modes differ: This is local, because a function type fixes it, as a function is used at a type with other modes, then it is a curried arrow's partial application (at lib.stagi:3:52-53), but must be at most regional, because a function type fixes it, as the function types are unified
     |}]
 ;;
 
@@ -1064,7 +1064,7 @@ let swap x f = f x x
     val mut held : string @@ static
     (* val hold : string @ (<= global) -> unit @ _: weakly polymorphic, so annotate hold *)
     val pass : ptr[string @@ 'm1] @ 'm0 -> ptr[string @@ 'm1] @ exclave('m0)
-    val swap : 'a @ 'm0 -> ('a @ ('m0 <= regional >= portable) -> ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ (<= regional)) @ _ -> 'b @ 'm1
+    val swap : 'a @ 'm0 -> ('a @ ('m0 <= regional >= portable) -> @(_) 'a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> 'b @ 'm1
     sealed
     |}]
 ;;
@@ -1087,7 +1087,7 @@ let compose f g x = f (g x)
     val pass : ptr[string @@ 'm1] @ 'm0 -> ptr[string @@ 'm1] @ exclave('m0)
     val set : ptr[string] @ (<= writable) -> string @ (<= global gc) -> unit @ _
     val mut held : string @@ static
-    val swap : 'a @ 'm0 -> ('a @ ('m0 <= regional >= portable) -> ('a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ (<= regional)) @ _ -> 'b @ 'm1
+    val swap : 'a @ 'm0 -> ('a @ ('m0 <= regional >= portable) -> @(_) 'a @ ('m0 <= regional >= portable) -> 'b @ 'm1) @ _ -> 'b @ 'm1
     val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ ('m2 <= regional >= portable) -> 'a @ 'm0) @ _ -> 'c @ 'm2 -> 'b @ 'm1 with 'm0 <= regional
     sealed
     as general
@@ -1285,28 +1285,408 @@ let f3 = A.m
     |}]
 ;;
 
-(* A gap (docs/plans.md): the argument of the function in [option] is bounded on
-   access ([writable]), which the interface leaves out as [int] crosses access,
-   so it doesn't seal. *)
-let%expect_test "a returned function value in an option" =
+let%expect_test "a returned function value in an option and other non-spine \
+                 positions"
+  =
   round_trip
+    ~as_general:true
     {|
 let g (y : int) = y
 let r : ptr[int -> int] = Ptr.make g
 let f9 (x : int) = Some r.*
+let f_tup (x : int) = (Some r.*, 1)
+let f_arrow_ro (x : option[int -> (int -> int) @ read_only]) = x
+let f_code_ro (p : ptr[<int @ read_only>{}]) = p
+let f_code_top (c : <int @ read_only>{}) = c
+let mut m_fn : int -> (int -> int) @ read_only = fun (x : int) -> fun (y : int) -> y
+let mut m_code : <int @ read_only>{} = .< 1 >.
+module type S = sig
+  val f : int @ 'm -> int with 'm <= global gc writable
+end
 |};
   [%expect
     {|
-    val g : int @ _ -> int @ _ @@ const
-    val r : ptr[int -> int]
-    val f9 : int @ _ -> option[int @ 'm0 -> int @ 'm1] @@ const with 'm0 <= global gc and nonportable gc <= 'm1
-    File "a.stagi", line 3, characters 0-107:
-    3 | val f9 : int @ _ -> option[int @ 'm0 -> int @ 'm1] @@ const with 'm0 <= global gc and nonportable gc <= 'm1
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: The value f9 has type int @ _ -> option[int @ 'm0 -> int @ 'm1] @ (>= nonportable gc) with 'm0 <= global gc writable and nonportable gc <= 'm1, which is not as general as the type int @ 'm0 -> option[int @ 'm1 -> int @ 'm2] with 'm1 <= global gc and nonportable gc <= 'm2 of the signature
-    File "a.stag", line 4, characters 0-27:
-    4 | let f9 (x : int) = Some r.*
-        ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    default @@ const
+    val g : int @ _ -> int @ _
+    val r : ptr[int -> int] @@ nonportable
+    val f9 : int @ _ -> option[int @ 'm0 -> int @ 'm1] with 'm0 <= global gc writable and nonportable gc <= 'm1
+    val f_tup : int @ _ -> option[int @ 'm0 -> int @ 'm1] * int with 'm0 <= global gc writable and nonportable gc <= 'm1
+    val f_arrow_ro : option[int -> (int -> int) @ read_only] @ 'm0 -> option[int -> (int -> int) @ read_only] @ exclave('m0)
+    val f_code_ro : ptr[<int @ read_only>{}] @ 'm0 -> ptr[<int @ read_only>{}] @ exclave('m0)
+    val f_code_top : <int>{} @ 'm0 -> <int>{} @ exclave('m0)
+    val mut m_fn : int -> (int -> int) @ read_only @@ static
+    val mut m_code : <int @ read_only>{} @@ static
+    module type S = sig
+      val f : int @ (<= global gc writable) -> int
+    end
+    sealed
+    as general
+    |}]
+;;
+
+let%expect_test "shared inner partial-application variables round-trip and \
+                 remain callable"
+  =
+  round_trip
+    ~as_general:true
+    {|
+let k9_fixed (f : int -> (int -> int) @ global) (x : int) = f
+let k9_arg_only (f : int -> int -> int) = f 1 2
+|};
+  (* [k9], [k9_poly], [k9_local], [k9_3], [k9_pair], [k9_arg_local] and [k9_var]
+     omit [~as_general:true]: the implementation shares a polymorphic curry
+     variable between parameter and result, which surface signature syntax can't
+     express. *)
+  let source =
+    {|
+let k9 (f : int -> int -> int) (x : int) = f
+let k9_poly (f : 'a -> 'b -> 'c) (x : int) = f
+let k9_local (f : string @ local -> int -> int) (x : int) = f
+let k9_3 (f : int -> int -> int -> int) (x : int) = f
+let k9_fixed (f : int -> (int -> int) @ global) (x : int) = f
+let k9_pair (f : int -> int -> int) = (f, f)
+let k9_arg_local (f : string @ local -> int -> int) (x : int) = (f, f)
+let k9_var (f : string @ 'm -> int -> int) (x : int) = f
+let k9_arg_only (f : int -> int -> int) = f 1 2
+|}
+  in
+  round_trip source;
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    Driver.check_files ~interpreter:Treewalk.interpreter files
+    |> Result.map_error ~f:(fun errors ->
+      List.map errors ~f:(fun error ->
+        Diagnostic.to_string_hum
+          ~contents:(fun path ->
+            List.find_map files ~f:(fun (file : Source_file.t) ->
+              Option.some_if (String.equal file.path path) file.contents))
+          (Diagnostic.of_driver_error error)))
+  in
+  let interface =
+    match check [ "a.stag", source ] with
+    | Error errors -> failwith (String.concat errors)
+    | Ok driver ->
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
+  in
+  let user =
+    {|
+let f1 (a : int) (b : int) = a
+let f3 (a : int) (b : int) (c : int) = a
+let f_loc (s : string @ local) (b : int) = Int.add (String.length s) b
+let r1 = A.k9 f1 1 2 3
+let r2 = A.k9_poly f1 1 2 3
+let r3 (s : string @ local) = A.k9_local f_loc 1 s 2 [@nontail]
+let r4 = A.k9_3 f3 1 2 3 4
+let r5 = A.k9_fixed (fun (a : int) -> let g (b : int) = b in g) 1 2 3
+let r6 = A.k9_pair f1
+let r7 = A.k9_arg_local f_loc 1
+let r8 = A.k9_var f_loc 1
+let r9 = A.k9_arg_only f1
+|}
+  in
+  (match check [ "a.stag", source; "a.stagi", interface; "b.stag", user ] with
+   | Ok (_ : Driver.t) -> print_endline "client checked"
+   | Error errors -> List.iter errors ~f:print_string);
+  [%expect
+    {|
+    default @@ const
+    val k9_fixed : (int -> (int -> int) @ global) @ 'm0 -> int @ _ -> (int -> (int -> int) @ global) @ exclave('m0)
+    val k9_arg_only : (int -> int -> int) @ _ -> int @ _
+    sealed
+    as general
+    default @@ const
+    val k9 : (int -> (int -> int) @ 'm1) @ 'm0 -> int @ _ -> (int -> (int -> int) @ 'm1) @ exclave('m0) with nonportable gc <= 'm1 and 'm1 <= global gc
+    val k9_poly : ('a -> ('b -> 'c) @ 'm1) @ 'm0 -> int @ _ -> ('a -> ('b -> 'c) @ 'm1) @ exclave('m0) with nonportable gc <= 'm1 and 'm1 <= global gc
+    val k9_local : (string @ local -> (int -> int) @ 'm1) @ 'm0 -> int @ _ -> (string @ local -> (int -> int) @ 'm1) @ exclave('m0) with local nonportable gc <= 'm1 and 'm1 <= gc
+    val k9_3 : (int -> (int -> (int -> int) @ 'm2) @ 'm1) @ 'm0 -> int @ _ -> (int -> (int -> (int -> int) @ 'm2) @ 'm1) @ exclave('m0) with nonportable gc <= 'm2 and 'm2 <= global gc and nonportable gc <= 'm1 and 'm1 <= global gc
+    val k9_fixed : (int -> (int -> int) @ global) @ 'm0 -> int @ _ -> (int -> (int -> int) @ global) @ exclave('m0)
+    val k9_pair : (int -> (int -> int) @ 'm1) @ 'm0 -> (int -> (int -> int) @ 'm1) * (int -> (int -> int) @ 'm1) @ exclave('m0) with nonportable gc <= 'm1 and 'm1 <= global gc
+    val k9_arg_local : (string @ local -> (int -> int) @ 'm1) @ 'm0 -> int @ _ -> (string @ local -> (int -> int) @ 'm1) * (string @ local -> (int -> int) @ 'm1) @ exclave('m0) with local nonportable gc <= 'm1 and 'm1 <= gc
+    val k9_var : (string @ 'm1 -> (int -> int) @ 'm2) @ 'm0 -> int @ _ -> (string @ 'm1 -> (int -> int) @ 'm2) @ exclave('m0) with stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and release(locality('m1)) <= locality('m2) and gc <= 'm2
+    val k9_arg_only : (int -> int -> int) @ _ -> int @ _
+    sealed
+    client checked
+    |}]
+;;
+
+let%expect_test "curry3 and flip accept local curried callbacks and reject \
+                 local function values"
+  =
+  let source =
+    {|
+let curry3 f x y = f x y
+let flip f x y = f y x
+let app3 f x y z = f x y z
+let cb_partial (g : string @ 'm -> int -> int) (x : string @ 'm) (y : int) = g x y
+let cb_nontail (g : string @ 'm -> int -> int) (x : string @ 'm) =
+  let p = g x in
+  let r = p 1 in
+  r
+let shared b f g x y = (match b with true -> f | false -> g) x y
+let regional_cb f x y =
+  let g = f x in
+  g y
+|}
+  in
+  round_trip ~as_general:true source;
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    Driver.check_files ~interpreter:Treewalk.interpreter files
+    |> Result.map_error ~f:(fun errors ->
+      List.map errors ~f:(fun error ->
+        Diagnostic.to_string_hum
+          ~contents:(fun path ->
+            List.find_map files ~f:(fun (file : Source_file.t) ->
+              Option.some_if (String.equal file.path path) file.contents))
+          (Diagnostic.of_driver_error error)))
+  in
+  let interface =
+    match check [ "a.stag", source ] with
+    | Error errors -> failwith (String.concat errors)
+    | Ok driver ->
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
+  in
+  let ok_user =
+    {|
+let test_int (_ : unit) =
+  let a : int @ local = 1 in
+  A.curry3 (fun (x : int @ local) y -> y) a 2
+
+let test_str (a : string @ local) =
+  A.curry3 (fun (x : string @ local) y -> y) a 2
+
+let test_box (a : box[int] @ local) =
+  A.curry3 (fun (x : box[int] @ local) y -> y) a 2
+
+let test_flip_str (a : string @ local) =
+  A.flip (fun (x : string @ local) y -> y) 2 a
+
+let test_flip_box (a : box[int] @ local) =
+  A.flip (fun (x : box[int] @ local) y -> y) 2 a
+
+let test_app3 (a : string @ local) (b : box[int] @ local) =
+  A.app3 (fun (x : string @ local) (y : box[int] @ local) z -> z) a b 3
+
+let test_global_fn_val (a : int) =
+  let f (x : int) = let g (y : int) = y in g in
+  A.curry3 f a 2
+
+let test_cb_partial (a : string @ local) =
+  A.cb_partial (fun (x : string @ local) y -> Int.add (String.length x) y) a 2
+
+let test_cb_nontail_local_fn_val (a : string @ local) =
+  let g (s : string @ local) = exclave_ stack_ (fun (y : int) -> Int.add (String.length s) y) in
+  A.cb_nontail g a [@nontail]
+
+let test_option_equal (a : option[string] @ local) (b : option[string] @ local) =
+  Core.Option.equal (fun (x : string @ local) (y : string @ local) -> String.equal x y) a b
+|}
+  in
+  (match
+     check [ "a.stag", source; "a.stagi", interface; "ok.stag", ok_user ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "ok_user checked"
+   | Error errors -> List.iter errors ~f:print_string);
+  let bad_local_fn_val =
+    {|
+let bad (a : string @ local) =
+  let f (x : string @ local) = exclave_ stack_ (fun (y : int) -> y) in
+  A.curry3 f a 2 [@nontail]
+|}
+  in
+  (match
+     check
+       [ "a.stag", source; "a.stagi", interface; "bad.stag", bad_local_fn_val ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted local fn val"
+   | Error errors -> List.iter errors ~f:print_string);
+  let bad_regional_cb =
+    {|
+let bad (a : string @ local) =
+  A.regional_cb (fun (x : string @ local) y -> y) a 2 [@nontail]
+|}
+  in
+  (match
+     check
+       [ "a.stag", source; "a.stagi", interface; "bad.stag", bad_regional_cb ]
+   with
+   | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted regional cb"
+   | Error errors -> List.iter errors ~f:print_string);
+  [%expect
+    {|
+    default @@ const
+    val curry3 : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
+    val flip : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'b @ 'm1 -> 'a @ 'm0 -> 'c @ 'm2
+    val app3 : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> @(_) 'c @ ('m2 <= regional >= portable) -> 'd @ 'm3) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2 -> 'd @ 'm3
+    val cb_partial : (string @ 'm0 -> int -> int) @ _ -> string @ 'm0 -> int @ _ -> int @ _ with portable <= 'm0
+    val cb_nontail : (string @ 'm0 -> (int -> int) @ 'm1) @ _ -> string @ 'm0 -> int @ _ with portable <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and gc <= 'm1
+    val shared : bool @ _ -> ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ (<= regional)) @ _ -> ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ (<= regional)) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
+    val regional_cb : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m2 <= regional >= portable) -> 'c @ 'm3) @ 'm1) @ _ -> 'a @ 'm0 -> 'b @ 'm2 -> 'c @ 'm3 with stage('m1) <= stage('m3) and 'm1 <= regional
+    sealed
+    as general
+    ok_user checked
+    File "bad.stag", line 4, characters 11-12:
+    4 |   A.curry3 f a 2 [@nontail]
+                   ^
+    Error: This expression has type string @ local -> (int -> int) @ local but an expression was expected of type string @ regional -> int -> int
+    Their modes differ: This is local, because it is allocated by [stack_] (at bad.stag:3:40-67), then it is part of the value (at bad.stag:3:40-67), then the function returns it (at bad.stag:3:31-67), then it is a curried arrow's partial application (at a.stagi:2:54-55), then the function types are unified, including whether their results may take arguments after the region ends (not printed), but must be at most regional, because the function returns a function value, not the closure of a partial application (at bad.stag:3:2-4:27)
+    File "bad.stag", line 3, characters 16-49:
+    3 |   A.regional_cb (fun (x : string @ local) y -> y) a 2 [@nontail]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: This is local, because it is annotated local (at bad.stag:3:35-40), then a partial application holds it (at bad.stag:3:16-49), then the partial application is made (at bad.stag:3:16-49), but must be at most regional, because it is annotated 'm1 <= regional (at a.stagi:8:187-202)
+    |}]
+;;
+
+let%expect_test "function value cannot seal against curried arrow with \
+                 variable argument or partial mode"
+  =
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    match Driver.check_files ~interpreter:Treewalk.interpreter files with
+    | Ok (_ : Driver.t) -> print_endline "unexpectedly accepted"
+    | Error errors ->
+      List.iter errors ~f:(fun error ->
+        print_string
+          (Diagnostic.to_string_hum
+             ~contents:(fun path ->
+               List.find_map files ~f:(fun (file : Source_file.t) ->
+                 Option.some_if (String.equal file.path path) file.contents))
+             (Diagnostic.of_driver_error error)))
+  in
+  (* 1. Bare curried arrow [string @ _ -> int -> int] vs function value leaking
+        [global] argument. *)
+  check
+    [ ( "a.stag"
+      , {|
+let mut leak = ""
+let f (x : string @ global) =
+  leak <- x;
+  let g (y : int) = y in
+  g
+|}
+      )
+    ; "a.stagi", "val f : string @ _ -> int -> int\n"
+    ];
+  (* 2. Explicit curried arrow [int @ _ -> @(_) int -> int] vs function value. *)
+  check
+    [ "a.stag", "let f (x : int) = let g (y : int) = y in g\n"
+    ; "a.stagi", "val f : int @ _ -> @(_) int -> int @@ const\n"
+    ];
+  (* 3. Functor signature matching path ([compiled_sig_elab.ml]). *)
+  check
+    [ ( "a.stag"
+      , {|
+module type S = sig
+  val f : string @ _ -> int -> int
+end
+module type T = sig
+  val f : string @ global -> (int -> int) @ global
+end
+module F (X : S) = struct
+  let x = X.f
+end
+module G (Y : T) = struct
+  module M = F(Y)
+end
+|}
+      )
+    ];
+  check
+    [ ( "a.stag"
+      , {|
+module type S = sig
+  val f : int @ _ -> @(_) int -> int @@ const
+end
+module type T = sig
+  val f : int @ _ -> (int -> int) @ global @@ const
+end
+module F (X : S) = struct
+  let x = X.f
+end
+module G (Y : T) = struct
+  module M = F(Y)
+end
+|}
+      )
+    ];
+  (* 4. Functor application inside a module type ([compiled_sig_elab.ml]). *)
+  check
+    [ ( "a.stag"
+      , {|
+module type S = sig
+  val f : string @ _ -> int -> int
+end
+module type T = sig
+  val f : string @ global -> (int -> int) @ global
+end
+module type U = sig
+  module F : functor (X : S) -> sig type t end
+  module Y : T
+  val x : F(Y).t
+end
+|}
+      )
+    ];
+  check
+    [ ( "a.stag"
+      , {|
+module type S = sig
+  val f : int @ _ -> @(_) int -> int @@ const
+end
+module type T = sig
+  val f : int @ _ -> (int -> int) @ global @@ const
+end
+module type U = sig
+  module F : functor (X : S) -> sig type t end
+  module Y : T
+  val x : F(Y).t
+end
+|}
+      )
+    ];
+  [%expect
+    {|
+    File "a.stagi", line 1, characters 0-32:
+    1 | val f : string @ _ -> int -> int
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in string -> (int -> int) @ global
+    File "a.stag", lines 3-6, characters 0-3:
+    3 | let f (x : string @ global) =
+    4 |   leak <- x;
+    5 |   let g (y : int) = y in
+    6 |   g
     Note: The module defines it here
+    File "a.stagi", line 1, characters 0-43:
+    1 | val f : int @ _ -> @(_) int -> int @@ const
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Error: The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int -> (int -> int) @ global
+    File "a.stag", line 1, characters 0-42:
+    1 | let f (x : int) = let g (y : int) = y in g
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    Note: The module defines it here
+    File "a.stag", line 12, characters 13-14:
+    12 |   module M = F(Y)
+                      ^
+    Error: The argument for the parameter X of A.F does not match its signature: The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in string -> (int -> int) @ global
+    File "a.stag", line 12, characters 13-14:
+    12 |   module M = F(Y)
+                      ^
+    Error: The argument for the parameter X of A.F does not match its signature: The value f returns a function value that may be local, but the signature's curried arrow lets a tail call give it further arguments: write the mode of the function value it returns, as in int -> (int -> int) @ global
+    File "a.stag", line 11, characters 10-16:
+    11 |   val x : F(Y).t
+                   ^^^^^^
+    Error: The argument for the parameter X of F does not match its signature: The value f has type string -> int -> int, which is not as general as the type string -> int -> int of the signature
+    File "a.stag", line 11, characters 10-16:
+    11 |   val x : F(Y).t
+                   ^^^^^^
+    Error: The argument for the parameter X of F does not match its signature: The value f has type int -> int -> int, which is not as general as the type int -> int -> int of the signature
     |}]
 ;;

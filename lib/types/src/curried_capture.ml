@@ -97,24 +97,18 @@ let unwritten_curry ~held =
   curry ~upper:(Mode.Locality.of_index_exn (snd (bounds (T Locality) ~held)))
 ;;
 
-let unwritten_curry_of captured ~known:var =
-  unwritten_curry
-    ~held:
-      (List.map captured ~f:(fun side ->
-         known side (T Locality) ~var:(fun held _ ->
-           Option.map (var held) ~f:Mode.Locality.index)))
-;;
-
-let fixed_locality var =
-  Option.map (fixed var (T Locality)) ~f:Mode.Locality.of_index_exn
-;;
-
-let curry_of (partial : Arrow_modes.Side.t) =
-  curry
-    ~upper:
-      (match Arrow_modes.Side.on_axis partial Locality with
-       | Point (locality, _) -> locality
-       | Var var -> (Mode.Var.upper var).locality)
+let constrain_curry curry ~res reason =
+  let on_default (type a) (axis : a Mode.Axis.t) =
+    let point = Mode.Const.get Arrow_modes.default_const axis in
+    let%bind.Result () = Mode.Var.at_least curry axis point reason in
+    Mode.Var.at_most curry axis point reason
+  in
+  let%bind.Result () = on_default Stage in
+  let%bind.Result () = on_default Provenance in
+  let%bind.Result () = on_default Access in
+  let%bind.Result () = Mode.Var.at_least curry Locality Regional reason in
+  let%bind.Result () = Mode.Var.submode_on res curry Locality reason in
+  Mode.Var.relate curry Mode.Morphism.join_regional res reason
 ;;
 
 let curry_reads_back (curry : Arrow_modes.Side.t) ~expected =

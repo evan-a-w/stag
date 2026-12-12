@@ -157,7 +157,7 @@ let matched (b : box['a]) = match b with *x -> x
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     val read : box[string -> int] @ _ -> int @ _
-    val boxed : box[string @ '_m0 -> int @ '_m1] with nonportable gc <= '_m0 and '_m1 <= global gc
+    val boxed : box[string @ '_m0 -> int @ '_m1] with nonportable gc <= '_m0 and '_m1 <= global gc writable
     val used : int
     val get : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val matched : box['a] @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -558,7 +558,7 @@ let same_cells (n : int) (p : ptr[string]) (q : ptr[string]) = match n with | 0 
 |};
   [%expect
     {|
-    val higher : int @ _ -> ((string @ 'm0 -> int @ 'm1) @ _ -> int @ _) @ _ with local nonportable gc <= 'm0 and 'm1 <= global gc
+    val higher : int @ _ -> ((string @ 'm0 -> int @ 'm1) @ _ -> int @ _) @ _ with local nonportable gc <= 'm0 and 'm1 <= global gc writable
     val same_cells : int @ _ -> ptr[string] @ 'm0 -> ptr[string] @ 'm1 -> ptr[string] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}];
   check
@@ -622,7 +622,7 @@ let%expect_test "a use's arms in either order" =
   [%expect
     {|
     val take_local : (string @ local -> int) @ _ -> int @ _
-    val f : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and local nonportable gc <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc and 'm4 <= 'm1
+    val f : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and local nonportable gc <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc writable and 'm4 <= 'm1
     val take_local : (string @ local -> int) @ _ -> int @ _
     val f : int @ _ -> (string @ local -> int) @ 'm0 -> (string @ 'm2 -> int @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= gc and nonportable gc <= 'm3
     |}]
@@ -642,9 +642,9 @@ let j3 (n : int) x (a : sl) (b : sg) = match n with | 0 -> x | 1 -> a | _ -> b
     {|
     type sl = (string @ local -> int) * box[sl]
     type sg = (string -> int) * box[sg]
-    val j1 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc and nonportable gc <= 'm4
-    val j2 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc and nonportable gc <= 'm4
-    val j3 : int @ _ -> (string @ 'm1 -> int @ 'm2) * box[((string @ 'm1 -> int @ 'm2) * box['a] as 'a)] @ 'm0 -> sl @ 'm3 -> sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['b] as 'b)] @ 'm5 with 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm2 <= 'm7 and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= 'm1 and 'm6 <= global gc and nonportable gc <= 'm7
+    val j1 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc writable and nonportable gc <= 'm4
+    val j2 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc writable and nonportable gc <= 'm4
+    val j3 : int @ _ -> (string @ 'm1 -> int @ 'm2) * box[((string @ 'm1 -> int @ 'm2) * box['a] as 'a)] @ 'm0 -> sl @ 'm3 -> sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['b] as 'b)] @ 'm5 with 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm2 <= 'm7 and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= 'm1 and 'm6 <= global gc writable and nonportable gc <= 'm7
     |}]
 ;;
 
@@ -900,9 +900,9 @@ let k (x : string @ 'm) (g : string @ local 'm -> int @ global 'm) = g x
     ~show:`Signature;
   [%expect
     {|
-    val f : (string @ local 'm0 -> int) @ _ -> string @ 'm0 -> int * string @ 'm1 with portable <= 'm0 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val f : (string @ local 'm0 -> int) @ _ -> string @ 'm1 -> int * string @ 'm2 with 'm0 <= 'm1 and 'm0 <= 'm2 and portable <= 'm1 and 'm1 <= 'm0 and release(locality('m1)) <= locality('m2)
     val h : 'a @ 'm0 -> string @ 'm1 with local <= 'm0 and stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm1 <= 'm0 and 'm1 <= global
-    val k : string @ 'm0 -> (string @ local 'm0 -> int @ global 'm0) @ _ -> int @ _
+    val k : string @ 'm0 -> (string @ local 'm1 -> int @ global 'm1) @ _ -> int @ _ with 'm0 <= 'm1 and 'm1 <= 'm0
     |}];
   List.iter
     ~f:(fun source ->

@@ -2104,6 +2104,7 @@ module Printer = struct
     ; crosses_access : ty -> bool
     ; curried_moded : bool
     ; signature : bool
+    ; exact : bool
     ; mutable relation : Mode_relation.t
     ; mutable side_polarities : Variance.t Int.Table.t
     (* Of the type being rendered, as [side_variances] gives them read back. *)
@@ -2121,6 +2122,7 @@ module Printer = struct
     ?(crosses_access = fun _ -> false)
     ?(curried_moded = false)
     ?(polar = false)
+    ?(exact = false)
     ()
     =
     { type_name
@@ -2154,6 +2156,7 @@ module Printer = struct
     ; crosses_access
     ; curried_moded
     ; signature
+    ; exact
     ; relation = Submode
     ; side_polarities = Int.Table.create ()
     }
@@ -2437,23 +2440,77 @@ module Printer = struct
     | (Some _ | None), _, _ -> side
   ;;
 
-  let crossing_applies t = Mode_relation.crosses t.relation
-  let crosses_access_checked t ty = crossing_applies t && t.crosses_access ty
+  module Crossing_position = struct
+    (* How checking relates modes at this occurrence, matching
+       [Sig_match.sub_value] and [Unify.sub_ty]:
+       - [Spine]: top-level result spine of a value checked by submoding, where
+         both [TArrow] sides and [TCode] modes cross.
+       - [Subty]: inside [Unify.sub_ty] off the spine (arrow arguments, tuples,
+         code interiors), where only [TCode] modes cross.
+       - [Exact]: inside [Unify.unify_ty] ([val mut], module types, records,
+         variants, context rows), where nothing crosses; [TCon] arguments are
+         also treated conservatively as [Exact] because the printer has no
+         constructor-variance map (covariant/contravariant [TCon] arguments stay
+         in [Unify.sub_ty], where [TCode] modes still cross). *)
+    type t =
+      | Spine
+      | Subty
+      | Exact
 
-  (* Functions cross access, whatever [crosses_access] knows. *)
-  let crosses_access t ty =
-    crosses_access_checked t ty
-    ||
-    match canonical_ty ty with
-    | TArrow _ -> true
-    | _ -> false
+    let off_spine = function
+      | Spine | Subty -> Subty
+      | Exact -> Exact
+    ;;
+
+    let crosses_arrow = function
+      | Spine -> true
+      | Subty | Exact -> false
+    ;;
+
+    let crosses_code = function
+      | Spine | Subty -> true
+      | Exact -> false
+    ;;
+  end
+
+  let crossing_applies t ~(crossing : Crossing_position.t) ~position =
+    Mode_relation.crosses t.relation
+    &&
+    match position with
+    | `Arg | `Res -> Crossing_position.crosses_arrow crossing
+    | `Code -> Crossing_position.crosses_code crossing
   ;;
 
-  let is_default_side ?(curried = Arrow_modes.default_const) t side ~ty =
+  let crosses_access_checked t ~crossing ~position ty =
+    crossing_applies t ~crossing ~position && t.crosses_access ty
+  ;;
+
+  (* Functions cross access where the arrow crosses, whatever [crosses_access]
+     knows. *)
+  let crosses_access t ~crossing ~position ty =
+    crossing_applies t ~crossing ~position
+    && (t.crosses_access ty
+        ||
+        match canonical_ty ty with
+        | TArrow _ -> true
+        | _ -> false)
+  ;;
+
+  let is_default_side
+    ?(curried = Arrow_modes.default_const)
+    ~crossing
+    ~position
+    t
+    side
+    ~ty
+    =
     match effective t side with
     | Fixed const ->
       List.is_empty
-        (side_atoms ~access:(not (crosses_access t ty)) const ~curried)
+        (side_atoms
+           ~access:(not (crosses_access t ~crossing ~position ty))
+           const
+           ~curried)
     | Var _ | Var_at _ -> false
   ;;
 
@@ -2478,12 +2535,23 @@ module Printer = struct
   end
 
   (* How a side is written after its [@]. *)
-  let mode_text ?(curried = Arrow_modes.default_const) t side ~ty ~position
+  let mode_text
+    ?(curried = Arrow_modes.default_const)
+    ~crossing
+    t
+    side
+    ~ty
+    ~position
     : Mode_text.t
     =
     match effective t side with
     | Fixed const ->
-      (match side_atoms ~access:(not (crosses_access t ty)) const ~curried with
+      (match
+         side_atoms
+           ~access:(not (crosses_access t ~crossing ~position ty))
+           const
+           ~curried
+       with
        | [] -> Unwritten
        | atoms -> Written (String.concat ~sep:" " atoms))
     | Var var ->
@@ -2497,7 +2565,7 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Arg
               | `Res -> `Res)
-           ~reads_access:(not (crosses_access_checked t ty))
+           ~reads_access:(not (crosses_access_checked t ~crossing ~position ty))
            ~polarity:
              (match position with
               | `Arg | `Res ->
@@ -2508,8 +2576,9 @@ module Printer = struct
        | Some modes, None ->
          (match Mode_printing.side modes var with
           | `Anonymous
-            when (not t.signature) && crossing_applies t && t.crosses ty ->
-            Unwritten
+            when (not t.signature)
+                 && crossing_applies t ~crossing ~position
+                 && t.crosses ty -> Unwritten
           | `Anonymous -> Written "_"
           | `Name name -> Var_name name
           | `Inline form -> Inline form
@@ -2537,7 +2606,7 @@ module Printer = struct
              (match position with
               | `Arg | `Code -> `Mode_arg
               | `Res -> `Res_at)
-           ~reads_access:(not (crosses_access_checked t ty))
+           ~reads_access:(not (crosses_access_checked t ~crossing ~position ty))
            ~polarity:Invariant;
          at (Written "_")
        | Some modes, None ->
@@ -2547,8 +2616,10 @@ module Printer = struct
           | `Atoms _ | `Inline _ -> assert false))
   ;;
 
-  let mode_side ?curried t side ~ty ~position =
-    match Mode_text.to_string (mode_text ?curried t side ~ty ~position) with
+  let mode_side ?curried ~crossing t side ~ty ~position =
+    match
+      Mode_text.to_string (mode_text ?curried ~crossing t side ~ty ~position)
+    with
     | None -> ""
     | Some text -> " @ " ^ text
   ;;
@@ -2681,6 +2752,7 @@ module Printer = struct
     t
     ~(curried : Mode.Const.t)
     ~captured
+    ~crossing
     ({ res; curry; _ } : Arrow_modes.t)
     ~res_ty
     =
@@ -2699,7 +2771,7 @@ module Printer = struct
     | None -> false
     | Some res when t.declaration ->
       let res =
-        if crosses_access t res_ty
+        if crosses_access t ~crossing ~position:`Res res_ty
         then { res with access = curried.access }
         else res
       in
@@ -2709,7 +2781,7 @@ module Printer = struct
       List.for_all Mode.Axis.Any.all ~f:(fun (T axis as any) ->
         let module C = (val Mode.Axis.chain axis) in
         (match axis with
-         | Access -> crosses_access t res_ty
+         | Access -> crosses_access t ~crossing ~position:`Res res_ty
          | Stage | Provenance | Locality -> false)
         || [%equal: int option]
              (Curried_capture.known_upper any ~held:(held t captured any))
@@ -2736,6 +2808,7 @@ module Printer = struct
     ?captured
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
+    ?(crossing = Crossing_position.Exact)
     t
     ~prec
     ty
@@ -2744,13 +2817,13 @@ module Printer = struct
     match canonical, t.recursive, abbreviation t ty with
     | ty, Some (body, name), _ when phys_equal ty body -> name
     | _, _, Some (var, abbreviation) ->
-      abbreviated ~polarity t ~prec var abbreviation
+      abbreviated ~polarity ~crossing t ~prec var abbreviation
     | (TRecord { id; _ } | TVariant { id; _ }), _, None ->
       render_cycle
         t
         id
         ~name:(fun () -> cycle_name t id canonical)
-        ~render:(fun () -> structure ~polarity t ~prec canonical)
+        ~render:(fun () -> structure ~polarity ~crossing t ~prec canonical)
     | _ ->
       (match ty with
        | TVar { id; state = Link _; _ } ->
@@ -2759,18 +2832,36 @@ module Printer = struct
            id
            ~name:(fun () -> cycle_name t id canonical)
            ~render:(fun () ->
-             structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
-       | _ -> structure ?curried ?captured ~polarity ~on_spine t ~prec canonical)
+             structure
+               ?curried
+               ?captured
+               ~polarity
+               ~on_spine
+               ~crossing
+               t
+               ~prec
+               canonical)
+       | _ ->
+         structure
+           ?curried
+           ?captured
+           ~polarity
+           ~on_spine
+           ~crossing
+           t
+           ~prec
+           canonical)
 
   and abbreviated
     ?(polarity = Variance.Covariant)
+    ?(crossing = Crossing_position.Exact)
     t
     ~prec
     (var : _ Var.t)
     { name; args }
     =
     Hash_set.add t.abbreviating var.id;
-    let printed = structure ~polarity t ~prec (TCon (name, args)) in
+    let printed = structure ~polarity ~crossing t ~prec (TCon (name, args)) in
     Hash_set.remove t.abbreviating var.id;
     printed
 
@@ -2779,6 +2870,7 @@ module Printer = struct
     ?(captured = [])
     ?(polarity = Variance.Covariant)
     ?(on_spine = false)
+    ?(crossing = Crossing_position.Exact)
     t
     ~prec
     ty
@@ -2828,8 +2920,13 @@ module Printer = struct
     | TArrow (arg, res, modes) ->
       let arg_polarity = Variance.compose ~outer:polarity Contravariant in
       let ty1 =
-        ty_to_string ~polarity:arg_polarity t ~prec:1 arg
-        ^ mode_side t modes.arg ~ty:arg ~position:`Arg
+        ty_to_string
+          ~polarity:arg_polarity
+          ~crossing:(Crossing_position.off_spine crossing)
+          t
+          ~prec:1
+          arg
+        ^ mode_side t modes.arg ~crossing ~ty:arg ~position:`Arg
       in
       let res_is_arrow =
         match canonical_ty res with
@@ -2880,18 +2977,8 @@ module Printer = struct
       in
       let global = curried_global t ~curried modes.res in
       (* A curried arrow's result written without a mode reads back as its
-         partial application, with the curry [Curried_capture.unwritten_curry]
-         gives of the arguments before it. Where the printing is read back, one
-         not [bare] whose curry can't be that, a function value returned, is
-         written with a mode, even the default's. *)
-      let curry_reads_back =
-        (not res_is_arrow)
-        || Curried_capture.curry_reads_back
-             modes.curry
-             ~expected:
-               (Curried_capture.unwritten_curry
-                  ~held:(held t res_captured (T Locality)))
-      in
+         partial application ([Curried_capture]). Where the printing is read
+         back, one not [bare] is written with a mode, even the default's. *)
       let bare =
         partial
         || ((not t.curried_moded)
@@ -2899,18 +2986,24 @@ module Printer = struct
                  t
                  ~curried
                  ~captured:res_captured
+                 ~crossing
                  modes
                  ~res_ty:res)
       in
       let moded_function_value =
-        res_is_arrow
-        && (Option.is_some t.modes || t.curried_moded)
-        && (not bare)
-        && not curry_reads_back
+        res_is_arrow && (Option.is_some t.modes || t.curried_moded) && not bare
       in
       let unwritten =
         (not moded_function_value)
-        && ((is_default_side ~curried t modes.res ~ty:res && not global) || bare)
+        && ((is_default_side
+               ~curried
+               ~crossing
+               ~position:`Res
+               t
+               modes.res
+               ~ty:res
+             && not global)
+            || bare)
       in
       let curry_requires_local =
         match modes.curry with
@@ -2926,12 +3019,22 @@ module Printer = struct
       in
       let res_on_spine = on_spine && is_unbounded_curry in
       (match t.counting, t.modes, polarity, modes.curry with
-       | Some _, Some mode_printer, (Contravariant | Invariant), Var var
+       | Some _, Some mode_printer, (Contravariant | Invariant), Var curry
          when t.signature
               && (not curry_requires_local)
               && not (Mode_relation.unwritten_curry_is_any t.relation) ->
-         Mode_printing.bound_curry mode_printer var
+         (match modes.res with
+          | Var res_var
+            when res_is_arrow && (not t.curried_moded) && is_unbounded_curry ->
+            Mode_printing.callback_curry mode_printer ~res:res_var ~curry
+          | _ -> Mode_printing.bound_curry mode_printer curry)
        | _ -> ());
+      let curried_callback =
+        match t.modes, modes.res, modes.curry with
+        | Some mode_printer, Var res_var, Var curry ->
+          Mode_printing.is_curried_callback mode_printer ~res:res_var ~curry
+        | _ -> false
+      in
       let curried_mode_candidate =
         t.signature
         && (not t.curried_moded)
@@ -2939,6 +3042,7 @@ module Printer = struct
         && (not (Mode_relation.unwritten_curry_is_any t.relation))
         && res_is_arrow
         && (curry_requires_local
+            || curried_callback
             || (on_spine
                 && Variance.equal polarity Covariant
                 &&
@@ -2951,7 +3055,10 @@ module Printer = struct
                 | Var _, Fixed _ -> false))
       in
       let compute_res_mode ~bracketed =
-        match mode_text ~curried t modes.res ~ty:res ~position:`Res, global with
+        match
+          ( mode_text ~curried ~crossing t modes.res ~ty:res ~position:`Res
+          , global )
+        with
         | _ when bare -> None
         | Unwritten, _ when moded_function_value ->
           Some (locality_atom (side_locality t modes.res))
@@ -2987,6 +3094,7 @@ module Printer = struct
             ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
+            ~crossing
             ~prec:0
             res
         in
@@ -3002,6 +3110,7 @@ module Printer = struct
             ~captured:res_captured
             ~polarity
             ~on_spine:res_on_spine
+            ~crossing
             ~prec:(if unwritten then 0 else 1)
             res
         in
@@ -3016,13 +3125,21 @@ module Printer = struct
     | TTuple tys ->
       parens_if
         (prec > 1)
-        (List.map tys ~f:(ty_to_string ~polarity t ~prec:2)
+        (List.map
+           tys
+           ~f:
+             (ty_to_string
+                ~polarity
+                ~crossing:(Crossing_position.off_spine crossing)
+                t
+                ~prec:2)
          |> String.concat ~sep:" * ")
     | TCode { inner; context; mode } ->
-      let mode = mode_side t mode ~ty:inner ~position:`Code in
+      let mode = mode_side t mode ~crossing ~ty:inner ~position:`Code in
       let inner =
         ty_to_string
           ~polarity
+          ~crossing:(Crossing_position.off_spine crossing)
           t
           ~prec:(if String.is_empty mode then 0 else 1)
           inner
@@ -3060,15 +3177,11 @@ module Printer = struct
     | "", Some tail -> "[" ^ tail ^ "]"
     | entries, Some tail -> "[" ^ entries ^ "; " ^ tail ^ "]"
 
-  (* [ty] is the type of what has the mode, if any. *)
-  and mode_atom_string t side ~(ty : ty option) =
+  and mode_atom_string t side =
     match effective t side with
     | Fixed const ->
       (match
-         side_atoms
-           ~access:(not (Option.exists ty ~f:(crosses_access t)))
-           ~curried:Arrow_modes.default_const
-           const
+         side_atoms ~access:true ~curried:Arrow_modes.default_const const
        with
        | [] -> "global"
        | atoms -> String.concat ~sep:" " atoms)
@@ -3080,7 +3193,7 @@ module Printer = struct
            modes
            var
            ~side:`Arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~reads_access:true
            ~polarity:Invariant;
          "_"
        | Some modes, None ->
@@ -3097,7 +3210,7 @@ module Printer = struct
            modes
            var
            ~side:`Mode_arg
-           ~reads_access:(not (Option.exists ty ~f:(crosses_access_checked t)))
+           ~reads_access:true
            ~polarity:Invariant;
          at "_"
        | Some modes, None ->
@@ -3106,7 +3219,7 @@ module Printer = struct
           | `Name name -> at name
           | `Atoms _ | `Inline _ -> assert false))
 
-  and locks_suffix t ?ty locks =
+  and locks_suffix t locks =
     match locks with
     | [] -> ""
     | locks ->
@@ -3116,7 +3229,7 @@ module Printer = struct
             (match t.modes with
              | None -> "closure"
              | Some _ ->
-               "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var) ~ty)
+               "closure " ^ mode_atom_string t (Arrow_modes.Side.Var var))
           | Region -> "region"
           | Exclave -> "exclave")
       in
@@ -3125,9 +3238,9 @@ module Printer = struct
   (* [guard] is [None] for an assignment made whatever the presences. *)
   and assign_to_string t guard (assign : assign_constraint) =
     let ty = ty_to_string t ~prec:1 assign.ty in
-    let inner = mode_atom_string t assign.inner ~ty:(Some assign.ty) in
-    let outer = mode_atom_string t assign.outer ~ty:(Some assign.ty) in
-    let locks = locks_suffix t ~ty:assign.ty assign.locks in
+    let inner = mode_atom_string t assign.inner in
+    let outer = mode_atom_string t assign.outer in
+    let locks = locks_suffix t assign.locks in
     sprintf
       "%sassign(%s : %s @ %s <= %s%s)"
       (match guard with
@@ -3255,7 +3368,9 @@ module Printer = struct
           let read_mode, write_mode =
             match context, mode with
             | true, Some (entry_modes : Entry_modes.t) ->
-              let read = mode_side t entry_modes.read ~ty ~position:`Code in
+              let read =
+                mode_side t entry_modes.read ~crossing:Exact ~ty ~position:`Code
+              in
               let write =
                 match assigned_presence with
                 | Absent -> ""
@@ -3273,7 +3388,12 @@ module Printer = struct
                   then ""
                   else (
                     let write =
-                      mode_text t entry_modes.write ~ty ~position:`Code
+                      mode_text
+                        t
+                        entry_modes.write
+                        ~crossing:Exact
+                        ~ty
+                        ~position:`Code
                     in
                     if reads_back_as_one t entry_modes.read entry_modes.write
                     then ""
@@ -3386,7 +3506,12 @@ module Printer = struct
     in
     eliding ~side_polarities t ~render:(fun t ->
       Hashtbl.clear t.introduced;
-      ty_to_string ~on_spine:true t ~prec:(if atomic then 2 else 0) ty)
+      ty_to_string
+        ~on_spine:true
+        ~crossing:(if t.exact then Exact else Spine)
+        t
+        ~prec:(if atomic then 2 else 0)
+        ty)
   ;;
 
   let mode_arg t mode = eliding t ~render:(fun t -> mode_arg_to_string t mode)
