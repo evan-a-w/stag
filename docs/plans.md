@@ -65,12 +65,25 @@ means edited locally, not verified. Keep the reproducers when closing items.
   and growth (native returns the header, Treewalk used page/index identity).
   Test duplicate canonical declarations after the resolver switched to
   first-write-wins, chained substitutions, open rows and polymorphic aliases.
-- [ ] **Core IR escapes — patched.** Hand-built IR can smuggle
+- [ ] **Core IR escapes — re-audit failed.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
   and copies too, without rejecting ordinary loads. No source-level repro
   established. The new byte-level analysis is intraprocedural; check CFG
   joins, partial overwrites and false positives on dynamic copies and aliases.
+  **Bound verification work first:** a loop copying A→B then B→A+8 grows
+  a tainted prefix by eight bytes per round. Byte facts and full scans take
+  quadratic work. Use allocation-relative intervals, a CFG worklist and
+  widening on backedges. Preserve allocation identity through block parameters
+  and check offset bounds; an 8-byte store at +8 in an 8-byte slot is not local.
+  Calls can return a borrowed address (`identity`, `Int_div(bits,1)`) or
+  spill it via output arguments. Model return, capture and memory effects;
+  do not ban valid borrowed arguments such as `Quote_build_captured`.
+  Propagate stores after `Exn_setjmp` to exceptional successors. Define
+  whether comparison-derived bits count as provenance: `icmp` plus shifts
+  can reconstruct an address. These are verifier examples, not evidence
+  of a source-level safety failure. Test real lowered quotations and
+  aggregate calls as positive controls.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
