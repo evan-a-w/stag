@@ -52,10 +52,14 @@ let sides start =
   let seen_types = Int.Hash_set.create () in
   let seen_modes = Int.Hash_set.create () in
   let found = Queue.create () in
-  let side ~steps (side : Arrow_modes.Side.t) which =
-    match side with
-    | Fixed _ | Var_at _ -> ()
-    | Var var ->
+  let side
+    ~(steps : Typed.Allocation.Side.Step.t list option)
+    (side : Arrow_modes.Side.t)
+    which
+    =
+    match steps, side with
+    | None, _ | _, (Fixed _ | Var_at _) -> ()
+    | Some steps, Var var ->
       let lower = Mode.Var.lower var
       and upper = Mode.Var.upper var in
       if (not (Hash_set.mem seen_modes (Mode.Var.id var)))
@@ -74,9 +78,12 @@ let sides start =
       Hash_set.add seen_types id;
       true)
   in
-  let rec ty (ty' : Type.ty) ~(steps : Typed.Allocation.Side.Step.t list) =
+  let rec ty (ty' : Type.ty) ~(steps : Typed.Allocation.Side.Step.t list option)
+    =
     Work.incr work;
-    let step ty' s = ty ty' ~steps:(s :: steps) in
+    let step ty' s =
+      ty ty' ~steps:(Option.map steps ~f:(fun steps -> s :: steps))
+    in
     match ty' with
     | TVar { id; state = Link target; _ } -> if first id then ty target ~steps
     | TVar _ -> ()
@@ -91,7 +98,12 @@ let sides start =
       List.iteri args ~f:(fun i (arg : Type.arg) ->
         match arg with
         | ATy ty' -> step ty' (Type_arg i)
-        | ARow r -> row r ~steps:(Typed.Allocation.Side.Step.Type_arg i :: steps)
+        | ARow r ->
+          row
+            r
+            ~steps:
+              (Option.map steps ~f:(fun steps ->
+                 Typed.Allocation.Side.Step.Type_arg i :: steps))
         | AMode mode -> ignore (Mode_arg.exists mode ~f:var : bool))
     | TCode { inner; context; mode } ->
       ignore (Arrow_modes.exists_side mode ~f:var : bool);
@@ -99,16 +111,36 @@ let sides start =
       row context ~steps
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first (-id - 1) then row r ~steps
-  and row (row' : Type.row) ~(steps : Typed.Allocation.Side.Step.t list) =
+    | TPackage psig -> package_sig psig
+  and package_sig (psig : Type.package_sig) =
+    List.iter psig.items ~f:(function
+      | Type.PVal { ty = t; _ } -> ty t ~steps:None
+      | PException { args; _ } -> List.iter args ~f:(fun t -> ty t ~steps:None)
+      | PType { kind; _ } ->
+        (match kind with
+         | PAbstract -> ()
+         | PAlias t -> ty t ~steps:None
+         | PVariant ctors ->
+           List.iter ctors ~f:(fun (_, args, _) ->
+             List.iter args ~f:(fun t -> ty t ~steps:None))
+         | PRecord fields ->
+           List.iter fields ~f:(fun (_, t, _) -> ty t ~steps:None))
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> package_sig sig_
+      | PModule_alias _ -> ())
+  and row (row' : Type.row) ~(steps : Typed.Allocation.Side.Step.t list option) =
     match row' with
     | REmpty -> ()
     | RExtend (name, _, _, _, ty', rest) ->
-      ty ty' ~steps:(Field name :: steps);
+      ty
+        ty'
+        ~steps:
+          (Option.map steps ~f:(fun steps ->
+             Typed.Allocation.Side.Step.Field name :: steps));
       row rest ~steps
     | RVar { id; state = Link target; _ } -> if first id then row target ~steps
     | RVar _ -> ()
   in
-  ty start ~steps:[];
+  ty start ~steps:(Some []);
   Queue.to_list found, Queue.to_list vars
 ;;
 

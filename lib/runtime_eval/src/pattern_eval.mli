@@ -8,6 +8,10 @@ val match_pattern
   :  state:Runtime_state.t
   -> frame_s:Memory.Addr.t
   -> frame_p:Memory.Addr.t
+  -> env_s:Memory.Addr.t
+  -> env_p:Memory.Addr.t
+  -> load_global_ptr:(Compiled.Global_id.t -> loc:Loc.t -> Memory.Addr.t)
+  -> load_global_i64:(Compiled.Global_id.t -> loc:Loc.t -> int)
   -> src_s:Memory.Addr.t
   -> src_p:Memory.Addr.t
   -> Compiled.Pattern.t

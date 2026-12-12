@@ -128,6 +128,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
       match expanded with
       | TVar _ -> Atom "()"
       | TArrow _ -> Atom "<fun>"
+      | TPackage _ -> Atom "<module>"
       | TCode _ ->
         let addr = Memory.load_addr src_p in
         (match
@@ -175,6 +176,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
         (match Builtin_type.find_kind name, args with
          | Some Int, [] ->
            Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+         | Some Exn_tag, [] -> Atom "<exn_tag>"
          | Some Offset, _ -> Atom "<offset>"
          | Some Raw_ptr, [] ->
            List
@@ -266,7 +268,16 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                     elem_layout
                     (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
                     (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i))))
-         | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
+         | ( ( Some
+                 ( Int
+                 | Bool
+                 | Char
+                 | Unit
+                 | String
+                 | Exn
+                 | Exn_tag
+                 | Error
+                 | Raw_ptr )
              | None )
            , args ) ->
            (match Prelude_type.find name with
@@ -333,6 +344,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                              | Unit
                              | String
                              | Exn
+                             | Exn_tag
                              | Error
                              | Ptr
                              | Array
@@ -477,7 +489,16 @@ let to_string_hum_mem
          let word = addr_to_nativeint (Memory.load_addr src_p) in
          not (List.exists !pointers ~f:(Nativeint.equal word))
        | Some Box, _ -> true
-       | ( Some (Bool | Char | String | Unit | Array | Offset | Raw_ptr | Error)
+       | ( Some
+             ( Bool
+             | Char
+             | String
+             | Unit
+             | Array
+             | Offset
+             | Raw_ptr
+             | Exn_tag
+             | Error )
          , _ ) -> false
        | Some Exn, [] ->
          let addr = Memory.load_addr src_p in
@@ -550,6 +571,7 @@ let to_string_hum_mem
     match expand_ty runtime_types ty with
     | TVar _ -> add "()"
     | TArrow _ -> add "<fun>"
+    | TPackage _ -> add "<module>"
     | TCode _ -> add "<code>"
     | TTuple tys ->
       add "(";
@@ -594,6 +616,7 @@ let to_string_hum_mem
       (match Builtin_type.find_kind name, args with
        | Some Int, [] ->
          add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+       | Some Exn_tag, [] -> add "<exn_tag>"
        | Some Offset, _ -> add "<offset>"
        | Some Raw_ptr, [] ->
          add
@@ -676,7 +699,16 @@ let to_string_hum_mem
              done;
              add " |]";
              pointers := previous))
-       | ( ( Some (Int | Bool | Char | Unit | String | Exn | Error | Raw_ptr)
+       | ( ( Some
+               ( Int
+               | Bool
+               | Char
+               | Unit
+               | String
+               | Exn
+               | Exn_tag
+               | Error
+               | Raw_ptr )
            | None )
          , args ) ->
          (match Prelude_type.find name with
@@ -862,7 +894,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
     in
     match expand_ty runtime_types a.ty, expand_ty runtime_types b.ty with
     | TVar _, TVar _ -> true
-    | TArrow _, TArrow _ | TCode _, TCode _ ->
+    | TArrow _, TArrow _ | TCode _, TCode _ | TPackage _, TPackage _ ->
       Nativeint.equal (Place.pointer a) (Place.pointer b)
     | TTuple a_tys, TTuple b_tys ->
       fields a_tys b_tys ~path:(fun i -> [ Field i ])
@@ -930,7 +962,8 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                (Place.pointee a ~runtime_types ~ty:a_ty)
                (Place.pointee b ~runtime_types ~ty:b_ty)
            | None, _ | _, None -> false)
-        | Some (Raw_ptr | Offset) -> Int64.equal (Place.int64 a) (Place.int64 b)
+        | Some (Raw_ptr | Offset | Exn_tag) ->
+          Int64.equal (Place.int64 a) (Place.int64 b)
         | Some (Ptr | Array) ->
           Nativeint.equal (Place.pointer a) (Place.pointer b)
         | Some Error -> false
@@ -1007,6 +1040,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
     | ( ( TVar _
         | TArrow _
         | TCode _
+        | TPackage _
         | TTuple _
         | TRecord _
         | TVariant _

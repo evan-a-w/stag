@@ -1,0 +1,101 @@
+(* SYNTAX TEST "source.stag" "first-class modules"
+type t = (module S)
+(*       ^ punctuation.section.parens.begin.stag
+(*        ^^^^^^ storage.type.module.stag
+(*               ^ entity.name.type.module.stag
+(*                ^ punctuation.section.parens.end.stag
+type u = (module A.B.S with type t = int)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^ entity.name.namespace.stag
+(*                ^ punctuation.accessor.stag
+(*                 ^ entity.name.namespace.stag
+(*                  ^ punctuation.accessor.stag
+(*                   ^ entity.name.type.module.stag
+(*                     ^^^^ keyword.control.with.stag
+(*                          ^^^^ storage.type.type.stag
+(*                               ^ entity.name.type.stag
+type r = (module .A.S) * (module .S) * ( module S )
+(*               ^ punctuation.accessor.root.stag
+(*                ^ entity.name.namespace.stag
+(*                  ^ entity.name.type.module.stag
+(*                               ^ punctuation.accessor.root.stag
+(*                                ^ entity.name.type.module.stag
+(*                                       ^^^^^^ storage.type.module.stag
+(*                                              ^ entity.name.type.module.stag
+type v = (module sig type t val show : t -> string end) -> list[(module S)]
+(*        ^^^^^^ storage.type.module.stag
+(*               ^^^ keyword.other.sig.stag
+(*                   ^^^^ storage.type.type.stag
+(*                        ^ entity.name.type.stag
+(*                          ^^^ keyword.other.val.stag
+(*                              ^^^^ entity.name.function.stag
+(*                                                 ^^^ keyword.other.end.stag
+(*                                                               ^^^^^^ storage.type.module.stag
+(*                                                                      ^ entity.name.type.module.stag
+let p1 = (module M : S)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^ entity.name.namespace.stag - entity.name.type.module
+(*                 ^ keyword.operator.colon.stag
+let p2 = (module Swith : T)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^^^^^ entity.name.namespace.stag - entity.name.type.module
+let p3 = (module struct type t = int let x = 1 end : S)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^^^^^^ keyword.other.struct.stag
+(*                      ^^^^ storage.type.type.stag
+(*                           ^ entity.name.type.stag
+(*                                   ^^^ keyword.other.let.stag
+(*                                       ^ entity.name.function.stag
+(*                                             ^^^ keyword.other.end.stag
+let p4 = (module F (A) : S)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^ entity.name.namespace.stag - entity.name.type.module
+let p5 = (module (val e : S) : S)
+(*        ^^^^^^ storage.type.module.stag
+(*                ^^^ keyword.other.val.stag
+(*                    ^ variable.other.stag - entity.name.function
+let f (p : (module S)) =
+(*          ^^^^^^ storage.type.module.stag
+(*                 ^ entity.name.type.module.stag
+  let module M = (val p : S) in
+(*^^^ keyword.other.let.stag
+(*    ^^^^^^ storage.type.module.stag
+(*           ^ entity.name.namespace.stag
+(*                ^^^ keyword.other.val.stag
+(*                    ^ variable.other.stag - entity.name.function
+  let module N : S = (val p) in
+(*^^^ keyword.other.let.stag
+(*    ^^^^^^ storage.type.module.stag
+(*           ^ entity.name.namespace.stag
+(*                    ^^^ keyword.other.val.stag
+(*                        ^ variable.other.stag - entity.name.function
+  let module K = ( val g x : S ) in
+(*                 ^^^ keyword.other.val.stag
+(*                     ^ variable.other.stag - entity.name.function
+(*                       ^ variable.other.stag
+  let module R = (val .e : S) in
+(*                ^^^ keyword.other.val.stag
+(*                    ^ punctuation.accessor.root.stag
+(*                     ^ variable.other.stag - entity.name.function
+  let module U = (val.e) in
+(*                ^^^ keyword.other.val.stag
+(*                   ^ punctuation.accessor.root.stag
+(*                    ^ variable.other.stag - entity.name.function
+  let s = .~(let module Q = (val e : S) in (module Q : S)) in
+(*           ^^^ meta.splice.stag keyword.other.let.stag
+(*               ^^^^^^ meta.splice.stag storage.type.module.stag
+(*                      ^ meta.splice.stag entity.name.namespace.stag
+(*                           ^^^ meta.splice.stag keyword.other.val.stag
+(*                               ^ meta.splice.stag variable.other.stag - entity.name.function
+(*                                          ^^^^^^ meta.splice.stag storage.type.module.stag
+(*                                                 ^ meta.splice.stag entity.name.namespace.stag
+  val_fn (val_fn 1) M.x
+(*^^^^^^ variable.other.stag - keyword.other.val
+(*        ^^^^^^ variable.other.stag - keyword.other.val
+(*                  ^ entity.name.namespace.stag
+type m = (module S with module N = M)
+(*        ^^^^^^ storage.type.module.stag
+(*               ^ entity.name.type.module.stag
+(*                 ^^^^ keyword.control.with.stag
+(*                      ^^^^^^ storage.type.module.stag
+(*                             ^ entity.name.namespace.stag

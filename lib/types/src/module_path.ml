@@ -5,6 +5,11 @@ module Root = struct
     | Prelude
     | Program
     | Self of int
+    | Local of
+        { id : int
+        ; name : string
+        ; rank : int
+        }
   [@@deriving compare, equal, hash, sexp_of]
 end
 
@@ -27,7 +32,8 @@ module T = struct
       (match root with
        | Prelude -> Prelude_path.root :: segments
        | Program -> segments
-       | Self id -> sprintf "#self%d" id :: segments)
+       | Self id -> sprintf "#self%d" id :: segments
+       | Local { id; _ } -> sprintf "#local%d" id :: segments)
 
   and segment_to_string = function
     | Name name -> name
@@ -69,16 +75,32 @@ let program segments = { root = Program; segments }
 let prelude segments = { root = Prelude; segments }
 let self id segments = { root = Self id; segments }
 
+let local ~id ~name ~rank segments =
+  { root = Local { id; name; rank }; segments }
+;;
+
 let is_self t =
   match t.root with
   | Self _ -> true
-  | Prelude | Program -> false
+  | Prelude | Program | Local _ -> false
 ;;
 
 let self_id t =
   match t.root with
   | Self id -> Some id
-  | Prelude | Program -> None
+  | Prelude | Program | Local _ -> None
+;;
+
+let is_local t =
+  match t.root with
+  | Local _ -> true
+  | Prelude | Program | Self _ -> false
+;;
+
+let local_id t =
+  match t.root with
+  | Local { id; _ } -> Some id
+  | Prelude | Program | Self _ -> None
 ;;
 
 let of_names root names =
@@ -100,6 +122,8 @@ let rec to_string_hum
     String.concat
       ~sep:"."
       (sprintf "#self%d" id :: List.map segments ~f:segment_hum)
+  | Local { name; _ } ->
+    String.concat ~sep:"." (name :: List.map segments ~f:segment_hum)
   | Prelude ->
     let first_module =
       match kind, segments with
@@ -173,7 +197,7 @@ let rec substitute_root t ~self ~target =
   in
   match t.root with
   | Self id when Int.equal id self -> append target segments
-  | Prelude | Program | Self _ -> { t with segments }
+  | Prelude | Program | Self _ | Local _ -> { t with segments }
 
 and substitute_root_segment ~self ~target = function
   | Apply (functor_, args) ->
@@ -183,10 +207,25 @@ and substitute_root_segment ~self ~target = function
   | (Name _ | Struct_arg _) as segment -> segment
 ;;
 
+let rec remap_self t ~f =
+  let root =
+    match t.root with
+    | Self id -> Root.Self (f id)
+    | (Prelude | Program | Local _) as r -> r
+  in
+  let segments = List.map t.segments ~f:(remap_self_segment ~f) in
+  { root; segments }
+
+and remap_self_segment ~f = function
+  | Apply (functor_, args) ->
+    Apply (remap_self_segment ~f functor_, List.map args ~f:(remap_self ~f))
+  | (Name _ | Struct_arg _) as segment -> segment
+;;
+
 let rec mentions_self t =
   (match t.root with
    | Self _ -> true
-   | Prelude | Program -> false)
+   | Prelude | Program | Local _ -> false)
   || List.exists t.segments ~f:segment_mentions_self
 
 and segment_mentions_self = function
@@ -198,7 +237,7 @@ and segment_mentions_self = function
 let rec mentions_self_id t ~self =
   (match t.root with
    | Self id -> Int.equal id self
-   | Prelude | Program -> false)
+   | Prelude | Program | Local _ -> false)
   || List.exists t.segments ~f:(segment_mentions_self_id ~self)
 
 and segment_mentions_self_id ~self = function
@@ -208,10 +247,45 @@ and segment_mentions_self_id ~self = function
   | Name _ | Struct_arg _ -> false
 ;;
 
+let rec mentions_local_id t ~id =
+  (match t.root with
+   | Local { id = id'; _ } -> Int.equal id' id
+   | Prelude | Program | Self _ -> false)
+  || List.exists t.segments ~f:(segment_mentions_local_id ~id)
+
+and segment_mentions_local_id ~id = function
+  | Apply (functor_, args) ->
+    segment_mentions_local_id ~id functor_
+    || List.exists args ~f:(mentions_local_id ~id)
+  | Name _ | Struct_arg _ -> false
+;;
+
+let max_opt a b =
+  match a, b with
+  | None, x | x, None -> x
+  | Some x, Some y -> Some (Int.max x y)
+;;
+
+let rec max_local_rank t =
+  let root_rank =
+    match t.root with
+    | Local { rank; _ } -> Some rank
+    | Prelude | Program | Self _ -> None
+  in
+  List.fold t.segments ~init:root_rank ~f:(fun acc seg ->
+    max_opt acc (segment_max_local_rank seg))
+
+and segment_max_local_rank = function
+  | Apply (functor_, args) ->
+    List.fold args ~init:(segment_max_local_rank functor_) ~f:(fun acc arg ->
+      max_opt acc (max_local_rank arg))
+  | Name _ | Struct_arg _ -> None
+;;
+
 let rec is_source_path t =
   (match t.root with
    | Prelude | Program -> true
-   | Self _ -> false)
+   | Self _ | Local _ -> false)
   && List.for_all t.segments ~f:segment_is_source_path
 
 and segment_is_source_path = function

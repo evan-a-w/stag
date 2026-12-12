@@ -1321,7 +1321,7 @@ let mutate (_ : unit) =
       (has_global_access : bool)
         ~globals:(Map.length prog.globals : int)
         ~init_fns:(List.length prog.init_fns : int)];
-  [%expect {| ((has_global_access true) (globals 1) (init_fns 0)) |}]
+  [%expect {| ((has_global_access true) (globals 2) (init_fns 1)) |}]
 ;;
 
 let%expect_test "strings and I/O primitives" =

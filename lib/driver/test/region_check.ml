@@ -210,7 +210,7 @@ let is_block t (expr : Typed.Expr.t) =
   | App _, Some id ->
     (match (site t id).kind with
      | Box | Pointer -> true
-     | Closure | Partial_application | Code | Array | Cell -> false)
+     | Closure | Partial_application | Code | Array | Cell | Package -> false)
   | _ -> false
 ;;
 
@@ -1317,6 +1317,13 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
   | Expect _
   | External _
   | Type _
+  | Pack _
+  | Package_get _
+  | Package_get_mut _
+  | Package_set_mut _
+  | Package_addr_mut _
+  | Fresh_exn _
+  | Dynamic_exn_construct _
   | Error _ ->
     unsupported
       !"%{Sexp}"
@@ -1331,7 +1338,7 @@ and block t ctx (allocation : Allocation.t) arg =
        (match allocation.kind with
         | Box -> Box arg
         | Pointer -> Ptr (ref arg)
-        | Closure | Partial_application | Code | Array | Cell ->
+        | Closure | Partial_application | Code | Array | Cell | Package ->
           unsupported "applying what isn't [Box.make] or [Ptr.make]"))
 
 and matches env (pattern : Typed.Pattern.t) (value : Value.t) =

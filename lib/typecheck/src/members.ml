@@ -68,40 +68,94 @@ module Known = struct
   ;;
 end
 
+let local_path_split (scope : Scope.t) (path : Syntax.Decl_path.t) =
+  match path with
+  | Path segments ->
+    (match Syntax.Path.names segments with
+     | Some [ name ] ->
+       Option.map scope.local_struct ~f:(fun lm -> lm, [ name ], true)
+     | Some (first :: (_ :: _ as rest)) ->
+       Option.map (Scope.find_local_module scope first) ~f:(fun lm ->
+         lm, rest, false)
+     | _ -> None)
+  | Root _ | Resolved _ | Resolved_module _ -> None
+;;
+
+let find_dynamic_exception (scope : Scope.t) : Source.Constructor.t -> _
+  = function
+  | Path path ->
+    (match local_path_split scope path.txt with
+     | Some (lm, rest, _) ->
+       (match Local_module.find_exception scope.program lm rest with
+        | Some ((Local _ | Package_slot _) as binding) -> Some binding
+        | Some (Static _) | None -> None)
+     | None -> None)
+  | Ref _ -> None
+;;
+
 (* With the views its path crosses. Generated code's constructors are seen from
    the quote's viewpoint ([scope.module_]). *)
 let find_constructor (scope : Scope.t) ~loc ~known : Source.Constructor.t -> _
   = function
   | Path path ->
-    (match Known.unqualified path, known with
-     | Some name, Some (known : _ Known.t) ->
-       Known.member
-         known
-         ~name
-         ~member_name:(fun (constructor : Type_env.Constructor.t) ->
-           constructor.name)
-         ~loc:path.loc
-         ~missing:(fun ~type_name constructor ->
-           No_such_constructor { type_name; constructor })
-       |> Result.bind ~f:(fun (constructor : Type_env.Constructor.t) ->
-         Type_env.record_member_reference
-           scope.program.type_env
-           ~module_:scope.module_
-           constructor.name
-           ~loc:path.loc;
-         Type_env.view_constructor
-           scope.program.type_env
-           scope.module_
-           constructor
-           ~loc:path.loc)
-       |> Result.map ~f:(fun constructor -> constructor, [])
-     | _ ->
-       Type_env.find_named_constructor scope.program.type_env scope.module_ path)
+    let fallback () =
+      match Known.unqualified path, known with
+      | Some name, Some (known : _ Known.t) ->
+        Known.member
+          known
+          ~name
+          ~member_name:(fun (constructor : Type_env.Constructor.t) ->
+            constructor.name)
+          ~loc:path.loc
+          ~missing:(fun ~type_name constructor ->
+            No_such_constructor { type_name; constructor })
+        |> Result.bind ~f:(fun (constructor : Type_env.Constructor.t) ->
+          Type_env.record_member_reference
+            scope.program.type_env
+            ~module_:scope.module_
+            constructor.name
+            ~loc:path.loc;
+          Type_env.view_constructor
+            scope.program.type_env
+            scope.module_
+            constructor
+            ~loc:path.loc)
+        |> Result.map ~f:(fun constructor -> constructor, [])
+      | _ ->
+        Type_env.find_named_constructor
+          scope.program.type_env
+          scope.module_
+          path
+    in
+    (match local_path_split scope path.txt with
+     | Some (lm, rest, is_unqualified) ->
+       (match Local_module.find_constructor scope.program lm rest with
+        | Some (cn, _idx) ->
+          Type_env.constructor scope.program.type_env cn ~loc:path.loc
+          |> Result.map ~f:(fun c -> c, [])
+        | None ->
+          (match Local_module.find_exception scope.program lm rest with
+           | Some (Static (cn, _)) ->
+             Type_env.check_exception scope.program.type_env cn
+             |> Result.map ~f:(fun c -> c, [])
+           | Some (Local _ | Package_slot _) | None ->
+             if is_unqualified
+             then fallback ()
+             else
+               Typecheck_error.error
+                 ~loc:path.loc
+                 (Unbound_constructor path.txt)))
+     | None -> fallback ())
   | Ref { name; views; _ } ->
-    Type_env.find_named_constructor
-      scope.program.type_env
-      scope.module_
-      (Located.create ~loc (Syntax.Decl_path.Resolved { name; views }))
+    if Module_path.is_local name.module_
+    then
+      Type_env.constructor scope.program.type_env name ~loc
+      |> Result.map ~f:(fun c -> c, [])
+    else
+      Type_env.find_named_constructor
+        scope.program.type_env
+        scope.module_
+        (Located.create ~loc (Syntax.Decl_path.Resolved { name; views }))
 ;;
 
 (* Generated code's fields are at [loc], its node's. *)
@@ -113,34 +167,47 @@ let field_loc ~loc : Source.Field.t -> Loc.t = function
 let find_field (scope : Scope.t) ~loc ~known (field : Source.Field.t) =
   match field with
   | Path path ->
-    (match Known.unqualified path, known with
-     | Some name, Some (known : _ Known.t) ->
-       Known.member
-         known
-         ~name
-         ~member_name:Type_env.Field.name
-         ~loc:path.loc
-         ~missing:(fun ~type_name field -> No_such_field { type_name; field })
-       |> Result.bind ~f:(fun field ->
-         Type_env.record_member_reference
-           scope.program.type_env
-           ~module_:scope.module_
-           (Type_env.Field.name field)
-           ~loc:path.loc;
-         Type_env.view_field
-           scope.program.type_env
-           scope.module_
-           field
-           ~loc:path.loc)
-     | _ -> Type_env.find_field scope.program.type_env scope.module_ path)
+    let fallback () =
+      match Known.unqualified path, known with
+      | Some name, Some (known : _ Known.t) ->
+        Known.member
+          known
+          ~name
+          ~member_name:Type_env.Field.name
+          ~loc:path.loc
+          ~missing:(fun ~type_name field -> No_such_field { type_name; field })
+        |> Result.bind ~f:(fun field ->
+          Type_env.record_member_reference
+            scope.program.type_env
+            ~module_:scope.module_
+            (Type_env.Field.name field)
+            ~loc:path.loc;
+          Type_env.view_field
+            scope.program.type_env
+            scope.module_
+            field
+            ~loc:path.loc)
+      | _ -> Type_env.find_field scope.program.type_env scope.module_ path
+    in
+    (match local_path_split scope path.txt with
+     | Some (lm, rest, is_unqualified) ->
+       (match Local_module.find_field scope.program lm rest with
+        | Some (cn, _idx) ->
+          Type_env.field scope.program.type_env cn ~loc:path.loc
+        | None ->
+          if is_unqualified
+          then fallback ()
+          else Typecheck_error.error ~loc:path.loc (Unbound_field path.txt))
+     | None -> fallback ())
   | Ref field ->
-    Type_env.find_field
-      scope.program.type_env
-      scope.module_
-      (Located.create
-         ~loc
-         (Syntax.Decl_path.Resolved
-            { name = Typed.Field_ref.name field; views = [] }))
+    let name = Typed.Field_ref.name field in
+    if Module_path.is_local name.module_
+    then Type_env.field scope.program.type_env name ~loc
+    else
+      Type_env.find_field
+        scope.program.type_env
+        scope.module_
+        (Located.create ~loc (Syntax.Decl_path.Resolved { name; views = [] }))
 ;;
 
 let unify_known t ~expected ty ~loc =

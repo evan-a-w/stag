@@ -124,6 +124,18 @@ module Kind = struct
         { name : string
         ; expected : Syntax.Decl_path.t
         }
+    | Package_functor_sig
+    | Package_polymorphic_value of { name : string }
+    | Package_mode_polymorphic_value of { name : string }
+    | Package_unsized_value of
+        { kind : string
+        ; name : string
+        ; ty : string
+        }
+    | Package_type_unknown
+    | Not_a_package of { got : string }
+    | Unpack_type_unknown
+    | Local_module_unsupported of string
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
@@ -604,6 +616,14 @@ let splice_evaluation_error t =
     | Functor_signature_result_mismatch _
     | Compile_time_use_of_param _
     | Compile_time_use_of_interface_stub _
+    | Package_functor_sig
+    | Package_polymorphic_value _
+    | Package_mode_polymorphic_value _
+    | Package_unsized_value _
+    | Package_type_unknown
+    | Not_a_package _
+    | Unpack_type_unknown
+    | Local_module_unsupported _
     | Already_reported _
     | Alias_unresolvable _
     | Internal_error _ -> None
@@ -743,7 +763,10 @@ let unification_message (error : Unification_error.t) ~show_type =
       let row =
         match reason with
         | Assigned _ | Modes _ -> Type.Printer.context printer
-        | Missing_label _ | Presence_mismatch _ | Cyclic_row -> row
+        | Missing_label _
+        | Presence_mismatch _
+        | Cyclic_row
+        | Structural_mismatch -> row
       in
       let expected = row expected in
       let actual = row actual in
@@ -761,6 +784,7 @@ let unification_message (error : Unification_error.t) ~show_type =
         | Modes (label, error) ->
           sprintf "\nThe modes of %s don't match: %s" label (mode_message error)
         | Cyclic_row -> "\nThe row would be cyclic."
+        | Structural_mismatch -> ""
       in
       sprintf
         "The row %s is incompatible with the row %s%s"
@@ -783,6 +807,15 @@ let unification_message (error : Unification_error.t) ~show_type =
         (row assigned)
         name
     | Bound_var error -> mode_message error
+    | Abstract_type_escapes path ->
+      sprintf
+        "The abstract type or module %s would escape its scope"
+        (Module_path.to_string_hum ~kind:`Module path)
+    | Unsized_type bad_ty ->
+      sprintf
+        "The type `%s` is unsized (contains an abstract type from an unpacked \
+         first-class module); wrap it in `box[...]` or `ptr[...]`"
+        (ty bad_ty)
   in
   message ^ Type.Printer.where printer
 ;;
@@ -1525,6 +1558,37 @@ let rec kind_message (kind : Kind.t) ~show =
       declaration
       (kind_message error ~show)
   | Already_reported _ | Alias_unresolvable _ -> "An error reported already"
+  | Package_functor_sig ->
+    "A first-class module package cannot have a functor signature"
+  | Package_polymorphic_value { name } ->
+    sprintf
+      "The value `%s` in a first-class module package cannot be polymorphic"
+      name
+  | Package_mode_polymorphic_value { name } ->
+    sprintf
+      "The value `%s` in a first-class module package is mode-polymorphic \
+       without a unique most-general monomorphic mode; annotate its modes \
+       explicitly"
+      name
+  | Package_unsized_value { kind; name; ty } ->
+    sprintf
+      "The %s `%s` of type `%s` in a first-class module package has an \
+       abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose \
+       its definition with `with type ... = ...`"
+      kind
+      name
+      ty
+  | Package_type_unknown ->
+    "Cannot determine the module type of this first-class module; annotate it \
+     as `(module M : S)`"
+  | Not_a_package { got } ->
+    sprintf
+      "This expression has type %s, which is not a first-class module package"
+      got
+  | Unpack_type_unknown ->
+    "Cannot determine the module type to unpack; annotate it as `(val e : S)`"
+  | Local_module_unsupported what ->
+    sprintf "%s is not supported inside a local module" what
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

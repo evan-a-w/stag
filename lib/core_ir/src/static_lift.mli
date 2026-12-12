@@ -8,7 +8,7 @@ val type_expr_layout : t -> Layout.t
 val type_ref_path_layout : t -> Layout.t
 val emit_decl_ref : t -> Decl_ref.t -> Static_id.t
 val emit_sealed_expr : t -> Syntax.Sealed_expr.t -> Static_id.t
-val emit_type_val : t -> Syntax.Type_expr.t -> Static_id.t
+val emit_type_val : t -> Syntax.Type_expr.t -> Static_id.t Or_error.t
 val emit_static_annot : t -> Syntax.Annot.t -> Static_id.t
 
 (** A quote's template: its bytes, and the block of the statics it points at.

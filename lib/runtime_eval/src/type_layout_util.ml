@@ -102,6 +102,7 @@ let is_unit_ty runtime_types ty =
          | Char
          | String
          | Exn
+         | Exn_tag
          | Error
          | Ptr
          | Array
@@ -151,4 +152,41 @@ let layout_of_ty runtime_types ty =
 
 let layout_of_ty_exn runtime_types ty =
   Or_error.ok_exn (layout_of_ty runtime_types ty)
+;;
+
+let package_layout runtime_types (slot_kinds : Type.Package_slot.t list) =
+  let open Or_error.Let_syntax in
+  let%bind fields =
+    List.fold_result slot_kinds ~init:[] ~f:(fun acc { kind; path = _ } ->
+      let%map shape =
+        match kind with
+        | Val ty ->
+          (match Runtime_types.shape runtime_types ty with
+           | Ok shape -> Ok shape
+           | Error error ->
+             Error
+               (error_of_runtime_type_error
+                  ~where:"Type_layout_util.package_layout: cannot compute shape"
+                  ~ty
+                  error))
+        | Mut _ -> Ok Shape.Ptr
+        | Exn -> Ok (Shape.Scalar { scalar = I64; valid = None })
+      in
+      shape :: acc)
+    >>| List.rev
+  in
+  Layout.of_shape (Shape.Struct { repr = Default; fields })
+;;
+
+let rec register_package_sig_types runtime_types (psig : Type.package_sig) =
+  List.iter psig.items ~f:(function
+    | Type.PType { name; params; kind } ->
+      let sig_kind = Signature.Type_decl.Kind.of_package_kind kind in
+      let cn = Canonical_name.create psig.self name in
+      Runtime_types.add_decl
+        runtime_types
+        ~name:cn
+        ~decl:{ Signature.Type_decl.name; params; kind = sig_kind }
+    | PModule { sig_; _ } -> register_package_sig_types runtime_types sig_
+    | PVal _ | PException _ | PModule_alias _ | PModule_type _ -> ())
 ;;

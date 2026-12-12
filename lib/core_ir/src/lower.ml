@@ -1668,6 +1668,35 @@ let lower_expr
            in
            Builder.copy_layout b layout ~src_s ~src_p ~dst_s ~dst_p;
            if ctx.opaque_constants then opaque_layout b layout ~dst_s ~dst_p;
+           Ok ()
+         | Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout } ->
+           ensure_global_initialized
+             ctx
+             ~state_g
+             ~init_fn
+             ~force_fn:(Some force_fn)
+             ~loc;
+           let cell_slot =
+             Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+           in
+           let blk = Builder.load b ~ptr:cell_slot ~offset:0 (Ptr Gc) in
+           let blk_raw = Builder.as_raw b blk in
+           let blk_p =
+             Builder.ptr_add_const
+               b
+               Raw
+               blk_raw
+               (round_up_word (Layout.scalar_bytes content_layout))
+           in
+           Builder.copy_layout
+             b
+             content_layout
+             ~src_s:blk_raw
+             ~src_p:blk_p
+             ~dst_s
+             ~dst_p;
+           if ctx.opaque_constants
+           then opaque_layout b content_layout ~dst_s ~dst_p;
            Ok ())
       | Free_var { name; loc } ->
         let loc_cstr = Prog_ctx.intern_cstr ctx.prog (Loc.to_string loc) in
@@ -2507,6 +2536,33 @@ let lower_expr
               ~src_p:(Fn_ctx.slot_p ctx value_slot)
               ~dst_s:g_s
               ~dst_p:g_p;
+            Ok ()
+          | Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout } ->
+            ensure_global_initialized
+              ctx
+              ~state_g
+              ~init_fn
+              ~force_fn:(Some force_fn)
+              ~loc;
+            let cell_slot =
+              Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+            in
+            let blk = Builder.load b ~ptr:cell_slot ~offset:0 (Ptr Gc) in
+            let blk_raw = Builder.as_raw b blk in
+            let blk_p =
+              Builder.ptr_add_const
+                b
+                Raw
+                blk_raw
+                (round_up_word (Layout.scalar_bytes content_layout))
+            in
+            Builder.copy_layout
+              b
+              content_layout
+              ~src_s:(Fn_ctx.slot_s ctx value_slot)
+              ~src_p:(Fn_ctx.slot_p ctx value_slot)
+              ~dst_s:blk_raw
+              ~dst_p:blk_p;
             Ok ())
       | Seq { first; first_slot; second } ->
         let%bind () = lower_into_slot first first_slot in
@@ -2604,9 +2660,56 @@ let lower_expr
               ~f:(fun _ acc (case : Compiled.Match_case.t) ->
                 let%bind () = acc in
                 let next_case_bb, _ = Builder.new_block b () in
+                let load_global_ptr gid ~loc =
+                  match Hashtbl.find_exn ctx.prog.eval_global_map gid with
+                  | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
+                    ensure_global_initialized
+                      ctx
+                      ~state_g
+                      ~init_fn
+                      ~force_fn
+                      ~loc;
+                    let gp =
+                      Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+                    in
+                    Ok (Builder.load b ~ptr:gp ~offset:0 (Ptr Gc))
+                  | Static_fn _ | Const_scalar _ | Boxed_mut _ ->
+                    Or_error.error_s
+                      [%message
+                        "Core_ir.Lower: Dynamic_exception global is not a \
+                         package value"
+                          (gid : Compiled.Global_id.t)]
+                in
+                let load_global_i64 gid ~loc =
+                  match Hashtbl.find_exn ctx.prog.eval_global_map gid with
+                  | Const_scalar { data_g; layout = _ } ->
+                    let gs =
+                      Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+                    in
+                    Ok (Builder.load b ~ptr:gs ~offset:0 I64)
+                  | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
+                    ensure_global_initialized
+                      ctx
+                      ~state_g
+                      ~init_fn
+                      ~force_fn
+                      ~loc;
+                    let gs =
+                      Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+                    in
+                    Ok (Builder.load b ~ptr:gs ~offset:0 I64)
+                  | Static_fn _ | Boxed_mut _ ->
+                    Or_error.error_s
+                      [%message
+                        "Core_ir.Lower: Dynamic_exception global is not an exn \
+                         tag scalar"
+                          (gid : Compiled.Global_id.t)]
+                in
                 let%bind () =
                   Lower_pattern.lower_pattern
                     ctx
+                    ~load_global_ptr
+                    ~load_global_i64
                     ~src_s
                     ~src_p
                     ~on_fail:next_case_bb
@@ -3128,10 +3231,9 @@ let lower_expr
           in
           Builder.store b ~ptr:dst_p ~offset:0 ~value:handle (Ptr Gc))
       | Type_val ty_expr ->
-        let sid = Static_lift.emit_type_val static_lift ty_expr in
+        let%map sid = Static_lift.emit_type_val static_lift ty_expr in
         let p = Builder.emit_val b (Ptr Gc) (Static_addr sid) in
-        Builder.store b ~ptr:dst_p ~offset:0 ~value:p (Ptr Gc);
-        Ok ()
+        Builder.store b ~ptr:dst_p ~offset:0 ~value:p (Ptr Gc)
       | Expect point ->
         (match ctx.prog.expect_points with
          | None -> ()
@@ -3153,7 +3255,390 @@ let lower_expr
           b
           (Runtime_call { fn = Reached_error; args = [ ptr ] });
         Builder.terminate b Unreachable;
-        Ok ())
+        Ok ()
+      | Pack { placement; pkg_layout; slots } ->
+        let mut_global_data = Array.create ~len:(Array.length slots) None in
+        let%bind () =
+          Array.foldi slots ~init:(Ok ()) ~f:(fun i acc (_, slot_op) ->
+            let%bind () = acc in
+            if Builder.is_terminated b
+            then Ok ()
+            else (
+              match slot_op with
+              | Val { expr; slot } | Exn_tag_expr { expr; slot } ->
+                lower_into_slot expr slot
+              | Mut_local _ | Mut_capture _ | Exn_static _ -> Ok ()
+              | Mut_global { global; loc } ->
+                (match Hashtbl.find_exn ctx.prog.eval_global_map global with
+                 | Boxed_mut { data_g; state_g; init_fn; force_fn; _ } ->
+                   ensure_global_initialized
+                     ctx
+                     ~state_g
+                     ~init_fn
+                     ~force_fn:(Some force_fn)
+                     ~loc;
+                   mut_global_data.(i) <- Some data_g;
+                   Ok ()
+                 | Static_fn _ | Const_scalar _ | Value _ ->
+                   Or_error.error_s
+                     [%message
+                       "Core_ir.Lower: Pack Mut_global target is not boxed_mut"
+                         (global : Compiled.Global_id.t)])
+              | Mut_pkg_slot { pkg; pkg_slot; _ }
+              | Exn_pkg_slot { pkg; pkg_slot; _ } ->
+                lower_into_slot pkg pkg_slot))
+        in
+        if_live (fun () ->
+          let sw = round_up_word (Layout.scalar_bytes pkg_layout) / 8 in
+          let pw = Layout.ptr_words pkg_layout in
+          let hdr =
+            Builder.const_i64
+              b
+              (header_scanned_i64 ~size_words:(sw + pw) ~scalar_words:sw)
+          in
+          let blk =
+            match placement with
+            | Heap when pw > 0 ->
+              let ptr_ranges =
+                Array.foldi slots ~init:[] ~f:(fun i acc (dst_place, slot_op) ->
+                  match slot_op with
+                  | Val { slot; _ } ->
+                    let count = Layout.ptr_words dst_place.layout in
+                    if count > 0
+                    then (Fn_ctx.slot_p ctx slot, count) :: acc
+                    else acc
+                  | Mut_local cell_slot ->
+                    (Fn_ctx.slot_p ctx cell_slot, 1) :: acc
+                  | Mut_capture cell_place ->
+                    let env_p = Fn_ctx.env_p ctx in
+                    let p =
+                      Builder.ptr_add_const
+                        b
+                        Raw
+                        env_p
+                        (cell_place.ptr_index * 8)
+                    in
+                    (p, 1) :: acc
+                  | Mut_global _ ->
+                    let data_g = Option.value_exn mut_global_data.(i) in
+                    let g_p =
+                      Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+                    in
+                    (g_p, 1) :: acc
+                  | Mut_pkg_slot
+                      { pkg_slot
+                      ; pkg_layout = src_layout
+                      ; place = src_place
+                      ; _
+                      } ->
+                    let src_pkg =
+                      Builder.load
+                        b
+                        ~ptr:(Fn_ctx.slot_p ctx pkg_slot)
+                        ~offset:0
+                        (Ptr Gc)
+                    in
+                    let src_raw = Builder.as_raw b src_pkg in
+                    let src_p =
+                      Builder.ptr_add_const
+                        b
+                        Raw
+                        src_raw
+                        (round_up_word (Layout.scalar_bytes src_layout)
+                         + (src_place.ptr_index * 8))
+                    in
+                    (src_p, 1) :: acc
+                  | Exn_static _ | Exn_tag_expr _ | Exn_pkg_slot _ -> acc)
+                |> List.rev
+              in
+              alloc_checked_for_ds_ptrs b ~placement ~hdr ~ptr_ranges
+            | Heap | Region | Caller_region ->
+              Fn_ctx.alloc_with_header ctx ~placement hdr
+          in
+          Builder.store b ~ptr:dst_p ~offset:0 ~value:blk (Ptr Gc);
+          let blk_raw = Builder.as_raw b blk in
+          let blk_p =
+            Builder.ptr_add_const
+              b
+              Raw
+              blk_raw
+              (round_up_word (Layout.scalar_bytes pkg_layout))
+          in
+          Array.iteri slots ~f:(fun i (dst_place, slot_op) ->
+            let slot_dst_s =
+              Builder.ptr_add_const b Raw blk_raw dst_place.scalar_offset
+            in
+            let slot_dst_p =
+              Builder.ptr_add_const b Raw blk_p (dst_place.ptr_index * 8)
+            in
+            match slot_op with
+            | Val { slot; _ } ->
+              Builder.copy_layout
+                b
+                dst_place.layout
+                ~src_s:(Fn_ctx.slot_s ctx slot)
+                ~src_p:(Fn_ctx.slot_p ctx slot)
+                ~dst_s:slot_dst_s
+                ~dst_p:slot_dst_p
+            | Mut_local cell_slot ->
+              let cell =
+                Builder.load
+                  b
+                  ~ptr:(Fn_ctx.slot_p ctx cell_slot)
+                  ~offset:0
+                  (Ptr Gc)
+              in
+              Builder.store b ~ptr:slot_dst_p ~offset:0 ~value:cell (Ptr Gc)
+            | Mut_capture cell_place ->
+              let env_p = Fn_ctx.env_p ctx in
+              let cell =
+                Builder.load
+                  b
+                  ~ptr:
+                    (Builder.ptr_add_const
+                       b
+                       Raw
+                       env_p
+                       (cell_place.ptr_index * 8))
+                  ~offset:0
+                  (Ptr Gc)
+              in
+              Builder.store b ~ptr:slot_dst_p ~offset:0 ~value:cell (Ptr Gc)
+            | Mut_global _ ->
+              let data_g = Option.value_exn mut_global_data.(i) in
+              let g_p = Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g) in
+              let cell = Builder.load b ~ptr:g_p ~offset:0 (Ptr Gc) in
+              Builder.store b ~ptr:slot_dst_p ~offset:0 ~value:cell (Ptr Gc)
+            | Mut_pkg_slot
+                { pkg_slot; pkg_layout = src_layout; place = src_place; _ } ->
+              let src_pkg =
+                Builder.load
+                  b
+                  ~ptr:(Fn_ctx.slot_p ctx pkg_slot)
+                  ~offset:0
+                  (Ptr Gc)
+              in
+              let src_raw = Builder.as_raw b src_pkg in
+              let src_p =
+                Builder.ptr_add_const
+                  b
+                  Raw
+                  src_raw
+                  (round_up_word (Layout.scalar_bytes src_layout)
+                   + (src_place.ptr_index * 8))
+              in
+              let cell = Builder.load b ~ptr:src_p ~offset:0 (Ptr Gc) in
+              Builder.store b ~ptr:slot_dst_p ~offset:0 ~value:cell (Ptr Gc)
+            | Exn_static cn ->
+              let exn_id = Prog_ctx.intern_exn ctx.prog cn in
+              Builder.store
+                b
+                ~ptr:slot_dst_s
+                ~offset:0
+                ~value:(Builder.const_int b exn_id)
+                I64
+            | Exn_tag_expr { expr = _; slot } ->
+              let exn_id =
+                Builder.load b ~ptr:(Fn_ctx.slot_s ctx slot) ~offset:0 I64
+              in
+              Builder.store b ~ptr:slot_dst_s ~offset:0 ~value:exn_id I64
+            | Exn_pkg_slot { pkg_slot; pkg_layout = _; place = src_place; _ } ->
+              let src_pkg =
+                Builder.load
+                  b
+                  ~ptr:(Fn_ctx.slot_p ctx pkg_slot)
+                  ~offset:0
+                  (Ptr Gc)
+              in
+              let src_raw = Builder.as_raw b src_pkg in
+              let exn_id =
+                Builder.load b ~ptr:src_raw ~offset:src_place.scalar_offset I64
+              in
+              Builder.store b ~ptr:slot_dst_s ~offset:0 ~value:exn_id I64);
+          Ok ())
+      | Package_get { pkg; pkg_slot; pkg_layout; place } ->
+        let%bind () = lower_into_slot pkg pkg_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx pkg_slot) ~offset:0 (Ptr Gc)
+          in
+          let blk_raw = Builder.as_raw b blk in
+          let blk_p =
+            Builder.ptr_add_const
+              b
+              Raw
+              blk_raw
+              (round_up_word (Layout.scalar_bytes pkg_layout))
+          in
+          Builder.copy_layout
+            b
+            place.layout
+            ~src_s:(Builder.ptr_add_const b Raw blk_raw place.scalar_offset)
+            ~src_p:(Builder.ptr_add_const b Raw blk_p (place.ptr_index * 8))
+            ~dst_s
+            ~dst_p;
+          Ok ())
+      | Package_get_mut { pkg; pkg_slot; pkg_layout; place; content_layout } ->
+        let%bind () = lower_into_slot pkg pkg_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx pkg_slot) ~offset:0 (Ptr Gc)
+          in
+          let blk_raw = Builder.as_raw b blk in
+          let cell_slot =
+            Builder.ptr_add_const
+              b
+              Raw
+              blk_raw
+              (round_up_word (Layout.scalar_bytes pkg_layout)
+               + (place.ptr_index * 8))
+          in
+          let cell = Builder.load b ~ptr:cell_slot ~offset:0 (Ptr Gc) in
+          let cell_raw = Builder.as_raw b cell in
+          let cell_p =
+            Builder.ptr_add_const
+              b
+              Raw
+              cell_raw
+              (round_up_word (Layout.scalar_bytes content_layout))
+          in
+          Builder.copy_layout
+            b
+            content_layout
+            ~src_s:cell_raw
+            ~src_p:cell_p
+            ~dst_s
+            ~dst_p;
+          Ok ())
+      | Package_set_mut
+          { pkg
+          ; pkg_slot
+          ; pkg_layout
+          ; place
+          ; content_layout
+          ; value
+          ; value_slot
+          } ->
+        let%bind () = lower_into_slot pkg pkg_slot in
+        let%bind () = lower_into_slot value value_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx pkg_slot) ~offset:0 (Ptr Gc)
+          in
+          let blk_raw = Builder.as_raw b blk in
+          let cell_slot =
+            Builder.ptr_add_const
+              b
+              Raw
+              blk_raw
+              (round_up_word (Layout.scalar_bytes pkg_layout)
+               + (place.ptr_index * 8))
+          in
+          let cell = Builder.load b ~ptr:cell_slot ~offset:0 (Ptr Gc) in
+          let cell_raw = Builder.as_raw b cell in
+          let cell_p =
+            Builder.ptr_add_const
+              b
+              Raw
+              cell_raw
+              (round_up_word (Layout.scalar_bytes content_layout))
+          in
+          Builder.copy_layout
+            b
+            content_layout
+            ~src_s:(Fn_ctx.slot_s ctx value_slot)
+            ~src_p:(Fn_ctx.slot_p ctx value_slot)
+            ~dst_s:cell_raw
+            ~dst_p:cell_p;
+          Ok ())
+      | Package_addr_mut { pkg; pkg_slot; pkg_layout; place } ->
+        let%bind () = lower_into_slot pkg pkg_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load b ~ptr:(Fn_ctx.slot_p ctx pkg_slot) ~offset:0 (Ptr Gc)
+          in
+          let blk_raw = Builder.as_raw b blk in
+          let cell_slot =
+            Builder.ptr_add_const
+              b
+              Raw
+              blk_raw
+              (round_up_word (Layout.scalar_bytes pkg_layout)
+               + (place.ptr_index * 8))
+          in
+          let cell = Builder.load b ~ptr:cell_slot ~offset:0 (Ptr Gc) in
+          Builder.store b ~ptr:dst_p ~offset:0 ~value:cell (Ptr Gc);
+          Ok ())
+      | Fresh_exn { name } ->
+        let name_cstr =
+          Prog_ctx.intern_cstr ctx.prog (Canonical_name.to_string_hum name)
+        in
+        let name_ptr = Builder.emit_val b (Ptr Raw) (Static_addr name_cstr) in
+        let id =
+          Builder.emit_val
+            b
+            I64
+            (Runtime_call { fn = Exn_fresh_id; args = [ name_ptr ] })
+        in
+        Builder.store b ~ptr:dst_s ~offset:0 ~value:id I64;
+        Ok ()
+      | Dynamic_exn_construct { source; payload_layout; args; arg_tys = _ } ->
+        let%bind () =
+          match source with
+          | Static _ -> Ok ()
+          | Tag_expr { expr; slot } -> lower_into_slot expr slot
+          | Pkg_slot { pkg; pkg_slot; _ } -> lower_into_slot pkg pkg_slot
+        in
+        let%bind () =
+          Array.fold args ~init:(Ok ()) ~f:(fun acc (_, slot, sub) ->
+            let%bind () = acc in
+            lower_into_slot sub slot)
+        in
+        if_live (fun () ->
+          let exn_id =
+            match source with
+            | Static cn -> Builder.const_int b (Prog_ctx.intern_exn ctx.prog cn)
+            | Tag_expr { slot; _ } ->
+              Builder.load b ~ptr:(Fn_ctx.slot_s ctx slot) ~offset:0 I64
+            | Pkg_slot { pkg_slot; pkg_layout = _; place; _ } ->
+              let pkg_blk =
+                Builder.load
+                  b
+                  ~ptr:(Fn_ctx.slot_p ctx pkg_slot)
+                  ~offset:0
+                  (Ptr Gc)
+              in
+              let pkg_raw = Builder.as_raw b pkg_blk in
+              Builder.load b ~ptr:pkg_raw ~offset:place.scalar_offset I64
+          in
+          let payload_sw =
+            round_up_word (Layout.scalar_bytes payload_layout) / 8
+          in
+          let payload_pw = Layout.ptr_words payload_layout in
+          let hdr =
+            Builder.const_i64
+              b
+              (header_scanned_i64
+                 ~size_words:(1 + payload_sw + payload_pw)
+                 ~scalar_words:(1 + payload_sw))
+          in
+          let blk = Builder.emit_val b (Ptr Gc) (Gc_alloc { header = hdr }) in
+          Builder.store b ~ptr:dst_p ~offset:0 ~value:blk (Ptr Gc);
+          let blk_raw = Builder.as_raw b blk in
+          Builder.store b ~ptr:blk_raw ~offset:0 ~value:exn_id I64;
+          let p_s = Builder.ptr_add_const b Raw blk_raw 8 in
+          let p_p =
+            Builder.ptr_add_const b Raw blk_raw ((1 + payload_sw) * 8)
+          in
+          Array.iter args ~f:(fun (arg_place, slot, _) ->
+            Builder.copy_layout
+              b
+              arg_place.layout
+              ~src_s:(Fn_ctx.slot_s ctx slot)
+              ~src_p:(Fn_ctx.slot_p ctx slot)
+              ~dst_s:(Builder.ptr_add_const b Raw p_s arg_place.scalar_offset)
+              ~dst_p:(Builder.ptr_add_const b Raw p_p (arg_place.ptr_index * 8)));
+          Ok ()))
   in
   lower_expr ctx expr ~tail ~dst_layout ~dst_s ~dst_p
 ;;
@@ -3546,6 +4031,7 @@ let lower_global_init
   ~(static_lift : Static_lift.t)
   ~(region_summary : Region_summary.t)
   (g : Compiled.Global.t)
+  ~boxed_mut
   ~data_g
   ~state_g
   ~init_fn
@@ -3656,7 +4142,7 @@ let lower_global_init
     ~value:(Builder.const_i8 b Global_init_state.evaluating)
     I8;
   with_exn_frame b exn_slot ~on_raise:(fun () ->
-    let pw = Layout.ptr_words g.layout in
+    let pw = if boxed_mut then 1 else Layout.ptr_words g.layout in
     if pw > 0
     then (
       let dst_p = Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g) in
@@ -3691,15 +4177,33 @@ let lower_global_init
     let mark = Builder.emit_val b I64 Region_enter in
     let addr = Builder.emit_val b (Ptr Raw) (Scalar_slot_addr slot) in
     Builder.store b ~ptr:addr ~offset:0 ~value:mark I64);
-  let dst_s =
-    if Layout.scalar_bytes g.layout = 0
-    then Builder.null_ptr b Raw
-    else Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
-  in
-  let dst_p =
-    if Layout.ptr_words g.layout = 0
-    then Builder.null_ptr b Raw
-    else Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+  let dst_s, dst_p =
+    if boxed_mut
+    then (
+      let blk = Fn_ctx.alloc_layout_block ctx ~placement:Heap g.layout in
+      let cell_slot = Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g) in
+      Builder.store b ~ptr:cell_slot ~offset:0 ~value:blk (Ptr Gc);
+      let blk_raw = Builder.as_raw b blk in
+      let blk_p =
+        Builder.ptr_add_const
+          b
+          Raw
+          blk_raw
+          (round_up_word (Layout.scalar_bytes g.layout))
+      in
+      blk_raw, blk_p)
+    else (
+      let dst_s =
+        if Layout.scalar_bytes g.layout = 0
+        then Builder.null_ptr b Raw
+        else Builder.emit_val b (Ptr Raw) (Global_scalar_addr data_g)
+      in
+      let dst_p =
+        if Layout.ptr_words g.layout = 0
+        then Builder.null_ptr b Raw
+        else Builder.emit_val b (Ptr Raw) (Global_ptr_addr data_g)
+      in
+      dst_s, dst_p)
   in
   let%map () =
     lower_expr
@@ -3965,9 +4469,55 @@ let collect_reachable_new
     | Region { body; _ } | Exclave body -> go body
     | Match { scrutinee; cases; exception_cases; _ } ->
       go scrutinee;
-      Array.iter cases ~f:(fun (c : Compiled.Match_case.t) -> go c.body);
+      let rec scan_pat (p : Compiled.Pattern.t) =
+        match p with
+        | Dynamic_exception { tag; args; _ } ->
+          (match tag with
+           | Local (Global { id; _ })
+           | Package_slot { pkg = Global { id; _ }; _ } -> mark_global id
+           | Local (Local _ | Outer_capture _)
+           | Package_slot { pkg = Local _ | Outer_capture _; _ } -> ());
+          Array.iter args ~f:(fun (_, sub) -> scan_pat sub)
+        | Tuple args
+        | Record args
+        | Construct { args; _ }
+        | Construct_exn { args; _ } ->
+          Array.iter args ~f:(fun (_, sub) -> scan_pat sub)
+        | Array { items; _ } -> Array.iter items ~f:scan_pat
+        | Deref { inner; _ } -> scan_pat inner
+        | Poly_record_rest { fields; _ } ->
+          Array.iter fields ~f:(fun (_, sub) -> scan_pat sub)
+        | Or (l, r) ->
+          scan_pat l;
+          scan_pat r
+        | Any | Never | Bind _ | Bind_variant_narrow _ | Lit _ | Error _ -> ()
+      in
+      Array.iter cases ~f:(fun (c : Compiled.Match_case.t) ->
+        scan_pat c.pattern;
+        go c.body);
       Array.iter exception_cases ~f:(fun (c : Compiled.Match_case.t) ->
+        scan_pat c.pattern;
         go c.body)
+    | Pack { slots; _ } ->
+      Array.iter slots ~f:(fun (_, slot_op) ->
+        match slot_op with
+        | Val { expr; _ } | Exn_tag_expr { expr; _ } -> go expr
+        | Mut_global { global; _ } -> mark_global global
+        | Mut_pkg_slot { pkg; _ } | Exn_pkg_slot { pkg; _ } -> go pkg
+        | Mut_local _ | Mut_capture _ | Exn_static _ -> ())
+    | Package_get { pkg; _ }
+    | Package_get_mut { pkg; _ }
+    | Package_addr_mut { pkg; _ } -> go pkg
+    | Package_set_mut { pkg; value; _ } ->
+      go pkg;
+      go value
+    | Fresh_exn _ -> ()
+    | Dynamic_exn_construct { source; args; _ } ->
+      (match source with
+       | Static _ -> ()
+       | Tag_expr { expr; _ } -> go expr
+       | Pkg_slot { pkg; _ } -> go pkg);
+      Array.iter args ~f:(fun (_, _, sub) -> go sub)
     | Quote { splices; captures; _ } ->
       Array.iter splices ~f:(fun (sub, _, _) -> go sub);
       let rec scan_captures caps =
@@ -4394,6 +4944,39 @@ let lower_reachable
             ~key:g.id
             ~data:(Static_fn info.static_closure);
           Ok ()
+        | Value { init = _; mutable_ = true; _ } when not freestanding ->
+          let data_g =
+            Prog_ctx.add_global
+              prog
+              ~name:g.name
+              ~scalar_bytes:0
+              ~scalar_align:1
+              ~ptr_words:1
+              ~mutable_:true
+          in
+          let state_g =
+            Prog_ctx.add_global
+              prog
+              ~name:(sprintf "%s__init_state" g.name)
+              ~scalar_bytes:1
+              ~scalar_align:1
+              ~ptr_words:0
+              ~mutable_:true
+          in
+          let init_fn = Prog_ctx.reserve_fn_id prog in
+          let force_fn = Prog_ctx.reserve_fn_id prog in
+          Hashtbl.set
+            prog.eval_global_map
+            ~key:g.id
+            ~data:
+              (Boxed_mut
+                 { data_g
+                 ; state_g
+                 ; init_fn
+                 ; force_fn
+                 ; content_layout = g.layout
+                 });
+          Ok ()
         | Value { init; mutable_; _ } ->
           (match
              Const_scalar_eval.try_eval_global
@@ -4541,6 +5124,23 @@ let lower_reachable
             ~static_lift
             ~region_summary
             g
+            ~boxed_mut:false
+            ~data_g
+            ~state_g
+            ~init_fn
+            ~force_fn
+            ~init_expr:init
+            ~init_loc:loc
+            ~frame
+        | ( Value { init; frame; loc; mutable_ = _ }
+          , Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout = _ }
+          ) ->
+          lower_global_init
+            prog
+            ~static_lift
+            ~region_summary
+            g
+            ~boxed_mut:true
             ~data_g
             ~state_g
             ~init_fn
@@ -4703,7 +5303,8 @@ let lower_program
           let init_fns =
             List.filter_map toplevel_gids ~f:(fun gid ->
               match Hashtbl.find prog.eval_global_map gid with
-              | Some (Value { init_fn; _ }) -> Some init_fn
+              | Some (Value { init_fn; _ } | Boxed_mut { init_fn; _ }) ->
+                Some init_fn
               | Some (Static_fn _ | Const_scalar _) | None -> None)
           in
           let entry_fn = Prog_ctx.reserve_fn_id prog in
@@ -4879,7 +5480,9 @@ module Jit = struct
         | Static_fn _ -> [], []
         | Const_scalar { data_g; layout = _ } -> [], [ data_g ]
         | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
-          init_fn :: Option.to_list force_fn, [ data_g; state_g ])
+          init_fn :: Option.to_list force_fn, [ data_g; state_g ]
+        | Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout = _ }
+          -> [ init_fn; force_fn ], [ data_g; state_g ])
       |> List.unzip
     in
     ( Fn_id.Set.of_list ((entry :: fns) @ List.concat global_fns)

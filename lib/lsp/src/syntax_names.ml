@@ -55,6 +55,7 @@ let rec is_function_type (ty : Syntax.Type_expr.t) =
   | Immut _
   | Maybe_mut _
   | Maybe_present _
+  | Package _
   | Splice _ -> false
 ;;
 
@@ -77,9 +78,8 @@ let collect ?(walk_expansion = Fn.const true) f =
     let name ?declaration kind (name : Syntax.Name.t) =
       add ?declaration ~kind ~loc:name.loc [ name.txt ]
     in
-    let toplevels = walk_toplevels ~quoted:true in
-    let rec type_expr ty = walk_type_expr ~add ~expr ty
-    and expr e = walk_expr ~add ~type_expr ~toplevels e in
+    let type_expr = walk_type_expr ~quoted in
+    let expr = walk_expr ~quoted in
     name ~declaration:true Type type_name;
     let rec decl_kind : Syntax.Type_decl.Kind.t -> unit = function
       | Variant constructors ->
@@ -124,9 +124,7 @@ let collect ?(walk_expansion = Fn.const true) f =
     let name ?declaration kind (name : Syntax.Name.t) =
       add ?declaration ~kind ~loc:name.loc [ name.txt ]
     in
-    let toplevels = walk_toplevels ~quoted:true in
-    let rec type_expr ty = walk_type_expr ~add ~expr ty
-    and expr e = walk_expr ~add ~type_expr ~toplevels e in
+    let type_expr = walk_type_expr ~quoted in
     match item.txt with
     | Type decl -> walk_type_decl ~quoted decl
     | Val { name = val_name; mut_ = _; ty } ->
@@ -155,10 +153,8 @@ let collect ?(walk_expansion = Fn.const true) f =
     let name ?declaration kind (name : Syntax.Name.t) =
       add ?declaration ~kind ~loc:name.loc [ name.txt ]
     in
-    (* Declarations in a struct quote are not of the module. *)
-    let toplevels = walk_toplevels ~quoted:true in
-    let rec type_expr ty = walk_type_expr ~add ~expr ty
-    and expr e = walk_expr ~add ~type_expr ~toplevels e in
+    let type_expr = walk_type_expr ~quoted in
+    let expr = walk_expr ~quoted in
     let type_decl = walk_type_decl ~quoted in
     let module_type = walk_module_type ~quoted in
     match toplevel.txt with
@@ -257,15 +253,16 @@ let collect ?(walk_expansion = Fn.const true) f =
         ~loc:(Syntax.Binder.loc binder)
         [ Syntax.Binder.to_string binder ];
       Option.iter annot.Syntax.Annot.ty ~f:type_expr)
-  and walk_type_expr ~(add : add) ~expr (ty : Syntax.Type_expr.t) =
-    let recurse = walk_type_expr ~add ~expr in
+  and walk_type_expr ~quoted (ty : Syntax.Type_expr.t) =
+    let add = add ~quoted in
+    let recurse = walk_type_expr ~quoted in
     match ty.txt with
     | Var _ -> ()
     | Con (path, args) ->
       decl_path ~add ~kind:Kind.Type ~loc:path.loc path.txt;
       List.iter args ~f:(function
         | Ty ty -> recurse ty
-        | Row row -> walk_row ~add ~expr ~kind:Kind.Poly_field row
+        | Row row -> walk_row ~quoted ~kind:Kind.Poly_field row
         | Mode _ -> ())
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       recurse a;
@@ -273,9 +270,9 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Tuple tys -> List.iter tys ~f:recurse
     | Code { inner; context } ->
       recurse inner;
-      walk_row ~add ~expr ~kind:Kind.Poly_field context
-    | Record row -> walk_row ~add ~expr ~kind:Kind.Poly_field row
-    | Variant row -> walk_row ~add ~expr ~kind:Kind.Poly_tag row
+      walk_row ~quoted ~kind:Kind.Poly_field context
+    | Record row -> walk_row ~quoted ~kind:Kind.Poly_field row
+    | Variant row -> walk_row ~quoted ~kind:Kind.Poly_tag row
     | Mut ty
     | Immut ty
     | Maybe_mut (_, ty)
@@ -290,24 +287,26 @@ let collect ?(walk_expansion = Fn.const true) f =
       List.iter bounds ~f:(fun (bound : Syntax.Type_expr.Bound.t) ->
         match bound.txt with
         | Row_bound { lower; upper; _ } ->
-          walk_row ~add ~expr ~kind:Kind.Poly_field lower;
-          walk_row ~add ~expr ~kind:Kind.Poly_field upper
+          walk_row ~quoted ~kind:Kind.Poly_field lower;
+          walk_row ~quoted ~kind:Kind.Poly_field upper
         | Presence_bound _ -> ()
         | Equal { left; right; _ } ->
           recurse left;
           recurse right
         | Assign { ty; _ } -> recurse ty)
-    | Splice e -> expr e
-  and walk_row ~(add : add) ~expr ~kind (row : Syntax.Type_expr.row) =
+    | Splice e -> walk_expr ~quoted e
+    | Package mty -> walk_module_type ~quoted mty
+  and walk_row ~quoted ~kind (row : Syntax.Type_expr.row) =
+    let add = add ~quoted in
     match row.txt with
     | Empty | Var _ -> ()
     | Extend (label, ty, rest) ->
       add ~kind ~loc:label.loc [ label.txt ];
-      walk_type_expr ~add ~expr ty;
-      walk_row ~add ~expr ~kind rest
+      walk_type_expr ~quoted ty;
+      walk_row ~quoted ~kind rest
     | Absent (label, rest) ->
       add ~kind ~loc:label.loc [ label.txt ];
-      walk_row ~add ~expr ~kind rest
+      walk_row ~quoted ~kind rest
   and walk_pattern ~(add : add) (pattern : Syntax.Pattern.t) =
     let recurse = walk_pattern ~add in
     match pattern.txt with
@@ -339,8 +338,10 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Or (left, right) ->
       recurse left;
       recurse right
-  and walk_expr ~(add : add) ~type_expr ~toplevels (expr : Syntax.Expr.t) =
-    let recurse = walk_expr ~add ~type_expr ~toplevels in
+  and walk_expr ~quoted (expr : Syntax.Expr.t) =
+    let add = add ~quoted in
+    let type_expr = walk_type_expr ~quoted in
+    let recurse = walk_expr ~quoted in
     let labelled fields =
       List.iter fields ~f:(fun ((label : Syntax.Name.t), expr) ->
         add ~kind:Kind.Poly_field ~loc:label.loc [ label.txt ];
@@ -438,7 +439,8 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Poly_variant (tag, arg) ->
       add ~kind:Kind.Poly_tag ~loc:tag.loc [ tag.txt ];
       Option.iter arg ~f:recurse
-    | Struct_quote quoted -> toplevels quoted
+    (* Declarations in a struct quote are not of the module. *)
+    | Struct_quote quoted -> walk_toplevels ~quoted:true quoted
     | Stack expr
     | Exclave expr
     | Region expr
@@ -452,6 +454,28 @@ let collect ?(walk_expansion = Fn.const true) f =
         add ~kind:Kind.Forgotten ~loc:name.loc [ name.txt ]);
       recurse expr
     | In_viewpoint { viewpoint = _; sealed_ty = _; expr } -> recurse expr
+    | Pack (mod_expr, mty) ->
+      walk_module_expr ~quoted mod_expr;
+      Option.iter mty ~f:(walk_module_type ~quoted)
+    | Let_module { name; mty; mod_expr; body } ->
+      add ~declaration:true ~kind:Kind.Module ~loc:name.loc [ name.txt ];
+      Option.iter mty ~f:(walk_module_type ~quoted);
+      walk_module_expr ~quoted mod_expr;
+      recurse body
+  and walk_module_expr ~quoted (m : Syntax.Module_expr.t) =
+    let add = add ~quoted in
+    match m.txt with
+    | Struct items -> walk_toplevels ~quoted items
+    | Path path -> decl_path ~add ~kind:Kind.Module ~loc:path.loc path.txt
+    | Apply (f, arg) ->
+      walk_module_expr ~quoted f;
+      walk_module_expr ~quoted arg
+    | Unpack (e, mty) ->
+      walk_expr ~quoted e;
+      Option.iter mty ~f:(walk_module_type ~quoted)
+    | Constrained (inner, mty) ->
+      walk_module_expr ~quoted inner;
+      walk_module_type ~quoted mty
   in
   f
     ~walk_toplevels

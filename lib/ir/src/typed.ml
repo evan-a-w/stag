@@ -54,6 +54,20 @@ module Hum = struct
     let sexp_of_t = sexp_of_ty
   end
 
+  module Package_slot = struct
+    type t = Type.Package_slot.t
+
+    let sexp_of_t ({ path; kind } : Type.Package_slot.t) =
+      let kind =
+        match kind with
+        | Val ty -> [%sexp Val (sexp_of_ty ty : Sexp.t)]
+        | Mut ty -> [%sexp Mut (sexp_of_ty ty : Sexp.t)]
+        | Exn -> Sexp.Atom "Exn"
+      in
+      [%sexp { path : string list; kind : Sexp.t }]
+    ;;
+  end
+
   let typed desc ty =
     let ty = [ Sexp.Atom ":"; sexp_of_ty ty ] in
     match (desc : Sexp.t) with
@@ -336,6 +350,17 @@ module Field_ref = struct
   ;;
 end
 
+module Exn_tag_ref = struct
+  type t =
+    | Local of Var_ref.t
+    | Package_slot of
+        { pkg : Var_ref.t
+        ; index : int
+        ; slot_kinds : Hum.Package_slot.t list
+        }
+  [@@deriving sexp_of]
+end
+
 module Pattern = struct
   module Rest = struct
     type t =
@@ -363,6 +388,12 @@ module Pattern = struct
           { fields : (string * 'p) list
           ; rest : Rest.t
           }
+      | Dynamic_exception of
+          { tag : Exn_tag_ref.t
+          ; arg_tys : Hum.Ty.t list
+          ; modalities : Member_modality.t list
+          ; args : 'p list
+          }
       | Or of 'p * 'p
       | Error of 'p list
     [@@deriving sexp_of]
@@ -381,8 +412,11 @@ module Pattern = struct
     match t.desc with
     | Any | Lit _ | Poly_variant (_, None) -> []
     | Var ident -> [ ident ]
-    | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) | Error ps
-      -> List.concat_map ps ~f:idents
+    | Tuple ps
+    | Array { items = ps; open_ = _ }
+    | Construct (_, ps)
+    | Dynamic_exception { args = ps; _ }
+    | Error ps -> List.concat_map ps ~f:idents
     | Record fields -> List.concat_map fields ~f:(fun (_, p) -> idents p)
     | Poly_record { fields; rest } ->
       (match rest with
@@ -403,8 +437,10 @@ module Pattern = struct
     match t.desc with
     | Error _ -> true
     | Any | Var _ | Lit _ | Poly_variant (_, None) -> false
-    | Tuple ps | Array { items = ps; open_ = _ } | Construct (_, ps) ->
-      List.exists ps ~f:has_error
+    | Tuple ps
+    | Array { items = ps; open_ = _ }
+    | Construct (_, ps)
+    | Dynamic_exception { args = ps; _ } -> List.exists ps ~f:has_error
     | Deref p | Poly_variant (_, Some p) -> has_error p
     | Or (p, q) -> has_error p || has_error q
     | Record fields -> List.exists fields ~f:(fun (_, p) -> has_error p)
@@ -415,7 +451,12 @@ module Pattern = struct
   let rec is_irrefutable t =
     match t.desc with
     | Any | Var _ -> true
-    | Lit _ | Construct _ | Record _ | Poly_variant _ | Error _ -> false
+    | Lit _
+    | Construct _
+    | Record _
+    | Poly_variant _
+    | Dynamic_exception _
+    | Error _ -> false
     | Tuple patterns -> List.for_all patterns ~f:is_irrefutable
     | Array { items = []; open_ = true } -> true
     | Array _ -> false
@@ -451,6 +492,7 @@ module Allocation = struct
       | Box
       | Array
       | Cell
+      | Package
     [@@deriving sexp_of, compare, equal]
   end
 
@@ -552,6 +594,39 @@ module Allocation = struct
 end
 
 module Expr = struct
+  module Mut_target = struct
+    type 'e t =
+      | Local of Ident.t
+      | Toplevel of Toplevel_ident.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          ; content_ty : Hum.Ty.t
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Exn_source = struct
+    type 'e t =
+      | Static of Canonical_name.t
+      | Local of Var_ref.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Pack_slot = struct
+    type 'e t =
+      | Val of 'e
+      | Mut of 'e Mut_target.t
+      | Exn of 'e Exn_source.t
+    [@@deriving sexp_of]
+  end
+
   module Subs = struct
     type 'e t =
       | Explicit of (string * 'e) list
@@ -670,6 +745,40 @@ module Expr = struct
       | Poly_restrict of 'e * string
       | Poly_update of 'e * (string * 'e) list
       | Poly_variant of string * 'e option
+      | Pack of
+          { slots : 'e Pack_slot.t list
+          ; slot_kinds : Hum.Package_slot.t list
+          }
+      | Package_get of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          }
+      | Package_get_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          ; content_ty : Hum.Ty.t
+          }
+      | Package_set_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          ; content_ty : Hum.Ty.t
+          ; value : 'e
+          }
+      | Package_addr_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          ; content_ty : Hum.Ty.t
+          }
+      | Fresh_exn of { name : Canonical_name.t }
+      | Dynamic_exn_construct of
+          { source : 'e Exn_source.t
+          ; modalities : Member_modality.t list
+          ; args : 'e list
+          }
       | Expect of string Located.t
       | External of
           { symbol : string
@@ -898,6 +1007,50 @@ module Expr = struct
         | Poly_variant (tag, Some e) ->
           let%bindl_fun e = same e in
           M.return (Desc.Poly_variant (tag, Some e))
+        | Pack { slots; slot_kinds } ->
+          let%bindl_fun slots =
+            all slots ~f:(function
+              | Pack_slot.Val e ->
+                let%bindl_fun e = same e in
+                M.return (Pack_slot.Val e)
+              | Mut (Package_slot ({ pkg; _ } as s)) ->
+                let%bindl_fun pkg = same pkg in
+                M.return (Pack_slot.Mut (Package_slot { s with pkg }))
+              | Mut ((Local _ | Toplevel _) as target) ->
+                M.return (Pack_slot.Mut target)
+              | Exn (Package_slot ({ pkg; _ } as s)) ->
+                let%bindl_fun pkg = same pkg in
+                M.return (Pack_slot.Exn (Package_slot { s with pkg }))
+              | Exn ((Static _ | Local _) as src) ->
+                M.return (Pack_slot.Exn src))
+          in
+          M.return (Desc.Pack { slots; slot_kinds })
+        | Package_get { pkg; index; slot_kinds } ->
+          let%bindl_fun pkg = same pkg in
+          M.return (Desc.Package_get { pkg; index; slot_kinds })
+        | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+          let%bindl_fun pkg = same pkg in
+          M.return (Desc.Package_get_mut { pkg; index; slot_kinds; content_ty })
+        | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+          let%bindl_fun pkg = same pkg in
+          let%bindl_fun value = same value in
+          M.return
+            (Desc.Package_set_mut { pkg; index; slot_kinds; content_ty; value })
+        | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+          let%bindl_fun pkg = same pkg in
+          M.return
+            (Desc.Package_addr_mut { pkg; index; slot_kinds; content_ty })
+        | Fresh_exn _ as desc -> M.return desc
+        | Dynamic_exn_construct { source; modalities; args } ->
+          let%bindl_fun source =
+            match source with
+            | Exn_source.Package_slot ({ pkg; _ } as s) ->
+              let%bindl_fun pkg = same pkg in
+              M.return (Exn_source.Package_slot { s with pkg })
+            | (Static _ | Local _) as src -> M.return src
+          in
+          let%bindl_fun args = all args ~f:same in
+          M.return (Desc.Dynamic_exn_construct { source; modalities; args })
       in
       M.return { t with desc }
     ;;
@@ -970,6 +1123,58 @@ module Expr = struct
       | Free name -> f (Free name)
       | Prim _ | Intrinsic _ -> ()
     in
+    let rec pattern (p : Pattern.t) =
+      match p.desc with
+      | Dynamic_exception { tag; arg_tys = _; modalities = _; args } ->
+        (match tag with
+         | Local tag_ref -> var tag_ref
+         | Package_slot { pkg; _ } -> var pkg);
+        patterns args
+      | Any | Var _ | Lit _ | Poly_variant (_, None) -> ()
+      | Tuple ps
+      | Array { items = ps; open_ = _ }
+      | Construct (_, ps)
+      | Error ps -> patterns ps
+      | Deref p | Poly_variant (_, Some p) -> pattern p
+      | Or (p, q) ->
+        pattern p;
+        pattern q
+      | Record fields -> field_patterns fields
+      | Poly_record { fields; rest = _ } -> poly_field_patterns fields
+    and patterns = function
+      | [] -> ()
+      | p :: rest ->
+        pattern p;
+        patterns rest
+    and field_patterns = function
+      | [] -> ()
+      | (_, p) :: rest ->
+        pattern p;
+        field_patterns rest
+    and poly_field_patterns = function
+      | [] -> ()
+      | (_, p) :: rest ->
+        pattern p;
+        poly_field_patterns rest
+    in
+    let rec case_patterns = function
+      | [] -> ()
+      | (p, _) :: rest ->
+        pattern p;
+        case_patterns rest
+    in
+    let rec pack_slots = function
+      | [] -> ()
+      | slot :: rest ->
+        (match slot with
+         | Pack_slot.Mut (Local ident) -> f (Ref.Binder (Local ident))
+         | Pack_slot.Mut (Toplevel ident) -> f (Ref.Binder (Toplevel ident))
+         | Pack_slot.Exn (Local tag_ref) -> var tag_ref
+         | Pack_slot.Val _
+         | Pack_slot.Mut (Package_slot _)
+         | Pack_slot.Exn (Static _ | Package_slot _) -> ());
+        pack_slots rest
+    in
     match t.desc with
     | Var (var_ref, _) | Assign (var_ref, _, _) -> var var_ref [@nontail]
     | Splice { subs = Implicit providers; _ } ->
@@ -978,6 +1183,12 @@ module Expr = struct
         | Local binder -> f (Binder binder)
         | Outside_quote | Sealed -> ())
       [@nontail]
+    | Pack { slots; _ } -> pack_slots slots [@nontail]
+    | Dynamic_exn_construct { source = Local tag_ref; modalities = _; args = _ }
+      -> var tag_ref [@nontail]
+    | Match { cases; exception_cases; scrutinee = _ } ->
+      case_patterns cases;
+      case_patterns exception_cases [@nontail]
     | _ -> ()
   ;;
 

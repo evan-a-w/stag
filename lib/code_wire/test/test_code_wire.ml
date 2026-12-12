@@ -27,7 +27,7 @@ let quotes source =
     List.iter scc.members ~f:(fun (toplevel : Typed.Toplevel.t) ->
       match (Typed.Toplevel_ident.name toplevel.ident).module_.root with
       | Program -> walk toplevel.body
-      | Prelude | Self _ -> ()));
+      | Prelude | Self _ | Local _ -> ()));
   Queue.to_list found
 ;;
 
@@ -336,7 +336,14 @@ let table_round_trips table =
     (Type_table.entries table)
     ~f:(fun index (entry : Type_table.Entry.t) ->
       match entry with
-      | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ ->
+      | Con _
+      | Arrow _
+      | Tuple _
+      | Code _
+      | Record _
+      | Variant _
+      | Package _
+      | Ty_var _ ->
         let ty =
           Type_table.Materialiser.ty materialiser index ~rank:Int.max_value
         in
@@ -691,5 +698,174 @@ let f (c1 : <int>{} @ portable) (c2 : <int>{} @ portable) =
          (mode
           (Fixed
            ((stage Const) (provenance Static) (locality Local) (access Writable)))))))))
+    |}]
+;;
+
+let%expect_test "round trip: generative exceptions and first-class module \
+                 package slots"
+  =
+  let source =
+    {|
+module type S = sig
+  val x : int
+  exception E of int
+end
+
+exception Top_exn of string
+
+let c_local_exn = .<
+  let module M = struct
+    exception Boom of int
+    let throw n = raise (Boom n)
+  end in
+  match M.throw 1 with
+  | v -> v
+  | exception M.Boom k -> k
+>.
+
+let c_pack_and_repack = .<
+  let p = (module struct
+    let x = 10
+    exception E of int
+  end : S) in
+  let module A = (val p) in
+  let q = (module A : S) in
+  let module B = (val q) in
+  match raise (B.E 2) with
+  | v -> v
+  | exception B.E n -> n
+>.
+|}
+  in
+  List.iteri (quotes source) ~f:(fun i quote ->
+    match write_and_read quote with
+    | Error error -> print_s [%message "error" (i : int) (error : Error.t)]
+    | Ok (written, num_statics, read) ->
+      let has_fresh_exn = ref false in
+      let has_dyn_ctor_local = ref false in
+      let has_dyn_ctor_pkg = ref false in
+      let has_dyn_pat_local = ref false in
+      let has_dyn_pat_pkg = ref false in
+      let has_pack_exn_local = ref false in
+      let has_pack_exn_pkg = ref false in
+      let rec walk_pat (p : Run_code.Decoded.Pattern.t) =
+        match p.desc with
+        | Dynamic_exception
+            { tag = Local _; arg_tys = [ _ ]; modalities = [ _ ]; args } ->
+          has_dyn_pat_local := true;
+          List.iter args ~f:walk_pat
+        | Dynamic_exception
+            { tag = Package_slot _; arg_tys = [ _ ]; modalities = [ _ ]; args }
+          ->
+          has_dyn_pat_pkg := true;
+          List.iter args ~f:walk_pat
+        | Dynamic_exception { args; _ }
+        | Tuple args
+        | Array { items = args; _ }
+        | Construct (_, args) -> List.iter args ~f:walk_pat
+        | Deref inner | Poly_variant (_, Some inner) -> walk_pat inner
+        | Record fs -> List.iter fs ~f:(fun (_, p) -> walk_pat p)
+        | Poly_record { fields; _ } ->
+          List.iter fields ~f:(fun (_, p) -> walk_pat p)
+        | Or (l, r) ->
+          walk_pat l;
+          walk_pat r
+        | Any | Var _ | Lit _ | Poly_variant (_, None) -> ()
+      and walk (e : Run_code.Decoded.Expr.t) =
+        match e.desc with
+        | Fresh_exn _ -> has_fresh_exn := true
+        | Dynamic_exn_construct { source; modalities = _; args } ->
+          (match source with
+           | Static _ -> ()
+           | Local _ -> has_dyn_ctor_local := true
+           | Package_slot { pkg; _ } ->
+             has_dyn_ctor_pkg := true;
+             walk pkg);
+          List.iter args ~f:walk
+        | Pack { slots; _ } ->
+          List.iter slots ~f:(function
+            | Val sub -> walk sub
+            | Mut (Package_slot { pkg; _ }) -> walk pkg
+            | Mut (Local _ | Toplevel _) | Exn (Static _) -> ()
+            | Exn (Local _) -> has_pack_exn_local := true
+            | Exn (Package_slot { pkg; _ }) ->
+              has_pack_exn_pkg := true;
+              walk pkg)
+        | Let { body; in_; _ } | Let_mut { body; in_; _ } ->
+          walk body;
+          walk in_
+        | Match { scrutinee; cases; exception_cases } ->
+          walk scrutinee;
+          List.iter cases ~f:(fun (p, b) ->
+            walk_pat p;
+            walk b);
+          List.iter exception_cases ~f:(fun (p, b) ->
+            walk_pat p;
+            walk b)
+        | App (a, b)
+        | Seq (a, b)
+        | Index (a, b)
+        | Store (a, b)
+        | At_offset (a, b) ->
+          walk a;
+          walk b
+        | Fun { body; _ }
+        | Quote { body; _ }
+        | In_viewpoint { expr = body; _ }
+        | Annotated (body, _)
+        | Marked (_, body)
+        | Assign (_, body)
+        | Deref body
+        | Addr body
+        | Field (body, _)
+        | Poly_field (body, _)
+        | Poly_restrict (body, _)
+        | Package_get { pkg = body; _ }
+        | Package_get_mut { pkg = body; _ }
+        | Package_addr_mut { pkg = body; _ } -> walk body
+        | Package_set_mut { pkg; value; _ } ->
+          walk pkg;
+          walk value
+        | Tuple es | Array es | Construct (_, es) -> List.iter es ~f:walk
+        | Index_set (a, b, c) ->
+          walk a;
+          walk b;
+          walk c
+        | Record fs -> List.iter fs ~f:(fun (_, e) -> walk e)
+        | Record_update { expr; fields } ->
+          walk expr;
+          List.iter fields ~f:(fun (_, e) -> walk e)
+        | Poly_record fs -> List.iter fs ~f:(fun (_, e) -> walk e)
+        | Poly_extend (fs, base) | Poly_update (base, fs) ->
+          walk base;
+          List.iter fs ~f:(fun (_, e) -> walk e)
+        | Poly_variant (_, opt) -> Option.iter opt ~f:walk
+        | Splice { code; subs } ->
+          walk code;
+          (match subs with
+           | Explicit subs -> List.iter subs ~f:(fun (_, e) -> walk e)
+           | Implicit _ -> ())
+        | Lit _ | Var _ | Offset _ | Expect _ | Type _ -> ()
+      in
+      walk read.expr;
+      print_s
+        [%message
+          (i : int)
+            ~same_through_c:(same_through_c written ~num_statics : bool)
+            ~fresh_exn:(!has_fresh_exn : bool)
+            ~dyn_ctor_local:(!has_dyn_ctor_local : bool)
+            ~dyn_ctor_pkg:(!has_dyn_ctor_pkg : bool)
+            ~dyn_pat_local:(!has_dyn_pat_local : bool)
+            ~dyn_pat_pkg:(!has_dyn_pat_pkg : bool)
+            ~pack_exn_local:(!has_pack_exn_local : bool)
+            ~pack_exn_pkg:(!has_pack_exn_pkg : bool)]);
+  [%expect
+    {|
+    ((i 0) (same_through_c true) (fresh_exn true) (dyn_ctor_local true)
+     (dyn_ctor_pkg false) (dyn_pat_local true) (dyn_pat_pkg false)
+     (pack_exn_local false) (pack_exn_pkg false))
+    ((i 1) (same_through_c true) (fresh_exn true) (dyn_ctor_local false)
+     (dyn_ctor_pkg true) (dyn_pat_local false) (dyn_pat_pkg true)
+     (pack_exn_local true) (pack_exn_pkg true))
     |}]
 ;;

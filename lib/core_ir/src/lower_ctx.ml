@@ -29,6 +29,13 @@ module Global_entry = struct
         ; force_fn : Fn_id.t option
         ; layout : Layout.t
         }
+    | Boxed_mut of
+        { data_g : Global_id.t
+        ; state_g : Global_id.t
+        ; init_fn : Fn_id.t
+        ; force_fn : Fn_id.t
+        ; content_layout : Layout.t
+        }
 end
 
 module Fn_info = struct
@@ -142,6 +149,7 @@ module Prog_ctx = struct
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : int Canonical_name.Table.t
+    ; eval_generative_exn_ids : int Int.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t Fn_id.Map.t
@@ -205,6 +213,7 @@ module Prog_ctx = struct
     ; eval_global_map = Compiled.Global_id.Table.create ()
     ; exn_names
     ; exn_id_map
+    ; eval_generative_exn_ids = Int.Table.create ()
     ; externs = Queue.create ()
     ; extern_memo = Extern_key.Table.create ()
     ; fns = Fn_id.Map.empty
@@ -532,6 +541,13 @@ module Prog_ctx = struct
     Hashtbl.find_or_add t.exn_id_map name ~default:(fun () ->
       let id = Queue.length t.exn_names in
       Queue.enqueue t.exn_names (Canonical_name.to_string_hum name);
+      id)
+  ;;
+
+  let intern_fresh_exn t ~eval_id ~name =
+    Hashtbl.find_or_add t.eval_generative_exn_ids eval_id ~default:(fun () ->
+      let id = Queue.length t.exn_names in
+      Queue.enqueue t.exn_names name;
       id)
   ;;
 

@@ -209,6 +209,7 @@ let level (e : Expr.t) : Level.t =
   | Let _
   | Let_nonrec _
   | Let_mut _
+  | Let_module _
   | Match _
   | Fun _
   | Stack _
@@ -241,6 +242,7 @@ let level (e : Expr.t) : Level.t =
   | Record_update _
   | Expect _
   | Annotated _
+  | Pack _
   | In_viewpoint _
   | Antiquote _
   | Error -> Atom
@@ -250,8 +252,14 @@ let bare_at at e = Level.compare (level e) at >= 0
 
 let rec extends_right e =
   match (unwrap e).txt with
-  | Let _ | Let_nonrec _ | Seq _ | Let_mut _ | Match _ | Fun _ | Forget _ ->
-    true
+  | Let _
+  | Let_nonrec _
+  | Seq _
+  | Let_mut _
+  | Let_module _
+  | Match _
+  | Fun _
+  | Forget _ -> true
   | Stack body | Exclave body | Region body -> extends_right body
   | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
     extends_right value
@@ -268,6 +276,7 @@ let rec ends_with_match ~seq:in_seq e =
   | Let (_, _, _, _, body)
   | Let_nonrec (_, _, _, _, body)
   | Let_mut (_, _, _, body)
+  | Let_module { body; _ }
   | Fun (_, body)
   | Forget (_, body) ->
     bare_at (Ctx.body { Ctx.top with seq = in_seq }) body
@@ -424,6 +433,8 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
     (* Only where [maybe_modality] or a type argument parses it. *)
     type_expr roots ~prec:(Int.max prec 1) t
     ^^ text (" @@ " ^ Mode_expr.to_string mode)
+  | Package mty ->
+    text "(module " ^^ align (module_type roots ~indent:0 mty) ^^ text ")"
 
 and mode_doc mode = text (" @ " ^ Mode_expr.to_string mode)
 
@@ -538,6 +549,7 @@ and starts_with_record (t : Type_expr.t) =
   | Maybe_mut _
   | Maybe_present _
   | Recursive _
+  | Package _
   | Splice _ -> false
 
 (* Whether [t], printed at precedence 0, starts with a splice, which would read
@@ -562,7 +574,8 @@ and starts_with_splice (t : Type_expr.t) =
   | Immut _
   | Maybe_mut _
   | Maybe_present _
-  | Recursive _ -> false
+  | Recursive _
+  | Package _ -> false
 
 (* Each entry: its name, and its type unless absent. *)
 and row_entries (r : Type_expr.row) =
@@ -800,6 +813,17 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       (expr roots Ctx.top rhs)
     ^^ (if ctx.flat then line else hardline)
     ^^ expr roots { ctx with level = Ctx.body ctx } body
+  | Let_module { name; mty; mod_expr; body } ->
+    let lhs =
+      text ("let module " ^ name.txt)
+      ^^
+      match mty with
+      | None -> empty
+      | Some mty -> text " : " ^^ module_type roots ~indent:0 mty
+    in
+    definition ~ending:"in" lhs (module_expr roots ~indent:0 mod_expr)
+    ^^ (if ctx.flat then line else hardline)
+    ^^ expr roots { ctx with level = Ctx.body ctx } body
   | Assign (p, value) ->
     group
       (decl_path roots p
@@ -844,7 +868,7 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       in
       (* A flat [let] or sequence is only kept on the line of a flat match. *)
       match ctx.flat, (unwrap body).txt with
-      | true, (Let _ | Let_nonrec _ | Seq _ | Let_mut _) -> doc
+      | true, (Let _ | Let_nonrec _ | Seq _ | Let_mut _ | Let_module _) -> doc
       | _ -> group doc
     in
     let head =
@@ -878,6 +902,15 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       (text (decl_path_txt ~root_modules:roots.root_modules p)
        ^^ annot_doc roots annot)
   | Annotated (e, annot) -> parens (flat roots e ^^ annot_doc roots annot)
+  | Pack (me, None) ->
+    text "(module " ^^ align (module_expr roots ~indent:0 me) ^^ text ")"
+  | Pack (me, Some mty) ->
+    text "(module "
+    ^^ align
+         (module_expr roots ~indent:0 me
+          ^^ text " : "
+          ^^ module_type roots ~indent:0 mty)
+    ^^ text ")"
   | Forget (names, body) ->
     region
       roots
@@ -1247,6 +1280,33 @@ and toplevel roots ~indent (t : Toplevel.t) =
   | Attributed (item, a) ->
     toplevel roots ~indent item ^^ group (nest 2 (line ^^ attribute Item a))
   | Attribute a -> attribute Floating a
+
+and module_expr roots ~indent (me : Module_expr.t) =
+  match me.txt with
+  | Struct items -> struct_doc roots ~indent items
+  | Path p -> decl_path roots p
+  | Apply (f, arg) ->
+    let f_doc =
+      match f.txt with
+      | Path _ | Apply _ | Unpack _ -> module_expr roots ~indent f
+      | Struct _ | Constrained _ -> parens (module_expr roots ~indent f)
+    in
+    let arg_doc =
+      match arg.txt with
+      | Unpack _ | Constrained _ -> module_expr roots ~indent arg
+      | Struct _ | Path _ | Apply _ -> parens (module_expr roots ~indent arg)
+    in
+    f_doc ^^ text " " ^^ arg_doc
+  | Unpack (e, None) -> text "(val " ^^ align (flat roots e) ^^ text ")"
+  | Unpack (e, Some mty) ->
+    text "(val "
+    ^^ align (flat roots e ^^ text " : " ^^ module_type roots ~indent mty)
+    ^^ text ")"
+  | Constrained (inner, mty) ->
+    parens
+      (module_expr roots ~indent inner
+       ^^ text " : "
+       ^^ module_type roots ~indent mty)
 
 and struct_doc roots ~indent members =
   text "struct"

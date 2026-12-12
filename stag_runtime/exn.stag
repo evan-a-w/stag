@@ -6,6 +6,8 @@ let exn_division_by_zero = 0
 let exn_invalid_argument = 1
 let exn_failure = 2
 let exn_sys_error = 3
+let exn_fresh_id_base = 4611686018427387904
+let exn_fresh_id_max = 2305843009213693952
 
 (* Frame metadata offsets inside LLVM's 512-byte [512 x i8] exn alloca
    (matches _Static_assert(sizeof(jmp_buf) < 472) in stag_rt.h / stag_os_shim.c). *)
@@ -19,19 +21,38 @@ let mut g_exn_top = Unsafe.Raw_ptr.null
 let mut g_exn_names = Unsafe.Raw_ptr.null
 let mut g_exn_names_count = 0
 let mut g_exn_names_cap = 0
+let mut g_fresh_exn_names = Unsafe.Raw_ptr.null
+let mut g_fresh_exn_names_count = 0
+let mut g_fresh_exn_names_cap = 0
 
 let init (_ : unit) : unit =
   g_exn_top <- Unsafe.Raw_ptr.null;
   State.g_pending_exn <- Unsafe.Raw_ptr.null;
   g_exn_names <- Unsafe.Raw_ptr.null;
   g_exn_names_count <- 0;
-  g_exn_names_cap <- 0
+  g_exn_names_cap <- 0;
+  g_fresh_exn_names <- Unsafe.Raw_ptr.null;
+  g_fresh_exn_names_count <- 0;
+  g_fresh_exn_names_cap <- 0
+
+let free_fresh_names_loop (i : int) : unit =
+  match Int.ge i g_fresh_exn_names_count with
+  | true -> ()
+  | false ->
+    let p = Unsafe.Raw_ptr.load_ptr g_fresh_exn_names (Int.mul i 8) in
+    Os.c_free p;
+    free_fresh_names_loop (Int.add i 1)
 
 let shutdown (_ : unit) : unit =
   Os.c_free g_exn_names;
   g_exn_names <- Unsafe.Raw_ptr.null;
   g_exn_names_count <- 0;
   g_exn_names_cap <- 0;
+  free_fresh_names_loop 0;
+  Os.c_free g_fresh_exn_names;
+  g_fresh_exn_names <- Unsafe.Raw_ptr.null;
+  g_fresh_exn_names_count <- 0;
+  g_fresh_exn_names_cap <- 0;
   g_exn_top <- Unsafe.Raw_ptr.null;
   State.g_pending_exn <- Unsafe.Raw_ptr.null
 
@@ -113,6 +134,38 @@ let take_pending_exn (_ : unit) : Unsafe.Raw_ptr.t =
   State.g_pending_exn <- Unsafe.Raw_ptr.null;
   exn
 
+let exn_fresh_id (name : Unsafe.Raw_ptr.t) : int =
+  State.require_init ();
+  let idx = g_fresh_exn_names_count in
+  (match Int.uge idx exn_fresh_id_max with
+   | false -> ()
+   | true ->
+     let n = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "stag_rt_exn_fresh_id: counter overflow") in
+     State.fatal_msg State.g_fatal_buf n);
+  (match Int.ge idx g_fresh_exn_names_cap with
+   | false -> ()
+   | true ->
+     let new_cap =
+       match Int.equal g_fresh_exn_names_cap 0 with
+       | true -> 8
+       | false -> Int.mul g_fresh_exn_names_cap 2
+     in
+     let grown = State.xrealloc g_fresh_exn_names (Int.mul new_cap 8) in
+     g_fresh_exn_names <- grown;
+     g_fresh_exn_names_cap <- new_cap);
+  let copy =
+    match Unsafe.Raw_ptr.is_null name with
+    | true -> Unsafe.Raw_ptr.null
+    | false ->
+      let len = Os.c_strlen name in
+      let buf = State.xmalloc (Int.add len 1) in
+      Unsafe.Raw_ptr.memcpy buf name (Int.add len 1);
+      buf
+  in
+  Unsafe.Raw_ptr.store_ptr g_fresh_exn_names (Int.mul idx 8) copy;
+  g_fresh_exn_names_count <- Int.add idx 1;
+  Int.add exn_fresh_id_base idx
+
 let exn_id (exn_block : Unsafe.Raw_ptr.t) : int =
   Unsafe.Raw_ptr.load_i64 exn_block 0
 
@@ -142,14 +195,15 @@ let alloc_exn_string (id : int) (msg : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
   | false -> alloc_exn_string_len id msg (Os.c_strlen msg)
 
 let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
-  let found_registered =
-    match Int.ge id 0 with
+  let found_fresh =
+    match Int.ge id exn_fresh_id_base with
     | false -> false
     | true ->
-      (match Int.ult id g_exn_names_count with
+      let idx = Int.sub id exn_fresh_id_base in
+      (match Int.ult idx g_fresh_exn_names_count with
        | false -> false
        | true ->
-         let p = Unsafe.Raw_ptr.load_ptr g_exn_names (Int.mul id 8) in
+         let p = Unsafe.Raw_ptr.load_ptr g_fresh_exn_names (Int.mul idx 8) in
          (match Unsafe.Raw_ptr.is_null p with
           | true -> false
           | false ->
@@ -157,19 +211,37 @@ let fprint_exn_name (err : Unsafe.Raw_ptr.t) (id : int) : unit =
             Cstr.fputs_cstr err p;
             true))
   in
-  match found_registered with
+  match found_fresh with
   | true -> ()
   | false ->
-    (match id with
-     | 0 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Division_by_zero")
-     | 1 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Invalid_argument")
-     | 2 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Failure")
-     | 3 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Sys_error")
-     | _ ->
-       .~(Cstr.fwrite_lit .< err >. "Uncaught exception <exn#");
-       Cstr.fprint_i64 err id;
-       let _ = Os.c_fputc 62 err in
-       ())
+    let found_registered =
+      match Int.ge id 0 with
+      | false -> false
+      | true ->
+        (match Int.ult id g_exn_names_count with
+         | false -> false
+         | true ->
+           let p = Unsafe.Raw_ptr.load_ptr g_exn_names (Int.mul id 8) in
+           (match Unsafe.Raw_ptr.is_null p with
+            | true -> false
+            | false ->
+              .~(Cstr.fwrite_lit .< err >. "Uncaught exception ");
+              Cstr.fputs_cstr err p;
+              true))
+    in
+    match found_registered with
+    | true -> ()
+    | false ->
+      (match id with
+       | 0 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Division_by_zero")
+       | 1 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Invalid_argument")
+       | 2 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Failure")
+       | 3 -> .~(Cstr.fwrite_lit .< err >. "Uncaught exception Sys_error")
+       | _ ->
+         .~(Cstr.fwrite_lit .< err >. "Uncaught exception <exn#");
+         Cstr.fprint_i64 err id;
+         let _ = Os.c_fputc 62 err in
+         ())
 
 let fprint_uncaught (err : Unsafe.Raw_ptr.t) (exn_block : Unsafe.Raw_ptr.t) : unit =
   let invalid =

@@ -124,11 +124,59 @@ let rec type_expr (v : _ Visitor_type.t) ctx (t : Type_expr.t) : Type_expr.t =
     | Bounded (t, bounds) ->
       let t = sub t in
       Bounded (t, map bounds ~f:(bound v ctx))
+    | Package mty -> Package (module_type v ctx mty)
     | Splice e ->
       let child = Child.splice Type_expr ~loc:t.loc ~has_subs:false in
       Splice (v.expr v (v.enter ctx child) child e)
   in
   { t with txt }
+
+and module_type v ctx (mty : Module_type.t) : Module_type.t =
+  let txt : Module_type.desc =
+    match mty.txt with
+    | Path _ as p -> p
+    | Sig items -> Sig (map items ~f:(sig_item v ctx))
+    | With (inner, c) ->
+      let inner = module_type v ctx inner in
+      let c : Module_type.Constraint.t =
+        match c with
+        | With_type (mods, decl) ->
+          With_type (mods, { decl with kind = type_decl_kind v ctx decl.kind })
+        | With_module _ as c -> c
+      in
+      With (inner, c)
+    | Functor ((name, param_mty), res_mty) ->
+      let param_mty = module_type v ctx param_mty in
+      Functor ((name, param_mty), module_type v ctx res_mty)
+  in
+  { mty with txt }
+
+and sig_item v ctx (item : Module_type.Item.t) : Module_type.Item.t =
+  let sub = v.type_expr v (v.enter ctx Child.same) in
+  let txt : Module_type.Item.desc =
+    match item.txt with
+    | Type decl -> Type { decl with kind = type_decl_kind v ctx decl.kind }
+    | Val { name; mut_; ty } -> Val { name; mut_; ty = sub ty }
+    | Exception (name, ts) -> Exception (name, map ts ~f:sub)
+    | Module (name, mty) -> Module (name, module_type v ctx mty)
+    | Module_alias _ as alias -> alias
+    | Module_type (name, mty) -> Module_type (name, module_type v ctx mty)
+    | Include mty -> Include (module_type v ctx mty)
+    | Default_modality _ as dm -> dm
+  in
+  { item with txt }
+
+and type_decl_kind v ctx (kind : Type_decl.Kind.t) : Type_decl.Kind.t =
+  let sub = v.type_expr v (v.enter ctx Child.same) in
+  match kind with
+  | Malformed kind -> Malformed (type_decl_kind v ctx kind)
+  | Variant cs -> Variant (map_snd cs ~f:(map ~f:sub))
+  | Record fs -> Record (map_snd fs ~f:sub)
+  | Alias t -> Alias (sub t)
+  | Abstract -> Abstract
+  | Splice e ->
+    let child = Child.splice Type_kind ~loc:e.loc ~has_subs:false in
+    Splice { e with txt = v.expr v (v.enter ctx child) child e.txt }
 
 and row v ctx (r : Type_expr.row) : Type_expr.row =
   match r.txt with
@@ -324,10 +372,41 @@ let rec expr (v : _ Visitor_type.t) ctx (e : Expr.t) : Expr.t =
     | Forget (names, e) ->
       let hidden = List.map names ~f:(fun (n : Name.t) -> n.txt) in
       Forget (names, child (Child.binding hidden) e)
+    | Pack (me, mty) ->
+      let me = module_expr v ctx me in
+      Pack (me, Option.map mty ~f:(module_type v ctx))
+    | Let_module { name; mty; mod_expr; body } ->
+      let mty = Option.map mty ~f:(module_type v ctx) in
+      let mod_expr = module_expr ~module_name:name.txt v ctx mod_expr in
+      Let_module { name; mty; mod_expr; body = sub body }
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
   in
   { e with txt }
+
+and module_expr ?module_name v ctx (me : Module_expr.t) : Module_expr.t =
+  let sub = v.expr v (v.enter ctx Child.same) Child.same in
+  let txt : Module_expr.desc =
+    match me.txt with
+    | Struct ts ->
+      let child =
+        match module_name with
+        | Some name -> { Child.same with members = Some (Module name) }
+        | None -> Child.same
+      in
+      Struct (members v ctx ts child)
+    | Path _ as p -> p
+    | Apply (f, arg) ->
+      let f = module_expr v ctx f in
+      Apply (f, module_expr v ctx arg)
+    | Unpack (e, mty) ->
+      let e = sub e in
+      Unpack (e, Option.map mty ~f:(module_type v ctx))
+    | Constrained (inner, mty) ->
+      let inner = module_expr ?module_name v ctx inner in
+      Constrained (inner, module_type v ctx mty)
+  in
+  { me with txt }
 
 and members v ctx ts (child : Child.t) =
   map ts ~f:(v.toplevel v (v.enter ctx child))

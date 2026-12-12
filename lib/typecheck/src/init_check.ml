@@ -19,6 +19,7 @@ let rec pattern_reads_cell (pat : Typed.Pattern.t) =
   | Poly_variant (_, p) -> Option.exists p ~f:pattern_reads_cell
   | Poly_record { fields; rest = _ } ->
     List.exists fields ~f:(fun (_, p) -> pattern_reads_cell p)
+  | Dynamic_exception { args; _ } -> List.exists args ~f:pattern_reads_cell
   | Or (a, b) -> pattern_reads_cell a || pattern_reads_cell b
 ;;
 
@@ -126,6 +127,19 @@ let rec eager_uses
   | Record _
   | Poly_record _
   | Poly_variant _ -> all ~built (Typed.Expr.sub_exprs expr)
+  | Pack { slots; slot_kinds = _ } ->
+    let mut_uses =
+      List.fold slots ~init:Typed.Ident.Set.empty ~f:(fun acc -> function
+        | Typed.Expr.Pack_slot.Mut (Local ident) ->
+          Set.union acc (use ~built:true (Local ident))
+        | Mut (Toplevel ident) ->
+          Set.union acc (use ~built:true (Toplevel ident))
+        | Val _ | Mut (Package_slot _) | Exn _ -> acc)
+    in
+    Set.union mut_uses (all ~built (Typed.Expr.sub_exprs expr))
+  | Package_get_mut { pkg; _ } ->
+    if active then on_indirect_read ~called:(not built);
+    go pkg ~depth ~in_run_quote ~built:false
   | _ -> all ~built:false (Typed.Expr.sub_exprs expr)
 ;;
 
@@ -153,6 +167,12 @@ let rec run_toplevels_with_quotes
        ( (Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident)
        , views
        , _ ) -> if depth = 0 || (include_quotes && depth > 0) then f ident views
+   | Pack { slots; slot_kinds = _ } ->
+     if depth = 0 || (include_quotes && depth > 0)
+     then
+       List.iter slots ~f:(function
+         | Typed.Expr.Pack_slot.Mut (Toplevel ident) -> f ident []
+         | Val _ | Mut (Local _ | Package_slot _) | Exn _ -> ())
    | _ -> ());
   Typed.Expr.iter_children expr ~f:(fun child expr ->
     run_toplevels_with_quotes

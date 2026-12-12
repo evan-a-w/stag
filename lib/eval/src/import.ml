@@ -16,6 +16,7 @@ module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
 module Value_name = Stag_types.Value_name
 module Signature = Stag_types.Signature
+module Member_modality = Stag_types.Member_modality
 module Type = Stag_types.Type
 module Builtin_type = Stag_types.Builtin_type
 module Parser = Stag_syntax.Parser

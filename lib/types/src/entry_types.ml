@@ -118,6 +118,19 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
       then walk_row row
+    | TPackage pkg -> walk_package_sig pkg
+  and walk_package_sig (pkg : Type.package_sig) =
+    List.iter pkg.items ~f:(function
+      | PType { kind = PAbstract; _ } -> ()
+      | PType { kind = PAlias ty; _ } -> walk_ty ty
+      | PType { kind = PVariant ctors; _ } ->
+        List.iter ctors ~f:(fun (_, args, _) -> List.iter args ~f:walk_ty)
+      | PType { kind = PRecord fields; _ } ->
+        List.iter fields ~f:(fun (_, ty, _) -> walk_ty ty)
+      | PVal { ty; _ } -> walk_ty ty
+      | PException { args; _ } -> List.iter args ~f:walk_ty
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> walk_package_sig sig_
+      | PModule_alias _ -> ())
   and walk_row (row : Type.row) =
     match row with
     | REmpty -> ()

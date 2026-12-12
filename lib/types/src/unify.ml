@@ -107,13 +107,27 @@ let record_in_bounds_of
   | Error _ -> .
 ;;
 
+let check_path_escape ~active_self ~rank path =
+  if Set.exists active_self ~f:(fun self ->
+       Module_path.mentions_self_id path ~self)
+     || Option.exists (Module_path.max_local_rank path) ~f:(fun local_rank ->
+       local_rank > rank)
+  then Error (Unification_error.Abstract_type_escapes path)
+  else Ok ()
+;;
+
 (* Bounds may relate variables of any ranks, so are not followed. *)
-let adjuster ~rank ~seen ~in_bounds_of : Unification_error.t Type.Iter.t =
+let adjuster ~rank ~seen ~in_bounds_of ~rigid_vars ~rigid_error
+  : Unification_error.t Type.Iter.t
+  =
   let adjust ~guarded:_ (var : _ Type.Var.t) =
-    seen var.id;
-    add_in_bounds_of var in_bounds_of;
-    Type.Var.lower_rank var ~rank;
-    Ok ()
+    if Set.mem rigid_vars var.id
+    then Error (rigid_error ())
+    else (
+      seen var.id;
+      add_in_bounds_of var in_bounds_of;
+      Type.Var.lower_rank var ~rank;
+      Ok ())
   in
   { ty = adjust
   ; row = adjust
@@ -125,11 +139,24 @@ let adjuster ~rank ~seen ~in_bounds_of : Unification_error.t Type.Iter.t =
   }
 ;;
 
-let adjust_binding fresh iter ~id ~rank ~in_bounds_of ~occurs target =
+let adjust_binding
+  fresh
+  ~active_self
+  ~rigid_vars
+  ~iter_paths
+  iter
+  ~id
+  ~rank
+  ~in_bounds_of
+  ~occurs
+  ~rigid_error
+  target
+  =
+  let%bind.Result () = iter_paths (check_path_escape ~active_self ~rank) in
   let recursive = ref false in
   let%bind.Result () =
     iter
-      (adjuster ~rank ~in_bounds_of ~seen:(fun other ->
+      (adjuster ~rank ~in_bounds_of ~rigid_vars ~rigid_error ~seen:(fun other ->
          if id = other then recursive := true))
   in
   if not !recursive
@@ -152,6 +179,8 @@ module State = struct
     ; links : Id_pair.Hash_set.t
     ; unaligned : Type.ty Type.Link_pairs.t
     ; rows : Type.row Type.Link_pairs.t
+    ; active_self : Int.Set.t
+    ; rigid_vars : Int.Set.t
     }
 
   let create fresh =
@@ -160,6 +189,8 @@ module State = struct
     ; links = Id_pair.Hash_set.create ()
     ; unaligned = Type.Link_pairs.create ()
     ; rows = Type.Link_pairs.create ()
+    ; active_self = Int.Set.empty
+    ; rigid_vars = Int.Set.empty
     }
   ;;
 
@@ -177,25 +208,29 @@ let presence_mismatch_reason name ~found
 ;;
 
 (* Whether binding [var] to a row with [ty] would leave [ty] unchanged. *)
-let fits ty ~(var : (Type.row, Type.bound) Type.Var.t) =
+let fits state ty ~(var : (Type.row, Type.bound) Type.Var.t) =
   let rank = Type.Var.rank_exn var in
   let check ~guarded:_ (var' : _ Type.Var.t) =
     match var'.state with
     | Unbound rank' when rank' <= rank && var'.id <> var.id -> Ok ()
     | Unbound _ | Generic | Link _ -> Error ()
   in
-  Type.iter_ty
-    { ty = check
-    ; row = check
-    ; presence = check
-    ; mode =
-        (fun var ->
-          match Mode.Var.rank var with
-          | Some rank' when rank' <= rank -> Ok ()
-          | Some _ | None -> Error ())
-    }
-    ty
-  |> Result.is_ok
+  Result.is_ok
+    (Type.iter_scoped_paths_ty
+       ty
+       ~f:(check_path_escape ~active_self:state.State.active_self ~rank))
+  && Type.iter_ty
+       { ty = check
+       ; row = check
+       ; presence = check
+       ; mode =
+           (fun var ->
+             match Mode.Var.rank var with
+             | Some rank' when rank' <= rank -> Ok ()
+             | Some _ | None -> Error ())
+       }
+       ty
+     |> Result.is_ok
 ;;
 
 let fits_presence presence ~(var : (Type.row, Type.bound) Type.Var.t) =
@@ -350,8 +385,48 @@ let clash ty1 ty2 =
     | TCode { inner = inner1; _ }, TCode { inner = inner2; _ } ->
       clash ~depth:(depth - 1) inner1 inner2
     | TRecord _, TRecord _ | TVariant _, TVariant _ -> false
-    | (TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _), _ ->
-      true
+    | TPackage p1, TPackage p2 ->
+      List.length p1.items <> List.length p2.items
+      || List.exists2_exn
+           p1.items
+           p2.items
+           ~f:(package_item_clash ~depth:(depth - 1))
+    | ( ( TCon _
+        | TArrow _
+        | TTuple _
+        | TCode _
+        | TRecord _
+        | TVariant _
+        | TPackage _ )
+      , _ ) -> true
+  and package_item_clash ~depth item1 item2 =
+    match item1, item2 with
+    | PType t1, PType t2 ->
+      (not (String.equal t1.name t2.name))
+      || List.length t1.params <> List.length t2.params
+    | PVal v1, PVal v2 ->
+      (not (String.equal v1.name v2.name))
+      || (not (Bool.equal v1.mut_ v2.mut_))
+      || (not (Mode.Stage.equal v1.stage v2.stage))
+      || (not (Mode.Provenance.equal v1.provenance v2.provenance))
+      || (not (Mode.Access.equal v1.access v2.access))
+      || clash ~depth v1.ty v2.ty
+    | PException e1, PException e2 ->
+      (not (String.equal e1.name e2.name))
+      || List.length e1.args <> List.length e2.args
+      || not (List.equal Member_modality.equal e1.modalities e2.modalities)
+    | PModule { name = n1; sig_ = s1 }, PModule { name = n2; sig_ = s2 }
+    | ( PModule_type { name = n1; sig_ = s1 }
+      , PModule_type { name = n2; sig_ = s2 } ) ->
+      (not (String.equal n1 n2)) || List.length s1.items <> List.length s2.items
+    | PModule_alias a1, PModule_alias a2 -> not (String.equal a1.name a2.name)
+    | ( ( PType _
+        | PVal _
+        | PException _
+        | PModule _
+        | PModule_alias _
+        | PModule_type _ )
+      , _ ) -> true
   in
   clash ~depth:8 ty1 ty2
 ;;
@@ -616,17 +691,30 @@ and unify_structure state ~ty1 ~ty2 =
     if State.assume state.State.nodes id1 id2
     then Ok ()
     else unify_row' state ~row1 ~row2
+  | TPackage p1, TPackage p2 ->
+    unify_package_sig
+      state
+      ~outer:(ty1, ty2)
+      ~val_ty:(fun state ~mut_:_ t1 t2 -> unify_ty' state ~ty1:t1 ~ty2:t2)
+      p1
+      p2
   | TVar var1, TVar var2 when phys_equal var1 var2 -> Ok ()
-  | TVar var, ty | ty, TVar var ->
+  | TVar ({ state = Unbound _; _ } as var), ty
+  | ty, TVar ({ state = Unbound _; _ } as var) ->
     let%bind.Result () = equate_related state var ty in
     let%bind.Result () =
       adjust_binding
         state.State.fresh
+        ~active_self:state.State.active_self
+        ~rigid_vars:state.State.rigid_vars
+        ~iter_paths:(fun f -> Type.iter_scoped_paths_ty ty ~f)
         (fun f -> Type.iter_ty f ty)
         ~id:var.id
         ~rank:(Type.Var.rank_exn var)
         ~in_bounds_of:var.in_bounds_of
         ~occurs:(ATy (TVar var))
+        ~rigid_error:(fun () ->
+          Unification_error.Type_mismatch (ty1, ty2, Structural_mismatch))
         (ATy ty)
     in
     (* Through an abbreviation, kept for printing. *)
@@ -640,7 +728,223 @@ and unify_structure state ~ty1 ~ty2 =
       |> Option.value ~default:ty
     in
     link var target ~bound_to:ty ~failed:Type.error
+  | TVar { state = Generic; _ }, _ | _, TVar { state = Generic; _ } ->
+    Error (Type_mismatch (ty1, ty2, Structural_mismatch))
   | _ -> Error (Type_mismatch (ty1, ty2, Structural_mismatch))
+
+and unify_package_sig
+  state
+  ~outer:(outer1, outer2)
+  ~val_ty
+  (p1 : Type.package_sig)
+  (p2 : Type.package_sig)
+  : (unit, Unification_error.t) Result.t
+  =
+  let mismatch () =
+    Error
+      (Unification_error.Type_mismatch (outer1, outer2, Structural_mismatch))
+  in
+  let id () = Fresh.id state.State.fresh in
+  let%bind.Result state, items1, items2 =
+    match p1.self, p2.self with
+    | { root = Self id1; segments = [] }, { root = Self id2; segments = [] } ->
+      let shared_id = Fresh.id state.fresh in
+      let target = Module_path.self shared_id [] in
+      let p1' = Type.substitute_package_sig_self ~self:id1 ~target ~id p1 in
+      let p2' = Type.substitute_package_sig_self ~self:id2 ~target ~id p2 in
+      Ok
+        ( { state with active_self = Set.add state.active_self shared_id }
+        , p1'.items
+        , p2'.items )
+    | { root = Self id1; segments = [] }, target ->
+      let p1' = Type.substitute_package_sig_self ~self:id1 ~target ~id p1 in
+      Ok (state, p1'.items, p2.items)
+    | target, { root = Self id2; segments = [] } ->
+      let p2' = Type.substitute_package_sig_self ~self:id2 ~target ~id p2 in
+      Ok (state, p1.items, p2'.items)
+    | s1, s2 ->
+      if Module_path.equal s1 s2
+      then Ok (state, p1.items, p2.items)
+      else mismatch ()
+  in
+  if List.length items1 <> List.length items2
+  then mismatch ()
+  else
+    iter2_result items1 items2 ~f:(fun item1 item2 ->
+      match item1, item2 with
+      | ( PType { name = n1; params = params1; kind = k1 }
+        , PType { name = n2; params = params2; kind = k2 } ) ->
+        if (not (String.equal n1 n2))
+           || List.length params1 <> List.length params2
+        then mismatch ()
+        else
+          unify_package_type state ~outer:(outer1, outer2) params1 k1 params2 k2
+      | ( PVal
+            { name = n1
+            ; mut_ = m1
+            ; ty = t1
+            ; stage = s1
+            ; provenance = pr1
+            ; access = a1
+            }
+        , PVal
+            { name = n2
+            ; mut_ = m2
+            ; ty = t2
+            ; stage = s2
+            ; provenance = pr2
+            ; access = a2
+            } ) ->
+        if String.equal n1 n2
+           && Bool.equal m1 m2
+           && Mode.Stage.equal s1 s2
+           && Mode.Provenance.equal pr1 pr2
+           && Mode.Access.equal a1 a2
+        then val_ty state ~mut_:m1 t1 t2
+        else mismatch ()
+      | ( PException { name = n1; args = args1; modalities = mods1 }
+        , PException { name = n2; args = args2; modalities = mods2 } ) ->
+        if String.equal n1 n2
+           && List.length args1 = List.length args2
+           && List.equal Member_modality.equal mods1 mods2
+        then
+          iter2_result args1 args2 ~f:(fun ty1 ty2 -> unify_ty' state ~ty1 ~ty2)
+        else mismatch ()
+      | PModule { name = n1; sig_ = s1 }, PModule { name = n2; sig_ = s2 } ->
+        if String.equal n1 n2
+        then unify_package_sig state ~outer:(outer1, outer2) ~val_ty s1 s2
+        else mismatch ()
+      | ( PModule_type { name = n1; sig_ = s1 }
+        , PModule_type { name = n2; sig_ = s2 } ) ->
+        if String.equal n1 n2
+        then
+          unify_package_sig
+            state
+            ~outer:(outer1, outer2)
+            ~val_ty:(fun state ~mut_:_ t1 t2 -> unify_ty' state ~ty1:t1 ~ty2:t2)
+            s1
+            s2
+        else mismatch ()
+      | ( PModule_alias { name = n1; target = t1 }
+        , PModule_alias { name = n2; target = t2 } ) ->
+        if String.equal n1 n2 && Module_path.equal t1 t2
+        then Ok ()
+        else mismatch ()
+      | ( ( PType _
+          | PVal _
+          | PException _
+          | PModule _
+          | PModule_alias _
+          | PModule_type _ )
+        , _ ) -> mismatch ())
+
+and unify_package_type state ~outer:(outer1, outer2) params1 k1 params2 k2 =
+  let mismatch () =
+    Error
+      (Unification_error.Type_mismatch (outer1, outer2, Structural_mismatch))
+  in
+  let ty_map1 = Int.Table.create () in
+  let ty_map2 = Int.Table.create () in
+  let row_map1 = Int.Table.create () in
+  let row_map2 = Int.Table.create () in
+  let mode_map1 = Int.Table.create () in
+  let mode_map2 = Int.Table.create () in
+  let rigid_ids = ref state.State.rigid_vars in
+  let shared_modes = ref [] in
+  let mode_rank = Int.max_value in
+  let%bind.Result () =
+    iter2_result params1 params2 ~f:(fun p1 p2 ->
+      match p1, p2 with
+      | Type.ATy (TVar v1), Type.ATy (TVar v2) ->
+        let shared = Type.Var.create (Fresh.id state.fresh) Generic in
+        rigid_ids := Set.add !rigid_ids shared.id;
+        Hashtbl.set ty_map1 ~key:v1.id ~data:(Type.TVar shared);
+        Hashtbl.set ty_map2 ~key:v2.id ~data:(Type.TVar shared);
+        Ok ()
+      | Type.ARow (RVar v1), Type.ARow (RVar v2) ->
+        let shared = Type.Var.create (Fresh.id state.fresh) Generic in
+        rigid_ids := Set.add !rigid_ids shared.id;
+        Hashtbl.set row_map1 ~key:v1.id ~data:(Type.RVar shared);
+        Hashtbl.set row_map2 ~key:v2.id ~data:(Type.RVar shared);
+        Ok ()
+      | Type.AMode (Var m1), Type.AMode (Var m2) ->
+        let shared =
+          Mode.Var.create (Fresh.modes state.fresh) ~rank:mode_rank
+        in
+        shared_modes := shared :: !shared_modes;
+        Hashtbl.set mode_map1 ~key:(Mode.Var.id m1) ~data:shared;
+        Hashtbl.set mode_map2 ~key:(Mode.Var.id m2) ~data:shared;
+        Ok ()
+      | _ -> mismatch ())
+  in
+  let make_mapper ty_map row_map mode_map : Type.Mapper.t =
+    { ty =
+        (fun var ->
+          Hashtbl.find ty_map var.id |> Option.value ~default:(Type.TVar var))
+    ; row =
+        (fun var ->
+          Hashtbl.find row_map var.id |> Option.value ~default:(Type.RVar var))
+    ; presence = (fun var -> Type.PVar var)
+    ; keeps =
+        (fun var ->
+          not (Hashtbl.mem ty_map var.id || Hashtbl.mem row_map var.id))
+    ; id = (fun () -> Fresh.id state.fresh)
+    ; mode =
+        (fun var ->
+          Hashtbl.find mode_map (Mode.Var.id var) |> Option.value ~default:var)
+    }
+  in
+  let map_ty1 ty =
+    if Hashtbl.is_empty ty_map1
+       && Hashtbl.is_empty row_map1
+       && Hashtbl.is_empty mode_map1
+    then ty
+    else Type.map_ty (make_mapper ty_map1 row_map1 mode_map1) ty
+  in
+  let map_ty2 ty =
+    if Hashtbl.is_empty ty_map2
+       && Hashtbl.is_empty row_map2
+       && Hashtbl.is_empty mode_map2
+    then ty
+    else Type.map_ty (make_mapper ty_map2 row_map2 mode_map2) ty
+  in
+  let state = { state with rigid_vars = !rigid_ids } in
+  let check_kind () =
+    match k1, k2 with
+    | Type.PAbstract, Type.PAbstract -> Ok ()
+    | PAlias t1, PAlias t2 ->
+      unify_ty' state ~ty1:(map_ty1 t1) ~ty2:(map_ty2 t2)
+    | PVariant cs1, PVariant cs2 ->
+      if List.length cs1 <> List.length cs2
+      then mismatch ()
+      else
+        iter2_result cs1 cs2 ~f:(fun (n1, args1, mods1) (n2, args2, mods2) ->
+          if String.equal n1 n2
+             && List.length args1 = List.length args2
+             && List.equal Member_modality.equal mods1 mods2
+          then
+            iter2_result args1 args2 ~f:(fun t1 t2 ->
+              unify_ty' state ~ty1:(map_ty1 t1) ~ty2:(map_ty2 t2))
+          else mismatch ())
+    | PRecord fs1, PRecord fs2 ->
+      if List.length fs1 <> List.length fs2
+      then mismatch ()
+      else
+        iter2_result fs1 fs2 ~f:(fun (n1, t1, m1) (n2, t2, m2) ->
+          if String.equal n1 n2 && Member_modality.equal m1 m2
+          then unify_ty' state ~ty1:(map_ty1 t1) ~ty2:(map_ty2 t2)
+          else mismatch ())
+    | (PAbstract | PAlias _ | PVariant _ | PRecord _), _ -> mismatch ()
+  in
+  match !shared_modes with
+  | [] -> check_kind ()
+  | modes ->
+    Mode.Layout.attempt (fun () ->
+      let generality = Mode.Var.Generality.take modes ~rank:(mode_rank - 1) in
+      let%bind.Result () = check_kind () in
+      match Mode.Var.Generality.check generality with
+      | Ok () -> Ok ()
+      | Error _ -> mismatch ())
 
 (* What is to have [var]'s structure ([Sub_edge.related]) and is in [ty] is made
    equal to [var], as copying [ty]'s structure to it would not end: [var] is
@@ -659,11 +963,16 @@ and bind_rvar state (var : _ Type.Var.t) row =
   let%bind.Result () =
     adjust_binding
       state.State.fresh
+      ~active_self:state.State.active_self
+      ~rigid_vars:state.State.rigid_vars
+      ~iter_paths:(fun f -> Type.iter_scoped_paths_row row ~f)
       (fun f -> Type.iter_row f row)
       ~id:var.id
       ~rank:(Type.Var.rank_exn var)
       ~in_bounds_of:var.in_bounds_of
       ~occurs:(ARow (RVar var))
+      ~rigid_error:(fun () ->
+        Unification_error.Row_mismatch (RVar var, row, Structural_mismatch))
       (ARow row)
   in
   let%bind.Result () = link var row ~failed:row in
@@ -711,6 +1020,8 @@ and unify_row_structure state ~row1 ~row2 =
     let%bind.Result p2, a2, m2, t2, rest2 =
       rewrite
         state
+        ~against:row1
+        ~whole:c2
         ~with_mode:(Option.is_some m1)
         ?mode:m1
         x
@@ -765,7 +1076,11 @@ and unify_row_structure state ~row1 ~row2 =
     in
     unify_row' state ~row1 ~row2:rest2
   | RVar var1, RVar var2 when phys_equal var1 var2 -> Ok ()
-  | RVar var, row | row, RVar var -> bind_rvar state var row
+  | RVar ({ state = Unbound _; _ } as var), row
+  | row, RVar ({ state = Unbound _; _ } as var) -> bind_rvar state var row
+  | RVar { state = Generic | Link _; _ }, _
+  | _, RVar { state = Generic | Link _; _ } ->
+    Error (Row_mismatch (row1, row2, Structural_mismatch))
 
 (* Finds the first entry for [name], which has no type if [row] lacks [name]
    entirely. A variable tail gets the entry, with type [entry] if given and it
@@ -774,6 +1089,8 @@ and unify_row_structure state ~row1 ~row2 =
    given if so (the entry is to be unified with one that has it), else fresh. *)
 and rewrite
   ?(with_mode = false)
+  ?against
+  ?whole
   ?mode
   ?entry
   ?assigned
@@ -795,13 +1112,28 @@ and rewrite
      | true -> Ok (presence, assigned', mode', Some ty, rest)
      | false ->
        let%map.Result presence', assigned'', mode'', ty', rest' =
-         rewrite ~with_mode ?mode ?entry ?assigned state name rest
+         rewrite
+           ~with_mode
+           ?against
+           ?whole
+           ?mode
+           ?entry
+           ?assigned
+           state
+           name
+           rest
        in
        ( presence'
        , assigned''
        , mode''
        , ty'
        , Type.RExtend (x, presence, assigned', mode', ty, rest') ))
+  | RVar { state = Generic; _ } ->
+    Error
+      (Unification_error.Row_mismatch
+         ( Option.value against ~default:row
+         , Option.value whole ~default:row
+         , Missing_label name ))
   | RVar var ->
     let rank = Type.Var.rank_exn var in
     let px = Type.PVar (Fresh.var state.fresh ~rank) in
@@ -829,7 +1161,7 @@ and rewrite
     in
     let tx =
       match entry with
-      | Some ty when fits ty ~var -> ty
+      | Some ty when fits state ty ~var -> ty
       | Some _ | None -> Type.TVar (Fresh.var state.fresh ~rank)
     in
     let rest = Type.RVar (Fresh.var state.fresh ~rank) in
@@ -853,7 +1185,13 @@ and constrain_row' state ~row ~bound ~shadowed ~locks ~loc ~viewpoint =
                         , bound_ty
                         , (_ : Type.row) )
           =
-          rewrite state ~with_mode:(Option.is_some mode) name bound
+          rewrite
+            state
+            ~against:row
+            ~whole:bound
+            ~with_mode:(Option.is_some mode)
+            name
+            bound
         in
         let%bind.Result () =
           presence_at_most' state ~presence:assigned ~bound:bound_assigned
@@ -1122,6 +1460,29 @@ let fresh_modes_copy fresh ~rank top =
            ; context
            ; mode = Var (var ())
            })
+    | TPackage pkg ->
+      Option.map (copy_package_sig pkg) ~f:(fun pkg -> Type.TPackage pkg)
+  and copy_package_sig (pkg : Type.package_sig) =
+    let copied = List.map pkg.items ~f:copy_package_item in
+    if List.for_all copied ~f:Option.is_none
+    then None
+    else
+      Some
+        { pkg with
+          items =
+            List.map2_exn pkg.items copied ~f:(fun item copied ->
+              Option.value copied ~default:item)
+        }
+  and copy_package_item (item : Type.package_item) =
+    match item with
+    | PVal ({ mut_ = false; ty; _ } as v) ->
+      Option.map (copy ty) ~f:(fun ty -> Type.PVal { v with ty })
+    | PModule { name; sig_ } ->
+      Option.map (copy_package_sig sig_) ~f:(fun sig_ ->
+        Type.PModule { name; sig_ })
+    | PType _
+    | PVal { mut_ = true; _ }
+    | PException _ | PModule_alias _ | PModule_type _ -> None
   (* Copied once, behind a link of its own, as what a link points to is: a cycle
      back to it while it is copied is to that link. *)
   and shared ~key target =
@@ -1310,6 +1671,19 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
     (match side with
      | Lower -> unify_row' state ~row1 ~row2
      | Upper -> unify_row' state ~row1:row2 ~row2:row1)
+  | TPackage p1, TPackage p2 ->
+    unify_package_sig
+      state
+      ~outer:(expected, actual)
+      ~val_ty:(fun state ~mut_ t1 t2 ->
+        if mut_
+        then (
+          match side with
+          | Lower -> unify_ty' state ~ty1:t1 ~ty2:t2
+          | Upper -> unify_ty' state ~ty1:t2 ~ty2:t1)
+        else sub_ty' state sub ~join ~expected:side ~lower:t1 ~upper:t2)
+      p1
+      p2
   | _ -> unify_ty ~lower ~upper
 
 (* [lower <= upper], kept on both until either is bound to a structure, then
@@ -1428,10 +1802,26 @@ let sub_ty fresh ~lower ~upper =
 ;;
 
 let lower_ty ~rank ty =
-  match Type.iter_ty (adjuster ~rank ~seen:ignore ~in_bounds_of:[]) ty with
+  match
+    Type.iter_ty
+      (adjuster
+         ~rank
+         ~seen:ignore
+         ~in_bounds_of:[]
+         ~rigid_vars:Int.Set.empty
+         ~rigid_error:(fun () ->
+           raise_s [%message "lower_ty: unexpected rigid var"]))
+      ty
+  with
   | Ok () -> ()
   | Error error ->
     raise_s [%message "lower_ty: occurs check" (error : Unification_error.t)]
+;;
+
+let check_no_escape ~rank ty =
+  Type.iter_scoped_paths_ty
+    ty
+    ~f:(check_path_escape ~active_self:Int.Set.empty ~rank)
 ;;
 
 let unify_ty fresh ~ty1 ~ty2 = unify_ty' (State.create fresh) ~ty1 ~ty2

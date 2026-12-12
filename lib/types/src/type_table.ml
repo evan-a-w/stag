@@ -24,6 +24,56 @@ module Arg = struct
   [@@deriving compare, equal, sexp_of]
 end
 
+module Package_type_kind = struct
+  type t =
+    | Abstract
+    | Alias of int
+    | Variant of (string * int list * Member_modality.t list) list
+    | Record of (string * int * Member_modality.t) list
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Package_sig = struct
+  type item =
+    | Type of
+        { name : string
+        ; params : Arg.t list
+        ; kind : Package_type_kind.t
+        }
+    | Val of
+        { name : string
+        ; mut_ : bool
+        ; ty : int
+        ; stage : Mode.Stage.t
+        ; provenance : Mode.Provenance.t
+        ; access : Mode.Access.t
+        }
+    | Exception of
+        { name : string
+        ; args : int list
+        ; modalities : Member_modality.t list
+        }
+    | Module of
+        { name : string
+        ; sig_ : t
+        }
+    | Module_alias of
+        { name : string
+        ; target : Module_path.t
+        }
+    | Module_type of
+        { name : string
+        ; sig_ : t
+        }
+
+  and t =
+    { self : Module_path.t
+    ; items : item list
+    ; name : Canonical_name.t option
+    }
+  [@@deriving compare, equal, sexp_of]
+end
+
 module Entry = struct
   module T = struct
     type t =
@@ -43,6 +93,7 @@ module Entry = struct
           }
       | Record of int
       | Variant of int
+      | Package of Package_sig.t
       | Ty_var of int
       | Row_empty
       | Row_extend of
@@ -276,7 +327,7 @@ module Builder = struct
       record t id r ~chain ~make:(fun row -> Entry.Record row)
     | TVariant { id; row = r } ->
       record t id r ~chain ~make:(fun row -> Entry.Variant row)
-    | TCon _ | TArrow _ | TTuple _ | TCode _ ->
+    | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ ->
       through
         t
         ~linked:t.linked_tys
@@ -302,8 +353,41 @@ module Builder = struct
       let inner = ty t inner in
       let context = row t context in
       Code { inner; context; mode = side t mode }
+    | TPackage pkg -> Package (package_sig t pkg)
     | TVar _ | TRecord _ | TVariant _ ->
       raise_s [%message "Type_table.Builder: not a structure"]
+
+  and package_sig t (pkg : Type.package_sig) : Package_sig.t =
+    { self = pkg.self
+    ; items = List.map pkg.items ~f:(package_item t)
+    ; name = pkg.name
+    }
+
+  and package_item t : Type.package_item -> Package_sig.item = function
+    | PType { name; params; kind } ->
+      let params = List.map params ~f:(arg t) in
+      let kind : Package_type_kind.t =
+        match kind with
+        | PAbstract -> Abstract
+        | PAlias ty' -> Alias (ty t ty')
+        | PVariant ctors ->
+          Variant
+            (List.map ctors ~f:(fun (cname, args, mods) ->
+               cname, List.map args ~f:(ty t), mods))
+        | PRecord fields ->
+          Record
+            (List.map fields ~f:(fun (fname, fty, fmod) ->
+               fname, ty t fty, fmod))
+      in
+      Type { name; params; kind }
+    | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
+      Val { name; mut_; ty = ty t ty'; stage; provenance; access }
+    | PException { name; args; modalities } ->
+      Exception { name; args = List.map args ~f:(ty t); modalities }
+    | PModule { name; sig_ } -> Module { name; sig_ = package_sig t sig_ }
+    | PModule_alias { name; target } -> Module_alias { name; target }
+    | PModule_type { name; sig_ } ->
+      Module_type { name; sig_ = package_sig t sig_ }
 
   and record t id r ~chain ~make =
     match Hashtbl.find t.records id with
@@ -394,6 +478,23 @@ module Builder = struct
          | Some { stage; provenance; _ } -> Fixed (stage, provenance)
          | None -> arg)
     in
+    let rec finish_package_sig (pkg : Package_sig.t) : Package_sig.t =
+      { pkg with items = List.map pkg.items ~f:finish_package_item }
+    and finish_package_item : Package_sig.item -> Package_sig.item = function
+      | Type { name; params; kind } ->
+        Type
+          { name
+          ; params =
+              List.map params ~f:(function
+                | Mode arg -> Arg.Mode (mode_arg arg)
+                | (Ty _ | Row _) as arg -> arg)
+          ; kind
+          }
+      | Module { name; sig_ } -> Module { name; sig_ = finish_package_sig sig_ }
+      | Module_type { name; sig_ } ->
+        Module_type { name; sig_ = finish_package_sig sig_ }
+      | (Val _ | Exception _ | Module_alias _) as item -> item
+    in
     let entry : Entry.t -> Entry.t = function
       | Con (name, args) ->
         Con
@@ -411,6 +512,7 @@ module Builder = struct
           }
       | Code { inner; context; mode } ->
         Code { inner; context; mode = side mode }
+      | Package pkg -> Package (finish_package_sig pkg)
       | Row_extend { label; presence; assigned; modes; ty; rest } ->
         Row_extend
           { label
@@ -448,9 +550,42 @@ module Kind = struct
   [@@deriving equal, sexp_of]
 
   let of_entry : Entry.t -> t = function
-    | Con _ | Arrow _ | Tuple _ | Code _ | Record _ | Variant _ | Ty_var _ -> Ty
+    | Con _
+    | Arrow _
+    | Tuple _
+    | Code _
+    | Record _
+    | Variant _
+    | Package _
+    | Ty_var _ -> Ty
     | Row_empty | Row_extend _ | Row_var _ -> Row
     | Present | Absent | Presence_var _ -> Presence
+  ;;
+
+  let rec package_sig_children (pkg : Package_sig.t) =
+    List.concat_map pkg.items ~f:(function
+      | Type { params; kind; name = _ } ->
+        let param_children =
+          List.filter_map params ~f:(function
+            | Ty i -> Some (Ty, i)
+            | Row i -> Some (Row, i)
+            | Mode _ -> None)
+        in
+        let kind_children =
+          match kind with
+          | Abstract -> []
+          | Alias i -> [ Ty, i ]
+          | Variant ctors ->
+            List.concat_map ctors ~f:(fun (_, args, _) ->
+              List.map args ~f:(fun i -> Ty, i))
+          | Record fields -> List.map fields ~f:(fun (_, i, _) -> Ty, i)
+        in
+        param_children @ kind_children
+      | Val { ty; _ } -> [ Ty, ty ]
+      | Exception { args; _ } -> List.map args ~f:(fun i -> Ty, i)
+      | Module { sig_; _ } | Module_type { sig_; _ } ->
+        package_sig_children sig_
+      | Module_alias _ -> [])
   ;;
 
   let children : Entry.t -> (t * int) list = function
@@ -463,6 +598,7 @@ module Kind = struct
     | Tuple tys -> List.map tys ~f:(fun i -> Ty, i)
     | Code { inner; context; _ } -> [ Ty, inner; Row, context ]
     | Record row | Variant row -> [ Row, row ]
+    | Package pkg -> package_sig_children pkg
     | Row_extend { presence; assigned; ty; rest; _ } ->
       [ Presence, presence; Presence, assigned; Ty, ty; Row, rest ]
     | Ty_var _ | Row_empty | Row_var _ | Present | Absent | Presence_var _ -> []
@@ -470,10 +606,10 @@ module Kind = struct
 end
 
 (* Whether a cycle through [entry] is a type: one through a type constructor (an
-   application, an arrow, a code type, a record or a variant), not only through
-   tuples, row extensions and presences. *)
+   application, an arrow, a code type, a record, a variant or a package), not
+   only through tuples, row extensions and presences. *)
 let guards : Entry.t -> bool = function
-  | Con _ | Arrow _ | Code _ | Record _ | Variant _ -> true
+  | Con _ | Arrow _ | Code _ | Record _ | Variant _ | Package _ -> true
   | Tuple _
   | Ty_var _
   | Row_empty
@@ -577,6 +713,10 @@ module Materialiser = struct
     ; row_vars : Type.row Int.Table.t
     ; presence_vars : Type.presence Int.Table.t
     ; mode_vars : Mode.Var.t Int.Table.t
+    ; param_tys : Type.ty Int.Map.t
+    ; param_rows : Type.row Int.Map.t
+    ; param_modes : Mode.Var.t Int.Map.t
+    ; self_ids : int Int.Table.t
     }
 
   let create table fresh =
@@ -591,14 +731,37 @@ module Materialiser = struct
     ; row_vars = Int.Table.create ()
     ; presence_vars = Int.Table.create ()
     ; mode_vars = Int.Table.create ()
+    ; param_tys = Int.Map.empty
+    ; param_rows = Int.Map.empty
+    ; param_modes = Int.Map.empty
+    ; self_ids = Int.Table.create ()
     }
+  ;;
+
+  let freshen_self_id t old_id =
+    Hashtbl.find_or_add t.self_ids old_id ~default:(fun () -> Fresh.id t.fresh)
+  ;;
+
+  let remap_path t path =
+    if Module_path.mentions_self path
+    then Module_path.remap_self path ~f:(freshen_self_id t)
+    else path
+  ;;
+
+  let remap_cn t (cn : Canonical_name.t) =
+    if Module_path.mentions_self cn.module_
+    then Canonical_name.create (remap_path t cn.module_) cn.name
+    else cn
   ;;
 
   let why = Mode.Reason.create "the code's recorded type"
 
   let mode_var t n ~rank =
-    Hashtbl.find_or_add t.mode_vars n ~default:(fun () ->
-      Mode.Var.create (Fresh.modes t.fresh) ~rank)
+    match Map.find t.param_modes n with
+    | Some var -> var
+    | None ->
+      Hashtbl.find_or_add t.mode_vars n ~default:(fun () ->
+        Mode.Var.create (Fresh.modes t.fresh) ~rank)
   ;;
 
   let side t ~rank : Mode_side.t -> Arrow_modes.Side.t = function
@@ -661,7 +824,7 @@ module Materialiser = struct
         match t.table.entries.(index) with
         | Con (name, args) ->
           TCon
-            ( name
+            ( remap_cn t name
             , List.map args ~f:(function
                 | Ty i -> Type.ATy (ty i)
                 | Row i -> Type.ARow (row i)
@@ -682,15 +845,94 @@ module Materialiser = struct
           TCode { inner; context = row context; mode = side mode }
         | Record r -> Fresh.record t.fresh (row r)
         | Variant r -> Fresh.variant t.fresh (row r)
+        | Package pkg -> Type.TPackage (package_sig t ~rank pkg)
         | Ty_var n ->
-          Hashtbl.find_or_add t.ty_vars n ~default:(fun () ->
-            Type.TVar (Fresh.var t.fresh ~rank))
+          (match Map.find t.param_tys n with
+           | Some var -> var
+           | None ->
+             Hashtbl.find_or_add t.ty_vars n ~default:(fun () ->
+               Type.TVar (Fresh.var t.fresh ~rank)))
         | Row_empty
         | Row_extend _
         | Row_var _
         | Present
         | Absent
         | Presence_var _ -> invalid index)
+
+  and package_sig t ~rank (pkg : Package_sig.t) : Type.package_sig =
+    { self = remap_path t pkg.self
+    ; items = List.map pkg.items ~f:(package_item t ~rank)
+    ; name = Option.map pkg.name ~f:(remap_cn t)
+    }
+
+  and package_item t ~rank (item : Package_sig.item) : Type.package_item =
+    match item with
+    | Type { name; params; kind } ->
+      let param_tys = ref t.param_tys in
+      let param_rows = ref t.param_rows in
+      let param_modes = ref t.param_modes in
+      let params =
+        List.map params ~f:(fun (arg : Arg.t) ->
+          match arg with
+          | Ty i ->
+            (match t.table.entries.(i) with
+             | Ty_var n ->
+               let v = Type.TVar (Type.Var.create (Fresh.id t.fresh) Generic) in
+               param_tys := Map.set !param_tys ~key:n ~data:v;
+               Type.ATy v
+             | _ -> Type.ATy (ty t i ~rank))
+          | Row i ->
+            (match t.table.entries.(i) with
+             | Row_var n ->
+               let v = Type.RVar (Type.Var.create (Fresh.id t.fresh) Generic) in
+               param_rows := Map.set !param_rows ~key:n ~data:v;
+               Type.ARow v
+             | _ -> Type.ARow (row t i ~rank))
+          | Mode (Var n) ->
+            let v = Mode.Var.create_generic (Fresh.modes t.fresh) in
+            param_modes := Map.set !param_modes ~key:n ~data:v;
+            Type.AMode (Var v)
+          | Mode (Fixed (stage, provenance)) ->
+            Type.AMode (Fixed { stage; provenance }))
+      in
+      let sub =
+        if List.is_empty params
+        then t
+        else
+          { t with
+            tys = Int.Table.create ()
+          ; rows = Int.Table.create ()
+          ; making_tys = Int.Table.create ()
+          ; making_rows = Int.Table.create ()
+          ; param_tys = !param_tys
+          ; param_rows = !param_rows
+          ; param_modes = !param_modes
+          }
+      in
+      let kind : Type.package_type_kind =
+        match kind with
+        | Abstract -> PAbstract
+        | Alias i -> PAlias (ty sub i ~rank)
+        | Variant ctors ->
+          PVariant
+            (List.map ctors ~f:(fun (cname, args, mods) ->
+               cname, List.map args ~f:(fun i -> ty sub i ~rank), mods))
+        | Record fields ->
+          PRecord
+            (List.map fields ~f:(fun (fname, i, fmod) ->
+               fname, ty sub i ~rank, fmod))
+      in
+      PType { name; params; kind }
+    | Val { name; mut_; ty = i; stage; provenance; access } ->
+      PVal { name; mut_; ty = ty t i ~rank; stage; provenance; access }
+    | Exception { name; args; modalities } ->
+      PException
+        { name; args = List.map args ~f:(fun i -> ty t i ~rank); modalities }
+    | Module { name; sig_ } -> PModule { name; sig_ = package_sig t ~rank sig_ }
+    | Module_alias { name; target } ->
+      PModule_alias { name; target = remap_path t target }
+    | Module_type { name; sig_ } ->
+      PModule_type { name; sig_ = package_sig t ~rank sig_ }
 
   and row t index ~rank : Type.row =
     made
@@ -703,8 +945,11 @@ module Materialiser = struct
         match t.table.entries.(index) with
         | Row_empty -> REmpty
         | Row_var n ->
-          Hashtbl.find_or_add t.row_vars n ~default:(fun () ->
-            Type.RVar (Fresh.var t.fresh ~rank))
+          (match Map.find t.param_rows n with
+           | Some var -> var
+           | None ->
+             Hashtbl.find_or_add t.row_vars n ~default:(fun () ->
+               Type.RVar (Fresh.var t.fresh ~rank)))
         | Row_extend { label; presence = p; assigned; modes; ty = ty'; rest } ->
           let p = presence t p ~rank in
           let assigned = presence t assigned ~rank in
@@ -723,6 +968,7 @@ module Materialiser = struct
         | Code _
         | Record _
         | Variant _
+        | Package _
         | Ty_var _
         | Present
         | Absent
@@ -742,6 +988,7 @@ module Materialiser = struct
       | Code _
       | Record _
       | Variant _
+      | Package _
       | Ty_var _
       | Row_empty
       | Row_extend _

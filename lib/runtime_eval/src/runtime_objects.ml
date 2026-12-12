@@ -246,12 +246,15 @@ module Partial_table = struct
   ;;
 end
 
+let generative_exn_id_base = 1 lsl 60
+let is_generative_exn_id id = id >= generative_exn_id_base
+
 module Exn_desc = struct
   type t =
     { id : int
     ; name : Canonical_name.t
-    ; arg_tys : Mono_type.Mono_ty.t array
-    ; payload_layout : Layout.t
+    ; mutable arg_tys : Mono_type.Mono_ty.t array
+    ; mutable payload_layout : Layout.t
     }
   [@@deriving sexp_of]
 end
@@ -274,12 +277,14 @@ module Exn_table = struct
     { by_key : Exn_desc.t Exn_key.Table.t
     ; by_id : Exn_desc.t Int.Table.t
     ; mutable next_id : int
+    ; mutable next_generative_id : int
     }
 
   let create () =
     { by_key = Exn_key.Table.create ()
     ; by_id = Int.Table.create ()
     ; next_id = 0
+    ; next_generative_id = generative_exn_id_base
     }
   ;;
 
@@ -299,8 +304,28 @@ module Exn_table = struct
       desc
   ;;
 
+  let fresh_generative t ~name =
+    let id = t.next_generative_id in
+    t.next_generative_id <- id + 1;
+    let desc =
+      { Exn_desc.id; name; arg_tys = [||]; payload_layout = Slot.unit_layout }
+    in
+    Hashtbl.add_exn t.by_id ~key:id ~data:desc;
+    id
+  ;;
+
   let find t id = Hashtbl.find_exn t.by_id id
   let find_opt t id = Hashtbl.find t.by_id id
+
+  let intern_for_tag t ~tag_id ~arg_tys ~payload_layout =
+    let desc = find t tag_id in
+    if is_generative_exn_id tag_id
+    then (
+      desc.arg_tys <- arg_tys;
+      desc.payload_layout <- payload_layout;
+      desc)
+    else intern t ~name:desc.name ~arg_tys ~payload_layout
+  ;;
 end
 
 let[@inline] [@zero_alloc] closure_tag block =

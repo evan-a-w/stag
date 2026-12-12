@@ -86,6 +86,12 @@ let root_path t =
     raise_s
       [%message
         "Decl_ref.root_path: unexpected Module_path.Root.Self" (id : int)]
+  | Local { id; name; _ }, _ ->
+    raise_s
+      [%message
+        "Decl_ref.root_path: unexpected Module_path.Root.Local"
+          (id : int)
+          (name : string)]
 ;;
 
 let to_string_hum = function

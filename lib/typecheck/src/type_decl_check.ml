@@ -193,6 +193,31 @@ let error ~type_name (decl : Type_decl.t) =
                   (Option.first_some
                      (check_mode inner)
                      (Option.first_some (check_mode outer) (check_locks locks))))))
+    | Package mty -> check_mty mty
+  and check_mty (mty : Syntax.Module_type.t) =
+    match mty.txt with
+    | Path _ -> None
+    | Sig items ->
+      List.find_map items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+        match item.txt with
+        | Val { name = _; mut_ = _; ty } -> check_ty ty
+        | Exception (_, tys) -> List.find_map tys ~f:check_ty
+        | Module (_, sub) | Module_type (_, sub) | Include sub -> check_mty sub
+        | Type _ | Module_alias _ | Default_modality _ -> None)
+    | With (inner, With_type (_, decl)) ->
+      let inner_err = check_mty inner in
+      Option.first_some inner_err (check_with_type_decl decl)
+    | With (inner, With_module _) -> check_mty inner
+    | Functor ((_, param_mty), result) ->
+      Option.first_some (check_mty param_mty) (check_mty result)
+  and check_with_type_decl (with_decl : Syntax.Type_decl.t) =
+    (* Only check variables not bound by [with_decl]'s own parameters. *)
+    if List.is_empty with_decl.params
+    then (
+      match with_decl.kind with
+      | Alias ty -> check_ty ty
+      | _ -> None)
+    else None
   and check_arg (arg : Type_expr.arg) =
     match arg with
     | Ty { txt = Var name; loc } -> check_ty_var ~allow_mode:true ~loc name

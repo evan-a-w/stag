@@ -57,6 +57,51 @@ and ty =
       ; row : row
       }
   | TVar of (ty, Nothing.t) var
+  | TPackage of package_sig
+
+and package_sig =
+  { self : Module_path.t
+  ; items : package_item list
+  ; name : Canonical_name.t option
+  }
+
+and package_item =
+  | PType of
+      { name : string
+      ; params : arg list
+      ; kind : package_type_kind
+      }
+  | PVal of
+      { name : string
+      ; mut_ : bool
+      ; ty : ty
+      ; stage : Mode.Stage.t
+      ; provenance : Mode.Provenance.t
+      ; access : Mode.Access.t
+      }
+  | PException of
+      { name : string
+      ; args : ty list
+      ; modalities : Member_modality.t list
+      }
+  | PModule of
+      { name : string
+      ; sig_ : package_sig
+      }
+  | PModule_alias of
+      { name : string
+      ; target : Module_path.t
+      }
+  | PModule_type of
+      { name : string
+      ; sig_ : package_sig
+      }
+
+and package_type_kind =
+  | PAbstract
+  | PAlias of ty
+  | PVariant of (string * ty list * Member_modality.t list) list
+  | PRecord of (string * ty * Member_modality.t) list
 
 and row =
   | REmpty
@@ -125,6 +170,8 @@ and unification_error =
   | Occurs_check_failed of arg
   | Assigned_in_record of string * row
   | Bound_var of Mode.Error.t
+  | Abstract_type_escapes of Module_path.t
+  | Unsized_type of ty
 
 and type_mismatch_reason =
   | Base_types_not_equal of Canonical_name.t * Canonical_name.t
@@ -140,6 +187,7 @@ and row_mismatch_reason =
   | Assigned of string
   | Modes of string * Mode.Error.t
   | Cyclic_row
+  | Structural_mismatch
 
 let kept_id = function
   | Row_bound { id; _ } | If_present_kept { id; _ } | If_assigned_kept { id; _ }
@@ -266,6 +314,7 @@ let char = TCon (Builtin_type.name Char, [])
 let unit = TCon (Builtin_type.name Unit, [])
 let exn_name = Builtin_type.name Exn
 let exn = TCon (exn_name, [])
+let exn_tag = TCon (Builtin_type.name Exn_tag, [])
 let error_name = Builtin_type.name Error
 let error = TCon (error_name, [])
 let arrow arg res = TArrow (arg, res, Arrow_modes.default)
@@ -289,8 +338,14 @@ let[@zero_alloc] rec canonical_ty ty =
      | TVar { abbreviation = Some _; _ } -> ()
      | _ -> if not (phys_equal canonical target) then relink var canonical);
     canonical
-  | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ ->
-    ty
+  | TVar _
+  | TCon _
+  | TArrow _
+  | TTuple _
+  | TCode _
+  | TRecord _
+  | TVariant _
+  | TPackage _ -> ty
 ;;
 
 let[@zero_alloc] rec canonical_row row =
@@ -434,13 +489,17 @@ module Frontier = struct
        | Some vars ->
          List.fold vars ~init:into ~f:(fun into var -> add var ~into))
     | TVar var -> add var ~into
-    | TCon (_, args) ->
+    | TCon (cn, args) ->
+      if Module_path.mentions_self cn.module_
+         || Option.is_some (Module_path.max_local_rank cn.module_)
+      then raise Not_only_variables;
       List.fold args ~init:into ~f:(fun into -> function
         | ATy ty -> collect ty ~into
         | ARow _ | AMode _ -> raise Not_only_variables)
     | TTuple tys ->
       List.fold tys ~init:into ~f:(fun into ty -> collect ty ~into)
-    | TArrow _ | TCode _ | TRecord _ | TVariant _ -> raise Not_only_variables
+    | TArrow _ | TCode _ | TRecord _ | TVariant _ | TPackage _ ->
+      raise Not_only_variables
 
   and add (var : (ty, Nothing.t) var) ~into =
     if List.exists into ~f:(fun (var' : _ Var.t) -> var'.id = var.id)
@@ -555,6 +614,10 @@ module Comparison = struct
     ; generic : Id.t -> Id.t -> bool
     ; decide : ((arg -> arg -> bool) -> ty -> ty -> bool option) option
     ; records : Records.t
+    ; self_map : (int * int) list
+    ; ty_params : (int * int) list
+    ; row_params : (int * int) list
+    ; mode_params : (int * int) list
     }
 
   let create
@@ -571,9 +634,63 @@ module Comparison = struct
     ; decide
     ; records =
         (if by_entries then By_entries (Link_pairs.create ()) else By_node)
+    ; self_map = []
+    ; ty_params = []
+    ; row_params = []
+    ; mode_params = []
     }
   ;;
+
+  let same_mode_var t v1 v2 =
+    let id1 = Mode.Var.id v1 in
+    let id2 = Mode.Var.id v2 in
+    match
+      List.find t.mode_params ~f:(fun (a, b) ->
+        Int.equal a id1 || Int.equal b id2)
+    with
+    | Some (a, b) -> Int.equal a id1 && Int.equal b id2
+    | None -> t.same_var v1 v2
+  ;;
 end
+
+let same_bound_id map id1 id2 ~fallback =
+  match List.find map ~f:(fun (a, b) -> Int.equal a id1 || Int.equal b id2) with
+  | Some (a, b) -> Int.equal a id1 && Int.equal b id2
+  | None -> fallback ()
+;;
+
+let rec same_module_path ~self_map (p1 : Module_path.t) (p2 : Module_path.t) =
+  if List.is_empty self_map
+  then Module_path.equal p1 p2
+  else
+    same_root ~self_map p1.root p2.root
+    && List.equal (same_segment ~self_map) p1.segments p2.segments
+
+and same_root ~self_map (r1 : Module_path.Root.t) (r2 : Module_path.Root.t) =
+  match r1, r2 with
+  | Self id1, Self id2 ->
+    same_bound_id self_map id1 id2 ~fallback:(fun () -> Int.equal id1 id2)
+  | _ -> Module_path.Root.equal r1 r2
+
+and same_segment ~self_map (s1 : Module_path.segment) (s2 : Module_path.segment)
+  =
+  match s1, s2 with
+  | Name a, Name b -> String.equal a b
+  | Struct_arg (a, i), Struct_arg (b, j) -> String.equal a b && Int.equal i j
+  | Apply (f1, args1), Apply (f2, args2) ->
+    same_segment ~self_map f1 f2
+    && List.equal (same_module_path ~self_map) args1 args2
+  | (Name _ | Struct_arg _ | Apply _), _ -> false
+;;
+
+let same_canonical_name
+  ~self_map
+  (n1 : Canonical_name.t)
+  (n2 : Canonical_name.t)
+  =
+  String.equal n1.name n2.name
+  && same_module_path ~self_map n1.module_ n2.module_
+;;
 
 let same_var_ids ~generic (var1 : (_, _) var) (var2 : (_, _) var) =
   var1.id = var2.id
@@ -634,17 +751,21 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
   | None ->
     (match left, right with
      | TVar var1, TVar var2 ->
-       same_var_ids ~generic:comparison.generic var1 var2
+       same_bound_id comparison.ty_params var1.id var2.id ~fallback:(fun () ->
+         same_var_ids ~generic:comparison.generic var1 var2)
      | TCon (name1, args1), TCon (name2, args2) ->
-       Canonical_name.equal name1 name2
+       same_canonical_name ~self_map:comparison.self_map name1 name2
        && List.equal (same_arg comparison) args1 args2
      | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
-       Arrow_modes.same ~same_var:comparison.same_var m1 m2
+       Arrow_modes.same ~same_var:(Comparison.same_mode_var comparison) m1 m2
        && same_ty' comparison a1 a2
        && same_ty' comparison b1 b2
      | TTuple tys1, TTuple tys2 -> List.equal (same_ty' comparison) tys1 tys2
      | TCode c1, TCode c2 ->
-       Arrow_modes.same_side ~same_var:comparison.same_var c1.mode c2.mode
+       Arrow_modes.same_side
+         ~same_var:(Comparison.same_mode_var comparison)
+         c1.mode
+         c2.mode
        && same_ty' comparison c1.inner c2.inner
        && same_row' comparison c1.context c2.context
      | TRecord { id = id1; row = row1 }, TRecord { id = id2; row = row2 }
@@ -655,14 +776,126 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
          | By_node -> false
          | By_entries nodes ->
            Link_pairs.seen nodes id1 right || same_entries comparison row1 row2)
+     | TPackage p1, TPackage p2 -> same_package_sig comparison p1 p2
      | ( ( TVar _
          | TCon _
          | TArrow _
          | TTuple _
          | TCode _
          | TRecord _
-         | TVariant _ )
+         | TVariant _
+         | TPackage _ )
        , _ ) -> false)
+
+and same_package_sig (comparison : Comparison.t) p1 p2 =
+  let comparison_opt =
+    match p1.self, p2.self with
+    | { root = Self id1; segments = [] }, { root = Self id2; segments = [] } ->
+      Some { comparison with self_map = (id1, id2) :: comparison.self_map }
+    | _ ->
+      Option.some_if
+        (same_module_path ~self_map:comparison.self_map p1.self p2.self)
+        comparison
+  in
+  match comparison_opt with
+  | None -> false
+  | Some comparison ->
+    List.equal (same_package_item comparison) p1.items p2.items
+
+and same_package_item comparison item1 item2 =
+  match item1, item2 with
+  | ( PType { name = n1; params = params1; kind = k1 }
+    , PType { name = n2; params = params2; kind = k2 } ) ->
+    String.equal n1 n2
+    &&
+      (match List.zip params1 params2 with
+      | Unequal_lengths -> false
+      | Ok pairs ->
+        let extended =
+          List.fold_until
+            pairs
+            ~init:comparison
+            ~f:(fun acc -> function
+              | ATy (TVar v1), ATy (TVar v2) ->
+                Continue
+                  { acc with ty_params = (v1.id, v2.id) :: acc.ty_params }
+              | ARow (RVar v1), ARow (RVar v2) ->
+                Continue
+                  { acc with row_params = (v1.id, v2.id) :: acc.row_params }
+              | AMode (Var m1), AMode (Var m2) ->
+                Continue
+                  { acc with
+                    mode_params =
+                      (Mode.Var.id m1, Mode.Var.id m2) :: acc.mode_params
+                  }
+              | _ -> Stop None)
+            ~finish:Option.some
+        in
+        (match extended with
+         | None -> false
+         | Some comparison -> same_package_type_kind comparison k1 k2))
+  | ( PVal
+        { name = n1
+        ; mut_ = m1
+        ; ty = t1
+        ; stage = s1
+        ; provenance = pr1
+        ; access = a1
+        }
+    , PVal
+        { name = n2
+        ; mut_ = m2
+        ; ty = t2
+        ; stage = s2
+        ; provenance = pr2
+        ; access = a2
+        } ) ->
+    String.equal n1 n2
+    && Bool.equal m1 m2
+    && Mode.Stage.equal s1 s2
+    && Mode.Provenance.equal pr1 pr2
+    && Mode.Access.equal a1 a2
+    && same_ty' comparison t1 t2
+  | ( PException { name = n1; args = a1; modalities = m1 }
+    , PException { name = n2; args = a2; modalities = m2 } ) ->
+    String.equal n1 n2
+    && List.equal Member_modality.equal m1 m2
+    && List.equal (same_ty' comparison) a1 a2
+  | PModule { name = n1; sig_ = s1 }, PModule { name = n2; sig_ = s2 }
+  | PModule_type { name = n1; sig_ = s1 }, PModule_type { name = n2; sig_ = s2 }
+    -> String.equal n1 n2 && same_package_sig comparison s1 s2
+  | ( PModule_alias { name = n1; target = t1 }
+    , PModule_alias { name = n2; target = t2 } ) ->
+    String.equal n1 n2 && same_module_path ~self_map:comparison.self_map t1 t2
+  | ( ( PType _
+      | PVal _
+      | PException _
+      | PModule _
+      | PModule_alias _
+      | PModule_type _ )
+    , _ ) -> false
+
+and same_package_type_kind comparison k1 k2 =
+  match k1, k2 with
+  | PAbstract, PAbstract -> true
+  | PAlias t1, PAlias t2 -> same_ty' comparison t1 t2
+  | PVariant cs1, PVariant cs2 ->
+    List.equal
+      (fun (n1, args1, mods1) (n2, args2, mods2) ->
+        String.equal n1 n2
+        && List.equal Member_modality.equal mods1 mods2
+        && List.equal (same_ty' comparison) args1 args2)
+      cs1
+      cs2
+  | PRecord fs1, PRecord fs2 ->
+    List.equal
+      (fun (n1, t1, m1) (n2, t2, m2) ->
+        String.equal n1 n2
+        && Member_modality.equal m1 m2
+        && same_ty' comparison t1 t2)
+      fs1
+      fs2
+  | (PAbstract | PAlias _ | PVariant _ | PRecord _), _ -> false
 
 and same_entries comparison row1 row2 =
   let entries1, tail1 = row_entries row1 in
@@ -671,7 +904,10 @@ and same_entries comparison row1 row2 =
     (fun (p1, a1, m1, ty1) (p2, a2, m2, ty2) ->
       same_presence' comparison p1 p2
       && same_presence' comparison a1 a2
-      && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
+      && Option.equal
+           (Entry_modes.same ~same_var:(Comparison.same_mode_var comparison))
+           m1
+           m2
       && same_ty' comparison ty1 ty2)
     entries1
     entries2
@@ -691,13 +927,18 @@ and same_row_nodes (comparison : Comparison.t) row1 row2 =
   ||
   match canonical_row row1, canonical_row row2 with
   | REmpty, REmpty -> true
-  | RVar var1, RVar var2 -> same_var_ids ~generic:comparison.generic var1 var2
+  | RVar var1, RVar var2 ->
+    same_bound_id comparison.row_params var1.id var2.id ~fallback:(fun () ->
+      same_var_ids ~generic:comparison.generic var1 var2)
   | ( RExtend (name1, p1, a1, m1, ty1, rest1)
     , RExtend (name2, p2, a2, m2, ty2, rest2) ) ->
     String.equal name1 name2
     && same_presence' comparison p1 p2
     && same_presence' comparison a1 a2
-    && Option.equal (Entry_modes.same ~same_var:comparison.same_var) m1 m2
+    && Option.equal
+         (Entry_modes.same ~same_var:(Comparison.same_mode_var comparison))
+         m1
+         m2
     && same_ty' comparison ty1 ty2
     && same_row_nodes comparison rest1 rest2
   | (REmpty | RVar _ | RExtend _), _ -> false
@@ -710,7 +951,7 @@ and same_arg (comparison : Comparison.t) arg1 arg2 =
   | ATy ty1, ATy ty2 -> same_ty' comparison ty1 ty2
   | ARow row1, ARow row2 -> same_row' comparison row1 row2
   | AMode mode1, AMode mode2 ->
-    Mode_arg.same ~same_var:comparison.same_var mode1 mode2
+    Mode_arg.same ~same_var:(Comparison.same_mode_var comparison) mode1 mode2
   | (ATy _ | ARow _ | AMode _), _ -> false
 ;;
 
@@ -731,7 +972,19 @@ let same_ty_structurally ?same_var ?generic ?decide ty1 ty2 =
     ty2
 ;;
 
-let compare_mode_side (a : Arrow_modes.Side.t) (b : Arrow_modes.Side.t) =
+let compare_bound_id (left_map, right_map) id1 id2 =
+  match Map.find left_map id1, Map.find right_map id2 with
+  | Some d1, Some d2 -> Int.compare d1 d2
+  | Some _, None -> -1
+  | None, Some _ -> 1
+  | None, None -> Int.compare id1 id2
+;;
+
+let compare_mode_side
+  ~mode_maps
+  (a : Arrow_modes.Side.t)
+  (b : Arrow_modes.Side.t)
+  =
   let tag = function
     | Arrow_modes.Side.Fixed _ -> 0
     | Var _ -> 1
@@ -739,33 +992,35 @@ let compare_mode_side (a : Arrow_modes.Side.t) (b : Arrow_modes.Side.t) =
   in
   match a, b with
   | Fixed a, Fixed b -> Mode.Const.compare a b
-  | Var a, Var b -> Int.compare (Mode.Var.id a) (Mode.Var.id b)
+  | Var a, Var b -> compare_bound_id mode_maps (Mode.Var.id a) (Mode.Var.id b)
   | Var_at a, Var_at b ->
-    let c = Int.compare (Mode.Var.id a.var) (Mode.Var.id b.var) in
+    let c =
+      compare_bound_id mode_maps (Mode.Var.id a.var) (Mode.Var.id b.var)
+    in
     if c <> 0 then c else Mode.Locality.compare a.locality b.locality
   | (Fixed _ | Var _ | Var_at _), _ -> Int.compare (tag a) (tag b)
 ;;
 
-let compare_arrow_modes (a : Arrow_modes.t) (b : Arrow_modes.t) =
-  let c = compare_mode_side a.arg b.arg in
+let compare_arrow_modes ~mode_maps (a : Arrow_modes.t) (b : Arrow_modes.t) =
+  let c = compare_mode_side ~mode_maps a.arg b.arg in
   if c <> 0
   then c
   else (
-    let c = compare_mode_side a.res b.res in
-    if c <> 0 then c else compare_mode_side a.curry b.curry)
+    let c = compare_mode_side ~mode_maps a.res b.res in
+    if c <> 0 then c else compare_mode_side ~mode_maps a.curry b.curry)
 ;;
 
-let compare_entry_modes (a : Entry_modes.t) (b : Entry_modes.t) =
-  let c = compare_mode_side a.read b.read in
-  if c <> 0 then c else compare_mode_side a.write b.write
+let compare_entry_modes ~mode_maps (a : Entry_modes.t) (b : Entry_modes.t) =
+  let c = compare_mode_side ~mode_maps a.read b.read in
+  if c <> 0 then c else compare_mode_side ~mode_maps a.write b.write
 ;;
 
-let compare_mode_arg (a : Mode_arg.t) (b : Mode_arg.t) =
+let compare_mode_arg ~mode_maps (a : Mode_arg.t) (b : Mode_arg.t) =
   match a, b with
   | Fixed a, Fixed b ->
     let c = Mode.Stage.compare a.stage b.stage in
     if c <> 0 then c else Mode.Provenance.compare a.provenance b.provenance
-  | Var a, Var b -> Int.compare (Mode.Var.id a) (Mode.Var.id b)
+  | Var a, Var b -> compare_bound_id mode_maps (Mode.Var.id a) (Mode.Var.id b)
   | Fixed _, Var _ -> -1
   | Var _, Fixed _ -> 1
 ;;
@@ -782,6 +1037,74 @@ let compare_presence p1 p2 =
   | p1, p2 -> Int.compare (tag p1) (tag p2)
 ;;
 
+let rec compare_module_path ~self_maps (p1 : Module_path.t) (p2 : Module_path.t)
+  =
+  if Map.is_empty (fst self_maps) && Map.is_empty (snd self_maps)
+  then Module_path.compare p1 p2
+  else (
+    let c = compare_root ~self_maps p1.root p2.root in
+    if c <> 0
+    then c
+    else List.compare (compare_segment ~self_maps) p1.segments p2.segments)
+
+and compare_root ~self_maps (r1 : Module_path.Root.t) (r2 : Module_path.Root.t) =
+  match r1, r2 with
+  | Self id1, Self id2 -> compare_bound_id self_maps id1 id2
+  | _ -> Module_path.Root.compare r1 r2
+
+and compare_segment
+  ~self_maps
+  (s1 : Module_path.segment)
+  (s2 : Module_path.segment)
+  =
+  match s1, s2 with
+  | Name a, Name b -> String.compare a b
+  | Struct_arg (a, i), Struct_arg (b, j) ->
+    let c = String.compare a b in
+    if c <> 0 then c else Int.compare i j
+  | Apply (f1, args1), Apply (f2, args2) ->
+    let c = compare_segment ~self_maps f1 f2 in
+    if c <> 0
+    then c
+    else List.compare (compare_module_path ~self_maps) args1 args2
+  | Name _, (Apply _ | Struct_arg _) -> -1
+  | Apply _, Struct_arg _ -> -1
+  | Apply _, Name _ -> 1
+  | Struct_arg _, (Name _ | Apply _) -> 1
+;;
+
+let compare_canonical_name
+  ~self_maps
+  (n1 : Canonical_name.t)
+  (n2 : Canonical_name.t)
+  =
+  let c = compare_module_path ~self_maps n1.module_ n2.module_ in
+  if c <> 0 then c else String.compare n1.name n2.name
+;;
+
+module Compare_env = struct
+  type t =
+    { self_maps : int Int.Map.t * int Int.Map.t
+    ; ty_maps : int Int.Map.t * int Int.Map.t
+    ; row_maps : int Int.Map.t * int Int.Map.t
+    ; mode_maps : int Int.Map.t * int Int.Map.t
+    ; depth : int
+    }
+
+  let empty =
+    { self_maps = Int.Map.empty, Int.Map.empty
+    ; ty_maps = Int.Map.empty, Int.Map.empty
+    ; row_maps = Int.Map.empty, Int.Map.empty
+    ; mode_maps = Int.Map.empty, Int.Map.empty
+    ; depth = 0
+    }
+  ;;
+
+  let bind (l, r) id1 id2 depth =
+    Map.set l ~key:id1 ~data:depth, Map.set r ~key:id2 ~data:depth
+  ;;
+end
+
 let compare_ty ty1 ty2 =
   let tys = Link_pairs.create () in
   let rows = Link_pairs.create () in
@@ -793,8 +1116,9 @@ let compare_ty ty1 ty2 =
     | TCode _ -> 4
     | TRecord _ -> 5
     | TVariant _ -> 6
+    | TPackage _ -> 7
   in
-  let rec go_ty ty1 ty2 =
+  let rec go_ty (env : Compare_env.t) ty1 ty2 =
     if phys_equal ty1 ty2
     then 0
     else (
@@ -808,37 +1132,207 @@ let compare_ty ty1 ty2 =
       then 0
       else (
         match left, right with
-        | TVar v1, TVar v2 -> Int.compare v1.id v2.id
+        | TVar v1, TVar v2 -> compare_bound_id env.ty_maps v1.id v2.id
         | TCon (n1, args1), TCon (n2, args2) ->
-          let c = Canonical_name.compare n1 n2 in
-          if c <> 0 then c else List.compare go_arg args1 args2
+          let c = compare_canonical_name ~self_maps:env.self_maps n1 n2 in
+          if c <> 0 then c else List.compare (go_arg env) args1 args2
         | TArrow (a1, b1, m1), TArrow (a2, b2, m2) ->
-          let c = compare_arrow_modes m1 m2 in
+          let c = compare_arrow_modes ~mode_maps:env.mode_maps m1 m2 in
           if c <> 0
           then c
           else (
-            let c = go_ty a1 a2 in
-            if c <> 0 then c else go_ty b1 b2)
-        | TTuple ts1, TTuple ts2 -> List.compare go_ty ts1 ts2
+            let c = go_ty env a1 a2 in
+            if c <> 0 then c else go_ty env b1 b2)
+        | TTuple ts1, TTuple ts2 -> List.compare (go_ty env) ts1 ts2
         | TCode c1, TCode c2 ->
-          let c = compare_mode_side c1.mode c2.mode in
+          let c = compare_mode_side ~mode_maps:env.mode_maps c1.mode c2.mode in
           if c <> 0
           then c
           else (
-            let c = go_ty c1.inner c2.inner in
-            if c <> 0 then c else go_row c1.context c2.context)
+            let c = go_ty env c1.inner c2.inner in
+            if c <> 0 then c else go_row env c1.context c2.context)
         | TRecord { id = id1; _ }, TRecord { id = id2; _ }
         | TVariant { id = id1; _ }, TVariant { id = id2; _ } ->
           Int.compare id1 id2
+        | TPackage p1, TPackage p2 -> go_package_sig env p1 p2
         | ( ( TVar _
             | TCon _
             | TArrow _
             | TTuple _
             | TCode _
             | TRecord _
-            | TVariant _ )
+            | TVariant _
+            | TPackage _ )
           , _ ) -> Int.compare (ty_tag left) (ty_tag right)))
-  and go_row row1 row2 =
+  and go_package_sig env p1 p2 =
+    match p1.self, p2.self with
+    | { root = Self id1; segments = [] }, { root = Self id2; segments = [] } ->
+      let env =
+        { env with
+          self_maps = Compare_env.bind env.self_maps id1 id2 env.depth
+        ; depth = env.depth + 1
+        }
+      in
+      List.compare (go_package_item env) p1.items p2.items
+    | _ ->
+      let c = compare_module_path ~self_maps:env.self_maps p1.self p2.self in
+      if c <> 0 then c else List.compare (go_package_item env) p1.items p2.items
+  and go_package_item env item1 item2 =
+    let item_tag = function
+      | PType _ -> 0
+      | PVal _ -> 1
+      | PException _ -> 2
+      | PModule _ -> 3
+      | PModule_alias _ -> 4
+      | PModule_type _ -> 5
+    in
+    match item1, item2 with
+    | ( PType { name = n1; params = params1; kind = k1 }
+      , PType { name = n2; params = params2; kind = k2 } ) ->
+      let c = String.compare n1 n2 in
+      if c <> 0
+      then c
+      else (
+        let c = Int.compare (List.length params1) (List.length params2) in
+        if c <> 0
+        then c
+        else (
+          let param_tag = function
+            | ATy _ -> 0
+            | ARow _ -> 1
+            | AMode _ -> 2
+          in
+          let rec bind_params (env : Compare_env.t) ps1 ps2 =
+            match ps1, ps2 with
+            | [], [] -> go_package_type_kind env k1 k2
+            | ATy (TVar v1) :: r1, ATy (TVar v2) :: r2 ->
+              let env =
+                { env with
+                  ty_maps = Compare_env.bind env.ty_maps v1.id v2.id env.depth
+                ; depth = env.depth + 1
+                }
+              in
+              bind_params env r1 r2
+            | ARow (RVar v1) :: r1, ARow (RVar v2) :: r2 ->
+              let env =
+                { env with
+                  row_maps = Compare_env.bind env.row_maps v1.id v2.id env.depth
+                ; depth = env.depth + 1
+                }
+              in
+              bind_params env r1 r2
+            | AMode (Var m1) :: r1, AMode (Var m2) :: r2 ->
+              let env =
+                { env with
+                  mode_maps =
+                    Compare_env.bind
+                      env.mode_maps
+                      (Mode.Var.id m1)
+                      (Mode.Var.id m2)
+                      env.depth
+                ; depth = env.depth + 1
+                }
+              in
+              bind_params env r1 r2
+            | p1 :: r1, p2 :: r2 ->
+              let c = Int.compare (param_tag p1) (param_tag p2) in
+              if c <> 0 then c else bind_params env r1 r2
+            | [], _ :: _ | _ :: _, [] -> assert false
+          in
+          bind_params env params1 params2))
+    | ( PVal
+          { name = n1
+          ; mut_ = m1
+          ; ty = t1
+          ; stage = s1
+          ; provenance = pr1
+          ; access = a1
+          }
+      , PVal
+          { name = n2
+          ; mut_ = m2
+          ; ty = t2
+          ; stage = s2
+          ; provenance = pr2
+          ; access = a2
+          } ) ->
+      let c = String.compare n1 n2 in
+      if c <> 0
+      then c
+      else (
+        let c = Bool.compare m1 m2 in
+        if c <> 0
+        then c
+        else (
+          let c = Mode.Stage.compare s1 s2 in
+          if c <> 0
+          then c
+          else (
+            let c = Mode.Provenance.compare pr1 pr2 in
+            if c <> 0
+            then c
+            else (
+              let c = Mode.Access.compare a1 a2 in
+              if c <> 0 then c else go_ty env t1 t2))))
+    | ( PException { name = n1; args = a1; modalities = m1 }
+      , PException { name = n2; args = a2; modalities = m2 } ) ->
+      let c = String.compare n1 n2 in
+      if c <> 0
+      then c
+      else (
+        let c = List.compare Member_modality.compare m1 m2 in
+        if c <> 0 then c else List.compare (go_ty env) a1 a2)
+    | PModule { name = n1; sig_ = s1 }, PModule { name = n2; sig_ = s2 }
+    | ( PModule_type { name = n1; sig_ = s1 }
+      , PModule_type { name = n2; sig_ = s2 } ) ->
+      let c = String.compare n1 n2 in
+      if c <> 0 then c else go_package_sig env s1 s2
+    | ( PModule_alias { name = n1; target = t1 }
+      , PModule_alias { name = n2; target = t2 } ) ->
+      let c = String.compare n1 n2 in
+      if c <> 0 then c else compare_module_path ~self_maps:env.self_maps t1 t2
+    | ( ( PType _
+        | PVal _
+        | PException _
+        | PModule _
+        | PModule_alias _
+        | PModule_type _ )
+      , _ ) -> Int.compare (item_tag item1) (item_tag item2)
+  and go_package_type_kind env k1 k2 =
+    let kind_tag = function
+      | PAbstract -> 0
+      | PAlias _ -> 1
+      | PVariant _ -> 2
+      | PRecord _ -> 3
+    in
+    match k1, k2 with
+    | PAbstract, PAbstract -> 0
+    | PAlias t1, PAlias t2 -> go_ty env t1 t2
+    | PVariant cs1, PVariant cs2 ->
+      List.compare
+        (fun (n1, args1, mods1) (n2, args2, mods2) ->
+          let c = String.compare n1 n2 in
+          if c <> 0
+          then c
+          else (
+            let c = List.compare Member_modality.compare mods1 mods2 in
+            if c <> 0 then c else List.compare (go_ty env) args1 args2))
+        cs1
+        cs2
+    | PRecord fs1, PRecord fs2 ->
+      List.compare
+        (fun (n1, t1, m1) (n2, t2, m2) ->
+          let c = String.compare n1 n2 in
+          if c <> 0
+          then c
+          else (
+            let c = Member_modality.compare m1 m2 in
+            if c <> 0 then c else go_ty env t1 t2))
+        fs1
+        fs2
+    | (PAbstract | PAlias _ | PVariant _ | PRecord _), _ ->
+      Int.compare (kind_tag k1) (kind_tag k2)
+  and go_row env row1 row2 =
     let row_tag = function
       | REmpty -> 0
       | RVar _ -> 1
@@ -849,7 +1343,7 @@ let compare_ty ty1 ty2 =
     else (
       match canonical_row row1, canonical_row row2 with
       | REmpty, REmpty -> 0
-      | RVar v1, RVar v2 -> Int.compare v1.id v2.id
+      | RVar v1, RVar v2 -> compare_bound_id env.row_maps v1.id v2.id
       | RExtend (n1, p1, a1, m1, t1, r1), RExtend (n2, p2, a2, m2, t2, r2) ->
         let c = String.compare n1 n2 in
         if c <> 0
@@ -863,24 +1357,29 @@ let compare_ty ty1 ty2 =
             if c <> 0
             then c
             else (
-              let c = Option.compare compare_entry_modes m1 m2 in
+              let c =
+                Option.compare
+                  (compare_entry_modes ~mode_maps:env.mode_maps)
+                  m1
+                  m2
+              in
               if c <> 0
               then c
               else (
-                let c = go_ty t1 t2 in
-                if c <> 0 then c else go_row r1 r2))))
+                let c = go_ty env t1 t2 in
+                if c <> 0 then c else go_row env r1 r2))))
       | r1, r2 -> Int.compare (row_tag r1) (row_tag r2))
-  and go_arg a1 a2 =
+  and go_arg env a1 a2 =
     match a1, a2 with
-    | ATy t1, ATy t2 -> go_ty t1 t2
-    | ARow r1, ARow r2 -> go_row r1 r2
-    | AMode m1, AMode m2 -> compare_mode_arg m1 m2
+    | ATy t1, ATy t2 -> go_ty env t1 t2
+    | ARow r1, ARow r2 -> go_row env r1 r2
+    | AMode m1, AMode m2 -> compare_mode_arg ~mode_maps:env.mode_maps m1 m2
     | ATy _, (ARow _ | AMode _) -> -1
     | ARow _, AMode _ -> -1
     | ARow _, ATy _ -> 1
     | AMode _, (ATy _ | ARow _) -> 1
   in
-  go_ty ty1 ty2
+  go_ty Compare_env.empty ty1 ty2
 ;;
 
 let same_lock
@@ -994,76 +1493,307 @@ module Visited = struct
   ;;
 end
 
+module Bound_params = struct
+  type t =
+    { ty : Int.Set.t
+    ; row : Int.Set.t
+    ; mode : Int.Set.t
+    }
+
+  let empty = { ty = Int.Set.empty; row = Int.Set.empty; mode = Int.Set.empty }
+
+  let is_empty t =
+    Set.is_empty t.ty && Set.is_empty t.row && Set.is_empty t.mode
+  ;;
+
+  let extend t params =
+    List.fold params ~init:t ~f:(fun acc -> function
+      | ATy (TVar var) -> { acc with ty = Set.add acc.ty var.id }
+      | ARow (RVar var) -> { acc with row = Set.add acc.row var.id }
+      | AMode (Var var) ->
+        { acc with mode = Set.add acc.mode (Mode.Var.id var) }
+      | ATy _ | ARow _ | AMode (Fixed _) -> acc)
+  ;;
+end
+
+let rec iter_package_sig_result
+  ~(local_ on_path : Module_path.t -> (unit, 'e) Result.t)
+  ~(local_ on_ty : 'ctx -> ty -> (unit, 'e) Result.t)
+  ~extend_params
+  (ctx : 'ctx)
+  (pkg : package_sig)
+  : (unit, 'e) Result.t
+  =
+  match on_path pkg.self with
+  | Error _ as err -> err
+  | Ok () ->
+    iter_package_items_result ~on_path ~on_ty ~extend_params ctx pkg.items
+
+and iter_package_items_result ~on_path ~on_ty ~extend_params ctx = function
+  | [] -> Ok ()
+  | item :: rest ->
+    (match iter_package_item_result ~on_path ~on_ty ~extend_params ctx item with
+     | Ok () ->
+       iter_package_items_result ~on_path ~on_ty ~extend_params ctx rest
+     | Error _ as err -> err)
+
+and iter_package_item_result ~on_path ~on_ty ~extend_params ctx = function
+  | PType { name = _; params; kind } ->
+    let ctx = extend_params ctx params in
+    (match kind with
+     | PAbstract -> Ok ()
+     | PAlias ty -> on_ty ctx ty
+     | PVariant ctors -> iter_package_ctors_result ~on_ty ctx ctors
+     | PRecord fields -> iter_package_fields_result ~on_ty ctx fields)
+  | PVal { ty; _ } -> on_ty ctx ty
+  | PException { args; _ } -> iter_tys_result ~on_ty ctx args
+  | PModule { sig_; _ } | PModule_type { sig_; _ } ->
+    iter_package_sig_result ~on_path ~on_ty ~extend_params ctx sig_
+  | PModule_alias { target; _ } -> on_path target
+
+and iter_package_ctors_result ~on_ty ctx = function
+  | [] -> Ok ()
+  | (_, args, _) :: rest ->
+    (match iter_tys_result ~on_ty ctx args with
+     | Ok () -> iter_package_ctors_result ~on_ty ctx rest
+     | Error _ as err -> err)
+
+and iter_package_fields_result ~on_ty ctx = function
+  | [] -> Ok ()
+  | (_, ty, _) :: rest ->
+    (match on_ty ctx ty with
+     | Ok () -> iter_package_fields_result ~on_ty ctx rest
+     | Error _ as err -> err)
+
+and iter_tys_result ~on_ty ctx = function
+  | [] -> Ok ()
+  | ty :: rest ->
+    (match on_ty ctx ty with
+     | Ok () -> iter_tys_result ~on_ty ctx rest
+     | Error _ as err -> err)
+;;
+
+let rec exists_package_sig ~(local_ on_ty : ty -> bool) (pkg : package_sig) =
+  exists_package_items ~on_ty pkg.items
+
+and exists_package_items ~on_ty = function
+  | [] -> false
+  | item :: rest ->
+    exists_package_item ~on_ty item || exists_package_items ~on_ty rest
+
+and exists_package_item ~on_ty = function
+  | PType { kind = PAbstract; _ } -> false
+  | PType { kind = PAlias ty; _ } -> on_ty ty
+  | PType { kind = PVariant ctors; _ } -> exists_package_ctors ~on_ty ctors
+  | PType { kind = PRecord fields; _ } -> exists_package_fields ~on_ty fields
+  | PVal { ty; _ } -> on_ty ty
+  | PException { args; _ } -> exists_tys ~on_ty args
+  | PModule { sig_; _ } | PModule_type { sig_; _ } ->
+    exists_package_sig ~on_ty sig_
+  | PModule_alias _ -> false
+
+and exists_package_ctors ~on_ty = function
+  | [] -> false
+  | (_, args, _) :: rest ->
+    exists_tys ~on_ty args || exists_package_ctors ~on_ty rest
+
+and exists_package_fields ~on_ty = function
+  | [] -> false
+  | (_, ty, _) :: rest -> on_ty ty || exists_package_fields ~on_ty rest
+
+and exists_tys ~on_ty = function
+  | [] -> false
+  | ty :: rest -> on_ty ty || exists_tys ~on_ty rest
+;;
+
+let rec fold_package_sig
+  ~init
+  ~combine
+  ~(on_ty : 'ctx -> ty -> 'acc)
+  ~extend_params
+  ctx
+  (pkg : package_sig)
+  =
+  List.fold pkg.items ~init ~f:(fun acc item ->
+    combine
+      acc
+      (fold_package_item ~init ~combine ~on_ty ~extend_params ctx item))
+
+and fold_package_item ~init ~combine ~on_ty ~extend_params ctx = function
+  | PType { name = _; params; kind } ->
+    let ctx = extend_params ctx params in
+    (match kind with
+     | PAbstract -> init
+     | PAlias ty -> on_ty ctx ty
+     | PVariant ctors ->
+       List.fold ctors ~init ~f:(fun acc (_, args, _) ->
+         List.fold args ~init:acc ~f:(fun acc arg ->
+           combine acc (on_ty ctx arg)))
+     | PRecord fields ->
+       List.fold fields ~init ~f:(fun acc (_, ty, _) ->
+         combine acc (on_ty ctx ty)))
+  | PVal { ty; _ } -> on_ty ctx ty
+  | PException { args; _ } ->
+    List.fold args ~init ~f:(fun acc ty -> combine acc (on_ty ctx ty))
+  | PModule { sig_; _ } | PModule_type { sig_; _ } ->
+    fold_package_sig ~init ~combine ~on_ty ~extend_params ctx sig_
+  | PModule_alias _ -> init
+;;
+
+let map_package_type_kind_preserving ~(on_ty : ty -> ty) kind =
+  match kind with
+  | PAbstract -> kind
+  | PAlias t ->
+    let t' = on_ty t in
+    if phys_equal t' t then kind else PAlias t'
+  | PVariant ctors ->
+    let ctors' =
+      List.map ctors ~f:(fun ((cname, args, mods) as ctor) ->
+        let args' = List.map args ~f:on_ty in
+        if List.for_all2_exn args args' ~f:phys_equal
+        then ctor
+        else cname, args', mods)
+    in
+    if List.for_all2_exn ctors ctors' ~f:phys_equal
+    then kind
+    else PVariant ctors'
+  | PRecord fields ->
+    let fields' =
+      List.map fields ~f:(fun ((fname, fty, fmod) as field) ->
+        let fty' = on_ty fty in
+        if phys_equal fty' fty then field else fname, fty', fmod)
+    in
+    if List.for_all2_exn fields fields' ~f:phys_equal
+    then kind
+    else PRecord fields'
+;;
+
+let rec map_package_sig_preserving
+  ~(on_ty : 'ctx -> ty -> ty)
+  ~extend_params
+  ctx
+  (pkg : package_sig)
+  =
+  let items' =
+    List.map
+      pkg.items
+      ~f:(map_package_item_preserving ~on_ty ~extend_params ctx)
+  in
+  if List.for_all2_exn pkg.items items' ~f:phys_equal
+  then pkg
+  else { pkg with items = items' }
+
+and map_package_item_preserving ~on_ty ~extend_params ctx item =
+  match item with
+  | PType { name; params; kind } ->
+    let ctx = extend_params ctx params in
+    let kind' =
+      map_package_type_kind_preserving ~on_ty:(fun t -> on_ty ctx t) kind
+    in
+    if phys_equal kind' kind then item else PType { name; params; kind = kind' }
+  | PVal ({ ty; _ } as v) ->
+    let ty' = on_ty ctx ty in
+    if phys_equal ty' ty then item else PVal { v with ty = ty' }
+  | PException ({ args; _ } as e) ->
+    let args' = List.map args ~f:(fun t -> on_ty ctx t) in
+    if List.for_all2_exn args args' ~f:phys_equal
+    then item
+    else PException { e with args = args' }
+  | PModule { name; sig_ } ->
+    let sig_' = map_package_sig_preserving ~on_ty ~extend_params ctx sig_ in
+    if phys_equal sig_' sig_ then item else PModule { name; sig_ = sig_' }
+  | PModule_type { name; sig_ } ->
+    let sig_' = map_package_sig_preserving ~on_ty ~extend_params ctx sig_ in
+    if phys_equal sig_' sig_ then item else PModule_type { name; sig_ = sig_' }
+  | PModule_alias _ -> item
+;;
+
 let iterate
   (local_ (f : _ Iter.t))
   ~(local_ held : Mode.Var.t -> _)
   (local_ (start : Iter_start.t))
   =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
-  let iter_modes (modes : Arrow_modes.t) =
-    Arrow_modes.iter_result modes ~f:(fun var -> f.mode var) [@nontail]
+  let call_mode ~(bound : Bound_params.t) var =
+    if Set.mem bound.mode (Mode.Var.id var) then Ok () else f.mode var
   in
-  let rec iter_ty ~guarded ty =
+  let call_held ~(bound : Bound_params.t) var =
+    if Set.mem bound.mode (Mode.Var.id var) then Ok () else held var
+  in
+  let iter_modes ~bound (modes : Arrow_modes.t) =
+    Arrow_modes.iter_result modes ~f:(fun var -> call_mode ~bound var)
+    [@nontail]
+  in
+  let rec iter_ty ~guarded ~(bound : Bound_params.t) ty =
     Work.incr work;
     match ty with
     | TVar ({ state = Link target; _ } as var) ->
       if Visited.enter_link visited ~id:var.id ~guarded
       then (
         match frontier var with
-        | Some vars -> iter_vars ~guarded vars
-        | None -> iter_ty ~guarded target)
+        | Some vars -> iter_vars ~guarded ~bound vars
+        | None -> iter_ty ~guarded ~bound target)
       else Ok ()
-    | TVar var -> (f.ty ~guarded) var
-    | TCon (_, args) -> iter_args ~guarded args
+    | TVar var -> if Set.mem bound.ty var.id then Ok () else (f.ty ~guarded) var
+    | TCon (_, args) -> iter_args ~guarded ~bound args
     | TArrow (ty1, ty2, modes) ->
-      (match iter_modes modes with
+      (match iter_modes ~bound modes with
        | Error _ as error -> error
        | Ok () ->
-         (match iter_ty ~guarded ty1 with
-          | Ok () -> iter_ty ~guarded ty2
+         (match iter_ty ~guarded ~bound ty1 with
+          | Ok () -> iter_ty ~guarded ~bound ty2
           | Error _ as error -> error))
-    | TTuple tys -> iter_tys ~guarded tys
+    | TTuple tys -> iter_tys ~guarded ~bound tys
     | TCode { inner; context; mode } ->
-      (match Arrow_modes.iter_side mode ~f:(fun var -> f.mode var) with
+      (match
+         Arrow_modes.iter_side mode ~f:(fun var -> call_mode ~bound var)
+       with
        | Error _ as error -> error
        | Ok () ->
-         (match iter_ty ~guarded inner with
-          | Ok () -> iter_row ~guarded context
+         (match iter_ty ~guarded ~bound inner with
+          | Ok () -> iter_row ~guarded ~bound context
           | Error _ as error -> error))
     | TRecord { id; row } | TVariant { id; row } ->
       if Visited.enter_node visited id
-      then iter_row ~guarded:true row
+      then iter_row ~guarded:true ~bound row
       else Ok ()
-  and iter_args ~guarded args =
+    | TPackage pkg ->
+      iter_package_sig_result
+        ~on_path:(fun _ -> Ok ())
+        ~on_ty:(fun bound ty -> iter_ty ~guarded:true ~bound ty)
+        ~extend_params:Bound_params.extend
+        bound
+        pkg [@nontail]
+  and iter_args ~guarded ~bound args =
     match args with
     | [] -> Ok ()
     | ATy ty :: args ->
-      (match iter_ty ~guarded ty with
-       | Ok () -> iter_args ~guarded args
+      (match iter_ty ~guarded ~bound ty with
+       | Ok () -> iter_args ~guarded ~bound args
        | Error _ as error -> error)
     | ARow row :: args ->
-      (match iter_row ~guarded row with
-       | Ok () -> iter_args ~guarded args
+      (match iter_row ~guarded ~bound row with
+       | Ok () -> iter_args ~guarded ~bound args
        | Error _ as error -> error)
     | AMode mode :: args ->
-      (match Mode_arg.iter_result mode ~f:(fun var -> held var) with
-       | Ok () -> iter_args ~guarded args
+      (match Mode_arg.iter_result mode ~f:(fun var -> call_held ~bound var) with
+       | Ok () -> iter_args ~guarded ~bound args
        | Error _ as error -> error)
-  and iter_vars ~guarded vars =
+  and iter_vars ~guarded ~bound vars =
     match vars with
     | [] -> Ok ()
     | var :: vars ->
-      (match (f.ty ~guarded) var with
-       | Ok () -> iter_vars ~guarded vars
+      (match if Set.mem bound.ty var.id then Ok () else (f.ty ~guarded) var with
+       | Ok () -> iter_vars ~guarded ~bound vars
        | Error _ as error -> error)
-  and iter_tys ~guarded tys =
+  and iter_tys ~guarded ~bound tys =
     match tys with
     | [] -> Ok ()
     | ty :: tys ->
-      (match iter_ty ~guarded ty with
-       | Ok () -> iter_tys ~guarded tys
+      (match iter_ty ~guarded ~bound ty with
+       | Ok () -> iter_tys ~guarded ~bound tys
        | Error _ as error -> error)
-  and iter_row ~guarded row =
+  and iter_row ~guarded ~(bound : Bound_params.t) row =
     match row with
     | REmpty -> Ok ()
     | RExtend (_, presence, assigned, mode, ty, rest) ->
@@ -1077,26 +1807,28 @@ let iterate
                match mode with
                | None -> Ok ()
                | Some mode ->
-                 Entry_modes.iter_result mode ~f:(fun var -> f.mode var)
+                 Entry_modes.iter_result mode ~f:(fun var ->
+                   call_mode ~bound var)
              with
              | Error _ as error -> error
              | Ok () ->
-               (match iter_ty ~guarded ty with
-                | Ok () -> iter_row ~guarded rest
+               (match iter_ty ~guarded ~bound ty with
+                | Ok () -> iter_row ~guarded ~bound rest
                 | Error _ as error -> error))))
     | RVar ({ state = Link target; _ } as var) ->
       if Visited.enter_link visited ~id:var.id ~guarded
-      then iter_row ~guarded target
+      then iter_row ~guarded ~bound target
       else Ok ()
-    | RVar var -> (f.row ~guarded) var
+    | RVar var ->
+      if Set.mem bound.row var.id then Ok () else (f.row ~guarded) var
   and iter_presence ~guarded presence =
     match canonical_presence presence with
     | Present | Absent -> Ok ()
     | PVar var -> (f.presence ~guarded) var
   in
   match start with
-  | Ty ty -> iter_ty ~guarded:false ty [@nontail]
-  | Row row -> iter_row ~guarded:false row [@nontail]
+  | Ty ty -> iter_ty ~guarded:false ~bound:Bound_params.empty ty [@nontail]
+  | Row row -> iter_row ~guarded:false ~bound:Bound_params.empty row [@nontail]
 ;;
 
 let iter_ty f ty =
@@ -1105,6 +1837,86 @@ let iter_ty f ty =
 
 let iter_row f row =
   iterate f ~held:(fun var -> f.mode var) (stack_ Iter_start.Row row) [@nontail]
+;;
+
+let iter_scoped_paths ~f (local_ (start : Iter_start.t)) =
+  let visited = stack_ { Visited.unremembered = 64; table = Null } in
+  let rec iter_ty ty =
+    match ty with
+    | TVar ({ state = Link target; _ } as var) ->
+      if Visited.enter_link visited ~id:var.id ~guarded:true
+      then (
+        match frontier var with
+        | Some _ -> Ok ()
+        | None -> iter_ty target)
+      else Ok ()
+    | TVar _ -> Ok ()
+    | TCon (cn, args) ->
+      (match f (Canonical_name.path cn) with
+       | Error _ as err -> err
+       | Ok () -> iter_args args)
+    | TArrow (ty1, ty2, _) ->
+      (match iter_ty ty1 with
+       | Ok () -> iter_ty ty2
+       | Error _ as err -> err)
+    | TTuple tys -> iter_tys tys
+    | TCode { inner; context; mode = _ } ->
+      (match iter_ty inner with
+       | Ok () -> iter_row context
+       | Error _ as err -> err)
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Visited.enter_node visited id then iter_row row else Ok ()
+    | TPackage pkg ->
+      iter_package_sig_result
+        ~on_path:f
+        ~on_ty:(fun () ty -> iter_ty ty)
+        ~extend_params:(fun () _ -> ())
+        ()
+        pkg [@nontail]
+  and iter_args = function
+    | [] -> Ok ()
+    | ATy ty :: rest ->
+      (match iter_ty ty with
+       | Ok () -> iter_args rest
+       | Error _ as err -> err)
+    | ARow row :: rest ->
+      (match iter_row row with
+       | Ok () -> iter_args rest
+       | Error _ as err -> err)
+    | AMode _ :: rest -> iter_args rest
+  and iter_tys = function
+    | [] -> Ok ()
+    | ty :: rest ->
+      (match iter_ty ty with
+       | Ok () -> iter_tys rest
+       | Error _ as err -> err)
+  and iter_row row =
+    match row with
+    | REmpty -> Ok ()
+    | RExtend (_, presence, _, _, ty, rest) ->
+      (match canonical_presence presence with
+       | Absent -> iter_row rest
+       | Present | PVar _ ->
+         (match iter_ty ty with
+          | Ok () -> iter_row rest
+          | Error _ as err -> err))
+    | RVar ({ state = Link target; _ } as var) ->
+      if Visited.enter_link visited ~id:var.id ~guarded:true
+      then iter_row target
+      else Ok ()
+    | RVar _ -> Ok ()
+  in
+  match start with
+  | Ty ty -> iter_ty ty [@nontail]
+  | Row row -> iter_row row [@nontail]
+;;
+
+let iter_scoped_paths_ty ty ~f =
+  iter_scoped_paths ~f (stack_ Iter_start.Ty ty) [@nontail]
+;;
+
+let iter_scoped_paths_row row ~f =
+  iter_scoped_paths ~f (stack_ Iter_start.Row row) [@nontail]
 ;;
 
 let has_weak_variable ty =
@@ -1121,6 +1933,7 @@ let has_weak_variable ty =
     | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
+    | TPackage pkg -> exists_package_sig ~on_ty:has_ty pkg [@nontail]
   and has_arg = function
     | ATy ty -> has_ty ty
     | ARow row -> has_row row
@@ -1155,6 +1968,7 @@ let contains_error ty =
     | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
+    | TPackage pkg -> exists_package_sig ~on_ty:has_ty pkg [@nontail]
   and has_arg = function
     | ATy ty -> has_ty ty
     | ARow row -> has_row row
@@ -1238,7 +2052,11 @@ module Changes = struct
   ;;
 
   let var t var = t.keeps var |> not, Int.max_value
-  let mode_changes t var = (not (phys_equal (t.mode var) var)) || t.fixes var
+
+  let mode_changes t ~(bound : Bound_params.t) var =
+    (not (Set.mem bound.mode (Mode.Var.id var)))
+    && ((not (phys_equal (t.mode var) var)) || t.fixes var)
+  ;;
 
   let vertex t table id ~target =
     match Hashtbl.find table id with
@@ -1271,52 +2089,66 @@ module Changes = struct
         changes, Int.max_value)
   ;;
 
-  let rec ty t ty' =
+  let rec ty t ~(bound : Bound_params.t) ty' =
     Work.incr work;
     match ty' with
     | TVar ({ state = Link target; _ } as var') ->
-      (match if t.renames then None else frontier var' with
+      (match
+         if t.renames || not (Bound_params.is_empty bound)
+         then None
+         else frontier var'
+       with
        | Some vars ->
          List.exists vars ~f:(fun var' -> not (t.keeps var')), Int.max_value
        | None ->
          vertex t t.tys var'.id ~target:(fun () ->
            let abbreviation =
              match var'.abbreviation with
-             | Some { name; args } when t.renames -> con t name args
+             | Some { name; args } when t.renames -> con t ~bound name args
              | Some _ | None -> none
            in
-           both abbreviation (ty t target)))
-    | TVar var' -> var t var'
-    | TCon (name, args) -> con t name args
+           both abbreviation (ty t ~bound target)))
+    | TVar var' -> if Set.mem bound.ty var'.id then none else var t var'
+    | TCon (name, args) -> con t ~bound name args
     | TArrow (ty1, ty2, modes) ->
       let changes =
-        Arrow_modes.exists modes ~f:(fun var -> mode_changes t var)
+        Arrow_modes.exists modes ~f:(fun var -> mode_changes t ~bound var)
       in
-      both (changes, Int.max_value) (both (ty t ty1) (ty t ty2))
+      both (changes, Int.max_value) (both (ty t ~bound ty1) (ty t ~bound ty2))
     | TTuple tys ->
-      List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ty'))
+      List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ~bound ty'))
     | TCode { inner; context; mode } ->
       let changes =
-        Arrow_modes.exists_side mode ~f:(fun var -> mode_changes t var)
+        Arrow_modes.exists_side mode ~f:(fun var -> mode_changes t ~bound var)
       in
-      both (changes, Int.max_value) (both (ty t inner) (row t context))
+      both
+        (changes, Int.max_value)
+        (both (ty t ~bound inner) (row t ~bound context))
     | TRecord { id; row = row' } | TVariant { id; row = row' } ->
-      vertex t t.nodes id ~target:(fun () -> row t row')
+      vertex t t.nodes id ~target:(fun () -> row t ~bound row')
+    | TPackage pkg ->
+      fold_package_sig
+        ~init:none
+        ~combine:both
+        ~on_ty:(fun bound ty' -> ty t ~bound ty')
+        ~extend_params:Bound_params.extend
+        bound
+        pkg
 
-  and con t name args =
+  and con t ~bound name args =
     List.fold
       args
       ~init:(t.renamed name, Int.max_value)
       ~f:(fun acc -> function
-        | ATy ty' -> both acc (ty t ty')
-        | ARow row' -> both acc (row t row')
+        | ATy ty' -> both acc (ty t ~bound ty')
+        | ARow row' -> both acc (row t ~bound row')
         | AMode mode ->
           both
             acc
-            ( Mode_arg.exists mode ~f:(fun var -> mode_changes t var)
+            ( Mode_arg.exists mode ~f:(fun var -> mode_changes t ~bound var)
             , Int.max_value ))
 
-  and row t row' =
+  and row t ~(bound : Bound_params.t) row' =
     match row' with
     | REmpty -> none
     | RExtend (_, presence, assigned, mode, ty', rest) ->
@@ -1329,16 +2161,16 @@ module Changes = struct
         match mode with
         | None -> false
         | Some mode ->
-          Entry_modes.exists mode ~f:(fun var -> mode_changes t var)
+          Entry_modes.exists mode ~f:(fun var -> mode_changes t ~bound var)
       in
       both
         (mode_changes, Int.max_value)
         (both
            (both (presence_var presence) (presence_var assigned))
-           (both (ty t ty') (row t rest)))
+           (both (ty t ~bound ty') (row t ~bound rest)))
     | RVar ({ state = Link target; _ } as var') ->
-      vertex t t.rows var'.id ~target:(fun () -> row t target)
-    | RVar var' -> var t var'
+      vertex t t.rows var'.id ~target:(fun () -> row t ~bound target)
+    | RVar var' -> if Set.mem bound.row var'.id then none else var t var'
   ;;
 end
 
@@ -1390,21 +2222,27 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
       ~renamed:(fun name -> Option.is_some (rename name))
       ~renames
   in
-  let fix_side side = Arrow_modes.Side.fix side ~fix in
-  let fix_modes (modes : Arrow_modes.t) =
-    let arg = fix_side modes.arg in
-    let res = fix_side modes.res in
-    let curry = fix_side modes.curry in
+  let map_mode ~(bound : Bound_params.t) var =
+    if Set.mem bound.mode (Mode.Var.id var) then var else f.mode var
+  in
+  let fix_for ~(bound : Bound_params.t) var =
+    if Set.mem bound.mode (Mode.Var.id var) then None else fix var
+  in
+  let fix_side ~bound side = Arrow_modes.Side.fix side ~fix:(fix_for ~bound) in
+  let fix_modes ~bound (modes : Arrow_modes.t) =
+    let arg = fix_side ~bound modes.arg in
+    let res = fix_side ~bound modes.res in
+    let curry = fix_side ~bound modes.curry in
     if phys_equal arg modes.arg
        && phys_equal res modes.res
        && phys_equal curry modes.curry
     then modes
     else { Arrow_modes.arg; res; curry }
   in
-  let fix_mode_arg mode = Mode_arg.fix mode ~fix in
-  let fix_entry_modes ({ read; write } as modes : Entry_modes.t) =
-    let read' = fix_side read in
-    let write' = fix_side write in
+  let fix_mode_arg ~bound mode = Mode_arg.fix mode ~fix:(fix_for ~bound) in
+  let fix_entry_modes ~bound ({ read; write } as modes : Entry_modes.t) =
+    let read' = fix_side ~bound read in
+    let write' = fix_side ~bound write in
     if phys_equal read read' && phys_equal write write'
     then modes
     else Entry_modes.create ~read:read' ~write:write'
@@ -1425,7 +2263,7 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
       copy
   in
   (* Unchanged parts are kept as they are. *)
-  let rec map_ty ty =
+  let rec map_ty ~(bound : Bound_params.t) ty =
     Work.incr work;
     match ty with
     | TVar ({ state = Link target; _ } as var) ->
@@ -1434,9 +2272,9 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
           tys
           var
           ~unchanged:ty
-          ~changes:(fst (Changes.ty changes ty))
+          ~changes:(fst (Changes.ty changes ~bound ty))
           ~wrap:(fun var -> TVar var)
-          ~map_target:(fun () -> map_ty target)
+          ~map_target:(fun () -> map_ty ~bound target)
       in
       (match var.abbreviation, copy with
        | Some { name; args }, TVar ({ abbreviation = None; _ } as var')
@@ -1444,13 +2282,14 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
          var'.abbreviation
          <- Some
               { name = Option.value (rename name) ~default:name
-              ; args = List.map args ~f:map_arg
+              ; args = List.map args ~f:(map_arg ~bound)
               }
        | _ -> ());
       copy
-    | TVar var -> if f.keeps var then ty else f.ty var
+    | TVar var ->
+      if Set.mem bound.ty var.id || f.keeps var then ty else f.ty var
     | TCon (name, args) ->
-      let args' = List.map args ~f:map_arg in
+      let args' = List.map args ~f:(map_arg ~bound) in
       (match rename name with
        | Some name -> con name args'
        | None ->
@@ -1458,19 +2297,23 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
          then ty
          else TCon (name, args'))
     | TArrow (ty1, ty2, modes) ->
-      let ty1' = map_ty ty1 in
-      let ty2' = map_ty ty2 in
-      let modes' = fix_modes (Arrow_modes.map modes ~f:f.mode) in
+      let ty1' = map_ty ~bound ty1 in
+      let ty2' = map_ty ~bound ty2 in
+      let modes' =
+        fix_modes ~bound (Arrow_modes.map modes ~f:(map_mode ~bound))
+      in
       if phys_equal ty1 ty1' && phys_equal ty2 ty2' && phys_equal modes modes'
       then ty
       else TArrow (ty1', ty2', modes')
     | TTuple tys ->
-      let tys' = List.map tys ~f:map_ty in
+      let tys' = List.map tys ~f:(map_ty ~bound) in
       if List.for_all2_exn tys tys' ~f:phys_equal then ty else TTuple tys'
     | TCode { inner; context; mode } ->
-      let inner' = map_ty inner in
-      let context' = map_row context in
-      let mode' = fix_side (Arrow_modes.map_side mode ~f:f.mode) in
+      let inner' = map_ty ~bound inner in
+      let context' = map_row ~bound context in
+      let mode' =
+        fix_side ~bound (Arrow_modes.map_side mode ~f:(map_mode ~bound))
+      in
       if phys_equal inner inner'
          && phys_equal context context'
          && phys_equal mode mode'
@@ -1478,25 +2321,36 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
       else TCode { inner = inner'; context = context'; mode = mode' }
     | TRecord { id; row } | TVariant { id; row } ->
       Copy.memo nodes id ~new_id:f.id ~f:(fun () ->
-        if not (fst (Changes.ty changes ty))
+        if not (fst (Changes.ty changes ~bound ty))
         then ty
         else (
-          let row = map_row row in
+          let row = map_row ~bound row in
           match ty with
           | TRecord _ -> TRecord { id = f.id (); row }
           | _ -> TVariant { id = f.id (); row }))
-  and map_arg arg =
+    | TPackage pkg ->
+      let pkg' =
+        map_package_sig_preserving
+          ~on_ty:(fun bound ty -> map_ty ~bound ty)
+          ~extend_params:Bound_params.extend
+          bound
+          pkg
+      in
+      if phys_equal pkg pkg' then ty else TPackage pkg'
+  and map_arg ~bound arg =
     match arg with
     | ATy ty ->
-      let ty' = map_ty ty in
+      let ty' = map_ty ~bound ty in
       if phys_equal ty ty' then arg else ATy ty'
     | ARow row ->
-      let row' = map_row row in
+      let row' = map_row ~bound row in
       if phys_equal row row' then arg else ARow row'
     | AMode mode ->
-      let mode' = fix_mode_arg (Mode_arg.map mode ~f:f.mode) in
+      let mode' =
+        fix_mode_arg ~bound (Mode_arg.map mode ~f:(map_mode ~bound))
+      in
       if phys_equal mode mode' then arg else AMode mode'
-  and map_row row =
+  and map_row ~(bound : Bound_params.t) row =
     match row with
     | REmpty -> row
     | RExtend (name, presence, assigned, mode, ty, rest) ->
@@ -1507,14 +2361,16 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
         | None -> mode
         | Some entry_modes ->
           let entry_modes' =
-            fix_entry_modes (Entry_modes.map entry_modes ~f:f.mode)
+            fix_entry_modes
+              ~bound
+              (Entry_modes.map entry_modes ~f:(map_mode ~bound))
           in
           if phys_equal entry_modes entry_modes'
           then mode
           else Some entry_modes'
       in
-      let ty' = map_ty ty in
-      let rest' = map_row rest in
+      let ty' = map_ty ~bound ty in
+      let rest' = map_row ~bound rest in
       if phys_equal presence presence'
          && phys_equal assigned assigned'
          && phys_equal mode mode'
@@ -1527,16 +2383,17 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
         rows
         var
         ~unchanged:row
-        ~changes:(fst (Changes.row changes row))
+        ~changes:(fst (Changes.row changes ~bound row))
         ~wrap:(fun var -> RVar var)
-        ~map_target:(fun () -> map_row target)
-    | RVar var -> if f.keeps var then row else f.row var
+        ~map_target:(fun () -> map_row ~bound target)
+    | RVar var ->
+      if Set.mem bound.row var.id || f.keeps var then row else f.row var
   and map_presence presence =
     match canonical_presence presence with
     | Present | Absent -> presence
     | PVar var -> if f.keeps var then presence else f.presence var
   in
-  map_ty, map_row
+  map_ty ~bound:Bound_params.empty, map_row ~bound:Bound_params.empty
 ;;
 
 let map_ty f ty = fst (mapper f) ty
@@ -1593,6 +2450,7 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
       else (
         Hash_set.add scan_node_seen id;
         scan_row row)
+    | TPackage pkg -> exists_package_sig ~on_ty:scan_ty pkg
   and scan_arg : arg -> bool = function
     | ATy t -> scan_ty t
     | ARow r -> scan_row r
@@ -1694,6 +2552,15 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
         go_node ~expanding ty id row ~make:(fun id row -> TRecord { id; row })
       | TVariant { id; row } ->
         go_node ~expanding ty id row ~make:(fun id row -> TVariant { id; row })
+      | TPackage pkg ->
+        let pkg' =
+          map_package_sig_preserving
+            ~on_ty:(fun () t -> go_ty ~expanding t)
+            ~extend_params:(fun () _ -> ())
+            ()
+            pkg
+        in
+        if phys_equal pkg' pkg then ty else TPackage pkg'
     and rewrite_tcon ~expanding orig name args' args_changed =
       match rewrite_con ~expanding name args' with
       | `Unchanged -> if args_changed then TCon (name, args') else orig
@@ -1767,6 +2634,183 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
     in
     let result = go_ty ~expanding:Canonical_name.Set.empty ty in
     if !any_change then result else ty)
+;;
+
+let substitute_self_impl ~self ~target ~id:fresh_id =
+  let subst_path path = Module_path.substitute_root path ~self ~target in
+  let shadows_self (pkg : package_sig) =
+    match pkg.self with
+    | { root = Self id; segments = [] } -> Int.equal id self
+    | _ -> false
+  in
+  let visited_ty = Int.Table.create () in
+  let visited_row = Int.Table.create () in
+  let visited_node = Int.Table.create () in
+  let rec go_ty (ty : ty) : ty =
+    match ty with
+    | TVar ({ state = Link target_ty; id; _ } as var) ->
+      (match Hashtbl.find visited_ty id with
+       | Some res -> res
+       | None ->
+         let knot_var = Var.create (fresh_id ()) Generic in
+         let knot = TVar knot_var in
+         Hashtbl.set visited_ty ~key:id ~data:knot;
+         let target_ty' = go_ty target_ty in
+         let abbrev' =
+           match var.abbreviation with
+           | None -> None
+           | Some { name; args } ->
+             let mod_' = subst_path name.module_ in
+             let args' = List.map args ~f:go_arg in
+             if Module_path.equal mod_' name.module_
+                && List.for_all2_exn args args' ~f:phys_equal
+             then var.abbreviation
+             else
+               Some
+                 { name = Canonical_name.create mod_' name.name; args = args' }
+         in
+         let unchanged =
+           phys_equal target_ty' target_ty
+           && phys_equal abbrev' var.abbreviation
+         in
+         let res = if unchanged then ty else knot in
+         Var.set_state knot_var (Link (if unchanged then ty else target_ty'));
+         if not unchanged then knot_var.abbreviation <- abbrev';
+         Hashtbl.set visited_ty ~key:id ~data:res;
+         res)
+    | TVar { state = Unbound _ | Generic; _ } -> ty
+    | TCon (cn, args) ->
+      let mod_' = subst_path cn.module_ in
+      let args' = List.map args ~f:go_arg in
+      if Module_path.equal mod_' cn.module_
+         && List.for_all2_exn args args' ~f:phys_equal
+      then ty
+      else TCon (Canonical_name.create mod_' cn.name, args')
+    | TArrow (a, r, m) ->
+      let a' = go_ty a in
+      let r' = if phys_equal r a then a' else go_ty r in
+      if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+    | TTuple ts ->
+      let ts' = List.map ts ~f:go_ty in
+      if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+    | TCode { inner; context; mode } ->
+      let inner' = go_ty inner in
+      let context' = go_row context in
+      if phys_equal inner' inner && phys_equal context' context
+      then ty
+      else TCode { inner = inner'; context = context'; mode }
+    | TRecord { id; row } ->
+      go_node ty id row ~make:(fun id row -> TRecord { id; row })
+    | TVariant { id; row } ->
+      go_node ty id row ~make:(fun id row -> TVariant { id; row })
+    | TPackage pkg ->
+      if shadows_self pkg
+      then ty
+      else (
+        let pkg' = go_package_sig pkg in
+        if phys_equal pkg' pkg then ty else TPackage pkg')
+  and go_package_sig (pkg : package_sig) : package_sig =
+    let self' = subst_path pkg.self in
+    let items' = List.map pkg.items ~f:go_package_item in
+    if Module_path.equal self' pkg.self
+       && List.for_all2_exn pkg.items items' ~f:phys_equal
+    then pkg
+    else { pkg with self = self'; items = items' }
+  and go_package_item item =
+    match item with
+    | PType { name; params; kind } ->
+      let kind' = map_package_type_kind_preserving ~on_ty:go_ty kind in
+      if phys_equal kind' kind
+      then item
+      else PType { name; params; kind = kind' }
+    | PVal ({ ty; _ } as v) ->
+      let ty' = go_ty ty in
+      if phys_equal ty' ty then item else PVal { v with ty = ty' }
+    | PException ({ args; _ } as e) ->
+      let args' = List.map args ~f:go_ty in
+      if List.for_all2_exn args args' ~f:phys_equal
+      then item
+      else PException { e with args = args' }
+    | PModule { name; sig_ } ->
+      if shadows_self sig_
+      then item
+      else (
+        let sig_' = go_package_sig sig_ in
+        if phys_equal sig_' sig_ then item else PModule { name; sig_ = sig_' })
+    | PModule_type { name; sig_ } ->
+      if shadows_self sig_
+      then item
+      else (
+        let sig_' = go_package_sig sig_ in
+        if phys_equal sig_' sig_
+        then item
+        else PModule_type { name; sig_ = sig_' })
+    | PModule_alias { name; target = alias_target } ->
+      let alias_target' = subst_path alias_target in
+      if Module_path.equal alias_target' alias_target
+      then item
+      else PModule_alias { name; target = alias_target' }
+  and go_node orig id row ~make =
+    match Hashtbl.find visited_node id with
+    | Some res -> res
+    | None ->
+      let knot_var = Var.create (fresh_id ()) Generic in
+      let knot = TVar knot_var in
+      Hashtbl.set visited_node ~key:id ~data:knot;
+      let row' = go_row row in
+      let res = if phys_equal row' row then orig else make (fresh_id ()) row' in
+      Var.set_state knot_var (Link res);
+      Hashtbl.set visited_node ~key:id ~data:res;
+      res
+  and go_arg (arg : arg) : arg =
+    match arg with
+    | ATy t ->
+      let t' = go_ty t in
+      if phys_equal t' t then arg else ATy t'
+    | ARow r ->
+      let r' = go_row r in
+      if phys_equal r' r then arg else ARow r'
+    | AMode _ -> arg
+  and go_row (row : row) : row =
+    match row with
+    | REmpty -> row
+    | RVar { state = Link target_row; id; _ } ->
+      (match Hashtbl.find visited_row id with
+       | Some res -> res
+       | None ->
+         let knot_var = Var.create (fresh_id ()) Generic in
+         let knot = RVar knot_var in
+         Hashtbl.set visited_row ~key:id ~data:knot;
+         let target_row' = go_row target_row in
+         let res = if phys_equal target_row' target_row then row else knot in
+         Var.set_state
+           knot_var
+           (Link
+              (if phys_equal target_row' target_row then row else target_row'));
+         Hashtbl.set visited_row ~key:id ~data:res;
+         res)
+    | RVar { state = Unbound _ | Generic; _ } -> row
+    | RExtend (l, p, a, m, t, rest) ->
+      let t' = go_ty t in
+      let rest' = go_row rest in
+      if phys_equal t' t && phys_equal rest' rest
+      then row
+      else RExtend (l, p, a, m, t', rest')
+  in
+  go_ty, go_package_sig
+;;
+
+let substitute_package_self ~self ~target ~id ty =
+  let has_self =
+    Result.is_error
+      (iter_scoped_paths_ty ty ~f:(fun path ->
+         if Module_path.mentions_self_id path ~self then Error () else Ok ()))
+  in
+  if not has_self then ty else fst (substitute_self_impl ~self ~target ~id) ty
+;;
+
+let substitute_package_sig_self ~self ~target ~id pkg =
+  snd (substitute_self_impl ~self ~target ~id) pkg
 ;;
 
 let has_unbound_var ty =
@@ -1905,6 +2949,7 @@ module Sexper = struct
          @ sexp_of_side "mode" mode)
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
+    | TPackage pkg -> List [ Atom "TPackage"; package_sig t pkg ]
     | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
     | TVar v ->
       let structural target =
@@ -1913,6 +2958,73 @@ module Sexper = struct
         | _ -> false
       in
       List [ Atom "TVar"; var t t.tys v ~structural ~sexp_of_link:(ty t) ]
+
+  and package_sig t ({ self; items; name } : package_sig) : Sexp.t =
+    let fields =
+      [ Sexp.List [ Atom "self"; Module_path.sexp_of_t self ]
+      ; List [ Atom "items"; List (List.map items ~f:(package_item t)) ]
+      ]
+      @
+      match name with
+      | None -> []
+      | Some name ->
+        [ Sexp.List [ Atom "name"; Canonical_name.sexp_of_t name ] ]
+    in
+    List fields
+
+  and package_item t : package_item -> Sexp.t = function
+    | PType { name; params; kind } ->
+      List
+        [ Atom "PType"
+        ; Atom name
+        ; List (List.map params ~f:(arg t))
+        ; package_type_kind t kind
+        ]
+    | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
+      List
+        ([ Sexp.Atom "PVal"; Atom name ]
+         @ (if mut_ then [ Sexp.Atom "mut" ] else [])
+         @ [ ty t ty'
+           ; Mode.Stage.sexp_of_t stage
+           ; Mode.Provenance.sexp_of_t provenance
+           ; Mode.Access.sexp_of_t access
+           ])
+    | PException { name; args; modalities } ->
+      List
+        [ Atom "PException"
+        ; Atom name
+        ; List (List.map args ~f:(ty t))
+        ; List (List.map modalities ~f:Member_modality.sexp_of_t)
+        ]
+    | PModule { name; sig_ } ->
+      List [ Atom "PModule"; Atom name; package_sig t sig_ ]
+    | PModule_alias { name; target } ->
+      List [ Atom "PModule_alias"; Atom name; Module_path.sexp_of_t target ]
+    | PModule_type { name; sig_ } ->
+      List [ Atom "PModule_type"; Atom name; package_sig t sig_ ]
+
+  and package_type_kind t : package_type_kind -> Sexp.t = function
+    | PAbstract -> Atom "PAbstract"
+    | PAlias ty' -> List [ Atom "PAlias"; ty t ty' ]
+    | PVariant ctors ->
+      List
+        [ Atom "PVariant"
+        ; List
+            (List.map ctors ~f:(fun (name, args, modalities) ->
+               Sexp.List
+                 [ Atom name
+                 ; List (List.map args ~f:(ty t))
+                 ; List (List.map modalities ~f:Member_modality.sexp_of_t)
+                 ]))
+        ]
+    | PRecord fields ->
+      List
+        [ Atom "PRecord"
+        ; List
+            (List.map fields ~f:(fun (name, ty', modality) ->
+               Sexp.List
+                 [ Atom name; ty t ty'; Member_modality.sexp_of_t modality ]))
+        ]
 
   and node t id ~name r =
     cycle t t.nodes id ~sexp:(fun () -> List [ Atom name; row t r ])
@@ -1971,6 +3083,67 @@ let sexp_of_row row = Sexper.row (Sexper.create ()) row
 let sexp_of_presence = Sexper.presence
 let sexp_of_arg arg = Sexper.arg (Sexper.create ()) arg
 
+module Package_slot = struct
+  type kind =
+    | Val of ty
+    | Mut of ty
+    | Exn
+  [@@deriving sexp_of]
+
+  type t =
+    { path : string list
+    ; kind : kind
+    }
+  [@@deriving sexp_of]
+end
+
+let package_slots ?target ?id (pkg : package_sig) =
+  let id =
+    match id with
+    | Some id -> id
+    | None ->
+      let next = ref (-1) in
+      fun () ->
+        let n = !next in
+        next := n - 1;
+        n
+  in
+  let apply_substs substs ty =
+    List.fold substs ~init:ty ~f:(fun ty (self, target) ->
+      substitute_package_self ~self ~target ~id ty)
+  in
+  let extend_substs substs (sig_ : package_sig) current_target =
+    match current_target, sig_.self with
+    | Some current_target, { root = Self self_id; segments = [] } ->
+      (self_id, current_target) :: substs
+    | _ -> substs
+  in
+  let rec collect ~prefix ~substs ~current_target (sig_ : package_sig) acc =
+    let substs = extend_substs substs sig_ current_target in
+    List.fold sig_.items ~init:acc ~f:(fun acc item ->
+      match item with
+      | PVal { name; mut_; ty; _ } ->
+        let ty = apply_substs substs ty in
+        let kind = if mut_ then Package_slot.Mut ty else Val ty in
+        { Package_slot.path = List.rev (name :: prefix); kind } :: acc
+      | PException { name; _ } ->
+        { Package_slot.path = List.rev (name :: prefix); kind = Exn } :: acc
+      | PModule { name; sig_ = sub_sig } ->
+        let sub_target =
+          Option.map current_target ~f:(fun t ->
+            Module_path.child t (Name name))
+        in
+        collect
+          ~prefix:(name :: prefix)
+          ~substs
+          ~current_target:sub_target
+          sub_sig
+          acc
+      | PType _ | PModule_alias _ | PModule_type _ -> acc)
+  in
+  collect ~prefix:[] ~substs:[] ~current_target:target pkg [] |> List.rev
+;;
+
 let sexp_of_presence_bound = function
   | At_most presence -> [%sexp At_most (sexp_of_presence presence : Sexp.t)]
   | At_least presence -> [%sexp At_least (sexp_of_presence presence : Sexp.t)]
@@ -1989,10 +3162,12 @@ let sexp_of_bound { row; shadowed; locks = _; loc = _; viewpoint = _ } =
 
 let side_variances ?(opaque = fun _ -> None) ~con start =
   let sides = Int.Table.create () in
+  let mode_var (variance : Variance.t) (var : Mode.Var.t) =
+    Hashtbl.update sides (Mode.Var.id var) ~f:(fun before ->
+      Variance.join (Option.value before ~default:Variance.Bivariant) variance)
+  in
   let side (variance : Variance.t) (side : Arrow_modes.Side.t) =
-    Option.iter (Arrow_modes.Side.var side) ~f:(fun var ->
-      Hashtbl.update sides (Mode.Var.id var) ~f:(fun before ->
-        Variance.join (Option.value before ~default:Variance.Bivariant) variance))
+    Option.iter (Arrow_modes.Side.var side) ~f:(mode_var variance)
   in
   let visited = Int.Table.create () in
   let first_visit id variance =
@@ -2021,21 +3196,43 @@ let side_variances ?(opaque = fun _ -> None) ~con start =
       ty contravariant arg;
       ty variance res
     | TTuple tys -> List.iter tys ~f:(ty variance)
-    | TCode { inner; context; mode = _ } ->
+    | TCode { inner; context; mode } ->
+      side variance mode;
       ty Invariant inner;
       row context
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first_visit id Invariant then row r
+    | TPackage pkg -> package_sig variance pkg
+  and package_sig variance pkg =
+    List.iter pkg.items ~f:(function
+      | PType { kind = PAbstract; _ } -> ()
+      | PType { kind = PAlias t; _ } -> ty Invariant t
+      | PType { kind = PVariant ctors; _ } ->
+        List.iter ctors ~f:(fun (_, args, _) ->
+          List.iter args ~f:(ty Invariant))
+      | PType { kind = PRecord fields; _ } ->
+        List.iter fields ~f:(fun (_, t, _) -> ty Invariant t)
+      | PVal { mut_ = false; ty = t; _ } -> ty variance t
+      | PVal { mut_ = true; ty = t; _ } -> ty Invariant t
+      | PException { args; _ } -> List.iter args ~f:(ty Invariant)
+      | PModule { sig_; _ } -> package_sig variance sig_
+      | PModule_type { sig_; _ } -> package_sig Invariant sig_
+      | PModule_alias _ -> ())
   and con_args variance ~declared args =
     List.iteri args ~f:(fun i arg ->
       let inner =
         Option.bind declared ~f:(fun declared -> List.nth declared i)
         |> Option.value ~default:Variance.Invariant
       in
+      let composed = Variance.compose ~outer:variance inner in
       match (arg : arg) with
-      | ATy t -> ty (Variance.compose ~outer:variance inner) t
+      | ATy t -> ty composed t
       | ARow r -> row r
-      | AMode _ -> ())
+      | AMode m ->
+        Mode_arg.iter_result m ~f:(fun var ->
+          mode_var composed var;
+          Ok ())
+        |> Result.ok_exn)
   and row (row' : row) =
     match row' with
     | REmpty -> ()
@@ -2106,6 +3303,7 @@ module Printer = struct
     ; signature : bool
     ; mutable relation : Mode_relation.t
     ; mutable side_polarities : Variance.t Int.Table.t
+    ; mutable self_prefixes : Module_path.t list
     (* Of the type being rendered, as [side_variances] gives them read back. *)
     }
 
@@ -2156,7 +3354,33 @@ module Printer = struct
     ; signature
     ; relation = Submode
     ; side_polarities = Int.Table.create ()
+    ; self_prefixes = []
     }
+  ;;
+
+  let print_type_name t (cn : Canonical_name.t) =
+    match
+      List.find_map t.self_prefixes ~f:(fun prefix ->
+        Module_path.chop_prefix cn.module_ ~prefix)
+    with
+    | Some [] -> cn.name
+    | Some segments ->
+      String.concat
+        ~sep:"."
+        (List.map segments ~f:Module_path.Segment.to_string @ [ cn.name ])
+    | None -> t.type_name cn
+  ;;
+
+  let print_module_path t (mp : Module_path.t) =
+    match
+      List.find_map t.self_prefixes ~f:(fun prefix ->
+        Module_path.chop_prefix mp ~prefix)
+    with
+    | Some (_ :: _ as segments) ->
+      String.concat
+        ~sep:"."
+        (List.map segments ~f:Module_path.Segment.to_string)
+    | Some [] | None -> Module_path.to_string_hum ~kind:`Module mp
   ;;
 
   let name t index ~weak =
@@ -2785,7 +4009,7 @@ module Printer = struct
     =
     let parens_if cond s = if cond then "(" ^ s ^ ")" else s in
     match canonical_ty ty with
-    | TCon (name, []) -> t.type_name name
+    | TCon (name, []) -> print_type_name t name
     | TCon (name, args) ->
       let print_arg = function
         | ATy ty -> ty_to_string ~polarity:Invariant t ~prec:0 ty
@@ -2823,7 +4047,7 @@ module Printer = struct
       in
       sprintf
         "%s[%s]"
-        (t.type_name name)
+        (print_type_name t name)
         (String.concat ~sep:", " formatted_args)
     | TArrow (arg, res, modes) ->
       let arg_polarity = Variance.compose ~outer:polarity Contravariant in
@@ -3034,7 +4258,124 @@ module Printer = struct
         (row_to_string t context ~label:Fn.id ~context:true)
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
+    | TPackage pkg -> package_to_string ~polarity t pkg
     | TVar var -> bounded_var_name t var ~prefix:"" ~bounds:(fun _ -> [])
+
+  and package_to_string ~polarity t (pkg : package_sig) =
+    match pkg.name with
+    | Some cn -> sprintf "(module %s)" (print_type_name t cn)
+    | None -> sprintf "(module %s)" (package_sig_to_string ~polarity t pkg)
+
+  and package_sig_to_string ~polarity t (pkg : package_sig) =
+    let prev = t.self_prefixes in
+    t.self_prefixes <- pkg.self :: prev;
+    let items =
+      Exn.protect
+        ~finally:(fun () -> t.self_prefixes <- prev)
+        ~f:(fun () ->
+          List.map pkg.items ~f:(package_item_to_string ~polarity t))
+    in
+    match items with
+    | [] -> "sig end"
+    | _ -> sprintf "sig %s end" (String.concat ~sep:" " items)
+
+  and package_modality t params modality printed =
+    match
+      Member_modality.to_string modality ~param:(fun index ->
+        match List.nth params index with
+        | Some (AMode mode) -> mode_arg_to_string t mode
+        | Some (ATy _ | ARow _) | None -> "?")
+    with
+    | None -> printed
+    | Some mode -> printed ^ " @@ " ^ mode
+
+  and package_item_to_string ~polarity t = function
+    | PType { name; params; kind } ->
+      let head =
+        match params with
+        | [] -> name
+        | params ->
+          List.map params ~f:(function
+            | ATy ty -> ty_to_string t ~prec:0 ty
+            | ARow row -> record_to_string t row
+            | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+          |> String.concat ~sep:", "
+          |> sprintf "%s[%s]" name
+      in
+      (match kind with
+       | PAbstract -> sprintf "type %s" head
+       | PAlias ty -> sprintf "type %s = %s" head (ty_to_string t ~prec:0 ty)
+       | PVariant [] -> sprintf "type %s = |" head
+       | PVariant ctors ->
+         let ctors =
+           List.map ctors ~f:(fun (cname, args, modalities) ->
+             match args with
+             | [] -> cname
+             | args ->
+               List.map2_exn args modalities ~f:(fun arg modality ->
+                 let printed = ty_to_string t ~prec:0 arg in
+                 let printed =
+                   match canonical_ty arg with
+                   | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
+                   | _ -> printed
+                 in
+                 package_modality t params modality printed)
+               |> String.concat ~sep:" * "
+               |> sprintf "%s of %s" cname)
+           |> String.concat ~sep:" | "
+         in
+         sprintf "type %s = %s" head ctors
+       | PRecord fields ->
+         let fields =
+           List.map fields ~f:(fun (fname, fty, modality) ->
+             let printed =
+               match modality, canonical_ty fty with
+               | (Meet _ | Param _), TArrow _ ->
+                 "(" ^ ty_to_string t ~prec:0 fty ^ ")"
+               | _ -> ty_to_string t ~prec:0 fty
+             in
+             sprintf
+               "%s : %s"
+               fname
+               (package_modality t params modality printed))
+           |> String.concat ~sep:"; "
+         in
+         sprintf "type %s = { %s }" head fields)
+    | PVal { name; mut_; ty; stage; provenance; access } ->
+      let kw = if mut_ then "val mut" else "val" in
+      let val_pol = if mut_ then Variance.Invariant else polarity in
+      let printed_ty = ty_to_string ~polarity:val_pol t ~prec:0 ty in
+      let modality_suffix =
+        match Value_modality.atoms { stage; provenance; access } with
+        | [] -> ""
+        | atoms -> " @@ " ^ String.concat ~sep:" " atoms
+      in
+      sprintf "%s %s : %s%s" kw name printed_ty modality_suffix
+    | PException { name; args; modalities } ->
+      (match args with
+       | [] -> sprintf "exception %s" name
+       | args ->
+         let args =
+           List.map2_exn args modalities ~f:(fun arg modality ->
+             let printed = ty_to_string t ~prec:0 arg in
+             let printed =
+               match canonical_ty arg with
+               | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
+               | _ -> printed
+             in
+             package_modality t [] modality printed)
+           |> String.concat ~sep:" * "
+         in
+         sprintf "exception %s of %s" name args)
+    | PModule { name; sig_ } ->
+      sprintf "module %s : %s" name (package_sig_to_string ~polarity t sig_)
+    | PModule_alias { name; target } ->
+      sprintf "module %s = %s" name (print_module_path t target)
+    | PModule_type { name; sig_ } ->
+      sprintf
+        "module type %s = %s"
+        name
+        (package_sig_to_string ~polarity:Invariant t sig_)
 
   and variant_to_string t row =
     let entries, tail =
@@ -3389,6 +4730,21 @@ module Printer = struct
       ty_to_string ~on_spine:true t ~prec:(if atomic then 2 else 0) ty)
   ;;
 
+  let package_sig t (pkg : package_sig) =
+    let side_polarities =
+      side_variances
+        (TPackage pkg)
+        ~con:(fun _ -> None)
+        ~opaque:(fun ty ->
+          Option.map (abbreviation t ty) ~f:(fun (_, { args; _ }) -> args))
+    in
+    eliding ~side_polarities t ~render:(fun t ->
+      Hashtbl.clear t.introduced;
+      match pkg.name with
+      | Some cn -> print_type_name t cn
+      | None -> package_sig_to_string ~polarity:Covariant t pkg)
+  ;;
+
   let mode_arg t mode = eliding t ~render:(fun t -> mode_arg_to_string t mode)
 
   let declaration t name params =
@@ -3497,7 +4853,35 @@ module Snapshot = struct
       TCode { inner = ty t inner; context = row t context; mode }
     | TRecord { id; row = r } -> TRecord { id; row = row t r }
     | TVariant { id; row = r } -> TVariant { id; row = row t r }
+    | TPackage pkg -> TPackage (package_sig t pkg)
     | TVar v -> TVar (var t.tys v ~copy:(ty t))
+
+  and package_sig t (pkg : package_sig) : package_sig =
+    { pkg with items = List.map pkg.items ~f:(package_item t) }
+
+  and package_item t : package_item -> package_item = function
+    | PType { name; params; kind } ->
+      let params = List.map params ~f:(arg t) in
+      let kind =
+        match kind with
+        | PAbstract -> PAbstract
+        | PAlias ty' -> PAlias (ty t ty')
+        | PVariant ctors ->
+          PVariant
+            (List.map ctors ~f:(fun (cname, args, mods) ->
+               cname, List.map args ~f:(ty t), mods))
+        | PRecord fields ->
+          PRecord
+            (List.map fields ~f:(fun (fname, fty, fmod) ->
+               fname, ty t fty, fmod))
+      in
+      PType { name; params; kind }
+    | PVal v -> PVal { v with ty = ty t v.ty }
+    | PException e -> PException { e with args = List.map e.args ~f:(ty t) }
+    | PModule { name; sig_ } -> PModule { name; sig_ = package_sig t sig_ }
+    | PModule_type { name; sig_ } ->
+      PModule_type { name; sig_ = package_sig t sig_ }
+    | PModule_alias _ as item -> item
 
   and row t = function
     | REmpty -> REmpty

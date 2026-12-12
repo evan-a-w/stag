@@ -29,6 +29,7 @@ module Label = struct
     | Type of Canonical_name.t
     | Written_type of string list
     (** A type of no declaration found (eg. within a quote), as written. *)
+    | Module of string * Canonical_name.t option
     | Module_type of Canonical_name.t
     | Written_module_type of string list
     | Builtin of string (** A prim or intrinsic, as written. *)
@@ -66,10 +67,13 @@ module Syntax_at = struct
   type t =
     { lets : (Syntax.Binder.t * Syntax.Binding.t list) Span.Table.t
     ; funs : Syntax.Binding.t list Span.Table.t
+    ; vars : Syntax.Decl_path.t Span.Table.t
     ; constructors : Syntax.Decl_path.t Located.t Span.Table.t
     ; fields : Syntax.Decl_path.t Located.t list Span.Table.t
     ; rests : Syntax.Name.t Span.Table.t
     ; assigned : Syntax.Decl_path.t Located.t Span.Table.t
+    ; unpacks : (Syntax.Name.t * bool) option Span.Table.t
+    ; local_modules : (Syntax.Name.t * Canonical_name.t option) Queue.t
     ; references : Name_reference.t Span.Table.t
     ; known_files : Loc.File.t list
     (** Of the program and [create]'s prelude, in which declarations are found. *)
@@ -84,14 +88,26 @@ module Syntax_at = struct
     ; known_files
     ; lets = Span.Table.create ()
     ; funs = Span.Table.create ()
+    ; vars = Span.Table.create ()
     ; constructors = Span.Table.create ()
     ; fields = Span.Table.create ()
     ; rests = Span.Table.create ()
     ; assigned = Span.Table.create ()
+    ; unpacks = Span.Table.create ()
+    ; local_modules = Queue.create ()
     }
   ;;
 
   let set table loc data = Hashtbl.set table ~key:(Span.of_loc loc) ~data
+
+  let named_mty_target t (mty : Syntax.Module_type.t option) =
+    match mty with
+    | Some { txt = Path _; loc } ->
+      Option.map
+        (Hashtbl.find t.references (Span.of_loc loc))
+        ~f:(fun reference -> reference.name)
+    | Some { txt = Sig _ | Functor _ | With _; _ } | None -> None
+  ;;
 
   (* Where the type, constructor or field named at [loc] is declared, if found. *)
   let declaration t loc =
@@ -135,7 +151,8 @@ module Syntax_at = struct
     let recurse = expr t in
     let snds list = List.iter list ~f:(fun (_, e) -> recurse e) in
     match e.txt with
-    | Lit _ | Var _ | Type _ | Expect _ | Antiquote _ | Error -> ()
+    | Lit _ | Type _ | Expect _ | Antiquote _ | Error -> ()
+    | Var (path, _) -> set t.vars e.loc path
     | App (a, b) | Seq (a, b) ->
       recurse a;
       recurse b
@@ -209,6 +226,54 @@ module Syntax_at = struct
       recurse e
     | Annotated (e, _) -> recurse e
     | Forget (_, e) | In_viewpoint { expr = e; _ } -> recurse e
+    | Pack (mod_expr, _) -> module_expr t ~bound_as:None mod_expr
+    | Let_module { name; mty; mod_expr; body } ->
+      let mty_target = named_mty_target t mty in
+      Queue.enqueue t.local_modules (name, mty_target);
+      module_expr t ~bound_as:(Some (name, Option.is_some mty_target)) mod_expr;
+      recurse body
+
+  and module_expr t ~bound_as (m : Syntax.Module_expr.t) =
+    match m.txt with
+    | Struct items -> List.iter items ~f:(local_struct_item t)
+    | Path _ -> ()
+    | Apply (f, arg) ->
+      module_expr t ~bound_as:None f;
+      module_expr t ~bound_as:None arg
+    | Unpack (e, _) ->
+      set t.unpacks m.loc bound_as;
+      expr t e
+    | Constrained (inner, _) -> module_expr t ~bound_as inner
+
+  and local_struct_item t (item : Syntax.Toplevel.t) =
+    match item.txt with
+    | Attributed (inner, _) -> local_struct_item t inner
+    | Let (name, bindings, _, rhs) | Let_nonrec (name, bindings, _, rhs) ->
+      set t.lets item.loc (Syntax.Binder.Name name, bindings);
+      expr t rhs
+    | Let_mut (name, _, rhs) ->
+      set t.lets item.loc (Syntax.Binder.Name name, []);
+      expr t rhs
+    | Module (name, items) ->
+      Queue.enqueue t.local_modules (name, None);
+      List.iter items ~f:(local_struct_item t)
+    | Sealed_module (name, mty, body) ->
+      Queue.enqueue t.local_modules (name, named_mty_target t (Some mty));
+      List.iter (Syntax.Sealed_body.toplevels body) ~f:(local_struct_item t)
+    | Module_alias (name, mty, _) ->
+      Queue.enqueue t.local_modules (name, named_mty_target t mty)
+    | Type _
+    | Exception _
+    | Malformed_exception _
+    | External _
+    | Module_type _
+    | Functor _
+    | Module_apply _
+    | Module_splice _
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attribute _ -> ()
   ;;
 end
 
@@ -353,6 +418,43 @@ let rec pattern t ~syntax ~program (p : Typed.Pattern.t) =
        local_binders t program [ Syntax.Binder.Name name ] [ ident ]
      | (Bind _ | Closed | Open), _ -> ());
     List.iter fields ~f:(fun (_, p) -> recurse p)
+  | Dynamic_exception { tag; arg_tys = _; modalities = _; args } ->
+    typed ();
+    Option.iter (at syntax.Syntax_at.constructors) ~f:(fun path ->
+      let target =
+        match tag with
+        | Local (Bound (Local ident) | Persistent (Local ident))
+        | Package_slot
+            { pkg = Bound (Local ident) | Persistent (Local ident); _ } ->
+          Some (Target.Local ident)
+        | _ -> None
+      in
+      add
+        t
+        { loc = path.loc
+        ; label =
+            Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
+        ; ty = Some p.ty
+        ; target
+        });
+    List.iter args ~f:recurse
+;;
+
+let package_target (pkg : Typed.Expr.t) =
+  match pkg.desc with
+  | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
+    Some (Target.Local ident)
+  | _ -> None
+;;
+
+let package_slot_label syntax loc ~index ~slot_kinds =
+  match Hashtbl.find syntax.Syntax_at.vars (Span.of_loc loc) with
+  | Some path -> Some (Label.Value (Local (Syntax.Decl_path.to_string path)))
+  | None ->
+    Option.map
+      (List.nth slot_kinds index)
+      ~f:(fun (slot : Type.Package_slot.t) ->
+        Label.Value (Local (String.concat ~sep:"." slot.path)))
 ;;
 
 let rec expr t ~syntax ~program (e : Typed.Expr.t) =
@@ -394,10 +496,31 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      let label, target = var_target var in
      if is_arrow e.ty then add_function t e.loc;
      typed ~label ?target ()
-   | Let { ident; args; _ } ->
-     typed ();
-     Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, bindings) ->
-       local_binders t program (name :: List.map bindings ~f:fst) (ident :: args))
+   | Let { ident; args; body; _ } ->
+     (match at syntax.Syntax_at.unpacks with
+      | Some bound_opt ->
+        add t { loc = e.loc; label = None; ty = Some body.ty; target = None };
+        Option.iter bound_opt ~f:(fun (name, has_named_mty) ->
+          ignore
+            (Hashtbl.add t.locals ~key:ident ~data:name.loc
+             : [ `Ok | `Duplicate ]);
+          if not has_named_mty
+          then
+            add
+              t
+              { loc = name.loc
+              ; label = Some (Label.Module (name.txt, None))
+              ; ty = Some body.ty
+              ; target = Some (Loc name.loc)
+              })
+      | None ->
+        typed ();
+        Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, bindings) ->
+          local_binders
+            t
+            program
+            (name :: List.map bindings ~f:fst)
+            (ident :: args)))
    | Let_mut { ident; _ } ->
      typed ();
      Option.iter (at syntax.Syntax_at.lets) ~f:(fun (name, _) ->
@@ -446,6 +569,53 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
        pattern t ~syntax ~program p)
    | Annotated _ | Marked _ | Settled_splice _ | In_viewpoint _ | Offset_base ->
      ()
+   | Package_get { pkg; index; slot_kinds }
+   | Package_get_mut { pkg; index; slot_kinds; content_ty = _ } ->
+     if is_arrow e.ty then add_function t e.loc;
+     let label = package_slot_label syntax e.loc ~index ~slot_kinds in
+     let target = package_target pkg in
+     typed ?label ?target ()
+   | Package_set_mut { pkg; content_ty; _ } ->
+     typed ();
+     Option.iter (at syntax.assigned) ~f:(fun path ->
+       add
+         t
+         { loc = path.loc
+         ; label =
+             Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
+         ; ty = Some content_ty
+         ; target = package_target pkg
+         })
+   | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+     typed ();
+     let label = package_slot_label syntax pkg.loc ~index ~slot_kinds in
+     add
+       t
+       { loc = pkg.loc
+       ; label
+       ; ty = Some content_ty
+       ; target = package_target pkg
+       }
+   | Dynamic_exn_construct { source; _ } ->
+     typed ();
+     Option.iter (at syntax.constructors) ~f:(fun path ->
+       let target =
+         match source with
+         | Static _ -> None
+         | Local (Bound (Local ident) | Persistent (Local ident)) ->
+           Some (Target.Local ident)
+         | Local _ -> None
+         | Package_slot { pkg; _ } -> package_target pkg
+       in
+       add
+         t
+         { loc = path.loc
+         ; label =
+             Some (Label.Value (Local (Syntax.Decl_path.to_string path.txt)))
+         ; ty = Some e.ty
+         ; target
+         })
+   | Fresh_exn _
    | Lit _
    | Store _
    | Seq _
@@ -470,9 +640,17 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
    | Expect _
    | External _
    | Type _
+   | Pack _
    | Error _ -> typed ());
   match e.desc with
   | Toplevel_splice { code; expansion = _ } -> recurse code
+  | Pack _
+  | Package_get _
+  | Package_get_mut _
+  | Package_addr_mut _
+  | Fresh_exn _ -> ()
+  | Package_set_mut { value; _ } -> recurse value
+  | Dynamic_exn_construct { args; _ } -> List.iter args ~f:recurse
   | _ -> List.iter (Typed.Expr.sub_exprs e) ~f:recurse
 ;;
 
@@ -959,7 +1137,7 @@ let collect_self_paths ~of_prelude (signature : Signature.t) =
     match self with
     | { root = Self id; segments = [] } ->
       Hashtbl.set table ~key:id ~data:prefix
-    | { root = Self _ | Program | Prelude; segments = _ } -> ()
+    | { root = Self _ | Program | Prelude | Local _; segments = _ } -> ()
   in
   let rec walk_items ~prefix (items : Signature.t) =
     List.iter items ~f:(function
@@ -1108,6 +1286,14 @@ let create
     | Module_type _ -> ()
   in
   List.iter files ~f:(fun (_, toplevel) -> syntax_of_toplevel toplevel);
+  Queue.iter syntax.local_modules ~f:(fun (name, mty_target) ->
+    add
+      t
+      { loc = name.loc
+      ; label = Some (Label.Module (name.txt, mty_target))
+      ; ty = None
+      ; target = Some (Loc name.loc)
+      });
   let index_occurrence
     ({ loc; kind; path; declaration; quoted } : Syntax_names.Occurrence.t)
     =
@@ -1123,13 +1309,15 @@ let create
       in
       let label : Label.t =
         match target with
-        | Some target
-          when (not (Module_path.Root.equal target.module_.root Prelude))
-               || t.of_prelude ->
-          Type
-            (Option.value_exn
-               (Canonical_name.of_path (Canonical_name.path target)))
-        | Some _ | None -> Written_type path
+        | Some target ->
+          (match target.module_.root with
+           | Local _ -> Written_type path
+           | Prelude when not t.of_prelude -> Written_type path
+           | Program | Prelude | Self _ ->
+             Type
+               (Option.value_exn
+                  (Canonical_name.of_path (Canonical_name.path target))))
+        | None -> Written_type path
       in
       add
         t
@@ -1153,7 +1341,7 @@ let create
           (match target.module_.root with
            | Program -> Module_type target
            | Prelude when t.of_prelude -> Module_type target
-           | Prelude | Self _ -> Written_module_type path)
+           | Prelude | Self _ | Local _ -> Written_module_type path)
         | None -> Written_module_type path
       in
       add
@@ -1310,7 +1498,7 @@ let hover t ~file ~offset =
        | Some replacement ->
          { replacement with segments = replacement.segments @ path.segments }
        | None -> path)
-    | Program | Prelude -> path
+    | Program | Prelude | Local _ -> path
   and resolve_segment : Module_path.Segment.t -> Module_path.Segment.t
     = function
     | (Name _ | Struct_arg _) as seg -> seg
@@ -1325,17 +1513,8 @@ let hover t ~file ~offset =
     | Prelude when t.of_prelude ->
       Canonical_name.to_string
         { cn with module_ = { cn.module_ with root = Program } }
+    | Local _ -> Canonical_name.to_string_hum cn
     | Prelude | Program | Self _ -> Canonical_name.to_string cn
-  in
-  let label =
-    Option.map entry.label ~f:(function
-      | Label.Type type_ -> "type " ^ name type_
-      | Written_type path -> "type " ^ String.concat ~sep:"." path
-      | Module_type mty -> "module type " ^ name mty
-      | Written_module_type path -> "module type " ^ String.concat ~sep:"." path
-      | Value (Toplevel value) | Member value -> name value
-      | Value (Local local) -> local
-      | Builtin builtin -> builtin)
   in
   let type_name (cn : Canonical_name.t) =
     if t.of_prelude
@@ -1348,11 +1527,34 @@ let hover t ~file ~offset =
     let printer = Type.Printer.create ~type_name () in
     Type.Printer.ty printer ty ^ Type.Printer.where printer
   in
+  let format_label = function
+    | Label.Type type_ -> "type " ^ name type_
+    | Written_type path -> "type " ^ String.concat ~sep:"." path
+    | Module (m, Some mty) -> sprintf "module %s : %s" m (name mty)
+    | Module (m, None) -> "module " ^ m
+    | Module_type mty -> "module type " ^ name mty
+    | Written_module_type path -> "module type " ^ String.concat ~sep:"." path
+    | Value (Toplevel value) | Member value -> name value
+    | Value (Local local) -> local
+    | Builtin builtin -> builtin
+  in
   let text =
-    match label, entry.ty with
-    | Some label, Some ty' -> Some (sprintf "%s : %s" label (ty ty'))
+    match entry.label, entry.ty with
+    | Some (Label.Module (m, None)), Some ty' ->
+      (match Type.canonical_ty ty' with
+       | TPackage psig ->
+         let printer = Type.Printer.create ~type_name () in
+         Some
+           (sprintf
+              "module %s : %s%s"
+              m
+              (Type.Printer.package_sig printer psig)
+              (Type.Printer.where printer))
+       | _ -> Some (sprintf "module %s : %s" m (ty ty')))
+    | Some label, Some ty' ->
+      Some (sprintf "%s : %s" (format_label label) (ty ty'))
     | None, Some ty' -> Some (ty ty')
-    | Some label, None -> Some label
+    | Some label, None -> Some (format_label label)
     | None, None -> None
   in
   let%map.Option text in

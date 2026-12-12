@@ -34,3 +34,15 @@ val error_of_runtime_type_error
 
 val layout_of_ty : Runtime_types.t -> Type.ty -> Layout.t Or_error.t
 val layout_of_ty_exn : Runtime_types.t -> Type.ty -> Layout.t
+
+(** Single-source-of-truth layout of a first-class module package block from its
+    flattened [Type.Package_slot.t] list. *)
+val package_layout
+  :  Runtime_types.t
+  -> Type.Package_slot.t list
+  -> Layout.t Or_error.t
+
+(** Registers concrete [PType] declarations of a [package_sig] (recursing into
+    nested [PModule]s) into [Runtime_types.t] so self-referential slot types in
+    a [TPackage] can be laid out without unpacking. *)
+val register_package_sig_types : Runtime_types.t -> Type.package_sig -> unit

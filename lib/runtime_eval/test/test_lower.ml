@@ -231,6 +231,23 @@ module Pretty = struct
               Array.map args ~f:(fun (p, pat) ->
                 Sexp.List [ place p; pattern pat ])
           }]
+    | Dynamic_exception { tag; payload_layout; args } ->
+      let tag_sexp =
+        match tag with
+        | Local r -> [%sexp Local (r : Compiled.Pkg_ref.t)]
+        | Package_slot { pkg; place = slot_place } ->
+          [%sexp
+            Package_slot
+              { pkg : Compiled.Pkg_ref.t; place : Sexp.t = place slot_place }]
+      in
+      [%sexp
+        Dynamic_exception
+          { tag : Sexp.t = tag_sexp
+          ; payload : Sexp.t = layout_size payload_layout
+          ; args : Sexp.t array =
+              Array.map args ~f:(fun (p, pat) ->
+                Sexp.List [ place p; pattern pat ])
+          }]
     | Record fs ->
       List
         (Atom "Record"
@@ -570,6 +587,111 @@ module Pretty = struct
     | Type_val ty -> [%sexp Type_val (ty : Syntax.Type_expr.t)]
     | Expect s -> [%sexp Expect (s.txt : string)]
     | Error _ -> Atom "Error"
+    | Pack { placement; pkg_layout; slots } ->
+      [%sexp
+        Pack
+          { placement : Compiled.Placement.t
+          ; pkg_layout : Sexp.t = layout_size pkg_layout
+          ; slots : Sexp.t array =
+              Array.map slots ~f:(fun (p, s) ->
+                let s =
+                  match s with
+                  | Compiled.Expr.Val { expr = e; slot = sl } ->
+                    [%sexp
+                      Val { slot : Sexp.t = slot sl; expr : Sexp.t = expr e }]
+                  | Mut_local sl -> [%sexp Mut_local (slot sl : Sexp.t)]
+                  | Mut_capture cp -> [%sexp Mut_capture (place cp : Sexp.t)]
+                  | Mut_global { global; loc = _ } ->
+                    [%sexp Mut_global (global : Compiled.Global_id.t)]
+                  | Mut_pkg_slot { pkg; pkg_slot; pkg_layout = _; place = sp }
+                    ->
+                    [%sexp
+                      Mut_pkg_slot
+                        { pkg_slot : Sexp.t = slot pkg_slot
+                        ; place : Sexp.t = place sp
+                        ; pkg : Sexp.t = expr pkg
+                        }]
+                  | Exn_static cn -> [%sexp Exn_static (cn : Canonical_name.t)]
+                  | Exn_tag_expr { expr = e; slot = s } ->
+                    [%sexp
+                      Exn_tag_expr
+                        { slot : Sexp.t = slot s; expr : Sexp.t = expr e }]
+                  | Exn_pkg_slot { pkg; pkg_slot; pkg_layout = _; place = sp }
+                    ->
+                    [%sexp
+                      Exn_pkg_slot
+                        { pkg_slot : Sexp.t = slot pkg_slot
+                        ; place : Sexp.t = place sp
+                        ; pkg : Sexp.t = expr pkg
+                        }]
+                in
+                Sexp.List [ place p; s ])
+          }]
+    | Package_get { pkg; pkg_slot; pkg_layout = _; place = p } ->
+      [%sexp
+        Package_get
+          { pkg_slot : Sexp.t = slot pkg_slot
+          ; place : Sexp.t = place p
+          ; pkg : Sexp.t = expr pkg
+          }]
+    | Package_get_mut
+        { pkg; pkg_slot; pkg_layout = _; place = p; content_layout } ->
+      [%sexp
+        Package_get_mut
+          { pkg_slot : Sexp.t = slot pkg_slot
+          ; place : Sexp.t = place p
+          ; content : Sexp.t = layout_size content_layout
+          ; pkg : Sexp.t = expr pkg
+          }]
+    | Package_set_mut
+        { pkg
+        ; pkg_slot
+        ; pkg_layout = _
+        ; place = p
+        ; content_layout
+        ; value
+        ; value_slot
+        } ->
+      [%sexp
+        Package_set_mut
+          { pkg_slot : Sexp.t = slot pkg_slot
+          ; place : Sexp.t = place p
+          ; content : Sexp.t = layout_size content_layout
+          ; value_slot : Sexp.t = slot value_slot
+          ; pkg : Sexp.t = expr pkg
+          ; value : Sexp.t = expr value
+          }]
+    | Package_addr_mut { pkg; pkg_slot; pkg_layout = _; place = p } ->
+      [%sexp
+        Package_addr_mut
+          { pkg_slot : Sexp.t = slot pkg_slot
+          ; place : Sexp.t = place p
+          ; pkg : Sexp.t = expr pkg
+          }]
+    | Fresh_exn { name } -> [%sexp Fresh_exn (name : Canonical_name.t)]
+    | Dynamic_exn_construct { source; payload_layout; args; arg_tys } ->
+      let source_sexp =
+        match source with
+        | Static cn -> [%sexp Static (cn : Canonical_name.t)]
+        | Tag_expr { expr = e; slot = s } ->
+          [%sexp Tag_expr { slot : Sexp.t = slot s; expr : Sexp.t = expr e }]
+        | Pkg_slot { pkg; pkg_slot; pkg_layout = _; place = p } ->
+          [%sexp
+            Pkg_slot
+              { pkg_slot : Sexp.t = slot pkg_slot
+              ; place : Sexp.t = place p
+              ; pkg : Sexp.t = expr pkg
+              }]
+      in
+      [%sexp
+        Dynamic_exn_construct
+          { source : Sexp.t = source_sexp
+          ; payload : Sexp.t = layout_size payload_layout
+          ; arg_tys : Mono_type.Mono_ty.t array
+          ; args : Sexp.t array =
+              Array.map args ~f:(fun (ap, s, e) ->
+                Sexp.List [ place ap; slot s; expr e ])
+          }]
   ;;
 
   let fn (fn : Compiled.Fn.t) =

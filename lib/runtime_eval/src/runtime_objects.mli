@@ -97,14 +97,21 @@ module Partial_table : sig
   val remove_fn : t -> fn_id:Compiled.Fn_id.t -> arity:int -> unit
 end
 
+(** Generative runtime exception IDs allocated by [Fresh_exn] start here
+    ([1 lsl 60]), strictly above static IDs ([0..N]) and strictly below native
+    [stag_exn_fresh_id] IDs ([1LL << 62]). *)
+val generative_exn_id_base : int
+
+val is_generative_exn_id : int -> bool
+
 (** Descriptor for a fast exception block in [Heap]. Word 0 holds [id], followed
     by [payload_layout]'s scalars (at offset 8) and pointers. *)
 module Exn_desc : sig
   type t =
     { id : int
     ; name : Canonical_name.t
-    ; arg_tys : Mono_type.Mono_ty.t array
-    ; payload_layout : Layout.t
+    ; mutable arg_tys : Mono_type.Mono_ty.t array
+    ; mutable payload_layout : Layout.t
     }
   [@@deriving sexp_of]
 end
@@ -117,6 +124,20 @@ module Exn_table : sig
   val intern
     :  t
     -> name:Canonical_name.t
+    -> arg_tys:Type.ty array
+    -> payload_layout:Layout.t
+    -> Exn_desc.t
+
+  (** Allocates a fresh unique generative exception tag ID
+      ([>= generative_exn_id_base]) and registers it under [name]. *)
+  val fresh_generative : t -> name:Canonical_name.t -> int
+
+  (** Resolves a dynamic exception tag (static or generative) for constructing
+      an exception with [arg_tys] and [payload_layout]. For generative tags,
+      preserves the exact [tag_id] so tag equality matches. *)
+  val intern_for_tag
+    :  t
+    -> tag_id:int
     -> arg_tys:Type.ty array
     -> payload_layout:Layout.t
     -> Exn_desc.t

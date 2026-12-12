@@ -107,6 +107,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
           type_expr ~shadowed right
         | Assign { guard = _; name = _; ty; inner = _; outer = _; locks = _ } ->
           type_expr ~shadowed ty)
+    | Package mty -> module_type ~shadowed mty
   and row ~shadowed (r : Syntax.Type_expr.row) =
     match r.txt with
     | Empty | Var _ -> ()

@@ -32,6 +32,8 @@ let toplevel_scope
   ; level
   ; rank
   ; locals = Env.create ()
+  ; local_modules = String.Map.empty
+  ; local_struct = None
   ; quote = None
   ; module_
   ; scc

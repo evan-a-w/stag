@@ -129,6 +129,8 @@ type t =
   ; mutable viewpoint_seal : Viewpoint_seal.t option
   ; mutable viewpoint : Module_path.t option
   ; c_functions : C_call.t
+  ; mutable next_fresh_exn_id : int64
+  ; fresh_exn_names : Canonical_name.t Int64.Table.t
   }
 
 let captures ~ident ~args ~body =
@@ -187,6 +189,8 @@ let create ~stamps () =
   ; viewpoint_seal = None
   ; viewpoint = None
   ; c_functions = C_call.create ()
+  ; next_fresh_exn_id = Int64.shift_left 1L 62
+  ; fresh_exn_names = Int64.Table.create ()
   }
 ;;
 
@@ -358,16 +362,20 @@ let reached_error ~loc = exclave_
 ;;
 
 (* Binds the variables of [pattern] in [env] if it matches [value]. *)
-let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
+let rec match_pattern
+  ~lookup_pkg
+  env
+  (pattern : Typed.Pattern.t)
+  (value : Value.t)
   : bool Eval_result.t @ local
   = exclave_
   match pattern.desc, value with
   | Any, _ -> Eval_result.return true
   | Error _, _ -> reached_error ~loc:pattern.loc
   | Or (left, right), _ ->
-    (match match_pattern env left value with
+    (match match_pattern ~lookup_pkg env left value with
      | Ok { global = true } -> Eval_result.return true
-     | Ok { global = false } -> match_pattern env right value
+     | Ok { global = false } -> match_pattern ~lookup_pkg env right value
      | Error { global = error } -> Error { global = error })
   | Var ident, _ ->
     Env.set env ~ident ~value;
@@ -377,29 +385,93 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
   | Lit (String a), String b -> Eval_result.return (String.equal a b)
   | Lit (Char a), Char b -> Eval_result.return (Char.equal a b)
   | Lit Unit, Unit -> Eval_result.return true
-  | Tuple patterns, Tuple values -> match_all env pattern patterns values
+  | Tuple patterns, Tuple values ->
+    match_all ~lookup_pkg env pattern patterns values
   | Array { items; open_ }, Array buf ->
     let n = List.length items in
     if if open_ then buf.length < n else buf.length <> n
     then Eval_result.return false
-    else match_all env pattern items (List.init n ~f:(fun i -> buf.data.(i)))
+    else
+      match_all
+        ~lookup_pkg
+        env
+        pattern
+        items
+        (List.init n ~f:(fun i -> buf.data.(i)))
   | Deref inner, Ptr { cell; path } ->
     (match Value.load ~cell ~path with
-     | Ok value -> match_pattern env inner value
+     | Ok value -> match_pattern ~lookup_pkg env inner value
      | Error error -> Eval_result.error error)
-  | Deref inner, Box value -> match_pattern env inner value
+  | Deref inner, Box value -> match_pattern ~lookup_pkg env inner value
   | Construct (constructor, patterns), Construct (constructor', values) ->
     if constructor.index = constructor'.index
        && ((not (Typed.Constructor_ref.is_exception constructor))
            || Canonical_name.equal constructor.name constructor'.name)
-    then match_all env pattern patterns values
+    then match_all ~lookup_pkg env pattern patterns values
     else Eval_result.return false
+  | Construct (constructor, _), Dynamic_exn _
+    when Typed.Constructor_ref.is_exception constructor ->
+    Eval_result.return false
+  | Dynamic_exception { tag; arg_tys = _; modalities = _; args }, value ->
+    let%bindl.Local_result { global = expected_tag } =
+      match tag with
+      | Local vr ->
+        let%bindl.Local_result { global = tag_val } =
+          lookup_pkg vr ~loc:pattern.loc
+        in
+        (match tag_val with
+         | Value.Int id ->
+           Eval_result.return
+             (Value.Exn_tag.Generative
+                { id
+                ; name = Canonical_name.create (Module_path.program []) "<exn>"
+                })
+         | _ ->
+           Eval_result.error_s
+             [%message
+               "Dynamic_exception: local exn tag is not an int"
+                 (tag_val : Value.t)])
+      | Package_slot { pkg; index; slot_kinds = _ } ->
+        let%bindl.Local_result { global = pkg_val } =
+          lookup_pkg pkg ~loc:pattern.loc
+        in
+        (match pkg_val with
+         | Value.Package slots when index < Array.length slots ->
+           (match slots.(index) with
+            | Value.Exn exn_tag -> Eval_result.return exn_tag
+            | Val _ | Mut _ ->
+              Eval_result.error_s
+                [%message
+                  "Dynamic_exception: slot is not an exception" (index : int)])
+         | _ ->
+           Eval_result.error_s
+             [%message
+               "Dynamic_exception: expected a package"
+                 (pkg_val : Value.t)
+                 (index : int)])
+    in
+    (match expected_tag, value with
+     | Static expected_cn, Construct (ctor, values)
+       when Typed.Constructor_ref.is_exception ctor ->
+       if Canonical_name.equal expected_cn ctor.name
+       then match_all ~lookup_pkg env pattern args values
+       else Eval_result.return false
+     | Generative { id = expected_id; _ }, Dynamic_exn { id; args = values; _ }
+       ->
+       if Int64.equal expected_id id
+       then match_all ~lookup_pkg env pattern args values
+       else Eval_result.return false
+     | Static _, Dynamic_exn _ -> Eval_result.return false
+     | Generative _, Construct (ctor, _)
+       when Typed.Constructor_ref.is_exception ctor -> Eval_result.return false
+     | _ -> pattern_mismatch pattern value)
   | Record fields, Record (_, values) ->
     if List.exists fields ~f:(fun ((field : Typed.Field_ref.t), _) ->
          field.index >= Array.length values)
     then pattern_mismatch pattern value
     else
       match_all
+        ~lookup_pkg
         env
         pattern
         (List.map fields ~f:snd)
@@ -410,7 +482,7 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
     else (
       match arg with
       | None -> Eval_result.return true
-      | Some arg -> match_pattern env arg value)
+      | Some arg -> match_pattern ~lookup_pkg env arg value)
   | Poly_record { fields; rest }, Poly_record values ->
     (match
        List.map fields ~f:(fun (label, p) ->
@@ -420,7 +492,12 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
      | None -> pattern_mismatch pattern value
      | Some pairs ->
        let%mapl_fun.Local_result { global = matched } =
-         match_all env pattern (List.map pairs ~f:fst) (List.map pairs ~f:snd)
+         match_all
+           ~lookup_pkg
+           env
+           pattern
+           (List.map pairs ~f:fst)
+           (List.map pairs ~f:snd)
        in
        (match rest with
         | Bind ident when matched ->
@@ -441,13 +518,15 @@ let rec match_pattern env (pattern : Typed.Pattern.t) (value : Value.t)
       | Poly_record _ )
     , _ ) -> pattern_mismatch pattern value
 
-and match_all env pattern patterns values : bool Eval_result.t @ local =
+and match_all ~lookup_pkg env pattern patterns values
+  : bool Eval_result.t @ local
+  =
   (* [go] returns on the heap, so each pattern's result is freed by its tail
      call. *)
   let rec go ps vs : bool Or_error.t =
     match ps, vs with
     | p :: ps, v :: vs ->
-      (match match_pattern env p v with
+      (match match_pattern ~lookup_pkg env p v with
        | Ok { global = true } -> go ps vs
        | Ok { global = false } -> Ok false
        | Error { global = error } -> Error error)
@@ -700,6 +779,24 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
      | Null ->
        Eval_result.error_s
          [%message "Addressed an unbound ident" (ident : Typed.Ident.t)])
+  | Package_get_mut { pkg; index; _ } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Mut slot ->
+          Eval_result.return { Store_place.cell = Slot slot; path = [] }
+        | Val _ | Exn _ ->
+          Eval_result.error_s
+            [%message "Package_get_mut: slot is not mutable" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_get_mut: expected a package"
+             (pkg_val : Value.t)
+             (index : int)])
   | _ ->
     Eval_result.error_s
       [%message "Not a place to store to" (expr : Typed.Expr.t)]
@@ -834,7 +931,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
            (match t.viewpoint with
             | Some ({ root = Program; _ } as vp) ->
               Value.Intrinsic { r with viewpoint = Some vp }
-            | Some { root = Prelude | Self _; _ } | None -> v)
+            | Some { root = Prelude | Self _ | Local _; _ } | None -> v)
          | _ -> v
        in
        Eval_result.return v)
@@ -1136,6 +1233,224 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
       eval t ~env ~level ~type_subst expr
     in
     { global = Value.Poly_variant (tag, value) }
+  | Pack { slots; slot_kinds = _ } ->
+    let%mapl_fun.Local_result { global = slot_vals } =
+      Eval_result.List.map slots ~f:(fun slot -> exclave_
+        match slot with
+        | Typed.Expr.Pack_slot.Val e ->
+          let%mapl_fun.Local_result { global = v } =
+            eval t ~env ~level ~type_subst e
+          in
+          { global = Value.Val v }
+        | Mut (Local ident) ->
+          (match Env.find_slot env ~fallback:t.env ident with
+           | This slot -> Eval_result.return (Value.Mut slot)
+           | Null ->
+             Eval_result.error_s
+               [%message
+                 "Pack: unbound local mutable variable" (ident : Typed.Ident.t)])
+        | Mut (Toplevel tid) ->
+          let ident = Typed.Toplevel_ident.to_ident tid in
+          let%bindl.Local_result { global = () } =
+            ensure_ready t ident ~loc:expr.loc
+          in
+          (match Env.find_slot env ~fallback:t.env ident with
+           | This { value = Null } ->
+             runtime_error
+               ~loc:expr.loc
+               (sprintf
+                  "%s is used before its value is defined (a value may not \
+                   depend on itself)"
+                  (Typed.Ident.to_string ident))
+           | This slot -> Eval_result.return (Value.Mut slot)
+           | Null ->
+             Eval_result.error_s
+               [%message
+                 "Pack: unbound toplevel mutable variable"
+                   (tid : Typed.Toplevel_ident.t)])
+        | Mut (Package_slot { pkg; index; _ }) ->
+          let%bindl.Local_result { global = pkg_val } =
+            eval t ~env ~level ~type_subst pkg
+          in
+          (match pkg_val with
+           | Value.Package pkg_slots when index < Array.length pkg_slots ->
+             (match pkg_slots.(index) with
+              | Mut slot -> Eval_result.return (Value.Mut slot)
+              | Val _ | Exn _ ->
+                Eval_result.error_s
+                  [%message "Pack: package slot is not mutable" (index : int)])
+           | _ ->
+             Eval_result.error_s
+               [%message
+                 "Pack: expected a package" (pkg_val : Value.t) (index : int)])
+        | Exn (Static cn) -> Eval_result.return (Value.Exn (Static cn))
+        | Exn (Local vr) ->
+          let%bindl.Local_result { global = tag_val } =
+            lookup_pkg_var t env vr ~loc:expr.loc
+          in
+          (match tag_val with
+           | Value.Int id ->
+             let name =
+               Hashtbl.find t.fresh_exn_names id
+               |> Option.value
+                    ~default:
+                      (Canonical_name.create (Module_path.program []) "<exn>")
+             in
+             Eval_result.return (Value.Exn (Generative { id; name }))
+           | _ ->
+             Eval_result.error_s
+               [%message
+                 "Pack: local exn tag is not an int" (tag_val : Value.t)])
+        | Exn (Package_slot { pkg; index; _ }) ->
+          let%bindl.Local_result { global = pkg_val } =
+            eval t ~env ~level ~type_subst pkg
+          in
+          (match pkg_val with
+           | Value.Package pkg_slots when index < Array.length pkg_slots ->
+             (match pkg_slots.(index) with
+              | Exn tag -> Eval_result.return (Value.Exn tag)
+              | Val _ | Mut _ ->
+                Eval_result.error_s
+                  [%message
+                    "Pack: package slot is not an exception" (index : int)])
+           | _ ->
+             Eval_result.error_s
+               [%message
+                 "Pack: expected a package" (pkg_val : Value.t) (index : int)]))
+    in
+    { global = Value.Package (Array.of_list slot_vals) }
+  | Package_get { pkg; index; slot_kinds = _ } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Val v -> Eval_result.return v
+        | Mut _ | Exn _ ->
+          Eval_result.error_s
+            [%message
+              "Package_get: slot is not an immutable value" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_get: expected a package" (pkg_val : Value.t) (index : int)])
+  | Package_get_mut { pkg; index; slot_kinds = _; content_ty = _ } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Mut { value = This v } -> Eval_result.return v
+        | Mut { value = Null } ->
+          Eval_result.error_s
+            [%message "Package_get_mut: slot is uninitialized" (index : int)]
+        | Val _ | Exn _ ->
+          Eval_result.error_s
+            [%message "Package_get_mut: slot is not mutable" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_get_mut: expected a package"
+             (pkg_val : Value.t)
+             (index : int)])
+  | Package_set_mut { pkg; index; slot_kinds = _; content_ty = _; value } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    let%bindl.Local_result { global = v } =
+      eval t ~env ~level ~type_subst value
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Mut slot ->
+          slot.value <- This v;
+          Eval_result.return Value.Unit
+        | Val _ | Exn _ ->
+          Eval_result.error_s
+            [%message "Package_set_mut: slot is not mutable" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_set_mut: expected a package"
+             (pkg_val : Value.t)
+             (index : int)])
+  | Package_addr_mut { pkg; index; slot_kinds = _; content_ty = _ } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Mut slot ->
+          Eval_result.return (Value.Ptr { cell = Slot slot; path = [] })
+        | Val _ | Exn _ ->
+          Eval_result.error_s
+            [%message "Package_addr_mut: slot is not mutable" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_addr_mut: expected a package"
+             (pkg_val : Value.t)
+             (index : int)])
+  | Fresh_exn { name } ->
+    let id = t.next_fresh_exn_id in
+    t.next_fresh_exn_id <- Int64.(id + 1L);
+    Hashtbl.set t.fresh_exn_names ~key:id ~data:name;
+    Eval_result.return (Value.Int id)
+  | Dynamic_exn_construct { source; modalities = _; args } ->
+    let%bindl.Local_result { global = tag } =
+      match source with
+      | Static cn -> Eval_result.return (Value.Exn_tag.Static cn)
+      | Local vr ->
+        let%bindl.Local_result { global = tag_val } =
+          lookup_pkg_var t env vr ~loc:expr.loc
+        in
+        (match tag_val with
+         | Value.Int id ->
+           let name =
+             Hashtbl.find t.fresh_exn_names id
+             |> Option.value
+                  ~default:
+                    (Canonical_name.create (Module_path.program []) "<exn>")
+           in
+           Eval_result.return (Value.Exn_tag.Generative { id; name })
+         | _ ->
+           Eval_result.error_s
+             [%message
+               "Dynamic_exn_construct: local exn tag is not an int"
+                 (tag_val : Value.t)])
+      | Package_slot { pkg; index; slot_kinds = _ } ->
+        let%bindl.Local_result { global = pkg_val } =
+          eval t ~env ~level ~type_subst pkg
+        in
+        (match pkg_val with
+         | Value.Package slots when index < Array.length slots ->
+           (match slots.(index) with
+            | Exn tag -> Eval_result.return tag
+            | Val _ | Mut _ ->
+              Eval_result.error_s
+                [%message
+                  "Dynamic_exn_construct: slot is not an exception"
+                    (index : int)])
+         | _ ->
+           Eval_result.error_s
+             [%message
+               "Dynamic_exn_construct: expected a package"
+                 (pkg_val : Value.t)
+                 (index : int)])
+    in
+    let%bindl.Local_result { global = arg_vals } =
+      eval_all t ~env ~level ~type_subst args
+    in
+    (match tag with
+     | Static cn ->
+       Eval_result.return
+         (Value.Construct (Typed.Constructor_ref.exception_ cn, arg_vals))
+     | Generative { id; name } ->
+       Eval_result.return (Value.Dynamic_exn { id; name; args = arg_vals }))
 
 and eval_all t ~env ~level ~type_subst exprs
   : Value.t list Eval_result.t @ local
@@ -1578,6 +1893,18 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
               (args : Value.t list)])
   | _ -> Eval_result.error_s [%message "Applied a non-function" (f : Value.t)]
 
+and lookup_pkg_var t env (vr : Typed.Var_ref.t) ~loc
+  : Value.t Eval_result.t @ local
+  = exclave_
+  match vr with
+  | Bound binder | Persistent binder ->
+    lookup t env (Typed.Binder.ident binder) ~loc
+  | By_symbol ident -> lookup t env (Typed.Toplevel_ident.to_ident ident) ~loc
+  | Free _ | Prim _ | Intrinsic _ ->
+    Eval_result.error_s
+      [%message
+        "Package_exception: non-variable package" (vr : Typed.Var_ref.t)]
+
 and eval_match t ~env ~level ~type_subst value cases ~loc : Next.t =
   match cases with
   | [] ->
@@ -1588,7 +1915,9 @@ and eval_match t ~env ~level ~type_subst value cases ~loc : Next.t =
          ("Match failure: no case matches the value "
           ^ Value.to_string_for_message value))
   | (pattern, body) :: cases ->
-    (match match_pattern env pattern value with
+    (match
+       match_pattern ~lookup_pkg:(lookup_pkg_var t env) env pattern value
+     with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = true } ->
        exclave_ Eval { env; level; type_subst; expr = body }
@@ -1599,7 +1928,7 @@ and handle t ~env ~level ~type_subst exn cases ~unhandled : Next.t =
   match cases with
   | [] -> exclave_ Failed unhandled
   | (pattern, body) :: cases ->
-    (match match_pattern env pattern exn with
+    (match match_pattern ~lookup_pkg:(lookup_pkg_var t env) env pattern exn with
      | Error { global = error } -> exclave_ Failed error
      | Ok { global = true } ->
        exclave_ Eval { env; level; type_subst; expr = body }
@@ -1628,40 +1957,151 @@ and build_step
   (expr : Typed.Expr.t)
   : Typed.Expr.t Or_error.t
   =
+  let embed_persistent ~loc ident =
+    match Hashtbl.find embedded.renames ident with
+    | Some renamed -> Ok renamed
+    | None ->
+      (match lookup t env ident ~loc with
+       | Error { global = error } -> Error error
+       | Ok { global = value } ->
+         let entry =
+           capture_entry
+             t
+             ~env
+             ~type_subst
+             ~visiting:Typed.Ident.Set.empty
+             ident
+         in
+         let capture_ty : Type.ty =
+           match entry with
+           | Plain { ty; modes = _ }
+           | Polymorphic { ty; modes = _; reaches = _ } -> ty
+         in
+         let renamed =
+           Typed.Ident.refresh
+             t.stamps
+             ident
+             ~info:{ (ok_exn (Typed.Ident.info ident)) with ty = capture_ty }
+         in
+         Hashtbl.set embedded.renames ~key:ident ~data:renamed;
+         Embedded.add embedded ~ident:renamed ~captured:{ value; entry };
+         Ok renamed)
+  in
+  let map_list xs ~f =
+    List.fold_result xs ~init:[] ~f:(fun acc x ->
+      let%map y = f x in
+      y :: acc)
+    >>| List.rev
+  in
+  let embed_var_ref ~loc (vr : Typed.Var_ref.t) : Typed.Var_ref.t Or_error.t =
+    match vr with
+    | Persistent (Local ident)
+      when (ok_exn (Typed.Ident.info ident)).level <= level ->
+      let%map renamed = embed_persistent ~loc ident in
+      Typed.Var_ref.Persistent (Local renamed)
+    | _ -> Ok vr
+  in
+  let rec build_pat (p : Typed.Pattern.t) : Typed.Pattern.t Or_error.t =
+    match p.desc with
+    | Dynamic_exception { tag; arg_tys; modalities; args } ->
+      let%bind tag =
+        match tag with
+        | Local vr ->
+          let%map vr = embed_var_ref ~loc:p.loc vr in
+          Typed.Exn_tag_ref.Local vr
+        | Package_slot { pkg; index; slot_kinds } ->
+          let%map pkg = embed_var_ref ~loc:p.loc pkg in
+          Typed.Exn_tag_ref.Package_slot { pkg; index; slot_kinds }
+      in
+      let%map args = map_list args ~f:build_pat in
+      { p with desc = Dynamic_exception { tag; arg_tys; modalities; args } }
+    | Tuple ps ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Tuple ps }
+    | Array { items; open_ } ->
+      let%map items = map_list items ~f:build_pat in
+      { p with desc = Array { items; open_ } }
+    | Deref inner ->
+      let%map inner = build_pat inner in
+      { p with desc = Deref inner }
+    | Construct (ctor, ps) ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Construct (ctor, ps) }
+    | Record fields ->
+      let%map fields = map_fields fields ~f:build_pat in
+      { p with desc = Record fields }
+    | Poly_variant (tag, Some arg) ->
+      let%map arg = build_pat arg in
+      { p with desc = Poly_variant (tag, Some arg) }
+    | Poly_record { fields; rest } ->
+      let%map fields = map_fields fields ~f:build_pat in
+      { p with desc = Poly_record { fields; rest } }
+    | Or (l, r) ->
+      let%bind l = build_pat l in
+      let%map r = build_pat r in
+      { p with desc = Or (l, r) }
+    | Error ps ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Error ps }
+    | Any | Var _ | Lit _ | Poly_variant (_, None) -> Ok p
+  in
   match expr.desc with
   | Var (Persistent (Local ident), views)
     when (ok_exn (Typed.Ident.info ident)).level <= level ->
-    let%map renamed =
-      match Hashtbl.find embedded.renames ident with
-      | Some renamed -> Ok renamed
-      | None ->
-        (match lookup t env ident ~loc:expr.loc with
-         | Error { global = error } -> Error error
-         | Ok { global = value } ->
-           let entry =
-             capture_entry
-               t
-               ~env
-               ~type_subst
-               ~visiting:Typed.Ident.Set.empty
-               ident
-           in
-           let capture_ty : Type.ty =
-             match entry with
-             | Plain { ty; modes = _ }
-             | Polymorphic { ty; modes = _; reaches = _ } -> ty
-           in
-           let renamed =
-             Typed.Ident.refresh
-               t.stamps
-               ident
-               ~info:{ (ok_exn (Typed.Ident.info ident)) with ty = capture_ty }
-           in
-           Hashtbl.set embedded.renames ~key:ident ~data:renamed;
-           Embedded.add embedded ~ident:renamed ~captured:{ value; entry };
-           Ok renamed)
-    in
+    let%map renamed = embed_persistent ~loc:expr.loc ident in
     { expr with desc = Var (Persistent (Local renamed), views) }
+  | Pack { slots; slot_kinds } ->
+    let build_sub e =
+      build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth e
+    in
+    let%map slots =
+      map_list slots ~f:(function
+        | Typed.Expr.Pack_slot.Val e ->
+          let%map e = build_sub e in
+          Typed.Expr.Pack_slot.Val e
+        | Mut (Package_slot s) ->
+          let%map pkg = build_sub s.pkg in
+          Typed.Expr.Pack_slot.Mut (Package_slot { s with pkg })
+        | Mut (Local _ | Toplevel _) as slot -> Ok slot
+        | Exn (Static _) as slot -> Ok slot
+        | Exn (Local vr) ->
+          let%map vr = embed_var_ref ~loc:expr.loc vr in
+          Typed.Expr.Pack_slot.Exn (Local vr)
+        | Exn (Package_slot s) ->
+          let%map pkg = build_sub s.pkg in
+          Typed.Expr.Pack_slot.Exn (Package_slot { s with pkg }))
+    in
+    { expr with desc = Pack { slots; slot_kinds } }
+  | Dynamic_exn_construct { source; modalities; args } ->
+    let build_sub e =
+      build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth e
+    in
+    let%bind source =
+      match source with
+      | Static _ as s -> Ok s
+      | Local vr ->
+        let%map vr = embed_var_ref ~loc:expr.loc vr in
+        Typed.Expr.Exn_source.Local vr
+      | Package_slot s ->
+        let%map pkg = build_sub s.pkg in
+        Typed.Expr.Exn_source.Package_slot { s with pkg }
+    in
+    let%map args = map_list args ~f:build_sub in
+    { expr with desc = Dynamic_exn_construct { source; modalities; args } }
+  | Match { scrutinee; cases; exception_cases } ->
+    let build_sub e =
+      build t ~env ~level ~type_subst ~viewpoint ~embedded ~depth e
+    in
+    let build_cases cs =
+      map_list cs ~f:(fun (p, body) ->
+        let%bind p = build_pat p in
+        let%map body = build_sub body in
+        p, body)
+    in
+    let%bind scrutinee = build_sub scrutinee in
+    let%bind cases = build_cases cases in
+    let%map exception_cases = build_cases exception_cases in
+    { expr with desc = Match { scrutinee; cases; exception_cases } }
   | Splice { code; subs } when depth = 1 ->
     let%bind (code : Value.code) = eval_code t ~env ~level ~type_subst code in
     let%bind (subs : Typed.Expr.t Typed.Expr.Subs.t) =

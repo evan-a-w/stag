@@ -58,6 +58,22 @@ let iter ~con start ~f =
       row context
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first_visit id Invariant then row r
+    | TPackage pkg -> package_sig variance pkg
+  and package_sig variance (pkg : Type.package_sig) =
+    List.iter pkg.items ~f:(function
+      | PType { kind = PAbstract; _ } -> ()
+      | PType { kind = PAlias t; _ } -> ty Invariant t
+      | PType { kind = PVariant ctors; _ } ->
+        List.iter ctors ~f:(fun (_, args, _) ->
+          List.iter args ~f:(ty Invariant))
+      | PType { kind = PRecord fields; _ } ->
+        List.iter fields ~f:(fun (_, t, _) -> ty Invariant t)
+      | PVal { mut_ = false; ty = t; _ } -> ty variance t
+      | PVal { mut_ = true; ty = t; _ } -> ty Invariant t
+      | PException { args; _ } -> List.iter args ~f:(ty Invariant)
+      | PModule { sig_; _ } -> package_sig variance sig_
+      | PModule_type { sig_; _ } -> package_sig Invariant sig_
+      | PModule_alias _ -> ())
   and row (row' : Type.row) =
     match row' with
     | REmpty -> ()

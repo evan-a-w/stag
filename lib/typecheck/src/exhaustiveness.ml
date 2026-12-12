@@ -78,6 +78,28 @@ module Head = struct
     (** The labels of every pattern of the column. *)
     | Array_exact of int
     | Array_at_least of int
+    | Dynamic_exception of
+        { tag : Typed.Exn_tag_ref.t
+        ; arity : int
+        }
+
+  let equal_var_ref (a : Typed.Var_ref.t) (b : Typed.Var_ref.t) =
+    match a, b with
+    | Bound b1, Bound b2 -> Typed.Binder.equal b1 b2
+    | Persistent b1, Persistent b2 -> Typed.Binder.equal b1 b2
+    | By_symbol t1, By_symbol t2 -> Typed.Toplevel_ident.equal t1 t2
+    | Free s1, Free s2 -> String.equal s1 s2
+    | (Bound _ | Persistent _ | By_symbol _ | Free _ | Prim _ | Intrinsic _), _
+      -> false
+  ;;
+
+  let equal_exn_tag_ref (a : Typed.Exn_tag_ref.t) (b : Typed.Exn_tag_ref.t) =
+    match a, b with
+    | Local vr1, Local vr2 -> equal_var_ref vr1 vr2
+    | Package_slot p1, Package_slot p2 ->
+      equal_var_ref p1.pkg p2.pkg && Int.equal p1.index p2.index
+    | (Local _ | Package_slot _), _ -> false
+  ;;
 
   let equal a b =
     match a, b with
@@ -87,6 +109,8 @@ module Head = struct
     | Poly_variant a, Poly_variant b -> String.equal a.tag b.tag
     | Array_exact a, Array_exact b -> Int.equal a b
     | Array_at_least a, Array_at_least b -> Int.equal a b
+    | Dynamic_exception a, Dynamic_exception b ->
+      equal_exn_tag_ref a.tag b.tag && Int.equal a.arity b.arity
     | Tuple _, Tuple _
     | Deref, Deref
     | Record _, Record _
@@ -99,7 +123,8 @@ module Head = struct
         | Poly_variant _
         | Poly_record _
         | Array_exact _
-        | Array_at_least _ )
+        | Array_at_least _
+        | Dynamic_exception _ )
       , _ ) -> false
   ;;
 
@@ -111,6 +136,7 @@ module Head = struct
     | Record record -> Array.length record.fields
     | Poly_record labels -> List.length labels
     | Array_exact n | Array_at_least n -> n
+    | Dynamic_exception { arity; _ } -> arity
   ;;
 
   let counterexample t (args : Counterexample.t list) ~name : Counterexample.t =
@@ -159,6 +185,7 @@ module Head = struct
                     Located.create label, arg)
               ; rest = Open
               }))
+    | Dynamic_exception _, _ -> Counterexample.any
     | (Deref | Poly_variant _), _ ->
       raise_s [%message "Exhaustiveness: arity mismatch"]
   ;;
@@ -201,6 +228,10 @@ module Pattern = struct
         , [ Option.value_map arg ~default:(Con (Lit Unit, [])) ~f:of_typed ] )
     | Poly_record { fields; rest = _ } ->
       Poly_record (List.map fields ~f:(fun (label, p) -> label, of_typed p))
+    | Dynamic_exception { tag; arg_tys = _; modalities = _; args } ->
+      Con
+        ( Dynamic_exception { tag; arity = List.length args }
+        , List.map args ~f:of_typed )
   ;;
 
   let wilds n = List.init n ~f:(fun _ -> Wild)
@@ -349,6 +380,7 @@ module Signature = struct
       in
       missing_lit lits sample
       |> Option.map ~f:(fun lit -> Counterexample.make (Lit lit))
+    | Dynamic_exception _ :: _ -> Some Counterexample.any
     | Constructor { constructor; _ } :: _ ->
       if Typed.Constructor_ref.is_exception constructor
       then Some Counterexample.any

@@ -7,6 +7,7 @@ let empty = []
 let pattern_type
   t
   (scope : Scope.t)
+  ~at
   handled
   ~(pattern : Source.Pattern.t)
   ~scrutinee
@@ -31,7 +32,7 @@ let pattern_type
           ~loc:
             (Source.Binder.loc binder ~enclosing:(Source.Pattern.loc pattern))
       ] )
-  | _ -> Pattern_check.pattern_type t scope ~pattern ~expected:scrutinee
+  | _ -> Pattern_check.pattern_type t scope ~at ~pattern ~expected:scrutinee
 ;;
 
 (* The alternatives of an or-pattern, each matching what it does. *)

@@ -66,6 +66,52 @@ and ty =
       ; row : row (** Tags without the backquote. *)
       }
   | TVar of (ty, Nothing.t) var
+  | TPackage of package_sig
+
+and package_sig =
+  { self : Module_path.t (** [Module_path.self id []] *)
+  ; items : package_item list
+  ; name : Canonical_name.t option
+  (** Optional named module type for pretty-printing, e.g. [SHOW]. *)
+  }
+
+and package_item =
+  | PType of
+      { name : string
+      ; params : arg list
+      ; kind : package_type_kind
+      }
+  | PVal of
+      { name : string
+      ; mut_ : bool
+      ; ty : ty
+      ; stage : Mode.Stage.t
+      ; provenance : Mode.Provenance.t
+      ; access : Mode.Access.t
+      }
+  | PException of
+      { name : string
+      ; args : ty list
+      ; modalities : Member_modality.t list
+      }
+  | PModule of
+      { name : string
+      ; sig_ : package_sig
+      }
+  | PModule_alias of
+      { name : string
+      ; target : Module_path.t
+      }
+  | PModule_type of
+      { name : string
+      ; sig_ : package_sig
+      }
+
+and package_type_kind =
+  | PAbstract
+  | PAlias of ty
+  | PVariant of (string * ty list * Member_modality.t list) list
+  | PRecord of (string * ty * Member_modality.t) list
 
 and row =
   | REmpty
@@ -161,6 +207,8 @@ and unification_error =
   | Occurs_check_failed of arg
   | Assigned_in_record of string * row
   | Bound_var of Mode.Error.t
+  | Abstract_type_escapes of Module_path.t
+  | Unsized_type of ty
 
 and type_mismatch_reason =
   | Base_types_not_equal of Canonical_name.t * Canonical_name.t
@@ -176,6 +224,7 @@ and row_mismatch_reason =
   | Assigned of string
   | Modes of string * Mode.Error.t
   | Cyclic_row
+  | Structural_mismatch
 
 val kept_id : kept -> Id.t
 
@@ -261,6 +310,10 @@ val unit : ty
 
 (** The extensible type of exceptions, declared by [exception]. *)
 val exn : ty
+
+(** Internal type of a generative runtime exception tag (64-bit scalar), never
+    declared in user scope. *)
+val exn_tag : ty
 
 val exn_name : Canonical_name.t
 
@@ -432,6 +485,66 @@ val rename_cons
   -> id:(unit -> Id.t)
   -> ty
 
+(** Single-source-of-truth runtime slot layout of a first-class module package:
+    the flattened [PVal] and [PException] items in declaration order, descending
+    recursively into [PModule]s. *)
+module Package_slot : sig
+  type kind =
+    | Val of ty
+    | Mut of ty
+    | Exn
+  [@@deriving sexp_of]
+
+  type t =
+    { path : string list
+    (** Nested module path + item name, e.g. ["Sub"; "x"] *)
+    ; kind : kind
+    }
+  [@@deriving sexp_of]
+end
+
+(** Flattens the runtime slots of [package_sig] in declaration order. If
+    [target] is given, substitutes the package's [self] root (and any nested
+    module's independent [self] root) with [target] (and its child paths) in
+    slot types. *)
+val package_slots
+  :  ?target:Module_path.t
+  -> ?id:(unit -> Id.t)
+  -> package_sig
+  -> Package_slot.t list
+
+(** Substitutes root [Self self] with [target] across every [TCon], [TPackage],
+    and [PModule_alias] in [ty], preserving sharing and cycles. *)
+val substitute_package_self
+  :  self:int
+  -> target:Module_path.t
+  -> id:(unit -> Id.t)
+  -> ty
+  -> ty
+
+(** As [substitute_package_self], on a [package_sig] (including its [self] and
+    [items]). *)
+val substitute_package_sig_self
+  :  self:int
+  -> target:Module_path.t
+  -> id:(unit -> Id.t)
+  -> package_sig
+  -> package_sig
+
+(** Visits every scoped ([Self] or [Local]) [Module_path.t] referenced by
+    [TCon], [TPackage.self], or [PModule_alias.target] reachable in [ty]/[row]
+    (skipping [Absent] row entries and [Frontier]-cached top-level-only
+    subgraphs), stopping at the first error. *)
+val iter_scoped_paths_ty
+  :  ty
+  -> f:(Module_path.t -> (unit, 'e) Result.t)
+  -> (unit, 'e) Result.t
+
+val iter_scoped_paths_row
+  :  row
+  -> f:(Module_path.t -> (unit, 'e) Result.t)
+  -> (unit, 'e) Result.t
+
 (** Rewrites constructors in [ty], preserving sharing and cycles through
     [TVar]/[RVar] [Link]s and [TRecord]/[TVariant] nodes. Subgraphs that reach
     no constructor satisfying [needs_rewrite] are returned [phys_equal], as is
@@ -557,6 +670,9 @@ module Printer : sig
 
   (** With [atomic], parenthesized unless a single word or bracketed. *)
   val ty : ?atomic:bool -> t -> ty -> string
+
+  (** Renders a package signature's module type (its name, or [sig ... end]). *)
+  val package_sig : t -> package_sig -> string
 
   (** Renders a mode argument. *)
   val mode_arg : t -> Mode_arg.t -> string

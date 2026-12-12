@@ -101,7 +101,45 @@ void stag_exn_init_rt(stag_rt_t *rt) {
 
 void stag_exn_shutdown_rt(stag_rt_t *rt) {
   free((void *)rt->exn.names);
+  for (size_t i = 0; i < rt->exn.fresh_names_count; i++) {
+    free(rt->exn.fresh_names[i]);
+  }
+  free(rt->exn.fresh_names);
   memset(&rt->exn, 0, sizeof(rt->exn));
+}
+
+int64_t stag_rt_exn_fresh_id(stag_rt_t *rt, const char *name) {
+  stag_rt_require(rt, "stag_rt_exn_fresh_id");
+  size_t idx = rt->exn.fresh_names_count;
+  if (idx >= ((size_t)1U << 61) || idx >= SIZE_MAX / sizeof(char *)) {
+    stag_rt_fatal("stag_rt_exn_fresh_id: counter overflow");
+  }
+  if (idx >= rt->exn.fresh_names_cap) {
+    size_t new_cap =
+        (rt->exn.fresh_names_cap == 0U) ? 8U : rt->exn.fresh_names_cap * 2U;
+    if (new_cap < idx + 1U || new_cap > SIZE_MAX / sizeof(char *)) {
+      new_cap = idx + 1U;
+    }
+    char **grown =
+        (char **)realloc(rt->exn.fresh_names, new_cap * sizeof(char *));
+    if (grown == NULL) {
+      stag_rt_fatal("out of memory (stag_rt_exn_fresh_id)");
+    }
+    rt->exn.fresh_names = grown;
+    rt->exn.fresh_names_cap = new_cap;
+  }
+  char *copy = NULL;
+  if (name != NULL) {
+    size_t len = strlen(name);
+    copy = (char *)malloc(len + 1U);
+    if (copy == NULL) {
+      stag_rt_fatal("out of memory (stag_rt_exn_fresh_id)");
+    }
+    memcpy(copy, name, len + 1U);
+  }
+  rt->exn.fresh_names[idx] = copy;
+  rt->exn.fresh_names_count = idx + 1U;
+  return STAG_FRESH_EXN_ID_BASE + (int64_t)idx;
 }
 
 void stag_rt_register_exn_names(stag_rt_t *rt,
@@ -217,6 +255,14 @@ void *stag_rt_alloc_exn_string(stag_rt_t *rt, int64_t exn_id, const char *msg) {
 }
 
 static const char *lookup_exn_name(const stag_rt_t *rt, int64_t id) {
+  if (id >= STAG_FRESH_EXN_ID_BASE) {
+    uint64_t idx = (uint64_t)(id - STAG_FRESH_EXN_ID_BASE);
+    if (idx < (uint64_t)rt->exn.fresh_names_count &&
+        rt->exn.fresh_names[idx] != NULL) {
+      return rt->exn.fresh_names[idx];
+    }
+    return NULL;
+  }
   if (id >= 0 && (uint64_t)id < (uint64_t)rt->exn.names_count &&
       rt->exn.names[id] != NULL) {
     return rt->exn.names[id];
@@ -317,6 +363,11 @@ void stag_register_exn_names(size_t first_id,
                              size_t count) {
   stag_rt_register_exn_names(stag_rt_require_default("stag_register_exn_names"),
                              first_id, names, count);
+}
+
+int64_t stag_exn_fresh_id(const char *name) {
+  return stag_rt_exn_fresh_id(stag_rt_require_default("stag_exn_fresh_id"),
+                              name);
 }
 
 void stag_exn_push(stag_exn_frame_t *frame) {

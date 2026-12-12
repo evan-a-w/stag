@@ -2215,8 +2215,12 @@ let _ =
         (native_res.stdout : string)];
   [%expect
     {|
-    ((matches true) (init_fn_names (init_global___9))
-     (init_state_globals (___init_state))
+    ((matches true)
+     (init_fn_names
+      (init_global_m_count_5 init_global_m_state_6 init_global_m_flag_7
+       init_global___9))
+     (init_state_globals
+      (m_count__init_state m_state__init_state m_flag__init_state ___init_state))
      (native_res.stdout  "42 -99 -8 10 T 100 90\
                         \n14 F 29\
                         \n"))

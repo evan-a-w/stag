@@ -87,6 +87,53 @@ val declare_compiled_exception
   -> Signature.Constructor.t
   -> unit
 
+(** Declares an already-elaborated [Signature.Type_decl.t] for a local module
+    (rooted at [Module_path.Root.Local]), registering its constructors, fields,
+    and notifying [on_type_decl] (with [runtime_decl] if given, e.g. for sealed
+    concrete local modules whose runtime layout is concrete). *)
+val declare_local_type
+  :  ?unsized_abstract:bool
+  -> ?runtime_decl:Signature.Type_decl.t
+  -> t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Signature.Type_decl.t
+  -> unit
+
+(** Whether [name] is an unsized abstract local type (from an unpacked
+    first-class module package, or sealed over one). *)
+val is_unsized_abstract : t -> Canonical_name.t -> bool
+
+(** Returns [name]'s already-checked declaration if available, without forcing
+    unchecked or splice declarations. *)
+val checked_decl : t -> Canonical_name.t -> Signature.Type_decl.t option
+
+(** For an already-checked top-level type constructor [name], returns the cached
+    set of 0-based parameter indices that must be sized (i.e. appear outside
+    [box]/[ptr]/[Stag.Type.t]/[raw_ptr]/[offset]). Returns [None] if [name] has
+    not been checked yet (without forcing it). *)
+val sized_params : t -> Canonical_name.t -> Int.Set.t option
+
+(** Declares and checks a surface [Syntax.Type_decl.t] for a local module
+    (rooted at [Module_path.Root.Local]), registering its constructors, fields,
+    and notifying [on_type_decl]. *)
+val declare_local_syntax_type
+  :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
+  -> t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Syntax.Type_decl.t
+  -> (Signature.Type_decl.t, Typecheck_error.t) Result.t
+
+(** Declares an already-elaborated [Signature.Constructor.t] as a local static
+    exception under a canonical name. *)
+val declare_local_exception
+  :  t
+  -> Module_scope.t
+  -> Canonical_name.t
+  -> Signature.Constructor.t
+  -> unit
+
 (** Whether a type of canonical name [name] is declared in [t]. *)
 val has_type : t -> Canonical_name.t -> bool
 
@@ -99,6 +146,51 @@ val set_seal_lookup
   :  t
   -> (viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option)
   -> unit
+
+(** Local module resolution hooks active while elaborating types inside a
+    lexical scope with [let module] bindings. *)
+module Local_lookup : sig
+  type t =
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
+    ; find_module_path : Syntax.Decl_path.t -> Module_path.t option
+    }
+
+  val empty : t
+end
+
+val with_local_lookup : t -> Local_lookup.t -> (unit -> 'a) -> 'a
+val local_lookup : t -> Local_lookup.t
+
+(** Enclosing type variable scope (either an annotation's variables or a type
+    declaration's parameters) threaded into [(module S with type t = 'a)]. *)
+module Enclosing_vars : sig
+  type t
+end
+
+(** Sets how [t] elaborates a package type [(module S)] into a
+    [Type.package_sig]. *)
+val set_package_elaborate
+  :  t
+  -> (module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> (Type.package_sig, Typecheck_error.t) Result.t)
+  -> unit
+
+(** Elaborates a type expression using [params] (bound locally, shadowing
+    [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.
+    [with type t['x] = 'x * 'a] inside a package type). *)
+val elaborate_with_enclosing
+  :  t
+  -> Module_scope.t
+  -> viewpoint:Module_scope.t
+  -> enclosing:Enclosing_vars.t
+  -> params:Type.arg String.Map.t
+  -> Syntax.Type_expr.t
+  -> (Type.ty, Typecheck_error.t) Result.t
 
 (** Declares the exception [name], a constructor of [exn], a member of
     [module_]. Its constructor's [index] is [0]: exceptions are told apart by
@@ -412,6 +504,14 @@ val crosses_access
   -> t
   -> Type.ty
   -> bool
+
+(** The variances of the parameters of [name] (as seen from [viewpoint], if
+    given). *)
+val variances
+  :  ?viewpoint:Module_scope.t
+  -> t
+  -> Canonical_name.t
+  -> Variance.t list option
 
 (** The layouts of the variables of its types. *)
 val layouts : t -> Var_layout.t

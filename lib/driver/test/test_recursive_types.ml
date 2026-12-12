@@ -1072,6 +1072,11 @@ let print_parts ty =
       go_row context
     | TRecord { id; row } | TVariant { id; row } ->
       if first nodes id then go_row row
+    | TPackage psig ->
+      List.iter (Type.package_slots psig) ~f:(fun slot ->
+        match slot.kind with
+        | Val ty | Mut ty -> go_ty ty
+        | Exn -> ())
   and go_row (row : Type.row) =
     match row with
     | REmpty -> ()

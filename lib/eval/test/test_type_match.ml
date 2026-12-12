@@ -374,3 +374,55 @@ let%expect_test "Mode_instance.atoms distinguishes DAG-shared TVar, TRecord, \
      (mode_free_equal true) (cyc_nonempty true))
     |}]
 ;;
+
+let%expect_test "TPackage matches with alpha-renamed self and bound \
+                 PType.params"
+  =
+  let outer_a = generic_ty () in
+  let param_s = generic_ty () in
+  let param_i = generic_ty () in
+  let self_s = Stag_types.Module_path.self (fresh_id ()) [] in
+  let self_i = Stag_types.Module_path.self (fresh_id ()) [] in
+  let mk_pkg ~self ~param ~outer_ty =
+    let t_cn = Canonical_name.create self "t" in
+    let box_t =
+      Type.TCon (Type.box_name, [ ATy (Type.TCon (t_cn, [ ATy outer_ty ])) ])
+    in
+    Type.TPackage
+      { self
+      ; name = None
+      ; items =
+          [ PType
+              { name = "t"
+              ; params = [ Type.ATy (TVar param) ]
+              ; kind = PAlias (Type.TTuple [ TVar param; outer_ty ])
+              }
+          ; PVal
+              { name = "get"
+              ; ty = Type.TArrow (box_t, outer_ty, Arrow_modes.default)
+              ; mut_ = false
+              ; stage = Nonportable
+              ; provenance = Gc
+              ; access = Writable
+              }
+          ]
+      }
+  in
+  let scheme = mk_pkg ~self:self_s ~param:param_s ~outer_ty:(TVar outer_a) in
+  let instance = mk_pkg ~self:self_i ~param:param_i ~outer_ty:Type.string in
+  let matched =
+    Type_match.match_vars
+      ~expand:(fun _ _ -> None)
+      ~preserve_tail:true
+      ~init:empty_matched
+      ~scheme
+      ~instance
+  in
+  let lookup v =
+    Map.find matched.ty_map v.Type.Var.id |> Option.map ~f:Type.to_string_hum
+  in
+  let outer_a = lookup outer_a in
+  let param_s_not_bound = Option.is_none (lookup param_s) in
+  print_s [%message (outer_a : string option) (param_s_not_bound : bool)];
+  [%expect {| ((outer_a (string)) (param_s_not_bound true)) |}]
+;;

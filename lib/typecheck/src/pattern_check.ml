@@ -86,11 +86,49 @@ module Alternative = struct
   ;;
 end
 
+let require_sized_pattern t (scope : Scope.t) (typed : Typed.Pattern.t) =
+  if not scope.check_modes
+  then typed
+  else (
+    (* Structural induction: pattern scrutinees are already sized; only [Deref]
+       unwraps a [box]/[ptr] into a newly-exposed pointee type, and [Array]
+       requires its element type to be sized. *)
+    let check_ty =
+      match typed.desc with
+      | Deref inner -> Some inner.ty
+      | Array _ -> Some typed.ty
+      | Any
+      | Var _
+      | Lit _
+      | Tuple _
+      | Construct _
+      | Record _
+      | Poly_variant _
+      | Poly_record _
+      | Dynamic_exception _
+      | Or _
+      | Error _ -> None
+    in
+    match check_ty with
+    | None -> typed
+    | Some ty ->
+      (match Package_sig.require_sized_result t scope.program.type_env ty with
+       | Ok () -> typed
+       | Error error ->
+         ignore
+           (Scope.report
+              scope
+              (Typecheck_error.unification_error ~loc:typed.loc error)
+            : Error_sink.Reported.t);
+         { typed with desc = Error [ typed ]; ty = Type.error }))
+;;
+
 (* As [Typecheck.expr_type], decoded code at the types it recorded. *)
-let rec pattern_type' ?expected ~alternative t (scope : Scope.t) ~pattern =
+let rec pattern_type' ?expected ~alternative t (scope : Scope.t) ~at ~pattern =
   let typed, vars =
-    pattern_type_of_view' ?expected ~alternative t scope ~pattern
+    pattern_type_of_view' ?expected ~alternative t scope ~at ~pattern
   in
+  let typed = require_sized_pattern t scope typed in
   match Source.Pattern.recorded pattern ~rank:scope.rank with
   | None -> typed, vars
   | Some recorded ->
@@ -112,10 +150,11 @@ and pattern_type_of_view'
   ~(alternative : Alternative.t option)
   t
   (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
   ~(pattern : Source.Pattern.t)
   : Typed.Pattern.t * Pattern_var.t list
   =
-  let pattern_type = pattern_type' ~alternative in
+  let pattern_type = pattern_type' ~alternative ~at in
   let loc = Source.Pattern.loc pattern in
   let node desc ty = { Typed.Pattern.desc; ty; loc } in
   let bind binder ty =
@@ -223,27 +262,263 @@ and pattern_type_of_view'
     in
     node (Array { items; open_ }) (Type.array elem_ty), bindings
   | Construct (constructor, args) ->
-    (match
-       Members.constructor_types
-         t
-         scope
-         constructor
-         ~args
-         ~tuple:Source.Pattern.tuple
-         ~expected
-         ~loc
-     with
-     | Error error -> fail error args
-     | Ok (constructor, args, result) ->
-       let args, bindings =
-         sub_patterns
-           (List.map args ~f:(fun (arg, ty, _) -> arg, ty))
-           ~steps:
-             (List.mapi args ~f:(fun index (_, _, modality) ->
-                Mode_shape.Path.Step.Part
-                  (Arg (constructor.name, index), modality)))
+    (match Members.find_dynamic_exception scope constructor with
+     | Some exn_binding ->
+       let resolve_exn_entry (entry : Env.Entry.t) ~name =
+         match Resolution.of_entry scope ~name:(Local name) (Some entry) with
+         | Local entry ->
+           let embedding = Uses.embedding scope entry ~name ~loc in
+           let ctx = Scope.modes scope in
+           let (), _ =
+             Mode_rules.evaluate
+               ctx
+               at
+               ~loc
+               ~why:(sprintf "exception %s is matched" name)
+               (fun sub_at ->
+                  Mode_rules.use
+                    ?embedding
+                    ctx
+                    sub_at
+                    entry
+                    ~locks:scope.locks
+                    ~by_symbol:false
+                    ~toplevel:false
+                    ~name
+                    ~loc)
+           in
+           Ok (Typed.Var_ref.Bound entry.binder)
+         | Embedded entry ->
+           let embedding = Uses.embedding scope entry ~name ~loc in
+           let ctx = Scope.modes scope in
+           let (), _ =
+             Mode_rules.evaluate
+               ctx
+               at
+               ~loc
+               ~why:(sprintf "exception %s is matched" name)
+               (fun sub_at ->
+                  Mode_rules.use
+                    ?embedding
+                    ctx
+                    sub_at
+                    entry
+                    ~locks:scope.locks
+                    ~by_symbol:false
+                    ~toplevel:false
+                    ~name
+                    ~loc)
+           in
+           Ok (Typed.Var_ref.Persistent entry.binder)
+         | By_symbol entry ->
+           (match entry.binder with
+            | Toplevel ident -> Ok (Typed.Var_ref.By_symbol ident)
+            | Local _ -> Ok (Typed.Var_ref.Bound entry.binder))
+         | Unusable kind -> Error (Typecheck_error.create ~loc kind)
+         | Free { unusable = Some _; _ } ->
+           Error
+             (Typecheck_error.create
+                ~loc
+                (Not_embeddable { name; why = Unknown; spliced = false }))
+         | Free { unusable = None; _ } ->
+           Error
+             (Typecheck_error.create
+                ~loc
+                (Not_in_scope (Syntax.Decl_path.Path [ Name name ])))
        in
-       node (Construct (constructor, args)) result, bindings)
+       let tag_res, ctor =
+         match exn_binding with
+         | Local { tag_entry; ctor } ->
+           ( resolve_exn_entry tag_entry ~name:ctor.name
+             |> Result.map ~f:(fun vr -> Typed.Exn_tag_ref.Local vr)
+           , ctor )
+         | Package_slot { pkg_entry; pkg_slots; index; ctor } ->
+           ( resolve_exn_entry pkg_entry ~name:ctor.name
+             |> Result.map ~f:(fun pkg ->
+               Typed.Exn_tag_ref.Package_slot
+                 { pkg; index; slot_kinds = pkg_slots })
+           , ctor )
+         | Static _ -> assert false
+       in
+       (match tag_res with
+        | Error err -> fail err args
+        | Ok tag ->
+          let arity = List.length ctor.args in
+          let arg_pats =
+            match arity, args with
+            | 1, _ :: _ :: _ -> [ Source.Pattern.tuple args ]
+            | _ -> args
+          in
+          if List.length arg_pats <> arity
+          then
+            fail
+              (Typecheck_error.create
+                 ~loc
+                 (Constructor_arity_mismatch
+                    { constructor =
+                        Canonical_name.create (Module_path.program []) ctor.name
+                    ; expected = arity
+                    ; got = List.length arg_pats
+                    }))
+              args
+          else (
+            let args, bindings =
+              sub_patterns
+                (List.zip_exn arg_pats ctor.args)
+                ~steps:
+                  (List.mapi ctor.modalities ~f:(fun arg_idx modality ->
+                     Mode_shape.Path.Step.Part
+                       ( Arg
+                           ( Canonical_name.create
+                               (Module_path.program [])
+                               ctor.name
+                           , arg_idx )
+                       , Type_env.modality modality ~of_:Type.exn )))
+            in
+            ( node
+                (Dynamic_exception
+                   { tag
+                   ; arg_tys = ctor.args
+                   ; modalities = ctor.modalities
+                   ; args
+                   })
+                Type.exn
+            , bindings )))
+     | None ->
+       (match
+          Members.constructor_types
+            t
+            scope
+            constructor
+            ~args
+            ~tuple:Source.Pattern.tuple
+            ~expected
+            ~loc
+        with
+        | Error error -> fail error args
+        | Ok (constructor, args, result) ->
+          let args, bindings =
+            sub_patterns
+              (List.map args ~f:(fun (arg, ty, _) -> arg, ty))
+              ~steps:
+                (List.mapi args ~f:(fun index (_, _, modality) ->
+                   Mode_shape.Path.Step.Part
+                     (Arg (constructor.name, index), modality)))
+          in
+          node (Construct (constructor, args)) result, bindings))
+  | Dynamic_exception { tag; arg_tys; modalities; args } ->
+    let check_tag_var_ref (vr : Typed.Var_ref.t) =
+      match vr with
+      | Bound (Local ident as binder) | Persistent (Local ident as binder) ->
+        let name = Typed.Ident.to_string ident in
+        (match Env.find_binder scope.locals binder ~name with
+         | Some entry ->
+           let resolution =
+             if not scope.check_modes
+             then
+               Resolution.of_static
+                 scope
+                 (Option.value_exn (Typed.Var_ref.static_resolution vr))
+                 ~name:ident.name
+                 entry
+             else Resolution.of_entry scope ~name:ident.name (Some entry)
+           in
+           let ctx = Scope.modes scope in
+           (match resolution with
+            | Local entry ->
+              let embedding = Uses.embedding scope entry ~name ~loc in
+              let (), _ =
+                Mode_rules.evaluate
+                  ctx
+                  at
+                  ~loc
+                  ~why:(sprintf "exception %s is matched" name)
+                  (fun sub_at ->
+                     Mode_rules.use
+                       ?embedding
+                       ctx
+                       sub_at
+                       entry
+                       ~locks:scope.locks
+                       ~by_symbol:false
+                       ~toplevel:false
+                       ~name
+                       ~loc)
+              in
+              Ok (Typed.Var_ref.Bound entry.binder)
+            | Embedded entry ->
+              let embedding = Uses.embedding scope entry ~name ~loc in
+              let (), _ =
+                Mode_rules.evaluate
+                  ctx
+                  at
+                  ~loc
+                  ~why:(sprintf "exception %s is matched" name)
+                  (fun sub_at ->
+                     Mode_rules.use
+                       ?embedding
+                       ctx
+                       sub_at
+                       entry
+                       ~locks:scope.locks
+                       ~by_symbol:false
+                       ~toplevel:false
+                       ~name
+                       ~loc)
+              in
+              Ok (Typed.Var_ref.Persistent entry.binder)
+            | By_symbol entry ->
+              (match entry.binder with
+               | Toplevel tid -> Ok (Typed.Var_ref.By_symbol tid)
+               | Local _ -> Ok (Typed.Var_ref.Bound entry.binder))
+            | Unusable kind -> Error (Typecheck_error.create ~loc kind)
+            | Free { unusable = Some _; _ } ->
+              Error
+                (Typecheck_error.create
+                   ~loc
+                   (Not_embeddable { name; why = Unknown; spliced = true }))
+            | Free { unusable = None; _ } ->
+              Error
+                (Typecheck_error.create
+                   ~loc
+                   (Not_in_scope (Syntax.Decl_path.Path [ Name name ]))))
+         | None -> Ok vr)
+      | Bound (Toplevel _)
+      | Persistent (Toplevel _)
+      | By_symbol _ | Free _ | Prim _ | Intrinsic _ -> Ok vr
+    in
+    let tag_res : (Typed.Exn_tag_ref.t, Typecheck_error.t) Result.t =
+      match tag with
+      | Local vr ->
+        Result.map (check_tag_var_ref vr) ~f:(fun vr ->
+          Typed.Exn_tag_ref.Local vr)
+      | Package_slot { pkg; index; slot_kinds } ->
+        Result.map (check_tag_var_ref pkg) ~f:(fun pkg ->
+          Typed.Exn_tag_ref.Package_slot { pkg; index; slot_kinds })
+    in
+    (match tag_res with
+     | Error err -> fail err args
+     | Ok tag ->
+       let pairs =
+         match List.zip args arg_tys with
+         | Ok pairs -> pairs
+         | Unequal_lengths ->
+           List.map args ~f:(fun p -> p, Scope.fresh_ty t scope)
+       in
+       let steps =
+         List.mapi pairs ~f:(fun arg_idx _ ->
+           let modality =
+             List.nth modalities arg_idx
+             |> Option.value ~default:Member_modality.Id
+           in
+           Mode_shape.Path.Step.Part
+             ( Arg
+                 (Canonical_name.create (Module_path.program []) "exn", arg_idx)
+             , Type_env.modality modality ~of_:Type.exn ))
+       in
+       let args, bindings = sub_patterns pairs ~steps in
+       ( node (Dynamic_exception { tag; arg_tys; modalities; args }) Type.exn
+       , bindings ))
   | Record fields ->
     (match
        Members.record_fields t scope fields ~all_required:false ~expected ~loc
@@ -324,6 +599,7 @@ and pattern_type_of_view'
         ~alternative:(Some right_alternative)
         t
         scope
+        ~at
         ~pattern:right
         ?expected
     in
@@ -340,6 +616,6 @@ and pattern_type_of_view'
     , Pattern_var.alternatives left_vars right_vars )
 ;;
 
-let pattern_type ?expected t scope ~pattern =
-  pattern_type' ?expected ~alternative:None t scope ~pattern
+let pattern_type ?expected t scope ~at ~pattern =
+  pattern_type' ?expected ~alternative:None t scope ~at ~pattern
 ;;

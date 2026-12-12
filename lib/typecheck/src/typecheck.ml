@@ -69,6 +69,33 @@ let is_syntax ty =
   | _ -> false
 ;;
 
+let package_slot_modalities (ty : Type.ty) (index : int) =
+  let default =
+    Mode.Stage.Nonportable, Mode.Provenance.Gc, Mode.Access.Writable
+  in
+  match Type.canonical_ty ty with
+  | TPackage psig ->
+    let rec collect (s : Type.package_sig) acc =
+      List.fold s.items ~init:acc ~f:(fun acc item ->
+        match item with
+        | Type.PVal { stage; provenance; access; _ } ->
+          Some (stage, provenance, access) :: acc
+        | PException _ -> None :: acc
+        | PModule { sig_; _ } -> collect sig_ acc
+        | PType _ | PModule_alias _ | PModule_type _ -> acc)
+    in
+    let mods = List.rev (collect psig []) in
+    Option.value (Option.join (List.nth mods index)) ~default
+  | _ -> default
+;;
+
+let package_slot_name (kinds : Type.Package_slot.t list) (index : int) =
+  match List.nth kinds index with
+  | Some { path; _ } when not (List.is_empty path) ->
+    String.concat ~sep:"." path
+  | Some _ | None -> sprintf "slot#%d" index
+;;
+
 let expr_node ~loc ?(made = Typed.Expr.Made.none) desc ty =
   { Typed.Expr.desc; ty; loc; made }
 ;;
@@ -690,6 +717,8 @@ and check_toplevel_in
     ; level = 0
     ; rank
     ; locals = Env.create ()
+    ; local_modules = String.Map.empty
+    ; local_struct = None
     ; quote = None
     ; module_ = toplevel.module_
     ; scc
@@ -950,6 +979,79 @@ and with_bindings (scope : Scope.t) bindings ~f =
        Typed.Ident.to_string ident, Scope.entry scope ~ident ~scheme:ty ~mode))
     ~f
 
+and require_sized_expr t (scope : Scope.t) (typed : Typed.Expr.t) =
+  if not scope.check_modes
+  then typed
+  else (
+    (* Structural induction: compound/binding-preserving forms derive their
+       sizedness from their already-checked subexpressions and binders, so we
+       only walk leaves, unboxing forms ([Deref]), and fresh-type/boundary forms
+       (keeping chains like [let a1 = (a0, 1) in ...] strictly linear). *)
+    let needs_check =
+      match typed.desc with
+      | Lit _
+      | Var (Bound (Local _), _)
+      | App _
+      | Let _
+      | Seq _
+      | Let_mut _
+      | Assign _
+      | Fun _
+      | Annotated _
+      | Marked _
+      | Settled_splice _
+      | Toplevel_splice _
+      | In_viewpoint _
+      | Tuple _
+      | Index_set _
+      | Addr _
+      | Offset_base
+      | Offset _
+      | At_offset _
+      | Record _
+      | Field _
+      | Record_update _
+      | Store _
+      | Match { cases = _ :: _; _ }
+      | Poly_record _
+      | Poly_field _
+      | Poly_extend _
+      | Poly_restrict _
+      | Poly_update _
+      | Package_set_mut _
+      | Fresh_exn _
+      | Expect _
+      | Type _
+      | Error _ -> false
+      | Var
+          ( ( Bound (Toplevel _)
+            | Persistent _ | By_symbol _ | Free _ | Prim _ | Intrinsic _ )
+          , _ )
+      | Splice _ | Quote _ | Array _ | Index _ | Deref _ | Construct _
+      | Match { cases = []; _ }
+      | Poly_variant _
+      | Pack _
+      | Package_get _
+      | Package_get_mut _
+      | Package_addr_mut _
+      | Dynamic_exn_construct _
+      | External _ -> true
+    in
+    if not needs_check
+    then typed
+    else (
+      match
+        Package_sig.require_sized_result t scope.program.type_env typed.ty
+      with
+      | Ok () -> typed
+      | Error error ->
+        ignore
+          (Scope.report
+             scope
+             (Typecheck_error.unification_error ~loc:typed.loc error)
+           : Error_sink.Reported.t);
+        { typed with desc = Error [ typed ]; ty = Type.error }))
+
 (* Decoded code is checked at the types it recorded of its nodes: the types its
    instance had them at, which this check, of the same code, must find too (see
    [docs/plans.md], "Code wire format"). *)
@@ -957,6 +1059,7 @@ and expr_type ?expected ?hint ?applied ?alias t (scope : Scope.t) ~at ~expr =
   let typed =
     expr_type_of_view ?expected ?hint ?applied ?alias t scope ~at ~expr
   in
+  let typed = require_sized_expr t scope typed in
   match Source.Expr.recorded expr ~rank:scope.rank with
   | None -> typed
   | Some recorded -> at_recorded t scope typed ~recorded
@@ -1046,17 +1149,29 @@ and expr_type_of_view
          ~var:(Scope.mode_var scope)
          ~loc
          (fun at ->
-            let%map.Result ty, var_ref, views =
-              match path with
-              | Path _ | Root _ | Resolved_module _ ->
-                named_var_type t scope ~at ~path ~loc
-              | Resolved decl ->
-                let%map.Result ty, var_ref =
-                  resolved_value_type t scope ~at decl ~loc
-                in
-                ty, var_ref, decl.views
-            in
-            node (Var (var_ref, views)) ty)
+            match Pack_check.find_local_value scope path with
+            | Some (Ok binding) ->
+              Pack_check.local_value_expr
+                (pack_callbacks ())
+                t
+                scope
+                ~at
+                ~loc
+                ~name:(Syntax.Decl_path.to_string path)
+                binding
+            | Some (Error err) -> Error err
+            | None ->
+              let%map.Result ty, var_ref, views =
+                match path with
+                | Path _ | Root _ | Resolved_module _ ->
+                  named_var_type t scope ~at ~path ~loc
+                | Resolved decl ->
+                  let%map.Result ty, var_ref =
+                    resolved_value_type t scope ~at decl ~loc
+                  in
+                  ty, var_ref, decl.views
+              in
+              node (Var (var_ref, views)) ty)
      with
      | Error error -> fail error
      | Ok var ->
@@ -1089,7 +1204,25 @@ and expr_type_of_view
        Mode_rules.Alloc.stack modes at ~loc (fun at ->
          expr_type ?expected ~hint t scope ~at ~expr:inner)
      with
-     | Ok inner -> node (Marked (Stack, inner)) inner.ty
+     | Ok inner ->
+       let rec push_stack_to_pack (e : Typed.Expr.t) : Typed.Expr.t option =
+         match e.desc with
+         | Pack _ ->
+           Some { e with desc = Marked (Stack, e); made = Typed.Expr.Made.none }
+         | Let l ->
+           Option.map (push_stack_to_pack l.in_) ~f:(fun in_ ->
+             { e with desc = Let { l with in_ } })
+         | Let_mut l ->
+           Option.map (push_stack_to_pack l.in_) ~f:(fun in_ ->
+             { e with desc = Let_mut { l with in_ } })
+         | _ -> None
+       in
+       (match inner.desc with
+        | Let _ | Let_mut _ ->
+          (match push_stack_to_pack inner with
+           | Some wrapped -> wrapped
+           | None -> node (Marked (Stack, inner)) inner.ty)
+        | _ -> node (Marked (Stack, inner)) inner.ty)
      | Error inner ->
        fail
          ~children:[ inner ]
@@ -1392,38 +1525,50 @@ and expr_type_of_view
     Mode_rules.Parts.finish parts;
     node (Tuple exprs) (Type.TTuple (tys exprs))
   | Construct (constructor, args) ->
-    (match
-       Members.constructor_types
+    (match Members.find_dynamic_exception scope constructor with
+     | Some exn_binding ->
+       Pack_check.dynamic_exn_construct
+         (pack_callbacks ())
          t
          scope
-         constructor
-         ~args
-         ~tuple:Source.Expr.tuple
-         ~expected
+         ~at
          ~loc
-     with
-     | Error { kind = Unbound_constructor path; loc = error_loc; _ }
-       when Module_scope.names_functor scope.module_ path ->
-       (* [F(A).v]: its arguments are modules, not constructors. *)
-       fail
-         (Typecheck_error.create
-            ~loc:error_loc
-            (Functor_application_in_value_path (Syntax.Decl_path.to_string path)))
-         ~children:[]
-     | Error error -> fail error ~children:(infer args)
-     | Ok (constructor, args, result) ->
-       let parts = Mode_rules.Parts.create modes at in
-       let args =
-         List.mapi args ~f:(fun index (expr, ty, modality) ->
-           Mode_rules.Parts.part
-             parts
-             (Arg (constructor.name, index))
-             modality
-             ~ty
-             (fun at -> check_expr t scope ~at ~expr ~ty))
-       in
-       Mode_rules.Parts.finish parts;
-       node (Construct (constructor, args)) result)
+         exn_binding
+         args
+     | None ->
+       (match
+          Members.constructor_types
+            t
+            scope
+            constructor
+            ~args
+            ~tuple:Source.Expr.tuple
+            ~expected
+            ~loc
+        with
+        | Error { kind = Unbound_constructor path; loc = error_loc; _ }
+          when Module_scope.names_functor scope.module_ path ->
+          (* [F(A).v]: its arguments are modules, not constructors. *)
+          fail
+            (Typecheck_error.create
+               ~loc:error_loc
+               (Functor_application_in_value_path
+                  (Syntax.Decl_path.to_string path)))
+            ~children:[]
+        | Error error -> fail error ~children:(infer args)
+        | Ok (constructor, args, result) ->
+          let parts = Mode_rules.Parts.create modes at in
+          let args =
+            List.mapi args ~f:(fun index (expr, ty, modality) ->
+              Mode_rules.Parts.part
+                parts
+                (Arg (constructor.name, index))
+                modality
+                ~ty
+                (fun at -> check_expr t scope ~at ~expr ~ty))
+          in
+          Mode_rules.Parts.finish parts;
+          node (Construct (constructor, args)) result))
   | Record fields ->
     (match
        Members.record_fields t scope fields ~all_required:true ~expected ~loc
@@ -1577,6 +1722,362 @@ and expr_type_of_view
         expr.ty)
     in
     node (Poly_variant (tag, arg)) (Poly_row.variant t scope ~tag ~arg:arg_ty)
+  | Pack_syntax (mod_expr, mty_opt) ->
+    Pack_check.pack_syntax_type
+      ?expected
+      (pack_callbacks ())
+      t
+      scope
+      ~at
+      ~loc
+      mod_expr
+      mty_opt
+  | Let_module { name; mty; mod_expr; body } ->
+    Pack_check.let_module_type
+      (pack_callbacks ())
+      t
+      scope
+      ~at
+      ~loc
+      ~name
+      ~mty
+      ~mod_expr
+      ~check_body:(fun body_scope ~at ->
+        expr_type t body_scope ~at ~expr:body ?expected ~hint)
+  | Pack_ir { slots; slot_kinds; pkg_ty } ->
+    let check_slot
+      ~pkg_mode
+      index
+      (slot : Source.Expr.t Source.Expr.Pack_slot.t)
+      : Typed.Expr.t Typed.Expr.Pack_slot.t
+      =
+      let stage, provenance, access = package_slot_modalities pkg_ty index in
+      let name = package_slot_name slot_kinds index in
+      let slot_ty =
+        match List.nth slot_kinds index with
+        | Some { kind = Val ty | Mut ty; _ } -> ty
+        | Some { kind = Exn; _ } | None -> Type.error
+      in
+      match slot with
+      | Val e ->
+        let e =
+          Mode_rules.Package.pack_val
+            modes
+            at
+            ~pkg_mode
+            ~ty:slot_ty
+            ~stage
+            ~provenance
+            ~access
+            ~name
+            ~loc
+            (fun slot_at -> expr_type t scope ~at:slot_at ~expr:e)
+        in
+        Val e
+      | Mut (Local ident) ->
+        (match
+           Env.find_binder
+             scope.locals
+             (Local ident)
+             ~name:(Typed.Ident.to_string ident)
+         with
+         | Some ({ held = Some entry_held; _ } as entry) ->
+           Mode_rules.Package.pack_local_mut
+             modes
+             at
+             ~pkg_mode
+             ~entry
+             ~held:(entry_held :> Mode.Var.t)
+             ~locks:scope.locks
+             ~ty:slot_ty
+             ~stage
+             ~provenance
+             ~access
+             ~name
+             ~loc
+         | Some _ | None ->
+           Mode_rules.Package.pack_mut_pkg_mode modes ~pkg_mode ~name ~loc);
+        Mut (Local ident)
+      | Mut (Toplevel var) ->
+        let ident =
+          match var with
+          | Ref (Bound (Toplevel ident), _)
+          | Ref (Persistent (Toplevel ident), _)
+          | Ref (By_symbol ident, _) -> ident
+          | Path (Resolved { name; _ }, _) ->
+            (Program_env.toplevel scope.program name).ident
+          | _ ->
+            raise_s
+              [%message "Pack_ir: unexpected non-toplevel Mut_target.Toplevel"]
+        in
+        (match
+           Program_env.find_toplevel
+             scope.program
+             (Typed.Toplevel_ident.name ident)
+         with
+         | Some tl ->
+           (match seen_toplevel_entry t scope tl ~seals:[] ~loc with
+            | Ok entry ->
+              let (), _ =
+                Mode_rules.evaluate
+                  modes
+                  at
+                  ~loc
+                  ~why:
+                    (sprintf "mutable %s is packed into a module package" name)
+                  (fun tl_at ->
+                     Mode_rules.use
+                       modes
+                       tl_at
+                       entry
+                       ~locks:scope.locks
+                       ~by_symbol:false
+                       ~toplevel:true
+                       ~name
+                       ~loc)
+              in
+              (match entry.held with
+               | Some held ->
+                 Mode_rules.Package.pack_mut
+                   modes
+                   ~pkg_mode
+                   ~held:(held :> Mode.Var.t)
+                   ~ty:slot_ty
+                   ~stage
+                   ~provenance
+                   ~access
+                   ~name
+                   ~loc
+               | None ->
+                 Mode_rules.Package.pack_mut_pkg_mode modes ~pkg_mode ~name ~loc)
+            | Error err ->
+              ignore (Scope.report scope err : Error_sink.Reported.t);
+              Mode_rules.Package.pack_mut_pkg_mode modes ~pkg_mode ~name ~loc)
+         | None ->
+           Mode_rules.Package.pack_mut_pkg_mode modes ~pkg_mode ~name ~loc);
+        Mut (Toplevel ident)
+      | Mut
+          (Package_slot
+            { pkg; index = src_idx; slot_kinds = src_slots; content_ty }) ->
+        let pkg, pkg_use_mode =
+          Mode_rules.evaluate
+            modes
+            at
+            ~loc
+            ~why:(sprintf "mutable %s is packed into a module package" name)
+            (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+        in
+        let src_stage, src_prov, src_acc =
+          package_slot_modalities pkg.ty src_idx
+        in
+        let held =
+          Mode_rules.annotated_sig
+            modes
+            ~stage:src_stage
+            ~provenance:src_prov
+            ~access:src_acc
+            ~loc
+        in
+        Mode_rules.Package.pack_mut
+          ~cell_mode:pkg_use_mode
+          modes
+          ~pkg_mode
+          ~held
+          ~ty:content_ty
+          ~stage
+          ~provenance
+          ~access
+          ~name
+          ~loc;
+        Mut
+          (Package_slot
+             { pkg; index = src_idx; slot_kinds = src_slots; content_ty })
+      | Exn (Static cn) -> Exn (Static cn)
+      | Exn (Local vr) ->
+        let vr_res, _ =
+          Mode_rules.evaluate
+            modes
+            at
+            ~loc
+            ~why:(sprintf "exception %s is packed into a module package" name)
+            (fun sub_at -> var_ref_type t scope ~at:sub_at ~views:[] vr ~loc)
+        in
+        let vr =
+          match vr_res with
+          | Ok (_, vr') -> vr'
+          | Error err ->
+            ignore (Scope.report scope err : Error_sink.Reported.t);
+            vr
+        in
+        Exn (Local vr)
+      | Exn (Package_slot { pkg; index = src_idx; slot_kinds = src_slots }) ->
+        let pkg, _ =
+          Mode_rules.evaluate
+            modes
+            at
+            ~loc
+            ~why:(sprintf "exception %s is packed from a module package" name)
+            (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+        in
+        Exn (Package_slot { pkg; index = src_idx; slot_kinds = src_slots })
+    in
+    let slots, alloc_id =
+      Mode_rules.Alloc.package modes at ~loc (fun pkg_mode ->
+        List.mapi slots ~f:(check_slot ~pkg_mode))
+    in
+    node
+      ~made:{ Typed.Expr.Made.none with made = alloc_id }
+      (Pack { slots; slot_kinds })
+      pkg_ty
+  | Package_get { pkg; index; slot_kinds } ->
+    let name = package_slot_name slot_kinds index in
+    let pkg, pkg_mode =
+      Mode_rules.evaluate
+        modes
+        at
+        ~loc
+        ~why:(sprintf "%s is accessed" name)
+        (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+    in
+    let ty =
+      match List.nth slot_kinds index with
+      | Some { kind = Val ty; _ } -> ty
+      | _ -> Scope.fresh_ty t scope
+    in
+    let stage, provenance, access = package_slot_modalities pkg.ty index in
+    Mode_rules.Package.get_of_mode
+      modes
+      at
+      ~pkg_mode
+      ~ty
+      ~stage
+      ~provenance
+      ~access
+      ~name
+      ~loc;
+    node (Package_get { pkg; index; slot_kinds }) ty
+  | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+    let name = package_slot_name slot_kinds index in
+    let pkg, pkg_mode =
+      Mode_rules.evaluate
+        modes
+        at
+        ~loc
+        ~why:(sprintf "%s is accessed" name)
+        (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+    in
+    let stage, provenance, access = package_slot_modalities pkg.ty index in
+    Mode_rules.Package.get_mut_of_mode
+      modes
+      at
+      ~pkg_mode
+      ~ty:content_ty
+      ~stage
+      ~provenance
+      ~access
+      ~name
+      ~loc;
+    node (Package_get_mut { pkg; index; slot_kinds; content_ty }) content_ty
+  | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+    let name = package_slot_name slot_kinds index in
+    let pkg, pkg_mode =
+      Mode_rules.evaluate
+        modes
+        at
+        ~loc
+        ~why:(sprintf "%s is accessed" name)
+        (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+    in
+    let stage, provenance, access = package_slot_modalities pkg.ty index in
+    let value =
+      Mode_rules.Package.set_mut_of_mode
+        modes
+        at
+        ~pkg_mode
+        ~ty:content_ty
+        ~stage
+        ~provenance
+        ~access
+        ~name
+        ~loc
+        (fun val_at -> check_expr t scope ~at:val_at ~expr:value ~ty:content_ty)
+    in
+    node
+      (Package_set_mut { pkg; index; slot_kinds; content_ty; value })
+      Type.unit
+  | Package_addr_mut { pkg; index; slot_kinds; content_ty; ptr_ty } ->
+    let name = package_slot_name slot_kinds index in
+    let pkg, pkg_mode =
+      Mode_rules.evaluate
+        modes
+        at
+        ~loc
+        ~why:(sprintf "%s is accessed" name)
+        (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+    in
+    let ty =
+      match Type.of_ptr ptr_ty with
+      | Some (_, held) -> Type.ptr ~held content_ty
+      | None -> Type.ptr content_ty
+    in
+    let _, _, access = package_slot_modalities pkg.ty index in
+    Mode_rules.Package.addr_mut_of_mode
+      modes
+      at
+      ~pkg_mode
+      ~ptr_ty:ty
+      ~access
+      ~name
+      ~loc;
+    node (Package_addr_mut { pkg; index; slot_kinds; content_ty }) ty
+  | Fresh_exn { name } -> node (Fresh_exn { name }) Type.exn_tag
+  | Dynamic_exn_construct { source; modalities; args } ->
+    let source : Typed.Expr.t Typed.Expr.Exn_source.t =
+      match source with
+      | Static cn -> Static cn
+      | Local vr ->
+        let vr_res, _ =
+          Mode_rules.evaluate
+            modes
+            at
+            ~loc
+            ~why:"an exception is constructed"
+            (fun sub_at -> var_ref_type t scope ~at:sub_at ~views:[] vr ~loc)
+        in
+        let vr =
+          match vr_res with
+          | Ok (_, vr') -> vr'
+          | Error err ->
+            ignore (Scope.report scope err : Error_sink.Reported.t);
+            vr
+        in
+        Local vr
+      | Package_slot { pkg; index; slot_kinds } ->
+        let pkg, _ =
+          Mode_rules.evaluate
+            modes
+            at
+            ~loc
+            ~why:"an exception is constructed"
+            (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+        in
+        Package_slot { pkg; index; slot_kinds }
+    in
+    let parts = Mode_rules.Parts.create modes at in
+    let args =
+      List.mapi args ~f:(fun arg_idx expr ->
+        let modality =
+          List.nth modalities arg_idx
+          |> Option.value ~default:Member_modality.Id
+        in
+        Mode_rules.Parts.part
+          parts
+          (Arg (Canonical_name.create (Module_path.program []) "exn", arg_idx))
+          (Type_env.modality modality ~of_:Type.exn)
+          (fun arg_at -> expr_type t scope ~at:arg_at ~expr))
+    in
+    Mode_rules.Parts.finish parts;
+    node (Dynamic_exn_construct { source; modalities; args }) Type.exn
 
 (* Only checked for its errors, as what it is part of did not check. *)
 and discarded t scope expr =
@@ -1738,9 +2239,7 @@ and application_type
   then node ~made:{ Typed.Expr.Made.none with made; static_buf } (App (f, x)) b
   else node (Error [ f; x ]) Type.error
 
-and let_type
-  ?expected
-  ~hint
+and let_type_k
   t
   (scope : Scope.t)
   ~(at : Mode_rules.Expected.t)
@@ -1751,7 +2250,7 @@ and let_type
   ~annot
   ~mode_annot
   ~body
-  ~in_
+  ~k
   =
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
@@ -1881,37 +2380,30 @@ and let_type
   then (
     Unify.lower_ty ~rank:scope.rank ty;
     decided (Var_layout.decide layouts ~rank:scope.rank ~finality:Provisional));
-  let in_ =
-    Env.with_bindings
-      scope.locals
-      (Option.to_list
-         (Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
-            ( name
-            , Scope.entry
-                scope
-                ~ident
-                ~scheme:ty
-                ?shape:
-                  (if (not is_function) && Option.is_none mode_annot
-                   then Some shape
-                   else None)
-                ~mode:
-                  (if is_function
-                   then Mode_rules.Binding.closure mode
-                   else
-                     Mode_rules.Binding.value
-                       modes
-                       mode
-                       mode_annot
-                       ~var:(Scope.mode_var scope)) ))))
-      ~f:(fun () ->
-        expr_type
-          t
+  let entry_opt =
+    Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
+      ( name
+      , Scope.entry
           scope
-          ~at:(Mode_rules.Expected.whole at)
-          ~expr:in_
-          ?expected
-          ~hint)
+          ~ident
+          ~scheme:ty
+          ?shape:
+            (if (not is_function) && Option.is_none mode_annot
+             then Some shape
+             else None)
+          ~mode:
+            (if is_function
+             then Mode_rules.Binding.closure mode
+             else
+               Mode_rules.Binding.value
+                 modes
+                 mode
+                 mode_annot
+                 ~var:(Scope.mode_var scope)) ))
+  in
+  let in_ =
+    Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
+      k (Option.map entry_opt ~f:snd))
   in
   node
     ~made:
@@ -1933,9 +2425,42 @@ and let_type
        })
     in_.ty
 
-and let_mut_type
+and let_type
   ?expected
   ~hint
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  ~nonrec_
+  ~binder
+  ~args
+  ~annot
+  ~mode_annot
+  ~body
+  ~in_
+  =
+  let_type_k
+    t
+    scope
+    ~at
+    ~loc
+    ~nonrec_
+    ~binder
+    ~args
+    ~annot
+    ~mode_annot
+    ~body
+    ~k:(fun _ ->
+      expr_type
+        t
+        scope
+        ~at:(Mode_rules.Expected.whole at)
+        ~expr:in_
+        ?expected
+        ~hint)
+
+and let_mut_type_k
   t
   (scope : Scope.t)
   ~(at : Mode_rules.Expected.t)
@@ -1944,7 +2469,7 @@ and let_mut_type
   ~annot
   ~held_annot
   ~body
-  ~in_
+  ~k
   =
   let modes = Scope.modes scope in
   let node = expr_node ~loc in
@@ -1986,25 +2511,40 @@ and let_mut_type
       ~loc
   in
   let made = Mode_rules.Alloc.cell modes ~loc (mode :> Mode.Var.t) in
+  let entry_opt =
+    Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
+      name, Scope.entry scope ~ident ~scheme:ty ~mode ~held)
+  in
   let in_ =
-    Env.with_bindings
-      scope.locals
-      (Option.to_list
-         (Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
-            name, Scope.entry scope ~ident ~scheme:ty ~mode ~held)))
-      ~f:(fun () ->
-        expr_type
-          t
-          scope
-          ~at:(Mode_rules.Expected.whole at)
-          ~expr:in_
-          ?expected
-          ~hint)
+    Env.with_bindings scope.locals (Option.to_list entry_opt) ~f:(fun () ->
+      k (Option.map entry_opt ~f:snd))
   in
   node
     ~made:{ Typed.Expr.Made.none with made }
     (Let_mut { ident; annot; mode = held_annot; body; in_ })
     in_.ty
+
+and let_mut_type
+  ?expected
+  ~hint
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~loc
+  ~binder
+  ~annot
+  ~held_annot
+  ~body
+  ~in_
+  =
+  let_mut_type_k t scope ~at ~loc ~binder ~annot ~held_annot ~body ~k:(fun _ ->
+    expr_type
+      t
+      scope
+      ~at:(Mode_rules.Expected.whole at)
+      ~expr:in_
+      ?expected
+      ~hint)
 
 (* [&place]: a pointer to a [let mut] variable's cell, a pointee, an array
    element, or a field of one of these. *)
@@ -2087,8 +2627,22 @@ and offset_type ?expected t (scope : Scope.t) ~loc steps =
   match path.desc with
   | Error _ -> expr_node ~loc (Error [ path ]) Type.error
   | _ ->
-    let modality = Mode_rules.path_modality (Scope.modes scope) modality ~loc in
-    expr_node ~loc (Offset path) (Type.offset ~modality whole path.ty)
+    let res =
+      let modality =
+        Mode_rules.path_modality (Scope.modes scope) modality ~loc
+      in
+      expr_node ~loc (Offset path) (Type.offset ~modality whole path.ty)
+    in
+    if not scope.check_modes
+    then res
+    else (
+      match Package_sig.require_sized_result t scope.program.type_env whole with
+      | Ok () -> res
+      | Error error ->
+        ignore
+          (Scope.report scope (Typecheck_error.unification_error ~loc error)
+           : Error_sink.Reported.t);
+        expr_node ~loc (Error [ res ]) Type.error)
 
 (* [pointer], a [ptr] or [box], moved by [offset] to a part of what it points
    to. A pointer's cell holds what both its and the offset's modality allow. *)
@@ -2176,12 +2730,30 @@ and address_type t (scope : Scope.t) ~at ~loc place =
   let base_at = Mode_rules.Expected.nontail at in
   let through (pointer : Typed.Expr.t) =
     let root_node = expr_node ~loc:(Source.Expr.loc root) in
+    let check_pointee pointee ~held =
+      let addr_expr = address (root_node (Deref pointer) pointee) ~held in
+      if not scope.check_modes
+      then addr_expr
+      else (
+        match addr_expr.desc with
+        | Error _ -> addr_expr
+        | _ ->
+          (match
+             Package_sig.require_sized_result t scope.program.type_env pointee
+           with
+           | Ok () -> addr_expr
+           | Error error ->
+             ignore
+               (Scope.report
+                  scope
+                  (Typecheck_error.unification_error ~loc error)
+                : Error_sink.Reported.t);
+             node (Error [ addr_expr ]) Type.error))
+    in
     match pointer.desc, Type.of_box pointer.ty, Type.of_ptr pointer.ty with
     | Error _, _, _ -> node (Error [ pointer ]) Type.error
-    | _, Some contents, _ ->
-      address (root_node (Deref pointer) contents) ~held:None
-    | _, None, Some (pointee, held) ->
-      address (root_node (Deref pointer) pointee) ~held:(Some held)
+    | _, Some contents, _ -> check_pointee contents ~held:None
+    | _, None, Some (pointee, held) -> check_pointee pointee ~held:(Some held)
     | _, None, None ->
       let held = Mode_rules.fresh_held modes in
       let pointee = Scope.fresh_ty t scope in
@@ -2191,7 +2763,7 @@ and address_type t (scope : Scope.t) ~at ~loc place =
            ~ty1:pointer.ty
            ~ty2:(Type.ptr ~held pointee)
            ~loc:pointer.loc
-      then address (root_node (Deref pointer) pointee) ~held:(Some held)
+      then check_pointee pointee ~held:(Some held)
       else node (Error [ pointer ]) Type.error
   in
   match Source.Expr.view root with
@@ -2244,66 +2816,103 @@ and address_type t (scope : Scope.t) ~at ~loc place =
     address
       (expr_node ~loc:(Source.Expr.loc root) (Index (arr, idx)) elem_ty)
       ~held:(Some Mode_arg.gc)
-  | Var _ -> address_var t scope ~at ~loc ~root ~address ~not_addressable
+  | Var _ ->
+    address_var t scope ~at ~loc ~root ~fields ~address ~not_addressable
   | _ ->
     not_addressable
       ~children:[ discarded t scope place ]
       "only a place's address can be taken: a [let mut] variable, a pointee \
        ([p.*]), an array element ([a.[i]]), or a field of one"
 
-and address_var t (scope : Scope.t) ~at ~loc ~root ~address ~not_addressable =
-  let entry : (string * Env.Entry.t) option =
+and address_var
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~root
+  ~fields
+  ~address
+  ~not_addressable
+  =
+  let local_pkg_slot =
     match Source.Expr.view root with
-    | Var (Path (Path path, _)) ->
-      (match path with
-       | [ Name name ] ->
-         (match Env.lookup scope.locals name ~level:scope.level with
-          | Bound entry -> Some (name, entry)
-          | Forgotten | Unbound -> None)
-       | _ -> None)
-    | Var (Ref (Bound (Local ident as binder), _)) ->
-      Option.map
-        (Env.find_binder
-           scope.locals
-           binder
-           ~name:(Typed.Ident.to_string ident))
-        ~f:(fun entry -> Typed.Ident.to_string ident, entry)
+    | Var (Path (path, _)) ->
+      (match Pack_check.find_local_value scope path with
+       | Some res -> Some (Syntax.Decl_path.to_string path, res)
+       | None -> None)
     | _ -> None
   in
-  match entry with
+  match local_pkg_slot with
+  | Some (_, Error err) -> expr_fail scope ~loc err
+  | Some (name, Ok binding) ->
+    Pack_check.local_address
+      t
+      scope
+      ~at
+      ~loc
+      ~root_loc:(Source.Expr.loc root)
+      ~name
+      ~fields:(not (List.is_empty fields))
+      binding
+      ~address
+      ~not_addressable
   | None ->
-    not_addressable
-      ~children:[ discarded t scope root ]
-      "only a local [let mut] variable's address can be taken, not a toplevel's"
-  | Some (_, { held = None; _ }) ->
-    not_addressable "the variable is not mutable: bind it with [let mut]"
-  | Some (_, { binder = Toplevel _; _ }) ->
-    not_addressable "a toplevel's address can't be taken"
-  | Some (name, ({ binder = Local _ as binder; held = Some held; _ } as entry))
-    ->
-    if List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
-         match lock.kind with
-         | Quote _ | Splice -> true
-         | Closure _ | Exclave | Region -> false)
-    then not_addressable "the variable is bound at another stage"
-    else (
-      let ty = Uses.instantiate_entry t scope entry ~loc in
-      let var =
-        expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder, [])) ty
-      in
-      let (addr : Typed.Expr.t) =
-        address var ~held:(Some (Var (held :> Mode.Var.t)))
-      in
-      Mode_rules.address
-        (Scope.modes scope)
-        at
-        entry
-        ~locks:scope.locks
-        ~ty:addr.ty
-        ~held_ty:ty
-        ~name
-        ~loc;
-      addr)
+    let entry : (string * Env.Entry.t) option =
+      match Source.Expr.view root with
+      | Var (Path (Path path, _)) ->
+        (match path with
+         | [ Name name ] ->
+           (match Env.lookup scope.locals name ~level:scope.level with
+            | Bound entry -> Some (name, entry)
+            | Forgotten | Unbound -> None)
+         | _ -> None)
+      | Var (Ref (Bound (Local ident as binder), _)) ->
+        Option.map
+          (Env.find_binder
+             scope.locals
+             binder
+             ~name:(Typed.Ident.to_string ident))
+          ~f:(fun entry -> Typed.Ident.to_string ident, entry)
+      | _ -> None
+    in
+    (match entry with
+     | None ->
+       not_addressable
+         ~children:[ discarded t scope root ]
+         "only a local [let mut] variable's address can be taken, not a \
+          toplevel's"
+     | Some (_, { held = None; _ }) ->
+       not_addressable "the variable is not mutable: bind it with [let mut]"
+     | Some (_, { binder = Toplevel _; _ }) ->
+       not_addressable "a toplevel's address can't be taken"
+     | Some
+         (name, ({ binder = Local _ as binder; held = Some held; _ } as entry))
+       ->
+       if List.exists
+            (Env.Entry.crossed entry ~locks:scope.locks)
+            ~f:(fun lock ->
+              match lock.kind with
+              | Quote _ | Splice -> true
+              | Closure _ | Exclave | Region -> false)
+       then not_addressable "the variable is bound at another stage"
+       else (
+         let ty = Uses.instantiate_entry t scope entry ~loc in
+         let var =
+           expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder, [])) ty
+         in
+         let (addr : Typed.Expr.t) =
+           address var ~held:(Some (Var (held :> Mode.Var.t)))
+         in
+         Mode_rules.address
+           (Scope.modes scope)
+           at
+           entry
+           ~locks:scope.locks
+           ~ty:addr.ty
+           ~held_ty:ty
+           ~name
+           ~loc;
+         addr))
 
 and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   =
@@ -2311,138 +2920,173 @@ and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   let node = expr_node ~loc in
   let fail = expr_fail scope ~loc in
   let discarded = discarded t scope in
-  Mode_rules.runs modes at Nonportable ~loc ~why:"it assigns a variable";
-  let target, (_ : Mode.Var.t) =
-    Mode_rules.evaluate modes at ~loc ~why:"it is assigned to" (fun at ->
-      let with_views views result =
-        let%map.Result ty, var_ref = result in
-        ty, var_ref, views
-      in
-      match var with
-      | Path (path, _) ->
-        (match path with
-         | Path _ | Root _ | Resolved_module _ ->
-           named_var_type t scope ~at ~path ~loc
-         | Resolved decl ->
-           with_views decl.views (resolved_value_type t scope ~at decl ~loc))
-      | Ref (var_ref, views) ->
-        with_views views (var_ref_type t scope ~at ~views var_ref ~loc))
-  in
-  let name =
+  let local_assign =
     match var with
-    | Path (path, _) -> Syntax.Decl_path.to_string path
-    | Ref ((Bound (Local ident) | Persistent (Local ident)), _) ->
-      Typed.Ident.to_string ident
-    | Ref
-        ( ( Bound (Toplevel ident)
-          | Persistent (Toplevel ident)
-          | By_symbol ident )
-        , _ ) -> Typed.Toplevel_ident.to_string ident
-    | Ref (Free name, _) -> name
-    | Ref (Prim prim, _) -> Canonical_name.to_string (Prim.canonical_name prim)
-    | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
+    | Path (path, _) ->
+      (match Pack_check.find_local_value scope path with
+       | Some res -> Some (Syntax.Decl_path.to_string path, res)
+       | None -> None)
+    | Ref _ -> None
   in
-  let assignable : Typed.Var_ref.t -> _ = function
-    | (Bound _ | Persistent _ | By_symbol _) as var_ref ->
-      let binder : Typed.Binder.t =
-        match var_ref with
-        | Bound binder | Persistent binder -> binder
-        | By_symbol ident -> Toplevel ident
-        | Free _ | Prim _ | Intrinsic _ -> assert false
-      in
-      let sealed_immutable =
-        match binder, var with
-        | Local _, _ -> false
-        | Toplevel _, Path (path, _) ->
-          Splice_subst.sealed_immutable scope ~path ~loc
-        | Toplevel ident, Ref (_, views) ->
-          Splice_subst.sealed_immutable
-            scope
-            ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
-            ~loc
-      in
-      if sealed_immutable
-      then error ~loc (Signature_immutable name)
-      else if Program_env.is_mutable scope.program binder
-      then Ok (var_ref, None)
-      else error ~loc (Assign_to_immutable name)
-    | Free free_name as var_ref ->
-      (match scope.quote with
-       | None -> error ~loc (Assign_to_immutable name)
-       | Some quote ->
-         let%map.Result (_ : Type.ty), (entry_modes : Entry_modes.t) =
-           Unify.present_entry
-             ~assigned:true
-             t
-             ~row:quote.context
-             ~name:free_name
-             ~rank:quote.outside.rank
-           |> lift ~loc
-         in
-         let entry_mode =
-           Arrow_modes.Side.to_var
-             (Fresh.modes t)
-             ~rank:quote.outside.rank
-             entry_modes.write
-         in
-         var_ref, Some entry_mode)
-    | Prim _ | Intrinsic _ -> error ~loc (Assign_to_immutable name)
-  in
-  match
-    Result.bind target ~f:(fun (ty, var_ref, views) ->
-      Result.map (assignable var_ref) ~f:(fun (var_ref, free_mode) ->
-        ty, var_ref, views, free_mode))
-  with
-  | Error error -> fail ~children:[ discarded value ] error
-  | Ok (ty, var_ref, views, free_mode) ->
-    let assigned, (held, crossed) =
-      match var_ref with
-      | Bound (Local ident) | Persistent (Local ident) ->
-        (match
-           Env.find_binder
-             scope.locals
-             (Local ident)
-             ~name:(Typed.Ident.to_string ident)
-         with
-         | Some entry ->
-           ( Typed.Ident.to_string ident
-           , (entry.held, Env.Entry.crossed entry ~locks:scope.locks) )
-         | None ->
-           raise_s
-             [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
-      | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident
-        ->
-        ( Typed.Toplevel_ident.to_string ident
-        , ( (let toplevel = Program_env.toplevel_of_ident scope.program ident in
-             match toplevel.state with
-             | In_progress { held; _ } -> held
-             | Done { entry; _ } ->
-               (Program_env.imported_entry scope.program toplevel entry).held
-             | Unchecked ->
-               raise_s
-                 [%message
-                   "Assigned toplevel not checked"
-                     (ident : Typed.Toplevel_ident.t)])
-          , [] ) )
-      | Free _ ->
-        ( name
-        , ( Option.map free_mode ~f:Binding.of_mode
-          , Mode_rules.inner_quote_locks scope.locks ) )
-      | Prim _ | Intrinsic _ ->
-        raise_s [%message "Assigned to an immutable" name]
+  match local_assign with
+  | Some (_, Error err) -> fail ~children:[ discarded value ] err
+  | Some (name, Ok binding) ->
+    Pack_check.local_assign
+      (pack_callbacks ())
+      t
+      scope
+      ~at
+      ~loc
+      ~name
+      binding
+      ~value
+  | None ->
+    Mode_rules.runs modes at Nonportable ~loc ~why:"it assigns a variable";
+    let target, (_ : Mode.Var.t) =
+      Mode_rules.evaluate modes at ~loc ~why:"it is assigned to" (fun at ->
+        let with_views views result =
+          let%map.Result ty, var_ref = result in
+          ty, var_ref, views
+        in
+        match var with
+        | Path (path, _) ->
+          (match path with
+           | Path _ | Root _ | Resolved_module _ ->
+             named_var_type t scope ~at ~path ~loc
+           | Resolved decl ->
+             with_views decl.views (resolved_value_type t scope ~at decl ~loc))
+        | Ref (var_ref, views) ->
+          with_views views (var_ref_type t scope ~at ~views var_ref ~loc))
     in
-    let value =
-      Mode_rules.assign
-        modes
-        at
-        ~held
-        ~crossed
-        ~ty
-        ~name:assigned
-        ~loc
-        (fun at -> check_expr t scope ~at ~expr:value ~ty)
+    let name =
+      match var with
+      | Path (path, _) -> Syntax.Decl_path.to_string path
+      | Ref ((Bound (Local ident) | Persistent (Local ident)), _) ->
+        Typed.Ident.to_string ident
+      | Ref
+          ( ( Bound (Toplevel ident)
+            | Persistent (Toplevel ident)
+            | By_symbol ident )
+          , _ ) -> Typed.Toplevel_ident.to_string ident
+      | Ref (Free name, _) -> name
+      | Ref (Prim prim, _) ->
+        Canonical_name.to_string (Prim.canonical_name prim)
+      | Ref (Intrinsic intrinsic, _) -> Intrinsic.public_name intrinsic
     in
-    node (Assign (var_ref, views, value)) Type.unit
+    let assignable : Typed.Var_ref.t -> _ = function
+      | (Bound _ | Persistent _ | By_symbol _) as var_ref ->
+        let binder : Typed.Binder.t =
+          match var_ref with
+          | Bound binder | Persistent binder -> binder
+          | By_symbol ident -> Toplevel ident
+          | Free _ | Prim _ | Intrinsic _ -> assert false
+        in
+        let sealed_immutable =
+          match binder, var with
+          | Local _, _ -> false
+          | Toplevel _, Path (path, _) ->
+            Splice_subst.sealed_immutable scope ~path ~loc
+          | Toplevel ident, Ref (_, views) ->
+            Splice_subst.sealed_immutable
+              scope
+              ~path:(Resolved { name = Typed.Toplevel_ident.name ident; views })
+              ~loc
+        in
+        if sealed_immutable
+        then error ~loc (Signature_immutable name)
+        else if Program_env.is_mutable scope.program binder
+        then Ok (var_ref, None)
+        else error ~loc (Assign_to_immutable name)
+      | Free free_name as var_ref ->
+        (match scope.quote with
+         | None -> error ~loc (Assign_to_immutable name)
+         | Some quote ->
+           let%map.Result (_ : Type.ty), (entry_modes : Entry_modes.t) =
+             Unify.present_entry
+               ~assigned:true
+               t
+               ~row:quote.context
+               ~name:free_name
+               ~rank:quote.outside.rank
+             |> lift ~loc
+           in
+           let entry_mode =
+             Arrow_modes.Side.to_var
+               (Fresh.modes t)
+               ~rank:quote.outside.rank
+               entry_modes.write
+           in
+           var_ref, Some entry_mode)
+      | Prim _ | Intrinsic _ -> error ~loc (Assign_to_immutable name)
+    in
+    (match
+       Result.bind target ~f:(fun (ty, var_ref, views) ->
+         Result.map (assignable var_ref) ~f:(fun (var_ref, free_mode) ->
+           ty, var_ref, views, free_mode))
+     with
+     | Error error -> fail ~children:[ discarded value ] error
+     | Ok (ty, var_ref, views, free_mode) ->
+       let assigned, (held, crossed) =
+         match var_ref with
+         | Bound (Local ident) | Persistent (Local ident) ->
+           (match
+              Env.find_binder
+                scope.locals
+                (Local ident)
+                ~name:(Typed.Ident.to_string ident)
+            with
+            | Some entry ->
+              ( Typed.Ident.to_string ident
+              , (entry.held, Env.Entry.crossed entry ~locks:scope.locks) )
+            | None ->
+              raise_s
+                [%message "Assigned local not in scope" (ident : Typed.Ident.t)])
+         | Bound (Toplevel ident)
+         | Persistent (Toplevel ident)
+         | By_symbol ident ->
+           ( Typed.Toplevel_ident.to_string ident
+           , ( (let toplevel =
+                  Program_env.toplevel_of_ident scope.program ident
+                in
+                match toplevel.state with
+                | In_progress { held; _ } -> held
+                | Done { entry; _ } ->
+                  (Program_env.imported_entry scope.program toplevel entry).held
+                | Unchecked ->
+                  raise_s
+                    [%message
+                      "Assigned toplevel not checked"
+                        (ident : Typed.Toplevel_ident.t)])
+             , [] ) )
+         | Free _ ->
+           ( name
+           , ( Option.map free_mode ~f:Binding.of_mode
+             , Mode_rules.inner_quote_locks scope.locks ) )
+         | Prim _ | Intrinsic _ ->
+           raise_s [%message "Assigned to an immutable" name]
+       in
+       let value =
+         Mode_rules.assign
+           modes
+           at
+           ~held
+           ~crossed
+           ~ty
+           ~name:assigned
+           ~loc
+           (fun at -> check_expr t scope ~at ~expr:value ~ty)
+       in
+       node (Assign (var_ref, views, value)) Type.unit)
+
+and pack_callbacks () : Pack_check.Callbacks.t =
+  { expr_type =
+      (fun ?expected t scope ~at ~expr -> expr_type ?expected t scope ~at ~expr)
+  ; check_expr = (fun t scope ~at ~expr ~ty -> check_expr t scope ~at ~expr ~ty)
+  ; let_type_k
+  ; let_mut_type_k
+  ; seen_toplevel_entry
+  ; toplevel_entry
+  }
 
 and quote_type
   ?expected
@@ -2979,7 +3623,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
   (* Relative to the innermost enclosing module that has it. *)
   let name (decl : Canonical_name.t) =
     match decl.module_.root with
-    | Prelude | Self _ -> Canonical_name.to_string_hum decl
+    | Prelude | Self _ | Local _ -> Canonical_name.to_string_hum decl
     | Program ->
       let path = Module_scope.path scope.module_ in
       let length = List.length path.segments in
@@ -3125,7 +3769,13 @@ and match_type
       ~f:(fun (handled, ty, typed_cases) (pattern, body) ->
         let typed_pattern =
           counting_errors (fun () ->
-            Variant_match.pattern_type t scope handled ~pattern ~scrutinee:ty)
+            Variant_match.pattern_type
+              t
+              scope
+              ~at
+              handled
+              ~pattern
+              ~scrutinee:ty)
         in
         let ((pattern, _) as typed_case), unified =
           case ~ty ~shape:scrutinee_shape typed_pattern body
@@ -3141,7 +3791,7 @@ and match_type
         (case
            ~ty:Type.exn
            ~shape:(Mode_shape.opaque (Mode_rules.raised modes ~loc))
-           (Pattern_check.pattern_type t scope ~pattern ~expected:Type.exn)
+           (Pattern_check.pattern_type t scope ~at ~pattern ~expected:Type.exn)
            body))
   in
   Mode_rules.Arms.finish arms ~loc;
@@ -3843,136 +4493,139 @@ let check_run_code
       let unfinished = Stack.length program.unfinished in
       let checked, errors =
         Program_env.isolated program ~f:(fun () ->
-          Splice_seal.Late.within program.late_splice_entries ~f:(fun () ->
-            let scope =
-              Code_scope.toplevel_scope
-                t
-                program
-                module_
-                ~level
-                ~in_expect_test:false
-            in
-            let at = Mode_rules.Expected.fresh (Scope.modes scope) in
-            let loc = Run_code.Expr.loc expr in
-            Code_scope.checking_code t scope (fun () ->
-              let bind
-                (bindings : (Typed.Ident.t * Type.ty * Mode.Const.t) list)
-                ~f
-                =
-                with_bindings
-                  scope
-                  (List.map bindings ~f:(fun (ident, ty, mode) ->
-                     ( ident
-                     , ty
-                     , Mode_rules.Binding.lifted
-                         (Scope.modes scope)
-                         mode
-                         ~name:(Typed.Ident.to_string ident)
-                         ~loc:Loc.none )))
+          Package_sig.with_sized_ctx t program.type_env ~f:(fun () ->
+            Splice_seal.Late.within program.late_splice_entries ~f:(fun () ->
+              let scope =
+                Code_scope.toplevel_scope
+                  t
+                  program
+                  module_
+                  ~level
+                  ~in_expect_test:false
+              in
+              let at = Mode_rules.Expected.fresh (Scope.modes scope) in
+              let loc = Run_code.Expr.loc expr in
+              Code_scope.checking_code t scope (fun () ->
+                let bind
+                  (bindings : (Typed.Ident.t * Type.ty * Mode.Const.t) list)
                   ~f
-              in
-              let embedded_at_unknown_type error =
-                ignore (Scope.report scope error : Error_sink.Reported.t);
-                { Typed.Expr.desc = Error []
-                ; ty
-                ; loc
-                ; made = Typed.Expr.Made.none
-                }
-              in
-              match expr with
-              | Typed { expr; captures } ->
-                (match captured_at_unknown_type captures ~loc with
-                 | Some error -> embedded_at_unknown_type error
-                 | None ->
-                   bind
-                     (Captures.bindings
-                        captures
-                        ~id:(fun () -> Fresh.id t)
-                        ~modes:scope.program.modes)
-                     ~f:(fun () ->
-                       check_expr t scope ~at ~expr:(Generated expr) ~ty))
-              | Decoded { code; poly_captures } ->
-                let recorded = Source.Recorded.create code t in
-                let cap_array = Array.of_list code.captures in
-                let entries = Array.create ~len:(Array.length cap_array) None in
-                Array.iteri
-                  cap_array
-                  ~f:(fun i { ident = _; direct = _; kind } ->
-                    let entry : Captures.Entry.t =
-                      match kind with
-                      | Plain { ty; binding; box = _ } ->
-                        let ty = Source.Recorded.ty recorded ty ~rank:0 in
-                        Plain
-                          { ty
-                          ; modes =
-                              { Captures.Modes.binding
-                              ; fixed = Int.Map.empty
-                              ; bounds = Int.Map.empty
-                              }
-                          }
-                      | Poly { poly_id; sub_captures } ->
-                        let ty, modes = Map.find_exn poly_captures poly_id in
-                        let reaches =
-                          List.map sub_captures ~f:(fun idx ->
-                            ( cap_array.(idx).ident
-                            , Option.value_exn entries.(idx) ))
-                        in
-                        Polymorphic { ty; modes; reaches }
-                    in
-                    entries.(i) <- Some entry);
-                let captures =
-                  Captures.of_entries
-                    (Array.to_list cap_array
-                     |> List.filter_mapi ~f:(fun i cap ->
-                       if cap.direct
-                       then Some (cap.ident, Option.value_exn entries.(i))
-                       else None))
-                in
-                (match captured_at_unknown_type captures ~loc with
-                 | Some error -> embedded_at_unknown_type error
-                 | None ->
-                   let direct_bindings = Queue.create () in
-                   Array.iteri cap_array ~f:(fun i { ident; direct; _ } ->
-                     let ty, binding =
-                       match Option.value_exn entries.(i) with
-                       | Plain { ty; modes } -> ty, modes.binding
-                       | Polymorphic { ty; modes; reaches = _ } ->
-                         ( Captures.Modes.apply
-                             modes
-                             ty
-                             ~id:(fun () -> Fresh.id t)
-                             ~modes:scope.program.modes
-                         , modes.binding )
-                     in
-                     Program_env.add_info scope.program ident ~ty ~level:0;
-                     if direct
-                     then Queue.enqueue direct_bindings (ident, ty, binding)
-                     else (
-                       let mode =
-                         Mode_rules.Binding.lifted
+                  =
+                  with_bindings
+                    scope
+                    (List.map bindings ~f:(fun (ident, ty, mode) ->
+                       ( ident
+                       , ty
+                       , Mode_rules.Binding.lifted
                            (Scope.modes scope)
-                           binding
+                           mode
                            ~name:(Typed.Ident.to_string ident)
-                           ~loc:Loc.none
-                       in
-                       Program_env.set_mode
-                         scope.program
-                         ident
-                         (mode :> Mode.Var.t)));
-                   bind (Queue.to_list direct_bindings) ~f:(fun () ->
-                     check_expr
-                       t
-                       scope
-                       ~at
-                       ~expr:
-                         (let decoded : Source.Expr.t =
-                            Decoded (code.expr, recorded)
+                           ~loc:Loc.none )))
+                    ~f
+                in
+                let embedded_at_unknown_type error =
+                  ignore (Scope.report scope error : Error_sink.Reported.t);
+                  { Typed.Expr.desc = Error []
+                  ; ty
+                  ; loc
+                  ; made = Typed.Expr.Made.none
+                  }
+                in
+                match expr with
+                | Typed { expr; captures } ->
+                  (match captured_at_unknown_type captures ~loc with
+                   | Some error -> embedded_at_unknown_type error
+                   | None ->
+                     bind
+                       (Captures.bindings
+                          captures
+                          ~id:(fun () -> Fresh.id t)
+                          ~modes:scope.program.modes)
+                       ~f:(fun () ->
+                         check_expr t scope ~at ~expr:(Generated expr) ~ty))
+                | Decoded { code; poly_captures } ->
+                  let recorded = Source.Recorded.create code t in
+                  let cap_array = Array.of_list code.captures in
+                  let entries =
+                    Array.create ~len:(Array.length cap_array) None
+                  in
+                  Array.iteri
+                    cap_array
+                    ~f:(fun i { ident = _; direct = _; kind } ->
+                      let entry : Captures.Entry.t =
+                        match kind with
+                        | Plain { ty; binding; box = _ } ->
+                          let ty = Source.Recorded.ty recorded ty ~rank:0 in
+                          Plain
+                            { ty
+                            ; modes =
+                                { Captures.Modes.binding
+                                ; fixed = Int.Map.empty
+                                ; bounds = Int.Map.empty
+                                }
+                            }
+                        | Poly { poly_id; sub_captures } ->
+                          let ty, modes = Map.find_exn poly_captures poly_id in
+                          let reaches =
+                            List.map sub_captures ~f:(fun idx ->
+                              ( cap_array.(idx).ident
+                              , Option.value_exn entries.(idx) ))
                           in
-                          match code.viewpoint with
-                          | None -> decoded
-                          | Some viewpoint ->
-                            Within_viewpoint (viewpoint, decoded))
-                       ~ty)))))
+                          Polymorphic { ty; modes; reaches }
+                      in
+                      entries.(i) <- Some entry);
+                  let captures =
+                    Captures.of_entries
+                      (Array.to_list cap_array
+                       |> List.filter_mapi ~f:(fun i cap ->
+                         if cap.direct
+                         then Some (cap.ident, Option.value_exn entries.(i))
+                         else None))
+                  in
+                  (match captured_at_unknown_type captures ~loc with
+                   | Some error -> embedded_at_unknown_type error
+                   | None ->
+                     let direct_bindings = Queue.create () in
+                     Array.iteri cap_array ~f:(fun i { ident; direct; _ } ->
+                       let ty, binding =
+                         match Option.value_exn entries.(i) with
+                         | Plain { ty; modes } -> ty, modes.binding
+                         | Polymorphic { ty; modes; reaches = _ } ->
+                           ( Captures.Modes.apply
+                               modes
+                               ty
+                               ~id:(fun () -> Fresh.id t)
+                               ~modes:scope.program.modes
+                           , modes.binding )
+                       in
+                       Program_env.add_info scope.program ident ~ty ~level:0;
+                       if direct
+                       then Queue.enqueue direct_bindings (ident, ty, binding)
+                       else (
+                         let mode =
+                           Mode_rules.Binding.lifted
+                             (Scope.modes scope)
+                             binding
+                             ~name:(Typed.Ident.to_string ident)
+                             ~loc:Loc.none
+                         in
+                         Program_env.set_mode
+                           scope.program
+                           ident
+                           (mode :> Mode.Var.t)));
+                     bind (Queue.to_list direct_bindings) ~f:(fun () ->
+                       check_expr
+                         t
+                         scope
+                         ~at
+                         ~expr:
+                           (let decoded : Source.Expr.t =
+                              Decoded (code.expr, recorded)
+                            in
+                            match code.viewpoint with
+                            | None -> decoded
+                            | Some viewpoint ->
+                              Within_viewpoint (viewpoint, decoded))
+                         ~ty))))))
       in
       while Stack.length program.unfinished > unfinished do
         Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
@@ -4491,6 +5144,36 @@ let program_env
   in
   Type_env.set_seal_lookup program.type_env (fun ~viewpoint seal ->
     Compiled_sig_elab.seal_compiled ~viewpoint t program seal);
+  Type_env.set_package_elaborate
+    program.type_env
+    (fun ~module_ ~viewpoint ~enclosing mty ~loc ->
+       let errors = ref [] in
+       let report err =
+         errors := err :: !errors;
+         Error_sink.Reported.assume Signature_check
+       in
+       let name =
+         match mty.txt with
+         | Path path ->
+           (match Module_scope.find_module_type module_ path ~loc with
+            | Ok (cn, _, _, _) -> Some cn
+            | Error _ -> None)
+         | _ -> None
+       in
+       let compiled =
+         Compiled_sig_elab.elaborate
+           ~viewpoint
+           ~report
+           ?enclosing
+           t
+           program
+           module_
+           mty
+       in
+       match List.rev !errors with
+       | first :: _ -> Error first
+       | [] ->
+         Package_sig.of_compiled_sig ?name t program.type_env ~loc compiled);
   program
 ;;
 
@@ -4536,6 +5219,41 @@ let rec check_unit
   in
   Type_env.set_seal_lookup program_env.type_env (fun ~viewpoint seal ->
     Compiled_sig_elab.seal_compiled ~viewpoint fresh program_env seal);
+  Type_env.set_package_elaborate
+    program_env.type_env
+    (fun ~module_ ~viewpoint ~enclosing mty ~loc ->
+       let errors = ref [] in
+       let report err =
+         errors := err :: !errors;
+         Error_sink.Reported.assume Signature_check
+       in
+       let name =
+         match mty.txt with
+         | Path path ->
+           (match Module_scope.find_module_type module_ path ~loc with
+            | Ok (cn, _, _, _) -> Some cn
+            | Error _ -> None)
+         | _ -> None
+       in
+       let compiled =
+         Compiled_sig_elab.elaborate
+           ~viewpoint
+           ~report
+           ?enclosing
+           fresh
+           program_env
+           module_
+           mty
+       in
+       match List.rev !errors with
+       | first :: _ -> Error first
+       | [] ->
+         Package_sig.of_compiled_sig
+           ?name
+           fresh
+           program_env.type_env
+           ~loc
+           compiled);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     Toplevel_declare.declare
@@ -4565,54 +5283,56 @@ let rec check_unit
     interpreter
     (Viewpoint_seals.create fresh program_env.type_env root);
   Interpreter.set_fresh_type_id interpreter (fun () -> Fresh.id fresh);
-  Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
-    Prelude_units.prepare
-      units
-      program_env
-      ~session
-      ~own:name
-      ~made
-      ~check:check_unit
-      ();
-    List.map items ~f:(fun (module_, toplevel) ->
-      declare module_ toplevel ~generated_by:None)
-    |> List.iter ~f:(fun check -> check ());
-    let pending = Pending.create () in
-    List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
-      let check () =
-        check_declaration
-          fresh
-          program_env
-          ~pending
-          module_
-          toplevel
-          ~generated_by:None
+  Package_sig.with_sized_ctx fresh program_env.type_env ~f:(fun () ->
+    Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+      Prelude_units.prepare
+        units
+        program_env
+        ~session
+        ~own:name
+        ~made
+        ~check:check_unit
+        ();
+      List.map items ~f:(fun (module_, toplevel) ->
+        declare module_ toplevel ~generated_by:None)
+      |> List.iter ~f:(fun check -> check ());
+      let pending = Pending.create () in
+      List.iter items ~f:(fun (module_, (toplevel : Syntax.Toplevel.t)) ->
+        let check () =
+          check_declaration
+            fresh
+            program_env
+            ~pending
+            module_
+            toplevel
+            ~generated_by:None
+        in
+        match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
+        | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
+          ->
+          Imports.within
+            program_env.imports
+            (Decl (Module_scope.canonical_name module_ name.txt))
+            ~f:check
+        | Sealed_module (name, _, _)
+        | Module_alias (name, _, _)
+        | Module_apply { name; _ } ->
+          within_seal
+            (Seal_check.submodule (Module_scope.path module_) name.txt)
+            ~f:check
+        | Module_type (name, _) ->
+          within_seal
+            (Seal_check.Module_type
+               (Module_scope.canonical_name module_ name.txt))
+            ~f:check
+        | _ -> check ());
+      let (_ : _ list) =
+        check_pending ~within_seal fresh program_env root pending
       in
-      match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Type { name; _ } | Exception (name, _) | Malformed_exception (name, _)
-        ->
-        Imports.within
-          program_env.imports
-          (Decl (Module_scope.canonical_name module_ name.txt))
-          ~f:check
-      | Sealed_module (name, _, _)
-      | Module_alias (name, _, _)
-      | Module_apply { name; _ } ->
-        within_seal
-          (Seal_check.submodule (Module_scope.path module_) name.txt)
-          ~f:check
-      | Module_type (name, _) ->
-        within_seal
-          (Seal_check.Module_type (Module_scope.canonical_name module_ name.txt))
-          ~f:check
-      | _ -> check ());
-    let (_ : _ list) =
-      check_pending ~within_seal fresh program_env root pending
-    in
-    let (_ : bool * _ list) =
-      drain_instances ~within_seal fresh program_env root
-    in
-    ());
+      let (_ : bool * _ list) =
+        drain_instances ~within_seal fresh program_env root
+      in
+      ()));
   program_env, fresh
 ;;
 
@@ -4682,8 +5402,9 @@ let prelude_signature ({ fresh; stamps; interpreter; _ } as t) =
   in
   let prelude, (_ : Module_scope.t) = prelude_and_root t program_env in
   let (_ : _ list) =
-    Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
-      check_declarations fresh program_env prelude)
+    Package_sig.with_sized_ctx fresh program_env.type_env ~f:(fun () ->
+      Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+        check_declarations fresh program_env prelude))
   in
   match
     Program_env.errors program_env @ dangling_explanations program_env prelude
@@ -4697,54 +5418,55 @@ let check_module t (program_env : Program_env.t) module_
   : (Checked.t, Failed.t) Result.t
   =
   let checked =
-    Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
-      let deferred = check_declarations t program_env module_ in
-      let rec check_deferred acc deferred =
-        let checked =
-          List.map
-            deferred
-            ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
-              match kind with
-              | Expect_test (name, body) ->
-                let test =
-                  check_expect_test
-                    t
-                    program_env
-                    module_
-                    ~name
-                    ~body
-                    ~loc
-                    ~generated
-                in
-                Type_env.ensure_expr_types program_env.type_env test.body;
-                Either.First test
-              | Bench (name, param, body) ->
-                let bench =
-                  check_bench
-                    t
-                    program_env
-                    module_
-                    ~name
-                    ~param
-                    ~body
-                    ~loc
-                    ~generated
-                in
-                Type_env.ensure_expr_types program_env.type_env bench.body;
-                Option.iter bench.param ~f:(fun (_, args) ->
-                  List.iter
-                    args
-                    ~f:(Type_env.ensure_expr_types program_env.type_env));
-                Either.Second bench)
+    Package_sig.with_sized_ctx t program_env.type_env ~f:(fun () ->
+      Splice_seal.Late.within program_env.late_splice_entries ~f:(fun () ->
+        let deferred = check_declarations t program_env module_ in
+        let rec check_deferred acc deferred =
+          let checked =
+            List.map
+              deferred
+              ~f:(fun (module_, (kind : Deferred.t), loc, generated) ->
+                match kind with
+                | Expect_test (name, body) ->
+                  let test =
+                    check_expect_test
+                      t
+                      program_env
+                      module_
+                      ~name
+                      ~body
+                      ~loc
+                      ~generated
+                  in
+                  Type_env.ensure_expr_types program_env.type_env test.body;
+                  Either.First test
+                | Bench (name, param, body) ->
+                  let bench =
+                    check_bench
+                      t
+                      program_env
+                      module_
+                      ~name
+                      ~param
+                      ~body
+                      ~loc
+                      ~generated
+                  in
+                  Type_env.ensure_expr_types program_env.type_env bench.body;
+                  Option.iter bench.param ~f:(fun (_, args) ->
+                    List.iter
+                      args
+                      ~f:(Type_env.ensure_expr_types program_env.type_env));
+                  Either.Second bench)
+          in
+          let acc = acc @ checked in
+          let ran_seals = Deferred_seals.run_used program_env.deferred_seals in
+          let had_work, more = drain_instances t program_env module_ in
+          if ran_seals || had_work || not (List.is_empty more)
+          then check_deferred acc more
+          else acc
         in
-        let acc = acc @ checked in
-        let ran_seals = Deferred_seals.run_used program_env.deferred_seals in
-        let had_work, more = drain_instances t program_env module_ in
-        if ran_seals || had_work || not (List.is_empty more)
-        then check_deferred acc more
-        else acc
-      in
-      check_deferred [] deferred)
+        check_deferred [] deferred))
   in
   let expect_tests, benches = List.partition_map checked ~f:Fn.id in
   let program =

@@ -315,6 +315,7 @@ void stag_rt_register_exn_names(stag_rt_t *rt,
                                 size_t first_id,
                                 const char *const *names,
                                 size_t count);
+int64_t stag_rt_exn_fresh_id(stag_rt_t *rt, const char *name);
 void *stag_rt_alloc_exn_unit(stag_rt_t *rt, int64_t exn_id);
 void *stag_rt_alloc_exn_string(stag_rt_t *rt, int64_t exn_id, const char *msg);
 void *stag_rt_alloc_exn_string_len(stag_rt_t *rt,
@@ -418,6 +419,7 @@ void *stag_take_pending_exn(void);
 void stag_register_exn_names(size_t first_id,
                              const char *const *names,
                              size_t count);
+int64_t stag_exn_fresh_id(const char *name);
 void *stag_alloc_exn_unit(int64_t exn_id);
 void *stag_alloc_exn_string(int64_t exn_id, const char *msg);
 void *stag_alloc_exn_string_len(int64_t exn_id, const char *msg, size_t len);

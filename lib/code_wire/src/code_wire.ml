@@ -270,15 +270,18 @@ module Ty_wire = struct
   ;;
 
   let rec write_path out ({ root; segments } : Module_path.t) =
-    Out.u8
-      out
-      (match root with
-       | Prelude -> 0
-       | Program -> 1
-       | Self id ->
-         raise_s
-           [%message
-             "Code_wire: cannot serialize Module_path.Root.Self" (id : int)]);
+    let root_tag t = Out.u8 out (Tags.Path_root.to_int t) in
+    (match root with
+     | Prelude -> root_tag Prelude
+     | Program -> root_tag Program
+     | Self id ->
+       root_tag Self;
+       Out.i32 out id
+     | Local { id; name; rank } ->
+       root_tag Local;
+       Out.i32 out id;
+       Out.string out name;
+       Out.i32 out rank);
     Out.count out segments;
     List.iter segments ~f:(write_segment out)
 
@@ -301,10 +304,15 @@ module Ty_wire = struct
 
   let rec read_path r : Module_path.t =
     let root : Module_path.Root.t =
-      match In.u8 r with
-      | 0 -> Prelude
-      | 1 -> Program
-      | _ -> In.fail r "invalid module path root"
+      match In.tag r (module Tags.Path_root) "module path root" with
+      | Prelude -> Prelude
+      | Program -> Program
+      | Self -> Self (In.i32 r)
+      | Local ->
+        let id = In.i32 r in
+        let name = In.string r in
+        let rank = In.i32 r in
+        Local { id; name; rank }
     in
     { root; segments = In.list r (fun () -> read_segment r) }
 
@@ -319,6 +327,191 @@ module Ty_wire = struct
       Struct_arg (name, In.u32 r)
   ;;
 
+  let write_arg out (arg : Type_table.Arg.t) =
+    let tag t = Out.u8 out (Tags.Ty_arg.to_int t) in
+    match arg with
+    | Ty i ->
+      tag Ty;
+      Out.u32 out i
+    | Row i ->
+      tag Row;
+      Out.u32 out i
+    | Mode (Fixed (stage, provenance)) ->
+      tag Mode_fixed;
+      Out.u8 out (Mode.Stage.index stage);
+      Out.u8 out (Mode.Provenance.index provenance)
+    | Mode (Var n) ->
+      tag Mode_var;
+      Out.u32 out n
+  ;;
+
+  let read_arg r : Type_table.Arg.t =
+    match In.tag r (module Tags.Ty_arg) "type argument" with
+    | Ty -> Ty (In.u32 r)
+    | Row -> Row (In.u32 r)
+    | Mode_fixed ->
+      let stage = read_axis r Mode.Stage.all in
+      Mode (Fixed (stage, read_axis r Mode.Provenance.all))
+    | Mode_var -> Mode (Var (In.u32 r))
+  ;;
+
+  let write_modality out (m : Member_modality.t) =
+    let tag t = Out.u8 out (Tags.Member_modality.to_int t) in
+    match m with
+    | Id -> tag Id
+    | Meet c ->
+      tag Meet;
+      write_const out c
+    | Param i ->
+      tag Param;
+      Out.u32 out i
+  ;;
+
+  let read_modality r : Member_modality.t =
+    match In.tag r (module Tags.Member_modality) "member modality" with
+    | Id -> Id
+    | Meet -> Meet (read_const r)
+    | Param -> Param (In.u32 r)
+  ;;
+
+  let rec write_package_sig
+    out
+    ({ self; items; name } : Type_table.Package_sig.t)
+    =
+    write_path out self;
+    (match name with
+     | None -> Out.bool out false
+     | Some { module_; name } ->
+       Out.bool out true;
+       write_path out module_;
+       Out.string out name);
+    Out.count out items;
+    List.iter items ~f:(write_package_item out)
+
+  and write_package_item out (item : Type_table.Package_sig.item) =
+    let tag t = Out.u8 out (Tags.Package_item.to_int t) in
+    match item with
+    | Type { name; params; kind } ->
+      tag Type;
+      Out.string out name;
+      Out.count out params;
+      List.iter params ~f:(write_arg out);
+      let kind_tag t = Out.u8 out (Tags.Package_type_kind.to_int t) in
+      (match kind with
+       | Abstract -> kind_tag Abstract
+       | Alias i ->
+         kind_tag Alias;
+         Out.u32 out i
+       | Variant ctors ->
+         kind_tag Variant;
+         Out.count out ctors;
+         List.iter ctors ~f:(fun (cname, args, mods) ->
+           Out.string out cname;
+           Out.count out args;
+           List.iter args ~f:(Out.u32 out);
+           Out.count out mods;
+           List.iter mods ~f:(write_modality out))
+       | Record fields ->
+         kind_tag Record;
+         Out.count out fields;
+         List.iter fields ~f:(fun (fname, ty, m) ->
+           Out.string out fname;
+           Out.u32 out ty;
+           write_modality out m))
+    | Val { name; mut_; ty; stage; provenance; access } ->
+      tag Val;
+      Out.string out name;
+      Out.bool out mut_;
+      Out.u32 out ty;
+      Out.u8 out (Mode.Stage.index stage);
+      Out.u8 out (Mode.Provenance.index provenance);
+      Out.u8 out (Mode.Access.index access)
+    | Exception { name; args; modalities } ->
+      tag Exception;
+      Out.string out name;
+      Out.count out args;
+      List.iter args ~f:(Out.u32 out);
+      Out.count out modalities;
+      List.iter modalities ~f:(write_modality out)
+    | Module { name; sig_ } ->
+      tag Module;
+      Out.string out name;
+      write_package_sig out sig_
+    | Module_alias { name; target } ->
+      tag Module_alias;
+      Out.string out name;
+      write_path out target
+    | Module_type { name; sig_ } ->
+      tag Module_type;
+      Out.string out name;
+      write_package_sig out sig_
+  ;;
+
+  let rec read_package_sig r : Type_table.Package_sig.t =
+    let self = read_path r in
+    let name : Canonical_name.t option =
+      if In.bool r
+      then (
+        let module_ = read_path r in
+        let name = In.string r in
+        Some { module_; name })
+      else None
+    in
+    let items = In.list r (fun () -> read_package_item r) in
+    { self; items; name }
+
+  and read_package_item r : Type_table.Package_sig.item =
+    match In.tag r (module Tags.Package_item) "package item" with
+    | Type ->
+      let name = In.string r in
+      let params = In.list r (fun () -> read_arg r) in
+      let kind : Type_table.Package_type_kind.t =
+        match In.tag r (module Tags.Package_type_kind) "package type kind" with
+        | Abstract -> Abstract
+        | Alias -> Alias (In.u32 r)
+        | Variant ->
+          Variant
+            (In.list r (fun () ->
+               let cname = In.string r in
+               let args = In.list r (fun () -> In.u32 r) in
+               let mods = In.list r (fun () -> read_modality r) in
+               cname, args, mods))
+        | Record ->
+          Record
+            (In.list r (fun () ->
+               let fname = In.string r in
+               let ty = In.u32 r in
+               let m = read_modality r in
+               fname, ty, m))
+      in
+      Type { name; params; kind }
+    | Val ->
+      let name = In.string r in
+      let mut_ = In.bool r in
+      let ty = In.u32 r in
+      let stage = read_axis r Mode.Stage.all in
+      let provenance = read_axis r Mode.Provenance.all in
+      let access = read_axis r Mode.Access.all in
+      Val { name; mut_; ty; stage; provenance; access }
+    | Exception ->
+      let name = In.string r in
+      let args = In.list r (fun () -> In.u32 r) in
+      let modalities = In.list r (fun () -> read_modality r) in
+      Exception { name; args; modalities }
+    | Module ->
+      let name = In.string r in
+      let sig_ = read_package_sig r in
+      Module { name; sig_ }
+    | Module_alias ->
+      let name = In.string r in
+      let target = read_path r in
+      Module_alias { name; target }
+    | Module_type ->
+      let name = In.string r in
+      let sig_ = read_package_sig r in
+      Module_type { name; sig_ }
+  ;;
+
   let write_entry out (entry : Entry.t) =
     let tag t = Out.u8 out (Tags.Ty_entry.to_int t) in
     let indices l =
@@ -331,22 +524,7 @@ module Ty_wire = struct
       write_path out module_;
       Out.string out name;
       Out.count out args;
-      List.iter args ~f:(fun (arg : Type_table.Arg.t) ->
-        let tag t = Out.u8 out (Tags.Ty_arg.to_int t) in
-        match arg with
-        | Ty i ->
-          tag Ty;
-          Out.u32 out i
-        | Row i ->
-          tag Row;
-          Out.u32 out i
-        | Mode (Fixed (stage, provenance)) ->
-          tag Mode_fixed;
-          Out.u8 out (Mode.Stage.index stage);
-          Out.u8 out (Mode.Provenance.index provenance)
-        | Mode (Var n) ->
-          tag Mode_var;
-          Out.u32 out n)
+      List.iter args ~f:(write_arg out)
     | Arrow { arg; res; arg_mode; res_mode; curry } ->
       tag Arrow;
       Out.u32 out arg;
@@ -366,6 +544,9 @@ module Ty_wire = struct
     | Variant row ->
       tag Variant;
       Out.u32 out row
+    | Package psig ->
+      tag Package;
+      write_package_sig out psig
     | Ty_var n ->
       tag Ty_var;
       Out.u32 out n
@@ -398,16 +579,7 @@ module Ty_wire = struct
     | Con ->
       let module_ = read_path r in
       let name = In.string r in
-      let args =
-        In.list r (fun () : Type_table.Arg.t ->
-          match In.tag r (module Tags.Ty_arg) "type argument" with
-          | Ty -> Ty (In.u32 r)
-          | Row -> Row (In.u32 r)
-          | Mode_fixed ->
-            let stage = read_axis r Mode.Stage.all in
-            Mode (Fixed (stage, read_axis r Mode.Provenance.all))
-          | Mode_var -> Mode (Var (In.u32 r)))
-      in
+      let args = In.list r (fun () -> read_arg r) in
       Con ({ module_; name }, args)
     | Arrow ->
       let arg = In.u32 r in
@@ -423,6 +595,7 @@ module Ty_wire = struct
       Code { inner; context; mode = read_side r }
     | Record -> Record (In.u32 r)
     | Variant -> Variant (In.u32 r)
+    | Package -> Package (read_package_sig r)
     | Ty_var -> Ty_var (In.u32 r)
     | Row_empty -> Row_empty
     | Row_extend ->
@@ -621,6 +794,21 @@ module Writer = struct
       Out.count w l;
       List.fold_result l ~init:() ~f:(fun () x -> f x)
     in
+    let package_slot_kinds (slots : Type.Package_slot.t list) =
+      Out.count w slots;
+      List.iter slots ~f:(fun { path; kind } ->
+        Out.count w path;
+        List.iter path ~f:(Out.string w);
+        let tag t = Out.u8 w (Tags.Package_slot_kind.to_int t) in
+        match kind with
+        | Val ty ->
+          tag Val;
+          ty_ref (node_entry ty)
+        | Mut ty ->
+          tag Mut;
+          ty_ref (node_entry ty)
+        | Exn -> tag Exn)
+    in
     let rec pat (p : Typed.Pattern.t) : unit Or_error.t =
       let entry = node_entry p.ty in
       let pat_tag tag =
@@ -680,6 +868,24 @@ module Writer = struct
          | Bind i ->
            rest_tag Bind;
            ident i)
+      | Dynamic_exception { tag; arg_tys; modalities; args } ->
+        pat_tag Dynamic_exception;
+        let%bind () =
+          match tag with
+          | Typed.Exn_tag_ref.Local vr ->
+            Out.u8 w (Tags.Exn_tag_ref.to_int Local);
+            var_ref ~views:[] vr
+          | Package_slot { pkg; index; slot_kinds } ->
+            Out.u8 w (Tags.Exn_tag_ref.to_int Package_slot);
+            let%map () = var_ref ~views:[] pkg in
+            Out.u32 w index;
+            package_slot_kinds slot_kinds
+        in
+        Out.u32 w (List.length arg_tys);
+        List.iter arg_tys ~f:(fun ty -> ty_ref (node_entry ty));
+        Out.u32 w (List.length modalities);
+        List.iter modalities ~f:(Ty_wire.write_modality w);
+        each args pat
       | Or (left, right) ->
         pat_tag Or;
         let%bind () = pat left in
@@ -926,6 +1132,90 @@ module Writer = struct
         Out.string w label;
         Out.bool w (Option.is_some arg);
         Option.value_map arg ~default:(Ok ()) ~f:(expr ~depth)
+      | Pack { slots; slot_kinds } ->
+        tag Pack;
+        let%map () =
+          each slots (fun slot ->
+            let slot_tag t = Out.u8 w (Tags.Pack_slot.to_int t) in
+            match slot with
+            | Val e ->
+              slot_tag Val;
+              expr ~depth e
+            | Mut (Local i) ->
+              slot_tag Mut_local;
+              ident i
+            | Mut (Toplevel tid) ->
+              slot_tag Mut_toplevel;
+              decl Value (Typed.Toplevel_ident.name tid);
+              Ok ()
+            | Mut (Package_slot { pkg; index; slot_kinds; content_ty }) ->
+              slot_tag Mut_package_slot;
+              let%map () = expr ~depth pkg in
+              Out.u32 w index;
+              package_slot_kinds slot_kinds;
+              ty_ref (node_entry content_ty)
+            | Exn (Static cn) ->
+              slot_tag Exn_static;
+              decl Constructor cn;
+              Ok ()
+            | Exn (Local vr) ->
+              slot_tag Exn_local;
+              var_ref ~views:[] vr
+            | Exn (Package_slot { pkg; index; slot_kinds }) ->
+              slot_tag Exn_package_slot;
+              let%map () = expr ~depth pkg in
+              Out.u32 w index;
+              package_slot_kinds slot_kinds)
+        in
+        package_slot_kinds slot_kinds
+      | Package_get { pkg; index; slot_kinds } ->
+        tag Package_get;
+        let%map () = expr ~depth pkg in
+        Out.u32 w index;
+        package_slot_kinds slot_kinds
+      | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+        tag Package_get_mut;
+        let%map () = expr ~depth pkg in
+        Out.u32 w index;
+        package_slot_kinds slot_kinds;
+        ty_ref (node_entry content_ty)
+      | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+        tag Package_set_mut;
+        let%bind () = expr ~depth pkg in
+        Out.u32 w index;
+        package_slot_kinds slot_kinds;
+        ty_ref (node_entry content_ty);
+        expr ~depth value
+      | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+        tag Package_addr_mut;
+        let%map () = expr ~depth pkg in
+        Out.u32 w index;
+        package_slot_kinds slot_kinds;
+        ty_ref (node_entry content_ty)
+      | Fresh_exn { name } ->
+        tag Fresh_exn;
+        decl Constructor name;
+        Ok ()
+      | Dynamic_exn_construct { source; modalities; args } ->
+        tag Dynamic_exn_construct;
+        let%bind () =
+          match source with
+          | Static cn ->
+            Out.u8 w (Tags.Exn_source.to_int Static);
+            decl Constructor cn;
+            Ok ()
+          | Local vr ->
+            Out.u8 w (Tags.Exn_source.to_int Local);
+            var_ref ~views:[] vr
+          | Package_slot { pkg; index; slot_kinds } ->
+            Out.u8 w (Tags.Exn_source.to_int Package_slot);
+            let%map () = expr ~depth pkg in
+            Out.u32 w index;
+            package_slot_kinds slot_kinds
+        in
+        Out.u32 w (List.length modalities);
+        List.iter modalities ~f:(Ty_wire.write_modality w);
+        each_expr ~depth args
       | Expect expected ->
         tag Expect;
         Out.string w expected.txt;
@@ -1110,6 +1400,19 @@ module Reader = struct
            | None -> fail "an intrinsic of no index")
       in
       let list f = In.list r f in
+      let package_slot_kinds () : Decoded.Package_slot.t list =
+        list (fun () ->
+          let path = list (fun () -> In.string r) in
+          let kind : Decoded.Package_slot.kind =
+            match
+              In.tag r (module Tags.Package_slot_kind) "package slot kind"
+            with
+            | Val -> Val (ty_ref ())
+            | Mut -> Mut (ty_ref ())
+            | Exn -> Exn
+          in
+          { Decoded.Package_slot.path; kind })
+      in
       let rec pat () : Decoded.Pattern.t =
         let tag = In.tag r (module Tags.Pat) "pattern" in
         let ty = ty_ref () in
@@ -1148,6 +1451,20 @@ module Reader = struct
               | Bind -> Bind (ident ())
             in
             Poly_record { fields; rest }
+          | Dynamic_exception ->
+            let tag : Decoded.Exn_tag_ref.t =
+              match In.tag r (module Tags.Exn_tag_ref) "exn tag ref" with
+              | Local -> Local (var_ref ())
+              | Package_slot ->
+                let pkg = var_ref () in
+                let index = In.u32 r in
+                let slot_kinds = package_slot_kinds () in
+                Package_slot { pkg; index; slot_kinds }
+            in
+            let arg_tys = list ty_ref in
+            let modalities = list (fun () -> Ty_wire.read_modality r) in
+            let args = list pat in
+            Dynamic_exception { tag; arg_tys; modalities; args }
           | Or ->
             let left = pat () in
             let right = pat () in
@@ -1325,6 +1642,68 @@ module Reader = struct
           | At_offset ->
             let pointer = expr () in
             At_offset (pointer, expr ())
+          | Pack ->
+            let slots =
+              list (fun () : Decoded.Expr.t Decoded.Pack_slot.t ->
+                match In.tag r (module Tags.Pack_slot) "pack slot" with
+                | Val -> Val (expr ())
+                | Mut_local -> Mut (Local (ident ()))
+                | Mut_toplevel -> Mut (Toplevel (decl_name ()))
+                | Mut_package_slot ->
+                  let pkg = expr () in
+                  let index = In.u32 r in
+                  let slot_kinds = package_slot_kinds () in
+                  let content_ty = ty_ref () in
+                  Mut (Package_slot { pkg; index; slot_kinds; content_ty })
+                | Exn_static -> Exn (Static (decl_name ()).name)
+                | Exn_local -> Exn (Local (var_ref ()))
+                | Exn_package_slot ->
+                  let pkg = expr () in
+                  let index = In.u32 r in
+                  let slot_kinds = package_slot_kinds () in
+                  Exn (Package_slot { pkg; index; slot_kinds }))
+            in
+            let slot_kinds = package_slot_kinds () in
+            Pack { slots; slot_kinds }
+          | Package_get ->
+            let pkg = expr () in
+            let index = In.u32 r in
+            let slot_kinds = package_slot_kinds () in
+            Package_get { pkg; index; slot_kinds }
+          | Package_get_mut ->
+            let pkg = expr () in
+            let index = In.u32 r in
+            let slot_kinds = package_slot_kinds () in
+            let content_ty = ty_ref () in
+            Package_get_mut { pkg; index; slot_kinds; content_ty }
+          | Package_set_mut ->
+            let pkg = expr () in
+            let index = In.u32 r in
+            let slot_kinds = package_slot_kinds () in
+            let content_ty = ty_ref () in
+            let value = expr () in
+            Package_set_mut { pkg; index; slot_kinds; content_ty; value }
+          | Package_addr_mut ->
+            let pkg = expr () in
+            let index = In.u32 r in
+            let slot_kinds = package_slot_kinds () in
+            let content_ty = ty_ref () in
+            Package_addr_mut { pkg; index; slot_kinds; content_ty }
+          | Fresh_exn -> Fresh_exn { name = (decl_name ()).name }
+          | Dynamic_exn_construct ->
+            let source : Decoded.Expr.t Decoded.Exn_source.t =
+              match In.tag r (module Tags.Exn_source) "exn source" with
+              | Static -> Static (decl_name ()).name
+              | Local -> Local (var_ref ())
+              | Package_slot ->
+                let pkg = expr () in
+                let index = In.u32 r in
+                let slot_kinds = package_slot_kinds () in
+                Package_slot { pkg; index; slot_kinds }
+            in
+            let modalities = list (fun () -> Ty_wire.read_modality r) in
+            let args = list expr in
+            Dynamic_exn_construct { source; modalities; args }
         in
         { desc; ty }
       in

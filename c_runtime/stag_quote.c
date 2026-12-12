@@ -323,9 +323,43 @@ typedef struct {
 } stag_subs_t;
 
 typedef struct {
+  stag_str_t *path;
+  uint32_t path_len;
+  stag_package_slot_kind_tag_t kind;
+  stag_ty_ref_t ty; /* for STAG_PKG_SLOT_VAL, STAG_PKG_SLOT_MUT */
+} stag_pkg_slot_desc_t;
+
+typedef struct {
+  stag_pkg_slot_desc_t *items;
+  uint32_t count;
+} stag_pkg_slots_t;
+
+typedef struct {
+  stag_pack_slot_tag_t tag;
+  union {
+    stag_ast_t *val;
+    stag_ident_t mut_local;
+    void *ref_ptr; /* STAG_PACK_SLOT_MUT_TOPLEVEL, STAG_PACK_SLOT_EXN_STATIC */
+    stag_var_ref_t exn_local; /* STAG_PACK_SLOT_EXN_LOCAL */
+    struct {
+      stag_ast_t *pkg;
+      uint32_t index;
+      stag_pkg_slots_t slot_kinds;
+      stag_ty_ref_t content_ty; /* STAG_PACK_SLOT_MUT_PACKAGE_SLOT only */
+    } pkg_slot;
+  } u;
+} stag_pack_slot_t;
+
+typedef struct {
   stag_pat_t *pat;
   stag_ast_t *body;
 } stag_match_case_t;
+
+typedef struct {
+  uint8_t tag;
+  uint8_t mode[4]; /* STAG_MEMBER_MODALITY_MEET */
+  uint32_t param;  /* STAG_MEMBER_MODALITY_PARAM */
+} stag_member_modality_t;
 
 struct stag_pat {
   stag_pat_tag_t tag;
@@ -368,6 +402,18 @@ struct stag_pat {
       stag_pat_t *left;
       stag_pat_t *right;
     } or_;
+    struct {
+      stag_exn_tag_ref_tag_t tag_kind;
+      stag_var_ref_t var; /* Local tag or Package_slot pkg */
+      uint32_t index; /* Package_slot only */
+      stag_pkg_slots_t slot_kinds; /* Package_slot only */
+      stag_ty_ref_t *arg_tys;
+      uint32_t arg_ty_count;
+      stag_member_modality_t *modalities;
+      uint32_t modality_count;
+      stag_pat_t **args;
+      uint32_t count;
+    } dyn_exn;
   } u;
 };
 
@@ -496,6 +542,31 @@ struct stag_ast {
     } offset;
     stag_str_t str; /* EXPECT, EXTERNAL */
     void *type_expr_ptr; /* TYPE */
+    struct {
+      stag_pack_slot_t *slots;
+      uint32_t count;
+      stag_pkg_slots_t slot_kinds;
+    } pack;
+    struct {
+      stag_ast_t *pkg;
+      uint32_t index;
+      stag_pkg_slots_t slot_kinds;
+      stag_ty_ref_t content_ty; /* GET_MUT, SET_MUT, ADDR_MUT */
+      stag_ast_t *value; /* SET_MUT */
+    } pkg_op;
+    void *fresh_exn_ref; /* FRESH_EXN */
+    struct {
+      stag_exn_source_tag_t src_kind;
+      void *static_ref; /* STAG_EXN_SRC_STATIC */
+      stag_var_ref_t local_var; /* STAG_EXN_SRC_LOCAL */
+      stag_ast_t *pkg; /* STAG_EXN_SRC_PACKAGE_SLOT */
+      uint32_t index; /* STAG_EXN_SRC_PACKAGE_SLOT */
+      stag_pkg_slots_t slot_kinds; /* STAG_EXN_SRC_PACKAGE_SLOT */
+      stag_member_modality_t *modalities;
+      uint32_t modality_count;
+      stag_ast_t **args;
+      uint32_t num_args;
+    } dyn_exn_ctor;
   } u;
 };
 
@@ -715,6 +786,22 @@ static stag_var_ref_t var_ref_clone(const stag_var_ref_t *vr) {
   return out;
 }
 
+static void pkg_slots_free(stag_pkg_slots_t *s) {
+  for (uint32_t i = 0; i < s->count; i++) {
+    for (uint32_t j = 0; j < s->items[i].path_len; j++) {
+      str_free(&s->items[i].path[j]);
+    }
+    free(s->items[i].path);
+    if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
+        s->items[i].kind == STAG_PKG_SLOT_MUT) {
+      ty_ref_free(&s->items[i].ty);
+    }
+  }
+  free(s->items);
+  s->items = NULL;
+  s->count = 0U;
+}
+
 static void stag_pat_free(stag_pat_t *p) {
   if (p == NULL) {
     return;
@@ -775,6 +862,21 @@ static void stag_pat_free(stag_pat_t *p) {
     case STAG_PAT_OR:
       stag_pat_free(p->u.or_.left);
       stag_pat_free(p->u.or_.right);
+      break;
+    case STAG_PAT_DYNAMIC_EXCEPTION:
+      var_ref_free(&p->u.dyn_exn.var);
+      if (p->u.dyn_exn.tag_kind == STAG_EXN_TAG_PACKAGE_SLOT) {
+        pkg_slots_free(&p->u.dyn_exn.slot_kinds);
+      }
+      for (uint32_t i = 0; i < p->u.dyn_exn.arg_ty_count; i++) {
+        ty_ref_free(&p->u.dyn_exn.arg_tys[i]);
+      }
+      free(p->u.dyn_exn.arg_tys);
+      free(p->u.dyn_exn.modalities);
+      for (uint32_t i = 0; i < p->u.dyn_exn.count; i++) {
+        stag_pat_free(p->u.dyn_exn.args[i]);
+      }
+      free(p->u.dyn_exn.args);
       break;
   }
   ty_ref_free(&p->ty);
@@ -992,6 +1094,72 @@ static void stag_ast_unref(stag_ast_t *ast) {
       str_free(&ast->u.str);
       break;
     case STAG_EXPR_TYPE:
+      break;
+    case STAG_EXPR_PACK:
+      for (uint32_t i = 0; i < ast->u.pack.count; i++) {
+        stag_pack_slot_t *s = &ast->u.pack.slots[i];
+        switch (s->tag) {
+          case STAG_PACK_SLOT_VAL:
+            stag_ast_unref(s->u.val);
+            break;
+          case STAG_PACK_SLOT_MUT_LOCAL:
+            ident_free(&s->u.mut_local);
+            break;
+          case STAG_PACK_SLOT_MUT_TOPLEVEL:
+          case STAG_PACK_SLOT_EXN_STATIC:
+            break;
+          case STAG_PACK_SLOT_EXN_LOCAL:
+            var_ref_free(&s->u.exn_local);
+            break;
+          case STAG_PACK_SLOT_MUT_PACKAGE_SLOT:
+            stag_ast_unref(s->u.pkg_slot.pkg);
+            pkg_slots_free(&s->u.pkg_slot.slot_kinds);
+            ty_ref_free(&s->u.pkg_slot.content_ty);
+            break;
+          case STAG_PACK_SLOT_EXN_PACKAGE_SLOT:
+            stag_ast_unref(s->u.pkg_slot.pkg);
+            pkg_slots_free(&s->u.pkg_slot.slot_kinds);
+            break;
+        }
+      }
+      free(ast->u.pack.slots);
+      pkg_slots_free(&ast->u.pack.slot_kinds);
+      break;
+    case STAG_EXPR_PACKAGE_GET:
+      stag_ast_unref(ast->u.pkg_op.pkg);
+      pkg_slots_free(&ast->u.pkg_op.slot_kinds);
+      break;
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT:
+      stag_ast_unref(ast->u.pkg_op.pkg);
+      pkg_slots_free(&ast->u.pkg_op.slot_kinds);
+      ty_ref_free(&ast->u.pkg_op.content_ty);
+      break;
+    case STAG_EXPR_PACKAGE_SET_MUT:
+      stag_ast_unref(ast->u.pkg_op.pkg);
+      pkg_slots_free(&ast->u.pkg_op.slot_kinds);
+      ty_ref_free(&ast->u.pkg_op.content_ty);
+      stag_ast_unref(ast->u.pkg_op.value);
+      break;
+    case STAG_EXPR_FRESH_EXN:
+      break;
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT:
+      switch (ast->u.dyn_exn_ctor.src_kind) {
+        case STAG_EXN_SRC_STATIC:
+          break;
+        case STAG_EXN_SRC_LOCAL:
+          var_ref_free(&ast->u.dyn_exn_ctor.local_var);
+          break;
+        case STAG_EXN_SRC_PACKAGE_SLOT:
+          stag_ast_unref(ast->u.dyn_exn_ctor.pkg);
+          pkg_slots_free(&ast->u.dyn_exn_ctor.slot_kinds);
+          break;
+      }
+      for (uint32_t i = 0; i < ast->u.dyn_exn_ctor.num_args; i++) {
+        stag_ast_unref(ast->u.dyn_exn_ctor.args[i]);
+      }
+      free(ast->u.dyn_exn_ctor.args);
+      free(ast->u.dyn_exn_ctor.modalities);
       break;
   }
   ty_ref_free(&ast->ty);
@@ -1737,126 +1905,40 @@ static stag_var_ref_t bin_var_ref(bin_reader_t *r, const char *where) {
   return vr;
 }
 
-static stag_pat_t *bin_pat(bin_reader_t *r, const char *where) {
-  uint8_t tag = bin_u8(r, where);
-  stag_pat_t *p = (stag_pat_t *)xcalloc(1U, sizeof(stag_pat_t));
-  p->ty = bin_ty_ref(r, where);
-  switch (tag) {
-    case STAG_PAT_ANY:
-      p->tag = STAG_PAT_ANY;
-      break;
-    case STAG_PAT_VAR:
-      p->tag = STAG_PAT_VAR;
-      p->u.var = bin_ident(r, where);
-      break;
-    case STAG_PAT_LIT:
-      p->tag = STAG_PAT_LIT;
-      p->u.lit = bin_lit(r, where);
-      break;
-    case STAG_PAT_TUPLE:
-    case STAG_PAT_ERROR: {
-      p->tag = (stag_pat_tag_t)tag;
-      uint32_t count = bin_count(r, where);
-      p->u.list.count = count;
-      if (count > 0U) {
-        p->u.list.items = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
-        for (uint32_t i = 0; i < count; i++) {
-          p->u.list.items[i] = bin_pat(r, where);
+static stag_pkg_slots_t bin_pkg_slots(bin_reader_t *r, const char *where) {
+  stag_pkg_slots_t out;
+  memset(&out, 0, sizeof(out));
+  uint32_t n = bin_count(r, where);
+  out.count = n;
+  if (n > 0U) {
+    out.items = (stag_pkg_slot_desc_t *)xcalloc(n, sizeof(stag_pkg_slot_desc_t));
+    for (uint32_t i = 0; i < n; i++) {
+      uint32_t plen = bin_count(r, where);
+      out.items[i].path_len = plen;
+      if (plen > 0U) {
+        out.items[i].path = (stag_str_t *)xcalloc(plen, sizeof(stag_str_t));
+        for (uint32_t j = 0; j < plen; j++) {
+          out.items[i].path[j] = bin_str(r, where);
         }
       }
-      break;
-    }
-    case STAG_PAT_ARRAY: {
-      p->tag = STAG_PAT_ARRAY;
-      p->u.array.open_ = (bin_u8(r, where) != 0U);
-      uint32_t count = bin_count(r, where);
-      p->u.array.count = count;
-      if (count > 0U) {
-        p->u.array.items = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
-        for (uint32_t i = 0; i < count; i++) {
-          p->u.array.items[i] = bin_pat(r, where);
-        }
+      uint8_t ktag = bin_u8(r, where);
+      switch (ktag) {
+        case STAG_PKG_SLOT_VAL:
+        case STAG_PKG_SLOT_MUT:
+          out.items[i].kind = (stag_package_slot_kind_tag_t)ktag;
+          out.items[i].ty = bin_ty_ref(r, where);
+          break;
+        case STAG_PKG_SLOT_EXN:
+          out.items[i].kind = STAG_PKG_SLOT_EXN;
+          break;
+        default:
+          stag_rt_fatal("%s: invalid package_slot_kind tag %u", where,
+                        (unsigned)ktag);
       }
-      break;
     }
-    case STAG_PAT_DEREF:
-      p->tag = STAG_PAT_DEREF;
-      p->u.deref = bin_pat(r, where);
-      break;
-    case STAG_PAT_CONSTRUCT: {
-      p->tag = STAG_PAT_CONSTRUCT;
-      p->u.construct.ctor_ref = bin_static_ptr(r, where);
-      uint32_t count = bin_count(r, where);
-      p->u.construct.count = count;
-      if (count > 0U) {
-        p->u.construct.args = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
-        for (uint32_t i = 0; i < count; i++) {
-          p->u.construct.args[i] = bin_pat(r, where);
-        }
-      }
-      break;
-    }
-    case STAG_PAT_RECORD: {
-      p->tag = STAG_PAT_RECORD;
-      uint32_t count = bin_count(r, where);
-      p->u.record.count = count;
-      if (count > 0U) {
-        p->u.record.field_refs = (void **)xcalloc(count, sizeof(void *));
-        p->u.record.pats = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
-        for (uint32_t i = 0; i < count; i++) {
-          p->u.record.field_refs[i] = bin_static_ptr(r, where);
-          p->u.record.pats[i] = bin_pat(r, where);
-        }
-      }
-      break;
-    }
-    case STAG_PAT_POLY_VARIANT: {
-      p->tag = STAG_PAT_POLY_VARIANT;
-      p->u.poly_variant.tag = bin_str(r, where);
-      uint8_t has_arg = bin_u8(r, where);
-      if (has_arg != 0U) {
-        p->u.poly_variant.arg = bin_pat(r, where);
-      }
-      break;
-    }
-    case STAG_PAT_POLY_RECORD: {
-      p->tag = STAG_PAT_POLY_RECORD;
-      uint32_t count = bin_count(r, where);
-      p->u.poly_record.count = count;
-      if (count > 0U) {
-        p->u.poly_record.labels = (stag_str_t *)xcalloc(count, sizeof(stag_str_t));
-        p->u.poly_record.pats = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
-        for (uint32_t i = 0; i < count; i++) {
-          p->u.poly_record.labels[i] = bin_str(r, where);
-          p->u.poly_record.pats[i] = bin_pat(r, where);
-        }
-      }
-      uint8_t rtag = bin_u8(r, where);
-      if (rtag == STAG_PAT_REST_CLOSED || rtag == STAG_PAT_REST_OPEN) {
-        p->u.poly_record.rest_tag = (stag_pat_rest_tag_t)rtag;
-      } else if (rtag == STAG_PAT_REST_BIND) {
-        p->u.poly_record.rest_tag = STAG_PAT_REST_BIND;
-        p->u.poly_record.rest_ident = bin_ident(r, where);
-      } else {
-        stag_rt_fatal("%s: invalid pat_rest tag %u", where, (unsigned)rtag);
-      }
-      break;
-    }
-    case STAG_PAT_OR:
-      p->tag = STAG_PAT_OR;
-      p->u.or_.left = bin_pat(r, where);
-      p->u.or_.right = bin_pat(r, where);
-      break;
-    default:
-      stag_rt_fatal("%s: invalid pat tag %u", where, (unsigned)tag);
   }
-  return p;
+  return out;
 }
-
-/* =========================================================================
- * Quote_eval: instantiate, splice_code, build, deserialize
- * Matches lib/runtime_eval/src/quote_eval.ml.
- * ========================================================================= */
 
 static stag_ident_t rt_fresh_ident(stag_rt_t *rt, stag_str_t name, int32_t level) {
   stag_ident_t out;
@@ -2028,7 +2110,39 @@ static stag_arg_annot_t *inst_rename_annots(inst_ctx_t *ctx,
   return out;
 }
 
-static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
+static stag_pkg_slots_t inst_pkg_slots(inst_ctx_t *ctx,
+                                       const stag_pkg_slots_t *s) {
+  stag_pkg_slots_t out;
+  memset(&out, 0, sizeof(out));
+  out.count = s->count;
+  if (s->count > 0U) {
+    out.items =
+        (stag_pkg_slot_desc_t *)xcalloc(s->count, sizeof(stag_pkg_slot_desc_t));
+    for (uint32_t i = 0; i < s->count; i++) {
+      uint32_t plen = s->items[i].path_len;
+      out.items[i].path_len = plen;
+      if (plen > 0U) {
+        out.items[i].path = (stag_str_t *)xcalloc(plen, sizeof(stag_str_t));
+        for (uint32_t j = 0; j < plen; j++) {
+          out.items[i].path[j] = str_clone(s->items[i].path[j]);
+        }
+      }
+      out.items[i].kind = s->items[i].kind;
+      if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
+          s->items[i].kind == STAG_PKG_SLOT_MUT) {
+        out.items[i].ty = inst_ty_ref(ctx, &s->items[i].ty);
+      }
+    }
+  }
+  return out;
+}
+
+static stag_var_ref_t inst_var_ref(inst_ctx_t *ctx,
+                                   int64_t depth,
+                                   const stag_var_ref_t *vr);
+
+static stag_pat_t *inst_pat(inst_ctx_t *ctx, int64_t depth,
+                            const stag_pat_t *p) {
   if (p == NULL) {
     return NULL;
   }
@@ -2051,7 +2165,7 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
         out->u.list.items =
             (stag_pat_t **)xcalloc(p->u.list.count, sizeof(stag_pat_t *));
         for (uint32_t i = 0; i < p->u.list.count; i++) {
-          out->u.list.items[i] = inst_pat(ctx, p->u.list.items[i]);
+          out->u.list.items[i] = inst_pat(ctx, depth, p->u.list.items[i]);
         }
       }
       break;
@@ -2062,12 +2176,12 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
         out->u.array.items =
             (stag_pat_t **)xcalloc(p->u.array.count, sizeof(stag_pat_t *));
         for (uint32_t i = 0; i < p->u.array.count; i++) {
-          out->u.array.items[i] = inst_pat(ctx, p->u.array.items[i]);
+          out->u.array.items[i] = inst_pat(ctx, depth, p->u.array.items[i]);
         }
       }
       break;
     case STAG_PAT_DEREF:
-      out->u.deref = inst_pat(ctx, p->u.deref);
+      out->u.deref = inst_pat(ctx, depth, p->u.deref);
       break;
     case STAG_PAT_CONSTRUCT:
       out->u.construct.ctor_ref = p->u.construct.ctor_ref;
@@ -2076,7 +2190,8 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
         out->u.construct.args =
             (stag_pat_t **)xcalloc(p->u.construct.count, sizeof(stag_pat_t *));
         for (uint32_t i = 0; i < p->u.construct.count; i++) {
-          out->u.construct.args[i] = inst_pat(ctx, p->u.construct.args[i]);
+          out->u.construct.args[i] =
+              inst_pat(ctx, depth, p->u.construct.args[i]);
         }
       }
       break;
@@ -2089,13 +2204,13 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
             (stag_pat_t **)xcalloc(p->u.record.count, sizeof(stag_pat_t *));
         for (uint32_t i = 0; i < p->u.record.count; i++) {
           out->u.record.field_refs[i] = p->u.record.field_refs[i];
-          out->u.record.pats[i] = inst_pat(ctx, p->u.record.pats[i]);
+          out->u.record.pats[i] = inst_pat(ctx, depth, p->u.record.pats[i]);
         }
       }
       break;
     case STAG_PAT_POLY_VARIANT:
       out->u.poly_variant.tag = str_clone(p->u.poly_variant.tag);
-      out->u.poly_variant.arg = inst_pat(ctx, p->u.poly_variant.arg);
+      out->u.poly_variant.arg = inst_pat(ctx, depth, p->u.poly_variant.arg);
       break;
     case STAG_PAT_POLY_RECORD:
       out->u.poly_record.count = p->u.poly_record.count;
@@ -2106,7 +2221,8 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
             (stag_pat_t **)xcalloc(p->u.poly_record.count, sizeof(stag_pat_t *));
         for (uint32_t i = 0; i < p->u.poly_record.count; i++) {
           out->u.poly_record.labels[i] = str_clone(p->u.poly_record.labels[i]);
-          out->u.poly_record.pats[i] = inst_pat(ctx, p->u.poly_record.pats[i]);
+          out->u.poly_record.pats[i] =
+              inst_pat(ctx, depth, p->u.poly_record.pats[i]);
         }
       }
       out->u.poly_record.rest_tag = p->u.poly_record.rest_tag;
@@ -2116,8 +2232,43 @@ static stag_pat_t *inst_pat(inst_ctx_t *ctx, const stag_pat_t *p) {
       }
       break;
     case STAG_PAT_OR:
-      out->u.or_.left = inst_pat(ctx, p->u.or_.left);
-      out->u.or_.right = inst_pat(ctx, p->u.or_.right);
+      out->u.or_.left = inst_pat(ctx, depth, p->u.or_.left);
+      out->u.or_.right = inst_pat(ctx, depth, p->u.or_.right);
+      break;
+    case STAG_PAT_DYNAMIC_EXCEPTION:
+      out->u.dyn_exn.tag_kind = p->u.dyn_exn.tag_kind;
+      out->u.dyn_exn.var = inst_var_ref(ctx, depth, &p->u.dyn_exn.var);
+      if (p->u.dyn_exn.tag_kind == STAG_EXN_TAG_PACKAGE_SLOT) {
+        out->u.dyn_exn.index = p->u.dyn_exn.index;
+        out->u.dyn_exn.slot_kinds =
+            inst_pkg_slots(ctx, &p->u.dyn_exn.slot_kinds);
+      }
+      out->u.dyn_exn.arg_ty_count = p->u.dyn_exn.arg_ty_count;
+      if (p->u.dyn_exn.arg_ty_count > 0U) {
+        out->u.dyn_exn.arg_tys = (stag_ty_ref_t *)xcalloc(
+            p->u.dyn_exn.arg_ty_count, sizeof(stag_ty_ref_t));
+        for (uint32_t i = 0; i < p->u.dyn_exn.arg_ty_count; i++) {
+          out->u.dyn_exn.arg_tys[i] =
+              inst_ty_ref(ctx, &p->u.dyn_exn.arg_tys[i]);
+        }
+      }
+      out->u.dyn_exn.modality_count = p->u.dyn_exn.modality_count;
+      if (p->u.dyn_exn.modality_count > 0U) {
+        out->u.dyn_exn.modalities = (stag_member_modality_t *)xcalloc(
+            p->u.dyn_exn.modality_count, sizeof(stag_member_modality_t));
+        memcpy(out->u.dyn_exn.modalities,
+               p->u.dyn_exn.modalities,
+               p->u.dyn_exn.modality_count * sizeof(stag_member_modality_t));
+      }
+      out->u.dyn_exn.count = p->u.dyn_exn.count;
+      if (p->u.dyn_exn.count > 0U) {
+        out->u.dyn_exn.args = (stag_pat_t **)xcalloc(
+            p->u.dyn_exn.count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < p->u.dyn_exn.count; i++) {
+          out->u.dyn_exn.args[i] =
+              inst_pat(ctx, depth, p->u.dyn_exn.args[i]);
+        }
+      }
       break;
   }
   return out;
@@ -2351,7 +2502,8 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
         out->u.match_.cases =
             (stag_match_case_t *)xcalloc(nc, sizeof(stag_match_case_t));
         for (uint32_t i = 0; i < nc; i++) {
-          out->u.match_.cases[i].pat = inst_pat(ctx, e->u.match_.cases[i].pat);
+          out->u.match_.cases[i].pat =
+              inst_pat(ctx, depth, e->u.match_.cases[i].pat);
         }
       }
       if (ne > 0U) {
@@ -2359,7 +2511,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
             (stag_match_case_t *)xcalloc(ne, sizeof(stag_match_case_t));
         for (uint32_t i = 0; i < ne; i++) {
           out->u.match_.exn_cases[i].pat =
-              inst_pat(ctx, e->u.match_.exn_cases[i].pat);
+              inst_pat(ctx, depth, e->u.match_.exn_cases[i].pat);
         }
       }
       out->u.match_.scrutinee = inst_expr(ctx, depth, e->u.match_.scrutinee);
@@ -2448,6 +2600,111 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
     case STAG_EXPR_TYPE:
       out->u.type_expr_ptr = e->u.type_expr_ptr;
       break;
+    case STAG_EXPR_PACK: {
+      uint32_t n = e->u.pack.count;
+      out->u.pack.count = n;
+      if (n > 0U) {
+        out->u.pack.slots =
+            (stag_pack_slot_t *)xcalloc(n, sizeof(stag_pack_slot_t));
+        for (uint32_t i = 0; i < n; i++) {
+          const stag_pack_slot_t *s = &e->u.pack.slots[i];
+          stag_pack_slot_t *d = &out->u.pack.slots[i];
+          d->tag = s->tag;
+          switch (s->tag) {
+            case STAG_PACK_SLOT_VAL:
+              d->u.val = inst_expr(ctx, depth, s->u.val);
+              break;
+            case STAG_PACK_SLOT_MUT_LOCAL:
+              d->u.mut_local = inst_rename_local(ctx, false, &s->u.mut_local);
+              break;
+            case STAG_PACK_SLOT_MUT_TOPLEVEL:
+            case STAG_PACK_SLOT_EXN_STATIC:
+              d->u.ref_ptr = s->u.ref_ptr;
+              break;
+            case STAG_PACK_SLOT_EXN_LOCAL:
+              d->u.exn_local = inst_var_ref(ctx, depth, &s->u.exn_local);
+              break;
+            case STAG_PACK_SLOT_MUT_PACKAGE_SLOT:
+              d->u.pkg_slot.pkg = inst_expr(ctx, depth, s->u.pkg_slot.pkg);
+              d->u.pkg_slot.index = s->u.pkg_slot.index;
+              d->u.pkg_slot.slot_kinds =
+                  inst_pkg_slots(ctx, &s->u.pkg_slot.slot_kinds);
+              d->u.pkg_slot.content_ty =
+                  inst_ty_ref(ctx, &s->u.pkg_slot.content_ty);
+              break;
+            case STAG_PACK_SLOT_EXN_PACKAGE_SLOT:
+              d->u.pkg_slot.pkg = inst_expr(ctx, depth, s->u.pkg_slot.pkg);
+              d->u.pkg_slot.index = s->u.pkg_slot.index;
+              d->u.pkg_slot.slot_kinds =
+                  inst_pkg_slots(ctx, &s->u.pkg_slot.slot_kinds);
+              break;
+          }
+        }
+      }
+      out->u.pack.slot_kinds = inst_pkg_slots(ctx, &e->u.pack.slot_kinds);
+      break;
+    }
+    case STAG_EXPR_PACKAGE_GET:
+      out->u.pkg_op.pkg = inst_expr(ctx, depth, e->u.pkg_op.pkg);
+      out->u.pkg_op.index = e->u.pkg_op.index;
+      out->u.pkg_op.slot_kinds = inst_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      break;
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT:
+      out->u.pkg_op.pkg = inst_expr(ctx, depth, e->u.pkg_op.pkg);
+      out->u.pkg_op.index = e->u.pkg_op.index;
+      out->u.pkg_op.slot_kinds = inst_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      out->u.pkg_op.content_ty = inst_ty_ref(ctx, &e->u.pkg_op.content_ty);
+      break;
+    case STAG_EXPR_PACKAGE_SET_MUT:
+      out->u.pkg_op.pkg = inst_expr(ctx, depth, e->u.pkg_op.pkg);
+      out->u.pkg_op.index = e->u.pkg_op.index;
+      out->u.pkg_op.slot_kinds = inst_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      out->u.pkg_op.content_ty = inst_ty_ref(ctx, &e->u.pkg_op.content_ty);
+      out->u.pkg_op.value = inst_expr(ctx, depth, e->u.pkg_op.value);
+      break;
+    case STAG_EXPR_FRESH_EXN:
+      out->u.fresh_exn_ref = e->u.fresh_exn_ref;
+      break;
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT: {
+      out->u.dyn_exn_ctor.src_kind = e->u.dyn_exn_ctor.src_kind;
+      switch (e->u.dyn_exn_ctor.src_kind) {
+        case STAG_EXN_SRC_STATIC:
+          out->u.dyn_exn_ctor.static_ref = e->u.dyn_exn_ctor.static_ref;
+          break;
+        case STAG_EXN_SRC_LOCAL:
+          out->u.dyn_exn_ctor.local_var =
+              inst_var_ref(ctx, depth, &e->u.dyn_exn_ctor.local_var);
+          break;
+        case STAG_EXN_SRC_PACKAGE_SLOT:
+          out->u.dyn_exn_ctor.pkg =
+              inst_expr(ctx, depth, e->u.dyn_exn_ctor.pkg);
+          out->u.dyn_exn_ctor.index = e->u.dyn_exn_ctor.index;
+          out->u.dyn_exn_ctor.slot_kinds =
+              inst_pkg_slots(ctx, &e->u.dyn_exn_ctor.slot_kinds);
+          break;
+      }
+      out->u.dyn_exn_ctor.modality_count = e->u.dyn_exn_ctor.modality_count;
+      if (e->u.dyn_exn_ctor.modality_count > 0U) {
+        out->u.dyn_exn_ctor.modalities = (stag_member_modality_t *)xcalloc(
+            e->u.dyn_exn_ctor.modality_count, sizeof(stag_member_modality_t));
+        memcpy(out->u.dyn_exn_ctor.modalities,
+               e->u.dyn_exn_ctor.modalities,
+               e->u.dyn_exn_ctor.modality_count *
+                   sizeof(stag_member_modality_t));
+      }
+      uint32_t n = e->u.dyn_exn_ctor.num_args;
+      out->u.dyn_exn_ctor.num_args = n;
+      if (n > 0U) {
+        out->u.dyn_exn_ctor.args =
+            (stag_ast_t **)xcalloc(n, sizeof(stag_ast_t *));
+        for (uint32_t i = 0; i < n; i++) {
+          out->u.dyn_exn_ctor.args[i] =
+              inst_expr(ctx, depth, e->u.dyn_exn_ctor.args[i]);
+        }
+      }
+      break;
+    }
   }
   return out;
 }
@@ -2578,6 +2835,203 @@ typedef struct {
   ident_rename_map_t persist_renames;
 } parse_ctx_t;
 
+static void maybe_rename_persistent_var_ref(parse_ctx_t *ctx,
+                                            stag_var_ref_t *vr) {
+  if (ctx->is_build &&
+      vr->tag == STAG_VAR_PERSISTENT_LOCAL &&
+      (int64_t)vr->u.ident.level <= ctx->level) {
+    const stag_ident_t *existing =
+        ident_rename_map_find(&ctx->persist_renames, &vr->u.ident);
+    stag_ident_t renamed;
+    if (existing != NULL) {
+      renamed = ident_clone(existing);
+    } else {
+      renamed = rt_fresh_ident(ctx->rt,
+                               vr->u.ident.name,
+                               vr->u.ident.level);
+      ident_rename_map_set(&ctx->persist_renames,
+                           &vr->u.ident,
+                           &renamed);
+    }
+    ident_free(&vr->u.ident);
+    vr->u.ident = renamed;
+  }
+}
+
+static stag_pat_t *parse_pat(parse_ctx_t *ctx, const char *where) {
+  bin_reader_t *r = &ctx->r;
+  uint8_t tag = bin_u8(r, where);
+  stag_pat_t *p = (stag_pat_t *)xcalloc(1U, sizeof(stag_pat_t));
+  p->ty = bin_ty_ref(r, where);
+  switch (tag) {
+    case STAG_PAT_ANY:
+      p->tag = STAG_PAT_ANY;
+      break;
+    case STAG_PAT_VAR:
+      p->tag = STAG_PAT_VAR;
+      p->u.var = bin_ident(r, where);
+      break;
+    case STAG_PAT_LIT:
+      p->tag = STAG_PAT_LIT;
+      p->u.lit = bin_lit(r, where);
+      break;
+    case STAG_PAT_TUPLE:
+    case STAG_PAT_ERROR: {
+      p->tag = (stag_pat_tag_t)tag;
+      uint32_t count = bin_count(r, where);
+      p->u.list.count = count;
+      if (count > 0U) {
+        p->u.list.items = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.list.items[i] = parse_pat(ctx, where);
+        }
+      }
+      break;
+    }
+    case STAG_PAT_ARRAY: {
+      p->tag = STAG_PAT_ARRAY;
+      p->u.array.open_ = (bin_u8(r, where) != 0U);
+      uint32_t count = bin_count(r, where);
+      p->u.array.count = count;
+      if (count > 0U) {
+        p->u.array.items = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.array.items[i] = parse_pat(ctx, where);
+        }
+      }
+      break;
+    }
+    case STAG_PAT_DEREF:
+      p->tag = STAG_PAT_DEREF;
+      p->u.deref = parse_pat(ctx, where);
+      break;
+    case STAG_PAT_CONSTRUCT: {
+      p->tag = STAG_PAT_CONSTRUCT;
+      p->u.construct.ctor_ref = bin_static_ptr(r, where);
+      uint32_t count = bin_count(r, where);
+      p->u.construct.count = count;
+      if (count > 0U) {
+        p->u.construct.args = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.construct.args[i] = parse_pat(ctx, where);
+        }
+      }
+      break;
+    }
+    case STAG_PAT_RECORD: {
+      p->tag = STAG_PAT_RECORD;
+      uint32_t count = bin_count(r, where);
+      p->u.record.count = count;
+      if (count > 0U) {
+        p->u.record.field_refs = (void **)xcalloc(count, sizeof(void *));
+        p->u.record.pats = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.record.field_refs[i] = bin_static_ptr(r, where);
+          p->u.record.pats[i] = parse_pat(ctx, where);
+        }
+      }
+      break;
+    }
+    case STAG_PAT_POLY_VARIANT: {
+      p->tag = STAG_PAT_POLY_VARIANT;
+      p->u.poly_variant.tag = bin_str(r, where);
+      uint8_t has_arg = bin_u8(r, where);
+      if (has_arg != 0U) {
+        p->u.poly_variant.arg = parse_pat(ctx, where);
+      }
+      break;
+    }
+    case STAG_PAT_POLY_RECORD: {
+      p->tag = STAG_PAT_POLY_RECORD;
+      uint32_t count = bin_count(r, where);
+      p->u.poly_record.count = count;
+      if (count > 0U) {
+        p->u.poly_record.labels = (stag_str_t *)xcalloc(count, sizeof(stag_str_t));
+        p->u.poly_record.pats = (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.poly_record.labels[i] = bin_str(r, where);
+          p->u.poly_record.pats[i] = parse_pat(ctx, where);
+        }
+      }
+      uint8_t rtag = bin_u8(r, where);
+      if (rtag == STAG_PAT_REST_CLOSED || rtag == STAG_PAT_REST_OPEN) {
+        p->u.poly_record.rest_tag = (stag_pat_rest_tag_t)rtag;
+      } else if (rtag == STAG_PAT_REST_BIND) {
+        p->u.poly_record.rest_tag = STAG_PAT_REST_BIND;
+        p->u.poly_record.rest_ident = bin_ident(r, where);
+      } else {
+        stag_rt_fatal("%s: invalid pat_rest tag %u", where, (unsigned)rtag);
+      }
+      break;
+    }
+    case STAG_PAT_OR:
+      p->tag = STAG_PAT_OR;
+      p->u.or_.left = parse_pat(ctx, where);
+      p->u.or_.right = parse_pat(ctx, where);
+      break;
+    case STAG_PAT_DYNAMIC_EXCEPTION: {
+      p->tag = STAG_PAT_DYNAMIC_EXCEPTION;
+      uint8_t tkind = bin_u8(r, where);
+      if (tkind == STAG_EXN_TAG_LOCAL) {
+        p->u.dyn_exn.tag_kind = STAG_EXN_TAG_LOCAL;
+        p->u.dyn_exn.var = bin_var_ref(r, where);
+        maybe_rename_persistent_var_ref(ctx, &p->u.dyn_exn.var);
+      } else if (tkind == STAG_EXN_TAG_PACKAGE_SLOT) {
+        p->u.dyn_exn.tag_kind = STAG_EXN_TAG_PACKAGE_SLOT;
+        p->u.dyn_exn.var = bin_var_ref(r, where);
+        maybe_rename_persistent_var_ref(ctx, &p->u.dyn_exn.var);
+        p->u.dyn_exn.index = bin_u32(r, where);
+        p->u.dyn_exn.slot_kinds = bin_pkg_slots(r, where);
+      } else {
+        stag_rt_fatal("%s: invalid exn_tag_ref tag %u", where, (unsigned)tkind);
+      }
+      uint32_t ty_count = bin_count(r, where);
+      p->u.dyn_exn.arg_ty_count = ty_count;
+      if (ty_count > 0U) {
+        p->u.dyn_exn.arg_tys =
+            (stag_ty_ref_t *)xcalloc(ty_count, sizeof(stag_ty_ref_t));
+        for (uint32_t i = 0; i < ty_count; i++) {
+          p->u.dyn_exn.arg_tys[i] = bin_ty_ref(r, where);
+        }
+      }
+      uint32_t mod_count = bin_count(r, where);
+      p->u.dyn_exn.modality_count = mod_count;
+      if (mod_count > 0U) {
+        p->u.dyn_exn.modalities = (stag_member_modality_t *)xcalloc(
+            mod_count, sizeof(stag_member_modality_t));
+        for (uint32_t i = 0; i < mod_count; i++) {
+          uint8_t mtag = bin_u8(r, where);
+          p->u.dyn_exn.modalities[i].tag = mtag;
+          if (mtag == STAG_MEMBER_MODALITY_ID) {
+          } else if (mtag == STAG_MEMBER_MODALITY_MEET) {
+            for (int k = 0; k < 4; k++) {
+              p->u.dyn_exn.modalities[i].mode[k] = bin_u8(r, where);
+            }
+          } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
+            p->u.dyn_exn.modalities[i].param = bin_u32(r, where);
+          } else {
+            stag_rt_fatal("%s: invalid member modality tag %u", where,
+                          (unsigned)mtag);
+          }
+        }
+      }
+      uint32_t count = bin_count(r, where);
+      p->u.dyn_exn.count = count;
+      if (count > 0U) {
+        p->u.dyn_exn.args =
+            (stag_pat_t **)xcalloc(count, sizeof(stag_pat_t *));
+        for (uint32_t i = 0; i < count; i++) {
+          p->u.dyn_exn.args[i] = parse_pat(ctx, where);
+        }
+      }
+      break;
+    }
+    default:
+      stag_rt_fatal("%s: invalid pat tag %u", where, (unsigned)tag);
+  }
+  return p;
+}
+
 static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth);
 
 static stag_subs_t parse_subs(parse_ctx_t *ctx, int64_t depth, const char *where) {
@@ -2679,25 +3133,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       break;
     case STAG_EXPR_VAR:
       node->u.var = bin_var_ref(&ctx->r, where);
-      if (ctx->is_build &&
-          node->u.var.tag == STAG_VAR_PERSISTENT_LOCAL &&
-          (int64_t)node->u.var.u.ident.level <= ctx->level) {
-        const stag_ident_t *existing =
-            ident_rename_map_find(&ctx->persist_renames, &node->u.var.u.ident);
-        stag_ident_t renamed;
-        if (existing != NULL) {
-          renamed = ident_clone(existing);
-        } else {
-          renamed = rt_fresh_ident(ctx->rt,
-                                   node->u.var.u.ident.name,
-                                   node->u.var.u.ident.level);
-          ident_rename_map_set(&ctx->persist_renames,
-                               &node->u.var.u.ident,
-                               &renamed);
-        }
-        ident_free(&node->u.var.u.ident);
-        node->u.var.u.ident = renamed;
-      }
+      maybe_rename_persistent_var_ref(ctx, &node->u.var);
       break;
     case STAG_EXPR_APP:
     case STAG_EXPR_SEQ:
@@ -2861,7 +3297,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
         node->u.match_.cases =
             (stag_match_case_t *)xcalloc(nc, sizeof(stag_match_case_t));
         for (uint32_t i = 0; i < nc; i++) {
-          node->u.match_.cases[i].pat = bin_pat(&ctx->r, where);
+          node->u.match_.cases[i].pat = parse_pat(ctx, where);
           node->u.match_.cases[i].body = parse_expr(ctx, depth);
         }
       }
@@ -2871,7 +3307,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
         node->u.match_.exn_cases =
             (stag_match_case_t *)xcalloc(ne, sizeof(stag_match_case_t));
         for (uint32_t i = 0; i < ne; i++) {
-          node->u.match_.exn_cases[i].pat = bin_pat(&ctx->r, where);
+          node->u.match_.exn_cases[i].pat = parse_pat(ctx, where);
           node->u.match_.exn_cases[i].body = parse_expr(ctx, depth);
         }
       }
@@ -2967,6 +3403,123 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
     case STAG_EXPR_TYPE:
       node->u.type_expr_ptr = bin_static_ptr(&ctx->r, where);
       break;
+    case STAG_EXPR_PACK: {
+      uint32_t n = bin_count(&ctx->r, where);
+      node->u.pack.count = n;
+      if (n > 0U) {
+        node->u.pack.slots =
+            (stag_pack_slot_t *)xcalloc(n, sizeof(stag_pack_slot_t));
+        for (uint32_t i = 0; i < n; i++) {
+          uint8_t stag = bin_u8(&ctx->r, where);
+          stag_pack_slot_t *s = &node->u.pack.slots[i];
+          s->tag = (stag_pack_slot_tag_t)stag;
+          switch (stag) {
+            case STAG_PACK_SLOT_VAL:
+              s->u.val = parse_expr(ctx, depth);
+              break;
+            case STAG_PACK_SLOT_MUT_LOCAL:
+              s->u.mut_local = bin_ident(&ctx->r, where);
+              break;
+            case STAG_PACK_SLOT_MUT_TOPLEVEL:
+            case STAG_PACK_SLOT_EXN_STATIC:
+              s->u.ref_ptr = bin_static_ptr(&ctx->r, where);
+              break;
+            case STAG_PACK_SLOT_EXN_LOCAL:
+              s->u.exn_local = bin_var_ref(&ctx->r, where);
+              maybe_rename_persistent_var_ref(ctx, &s->u.exn_local);
+              break;
+            case STAG_PACK_SLOT_MUT_PACKAGE_SLOT:
+              s->u.pkg_slot.pkg = parse_expr(ctx, depth);
+              s->u.pkg_slot.index = bin_u32(&ctx->r, where);
+              s->u.pkg_slot.slot_kinds = bin_pkg_slots(&ctx->r, where);
+              s->u.pkg_slot.content_ty = bin_ty_ref(&ctx->r, where);
+              break;
+            case STAG_PACK_SLOT_EXN_PACKAGE_SLOT:
+              s->u.pkg_slot.pkg = parse_expr(ctx, depth);
+              s->u.pkg_slot.index = bin_u32(&ctx->r, where);
+              s->u.pkg_slot.slot_kinds = bin_pkg_slots(&ctx->r, where);
+              break;
+            default:
+              stag_rt_fatal("%s: invalid pack_slot tag %u", where,
+                            (unsigned)stag);
+          }
+        }
+      }
+      node->u.pack.slot_kinds = bin_pkg_slots(&ctx->r, where);
+      break;
+    }
+    case STAG_EXPR_PACKAGE_GET:
+      node->u.pkg_op.pkg = parse_expr(ctx, depth);
+      node->u.pkg_op.index = bin_u32(&ctx->r, where);
+      node->u.pkg_op.slot_kinds = bin_pkg_slots(&ctx->r, where);
+      break;
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT:
+      node->u.pkg_op.pkg = parse_expr(ctx, depth);
+      node->u.pkg_op.index = bin_u32(&ctx->r, where);
+      node->u.pkg_op.slot_kinds = bin_pkg_slots(&ctx->r, where);
+      node->u.pkg_op.content_ty = bin_ty_ref(&ctx->r, where);
+      break;
+    case STAG_EXPR_PACKAGE_SET_MUT:
+      node->u.pkg_op.pkg = parse_expr(ctx, depth);
+      node->u.pkg_op.index = bin_u32(&ctx->r, where);
+      node->u.pkg_op.slot_kinds = bin_pkg_slots(&ctx->r, where);
+      node->u.pkg_op.content_ty = bin_ty_ref(&ctx->r, where);
+      node->u.pkg_op.value = parse_expr(ctx, depth);
+      break;
+    case STAG_EXPR_FRESH_EXN:
+      node->u.fresh_exn_ref = bin_static_ptr(&ctx->r, where);
+      break;
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT: {
+      uint8_t skind = bin_u8(&ctx->r, where);
+      if (skind == STAG_EXN_SRC_STATIC) {
+        node->u.dyn_exn_ctor.src_kind = STAG_EXN_SRC_STATIC;
+        node->u.dyn_exn_ctor.static_ref = bin_static_ptr(&ctx->r, where);
+      } else if (skind == STAG_EXN_SRC_LOCAL) {
+        node->u.dyn_exn_ctor.src_kind = STAG_EXN_SRC_LOCAL;
+        node->u.dyn_exn_ctor.local_var = bin_var_ref(&ctx->r, where);
+        maybe_rename_persistent_var_ref(ctx, &node->u.dyn_exn_ctor.local_var);
+      } else if (skind == STAG_EXN_SRC_PACKAGE_SLOT) {
+        node->u.dyn_exn_ctor.src_kind = STAG_EXN_SRC_PACKAGE_SLOT;
+        node->u.dyn_exn_ctor.pkg = parse_expr(ctx, depth);
+        node->u.dyn_exn_ctor.index = bin_u32(&ctx->r, where);
+        node->u.dyn_exn_ctor.slot_kinds = bin_pkg_slots(&ctx->r, where);
+      } else {
+        stag_rt_fatal("%s: invalid exn_source tag %u", where, (unsigned)skind);
+      }
+      uint32_t mod_count = bin_count(&ctx->r, where);
+      node->u.dyn_exn_ctor.modality_count = mod_count;
+      if (mod_count > 0U) {
+        node->u.dyn_exn_ctor.modalities = (stag_member_modality_t *)xcalloc(
+            mod_count, sizeof(stag_member_modality_t));
+        for (uint32_t i = 0; i < mod_count; i++) {
+          uint8_t mtag = bin_u8(&ctx->r, where);
+          node->u.dyn_exn_ctor.modalities[i].tag = mtag;
+          if (mtag == STAG_MEMBER_MODALITY_ID) {
+          } else if (mtag == STAG_MEMBER_MODALITY_MEET) {
+            for (int k = 0; k < 4; k++) {
+              node->u.dyn_exn_ctor.modalities[i].mode[k] =
+                  bin_u8(&ctx->r, where);
+            }
+          } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
+            node->u.dyn_exn_ctor.modalities[i].param = bin_u32(&ctx->r, where);
+          } else {
+            stag_rt_fatal("%s: invalid member modality tag %u", where,
+                          (unsigned)mtag);
+          }
+        }
+      }
+      uint32_t n = bin_count(&ctx->r, where);
+      node->u.dyn_exn_ctor.num_args = n;
+      if (n > 0U) {
+        node->u.dyn_exn_ctor.args =
+            (stag_ast_t **)xcalloc(n, sizeof(stag_ast_t *));
+        for (uint32_t i = 0; i < n; i++) {
+          node->u.dyn_exn_ctor.args[i] = parse_expr(ctx, depth);
+        }
+      }
+      break;
+    }
     default:
       stag_rt_fatal("%s: invalid expr tag %u", where, (unsigned)tag);
   }
@@ -3624,6 +4177,11 @@ static void pat_collect_idents(const stag_pat_t *p, ident_vec_t *out) {
       ident_vec_free(&right);
       break;
     }
+    case STAG_PAT_DYNAMIC_EXCEPTION:
+      for (uint32_t i = 0; i < p->u.dyn_exn.count; i++) {
+        pat_collect_idents(p->u.dyn_exn.args[i], out);
+      }
+      break;
   }
 }
 
@@ -4408,6 +4966,81 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
         uses_free(&u);
       }
       break;
+    case STAG_EXPR_PACK:
+      for (uint32_t i = 0; i < e->u.pack.count; i++) {
+        const stag_pack_slot_t *s = &e->u.pack.slots[i];
+        switch (s->tag) {
+          case STAG_PACK_SLOT_VAL: {
+            uses_t u = erase_analyze(ctx, s->u.val);
+            uses_union_into(&acc, &u);
+            uses_free(&u);
+            break;
+          }
+          case STAG_PACK_SLOT_MUT_LOCAL:
+            ident_set_add(&acc.idents, &s->u.mut_local);
+            break;
+          case STAG_PACK_SLOT_MUT_TOPLEVEL:
+          case STAG_PACK_SLOT_EXN_STATIC:
+            break;
+          case STAG_PACK_SLOT_EXN_LOCAL:
+            if (s->u.exn_local.tag == STAG_VAR_BOUND_LOCAL ||
+                s->u.exn_local.tag == STAG_VAR_PERSISTENT_LOCAL) {
+              ident_set_add(&acc.idents, &s->u.exn_local.u.ident);
+            }
+            break;
+          case STAG_PACK_SLOT_MUT_PACKAGE_SLOT:
+          case STAG_PACK_SLOT_EXN_PACKAGE_SLOT: {
+            uses_t u = erase_analyze(ctx, s->u.pkg_slot.pkg);
+            uses_union_into(&acc, &u);
+            uses_free(&u);
+            break;
+          }
+        }
+      }
+      break;
+    case STAG_EXPR_PACKAGE_GET:
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT: {
+      uses_t u = erase_analyze(ctx, e->u.pkg_op.pkg);
+      uses_union_into(&acc, &u);
+      uses_free(&u);
+      break;
+    }
+    case STAG_EXPR_PACKAGE_SET_MUT: {
+      uses_t up = erase_analyze(ctx, e->u.pkg_op.pkg);
+      uses_union_into(&acc, &up);
+      uses_free(&up);
+      uses_t uv = erase_analyze(ctx, e->u.pkg_op.value);
+      uses_union_into(&acc, &uv);
+      uses_free(&uv);
+      break;
+    }
+    case STAG_EXPR_FRESH_EXN:
+      break;
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT: {
+      switch (e->u.dyn_exn_ctor.src_kind) {
+        case STAG_EXN_SRC_STATIC:
+          break;
+        case STAG_EXN_SRC_LOCAL:
+          if (e->u.dyn_exn_ctor.local_var.tag == STAG_VAR_BOUND_LOCAL ||
+              e->u.dyn_exn_ctor.local_var.tag == STAG_VAR_PERSISTENT_LOCAL) {
+            ident_set_add(&acc.idents, &e->u.dyn_exn_ctor.local_var.u.ident);
+          }
+          break;
+        case STAG_EXN_SRC_PACKAGE_SLOT: {
+          uses_t up = erase_analyze(ctx, e->u.dyn_exn_ctor.pkg);
+          uses_union_into(&acc, &up);
+          uses_free(&up);
+          break;
+        }
+      }
+      for (uint32_t i = 0; i < e->u.dyn_exn_ctor.num_args; i++) {
+        uses_t ua = erase_analyze(ctx, e->u.dyn_exn_ctor.args[i]);
+        uses_union_into(&acc, &ua);
+        uses_free(&ua);
+      }
+      break;
+    }
   }
   return acc;
 }
@@ -4754,6 +5387,12 @@ static lift_node_t *erase_pat(erase_ctx_t *ctx, const stag_pat_t *p) {
       }
       return lift_var1(STAG_LIFT_PAT_OR, lift_ptr(lift_prod2(l, r)));
     }
+    case STAG_PAT_DYNAMIC_EXCEPTION:
+      erase_set_inexpressible(
+          ctx,
+          "Stag.Code.erase: \"A dynamic exception pattern cannot be erased to "
+          "syntax\"");
+      return NULL;
   }
   stag_rt_fatal("erase_pat: invalid pat tag");
 }
@@ -5425,6 +6064,19 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
 
     case STAG_EXPR_ERROR:
       erase_set_reached(ctx);
+      return NULL;
+
+    case STAG_EXPR_PACK:
+    case STAG_EXPR_PACKAGE_GET:
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_SET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT:
+    case STAG_EXPR_FRESH_EXN:
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT:
+      erase_set_inexpressible(
+          ctx,
+          "Stag.Code.erase: \"A first-class module operation cannot be erased "
+          "to syntax\"");
       return NULL;
   }
   stag_rt_fatal("erase_expr: invalid expr tag");
@@ -6300,6 +6952,21 @@ static void ser_var_ref(ser_ctx_t *ctx, const stag_var_ref_t *vr) {
   }
 }
 
+static void ser_pkg_slots(ser_ctx_t *ctx, const stag_pkg_slots_t *s) {
+  ser_u32(ctx, s->count);
+  for (uint32_t i = 0; i < s->count; i++) {
+    ser_u32(ctx, s->items[i].path_len);
+    for (uint32_t j = 0; j < s->items[i].path_len; j++) {
+      ser_str(ctx, s->items[i].path[j]);
+    }
+    ser_u8(ctx, (uint8_t)s->items[i].kind);
+    if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
+        s->items[i].kind == STAG_PKG_SLOT_MUT) {
+      ser_ty_ref(ctx, &s->items[i].ty);
+    }
+  }
+}
+
 static bool ser_pat(ser_ctx_t *ctx, const stag_pat_t *p) {
   if (p->tag == STAG_PAT_ERROR) {
     ctx->reached_error = true;
@@ -6366,6 +7033,34 @@ static bool ser_pat(ser_ctx_t *ctx, const stag_pat_t *p) {
       return true;
     case STAG_PAT_OR:
       return ser_pat(ctx, p->u.or_.left) && ser_pat(ctx, p->u.or_.right);
+    case STAG_PAT_DYNAMIC_EXCEPTION:
+      ser_u8(ctx, (uint8_t)p->u.dyn_exn.tag_kind);
+      ser_var_ref(ctx, &p->u.dyn_exn.var);
+      if (p->u.dyn_exn.tag_kind == STAG_EXN_TAG_PACKAGE_SLOT) {
+        ser_u32(ctx, p->u.dyn_exn.index);
+        ser_pkg_slots(ctx, &p->u.dyn_exn.slot_kinds);
+      }
+      ser_u32(ctx, p->u.dyn_exn.arg_ty_count);
+      for (uint32_t i = 0; i < p->u.dyn_exn.arg_ty_count; i++) {
+        ser_ty_ref(ctx, &p->u.dyn_exn.arg_tys[i]);
+      }
+      ser_u32(ctx, p->u.dyn_exn.modality_count);
+      for (uint32_t i = 0; i < p->u.dyn_exn.modality_count; i++) {
+        uint8_t mtag = p->u.dyn_exn.modalities[i].tag;
+        ser_u8(ctx, mtag);
+        if (mtag == STAG_MEMBER_MODALITY_MEET) {
+          for (int k = 0; k < 4; k++) {
+            ser_u8(ctx, p->u.dyn_exn.modalities[i].mode[k]);
+          }
+        } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
+          ser_u32(ctx, p->u.dyn_exn.modalities[i].param);
+        }
+      }
+      ser_u32(ctx, p->u.dyn_exn.count);
+      for (uint32_t i = 0; i < p->u.dyn_exn.count; i++) {
+        if (!ser_pat(ctx, p->u.dyn_exn.args[i])) return false;
+      }
+      return true;
     case STAG_PAT_ERROR:
       ctx->reached_error = true;
       return false;
@@ -6590,6 +7285,93 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_ERROR:
       ctx->reached_error = true;
       return false;
+    case STAG_EXPR_PACK:
+      ser_u32(ctx, e->u.pack.count);
+      for (uint32_t i = 0; i < e->u.pack.count; i++) {
+        const stag_pack_slot_t *s = &e->u.pack.slots[i];
+        ser_u8(ctx, (uint8_t)s->tag);
+        switch (s->tag) {
+          case STAG_PACK_SLOT_VAL:
+            if (!ser_expr(ctx, s->u.val)) return false;
+            break;
+          case STAG_PACK_SLOT_MUT_LOCAL:
+            ser_ident(ctx, &s->u.mut_local);
+            break;
+          case STAG_PACK_SLOT_MUT_TOPLEVEL:
+          case STAG_PACK_SLOT_EXN_STATIC:
+            ser_ptr(ctx, s->u.ref_ptr);
+            break;
+          case STAG_PACK_SLOT_EXN_LOCAL:
+            ser_var_ref(ctx, &s->u.exn_local);
+            break;
+          case STAG_PACK_SLOT_MUT_PACKAGE_SLOT:
+            if (!ser_expr(ctx, s->u.pkg_slot.pkg)) return false;
+            ser_u32(ctx, s->u.pkg_slot.index);
+            ser_pkg_slots(ctx, &s->u.pkg_slot.slot_kinds);
+            ser_ty_ref(ctx, &s->u.pkg_slot.content_ty);
+            break;
+          case STAG_PACK_SLOT_EXN_PACKAGE_SLOT:
+            if (!ser_expr(ctx, s->u.pkg_slot.pkg)) return false;
+            ser_u32(ctx, s->u.pkg_slot.index);
+            ser_pkg_slots(ctx, &s->u.pkg_slot.slot_kinds);
+            break;
+        }
+      }
+      ser_pkg_slots(ctx, &e->u.pack.slot_kinds);
+      return true;
+    case STAG_EXPR_PACKAGE_GET:
+      if (!ser_expr(ctx, e->u.pkg_op.pkg)) return false;
+      ser_u32(ctx, e->u.pkg_op.index);
+      ser_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      return true;
+    case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR_MUT:
+      if (!ser_expr(ctx, e->u.pkg_op.pkg)) return false;
+      ser_u32(ctx, e->u.pkg_op.index);
+      ser_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      ser_ty_ref(ctx, &e->u.pkg_op.content_ty);
+      return true;
+    case STAG_EXPR_PACKAGE_SET_MUT:
+      if (!ser_expr(ctx, e->u.pkg_op.pkg)) return false;
+      ser_u32(ctx, e->u.pkg_op.index);
+      ser_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
+      ser_ty_ref(ctx, &e->u.pkg_op.content_ty);
+      return ser_expr(ctx, e->u.pkg_op.value);
+    case STAG_EXPR_FRESH_EXN:
+      ser_ptr(ctx, e->u.fresh_exn_ref);
+      return true;
+    case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT:
+      ser_u8(ctx, (uint8_t)e->u.dyn_exn_ctor.src_kind);
+      switch (e->u.dyn_exn_ctor.src_kind) {
+        case STAG_EXN_SRC_STATIC:
+          ser_ptr(ctx, e->u.dyn_exn_ctor.static_ref);
+          break;
+        case STAG_EXN_SRC_LOCAL:
+          ser_var_ref(ctx, &e->u.dyn_exn_ctor.local_var);
+          break;
+        case STAG_EXN_SRC_PACKAGE_SLOT:
+          if (!ser_expr(ctx, e->u.dyn_exn_ctor.pkg)) return false;
+          ser_u32(ctx, e->u.dyn_exn_ctor.index);
+          ser_pkg_slots(ctx, &e->u.dyn_exn_ctor.slot_kinds);
+          break;
+      }
+      ser_u32(ctx, e->u.dyn_exn_ctor.modality_count);
+      for (uint32_t i = 0; i < e->u.dyn_exn_ctor.modality_count; i++) {
+        uint8_t mtag = e->u.dyn_exn_ctor.modalities[i].tag;
+        ser_u8(ctx, mtag);
+        if (mtag == STAG_MEMBER_MODALITY_MEET) {
+          for (int k = 0; k < 4; k++) {
+            ser_u8(ctx, e->u.dyn_exn_ctor.modalities[i].mode[k]);
+          }
+        } else if (mtag == STAG_MEMBER_MODALITY_PARAM) {
+          ser_u32(ctx, e->u.dyn_exn_ctor.modalities[i].param);
+        }
+      }
+      ser_u32(ctx, e->u.dyn_exn_ctor.num_args);
+      for (uint32_t i = 0; i < e->u.dyn_exn_ctor.num_args; i++) {
+        if (!ser_expr(ctx, e->u.dyn_exn_ctor.args[i])) return false;
+      }
+      return true;
   }
   stag_rt_fatal("ser_expr: invalid expr tag");
 }

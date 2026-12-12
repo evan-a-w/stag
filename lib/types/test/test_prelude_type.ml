@@ -92,7 +92,7 @@ let%expect_test "Builtin_type.find_kind round-trip" =
     {|
     (results
      ((int true) (bool true) (char true) (unit true) (string true) (exn true)
-      (<error> true) (ptr true) (array true) (prelude.box true)
+      (<exn_tag> true) (<error> true) (ptr true) (array true) (prelude.box true)
       (prelude.offset true) (prelude.Unsafe.Raw_ptr.t true)))
     |}]
 ;;

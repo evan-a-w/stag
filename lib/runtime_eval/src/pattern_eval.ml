@@ -40,11 +40,35 @@ let rec match_pattern
   ~state
   ~frame_s
   ~frame_p
+  ~env_s
+  ~env_p
+  ~load_global_ptr
+  ~load_global_i64
   ~src_s
   ~src_p
   (pattern : Compiled.Pattern.t)
   : bool Or_error.t
   =
+  let sub =
+    match_pattern
+      ~state
+      ~frame_s
+      ~frame_p
+      ~env_s
+      ~env_p
+      ~load_global_ptr
+      ~load_global_i64
+  in
+  let places =
+    match_places
+      ~state
+      ~frame_s
+      ~frame_p
+      ~env_s
+      ~env_p
+      ~load_global_ptr
+      ~load_global_i64
+  in
   match pattern with
   | Any -> Ok true
   | Never -> Ok false
@@ -86,8 +110,7 @@ let rec match_pattern
         Layout_mem.write_plan_tag plan ~dst_s ~dst_p;
         Ok true)
   | Lit lit -> Ok (match_lit lit ~src_s ~src_p)
-  | Tuple items | Record items ->
-    match_places ~state ~frame_s ~frame_p ~src_s ~src_p items
+  | Tuple items | Record items -> places ~src_s ~src_p items
   | Array { elem_layout; items; open_ } ->
     let hdr = Memory.load_addr src_p in
     let len = Array_mem.length hdr in
@@ -105,47 +128,74 @@ let rec match_pattern
         else (
           let elem_s = Array_mem.elem_scalars ~elem_layout ~data_ptr i in
           let elem_p = Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i in
-          match
-            match_pattern
-              ~state
-              ~frame_s
-              ~frame_p
-              ~src_s:elem_s
-              ~src_p:elem_p
-              items.(i)
-          with
+          match sub ~src_s:elem_s ~src_p:elem_p items.(i) with
           | Ok true -> loop (i + 1)
           | (Ok false | Error _) as result -> result)
       in
       loop 0)
   | Deref { content_layout; inner } ->
     let blk = Memory.load_addr src_p in
-    match_pattern
-      ~state
-      ~frame_s
-      ~frame_p
-      ~src_s:blk
-      ~src_p:(Layout_mem.block_ptrs content_layout blk)
-      inner
+    sub ~src_s:blk ~src_p:(Layout_mem.block_ptrs content_layout blk) inner
   | Construct { discriminant; case; args } ->
     let tag = Layout_mem.read_discriminant discriminant ~src_s ~src_p in
-    if Int.equal tag case
-    then match_places ~state ~frame_s ~frame_p ~src_s ~src_p args
-    else Ok false
+    if Int.equal tag case then places ~src_s ~src_p args else Ok false
   | Construct_exn { name; payload_layout; args } ->
     let blk = Memory.load_addr src_p in
     let id = Runtime_objects.exn_id blk in
-    let desc =
-      Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
+    if Runtime_objects.is_generative_exn_id id
+    then Ok false
+    else (
+      let desc =
+        Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
+      in
+      if not (Canonical_name.equal desc.name name)
+      then Ok false
+      else (
+        let p_s = Runtime_objects.exn_payload_scalars blk in
+        let p_p = Runtime_objects.exn_payload_ptrs payload_layout blk in
+        places ~src_s:p_s ~src_p:p_p args))
+  | Dynamic_exception { tag; payload_layout; args } ->
+    let expected_tag_id =
+      match tag with
+      | Local (Local slot) ->
+        Int64_u.to_int (Memory.load_64 (slot_s frame_s slot))
+      | Local (Outer_capture cap_place) ->
+        Int64_u.to_int (Memory.load_64 (Addr.add env_s cap_place.scalar_offset))
+      | Local (Global { id; loc }) -> load_global_i64 id ~loc
+      | Package_slot { pkg; place } ->
+        let pkg_blk =
+          match pkg with
+          | Local slot -> Memory.load_addr (slot_p frame_p slot)
+          | Outer_capture cap_place ->
+            Memory.load_addr (Addr.add env_p (cap_place.ptr_index * 8))
+          | Global { id; loc } -> load_global_ptr id ~loc
+        in
+        Int64_u.to_int (Memory.load_64 (Addr.add pkg_blk place.scalar_offset))
     in
-    if not (Canonical_name.equal desc.name name)
+    let blk = Memory.load_addr src_p in
+    let actual_id = Runtime_objects.exn_id blk in
+    let matched =
+      if Runtime_objects.is_generative_exn_id expected_tag_id
+         || Runtime_objects.is_generative_exn_id actual_id
+      then Int.equal actual_id expected_tag_id
+      else (
+        let exn_table = Runtime_state.exn_table state in
+        let expected_name =
+          (Runtime_objects.Exn_table.find exn_table expected_tag_id).name
+        in
+        let actual_name =
+          (Runtime_objects.Exn_table.find exn_table actual_id).name
+        in
+        Canonical_name.equal actual_name expected_name)
+    in
+    if not matched
     then Ok false
     else (
       let p_s = Runtime_objects.exn_payload_scalars blk in
       let p_p = Runtime_objects.exn_payload_ptrs payload_layout blk in
-      match_places ~state ~frame_s ~frame_p ~src_s:p_s ~src_p:p_p args)
+      places ~src_s:p_s ~src_p:p_p args)
   | Poly_record_rest { fields; rest_slot; rest_copy } ->
-    (match match_places ~state ~frame_s ~frame_p ~src_s ~src_p fields with
+    (match places ~src_s ~src_p fields with
      | Ok true ->
        let rest_s = slot_s frame_s rest_slot in
        let rest_p = slot_p frame_p rest_slot in
@@ -161,26 +211,41 @@ let rec match_pattern
        Ok true
      | (Ok false | Error _) as result -> result)
   | Or (left, right) ->
-    (match match_pattern ~state ~frame_s ~frame_p ~src_s ~src_p left with
+    (match sub ~src_s ~src_p left with
      | Ok true -> Ok true
-     | Ok false -> match_pattern ~state ~frame_s ~frame_p ~src_s ~src_p right
+     | Ok false -> sub ~src_s ~src_p right
      | Error _ as error -> error)
 
-and match_places ~state ~frame_s ~frame_p ~src_s ~src_p items =
+and match_places
+  ~state
+  ~frame_s
+  ~frame_p
+  ~env_s
+  ~env_p
+  ~load_global_ptr
+  ~load_global_i64
+  ~src_s
+  ~src_p
+  items
+  =
   let n = Array.length items in
   let rec loop i =
     if i >= n
     then Ok true
     else (
-      let (place : Layout.Place.t), sub = items.(i) in
+      let (place : Layout.Place.t), sub_pat = items.(i) in
       match
         match_pattern
           ~state
           ~frame_s
           ~frame_p
+          ~env_s
+          ~env_p
+          ~load_global_ptr
+          ~load_global_i64
           ~src_s:(Addr.add src_s place.scalar_offset)
           ~src_p:(Addr.add src_p (place.ptr_index * 8))
-          sub
+          sub_pat
       with
       | Ok true -> loop (i + 1)
       | (Ok false | Error _) as result -> result)

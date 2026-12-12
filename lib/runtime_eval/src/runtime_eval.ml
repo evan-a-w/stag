@@ -917,10 +917,17 @@ let root_persistent_entry t (entry : Runtime_objects.Persistent_entry.t)
     Some (Runtime_state.register_root t.state live))
 ;;
 
+let is_boxed_mut (g : Compiled.Global.t) =
+  match g.kind with
+  | Value { mutable_ = true; _ } -> true
+  | Value { mutable_ = false; _ } | Function _ | Persistent _ -> false
+;;
+
 let global_entry t gid =
   Hashtbl.find_or_add t.global_slots gid ~default:(fun () ->
     let g = Lower.global t.lower gid in
-    let storage = Runtime_state.alloc_global t.state g.layout in
+    let storage_layout = if is_boxed_mut g then Slot.ptr_layout else g.layout in
+    let storage = Runtime_state.alloc_global t.state storage_layout in
     { Global_entry.storage; state = Unevaluated })
 ;;
 
@@ -936,6 +943,8 @@ let default_global_id t ~ident =
 let find_matching_case
   t
   (frame : Frame.t)
+  ~load_global_ptr
+  ~load_global_i64
   ~src_s
   ~src_p
   (cases : Compiled.Match_case.t array)
@@ -951,6 +960,10 @@ let find_matching_case
           ~state:t.state
           ~frame_s:frame.frame_s
           ~frame_p:frame.frame_p
+          ~env_s:frame.env_s
+          ~env_p:frame.env_p
+          ~load_global_ptr
+          ~load_global_i64
           ~src_s
           ~src_p
           case.pattern
@@ -1093,12 +1106,17 @@ let rec eval_expr
   | Global { id; loc } ->
     let entry = ensure_global_ready t id ~loc in
     let g = Lower.global t.lower id in
-    Layout_mem.copy
-      g.layout
-      ~src_s:(Rt.Global.scalars entry.storage)
-      ~src_p:(Rt.Global.ptrs entry.storage)
-      ~dst_s
-      ~dst_p;
+    if is_boxed_mut g
+    then (
+      let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
+      Layout_mem.copy_from_block g.layout ~src:blk ~dst_s ~dst_p)
+    else
+      Layout_mem.copy
+        g.layout
+        ~src_s:(Rt.Global.scalars entry.storage)
+        ~src_p:(Rt.Global.ptrs entry.storage)
+        ~dst_s
+        ~dst_p;
     Done
   | Free_var { name; loc = _ } ->
     raise
@@ -1687,12 +1705,21 @@ let rec eval_expr
     eval_into_slot t frame value value_slot;
     let entry = ensure_global_ready t global ~loc in
     let g = Lower.global t.lower global in
-    Layout_mem.copy
-      g.layout
-      ~src_s:(slot_s frame.frame_s value_slot)
-      ~src_p:(slot_p frame.frame_p value_slot)
-      ~dst_s:(Rt.Global.scalars entry.storage)
-      ~dst_p:(Rt.Global.ptrs entry.storage);
+    if is_boxed_mut g
+    then (
+      let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
+      Layout_mem.copy_to_block
+        g.layout
+        ~src_s:(slot_s frame.frame_s value_slot)
+        ~src_p:(slot_p frame.frame_p value_slot)
+        ~dst:blk)
+    else
+      Layout_mem.copy
+        g.layout
+        ~src_s:(slot_s frame.frame_s value_slot)
+        ~src_p:(slot_p frame.frame_p value_slot)
+        ~dst_s:(Rt.Global.scalars entry.storage)
+        ~dst_p:(Rt.Global.ptrs entry.storage);
     Done
   | Seq { first; first_slot; second } ->
     eval_into_slot t frame first first_slot;
@@ -1828,6 +1855,8 @@ let rec eval_expr
                 find_matching_case
                   t
                   frame
+                  ~load_global_ptr:(load_global_ptr t)
+                  ~load_global_i64:(load_global_i64 t)
                   ~src_s:(Addr.null ())
                   ~src_p:exn_slot
                   exception_cases
@@ -1924,6 +1953,216 @@ let rec eval_expr
             (Error.create_s
                [%message "[%expect] outside a running expect test"])))
   | Error loc -> raise_reached_error ~loc
+  | Pack { placement; pkg_layout; slots } ->
+    for i = 0 to Array.length slots - 1 do
+      match snd slots.(i) with
+      | Val { expr; slot } | Exn_tag_expr { expr; slot } ->
+        eval_into_slot t frame expr slot
+      | Mut_local _ | Mut_capture _ | Exn_static _ -> ()
+      | Mut_global { global; loc } ->
+        ignore (ensure_global_ready t global ~loc : Global_entry.t)
+      | Mut_pkg_slot { pkg; pkg_slot; _ } | Exn_pkg_slot { pkg; pkg_slot; _ } ->
+        eval_into_slot t frame pkg pkg_slot
+    done;
+    let rt = Runtime_state.rt t.state in
+    let has_ds_ptr =
+      Array.exists slots ~f:(fun (_, slot_op) ->
+        match slot_op with
+        | Val { slot; _ } ->
+          ptrs_have_data_stack
+            rt
+            (slot_p frame.frame_p slot)
+            ~count:(Layout.ptr_words slot.layout)
+        | Mut_local cell_slot ->
+          ptrs_have_data_stack rt (slot_p frame.frame_p cell_slot) ~count:1
+        | Mut_capture cell_place ->
+          ptrs_have_data_stack
+            rt
+            (Addr.add frame.env_p (cell_place.ptr_index * 8))
+            ~count:1
+        | Mut_global _ | Exn_static _ | Exn_tag_expr _ | Exn_pkg_slot _ -> false
+        | Mut_pkg_slot
+            { pkg_slot; pkg_layout = src_layout; place = src_place; _ } ->
+          let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+          let src_p =
+            Addr.add
+              (Layout_mem.block_ptrs src_layout src_pkg)
+              (src_place.ptr_index * 8)
+          in
+          ptrs_have_data_stack rt src_p ~count:1)
+    in
+    let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
+    let blk = Runtime_state.alloc_block t.state ~placement pkg_layout in
+    Memory.store_addr dst_p blk;
+    let blk_p = Layout_mem.block_ptrs pkg_layout blk in
+    for i = 0 to Array.length slots - 1 do
+      let dst_place, slot_op = slots.(i) in
+      let slot_dst_s = Addr.add blk dst_place.scalar_offset in
+      let slot_dst_p = Addr.add blk_p (dst_place.ptr_index * 8) in
+      match slot_op with
+      | Val { slot; _ } ->
+        Layout_mem.copy
+          dst_place.layout
+          ~src_s:(slot_s frame.frame_s slot)
+          ~src_p:(slot_p frame.frame_p slot)
+          ~dst_s:slot_dst_s
+          ~dst_p:slot_dst_p
+      | Mut_local cell_slot ->
+        Memory.store_addr
+          slot_dst_p
+          (Memory.load_addr (slot_p frame.frame_p cell_slot))
+      | Mut_capture cell_place ->
+        Memory.store_addr
+          slot_dst_p
+          (Memory.load_addr (Addr.add frame.env_p (cell_place.ptr_index * 8)))
+      | Mut_global { global; loc } ->
+        let entry = ensure_global_ready t global ~loc in
+        Memory.store_addr
+          slot_dst_p
+          (Memory.load_addr (Rt.Global.ptrs entry.storage))
+      | Mut_pkg_slot { pkg_slot; pkg_layout = src_layout; place = src_place; _ }
+        ->
+        let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+        let cell_ptr =
+          Memory.load_addr
+            (Addr.add
+               (Layout_mem.block_ptrs src_layout src_pkg)
+               (src_place.ptr_index * 8))
+        in
+        Memory.store_addr slot_dst_p cell_ptr
+      | Exn_static name ->
+        let desc =
+          Runtime_objects.Exn_table.intern
+            (Runtime_state.exn_table t.state)
+            ~name
+            ~arg_tys:[||]
+            ~payload_layout:Slot.unit_layout
+        in
+        Memory.store_64 slot_dst_s (Int64_u.of_int desc.id)
+      | Exn_tag_expr { slot; _ } ->
+        Memory.store_64 slot_dst_s (Memory.load_64 (slot_s frame.frame_s slot))
+      | Exn_pkg_slot { pkg_slot; pkg_layout = _; place = src_place; _ } ->
+        let src_pkg = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+        let exn_id =
+          Memory.load_64 (Addr.add src_pkg src_place.scalar_offset)
+        in
+        Memory.store_64 slot_dst_s exn_id
+    done;
+    Done
+  | Package_get { pkg; pkg_slot; pkg_layout; place } ->
+    eval_into_slot t frame pkg pkg_slot;
+    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+    let blk_p = Layout_mem.block_ptrs pkg_layout blk in
+    Layout_mem.copy
+      place.layout
+      ~src_s:(Addr.add blk place.scalar_offset)
+      ~src_p:(Addr.add blk_p (place.ptr_index * 8))
+      ~dst_s
+      ~dst_p;
+    Done
+  | Package_get_mut { pkg; pkg_slot; pkg_layout; place; content_layout } ->
+    eval_into_slot t frame pkg pkg_slot;
+    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+    let cell =
+      Memory.load_addr
+        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
+    in
+    Layout_mem.copy_from_block content_layout ~src:cell ~dst_s ~dst_p;
+    Done
+  | Package_set_mut
+      { pkg; pkg_slot; pkg_layout; place; content_layout; value; value_slot } ->
+    eval_into_slot t frame pkg pkg_slot;
+    eval_into_slot t frame value value_slot;
+    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+    let cell =
+      Memory.load_addr
+        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
+    in
+    Layout_mem.copy_to_block
+      content_layout
+      ~src_s:(slot_s frame.frame_s value_slot)
+      ~src_p:(slot_p frame.frame_p value_slot)
+      ~dst:cell;
+    Done
+  | Package_addr_mut { pkg; pkg_slot; pkg_layout; place } ->
+    eval_into_slot t frame pkg pkg_slot;
+    let blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+    let cell =
+      Memory.load_addr
+        (Addr.add (Layout_mem.block_ptrs pkg_layout blk) (place.ptr_index * 8))
+    in
+    Memory.store_addr dst_p cell;
+    Done
+  | Fresh_exn { name } ->
+    let id =
+      Runtime_objects.Exn_table.fresh_generative
+        (Runtime_state.exn_table t.state)
+        ~name
+    in
+    Memory.store_64 dst_s (Int64_u.of_int id);
+    Done
+  | Dynamic_exn_construct { source; payload_layout; args; arg_tys } ->
+    (match source with
+     | Static _ -> ()
+     | Tag_expr { expr; slot } -> eval_into_slot t frame expr slot
+     | Pkg_slot { pkg; pkg_slot; _ } -> eval_into_slot t frame pkg pkg_slot);
+    for i = 0 to Array.length args - 1 do
+      let _, slot, sub_expr = args.(i) in
+      eval_into_slot t frame sub_expr slot
+    done;
+    let exn_table = Runtime_state.exn_table t.state in
+    let desc =
+      match source with
+      | Static name ->
+        Runtime_objects.Exn_table.intern
+          exn_table
+          ~name
+          ~arg_tys
+          ~payload_layout
+      | Tag_expr { slot; _ } ->
+        let tag_id =
+          Int64_u.to_int (Memory.load_64 (slot_s frame.frame_s slot))
+        in
+        Runtime_objects.Exn_table.intern_for_tag
+          exn_table
+          ~tag_id
+          ~arg_tys
+          ~payload_layout
+      | Pkg_slot { pkg_slot; pkg_layout = _; place; _ } ->
+        let pkg_blk = Memory.load_addr (slot_p frame.frame_p pkg_slot) in
+        let tag_id =
+          Int64_u.to_int (Memory.load_64 (Addr.add pkg_blk place.scalar_offset))
+        in
+        Runtime_objects.Exn_table.intern_for_tag
+          exn_table
+          ~tag_id
+          ~arg_tys
+          ~payload_layout
+    in
+    let blk =
+      Runtime_state.alloc_exn_block t.state ~exn_id:desc.id ~payload_layout
+    in
+    Memory.store_addr dst_p blk;
+    let p_s = Runtime_objects.exn_payload_scalars blk in
+    let p_p = Runtime_objects.exn_payload_ptrs payload_layout blk in
+    for i = 0 to Array.length args - 1 do
+      let arg_place, slot, _ = args.(i) in
+      Layout_mem.copy
+        arg_place.layout
+        ~src_s:(slot_s frame.frame_s slot)
+        ~src_p:(slot_p frame.frame_p slot)
+        ~dst_s:(Addr.add p_s arg_place.scalar_offset)
+        ~dst_p:(Addr.add p_p (arg_place.ptr_index * 8))
+    done;
+    Done
+
+and load_global_ptr t gid ~loc =
+  let entry = ensure_global_ready t gid ~loc in
+  Memory.load_addr (Rt.Global.ptrs entry.storage)
+
+and load_global_i64 t gid ~loc =
+  let entry = ensure_global_ready t gid ~loc in
+  Int64_u.to_int (Memory.load_64 (Rt.Global.scalars entry.storage))
 
 and eval_into_slot t (frame : Frame.t) expr (slot : Slot.t) =
   ignore
@@ -1954,7 +2193,16 @@ and eval_value_cases
   =
   let src_s = slot_s frame.frame_s scrutinee_slot in
   let src_p = slot_p frame.frame_p scrutinee_slot in
-  match find_matching_case t frame ~src_s ~src_p cases with
+  match
+    find_matching_case
+      t
+      frame
+      ~load_global_ptr:(load_global_ptr t)
+      ~load_global_i64:(load_global_i64 t)
+      ~src_s
+      ~src_p
+      cases
+  with
   | Some body -> eval_expr t frame body ~tail ~dst_s ~dst_p
   | None ->
     let formatted =
@@ -2880,8 +3128,11 @@ and force_global t gid : unit Or_error.t =
           Or_error.error_s
             [%message
               "Runtime_eval: missing persistent entry" (ident : Typed.Ident.t)])
-     | Value { init; frame = frame_layout; mutable_ = _; loc } ->
+     | Value { init; frame = frame_layout; mutable_; loc } ->
        entry.state <- Evaluating;
+       let storage_ptr_words =
+         if mutable_ then 1 else Layout.ptr_words g.layout
+       in
        let result =
          try
            catch_eval t ~f:(fun () ->
@@ -2891,16 +3142,30 @@ and force_global t gid : unit Or_error.t =
              Exn.protect
                ~finally:(fun () -> Budget.exit t.budget)
                ~f:(fun () ->
-                 eval_in_fresh_frame
-                   t
-                   ~frame_layout
-                   ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
-                   ~body:init
-                   ~dst_s
-                   ~dst_p))
+                 if mutable_
+                 then (
+                   let blk =
+                     Runtime_state.alloc_block t.state ~placement:Heap g.layout
+                   in
+                   Memory.store_addr dst_p blk;
+                   eval_in_fresh_frame
+                     t
+                     ~frame_layout
+                     ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                     ~body:init
+                     ~dst_s:blk
+                     ~dst_p:(Layout_mem.block_ptrs g.layout blk))
+                 else
+                   eval_in_fresh_frame
+                     t
+                     ~frame_layout
+                     ~init_frame:(fun ~frame_s:_ ~frame_p:_ -> ())
+                     ~body:init
+                     ~dst_s
+                     ~dst_p))
          with
          | exn ->
-           Layout_mem.zero_ptrs dst_p ~count:(Layout.ptr_words g.layout);
+           Layout_mem.zero_ptrs dst_p ~count:storage_ptr_words;
            entry.state <- Unevaluated;
            raise exn
        in
@@ -2909,7 +3174,7 @@ and force_global t gid : unit Or_error.t =
           entry.state <- Evaluated;
           Ok ()
         | Error error ->
-          Layout_mem.zero_ptrs dst_p ~count:(Layout.ptr_words g.layout);
+          Layout_mem.zero_ptrs dst_p ~count:storage_ptr_words;
           let uncatchable =
             match Runtime_error.of_error error with
             | Some { kind = Raised exn; loc } ->
@@ -3123,14 +3388,26 @@ let find t ~ident =
     (match entry.state with
      | Evaluated ->
        let g = Lower.global t.lower gid in
-       Ok
-         (Value.of_memory
-            ~state:t.state
-            ~runtime_types:(Lower.runtime_types t.lower)
-            ~ty:g.ty
-            ~layout:g.layout
-            ~src_s:(Rt.Global.scalars entry.storage)
-            ~src_p:(Rt.Global.ptrs entry.storage))
+       if is_boxed_mut g
+       then (
+         let blk = Memory.load_addr (Rt.Global.ptrs entry.storage) in
+         Ok
+           (Value.of_memory
+              ~state:t.state
+              ~runtime_types:(Lower.runtime_types t.lower)
+              ~ty:g.ty
+              ~layout:g.layout
+              ~src_s:blk
+              ~src_p:(Layout_mem.block_ptrs g.layout blk)))
+       else
+         Ok
+           (Value.of_memory
+              ~state:t.state
+              ~runtime_types:(Lower.runtime_types t.lower)
+              ~ty:g.ty
+              ~layout:g.layout
+              ~src_s:(Rt.Global.scalars entry.storage)
+              ~src_p:(Rt.Global.ptrs entry.storage))
      | Unevaluated | Evaluating | Failed _ ->
        Or_error.error_s [%message "Unbound ident" (ident : Typed.Ident.t)])
   | Some _ | None ->

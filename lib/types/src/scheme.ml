@@ -947,71 +947,120 @@ let iter_used_vars
       | Mode.Lock_chain.Lock.Closure var -> mode var
       | Region | Exclave -> ())
   in
-  let rec iter_ty (ty : Type.ty) =
+  let rec iter_ty ~bound_ty ~bound_row ~bound_mode (ty : Type.ty) =
     match ty with
     | TVar { state = Link target; id; _ } ->
       link id;
       if Hash_set.strict_add links id |> Hash_set.Ok_or_duplicate.is_ok
-      then iter_ty target
-    | TVar var -> f var.id
+      then iter_ty ~bound_ty ~bound_row ~bound_mode target
+    | TVar var -> if not (Set.mem bound_ty var.id) then f var.id
     | TCon (_, args) ->
       List.iter args ~f:(function
-        | ATy ty -> iter_ty ty
-        | ARow row -> iter_row row
+        | ATy ty -> iter_ty ~bound_ty ~bound_row ~bound_mode ty
+        | ARow row -> iter_row ~bound_ty ~bound_row ~bound_mode row
         | AMode m ->
           (match
              Mode_arg.iter_result m ~f:(fun v ->
-               mode v;
+               if not (Set.mem bound_mode (Mode.Var.id v)) then mode v;
                Ok ())
            with
            | Ok () -> ()
            | Error (_ : Nothing.t) -> .))
     | TArrow (ty1, ty2, modes) ->
-      iter_ty ty1;
-      iter_ty ty2;
+      iter_ty ~bound_ty ~bound_row ~bound_mode ty1;
+      iter_ty ~bound_ty ~bound_row ~bound_mode ty2;
       (match
          Arrow_modes.iter_result modes ~f:(fun v ->
-           mode v;
+           if not (Set.mem bound_mode (Mode.Var.id v)) then mode v;
            Ok ())
        with
        | Ok () -> ()
        | Error (_ : Nothing.t) -> .)
-    | TTuple tys -> List.iter tys ~f:iter_ty
+    | TTuple tys -> List.iter tys ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode)
     | TCode { inner; context; mode = m } ->
-      iter_ty inner;
-      iter_row context;
-      iter_side m
+      iter_ty ~bound_ty ~bound_row ~bound_mode inner;
+      iter_row ~bound_ty ~bound_row ~bound_mode context;
+      (match Arrow_modes.Side.var m with
+       | Some v when Set.mem bound_mode (Mode.Var.id v) -> ()
+       | _ -> iter_side m)
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
-      then iter_row row
-  and iter_row (row : Type.row) =
+      then iter_row ~bound_ty ~bound_row ~bound_mode row
+    | TPackage pkg -> iter_package_sig ~bound_ty ~bound_row ~bound_mode pkg
+  and iter_package_sig ~bound_ty ~bound_row ~bound_mode (pkg : Type.package_sig)
+    =
+    List.iter pkg.items ~f:(function
+      | PType { params; kind; _ } ->
+        let bound_ty, bound_row, bound_mode =
+          List.fold
+            params
+            ~init:(bound_ty, bound_row, bound_mode)
+            ~f:(fun (bt, br, bm) -> function
+            | ATy (TVar v) -> Set.add bt v.id, br, bm
+            | ARow (RVar v) -> bt, Set.add br v.id, bm
+            | AMode (Var v) -> bt, br, Set.add bm (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> bt, br, bm)
+        in
+        (match kind with
+         | PAbstract -> ()
+         | PAlias ty -> iter_ty ~bound_ty ~bound_row ~bound_mode ty
+         | PVariant ctors ->
+           List.iter ctors ~f:(fun (_, args, _) ->
+             List.iter args ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode))
+         | PRecord fields ->
+           List.iter fields ~f:(fun (_, ty, _) ->
+             iter_ty ~bound_ty ~bound_row ~bound_mode ty))
+      | PVal { ty; _ } -> iter_ty ~bound_ty ~bound_row ~bound_mode ty
+      | PException { args; _ } ->
+        List.iter args ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode)
+      | PModule { sig_; _ } | PModule_type { sig_; _ } ->
+        iter_package_sig ~bound_ty ~bound_row ~bound_mode sig_
+      | PModule_alias _ -> ())
+  and iter_row ~bound_ty ~bound_row ~bound_mode (row : Type.row) =
     match row with
     | RVar { state = Link target; id; _ } ->
       link id;
       if Hash_set.strict_add links id |> Hash_set.Ok_or_duplicate.is_ok
-      then iter_row target
-    | RVar var -> f var.id
+      then iter_row ~bound_ty ~bound_row ~bound_mode target
+    | RVar var -> if not (Set.mem bound_row var.id) then f var.id
     | REmpty -> ()
     | RExtend (_, presence, assigned, entry_mode, ty, rest) ->
+      let iter_side_b s =
+        match Arrow_modes.Side.var s with
+        | Some v when Set.mem bound_mode (Mode.Var.id v) -> ()
+        | _ -> iter_side s
+      in
       let iter_entry_mode (m : Entry_modes.t) =
-        iter_side m.read;
+        iter_side_b m.read;
         match Type.canonical_presence assigned with
         | Absent -> ()
-        | Present | PVar _ -> iter_side m.write
+        | Present | PVar _ -> iter_side_b m.write
       in
       (match Type.canonical_presence presence with
        | Absent -> ()
        | Present ->
          Option.iter entry_mode ~f:iter_entry_mode;
-         iter_ty ty
+         iter_ty ~bound_ty ~bound_row ~bound_mode ty
        | PVar var ->
          f var.id;
          Option.iter entry_mode ~f:iter_entry_mode;
-         iter_ty ty);
+         iter_ty ~bound_ty ~bound_row ~bound_mode ty);
       (match Type.canonical_presence assigned with
        | Absent | Present -> ()
        | PVar var -> f var.id);
-      iter_row rest
+      iter_row ~bound_ty ~bound_row ~bound_mode rest
+  in
+  let iter_ty =
+    iter_ty
+      ~bound_ty:Int.Set.empty
+      ~bound_row:Int.Set.empty
+      ~bound_mode:Int.Set.empty
+  in
+  let iter_row =
+    iter_row
+      ~bound_ty:Int.Set.empty
+      ~bound_row:Int.Set.empty
+      ~bound_mode:Int.Set.empty
   in
   List.iter tys ~f:iter_ty;
   List.iter rows ~f:(fun var ->
@@ -1131,8 +1180,14 @@ let drop_trivial_equalities
     | TVar ({ state = Generic; _ } as var)
       when only_generalized_bounds_have var ~is_generalized ~may_be_used ->
       Some var
-    | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _
-      -> None
+    | TVar _
+    | TCon _
+    | TArrow _
+    | TTuple _
+    | TCode _
+    | TRecord _
+    | TVariant _
+    | TPackage _ -> None
   in
   let candidates : Type.presence_bound -> _ = function
     | If_present (ty1, ty2) -> List.filter_opt [ free ty1; free ty2 ]
@@ -1256,7 +1311,8 @@ let drop_witnessed_row_bounds
           | TTuple _
           | TCode _
           | TRecord _
-          | TVariant _ -> ()
+          | TVariant _
+          | TPackage _ -> ()
         in
         side ty1 ty2;
         side ty2 ty1
@@ -1930,7 +1986,32 @@ let general_modes ~rank tys =
       else (
         Hash_set.add visited id;
         row_sides row)
+    | TPackage pkg -> package_sides pkg
     | TVar _ -> []
+  and package_sides (pkg : Type.package_sig) =
+    List.concat_map pkg.items ~f:(function
+      | PType { params; kind; _ } ->
+        let bound_modes =
+          List.filter_map params ~f:(function
+            | AMode (Var v) -> Some (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> None)
+          |> Int.Set.of_list
+        in
+        let raw =
+          match kind with
+          | PAbstract -> []
+          | PAlias ty -> sides ty
+          | PVariant ctors ->
+            List.concat_map ctors ~f:(fun (_, args, _) ->
+              List.concat_map args ~f:sides)
+          | PRecord fields ->
+            List.concat_map fields ~f:(fun (_, ty, _) -> sides ty)
+        in
+        List.filter raw ~f:(fun v -> not (Set.mem bound_modes (Mode.Var.id v)))
+      | PVal { ty; _ } -> sides ty
+      | PException { args; _ } -> List.concat_map args ~f:sides
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> package_sides sig_
+      | PModule_alias _ -> [])
   and row_sides (row : Type.row) =
     match row with
     | RVar { state = Link target; id; _ } ->

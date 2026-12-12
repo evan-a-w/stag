@@ -68,6 +68,14 @@ module Pat_rest : sig
   include Enum with type t := t
 end
 
+module Exn_tag_ref : sig
+  type t =
+    | Local (** [var_ref] *)
+    | Package_slot (** [var_ref pkg, u32 index, package_slot_kinds] *)
+
+  include Enum with type t := t
+end
+
 module Pat : sig
   type t =
     | Any
@@ -82,6 +90,42 @@ module Pat : sig
     | Poly_record (** [u32 n, (string, pattern)*, pat_rest] *)
     | Or (** [pattern, pattern] *)
     | Error (** [u32 n, pattern*] *)
+    | Dynamic_exception
+    (** [exn_tag_ref, u32 n_arg_tys, ty_ref*, u32 n_modalities, member_modality*, u32 n_args, pattern*] *)
+
+  include Enum with type t := t
+end
+
+(** [Val], [Mut]: [ty_ref]; [Exn]: nothing. Each slot entry is
+    [u32 n, string* path, tag, payload]. *)
+module Package_slot_kind : sig
+  type t =
+    | Val
+    | Mut
+    | Exn
+
+  include Enum with type t := t
+end
+
+module Exn_source : sig
+  type t =
+    | Static (** [ref] *)
+    | Local (** [var_ref] *)
+    | Package_slot (** [expr pkg, u32 index, package_slot_kinds] *)
+
+  include Enum with type t := t
+end
+
+module Pack_slot : sig
+  type t =
+    | Val (** [expr] *)
+    | Mut_local (** [ident] *)
+    | Mut_toplevel (** [ref] *)
+    | Mut_package_slot
+    (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
+    | Exn_static (** [ref] *)
+    | Exn_local (** [var_ref] *)
+    | Exn_package_slot (** [expr pkg, u32 index, package_slot_kinds] *)
 
   include Enum with type t := t
 end
@@ -156,6 +200,17 @@ module Expr : sig
     (** [u32 viewpoint id, u32 sealed type id ([no_sealed_ty]: none), expr]: its
         type is as seen from outside the viewpoint. *)
     | At_offset (** [expr, expr] *)
+    | Pack (** [u32 n, pack_slot*, package_slot_kinds] *)
+    | Package_get (** [expr pkg, u32 index, package_slot_kinds] *)
+    | Package_get_mut
+    (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
+    | Package_set_mut
+    (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty, expr value] *)
+    | Package_addr_mut
+    (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
+    | Fresh_exn (** [ref] *)
+    | Dynamic_exn_construct
+    (** [exn_source, u32 n_modalities, member_modality*, u32 n_args, expr*] *)
 
   include Enum with type t := t
 end
@@ -190,6 +245,48 @@ module Ty_entry : sig
     | Present
     | Absent
     | Presence_var
+    | Package
+
+  include Enum with type t := t
+end
+
+module Package_item : sig
+  type t =
+    | Type
+    | Val
+    | Exception
+    | Module
+    | Module_alias
+    | Module_type
+
+  include Enum with type t := t
+end
+
+module Package_type_kind : sig
+  type t =
+    | Abstract
+    | Alias
+    | Variant
+    | Record
+
+  include Enum with type t := t
+end
+
+module Member_modality : sig
+  type t =
+    | Id
+    | Meet
+    | Param
+
+  include Enum with type t := t
+end
+
+module Path_root : sig
+  type t =
+    | Prelude
+    | Program
+    | Self
+    | Local
 
   include Enum with type t := t
 end

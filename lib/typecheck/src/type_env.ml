@@ -221,6 +221,32 @@ module Link_no_cell = struct
   ;;
 end
 
+module Local_lookup = struct
+  type t =
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
+    ; find_module_path : Syntax.Decl_path.t -> Module_path.t option
+    }
+
+  let empty =
+    { find_type = (fun _ -> None)
+    ; find_module_type = (fun _ -> None)
+    ; find_module_path = (fun _ -> None)
+    }
+  ;;
+end
+
+module Enclosing_vars = struct
+  type t =
+    { elaborate :
+        Module_scope.t
+        -> viewpoint:Module_scope.t
+        -> params:Type.arg String.Map.t
+        -> Syntax.Type_expr.t
+        -> (Type.ty, Typecheck_error.t) Result.t
+    }
+end
+
 type t =
   { fresh : Fresh.t
   ; evaluate_splice :
@@ -248,6 +274,8 @@ type t =
   ; report : Typecheck_error.t -> Error_sink.Reported.t
   ; on_type_decl : name:Canonical_name.t -> decl:Signature.Type_decl.t -> unit
   ; ensured_types : Canonical_name.Hash_set.t
+  ; unsized_abstracts : Canonical_name.Hash_set.t
+  ; sized_params_cache : Int.Set.t Canonical_name.Table.t
   ; layouts : Var_layout.t Set_once.t
   (** Set by [create]: what a layout is depends on the types declared. *)
   ; link_layouts : Link_layout.t Int.Table.t
@@ -273,6 +301,14 @@ type t =
   ; mutable attribute : Attribute.t
   ; mutable seal_lookup :
       viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option
+  ; mutable local_lookup : Local_lookup.t
+  ; mutable package_elaborate :
+      module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> (Type.package_sig, Typecheck_error.t) Result.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
   }
@@ -290,6 +326,8 @@ let create_tables
   ; report
   ; on_type_decl
   ; ensured_types = Canonical_name.Hash_set.create ()
+  ; unsized_abstracts = Canonical_name.Hash_set.create ()
+  ; sized_params_cache = Canonical_name.Table.create ()
   ; types = Canonical_name.Table.create ()
   ; exceptions = Canonical_name.Table.create ()
   ; constructors = Canonical_name.Table.create ()
@@ -314,6 +352,14 @@ let create_tables
   ; found = None
   ; attribute = { within = (fun _ f -> f ()) }
   ; seal_lookup = (fun ~viewpoint:_ _ -> None)
+  ; local_lookup = Local_lookup.empty
+  ; package_elaborate =
+      (fun ~module_:_ ~viewpoint:_ ~enclosing:_ _ ~loc ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.of_string "Type_env.package_elaborate not initialized"))))
   }
 ;;
 
@@ -346,10 +392,11 @@ let find_resolved t module_ namespace path ~loc ~unbound ~find =
 
 (* The canonical name, and the name reflection sees it by (see
    [Module_scope.find_type]). *)
-let resolve_type module_ (path : Decl_path.t) ~loc =
+let resolve_type t module_ (path : Decl_path.t) ~loc =
   match path with
-  | Resolved { name; views = [] } when Module_path.mentions_self name.module_ ->
-    Ok (name, name)
+  | Resolved { name; views = [] }
+    when Module_path.mentions_self name.module_
+         || Module_path.is_local name.module_ -> Ok (name, name)
   | Resolved decl ->
     let%map.Result name, (_ : Module_scope.Seal.t list) =
       Module_scope.resolved_seen module_ decl Type ~loc ~unbound:(fun path ->
@@ -358,7 +405,13 @@ let resolve_type module_ (path : Decl_path.t) ~loc =
     (match Module_scope.through_param module_ name with
      | Some { canonical; _ } -> canonical, name
      | None -> name, name)
-  | Path _ | Root _ | Resolved_module _ ->
+  | Path _ ->
+    (match t.local_lookup.find_type path with
+     | Some cn -> Ok (cn, cn)
+     | None ->
+       Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
+         Unbound_type path))
+  | Root _ | Resolved_module _ ->
     Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
       Unbound_type path)
 ;;
@@ -395,15 +448,32 @@ let rec has_splice (expr : Type_expr.t) =
       | Presence_bound _ -> false
       | Equal { left; right; _ } -> has_splice left || has_splice right
       | Assign { ty; _ } -> has_splice ty)
+  | Package mty -> mty_has_splice mty
+
+and mty_has_splice (mty : Syntax.Module_type.t) =
+  match mty.txt with
+  | Path _ -> false
+  | Sig items ->
+    List.exists items ~f:(fun (item : Syntax.Module_type.Item.t) ->
+      match item.txt with
+      | Type decl -> kind_has_splice decl.kind
+      | Val { ty; _ } -> has_splice ty
+      | Exception (_, tys) -> List.exists tys ~f:has_splice
+      | Module (_, sub) | Module_type (_, sub) | Include sub ->
+        mty_has_splice sub
+      | Module_alias _ | Default_modality _ -> false)
+  | With (inner, With_type (_, decl)) ->
+    mty_has_splice inner || kind_has_splice decl.kind
+  | With (inner, With_module _) -> mty_has_splice inner
+  | Functor ((_, param), res) -> mty_has_splice param || mty_has_splice res
 
 and row_has_splice (row : Type_expr.row) =
   match row.txt with
   | Empty | Var _ -> false
   | Extend (_, ty, rest) -> has_splice ty || row_has_splice rest
   | Absent (_, rest) -> row_has_splice rest
-;;
 
-let rec kind_has_splice : Type_decl.Kind.t -> bool = function
+and kind_has_splice : Type_decl.Kind.t -> bool = function
   | Splice _ -> true
   | Abstract -> false
   | Alias ty -> has_splice ty
@@ -546,7 +616,7 @@ let references t =
 ;;
 
 let find_type t module_ path ~loc =
-  let%bind.Result name, reflected = resolve_type module_ path ~loc in
+  let%bind.Result name, reflected = resolve_type t module_ path ~loc in
   match find t t.types name with
   | Some decl ->
     (match path with
@@ -1732,8 +1802,65 @@ let rec elaborate'
       in
       ty, Type_expr.Constrained (syntax, constraints)
     | Modality _ -> Error (Typecheck_error.create ~loc Misplaced_modality)
+    | Package mty ->
+      let viewpoint = Option.value t.viewpoint ~default:module_ in
+      let enclosing = enclosing_of_vars t vars in
+      let%map.Result psig =
+        t.package_elaborate
+          ~module_
+          ~viewpoint
+          ~enclosing:(Some enclosing)
+          mty
+          ~loc
+      in
+      Type.TPackage psig, Type_expr.Package mty
   in
   ty, { expr with txt }
+
+and enclosing_of_vars t (vars : Vars.t) : Enclosing_vars.t =
+  { elaborate =
+      (fun module_ ~viewpoint ~params expr ->
+        let vars' : Vars.t =
+          match vars with
+          | Params outer ->
+            Params
+              (Map.merge_skewed outer params ~combine:(fun ~key:_ _ inner ->
+                 inner))
+          | Annotation av ->
+            if Map.is_empty params
+            then Annotation av
+            else (
+              let overlaid =
+                Annotation_vars.create ~signature:av.signature t ~rank:av.rank
+              in
+              Hashtbl.iteri av.tys ~f:(fun ~key ~data ->
+                Hashtbl.set overlaid.tys ~key ~data);
+              Hashtbl.iteri av.rows ~f:(fun ~key ~data ->
+                Hashtbl.set overlaid.rows ~key ~data);
+              Hashtbl.iteri av.presences ~f:(fun ~key ~data ->
+                Hashtbl.set overlaid.presences ~key ~data);
+              Hashtbl.iteri av.modes ~f:(fun ~key ~data ->
+                Hashtbl.set overlaid.modes ~key ~data);
+              Map.iteri params ~f:(fun ~key ~data ->
+                match data with
+                | Type.ATy ty -> Hashtbl.set overlaid.tys ~key ~data:ty
+                | ARow row -> Hashtbl.set overlaid.rows ~key ~data:row
+                | AMode (Var v) -> Hashtbl.set overlaid.modes ~key ~data:v
+                | AMode (Fixed _) -> ());
+              Annotation overlaid)
+        in
+        let%map.Result ty, _ =
+          viewed t ~viewpoint (fun () ->
+            elaborate'
+              t
+              module_
+              vars'
+              ~splices:false
+              ~expansions:(Canonical_name.Table.create ())
+              expr)
+        in
+        ty)
+  }
 
 (* A row variable named in a code context may be in a record's too, and a row
    argument may be [mut], so a record's row may have been given assigned
@@ -2062,6 +2189,7 @@ and elaborate_con
     match (seen_compiled decl ~viewpoint).compiled with
     | Some { params; kind = Alias body; _ } ->
       if (not (Module_path.mentions_self decl.name.module_))
+         && (not (Module_path.is_local decl.name.module_))
          && Module_scope.Type_visibility.equal
               (Module_scope.type_visibility viewpoint decl.name)
               Abstract
@@ -2317,7 +2445,9 @@ let declare_sig
   name
   (decl : Type_decl.t)
   =
-  assert (Module_path.mentions_self name.Canonical_name.module_);
+  assert (
+    Module_path.mentions_self name.Canonical_name.module_
+    || Module_path.is_local name.Canonical_name.module_);
   let params =
     lazy
       (List.map decl.params ~f:(fun param ->
@@ -2500,6 +2630,342 @@ let declare_compiled_exception t module_ ~loc (ctor : Signature.Constructor.t) =
         })
 ;;
 
+let is_unsized_abstract t (name : Canonical_name.t) =
+  Hash_set.mem t.unsized_abstracts name
+;;
+
+let checked_decl t (name : Canonical_name.t) =
+  match Hashtbl.find t.types name with
+  | Some { checked = Some checked; _ } -> Some checked
+  | Some { compiled = Some compiled; _ } -> Some compiled
+  | Some { checked = None; compiled = None; _ } | None -> None
+;;
+
+let is_always_sized_builtin (name : Canonical_name.t) =
+  Canonical_name.equal name Type.box_name
+  || Canonical_name.equal name Type.ptr_name
+  || Canonical_name.equal name Type.stag_type_name
+  || Canonical_name.equal name Type.raw_ptr_name
+  || Canonical_name.equal name Type.offset_name
+;;
+
+let sized_params t (root : Canonical_name.t) : Int.Set.t option =
+  match Hashtbl.find t.sized_params_cache root with
+  | Some cached -> Some cached
+  | None ->
+    let rec compute (visiting : Canonical_name.Set.t) (name : Canonical_name.t)
+      : Int.Set.t option
+      =
+      match Hashtbl.find t.sized_params_cache name with
+      | Some cached -> Some cached
+      | None ->
+        (match checked_decl t name with
+         | None -> None
+         | Some { params; kind; _ } ->
+           if List.is_empty params
+           then (
+             Hashtbl.set t.sized_params_cache ~key:name ~data:Int.Set.empty;
+             Some Int.Set.empty)
+           else (
+             let all_non_mode =
+               List.foldi params ~init:Int.Set.empty ~f:(fun i acc arg ->
+                 match arg with
+                 | Type.ATy _ | ARow _ -> Set.add acc i
+                 | AMode _ -> acc)
+             in
+             match kind with
+             | Abstract ->
+               Hashtbl.set t.sized_params_cache ~key:name ~data:all_non_mode;
+               Some all_non_mode
+             | Alias _ | Variant _ | Record _ ->
+               let param_idx = Int.Table.create () in
+               List.iteri params ~f:(fun i arg ->
+                 match arg with
+                 | Type.ATy pty ->
+                   (match Type.canonical_ty pty with
+                    | TVar v -> Hashtbl.set param_idx ~key:v.id ~data:i
+                    | _ -> ())
+                 | ARow prow ->
+                   (match Type.canonical_row prow with
+                    | RVar v -> Hashtbl.set param_idx ~key:v.id ~data:i
+                    | _ -> ())
+                 | AMode _ -> ());
+               let visiting = Set.add visiting name in
+               let complete = ref true in
+               let rec walk_ty ~seen_links ~seen_nodes acc (ty : Type.ty) =
+                 match ty with
+                 | TVar { id; state = Link target; _ } ->
+                   if Hash_set.mem seen_links id
+                   then acc
+                   else (
+                     Hash_set.add seen_links id;
+                     walk_ty ~seen_links ~seen_nodes acc target)
+                 | TVar { id; state = Unbound _ | Generic; _ } ->
+                   (match Hashtbl.find param_idx id with
+                    | Some i -> Set.add acc i
+                    | None -> acc)
+                 | TArrow (a, r, _) ->
+                   let acc = walk_ty ~seen_links ~seen_nodes acc a in
+                   walk_ty ~seen_links ~seen_nodes acc r
+                 | TTuple ts ->
+                   List.fold ts ~init:acc ~f:(walk_ty ~seen_links ~seen_nodes)
+                 | TCode { inner; context; mode = _ } ->
+                   let acc = walk_ty ~seen_links ~seen_nodes acc inner in
+                   walk_row ~seen_links ~seen_nodes acc context
+                 | TRecord { id; row } | TVariant { id; row } ->
+                   if Hash_set.mem seen_nodes id
+                   then acc
+                   else (
+                     Hash_set.add seen_nodes id;
+                     walk_row ~seen_links ~seen_nodes acc row)
+                 | TPackage psig ->
+                   let rec walk_sig acc (s : Type.package_sig) =
+                     List.fold s.items ~init:acc ~f:(fun acc item ->
+                       match item with
+                       | Type.PVal { ty; _ } ->
+                         walk_ty ~seen_links ~seen_nodes acc ty
+                       | PException { args; _ } ->
+                         List.fold
+                           args
+                           ~init:acc
+                           ~f:(walk_ty ~seen_links ~seen_nodes)
+                       | PModule { sig_; _ } -> walk_sig acc sig_
+                       | PType _ | PModule_alias _ | PModule_type _ -> acc)
+                   in
+                   walk_sig acc psig
+                 | TCon (other, other_args) ->
+                   if is_always_sized_builtin other || List.is_empty other_args
+                   then acc
+                   else if Canonical_name.equal other Type.array_name
+                           || Option.is_some (Builtin_type.find other)
+                   then
+                     List.fold
+                       other_args
+                       ~init:acc
+                       ~f:(walk_arg ~seen_links ~seen_nodes)
+                   else if Set.mem visiting other
+                   then
+                     if Canonical_name.equal other name
+                     then
+                       (* Regular self-recursion on the same param does not
+                          force that param to be sized; any other arg might. *)
+                       List.foldi other_args ~init:acc ~f:(fun pos acc arg ->
+                         let same_param =
+                           match arg with
+                           | Type.ATy t ->
+                             (match Type.canonical_ty t with
+                              | TVar v ->
+                                [%equal: int option]
+                                  (Hashtbl.find param_idx v.id)
+                                  (Some pos)
+                              | _ -> false)
+                           | ARow r ->
+                             (match Type.canonical_row r with
+                              | RVar v ->
+                                [%equal: int option]
+                                  (Hashtbl.find param_idx v.id)
+                                  (Some pos)
+                              | _ -> false)
+                           | AMode _ -> true
+                         in
+                         if same_param
+                         then acc
+                         else walk_arg ~seen_links ~seen_nodes acc arg)
+                     else (
+                       complete := false;
+                       List.fold
+                         other_args
+                         ~init:acc
+                         ~f:(walk_arg ~seen_links ~seen_nodes))
+                   else (
+                     match compute visiting other with
+                     | None ->
+                       complete := false;
+                       List.fold
+                         other_args
+                         ~init:acc
+                         ~f:(walk_arg ~seen_links ~seen_nodes)
+                     | Some needed ->
+                       List.foldi other_args ~init:acc ~f:(fun j acc arg ->
+                         if Set.mem needed j
+                         then walk_arg ~seen_links ~seen_nodes acc arg
+                         else acc))
+               and walk_arg ~seen_links ~seen_nodes acc = function
+                 | Type.ATy ty -> walk_ty ~seen_links ~seen_nodes acc ty
+                 | ARow row -> walk_row ~seen_links ~seen_nodes acc row
+                 | AMode _ -> acc
+               and walk_row ~seen_links ~seen_nodes acc (row : Type.row) =
+                 match row with
+                 | REmpty -> acc
+                 | RVar { id; state = Link next; _ } ->
+                   if Hash_set.mem seen_links id
+                   then acc
+                   else (
+                     Hash_set.add seen_links id;
+                     walk_row ~seen_links ~seen_nodes acc next)
+                 | RVar { id; state = Unbound _ | Generic; _ } ->
+                   (match Hashtbl.find param_idx id with
+                    | Some i -> Set.add acc i
+                    | None -> acc)
+                 | RExtend (_, pres, _, _, ty, rest) ->
+                   let acc =
+                     match Type.canonical_presence pres with
+                     | Absent -> acc
+                     | Present | PVar _ ->
+                       walk_ty ~seen_links ~seen_nodes acc ty
+                   in
+                   walk_row ~seen_links ~seen_nodes acc rest
+               in
+               let init = Int.Set.empty in
+               let walk_root acc ty =
+                 walk_ty
+                   ~seen_links:(Int.Hash_set.create ())
+                   ~seen_nodes:(Int.Hash_set.create ())
+                   acc
+                   ty
+               in
+               let result =
+                 match kind with
+                 | Alias body -> walk_root init body
+                 | Variant ctors ->
+                   List.fold
+                     ctors
+                     ~init
+                     ~f:(fun acc (c : Signature.Constructor.t) ->
+                       List.fold c.args ~init:acc ~f:walk_root)
+                 | Record fields ->
+                   List.fold fields ~init ~f:(fun acc (f : Signature.Field.t) ->
+                     walk_root acc f.ty)
+                 | Abstract -> assert false
+               in
+               if !complete
+               then Hashtbl.set t.sized_params_cache ~key:name ~data:result;
+               Some result))
+    in
+    compute Canonical_name.Set.empty root
+;;
+
+let declare_local_type
+  ?(unsized_abstract = false)
+  ?runtime_decl
+  t
+  module_
+  (name : Canonical_name.t)
+  (compiled : Signature.Type_decl.t)
+  =
+  let params_syntax =
+    List.mapi compiled.params ~f:(fun i arg ->
+      let pname = sprintf "'p%d" i in
+      let desc : Type_decl.Param.t =
+        match arg with
+        | ATy _ -> Ty pname
+        | ARow _ -> Row pname
+        | AMode _ -> Mode pname
+      in
+      Located.create ~loc:Loc.none desc)
+  in
+  let decl : Type_decl.t =
+    { name = Located.create ~loc:Loc.none compiled.name
+    ; params = params_syntax
+    ; kind = Abstract
+    ; nonrec_ = false
+    }
+  in
+  Hashtbl.set
+    t.types
+    ~key:name
+    ~data:
+      { Decl.decl
+      ; name
+      ; module_
+      ; params = Lazy.from_val compiled.params
+      ; compiled = Some compiled
+      ; report_override = None
+      ; wrap_error = Fn.id
+      ; used_while_defined = false
+      ; pending_layouts = None
+      ; prepared = Some (compiled.kind, None)
+      ; value_parameters = None
+      ; checked = Some compiled
+      ; checking = false
+      ; failed = None
+      ; reflected = None
+      };
+  if unsized_abstract then Hash_set.add t.unsized_abstracts name;
+  t.on_type_decl ~name ~decl:(Option.value runtime_decl ~default:compiled);
+  match compiled.kind with
+  | Alias _ | Abstract -> ()
+  | Variant constructors ->
+    let result = Type.TCon (name, compiled.params) in
+    List.iteri
+      constructors
+      ~f:(fun index { name = ctor_name; args; modalities } ->
+        let key = Canonical_name.create name.module_ ctor_name in
+        Hashtbl.set t.constructor_types ~key ~data:name;
+        Hashtbl.set
+          t.constructors
+          ~key
+          ~data:
+            { Constructor.name = key
+            ; type_name = name
+            ; index
+            ; args
+            ; result
+            ; modalities
+            })
+  | Record fields ->
+    let record_type =
+      { Typed.Record_type.name
+      ; fields =
+          Array.of_list_map fields ~f:(fun (f : Signature.Field.t) ->
+            Canonical_name.create name.module_ f.name)
+      }
+    in
+    List.iteri fields ~f:(fun index { name = _; ty; modality } ->
+      let key = record_type.fields.(index) in
+      Hashtbl.set t.field_types ~key ~data:name;
+      Hashtbl.set
+        t.fields
+        ~key
+        ~data:
+          { Field.record_type
+          ; index
+          ; record = TCon (name, compiled.params)
+          ; ty
+          ; modality
+          })
+;;
+
+let declare_local_exception
+  t
+  module_
+  (key : Canonical_name.t)
+  (ctor : Signature.Constructor.t)
+  =
+  let { Typed.Constructor_ref.type_name; index; name = _ } =
+    Typed.Constructor_ref.exception_ key
+  in
+  let checked =
+    { Constructor.name = key
+    ; type_name
+    ; index
+    ; args = ctor.args
+    ; result = Type.TCon (type_name, [])
+    ; modalities = ctor.modalities
+    }
+  in
+  Hashtbl.set
+    t.exceptions
+    ~key
+    ~data:
+      { Exception_decl.args = []
+      ; failed = None
+      ; module_
+      ; wrap_error = Fn.id
+      ; checked = Some checked
+      }
+;;
+
 let has_type t name = mem t t.types name
 
 let reflected t name =
@@ -2507,6 +2973,25 @@ let reflected t name =
 ;;
 
 let set_seal_lookup t f = t.seal_lookup <- f
+let set_package_elaborate t f = t.package_elaborate <- f
+let local_lookup t = t.local_lookup
+
+let with_local_lookup t lookup f =
+  let prev = t.local_lookup in
+  t.local_lookup <- lookup;
+  Exn.protect ~f ~finally:(fun () -> t.local_lookup <- prev)
+;;
+
+let elaborate_with_enclosing
+  _t
+  module_
+  ~viewpoint
+  ~(enclosing : Enclosing_vars.t)
+  ~params
+  expr
+  =
+  enclosing.elaborate module_ ~viewpoint ~params expr
+;;
 
 (* Reported, as the type's definition, once its splice is evaluated. *)
 let set_definition t name (kind : Type_decl.Kind.t) ~wrap_error ~loc =
@@ -2611,6 +3096,13 @@ let con t ~viewpoint name args =
     else (
       let target = Compiled_sig.substitute_params t.fresh ~params ~args body in
       Fresh.abbreviation t.fresh { name; args } ~target)
+  | Some { checked = Some { params; kind = Alias body; _ }; _ }
+    when Module_path.is_local name.module_ ->
+    if is_abstract ()
+    then unexpanded
+    else (
+      let target = Compiled_sig.substitute_params t.fresh ~params ~args body in
+      Fresh.abbreviation t.fresh { name; args } ~target)
   | Some { compiled = Some _; _ } -> unexpanded
   | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
     when not (is_abstract ()) ->
@@ -2650,7 +3142,7 @@ let prepare_kind t (decl : Decl.t) =
       let%map.Result elaborated, syntax = elaborate ty in
       elaborated, syntax, Member_modality.Id
   in
-  let canonical_name = Module_scope.canonical_name decl.module_ in
+  let canonical_name name = Canonical_name.create decl.name.module_ name in
   match decl.decl.kind with
   | Alias body ->
     let%map.Result body, syntax =
@@ -2992,7 +3484,7 @@ let define t (decl : Decl.t) =
   let%map.Result (_ : Int.Set.t option) =
     value_parameters t decl ~viewpoint:(Module_scope.root decl.module_)
   in
-  let canonical_name = Module_scope.canonical_name decl.module_ in
+  let canonical_name name = Canonical_name.create decl.name.module_ name in
   decl.reflected
   <- Option.map reflected ~f:(fun kind ->
        { Reflected_decl.params = decl.decl.params; kind });
@@ -3159,7 +3651,7 @@ let pointer_free' ~viewpoint ?generated t ~check root =
     | _ ->
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
-       | TVar _ | TArrow _ | TCode _ -> false
+       | TVar _ | TArrow _ | TCode _ | TPackage _ -> false
        | TCon (name, args) ->
          (match Builtin_type.find name with
           | Some builtin -> builtin_pointer_free builtin
@@ -3466,6 +3958,44 @@ let rec check t name =
     else t.attribute.within name run
 ;;
 
+let declare_local_syntax_type
+  ?report
+  t
+  module_
+  (name : Canonical_name.t)
+  (decl : Type_decl.t)
+  =
+  Hashtbl.set t.declared_types ~key:name ~data:decl.name.loc;
+  record_type_reference t ~module_ name ~loc:decl.name.loc;
+  (match decl.kind with
+   | Variant constructors ->
+     List.iter constructors ~f:(fun ((ctor : Name.t), _) ->
+       Hashtbl.set
+         t.declared_members
+         ~key:(Canonical_name.create name.module_ ctor.txt)
+         ~data:ctor.loc)
+   | Record fields ->
+     List.iter fields ~f:(fun ((field : Name.t), _) ->
+       Hashtbl.set
+         t.declared_members
+         ~key:(Canonical_name.create name.module_ field.txt)
+         ~data:field.loc)
+   | Alias _ | Abstract | Splice _ | Malformed _ -> ());
+  declare_sig ?report t module_ name decl;
+  let%map.Result checked = check t name in
+  (match checked.kind with
+   | Alias _ | Abstract -> ()
+   | Variant constructors ->
+     List.iter constructors ~f:(fun (c : Signature.Constructor.t) ->
+       let key = Canonical_name.create name.module_ c.name in
+       Hashtbl.set t.constructor_types ~key ~data:name)
+   | Record fields ->
+     List.iter fields ~f:(fun (f : Signature.Field.t) ->
+       let key = Canonical_name.create name.module_ f.name in
+       Hashtbl.set t.field_types ~key ~data:name));
+  checked
+;;
+
 (* Whether checking [root] could evaluate a splice (directly, or through an
    unchecked declaration whose definition or by-value layout it would force). *)
 let decl_reaches_splice t root =
@@ -3515,6 +4045,7 @@ let decl_reaches_splice t root =
     | Bounded (ty, _)
     | Recursive (ty, _)
     | Modality (ty, _) -> expr_reaches_splice module_ ~by_value ty
+    | Package mty -> mty_has_splice mty
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
        | Needs_splice -> true
@@ -3578,6 +4109,20 @@ let ensure_with t ~visited =
       walk_row context
     | TRecord { id; row } | TVariant { id; row } ->
       if visit id then walk_row row
+    | TPackage psig -> walk_package_sig psig
+  and walk_package_sig (psig : Type.package_sig) =
+    List.iter psig.items ~f:(function
+      | Type.PVal { ty; _ } -> walk_ty ty
+      | PException { args; _ } -> List.iter args ~f:walk_ty
+      | PType { kind; _ } ->
+        (match kind with
+         | PAbstract -> ()
+         | PAlias ty -> walk_ty ty
+         | PVariant ctors ->
+           List.iter ctors ~f:(fun (_, args, _) -> List.iter args ~f:walk_ty)
+         | PRecord fields -> List.iter fields ~f:(fun (_, ty, _) -> walk_ty ty))
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> walk_package_sig sig_
+      | PModule_alias _ -> ())
   and walk_arg (arg : Type.arg) =
     match arg with
     | ATy ty -> walk_ty ty
@@ -3647,6 +4192,7 @@ let ensure_expr_types t root =
     | Record fields -> List.iter fields ~f:(fun (_, p) -> walk_pattern p)
     | Poly_record { fields; rest = _ } ->
       List.iter fields ~f:(fun (_, p) -> walk_pattern p)
+    | Dynamic_exception { args; _ } -> List.iter args ~f:walk_pattern
     | Or (p1, p2) ->
       walk_pattern p1;
       walk_pattern p2
@@ -3672,7 +4218,7 @@ let members t type_name ~kind ~members =
     kind checked.kind
     |> Option.map ~f:(fun names ->
       List.map names ~f:(fun name ->
-        find_exn t members (Module_scope.canonical_name decl.module_ name)))
+        find_exn t members (Canonical_name.create decl.name.module_ name)))
 ;;
 
 let record_fields t type_name =
@@ -3851,7 +4397,14 @@ let expand_aliases_for_viewpoint
   =
   let is_transparent_alias name =
     if Module_path.mentions_self name.Canonical_name.module_
-       || Option.is_none (Module_scope.at_path viewpoint name.module_)
+    then false
+    else if Module_path.is_local name.module_
+    then (
+      match find t t.types name with
+      | Some { compiled = Some { kind = Alias _; _ }; _ }
+      | Some { checked = Some { kind = Alias _; _ }; _ } -> true
+      | _ -> false)
+    else if Option.is_none (Module_scope.at_path viewpoint name.module_)
     then false
     else (
       match Module_scope.unview_for_viewpoint viewpoint name with
@@ -3896,6 +4449,13 @@ let expand_aliases_for_viewpoint
                  with
                  | Some { compiled = Some { params; kind = Alias body; _ }; _ }
                    when List.length params = List.length args ->
+                   let target =
+                     Compiled_sig.substitute_params fresh ~params ~args body
+                   in
+                   Some (expand_ty ~expanding:(Set.add expanding name') target)
+                 | Some { checked = Some { params; kind = Alias body; _ }; _ }
+                   when Module_path.is_local name'.module_
+                        && List.length params = List.length args ->
                    let target =
                      Compiled_sig.substitute_params fresh ~params ~args body
                    in
@@ -4318,6 +4878,14 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
     | TTuple tys -> List.for_all tys ~f:(ty_ params)
     | TRecord { id; row } | TVariant { id; row } ->
       once (Structural (id, Map.to_alist params)) (fun () -> row_ params row)
+    | TPackage psig -> package_sig_no_cell params psig
+  and package_sig_no_cell params (psig : Type.package_sig) =
+    List.for_all psig.items ~f:(function
+      | Type.PVal { mut_ = true; _ } -> false
+      | PVal { mut_ = false; ty; _ } -> ty_ params ty
+      | PException _ -> true
+      | PModule { sig_; _ } -> package_sig_no_cell params sig_
+      | PType _ | PModule_alias _ | PModule_type _ -> true)
   and row_ params (row : Type.row) =
     match row with
     | RVar { id; state = Link target; _ } ->

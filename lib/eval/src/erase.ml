@@ -161,38 +161,59 @@ let expr_or_error
     | result, (Some _ | None) -> result
   in
   let located loc txt = Located.create ~loc txt in
-  let rec pattern names (p : Typed.Pattern.t) : Syntax.Pattern.t =
+  let rec pattern names (p : Typed.Pattern.t) : Syntax.Pattern.t Or_error.t =
     let go = pattern names in
+    let all ps = List.map ps ~f:go |> Or_error.all in
     let decl_path name = located p.loc (resolved name) in
-    located
-      p.loc
-      (match p.desc with
-       | Any -> Syntax.Pattern.Any
-       | Error (_ : Typed.Pattern.t list) -> raise Reached
-       | Or (left, right) -> Or (go left, go right)
-       | Var ident -> Var (Names.binder names ident)
-       | Lit lit -> Lit lit
-       | Tuple ps -> Tuple (List.map ps ~f:go)
-       | Array { items; open_ } -> Array { items = List.map items ~f:go; open_ }
-       | Deref p -> Deref (go p)
-       | Construct (c, ps) ->
-         Construct (located p.loc (constructor_path c), List.map ps ~f:go)
-       | Record fields ->
-         Record
-           (List.map fields ~f:(fun (f, p) ->
-              decl_path (Typed.Field_ref.name f), go p))
-       | Poly_variant (tag, arg) ->
-         Poly_variant (located p.loc tag, Option.map arg ~f:go)
-       | Poly_record { fields; rest } ->
-         Poly_record
-           { fields =
-               List.map fields ~f:(fun (l, field) -> located p.loc l, go field)
-           ; rest =
-               (match rest with
-                | Closed -> Closed
-                | Open -> Open
-                | Bind ident -> Bind (located p.loc (Names.binder names ident)))
-           })
+    let%map desc =
+      match p.desc with
+      | Any -> Ok Syntax.Pattern.Any
+      | Error (_ : Typed.Pattern.t list) -> raise Reached
+      | Or (left, right) ->
+        let%bind left = go left in
+        let%map right = go right in
+        Syntax.Pattern.Or (left, right)
+      | Var ident -> Ok (Syntax.Pattern.Var (Names.binder names ident))
+      | Lit lit -> Ok (Syntax.Pattern.Lit lit)
+      | Tuple ps -> all ps >>| fun ps -> Syntax.Pattern.Tuple ps
+      | Array { items; open_ } ->
+        all items >>| fun items -> Syntax.Pattern.Array { items; open_ }
+      | Deref p -> go p >>| fun p -> Syntax.Pattern.Deref p
+      | Construct (c, ps) ->
+        all ps
+        >>| fun ps ->
+        Syntax.Pattern.Construct (located p.loc (constructor_path c), ps)
+      | Record fields ->
+        List.map fields ~f:(fun (f, p) ->
+          go p >>| fun p -> decl_path (Typed.Field_ref.name f), p)
+        |> Or_error.all
+        >>| fun fields -> Syntax.Pattern.Record fields
+      | Poly_variant (tag, arg) ->
+        let%map arg =
+          match arg with
+          | None -> Ok None
+          | Some p -> go p >>| Option.some
+        in
+        Syntax.Pattern.Poly_variant (located p.loc tag, arg)
+      | Poly_record { fields; rest } ->
+        let%map fields =
+          List.map fields ~f:(fun (l, field) ->
+            go field >>| fun field -> located p.loc l, field)
+          |> Or_error.all
+        in
+        Syntax.Pattern.Poly_record
+          { fields
+          ; rest =
+              (match rest with
+               | Closed -> Closed
+               | Open -> Open
+               | Bind ident -> Bind (located p.loc (Names.binder names ident)))
+          }
+      | Dynamic_exception _ ->
+        Or_error.error_s
+          [%message "A dynamic exception pattern cannot be erased to syntax"]
+    in
+    located p.loc desc
   in
   let var_path (names : Names.t) ?(views = []) : Typed.Var_ref.t -> _ =
     let resolved name = resolved ~views name in
@@ -407,8 +428,8 @@ let expr_or_error
       let%bind scrutinee = go names scrutinee in
       let case ~exception_ (p, body) =
         let names = Names.bind names (Typed.Pattern.idents p) in
+        let%bind p = pattern names p in
         let%map body = go names body in
-        let p = pattern names p in
         ( (if exception_ then located p.loc (Syntax.Pattern.Exception p) else p)
         , body )
       in
@@ -444,6 +465,15 @@ let expr_or_error
       in
       node (Poly_variant (label tag, e))
     | Expect expected -> node (Expect expected)
+    | Pack _
+    | Package_get _
+    | Package_get_mut _
+    | Package_set_mut _
+    | Package_addr_mut _
+    | Fresh_exn _
+    | Dynamic_exn_construct _ ->
+      Or_error.error_s
+        [%message "A first-class module operation cannot be erased to syntax"]
     | External { symbol; signature = _; at_compile_time = _ } ->
       Or_error.error_s [%message "An external is not code" (symbol : string)]
     | Type ty -> node (Type ty)

@@ -9,6 +9,7 @@ module Prim = Stag_ir.Prim
 module Intrinsic = Stag_ir.Intrinsic
 module Typed = Stag_ir.Typed
 module Type = Stag_types.Type
+module Member_modality = Stag_types.Member_modality
 module Module_path = Stag_types.Module_path
 module Mode = Stag_mode
 module Type_table = Stag_types.Type_table

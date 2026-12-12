@@ -22,6 +22,19 @@ module Mode_arg_key : sig
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Member_modality_key : sig
+  type t =
+    | Id
+    | Meet of
+        { stage : int
+        ; provenance : int
+        ; locality : int
+        ; access : int
+        }
+    | Param of int
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 type t =
   | Con of Canonical_name.t * arg list
   | Abbrev of Canonical_name.t * arg list
@@ -30,9 +43,53 @@ type t =
   | Code of t * row
   | Record of row
   | Variant of row
+  | Package of package_sig
   | Var of int
   | Cycle of int
   | Struct_cycle of int
+
+and package_sig =
+  { self : Module_path.t
+  ; items : package_item list
+  }
+
+and package_item =
+  | PType of
+      { name : string
+      ; params : arg list
+      ; kind : package_type_kind
+      }
+  | PVal of
+      { name : string
+      ; mut_ : bool
+      ; ty : t
+      ; stage : int
+      ; provenance : int
+      ; access : int
+      }
+  | PException of
+      { name : string
+      ; args : t list
+      ; modalities : Member_modality_key.t list
+      }
+  | PModule of
+      { name : string
+      ; sig_ : package_sig
+      }
+  | PModule_alias of
+      { name : string
+      ; target : Module_path.t
+      }
+  | PModule_type of
+      { name : string
+      ; sig_ : package_sig
+      }
+
+and package_type_kind =
+  | PAbstract
+  | PAlias of t
+  | PVariant of (string * t list * Member_modality_key.t list) list
+  | PRecord of (string * t * Member_modality_key.t) list
 
 and row =
   { entries : (string * Presence.t * Presence.t * t) list
@@ -71,6 +128,7 @@ module Unification_error_key : sig
       | Assigned of string
       | Modes of string * Mode.Error.t
       | Cyclic_row
+      | Structural_mismatch
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -80,6 +138,8 @@ module Unification_error_key : sig
     | Occurs_check_failed of arg
     | Assigned_in_record of string * row
     | Bound_var of Mode.Error.t
+    | Abstract_type_escapes of Module_path.t
+    | Unsized_type of t
   [@@deriving compare, equal, hash, sexp_of]
 
   val of_error : Unification_error.t -> t

@@ -13,6 +13,7 @@ val empty : t
 val pattern_type
   :  Fresh.t
   -> Scope.t
+  -> at:Mode_rules.Expected.t
   -> t
   -> pattern:Source.Pattern.t
   -> scrutinee:Type.ty

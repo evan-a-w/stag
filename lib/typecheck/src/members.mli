@@ -29,6 +29,13 @@ val unify_known
   -> loc:Loc.t
   -> (unit, Typecheck_error.t) Result.t
 
+(** If [constructor] resolves to a dynamic exception (local generative or
+    package-slot) from a local module, returns its binding. *)
+val find_dynamic_exception
+  :  Scope.t
+  -> Source.Constructor.t
+  -> Local_module.Exn_binding.t option
+
 (** Pairs each of [args] with its instantiated type, along with the constructor
     and the result type. Several [args] of a constructor declared with one are a
     tuple ([tuple]), as in OCaml. *)

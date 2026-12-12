@@ -131,3 +131,134 @@ let%expect_test "Mono_type.Key matches spine-only RVar loop with acyclic row" =
      ("Mono_type.Key.equal k_empty_loop k_empty" true))
     |}]
 ;;
+
+let%expect_test "Round 3 #4: Mono_type.Key shares synthetic IDs across sibling \
+                 and nested TPackage signatures"
+  =
+  let next_id = ref 0 in
+  let fresh_id () =
+    let id = !next_id in
+    incr next_id;
+    id
+  in
+  let mode = Arrow_modes.default.res in
+  let mk_record fields =
+    let row =
+      List.fold_right fields ~init:Type.REmpty ~f:(fun (label, ty) rest ->
+        Type.RExtend (label, Present, Absent, None, ty, rest))
+    in
+    Type.TRecord { id = fresh_id (); row }
+  in
+  let mk_variant cases =
+    let row =
+      List.fold_right cases ~init:Type.REmpty ~f:(fun (label, ty) rest ->
+        Type.RExtend (label, Present, Absent, None, ty, rest))
+    in
+    Type.TVariant { id = fresh_id (); row }
+  in
+  let mk_pkg self_id items : Type.package_sig =
+    { name = None; self = Module_path.self self_id []; items }
+  in
+  let pval name ty =
+    Type.PVal
+      { name
+      ; mut_ = false
+      ; ty
+      ; stage = Nonportable
+      ; provenance = Gc
+      ; access = Writable
+      }
+  in
+  let s1 =
+    mk_pkg
+      1
+      [ pval "r" (mk_record [ "a", Type.int ])
+      ; pval "v" (mk_variant [ "A", Type.int; "B", Type.string ])
+      ]
+  in
+  let s2 =
+    mk_pkg
+      2
+      [ pval "r" (mk_record [ "b", Type.string ])
+      ; pval "v" (mk_variant [ "C", Type.bool ])
+      ]
+  in
+  let s1_alt =
+    mk_pkg
+      3
+      [ pval "r" (mk_record [ "a", Type.int ])
+      ; pval "v" (mk_variant [ "A", Type.int; "B", Type.string ])
+      ]
+  in
+  (* Sibling packages in a tuple: (S1, S2) vs (S1, S1) *)
+  let k_s1_s2 =
+    Mono_type.Subst.key_of_concrete_ty (TTuple [ TPackage s1; TPackage s2 ])
+  in
+  let k_s1_s1 =
+    Mono_type.Subst.key_of_concrete_ty (TTuple [ TPackage s1; TPackage s1_alt ])
+  in
+  (* Nested packages: Outer(r={a:int}, inner:S2) vs Outer(r={a:int}, inner:S1) *)
+  let outer_s2 =
+    mk_pkg
+      4
+      [ pval "r" (mk_record [ "a", Type.int ]); pval "inner" (TPackage s2) ]
+  in
+  let outer_s1 =
+    mk_pkg
+      5
+      [ pval "r" (mk_record [ "a", Type.int ]); pval "inner" (TPackage s1_alt) ]
+  in
+  let k_outer_s2 = Mono_type.Subst.key_of_concrete_ty (TPackage outer_s2) in
+  let k_outer_s1 = Mono_type.Subst.key_of_concrete_ty (TPackage outer_s1) in
+  (* Cyclic wrapper forcing [key_of_cyclic_ty] on sibling and nested packages *)
+  let wrap_cyclic inner_ty =
+    let v = Type.Var.create (fresh_id ()) (Unbound 0) in
+    let ctx =
+      Type.RExtend
+        ( "p"
+        , Present
+        , Absent
+        , None
+        , inner_ty
+        , RExtend
+            ( "self"
+            , Present
+            , Absent
+            , None
+            , TCode { inner = Type.int; context = RVar v; mode }
+            , REmpty ) )
+    in
+    Type.Var.set_state v (Link ctx);
+    Type.TCode { inner = Type.int; context = ctx; mode }
+  in
+  let kc_s1_s2 =
+    Mono_type.Subst.key_of_concrete_ty
+      (wrap_cyclic (TTuple [ TPackage s1; TPackage s2 ]))
+  in
+  let kc_s1_s1 =
+    Mono_type.Subst.key_of_concrete_ty
+      (wrap_cyclic (TTuple [ TPackage s1; TPackage s1_alt ]))
+  in
+  let kc_outer_s2 =
+    Mono_type.Subst.key_of_concrete_ty (wrap_cyclic (TPackage outer_s2))
+  in
+  let kc_outer_s1 =
+    Mono_type.Subst.key_of_concrete_ty (wrap_cyclic (TPackage outer_s1))
+  in
+  print_s
+    [%message
+      ""
+        ~acyclic_siblings_distinct:
+          (not (Mono_type.Key.equal k_s1_s2 k_s1_s1) : bool)
+        ~acyclic_nested_distinct:
+          (not (Mono_type.Key.equal k_outer_s2 k_outer_s1) : bool)
+        ~cyclic_siblings_distinct:
+          (not (Mono_type.Key.equal kc_s1_s2 kc_s1_s1) : bool)
+        ~cyclic_nested_distinct:
+          (not (Mono_type.Key.equal kc_outer_s2 kc_outer_s1) : bool)];
+  [%expect
+    {|
+    ((acyclic_siblings_distinct true) (acyclic_nested_distinct true)
+     (cyclic_siblings_distinct true) (cyclic_nested_distinct true))
+    |}]
+;;

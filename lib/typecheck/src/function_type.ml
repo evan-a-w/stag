@@ -90,9 +90,24 @@ let create
   let moded annot =
     Mode_rules.annotated (Scope.modes scope) annot ~var:(Scope.mode_var scope)
   in
+  let require_sized ~loc ty =
+    if not scope.check_modes
+    then ty
+    else (
+      match Package_sig.require_sized_result t scope.program.type_env ty with
+      | Ok () -> ty
+      | Error error ->
+        ignore
+          (Scope.report scope (Typecheck_error.unification_error ~loc error)
+           : Error_sink.Reported.t);
+        Type.error)
+  in
   let args_with_c =
     List.map args ~f:(fun (binder, (annot : Syntax.Annot.t)) ->
       let ty, resolved, c_int = annot_type annot.ty in
+      let ty =
+        require_sized ~loc:(Source.Binder.loc binder ~enclosing:loc) ty
+      in
       let mode = moded annot.mode in
       Program_env.add_parameter_mode scope.program mode;
       (binder, ty, { annot with ty = resolved }, mode), c_int)
@@ -103,6 +118,11 @@ let create
     match result, annot with
     | `Join, None -> Scope.join_ty t scope, None, None
     | (`Fresh | `Join), _ -> annot_type annot
+  in
+  let res_ty =
+    match annot with
+    | Some _ -> require_sized ~loc res_ty
+    | None -> res_ty
   in
   let export_c_ints = if c_export then Some (arg_c_ints, res_c_int) else None in
   let res_mode = moded res_mode in

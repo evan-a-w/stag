@@ -839,6 +839,15 @@ module Alloc = struct
     result, id
   ;;
 
+  let package ctx expected ~loc f =
+    let why = "the module package is made" in
+    let pkg = allocated ctx ~loc ~why in
+    let id = record ctx expected ~loc ~kind:Package pkg in
+    let result = f pkg in
+    joins ctx expected pkg ~locality:Mode.Locality_map.release ~loc ~why;
+    result, id
+  ;;
+
   let code ctx expected ~loc =
     let why = "the code is built" in
     let code = allocated ctx ~loc ~why in
@@ -854,6 +863,7 @@ module Alloc = struct
       | Pointer -> "the pointer is made"
       | Array -> "the array is made"
       | Partial_application -> "the partial application is made"
+      | Package -> "the module package is made"
       | Closure | Code | Cell -> "it is allocated"
     in
     joins ctx expected mode ~locality:Mode.Locality_map.release ~loc ~why;
@@ -1498,7 +1508,17 @@ let use
 
 (* The pointer is at least as local as the cell, which may be in the region the
    variable is bound in. *)
-let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~held_ty ~name ~loc =
+let address
+  ?access
+  ctx
+  expected
+  (entry : Env.Entry.t)
+  ~locks
+  ~ty
+  ~held_ty
+  ~name
+  ~loc
+  =
   let reason what = reason ~loc (sprintf what name) in
   let cell = (entry.mode :> Mode.Var.t) in
   Option.iter entry.held ~f:(fun held ->
@@ -1516,13 +1536,20 @@ let address ctx expected (entry : Env.Entry.t) ~locks ~ty ~held_ty ~name ~loc =
     ctx
     ~loc
     (Result.all_unit
-       [ Mode.Var.submode cell pointer (reason "it is the address of %s")
-       ; Mode.Var.at_least
-           pointer
-           Locality
-           Local
-           (reason "it is the address of %s, which may be in its region")
-       ]);
+       ([ Mode.Var.submode cell pointer (reason "it is the address of %s")
+        ; Mode.Var.at_least
+            pointer
+            Locality
+            Local
+            (reason "it is the address of %s, which may be in its region")
+        ]
+        @ Option.value_map access ~default:[] ~f:(fun access ->
+          [ Mode.Var.at_least
+              pointer
+              Access
+              access
+              (reason "%s is sealed with its signature's access mode")
+          ])));
   let crossed = Env.Entry.crossed entry ~locks in
   List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
     match lock.kind with
@@ -2083,3 +2110,497 @@ let placement (site : Site.t) : Typed.Allocation.Placement.t =
   | (Exclaved | Caller), Local -> Caller_region
   | (Here | Exclaved | Caller), Regional | _, Global -> Heap
 ;;
+
+module Package = struct
+  let use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc =
+    let pkg_at = Expected.fresh ctx in
+    use
+      ?embedding
+      ctx
+      pkg_at
+      pkg_entry
+      ~locks
+      ~by_symbol:false
+      ~toplevel:false
+      ~name
+      ~loc;
+    evaluated ctx expected pkg_at.mode ~loc ~why:(sprintf "%s is accessed" name);
+    pkg_at.mode
+  ;;
+
+  let pack_val
+    ctx
+    expected
+    ~pkg_mode
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    f
+    =
+    let slot_at = Expected.fresh ctx in
+    let res = f slot_at in
+    evaluated
+      ctx
+      expected
+      slot_at.mode
+      ~loc
+      ~why:(sprintf "%s is stored in the module package" name);
+    let why_sig =
+      reason
+        ~loc
+        (sprintf "the package signature requires %s to fit its modality" name)
+    in
+    let why_pkg =
+      reason ~loc (sprintf "%s is stored in the module package" name)
+    in
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.at_most ~crossing slot_at.mode Stage stage why_sig
+        ; Mode.Var.at_most ~crossing slot_at.mode Provenance provenance why_sig
+        ; Mode.Var.at_most ~crossing slot_at.mode Access access why_sig
+        ; Mode.Var.submode ~crossing slot_at.mode pkg_mode why_pkg
+        ]);
+    res
+  ;;
+
+  let check_val_modality ctx ~ty ~stage ~provenance ~access ~name ~loc f =
+    let val_at = Expected.fresh ctx in
+    let res = f val_at in
+    let why_sig =
+      reason ~loc (sprintf "the signature requires %s to fit its modality" name)
+    in
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.at_most ~crossing val_at.mode Stage stage why_sig
+        ; Mode.Var.at_most ~crossing val_at.mode Provenance provenance why_sig
+        ; Mode.Var.at_most ~crossing val_at.mode Access access why_sig
+        ]);
+    res
+  ;;
+
+  let check_mut_modality ctx ~held ~ty ~stage ~provenance ~access ~name ~loc =
+    let why_sig =
+      reason
+        ~loc
+        (sprintf "the signature requires mutable %s to fit its modality" name)
+    in
+    let why_write =
+      reason
+        ~loc
+        (sprintf
+           "the signature lets mutable %s be assigned values of its mode"
+           name)
+    in
+    let sig_var =
+      match (access : Mode.Access.t) with
+      | Writable ->
+        let v = Ctx.fresh ctx in
+        Mode.Error.ok_exn
+          (Result.all_unit
+             [ Mode.Var.at_least v Stage stage why_write
+             ; Mode.Var.at_least v Provenance provenance why_write
+             ]);
+        Some v
+      | Read_only -> None
+    in
+    (* Access on a mutable cell governs whether the cell itself may be written
+       to, so it must NOT cross even for immediate types like [int]. *)
+    Ctx.add ctx ~loc (Mode.Var.at_most held Access access why_sig);
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      let write_checks =
+        match sig_var with
+        | Some v -> [ Mode.Var.submode ~crossing v held why_write ]
+        | None -> []
+      in
+      Result.all_unit
+        ([ Mode.Var.at_most ~crossing held Stage stage why_sig
+         ; Mode.Var.at_most ~crossing held Provenance provenance why_sig
+         ]
+         @ write_checks))
+  ;;
+
+  let seal_val_use ctx expected ~ty ~stage ~provenance ~access ~name ~loc f =
+    let inner_at = Expected.fresh ctx in
+    let res = f inner_at in
+    evaluated ctx expected inner_at.mode ~loc ~why:(sprintf "%s is used" name);
+    let sealed_mode = Ctx.fresh ctx in
+    let why =
+      reason ~loc (sprintf "%s is sealed with its signature's mode" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         [ Mode.Var.at_least sealed_mode Stage stage why
+         ; Mode.Var.at_least sealed_mode Provenance provenance why
+         ; Mode.Var.at_least sealed_mode Access access why
+         ; Mode.Var.submode_on inner_at.mode sealed_mode Locality why
+         ]);
+    joins ctx expected sealed_mode ~ty ~loc ~why:(sprintf "%s is used" name);
+    res
+  ;;
+
+  let pack_mut_pkg_mode ctx ~pkg_mode ~name ~loc =
+    let why_pkg =
+      reason ~loc (sprintf "mutable %s is stored in the module package" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         [ Mode.Var.at_least pkg_mode Stage Nonportable why_pkg
+         ; Mode.Var.at_least pkg_mode Provenance Gc why_pkg
+         ])
+  ;;
+
+  let pack_mut
+    ?cell_mode
+    ctx
+    ~pkg_mode
+    ~held
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    let why_pkg =
+      reason ~loc (sprintf "mutable %s is stored in the module package" name)
+    in
+    pack_mut_pkg_mode ctx ~pkg_mode ~name ~loc;
+    check_mut_modality ctx ~held ~ty ~stage ~provenance ~access ~name ~loc;
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.at_most ~crossing held Locality Global why_pkg);
+    Option.iter cell_mode ~f:(fun cell ->
+      Ctx.add ctx ~loc (Mode.Var.submode cell pkg_mode why_pkg))
+  ;;
+
+  let pack_local_mut
+    ctx
+    expected
+    ~pkg_mode
+    ~(entry : Env.Entry.t)
+    ~held
+    ~locks
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    let why_pkg =
+      reason ~loc (sprintf "mutable %s is stored in the module package" name)
+    in
+    let (), _ =
+      evaluate
+        ctx
+        expected
+        ~loc
+        ~why:(sprintf "mutable %s is packed into a module package" name)
+        (fun cell_at ->
+           use
+             ctx
+             cell_at
+             entry
+             ~locks
+             ~by_symbol:false
+             ~toplevel:false
+             ~name
+             ~loc)
+    in
+    let cell = (entry.mode :> Mode.Var.t) in
+    let crossed = Env.Entry.crossed entry ~locks in
+    let cell_at_pack = Ctx.fresh ctx in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.submode
+         ~locality:(locality_map crossed)
+         cell
+         cell_at_pack
+         why_pkg);
+    List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
+      match lock.kind with
+      | Exclave ->
+        let ended = Ctx.fresh ctx in
+        Ctx.add
+          ctx
+          ~loc
+          (Mode.Var.submode
+             ~locality:(locality_map (List.drop crossed (index + 1)))
+             cell
+             ended
+             (reason
+                ~loc
+                (sprintf
+                   "mutable %s is packed into a package in an [exclave_]"
+                   name))
+           |> Result.bind ~f:(fun () ->
+             Mode.Var.at_most
+               ended
+               Locality
+               Regional
+               (Mode.Reason.create ~loc "the [exclave_] has ended its region"))
+          )
+      | Closure _ | Region | Quote _ | Splice -> ());
+    pack_mut
+      ~cell_mode:cell_at_pack
+      ctx
+      ~pkg_mode
+      ~held
+      ~ty
+      ~stage
+      ~provenance
+      ~access
+      ~name
+      ~loc
+  ;;
+
+  let get_of_mode
+    ctx
+    expected
+    ~pkg_mode
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    let read_mode = Ctx.fresh ctx in
+    let why = reason ~loc (sprintf "%s is read from the module package" name) in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         [ Mode.Var.at_least read_mode Stage stage why
+         ; Mode.Var.at_least read_mode Provenance provenance why
+         ; Mode.Var.at_least read_mode Access access why
+         ; Mode.Var.submode_on pkg_mode read_mode Locality why
+         ; Mode.Var.submode_on pkg_mode read_mode Access why
+         ]);
+    joins ctx expected read_mode ~ty ~loc ~why:(sprintf "%s is used" name)
+  ;;
+
+  let get
+    ?embedding
+    ctx
+    expected
+    ~pkg_entry
+    ~locks
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    let pkg_mode =
+      use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc
+    in
+    get_of_mode ctx expected ~pkg_mode ~ty ~stage ~provenance ~access ~name ~loc
+  ;;
+
+  let get_mut_of_mode
+    ctx
+    expected
+    ~pkg_mode
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    runs ctx expected Nonportable ~loc ~why:(sprintf "%s is mutable" name);
+    let read_mode = Ctx.fresh ctx in
+    let why =
+      reason ~loc (sprintf "%s is read from the mutable package slot" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         [ Mode.Var.at_least read_mode Stage stage why
+         ; Mode.Var.at_least read_mode Provenance provenance why
+         ; Mode.Var.at_least read_mode Access access why
+         ; Mode.Var.submode_on pkg_mode read_mode Access why
+         ]);
+    joins ctx expected read_mode ~ty ~loc ~why:(sprintf "%s is used" name)
+  ;;
+
+  let get_mut
+    ?embedding
+    ctx
+    expected
+    ~pkg_entry
+    ~locks
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    =
+    let pkg_mode =
+      use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc
+    in
+    get_mut_of_mode
+      ctx
+      expected
+      ~pkg_mode
+      ~ty
+      ~stage
+      ~provenance
+      ~access
+      ~name
+      ~loc
+  ;;
+
+  let set_mut_of_mode
+    ctx
+    expected
+    ~pkg_mode
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    f
+    =
+    runs ctx expected Nonportable ~loc ~why:(sprintf "%s is assigned" name);
+    writable
+      ctx
+      pkg_mode
+      ~loc
+      ~why:
+        (sprintf "%s is assigned, so its module package must be writable" name);
+    let slot_access = Ctx.fresh ctx in
+    let why_ro =
+      reason ~loc (sprintf "%s is declared read_only in its signature" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.bind
+         (Mode.Var.at_least slot_access Access access why_ro)
+         ~f:(fun () ->
+           Mode.Var.at_most
+             slot_access
+             Access
+             Writable
+             (reason
+                ~loc
+                (sprintf "%s is assigned, so it must be writable" name))));
+    let val_at = Expected.fresh ctx in
+    let res = f val_at in
+    evaluated
+      ctx
+      expected
+      val_at.mode
+      ~loc
+      ~why:(sprintf "it is assigned to %s" name);
+    let why_val =
+      reason ~loc (sprintf "it is assigned to mutable package field %s" name)
+    in
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        [ Mode.Var.at_most
+            ~crossing
+            val_at.mode
+            Locality
+            Global
+            (reason
+               ~loc
+               (sprintf
+                  "it is assigned to %s, which may outlive the current region"
+                  name))
+        ; Mode.Var.at_most ~crossing val_at.mode Stage stage why_val
+        ; Mode.Var.at_most ~crossing val_at.mode Provenance provenance why_val
+        ; Mode.Var.at_most ~crossing val_at.mode Access Writable why_val
+        ]);
+    res
+  ;;
+
+  let set_mut
+    ?embedding
+    ctx
+    expected
+    ~pkg_entry
+    ~locks
+    ~ty
+    ~stage
+    ~provenance
+    ~access
+    ~name
+    ~loc
+    f
+    =
+    let pkg_mode =
+      use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc
+    in
+    set_mut_of_mode
+      ctx
+      expected
+      ~pkg_mode
+      ~ty
+      ~stage
+      ~provenance
+      ~access
+      ~name
+      ~loc
+      f
+  ;;
+
+  let addr_mut_of_mode ctx expected ~pkg_mode ~ptr_ty ~access ~name ~loc =
+    runs
+      ctx
+      expected
+      Nonportable
+      ~loc
+      ~why:(sprintf "the address of %s is taken" name);
+    let ptr_mode = Ctx.fresh ctx in
+    let why =
+      reason ~loc (sprintf "it is the address of mutable package field %s" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         [ Mode.Var.submode pkg_mode ptr_mode why
+         ; Mode.Var.at_least ptr_mode Stage Nonportable why
+         ; Mode.Var.at_least ptr_mode Provenance Gc why
+         ; Mode.Var.at_least ptr_mode Access access why
+         ]);
+    joins
+      ctx
+      expected
+      ptr_mode
+      ~ty:ptr_ty
+      ~loc
+      ~why:(sprintf "it is the address of %s" name)
+  ;;
+
+  let addr_mut
+    ?embedding
+    ctx
+    expected
+    ~pkg_entry
+    ~locks
+    ~ptr_ty
+    ~access
+    ~name
+    ~loc
+    =
+    let pkg_mode =
+      use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc
+    in
+    addr_mut_of_mode ctx expected ~pkg_mode ~ptr_ty ~access ~name ~loc
+  ;;
+end

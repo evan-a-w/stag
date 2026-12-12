@@ -47,3 +47,11 @@ end
 val after : int
 (* <--- keyword.other.val.stag - meta.generated
 (*  ^^^^^ entity.name.function.stag - meta.generated
+val pack : (module Ord with type t = int)
+(* <--- keyword.other.val.stag
+(*  ^^^^ entity.name.function.stag
+(*          ^^^^^^ storage.type.module.stag
+(*                 ^^^ entity.name.type.module.stag
+(*                     ^^^^ keyword.control.with.stag
+(*                          ^^^^ storage.type.type.stag
+(*                               ^ entity.name.type.stag

@@ -63,8 +63,13 @@ let universal_ids t =
       | Written.Ty var ->
         (match Type.canonical_ty (TVar var) with
          | TVar var -> add var
-         | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ ->
-           false)
+         | TCon _
+         | TArrow _
+         | TTuple _
+         | TCode _
+         | TRecord _
+         | TVariant _
+         | TPackage _ -> false)
       | Row (var, _) ->
         (match Type.canonical_row (RVar var) with
          | RVar var -> add var

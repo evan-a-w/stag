@@ -69,6 +69,16 @@ val match_module
   -> Compiled_sig.t
   -> unit
 
+(** Semantic equivalence of compiled module types. *)
+val equivalent_module_types
+  :  Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> rank:Type.Rank.t
+  -> Compiled_sig.t
+  -> Compiled_sig.t
+  -> bool
+
 (** Matches a functor application's argument against its parameter's compiled
     signature, reporting mismatches where it is applied. *)
 val check_argument

@@ -9,7 +9,7 @@ type t =
   | Param of int
   (** [t @@ 'p], of the type's [index]th parameter, a mode: on stage and
       provenance. *)
-[@@deriving sexp_of, equal]
+[@@deriving sexp_of, compare, equal]
 
 (** The constant of atoms, the axes not written being the top, but a [const] one
     is [static]. *)

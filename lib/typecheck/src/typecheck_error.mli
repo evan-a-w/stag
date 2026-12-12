@@ -145,6 +145,18 @@ module Kind : sig
         { name : string
         ; expected : Syntax.Decl_path.t
         }
+    | Package_functor_sig
+    | Package_polymorphic_value of { name : string }
+    | Package_mode_polymorphic_value of { name : string }
+    | Package_unsized_value of
+        { kind : string
+        ; name : string
+        ; ty : string
+        }
+    | Package_type_unknown
+    | Not_a_package of { got : string }
+    | Unpack_type_unknown
+    | Local_module_unsupported of string
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
