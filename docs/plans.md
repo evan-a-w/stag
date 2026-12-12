@@ -31,7 +31,7 @@ means edited locally, not verified. Keep the reproducers when closing items.
   the temporary scalar occupancy representation. Test nested shapes, zero
   stride and bitmap carries at bits 63/64. The rerun now reports the
   pointer-free union's expected 34,359,738,368 bytes instead of rejection.
-- [ ] **Descriptors and frames — patched.** LLVM truncated a stride
+- [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
   verifier and emission. Check 56-bit byte headers, uint32 fixed word counts
@@ -41,12 +41,19 @@ means edited locally, not verified. Keep the reproducers when closing items.
   for the entire frame, including scalar suffixes, without partial mutation.
   `Block.Repr` owns classification; test the 50,888-byte stride where
   reserving the capacity word reduces the maximum by one element.
+  Re-audit found `runtime_eval/frame_layout.ml` still accumulates unchecked
+  sizes and can fail after entering a region but before cleanup is installed.
+  Share the transactional frame builder and test region balance on failure.
+  LLVM must reject a missing or mismatched scanned-static descriptor using
+  the verifier's structural check, not blindly pack an inline header.
 - [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
   with element `1`). Paged storage must not retain cleared defaults or dead
   slots in copies. Check page transitions, stale addresses after growth,
   pop/clear and reuse, and doubling at the limit.
+  `lower_array.ml` also bypasses capacity checks for literals; use the same
+  checked allocation plan for literals (including empty), make and push.
 - [ ] **Core IR escapes — under revision.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
@@ -72,9 +79,9 @@ means edited locally, not verified. Keep the reproducers when closing items.
 The first targeted rerun failed: empty C wire diagnostics (even valid
 fixtures), a local-mode mismatch in the LLVM test callback, and changed
 Core IR counts (`arrays.stag` 270→284 / 268→282, array blocks 47→43).
-The wire build caught a mid-edit OCaml integer/C array argument mismatch;
-the two sides now match. Do not promote that diff. Reproduce against settled
-edits and explain counts before promoting.
+The wire build caught a mid-edit OCaml integer/C array argument mismatch.
+On rerun both readers agreed; promoted only the diagnostic line wrapping.
+The corpus count change did not recur. Explain 47→43 before promoting.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
