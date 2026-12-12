@@ -142,6 +142,21 @@ module Pat_rest = struct
   include Make (T)
 end
 
+module Exn_tag_ref = struct
+  module T = struct
+    type t =
+      | Local
+      | Package_slot
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "exn_tag_ref_tag"
+    let c_prefix = "STAG_EXN_TAG_"
+  end
+
+  include T
+  include Make (T)
+end
+
 module Pat = struct
   module T = struct
     type t =
@@ -157,10 +172,63 @@ module Pat = struct
       | Poly_record
       | Or
       | Error
+      | Dynamic_exception
     [@@deriving sexp_of, equal, compare, hash, enumerate]
 
     let c_type = "pat_tag"
     let c_prefix = "STAG_PAT_"
+  end
+
+  include T
+  include Make (T)
+end
+
+module Package_slot_kind = struct
+  module T = struct
+    type t =
+      | Val
+      | Mut
+      | Exn
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "package_slot_kind_tag"
+    let c_prefix = "STAG_PKG_SLOT_"
+  end
+
+  include T
+  include Make (T)
+end
+
+module Exn_source = struct
+  module T = struct
+    type t =
+      | Static
+      | Local
+      | Package_slot
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "exn_source_tag"
+    let c_prefix = "STAG_EXN_SRC_"
+  end
+
+  include T
+  include Make (T)
+end
+
+module Pack_slot = struct
+  module T = struct
+    type t =
+      | Val
+      | Mut_local
+      | Mut_toplevel
+      | Mut_package_slot
+      | Exn_static
+      | Exn_local
+      | Exn_package_slot
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "pack_slot_tag"
+    let c_prefix = "STAG_PACK_SLOT_"
   end
 
   include T
@@ -254,6 +322,13 @@ module Expr = struct
       | Offset
       | Viewpoint
       | At_offset
+      | Pack
+      | Package_get
+      | Package_get_mut
+      | Package_set_mut
+      | Package_addr_mut
+      | Fresh_exn
+      | Dynamic_exn_construct
     [@@deriving sexp_of, equal, compare, hash, enumerate]
 
     let c_type = "expr_tag"
@@ -282,6 +357,67 @@ module Ty_entry = struct
       | Present
       | Absent
       | Presence_var
+      | Package
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Package_item = struct
+  module T = struct
+    type t =
+      | Type
+      | Val
+      | Exception
+      | Module
+      | Module_alias
+      | Module_type
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Package_type_kind = struct
+  module T = struct
+    type t =
+      | Abstract
+      | Alias
+      | Variant
+      | Record
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+  end
+
+  include T
+  include Make_ocaml (T)
+end
+
+module Member_modality = struct
+  module T = struct
+    type t =
+      | Id
+      | Meet
+      | Param
+    [@@deriving sexp_of, equal, compare, hash, enumerate]
+
+    let c_type = "member_modality_tag"
+    let c_prefix = "STAG_MEMBER_MODALITY_"
+  end
+
+  include T
+  include Make (T)
+end
+
+module Path_root = struct
+  module T = struct
+    type t =
+      | Prelude
+      | Program
+      | Self
+      | Local
     [@@deriving sexp_of, equal, compare, hash, enumerate]
   end
 
@@ -371,7 +507,12 @@ module C_header = struct
           ; Capture_kind.c_enum ()
           ; Marker.c_enum ()
           ; Pat_rest.c_enum ()
+          ; Exn_tag_ref.c_enum ()
+          ; Member_modality.c_enum ()
           ; Pat.c_enum ()
+          ; Package_slot_kind.c_enum ()
+          ; Exn_source.c_enum ()
+          ; Pack_slot.c_enum ()
           ; Provider.c_enum ()
           ; Subs.c_enum ()
           ; Offset_step.c_enum ()

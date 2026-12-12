@@ -4,7 +4,7 @@ type t =
   | Id
   | Meet of Mode.Const.t
   | Param of int
-[@@deriving sexp_of, equal]
+[@@deriving sexp_of, compare, equal]
 
 let of_atoms const =
   if Mode.Const.equal const Mode.Const.max then Id else Meet const

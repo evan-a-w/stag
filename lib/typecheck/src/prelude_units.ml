@@ -125,7 +125,7 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
 let unit_of_module (path : Module_path.t) =
   match path.root with
   | Prelude -> Some (unit_of_path path)
-  | Program | Self _ -> None
+  | Program | Self _ | Local _ -> None
 ;;
 
 let create toplevels ~const_toplevels ~interpreter ~id_block:id_block_override =
@@ -258,7 +258,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   let own_path (path : Module_path.t) =
     match path.root with
     | Prelude -> String.equal (group t (unit_of_path path)) name
-    | Program | Self _ -> false
+    | Program | Self _ | Local _ -> false
   in
   let own_name (name : Canonical_name.t) = own_path name.module_ in
   let own_ident (ident : Typed.Ident.t) =

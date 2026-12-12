@@ -37,7 +37,8 @@ and record ~entry ~name unusable =
           | None -> unusable)
     in
     Type.Var.set_watchers var (watcher by_name :: others)
-  | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ -> ()
+  | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ | TPackage _
+    -> ()
 ;;
 
 let rec find ~entry ~name =
@@ -51,5 +52,6 @@ let rec find ~entry ~name =
      | Some unusable, _ -> Some unusable
      | None, Link target -> find ~entry:target ~name
      | None, (Unbound _ | Generic) -> None)
-  | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ -> None
+  | TCon _ | TArrow _ | TTuple _ | TCode _ | TRecord _ | TVariant _ | TPackage _
+    -> None
 ;;

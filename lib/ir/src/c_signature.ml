@@ -87,7 +87,7 @@ let of_type ty : (t, Problem.t) Core.Result.t =
       | None, Some Raw_ptr -> Ok Result.Raw_ptr
       | None, Some (String | Ptr | Array | Box) ->
         Error (Problem.Pointer_result result)
-      | None, Some (Exn | Error | Offset) | None, None ->
+      | None, Some (Exn | Exn_tag | Error | Offset) | None, None ->
         Error (Problem.Result result)
     in
     (match args with
@@ -106,7 +106,7 @@ let of_type ty : (t, Problem.t) Core.Result.t =
            | None, Some Raw_ptr -> Ok Raw_ptr
            | None, Some (Ptr | Array | Box) -> Error (Pointer arg)
            | None, Some Unit -> Error Unit_argument
-           | None, Some (Exn | Error | Offset) | None, None ->
+           | None, Some (Exn | Exn_tag | Error | Offset) | None, None ->
              Error (Argument arg))
          |> Core.Result.all
        in

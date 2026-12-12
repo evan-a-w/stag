@@ -342,6 +342,14 @@ module Error_key = struct
           ; error : t
           }
       | Writable_modality
+      | Package_functor_sig
+      | Package_polymorphic_value of string
+      | Package_mode_polymorphic_value of string
+      | Package_unsized_value of string * string * string
+      | Package_type_unknown
+      | Not_a_package of string
+      | Unpack_type_unknown
+      | Local_module_unsupported of string
       | Already_reported
       | Alias_unresolvable of Module_path.t
       | Internal_error of string
@@ -544,6 +552,16 @@ module Error_key = struct
       | In_generated_declaration { declaration; generated = _; error } ->
         In_generated_declaration { declaration; error = of_kind error }
       | Writable_modality -> Writable_modality
+      | Package_functor_sig -> Package_functor_sig
+      | Package_polymorphic_value { name } -> Package_polymorphic_value name
+      | Package_mode_polymorphic_value { name } ->
+        Package_mode_polymorphic_value name
+      | Package_unsized_value { kind; name; ty } ->
+        Package_unsized_value (kind, name, ty)
+      | Package_type_unknown -> Package_type_unknown
+      | Not_a_package { got } -> Not_a_package got
+      | Unpack_type_unknown -> Unpack_type_unknown
+      | Local_module_unsupported what -> Local_module_unsupported what
       | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)

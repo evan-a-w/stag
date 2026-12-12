@@ -41,6 +41,7 @@ module Kind : sig
     | Unit
     | String
     | Exn
+    | Exn_tag
     | Error
     | Ptr
     | Array

@@ -6,6 +6,7 @@
  (libraries
   core
   stag_common
+  stag_eval
   stag_ir
   stag_mode
   stag_syntax

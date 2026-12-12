@@ -340,6 +340,7 @@ and builtin ~name ~args : (Shape.t, Error.t) Result.t option =
        with_arity 0 (Shape.Scalar { scalar = Scalar.I8; valid = Some (0, 1) })
      | Unit -> with_arity 0 (Struct { repr = Repr.Default; fields = [] })
      | String | Exn -> with_arity 0 Ptr
+     | Exn_tag -> with_arity 0 (scalar Scalar.I64)
      | Raw_ptr -> with_arity 0 (scalar Scalar.I64)
      | Offset -> with_arity 3 (scalar Scalar.I64)
      | Box | Array -> ptr_with_arity ()
@@ -514,7 +515,7 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
       match builtin ~name ~args with
       | Some shape -> shape
       | None -> declared t context ~name ~args)
-  | TArrow _ | TCode _ -> Ok Ptr
+  | TArrow _ | TCode _ | TPackage _ -> Ok Ptr
   | TTuple tys -> struct_ t context tys
   | TRecord { id; row } ->
     let row = substitute_row context row in

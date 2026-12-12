@@ -13,6 +13,10 @@ let unit_layout =
 
 let ptr_layout = Layout.of_shape Ptr |> Or_error.ok_exn
 
+let i64_layout =
+  Layout.of_shape (Scalar { scalar = I64; valid = None }) |> Or_error.ok_exn
+;;
+
 let root_place layout =
   { Layout.Place.scalar_offset = 0; ptr_index = 0; layout }
 ;;

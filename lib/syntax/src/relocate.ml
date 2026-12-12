@@ -121,6 +121,9 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
     let* t = type_expr t t' in
     let+ m = mode_expr m m' in
     Type_expr.Write_mode (t, m)
+  | Package mty, Package mty' ->
+    let+ mty = module_type mty mty' in
+    Type_expr.Package mty
   | ( ( Var _
       | Con _
       | Arrow _
@@ -139,7 +142,8 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Constrained _
       | Bounded _
       | Recursive _
-      | Modality _ )
+      | Modality _
+      | Package _ )
     , _ ) -> None
 
 and bound g w = located bound_desc g w
@@ -542,6 +546,17 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* ns = list name ns ns' in
     let+ e = expr e e' in
     Expr.Forget (ns, e)
+  | Pack (me, mty), Pack (me', mty') ->
+    let* me = module_expr me me' in
+    let+ mty = option module_type mty mty' in
+    Expr.Pack (me, mty)
+  | ( Let_module { name = n; mty; mod_expr = me; body }
+    , Let_module { name = n'; mty = mty'; mod_expr = me'; body = body' } ) ->
+    let* n = name n n' in
+    let* mty = option module_type mty mty' in
+    let* me = module_expr me me' in
+    let+ body = expr body body' in
+    Expr.Let_module { name = n; mty; mod_expr = me; body }
   | ( In_viewpoint { viewpoint; sealed_ty; expr = e }
     , In_viewpoint { viewpoint = vp'; sealed_ty = ty'; expr = e' } )
     when Module_path.equal viewpoint vp'
@@ -590,10 +605,36 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
       | Attributed _
       | Annotated _
       | Forget _
+      | Pack _
+      | Let_module _
       | In_viewpoint _
       | Antiquote _
       | Error )
     , _ ) -> None
+
+and module_expr g w = located module_expr_desc g w
+
+and module_expr_desc (g : Module_expr.desc) (w : Module_expr.desc) =
+  match g, w with
+  | Struct ts, Struct ts' ->
+    let+ ts = toplevels ts ts' in
+    Module_expr.Struct ts
+  | Path p, Path p' ->
+    let+ p = decl_path p p' in
+    Module_expr.Path p
+  | Apply (f, a), Apply (f', a') ->
+    let* f = module_expr f f' in
+    let+ a = module_expr a a' in
+    Module_expr.Apply (f, a)
+  | Unpack (e, mty), Unpack (e', mty') ->
+    let* e = expr e e' in
+    let+ mty = option module_type mty mty' in
+    Module_expr.Unpack (e, mty)
+  | Constrained (me, mty), Constrained (me', mty') ->
+    let* me = module_expr me me' in
+    let+ mty = module_type mty mty' in
+    Module_expr.Constrained (me, mty)
+  | (Struct _ | Path _ | Apply _ | Unpack _ | Constrained _), _ -> None
 
 and type_decl
   ({ name = n; params; kind; nonrec_ } : Type_decl.t)

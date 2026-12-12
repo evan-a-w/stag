@@ -76,6 +76,22 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       let variance = Variance.compose ~outer:variance Invariant in
       if first_visit id variance then row variance r
+    | TPackage pkg -> package_sig variance pkg
+  and package_sig variance (pkg : Type.package_sig) =
+    let inv = Variance.compose ~outer:variance Invariant in
+    List.iter pkg.items ~f:(function
+      | PType { kind = PAbstract; _ } -> ()
+      | PType { kind = PAlias t; _ } -> ty inv t
+      | PType { kind = PVariant ctors; _ } ->
+        List.iter ctors ~f:(fun (_, args, _) -> List.iter args ~f:(ty inv))
+      | PType { kind = PRecord fields; _ } ->
+        List.iter fields ~f:(fun (_, t, _) -> ty inv t)
+      | PVal { mut_ = false; ty = t; _ } -> ty variance t
+      | PVal { mut_ = true; ty = t; _ } -> ty inv t
+      | PException { args; _ } -> List.iter args ~f:(ty inv)
+      | PModule { sig_; _ } -> package_sig variance sig_
+      | PModule_type { sig_; _ } -> package_sig inv sig_
+      | PModule_alias _ -> ())
   and row variance (row' : Type.row) =
     match row' with
     | REmpty -> ()

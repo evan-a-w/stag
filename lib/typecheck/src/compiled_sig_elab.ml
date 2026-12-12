@@ -829,6 +829,7 @@ let rec elaborate_mty
   ?(param_names = String.Set.empty)
   ?legacy_self
   ?display_path
+  ?enclosing
   fresh
   (program : Program_env.t)
   ~scope
@@ -997,6 +998,7 @@ let rec elaborate_mty
     let base =
       elaborate_mty
         ~param_names
+        ?enclosing
         fresh
         program
         ~scope
@@ -1010,6 +1012,7 @@ let rec elaborate_mty
     register_compiled_types program.type_env scope base;
     let result =
       apply_constraint
+        ?enclosing
         fresh
         program
         ~scope
@@ -1105,56 +1108,62 @@ and elaborate_path
     (match in_env with
      | Some compiled -> instantiate compiled
      | None ->
-       (match Module_scope.find_module_type scope path ~loc with
-        | Error error -> dropped (report error)
-        | Ok (canon_name, name_loc, def_mty, def_scope) ->
-          (match path with
-           | Path _ | Root _ ->
-             Type_env.record_module_type_reference
-               program.type_env
-               ~module_:scope
-               ~declaration:name_loc
-               canon_name
-               ~loc
-           | Resolved _ | Resolved_module _ -> ());
-          Program_env.use_module_type program canon_name;
-          let from_seal =
-            match Module_scope.view viewpoint canon_name.module_ with
-            | Signature seal ->
-              let%bind.Option sealed_sig =
-                seal_compiled ~viewpoint fresh program seal
-              in
-              Compiled_sig.find_module_type sealed_sig canon_name.name
-            | Members _ | Hidden -> None
-          in
-          (match from_seal with
-           | Some sealed_mty -> instantiate sealed_mty
-           | None ->
-             if Program_env.is_compiling_module_type program canon_name
-             then (
-               let w =
-                 report
-                   (Typecheck_error.create
-                      ~loc
-                      (Module_type_cycle (Canonical_name.to_string canon_name)))
-               in
-               dropped w)
-             else (
-               let compiled =
-                 match
-                   Program_env.find_compiled_module_type program canon_name
-                 with
-                 | Some cached -> cached
-                 | None ->
-                   compile_named
-                     fresh
-                     program
-                     ~name:canon_name
-                     ~name_loc
-                     ~scope:def_scope
-                     def_mty
-               in
-               instantiate compiled))))
+       (match
+          (Type_env.local_lookup program.type_env).find_module_type path
+        with
+        | Some compiled -> instantiate compiled
+        | None ->
+          (match Module_scope.find_module_type scope path ~loc with
+           | Error error -> dropped (report error)
+           | Ok (canon_name, name_loc, def_mty, def_scope) ->
+             (match path with
+              | Path _ | Root _ ->
+                Type_env.record_module_type_reference
+                  program.type_env
+                  ~module_:scope
+                  ~declaration:name_loc
+                  canon_name
+                  ~loc
+              | Resolved _ | Resolved_module _ -> ());
+             Program_env.use_module_type program canon_name;
+             let from_seal =
+               match Module_scope.view viewpoint canon_name.module_ with
+               | Signature seal ->
+                 let%bind.Option sealed_sig =
+                   seal_compiled ~viewpoint fresh program seal
+                 in
+                 Compiled_sig.find_module_type sealed_sig canon_name.name
+               | Members _ | Hidden -> None
+             in
+             (match from_seal with
+              | Some sealed_mty -> instantiate sealed_mty
+              | None ->
+                if Program_env.is_compiling_module_type program canon_name
+                then (
+                  let w =
+                    report
+                      (Typecheck_error.create
+                         ~loc
+                         (Module_type_cycle
+                            (Canonical_name.to_string canon_name)))
+                  in
+                  dropped w)
+                else (
+                  let compiled =
+                    match
+                      Program_env.find_compiled_module_type program canon_name
+                    with
+                    | Some cached -> cached
+                    | None ->
+                      compile_named
+                        fresh
+                        program
+                        ~name:canon_name
+                        ~name_loc
+                        ~scope:def_scope
+                        def_mty
+                  in
+                  instantiate compiled)))))
 
 and resolve_module_entry
   fresh
@@ -1168,15 +1177,23 @@ and resolve_module_entry
   : (Env.mod_entry, Error_sink.Reported.t) Result.t
   =
   let resolve_in_scope () =
-    match Module_scope.find_module_ordered scope target.txt ~loc:target.loc with
-    | Ok (real_mod, views) ->
-      Ok
-        { Env.path = Module_scope.path real_mod
-        ; sig_ = Lazy.from_val None
-        ; real = Some real_mod
-        ; views
-        }
-    | Error error -> Error (report error)
+    match
+      (Type_env.local_lookup program.type_env).find_module_path target.txt
+    with
+    | Some path ->
+      Ok { Env.path; sig_ = Lazy.from_val None; real = None; views = [] }
+    | None ->
+      (match
+         Module_scope.find_module_ordered scope target.txt ~loc:target.loc
+       with
+       | Ok (real_mod, views) ->
+         Ok
+           { Env.path = Module_scope.path real_mod
+           ; sig_ = Lazy.from_val None
+           ; real = Some real_mod
+           ; views
+           }
+       | Error error -> Error (report error))
   in
   let resolve_from_env first more =
     let found =
@@ -1846,15 +1863,18 @@ and resolve_type_path
   in
   let fail err = raise (Unresolved_path (report err)) in
   let resolve_in_scope () =
-    match
-      Module_scope.find_type_ordered
-        scope
-        path.txt
-        ~loc:path.loc
-        ~unbound:(fun p -> Typecheck_error.Kind.Unbound_type p)
-    with
-    | Ok cn -> resolved cn
-    | Error err -> fail err
+    match (Type_env.local_lookup program.type_env).find_type path.txt with
+    | Some cn -> resolved cn
+    | None ->
+      (match
+         Module_scope.find_type_ordered
+           scope
+           path.txt
+           ~loc:path.loc
+           ~unbound:(fun p -> Typecheck_error.Kind.Unbound_type p)
+       with
+       | Ok cn -> resolved cn
+       | Error err -> fail err)
   in
   let unbound ?hidden_by () =
     let error = Typecheck_error.Kind.Unbound_type path.txt in
@@ -2035,6 +2055,7 @@ and resolve_type_path
   | Root segments -> resolve_segments ~is_root:true segments
 
 and apply_constraint
+  ?enclosing
   fresh
   (program : Program_env.t)
   ~scope
@@ -2055,11 +2076,32 @@ and apply_constraint
   match constraint_ with
   | With_type (modules, with_decl) ->
     let name = with_decl.name.txt in
-    (match Type_decl_check.error ~type_name:name with_decl with
-     | Some err ->
-       ignore (report err : Error_sink.Reported.t);
-       sig_
-     | None ->
+    let apply_rhs ~params ~rhs ?reflected () =
+      let module_path = List.map modules ~f:(fun m -> m.txt) in
+      match
+        Compiled_sig.apply_with_type
+          ?reflected
+          fresh
+          ~module_path
+          ~name
+          ~params
+          ~rhs
+          ~loc
+          sig_
+      with
+      | Error msg -> invalid msg
+      | Ok (updated, cn) ->
+        if Module_path.mentions_self cn.module_
+        then
+          Type_env.declare_compiled
+            program.type_env
+            scope
+            cn
+            { name; params; kind = Alias rhs };
+        updated
+    in
+    (match enclosing, with_decl.kind with
+     | Some enclosing, Alias rhs_syntax ->
        (match
           map_decl_paths
             with_decl
@@ -2067,41 +2109,79 @@ and apply_constraint
         with
         | exception Unresolved_path _ -> sig_
         | resolved_decl ->
-          let _tmp_id, tmp_self = fresh_self program in
-          let tmp_cn = Canonical_name.create tmp_self name in
-          Type_env.declare_sig
-            ~report
-            program.type_env
-            scope
-            tmp_cn
-            resolved_decl;
-          (match Type_env.check program.type_env tmp_cn with
-           | Error _ -> sig_
-           | Ok { params; kind = Alias rhs; _ } ->
-             let reflected = Type_env.reflected program.type_env tmp_cn in
-             let module_path = List.map modules ~f:(fun m -> m.txt) in
-             (match
-                Compiled_sig.apply_with_type
-                  ?reflected
-                  fresh
-                  ~module_path
-                  ~name
-                  ~params
-                  ~rhs
-                  ~loc
-                  sig_
-              with
-              | Error msg -> invalid msg
-              | Ok (updated, cn) ->
-                if Module_path.mentions_self cn.module_
-                then
-                  Type_env.declare_compiled
-                    program.type_env
-                    scope
-                    cn
-                    { name; params; kind = Alias rhs };
-                updated)
-           | Ok _ -> invalid "Expected a type alias in with-type constraint")))
+          let rhs_syntax =
+            match resolved_decl.kind with
+            | Alias rhs -> rhs
+            | _ -> rhs_syntax
+          in
+          let param_map, params =
+            List.fold_map
+              resolved_decl.params
+              ~init:String.Map.empty
+              ~f:(fun acc (param : Type_decl.Param.t Located.t) ->
+                match param.txt with
+                | Ty pname ->
+                  let arg =
+                    Type.ATy (TVar (Type.Var.create (Fresh.id fresh) Generic))
+                  in
+                  Map.set acc ~key:pname ~data:arg, arg
+                | Row pname ->
+                  let arg =
+                    Type.ARow (RVar (Type.Var.create (Fresh.id fresh) Generic))
+                  in
+                  Map.set acc ~key:pname ~data:arg, arg
+                | Mode pname ->
+                  let mv = Mode.Var.create_generic (Fresh.modes fresh) in
+                  let arg = Type.AMode (Mode_arg.Var mv) in
+                  Map.set acc ~key:pname ~data:arg, arg)
+          in
+          (match
+             Type_env.elaborate_with_enclosing
+               program.type_env
+               scope
+               ~viewpoint
+               ~enclosing
+               ~params:param_map
+               rhs_syntax
+           with
+           | Error err ->
+             ignore (report err : Error_sink.Reported.t);
+             sig_
+           | Ok rhs -> apply_rhs ~params ~rhs ()))
+     | _ ->
+       (match Type_decl_check.error ~type_name:name with_decl with
+        | Some err ->
+          ignore (report err : Error_sink.Reported.t);
+          sig_
+        | None ->
+          (match
+             map_decl_paths
+               with_decl
+               ~f:
+                 (resolve_type_path
+                    fresh
+                    program
+                    ~scope
+                    ~viewpoint
+                    ~env
+                    ~report)
+           with
+           | exception Unresolved_path _ -> sig_
+           | resolved_decl ->
+             let _tmp_id, tmp_self = fresh_self program in
+             let tmp_cn = Canonical_name.create tmp_self name in
+             Type_env.declare_sig
+               ~report
+               program.type_env
+               scope
+               tmp_cn
+               resolved_decl;
+             (match Type_env.check program.type_env tmp_cn with
+              | Error _ -> sig_
+              | Ok { params; kind = Alias rhs; _ } ->
+                let reflected = Type_env.reflected program.type_env tmp_cn in
+                apply_rhs ~params ~rhs ?reflected ()
+              | Ok _ -> invalid "Expected a type alias in with-type constraint"))))
   | With_module (mod_name, target_path) ->
     (match
        resolve_module_entry
@@ -3028,28 +3108,37 @@ and elaborate_sig_items
           | resolved_args ->
             let elaborated =
               List.fold_result resolved_args ~init:[] ~f:(fun acc arg ->
-                let%map.Result ty =
-                  Type_env.elaborate_viewed_declared
-                    program.type_env
-                    scope
-                    arg
-                    ~viewpoint
-                in
-                ty :: acc)
+                match arg.txt with
+                | Modality (inner, mode) ->
+                  let%bind.Result modality =
+                    Type_decl_check.member_modality ~params:[] mode
+                  in
+                  let%map.Result ty =
+                    Type_env.elaborate_viewed_declared
+                      program.type_env
+                      scope
+                      inner
+                      ~viewpoint
+                  in
+                  (ty, modality) :: acc
+                | _ ->
+                  let%map.Result ty =
+                    Type_env.elaborate_viewed_declared
+                      program.type_env
+                      scope
+                      arg
+                      ~viewpoint
+                  in
+                  (ty, Member_modality.Id) :: acc)
             in
             (match elaborated with
              | Error err -> drop_item (report_here err) item
              | Ok rev_args ->
-               let args = List.rev rev_args in
+               let args, modalities = List.unzip (List.rev rev_args) in
                results.(idx)
                <- Some
                     (Compiled_sig.Item.Exception
-                       { ctor =
-                           { name = name.txt
-                           ; args
-                           ; modalities =
-                               List.map args ~f:(fun _ -> Member_modality.Id)
-                           }
+                       { ctor = { name = name.txt; args; modalities }
                        ; loc = item.loc
                        ; name_loc = name.loc
                        })))
@@ -3418,7 +3507,15 @@ and seal_compiled ?viewpoint fresh program (seal : Module_scope.Seal.t) =
   else descended
 ;;
 
-let elaborate ?viewpoint ?report fresh (program : Program_env.t) scope mty =
+let elaborate
+  ?viewpoint
+  ?report
+  ?enclosing
+  fresh
+  (program : Program_env.t)
+  scope
+  mty
+  =
   let viewpoint = Option.value viewpoint ~default:scope in
   let report =
     Option.value report ~default:(fun error ->
@@ -3426,6 +3523,7 @@ let elaborate ?viewpoint ?report fresh (program : Program_env.t) scope mty =
   in
   let _id, self = fresh_self program in
   elaborate_mty
+    ?enclosing
     fresh
     program
     ~scope

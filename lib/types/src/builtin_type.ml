@@ -30,6 +30,7 @@ module Kind = struct
     | Unit
     | String
     | Exn
+    | Exn_tag
     | Error
     | Ptr
     | Array
@@ -67,6 +68,7 @@ let name (kind : Kind.t) =
   | Unit -> Canonical_name.toplevel "unit"
   | String -> Canonical_name.toplevel "string"
   | Exn -> Canonical_name.toplevel "exn"
+  | Exn_tag -> Canonical_name.toplevel "<exn_tag>"
   | Error -> Canonical_name.toplevel "<error>"
   | Ptr -> Canonical_name.toplevel "ptr"
   | Array -> Canonical_name.toplevel "array"
@@ -107,6 +109,16 @@ let all =
     ; declared = Some []
     ; layout = Has_pointers
     ; cells = Reached
+    ; variances = []
+    ; mode_sugar = None
+    ; by_value_indirection = false
+    }
+  ; (* Internal generative exception tag; never declared in user scope. *)
+    { name = name Exn_tag
+    ; kind = Exn_tag
+    ; declared = None
+    ; layout = Pointer_free
+    ; cells = None_reached
     ; variances = []
     ; mode_sugar = None
     ; by_value_indirection = false

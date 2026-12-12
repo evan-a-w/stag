@@ -79,7 +79,7 @@ values it captures passed anew; other code there is compiled anew:
   > EOF
   $ stag compile -runtime-codegen loop.stag -o loop
   $ STAG_JIT_DEBUG=1 ./loop
-  stag_jit: compiling the code of run site 0 (3 items emitted) (1 loaded)
+  stag_jit: compiling the code of run site 0 (6 items emitted) (1 loaded)
   stag_jit: the program gained 0 statics, 0 exception names and 0 type table entries
   stag_jit: compiling the code of run site 0 (2 items emitted) (2 loaded)
   stag_jit: the program gained 0 statics, 0 exception names and 0 type table entries

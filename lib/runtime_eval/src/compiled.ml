@@ -301,6 +301,17 @@ module Intrinsic_info = struct
   [@@deriving sexp_of, compare, equal, hash]
 end
 
+module Pkg_ref = struct
+  type t =
+    | Local of Slot.t
+    | Outer_capture of Layout.Place.t
+    | Global of
+        { id : Global_id.t
+        ; loc : Loc.t
+        }
+  [@@deriving sexp_of]
+end
+
 module Pattern = struct
   module Variant_remap = struct
     type t =
@@ -342,6 +353,11 @@ module Pattern = struct
         ; payload_layout : Layout.t
         ; args : (Layout.Place.t * t) array
         }
+    | Dynamic_exception of
+        { tag : exn_tag_ref
+        ; payload_layout : Layout.t
+        ; args : (Layout.Place.t * t) array
+        }
     | Record of (Layout.Place.t * t) array
     | Poly_record_rest of
         { fields : (Layout.Place.t * t) array
@@ -350,6 +366,13 @@ module Pattern = struct
         }
     | Or of t * t
     | Error of Loc.t
+
+  and exn_tag_ref =
+    | Local of Pkg_ref.t
+    | Package_slot of
+        { pkg : Pkg_ref.t
+        ; place : Layout.Place.t
+        }
   [@@deriving sexp_of]
 end
 
@@ -613,6 +636,88 @@ module Expr = struct
     | Type_val of Syntax.Type_expr.t
     | Expect of string Located.t
     | Error of Loc.t
+    | Pack of
+        { placement : Placement.t
+        ; pkg_layout : Layout.t
+        ; slots : (Layout.Place.t * pack_slot) array
+        }
+    | Package_get of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        }
+    | Package_get_mut of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        ; content_layout : Layout.t
+        }
+    | Package_set_mut of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        ; content_layout : Layout.t
+        ; value : t
+        ; value_slot : Slot.t
+        }
+    | Package_addr_mut of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        }
+    | Fresh_exn of { name : Canonical_name.t }
+    | Dynamic_exn_construct of
+        { source : exn_source
+        ; payload_layout : Layout.t
+        ; args : (Layout.Place.t * Slot.t * t) array
+        ; arg_tys : Mono_type.Mono_ty.t array
+        }
+
+  and exn_source =
+    | Static of Canonical_name.t
+    | Tag_expr of
+        { expr : t
+        ; slot : Slot.t
+        }
+    | Pkg_slot of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        }
+
+  and pack_slot =
+    | Val of
+        { expr : t
+        ; slot : Slot.t
+        }
+    | Mut_local of Slot.t
+    | Mut_capture of Layout.Place.t
+    | Mut_global of
+        { global : Global_id.t
+        ; loc : Loc.t
+        }
+    | Mut_pkg_slot of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        }
+    | Exn_static of Canonical_name.t
+    | Exn_tag_expr of
+        { expr : t
+        ; slot : Slot.t
+        }
+    | Exn_pkg_slot of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; pkg_layout : Layout.t
+        ; place : Layout.Place.t
+        }
 
   and match_case =
     { pattern : Pattern.t

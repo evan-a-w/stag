@@ -61,6 +61,20 @@ module Recorded = struct
   let ty t ({ instance; entry } : Run_code.Decoded.Recorded.t) ~rank =
     Type_table.Materialiser.ty t.(instance) entry ~rank
   ;;
+
+  let package_slot t ({ path; kind } : Run_code.Decoded.Package_slot.t) ~rank
+    : Type.Package_slot.t
+    =
+    let kind : Type.Package_slot.kind =
+      match kind with
+      | Val r -> Val (ty t r ~rank)
+      | Mut r -> Mut (ty t r ~rank)
+      | Exn -> Exn
+    in
+    { path; kind }
+  ;;
+
+  let package_slots t slots ~rank = List.map slots ~f:(package_slot t ~rank)
 end
 
 module Pattern = struct
@@ -93,6 +107,12 @@ module Pattern = struct
       | Poly_record of
           { fields : (Syntax.Name.t * t) list
           ; rest : Rest.t
+          }
+      | Dynamic_exception of
+          { tag : Typed.Exn_tag_ref.t
+          ; arg_tys : Type.ty list
+          ; modalities : Member_modality.t list
+          ; args : t list
           }
       | Exception of t
       | Or of t * t
@@ -157,7 +177,23 @@ module Pattern = struct
              | Open -> Open
              | Bind ident -> Bind (Ident ident))
         }
+    | Dynamic_exception { tag; arg_tys; modalities; args } ->
+      Dynamic_exception
+        { tag; arg_tys; modalities; args = List.map args ~f:sub }
     | Or (left, right) -> Or (sub left, sub right)
+  ;;
+
+  let decoded_var_ref : Run_code.Decoded.Var_ref.t -> Typed.Var_ref.t = function
+    | Local ident -> Bound (Local ident)
+    | Persistent_local ident -> Persistent (Local ident)
+    | Free name -> Free name
+    | Prim prim -> Prim prim
+    | Intrinsic intrinsic -> Intrinsic intrinsic
+    | Toplevel _ ->
+      raise_s
+        [%message
+          "Source.Pattern.decoded_view: unexpected toplevel ref in \
+           Dynamic_exception"]
   ;;
 
   let decoded_view (pattern : Run_code.Decoded.Pattern.t) recorded : View.t =
@@ -189,6 +225,24 @@ module Pattern = struct
              | Closed -> Closed
              | Open -> Open
              | Bind ident -> Bind (Ident ident))
+        }
+    | Dynamic_exception { tag; arg_tys; modalities; args } ->
+      let tag : Typed.Exn_tag_ref.t =
+        match tag with
+        | Local vr -> Local (decoded_var_ref vr)
+        | Package_slot { pkg; index; slot_kinds } ->
+          Package_slot
+            { pkg = decoded_var_ref pkg
+            ; index
+            ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+            }
+      in
+      Dynamic_exception
+        { tag
+        ; arg_tys =
+            List.map arg_tys ~f:(fun r -> Recorded.ty recorded r ~rank:0)
+        ; modalities
+        ; args = List.map args ~f:sub
         }
     | Or (left, right) -> Or (sub left, sub right)
   ;;
@@ -267,6 +321,36 @@ module Expr = struct
       | Providers of Provider.t String.Map.t
   end
 
+  module Mut_target = struct
+    type 'e t =
+      | Local of Typed.Ident.t
+      | Toplevel of Var.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+  end
+
+  module Exn_source = struct
+    type 'e t =
+      | Static of Canonical_name.t
+      | Local of Typed.Var_ref.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+  end
+
+  module Pack_slot = struct
+    type 'e t =
+      | Val of 'e
+      | Mut of 'e Mut_target.t
+      | Exn of 'e Exn_source.t
+  end
+
   module View = struct
     type nonrec t =
       | Lit of Syntax.Lit.t
@@ -328,6 +412,49 @@ module Expr = struct
       | Poly_restrict of t * string
       | Poly_update of t * (Syntax.Name.t * t) list
       | Poly_variant of string * t option
+      | Pack_syntax of Syntax.Module_expr.t * Syntax.Module_type.t option
+      | Let_module of
+          { name : Syntax.Name.t
+          ; mty : Syntax.Module_type.t option
+          ; mod_expr : Syntax.Module_expr.t
+          ; body : t
+          }
+      | Pack_ir of
+          { slots : t Pack_slot.t list
+          ; slot_kinds : Type.Package_slot.t list
+          ; pkg_ty : Type.ty
+          }
+      | Package_get of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+      | Package_get_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+      | Package_set_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; value : t
+          }
+      | Package_addr_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; ptr_ty : Type.ty
+          }
+      | Fresh_exn of { name : Canonical_name.t }
+      | Dynamic_exn_construct of
+          { source : t Exn_source.t
+          ; modalities : Member_modality.t list
+          ; args : t list
+          }
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
       | Struct_quote of Syntax.Toplevel.t list
@@ -457,6 +584,9 @@ module Expr = struct
     | Attributed (expr, attribute) -> Attributed (sub expr, attribute)
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
+    | Pack (mod_expr, mty) -> Pack_syntax (mod_expr, mty)
+    | Let_module { name; mty; mod_expr; body } ->
+      Let_module { name; mty; mod_expr; body = sub body }
     | Antiquote _ | Error -> Error
   ;;
 
@@ -467,7 +597,7 @@ module Expr = struct
         |> Option.value ~default:Syntax.Annot.none ))
   ;;
 
-  let rec generated_view ({ desc; ty = _; loc } : Typed.Expr.t) : View.t =
+  let rec generated_view ({ desc; ty; loc } : Typed.Expr.t) : View.t =
     let sub expr = Generated expr in
     let subs = List.map ~f:sub in
     let fields =
@@ -566,6 +696,41 @@ module Expr = struct
     | Poly_restrict (expr, label) -> Poly_restrict (sub expr, label)
     | Poly_update (expr, fields') -> Poly_update (sub expr, fields fields')
     | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:sub)
+    | Pack { slots; slot_kinds } ->
+      let slots =
+        List.map slots ~f:(function
+          | Typed.Expr.Pack_slot.Val e -> Pack_slot.Val (sub e)
+          | Mut (Local ident) -> Mut (Local ident)
+          | Mut (Toplevel ident) ->
+            Mut (Toplevel (Ref (Bound (Toplevel ident), [])))
+          | Mut (Package_slot { pkg; index; slot_kinds; content_ty }) ->
+            Mut (Package_slot { pkg = sub pkg; index; slot_kinds; content_ty })
+          | Exn (Static cn) -> Exn (Static cn)
+          | Exn (Local vr) -> Exn (Local vr)
+          | Exn (Package_slot { pkg; index; slot_kinds }) ->
+            Exn (Package_slot { pkg = sub pkg; index; slot_kinds }))
+      in
+      Pack_ir { slots; slot_kinds; pkg_ty = ty }
+    | Package_get { pkg; index; slot_kinds } ->
+      Package_get { pkg = sub pkg; index; slot_kinds }
+    | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+      Package_get_mut { pkg = sub pkg; index; slot_kinds; content_ty }
+    | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+      Package_set_mut
+        { pkg = sub pkg; index; slot_kinds; content_ty; value = sub value }
+    | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+      Package_addr_mut
+        { pkg = sub pkg; index; slot_kinds; content_ty; ptr_ty = ty }
+    | Fresh_exn { name } -> Fresh_exn { name }
+    | Dynamic_exn_construct { source; modalities; args } ->
+      let source : t Exn_source.t =
+        match source with
+        | Static cn -> Static cn
+        | Local vr -> Local vr
+        | Package_slot { pkg; index; slot_kinds } ->
+          Package_slot { pkg = sub pkg; index; slot_kinds }
+      in
+      Dynamic_exn_construct { source; modalities; args = subs args }
     | Expect expected -> Expect expected
     | Type ty -> Type ty
     | External { symbol; signature = _; at_compile_time = _ } ->
@@ -671,6 +836,81 @@ module Expr = struct
     | Poly_restrict (expr, label) -> Poly_restrict (sub expr, label)
     | Poly_update (expr, fields') -> Poly_update (sub expr, fields fields')
     | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:sub)
+    | Pack { slots; slot_kinds } ->
+      let slots =
+        List.map slots ~f:(function
+          | Run_code.Decoded.Pack_slot.Val e -> Pack_slot.Val (sub e)
+          | Mut (Local ident) -> Mut (Local ident)
+          | Mut (Toplevel decl_name) ->
+            Mut (Toplevel (Path (Resolved decl_name, Syntax.Annot.none)))
+          | Mut (Package_slot { pkg; index; slot_kinds; content_ty }) ->
+            Mut
+              (Package_slot
+                 { pkg = sub pkg
+                 ; index
+                 ; slot_kinds =
+                     Recorded.package_slots recorded slot_kinds ~rank:0
+                 ; content_ty = Recorded.ty recorded content_ty ~rank:0
+                 })
+          | Exn (Static cn) -> Exn (Static cn)
+          | Exn (Local vr) -> Exn (Local (Pattern.decoded_var_ref vr))
+          | Exn (Package_slot { pkg; index; slot_kinds }) ->
+            Exn
+              (Package_slot
+                 { pkg = sub pkg
+                 ; index
+                 ; slot_kinds =
+                     Recorded.package_slots recorded slot_kinds ~rank:0
+                 }))
+      in
+      Pack_ir
+        { slots
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        ; pkg_ty = Recorded.ty recorded expr.ty ~rank:0
+        }
+    | Package_get { pkg; index; slot_kinds } ->
+      Package_get
+        { pkg = sub pkg
+        ; index
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        }
+    | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+      Package_get_mut
+        { pkg = sub pkg
+        ; index
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        ; content_ty = Recorded.ty recorded content_ty ~rank:0
+        }
+    | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+      Package_set_mut
+        { pkg = sub pkg
+        ; index
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        ; content_ty = Recorded.ty recorded content_ty ~rank:0
+        ; value = sub value
+        }
+    | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+      Package_addr_mut
+        { pkg = sub pkg
+        ; index
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        ; content_ty = Recorded.ty recorded content_ty ~rank:0
+        ; ptr_ty = Recorded.ty recorded expr.ty ~rank:0
+        }
+    | Fresh_exn { name } -> Fresh_exn { name }
+    | Dynamic_exn_construct { source; modalities; args } ->
+      let source : t Exn_source.t =
+        match source with
+        | Static cn -> Static cn
+        | Local vr -> Local (Pattern.decoded_var_ref vr)
+        | Package_slot { pkg; index; slot_kinds } ->
+          Package_slot
+            { pkg = sub pkg
+            ; index
+            ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+            }
+      in
+      Dynamic_exn_construct { source; modalities; args = subs args }
     | Expect expected -> Expect expected
     | Type ty -> Type ty
   ;;

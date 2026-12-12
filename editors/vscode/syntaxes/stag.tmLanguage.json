@@ -543,6 +543,35 @@
           }
         },
         {
+          "match": "(?<=\\()\\s*(module)\\s+(\\.)?((?:[A-Z][A-Za-z0-9_']*\\.)*)([A-Z][A-Za-z0-9_']*)(?![A-Za-z0-9_'])(?=\\s*\\)|\\s+with(?![A-Za-z0-9_']))",
+          "captures": {
+            "1": {
+              "name": "storage.type.module.stag"
+            },
+            "2": {
+              "name": "punctuation.accessor.root.stag"
+            },
+            "3": {
+              "patterns": [
+                {
+                  "match": "([A-Z][A-Za-z0-9_']*)(\\.)",
+                  "captures": {
+                    "1": {
+                      "name": "entity.name.namespace.stag"
+                    },
+                    "2": {
+                      "name": "punctuation.accessor.stag"
+                    }
+                  }
+                }
+              ]
+            },
+            "4": {
+              "name": "entity.name.type.module.stag"
+            }
+          }
+        },
+        {
           "match": "\\b(module)\\s+([A-Z][A-Za-z0-9_']*)",
           "captures": {
             "1": {
@@ -586,6 +615,17 @@
             },
             "2": {
               "name": "entity.name.function.stag"
+            }
+          }
+        },
+        {
+          "match": "(?<=\\()\\s*(val)(?![A-Za-z0-9_'])(?:(\\.)(?=[A-Za-z_]))?",
+          "captures": {
+            "1": {
+              "name": "keyword.other.val.stag"
+            },
+            "2": {
+              "name": "punctuation.accessor.root.stag"
             }
           }
         },

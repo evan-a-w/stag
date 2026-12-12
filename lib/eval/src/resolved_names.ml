@@ -20,14 +20,59 @@ module Ty_shape = struct
     | TVar of int
     | Builtin of Builtin_type.Kind.t * arg list
     | Named of arg list
+    | Self_con of Module_path.t * string * arg list
     | TArrow of t * t
     | TTuple of t list
     | TCode of t * row
     | TRecord of row
     | TVariant of row
+    | TPackage of package_sig
     | Rec of int
     | Link_rec of int
     | Mu of int * t
+
+  and package_sig =
+    { self : int option
+    ; items : package_item list
+    }
+
+  and package_item =
+    | PType of
+        { name : string
+        ; params : arg list
+        ; kind : package_type_kind
+        }
+    | PVal of
+        { name : string
+        ; mut_ : bool
+        ; ty : t
+        ; stage : Mode.Stage.t
+        ; provenance : Mode.Provenance.t
+        ; access : Mode.Access.t
+        }
+    | PException of
+        { name : string
+        ; args : t list
+        ; modalities : Member_modality.t list
+        }
+    | PModule of
+        { name : string
+        ; sig_ : package_sig
+        }
+    | PModule_alias of
+        { name : string
+        ; target : Module_path.t option
+        }
+    | PModule_type of
+        { name : string
+        ; sig_ : package_sig
+        }
+
+  and package_type_kind =
+    | PAbstract
+    | PAlias of t
+    | PVariant of (string * t list * Member_modality.t list) list
+    | PRecord of (string * t * Member_modality.t) list
 
   and arg =
     | ATy of t
@@ -46,6 +91,7 @@ module Ty_shape = struct
     let ty_vars = Int.Table.create () in
     let row_vars = Int.Table.create () in
     let pres_vars = Int.Table.create () in
+    let self_ids = Int.Table.create () in
     let rec_ids = Int.Table.create () in
     let active_ty_links = Int.Table.create () in
     let active_row_links = Int.Table.create () in
@@ -57,6 +103,23 @@ module Ty_shape = struct
     in
     let index tbl id =
       Hashtbl.find_or_add tbl id ~default:(fun () -> Hashtbl.length tbl)
+    in
+    let rec normalize_self_path (path : Module_path.t) : Module_path.t =
+      let root =
+        match path.root with
+        | Self id ->
+          (match Hashtbl.find self_ids id with
+           | Some idx -> Module_path.Root.Self idx
+           | None -> Self id)
+        | (Prelude | Program | Local _) as r -> r
+      in
+      let rec norm_seg : Module_path.Segment.t -> Module_path.Segment.t
+        = function
+        | (Name _ | Struct_arg _) as s -> s
+        | Apply (s, args) ->
+          Apply (norm_seg s, List.map args ~f:normalize_self_path)
+      in
+      { Module_path.root; segments = List.map path.segments ~f:norm_seg }
     in
     let rec go_ty (ty : Type.ty) =
       match ty with
@@ -86,8 +149,11 @@ module Ty_shape = struct
         (match Builtin_type.find_kind name with
          | Some kind -> Builtin (kind, args)
          | None ->
-           record_name name;
-           Named args)
+           if Module_path.mentions_self name.module_
+           then Self_con (normalize_self_path name.module_, name.name, args)
+           else (
+             record_name name;
+             Named args))
       | TArrow (a, r, _) -> TArrow (go_ty a, go_ty r)
       | TTuple ts -> TTuple (List.map ts ~f:go_ty)
       | TCode { inner; context; mode = _ } -> TCode (go_ty inner, go_row context)
@@ -105,6 +171,41 @@ module Ty_shape = struct
            let idx = Hashtbl.length rec_ids in
            Hashtbl.set rec_ids ~key:id ~data:idx;
            TVariant (go_row row))
+      | TPackage psig -> TPackage (go_package_sig psig)
+    and go_package_sig ({ self; items; name = _ } : Type.package_sig) =
+      let self =
+        Option.map (Module_path.self_id self) ~f:(fun id -> index self_ids id)
+      in
+      let items = List.map items ~f:go_package_item in
+      { self; items }
+    and go_package_item : Type.package_item -> package_item = function
+      | PType { name; params; kind } ->
+        let params = List.map params ~f:go_arg in
+        let kind =
+          match kind with
+          | PAbstract -> PAbstract
+          | PAlias ty -> PAlias (go_ty ty)
+          | PVariant ctors ->
+            PVariant
+              (List.map ctors ~f:(fun (c, args, mods) ->
+                 c, List.map args ~f:go_ty, mods))
+          | PRecord fields ->
+            PRecord (List.map fields ~f:(fun (f, ty, m) -> f, go_ty ty, m))
+        in
+        PType { name; params; kind }
+      | PVal { name; mut_; ty; stage; provenance; access } ->
+        PVal { name; mut_; ty = go_ty ty; stage; provenance; access }
+      | PException { name; args; modalities } ->
+        PException { name; args = List.map args ~f:go_ty; modalities }
+      | PModule { name; sig_ } -> PModule { name; sig_ = go_package_sig sig_ }
+      | PModule_alias { name; target } ->
+        if Module_path.mentions_self target
+        then PModule_alias { name; target = Some (normalize_self_path target) }
+        else (
+          record_name (Canonical_name.create target "");
+          PModule_alias { name; target = None })
+      | PModule_type { name; sig_ } ->
+        PModule_type { name; sig_ = go_package_sig sig_ }
     and go_arg = function
       | Type.ATy t -> ATy (go_ty t)
       | ARow r -> ARow (go_row r)

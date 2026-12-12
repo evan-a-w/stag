@@ -70,6 +70,31 @@ module Type_decl = struct
       | Alias of Type.ty
       | Abstract
     [@@deriving sexp_of]
+
+    let of_package_kind : Type.package_type_kind -> t = function
+      | PAbstract -> Abstract
+      | PAlias ty -> Alias ty
+      | PVariant ctors ->
+        Variant
+          (List.map ctors ~f:(fun (name, args, modalities) ->
+             { Constructor.name; args; modalities }))
+      | PRecord fields ->
+        Record
+          (List.map fields ~f:(fun (name, ty, modality) ->
+             { Field.name; ty; modality }))
+    ;;
+
+    let to_package_kind : t -> Type.package_type_kind = function
+      | Abstract -> PAbstract
+      | Alias ty -> PAlias ty
+      | Variant ctors ->
+        PVariant
+          (List.map ctors ~f:(fun (c : Constructor.t) ->
+             c.name, c.args, c.modalities))
+      | Record fields ->
+        PRecord
+          (List.map fields ~f:(fun (f : Field.t) -> f.name, f.ty, f.modality))
+    ;;
   end
 
   type t =
@@ -413,7 +438,8 @@ module Scope = struct
     via_enclosing
     || ((match path.root with
          | Prelude | Program -> true
-         | Self _ -> is_bound_self enclosing path)
+         | Self _ -> is_bound_self enclosing path
+         | Local _ -> false)
         && List.for_all path.segments ~f:(segment_is_nameable enclosing))
 
   and segment_is_nameable enclosing = function
@@ -555,6 +581,7 @@ module Scope = struct
     | Prelude -> prelude_name enclosing ~kind:`Module arg
     | Program -> module_name enclosing arg
     | Self _ -> self_module_name enclosing arg
+    | Local _ -> Module_path.to_string_hum ~kind:`Module arg
   ;;
 
   let count_applications segments =
@@ -670,6 +697,7 @@ module Scope = struct
     | Prelude -> prelude_name enclosing ~kind:`Type path
     | Program -> program_name enclosing path
     | Self _ -> self_name enclosing path
+    | Local _ -> Module_path.to_string_hum ~kind:`Type path
   ;;
 
   let relative_module_name ~of_prelude enclosing (target : Module_path.t) =
@@ -678,6 +706,7 @@ module Scope = struct
     | Prelude -> prelude_name enclosing ~kind:`Module target
     | Program -> module_name enclosing target
     | Self _ -> self_module_name enclosing target
+    | Local _ -> Module_path.to_string_hum ~kind:`Module target
   ;;
 end
 
@@ -1032,7 +1061,7 @@ let declares_type t name =
   match module_.root with
   | Prelude -> true
   | Program -> declares t module_.segments name
-  | Self _ -> false
+  | Self _ | Local _ -> false
 ;;
 
 let to_string_hum

@@ -72,6 +72,16 @@ module Field_path = struct
   type t = Step.t list [@@deriving sexp_of, equal]
 end
 
+module Exn_tag = struct
+  type t =
+    | Static of Canonical_name.t
+    | Generative of
+        { id : int64
+        ; name : Canonical_name.t
+        }
+  [@@deriving equal, sexp_of]
+end
+
 type t =
   | Int of int64
   | Bool of bool
@@ -88,6 +98,11 @@ type t =
   | Offset of Field_path.t
   | Box of t
   | Construct of Typed.Constructor_ref.t * t list
+  | Dynamic_exn of
+      { id : int64
+      ; name : Canonical_name.t
+      ; args : t list
+      }
   | Record of Typed.Record_type.t * t array
   | Poly_record of t String.Map.t
   | Poly_variant of string * t
@@ -118,6 +133,12 @@ type t =
   | Type of Syntax.Type_expr.t
   | Ref of Decl_ref.t
   | Sealed_expr of Syntax.Sealed_expr.t
+  | Package of package_slot_value array
+
+and package_slot_value =
+  | Val of t
+  | Mut of t Env.Slot.t
+  | Exn of Exn_tag.t
 
 and code =
   { expr : Typed.Expr.t
@@ -162,6 +183,8 @@ let rec same a b ~same_name =
   | Construct (a, a_args), Construct (b, b_args) ->
     same_name (Canonical_name.path a.name) (Canonical_name.path b.name)
     && same_list a_args b_args
+  | Dynamic_exn a, Dynamic_exn b ->
+    Int64.equal a.id b.id && same_list a.args b.args
   | Record (a, a_fields), Record (b, b_fields) ->
     same_name (Canonical_name.path a.name) (Canonical_name.path b.name)
     && Array.equal (same ~same_name) a_fields b_fields
@@ -182,7 +205,7 @@ let rec same a b ~same_name =
         && phys_equal a'.env b'.env
         && List.equal Typed.Ident.equal a'.args b'.args
         && Type_subst.same a'.type_subst b'.type_subst)
-  | (Function _ | Code _ | Prim _ | External _ | Intrinsic _), _ ->
+  | (Function _ | Code _ | Prim _ | External _ | Intrinsic _ | Package _), _ ->
     phys_equal a b
   | ( ( Int _
       | Bool _
@@ -194,6 +217,7 @@ let rec same a b ~same_name =
       | Offset _
       | Box _
       | Construct _
+      | Dynamic_exn _
       | Record _
       | Poly_record _
       | Poly_variant _
@@ -229,6 +253,7 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Raw_ptr _
   | Offset _
   | Box _
+  | Dynamic_exn _
   | Record _
   | Poly_record _
   | Poly_variant _
@@ -239,7 +264,8 @@ let to_prim : t -> Prim.Value.t or_null = function
   | Intrinsic _
   | Type _
   | Ref _
-  | Sealed_expr _ -> Null
+  | Sealed_expr _
+  | Package _ -> Null
 ;;
 
 let of_lit : Syntax.Lit.t -> t = function
@@ -377,6 +403,12 @@ let sexp_of_t value =
         List
           (Atom (Canonical_name.to_string_hum name)
            :: List.map values ~f:sexp_of_t)
+      | Dynamic_exn { id = _; name; args = [] } ->
+        Atom (Canonical_name.to_string_hum name)
+      | Dynamic_exn { id = _; name; args } ->
+        List
+          (Atom (Canonical_name.to_string_hum name)
+           :: List.map args ~f:sexp_of_t)
       | Record (record_type, values) ->
         List
           (Atom (Canonical_name.to_string_hum record_type.name)
@@ -390,6 +422,7 @@ let sexp_of_t value =
       | Poly_variant (tag, Unit) -> Atom ("`" ^ tag)
       | Poly_variant (tag, arg) -> List [ Atom ("`" ^ tag); sexp_of_t arg ]
       | Function _ | Prim _ | External _ | Intrinsic _ -> Atom "<fun>"
+      | Package _ -> Atom "<module>"
       | Type ty -> List [ Atom "Type"; Syntax.Type_expr.sexp_of_t ty ]
       | Ref ref_ -> List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
       | Sealed_expr sealed ->
@@ -495,6 +528,21 @@ let to_string_hum ?max_length value =
       add (Canonical_name.to_string_hum name);
       add " ";
       tuple values
+    | Dynamic_exn { id = _; name; args = [] } ->
+      add (Canonical_name.to_string_hum name)
+    | Dynamic_exn { id = _; name; args = [ (Tuple _ as value) ] } ->
+      add (Canonical_name.to_string_hum name);
+      add " (";
+      value_ value;
+      add ")"
+    | Dynamic_exn { id = _; name; args = [ value ] } ->
+      add (Canonical_name.to_string_hum name);
+      add " ";
+      argument value
+    | Dynamic_exn { id = _; name; args } ->
+      add (Canonical_name.to_string_hum name);
+      add " ";
+      tuple args
     | Record (record_type, values) ->
       add "{";
       Array.iteri values ~f:(fun index value ->
@@ -520,6 +568,7 @@ let to_string_hum ?max_length value =
       add (sprintf "`%s " tag);
       argument value
     | Function _ | Prim _ | External _ | Intrinsic _ -> add "<fun>"
+    | Package _ -> add "<module>"
     | Code _ -> add "<code>"
     | Type _ -> add "<type>"
     | Ref ref_ -> add (Decl_ref.to_string_hum ref_)
@@ -532,10 +581,11 @@ let to_string_hum ?max_length value =
     add ")"
   and argument (value : t) =
     match value with
-    | Construct (_, []) | Poly_variant (_, Unit) -> value_ value
+    | Construct (_, []) | Dynamic_exn { args = []; _ } | Poly_variant (_, Unit)
+      -> value_ value
     | Ptr { cell; _ } when List.exists !pointers ~f:(same_cell cell) ->
       value_ value
-    | Ptr _ | Box _ | Construct _ | Poly_variant _ ->
+    | Ptr _ | Box _ | Construct _ | Dynamic_exn _ | Poly_variant _ ->
       add "(";
       value_ value;
       add ")"

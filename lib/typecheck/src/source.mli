@@ -89,6 +89,12 @@ module Pattern : sig
           { fields : (Syntax.Name.t * t) list
           ; rest : Rest.t
           }
+      | Dynamic_exception of
+          { tag : Typed.Exn_tag_ref.t
+          ; arg_tys : Type.ty list
+          ; modalities : Member_modality.t list
+          ; args : t list
+          }
       | Exception of t
       (** Only written, and not at the top of a case, which is misplaced. *)
       | Or of t * t
@@ -147,6 +153,36 @@ module Expr : sig
           first inferred: the binders that provided entries, which provide
           exactly those entries again, and the entries that stayed free of the
           enclosing quote. *)
+  end
+
+  module Mut_target : sig
+    type 'e t =
+      | Local of Typed.Ident.t
+      | Toplevel of Var.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+  end
+
+  module Exn_source : sig
+    type 'e t =
+      | Static of Canonical_name.t
+      | Local of Typed.Var_ref.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+  end
+
+  module Pack_slot : sig
+    type 'e t =
+      | Val of 'e
+      | Mut of 'e Mut_target.t
+      | Exn of 'e Exn_source.t
   end
 
   module View : sig
@@ -214,6 +250,49 @@ module Expr : sig
       | Poly_restrict of t * string
       | Poly_update of t * (Syntax.Name.t * t) list
       | Poly_variant of string * t option
+      | Pack_syntax of Syntax.Module_expr.t * Syntax.Module_type.t option
+      | Let_module of
+          { name : Syntax.Name.t
+          ; mty : Syntax.Module_type.t option
+          ; mod_expr : Syntax.Module_expr.t
+          ; body : t
+          }
+      | Pack_ir of
+          { slots : t Pack_slot.t list
+          ; slot_kinds : Type.Package_slot.t list
+          ; pkg_ty : Type.ty
+          }
+      | Package_get of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+      | Package_get_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+      | Package_set_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; value : t
+          }
+      | Package_addr_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; ptr_ty : Type.ty
+          }
+      | Fresh_exn of { name : Canonical_name.t }
+      | Dynamic_exn_construct of
+          { source : t Exn_source.t
+          ; modalities : Member_modality.t list
+          ; args : t list
+          }
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
       | Struct_quote of Syntax.Toplevel.t list

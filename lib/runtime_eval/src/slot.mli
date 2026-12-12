@@ -12,4 +12,5 @@ type t =
 
 val unit_layout : Layout.t
 val ptr_layout : Layout.t
+val i64_layout : Layout.t
 val root_place : Layout.t -> Layout.Place.t

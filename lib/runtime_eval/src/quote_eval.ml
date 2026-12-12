@@ -220,37 +220,154 @@ let eval_quote
       Budget.step budget ~loc:expr.loc ~f:(fun () ->
         build_step ~viewpoint ~depth expr)
       [@nontail]
+  and embed_persistent ident =
+    let%bind orig_info = Typed.Ident.info ident in
+    if orig_info.level > level
+    then Ok None
+    else (
+      let%map renamed =
+        match Hashtbl.find renames ident with
+        | Some renamed -> Ok renamed
+        | None ->
+          let%map entry = lookup_persistent_entry ident in
+          let info =
+            match entry with
+            | Value { snap = _; capture_ty; capture_modes } ->
+              { orig_info with
+                ty = Captures.Modes.fix capture_modes capture_ty ~id:fresh_id
+              }
+            | Poly_fn { scheme; parent_subst; _ }
+            | Poly_value { scheme; parent_subst; _ } ->
+              let ty =
+                Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
+              in
+              { orig_info with ty }
+          in
+          let renamed = Typed.Ident.refresh stamps ident ~info in
+          Hashtbl.set renames ~key:ident ~data:renamed;
+          add_persistent_entry ~ident:renamed ~entry;
+          renamed
+      in
+      Some renamed)
+  and embed_var_ref (vr : Typed.Var_ref.t) : Typed.Var_ref.t Or_error.t =
+    match vr with
+    | Persistent (Local ident) ->
+      (match%map embed_persistent ident with
+       | Some renamed -> Typed.Var_ref.Persistent (Local renamed)
+       | None -> vr)
+    | _ -> Ok vr
+  and build_pat (p : Typed.Pattern.t) : Typed.Pattern.t Or_error.t =
+    let map_list xs ~f =
+      List.fold_result xs ~init:[] ~f:(fun acc x ->
+        let%map y = f x in
+        y :: acc)
+      >>| List.rev
+    in
+    match p.desc with
+    | Dynamic_exception { tag; arg_tys; modalities; args } ->
+      let%bind tag =
+        match tag with
+        | Local vr ->
+          let%map vr = embed_var_ref vr in
+          Typed.Exn_tag_ref.Local vr
+        | Package_slot { pkg; index; slot_kinds } ->
+          let%map pkg = embed_var_ref pkg in
+          Typed.Exn_tag_ref.Package_slot { pkg; index; slot_kinds }
+      in
+      let%map args = map_list args ~f:build_pat in
+      { p with desc = Dynamic_exception { tag; arg_tys; modalities; args } }
+    | Tuple ps ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Tuple ps }
+    | Array { items; open_ } ->
+      let%map items = map_list items ~f:build_pat in
+      { p with desc = Array { items; open_ } }
+    | Deref inner ->
+      let%map inner = build_pat inner in
+      { p with desc = Deref inner }
+    | Construct (ctor, ps) ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Construct (ctor, ps) }
+    | Record fields ->
+      let%map fields = map_fields fields ~f:build_pat in
+      { p with desc = Record fields }
+    | Poly_variant (tag, Some arg) ->
+      let%map arg = build_pat arg in
+      { p with desc = Poly_variant (tag, Some arg) }
+    | Poly_record { fields; rest } ->
+      let%map fields = map_fields fields ~f:build_pat in
+      { p with desc = Poly_record { fields; rest } }
+    | Or (l, r) ->
+      let%bind l = build_pat l in
+      let%map r = build_pat r in
+      { p with desc = Or (l, r) }
+    | Error ps ->
+      let%map ps = map_list ps ~f:build_pat in
+      { p with desc = Error ps }
+    | Any | Var _ | Lit _ | Poly_variant (_, None) -> Ok p
   and build_step ~viewpoint ~depth (expr : Typed.Expr.t) =
     match expr.desc with
     | Var (Persistent (Local ident), views) ->
-      let%bind orig_info = Typed.Ident.info ident in
-      if orig_info.level > level
-      then Ok expr
-      else (
-        let%map renamed =
-          match Hashtbl.find renames ident with
-          | Some renamed -> Ok renamed
-          | None ->
-            let%map entry = lookup_persistent_entry ident in
-            let info =
-              match entry with
-              | Value { snap = _; capture_ty; capture_modes } ->
-                { orig_info with
-                  ty = Captures.Modes.fix capture_modes capture_ty ~id:fresh_id
-                }
-              | Poly_fn { scheme; parent_subst; _ }
-              | Poly_value { scheme; parent_subst; _ } ->
-                let ty =
-                  Mono_type.Subst.instantiate parent_subst ~fresh_id scheme
-                in
-                { orig_info with ty }
-            in
-            let renamed = Typed.Ident.refresh stamps ident ~info in
-            Hashtbl.set renames ~key:ident ~data:renamed;
-            add_persistent_entry ~ident:renamed ~entry;
-            renamed
-        in
-        { expr with desc = Var (Persistent (Local renamed), views) })
+      (match%map embed_persistent ident with
+       | None -> expr
+       | Some renamed ->
+         { expr with desc = Var (Persistent (Local renamed), views) })
+    | Pack { slots; slot_kinds } ->
+      let map_list xs ~f =
+        List.fold_result xs ~init:[] ~f:(fun acc x ->
+          let%map y = f x in
+          y :: acc)
+        >>| List.rev
+      in
+      let%map slots =
+        map_list slots ~f:(function
+          | Typed.Expr.Pack_slot.Val e ->
+            let%map e = build ~viewpoint ~depth e in
+            Typed.Expr.Pack_slot.Val e
+          | Mut (Package_slot s) ->
+            let%map pkg = build ~viewpoint ~depth s.pkg in
+            Typed.Expr.Pack_slot.Mut (Package_slot { s with pkg })
+          | Mut (Local _ | Toplevel _) as slot -> Ok slot
+          | Exn (Static _) as slot -> Ok slot
+          | Exn (Local vr) ->
+            let%map vr = embed_var_ref vr in
+            Typed.Expr.Pack_slot.Exn (Local vr)
+          | Exn (Package_slot s) ->
+            let%map pkg = build ~viewpoint ~depth s.pkg in
+            Typed.Expr.Pack_slot.Exn (Package_slot { s with pkg }))
+      in
+      { expr with desc = Pack { slots; slot_kinds } }
+    | Dynamic_exn_construct { source; modalities; args } ->
+      let map_list xs ~f =
+        List.fold_result xs ~init:[] ~f:(fun acc x ->
+          let%map y = f x in
+          y :: acc)
+        >>| List.rev
+      in
+      let%bind source =
+        match source with
+        | Static _ as s -> Ok s
+        | Local vr ->
+          let%map vr = embed_var_ref vr in
+          Typed.Expr.Exn_source.Local vr
+        | Package_slot s ->
+          let%map pkg = build ~viewpoint ~depth s.pkg in
+          Typed.Expr.Exn_source.Package_slot { s with pkg }
+      in
+      let%map args = map_list args ~f:(build ~viewpoint ~depth) in
+      { expr with desc = Dynamic_exn_construct { source; modalities; args } }
+    | Match { scrutinee; cases; exception_cases } ->
+      let build_cases cs =
+        List.fold_result cs ~init:[] ~f:(fun acc (p, body) ->
+          let%bind p = build_pat p in
+          let%map body = build ~viewpoint ~depth body in
+          (p, body) :: acc)
+        >>| List.rev
+      in
+      let%bind scrutinee = build ~viewpoint ~depth scrutinee in
+      let%bind cases = build_cases cases in
+      let%map exception_cases = build_cases exception_cases in
+      { expr with desc = Match { scrutinee; cases; exception_cases } }
     | Splice { code = _; subs } when depth = 1 ->
       let idx = !splice_idx in
       incr splice_idx;

@@ -11,4 +11,5 @@ module Prelude_path = Stag_types.Prelude_path
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
 module Mode = Stag_mode
+module Member_modality = Stag_types.Member_modality
 module Value_name = Stag_types.Value_name

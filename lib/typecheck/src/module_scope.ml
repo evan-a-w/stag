@@ -3926,7 +3926,7 @@ let type_visibility
     Canonical_name.t)
   : Type_visibility.t
   =
-  if Module_path.mentions_self module_
+  if Module_path.mentions_self module_ || Module_path.is_local module_
   then Transparent
   else (
     match module_.segments with

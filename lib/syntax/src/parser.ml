@@ -52,6 +52,8 @@ type t =
   (** Types hold splices of expressions, and expressions struct quotes of
       declarations, which are parsed after them. *)
   ; struct_toplevels : t -> Toplevel.t list
+  ; module_type : t -> Module_type.t
+  ; module_expr : t -> Module_expr.t
   }
 
 let peek_at t n =
@@ -778,6 +780,12 @@ and type_atom t : Type_expr.t =
   | Lident _ | Uident _ | Root ->
     let path = lowercase_path ~applications:`Yes t ~what:"a type name" in
     located ~loc:path.loc (Type_expr.Con (path, []))
+  | Lparen when Token.equal (peek_at t 1) Module ->
+    advance t;
+    advance t;
+    let mty = t.module_type t in
+    close t Rparen ~opener:Lparen ~open_loc:start;
+    since t start (Type_expr.Package mty)
   | Lparen ->
     advance t;
     if is t Rparen
@@ -1545,24 +1553,43 @@ and mut_binding t =
 and let_ t ~seq : Expr.t =
   let start = loc t in
   expect t Let;
-  let nonrec_ = let_nonrec t in
   match peek t with
-  | Mut ->
-    let name, annot, equal = mut_binding t in
+  | Module ->
+    advance t;
+    let name = uident t ~what:"a module name" in
+    let mty =
+      if is t Colon
+      then (
+        advance t;
+        Some (t.module_type t))
+      else None
+    in
+    expect t Equal;
+    let mod_expr = t.module_expr t in
     expect_for t In ~opener:Let ~open_loc:start;
     let body = expr t ~seq in
     expr_at
       ~loc:(Loc.merge start body.loc)
-      (Expr.Let_mut (name, annot, equal, body))
+      (Expr.Let_module { name; mty; mod_expr; body })
   | _ ->
-    let name, params, annot, equal = binding t in
-    expect_for t In ~opener:Let ~open_loc:start;
-    let body = expr t ~seq in
-    expr_at
-      ~loc:(Loc.merge start body.loc)
-      (if nonrec_
-       then Expr.Let_nonrec (name, params, annot, equal, body)
-       else Expr.Let (name, params, annot, equal, body))
+    let nonrec_ = let_nonrec t in
+    (match peek t with
+     | Mut ->
+       let name, annot, equal = mut_binding t in
+       expect_for t In ~opener:Let ~open_loc:start;
+       let body = expr t ~seq in
+       expr_at
+         ~loc:(Loc.merge start body.loc)
+         (Expr.Let_mut (name, annot, equal, body))
+     | _ ->
+       let name, params, annot, equal = binding t in
+       expect_for t In ~opener:Let ~open_loc:start;
+       let body = expr t ~seq in
+       expr_at
+         ~loc:(Loc.merge start body.loc)
+         (if nonrec_
+          then Expr.Let_nonrec (name, params, annot, equal, body)
+          else Expr.Let (name, params, annot, equal, body)))
 
 (** [x <- e], right associative, looser than [,]. *)
 and assignment t ~seq : Expr.t =
@@ -1952,6 +1979,19 @@ and atom t : Expr.t =
     advance t;
     expr_since t start (Poly_variant (located ~loc:start tag, None))
   | Lparen when is_offset_literal t -> offset_literal t
+  | Lparen when Token.equal (peek_at t 1) Module ->
+    advance t;
+    advance t;
+    let me = t.module_expr t in
+    let mty =
+      if is t Colon
+      then (
+        advance t;
+        Some (t.module_type t))
+      else None
+    in
+    close t Rparen ~opener:Lparen ~open_loc:start;
+    expr_since t start (Expr.Pack (me, mty))
   | Lparen ->
     advance t;
     if is t Rparen
@@ -2688,6 +2728,70 @@ and module_args t =
     arg :: module_args t
   | _ -> []
 
+and module_expr_unpack t : Module_expr.t =
+  let start = loc t in
+  expect t Lparen;
+  expect t Val;
+  let e = expr t in
+  let mty =
+    if is t Colon
+    then (
+      advance t;
+      Some (module_type t))
+    else None
+  in
+  close t Rparen ~opener:Lparen ~open_loc:start;
+  since t start (Module_expr.Unpack (e, mty))
+
+and module_expr t : Module_expr.t =
+  let start = loc t in
+  let base =
+    match peek t with
+    | Struct ->
+      let items = struct_ t in
+      since t start (Module_expr.Struct items.txt)
+    | Lparen when Token.equal (peek_at t 1) Val -> module_expr_unpack t
+    | Lparen ->
+      advance t;
+      let me = module_expr t in
+      let me =
+        if is t Colon
+        then (
+          advance t;
+          let mty = module_type t in
+          since t start (Module_expr.Constrained (me, mty)))
+        else me
+      in
+      close t Rparen ~opener:Lparen ~open_loc:start;
+      since t start me.txt
+    | Uident _ | Root ->
+      let p = uppercase_path ~applications:`Not_last t ~what:"a module" in
+      since t start (Module_expr.Path p)
+    | _ -> expected t "a module expression"
+  in
+  let rec apply acc =
+    match peek t with
+    | Lparen when Token.equal (peek_at t 1) Val ->
+      let arg = module_expr_unpack t in
+      apply (since t start (Module_expr.Apply (acc, arg)))
+    | Lparen ->
+      let open_loc = loc t in
+      advance t;
+      let arg = module_expr t in
+      let arg =
+        if is t Colon
+        then (
+          advance t;
+          let mty = module_type t in
+          since t open_loc (Module_expr.Constrained (arg, mty)))
+        else arg
+      in
+      close t Rparen ~opener:Lparen ~open_loc;
+      apply (since t start (Module_expr.Apply (acc, arg)))
+    | _ -> acc
+  in
+  apply base
+
 (* [S], [sig ... end] or [(mty)], then any [with] constraints, or
    [functor (X : S) -> T]. *)
 and module_type t : Module_type.t =
@@ -2941,6 +3045,8 @@ let create ~tokens ~comments ~errors ~lex_errors ~steps =
   ; steps
   ; spliced_expr = postfix
   ; struct_toplevels = toplevels ~in_struct:true
+  ; module_type
+  ; module_expr
   }
 ;;
 

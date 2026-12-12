@@ -274,7 +274,7 @@ and emit_sealed_expr t (_ : Syntax.Sealed_expr.t) : Static_id.t =
     ~scalar_words:[| Static_data.Word.Int64 0L |]
     ~ptr_words:[||]
 
-and emit_boxed_node t ~ty (node : Node.t) : Static_id.t =
+and emit_boxed_node ?(intern = true) t ~ty (node : Node.t) : Static_id.t =
   let rt_types = runtime_types t in
   let layout = Type_layout_util.layout_of_ty_exn rt_types ty in
   let scalars =
@@ -284,10 +284,10 @@ and emit_boxed_node t ~ty (node : Node.t) : Static_id.t =
     Array.create ~len:(Layout.ptr_words layout) Static_data.Ptr_word.Null
   in
   emit_node_into t ~ty ~layout ~scalars ~scalar_off:0 ~ptrs ~ptr_off:0 node;
-  Prog_ctx.intern_constant
-    t.prog
-    ~scalar_words:(scalar_words_of_bytes scalars)
-    ~ptr_words:ptrs
+  let scalar_words = scalar_words_of_bytes scalars in
+  if intern
+  then Prog_ctx.intern_constant t.prog ~scalar_words ~ptr_words:ptrs
+  else Prog_ctx.add_static_scanned t.prog ~scalar_words ~ptr_words:ptrs
 
 and emit_node_into
   t
@@ -485,28 +485,71 @@ and emit_node_into
              ~ty:(Type.to_string_hum expanded : string)])
 ;;
 
-let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t =
-  let sid =
-    if has_decl (runtime_types t) type_expr_name
-    then (
-      let node = Node_lift.type_expr ty_expr in
-      Hashtbl.find_or_add t.type_val_memo node ~default:(fun () ->
-        emit_boxed_node t ~ty:type_expr_ty node))
-    else (
-      t.emitted_dummy_static <- true;
-      Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||])
+let type_expr_has_package (ty_expr : Syntax.Type_expr.t) =
+  let found = ref false in
+  let v =
+    let base =
+      Stag_syntax.Traverse.Visitor.default
+        ~enter:(fun () _ -> ())
+        ~into_expansions:false
+    in
+    { base with
+      type_expr =
+        (fun v () te ->
+          (match te.txt with
+           | Package _ -> found := true
+           | _ -> ());
+          Stag_syntax.Traverse.type_expr v () te)
+    }
   in
-  Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
-  sid
+  ignore (Stag_syntax.Traverse.Root.type_expr v () ty_expr : Syntax.Type_expr.t);
+  !found
+;;
+
+let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t Or_error.t =
+  if type_expr_has_package ty_expr
+  then
+    Or_error.error_s
+      [%message
+        "Stag.Type.t / static lifting of package type expressions is not yet \
+         supported"]
+  else (
+    let sid =
+      if has_decl (runtime_types t) type_expr_name
+      then (
+        let node = Node_lift.type_expr ty_expr in
+        Hashtbl.find_or_add t.type_val_memo node ~default:(fun () ->
+          emit_boxed_node t ~ty:type_expr_ty node))
+      else (
+        t.emitted_dummy_static <- true;
+        Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||])
+    in
+    Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
+    Ok sid)
 ;;
 
 let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
+  let has_package = Option.exists annot.ty ~f:type_expr_has_package in
   let sid =
     match resolve_annot_ty_opt (runtime_types t) with
-    | Some annot_ty ->
+    | Some annot_ty when not has_package ->
       let node = Node_lift.annot annot in
       Hashtbl.find_or_add t.annot_memo node ~default:(fun () ->
         emit_boxed_node t ~ty:annot_ty node)
+    | Some annot_ty ->
+      (* Package type expressions cannot yet be lifted to
+         [Stag.Syntax.Type_expr.t] for [Stag.Code.erase]; emit a fresh
+         (non-interned) valid [Annot.t] placeholder without the package type (so
+         no malformed 0-word heap block is ever created AND distinct package
+         annotations never share a [sid] in [t.annots]!) and mark
+         [emitted_dummy_static] so [Stag.Code.erase] rejects it, while keeping
+         the full [annot] in [t.annots] for [Stag.Code.run]. *)
+      t.emitted_dummy_static <- true;
+      emit_boxed_node
+        ~intern:false
+        t
+        ~ty:annot_ty
+        (Node_lift.annot { annot with ty = None })
     | None ->
       t.emitted_dummy_static <- true;
       Prog_ctx.add_static_scanned t.prog ~scalar_words:[||] ~ptr_words:[||]
@@ -541,10 +584,17 @@ let emit_quote_template
       Queue.enqueue static_ptrs sid;
       idx)
   in
+  let static_err = ref None in
   let statics : Code_wire.Writer.Statics.t =
     { decl_ref = (fun ref -> intern_static_ptr (emit_decl_ref t ref))
     ; annot = (fun annot -> intern_static_ptr (emit_static_annot t annot))
-    ; type_expr = (fun ty -> intern_static_ptr (emit_type_val t ty))
+    ; type_expr =
+        (fun ty ->
+          match emit_type_val t ty with
+          | Ok sid -> intern_static_ptr sid
+          | Error err ->
+            if Option.is_none !static_err then static_err := Some err;
+            0)
     ; viewpoint = Prog_ctx.intern_vp_path t.prog
     ; sealed_ty = (fun ty -> Prog_ctx.intern_sealed_ty t.prog (Some ty))
     }
@@ -563,6 +613,11 @@ let emit_quote_template
   in
   let%bind { bytes; holes } =
     Code_wire.Writer.write ~statics ~holes ~types ~captures ~viewpoint expr
+  in
+  let%bind () =
+    match !static_err with
+    | Some err -> Error err
+    | None -> Ok ()
   in
   let%map () =
     match splice_tys with
@@ -902,6 +957,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                          | Unit
                          | String
                          | Exn
+                         | Exn_tag
                          | Error
                          | Array
                          | Offset

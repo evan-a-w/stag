@@ -17,7 +17,7 @@ let iter ~con ~var ~cycle roots =
     | TVar { id; state = Link target; _ } -> visit id ~f:(fun () -> ty target)
     | TVar v -> var v.id
     | TCon (name, _) when Builtin_type.by_value_indirection name -> Ok ()
-    | TArrow _ -> Ok ()
+    | TArrow _ | TPackage _ -> Ok ()
     | TCon (name, args) ->
       let%bind.Result stored = con name in
       args_by_value stored 0 args
@@ -120,6 +120,7 @@ let reaches_unguarded
     | TCode { inner; context } ->
       let guard = { guard with structure = true } in
       ty guard inner || row guard context
+    | TPackage _ -> false
   and row guard (row' : Type.row) =
     (not (guarded guard))
     &&

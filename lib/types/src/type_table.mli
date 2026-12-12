@@ -30,6 +30,56 @@ module Arg : sig
   [@@deriving compare, equal, sexp_of]
 end
 
+module Package_type_kind : sig
+  type t =
+    | Abstract
+    | Alias of int
+    | Variant of (string * int list * Member_modality.t list) list
+    | Record of (string * int * Member_modality.t) list
+  [@@deriving compare, equal, sexp_of]
+end
+
+module Package_sig : sig
+  type item =
+    | Type of
+        { name : string
+        ; params : Arg.t list
+        ; kind : Package_type_kind.t
+        }
+    | Val of
+        { name : string
+        ; mut_ : bool
+        ; ty : int
+        ; stage : Mode.Stage.t
+        ; provenance : Mode.Provenance.t
+        ; access : Mode.Access.t
+        }
+    | Exception of
+        { name : string
+        ; args : int list
+        ; modalities : Member_modality.t list
+        }
+    | Module of
+        { name : string
+        ; sig_ : t
+        }
+    | Module_alias of
+        { name : string
+        ; target : Module_path.t
+        }
+    | Module_type of
+        { name : string
+        ; sig_ : t
+        }
+
+  and t =
+    { self : Module_path.t
+    ; items : item list
+    ; name : Canonical_name.t option
+    }
+  [@@deriving compare, equal, sexp_of]
+end
+
 module Entry : sig
   type t =
     | Con of Canonical_name.t * Arg.t list
@@ -48,6 +98,7 @@ module Entry : sig
         }
     | Record of int (** Of its row; it may be cyclic through the record. *)
     | Variant of int
+    | Package of Package_sig.t
     | Ty_var of int
     | Row_empty
     | Row_extend of

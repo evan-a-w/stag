@@ -352,6 +352,28 @@ module Type_rewriter = struct
         then (
           Hash_set.add seen_node id;
           scan_row ~in_bound row)
+      | TPackage psig -> scan_package_sig ~in_bound psig
+    and scan_package_sig ~in_bound (psig : Type.package_sig) =
+      if t.path_hits psig.self then hit ~in_bound;
+      Option.iter psig.name ~f:(fun n ->
+        if t.path_hits n.module_ then hit ~in_bound);
+      List.iter psig.items ~f:(function
+        | Type.PType { name = _; params; kind } ->
+          List.iter params ~f:(scan_arg ~in_bound);
+          (match kind with
+           | PAbstract -> ()
+           | PAlias ty -> scan_ty ~in_bound ty
+           | PVariant ctors ->
+             List.iter ctors ~f:(fun (_, args, _) ->
+               List.iter args ~f:(scan_ty ~in_bound))
+           | PRecord fields ->
+             List.iter fields ~f:(fun (_, ty, _) -> scan_ty ~in_bound ty))
+        | PVal { ty; _ } -> scan_ty ~in_bound ty
+        | PException { args; _ } -> List.iter args ~f:(scan_ty ~in_bound)
+        | PModule { sig_; _ } | PModule_type { sig_; _ } ->
+          scan_package_sig ~in_bound sig_
+        | PModule_alias { target; _ } ->
+          if t.path_hits target then hit ~in_bound)
     and scan_arg ~in_bound : Type.arg -> unit = function
       | ATy ty -> scan_ty ~in_bound ty
       | ARow row -> scan_row ~in_bound row
@@ -509,6 +531,82 @@ module Type_rewriter = struct
           go_node ty id row ~make:(fun id row -> Type.TRecord { id; row })
         | TVariant { id; row } ->
           go_node ty id row ~make:(fun id row -> Type.TVariant { id; row })
+        | TPackage psig ->
+          let psig' = go_package_sig psig in
+          if phys_equal psig' psig then ty else TPackage psig'
+      and go_package_sig (psig : Type.package_sig) : Type.package_sig =
+        let self' = t.rewrite_path psig.self in
+        let name' = Option.map psig.name ~f:rewrite_cn in
+        let items' = List.map psig.items ~f:go_package_item in
+        let name_same =
+          match psig.name, name' with
+          | None, None -> true
+          | Some a, Some b -> phys_equal a b
+          | Some _, None | None, Some _ -> false
+        in
+        if phys_equal self' psig.self
+           && name_same
+           && List.for_all2_exn psig.items items' ~f:phys_equal
+        then psig
+        else { self = self'; items = items'; name = name' }
+      and go_package_item (item : Type.package_item) : Type.package_item =
+        match item with
+        | PType { name; params; kind } ->
+          let params' = List.map params ~f:go_arg in
+          let kind' : Type.package_type_kind =
+            match kind with
+            | PAbstract -> PAbstract
+            | PAlias ty ->
+              let ty' = go_ty ty in
+              if phys_equal ty' ty then kind else PAlias ty'
+            | PVariant ctors ->
+              let ctors' =
+                List.map ctors ~f:(fun ((cname, args, mods) as c) ->
+                  let args' = List.map args ~f:go_ty in
+                  if List.for_all2_exn args args' ~f:phys_equal
+                  then c
+                  else cname, args', mods)
+              in
+              if List.for_all2_exn ctors ctors' ~f:phys_equal
+              then kind
+              else PVariant ctors'
+            | PRecord fields ->
+              let fields' =
+                List.map fields ~f:(fun ((fname, ty, m) as f) ->
+                  let ty' = go_ty ty in
+                  if phys_equal ty' ty then f else fname, ty', m)
+              in
+              if List.for_all2_exn fields fields' ~f:phys_equal
+              then kind
+              else PRecord fields'
+          in
+          if List.for_all2_exn params params' ~f:phys_equal
+             && phys_equal kind' kind
+          then item
+          else PType { name; params = params'; kind = kind' }
+        | PVal ({ ty; _ } as v) ->
+          let ty' = go_ty ty in
+          if phys_equal ty' ty then item else PVal { v with ty = ty' }
+        | PException ({ args; _ } as e) ->
+          let args' = List.map args ~f:go_ty in
+          if List.for_all2_exn args args' ~f:phys_equal
+          then item
+          else PException { e with args = args' }
+        | PModule ({ sig_; _ } as m) ->
+          let sig_' = go_package_sig sig_ in
+          if phys_equal sig_' sig_
+          then item
+          else PModule { m with sig_ = sig_' }
+        | PModule_type ({ sig_; _ } as m) ->
+          let sig_' = go_package_sig sig_ in
+          if phys_equal sig_' sig_
+          then item
+          else PModule_type { m with sig_ = sig_' }
+        | PModule_alias ({ target; _ } as a) ->
+          let target' = t.rewrite_path target in
+          if phys_equal target' target
+          then item
+          else PModule_alias { a with target = target' }
       and go_node orig id row ~make =
         match Hashtbl.find nodes id with
         | Some res -> res

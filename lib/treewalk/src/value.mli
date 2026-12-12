@@ -34,6 +34,16 @@ module Field_path : sig
   type t = Step.t list [@@deriving sexp_of, equal]
 end
 
+module Exn_tag : sig
+  type t =
+    | Static of Canonical_name.t
+    | Generative of
+        { id : int64
+        ; name : Canonical_name.t
+        }
+  [@@deriving equal, sexp_of]
+end
+
 type t =
   | Int of int64
   | Bool of bool
@@ -50,6 +60,11 @@ type t =
   | Offset of Field_path.t (** What [(.a.`b)] is: a path into a record. *)
   | Box of t (** Immutable: what [Box.make] makes. *)
   | Construct of Typed.Constructor_ref.t * t list
+  | Dynamic_exn of
+      { id : int64
+      ; name : Canonical_name.t
+      ; args : t list
+      }
   | Record of Typed.Record_type.t * t array (** By field index. *)
   | Poly_record of t String.Map.t
   | Poly_variant of string * t (** A tag without an argument has [Unit]. *)
@@ -86,6 +101,12 @@ type t =
       [Stag.Value_ref.t]. *)
   | Sealed_expr of Syntax.Sealed_expr.t
   (** A [Stag.Sealed_expr.t], opaque to user code. *)
+  | Package of package_slot_value array
+
+and package_slot_value =
+  | Val of t
+  | Mut of t Env.Slot.t
+  | Exn of Exn_tag.t
 
 and code =
   { expr : Typed.Expr.t

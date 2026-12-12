@@ -271,6 +271,64 @@ let has_poly_var ty =
       if Hash_set.strict_add visited id |> Hash_set.Ok_or_duplicate.is_ok
       then walk_row row
       else false
+    | TPackage psig -> walk_package_sig psig
+  and walk_package_sig (psig : Type.package_sig) =
+    List.exists psig.items ~f:(function
+      | Type.PVal { ty; _ } -> walk_ty ty
+      | PException { args; _ } -> List.exists args ~f:walk_ty
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> walk_package_sig sig_
+      | PType { params; kind; _ } ->
+        let bound_ids =
+          List.fold params ~init:Int.Set.empty ~f:(fun acc -> function
+            | Type.ATy ty ->
+              (match Type.canonical_ty ty with
+               | TVar { id; _ } -> Set.add acc id
+               | _ -> acc)
+            | ARow r ->
+              (match Type.canonical_row r with
+               | RVar { id; _ } -> Set.add acc id
+               | _ -> acc)
+            | AMode _ -> acc)
+        in
+        let check_free_ty ty =
+          if Set.is_empty bound_ids
+          then walk_ty ty
+          else (
+            let found = ref false in
+            let iter : unit Type.Iter.t =
+              { ty =
+                  (fun ~guarded:_ var ->
+                    if not (Set.mem bound_ids var.id)
+                    then (
+                      found := true;
+                      Error ())
+                    else Ok ())
+              ; row =
+                  (fun ~guarded:_ var ->
+                    if not (Set.mem bound_ids var.id)
+                    then (
+                      found := true;
+                      Error ())
+                    else Ok ())
+              ; presence =
+                  (fun ~guarded:_ _ ->
+                    found := true;
+                    Error ())
+              ; mode = (fun _ -> Ok ())
+              }
+            in
+            ignore (Type.iter_ty iter ty : (unit, unit) Result.t);
+            !found)
+        in
+        (match kind with
+         | PAbstract -> false
+         | PAlias ty -> check_free_ty ty
+         | PVariant ctors ->
+           List.exists ctors ~f:(fun (_, args, _) ->
+             List.exists args ~f:check_free_ty)
+         | PRecord fields ->
+           List.exists fields ~f:(fun (_, ty, _) -> check_free_ty ty))
+      | PModule_alias _ -> false)
   and walk_row (row : Type.row) =
     match row with
     | REmpty -> false

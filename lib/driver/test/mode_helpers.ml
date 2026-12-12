@@ -179,7 +179,7 @@ module Positions = struct
         if Set.mem seen id
         then raise_s [%message "cyclic"]
         else row_ row ~seen:(Set.add seen id)
-      | TVar _ -> ()
+      | TVar _ | TPackage _ -> ()
     and row_ (row : Type.row) ~seen =
       match Type.canonical_row row with
       | REmpty | RVar _ -> ()

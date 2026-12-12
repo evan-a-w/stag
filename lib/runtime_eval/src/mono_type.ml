@@ -110,6 +110,25 @@ module Key = struct
         | Row of int
       [@@deriving compare, equal, hash, sexp_of]
 
+      type pkg_slot_kind =
+        | Pkg_val of int
+        | Pkg_mut of int
+        | Pkg_exn
+      [@@deriving compare, equal, hash, sexp_of]
+
+      type pkg_param_kind =
+        | Param_ty
+        | Param_row
+        | Param_mode
+      [@@deriving compare, equal, hash, sexp_of]
+
+      type pkg_type_kind =
+        | Pkg_type_abstract
+        | Pkg_type_alias of int
+        | Pkg_type_variant of (string * int list) list
+        | Pkg_type_record of (string * int) list
+      [@@deriving compare, equal, hash, sexp_of]
+
       type t =
         | Con of Canonical_name.t * arg list
         | Arrow of int * int
@@ -120,6 +139,10 @@ module Key = struct
             }
         | Record of int
         | Variant of int
+        | Package of
+            { slots : (string list * pkg_slot_kind) list
+            ; types : (string list * pkg_param_kind list * pkg_type_kind) list
+            }
         | Weak of int
         | Weak_pres of int * int
         | Row of (Label.t * int) list
@@ -131,7 +154,20 @@ module Key = struct
   end
 
   module T = struct
-    type t =
+    type pkg_slot_kind =
+      | Pkg_val of t
+      | Pkg_mut of t
+      | Pkg_exn
+    [@@deriving compare, equal, hash, sexp_of]
+
+    and pkg_type_kind =
+      | Pkg_type_abstract
+      | Pkg_type_alias of t
+      | Pkg_type_variant of (string * t list) list
+      | Pkg_type_record of (string * t) list
+    [@@deriving compare, equal, hash, sexp_of]
+
+    and t =
       | Con of Canonical_name.t * arg list
       | Arrow of t * t
       | Tuple of t list
@@ -141,6 +177,12 @@ module Key = struct
           }
       | Record of (Label.t * t) list
       | Variant of (Label.t * t) list
+      | Package of
+          { slots : (string list * pkg_slot_kind) list
+          ; types :
+              (string list * Graph_node.pkg_param_kind list * pkg_type_kind)
+                list
+          }
       | Weak of int
       | Weak_pres of int * t
       | Cyclic of Graph_node.t Iarray.t
@@ -492,6 +534,34 @@ module Subst = struct
       Code { inner; context }
     | Record r -> Record (state r)
     | Variant r -> Variant (state r)
+    | Package { slots; types } ->
+      let slots =
+        List.map slots ~f:(fun (path, kind) ->
+          let kind : Key.Graph_node.pkg_slot_kind =
+            match kind with
+            | Pkg_val s -> Pkg_val (state s)
+            | Pkg_mut s -> Pkg_mut (state s)
+            | Pkg_exn -> Pkg_exn
+          in
+          path, kind)
+      in
+      let types =
+        List.map types ~f:(fun (path, params, kind) ->
+          let kind : Key.Graph_node.pkg_type_kind =
+            match kind with
+            | Pkg_type_abstract -> Pkg_type_abstract
+            | Pkg_type_alias s -> Pkg_type_alias (state s)
+            | Pkg_type_variant ctors ->
+              Pkg_type_variant
+                (List.map ctors ~f:(fun (name, args) ->
+                   name, List.map args ~f:state))
+            | Pkg_type_record fields ->
+              Pkg_type_record
+                (List.map fields ~f:(fun (name, fty) -> name, state fty))
+          in
+          path, params, kind)
+      in
+      Package { slots; types }
     | Weak id -> Weak (weak id)
     | Weak_pres (id, inner) ->
       let id = weak id in
@@ -562,6 +632,118 @@ module Subst = struct
          Option.value_exn (Queue.get out i)))
   ;;
 
+  let package_key_parts ~next_id ~depth (psig : Type.package_sig) =
+    let id () =
+      let n = !next_id in
+      decr next_id;
+      n
+    in
+    let self_num = -(depth + 1) in
+    let target = Module_path.self self_num [] in
+    let slots = Type.package_slots ~target ~id psig in
+    let param_path = Module_path.self self_num [ Module_path.Name "$param" ] in
+    let subst_params (params : Type.arg list) (ty : Type.ty) : Type.ty =
+      if List.is_empty params
+      then ty
+      else (
+        let ty_map = Int.Table.create () in
+        let row_map = Int.Table.create () in
+        List.iteri params ~f:(fun i arg ->
+          match arg with
+          | Type.ATy pty ->
+            (match Type.canonical_ty pty with
+             | TVar v ->
+               Hashtbl.set
+                 ty_map
+                 ~key:v.id
+                 ~data:
+                   (Type.TCon
+                      (Canonical_name.create param_path (Int.to_string i), []))
+             | _ -> ())
+          | ARow prow ->
+            (match Type.canonical_row prow with
+             | RVar v ->
+               let marker =
+                 Type.RExtend
+                   ( sprintf "$rparam%d" i
+                   , Present
+                   , Absent
+                   , None
+                   , Type.unit
+                   , REmpty )
+               in
+               Hashtbl.set row_map ~key:v.id ~data:marker
+             | _ -> ())
+          | AMode _ -> ());
+        if Hashtbl.is_empty ty_map && Hashtbl.is_empty row_map
+        then ty
+        else
+          Type.map_ty
+            { ty =
+                (fun var ->
+                  match Hashtbl.find ty_map var.id with
+                  | Some replacement -> replacement
+                  | None -> TVar var)
+            ; row =
+                (fun var ->
+                  match Hashtbl.find row_map var.id with
+                  | Some replacement -> replacement
+                  | None -> RVar var)
+            ; presence = (fun var -> PVar var)
+            ; keeps =
+                (fun var ->
+                  not (Hashtbl.mem ty_map var.id || Hashtbl.mem row_map var.id))
+            ; id
+            ; mode = Fn.id
+            }
+            ty)
+    in
+    let param_kind : Type.arg -> Key.Graph_node.pkg_param_kind = function
+      | ATy _ -> Param_ty
+      | ARow _ -> Param_row
+      | AMode _ -> Param_mode
+    in
+    let rec collect_types ~prefix ~subst_self (s : Type.package_sig) acc =
+      let subst_self ty =
+        let ty = subst_self ty in
+        match s.self with
+        | { root = Self self_id; segments = [] } ->
+          let sub_target =
+            Module_path.self
+              self_num
+              (List.rev_map prefix ~f:(fun seg -> Module_path.Name seg))
+          in
+          Type.substitute_package_self ~self:self_id ~target:sub_target ~id ty
+        | _ -> ty
+      in
+      List.fold s.items ~init:acc ~f:(fun acc item ->
+        match item with
+        | PType { name; params; kind } ->
+          let norm ty = subst_params params (subst_self ty) in
+          let kind =
+            match kind with
+            | PAbstract -> `Abstract
+            | PAlias ty -> `Alias (norm ty)
+            | PVariant ctors ->
+              `Variant
+                (List.map ctors ~f:(fun (cname, cargs, _) ->
+                   cname, List.map cargs ~f:norm))
+            | PRecord fields ->
+              `Record
+                (List.map fields ~f:(fun (fname, fty, _) -> fname, norm fty))
+          in
+          (List.rev (name :: prefix), List.map params ~f:param_kind, kind)
+          :: acc
+        | PModule { name; sig_ } ->
+          collect_types ~prefix:(name :: prefix) ~subst_self sig_ acc
+        | PVal _ | PException _ | PModule_alias _ | PModule_type _ -> acc)
+    in
+    let types =
+      collect_types ~prefix:[] ~subst_self:Fn.id psig [] |> List.rev
+    in
+    slots, types
+  ;;
+
   let key_of_cyclic_ty ~preserve_weak ty =
     let var_id (v : (_, _) Type.Var.t) = v.id in
     let nodes = Queue.create () in
@@ -574,6 +756,8 @@ module Subst = struct
     let weak_rows = By_identity.create ~id:var_id in
     let weak_pres = By_identity.create ~id:var_id in
     let next_weak = ref 0 in
+    let pkg_depth = ref 0 in
+    let next_id = ref (-1) in
     let weak_num table var =
       match By_identity.find table var with
       | Some n -> n
@@ -626,7 +810,7 @@ module Subst = struct
            ignore (memo_chain linked_tys chain idx : int);
            fill idx (Variant (build_row row));
            idx)
-      | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ ->
+      | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ ->
         (match chain with
          | [] -> add (build_ty_struct ty)
          | _ :: _ ->
@@ -656,6 +840,38 @@ module Subst = struct
         let inner = build_ty inner in
         let context = build_row context in
         Code { inner; context }
+      | TPackage psig ->
+        let depth = !pkg_depth in
+        pkg_depth := depth + 1;
+        let slots, types = package_key_parts ~next_id ~depth psig in
+        let slots =
+          List.map slots ~f:(fun ({ path; kind } : Type.Package_slot.t) ->
+            let kind : Key.Graph_node.pkg_slot_kind =
+              match kind with
+              | Val ty -> Pkg_val (build_ty ty)
+              | Mut ty -> Pkg_mut (build_ty ty)
+              | Exn -> Pkg_exn
+            in
+            path, kind)
+        in
+        let types =
+          List.map types ~f:(fun (path, params, kind) ->
+            let kind : Key.Graph_node.pkg_type_kind =
+              match kind with
+              | `Abstract -> Pkg_type_abstract
+              | `Alias ty -> Pkg_type_alias (build_ty ty)
+              | `Variant ctors ->
+                Pkg_type_variant
+                  (List.map ctors ~f:(fun (cname, cargs) ->
+                     cname, List.map cargs ~f:build_ty))
+              | `Record fields ->
+                Pkg_type_record
+                  (List.map fields ~f:(fun (fname, fty) -> fname, build_ty fty))
+            in
+            path, params, kind)
+        in
+        pkg_depth := depth;
+        Package { slots; types }
       | TRecord _ | TVariant _ -> assert false
     and build_row row = linked_row row ~chain:[]
     and linked_row (row : Type.row) ~chain =
@@ -739,6 +955,8 @@ module Subst = struct
     let weak_rows = By_identity.create ~id:var_id in
     let weak_pres = By_identity.create ~id:var_id in
     let next_weak = ref 0 in
+    let pkg_depth = ref 0 in
+    let next_id = ref (-1) in
     let canon_weak table var =
       match By_identity.find table var with
       | Some n -> n
@@ -787,6 +1005,41 @@ module Subst = struct
         else
           Key.Variant
             (go_row ~ty_links ~row_links ~nodes:(Set.add nodes id) row)
+      | TPackage psig ->
+        let depth = !pkg_depth in
+        pkg_depth := depth + 1;
+        let slots, types = package_key_parts ~next_id ~depth psig in
+        let slots =
+          List.map slots ~f:(fun ({ path; kind } : Type.Package_slot.t) ->
+            let kind : Key.pkg_slot_kind =
+              match kind with
+              | Val ty -> Pkg_val (go_ty ~ty_links ~row_links ~nodes ty)
+              | Mut ty -> Pkg_mut (go_ty ~ty_links ~row_links ~nodes ty)
+              | Exn -> Pkg_exn
+            in
+            path, kind)
+        in
+        let types =
+          List.map types ~f:(fun (path, params, kind) ->
+            let kind : Key.pkg_type_kind =
+              match kind with
+              | `Abstract -> Pkg_type_abstract
+              | `Alias ty ->
+                Pkg_type_alias (go_ty ~ty_links ~row_links ~nodes ty)
+              | `Variant ctors ->
+                Pkg_type_variant
+                  (List.map ctors ~f:(fun (cname, cargs) ->
+                     ( cname
+                     , List.map cargs ~f:(go_ty ~ty_links ~row_links ~nodes) )))
+              | `Record fields ->
+                Pkg_type_record
+                  (List.map fields ~f:(fun (fname, fty) ->
+                     fname, go_ty ~ty_links ~row_links ~nodes fty))
+            in
+            path, params, kind)
+        in
+        pkg_depth := depth;
+        Key.Package { slots; types }
     and go_row ~ty_links ~row_links:outer_row_links ~nodes (row : Type.row) =
       let rec collect seen ~spine ~field_row_links acc (row : Type.row) =
         match row with

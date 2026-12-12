@@ -40,7 +40,49 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
        | Bounded (ty, bounds) ->
          Bounded (go ty, List.map bounds ~f:(map_bound_paths ~f))
        | Recursive (ty, var) -> Recursive (go ty, var)
-       | Modality (ty, m) -> Modality (go ty, m))
+       | Modality (ty, m) -> Modality (go ty, m)
+       | Package mty -> Package (map_mty_paths mty ~f))
+  }
+
+and map_mty_paths (mty : Module_type.t) ~f : Module_type.t =
+  let go_mty m = map_mty_paths m ~f in
+  let go_ty t = map_type_paths t ~f in
+  let rec go_kind : Type_decl.Kind.t -> Type_decl.Kind.t = function
+    | Variant ctors ->
+      Variant (List.map ctors ~f:(fun (n, ts) -> n, List.map ts ~f:go_ty))
+    | Record fields -> Record (List.map fields ~f:(fun (n, t) -> n, go_ty t))
+    | Alias t -> Alias (go_ty t)
+    | (Abstract | Splice _) as k -> k
+    | Malformed k -> Malformed (go_kind k)
+  in
+  let go_decl (d : Type_decl.t) : Type_decl.t =
+    { d with kind = go_kind d.kind }
+  in
+  { mty with
+    txt =
+      (match mty.txt with
+       | Path _ as desc -> desc
+       | Sig items ->
+         Sig
+           (List.map items ~f:(fun (item : Module_type.Item.t) ->
+              { item with
+                txt =
+                  (match item.txt with
+                   | Module_type.Item.Type d ->
+                     Module_type.Item.Type (go_decl d)
+                   | Val { name; mut_; ty } ->
+                     Module_type.Item.Val { name; mut_; ty = go_ty ty }
+                   | Exception (n, ts) -> Exception (n, List.map ts ~f:go_ty)
+                   | Module (n, m) -> Module (n, go_mty m)
+                   | Module_type (n, m) -> Module_type (n, go_mty m)
+                   | Include m -> Include (go_mty m)
+                   | (Module_alias _ | Default_modality _) as d -> d)
+              }))
+       | With (inner, With_type (mods, decl)) ->
+         With (go_mty inner, With_type (mods, go_decl decl))
+       | With (inner, (With_module _ as c)) -> With (go_mty inner, c)
+       | Functor ((name, param), res) ->
+         Functor ((name, go_mty param), go_mty res))
   }
 
 and map_bound_paths (bound : Type_expr.Bound.t) ~f : Type_expr.Bound.t =

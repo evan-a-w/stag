@@ -47,6 +47,9 @@ module Type_decl : sig
           in place of the cycles reaching the whole body. *)
       | Abstract
     [@@deriving sexp_of]
+
+    val of_package_kind : Type.package_type_kind -> t
+    val to_package_kind : t -> Type.package_type_kind
   end
 
   (** The [params] are [Generic], and shared with [kind]. *)

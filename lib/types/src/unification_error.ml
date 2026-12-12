@@ -21,6 +21,7 @@ module Row_mismatch_reason = struct
     (** One code context assigns the name, which the other has as not assigned. *)
     | Modes of string * Mode.Error.t
     | Cyclic_row
+    | Structural_mismatch
   [@@deriving sexp_of]
 end
 
@@ -30,6 +31,8 @@ type t = Type.unification_error =
   | Occurs_check_failed of Type.arg
   | Assigned_in_record of string * Type.row
   | Bound_var of Mode.Error.t
+  | Abstract_type_escapes of Module_path.t
+  | Unsized_type of Type.ty
 [@@deriving sexp_of]
 
 let snapshot t =
@@ -45,5 +48,6 @@ let snapshot t =
     Occurs_check_failed (Type.Snapshot.arg snapshot arg)
   | Assigned_in_record (name, row) ->
     Assigned_in_record (name, Type.Snapshot.row snapshot row)
-  | Bound_var _ -> t
+  | Bound_var _ | Abstract_type_escapes _ -> t
+  | Unsized_type ty -> Unsized_type (Type.Snapshot.ty snapshot ty)
 ;;

@@ -22,6 +22,7 @@ module Row_mismatch_reason : sig
     (** One code context assigns the name, which the other has as not assigned. *)
     | Modes of string * Mode.Error.t
     | Cyclic_row
+    | Structural_mismatch
   [@@deriving sexp_of]
 end
 
@@ -36,6 +37,12 @@ type t = Type.unification_error =
   | Bound_var of Mode.Error.t
   (** What a mode constraint needs once a type variable is bound
       ([Watcher.bind]). *)
+  | Abstract_type_escapes of Module_path.t
+  (** A local module's abstract type or module path (or a package's [#self])
+      would escape its scope. *)
+  | Unsized_type of Type.ty
+  (** An unsized abstract type from an unpacked first-class module appeared
+      where a sized value type is required. *)
 [@@deriving sexp_of]
 
 (** With its types as they are now ([Type.Snapshot]). *)

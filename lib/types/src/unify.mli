@@ -66,6 +66,14 @@ val unify_if_present
     are not generalized at greater ranks. *)
 val lower_ty : rank:Type.Rank.t -> Type.ty -> unit
 
+(** Checks that [ty] contains no local-module abstract type or module path of
+    rank greater than [rank], failing with [Abstract_type_escapes] if one is
+    found. *)
+val check_no_escape
+  :  rank:Type.Rank.t
+  -> Type.ty
+  -> (unit, Unification_error.t) Result.t
+
 (** Makes [row] a record's or variant's: none of its entries, including those it
     later gets, is [assigned]. *)
 val in_record : Fresh.t -> Type.row -> (unit, Unification_error.t) Result.t

@@ -24,6 +24,13 @@ module Global_entry : sig
         ; force_fn : Fn_id.t option
         ; layout : Layout.t
         }
+    | Boxed_mut of
+        { data_g : Global_id.t
+        ; state_g : Global_id.t
+        ; init_fn : Fn_id.t
+        ; force_fn : Fn_id.t
+        ; content_layout : Layout.t
+        }
 end
 
 module Fn_info : sig
@@ -128,6 +135,7 @@ module Prog_ctx : sig
     ; eval_global_map : Global_entry.t Compiled.Global_id.Table.t
     ; exn_names : string Queue.t
     ; exn_id_map : int Canonical_name.Table.t
+    ; eval_generative_exn_ids : int Int.Table.t
     ; externs : Extern_decl.t Queue.t
     ; extern_memo : Extern_id.t Extern_key.Table.t
     ; mutable fns : Func.t Fn_id.Map.t
@@ -222,6 +230,7 @@ module Prog_ctx : sig
     -> Global_id.t
 
   val intern_exn : t -> Canonical_name.t -> int
+  val intern_fresh_exn : t -> eval_id:int -> name:string -> int
   val intern_vp_path : t -> Module_path.t -> int
   val intern_sealed_ty : t -> Type.ty option -> int
 

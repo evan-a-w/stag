@@ -19,6 +19,7 @@
 
 #define STAG_GC_ERR_BUF_SIZE     ((size_t)512U)
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
+#define STAG_FRESH_EXN_ID_BASE   ((int64_t)1LL << 62)
 
 /* Fatal internal runtime error (aborts process). */
 STAG_NORETURN void stag_rt_fatal(const char *fmt, ...);
@@ -182,6 +183,9 @@ typedef struct {
   const char **names;
   size_t names_count;
   size_t names_cap;
+  char **fresh_names;
+  size_t fresh_names_count;
+  size_t fresh_names_cap;
 } stag_exn_state_t;
 
 typedef struct stag_capture_chunk {

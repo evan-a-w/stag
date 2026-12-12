@@ -138,7 +138,8 @@ module Decl_path = struct
   let rec of_module_path (path : Module_path.t) =
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some (_ :: _ as segments) -> Root segments
-    | Program, (Some [] | None) | Prelude, _ | Self _, _ -> Resolved_module path
+    | Program, (Some [] | None) | Prelude, _ | Self _, _ | Local _, _ ->
+      Resolved_module path
   ;;
 
   (** A path naming the member of canonical name [name], for messages about
@@ -152,7 +153,7 @@ module Decl_path = struct
       Path
         ((Path.Segment.Name Prelude_path.root :: segments) @ [ Name name.name ])
     | Program, Some segments -> Path (segments @ [ Name name.name ])
-    | Self _, _ | (Prelude | Program), None ->
+    | (Self _ | Local _), _ | (Prelude | Program), None ->
       Resolved (Decl_name.of_canonical name)
   ;;
 
@@ -168,7 +169,7 @@ module Decl_path = struct
     match path.root, Path.written_segments path ~arg:of_module_path with
     | Program, Some segments ->
       Some (Root (segments @ [ Path.Segment.Name name ]))
-    | Program, None | Prelude, _ | Self _, _ -> None
+    | Program, None | Prelude, _ | Self _, _ | Local _, _ -> None
   ;;
 
   (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
@@ -194,7 +195,7 @@ module Decl_path = struct
            (Set.mem root_modules first
             || String.equal first Prelude_path.intrinsic_module)
        | { root = Prelude | Program; segments = _ } -> true
-       | { root = Self _; segments = _ } -> false)
+       | { root = Self _ | Local _; segments = _ } -> false)
       && List.for_all path.segments ~f:named_segment
     and named_segment : Module_path.segment -> bool = function
       | Name _ -> true
@@ -417,6 +418,8 @@ module Defs = struct
     | Modality of type_expr * Mode_expr.t
     (** [t @@ m]: only as a record field's type, a constructor's argument or a
         pointer's type argument, as in [ptr[string @@ external]]. *)
+    | Package of module_type
+    (** [(module S)]: the type of a first-class module value. *)
 
   and row = row_desc Located.t
 
@@ -604,6 +607,14 @@ module Defs = struct
         [Var]'s. *)
     | Forget of Name.t list * expr
     (** [forget x, y in e]: [e] without the bindings of [x] and [y]. *)
+    | Pack of module_expr * module_type option
+    (** [(module M : S)] or [(module M)]: packs a module expression as a value. *)
+    | Let_module of
+        { name : Name.t
+        ; mty : module_type option
+        ; mod_expr : module_expr
+        ; body : expr
+        } (** [let module M (: S)? = me in e]: binds a local module in [e]. *)
     | In_viewpoint of sealed_expr
     (** An expression erased across a seal boundary, carrying the quote's
         viewpoint and optional sealed type; opaque in [Stag.Expr.t]. *)
@@ -696,6 +707,15 @@ module Defs = struct
     | Arg_struct of toplevel list Located.t
     (** [struct ... end]: the application is generative. *)
 
+  and module_expr = module_expr_desc Located.t
+
+  and module_expr_desc =
+    | Struct of toplevel list
+    | Path of Decl_path.t Located.t
+    | Apply of module_expr * module_expr
+    | Unpack of expr * module_type option
+    | Constrained of module_expr * module_type
+
   and module_type = module_type_desc Located.t
 
   and module_type_desc =
@@ -765,6 +785,7 @@ module Type_expr = struct
     | Bounded of t * type_bound list
     | Recursive of t * Name.t
     | Modality of t * Mode_expr.t
+    | Package of module_type
 
   type nonrec row_desc = row_desc =
     | Empty
@@ -989,6 +1010,13 @@ module Expr = struct
     | Attributed of t * Attribute.t
     | Annotated of t * Annot.t
     | Forget of Name.t list * t
+    | Pack of module_expr * module_type option
+    | Let_module of
+        { name : Name.t
+        ; mty : module_type option
+        ; mod_expr : module_expr
+        ; body : t
+        }
     | In_viewpoint of sealed_expr
     | Antiquote of int
     | Error
@@ -1016,6 +1044,21 @@ module Sealed_expr = struct
   let sexp_of_t = sexp_of_sealed_expr
   let compare = compare_sealed_expr
   let equal = equal_sealed_expr
+end
+
+module Module_expr = struct
+  type t = module_expr
+
+  type desc = module_expr_desc =
+    | Struct of toplevel list
+    | Path of Decl_path.t Located.t
+    | Apply of t * t
+    | Unpack of Expr.t * module_type option
+    | Constrained of t * module_type
+
+  let sexp_of_t = sexp_of_module_expr
+  let compare = compare_module_expr
+  let equal = equal_module_expr
 end
 
 module Module_type = struct

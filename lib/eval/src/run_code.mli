@@ -26,6 +26,20 @@ module Decoded : sig
     [@@deriving sexp_of]
   end
 
+  module Package_slot : sig
+    type kind =
+      | Val of Recorded.t
+      | Mut of Recorded.t
+      | Exn
+    [@@deriving sexp_of]
+
+    type t =
+      { path : string list
+      ; kind : kind
+      }
+    [@@deriving sexp_of]
+  end
+
   module Var_ref : sig
     type t =
       | Local of Typed.Ident.t
@@ -43,6 +57,17 @@ module Decoded : sig
       | Toplevel of Canonical_name.t
       | Outside_quote
       | Sealed
+    [@@deriving sexp_of]
+  end
+
+  module Exn_tag_ref : sig
+    type t =
+      | Local of Var_ref.t
+      | Package_slot of
+          { pkg : Var_ref.t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          }
     [@@deriving sexp_of]
   end
 
@@ -69,7 +94,46 @@ module Decoded : sig
           { fields : (string * t) list
           ; rest : Typed.Pattern.Rest.t
           }
+      | Dynamic_exception of
+          { tag : Exn_tag_ref.t
+          ; arg_tys : Recorded.t list
+          ; modalities : Member_modality.t list
+          ; args : t list
+          }
       | Or of t * t
+    [@@deriving sexp_of]
+  end
+
+  module Mut_target : sig
+    type 'e t =
+      | Local of Typed.Ident.t
+      | Toplevel of Syntax.Decl_name.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          ; content_ty : Recorded.t
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Exn_source : sig
+    type 'e t =
+      | Static of Canonical_name.t
+      | Local of Var_ref.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Pack_slot : sig
+    type 'e t =
+      | Val of 'e
+      | Mut of 'e Mut_target.t
+      | Exn of 'e Exn_source.t
     [@@deriving sexp_of]
   end
 
@@ -162,6 +226,40 @@ module Decoded : sig
       | Poly_restrict of t * string
       | Poly_update of t * (string * t) list
       | Poly_variant of string * t option
+      | Pack of
+          { slots : t Pack_slot.t list
+          ; slot_kinds : Package_slot.t list
+          }
+      | Package_get of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          }
+      | Package_get_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          ; content_ty : Recorded.t
+          }
+      | Package_set_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          ; content_ty : Recorded.t
+          ; value : t
+          }
+      | Package_addr_mut of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          ; content_ty : Recorded.t
+          }
+      | Fresh_exn of { name : Canonical_name.t }
+      | Dynamic_exn_construct of
+          { source : t Exn_source.t
+          ; modalities : Member_modality.t list
+          ; args : t list
+          }
       | Expect of string Located.t
       | Type of Syntax.Type_expr.t
     [@@deriving sexp_of]

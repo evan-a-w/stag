@@ -21,5 +21,6 @@ val pattern_type
   :  ?expected:Type.ty
   -> Fresh.t
   -> Scope.t
+  -> at:Mode_rules.Expected.t
   -> pattern:Source.Pattern.t
   -> Typed.Pattern.t * Pattern_var.t list

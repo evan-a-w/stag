@@ -43,6 +43,7 @@ type t =
   | Alloc_exn_string
   | Alloc_exn_string_len
   | Exn_id
+  | Exn_fresh_id
   | Take_pending_exn
   | Match_failure
   | Reached_error
@@ -109,6 +110,7 @@ let c_name = function
   | Alloc_exn_string -> "stag_alloc_exn_string"
   | Alloc_exn_string_len -> "stag_alloc_exn_string_len"
   | Exn_id -> "stag_exn_id"
+  | Exn_fresh_id -> "stag_exn_fresh_id"
   | Take_pending_exn -> "stag_take_pending_exn"
   | Match_failure -> "stag_match_failure"
   | Reached_error -> "stag_reached_error"
@@ -175,7 +177,7 @@ let param_tys : t -> Ty.t list = function
   | Take_pending_exn -> []
   | Alloc_exn_string -> [ I64; Ptr Raw ]
   | Alloc_exn_string_len -> [ I64; Ptr Raw; I64 ]
-  | Match_failure | Reached_error | Test_marker -> [ Ptr Raw ]
+  | Match_failure | Reached_error | Test_marker | Exn_fresh_id -> [ Ptr Raw ]
   | Test_marker_exn -> [ Ptr Raw; Ptr Gc ]
   | Runtime_error -> [ Ptr Raw; Ptr Raw ]
   | Quote_build -> [ Ptr Gc; I64; Ptr Gc; Ptr Raw; I64; I64 ]
@@ -199,7 +201,8 @@ let ret_ty : t -> Ty.t option = function
   | Test_start_index
   | Bench_next_session
   | Bench_next_run
-  | Exn_id -> Some I64
+  | Exn_id
+  | Exn_fresh_id -> Some I64
   | String_equal | String_get | Char_of_code | File_exists | Data_stack_contains
     -> Some I8
   | String_alloc

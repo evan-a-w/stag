@@ -280,6 +280,10 @@ module Make (B : Builder) = struct
       | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
       | Bounded _ | Curried_arrow _ ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Package _ ->
+        raise_s
+          [%message
+            "Lift: first-class modules are not supported in struct quotes"]
       | Splice e ->
         (match A.antiquote Type_expr e with
          | Some lifted -> lifted
@@ -407,6 +411,10 @@ module Make (B : Builder) = struct
       | Attributed (e, a) -> con "Attributed" [ expr e; attribute a ]
       | Annotated (e, a) -> con "Annotated" [ expr e; annot a ]
       | Forget (names, e) -> con "Forget" [ list name names; expr e ]
+      | Pack _ | Let_module _ ->
+        raise_s
+          [%message
+            "Lift: first-class modules are not supported in struct quotes"]
       | In_viewpoint sealed -> con "Sealed" [ B.sealed_expr sealed ]
       | Antiquote i ->
         raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]

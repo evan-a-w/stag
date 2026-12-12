@@ -281,6 +281,15 @@ module Alloc : sig
     -> (Mode.Var.t -> 'a)
     -> 'a * Typed.Allocation.Id.t option
 
+  (** A first-class module package allocated at [loc], of the mode passed to
+      [f]. *)
+  val package
+    :  Ctx.t
+    -> Expected.t
+    -> loc:Loc.t
+    -> (Mode.Var.t -> 'a)
+    -> 'a * Typed.Allocation.Id.t option
+
   (** A quote: the mode of its code. *)
   val code
     :  Ctx.t
@@ -476,7 +485,8 @@ val use
 
 (** [&x], of the [let mut] [entry]: a pointer of type [ty] to its cell. *)
 val address
-  :  Ctx.t
+  :  ?access:Mode.Access.t
+  -> Ctx.t
   -> Expected.t
   -> Env.Entry.t
   -> locks:Env.Lock.t list
@@ -660,3 +670,222 @@ val default_mode_arg
     current region if [local]; in the caller's if [local] under [exclave_]
     (whose modes are the caller's) or made by the caller; else on the heap. *)
 val placement : Site.t -> Typed.Allocation.Placement.t
+
+(** Mode rules for first-class module package packing and slot access. *)
+module Package : sig
+  (** Checks an expression providing an immutable [val] slot of a package of
+      mode [pkg_mode], with signature modalities [(stage, provenance, access)],
+      propagating evaluation effects into [expected]. *)
+  val pack_val
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a
+
+  (** Checks that an immutable value fits a signature's modality
+      [(stage, provenance, access)] (for local module sealing). *)
+  val check_val_modality
+    :  Ctx.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a
+
+  (** Checks that a mutable binding's held mode [held] conforms to a signature's
+      mutable modality [(stage, provenance, access)] (without crossing
+      [Access]). *)
+  val check_mut_modality
+    :  Ctx.t
+    -> held:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Wraps a use of a local/toplevel value sealed with explicit modalities
+      [(stage, provenance, access)] so reads see at least those modalities. *)
+  val seal_val_use
+    :  Ctx.t
+    -> Expected.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a
+
+  (** Checks a mutable cell of held mode [held] (and optional cell mode
+      [cell_mode]) packed into a [val mut] slot of a package of mode [pkg_mode]. *)
+  val pack_mut
+    :  ?cell_mode:Mode.Var.t
+    -> Ctx.t
+    -> pkg_mode:Mode.Var.t
+    -> held:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Checks a local [let mut] entry packed into a [val mut] slot of a package
+      of mode [pkg_mode], crossing [locks] (Closure / Region / Exclave). *)
+  val pack_local_mut
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> entry:Env.Entry.t
+    -> held:Mode.Var.t
+    -> locks:Env.Lock.t list
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Constrains [pkg_mode] for holding a mutable cell slot ([Nonportable],
+      [Gc]). *)
+  val pack_mut_pkg_mode
+    :  Ctx.t
+    -> pkg_mode:Mode.Var.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Reads an immutable [val] slot from a package whose evaluated mode is
+      [pkg_mode]. *)
+  val get_of_mode
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Reads a [val mut] slot from a package whose evaluated mode is [pkg_mode]. *)
+  val get_mut_of_mode
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Assigns to a [val mut] slot of a package whose evaluated mode is
+      [pkg_mode]. *)
+  val set_mut_of_mode
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a
+
+  (** Takes the address of a [val mut] slot of a package whose evaluated mode is
+      [pkg_mode]. *)
+  val addr_mut_of_mode
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> ptr_ty:Type.ty
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Uses [pkg_entry] (crossing [locks]) and reads an immutable [val] slot of
+      type [ty] and modality [(stage, provenance, access)]. *)
+  val get
+    :  ?embedding:((unit -> unit) -> unit)
+    -> Ctx.t
+    -> Expected.t
+    -> pkg_entry:Env.Entry.t
+    -> locks:Env.Lock.t list
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Uses [pkg_entry] (crossing [locks]) and reads a [val mut] slot. *)
+  val get_mut
+    :  ?embedding:((unit -> unit) -> unit)
+    -> Ctx.t
+    -> Expected.t
+    -> pkg_entry:Env.Entry.t
+    -> locks:Env.Lock.t list
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
+  (** Uses [pkg_entry] (crossing [locks]) and assigns to a [val mut] slot,
+      requiring writability on both the package and the slot, and global
+      writable values fitting [(stage, provenance)]. *)
+  val set_mut
+    :  ?embedding:((unit -> unit) -> unit)
+    -> Ctx.t
+    -> Expected.t
+    -> pkg_entry:Env.Entry.t
+    -> locks:Env.Lock.t list
+    -> ty:Type.ty
+    -> stage:Mode.Stage.t
+    -> provenance:Mode.Provenance.t
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a
+
+  (** Uses [pkg_entry] (crossing [locks]) and takes the address of a [val mut]
+      slot, returning a pointer whose mode reflects the package and slot's
+      access/locality. *)
+  val addr_mut
+    :  ?embedding:((unit -> unit) -> unit)
+    -> Ctx.t
+    -> Expected.t
+    -> pkg_entry:Env.Entry.t
+    -> locks:Env.Lock.t list
+    -> ptr_ty:Type.ty
+    -> access:Mode.Access.t
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+end

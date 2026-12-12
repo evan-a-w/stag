@@ -254,6 +254,19 @@ module Field_ref : sig
   val sexp_of_t : t -> Sexp.t
 end
 
+(** Reference to a dynamically allocated exception tag, either from a local
+    [Fresh_exn] binding or a first-class module package slot. *)
+module Exn_tag_ref : sig
+  type t =
+    | Local of Var_ref.t
+    | Package_slot of
+        { pkg : Var_ref.t
+        ; index : int
+        ; slot_kinds : Type.Package_slot.t list
+        }
+  [@@deriving sexp_of]
+end
+
 (** [ty] is the type of the values the node matches. *)
 module Pattern : sig
   module Rest : sig
@@ -281,6 +294,12 @@ module Pattern : sig
       | Poly_record of
           { fields : (string * 'p) list
           ; rest : Rest.t
+          }
+      | Dynamic_exception of
+          { tag : Exn_tag_ref.t
+          ; arg_tys : Type.ty list
+          ; modalities : Member_modality.t list
+          ; args : 'p list
           }
       | Or of 'p * 'p (** Both bind the same idents. *)
       | Error of 'p list
@@ -344,6 +363,7 @@ module Allocation : sig
       | Box (** [Box.make] *)
       | Array (** [[| ... |]], [Array.make], [Array.copy] *)
       | Cell (** Of a [let mut]. *)
+      | Package (** A first-class module package value. *)
     [@@deriving sexp_of, compare, equal]
   end
 
@@ -439,6 +459,39 @@ end
 
 (** [ty] is the type of the node, instantiated where it is a variable. *)
 module Expr : sig
+  module Mut_target : sig
+    type 'e t =
+      | Local of Ident.t
+      | Toplevel of Toplevel_ident.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Exn_source : sig
+    type 'e t =
+      | Static of Canonical_name.t
+      | Local of Var_ref.t
+      | Package_slot of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+    [@@deriving sexp_of]
+  end
+
+  module Pack_slot : sig
+    type 'e t =
+      | Val of 'e
+      | Mut of 'e Mut_target.t
+      | Exn of 'e Exn_source.t
+    [@@deriving sexp_of]
+  end
+
   module Subs : sig
     type 'e t =
       | Explicit of (string * 'e) list
@@ -572,6 +625,42 @@ module Expr : sig
       | Poly_restrict of 'e * string
       | Poly_update of 'e * (string * 'e) list
       | Poly_variant of string * 'e option
+      | Pack of
+          { slots : 'e Pack_slot.t list
+          ; slot_kinds : Type.Package_slot.t list
+          }
+      | Package_get of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          }
+      | Package_get_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+      | Package_set_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; value : 'e
+          }
+      | Package_addr_mut of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
+      | Fresh_exn of { name : Canonical_name.t }
+      (** Allocates a fresh runtime exception tag (of type [Type.exn_tag]) for a
+          generative local [exception] declaration. *)
+      | Dynamic_exn_construct of
+          { source : 'e Exn_source.t
+          ; modalities : Member_modality.t list
+          ; args : 'e list
+          }
       | Expect of string Located.t
       (** Checks the output so far against the string, see [Expect_test_runner]. *)
       | External of

@@ -71,33 +71,63 @@ let instantiate_with
                (ident : Typed.Ident.t)])
     | Toplevel _ as binder -> binder
   in
+  let rename_var_ref ~depth : Typed.Var_ref.t -> Typed.Var_ref.t = function
+    | Bound binder -> Bound (rename_binder ~persistent:false binder)
+    | Persistent binder -> Persistent (rename_binder ~persistent:true binder)
+    | Free name when depth = 0 ->
+      (match entry name with
+       | Some (var_ref, _) -> var_ref
+       | None -> Free name)
+    | (Free _ | By_symbol _ | Prim _ | Intrinsic _) as vr -> vr
+  in
+  let rename_local_ident ident =
+    match Hashtbl.find renames ident with
+    | Some ident -> ident
+    | None ->
+      (match Map.find captured ident with
+       | Some ident -> ident
+       | None ->
+         raise_s
+           [%message
+             "Code_instantiate.instantiate: a local the code does not bind"
+               (ident : Typed.Ident.t)])
+  in
   let rename_annots =
     List.map ~f:(fun (ident, annot) -> Hashtbl.find_exn renames ident, annot)
   in
-  let rec pattern ({ desc; _ } as node : Typed.Pattern.t) =
+  let rec pattern ~depth ({ desc; _ } as node : Typed.Pattern.t) =
+    let pat = pattern ~depth in
     let desc : Typed.Pattern.t Typed.Pattern.Desc.t =
       match desc with
       | (Any | Lit _) as desc -> desc
       | Var ident -> Var (fresh ident)
-      | Tuple patterns -> Tuple (List.map patterns ~f:pattern)
-      | Array { items; open_ } ->
-        Array { items = List.map items ~f:pattern; open_ }
-      | Deref inner -> Deref (pattern inner)
-      | Error patterns -> Error (List.map patterns ~f:pattern)
-      | Or (left, right) -> Or (pattern left, pattern right)
+      | Tuple patterns -> Tuple (List.map patterns ~f:pat)
+      | Array { items; open_ } -> Array { items = List.map items ~f:pat; open_ }
+      | Deref inner -> Deref (pat inner)
+      | Error patterns -> Error (List.map patterns ~f:pat)
+      | Or (left, right) -> Or (pat left, pat right)
       | Construct (constructor, patterns) ->
-        Construct (constructor, List.map patterns ~f:pattern)
+        Construct (constructor, List.map patterns ~f:pat)
       | Record fields ->
-        Record (List.map fields ~f:(fun (field, p) -> field, pattern p))
-      | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:pattern)
+        Record (List.map fields ~f:(fun (field, p) -> field, pat p))
+      | Poly_variant (tag, arg) -> Poly_variant (tag, Option.map arg ~f:pat)
       | Poly_record { fields; rest } ->
-        let fields = List.map fields ~f:(fun (label, p) -> label, pattern p) in
+        let fields = List.map fields ~f:(fun (label, p) -> label, pat p) in
         let rest : Typed.Pattern.Rest.t =
           match rest with
           | (Closed | Open) as rest -> rest
           | Bind ident -> Bind (fresh ident)
         in
         Poly_record { fields; rest }
+      | Dynamic_exception { tag; arg_tys; modalities; args } ->
+        let tag : Typed.Exn_tag_ref.t =
+          match tag with
+          | Local tag_ref -> Local (rename_var_ref ~depth tag_ref)
+          | Package_slot { pkg; index; slot_kinds } ->
+            Package_slot { pkg = rename_var_ref ~depth pkg; index; slot_kinds }
+        in
+        Dynamic_exception
+          { tag; arg_tys; modalities; args = List.map args ~f:pat }
     in
     { node with desc }
   in
@@ -154,12 +184,27 @@ let instantiate_with
           let args = Nonempty_list.map fun_.args ~f:fresh in
           Fun { fun_ with args; annots = rename_annots fun_.annots }
         | Match { scrutinee; cases; exception_cases } ->
-          let rename = List.map ~f:(fun (p, body) -> pattern p, body) in
+          let rename = List.map ~f:(fun (p, body) -> pattern ~depth p, body) in
           Match
             { scrutinee
             ; cases = rename cases
             ; exception_cases = rename exception_cases
             }
+        | Pack { slots; slot_kinds } ->
+          let slots =
+            List.map slots ~f:(function
+              | Typed.Expr.Pack_slot.Mut (Local ident) ->
+                Typed.Expr.Pack_slot.Mut (Local (rename_local_ident ident))
+              | Exn (Local tag_ref) ->
+                Exn (Local (rename_var_ref ~depth tag_ref))
+              | ( Val _
+                | Mut (Toplevel _ | Package_slot _)
+                | Exn (Static _ | Package_slot _) ) as slot -> slot)
+          in
+          Pack { slots; slot_kinds }
+        | Dynamic_exn_construct { source = Local tag_ref; modalities; args } ->
+          Dynamic_exn_construct
+            { source = Local (rename_var_ref ~depth tag_ref); modalities; args }
         | Splice { code; subs = Implicit providers } ->
           Splice
             { code

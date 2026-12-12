@@ -18,6 +18,31 @@ module Mode_arg_key = struct
   [@@deriving compare, equal, hash, sexp_of]
 end
 
+module Member_modality_key = struct
+  type t =
+    | Id
+    | Meet of
+        { stage : int
+        ; provenance : int
+        ; locality : int
+        ; access : int
+        }
+    | Param of int
+  [@@deriving compare, equal, hash, sexp_of]
+
+  let of_modality : Member_modality.t -> t = function
+    | Id -> Id
+    | Meet { stage; provenance; locality; access } ->
+      Meet
+        { stage = Mode.Stage.index stage
+        ; provenance = Mode.Provenance.index provenance
+        ; locality = Mode.Locality.index locality
+        ; access = Mode.Access.index access
+        }
+    | Param i -> Param i
+  ;;
+end
+
 module Mode_key = struct
   type t =
     | Fixed of Mode.Const.t
@@ -37,9 +62,53 @@ type t =
   | Code of t * row
   | Record of row
   | Variant of row
+  | Package of package_sig
   | Var of int
   | Cycle of int
   | Struct_cycle of int
+
+and package_sig =
+  { self : Module_path.t
+  ; items : package_item list
+  }
+
+and package_item =
+  | PType of
+      { name : string
+      ; params : arg list
+      ; kind : package_type_kind
+      }
+  | PVal of
+      { name : string
+      ; mut_ : bool
+      ; ty : t
+      ; stage : int
+      ; provenance : int
+      ; access : int
+      }
+  | PException of
+      { name : string
+      ; args : t list
+      ; modalities : Member_modality_key.t list
+      }
+  | PModule of
+      { name : string
+      ; sig_ : package_sig
+      }
+  | PModule_alias of
+      { name : string
+      ; target : Module_path.t
+      }
+  | PModule_type of
+      { name : string
+      ; sig_ : package_sig
+      }
+
+and package_type_kind =
+  | PAbstract
+  | PAlias of t
+  | PVariant of (string * t list * Member_modality_key.t list) list
+  | PRecord of (string * t * Member_modality_key.t) list
 
 and row =
   { entries : (string * Presence.t * Presence.t * t) list
@@ -137,6 +206,11 @@ module Ctx = struct
     ; row_vars : int Int.Table.t
     ; pres_vars : int Int.Table.t
     ; mode_vars : int Int.Table.t
+    ; self_ids : int Int.Table.t
+    ; mutable bound_ty_params : int Int.Map.t
+    ; mutable bound_row_params : int Int.Map.t
+    ; mutable bound_mode_params : int Int.Map.t
+    ; mutable next_param : int
     ; active_tys : Int.Hash_set.t
     ; active_structs : Int.Hash_set.t
     ; active_rows : Int.Hash_set.t
@@ -150,6 +224,11 @@ module Ctx = struct
     ; row_vars = Int.Table.create ()
     ; pres_vars = Int.Table.create ()
     ; mode_vars = Int.Table.create ()
+    ; self_ids = Int.Table.create ()
+    ; bound_ty_params = Int.Map.empty
+    ; bound_row_params = Int.Map.empty
+    ; bound_mode_params = Int.Map.empty
+    ; next_param = 0
     ; active_tys = Int.Hash_set.create ()
     ; active_structs = Int.Hash_set.create ()
     ; active_rows = Int.Hash_set.create ()
@@ -160,6 +239,39 @@ module Ctx = struct
 
   let intern table id =
     Hashtbl.find_or_add table id ~default:(fun () -> Hashtbl.length table)
+  ;;
+
+  let rec normalize_module_path t (path : Module_path.t) : Module_path.t =
+    if Hashtbl.is_empty t.self_ids
+    then path
+    else (
+      let root : Module_path.Root.t =
+        match path.root with
+        | Self id ->
+          (match Hashtbl.find t.self_ids id with
+           | Some normalized -> Self normalized
+           | None -> path.root)
+        | Prelude | Program | Local _ -> path.root
+      in
+      let segments = List.map path.segments ~f:(normalize_segment t) in
+      { root; segments })
+
+  and normalize_segment t (seg : Module_path.segment) : Module_path.segment =
+    match seg with
+    | Name _ | Struct_arg _ -> seg
+    | Apply (f, args) ->
+      Apply (normalize_segment t f, List.map args ~f:(normalize_module_path t))
+  ;;
+
+  let normalize_canonical_name t (cn : Canonical_name.t) : Canonical_name.t =
+    if Hashtbl.is_empty t.self_ids
+    then cn
+    else Canonical_name.create (normalize_module_path t cn.module_) cn.name
+  ;;
+
+  let alloc_param t =
+    t.next_param <- t.next_param - 1;
+    t.next_param
   ;;
 
   (* As [intern], noting a variable's state the first time, when moded: a
@@ -187,9 +299,22 @@ module Ctx = struct
   let side_key t ~fix (side : Arrow_modes.Side.t) : Mode_key.t =
     match Arrow_modes.Side.fix side ~fix with
     | Fixed const -> Fixed const
-    | Var var -> Var (intern t.mode_vars (Mode.Var.id var))
+    | Var var ->
+      let id = Mode.Var.id var in
+      let n =
+        match Map.find t.bound_mode_params id with
+        | Some n -> n
+        | None -> intern t.mode_vars id
+      in
+      Var n
     | Var_at { var; locality; why = _ } ->
-      Var_at { var = intern t.mode_vars (Mode.Var.id var); locality }
+      let id = Mode.Var.id var in
+      let n =
+        match Map.find t.bound_mode_params id with
+        | Some n -> n
+        | None -> intern t.mode_vars id
+      in
+      Var_at { var = n; locality }
   ;;
 
   let side t (side : Arrow_modes.Side.t) =
@@ -251,7 +376,14 @@ and mode_arg (ctx : Ctx.t) (m : Mode_arg.t) : Mode_arg_key.t =
          { stage = Mode.Stage.index stage
          ; provenance = Mode.Provenance.index provenance
          }
-     | Var v -> Var (Ctx.intern ctx.mode_vars (Mode.Var.id v)))
+     | Var v ->
+       let id = Mode.Var.id v in
+       let n =
+         match Map.find ctx.bound_mode_params id with
+         | Some n -> n
+         | None -> Ctx.intern ctx.mode_vars id
+       in
+       Var n)
 
 and arg (ctx : Ctx.t) (a : Type.arg) : arg =
   match a with
@@ -264,9 +396,17 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
   | TVar v ->
     (match v.state with
      | Unbound _ | Generic ->
-       Var
-         (Ctx.intern_var ctx ctx.ty_vars v.id ~state:v.state ~generic:(fun () ->
-            generic ctx v ~bound:Nothing.unreachable_code))
+       (match Map.find ctx.bound_ty_params v.id with
+        | Some n -> Var n
+        | None ->
+          Var
+            (Ctx.intern_var
+               ctx
+               ctx.ty_vars
+               v.id
+               ~state:v.state
+               ~generic:(fun () ->
+                 generic ctx v ~bound:Nothing.unreachable_code)))
      | Link target ->
        if Hash_set.mem ctx.active_tys v.id
        then Cycle (Ctx.intern ctx.ty_vars v.id)
@@ -278,12 +418,13 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
              let args = List.map args ~f:(arg ctx) in
              (* The arguments fix the expansion only up to its modes. *)
              if Option.is_some ctx.moded then ignore (ty ctx target : t);
-             Abbrev (name, args)
+             Abbrev (Ctx.normalize_canonical_name ctx name, args)
            | None -> ty ctx target
          in
          Hash_set.remove ctx.active_tys v.id;
          result))
-  | TCon (name, args) -> Con (name, List.map args ~f:(arg ctx))
+  | TCon (name, args) ->
+    Con (Ctx.normalize_canonical_name ctx name, List.map args ~f:(arg ctx))
   | TArrow (a, b, modes) ->
     let a = ty ctx a in
     let b = ty ctx b in
@@ -313,6 +454,89 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
       let result = Variant (row ctx r) in
       Hash_set.remove ctx.active_structs id;
       result)
+  | TPackage pkg -> Package (package_sig ctx pkg)
+
+and package_sig (ctx : Ctx.t) (pkg : Type.package_sig) : package_sig =
+  let prev_self =
+    match pkg.self with
+    | { root = Self id; segments = [] } ->
+      let prev = Hashtbl.find ctx.self_ids id in
+      let normalized = Hashtbl.length ctx.self_ids in
+      Hashtbl.set ctx.self_ids ~key:id ~data:normalized;
+      Some (id, prev)
+    | _ -> None
+  in
+  let self = Ctx.normalize_module_path ctx pkg.self in
+  let items = List.map pkg.items ~f:(package_item ctx) in
+  Option.iter prev_self ~f:(fun (id, prev) ->
+    match prev with
+    | Some prev -> Hashtbl.set ctx.self_ids ~key:id ~data:prev
+    | None -> Hashtbl.remove ctx.self_ids id);
+  { self; items }
+
+and package_item (ctx : Ctx.t) (item : Type.package_item) : package_item =
+  match item with
+  | PType { name; params; kind } ->
+    let prev_ty = ctx.bound_ty_params in
+    let prev_row = ctx.bound_row_params in
+    let prev_mode = ctx.bound_mode_params in
+    let params =
+      List.map params ~f:(fun (p : Type.arg) ->
+        match p with
+        | ATy (TVar v) ->
+          let n = Ctx.alloc_param ctx in
+          ctx.bound_ty_params <- Map.set ctx.bound_ty_params ~key:v.id ~data:n;
+          Ty (Var n)
+        | ARow (RVar v) ->
+          let n = Ctx.alloc_param ctx in
+          ctx.bound_row_params <- Map.set ctx.bound_row_params ~key:v.id ~data:n;
+          Row { entries = []; tail = Var n }
+        | AMode (Var m) ->
+          let n = Ctx.alloc_param ctx in
+          ctx.bound_mode_params
+          <- Map.set ctx.bound_mode_params ~key:(Mode.Var.id m) ~data:n;
+          Mode (Var n)
+        | _ -> arg ctx p)
+    in
+    let kind : package_type_kind =
+      match kind with
+      | PAbstract -> PAbstract
+      | PAlias t -> PAlias (ty ctx t)
+      | PVariant ctors ->
+        PVariant
+          (List.map ctors ~f:(fun (cname, args, mods) ->
+             ( cname
+             , List.map args ~f:(ty ctx)
+             , List.map mods ~f:Member_modality_key.of_modality )))
+      | PRecord fields ->
+        PRecord
+          (List.map fields ~f:(fun (fname, fty, fmod) ->
+             fname, ty ctx fty, Member_modality_key.of_modality fmod))
+    in
+    ctx.bound_ty_params <- prev_ty;
+    ctx.bound_row_params <- prev_row;
+    ctx.bound_mode_params <- prev_mode;
+    PType { name; params; kind }
+  | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
+    PVal
+      { name
+      ; mut_
+      ; ty = ty ctx ty'
+      ; stage = Mode.Stage.index stage
+      ; provenance = Mode.Provenance.index provenance
+      ; access = Mode.Access.index access
+      }
+  | PException { name; args; modalities } ->
+    PException
+      { name
+      ; args = List.map args ~f:(ty ctx)
+      ; modalities = List.map modalities ~f:Member_modality_key.of_modality
+      }
+  | PModule { name; sig_ } -> PModule { name; sig_ = package_sig ctx sig_ }
+  | PModule_alias { name; target } ->
+    PModule_alias { name; target = Ctx.normalize_module_path ctx target }
+  | PModule_type { name; sig_ } ->
+    PModule_type { name; sig_ = package_sig ctx sig_ }
 
 and row (ctx : Ctx.t) (r : Type.row) : row =
   let seen = String.Hash_set.create () in
@@ -323,13 +547,16 @@ and row (ctx : Ctx.t) (r : Type.row) : row =
     | RVar v ->
       (match v.state with
        | Unbound _ | Generic ->
-         Var
-           (Ctx.intern_var
-              ctx
-              ctx.row_vars
-              v.id
-              ~state:v.state
-              ~generic:(fun () -> generic ctx v ~bound:(row_bound ctx)))
+         (match Map.find ctx.bound_row_params v.id with
+          | Some n -> Var n
+          | None ->
+            Var
+              (Ctx.intern_var
+                 ctx
+                 ctx.row_vars
+                 v.id
+                 ~state:v.state
+                 ~generic:(fun () -> generic ctx v ~bound:(row_bound ctx))))
        | Link target ->
          if Hash_set.mem ctx.active_rows v.id
          then Cycle (Ctx.intern ctx.row_vars v.id)
@@ -513,6 +740,7 @@ module Unification_error_key = struct
       | Assigned of string
       | Modes of string * Mode.Error.t
       | Cyclic_row
+      | Structural_mismatch
     [@@deriving compare, equal, hash, sexp_of]
 
     let of_reason (r : Unification_error.Row_mismatch_reason.t) : t =
@@ -522,6 +750,7 @@ module Unification_error_key = struct
       | Assigned s -> Assigned s
       | Modes (s, e) -> Modes (s, e)
       | Cyclic_row -> Cyclic_row
+      | Structural_mismatch -> Structural_mismatch
     ;;
   end
 
@@ -531,6 +760,8 @@ module Unification_error_key = struct
     | Occurs_check_failed of arg
     | Assigned_in_record of string * row
     | Bound_var of Mode.Error.t
+    | Abstract_type_escapes of Module_path.t
+    | Unsized_type of t
   [@@deriving compare, equal, hash, sexp_of]
 
   let of_error (e : Unification_error.t) : t =
@@ -544,5 +775,7 @@ module Unification_error_key = struct
     | Occurs_check_failed a -> Occurs_check_failed (arg ctx a)
     | Assigned_in_record (name, r) -> Assigned_in_record (name, row ctx r)
     | Bound_var e -> Bound_var e
+    | Abstract_type_escapes path -> Abstract_type_escapes path
+    | Unsized_type t -> Unsized_type (ty ctx t)
   ;;
 end

@@ -5,6 +5,11 @@ module Root : sig
     | Prelude
     | Program
     | Self of int
+    | Local of
+        { id : int
+        ; name : string
+        ; rank : int
+        }
   [@@deriving compare, equal, hash, sexp_of]
 end
 
@@ -49,8 +54,11 @@ include Comparable.S_plain with type t := t
 val program : segment list -> t
 val prelude : segment list -> t
 val self : int -> segment list -> t
+val local : id:int -> name:string -> rank:int -> segment list -> t
 val is_self : t -> bool
 val self_id : t -> int option
+val is_local : t -> bool
+val local_id : t -> int option
 
 (** [program], [prelude] or [self] of [Name]s. *)
 val of_names : Root.t -> string list -> t
@@ -99,6 +107,9 @@ val substitute : t -> (t * t) list -> t
     untouched. *)
 val substitute_root : t -> self:int -> target:t -> t
 
+(** Remaps every [Self id] root (including inside [Apply] arguments) via [f]. *)
+val remap_self : t -> f:(int -> int) -> t
+
 (** Whether [t] has a [Self] root or an application argument that transitively
     mentions a [Self] root. *)
 val mentions_self : t -> bool
@@ -107,7 +118,15 @@ val mentions_self : t -> bool
     mentions [Self id]. *)
 val mentions_self_id : t -> self:int -> bool
 
+(** Whether [t] has root [Local { id; _ }] or an application argument that
+    transitively mentions [Local { id; _ }]. *)
+val mentions_local_id : t -> id:int -> bool
+
+(** The maximum [rank] of any [Local] root in [t] or transitively in its
+    application arguments, if any. *)
+val max_local_rank : t -> int option
+
 (** Whether [t] can be written in source syntax: rooted at [Prelude] or
-    [Program], and no segment or application argument is a [Struct_arg] or
-    [Self]-rooted path. *)
+    [Program], and no segment or application argument is a [Struct_arg],
+    [Self]-rooted, or [Local]-rooted path. *)
 val is_source_path : t -> bool
