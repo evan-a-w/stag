@@ -49,6 +49,15 @@ val count
     their implied [regional] upper bound. *)
 val bound_curry : t -> Mode.Var.t -> unit
 
+(** Records a contravariant or invariant curried arrow's [(res, curry)] pair
+    whose [curry] may be [local]. [settle] decides whether the arrow can print
+    as [-> @(res)] (whose read-back sets [curry = join regional res], keeping
+    local curried callbacks accepted) instead of bounding [curry <= regional]. *)
+val callback_curry : t -> res:Mode.Var.t -> curry:Mode.Var.t -> unit
+
+(** Whether [settle] decided to print this callback arrow as [-> @(res)]. *)
+val is_curried_callback : t -> res:Mode.Var.t -> curry:Mode.Var.t -> bool
+
 (** Records [var], counted as the result of a curried arrow, as the partial
     application holding [captured], the arguments before it on its arrow spine,
     with the arrow's [curry] if it reads back as what [Curried_capture.curry]

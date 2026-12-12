@@ -541,24 +541,27 @@ let rec match_compiled_sig
                                let inst_p =
                                  Scheme.instantiate fresh ~rank pval.scheme
                                in
+                               let bounds =
+                                 Seal_bounds.take fresh ~rank [ inst_p ]
+                               in
+                               let modes_general =
+                                 Mode.Var.Generality.take
+                                   (Scheme.general_modes ~rank [ inst_p ])
+                                   ~rank
+                               in
+                               let layouts_general =
+                                 Layout_generality.take [ inst_p ]
+                               in
                                if not
                                     (pval.mut_
-                                     || Curry_bounds.relate
-                                          ~got:inst_a
-                                          ~expected:inst_p)
+                                     || (Curry_bounds.relate
+                                           ~got:inst_a
+                                           ~expected:inst_p
+                                         && Result.is_ok
+                                              (Mode.Var.Generality.check
+                                                 modes_general)))
                                then result := false
                                else (
-                                 let bounds =
-                                   Seal_bounds.take fresh ~rank [ inst_p ]
-                                 in
-                                 let modes_general =
-                                   Mode.Var.Generality.take
-                                     (Scheme.general_modes ~rank [ inst_p ])
-                                     ~rank
-                                 in
-                                 let layouts_general =
-                                   Layout_generality.take [ inst_p ]
-                                 in
                                  let types_ok =
                                    Result.is_ok
                                      (sub_compiled_val

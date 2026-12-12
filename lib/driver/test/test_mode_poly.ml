@@ -322,7 +322,7 @@ let prov = .< let mut cell = "a" in let f (u : string) = cell in .~both >.
     val f : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val user : <<'a @ 'm1>{r : 'a @ 'm2 <- _; ..'b} @ 'm0>{..'c} with nonportable <= 'm0 and 'm2 <= 'm1
     val pair : <'a @ 'm1>{..'b} @ 'm0 -> (<'c @ 'm4>{..'d} @ 'm3 -> <'a * 'c @ 'm6>{..'e} @ 'm5) @ 'm2 where ..'b <= {..'e}, ..'d <= {..'e} with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm1 <= 'm6 and 'm3 <= 'm5 and 'm3 <= global and 'm4 <= 'm6 and nonportable <= 'm6 and gc <= 'm5 and gc <= 'm2
-    val both : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{cell?'_c : mut?'_d string @ '_m4 <- '_m5; f?'_e : immut (string @ '_m7 -> string @ '_m8) @ '_m6; ..'_f} where '_d => assign(cell : string @ '_m5 <= '_m9), ..'_f <= {..'_g} except [cell; f] with nonportable gc <= '_m0 and '_m2 <= '_m1 and nonportable <= '_m4 and nonportable gc <= '_m6 and nonportable <= '_m8 and '_m9 <= '_m4 and '_m9 <= '_m6 and release(locality('_m9)) <= locality('_m6) and '_m9 <= '_m8 and release(locality('_m9)) <= locality('_m8)
+    val both : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{cell?'_c : mut?'_d string @ '_m4 <- '_m5; f?'_e : immut (string @ '_m7 -> string @ '_m8) @ '_m6; ..'_f} where '_d => assign(cell : string @ '_m5 <= '_m9), ..'_f <= {..'_g} except [cell; f] with nonportable gc <= '_m0 and '_m2 <= '_m1 and nonportable <= '_m4 and nonportable gc <= '_m6 and nonportable <= '_m8 and provenance('_m9) <= provenance('_m4) and locality('_m9) <= locality('_m4) and provenance('_m9) <= provenance('_m6) and release(locality('_m9)) <= locality('_m6) and provenance('_m9) <= provenance('_m8) and release(locality('_m9)) <= locality('_m8)
     val prov : <<'_a @ '_m1>{r : '_a @ '_m2 <- '_m3; ..'_b} * string @ '_m0>{..'_c} with nonportable gc <= '_m0 and '_m2 <= '_m1
     |}]
 ;;
@@ -465,7 +465,7 @@ let r2 = .~q2
     {|
     val q : <('a @ 'm0 -> 'a @ 'm1) @ _>{..'b} with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable
     val r : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable
-    val q2 : <(string @ 'm0 -> string @ 'm1) @ _>{..'a} with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable and nonportable <= 'm1
+    val q2 : <(string @ 'm0 -> string @ 'm1) @ _>{..'a} with provenance('m0) <= provenance('m1) and release(locality('m0)) <= locality('m1) and 'm0 <= portable and nonportable <= 'm1
     val r2 : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= portable and nonportable <= 'm1
     |}]
 ;;
@@ -729,7 +729,7 @@ let fixed (x : string @ portable) (y : string) = meet3 x y x
     let diverge_copy : unit @ 'm0 -> 'a @ _ with portable <= 'm0 = diverge
     let meet3_copy : 'a @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2 -> 'a @ 'm3 with meet('m0, 'm1, 'm2) <= 'm3 = meet3
     let meet_via_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with meet('m0, 'm1) <= 'm2 = meet_via
-    let meet_fn_copy : ('a @ 'm1 -> ('a @ 'm3 -> (unit -> 'a @ 'm5) @ 'm4) @ 'm2) @ 'm0 -> ('a @ 'm1 -> ('a @ 'm3 -> (unit -> 'a @ 'm5) @ 'm4) @ 'm2) @ 'm6 with 'm0 <= 'm6 and release(locality('m0)) <= locality('m6) and 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= 'm4 and release(locality('m3)) <= locality('m4) and meet('m1, 'm3) <= 'm5 and gc <= 'm4 and gc <= 'm2 = meet_fn
+    let meet_fn_copy : ('a @ 'm1 -> ('a @ 'm3 -> (unit -> 'a @ 'm5) @ 'm4) @ 'm2) @ 'm0 -> ('a @ 'm1 -> ('a @ 'm3 -> (unit -> 'a @ 'm5) @ 'm4) @ 'm2) @ 'm6 with 'm0 <= 'm6 and release(locality('m0)) <= locality('m6) and stage('m1) <= stage('m4) and provenance('m1) <= provenance('m4) and release(locality('m1)) <= locality('m4) and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and release(locality('m1)) <= locality('m2) and stage('m3) <= stage('m4) and provenance('m3) <= provenance('m4) and release(locality('m3)) <= locality('m4) and meet('m1, 'm3) <= 'm5 and gc <= 'm4 and gc <= 'm2 = meet_fn
     let meet_loc_copy : 'a @ 'm0 -> 'a @ 'm1 -> unit -> 'a @ 'm2 with meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) = meet_loc
     let use_meet3_copy : string @ _ -> string @ _ -> string @ _ = use_meet3
     let fixed_copy : string @ 'm0 -> string @ 'm1 -> string @ 'm2 with portable <= 'm0 and provenance('m0) <= provenance('m7) and meet(locality('m0), regional) <= locality('m7) and provenance('m0) <= provenance('m4) and meet(locality('m0), regional) <= locality('m4) and 'm0 <= portable and stage('m1) <= stage('m3) and provenance('m1) <= provenance('m3) and meet(locality('m1), regional) <= locality('m3) and meet(stage('m4), stage('m3)) <= stage('m6) and meet(provenance('m4), provenance('m3)) <= provenance('m6) and meet(locality('m4), locality('m3)) <= locality('m6) and portable <= 'm7 and stage('m5) <= stage('m2) and provenance('m5) <= provenance('m2) and locality('m5) <= locality('m2) and meet(stage('m6), stage('m7)) <= stage('m5) and meet(provenance('m6), provenance('m7)) <= provenance('m5) and meet(locality('m6), locality('m7)) <= locality('m5) and portable <= 'm4 and portable <= 'm3 = fixed

@@ -354,7 +354,18 @@ let check_value_type
   in
   let expected = Scheme.instantiate t ~rank:scope.rank expanded_scheme in
   let expected_printed ~print = print (display expanded_scheme) in
-  match compiled_val.mut_ || Curry_bounds.relate ~got ~expected with
+  let bounds = Seal_bounds.take t ~rank:scope.rank [ expected ] in
+  let modes_general =
+    Mode.Var.Generality.take
+      (Scheme.general_modes ~rank:scope.rank [ expected ])
+      ~rank:scope.rank
+  in
+  let layouts_general = Layout_generality.take [ expected ] in
+  match
+    compiled_val.mut_
+    || (Curry_bounds.relate ~got ~expected
+        && Result.is_ok (Mode.Var.Generality.check modes_general))
+  with
   | false ->
     let suggested =
       expected_printed ~print:(fun ty ->
@@ -368,13 +379,6 @@ let check_value_type
          ~loc
          (Signature_value_returns_function { name; suggested; defined_at }))
   | true ->
-    let bounds = Seal_bounds.take t ~rank:scope.rank [ expected ] in
-    let modes_general =
-      Mode.Var.Generality.take
-        (Scheme.general_modes ~rank:scope.rank [ expected ])
-        ~rank:scope.rank
-    in
-    let layouts_general = Layout_generality.take [ expected ] in
     let types_general =
       Result.is_ok (sub_value t scope ~exact:compiled_val.mut_ ~got ~expected)
       && Seal_bounds.implied bounds ~implementation:[ got ]

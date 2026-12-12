@@ -598,8 +598,8 @@ let b z = let _ = a z in .< ident >.
   [%expect
     {|
     val ident : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val a : 'a @ 'm0 -> <(string @ 'm2 -> string @ 'm3) @ 'm1>{..'b} @ _ with portable <= 'm0 and nonportable <= 'm1 and 'm2 <= 'm3 and release(locality('m2)) <= locality('m3)
-    val b : 'a @ _ -> <(string @ 'm1 -> string @ 'm2) @ 'm0>{..'b} @ _ with nonportable <= 'm0 and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
+    val a : 'a @ 'm0 -> <(string @ 'm2 -> string @ 'm3) @ 'm1>{..'b} @ _ with portable <= 'm0 and nonportable <= 'm1 and stage('m2) <= stage('m3) and provenance('m2) <= provenance('m3) and release(locality('m2)) <= locality('m3)
+    val b : 'a @ _ -> <(string @ 'm1 -> string @ 'm2) @ 'm0>{..'b} @ _ with nonportable <= 'm0 and stage('m1) <= stage('m2) and provenance('m1) <= provenance('m2) and release(locality('m1)) <= locality('m2)
     |}]
 ;;
 
@@ -1000,7 +1000,7 @@ let h (u : unit) =
     {|
     val ident : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val mut g : ptr[int]
-    val h : unit @ _ -> <(ptr[int] @ 'm1 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2) @ 'm0>{..'a} @ _ with nonportable gc <= 'm0 and local <= 'm1 and 'm1 <= 'm2 and 'm3 <= global and nonportable gc <= 'm2
+    val h : unit @ _ -> <(ptr[int] @ 'm1 -> (ptr[int] @ 'm3 -> unit @ _) @ 'm2) @ 'm0>{..'a} @ _ with nonportable gc <= 'm0 and local <= 'm1 and provenance('m1) <= provenance('m2) and 'm3 <= global and local nonportable gc <= 'm2
     This expression has type ptr[int] @ regional -> ptr[int] @ local but an expression was expected of type ptr[int] @ regional -> ptr[int]
     Their modes differ: This is local, because it is annotated local (at t.stag:6:25-30), then q is passed to the function (at t.stag:6:5-77), then q is used (at t.stag:6:62-63), then it is passed to a function (at t.stag:6:58-63), then x is passed to the function (at t.stag:2:27-54), then x is used (at t.stag:2:49-50), then the function returns it (at t.stag:2:27-54), but must be at most global, because g is a toplevel (at t.stag:3:12-22), then g holds it (at t.stag:3:12-22), then it is assigned to g (at t.stag:6:67-77), then the function returns it (at t.stag:6:72-77)
     |}]

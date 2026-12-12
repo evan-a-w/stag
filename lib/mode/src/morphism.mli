@@ -29,6 +29,10 @@ val borrow : t
     seen from the enclosing one. *)
 val release : t
 
+(** On locality, [x |-> join regional x]: [curry <= join_regional(res)] iff
+    [curry <= join regional res], so [curry] is [local] only when [res] is. *)
+val join_regional : t
+
 (** On [axis], the right adjoint of [x |-> meet x point]: [x <= right y] iff
     [meet x point <= y]. *)
 val meet_with : Axis.Any.t -> int -> t

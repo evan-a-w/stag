@@ -906,17 +906,29 @@ module Vars = struct
      [Curried_capture.curry]; else the default, as a function value's, which the
      result's mode says how local it is. A curried result written without a mode
      has its own ([partial]). *)
-  let curry t ~(res : Arrow_modes.Side.t) ~curried_result : Arrow_modes.Side.t =
+  let curry t ~(res : Arrow_modes.Side.t) ~curried_result ~loc
+    : Arrow_modes.Side.t
+    =
     match t with
     | Annotation vars
       when (not vars.signature)
            || Mode_relation.unwritten_curry_is_any vars.relation ->
       Var (Annotation_vars.fresh_mode vars)
-    | Annotation _ when curried_result ->
-      Fixed
-        { Arrow_modes.default_const with
-          locality = Curried_capture.curry_of res
-        }
+    | Annotation vars when curried_result ->
+      (match Arrow_modes.Side.on_axis res Locality with
+       | Point (locality, _) ->
+         Fixed
+           { Arrow_modes.default_const with
+             locality = Curried_capture.curry ~upper:locality
+           }
+       | Var res_var ->
+         let curry = Annotation_vars.fresh_mode vars in
+         let reason =
+           Mode.Reason.create ~loc "it is a curried arrow's partial application"
+         in
+         Mode.Error.ok_exn
+           (Curried_capture.constrain_curry curry ~res:res_var reason);
+         Var curry)
     | Annotation _ | Params _ -> Arrow_modes.default_curry
   ;;
 
@@ -1623,7 +1635,7 @@ let rec elaborate'
           in
           ( elaborated
           , side2
-          , Vars.curry vars ~res:side2 ~curried_result:false
+          , Vars.curry vars ~res:side2 ~curried_result:false ~loc:ty2.loc
           , { ty2 with txt = Type_expr.Moded (syntax, mode) } )
         | _ ->
           let%map.Result elaborated, side2, syntax =
@@ -1631,7 +1643,7 @@ let rec elaborate'
           in
           ( elaborated
           , side2
-          , Vars.curry vars ~res:side2 ~curried_result:false
+          , Vars.curry vars ~res:side2 ~curried_result:false ~loc:ty2.loc
           , syntax )
       in
       let%map.Result () = result_floor side2 ~loc:syntax2.loc in
@@ -1696,7 +1708,12 @@ let rec elaborate'
                 , ty2
                 , { arg = side1
                   ; res = side2
-                  ; curry = Vars.curry vars ~res:side2 ~curried_result:true
+                  ; curry =
+                      Vars.curry
+                        vars
+                        ~res:side2
+                        ~curried_result:true
+                        ~loc:mode.loc
                   } )
             , Type_expr.Curried_arrow (syntax1, mode, syntax2) )
           | _ ->
@@ -2347,17 +2364,8 @@ let elaborate t module_ (vars : Annotation_vars.t) expr ~splices =
       in
       Mode.Error.ok_exn (Curried_capture.constrain partial ~captured reason);
       Option.iter curry ~f:(fun curry ->
-        let fixed : Mode.Const.t =
-          { Arrow_modes.default_const with
-            locality =
-              Curried_capture.unwritten_curry_of
-                captured
-                ~known:Curried_capture.fixed_locality
-          }
-        in
         Mode.Error.ok_exn
-          (let%bind.Result () = Mode.Var.at_least_const curry fixed reason in
-           Mode.Var.at_most_const curry fixed reason)));
+          (Curried_capture.constrain_curry curry ~res:partial reason)));
   ty, syntax
 ;;
 

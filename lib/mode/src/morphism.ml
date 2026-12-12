@@ -105,6 +105,12 @@ let release =
   locality ~right:[| Global; Global; Local |] ~left:[| Global; Local; Local |]
 ;;
 
+let join_regional =
+  locality
+    ~right:[| Regional; Regional; Local |]
+    ~left:[| Global; Global; Local |]
+;;
+
 let src t = t.src
 let dst t = t.dst
 
@@ -118,6 +124,7 @@ let named =
   ; "cross_portable", cross_portable
   ; "borrow", borrow
   ; "release", release
+  ; "join_regional", join_regional
   ]
 ;;
 

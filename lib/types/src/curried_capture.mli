@@ -48,26 +48,22 @@ val known_upper : Mode.Axis.Any.t -> held:int option list -> int option
 
 (** The [curry] a curried arrow's result written without a mode reads back with,
     holding values at [held] on locality ([None] for one not known, which makes
-    it unbounded): as [curry_of] its upper bound. [Type_env], [Type.Printer] and
-    [Mode_printing] all decide it by this. *)
+    it unbounded). [Type.Printer] and [Mode_printing] decide it by this. *)
 val unwritten_curry : held:int option list -> Mode.Locality.t
-
-(** [unwritten_curry] of the partial application holding [captured]: a point is
-    known, a variable as [known] says. *)
-val unwritten_curry_of
-  :  Arrow_modes.Side.t list
-  -> known:(Mode.Var.t -> Mode.Locality.t option)
-  -> Mode.Locality.t
 
 (** Whether [curry] reads back as [expected], an unwritten one's: a point equal
     to it, or a variable that may be it, which checking against the printing
     makes it. *)
 val curry_reads_back : Arrow_modes.Side.t -> expected:Mode.Locality.t -> bool
 
-(** A variable's locality, if fixed: what [constrain] knows of it. *)
-val fixed_locality : Mode.Var.t -> Mode.Locality.t option
+(** The [curry] locality of a curried arrow whose result has locality [upper]:
+    unbounded if [local], else [regional]. *)
+val curry : upper:Mode.Locality.t -> Mode.Locality.t
 
-(** The [curry] of the arrow of a partial application at [partial], by its upper
-    bound: unbounded if it may be [local], as of a curried function, else the
-    default. *)
-val curry_of : Arrow_modes.Side.t -> Mode.Locality.t
+(** Constrains [curry], fresh, to be [join regional res] on locality (and the
+    default on the other axes): [local] iff [res] is [local], else [regional]. *)
+val constrain_curry
+  :  Mode.Var.t
+  -> res:Mode.Var.t
+  -> Mode.Reason.t
+  -> (unit, Mode.Error.t) Result.t

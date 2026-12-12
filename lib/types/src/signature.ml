@@ -807,10 +807,11 @@ and lines
       && (abbreviations name || Scope.declares_in_enclosing enclosing name)
     else abbreviations name
   in
-  let printed ?(declaration = false) ?(polar = false) f =
+  let printed ?(declaration = false) ?(polar = false) ?(exact = false) f =
     let printer =
       Type.Printer.create
         ~polar
+        ~exact
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~signature:(interface || in_module_type)
@@ -905,25 +906,24 @@ and lines
   function
   | Value ({ name; mut_; scheme; _ } as value) when interface || in_module_type
     ->
+    let exact = in_module_type || mut_ in
     let line, weak =
       (* An interface's [val] is matched by submoding, a module type's by
          equivalence, and a [mut] one is assigned too. *)
-      printed
-        ~polar:(polar && (not in_module_type) && not mut_)
-        (fun printer ->
-          let ty = Type.Printer.ty printer scheme in
-          sprintf
-            "val %s%s : %s%s"
-            (if mut_ then "mut " else "")
-            name
-            ty
-            (match
-               Value_modality.written
-                 (value_modality value ~crosses_access)
-                 ~default
-             with
-             | [] -> ""
-             | atoms -> " @@ " ^ String.concat ~sep:" " atoms))
+      printed ~polar:(polar && not exact) ~exact (fun printer ->
+        let ty = Type.Printer.ty printer scheme in
+        sprintf
+          "val %s%s : %s%s"
+          (if mut_ then "mut " else "")
+          name
+          ty
+          (match
+             Value_modality.written
+               (value_modality value ~crosses_access)
+               ~default
+           with
+           | [] -> ""
+           | atoms -> " @@ " ^ String.concat ~sep:" " atoms))
     in
     (* A weak variable has no syntax: no interface gives its type. One fixed to
        a point prints as that constant, which reads back as it. *)
