@@ -66,7 +66,7 @@ module View = struct
 
   let common_period ~limit x y =
     let quotient = x / gcd x y in
-    if quotient > limit / y then None else Some (quotient*y)
+    if quotient > limit / y then None else Some (quotient * y)
   ;;
 
   (* The common period can be much larger than the span, or even overflow.
@@ -76,9 +76,11 @@ module View = struct
     and hi = Int.min x.hi y.hi in
     let bit = x.bit || y.bit in
     let next = Int.min x.next y.next in
-    match common_period ~limit:(Int.min (bound - 1) (hi-lo)) x.period y.period with
+    match
+      common_period ~limit:(Int.min (bound - 1) (hi - lo)) x.period y.period
+    with
     | None -> run bit i next
-    | Some period -> {bit;lo;hi;next;period}
+    | Some period -> { bit; lo; hi; next; period }
   ;;
 
   let slice t ~base ~first ~stop =
@@ -93,11 +95,15 @@ end
 let witness_work = Work.create "runtime.bitmap.witness"
 
 module Period = struct
-  type t = {lo:int;hi:int;period:int}
+  type t =
+    { lo : int
+    ; hi : int
+    ; period : int
+    }
 end
 
-(* In witness mode also record the enclosing periods during the same descent
-   to the constant run. Clip them to their enclosing slices in root coordinates. *)
+(* In witness mode also record the enclosing periods during the same descent to
+   the constant run. Clip them to their enclosing slices in root coordinates. *)
 let rec inspect periods base first enclosing_stop bound t i : View.t =
   let tracing = Option.is_some periods in
   if tracing then Work.incr witness_work;
@@ -105,7 +111,13 @@ let rec inspect periods base first enclosing_stop bound t i : View.t =
     match periods with
     | None -> ()
     | Some acc ->
-      acc := Period.{lo=Int.max first (base+lo);hi=base+Int.min (enclosing_stop-base) hi;period}:: !acc
+      acc
+      := Period.
+           { lo = Int.max first (base + lo)
+           ; hi = base + Int.min (enclosing_stop - base) hi
+           ; period
+           }
+         :: !acc
   in
   if i >= t.extent
   then View.run false t.extent Int.max_value
@@ -121,10 +133,18 @@ let rec inspect periods base first enclosing_stop bound t i : View.t =
       View.run bit i (Int.min t.extent (i + Int.min n (64 - (i % 64))))
     | Repeat { pattern; stride } ->
       let index = i % stride in
-      let origin = base+i-index in
+      let origin = base + i - index in
       if tracing then record 0 t.extent stride;
-      let part = inspect periods origin (Int.max first origin)
-        (Int.min enclosing_stop (Int.min (base+t.extent) (origin+stride))) bound pattern index in
+      let part =
+        inspect
+          periods
+          origin
+          (Int.max first origin)
+          (Int.min enclosing_stop (Int.min (base + t.extent) (origin + stride)))
+          bound
+          pattern
+          index
+      in
       if tracing || stride >= bound
       then
         View.slice
@@ -151,19 +171,32 @@ let rec inspect periods base first enclosing_stop bound t i : View.t =
         View.run false lo s.first)
       else
         View.slice
-          (inspect periods (base+s.base) (Int.max first (base+s.first))
-             (Int.min (base+Int.min stop t.extent) enclosing_stop) bound s.bits (i - s.base))
+          (inspect
+             periods
+             (base + s.base)
+             (Int.max first (base + s.first))
+             (Int.min (base + Int.min stop t.extent) enclosing_stop)
+             bound
+             s.bits
+             (i - s.base))
           ~base:s.base
           ~first:s.first
           ~stop:(Int.min stop t.extent)
     | Or parts ->
       let rec combined bound =
-        let v = Map.fold
-          parts
-          ~init:(View.run false 0 t.extent)
-          ~f:(fun ~key:_ ~data acc ->
-            View.union ~bound ~i acc (inspect None 0 0 Int.max_value bound data i)) in
-        if tracing && v.period > 1 then (
+        let v =
+          Map.fold
+            parts
+            ~init:(View.run false 0 t.extent)
+            ~f:(fun ~key:_ ~data acc ->
+              View.union
+                ~bound
+                ~i
+                acc
+                (inspect None 0 0 Int.max_value bound data i))
+        in
+        if tracing && v.period > 1
+        then (
           record v.lo v.hi v.period;
           combined v.period)
         else v
@@ -172,7 +205,6 @@ let rec inspect periods base first enclosing_stop bound t i : View.t =
 ;;
 
 let view_below bound t i = inspect None 0 0 Int.max_value bound t i
-
 let view = view_below Int.max_value
 let mem t i = i >= 0 && (view t i).bit
 
@@ -183,7 +215,7 @@ let mem t i = i >= 0 && (view t i).bit
 let witnesses t i =
   let acc = ref [] in
   let run = inspect (Some acc) 0 0 Int.max_value Int.max_value t i in
-  run,!acc
+  run, !acc
 ;;
 
 (* Two periodic sequences which agree for p+q consecutive positions agree
@@ -402,17 +434,18 @@ module Occupancy = struct
       ; common : (int * Window.t) option
       }
 
-    let empty = {exact=Int.Map.empty;common=None}
+    let empty = { exact = Int.Map.empty; common = None }
 
     let adjacent (prev : Window.t) offset =
       prev.start <= offset && offset <= prev.stop && offset < prev.expiry
     ;;
 
     let join (prev : Window.t) (current : Window.t) : Window.t =
-      { start=prev.start
-      ; stop=Int.max current.stop prev.stop
-      ; expiry=Int.min current.expiry prev.expiry
-      ; support=Support.join current.support prev.support }
+      { start = prev.start
+      ; stop = Int.max current.stop prev.stop
+      ; expiry = Int.min current.expiry prev.expiry
+      ; support = Support.join current.support prev.support
+      }
     ;;
 
     let exclude (t : t) ~offset ~period ~stop ~distance ~support =
@@ -423,33 +456,41 @@ module Occupancy = struct
       else if expiry = stop
       then t, stop, support
       else (
-        let current : Window.t = {start=offset;stop;expiry;support} in
+        let current : Window.t = { start = offset; stop; expiry; support } in
         let window =
           match Map.find t.exact period with
           | Some prev when adjacent prev offset -> join prev current
           | _ -> current
         in
-        (* Adjacent witnesses need not have the same stride. Their union
-           repeats at any common multiple until the earliest expiry. Keep
-           the exact windows too: an extra witness with a large period
-           should never destroy a shorter proof. *)
+        (* Adjacent witnesses need not have the same stride. Their union repeats
+           at any common multiple until the earliest expiry. Keep the exact
+           windows too: an extra witness with a large period should never
+           destroy a shorter proof. *)
         let common, mixed =
           match t.common with
-          | Some (p,prev) when adjacent prev offset ->
-            if prev.stop >= stop then p,prev
+          | Some (p, prev) when adjacent prev offset ->
+            if prev.stop >= stop
+            then p, prev
             else (
               let w = join prev current in
-              match View.common_period ~limit:(w.expiry-w.start) p period with
-              | Some common -> common,w
-              | None -> period,window)
-          | _ -> period,window
+              match View.common_period ~limit:(w.expiry - w.start) p period with
+              | Some common -> common, w
+              | None -> period, window)
+          | _ -> period, window
         in
-        let take (best,proof) p (w:Window.t) =
-          if w.stop - w.start >= p && w.expiry > best then w.expiry,w.support
-          else best,proof
+        let take (best, proof) p (w : Window.t) =
+          if w.stop - w.start >= p && w.expiry > best
+          then w.expiry, w.support
+          else best, proof
         in
-        let next,proof = take (take (stop,support) period window) common mixed in
-        ({exact=Map.set t.exact ~key:period ~data:window;common=Some (common,mixed)},next,proof))
+        let next, proof =
+          take (take (stop, support) period window) common mixed
+        in
+        ( { exact = Map.set t.exact ~key:period ~data:window
+          ; common = Some (common, mixed)
+          }
+        , next
+        , proof ))
     ;;
 
     let extend ~first ~side ~base (search, best, support) (v : Period.t) =

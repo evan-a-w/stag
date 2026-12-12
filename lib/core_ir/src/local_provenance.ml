@@ -700,9 +700,10 @@ let check_program (program : Program.t) =
   let get target =
     Option.value (Hashtbl.find summaries target) ~default:Summary.empty
   in
-  let publish target s =
+  let recursive = Local_call_graph.recursive_functions program in
+  let publish ~widen target s =
     let old = get target in
-    let next = Summary.join old s in
+    let next = Summary.join ~widen old s in
     if not (Summary.equal old next)
     then (
       Hashtbl.set summaries ~key:target ~data:next;
@@ -726,8 +727,8 @@ let check_program (program : Program.t) =
         get target
       in
       let s = analyse fn ~lookup ~signature in
-      publish (Direct id) s;
-      publish (Signature (List.map fn.params ~f:snd, fn.ret)) s
+      publish ~widen:(Set.mem recursive id) (Direct id) s;
+      publish ~widen:false (Signature (List.map fn.params ~f:snd, fn.ret)) (get (Direct id))
     done;
     Ok ()
   with

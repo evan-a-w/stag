@@ -277,6 +277,81 @@ let%expect_test "composing inner conflict windows across enclosing cycles" =
     |}]
 ;;
 
+let%expect_test "placement across adjacent stride-two and stride-four regions" =
+  let fit n =
+    let module O = Bitmap.Occupancy in
+    let bitmap shape = Layout.ptr_bitmap (layout shape) in
+    let used =
+      bitmap
+        (struct_
+           [ array (struct_ [ ptr; i64 ]) ~length:(2 * n)
+           ; array (struct_ [ i64; ptr; i64; ptr ]) ~length:n
+           ])
+    in
+    let bits = bitmap (array (struct_ [ ptr; i64; ptr; i64 ]) ~length:n) in
+    let occupied =
+      match
+        O.place
+          O.empty
+          ~first:0
+          ~stop:(8 * n)
+          ~bits:used
+          ~aligned:true
+          ~search:O.Search.empty
+      with
+      | Ok used -> used
+      | Error _ -> assert false
+    in
+    let rec loop search first =
+      match
+        O.place
+          occupied
+          ~first
+          ~stop:(first + (4 * n))
+          ~bits
+          ~aligned:true
+          ~search
+      with
+      | Ok _ -> first
+      | Error (next, search) -> loop search next
+    in
+    loop O.Search.empty 1
+  in
+  let dense n =
+    let used =
+      Array.init (8 * n) ~f:(fun i ->
+        if i < 4 * n then i % 2 = 0 else i % 2 = 1)
+    in
+    let rec fits i j =
+      i + j >= 8 * n
+      || j >= 4 * n
+      || (Bool.equal used.(i + j) (j % 2 = 0) && fits i (j + 1))
+    in
+    let rec loop i = if fits i 0 then i else loop (i + 1) in
+    loop 1
+  in
+  printf
+    "dense first fits agree=%b\n"
+    (List.for_all (List.range 1 65) ~f:(fun n -> fit n = dense n));
+  List.iter [ 100; 1_000_000 ] ~f:(fun n ->
+    let first, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () -> fit n)
+    in
+    printf
+      "n=%d first=%d bounded work=%b\n"
+      n
+      first
+      (Map.find_exn costs "runtime.bitmap" < 500
+       && Map.find_exn costs "runtime.bitmap.witness" < 500
+       && Map.find_exn costs "allocated_words" < 100_000));
+  [%expect
+    {|
+    dense first fits agree=true
+    n=100 first=401 bounded work=true
+    n=1000000 first=4000001 bounded work=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect
