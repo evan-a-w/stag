@@ -49,23 +49,22 @@ means edited locally, not verified. Keep the reproducers when closing items.
   for the entire frame, including scalar suffixes, without partial mutation.
   `Block.Repr` owns classification; test the 50,888-byte stride where
   reserving the capacity word reduces the maximum by one element.
-  Re-audit found `runtime_eval/frame_layout.ml` still accumulates unchecked
-  sizes and can fail after entering a region but before cleanup is installed.
-  Both now use `Frame_layout.Builder`; recheck packed versus word-padded
-  placement, rollback and region balance for ordinary and tail calls.
-  LLVM now shares `Verify.check_statics` to reject missing or mismatched
-  descriptors. Verify externally declared JIT statics still pass.
-- [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
+  Both backends now use `Frame_layout.Builder`. Re-audit found that
+  `Exclave` clears the region mark before snapshotting can fail. Keep one
+  typed region state and check stack depth and budget on tail replacement
+  and snapshot failures. LLVM shares `Verify.check_statics`, but split JIT
+  objects omit transitive dependencies of external declarations. Validate
+  only defined initialisers, resolving references against all declarations.
+- [ ] **Array parity — patched.** `Array.make 4611686018427387904 ()`
   diverged between native and evaluator. Shared logical maximum `2^62−1`;
   also enforce the physical layout limit in Treewalk (try length `2^55`
   with element `1`). Paged storage must not retain cleared defaults or dead
   slots in copies. Check page transitions, stale addresses after growth,
   pop/clear and reuse, and doubling at the limit.
-  Native literals now check capacity. Treewalk still needs to route literals
-  through the shared plan. Verify zero-size pointer identity across indices
-  and growth (native returns the header, Treewalk used page/index identity).
-  Test duplicate canonical declarations after the resolver switched to
-  first-write-wins, chained substitutions, open rows and polymorphic aliases.
+  Native and Treewalk literals now check capacity. Treewalk uses a stable
+  header cell for zero-stride addresses; verify across indices, growth and
+  copying. `test_shape.ml` covers first-added declaration precedence. Check
+  chained substitutions, open rows and polymorphic aliases separately.
 - [ ] **Core IR escapes — re-audit failed.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
