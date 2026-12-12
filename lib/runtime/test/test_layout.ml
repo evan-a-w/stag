@@ -146,6 +146,63 @@ let%expect_test "periodic search: a long match followed by a disagreement" =
     |}]
 ;;
 
+let%expect_test "periodic placement of two-word and unaligned scalar cases" =
+  let test length =
+    let alternating = array (struct_ [ i64; ptr ]) ~length in
+    let check candidate =
+      let t, costs =
+        Stag_runtime.Import.Work.Private.measure (fun () ->
+          layout (c_union [ alternating; candidate ]))
+      in
+      (Layout.place t [ Case 1 ]).offset = ((length * 2) + 1) * 8
+      && Map.find_exn costs "runtime.bitmap" < 100
+    in
+    printf
+      "length=%d two words=%b nine bytes=%b\n"
+      length
+      (check (array i64 ~length:2))
+      (check (array i8 ~length:9))
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    length=100 two words=true nine bytes=true
+    length=1000000 two words=true nine bytes=true
+    |}]
+;;
+
+let%expect_test "comparison and hashing preserve nested periodic structure" =
+  let test length =
+    let inner = array (struct_ [ ptr; i64 ]) ~length in
+    let shape = array (struct_ [ inner; i64 ]) ~length:2 in
+    let build () = Layout.ptr_bitmap (layout shape) in
+    let a = build ()
+    and b = build () in
+    let check a b =
+      let same, costs =
+        Stag_runtime.Import.Work.Private.measure (fun () ->
+          Bitmap.equal a b && Bitmap.hash a = Bitmap.hash b)
+      in
+      same
+      && Map.find_exn costs "runtime.bitmap" < 100
+      && Map.find_exn costs "allocated_words" < 100_000
+    in
+    printf
+      "length=%d nested=%b union=%b\n"
+      length
+      (check a b)
+      (check (Bitmap.union a (Bitmap.single 0)) b)
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    length=100 nested=true union=true
+    length=1000000 nested=true union=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect

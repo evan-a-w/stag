@@ -64,6 +64,53 @@ let%expect_test "shift and repeat: carries, overlap, exact word boundaries" =
     |}]
 ;;
 
+let%expect_test "frame append, hash distribution, occupancy bounds" =
+  let frame n =
+    let (bits, encoded), costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        let result = ref Bitmap.empty in
+        for i = 0 to n - 1 do
+          result := Bitmap.union !result (Bitmap.single (2 * i))
+        done;
+        !result, Bitmap.to_words !result)
+    in
+    let roundtrip = Bitmap.of_words encoded in
+    printf
+      "n=%d bounded allocation=%b equal=%b equal hashes=%b\n"
+      n
+      (Map.find_exn costs "allocated_words" < n * 1000)
+      (Bitmap.equal bits roundtrip)
+      (Bitmap.hash bits = Bitmap.hash roundtrip)
+  in
+  frame 100;
+  frame 20_000;
+  let common = Bitmap.union (Bitmap.all_ones 32) (Bitmap.single 4096) in
+  let hashes =
+    List.init 256 ~f:(fun i ->
+      Bitmap.hash (Bitmap.union common (Bitmap.single (i + 32))))
+  in
+  let bad =
+    Or_error.try_with (fun () ->
+      Bitmap.Occupancy.place
+        Bitmap.Occupancy.empty
+        ~first:1
+        ~stop:2
+        ~bits:(Bitmap.all_ones 2)
+        ~aligned:true
+        ~search:Bitmap.Occupancy.Search.empty)
+  in
+  printf
+    "distributed=%b invalid footprint rejected=%b\n"
+    (Set.length (Int.Set.of_list hashes) > 250)
+    (Or_error.is_error bad);
+  [%expect
+    {|
+    n=100 bounded allocation=true equal=true equal hashes=true
+    n=20000 bounded allocation=true equal=true equal hashes=true
+    distributed=true invalid footprint rejected=true
+    |}]
+;;
+
 let%expect_test "empty, single, all_ones, normalization" =
   let b0 = Bitmap.empty in
   let b_norm = Bitmap.of_words [| 0L; 0L; 0L |] in

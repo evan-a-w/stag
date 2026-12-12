@@ -328,7 +328,7 @@ let find_case_offset (layout : t) ~min_offset ~reserved_range ~used =
              ~first:(off / 8)
              ~stop:(((end_ - 1) / 8) + 1)
              ~bits:layout.ptr_bitmap
-             ~aligned:(layout.align >= 8)
+             ~aligned:(off % 8 = 0)
              ~search:state
          with
          | Ok used -> off, used

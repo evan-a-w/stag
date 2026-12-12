@@ -72,7 +72,7 @@ module View = struct
   ;;
 end
 
-let rec view t i : View.t =
+let rec view_below bound t i : View.t =
   if i >= t.extent
   then View.run false t.extent Int.max_value
   else (
@@ -87,13 +87,21 @@ let rec view t i : View.t =
       View.run bit i (Int.min t.extent (i + Int.min n (64 - (i % 64))))
     | Repeat { pattern; stride } ->
       let index = i % stride in
-      let part = view pattern index in
-      { bit = part.bit
-      ; next = Int.min t.extent (i - index + Int.min stride part.next)
-      ; lo = 0
-      ; hi = t.extent
-      ; period = stride
-      }
+      let part = view_below bound pattern index in
+      if stride >= bound
+      then
+        View.slice
+          part
+          ~first:(i - index)
+          ~base:(i - index)
+          ~stop:(Int.min t.extent (i - index + stride))
+      else
+        { bit = part.bit
+        ; next = Int.min t.extent (i - index + Int.min stride part.next)
+        ; lo = 0
+        ; hi = t.extent
+        ; period = stride
+        }
     | Slices slices ->
       let stop, s = Option.value_exn (Map.closest_key slices `Greater_than i) in
       if i < s.first
@@ -106,31 +114,34 @@ let rec view t i : View.t =
         View.run false lo s.first)
       else
         View.slice
-          (view s.bits (i - s.base))
+          (view_below bound s.bits (i - s.base))
           ~base:s.base
           ~first:s.first
           ~stop:(Int.min stop t.extent)
     | Or (a, b) ->
-      let x = view a i in
-      if x.bit
-      then View.run true i x.next
-      else (
-        let y = view b i in
-        View.run y.bit i (if y.bit then y.next else Int.min x.next y.next)))
+      let x = view_below bound a i in
+      let y = view_below bound b i in
+      let period = Int.max x.period y.period in
+      let bit = x.bit || y.bit in
+      let next = Int.min x.next y.next in
+      if period % Int.min x.period y.period = 0
+      then { bit; next; lo = Int.max x.lo y.lo; hi = Int.min x.hi y.hi; period }
+      else View.run bit i next)
 ;;
 
+let view = view_below Int.max_value
 let mem t i = i >= 0 && (view t i).bit
 
 (* Two periodic sequences which agree for p+q consecutive positions agree
    throughout their common periodic interval (Fine-Wilf). This comparison also
    returns the phase information needed to skip rejected placements. *)
 let difference a ~a_base b ~b_base ~first ~stop =
-  let rec scan i =
+  let rec scan bound stop i =
     if i >= stop
     then None
     else (
-      let a_view = view a (i - a_base)
-      and b_view = view b (i - b_base) in
+      let a_view = view_below bound a (i - a_base)
+      and b_view = view_below bound b (i - b_base) in
       let end_ =
         Int.min
           stop
@@ -138,24 +149,34 @@ let difference a ~a_base b ~b_base ~first ~stop =
              (a_base + Int.min (stop - a_base) a_view.hi)
              (b_base + Int.min (stop - b_base) b_view.hi))
       in
-      let limit = Int.min end_ (i + a_view.period + b_view.period) in
-      check i limit end_ a_view b_view)
-  and check i limit end_ (x : View.t) (y : View.t) =
-    Work.incr work;
-    if not (Bool.equal x.bit y.bit)
-    then Some (i, x, y)
-    else (
-      let next =
-        Int.min
-          (a_base + Int.min (limit - a_base) x.next)
-          (b_base + Int.min (limit - b_base) y.next)
-      in
-      if next >= limit
-      then scan end_
-      else
-        check next limit end_ (view a (next - a_base)) (view b (next - b_base)))
+      Work.incr work;
+      if not (Bool.equal a_view.bit b_view.bit)
+      then Some (i, a_view, b_view)
+      else (
+        let period = Int.max a_view.period b_view.period in
+        if period = 1
+        then scan bound stop end_
+        else (
+          (* Recurse on a single proof window, opening the outer repetition
+             rather than flattening any compressed patterns inside it. *)
+          let limit =
+            Int.min
+              end_
+              (i
+               +
+               if a_view.period = b_view.period
+               then period
+               else a_view.period + b_view.period)
+          in
+          match scan period limit i with
+          | None -> scan bound stop end_
+          | Some (j, _, _) ->
+            Some
+              ( j
+              , view_below bound a (j - a_base)
+              , view_below bound b (j - b_base) ))))
   in
-  scan first
+  scan Int.max_value stop first
 ;;
 
 let compare a b =
@@ -191,12 +212,33 @@ let shift t ~words =
 
 let single i = shift (all_ones 1) ~words:i
 
+(* Non-overlapping additions, including frame construction, extend the interval
+   tree rather than creating nested binary OR expressions. *)
+let slices t =
+  match t.form with
+  | Slices s when fst (Map.max_elt_exn s) = t.extent -> s
+  | _ -> Int.Map.singleton t.extent { first = 0; base = 0; bits = t }
+;;
+
 let union a b =
   if is_empty a
   then b
   else if is_empty b || phys_equal a b
   then a
-  else { extent = Int.max a.extent b.extent; form = Or (a, b) }
+  else (
+    let left, right = if a.extent <= b.extent then a, b else b, a in
+    let r = slices right in
+    let form =
+      if left.extent <= (snd (Map.min_elt_exn r)).first
+      then (
+        let l = slices left in
+        let big, small = if Map.length l >= Map.length r then l, r else r, l in
+        Slices
+          (Map.fold small ~init:big ~f:(fun ~key ~data acc ->
+             Map.set acc ~key ~data)))
+      else Or (a, b)
+    in
+    { extent = right.extent; form })
 ;;
 
 let repeat t ~stride_words:stride ~count =
@@ -289,6 +331,14 @@ module Occupancy = struct
      map. An accepted case fills only the gaps: existing overlaps have just been
      proved identical, including their padding. *)
   let place t ~first ~stop ~bits ~aligned ~search =
+    if first < 0 || stop < first || bits.extent > stop - first
+    then
+      raise_s
+        [%message
+          "Bitmap.Occupancy.place: invalid footprint"
+            (first : int)
+            (stop : int)
+            ~extent:(bits.extent : int)];
     let add_gap occupied i end_ =
       if i >= end_
       then occupied
@@ -327,21 +377,41 @@ module Occupancy = struct
              if not aligned
              then Error (prev.next, search)
              else (
+               (* A mismatch persists when we move the occupied word forward by
+                  its period and/or the candidate word backward by its period.
+                  Record both progressions. Do not skip a few phases on the
+                  strength of a short uniform run: that leaves holes in the
+                  residue proof. A run at least one period wide proves *all*
+                  phases at once. *)
+               let left = j - first - x.lo
+               and right = prev.hi - j - 1 in
+               let exclude search ~period ~distance ~width =
+                 if width >= period
+                 then search, first + (distance / period * period) + width
+                 else if period = 1
+                 then search, first + 1
+                 else
+                   Search.exclude
+                     search
+                     ~offset:first
+                     ~period
+                     ~last:(first + distance)
+               in
                let search, a =
-                 Search.exclude
+                 exclude
                    search
-                   ~offset:first
                    ~period:x.period
-                   ~last:(j - x.lo)
+                   ~distance:left
+                   ~width:(if y.period = 1 then right + 1 else 0)
                in
                let search, b =
-                 Search.exclude
+                 exclude
                    search
-                   ~offset:first
                    ~period:y.period
-                   ~last:(first + (prev.hi - j) - 1)
+                   ~distance:right
+                   ~width:(if x.period = 1 then left + 1 else 0)
                in
-               Error (Int.max (first + (prev.next - j)) (Int.max a b), search))))
+               Error (Int.max a b, search))))
     in
     loop t.occupied first
   ;;
@@ -476,9 +546,55 @@ let prefix t ~limit =
   loop 0 limit []
 ;;
 
+(* A polynomial over every bit, evaluated modulo the native integer width.
+   Associativity makes segmentation irrelevant. Exponentiating the affine
+   transformation of a period costs log(count), not count applications. *)
+module Fingerprint = struct
+  type t =
+    { scale : int
+    ; value : int
+    }
+
+  let empty = { scale = 1; value = 0 }
+
+  let append x y =
+    { scale = x.scale * y.scale; value = (x.value * y.scale) + y.value }
+  ;;
+
+  let rec power x count =
+    if count = 0
+    then empty
+    else if count = 1
+    then x
+    else (
+      let half = power x (count / 2) in
+      let both = append half half in
+      if count % 2 = 0 then both else append both x)
+  ;;
+
+  let of_bitmap bits =
+    let rec scan bound stop i acc =
+      if i >= stop
+      then acc
+      else (
+        let v = view_below bound bits i in
+        let end_ = Int.min stop v.hi in
+        let period = Int.min (end_ - i) v.period in
+        let block =
+          if period = 1
+          then { scale = 1_000_003; value = Bool.to_int v.bit }
+          else scan v.period (i + period) i empty
+        in
+        let count = (end_ - i) / period in
+        scan bound stop (i + (period * count)) (append acc (power block count)))
+    in
+    (scan Int.max_value bits.extent 0 empty).value
+  ;;
+end
+
 let hash_fold_t state t =
   let state = Int.hash_fold_t state t.extent in
-  List.fold (prefix t ~limit:32) ~init:state ~f:Int.hash_fold_t
+  Int.hash_fold_t state (Fingerprint.of_bitmap t)
 ;;
 
 let hash t = Ppx_hash_lib.Std.Hash.of_fold hash_fold_t t
