@@ -37,7 +37,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   maps. Keep periodic structure and sparse coverage until encoding. Reject
   only the overflowing candidate: `union [unit; array ptr Header.max_size_words]`
   can fit via a niche even when the tagged alternative overflows. Compare
-  small layouts against independent naive placement and dense pointer maps.
+  small layouts against independent naive placement and dense pointer maps
+  (`test_union_placement.ml`, 4,530 cases added, not yet run).
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -59,8 +60,11 @@ means edited locally, not verified. Keep the reproducers when closing items.
   with element `1`). Paged storage must not retain cleared defaults or dead
   slots in copies. Check page transitions, stale addresses after growth,
   pop/clear and reuse, and doubling at the limit.
-  `lower_array.ml` also bypasses capacity checks for literals; use the same
-  checked allocation plan for literals (including empty), make and push.
+  Native literals now check capacity. Treewalk still needs to route literals
+  through the shared plan. Verify zero-size pointer identity across indices
+  and growth (native returns the header, Treewalk used page/index identity).
+  Test duplicate canonical declarations after the resolver switched to
+  first-write-wins, chained substitutions, open rows and polymorphic aliases.
 - [ ] **Core IR escapes — patched.** Hand-built IR can smuggle
   `Frame_addr` through pointer/integer casts, arithmetic, block arguments
   or a store/reload before tail transfer. Check returns, indirect targets
