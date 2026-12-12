@@ -63,9 +63,10 @@ means edited locally, not verified. Keep the reproducers when closing items.
   Two occupied words every four, then a three-word scalar: jumps by two
   recorded only residues 0 and 2. `9ea54d5d` records entire rejected
   intervals with expiry; tested at 100 and 1,000,000 repetitions.
-  Nested performance still under review: two copies of `{(ptr,i64)[N];i64}`
+  Nested performance patch awaiting tests: two copies of `{(ptr,i64)[N];i64}`
   against two scalar words should skip to word `2N` without walking the
-  inner repetitions. Track inner and outer periodic witnesses separately.
+  inner repetitions. Check clipping of inner and outer periodic witnesses
+  with the additional 508 oracle cases, especially unequal expiry bounds.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -138,6 +139,12 @@ means edited locally, not verified. Keep the reproducers when closing items.
   ownership on `free`, especially closures retaining earlier run objects.
   An unresolved Stag apply signature may receive future implementations
   under the borrowed aggregate ABI; unknown non-ABI calls need rejection.
+  Follow-up audit: ensure a failed load cannot leave a registered live
+  module, and bind cleanup to the actual owner. Test permitted prior-program
+  references, forbidden direct references to earlier private run objects,
+  unload/re-add and declaration shape checks for external statics. Rechecking
+  all live bodies per addition can be quadratic; cached summaries must track
+  signature subscribers and invalidate on both add and free.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
