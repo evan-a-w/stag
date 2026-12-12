@@ -1,5 +1,102 @@
 # Plans
 
+## Resume here: M2 mixed layout — 12/12/2026
+
+**Not ready to merge.** M1 landed in #131. The last pushed M2 baseline
+`feat/mixed-layout` at `859414d3` passed Linux `@runtest` **before** round 2
+review. The fixes below are in the Linux worktree
+`~/.prigh/worktrees/stag/feat-mixed-layout`, including new untracked files.
+Check `git status -sb` there before resuming; `main` contains these notes,
+not the fixes. Do not reset the worktree. The Mac run was stopped; continue
+on Linux. Use one build at a time.
+
+### Round 2 findings and verification checklist
+
+Items stay open until the fixes pass tests and independent review. “Patched”
+means edited locally, not verified. Keep the reproducers when closing items.
+
+- [ ] **GC roots and bounds — patched.** C and Stag must both unregister
+  the latest matching base without reordering other registrations. Register
+  one base with masks `01`, then `10`, unregister once and collect: word 0
+  must survive. All-zero masks must not consume a registration. Check physical
+  slot bounds before scanning corrupted capacities in invariant checks,
+  including the header and capacity word. Ordinary tracing still trusts
+  intact blocks; a segment end alone cannot detect swallowing a neighbour.
+  Parity tests live under `stag_runtime/test` to avoid a bootstrap cycle.
+- [ ] **Layout extents — under revision.** Check arithmetic, padding, shifts
+  and repetitions **before** allocating dense bitmaps. `array i64 (2^60)`
+  used to wrap to zero bytes. A struct with `2^32−2` i64s then two pointers
+  can allocate 512 MiB before rejecting the second pointer. Conversely a
+  pointer-free C union of unit and `2^32−1` i64s should not be rejected by
+  the temporary scalar occupancy representation. Test nested shapes, zero
+  stride and bitmap carries at words 63/64.
+- [ ] **Descriptors and frames — under revision.** LLVM truncated a stride
+  of `2^32+16` to 16 while indexing retained the original stride. Centralise
+  fixed/array selection and validation across `Block`, `Type_desc`, lowering,
+  verifier and emission. Check 56-bit byte headers, uint32 fixed word counts
+  and array strides, including empty masks. Check combined shadow-frame
+  extents before mutating `Builder`; turn overflow into a lowering diagnostic.
+  `test_builder.ml` now checks that the first root narrows the size limit
+  for the entire frame, including scalar suffixes, without partial mutation.
+- [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
+  diverged between native and evaluator. Shared logical maximum `2^62−1`;
+  also enforce the physical layout limit in Treewalk (try length `2^55`
+  with element `1`). Paged storage must not retain cleared defaults or dead
+  slots in copies. Check page transitions, stale addresses after growth,
+  pop/clear and reuse, and doubling at the limit.
+- [ ] **Core IR escapes — under revision.** Hand-built IR can smuggle
+  `Frame_addr` through pointer/integer casts, arithmetic, block arguments
+  or a store/reload before tail transfer. Check returns, indirect targets
+  and copies too, without rejecting ordinary loads. No source-level repro
+  established. Mixed transfer tests cover self-assignment, projections,
+  recursive swaps and escaping curried closures under GC; also check the
+  intended indirect/tail transfer shapes, not just output.
+- [ ] **Code wire — v8 and fixtures patched.** v7 pointer counts
+  are not bitmap lengths. Reject old payloads and noncanonical bitmaps in
+  both readers and the writer. Check alignment, bounds, trailing versus
+  interior zero words, bit 64 and permuted first-use capture order. Collect
+  twice after dropping the handle: finalisation releases roots after marking.
+- [ ] **JIT lifetime — tests under revision.** Churn alone does not prove
+  eviction. Verify the producing run object's `fini` and `dlclose` before
+  collection, independently of debug wording. Check mixed global survival
+  until `fini` and release afterwards. Heap descriptors must outlive the
+  run object; only local frame/global descriptors may be run-local.
+
+### Next verification
+
+The first targeted rerun failed: empty C wire diagnostics (even valid
+fixtures), a local-mode mismatch in the LLVM test callback, and changed
+Core IR counts (`arrays.stag` 270→284 / 268→282, array blocks 47→43).
+The wire build caught a mid-edit OCaml integer/C array argument mismatch;
+the two sides now match. Do not promote that diff. Reproduce against settled
+edits and explain counts before promoting.
+The Mac run exposed an optional zero-time `other` bucket; a deterministic
+allocation in `test_timings.ml` awaits verification.
+
+```sh
+nix develop -c bash -c 'ulimit -v 8000000; timeout 1800 dune build -j 2 \
+  @stag_runtime/test/runtest @lib/common/test/runtest @lib/runtime/test/runtest \
+  @lib/code_wire/test/runtest @lib/core_ir/test/runtest @lib/llvm/test/runtest'
+```
+
+Then check formatting, re-audit fixes, run full Linux `@runtest` including
+both runtimes, and only then open the M2 PR. Further review topics:
+`repr C` union placement can differ from C when pointer/scalar slots conflict;
+avoid duplicating standalone quote descriptor interning and runtime ABI
+constants; `Persistent_lift` still lacks late relocation discovery through
+different interior aliases of an already persisted block.
+
+### After M2
+
+M3 owns existential package storage and M4 owns concrete coroutine frames.
+Use one byte offset per dynamically located field, not split bases. Preserve
+mutable aliasing on repack and allow a **read-only** local address for
+`&R.fresh`. Test two hidden payloads before integrating `DYN_CO` and nested
+`RUNNER_OPS`. Section 3 records the shared suspension plan and the initial
+caller contract for replay. The local `docs/incr.md` design is not yet tracked.
+
+## Roadmap
+
 Design notes for features not started yet. Sections 1 to 3 should land in
 order (places and offsets, modules, then coroutines), each building on
 the ones before it, with the Go-style mixed layout (under future options)
