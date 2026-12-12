@@ -3,8 +3,8 @@ open! Import
 module Array_buf : sig
   type 'a t
 
-  val create : layout:Layout.t -> dummy:'a -> 'a list -> 'a t option
-  val make : layout:Layout.t -> int64 -> 'a -> 'a t option
+  val create : ?layout:Layout.t -> dummy:'a -> 'a list -> 'a t option
+  val make : ?layout:Layout.t -> int64 -> 'a -> 'a t option
   val copy : 'a t -> dummy:'a -> 'a t
   val length : 'a t -> int
   val check_index : 'a t -> int64 -> int option

@@ -13,6 +13,18 @@ open! Import
       - [Desc_array] if mixed (payload word 0 stores [uint64_t capacity],
         elements start at byte offset 8). *)
 
+module Array_header : sig
+  (** Dynamic array header block: 3 words ([length], [capacity], [data_ptr]),
+      encoded as [Inline_bitmap] with bit 2 set. *)
+
+  val size_words : int
+  val length_offset : int
+  val capacity_offset : int
+  val data_offset : int
+  val bitmap : int64
+  val header : Header.Color.t -> Header.t [@@zero_alloc]
+end
+
 module Repr : sig
   type t = private
     | Bytes of { length : int }
@@ -55,6 +67,9 @@ val has_capacity_word : t -> bool
 
 (** Byte offset where elements start: [8] if [has_capacity_word], else [0]. *)
 val elements_offset : t -> int
+
+(** As [elements_offset (array layout)], without allocating a [Block.t]. *)
+val array_elements_offset : Layout.t -> int
 
 (** Maximum element count for a dynamic array, including the capacity word in
     the payload size limit where necessary. Raises for an unencodable stride. *)

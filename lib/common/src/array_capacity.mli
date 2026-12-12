@@ -7,6 +7,6 @@ val max_length : int
 val initial : int
 val growth_factor : int
 
-(** Capacity on pushing to a full array, or [None] if it exceeds the
-    layout-specific [limit]. *)
+(** Capacity on pushing to a full array, clamped to the layout-specific [limit],
+    or [None] if [cap] is already at or above [limit]. *)
 val grow : limit:int -> int -> int option

@@ -396,6 +396,14 @@ let%expect_test "random shapes: in bounds, bitmap-sound, no overlap, round trip"
       let error = Error.to_string_hum error in
       if String.is_substring error ~substring:"repr C union with no cases"
       then Hashtbl.incr errors "repr C union with no cases"
+      else if String.is_substring
+                error
+                ~substring:
+                  "repr C union has conflicting pointer and scalar fields"
+      then
+        Hashtbl.incr
+          errors
+          "repr C union has conflicting pointer and scalar fields"
       else raise_s [%message (error : string)]
     | Ok layout ->
       incr shapes;
@@ -435,10 +443,13 @@ let%expect_test "random shapes: in bounds, bitmap-sound, no overlap, round trip"
         (unions : int String.Table.t)];
   [%expect
     {|
-    ((shapes 2936) (values 27570) (errors (("repr C union with no cases" 64)))
+    ((shapes 2859) (values 26910)
+     (errors
+      (("repr C union has conflicting pointer and scalar fields" 57)
+       ("repr C union with no cases" 84)))
      (unions
-      (("ptr niche" 255) ("repr C tag" 285) ("scalar niche" 734) (single 431)
-       (tag 745) (uninhabited 325) ("wrapping scalar niche" 8))))
+      (("ptr niche" 180) ("repr C tag" 209) ("scalar niche" 703) (single 391)
+       (tag 657) (uninhabited 299) ("wrapping scalar niche" 12))))
     |}]
 ;;
 
@@ -520,10 +531,10 @@ let%expect_test "random blocks: fixed and array headers match layouts" =
         (kinds : int String.Table.t)];
   [%expect
     {|
-    ((fixed_count 1976) (array_count 1976)
+    ((fixed_count 1955) (array_count 1955)
      (kinds
-      ((array:Bytes 1549) (array:Bytes+cap 195) (array:Desc_array+cap 103)
-       (array:Ptr_only 129) (fixed:Bytes 1744) (fixed:Inline_bitmap 103)
+      ((array:Bytes 1546) (array:Bytes+cap 190) (array:Desc_array+cap 90)
+       (array:Ptr_only 129) (fixed:Bytes 1736) (fixed:Inline_bitmap 90)
        (fixed:Ptr_only 129))))
     |}]
 ;;

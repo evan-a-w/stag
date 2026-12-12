@@ -1,24 +1,26 @@
 open! Import
 module Addr = Memory.Addr
+module Array_header = Block.Array_header
 
-let[@inline] [@zero_alloc] length hdr = Int64_u.to_int (Memory.load_64 hdr)
+let length_offset = Array_header.length_offset
+let capacity_offset = Array_header.capacity_offset
+let data_ptr_offset = Array_header.data_offset
 
-let[@inline] [@zero_alloc] capacity hdr =
-  Int64_u.to_int (Memory.load_64 (Addr.add hdr 8))
+let[@inline] [@zero_alloc] length hdr =
+  Int64_u.to_int (Memory.load_64 (Addr.add hdr length_offset))
 ;;
 
-let data_ptr_offset = 16
+let[@inline] [@zero_alloc] capacity hdr =
+  Int64_u.to_int (Memory.load_64 (Addr.add hdr capacity_offset))
+;;
 
 let[@inline] [@zero_alloc] data_ptr hdr =
   Memory.load_addr (Addr.add hdr data_ptr_offset)
 ;;
 
-let[@inline] is_mixed elem_layout =
-  Layout.has_ptrs elem_layout && not (Layout.is_ptr_only elem_layout)
-;;
-
 let[@inline] elem_base ~elem_layout buf =
-  if is_mixed elem_layout then Addr.add buf 8 else buf
+  let off = Block.array_elements_offset elem_layout in
+  if off = 0 then buf else Addr.add buf off
 ;;
 
 let[@inline] elem_addr ~elem_layout ~buf i =
@@ -26,10 +28,10 @@ let[@inline] elem_addr ~elem_layout ~buf i =
 ;;
 
 let alloc_header state ~placement ~len ~cap =
-  let header = Header.inline_bitmap ~size_words:3 ~bitmap:#0b100L Unmarked in
+  let header = Array_header.header Unmarked in
   let hdr = Runtime_state.alloc_with_header state ~placement header in
-  Memory.store_64 hdr (Int64_u.of_int len);
-  Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int cap);
+  Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int len);
+  Memory.store_64 (Addr.add hdr capacity_offset) (Int64_u.of_int cap);
   Memory.store_addr (Addr.add hdr data_ptr_offset) (Addr.null ());
   hdr
 ;;
@@ -145,7 +147,7 @@ let push state ~elem_layout ~arr ~value =
         elem_layout
         ~src:value
         ~dst:(elem_addr ~elem_layout ~buf len));
-    Memory.store_64 hdr (Int64_u.of_int (len + 1));
+    Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int (len + 1));
     Ok ())
   else (
     match
@@ -155,8 +157,8 @@ let push state ~elem_layout ~arr ~value =
     | Some new_cap ->
       if stride = 0
       then (
-        Memory.store_64 hdr (Int64_u.of_int (len + 1));
-        Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
+        Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int (len + 1));
+        Memory.store_64 (Addr.add hdr capacity_offset) (Int64_u.of_int new_cap);
         Ok ())
       else (
         (* Growth always allocates on the GC heap: safe even for
@@ -179,8 +181,8 @@ let push state ~elem_layout ~arr ~value =
           elem_layout
           ~src:value
           ~dst:(Addr.add new_base (len * stride));
-        Memory.store_64 hdr (Int64_u.of_int (len + 1));
-        Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
+        Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int (len + 1));
+        Memory.store_64 (Addr.add hdr capacity_offset) (Int64_u.of_int new_cap);
         Memory.store_addr (Addr.add hdr data_ptr_offset) new_buf;
         Ok ()))
 ;;
@@ -205,7 +207,7 @@ let pop ~elem_layout ~(pop_plan : Compiled.Array_pop_plan.t) ~arr ~dst =
       if Layout.has_ptrs elem_layout
       then Layout_mem.zero_ptrs (Layout.ptr_bitmap elem_layout) ~dst:elem);
     Layout_mem.write_plan_tag some_plan ~dst;
-    Memory.store_64 hdr (Int64_u.of_int new_len))
+    Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int new_len))
 ;;
 
 let clear ~elem_layout ~arr =
@@ -216,7 +218,7 @@ let clear ~elem_layout ~arr =
   then (
     let buf = data_ptr hdr in
     Memory.fill_zero (elem_base ~elem_layout buf) ~bytes:(len * stride));
-  Memory.store_64 hdr (Int64_u.of_int 0)
+  Memory.store_64 (Addr.add hdr length_offset) (Int64_u.of_int 0)
 ;;
 
 let copy state ~placement ~elem_layout ~arr ~dst =

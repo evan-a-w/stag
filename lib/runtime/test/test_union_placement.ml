@@ -84,7 +84,6 @@ let naive cases ~minimum ~reserved ~untagged =
    equally good niches. Get the reservation from the standalone case. *)
 let check ?host_index ~c shapes =
   let shape = if c then c_union shapes else union shapes in
-  let root = layout shape in
   let cases = Array.of_list_map shapes ~f:layout in
   let minimum =
     if c && Array.exists cases ~f:(fun case -> Layout.align case = 8)
@@ -93,46 +92,98 @@ let check ?host_index ~c shapes =
     then 4
     else 0
   in
-  let discriminant = Option.value_exn (Layout.discriminant root) in
-  let reserved, untagged =
-    match discriminant with
-    | Tag leaf when Option.is_none host_index ->
-      let expected =
-        Layout.Leaf.Scalar { offset = 0; scalar = (if c then I32 else I8) }
+  if c
+  then (
+    let reserved = Layout.Leaf.Scalar { offset = 0; scalar = I32 } in
+    let expected = naive cases ~minimum ~reserved ~untagged:None in
+    let conflicts =
+      Array.existsi cases ~f:(fun i case ->
+        Layout.bytes case > 0 && expected.offsets.(i) <> minimum)
+    in
+    match Layout.of_shape shape with
+    | Error err ->
+      let msg = Error.to_string_hum err in
+      if not
+           (conflicts
+            && String.is_substring
+                 msg
+                 ~substring:
+                   "repr C union has conflicting pointer and scalar fields")
+      then
+        raise_s
+          [%message
+            "unexpected repr C union error"
+              (shape : Shape.t)
+              (conflicts : bool)
+              (err : Error.t)]
+    | Ok root ->
+      if conflicts
+      then
+        raise_s
+          [%message
+            "expected repr C union conflict rejection"
+              (shape : Shape.t)
+              (expected : Result_layout.t)];
+      let actual =
+        { Result_layout.offsets =
+            Array.mapi cases ~f:(fun i _ ->
+              (Layout.place root [ Case i ]).offset)
+        ; bytes = Layout.bytes root
+        ; align = Layout.align root
+        ; ptrdata = Layout.ptrdata root
+        ; pointers = Bitmap.to_word_indices (Layout.ptr_bitmap root)
+        }
       in
-      [%test_eq: Layout.Leaf.t] expected leaf;
-      expected, None
-    | Niche { untagged; leaf; _ } when not c ->
-      Option.iter host_index ~f:(fun i -> [%test_eq: int] i untagged);
-      let expected = (Option.value_exn (Layout.niche cases.(untagged))).leaf in
-      [%test_eq: Layout.Leaf.t] expected leaf;
-      expected, Some untagged
-    | _ ->
+      if not (Result_layout.equal expected actual)
+      then
+        raise_s
+          [%message
+            "repr C union placement"
+              (shape : Shape.t)
+              (expected : Result_layout.t)
+              (actual : Result_layout.t)])
+  else (
+    let root = layout shape in
+    let discriminant = Option.value_exn (Layout.discriminant root) in
+    let reserved, untagged =
+      match discriminant with
+      | Tag leaf when Option.is_none host_index ->
+        let expected = Layout.Leaf.Scalar { offset = 0; scalar = I8 } in
+        [%test_eq: Layout.Leaf.t] expected leaf;
+        expected, None
+      | Niche { untagged; leaf; _ } ->
+        Option.iter host_index ~f:(fun i -> [%test_eq: int] i untagged);
+        let expected =
+          (Option.value_exn (Layout.niche cases.(untagged))).leaf
+        in
+        [%test_eq: Layout.Leaf.t] expected leaf;
+        expected, Some untagged
+      | _ ->
+        raise_s
+          [%message
+            "unexpected encoding"
+              (shape : Shape.t)
+              (discriminant : Layout.Discriminant.t)]
+    in
+    let expected = naive cases ~minimum ~reserved ~untagged in
+    let actual =
+      { Result_layout.offsets =
+          Array.mapi cases ~f:(fun i _ -> (Layout.place root [ Case i ]).offset)
+      ; bytes = Layout.bytes root
+      ; align = Layout.align root
+      ; ptrdata = Layout.ptrdata root
+      ; pointers = Bitmap.to_word_indices (Layout.ptr_bitmap root)
+      }
+    in
+    if not (Result_layout.equal expected actual)
+    then
       raise_s
         [%message
-          "unexpected encoding"
+          "union placement"
             (shape : Shape.t)
-            (discriminant : Layout.Discriminant.t)]
-  in
-  let expected = naive cases ~minimum ~reserved ~untagged in
-  let actual =
-    { Result_layout.offsets =
-        Array.mapi cases ~f:(fun i _ -> (Layout.place root [ Case i ]).offset)
-    ; bytes = Layout.bytes root
-    ; align = Layout.align root
-    ; ptrdata = Layout.ptrdata root
-    ; pointers = Bitmap.to_word_indices (Layout.ptr_bitmap root)
-    }
-  in
-  if not (Result_layout.equal expected actual)
-  then
-    raise_s
-      [%message
-        "union placement"
-          (shape : Shape.t)
-          (discriminant : Layout.Discriminant.t)
-          (expected : Result_layout.t)
-          (actual : Result_layout.t)]
+            (discriminant : Layout.Discriminant.t)
+            (expected : Result_layout.t)
+            (actual : Result_layout.t)])
 ;;
 
 let patterns =
@@ -473,4 +524,48 @@ let%test_unit "occupancy rejects invalid footprints before searching" =
   reject 2 2 Bitmap.empty ~aligned:true;
   reject 2 3 (Bitmap.single 1) ~aligned:true;
   reject 2 3 (Bitmap.single 0) ~aligned:false
+;;
+
+let%test_unit "overlapping repeats never skip the first compatible footprint" =
+  let make_overlapping mask extent stride count =
+    let pattern = Bitmap.of_words [| Int64.of_int mask |] in
+    let bits = Bitmap.repeat pattern ~stride_words:stride ~count in
+    let total = ((count - 1) * stride) + extent in
+    let dense = Array.create ~len:(total + 2) false in
+    for m = 0 to count - 1 do
+      for b = 0 to extent - 1 do
+        if mask land (1 lsl b) <> 0 then dense.((m * stride) + b) <- true
+      done
+    done;
+    bits, dense
+  in
+  let overlapping_maps =
+    [ make_overlapping 0b1001 4 2 6
+    ; make_overlapping 0b10001 5 3 6
+    ; make_overlapping 0b1000011 7 3 6
+    ; make_overlapping 0b100001 6 2 2
+    ; make_overlapping 0b10001 5 2 5
+    ]
+  in
+  let candidates =
+    overlapping_maps
+    @ [ ( Bitmap.repeat (Bitmap.single 0) ~stride_words:3 ~count:5
+        , Array.init 15 ~f:(fun i -> i % 3 = 0) )
+      ; Bitmap.all_ones 3, Array.create ~len:3 true
+      ]
+  in
+  List.iter overlapping_maps ~f:(fun ((_, occupied) as map) ->
+    List.iter [ None; Some 3 ] ~f:(fun clip ->
+      let used = add_region Occupancy.empty ~base:2 map ~clip in
+      List.iter candidates ~f:(fun (bits, candidate) ->
+        List.iter [ 0; 24 ] ~f:(fun start ->
+          check_skips
+            used
+            occupied
+            ~start
+            ~align:8
+            ~bytes:(8 * Array.length candidate)
+            ~bits
+            ~candidate
+            ~reserved:(-3)))))
 ;;

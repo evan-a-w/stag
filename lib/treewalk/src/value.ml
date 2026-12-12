@@ -108,20 +108,25 @@ module Array_buf = struct
     }
 
   let allocate ~layout ~length ~default ~nonzero =
-    let limit = Runtime_block.max_array_capacity layout in
+    let limit, is_zero =
+      match layout with
+      | Some layout ->
+        Runtime_block.max_array_capacity layout, Layout.bytes layout = 0
+      | None -> Array_capacity.max_length, false
+    in
     if Int64.(length < 0L || length > of_int limit)
     then None
     else (
       let length = Int64.to_int_trunc length in
       let data =
-        if Layout.bytes layout = 0
+        if is_zero
         then Storage.Zero { capacity = length; header = [| default |] }
         else nonzero length
       in
       Some { data; length; limit })
   ;;
 
-  let create ~layout ~dummy items =
+  let create ?layout ~dummy items =
     let default =
       match items with
       | [] -> dummy
@@ -134,7 +139,7 @@ module Array_buf = struct
       ~nonzero:(fun _ -> Storage.Dense (Array.of_list items))
   ;;
 
-  let make ~layout length x =
+  let make ?layout length x =
     allocate ~layout ~length ~default:x ~nonzero:(fun n -> Storage.make n x)
   ;;
 

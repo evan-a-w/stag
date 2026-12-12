@@ -14,10 +14,12 @@ module Capture = struct
     else if bytes mod 8 <> 0
     then Or_error.error_string "unaligned pointer-bearing capture"
     else (
+      let size_words = bytes / 8 in
       let last = ptr_bitmap.(n - 1) in
       if Int64.equal last 0L
       then Or_error.error_string "trailing zero capture bitmap word"
-      else if (n * 64) - Int64.to_int_trunc (Int64.clz last) > bytes / 8
+      else if n > (size_words + 63) / 64
+              || (n * 64) - Int64.to_int_trunc (Int64.clz last) > size_words
       then Or_error.error_string "pointer bitmap exceeds capture size"
       else Ok ())
   ;;

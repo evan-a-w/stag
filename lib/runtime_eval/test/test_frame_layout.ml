@@ -141,3 +141,46 @@ let%expect_test "failure during tail replacement or exclave restores the \
     regions 0 frames 0 budget 0
     |}]
 ;;
+
+let%expect_test "failed tail replacement leaves the active frame and region \
+                 intact"
+  =
+  let module Test = Runtime_eval.For_testing in
+  let t = Runtime_eval.create ~stamps:(Stamp_counter.create ()) () in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy t)
+    ~f:(fun () ->
+      let rt = Runtime_state.rt (Runtime_eval.runtime_state t) in
+      let depths () =
+        printf
+          "regions %d frames %d budget %d\n"
+          (Rt.data_stack_depth rt)
+          (Rt.shadow_depth rt)
+          (Test.budget_depth t)
+      in
+      let valid : Frame_layout.t =
+        { bytes = 16; ptr_bitmap = Bitmap.single 0 }
+      in
+      let invalid : Frame_layout.t = { valid with bytes = (1 lsl 32) * 8 } in
+      let result =
+        Test.with_call_frame t valid ~f:(fun ~replace ~exclave:_ ->
+          depths ();
+          let failed =
+            Stag_runtime.Type_desc.catch (fun () -> Ok (replace invalid))
+          in
+          print_endline (if Result.is_ok failed then "replaced" else "rejected");
+          depths ();
+          Runtime_eval.check_invariants t |> Or_error.ok_exn)
+      in
+      print_endline (if Result.is_ok result then "returned" else "failed");
+      depths ();
+      Runtime_eval.check_invariants t |> Or_error.ok_exn);
+  [%expect
+    {|
+    regions 1 frames 1 budget 1
+    rejected
+    regions 1 frames 1 budget 1
+    returned
+    regions 0 frames 0 budget 0
+    |}]
+;;

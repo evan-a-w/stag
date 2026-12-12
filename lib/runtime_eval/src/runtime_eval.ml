@@ -222,8 +222,9 @@ module Call_state = struct
 
   let replace state t layout =
     let rt = Runtime_state.rt state in
+    let desc = Runtime_state.frame_desc_of_layout state layout in
     release rt t;
-    push rt t (Runtime_state.frame_desc_of_layout state layout)
+    push rt t desc
   ;;
 end
 

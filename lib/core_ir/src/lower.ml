@@ -4915,10 +4915,23 @@ module Jit = struct
       }
   end
 
+  (* Single source of truth for everything a run added to the session, used both
+     to split [run_object] and to clean up on [release]. *)
+  module Run_owned = struct
+    type t =
+      { eval_fns : Compiled.Fn_id.t list
+      ; eval_globals : Compiled.Global_id.t list
+      ; fns : Fn_id.Set.t
+      ; globals : Global_id.Set.t
+      ; poly_captures : int list
+      }
+  end
+
   module Run = struct
     type t =
       { module_ : Module.t
       ; owner : Run_owner.t
+      ; owned : Run_owned.t
       }
 
     let module_ t = t.module_
@@ -4935,6 +4948,7 @@ module Jit = struct
     { eval_lower : Eval_lower.t
     ; program : Program.t
     ; lowered : Lowered.t
+    ; verifier : Verify.Incremental.t
     ; live_runs : Run.t Int.Table.t
     ; mutable status : Status.t
     ; mutable next_module : int
@@ -4960,10 +4974,11 @@ module Jit = struct
         ~keep:true
         ()
     in
-    let%map () = Verify.check_program program in
+    let%map verifier = Verify.Incremental.create program in
     { eval_lower
     ; program
     ; lowered
+    ; verifier
     ; live_runs = Int.Table.create ()
     ; status = Ready
     ; next_module = 0
@@ -4971,6 +4986,12 @@ module Jit = struct
   ;;
 
   let program t = t.program
+
+  let is_broken t =
+    match t.status with
+    | Broken -> true
+    | Ready | Adding -> false
+  ;;
 
   let run_site_ty t site =
     let sites = t.lowered.prog.run_sites in
@@ -5010,8 +5031,8 @@ module Jit = struct
   ;;
 
   (* The run object's own: the functions and globals [run_owner]'s lowering
-     made, the entry and the owner cell. *)
-  let run_items
+     made, the entry, the owner cell and run-owned polymorphic captures. *)
+  let run_owned
     (prog : Prog_ctx.t)
     ~eval_lower
     ~run_owner
@@ -5019,34 +5040,45 @@ module Jit = struct
     ~(compiled_globals : Compiled.Global.t list)
     ~entry
     ~owner_cell
+    ~poly_captures
+    : Run_owned.t
     =
     let owned = function
       | Some owner -> Run_owner.equal owner run_owner
       | None -> false
     in
-    let fns =
-      List.concat_map compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
-        if owned (Eval_lower.fn_owner eval_lower fn.id)
-        then (
-          let info = Hashtbl.find_exn prog.eval_fn_map fn.id in
-          info.direct_id :: Array.to_list info.apply_ids)
-        else [])
+    let eval_fns, fns =
+      List.filter compiled_fns ~f:(fun (fn : Compiled.Fn.t) ->
+        owned (Eval_lower.fn_owner eval_lower fn.id))
+      |> List.map ~f:(fun (fn : Compiled.Fn.t) ->
+        let info = Hashtbl.find_exn prog.eval_fn_map fn.id in
+        fn.id, info.direct_id :: Array.to_list info.apply_ids)
+      |> List.unzip
     in
-    let global_fns, globals =
+    let eval_globals, global_fns_and_globals =
       List.filter compiled_globals ~f:(fun (g : Compiled.Global.t) ->
         owned (Eval_lower.global_owner eval_lower g.id))
       |> List.map ~f:(fun (g : Compiled.Global.t) ->
-        match Hashtbl.find_exn prog.eval_global_map g.id with
-        | Static_fn _ -> [], []
-        | Const_scalar { data_g; layout = _ } -> [], [ data_g ]
-        | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
-          init_fn :: Option.to_list force_fn, [ data_g; state_g ]
-        | Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout = _ }
-          -> [ init_fn; force_fn ], [ data_g; state_g ])
+        let fns, globals =
+          match Hashtbl.find_exn prog.eval_global_map g.id with
+          | Static_fn _ -> [], []
+          | Const_scalar { data_g; layout = _ } -> [], [ data_g ]
+          | Value { data_g; state_g; init_fn; force_fn; layout = _ } ->
+            init_fn :: Option.to_list force_fn, [ data_g; state_g ]
+          | Boxed_mut { data_g; state_g; init_fn; force_fn; content_layout = _ }
+            -> [ init_fn; force_fn ], [ data_g; state_g ]
+        in
+        g.id, (fns, globals))
       |> List.unzip
     in
-    ( Fn_id.Set.of_list ((entry :: fns) @ List.concat global_fns)
-    , Global_id.Set.of_list (owner_cell :: List.concat globals) )
+    let global_fns, globals = List.unzip global_fns_and_globals in
+    { Run_owned.eval_fns
+    ; eval_globals
+    ; fns =
+        Fn_id.Set.of_list ((entry :: List.concat fns) @ List.concat global_fns)
+    ; globals = Global_id.Set.of_list (owner_cell :: List.concat globals)
+    ; poly_captures
+    }
   ;;
 
   (* The same module handed to the loader is the authority on ownership. Derive
@@ -5077,6 +5109,11 @@ module Jit = struct
 
   module For_testing = struct
     let not_linkable = private_names
+    let verifier_live_fns t = Verify.Incremental.For_testing.live_fns t.verifier
+
+    let verifier_analyses_performed t =
+      Verify.Incremental.For_testing.analyses_performed t.verifier
+    ;;
   end
 
   (* What an object defining [fns], [statics] and [globals] emits: those and
@@ -5252,28 +5289,15 @@ module Jit = struct
             ~init_fns:t.program.init_fns
             ~entry_fn:t.program.entry_fn
         in
-        let%bind () = Verify.check_program live_program in
-        let run_fns, run_globals =
-          run_items
-            prog
-            ~eval_lower:t.eval_lower
-            ~run_owner
-            ~compiled_fns
-            ~compiled_globals
-            ~entry
-            ~owner_cell
-        in
-        let fns =
+        let all_new_fns =
           ids_from first_fn ~until:prog.next_fn_id ~of_int:Fn_id.of_int
-          |> List.filter ~f:(fun fid -> not (Set.mem run_fns fid))
           |> Fn_id.Set.of_list
         in
-        let globals =
+        let all_new_globals =
           ids_from
             first_global
             ~until:prog.next_global_id
             ~of_int:Global_id.of_int
-          |> List.filter ~f:(fun gid -> not (Set.mem run_globals gid))
           |> Global_id.Set.of_list
         in
         let statics =
@@ -5283,6 +5307,29 @@ module Jit = struct
             ~of_int:Static_id.of_int
           |> Static_id.Set.of_list
         in
+        let%bind () =
+          Verify.Incremental.add
+            t.verifier
+            live_program
+            ~new_fns:all_new_fns
+            ~new_statics:statics
+            ~new_globals:all_new_globals
+        in
+        let owned =
+          run_owned
+            prog
+            ~eval_lower:t.eval_lower
+            ~run_owner
+            ~compiled_fns
+            ~compiled_globals
+            ~entry
+            ~owner_cell
+            ~poly_captures:(Queue.to_list poly_captures)
+        in
+        let run_fns = owned.fns in
+        let run_globals = owned.globals in
+        let fns = Set.diff all_new_fns run_fns in
+        let globals = Set.diff all_new_globals run_globals in
         let not_naming = private_names t ~run_fns ~run_globals in
         let%bind run_program =
           object_program
@@ -5336,15 +5383,15 @@ module Jit = struct
           ; run_object
           ; entry
           ; owner_cell
-          ; poly_captures = Queue.to_list poly_captures
+          ; poly_captures = owned.poly_captures
           ; seal_delta
           }
         in
-        { Run.module_ = m; owner = run_owner })
+        { Run.module_ = m; owner = run_owner; owned })
   ;;
 
-  let release t ({ module_ = m; owner } : Run.t) =
-    let freed = Eval_lower.free_run_owner t.eval_lower owner in
+  let release t ({ owner; owned; _ } : Run.t) =
+    ignore (Eval_lower.free_run_owner t.eval_lower owner : Eval_lower.Freed.t);
     let { Lowered.prog
         ; visited = visited_fns, visited_globals
         ; region_summary
@@ -5353,38 +5400,42 @@ module Jit = struct
       =
       t.lowered
     in
-    List.iter freed.fns ~f:(fun (fn : Compiled.Fn.t) ->
-      Hashtbl.remove prog.eval_fn_map fn.id;
-      Region_summary.remove region_summary fn.id;
-      Hash_set.remove visited_fns fn.id);
-    List.iter freed.globals ~f:(fun gid ->
+    List.iter owned.eval_fns ~f:(fun fid ->
+      Hashtbl.remove prog.eval_fn_map fid;
+      Region_summary.remove region_summary fid;
+      Hash_set.remove visited_fns fid);
+    List.iter owned.eval_globals ~f:(fun gid ->
       Hashtbl.remove prog.eval_global_map gid;
       Hash_set.remove visited_globals gid);
-    Set.iter m.run_object.fns ~f:(Prog_ctx.remove_fn prog);
-    Set.iter m.run_object.globals ~f:(Prog_ctx.remove_global prog);
-    List.iter m.poly_captures ~f:(Prog_ctx.remove_poly_capture prog)
+    Set.iter owned.fns ~f:(Prog_ctx.remove_fn prog);
+    Set.iter owned.globals ~f:(Prog_ctx.remove_global prog);
+    List.iter owned.poly_captures ~f:(Prog_ctx.remove_poly_capture prog);
+    let live_program =
+      Prog_ctx.finalize_program
+        prog
+        ~init_fns:t.program.init_fns
+        ~entry_fn:t.program.entry_fn
+    in
+    Verify.Incremental.remove t.verifier live_program ~removed_fns:owned.fns
   ;;
 
   let free t (run : Run.t) =
+    (match t.status with
+     | Adding ->
+       invalid_arg
+         "Core_ir.Lower.Jit.free: cannot free while a JIT addition is in \
+          progress"
+     | Ready | Broken -> ());
     let id = run.module_.id in
     match Hashtbl.find t.live_runs id with
     | Some registered when Run_owner.equal registered.owner run.owner ->
       Hashtbl.remove t.live_runs id;
-      release t registered
+      (try release t registered with
+       | exn ->
+         t.status <- Broken;
+         raise exn)
     | Some _ | None ->
       invalid_arg "Core_ir.Lower.Jit.free: run not live in this session"
-  ;;
-
-  let commit t (run : Run.t) =
-    Hashtbl.add_exn t.live_runs ~key:run.module_.id ~data:run;
-    t.status <- Ready
-  ;;
-
-  let abort t run =
-    (* The program object may already have registered permanent static blocks.
-       Never reuse this session or its symbol IDs after a failure. *)
-    t.status <- Broken;
-    release t run
   ;;
 
   let add
@@ -5405,34 +5456,50 @@ module Jit = struct
       | Ready -> Ok ()
     in
     let run_owner = Run_owner.create ~freed:(Queue.create ()) in
+    let next_status = ref Status.Broken in
     t.status <- Adding;
-    let prepared =
-      Or_error.try_with_join (fun () ->
-        let%bind unit_ =
-          Eval_lower.compile_expr
-            t.eval_lower
-            ~run_owner
-            ?bindings
-            ?poly_bindings
-            ?level
-            expr
+    Exn.protect
+      ~finally:(fun () -> t.status <- !next_status)
+      ~f:(fun () ->
+        let pre_prepare =
+          Or_error.try_with_join (fun () ->
+            let%bind unit_ =
+              Eval_lower.compile_expr
+                t.eval_lower
+                ~run_owner
+                ?bindings
+                ?poly_bindings
+                ?level
+                expr
+            in
+            let%map () = check unit_ in
+            unit_)
         in
-        let%bind () = check unit_ in
-        prepare t unit_ ~num_refs ~run_owner ~static_bufs)
-    in
-    match prepared with
-    | Error _ as error ->
-      t.status <- Broken;
-      ignore
-        (Eval_lower.free_run_owner t.eval_lower run_owner : Eval_lower.Freed.t);
-      error
-    | Ok run ->
-      (match Or_error.try_with_join (fun () -> load run.module_) with
-       | Error _ as error ->
-         abort t run;
-         error
-       | Ok loaded ->
-         commit t run;
-         Ok (run, loaded))
+        match pre_prepare with
+        | Error _ as error ->
+          ignore
+            (Eval_lower.free_run_owner t.eval_lower run_owner
+             : Eval_lower.Freed.t);
+          next_status := Ready;
+          error
+        | Ok unit_ ->
+          (match
+             Or_error.try_with_join (fun () ->
+               prepare t unit_ ~num_refs ~run_owner ~static_bufs)
+           with
+           | Error _ as error ->
+             ignore
+               (Eval_lower.free_run_owner t.eval_lower run_owner
+                : Eval_lower.Freed.t);
+             error
+           | Ok run ->
+             (match Or_error.try_with_join (fun () -> load run.module_) with
+              | Error _ as error ->
+                release t run;
+                error
+              | Ok loaded ->
+                Hashtbl.add_exn t.live_runs ~key:run.module_.id ~data:run;
+                next_status := Ready;
+                Ok (run, loaded))))
   ;;
 end

@@ -46,7 +46,7 @@ let lower_and_verify_exn source =
   prog
 ;;
 
-let%expect_test "JIT verification includes earlier live runs, not freed runs" =
+let%expect_test "JIT verification tracks earlier live runs, not freed runs" =
   let module Jit = Core_ir.Lower.Jit in
   let source = {|let%expect_test "run" = ()|} in
   let check ~free =
@@ -71,27 +71,177 @@ let%expect_test "JIT verification includes earlier live runs, not freed runs" =
       in
       let run, () = Or_error.ok_exn (add ()) in
       let first = Jit.Run.module_ run in
-      (* No later object names this entry. A check limited to just those objects
-         would miss a malformed body in the live program. *)
-      let fn = Map.find_exn first.run_object.program.functions first.entry in
-      let i = Core_ir.Block_id.to_int fn.entry in
-      fn.blocks.(i) <- { (fn.blocks.(i)) with params = fn.params };
       if free then Jit.free jit run;
-      let second = add () in
+      let first_live_before_second =
+        Set.mem (Jit.For_testing.verifier_live_fns jit) first.entry
+      in
+      let second, () = Or_error.ok_exn (add ()) in
+      let first_live_after_second =
+        Set.mem (Jit.For_testing.verifier_live_fns jit) first.entry
+      in
+      let second_live =
+        Set.mem
+          (Jit.For_testing.verifier_live_fns jit)
+          (Jit.Run.module_ second).entry
+      in
+      if not free then Jit.free jit run;
+      Jit.free jit second;
       print_s
         [%message
-          (free : bool) ~add:(Or_error.ignore_m second : unit Or_error.t)])
+          (free : bool)
+            (first_live_before_second : bool)
+            (first_live_after_second : bool)
+            (second_live : bool)])
   in
   check ~free:false;
   check ~free:true;
   [%expect
     {|
-    ((free false)
-     (add
+    ((free false) (first_live_before_second true) (first_live_after_second true)
+     (second_live true))
+    ((free true) (first_live_before_second false) (first_live_after_second false)
+     (second_live true))
+    |}]
+;;
+
+let%expect_test "incremental JIT verification does not re-analyse unchanged \
+                 functions"
+  =
+  let module Jit = Core_ir.Lower.Jit in
+  let source =
+    {|
+let f1 x = Int.add x 1
+let f2 x = Int.add (f1 x) 2
+let f3 x = Int.add (f2 x) 3
+let f4 x = Int.add (f3 x) 4
+let%expect_test "run" = ()
+|}
+  in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let jit =
+      Jit.create
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let expr = (List.hd_exn checked.program.expect_tests).body in
+    let add () =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+      |> Or_error.ok_exn
+    in
+    let host_fns = Map.length (Jit.program jit).functions in
+    let before = Jit.For_testing.verifier_analyses_performed jit in
+    let run1, () = add () in
+    let after1 = Jit.For_testing.verifier_analyses_performed jit in
+    let run2, () = add () in
+    let after2 = Jit.For_testing.verifier_analyses_performed jit in
+    Jit.free jit run1;
+    Jit.free jit run2;
+    let delta1 = after1 - before in
+    let delta2 = after2 - after1 in
+    print_s
+      [%message
+        ""
+          ~host_has_many_fns:(host_fns >= 4 : bool)
+          (delta1 : int)
+          (delta2 : int)]);
+  [%expect {| ((host_has_many_fns true) (delta1 1) (delta2 1)) |}]
+;;
+
+let%expect_test "JIT recovers from pre-prepare check error" =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let%expect_test "run" = ()|} in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let jit =
+      Jit.create
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let expr = (List.hd_exn checked.program.expect_tests).body in
+    let failed =
+      Jit.add
+        jit
+        expr
+        ~check:(fun _ -> Or_error.error_string "bad capture layout")
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+    in
+    let recovered =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+    in
+    let run, () = Or_error.ok_exn recovered in
+    Jit.free jit run;
+    print_s
+      [%message
+        ""
+          ~failed:(Or_error.ignore_m failed : unit Or_error.t)
+          ~recovered:(Or_error.ignore_m recovered : unit Or_error.t)]);
+  [%expect {| ((failed (Error "bad capture layout")) (recovered (Ok ()))) |}]
+;;
+
+let%expect_test "JIT rejects free while an addition is in progress" =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let%expect_test "run" = ()|} in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let jit =
+      Jit.create
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let expr = (List.hd_exn checked.program.expect_tests).body in
+    let first, () =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+      |> Or_error.ok_exn
+    in
+    let during_check =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~check:(fun _ ->
+          Jit.free jit first;
+          Ok ())
+        ~load:(fun _ -> Ok ())
+    in
+    let is_broken = Jit.is_broken jit in
+    Jit.free jit first;
+    print_s
+      [%message
+        ""
+          ~during_check:(Or_error.ignore_m during_check : unit Or_error.t)
+          (is_broken : bool)]);
+  [%expect
+    {|
+    ((during_check
       (Error
-       ("Core_ir.Verify: entry block must not have parameters"
-        (fn_ctx "fn jit_entry (fn1)") (entry 0)))))
-    ((free true) (add (Ok ())))
+       (Invalid_argument
+        "Core_ir.Lower.Jit.free: cannot free while a JIT addition is in progress")))
+     (is_broken false))
     |}]
 ;;
 
@@ -144,6 +294,65 @@ let%expect_test "JIT aborts a failed load and never commits a dead handle" =
     (Error "loader failed")
     (Error "an earlier JIT addition failed")
     freed
+    |}]
+;;
+
+let%expect_test "Jit.is_broken stays false after check failure and becomes \
+                 true after load failure"
+  =
+  let module Jit = Core_ir.Lower.Jit in
+  let source = {|let%expect_test "run" = ()|} in
+  with_driver source ~f:(fun rt checked ~toplevels ->
+    let jit =
+      Jit.create
+        (Runtime_eval.lower rt)
+        ~state:(Runtime_eval.runtime_state rt)
+        ~toplevels
+        { program = source; lib = "unused" }
+      |> Or_error.ok_exn
+    in
+    let expr = (List.hd_exn checked.program.expect_tests).body in
+    let initial = Jit.is_broken jit in
+    let (_ : (Jit.Run.t * unit) Or_error.t) =
+      Jit.add
+        jit
+        expr
+        ~check:(fun _ -> Or_error.error_string "bad capture layout")
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+    in
+    let after_check_failure = Jit.is_broken jit in
+    let run, () =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Ok ())
+      |> Or_error.ok_exn
+    in
+    let after_recovery = Jit.is_broken jit in
+    Jit.free jit run;
+    let (_ : (Jit.Run.t * unit) Or_error.t) =
+      Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~static_bufs:(Jit.Static_bufs.create ())
+        ~load:(fun _ -> Or_error.error_string "loader failed")
+    in
+    let after_load_failure = Jit.is_broken jit in
+    printf "initial: %b\n" initial;
+    printf "after_check_failure: %b\n" after_check_failure;
+    printf "after_recovery: %b\n" after_recovery;
+    printf "after_load_failure: %b\n" after_load_failure);
+  [%expect
+    {|
+    initial: false
+    after_check_failure: false
+    after_recovery: false
+    after_load_failure: true
     |}]
 ;;
 

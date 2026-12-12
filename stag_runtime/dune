@@ -89,11 +89,7 @@
   prims.stag
   rt.stag)
  (action
-  (run
-   %{exe:bootstrap/compile_rt.exe}
-   -o
-   %{target}
-   %{deps})))
+  (run %{exe:bootstrap/compile_rt.exe} -o %{target} %{deps})))
 
 (rule
  (target libstag_rt_stag.a)

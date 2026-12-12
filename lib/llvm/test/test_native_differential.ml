@@ -3045,7 +3045,9 @@ let%expect_test "local and global uses" =
   [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
 ;;
 
-let%expect_test "[Jit.add] reaching a lifted block at a new word errs" =
+let%expect_test "[Jit.add] reaching a lifted block at a new word emits an \
+                 extension node"
+  =
   (* The program reaches only [p_a]: the code added later reaches another word
      of its block, through [p_b]. *)
   let source =
@@ -3075,18 +3077,45 @@ let%expect_test "b" = print_string p_b.*
       |> Or_error.ok_exn
     in
     let _, expr = List.hd_exn added in
+    let run, () =
+      Core_ir.Lower.Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~load:(fun _ -> Ok ())
+        ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
+      |> Or_error.ok_exn
+    in
+    let m = Core_ir.Lower.Jit.Run.module_ run in
+    let has_ext_node_in_program_object =
+      match m.program_object with
+      | None -> false
+      | Some obj ->
+        Set.exists obj.fns ~f:(fun fid ->
+          match Map.find obj.program.functions fid with
+          | Some fn ->
+            String.is_prefix fn.name ~prefix:"ensure_persistent_node_"
+          | None -> false)
+        && Set.exists obj.globals ~f:(fun gid ->
+          match Map.find obj.program.globals gid with
+          | Some g -> String.is_prefix g.name ~prefix:"persistent_node_"
+          | None -> false)
+    in
+    let has_node_in_run_object =
+      Set.exists m.run_object.fns ~f:(fun fid ->
+        match Map.find m.run_object.program.functions fid with
+        | Some fn -> String.is_prefix fn.name ~prefix:"ensure_persistent_node_"
+        | None -> false)
+      || Set.exists m.run_object.globals ~f:(fun gid ->
+        match Map.find m.run_object.program.globals gid with
+        | Some g -> String.is_prefix g.name ~prefix:"persistent_node_"
+        | None -> false)
+    in
     print_s
-      [%sexp
-        (Core_ir.Lower.Jit.add
-           jit
-           expr
-           ~num_refs:0
-           ~load:(fun _ -> Ok ())
-           ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
-         |> Or_error.map ~f:ignore
-         : unit Or_error.t)]);
+      [%message
+        (has_ext_node_in_program_object : bool) (has_node_in_run_object : bool)]);
   [%expect
-    {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
+    {| ((has_ext_node_in_program_object true) (has_node_in_run_object false)) |}]
 ;;
 
 let%expect_test "native parity: a persisted block's words seen through \

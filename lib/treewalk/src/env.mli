@@ -25,6 +25,14 @@ val extend : 'value t -> 'value t
 
 val mem : _ t -> Typed.Ident.t -> bool
 
+(** Mark every binding currently in [t] (and its parent chain) as needing
+    instantiation when looked up, for a generalized closure whose [type_subst]
+    was just updated. Does not mutate [t]. *)
+val mark_captures_for_instantiation : 'value t -> 'value t
+
+(** True iff [ident] was marked by [mark_captures_for_instantiation]. *)
+val needs_instantiation : _ t -> Typed.Ident.t -> bool
+
 (** The slot of [ident], empty until [set]. *)
 val find_slot
   :  'value t

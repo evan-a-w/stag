@@ -1,5 +1,17 @@
 open! Import
 
+module Array_header = struct
+  let size_words = 3
+  let length_offset = 0
+  let capacity_offset = 8
+  let data_offset = 16
+  let bitmap = 0b100L
+
+  let[@inline] [@zero_alloc] header color =
+    Header.inline_bitmap ~size_words ~bitmap:#0b100L color
+  ;;
+end
+
 module Repr = struct
   type t =
     | Bytes of { length : int }
@@ -97,12 +109,20 @@ let element = function
   | Array elt -> Some elt
 ;;
 
+let[@inline] has_capacity_word_for_layout layout =
+  let stride = Layout.bytes layout in
+  if not (Layout.has_ptrs layout)
+  then stride = 0
+  else not (Layout.is_ptr_only layout)
+;;
+
 let has_capacity_word = function
   | Fixed _ -> false
-  | Array { stride; layout } ->
-    if not (Layout.has_ptrs layout)
-    then stride = 0
-    else not (Layout.is_ptr_only layout)
+  | Array { layout; _ } -> has_capacity_word_for_layout layout
+;;
+
+let[@inline] array_elements_offset layout =
+  if has_capacity_word_for_layout layout then 8 else 0
 ;;
 
 let elements_offset t = if has_capacity_word t then 8 else 0
@@ -121,7 +141,7 @@ let max_array_capacity layout =
         ~elem_bytes:stride
         ~elem_bitmap:(Layout.ptr_bitmap layout)
     in
-    (Header.max_length - elements_offset (array layout)) / stride)
+    (Header.max_length - array_elements_offset layout) / stride)
 ;;
 
 let array_capacity_fits layout ~length =

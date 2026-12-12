@@ -418,3 +418,311 @@ let%expect_test "block parameters preserve unique and disjoint locations" =
     live: rejected
     |}]
 ;;
+
+let%expect_test "unpopped exception handlers cannot escape on return or \
+                 tail_call"
+  =
+  let callee = build 1 "callee" None (fun b -> B.terminate b (Return None)) in
+  let make ~pop ~tail =
+    build 0 "handler_exit" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      if pop then B.emit_void b (Exn_pop handler);
+      if tail
+      then B.terminate b (Tail_call { callee = Direct callee.id; args = [] })
+      else B.terminate b (Return None))
+  in
+  let setjmp_try ~pop =
+    build 0 "setjmp_exit" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      let sj = B.emit_val b I32 (Exn_setjmp handler) in
+      let cond = B.icmp b Eq sj (B.const_i32 b 0l) in
+      let try_bb, _ = B.new_block b () in
+      let catch_bb, _ = B.new_block b () in
+      B.terminate
+        b
+        (Branch
+           { cond
+           ; then_ = try_bb
+           ; then_args = []
+           ; else_ = catch_bb
+           ; else_args = []
+           });
+      B.switch_to b try_bb;
+      if pop then B.emit_void b (Exn_pop handler);
+      B.terminate b (Return None);
+      B.switch_to b catch_bb;
+      B.terminate b (Return None))
+  in
+  check "popped return" [| make ~pop:true ~tail:false; callee |];
+  check "unpopped return" [| make ~pop:false ~tail:false; callee |];
+  check "popped tail_call" [| make ~pop:true ~tail:true; callee |];
+  check "unpopped tail_call" [| make ~pop:false ~tail:true; callee |];
+  check "popped setjmp try" [| setjmp_try ~pop:true |];
+  check "unpopped setjmp try" [| setjmp_try ~pop:false |];
+  [%expect
+    {|
+    popped return: accepted
+    unpopped return: rejected
+    popped tail_call: accepted
+    unpopped tail_call: rejected
+    popped setjmp try: accepted
+    unpopped setjmp try: rejected
+    |}]
+;;
+
+let%expect_test "loop-ordered argument read-before-write propagates writes" =
+  let loop_rw =
+    build 1 "loop_rw" (Some I64) (fun b ->
+      let buf = B.add_param b (Ptr Raw) in
+      let word = B.add_param b I64 in
+      let loop, _ = B.new_block b () in
+      let exit, params = B.new_block b ~params:[ I64 ] () in
+      B.terminate b (Jump { target = loop; args = [] });
+      B.switch_to b loop;
+      let loaded = B.load b ~ptr:buf ~offset:0 I64 in
+      B.store b ~ptr:buf ~offset:0 ~value:word I64;
+      let cond = B.icmp b Eq loaded (B.const_int b 0) in
+      B.terminate
+        b
+        (Branch
+           { cond
+           ; then_ = loop
+           ; then_args = []
+           ; else_ = exit
+           ; else_args = [ loaded ]
+           });
+      B.switch_to b exit;
+      return b (List.hd_exn params))
+  in
+  check_sources (fun ~local ->
+    let caller =
+      build 0 "caller" (Some I64) (fun b ->
+        let buf = slot b 8 in
+        B.store b ~ptr:buf ~offset:0 ~value:(B.const_int b 0) I64;
+        let word = bits b (source b ~local) in
+        return
+          b
+          (B.emit_val
+             b
+             I64
+             (Direct_call { callee = loop_rw.id; args = [ buf; word ] })))
+    in
+    [| caller; loop_rw |]);
+  [%expect {|
+    argument: accepted
+    frame: rejected
+    |}]
+;;
+
+let%expect_test "a handler observes callee writes before raise" =
+  let writer_raises =
+    build 1 "writer_raises" None (fun b ->
+      let dst = B.add_param b (Ptr Raw) in
+      let word = B.add_param b I64 in
+      let exn = B.add_param b (Ptr Gc) in
+      B.store b ~ptr:dst ~offset:0 ~value:word I64;
+      B.terminate b (Raise exn))
+  in
+  check_sources (fun ~local ->
+    let caller =
+      build 0 "caller" (Some I64) (fun b ->
+        let exn = B.add_param b (Ptr Gc) in
+        let word = bits b (source b ~local) in
+        let ptr = slot b 8 in
+        B.store b ~ptr ~offset:0 ~value:(B.const_int b 0) I64;
+        let handler = B.alloc_exn_slot b in
+        B.emit_void b (Exn_push handler);
+        let sj = B.emit_val b I32 (Exn_setjmp handler) in
+        let cond = B.icmp b Eq sj (B.const_i32 b 0l) in
+        let try_bb, _ = B.new_block b () in
+        let catch_bb, _ = B.new_block b () in
+        B.terminate
+          b
+          (Branch
+             { cond
+             ; then_ = try_bb
+             ; then_args = []
+             ; else_ = catch_bb
+             ; else_args = []
+             });
+        B.switch_to b try_bb;
+        B.emit_void
+          b
+          (Direct_call { callee = writer_raises.id; args = [ ptr; word; exn ] });
+        B.emit_void b (Exn_pop handler);
+        return b (B.const_int b 0);
+        B.switch_to b catch_bb;
+        let (_ : Core_ir.Vreg.t) =
+          B.emit_val
+            b
+            (Ptr Gc)
+            (Runtime_call { fn = Take_pending_exn; args = [] })
+        in
+        return b (B.load b ~ptr ~offset:0 I64))
+    in
+    [| caller; writer_raises |]);
+  [%expect {|
+    argument: accepted
+    frame: rejected
+    |}]
+;;
+
+let%expect_test "indirect-signature recursion terminates with shifting offsets" =
+  let step =
+    build 1 "step" (Some I64) (fun b ->
+      let clo = B.add_param b (Ptr Gc) in
+      let ptr = B.add_param b (Ptr Raw) in
+      let fn_ptr = B.load b ~ptr:clo ~offset:0 (Ptr Raw) in
+      let a = B.load b ~ptr:clo ~offset:0 I64 in
+      let c = B.load b ~ptr ~offset:0 I64 in
+      let next_clo = B.ptr_add_const b Gc clo 8 in
+      let next_ptr = B.ptr_add_const b Raw ptr 8 in
+      let rest =
+        B.emit_val
+          b
+          I64
+          (Indirect_call
+             { fn_ptr; args = [ next_clo; next_ptr ]; ret_ty = Some I64 })
+      in
+      return b (B.binop b I64 Add (B.binop b I64 Add a c) rest))
+  in
+  check_sources (fun ~local ->
+    let caller =
+      build 0 "caller" (Some I64) (fun b ->
+        let buf = slot b 1032 in
+        B.memzero_const b ~dst:buf ~bytes:1032;
+        B.store b ~ptr:buf ~offset:1024 ~value:(bits b (source b ~local)) I64;
+        return
+          b
+          (B.emit_val
+             b
+             I64
+             (Direct_call { callee = step.id; args = [ B.null_ptr b Gc; buf ] })))
+    in
+    [| caller; step |]);
+  [%expect {|
+    argument: accepted
+    frame: rejected
+    |}]
+;;
+
+let%expect_test "exception slot push, setjmp, and raise invariants" =
+  let check_msg label functions =
+    let program =
+      Core_ir.Program.of_arrays
+        ~statics:[||]
+        ~globals:[||]
+        ~exn_names:[||]
+        ~externs:[||]
+        ~functions
+        ~init_fns:[]
+        ~entry_fn:None
+    in
+    match Core_ir.Verify.check_program program with
+    | Ok () -> printf "%s: accepted\n" label
+    | Error err ->
+      let msg =
+        match Error.sexp_of_t err with
+        | List (Atom msg :: _) -> msg
+        | sexp -> Sexp.to_string sexp
+      in
+      printf "%s: %s\n" label msg
+  in
+  let callee = build 1 "callee" None (fun b -> B.terminate b (Return None)) in
+  let double_push =
+    build 0 "double_push" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      B.emit_void b (Exn_push handler);
+      B.emit_void b (Exn_pop handler);
+      B.terminate b (Return None))
+  in
+  let double_push_after_setjmp =
+    build 0 "double_push_after_setjmp" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      let (_ : Core_ir.Vreg.t) = B.emit_val b I32 (Exn_setjmp handler) in
+      B.emit_void b (Exn_push handler);
+      B.emit_void b (Exn_pop handler);
+      B.terminate b (Return None))
+  in
+  let setjmp_unpushed =
+    build 0 "setjmp_unpushed" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      let (_ : Core_ir.Vreg.t) = B.emit_val b I32 (Exn_setjmp handler) in
+      B.terminate b (Return None))
+  in
+  let raise_before_setjmp =
+    build 0 "raise_before_setjmp" None (fun b ->
+      let exn = B.add_param b (Ptr Gc) in
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      B.terminate b (Raise exn))
+  in
+  let call_before_setjmp =
+    build 0 "call_before_setjmp" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      B.emit_void b (Direct_call { callee = callee.id; args = [] });
+      B.emit_void b (Exn_pop handler);
+      B.terminate b (Return None))
+  in
+  let raise_after_branch_missing_setjmp =
+    build 0 "raise_after_branch_missing_setjmp" None (fun b ->
+      let cond = B.add_param b I8 in
+      let exn = B.add_param b (Ptr Gc) in
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      let armed_bb, _ = B.new_block b () in
+      let unarmed_bb, _ = B.new_block b () in
+      let raise_bb, _ = B.new_block b () in
+      B.terminate
+        b
+        (Branch
+           { cond
+           ; then_ = armed_bb
+           ; then_args = []
+           ; else_ = unarmed_bb
+           ; else_args = []
+           });
+      B.switch_to b armed_bb;
+      let (_ : Core_ir.Vreg.t) = B.emit_val b I32 (Exn_setjmp handler) in
+      B.terminate b (Jump { target = raise_bb; args = [] });
+      B.switch_to b unarmed_bb;
+      B.terminate b (Jump { target = raise_bb; args = [] });
+      B.switch_to b raise_bb;
+      B.terminate b (Raise exn))
+  in
+  let reuse_after_pop =
+    build 0 "reuse_after_pop" None (fun b ->
+      let handler = B.alloc_exn_slot b in
+      B.emit_void b (Exn_push handler);
+      let (_ : Core_ir.Vreg.t) = B.emit_val b I32 (Exn_setjmp handler) in
+      B.emit_void b (Exn_pop handler);
+      B.emit_void b (Exn_push handler);
+      let (_ : Core_ir.Vreg.t) = B.emit_val b I32 (Exn_setjmp handler) in
+      B.emit_void b (Exn_pop handler);
+      B.terminate b (Return None))
+  in
+  check_msg "double push" [| double_push |];
+  check_msg "double push after setjmp" [| double_push_after_setjmp |];
+  check_msg "setjmp unpushed" [| setjmp_unpushed |];
+  check_msg "raise before setjmp" [| raise_before_setjmp |];
+  check_msg "call before setjmp" [| call_before_setjmp; callee |];
+  check_msg
+    "raise after branch missing setjmp"
+    [| raise_after_branch_missing_setjmp |];
+  check_msg "reuse after pop" [| reuse_after_pop |];
+  [%expect
+    {|
+    double push: Core_ir.Verify: exception slot pushed while already active
+    double push after setjmp: Core_ir.Verify: exception slot pushed while already active
+    setjmp unpushed: Core_ir.Verify: exn_setjmp on unpushed exception slot
+    raise before setjmp: Core_ir.Verify: exception slot pushed without exn_setjmp before raise
+    call before setjmp: Core_ir.Verify: exception slot pushed without exn_setjmp before raise
+    raise after branch missing setjmp: Core_ir.Verify: exception slot pushed without exn_setjmp before raise
+    reuse after pop: accepted
+    |}]
+;;

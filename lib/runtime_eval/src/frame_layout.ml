@@ -43,6 +43,13 @@ module Builder = struct
     then 0
     else (
       let offset = Extent.round_up t.bytes ~align in
+      if ptrdata_words > 0 && (align % 8 <> 0 || offset % 8 <> 0)
+      then
+        raise_s
+          [%message
+            "Frame_layout.Builder.reserve: unaligned pointer-bearing slot"
+              (offset : int)
+              (align : int)];
       (* Check the whole padded frame before shifting any bits. A traced frame
          needs a uint32 word extent, including trailing scalars. *)
       let limit =

@@ -128,11 +128,85 @@ static void test_block_bounds(void) {
   puts("small heap, large heap and data stack: overrun and overflow rejected");
 }
 
+static void test_immortal_and_static_invariants(void) {
+  _Static_assert(STAG_EXN_FRAME_BYTES == 512U,
+                 "STAG_EXN_FRAME_BYTES must match Exn_slot.bytes");
+
+  uint64_t h_imm = stag_header_inline_bitmap(2, 2, STAG_COLOR_IMMORTAL);
+  void *imm = stag_gc_alloc(h_imm);
+  void *mortal = stag_gc_alloc(stag_header_bytes(8, STAG_COLOR_UNMARKED));
+  void **imm_words = (void **)imm;
+
+  imm_words[1] = mortal;
+  const char *err = stag_gc_check_invariants();
+  assert(err != NULL &&
+         strstr(err, "immortal block points to mortal block") != NULL);
+  imm_words[1] = NULL;
+  assert(stag_gc_check_invariants() == NULL);
+
+  stag_region_mark_t mark = stag_region_enter();
+  void *ds = stag_region_alloc(stag_header_bytes(8, STAG_COLOR_UNMARKED));
+  imm_words[1] = ds;
+  err = stag_gc_check_invariants();
+  assert(err != NULL &&
+         strstr(err, "forbidden pointer into data stack") != NULL);
+  imm_words[1] = NULL;
+  stag_region_exit(mark);
+  assert(stag_gc_check_invariants() == NULL);
+
+  uint64_t h_mortal = stag_header_load(mortal);
+  stag_header_store(mortal, stag_header_with_color(h_mortal, STAG_COLOR_MARKED));
+  err = stag_gc_check_invariants();
+  assert(err != NULL &&
+         strstr(err, "left Marked between collections") != NULL);
+  stag_header_store(mortal, h_mortal);
+  assert(stag_gc_check_invariants() == NULL);
+
+  /* Registered static blocks must remain valid for the runtime's lifetime. */
+  static uint64_t s_str[2];
+  static uint64_t s_rec[3];
+  s_str[0] = stag_header_bytes(6, STAG_COLOR_IMMORTAL);
+  s_str[1] = 0;
+  memcpy(&s_str[1], "static", 6);
+  s_rec[0] = stag_header_inline_bitmap(2, 2, STAG_COLOR_IMMORTAL);
+  s_rec[1] = 42;
+  s_rec[2] = (uint64_t)(uintptr_t)&s_str[1];
+  const void *reg[2] = {&s_str[1], &s_rec[1]};
+  stag_register_static_blocks(reg, 2);
+  assert(stag_gc_check_invariants() == NULL);
+
+  s_rec[2] = (uint64_t)(uintptr_t)mortal;
+  err = stag_gc_check_invariants();
+  assert(err != NULL &&
+         strstr(err, "static data points into the heap") != NULL);
+
+  mark = stag_region_enter();
+  ds = stag_region_alloc(stag_header_bytes(8, STAG_COLOR_UNMARKED));
+  s_rec[2] = (uint64_t)(uintptr_t)ds;
+  err = stag_gc_check_invariants();
+  assert(err != NULL &&
+         strstr(err, "forbidden pointer into data stack") != NULL);
+  s_rec[2] = (uint64_t)(uintptr_t)&s_str[1];
+  stag_region_exit(mark);
+
+  uint64_t s_rec_h = s_rec[0];
+  s_rec[0] = stag_header_with_color(s_rec_h, STAG_COLOR_UNMARKED);
+  err = stag_gc_check_invariants();
+  assert(err != NULL && strstr(err, "expected Immortal") != NULL);
+  s_rec[0] = s_rec_h;
+  assert(stag_gc_check_invariants() == NULL);
+
+  stag_gc_collect();
+  assert(stag_gc_check_invariants() == NULL);
+  puts("immortal, marked and registered static invariants: parity ok");
+}
+
 int main(int argc, char **argv) {
   stag_rt_init(argc, argv);
   test_global_roots();
   test_mixed_registrations();
   test_block_bounds();
+  test_immortal_and_static_invariants();
   stag_rt_shutdown();
   return 0;
 }

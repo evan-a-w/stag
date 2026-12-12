@@ -9,6 +9,8 @@ type 'value t =
   { values : 'value Slot.t Typed.Ident.Table.t
   ; parent : 'value t or_null
   ; mutable extended : bool
+  ; mutable local_captures : Typed.Ident.Set.t or_null
+  ; needs_instantiation : Typed.Ident.Set.t
   ; scope : Scope.t
   }
 
@@ -16,6 +18,8 @@ let create ~scope =
   { values = Typed.Ident.Table.create ~size:4 ()
   ; parent = Null
   ; extended = false
+  ; local_captures = Null
+  ; needs_instantiation = Typed.Ident.Set.empty
   ; scope
   }
 ;;
@@ -27,6 +31,8 @@ let extend t =
   { values = Typed.Ident.Table.create ~size:4 ()
   ; parent = This t
   ; extended = false
+  ; local_captures = This Typed.Ident.Set.empty
+  ; needs_instantiation = t.needs_instantiation
   ; scope = t.scope
   }
 ;;
@@ -60,6 +66,40 @@ let mem t ident =
   | Null -> false
 ;;
 
+let mark_captures_for_instantiation t =
+  let local_captures =
+    match t.local_captures with
+    | This set -> set
+    | Null ->
+      let set =
+        Hashtbl.fold
+          t.values
+          ~init:Typed.Ident.Set.empty
+          ~f:(fun ~key ~data:_ acc ->
+            if Option.is_some (Typed.Toplevel_ident.of_ident key)
+               || Option.is_some (Scope.generic_let t.scope key)
+            then acc
+            else Set.add acc key)
+      in
+      t.local_captures <- This set;
+      set
+  in
+  if Set.is_empty local_captures
+  then t
+  else (
+    let needs_instantiation =
+      if Set.is_empty t.needs_instantiation
+      then local_captures
+      else Set.union t.needs_instantiation local_captures
+    in
+    { t with needs_instantiation })
+;;
+
+let needs_instantiation t ident =
+  (not (Set.is_empty t.needs_instantiation))
+  && Set.mem t.needs_instantiation ident
+;;
+
 let[@zero_alloc] find_slot t ~fallback ident =
   match find_slot_or_null t ident with
   | This _ as slot -> slot
@@ -91,7 +131,9 @@ let set t ~ident ~value =
 ;;
 
 let of_captures t ~fallback ~captures =
-  let env = create ~scope:t.scope in
+  let env =
+    { (create ~scope:t.scope) with needs_instantiation = t.needs_instantiation }
+  in
   let%map () =
     Hash_set.to_list captures
     |> List.fold_result ~init:() ~f:(fun () ident ->

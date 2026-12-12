@@ -402,9 +402,9 @@ let tagged cases ~present =
     ~niche:(tag_niche leaf ~count ~tag)
 ;;
 
-(* As C: a 32-bit tag at offset 0, then cases starting at
-   [round_up 4 ~align:max_case_align] (shifting individual cases only when
-   needed to keep scalar and pointer words disjoint). *)
+(* As C: a 32-bit tag at offset 0, then every case at
+   [round_up 4 ~align:max_case_align]. Reject cases whose pointer and scalar
+   words conflict rather than shifting them away from the C ABI offset. *)
 let c_tagged cases =
   let count = Array.length cases in
   let tag : Shape.Scalar.t = I32 in
@@ -414,17 +414,30 @@ let c_tagged cases =
     Array.fold cases ~init:1 ~f:(fun acc case -> Int.max acc case.align)
   in
   let min_offset = Extent.round_up tag_bytes ~align:max_case_align in
-  let places, ptr_bitmap =
-    place_union_cases
-      cases
-      ~should_place:(fun _ -> true)
-      ~min_offset
-      ~reserved_range:(Some (0, min_offset))
-      ~initial:tag_occupancy
+  let used = ref tag_occupancy in
+  let places =
+    Array.map cases ~f:(fun case ->
+      if case.bytes > 0
+      then (
+        let end_ = Extent.add min_offset case.bytes in
+        match
+          Occupancy.place
+            !used
+            ~first:(min_offset / 8)
+            ~stop:(((end_ - 1) / 8) + 1)
+            ~bits:case.ptr_bitmap
+            ~aligned:(min_offset % 8 = 0)
+            ~search:Occupancy.Search.empty
+        with
+        | Ok next -> used := next
+        | Error _ ->
+          invalid
+            [%message "repr C union has conflicting pointer and scalar fields"]);
+      { offset = min_offset; layout = case })
   in
   of_places
     places
-    ~ptr_bitmap
+    ~ptr_bitmap:(Occupancy.bitmap !used)
     ~discriminant:(Tag leaf)
     ~min_bytes:tag_bytes
     ~min_align:tag_bytes

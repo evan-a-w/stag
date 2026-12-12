@@ -30,8 +30,9 @@ let%expect_test "extent errors are reported before allocating bitmaps" =
     "last representable field"
     (struct_ [ array i64 ~length:(words - 1); ptr ]);
   check "union occupied words" (c_union [ unit; array i64 ~length:words ]);
-  check "conflicting span" (c_union [ array i64 ~length:words; ptr ]);
-  check "trailing scalar span" (c_union [ ptr; array i64 ~length:words ]);
+  check "conflicting repr C union" (c_union [ array i64 ~length:words; ptr ]);
+  check "niche scalar span" (union [ array i64 ~length:words; ptr ]);
+  check "trailing scalar span" (union [ ptr; array i64 ~length:words ]);
   printf
     "all pointers: %b\n"
     (Layout.is_ptr_only (layout (array ptr ~length:words)));
@@ -55,8 +56,9 @@ let%expect_test "extent errors are reported before allocating bitmaps" =
     outer size: rejected
     last representable field: 34359738360 bytes
     union occupied words: 34359738368 bytes
-    conflicting span: rejected
-    trailing scalar span: 34359738376 bytes
+    conflicting repr C union: rejected
+    niche scalar span: 34359738368 bytes
+    trailing scalar span: 34359738368 bytes
     all pointers: true
     |}]
 ;;
@@ -64,7 +66,7 @@ let%expect_test "extent errors are reported before allocating bitmaps" =
 let%expect_test "run-based union placement and bitmap materialisation" =
   let a = array (struct_ [ i64; ptr ]) ~length:33 in
   let b = array (struct_ [ ptr; i64 ]) ~length:33 in
-  let t = layout (c_union [ a; b; array i8 ~length:9 ]) in
+  let t = layout (union [ a; b; array i8 ~length:9 ]) in
   List.iter [ 0; 1; 2 ] ~f:(fun i ->
     printf "case %d: %d\n" i (Layout.place t [ Case i ]).offset);
   let bits = Layout.ptr_bitmap t in
@@ -75,7 +77,7 @@ let%expect_test "run-based union placement and bitmap materialisation" =
     {|
     case 0: 8
     case 1: 16
-    case 2: 536
+    case 2: 1
     extent: 67
     (2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66)
     |}]
@@ -126,15 +128,20 @@ let%expect_test "periodic search: a long match followed by a disagreement" =
   let test length =
     let prefix = array (struct_ [ ptr; i64 ]) ~length in
     let used = struct_ [ prefix; i64 ] in
-    let candidate = struct_ [ prefix; ptr ] in
+    let candidate = struct_ [ prefix; ptr; ptr ] in
     let t, costs =
       Stag_runtime.Import.Work.Private.measure (fun () ->
-        layout (c_union [ used; candidate ]))
+        layout (union [ used; candidate ]))
+    in
+    let offset =
+      Int.max
+        (Layout.place t [ Case 0 ]).offset
+        (Layout.place t [ Case 1 ]).offset
     in
     printf
       "length=%d correct offset=%b bounded comparisons=%b\n"
       length
-      ((Layout.place t [ Case 1 ]).offset = ((2 * length) + 2) * 8)
+      (offset = ((2 * length) + 1) * 8)
       (Map.find_exn costs "runtime.bitmap" < 100)
   in
   test 100;
@@ -148,13 +155,13 @@ let%expect_test "periodic search: a long match followed by a disagreement" =
 
 let%expect_test "periodic placement of two-word and unaligned scalar cases" =
   let test length =
-    let alternating = array (struct_ [ i64; ptr ]) ~length in
+    let alternating = array (struct_ [ ptr; i64 ]) ~length in
     let check candidate =
       let t, costs =
         Stag_runtime.Import.Work.Private.measure (fun () ->
-          layout (c_union [ alternating; candidate ]))
+          layout (union [ alternating; candidate ]))
       in
-      (Layout.place t [ Case 1 ]).offset = ((length * 2) + 1) * 8
+      (Layout.place t [ Case 1 ]).offset = ((length * 2) - 1) * 8
       && Map.find_exn costs "runtime.bitmap" < 100
     in
     printf
@@ -209,12 +216,12 @@ let%expect_test "a long opposing period still skips contiguous mismatches" =
     let candidate = array (struct_ [ i64; ptr; array i64 ~length ]) ~length:2 in
     let t, costs =
       Stag_runtime.Import.Work.Private.measure (fun () ->
-        layout (c_union [ used; candidate ]))
+        layout (union [ used; candidate ]))
     in
     printf
       "length=%d correct offset=%b bounded work=%b\n"
       length
-      ((Layout.place t [ Case 1 ]).offset = (length + 1) * 8)
+      ((Layout.place t [ Case 1 ]).offset = length * 8)
       (Map.find_exn costs "runtime.bitmap" < 100)
   in
   test 100;
@@ -232,7 +239,7 @@ let%expect_test "nested repetitions preserve inner conflict intervals" =
     let used = array (struct_ [ inner; i64 ]) ~length:2 in
     let t, costs =
       Stag_runtime.Import.Work.Private.measure (fun () ->
-        layout (c_union [ used; array i64 ~length:2 ]))
+        layout (union [ used; array i64 ~length:2 ]))
     in
     printf
       "length=%d first word=%d bounded work=%b\n"
@@ -244,8 +251,8 @@ let%expect_test "nested repetitions preserve inner conflict intervals" =
   test 1_000_000;
   [%expect
     {|
-    length=100 first word=200 bounded work=true
-    length=1000000 first word=2000000 bounded work=true
+    length=100 first word=199 bounded work=true
+    length=1000000 first word=1999999 bounded work=true
     |}]
 ;;
 
@@ -255,13 +262,13 @@ let%expect_test "composing inner conflict windows across enclosing cycles" =
     let used = array (struct_ [ inner; ptr ]) ~length:m in
     let t, costs =
       Stag_runtime.Import.Work.Private.measure (fun () ->
-        layout (c_union [ used; array i64 ~length:2 ]))
+        layout (union [ used; array i64 ~length:2 ]))
     in
     printf
       "n=%d m=%d relative first word=%d bounded work=%b bounded allocation=%b\n"
       n
       m
-      (((Layout.place t [ Case 1 ]).offset / 8) - 1)
+      ((Layout.place t [ Case 1 ]).offset / 8)
       (Map.find_exn costs "runtime.bitmap" < 200
        && Map.find_exn costs "runtime.bitmap.witness" < 200)
       (Map.find_exn costs "allocated_words" < 100_000)
@@ -352,6 +359,83 @@ let%expect_test "placement across adjacent stride-two and stride-four regions" =
     |}]
 ;;
 
+let%expect_test "placement against overlapping repeat scales independently of \
+                 count"
+  =
+  let module O = Bitmap.Occupancy in
+  let pattern = Bitmap.of_words [| 0b1001L |] in
+  let candidate =
+    Layout.ptr_bitmap (layout (array (struct_ [ ptr; i64; i64 ]) ~length:100))
+  in
+  let cand_len = 300 in
+  let fit n =
+    let used = Bitmap.repeat pattern ~stride_words:2 ~count:n in
+    let occupied =
+      match
+        O.place
+          O.empty
+          ~first:0
+          ~stop:(Bitmap.ptrdata_words used)
+          ~bits:used
+          ~aligned:true
+          ~search:O.Search.empty
+      with
+      | Ok used -> used
+      | Error _ -> assert false
+    in
+    let rec loop search first =
+      match
+        O.place
+          occupied
+          ~first
+          ~stop:(first + cand_len)
+          ~bits:candidate
+          ~aligned:true
+          ~search
+      with
+      | Ok _ -> first
+      | Error (next, search) -> loop search next
+    in
+    loop O.Search.empty 0
+  in
+  let dense n =
+    let occ_len = (2 * n) + 2 in
+    let used = Array.create ~len:occ_len false in
+    for m = 0 to n - 1 do
+      used.(2 * m) <- true;
+      used.((2 * m) + 3) <- true
+    done;
+    let rec fits i j =
+      i + j >= occ_len
+      || j >= cand_len
+      || (Bool.equal used.(i + j) (j % 3 = 0) && fits i (j + 1))
+    in
+    let rec loop i = if fits i 0 then i else loop (i + 1) in
+    loop 0
+  in
+  printf
+    "dense first fits agree=%b\n"
+    (List.for_all (List.range 1 65) ~f:(fun n -> fit n = dense n));
+  let cost costs key = Option.value (Map.find costs key) ~default:0 in
+  List.iter [ 100; 1_000_000 ] ~f:(fun n ->
+    let first, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () -> fit n)
+    in
+    printf
+      "n=%d first=%d bounded work=%b\n"
+      n
+      first
+      (cost costs "runtime.bitmap" < 500
+       && cost costs "runtime.bitmap.witness" < 500
+       && cost costs "allocated_words" < 100_000));
+  [%expect
+    {|
+    dense first fits agree=true
+    n=100 first=201 bounded work=true
+    n=1000000 first=2000001 bounded work=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect
@@ -436,11 +520,13 @@ let%expect_test "Default and repr C both keep declaration order" =
     |}]
 ;;
 
-let%expect_test "repr C with pointers is legal in structs and unions" =
+let%expect_test "repr C with pointers is legal in structs and compatible unions"
+  =
   show (c_struct [ i64; ptr ]);
   show (c_struct [ i8; ptr; i32; option ptr ]);
   show (c_union [ i64; ptr ]);
   show (c_union [ ptr; ptr ]);
+  show (c_union [ struct_ [ ptr; i64 ]; struct_ [ ptr; i32 ] ]);
   show (c_union [ i8; i32 ]);
   show (c_union []);
   [%expect
@@ -454,14 +540,17 @@ let%expect_test "repr C with pointers is legal in structs and unions" =
       .2    I32 @16
       .3    niche ptr @24: |1 untagged, |0..|0 from 0
       .3|1  ptr @24
-    24 bytes (align 8), ptrdata 24, ptrs (2), niche I32 @0 from 2 (4294967294)
-      .   tag I32 @0
-      |0  I64 @8
-      |1  ptr @16
+    (Layout.of_shape "repr C union has conflicting pointer and scalar fields")
     16 bytes (align 8), ptrdata 16, ptrs (1), niche I32 @0 from 2 (4294967294)
       .   tag I32 @0
       |0  ptr @8
       |1  ptr @8
+    24 bytes (align 8), ptrdata 16, ptrs (1), niche I32 @0 from 2 (4294967294)
+      .     tag I32 @0
+      |0.0  ptr @8
+      |0.1  I64 @16
+      |1.0  ptr @8
+      |1.1  I32 @16
     8 bytes (align 4), ptrdata 0, ptrs (), niche I32 @0 from 2 (4294967294)
       .   tag I32 @0
       |0  I8 @4

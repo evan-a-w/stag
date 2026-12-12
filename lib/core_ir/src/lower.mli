@@ -105,6 +105,10 @@ module Jit : sig
   (** As [of_lower] lowered it. *)
   val program : t -> Program.t
 
+  (** Whether a previous lowering or loading failure left the session unable to
+      accept further additions. *)
+  val is_broken : t -> bool
+
   (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
   val run_site_ty : t -> int -> Type.ty option
 
@@ -153,10 +157,12 @@ module Jit : sig
       owner-holding closures, never via a link-time reference. [free] removes
       those definitions from subsequent verification.
 
-      [check] validates the bindings before lowering. Only a successful [load]
-      commits the addition, returning a session-bound run handle. Failure aborts
-      the addition and prevents further additions: the loader may already have
-      registered permanent program statics. *)
+      [check] validates the bindings before lowering. Errors before lowering
+      mutates the program (such as [check] failures) abort the addition and
+      leave the session ready for further additions. Only a successful [load]
+      commits the addition, returning a session-bound run handle. Failure during
+      lowering or loading aborts the addition and prevents further additions:
+      the loader may already have registered permanent program statics. *)
   val add
     :  ?bindings:(Typed.Ident.t * Type.ty) list
     -> ?poly_bindings:Eval_lower.Poly_binding.t list
@@ -182,5 +188,8 @@ module Jit : sig
       -> from:[ `Run | `Program ]
       -> Name.t
       -> bool
+
+    val verifier_live_fns : t -> Fn_id.Set.t
+    val verifier_analyses_performed : t -> int
   end
 end

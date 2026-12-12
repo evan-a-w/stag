@@ -830,6 +830,32 @@ const char *stag_rt_gc_check_invariants(stag_rt_t *rt) {
       static_idx++;
     }
   }
+  for (size_t i = 0; i < rt->static_data.registered_count; i++) {
+    void *block = (void *)rt->static_data.registered_blocks[i];
+    if (stag_is_non_pointer(block)) {
+      continue;
+    }
+    uint64_t h = stag_header_load(block);
+    if (stag_header_color(h) != STAG_COLOR_IMMORTAL) {
+      snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
+               "static block[%zu]: expected Immortal, got color %u",
+               static_idx, (unsigned)stag_header_color(h));
+      return rt->gc.err_buf;
+    }
+    const char *err = stag_validate_block_header(
+        h, /*allow_handle=*/false, /*allow_immortal=*/true,
+        /*allow_marked=*/false);
+    if (err != NULL) {
+      snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
+               "static block[%zu]: %s", static_idx, err);
+      return rt->gc.err_buf;
+    }
+    ctx.index = static_idx;
+    if (!stag_scan_block_ptrs(block, h, check_slot_cb, &ctx)) {
+      return ctx.error;
+    }
+    static_idx++;
+  }
 
   /* 6. Live data-stack segments & blocks. */
   ctx.kind = INV_ORIGIN_DATA_STACK;

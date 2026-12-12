@@ -1094,3 +1094,275 @@ let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
     int_to_ptr_gc: ERR ("Freestanding verification failed: GC pointer operation not allowed"
     |}]
 ;;
+
+let%expect_test "Verify.Incremental includes live summaries, drops removed \
+                 runs, and skips unchanged functions"
+  =
+  let module B = Core_ir.Builder in
+  let module Inc = Core_ir.Verify.Incremental in
+  let saved_global : Core_ir.Global.t =
+    { id = Core_ir.Global_id.of_int 0
+    ; name = "saved"
+    ; bytes = 8
+    ; align = 8
+    ; ptr_bitmap = Bitmap.empty
+    ; mutable_ = true
+    ; init = Zero
+    }
+  in
+  let make_noop id name =
+    let b = B.create ~id:(Core_ir.Fn_id.of_int id) ~name ~ret:None in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let host0 = make_noop 0 "host0" in
+  let host1 = make_noop 1 "host1" in
+  let retainer =
+    let b = B.create ~id:(Core_ir.Fn_id.of_int 2) ~name:"retainer" ~ret:None in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    ignore (B.add_param b (Ptr Gc) : Core_ir.Vreg.t);
+    let borrowed = B.add_param b (Ptr Raw) in
+    let dst = B.emit_val b (Ptr Raw) (Global_addr saved_global.id) in
+    B.store b ~ptr:dst ~offset:0 ~value:borrowed (Ptr Raw);
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let caller =
+    let b = B.create ~id:(Core_ir.Fn_id.of_int 3) ~name:"caller" ~ret:None in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    let fn_ptr = B.add_param b (Ptr Raw) in
+    let slot_id = B.alloc_scalar_slot b ~bytes:8 ~align:8 in
+    let local = B.emit_val b (Ptr Raw) (Scalar_slot_addr slot_id) in
+    B.emit_void
+      b
+      (Indirect_call
+         { fn_ptr; args = [ B.null_ptr b Gc; local ]; ret_ty = None });
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let prog functions =
+    Core_ir.Program.of_arrays
+      ~statics:[||]
+      ~globals:[| saved_global |]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions
+      ~init_fns:[]
+      ~entry_fn:None
+  in
+  let inc = Or_error.ok_exn (Inc.create (prog [| host0; host1 |])) in
+  let after_create = Inc.For_testing.analyses_performed inc in
+  let add_retainer =
+    Inc.add
+      inc
+      (prog [| host0; host1; retainer |])
+      ~new_fns:(Core_ir.Fn_id.Set.singleton retainer.id)
+      ~new_statics:Core_ir.Static_id.Set.empty
+      ~new_globals:Core_ir.Global_id.Set.empty
+  in
+  let after_retainer = Inc.For_testing.analyses_performed inc in
+  let while_live =
+    Inc.add
+      inc
+      (prog [| host0; host1; retainer; caller |])
+      ~new_fns:(Core_ir.Fn_id.Set.singleton caller.id)
+      ~new_statics:Core_ir.Static_id.Set.empty
+      ~new_globals:Core_ir.Global_id.Set.empty
+  in
+  let after_rejected = Inc.For_testing.analyses_performed inc in
+  Inc.remove
+    inc
+    (prog [| host0; host1 |])
+    ~removed_fns:(Core_ir.Fn_id.Set.singleton retainer.id);
+  let after_remove =
+    Inc.add
+      inc
+      (prog [| host0; host1; caller |])
+      ~new_fns:(Core_ir.Fn_id.Set.singleton caller.id)
+      ~new_statics:Core_ir.Static_id.Set.empty
+      ~new_globals:Core_ir.Global_id.Set.empty
+  in
+  let after_accepted = Inc.For_testing.analyses_performed inc in
+  let status = function
+    | Ok () -> "ok"
+    | Error err ->
+      (match Error.sexp_of_t err with
+       | List (Atom msg :: _) -> msg
+       | sexp -> Sexp.to_string sexp)
+  in
+  print_s
+    [%message
+      (after_create : int)
+        ~add_retainer:(status add_retainer : string)
+        (after_retainer : int)
+        ~while_live:(status while_live : string)
+        (after_rejected : int)
+        ~after_remove:(status after_remove : string)
+        (after_accepted : int)];
+  [%expect
+    {|
+    ((after_create 2) (add_retainer ok) (after_retainer 3)
+     (while_live "Core_ir.Verify: callee may retain a local address")
+     (after_rejected 3) (after_remove ok) (after_accepted 4))
+    |}]
+;;
+
+let%expect_test "Verify.Incremental rejects duplicate live fns and shrinks \
+                 surviving caller summaries on remove"
+  =
+  let module B = Core_ir.Builder in
+  let module Inc = Core_ir.Verify.Incremental in
+  let saved_global : Core_ir.Global.t =
+    { id = Core_ir.Global_id.of_int 0
+    ; name = "saved"
+    ; bytes = 8
+    ; align = 8
+    ; ptr_bitmap = Bitmap.empty
+    ; mutable_ = true
+    ; init = Zero
+    }
+  in
+  let retainer =
+    let b = B.create ~id:(Core_ir.Fn_id.of_int 0) ~name:"retainer" ~ret:None in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    ignore (B.add_param b (Ptr Gc) : Core_ir.Vreg.t);
+    let borrowed = B.add_param b (Ptr Raw) in
+    let dst = B.emit_val b (Ptr Raw) (Global_addr saved_global.id) in
+    B.store b ~ptr:dst ~offset:0 ~value:borrowed (Ptr Raw);
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let proxy =
+    let b = B.create ~id:(Core_ir.Fn_id.of_int 1) ~name:"proxy" ~ret:None in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    let fn_ptr = B.add_param b (Ptr Raw) in
+    let arg = B.add_param b (Ptr Raw) in
+    B.emit_void
+      b
+      (Indirect_call { fn_ptr; args = [ B.null_ptr b Gc; arg ]; ret_ty = None });
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let self_proxy =
+    let b =
+      B.create ~id:(Core_ir.Fn_id.of_int 2) ~name:"self_proxy" ~ret:None
+    in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    let clo = B.add_param b (Ptr Gc) in
+    let arg = B.add_param b (Ptr Raw) in
+    let fn_ptr = B.load b ~ptr:clo ~offset:0 (Ptr Raw) in
+    B.emit_void b (Indirect_call { fn_ptr; args = [ clo; arg ]; ret_ty = None });
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let local_caller =
+    let b =
+      B.create ~id:(Core_ir.Fn_id.of_int 3) ~name:"local_caller" ~ret:None
+    in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    let fn_ptr = B.add_param b (Ptr Raw) in
+    let slot_id = B.alloc_scalar_slot b ~bytes:8 ~align:8 in
+    let local = B.emit_val b (Ptr Raw) (Scalar_slot_addr slot_id) in
+    B.store b ~ptr:local ~offset:0 ~value:(B.const_i64 b 0L) I64;
+    B.emit_void b (Direct_call { callee = proxy.id; args = [ fn_ptr; local ] });
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let self_local_caller =
+    let b =
+      B.create ~id:(Core_ir.Fn_id.of_int 4) ~name:"self_local_caller" ~ret:None
+    in
+    let entry, _ = B.new_block b () in
+    B.switch_to b entry;
+    let slot_id = B.alloc_scalar_slot b ~bytes:8 ~align:8 in
+    let local = B.emit_val b (Ptr Raw) (Scalar_slot_addr slot_id) in
+    B.store b ~ptr:local ~offset:0 ~value:(B.const_i64 b 0L) I64;
+    B.emit_void
+      b
+      (Direct_call { callee = self_proxy.id; args = [ B.null_ptr b Gc; local ] });
+    B.terminate b (Return None);
+    B.finalize b ~entry
+  in
+  let prog functions =
+    Core_ir.Program.of_arrays
+      ~statics:[||]
+      ~globals:[| saved_global |]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions
+      ~init_fns:[]
+      ~entry_fn:None
+  in
+  let status = function
+    | Ok () -> "ok"
+    | Error err ->
+      (match Error.sexp_of_t err with
+       | List (Atom msg :: _) -> msg
+       | sexp -> Sexp.to_string sexp)
+  in
+  let add inc functions (fn : Core_ir.Fn.t) =
+    Inc.add
+      inc
+      (prog functions)
+      ~new_fns:(Core_ir.Fn_id.Set.singleton fn.id)
+      ~new_statics:Core_ir.Static_id.Set.empty
+      ~new_globals:Core_ir.Global_id.Set.empty
+  in
+  let inc = Or_error.ok_exn (Inc.create (prog [| retainer |])) in
+  let dup = add inc [| retainer |] retainer in
+  let add_proxy = add inc [| retainer; proxy |] proxy in
+  let add_self_proxy = add inc [| retainer; proxy; self_proxy |] self_proxy in
+  let local_while_live =
+    add inc [| retainer; proxy; self_proxy; local_caller |] local_caller
+  in
+  let self_local_while_live =
+    add
+      inc
+      [| retainer; proxy; self_proxy; self_local_caller |]
+      self_local_caller
+  in
+  Inc.remove
+    inc
+    (prog [| proxy; self_proxy |])
+    ~removed_fns:(Core_ir.Fn_id.Set.singleton retainer.id);
+  let local_after_remove =
+    add inc [| proxy; self_proxy; local_caller |] local_caller
+  in
+  let self_local_after_remove =
+    add
+      inc
+      [| proxy; self_proxy; local_caller; self_local_caller |]
+      self_local_caller
+  in
+  let full_check =
+    Core_ir.Verify.check_program
+      (prog [| proxy; self_proxy; local_caller; self_local_caller |])
+  in
+  printf "dup: %s\n" (status dup);
+  printf "add_proxy: %s\n" (status add_proxy);
+  printf "add_self_proxy: %s\n" (status add_self_proxy);
+  printf "local_while_live: %s\n" (status local_while_live);
+  printf "self_local_while_live: %s\n" (status self_local_while_live);
+  printf "local_after_remove: %s\n" (status local_after_remove);
+  printf "self_local_after_remove: %s\n" (status self_local_after_remove);
+  printf "full_check: %s\n" (status full_check);
+  [%expect
+    {|
+    dup: Core_ir.Verify: function already live in incremental verifier
+    add_proxy: ok
+    add_self_proxy: ok
+    local_while_live: Core_ir.Verify: callee may retain a local address
+    self_local_while_live: Core_ir.Verify: callee may retain a local address
+    local_after_remove: ok
+    self_local_after_remove: ok
+    full_check: ok
+    |}]
+;;

@@ -340,7 +340,7 @@ let use t (loaded : Loaded.t) =
 let compile_unprotected t ~site ~ast_bytes ~captures =
   let open Or_error.Let_syntax in
   let%bind () =
-    if t.broken
+    if t.broken || Jit.is_broken t.jit
     then Or_error.error_string "an earlier compilation failed midway"
     else Ok ()
   in
@@ -449,15 +449,24 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
          ~load:load_run
      with
      | Ok (run, (run_object, entry, owner)) ->
-       if not (Jit.Static_bufs.is_empty static_bufs)
-       then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
        let loaded = { Loaded.run; run_object; entry; owner; last_used = 0 } in
-       Hashtbl.set t.entries ~key ~data:loaded;
-       Lifecycle.emit (Loaded { site; module_id = (Jit.Run.module_ run).id });
-       Ok (use t loaded)
-     | Error _ as error ->
-       t.broken <- true;
-       error)
+       (try
+          if not (Jit.Static_bufs.is_empty static_bufs)
+          then Hashtbl.set t.static_bufs ~key ~data:static_bufs;
+          Hashtbl.set t.entries ~key ~data:loaded;
+          Lifecycle.emit (Loaded { site; module_id = (Jit.Run.module_ run).id });
+          Ok (use t loaded)
+        with
+        | exn ->
+          Hashtbl.remove t.entries key;
+          (try
+             dlclose run_object;
+             Owner.free owner;
+             Jit.free t.jit run
+           with
+           | _ -> t.broken <- true);
+          raise exn)
+     | Error _ as error -> error)
 ;;
 
 let compile t ~site ~ast_bytes ~captures =

@@ -155,12 +155,14 @@ let unregister_global_roots (ptrs : Unsafe.Raw_ptr.t) : unit =
  *   1 = inv_local (shadow stack / data stack)
  *   2 = inv_heap_mortal (mortal heap block / global)
  *   3 = inv_heap_immortal (immortal heap block)
+ *   4 = inv_static (registered static block)
  * ========================================================================= *)
 
 let mode_mark = 0
 let mode_inv_local = 1
 let mode_inv_heap_mortal = 2
 let mode_inv_heap_immortal = 3
+let mode_inv_static = 4
 
 let mark_push (block : Unsafe.Raw_ptr.t) : unit =
   (match Int.equal g_mark_top g_mark_cap with
@@ -207,6 +209,10 @@ let inv_fail_forbidden_ds (_ : unit) : unit =
 
 let inv_fail_dangling_ds (_ : unit) : unit =
   let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "dangling pointer into data stack past live top") in
+  g_inv_err <- true
+
+let inv_fail_static_to_heap (_ : unit) : unit =
+  let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "static data points into the heap") in
   g_inv_err <- true
 
 let inv_check_heap_word (owner_is_immortal : bool) (word : Unsafe.Raw_ptr.t) : unit =
@@ -256,6 +262,17 @@ let inv_check_local_word (word : Unsafe.Raw_ptr.t) : unit =
            | true -> ()
            | false -> inv_fail_dangling_ds ())))
 
+let inv_check_static_word (word : Unsafe.Raw_ptr.t) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Header.is_non_pointer word with
+     | true -> ()
+     | false ->
+       (match Heap.owns word with
+        | true -> inv_fail_static_to_heap ()
+        | false -> inv_check_no_ds word))
+
 let handle_scanned_word (word : Unsafe.Raw_ptr.t) (mode : int) : unit =
   match Int.equal mode mode_mark with
   | true -> visit_word word
@@ -263,9 +280,12 @@ let handle_scanned_word (word : Unsafe.Raw_ptr.t) (mode : int) : unit =
     (match Int.equal mode mode_inv_local with
      | true -> inv_check_local_word word
      | false ->
-       let imm = Int.equal mode mode_inv_heap_immortal in
-       inv_check_heap_word imm word;
-       inv_check_no_ds word)
+       (match Int.equal mode mode_inv_static with
+        | true -> inv_check_static_word word
+        | false ->
+          let imm = Int.equal mode mode_inv_heap_immortal in
+          inv_check_heap_word imm word;
+          inv_check_no_ds word))
 
 let scan_fixed_loop
     (base : Unsafe.Raw_ptr.t)
@@ -612,12 +632,45 @@ let inv_check_regs (r : Unsafe.Raw_ptr.t) : unit =
        inv_check_reg_slots r (Heap.reg_slots r) 0;
        inv_check_regs (Heap.reg_next r))
 
+let inv_check_reg_static (i : int) : unit =
+  match g_inv_err with
+  | true -> ()
+  | false ->
+    (match Int.uge i Heap.g_reg_static_count with
+     | true -> ()
+     | false ->
+       let block =
+         Unsafe.Raw_ptr.load_ptr Heap.g_reg_static_blocks (Int.mul i 8)
+       in
+       (match Header.is_non_pointer block with
+        | true -> ()
+        | false ->
+          let h = Header.load block in
+          let c = Header.color h in
+          (match Int.equal c Header.color_immortal with
+           | false ->
+             let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "static block: expected Immortal") in
+             g_inv_err <- true
+           | true ->
+             (match Header.validate_block_header h false true false with
+              | false ->
+                let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "static block: invalid header") in
+                g_inv_err <- true
+              | true ->
+                scan_block_ptrs block h mode_inv_static)));
+       inv_check_reg_static (Int.add i 1))
+
 let inv_check_ds_blocks (cur : Unsafe.Raw_ptr.t) (end_p : Unsafe.Raw_ptr.t) : unit =
   match g_inv_err with
   | true -> ()
   | false ->
     (match Unsafe.Raw_ptr.lt cur end_p with
-     | false -> ()
+     | false ->
+       (match Unsafe.Raw_ptr.equal cur end_p with
+        | true -> ()
+        | false ->
+          let _ = .~(Cstr.put_cstr_lit .< g_err_buf >. .< 0 >. "data_stack: blocks do not end at segment top") in
+          g_inv_err <- true)
      | true ->
        let rem = Unsafe.Raw_ptr.sub end_p cur in
        (match Int.ult rem 8 with
@@ -670,6 +723,7 @@ let check_invariants (_ : unit) : Unsafe.Raw_ptr.t =
     inv_check_heap_word false State.g_pending_exn;
     inv_check_no_ds State.g_pending_exn;
     inv_check_regs (Heap.regions_head ());
+    inv_check_reg_static 0;
     inv_check_ds_segs (Stack.ds_live_segments ()) 0;
     match g_inv_err with
     | true -> g_err_buf

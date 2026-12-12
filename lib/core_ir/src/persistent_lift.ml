@@ -34,11 +34,52 @@ module Dyn_node_key = struct
     type t =
       | Value of Static_visit_key.t
       | Block of Nativeint.t
+      | Block_ext of Nativeint.t * int
     [@@deriving compare, equal, hash, sexp_of]
   end
 
   include T
   include Hashable.Make_plain (T)
+end
+
+module Block_state = struct
+  type t =
+    { block : Persisted_block.t
+    ; mutable pending_leaves : (int * Persisted_block.Leaf.t) list
+    ; mutable pending_exn_tags : int list
+    ; mutable generation : int
+    ; mutable snapshot : Bytes.t option
+    }
+
+  let create () =
+    { block = Persisted_block.create ()
+    ; pending_leaves = []
+    ; pending_exn_tags = []
+    ; generation = 0
+    ; snapshot = None
+    }
+  ;;
+
+  let block t = t.block
+
+  let drain_from_block t =
+    let new_leaves = Persisted_block.take_pending t.block in
+    if not (List.is_empty new_leaves)
+    then
+      t.pending_leaves
+      <- List.merge t.pending_leaves new_leaves ~compare:(fun (a, _) (b, _) ->
+           Int.compare a b);
+    let new_exn_tags = Persisted_block.take_pending_exn_tags t.block in
+    if not (List.is_empty new_exn_tags)
+    then
+      t.pending_exn_tags
+      <- List.merge t.pending_exn_tags new_exn_tags ~compare:Int.compare
+  ;;
+
+  let peek_pending t =
+    drain_from_block t;
+    t.pending_leaves, t.pending_exn_tags
+  ;;
 end
 
 type t =
@@ -48,7 +89,7 @@ type t =
   ; temp_roots : Stag_runtime_eval.Root_table.Id.t Queue.t
   ; static_visited : Static_id.t Static_visit_key.Table.t
   ; dyn_nodes : (Global_id.t * Fn_id.t) Dyn_node_key.Table.t
-  ; blocks : Persisted_block.t Nativeint.Table.t
+  ; blocks : Block_state.t Nativeint.Table.t
   (** By start address: the heap blocks persisted [ptr]s and arrays point into. *)
   ; mutable next_dyn_node_id : int
   }
@@ -570,8 +611,8 @@ let collect_reachable_fns
         let start = Type_layout_util.addr_to_nativeint start in
         Some
           ( start
-          , Hashtbl.find_or_add t.blocks start ~default:Persisted_block.create
-          ))
+          , Hashtbl.find_or_add t.blocks start ~default:Block_state.create
+            |> Block_state.block ))
     in
     let add_leaf (start, block) ~at leaf =
       Persisted_block.add_leaf
@@ -1991,53 +2032,66 @@ let lower_persistent_global
          memoisation in [t.dyn_nodes] across all persistent globals preserves
          cross-global mutable aliasing (shared ptrs, let-mut cells, arrays,
          closures) and cyclic graphs. --- *)
-      let with_dyn_node ~node_key f : Fn_id.t Or_error.t =
-        match Hashtbl.find t.dyn_nodes node_key with
-        | Some (_g_node, ensure_fn) -> Ok ensure_fn
-        | None ->
-          let node_idx = t.next_dyn_node_id in
-          t.next_dyn_node_id <- node_idx + 1;
-          let g_node =
-            Prog_ctx.add_global
-              prog
-              ~name:(sprintf "persistent_node_%d" node_idx)
-              ~bytes:8
-              ~align:8
-              ~ptr_bitmap:(Bitmap.single 0)
-              ~mutable_:true
-          in
-          let ensure_fn = Prog_ctx.reserve_fn_id prog in
-          Hashtbl.set t.dyn_nodes ~key:node_key ~data:(g_node, ensure_fn);
-          let nb =
-            Builder.create
-              ~id:ensure_fn
-              ~name:(sprintf "ensure_persistent_node_%d" node_idx)
-              ~ret:(Some (Ptr Gc))
-          in
-          let entry_bb, _ = Builder.new_block nb () in
-          let ret_bb, _ = Builder.new_block nb () in
-          let init_bb, _ = Builder.new_block nb () in
-          Builder.switch_to nb entry_bb;
-          let node_slot = Builder.emit_val nb (Ptr Raw) (Global_addr g_node) in
-          let existing = Builder.load nb ~ptr:node_slot ~offset:0 (Ptr Gc) in
-          let is_null = Builder.icmp nb Eq existing (Builder.null_ptr nb Gc) in
-          Builder.terminate
-            nb
-            (Branch
-               { cond = is_null
-               ; then_ = init_bb
-               ; then_args = []
-               ; else_ = ret_bb
-               ; else_args = []
-               });
-          Builder.switch_to nb ret_bb;
-          Builder.terminate nb (Return (Some existing));
-          Builder.switch_to nb init_bb;
-          let%map () = f nb ~node_slot in
+      let emit_dyn_node ~node_key ?alias_key f : Fn_id.t Or_error.t =
+        let node_idx = t.next_dyn_node_id in
+        t.next_dyn_node_id <- node_idx + 1;
+        let g_node =
+          Prog_ctx.add_global
+            prog
+            ~name:(sprintf "persistent_node_%d" node_idx)
+            ~bytes:8
+            ~align:8
+            ~ptr_bitmap:(Bitmap.single 0)
+            ~mutable_:true
+        in
+        let ensure_fn = Prog_ctx.reserve_fn_id prog in
+        let prev_alias = Option.bind alias_key ~f:(Hashtbl.find t.dyn_nodes) in
+        Hashtbl.set t.dyn_nodes ~key:node_key ~data:(g_node, ensure_fn);
+        Option.iter alias_key ~f:(fun key ->
+          Hashtbl.set t.dyn_nodes ~key ~data:(g_node, ensure_fn));
+        let nb =
+          Builder.create
+            ~id:ensure_fn
+            ~name:(sprintf "ensure_persistent_node_%d" node_idx)
+            ~ret:(Some (Ptr Gc))
+        in
+        let entry_bb, _ = Builder.new_block nb () in
+        let ret_bb, _ = Builder.new_block nb () in
+        let init_bb, _ = Builder.new_block nb () in
+        Builder.switch_to nb entry_bb;
+        let node_slot = Builder.emit_val nb (Ptr Raw) (Global_addr g_node) in
+        let existing = Builder.load nb ~ptr:node_slot ~offset:0 (Ptr Gc) in
+        let is_null = Builder.icmp nb Eq existing (Builder.null_ptr nb Gc) in
+        Builder.terminate
+          nb
+          (Branch
+             { cond = is_null
+             ; then_ = init_bb
+             ; then_args = []
+             ; else_ = ret_bb
+             ; else_args = []
+             });
+        Builder.switch_to nb ret_bb;
+        Builder.terminate nb (Return (Some existing));
+        Builder.switch_to nb init_bb;
+        match f nb ~node_slot with
+        | Ok () ->
           let res = Builder.load nb ~ptr:node_slot ~offset:0 (Ptr Gc) in
           Builder.terminate nb (Return (Some res));
           Prog_ctx.define_fn prog (Builder.finalize nb ~entry:entry_bb);
-          ensure_fn
+          Ok ensure_fn
+        | Error _ as err ->
+          Hashtbl.remove t.dyn_nodes node_key;
+          Option.iter alias_key ~f:(fun key ->
+            match prev_alias with
+            | Some data -> Hashtbl.set t.dyn_nodes ~key ~data
+            | None -> Hashtbl.remove t.dyn_nodes key);
+          err
+      in
+      let with_dyn_node ~node_key f : Fn_id.t Or_error.t =
+        match Hashtbl.find t.dyn_nodes node_key with
+        | Some (_g_node, ensure_fn) -> Ok ensure_fn
+        | None -> emit_dyn_node ~node_key f
       in
       let heap_block_start addr =
         let start = Rt.heap_block_start (Runtime_state.rt state) addr in
@@ -2115,23 +2169,113 @@ let lower_persistent_global
       and ensure_block ~start_key : Fn_id.t Or_error.t =
         let start = Type_layout_util.addr_of_nativeint start_key in
         let node_key : Dyn_node_key.t = Block start_key in
-        let%bind block =
+        let%bind block_state =
           match Hashtbl.find t.blocks start_key with
-          | Some block -> Ok block
+          | Some block_state -> Ok block_state
           | None ->
             Or_error.error_string "Persistent_lift: heap block not collected"
         in
-        let pending = Persisted_block.take_pending block in
-        let pending_exn_tags = Persisted_block.take_pending_exn_tags block in
+        let pending, pending_exn_tags = Block_state.peek_pending block_state in
         match Hashtbl.find t.dyn_nodes node_key with
-        | Some (_, ensure_fn) ->
-          (* Words first reached by a later [Jit.add]: unsupported, as the
-             block's node is built already. *)
+        | Some (_, prev_ensure_fn) ->
           if List.is_empty pending && List.is_empty pending_exn_tags
-          then Ok ensure_fn
-          else
-            Or_error.error_string
-              "Persistent_lift: a block lifted before is reached at new words"
+          then Ok prev_ensure_fn
+          else (
+            let%bind snapshot =
+              match block_state.snapshot with
+              | Some snapshot -> Ok snapshot
+              | None ->
+                Or_error.error_string
+                  "Persistent_lift: missing first-lift snapshot for persisted \
+                   block"
+            in
+            let check_word_unchanged ~what ~byte_off =
+              if byte_off < 0 || byte_off + 8 > Bytes.length snapshot
+              then
+                Or_error.error_s
+                  [%message
+                    "Persistent_lift: newly discovered word outside persisted \
+                     block"
+                      (what : string)
+                      (byte_off : int)
+                      ~block_bytes:(Bytes.length snapshot : int)]
+              else (
+                let snap_word = read_bytes_i64_le snapshot byte_off in
+                let curr_word =
+                  Int64_u.to_int64 (Memory.load_64 (Addr.add start byte_off))
+                in
+                if Int64.equal snap_word curr_word
+                then Ok ()
+                else
+                  Or_error.error_s
+                    [%message
+                      "Persistent_lift: persisted block was mutated at compile \
+                       time after its first lift"
+                        (what : string)
+                        (byte_off : int)])
+            in
+            let%bind () =
+              List.fold_result pending ~init:() ~f:(fun () (word, _leaf) ->
+                check_word_unchanged ~what:"pointer word" ~byte_off:(word * 8))
+            in
+            let%bind () =
+              List.fold_result pending_exn_tags ~init:() ~f:(fun () byte_off ->
+                check_word_unchanged ~what:"exn_tag word" ~byte_off)
+            in
+            let has_live_ptr_leaf =
+              List.exists pending ~f:(fun (word, _leaf) ->
+                not
+                  (Addr.is_non_pointer
+                     (Memory.load_addr (Addr.add start (word * 8)))))
+            in
+            if (not has_live_ptr_leaf) && List.is_empty pending_exn_tags
+            then (
+              block_state.pending_leaves <- [];
+              Ok prev_ensure_fn)
+            else (
+              let saved_leaves = block_state.pending_leaves in
+              let saved_exn_tags = block_state.pending_exn_tags in
+              let saved_gen = block_state.generation in
+              let gen = saved_gen + 1 in
+              block_state.pending_leaves <- [];
+              block_state.pending_exn_tags <- [];
+              block_state.generation <- gen;
+              let ext_key : Dyn_node_key.t = Block_ext (start_key, gen) in
+              match
+                emit_dyn_node
+                  ~node_key:ext_key
+                  ~alias_key:node_key
+                  (fun nb ~node_slot ->
+                     let blk = call_node nb prev_ensure_fn in
+                     (* Published before filling leaves so cycles back to this
+                        block terminate on the extension node. *)
+                     Builder.store
+                       nb
+                       ~ptr:node_slot
+                       ~offset:0
+                       ~value:blk
+                       (Ptr Gc);
+                     let blk_raw = Builder.as_raw nb blk in
+                     List.iter pending_exn_tags ~f:(fun byte_off ->
+                       let eval_exn_id =
+                         Int64_u.to_int
+                           (Memory.load_64 (Addr.add start byte_off))
+                       in
+                       let core_exn_id = lift_exn_id prog state eval_exn_id in
+                       Builder.store
+                         nb
+                         ~ptr:blk_raw
+                         ~offset:byte_off
+                         ~value:(Builder.const_i64 nb core_exn_id)
+                         I64);
+                     fill_block_leaves nb ~start_key ~blk_raw pending)
+              with
+              | Ok _ as ok -> ok
+              | Error _ as err ->
+                block_state.pending_leaves <- saved_leaves;
+                block_state.pending_exn_tags <- saved_exn_tags;
+                block_state.generation <- saved_gen;
+                err))
         | None ->
           let hdr = Header.load start in
           let patch_recorded_exn_tags ~raw ~raw_base_offset =
@@ -2142,14 +2286,36 @@ let lower_persistent_global
               let core_exn_id = lift_exn_id prog state eval_exn_id in
               write_i64_le raw (byte_off - raw_base_offset) core_exn_id)
           in
-          let alloc_fixed_block ~bytes ~ptr_bitmap ~header_v nb ~node_slot =
+          let emit_base ~snapshot f =
+            let saved_leaves = block_state.pending_leaves in
+            let saved_exn_tags = block_state.pending_exn_tags in
+            let saved_snapshot = block_state.snapshot in
+            block_state.pending_leaves <- [];
+            block_state.pending_exn_tags <- [];
+            block_state.snapshot <- Some snapshot;
+            match emit_dyn_node ~node_key f with
+            | Ok _ as ok -> ok
+            | Error _ as err ->
+              block_state.pending_leaves <- saved_leaves;
+              block_state.pending_exn_tags <- saved_exn_tags;
+              block_state.snapshot <- saved_snapshot;
+              err
+          in
+          let alloc_fixed_block
+            ~bytes
+            ~ptr_bitmap
+            ~header_v
+            ~snapshot
+            nb
+            ~node_slot
+            =
             let blk =
               Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = header_v })
             in
             let blk_raw = Builder.as_raw nb blk in
             if bytes > 0
             then (
-              let raw = Layout_mem.read_bytes start ~len:bytes in
+              let raw = Bytes.copy snapshot in
               sanitize_ptr_words_in_bytes
                 ~src:start
                 ~bitmap:ptr_bitmap
@@ -2164,32 +2330,39 @@ let lower_persistent_global
           (match Header.kind hdr with
            | Bytes ->
              let length = Header.length hdr in
+             let snapshot = Layout_mem.read_bytes start ~len:length in
              let header_i64 =
                Int64_u.to_int64
                  (Header.to_int64 (Header.bytes ~length Unmarked))
              in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
+             emit_base ~snapshot (fun nb ~node_slot ->
                alloc_fixed_block
                  ~bytes:length
                  ~ptr_bitmap:Bitmap.empty
                  ~header_v:(Builder.const_i64 nb header_i64)
+                 ~snapshot
                  nb
                  ~node_slot)
            | Ptr_only ->
              let size_words = Header.size_words hdr in
+             let bytes = size_words * 8 in
+             let snapshot = Layout_mem.read_bytes start ~len:bytes in
              let header_i64 =
                Int64_u.to_int64
                  (Header.to_int64 (Header.ptr_only ~size_words Unmarked))
              in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
+             emit_base ~snapshot (fun nb ~node_slot ->
                alloc_fixed_block
-                 ~bytes:(size_words * 8)
+                 ~bytes
                  ~ptr_bitmap:(Bitmap.all_ones size_words)
                  ~header_v:(Builder.const_i64 nb header_i64)
+                 ~snapshot
                  nb
                  ~node_slot)
            | Inline_bitmap ->
              let size_words = Header.size_words hdr in
+             let bytes = size_words * 8 in
+             let snapshot = Layout_mem.read_bytes start ~len:bytes in
              let bm =
                Bitmap.of_words
                  [| Int64_u.to_int64 (Header.inline_bitmap_bits hdr) |]
@@ -2198,29 +2371,27 @@ let lower_persistent_global
                Int64_u.to_int64
                  (Header.to_int64 (Header.with_color hdr Unmarked))
              in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
+             emit_base ~snapshot (fun nb ~node_slot ->
                alloc_fixed_block
-                 ~bytes:(size_words * 8)
+                 ~bytes
                  ~ptr_bitmap:bm
                  ~header_v:(Builder.const_i64 nb header_i64)
+                 ~snapshot
                  nb
                  ~node_slot)
            | Desc_fixed ->
              let size_words, bm =
                read_type_desc_from_memory (Header.desc_addr hdr)
              in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
-               let header_v =
-                 emit_fixed_header
-                   prog
-                   nb
-                   ~bytes:(size_words * 8)
-                   ~ptr_bitmap:bm
-               in
+             let bytes = size_words * 8 in
+             let snapshot = Layout_mem.read_bytes start ~len:bytes in
+             emit_base ~snapshot (fun nb ~node_slot ->
+               let header_v = emit_fixed_header prog nb ~bytes ~ptr_bitmap:bm in
                alloc_fixed_block
-                 ~bytes:(size_words * 8)
+                 ~bytes
                  ~ptr_bitmap:bm
                  ~header_v
+                 ~snapshot
                  nb
                  ~node_slot)
            | Desc_array ->
@@ -2228,10 +2399,14 @@ let lower_persistent_global
                read_array_desc_from_memory (Header.desc_addr hdr)
              in
              let capacity = Int64_u.to_int (Memory.load_64 start) in
+             let total_elem_bytes = capacity * elem_bytes in
+             let snapshot =
+               Layout_mem.read_bytes start ~len:(8 + total_elem_bytes)
+             in
              let desc_sid =
                Prog_ctx.intern_array_desc prog ~elem_bytes ~elem_bitmap
              in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
+             emit_base ~snapshot (fun nb ~node_slot ->
                let desc_v =
                  Builder.emit_val nb (Ptr Raw) (Static_addr desc_sid)
                in
@@ -2248,10 +2423,7 @@ let lower_persistent_global
                if capacity > 0 && elem_bytes > 0
                then (
                  let elem_src = Addr.add start 8 in
-                 let total_elem_bytes = capacity * elem_bytes in
-                 let raw =
-                   Layout_mem.read_bytes elem_src ~len:total_elem_bytes
-                 in
+                 let raw = Bytes.sub snapshot ~pos:8 ~len:total_elem_bytes in
                  for i = 0 to capacity - 1 do
                    let off = i * elem_bytes in
                    sanitize_ptr_words_in_bytes
