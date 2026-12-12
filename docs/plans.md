@@ -63,7 +63,7 @@ means edited locally, not verified. Keep the reproducers when closing items.
   Two occupied words every four, then a three-word scalar: jumps by two
   recorded only residues 0 and 2. `9ea54d5d` records entire rejected
   intervals with expiry; tested at 100 and 1,000,000 repetitions.
-  Nested performance patch awaiting tests: two copies of `{(ptr,i64)[N];i64}`
+  Nested performance patch tested locally: two copies of `{(ptr,i64)[N];i64}`
   against two scalar words should skip to word `2N` without walking the
   inner repetitions. Check clipping of inner and outer periodic witnesses
   with the additional 508 oracle cases, especially unequal expiry bounds.
@@ -72,6 +72,10 @@ means edited locally, not verified. Keep the reproducers when closing items.
   words (first relative fit `9M`). Lift an inner rejection into an enclosing
   period only when its supporting mismatches remain within the clipped
   range. Count witness reconstruction work, not only comparisons.
+  Hierarchical certificates passed the runtime tests, including 508 added
+  placements. Remaining scaling case: `(PS)²ⁿ` then `(SPSP)ⁿ`, candidate
+  `(PSPS)ⁿ` starting at word 1 (P pointer, S scalar). First fit is `4n+1`,
+  but period-2 and period-4 rejection windows need to compose.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
@@ -185,6 +189,9 @@ hit a reserved identifier (`let effect` in `local_runtime_effect.ml`).
 With the identifier fix, `@lib/core_ir/test/runtest` passed on Linux,
 including the lowered transfer tests. This is not a full-suite result and
 does not cover the follow-up findings on aliasing and runtime effects.
+Core IR and LLVM later passed together before the JIT ownership refactor.
+After that refactor, a test still used `~run_owner` instead of `~load`;
+recheck all call sites. Runtime and code-wire targets passed separately.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
