@@ -348,85 +348,12 @@ module Subst = struct
         ~mode_atoms:(t.atoms : Mode_instance.Atoms.t)]
   ;;
 
-  let is_already_concrete ty =
-    Result.is_ok
-      (Type.iter_ty
-         { ty = (fun ~guarded:_ _ -> Error ())
-         ; row = (fun ~guarded:_ _ -> Error ())
-         ; presence = (fun ~guarded:_ _ -> Error ())
-         ; mode = (fun _ -> Ok ())
-         }
-         ty)
-  ;;
-
-  let is_already_concrete_row row =
-    Result.is_ok
-      (Type.iter_row
-         { ty = (fun ~guarded:_ _ -> Error ())
-         ; row = (fun ~guarded:_ _ -> Error ())
-         ; presence = (fun ~guarded:_ _ -> Error ())
-         ; mode = (fun _ -> Ok ())
-         }
-         row)
-  ;;
-
-  let rec concretize_with ~fresh_id ~ty_map ~row_map ~pres_map ~resolving ty =
-    if is_already_concrete ty
-    then Type.canonical_ty ty
-    else Type.map_ty (mapper ~fresh_id ~ty_map ~row_map ~pres_map ~resolving) ty
-
-  and concretize_row_with ~fresh_id ~ty_map ~row_map ~pres_map ~resolving row =
-    if is_already_concrete_row row
-    then Type.canonical_row row
-    else
-      Type.map_row (mapper ~fresh_id ~ty_map ~row_map ~pres_map ~resolving) row
-
-  and mapper ~fresh_id ~ty_map ~row_map ~pres_map ~resolving : Type.Mapper.t =
-    { keeps = (fun _ -> false)
-    ; ty =
-        (fun var ->
-          match Map.find ty_map var.id with
-          | Some bound_ty when not (Set.mem resolving var.id) ->
-            concretize_with
-              ~fresh_id
-              ~ty_map:Int.Map.empty
-              ~row_map:Int.Map.empty
-              ~pres_map:Int.Map.empty
-              ~resolving:(Set.add resolving var.id)
-              bound_ty
-          | Some _ | None -> Type.unit)
-    ; row =
-        (fun var ->
-          match Map.find row_map var.id with
-          | Some bound_row when not (Set.mem resolving var.id) ->
-            concretize_row_with
-              ~fresh_id
-              ~ty_map:Int.Map.empty
-              ~row_map:Int.Map.empty
-              ~pres_map:Int.Map.empty
-              ~resolving:(Set.add resolving var.id)
-              bound_row
-          | Some _ | None -> Type.REmpty)
-    ; presence =
-        (fun var ->
-          match Map.find pres_map var.id with
-          | Some bound_pres ->
-            (match Type.canonical_presence bound_pres with
-             | Present -> Type.Present
-             | Absent | PVar _ -> Type.Absent)
-          | None -> Type.Absent)
-    ; mode = Fn.id
-    ; id = fresh_id
-    }
-  ;;
-
   let concretize t ~fresh_id ty =
-    concretize_with
+    Runtime_types.concretize
       ~fresh_id
       ~ty_map:t.ty_map
       ~row_map:t.row_map
       ~pres_map:t.pres_map
-      ~resolving:Int.Set.empty
       ty
   ;;
 

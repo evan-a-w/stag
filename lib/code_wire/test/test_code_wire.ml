@@ -50,12 +50,18 @@ module Static = struct
     | Type_expr of Syntax.Type_expr.t
 end
 
-(* [body] written, the number of references it makes, and it read back. *)
-let write_and_read ?(captures = []) (body, viewpoint) =
+external through_c
+  :  string
+  -> int
+  -> (int * int array) array
+  -> string * int array * int * int array
+  = "stag_code_wire_test_through_c"
+
+let write ~captures (body, viewpoint) =
   let refs = Queue.create () in
   let viewpoints = Queue.create () in
   let sealed = Queue.create () in
-  let%bind.Or_error written =
+  let%map.Or_error written =
     Code_wire.Writer.write
       ~statics:
         { decl_ref = (fun r -> Statics.add refs (Static.Decl_ref r))
@@ -71,7 +77,31 @@ let write_and_read ?(captures = []) (body, viewpoint) =
       ~viewpoint:(Some viewpoint)
       body
   in
-  let static f i = Option.bind (Statics.find refs i) ~f in
+  written, refs, viewpoints, sealed
+;;
+
+(* [body] written, the number of references it makes, and it read back. *)
+let write_and_read ?(captures = []) ?(via_c = false) quote =
+  let%bind.Or_error written, refs, viewpoints, sealed = write ~captures quote in
+  let bytes, ref_index, sources =
+    if via_c
+    then (
+      let layouts =
+        List.map captures ~f:(fun capture ->
+          match capture.kind with
+          | Plain { box; _ } ->
+            let pointers = Bitmap.of_words box.ptr_bitmap in
+            box.bytes, Array.of_list (Bitmap.to_word_indices pointers)
+          | Poly _ -> assert false)
+        |> Array.of_list
+      in
+      let bytes, indices, count, order =
+        through_c written.bytes (Queue.length refs) layouts
+      in
+      bytes, (fun i -> if i >= count then -1 else indices.(i)), Some order)
+    else written.bytes, Fn.id, None
+  in
+  let static f i = Option.bind (Statics.find refs (ref_index i)) ~f in
   let%map.Or_error read =
     Code_wire.Reader.read
       ~statics:
@@ -93,21 +123,26 @@ let write_and_read ?(captures = []) (body, viewpoint) =
         }
       ~stamps:(Stamp_counter.create ())
       ~owner:(Typed.Ident.Owner.create ())
-      written.bytes
+      bytes
   in
+  Option.iter sources ~f:(fun order ->
+    let input = Array.of_list captures in
+    let decoded = Array.of_list read.captures in
+    assert (Array.length decoded = Array.length input);
+    Array.iteri order ~f:(fun i source ->
+      let src = input.(source) in
+      let dst = decoded.(i) in
+      assert (Value_name.equal src.ident.name dst.ident.name);
+      match src.kind, dst.kind with
+      | Plain a, Plain b -> assert (Run_code.Capture_box.equal a.box b.box)
+      | _ -> assert false));
   written, Queue.length refs, read
 ;;
-
-external through_c
-  :  string
-  -> int
-  -> string * int array * int
-  = "stag_code_wire_test_through_c"
 
 (* [written] read by the C runtime and written back: the same bytes, its
    references in the same order. *)
 let same_through_c (written : Code_wire.Writer.Written.t) ~num_statics =
-  let bytes, refs, num_refs = through_c written.bytes num_statics in
+  let bytes, refs, num_refs, _ = through_c written.bytes num_statics [||] in
   let refs = Array.sub refs ~pos:0 ~len:num_refs in
   String.equal bytes written.bytes
   && [%equal: int array] refs (Array.init num_statics ~f:Fn.id)
@@ -483,15 +518,21 @@ let captures (body : Typed.Expr.t) =
     Typed.Expr.iter_children expr ~f:(fun _ child -> walk child)
   in
   walk body;
+  let types = Runtime_eval.Lower.runtime_types (Runtime_eval.Lower.create ()) in
   Queue.to_list found
   |> List.map ~f:(fun ident ->
+    let ty = (ok_exn (Typed.Ident.info ident)).ty in
+    let layout = Runtime_eval.Type_layout_util.layout_of_ty_exn types ty in
     { Code_wire.Capture.ident
     ; direct = true
     ; kind =
         Plain
-          { ty = (ok_exn (Typed.Ident.info ident)).ty, Int.Map.empty
+          { ty = ty, Int.Map.empty
           ; binding = Mode.Const.min
-          ; box = { bytes = 8; ptr_bitmap = [||] }
+          ; box =
+              { bytes = Layout.bytes layout
+              ; ptr_bitmap = Bitmap.to_words (Layout.ptr_bitmap layout)
+              }
           }
     })
 ;;
@@ -502,7 +543,7 @@ let%expect_test "captures keep their names and types" =
 let f (x : int) (s : string @ portable) = .< (x, s, x) >.
 |})
     ~f:(fun ((body, _) as quote) ->
-      match write_and_read ~captures:(captures body) quote with
+      match write_and_read ~via_c:true ~captures:(captures body) quote with
       | Error error -> print_s [%message "error" (error : Error.t)]
       | Ok (_, _, read) ->
         print_s [%sexp (read.captures : Run_code.Decoded.Capture.t list)];
@@ -520,13 +561,81 @@ let f (x : int) (s : string @ portable) = .< (x, s, x) >.
        (Plain (ty ((instance 0) (entry 1)))
         (binding
          ((stage Const) (provenance Static) (locality Global) (access Writable)))
-        (box ((bytes 8) (ptr_bitmap ())))))))
+        (box ((bytes 8) (ptr_bitmap (1))))))))
     ((desc
       (Tuple
        (((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0))))
         ((desc (Var (Persistent_local s/1))) (ty ((instance 0) (entry 1))))
         ((desc (Var (Persistent_local x/0))) (ty ((instance 0) (entry 0)))))))
      (ty ((instance 0) (entry 2))))
+    |}]
+;;
+
+let%expect_test "writer rejects invalid capture boxes before serialisation" =
+  let ((body, _) as quote) = List.hd_exn (quotes "let f (x : int) = .< x >.") in
+  let capture = List.hd_exn (captures body) in
+  List.iter
+    [ -1, [||]
+    ; 0x1_0000_0000, [||]
+    ; 8, [| 2L |]
+    ; 9, [| 1L |]
+    ; 8, [| 0L |]
+    ; 520, [| 1L; 0L |]
+    ]
+    ~f:(fun (bytes, ptr_bitmap) ->
+      let kind : _ Code_wire.Capture.Kind.t =
+        match capture.kind with
+        | Plain plain -> Plain { plain with box = { bytes; ptr_bitmap } }
+        | Poly _ -> assert false
+      in
+      match write ~captures:[ { capture with kind } ] quote with
+      | Ok _ -> failwith "writer accepted malformed capture"
+      | Error error -> print_s [%sexp (error : Error.t)]);
+  [%expect
+    {|
+    "capture size does not fit in u32"
+    "capture size does not fit in u32"
+    "pointer bitmap exceeds capture size"
+    "unaligned pointer-bearing capture"
+    "trailing zero capture bitmap word"
+    "trailing zero capture bitmap word"
+    |}]
+;;
+
+let%expect_test "mixed capture survives C boxing, GC and readback across bit 64"
+  =
+  let fields =
+    List.init 65 ~f:(function
+      | 0 | 2 | 63 | 64 -> "string"
+      | _ -> "int")
+    |> String.concat ~sep:" * "
+  in
+  let source =
+    sprintf
+      "let f (a : int) (b : int) (c : int) (d : int) (x : (%s) @ portable) = \
+       .< (a, b, c, d, x) >."
+      fields
+  in
+  let ((body, _) as quote) = List.hd_exn (quotes source) in
+  let _, _, read =
+    write_and_read ~via_c:true ~captures:(List.rev (captures body)) quote
+    |> ok_exn
+  in
+  List.iter read.captures ~f:(fun capture ->
+    match capture.kind with
+    | Plain { box; _ } ->
+      let words = Bitmap.to_word_indices (Bitmap.of_words box.ptr_bitmap) in
+      print_s
+        [%sexp
+          (capture.ident : Typed.Ident.t), (box.bytes : int), (words : int list)]
+    | Poly _ -> assert false);
+  [%expect
+    {|
+    (a/0 8 ())
+    (b/1 8 ())
+    (c/2 8 ())
+    (d/3 8 ())
+    (x/4 520 (0 2 63 64))
     |}]
 ;;
 
@@ -581,7 +690,7 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
           (binding
            ((stage Const) (provenance Static) (locality Global)
             (access Writable)))
-          (box ((bytes 8) (ptr_bitmap ()))))))))
+          (box ((bytes 8) (ptr_bitmap (1)))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty
@@ -599,7 +708,7 @@ let f (c : <int>{} @ portable) = .< let _ = c in 1 >.
           (binding
            ((stage Const) (provenance Static) (locality Global)
             (access Writable)))
-          (box ((bytes 8) (ptr_bitmap ()))))))))
+          (box ((bytes 8) (ptr_bitmap (1)))))))))
      (instances
       (((entries
          ((Con int ()) Row_empty (Code (inner 0) (context 1) (mode (Var 0)))))))))

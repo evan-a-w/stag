@@ -48,6 +48,46 @@ module Region_entry = struct
     }
 end
 
+module Fn_region = struct
+  type t =
+    | Dormant
+    | Open of Rt.Region_mark.t
+    | Exited
+
+  let is_open t =
+    match !t with
+    | Open _ -> true
+    | Dormant | Exited -> false
+  ;;
+
+  let ensure_open rt t =
+    match !t with
+    | Dormant -> t := Open (Rt.region_enter rt)
+    | Open _ | Exited -> ()
+  ;;
+
+  let release rt t =
+    (match !t with
+     | Open mark -> Rt.region_exit rt mark
+     | Dormant | Exited -> ());
+    t := Dormant
+  ;;
+
+  let exclave rt t ~snapshot =
+    match !t with
+    | Open mark ->
+      (* The enclosing call is still responsible for this mark if saving its
+         closure environment fails. *)
+      let saved = snapshot () in
+      Rt.region_exit rt mark;
+      t := Exited;
+      Some saved
+    | Dormant | Exited ->
+      t := Exited;
+      None
+  ;;
+end
+
 module Frame = struct
   type t =
     { fn : Compiled.Fn.t option
@@ -55,8 +95,7 @@ module Frame = struct
     ; frame : Addr.t
     ; frame_desc : Header.t
     ; env : Addr.t
-    ; fn_region : Rt.Region_mark.t option ref
-    ; fn_region_exited : bool ref
+    ; fn_region : Fn_region.t ref
     ; inner_regions : Region_entry.t list ref
     }
 
@@ -64,14 +103,22 @@ module Frame = struct
     List.iter !(t.inner_regions) ~f:(fun (r : Region_entry.t) ->
       r.exited <- true);
     t.inner_regions := [];
-    t.fn_region := None
+    if Fn_region.is_open t.fn_region then t.fn_region := Fn_region.Dormant
+  ;;
+
+  let release_regions rt ~inner_regions ~fn_region =
+    List.iter !inner_regions ~f:(fun (r : Region_entry.t) ->
+      if not r.exited
+      then (
+        r.exited <- true;
+        Rt.region_exit rt r.mark));
+    inner_regions := [];
+    Fn_region.release rt fn_region
   ;;
 
   let ensure_region_open rt t =
     if List.is_empty !(t.inner_regions)
-       && Option.is_none !(t.fn_region)
-       && not !(t.fn_region_exited)
-    then t.fn_region := Some (Rt.region_enter rt)
+    then Fn_region.ensure_open rt t.fn_region
   ;;
 
   (* Resolves [placement] into an actual [Heap] or [Region] placement for
@@ -89,13 +136,13 @@ module Frame = struct
     match placement with
     | Region ->
       ensure_region_open data_stack t;
-      if List.is_empty !(t.inner_regions) && Option.is_none !(t.fn_region)
+      if List.is_empty !(t.inner_regions) && not (Fn_region.is_open t.fn_region)
       then if t.caller_has_region || has_ds_ptr then Region else Heap
       else Region
     | Caller_region ->
       if t.caller_has_region
          && List.is_empty !(t.inner_regions)
-         && Option.is_none !(t.fn_region)
+         && not (Fn_region.is_open t.fn_region)
       then Region
       else if has_ds_ptr
       then (
@@ -149,11 +196,35 @@ end
 
 module Call_state = struct
   type t =
-    { mutable fn : Compiled.Fn.t
-    ; mutable frame : Addr.t
+    { mutable frame : Addr.t
     ; mutable frame_desc : Header.t
     ; mutable shadow_pushed : bool
+    ; fn_region : Fn_region.t ref
+    ; inner_regions : Region_entry.t list ref
     }
+
+  let release rt t =
+    Frame.release_regions
+      rt
+      ~inner_regions:t.inner_regions
+      ~fn_region:t.fn_region;
+    if t.shadow_pushed
+    then (
+      t.shadow_pushed <- false;
+      Rt.shadow_pop_frame rt)
+  ;;
+
+  let push rt t (desc : Header.t) =
+    t.frame <- Rt.shadow_push_frame rt ~desc;
+    t.frame_desc <- desc;
+    t.shadow_pushed <- true
+  ;;
+
+  let replace state t layout =
+    let rt = Runtime_state.rt state in
+    release rt t;
+    push rt t (Runtime_state.frame_desc_of_layout state layout)
+  ;;
 end
 
 module Step_result = struct
@@ -379,20 +450,85 @@ let raise_prim_exn t ~loc exn =
 ;;
 
 let catch_eval t ~f =
-  try Ok (f ()) with
-  | Eval_failed err -> Error err
-  | Stag_raised loc ->
-    let pending = Rt.Global.addr t.pending_exn in
-    let exn_addr = Memory.load_addr pending in
-    let exn_val =
-      Value.of_snapshot
-        ~state:t.state
-        ~runtime_types:(Lower.runtime_types t.lower)
-        (Runtime_objects.Value_snapshot.of_ptr ~ty:Type.exn exn_addr)
-    in
-    Memory.store_addr pending (Addr.null ());
-    Error (Runtime_error.to_error (Runtime_error.raise_exn ~loc exn_val))
+  Type_desc.catch (fun () ->
+    try Ok (f ()) with
+    | Eval_failed err -> Error err
+    | Stag_raised loc ->
+      let pending = Rt.Global.addr t.pending_exn in
+      let exn_addr = Memory.load_addr pending in
+      let exn_val =
+        Value.of_snapshot
+          ~state:t.state
+          ~runtime_types:(Lower.runtime_types t.lower)
+          (Runtime_objects.Value_snapshot.of_ptr ~ty:Type.exn exn_addr)
+      in
+      Memory.store_addr pending (Addr.null ());
+      Error (Runtime_error.to_error (Runtime_error.raise_exn ~loc exn_val)))
 ;;
+
+let with_fresh_frame t layout ~f =
+  let rt = Runtime_state.rt t.state in
+  let frame_desc = Runtime_state.frame_desc_of_layout t.state layout in
+  let fn_region = ref Fn_region.Dormant in
+  let inner_regions = ref [] in
+  let frame = Rt.shadow_push_frame rt ~desc:frame_desc in
+  Exn.protect
+    ~finally:(fun () ->
+      Frame.release_regions rt ~inner_regions ~fn_region;
+      Rt.shadow_pop_frame rt)
+    ~f:(fun () ->
+      Fn_region.ensure_open rt fn_region;
+      f
+        { Frame.fn = None
+        ; caller_has_region = false
+        ; frame
+        ; frame_desc
+        ; env = Addr.null ()
+        ; fn_region
+        ; inner_regions
+        })
+;;
+
+let with_call_frame t ~loc layout ~f =
+  let init_desc = Runtime_state.frame_desc_of_layout t.state layout in
+  let rt = Runtime_state.rt t.state in
+  let st : Call_state.t =
+    { frame = Addr.null ()
+    ; frame_desc = init_desc
+    ; shadow_pushed = false
+    ; fn_region = ref Fn_region.Dormant
+    ; inner_regions = ref []
+    }
+  in
+  (match Budget.enter t.budget ~loc with
+   | Ok () -> ()
+   | Error err -> raise (Eval_failed err));
+  Exn.protect
+    ~finally:(fun () ->
+      Call_state.release rt st;
+      Memory.store_addr (Rt.Global.addr t.tail_owner) (Addr.null ());
+      Budget.exit t.budget)
+    ~f:(fun () ->
+      Call_state.push rt st init_desc;
+      f st)
+;;
+
+module For_testing = struct
+  let with_fresh_frame t layout ~f =
+    catch_eval t ~f:(fun () -> with_fresh_frame t layout ~f:(fun _ -> f ()))
+  ;;
+
+  let budget_depth t = Budget.depth t.budget
+
+  let with_call_frame t layout ~f =
+    let rt = Runtime_state.rt t.state in
+    catch_eval t ~f:(fun () ->
+      with_call_frame t ~loc:Loc.none layout ~f:(fun st ->
+        Fn_region.ensure_open rt st.fn_region;
+        f ~replace:(Call_state.replace t.state st) ~exclave:(fun ~snapshot ->
+          ignore (Fn_region.exclave rt st.fn_region ~snapshot : unit option))))
+  ;;
+end
 
 let in_phase t phase ~f =
   let outer = t.phase in
@@ -500,8 +636,7 @@ let install_tail_env_owner
     done;
     if has_local_ptr
     then (
-      if Option.is_none !cur_fn_region
-      then cur_fn_region := Some (Rt.region_enter rt);
+      Fn_region.ensure_open rt cur_fn_region;
       let blk =
         Runtime_state.alloc_closure_block
           t.state
@@ -1505,12 +1640,13 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
           clear_dangling_frame_ptrs t frame);
         frame
       | [] ->
-        frame.fn_region_exited := true;
-        (match !(frame.fn_region) with
-         | Some mark ->
-           frame.fn_region := None;
-           let env_owner = Memory.load_addr frame.frame in
-           let saved_env =
+        let env_owner =
+          match frame.fn with
+          | None -> Addr.null ()
+          | Some _ -> Memory.load_addr frame.frame
+        in
+        (match
+           Fn_region.exclave rt frame.fn_region ~snapshot:(fun () ->
              match frame.fn with
              | Some fn
                when (not (Addr.is_non_pointer env_owner))
@@ -1521,9 +1657,9 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
                      ~ty:Type.unit
                      ~layout:fn.env_layout
                      ~src:frame.env )
-             | _ -> None
-           in
-           Rt.region_exit rt mark;
+             | _ -> None)
+         with
+         | Some saved_env ->
            let frame =
              match saved_env with
              | Some (fn, snap)
@@ -2353,129 +2489,73 @@ and dispatch_indirect
     raise (Eval_failed (Error.create_s [%message "Applied a non-function"]))
 
 and call_fn t ~loc (init_fn : Compiled.Fn.t) ~env_owner ~init_params ~dst =
-  (match Budget.enter t.budget ~loc with
-   | Ok () -> ()
-   | Error err -> raise (Eval_failed err));
-  let rt = Runtime_state.rt t.state in
-  let cur_fn_region = ref None in
-  let cur_fn_region_exited = ref false in
-  let cur_inner_regions = ref [] in
-  let init_desc = Runtime_state.frame_desc_of_layout t.state init_fn.frame in
-  let st : Call_state.t =
-    { fn = init_fn
-    ; frame = Rt.shadow_push_frame rt ~desc:init_desc
-    ; frame_desc = init_desc
-    ; shadow_pushed = true
-    }
-  in
-  Exn.protect
-    ~finally:(fun () ->
-      List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
-        if not r.exited
-        then (
-          r.exited <- true;
-          Rt.region_exit rt r.mark));
-      (match !cur_fn_region with
-       | None -> ()
-       | Some mark ->
-         cur_fn_region := None;
-         Rt.region_exit rt mark);
-      if st.shadow_pushed
-      then (
-        st.shadow_pushed <- false;
-        Rt.shadow_pop_frame rt);
-      Memory.store_addr (Rt.Global.addr t.tail_owner) (Addr.null ());
-      Budget.exit t.budget)
-    ~f:(fun () ->
-      Memory.store_addr st.frame env_owner;
-      init_params ~frame:st.frame;
-      let rec loop () =
-        let fn = st.fn in
-        let frame_addr = st.frame in
-        let env_owner = Memory.load_addr frame_addr in
-        let env = env_base t env_owner in
-        let frame : Frame.t =
-          { fn = Some fn
-          ; caller_has_region = true
-          ; frame = frame_addr
-          ; frame_desc = st.frame_desc
-          ; env
-          ; fn_region = cur_fn_region
-          ; fn_region_exited = cur_fn_region_exited
-          ; inner_regions = cur_inner_regions
-          }
-        in
-        match eval_expr t frame fn.body ~tail:true ~dst with
-        | Done -> ()
-        | Tail_call ->
-          let scratch = t.tail_scratch in
-          let next_fn = Option.value_exn scratch.next_fn in
-          let next_env_owner = scratch.next_env_owner in
-          let next_loc = scratch.next_loc in
-          let has_staged_env = scratch.has_staged_env in
-          scratch.next_fn <- None;
-          scratch.next_env_owner <- Addr.null ();
-          scratch.has_staged_env <- false;
-          (match Budget.tail_step t.budget ~loc:next_loc with
-           | Ok () -> ()
-           | Error err -> raise (Eval_failed err));
-          (* [next_fn]'s run, which the frame popped below may be all that
-             holds, stays rooted until [next_fn]'s frame holds it. *)
-          let tail_owner = Rt.Global.addr t.tail_owner in
-          (match next_fn.owner_slot with
-           | None -> ()
-           | Some _ ->
-             (* A call to itself reads its run from its own frame. *)
-             let handle =
-               match fn.owner_slot with
-               | Some slot when phys_equal next_fn fn ->
-                 Memory.load_addr (slot_addr frame_addr slot)
-               | Some _ | None -> run_handle t next_fn
-             in
-             Memory.store_addr tail_owner handle);
-          List.iter !cur_inner_regions ~f:(fun (r : Region_entry.t) ->
-            if not r.exited
-            then (
-              r.exited <- true;
-              Rt.region_exit rt r.mark));
-          cur_inner_regions := [];
-          (match !cur_fn_region with
-           | None -> ()
-           | Some mark ->
-             cur_fn_region := None;
-             Rt.region_exit rt mark);
-          Rt.shadow_pop_frame rt;
-          st.shadow_pushed <- false;
-          st.fn <- next_fn;
-          cur_fn_region := None;
-          cur_fn_region_exited := false;
-          let next_desc =
-            Runtime_state.frame_desc_of_layout t.state next_fn.frame
-          in
-          let next_frame = Rt.shadow_push_frame rt ~desc:next_desc in
-          st.frame <- next_frame;
-          st.frame_desc <- next_desc;
-          st.shadow_pushed <- true;
-          (match next_fn.owner_slot with
-           | None -> ()
-           | Some slot ->
-             Memory.store_addr
-               (slot_addr next_frame slot)
-               (Memory.load_addr tail_owner);
-             Memory.store_addr tail_owner (Addr.null ()));
-          install_staged_params scratch next_fn ~frame:next_frame;
-          install_tail_env_owner
-            t
-            scratch
-            next_fn
-            ~has_staged_env
-            ~cur_fn_region
-            ~next_env_owner
-            ~dst_frame:next_frame;
-          loop ()
+  with_call_frame t ~loc init_fn.frame ~f:(fun st ->
+    Memory.store_addr st.frame env_owner;
+    init_params ~frame:st.frame;
+    let rec loop fn =
+      let frame_addr = st.frame in
+      let env_owner = Memory.load_addr frame_addr in
+      let env = env_base t env_owner in
+      let frame : Frame.t =
+        { fn = Some fn
+        ; caller_has_region = true
+        ; frame = frame_addr
+        ; frame_desc = st.frame_desc
+        ; env
+        ; fn_region = st.fn_region
+        ; inner_regions = st.inner_regions
+        }
       in
-      hold_owner t st.fn ~frame:st.frame;
-      loop ())
+      match eval_expr t frame fn.body ~tail:true ~dst with
+      | Done -> ()
+      | Tail_call ->
+        let scratch = t.tail_scratch in
+        let next_fn = Option.value_exn scratch.next_fn in
+        let next_env_owner = scratch.next_env_owner in
+        let next_loc = scratch.next_loc in
+        let has_staged_env = scratch.has_staged_env in
+        scratch.next_fn <- None;
+        scratch.next_env_owner <- Addr.null ();
+        scratch.has_staged_env <- false;
+        (match Budget.tail_step t.budget ~loc:next_loc with
+         | Ok () -> ()
+         | Error err -> raise (Eval_failed err));
+        (* [next_fn]'s run, which the frame popped below may be all that holds,
+           stays rooted until [next_fn]'s frame holds it. *)
+        let tail_owner = Rt.Global.addr t.tail_owner in
+        (match next_fn.owner_slot with
+         | None -> ()
+         | Some _ ->
+           (* A call to itself reads its run from its own frame. *)
+           let handle =
+             match fn.owner_slot with
+             | Some slot when phys_equal next_fn fn ->
+               Memory.load_addr (slot_addr frame_addr slot)
+             | Some _ | None -> run_handle t next_fn
+           in
+           Memory.store_addr tail_owner handle);
+        Call_state.replace t.state st next_fn.frame;
+        let next_frame = st.frame in
+        (match next_fn.owner_slot with
+         | None -> ()
+         | Some slot ->
+           Memory.store_addr
+             (slot_addr next_frame slot)
+             (Memory.load_addr tail_owner);
+           Memory.store_addr tail_owner (Addr.null ()));
+        install_staged_params scratch next_fn ~frame:next_frame;
+        install_tail_env_owner
+          t
+          scratch
+          next_fn
+          ~has_staged_env
+          ~cur_fn_region:st.fn_region
+          ~next_env_owner
+          ~dst_frame:next_frame;
+        loop next_fn
+    in
+    hold_owner t init_fn ~frame:st.frame;
+    loop init_fn)
 
 and eval_in_fresh_frame
   t
@@ -2484,39 +2564,9 @@ and eval_in_fresh_frame
   ~body
   ~dst
   =
-  let rt = Runtime_state.rt t.state in
-  let fn_region = ref (Some (Rt.region_enter rt)) in
-  let fn_region_exited = ref false in
-  let inner_regions = ref [] in
-  let frame_desc = Runtime_state.frame_desc_of_layout t.state frame_layout in
-  let frame_addr = Rt.shadow_push_frame rt ~desc:frame_desc in
-  Exn.protect
-    ~finally:(fun () ->
-      List.iter !inner_regions ~f:(fun (r : Region_entry.t) ->
-        if not r.exited
-        then (
-          r.exited <- true;
-          Rt.region_exit rt r.mark));
-      (match !fn_region with
-       | None -> ()
-       | Some mark ->
-         fn_region := None;
-         Rt.region_exit rt mark);
-      Rt.shadow_pop_frame rt)
-    ~f:(fun () ->
-      init_frame ~frame:frame_addr;
-      let frame : Frame.t =
-        { fn = None
-        ; caller_has_region = false
-        ; frame = frame_addr
-        ; frame_desc
-        ; env = Addr.null ()
-        ; fn_region
-        ; fn_region_exited
-        ; inner_regions
-        }
-      in
-      ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t))
+  with_fresh_frame t frame_layout ~f:(fun frame ->
+    init_frame ~frame:frame.frame;
+    ignore (eval_expr t frame body ~tail:false ~dst : Step_result.t))
 
 (* Runs [code] at [result_ty], checked anew at it. Its embedded values are
    locals of the frame it runs in, but polymorphic ones become persistent

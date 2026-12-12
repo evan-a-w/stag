@@ -914,7 +914,7 @@ let array_ops (_ : unit) =
   [%expect
     {|
     ((has_gc_alloc true) (has_memcpy true) (has_memzero true)
-     (has_invalid_arg_raise true) (blocks 47))
+     (has_invalid_arg_raise true) (blocks 43))
     |}]
 ;;
 

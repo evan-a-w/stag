@@ -38,7 +38,7 @@ end
 
 type t = int64_u
 
-let max_size_words = (1 lsl 32) - 1
+let max_size_words = Extent.max_uint32
 let max_ptr_only_words = (1 lsl 56) - 1
 let max_length = (1 lsl 56) - 1
 let max_inline_words = Bitmap.max_inline_words

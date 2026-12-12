@@ -1,0 +1,31 @@
+(rule
+ (target test_gc_parity.o)
+ (deps test_gc_parity.c ../../c_runtime/stag_rt.h)
+ (action
+  (run
+   cc
+   -std=c11
+   -Wall
+   -Wextra
+   -Werror
+   -O2
+   -I../../c_runtime
+   -c
+   test_gc_parity.c
+   -o
+   %{target})))
+
+(rule
+ (target test_gc_c.exe)
+ (deps test_gc_parity.o ../../c_runtime/libstag_rt.a)
+ (action
+  (run cc %{deps} -lm -o %{target})))
+
+(rule
+ (target test_gc_stag.exe)
+ (deps test_gc_parity.o ../libstag_rt_stag.a)
+ (action
+  (run cc %{deps} -lm -o %{target})))
+
+(cram
+ (deps test_gc_c.exe test_gc_stag.exe))

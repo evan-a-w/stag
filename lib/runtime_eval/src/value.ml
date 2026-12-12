@@ -212,13 +212,15 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src : Sexp.t =
              let buf = Array_mem.data_ptr hdr in
              List
                (Atom "Array"
-                :: List.init len ~f:(fun i ->
-                  sexp
-                    (depth + 1)
-                    (word :: pointers)
-                    elem_ty
-                    elem_layout
-                    (Array_mem.elem_addr ~elem_layout ~buf i))))
+                :: List.init
+                     (Int.min len (!remaining + 1))
+                     ~f:(fun i ->
+                       sexp
+                         (depth + 1)
+                         (word :: pointers)
+                         elem_ty
+                         elem_layout
+                         (Array_mem.elem_addr ~elem_layout ~buf i))))
          | ( ( Some
                  ( Int
                  | Bool

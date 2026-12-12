@@ -69,24 +69,16 @@ let collect t =
 ;;
 
 let header_of_words_and_bitmap t ~size_words ~ptr_bitmap =
-  let key : Frame_layout.t = { bytes = size_words * 8; ptr_bitmap } in
+  let key : Frame_layout.t = { bytes = Extent.mul size_words 8; ptr_bitmap } in
   match Hashtbl.find t.frame_descs key with
   | Some bits -> Header.of_int64 (Int64_u.of_int64 bits)
   | None ->
     let hdr =
-      if Bitmap.is_empty ptr_bitmap
-      then Header.bytes ~length:(size_words * 8) Unmarked
-      else if Bitmap.is_all_ones ptr_bitmap ~size_words
-      then Header.ptr_only ~size_words Unmarked
-      else if Bitmap.fits_inline ptr_bitmap ~size_words
-      then
-        Header.inline_bitmap
-          ~size_words
-          ~bitmap:(Int64_u.of_int64 (Bitmap.inline_bits ptr_bitmap))
-          Unmarked
-      else (
+      match Block.Repr.fixed ~bytes:key.bytes ~ptr_bitmap with
+      | Desc_fixed { size_words; ptr_bitmap } ->
         let desc = Rt.alloc_type_desc t.rt ~size_words ~ptr_bitmap in
-        Header.desc_fixed ~desc Unmarked)
+        Header.desc_fixed ~desc Unmarked
+      | repr -> Block.Repr.header_inline repr Unmarked
     in
     Hashtbl.add_exn
       t.frame_descs
@@ -108,6 +100,11 @@ let header_of_layout t layout =
 ;;
 
 let frame_desc_of_layout t (fl : Frame_layout.t) =
+  if fl.bytes < 0 || fl.bytes % 8 <> 0
+  then
+    raise
+      (Extent.Overflow
+         [%message "invalid frame byte size" ~bytes:(fl.bytes : int)]);
   header_of_words_and_bitmap
     t
     ~size_words:(Frame_layout.size_words fl)

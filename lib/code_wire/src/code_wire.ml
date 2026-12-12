@@ -3,6 +3,25 @@ module Tags = Stag_code_wire_tags.Code_wire_tags
 module Decoded = Run_code.Decoded
 
 module Capture = struct
+  (* The wire uses the canonical representation: an empty bitmap for scalars,
+     otherwise ending with the word containing the last pointer. *)
+  let check_box ({ bytes; ptr_bitmap } : Run_code.Capture_box.t) =
+    let n = Array.length ptr_bitmap in
+    if bytes < 0 || bytes > 0xffff_ffff
+    then Or_error.error_string "capture size does not fit in u32"
+    else if n = 0
+    then Ok ()
+    else if bytes mod 8 <> 0
+    then Or_error.error_string "unaligned pointer-bearing capture"
+    else (
+      let last = ptr_bitmap.(n - 1) in
+      if Int64.equal last 0L
+      then Or_error.error_string "trailing zero capture bitmap word"
+      else if (n * 64) - Int64.to_int_trunc (Int64.clz last) > bytes / 8
+      then Or_error.error_string "pointer bitmap exceeds capture size"
+      else Ok ())
+  ;;
+
   module Kind = struct
     type 'ty t =
       | Plain of
@@ -1245,9 +1264,10 @@ module Writer = struct
     in
     let%bind () =
       each captures (fun { Capture.ident = i; direct = _; kind } ->
-        let%map info = Typed.Ident.info i in
+        let%bind info = Typed.Ident.info i in
         match kind with
-        | Plain { ty = ty, fixed; binding; box = { bytes; ptr_bitmap } } ->
+        | Plain { ty = ty, fixed; binding; box } ->
+          let%map () = Capture.check_box box in
           Out.u8 w (Tags.Capture_kind.to_int Plain);
           Out.string w (Typed.Ident.to_string i);
           Out.i32 w info.level;
@@ -1260,16 +1280,17 @@ module Writer = struct
           in
           ty_ref (Type_table.Builder.ty builder ty);
           Ty_wire.write_const w binding;
-          Out.u32 w bytes;
-          Out.u32 w (Array.length ptr_bitmap);
-          Array.iter ptr_bitmap ~f:(Out.i64 w)
+          Out.u32 w box.bytes;
+          Out.u32 w (Array.length box.ptr_bitmap);
+          Array.iter box.ptr_bitmap ~f:(Out.i64 w)
         | Poly { poly_id; sub_captures } ->
           Out.u8 w (Tags.Capture_kind.to_int Poly);
           Out.string w (Typed.Ident.to_string i);
           Out.i32 w info.level;
           Out.u32 w poly_id;
           Out.count w sub_captures;
-          List.iter sub_captures ~f:(Out.u32 w))
+          List.iter sub_captures ~f:(Out.u32 w);
+          Ok ())
     in
     Out.u32
       w
@@ -1733,7 +1754,10 @@ module Reader = struct
                   let ptr_bitmap =
                     Array.init bitmap_len ~f:(fun _ -> In.i64 r)
                   in
-                  Plain { ty; binding; box = { bytes; ptr_bitmap } }
+                  let box : Run_code.Capture_box.t = { bytes; ptr_bitmap } in
+                  (match Capture.check_box box with
+                   | Ok () -> Plain { ty; binding; box }
+                   | Error err -> In.fail_error r err)
                 | Poly ->
                   let poly_id = In.u32 r in
                   let sub_captures =

@@ -455,39 +455,22 @@ let[@inline] [@zero_alloc] empty_bytes () = Addr.of_word (empty_bytes_raw ())
 
 let alloc_type_desc t ~size_words ~ptr_bitmap =
   check_live t ~name:"alloc_type_desc";
-  let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
-  if size_words < 0 || size_words > Header.max_size_words
-  then fail [%message "Rt.alloc_type_desc: size_words" (size_words : int)];
-  if ptrdata_words > size_words
-  then
-    fail
-      [%message
-        "Rt.alloc_type_desc: ptrdata_words > size_words"
-          (ptrdata_words : int)
-          (size_words : int)];
-  let words = Bitmap.to_words ptr_bitmap in
+  let desc = Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap in
+  let ptrdata_words = Bitmap.ptrdata_words desc.bitmap in
+  let words = Bitmap.to_words desc.bitmap in
   Addr.of_word
     (Nativeint_u.of_nativeint
-       (intern_type_desc_raw t.raw size_words ptrdata_words words))
+       (intern_type_desc_raw t.raw desc.first_u32 ptrdata_words words))
 ;;
 
 let alloc_array_desc t ~elem_bytes ~elem_bitmap =
   check_live t ~name:"alloc_array_desc";
-  let elem_ptrdata_words = Bitmap.ptrdata_words elem_bitmap in
-  if elem_bytes < 0 || elem_bytes > Header.max_size_words
-  then fail [%message "Rt.alloc_array_desc: elem_bytes" (elem_bytes : int)];
-  if elem_ptrdata_words > 0
-     && (elem_bytes % 8 <> 0 || elem_ptrdata_words * 8 > elem_bytes)
-  then
-    fail
-      [%message
-        "Rt.alloc_array_desc: invalid elem_bytes for pointer bitmap"
-          (elem_bytes : int)
-          (elem_ptrdata_words : int)];
-  let words = Bitmap.to_words elem_bitmap in
+  let desc = Type_desc.Array.create_exn ~elem_bytes ~elem_bitmap in
+  let elem_ptrdata_words = Bitmap.ptrdata_words desc.bitmap in
+  let words = Bitmap.to_words desc.bitmap in
   Addr.of_word
     (Nativeint_u.of_nativeint
-       (intern_array_desc_raw t.raw elem_bytes elem_ptrdata_words words))
+       (intern_array_desc_raw t.raw desc.first_u32 elem_ptrdata_words words))
 ;;
 
 let header_of_layout t layout color =

@@ -1,5 +1,69 @@
 open! Import
 
+let%expect_test "reject unrepresentable bitmap extents before allocation" =
+  let check name f =
+    match f () with
+    | bitmap -> printf "%s: %d words\n" name (Bitmap.ptrdata_words bitmap)
+    | exception Stag_runtime.Import.Extent.Overflow _ ->
+      printf "%s: overflow\n" name
+  in
+  let max = Header.max_size_words in
+  let first = Bitmap.single 0 in
+  check "single" (fun () -> Bitmap.single max);
+  check "ones" (fun () -> Bitmap.all_ones (max + 1));
+  check "shift" (fun () -> Bitmap.shift first ~words:Int.max_value);
+  check "range" (fun () ->
+    Bitmap.of_word_range ~first_word:max ~last_word:max ~exclude:Bitmap.empty);
+  check "product" (fun () ->
+    Bitmap.repeat first ~stride_words:(1 lsl 60) ~count:9);
+  check "sum" (fun () -> Bitmap.repeat first ~stride_words:max ~count:2);
+  check "zero stride" (fun () ->
+    Bitmap.repeat first ~stride_words:0 ~count:Int.max_value);
+  [%expect
+    {|
+    single: overflow
+    ones: overflow
+    shift: overflow
+    range: overflow
+    product: overflow
+    sum: overflow
+    zero stride: 1 words
+    |}]
+;;
+
+let%expect_test "shift and repeat: carries, overlap, exact word boundaries" =
+  let bits = Bitmap.union (Bitmap.single 63) (Bitmap.single 64) in
+  let show t =
+    let indices = Bitmap.to_word_indices t in
+    let words = Array.length (Bitmap.to_words t) in
+    print_s [%message "" (indices : int list) (words : int)]
+  in
+  show (Bitmap.shift bits ~words:1);
+  show (Bitmap.shift bits ~words:63);
+  show (Bitmap.shift bits ~words:64);
+  show (Bitmap.repeat bits ~stride_words:1 ~count:3);
+  show (Bitmap.repeat bits ~stride_words:63 ~count:2);
+  show (Bitmap.repeat bits ~stride_words:64 ~count:2);
+  show (Bitmap.repeat (Bitmap.single 1) ~stride_words:31 ~count:3);
+  show
+    (Bitmap.of_runs ~ptrdata_words:129 ~run:(function
+      | 0 -> false, 63
+      | 63 -> true, 65
+      | 65 -> false, 127
+      | _ -> true, 129));
+  [%expect
+    {|
+    ((indices (64 65)) (words 2))
+    ((indices (126 127)) (words 2))
+    ((indices (127 128)) (words 3))
+    ((indices (63 64 65 66)) (words 2))
+    ((indices (63 64 126 127)) (words 2))
+    ((indices (63 64 127 128)) (words 3))
+    ((indices (1 32 63)) (words 1))
+    ((indices (63 64 127 128)) (words 3))
+    |}]
+;;
+
 let%expect_test "empty, single, all_ones, normalization" =
   let b0 = Bitmap.empty in
   let b_norm = Bitmap.of_words [| 0L; 0L; 0L |] in

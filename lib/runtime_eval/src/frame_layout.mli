@@ -28,6 +28,10 @@ module Builder : sig
   (** Pads the current byte cursor up to the next 8-byte boundary. *)
   val align_to_word : t -> unit
 
+  (** Reserve a word-aligned, word-padded region and return its byte offset.
+      Like [alloc], checks the combined frame before modifying the builder. *)
+  val alloc_region : t -> bytes:int -> ptr_bitmap:Bitmap.t -> int
+
   (** Reserves a [Slot.t] for a value of [layout]. Zero-size layouts return
       [{ offset = 0; layout }] without advancing the cursor. *)
   val alloc : t -> Layout.t -> Slot.t

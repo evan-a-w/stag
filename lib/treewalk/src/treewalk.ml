@@ -111,7 +111,7 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; root : Scope.t (** Of the program's binders. *)
-  ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
+  ; runtime_types : Runtime_types.t
   ; toplevel_bodies : Typed.Expr.t Typed.Toplevel_ident.Table.t
   ; observes_memo : Observes_modes.Memo.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
@@ -174,7 +174,7 @@ let create ~stamps () =
   let root = Scope.root () in
   { toplevels = Typed.Toplevel_ident.Table.create ()
   ; root
-  ; type_decls = Canonical_name.Table.create ()
+  ; runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; toplevel_bodies = Typed.Toplevel_ident.Table.create ()
   ; observes_memo = Observes_modes.Memo.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
@@ -207,7 +207,57 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
-let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
+
+let add_type_decl t ~name ~decl =
+  Runtime_types.add_decl t.runtime_types ~name ~decl
+;;
+
+let head_expand t ty =
+  let rec go ~fuel ty =
+    let ty = Type.canonical_ty ty in
+    match ty with
+    | Type.TCon (name, args) when fuel > 0 ->
+      (match
+         Type_subst.expand_alias_once
+           (Runtime_types.resolver t.runtime_types)
+           ~fresh_id:t.fresh_type_id
+           name
+           args
+       with
+       | Some ty -> go ~fuel:(fuel - 1) ty
+       | None -> ty)
+    | _ -> ty
+  in
+  go ~fuel:128 ty
+;;
+
+let array_layout t ~type_subst ~ty : Layout.t Eval_result.t @ local = exclave_
+  let fresh_id = t.fresh_type_id in
+  let inst = function
+    | `Element ty | `Literal ty -> Type_subst.apply type_subst ~fresh_id ty
+  in
+  let concrete =
+    Runtime_types.concretize
+      ~fresh_id
+      ~ty_map:Int.Map.empty
+      ~row_map:Int.Map.empty
+      ~pres_map:Int.Map.empty
+      (inst ty)
+  in
+  let%bindl.Local_result { global = element } =
+    match ty with
+    | `Element _ -> Eval_result.return concrete
+    | `Literal _ ->
+      (match Type.of_array (head_expand t concrete) with
+       | Some element -> Eval_result.return element
+       | None -> Eval_result.error_s [%message "Treewalk: expected array type"])
+  in
+  match Runtime_types.layout t.runtime_types element with
+  | Ok layout -> Eval_result.return layout
+  | Error err ->
+    Eval_result.error_s
+      [%message "Treewalk: array element layout" (err : Runtime_types.Error.t)]
+;;
 
 let add_scc t (scc : Typed.Scc.t) ~allocations =
   List.iter scc.members ~f:(fun { ident; body; _ } ->
@@ -389,7 +439,8 @@ let rec match_pattern
     match_all ~lookup_pkg env pattern patterns values
   | Array { items; open_ }, Array buf ->
     let n = List.length items in
-    if if open_ then buf.length < n else buf.length <> n
+    let length = Value.Array_buf.length buf in
+    if if open_ then length < n else length <> n
     then Eval_result.return false
     else
       match_all
@@ -397,7 +448,7 @@ let rec match_pattern
         env
         pattern
         items
-        (List.init n ~f:(fun i -> buf.data.(i)))
+        (List.init n ~f:(Value.Array_buf.get_unchecked buf))
   | Deref inner, Ptr { cell; path } ->
     (match Value.load ~cell ~path with
      | Ok value -> match_pattern ~lookup_pkg env inner value
@@ -767,8 +818,9 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
             ~loc:expr.loc
             (prim_exception (Invalid_argument "index out of bounds"))
         | Some index ->
+          let data, index = Value.Array_buf.address buf index in
           Eval_result.return
-            { Store_place.cell = Element { data = buf.data; index }; path = [] })
+            { Store_place.cell = Element { data; index }; path = [] })
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
@@ -909,7 +961,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
             | Some info ->
               let type_subst =
                 Type_subst.match_scheme
-                  ~aliases:t.type_decls
+                  ~aliases:(Runtime_types.resolver t.runtime_types)
                   ~fresh_id:t.fresh_type_id
                   ~parent:fn.type_subst
                   ~caller:type_subst
@@ -1028,10 +1080,18 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
     in
     { global = Value.Tuple values }
   | Array exprs ->
-    let%mapl_fun.Local_result { global = values } =
+    let%bindl.Local_result { global = values } =
       eval_all t ~env ~level ~type_subst exprs
     in
-    { global = Value.Array (Value.Array_buf.create values) }
+    let%bindl.Local_result { global = layout } =
+      array_layout t ~type_subst ~ty:(`Literal expr.ty)
+    in
+    (match Value.Array_buf.create ~layout ~dummy:Value.Unit values with
+     | Some buf -> Eval_result.return (Value.Array buf)
+     | None ->
+       raise_exn
+         ~loc:expr.loc
+         (prim_exception (Invalid_argument "array literal overflow")))
   | Index (arr, idx) ->
     let%bindl.Local_result { global = arr } =
       eval t ~env ~level ~type_subst arr
@@ -1550,30 +1610,8 @@ and check_run t (code : Value.code) ~run_ty ~modes
         checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
-  let rec head_expand ~fuel ~expanding (ty : Type.ty) =
-    let ty = Type.canonical_ty ty in
-    if fuel <= 0
-    then ty
-    else (
-      match ty with
-      | Type.TCon (name, args) when not (Set.mem expanding name) ->
-        (match
-           Type_subst.expand_alias_once
-             t.type_decls
-             ~fresh_id:t.fresh_type_id
-             name
-             args
-         with
-         | Some expanded ->
-           head_expand
-             ~fuel:(fuel - 1)
-             ~expanding:(Set.add expanding name)
-             expanded
-         | None -> ty)
-      | other -> other)
-  in
   let inst = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id arg_ty in
-  match head_expand ~fuel:128 ~expanding:Canonical_name.Set.empty inst with
+  match head_expand t inst with
   | Type.TCode { inner; _ } -> Some inner
   | _ -> None
 
@@ -1608,7 +1646,7 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
                | None -> code.type_subst
                | Some instance ->
                  Type_subst.match_scheme
-                   ~aliases:t.type_decls
+                   ~aliases:(Runtime_types.resolver t.runtime_types)
                    ~fresh_id:t.fresh_type_id
                    ~parent:code.type_subst
                    ~caller:Type_subst.empty_global
@@ -1737,7 +1775,8 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           "Unsafe.transmute is not supported by Treewalk, whose values have no \
            layout"
       | Array_length, [ Array buf ] ->
-        Eval_result.return (Value.Int (Int64.of_int buf.length))
+        Eval_result.return
+          (Value.Int (Int64.of_int (Value.Array_buf.length buf)))
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with
          | Some value -> Eval_result.return value
@@ -1753,14 +1792,20 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
             ~loc
             (prim_exception (Invalid_argument "index out of bounds"))
       | Array_make, [ Int n; value ] ->
-        if Int64.(n < 0L || n > of_int Sys.max_array_length)
-        then raise_exn ~loc (prim_exception (Invalid_argument "Array.make"))
-        else
-          Eval_result.return
-            (Value.Array (Value.Array_buf.make (Int64.to_int_trunc n) value))
+        let%bindl.Local_result { global = layout } =
+          array_layout t ~type_subst ~ty:(`Element arg_ty)
+        in
+        (match Value.Array_buf.make ~layout n value with
+         | Some buf -> Eval_result.return (Value.Array buf)
+         | None ->
+           raise_exn ~loc (prim_exception (Invalid_argument "Array.make")))
       | Array_push, [ Array buf; value ] ->
-        Value.Array_buf.push buf value ~dummy:Value.Unit;
-        Eval_result.return Value.Unit
+        (match Value.Array_buf.push buf value ~dummy:Value.Unit with
+         | Some () -> Eval_result.return Value.Unit
+         | None ->
+           raise_exn
+             ~loc
+             (prim_exception (Invalid_argument "Array.push: capacity overflow")))
       | Array_pop, [ Array buf ] ->
         (match Value.Array_buf.pop buf with
          | None -> Eval_result.return option_none
@@ -1769,7 +1814,8 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
         Value.Array_buf.clear buf;
         Eval_result.return Value.Unit
       | Array_copy, [ Array buf ] ->
-        Eval_result.return (Value.Array (Value.Array_buf.copy buf))
+        Eval_result.return
+          (Value.Array (Value.Array_buf.copy buf ~dummy:Value.Unit))
       | Int_lsl, [ Int a; Int b ] ->
         if Int64.(b < 0L || b >= 64L)
         then

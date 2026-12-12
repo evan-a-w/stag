@@ -1,7 +1,8 @@
 open! Import
 
 (** Compact, immutable word-level pointer bitmap. Stored normalized (no trailing
-    zero words). *)
+    zero words). Construction raises if the requested extent exceeds the
+    descriptor's unsigned 32-bit word count. *)
 
 type t [@@deriving equal, compare, hash, sexp_of]
 
@@ -10,6 +11,33 @@ val is_empty : t -> bool
 
 (** [0] if empty, otherwise [1 + max_set_bit_index]. *)
 val ptrdata_words : t -> int
+
+module Occupancy : sig
+  type bitmap = t
+  type t
+
+  val empty : t
+  val bitmap : t -> bitmap
+
+  module Search : sig
+    type t
+
+    val empty : t
+  end
+
+  (** Reserve [[first,stop)] and require all overlaps (including zero bits)
+      to agree. [aligned] means the candidate moves in whole words.
+      On conflict, retry the same candidate at or beyond the returned word
+      with the updated search state. *)
+  val place
+    :  t
+    -> first:int
+    -> stop:int
+    -> bits:bitmap
+    -> aligned:bool
+    -> search:Search.t
+    -> (t, int * Search.t) result
+end
 
 (** Copies and normalizes [words] by stripping trailing zero words. *)
 val of_words : int64 array -> t
@@ -35,6 +63,10 @@ val shift : t -> words:int -> t
 (** Repeats [t] [count] times, shifted by [i * stride_words] for
     [i = 0 .. count - 1]. Raises if [stride_words < 0] or [count < 0]. *)
 val repeat : t -> stride_words:int -> count:int -> t
+
+(** Combine consecutive runs over [[0, ptrdata_words)]. [run i] returns
+    the bit and exclusive end of a nonempty run starting at [i]. *)
+val of_runs : ptrdata_words:int -> run:(int -> bool * int) -> t
 
 (** Bits in [[first_word .. last_word]] that are not set in [exclude]. *)
 val of_word_range : first_word:int -> last_word:int -> exclude:t -> t

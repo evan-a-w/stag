@@ -16,8 +16,7 @@ type t =
   ; mutable export : (string * C_signature.t) option
   ; params : (Vreg.t * Ty.t) Queue.t
   ; scalar_slots : Func.Scalar_slot_decl.t Queue.t
-  ; mutable frame_bytes : int
-  ; mutable frame_ptr_bitmap : Bitmap.t
+  ; frame : Frame_layout.Builder.t
   ; mutable exn_slots : int
   ; mutable next_vreg : int
   ; vreg_tys : Ty.t Vreg.Table.t
@@ -26,8 +25,6 @@ type t =
   ; mutable current : Block_builder.t option
   }
 
-let round_up_word n = (n + 7) land lnot 7
-
 let create ~id ~name ~ret =
   { id
   ; name
@@ -35,8 +32,7 @@ let create ~id ~name ~ret =
   ; export = None
   ; params = Queue.create ()
   ; scalar_slots = Queue.create ()
-  ; frame_bytes = 0
-  ; frame_ptr_bitmap = Bitmap.empty
+  ; frame = Frame_layout.Builder.create ~with_owner:false ()
   ; exn_slots = 0
   ; next_vreg = 0
   ; vreg_tys = Vreg.Table.create ()
@@ -68,19 +64,7 @@ let alloc_scalar_slot t ~bytes ~align =
 ;;
 
 let alloc_frame_region t ~bytes ~ptr_bitmap =
-  let padded = round_up_word bytes in
-  if padded = 0
-  then 0
-  else (
-    let offset = t.frame_bytes in
-    t.frame_bytes <- offset + padded;
-    if not (Bitmap.is_empty ptr_bitmap)
-    then
-      t.frame_ptr_bitmap
-      <- Bitmap.union
-           t.frame_ptr_bitmap
-           (Bitmap.shift ptr_bitmap ~words:(offset / 8));
-    offset)
+  Frame_layout.Builder.alloc_region t.frame ~bytes ~ptr_bitmap
 ;;
 
 let alloc_frame_ptr t =
@@ -304,13 +288,10 @@ let finalize t ~entry : Func.t =
       })
   in
   let frame =
-    if t.frame_bytes = 0
-    then None
-    else
-      Some
-        { Func.Frame_desc.bytes = t.frame_bytes
-        ; ptr_bitmap = t.frame_ptr_bitmap
-        }
+    let { Frame_layout.bytes; ptr_bitmap } =
+      Frame_layout.Builder.finalize t.frame
+    in
+    if bytes = 0 then None else Some { Func.Frame_desc.bytes; ptr_bitmap }
   in
   { Func.id = t.id
   ; name = t.name

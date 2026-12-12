@@ -3761,6 +3761,9 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
         for (uint32_t j = 0U; j < bitmap_words; j++) {
           ptr_bitmap[j] = bin_u64(r, where);
         }
+        if (ptr_bitmap[bitmap_words - 1U] == 0ULL) {
+          stag_rt_fatal("%s: trailing zero capture bitmap word", where);
+        }
       }
       cap->u.plain.ty = ty;
       memcpy(cap->u.plain.binding, binding, sizeof(binding));

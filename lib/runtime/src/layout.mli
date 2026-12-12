@@ -15,7 +15,8 @@ open! Import
 type t [@@deriving sexp_of, compare, equal, hash]
 
 (** Errs on a [repr C] union with no cases, a valid range that is empty, exceeds
-    its scalar or is of [Code], or a negative array length. *)
+    its scalar or is of [Code], a negative array length, or a layout exceeding
+    the representable byte or bitmap extent. *)
 val of_shape : Shape.t -> t Or_error.t
 
 (** Total size in bytes, always a multiple of [align]. *)

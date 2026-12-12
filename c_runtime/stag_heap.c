@@ -714,10 +714,21 @@ void stag_heap_iter_rt(const stag_rt_t *rt, stag_block_iter_fn fn, void *ctx) {
     for (size_t i = 0; i < r->slots; i++) {
       void *block = region_block(r, i);
       if (stag_header_kind(stag_header_load(block)) != STAG_KIND_FREE) {
-        fn(block, ctx);
+        fn(block, r->slot_bytes, ctx);
       }
     }
   }
+}
+
+typedef struct {
+  stag_block_visit_fn fn;
+  void *userdata;
+} heap_visitor_t;
+
+static void visit_heap_block(void *block, size_t slot_bytes, void *ctx) {
+  (void)slot_bytes;
+  heap_visitor_t *visitor = ctx;
+  visitor->fn(block, visitor->userdata);
 }
 
 void stag_rt_heap_iter(const stag_rt_t *rt,
@@ -726,7 +737,8 @@ void stag_rt_heap_iter(const stag_rt_t *rt,
   if (rt == NULL || !rt->initialized || fn == NULL) {
     return;
   }
-  stag_heap_iter_rt(rt, fn, userdata);
+  heap_visitor_t visitor = {fn, userdata};
+  stag_heap_iter_rt(rt, visit_heap_block, &visitor);
 }
 
 /* =========================================================================

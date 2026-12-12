@@ -4721,6 +4721,8 @@ let lower_program
   ()
   : (Program.t * string Located.t list * Lowered.t) Or_error.t
   =
+  Type_desc.catch
+  @@ fun () ->
   Timings.record Lower
   @@ fun () ->
   let persistent_lift = Persistent_lift.create ~eval_lower ~state in
@@ -5100,6 +5102,8 @@ module Jit = struct
   ;;
 
   let add t (unit_ : Compiled.Expr_unit.t) ~num_refs ~run_owner ~static_bufs =
+    Type_desc.catch
+    @@ fun () ->
     let { Lowered.prog; static_lift; persistent_lift; visited; _ } =
       t.lowered
     in

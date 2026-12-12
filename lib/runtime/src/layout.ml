@@ -37,8 +37,9 @@ module Leaf = struct
 
   let shift t ~offset:by =
     match t with
-    | Scalar { offset; scalar } -> Scalar { offset = offset + by; scalar }
-    | Ptr { offset } -> Ptr { offset = offset + by }
+    | Scalar { offset; scalar } ->
+      Scalar { offset = Extent.add offset by; scalar }
+    | Ptr { offset } -> Ptr { offset = Extent.add offset by }
   ;;
 end
 
@@ -240,27 +241,51 @@ let largest_niche places =
     | _ -> best)
 ;;
 
+module Occupancy = Bitmap.Occupancy
+
+let reserve used ~first ~stop bits =
+  match
+    Occupancy.place
+      used
+      ~first
+      ~stop
+      ~bits
+      ~aligned:true
+      ~search:Occupancy.Search.empty
+  with
+  | Ok used -> used
+  | Error _ -> assert false
+;;
+
+let overlay places =
+  Array.fold places ~init:Occupancy.empty ~f:(fun used { offset; layout } ->
+    if not (has_ptrs layout)
+    then used
+    else
+      reserve
+        used
+        ~first:(offset / 8)
+        ~stop:((offset + layout.bytes) / 8)
+        layout.ptr_bitmap)
+  |> Occupancy.bitmap
+;;
+
 let struct_ (repr : Shape.Repr.t) (fields : t list) =
   let fields = Array.of_list fields in
   let end_ = ref 0 in
   let align = ref 1 in
-  let ptr_bitmap = ref Bitmap.empty in
   let places =
     Array.map fields ~f:(fun field ->
-      let offset = round_up !end_ ~align:field.align in
-      end_ := offset + field.bytes;
+      let offset = Extent.round_up !end_ ~align:field.align in
+      end_ := Extent.add offset field.bytes;
       align := Int.max !align field.align;
-      if has_ptrs field
-      then
-        ptr_bitmap
-        := Bitmap.union
-             !ptr_bitmap
-             (Bitmap.shift field.ptr_bitmap ~words:(offset / 8));
       { offset; layout = field })
   in
-  { bytes = round_up !end_ ~align:!align
+  let bytes = Extent.round_up !end_ ~align:!align in
+  let ptr_bitmap = overlay places in
+  { bytes
   ; align = !align
-  ; ptr_bitmap = !ptr_bitmap
+  ; ptr_bitmap
   ; inhabited = Array.for_all fields ~f:(fun field -> field.inhabited)
   ; niche = largest_niche places
   ; desc = Struct { repr; places }
@@ -269,13 +294,11 @@ let struct_ (repr : Shape.Repr.t) (fields : t list) =
 
 let array elt ~length =
   if length < 0 then invalid [%message "negative array length" (length : int)];
+  let bytes = Extent.mul length elt.bytes in
   let ptr_bitmap =
-    if length = 0 || not (has_ptrs elt)
-    then Bitmap.empty
-    else
-      Bitmap.repeat elt.ptr_bitmap ~stride_words:(elt.bytes / 8) ~count:length
+    Bitmap.repeat elt.ptr_bitmap ~stride_words:(elt.bytes / 8) ~count:length
   in
-  { bytes = length * elt.bytes
+  { bytes
   ; align = elt.align
   ; ptr_bitmap
   ; inhabited = length = 0 || elt.inhabited
@@ -284,90 +307,50 @@ let array elt ~length =
   }
 ;;
 
-(* Non-pointer words (including padding) and pointer words occupied by [layout]
-   when placed at [offset]. Treating all non-pointer words inside [layout] as
-   scalar-occupied ensures whole-value [memcpy] of a case can never overwrite
-   another case's pointer word with padding or scalar bytes. *)
-let layout_word_sets (layout : t) ~offset =
-  if layout.bytes = 0
-  then Bitmap.empty, Bitmap.empty
-  else (
-    let first_word = offset / 8 in
-    let last_word = (offset + layout.bytes - 1) / 8 in
-    let ptrs =
-      if Bitmap.is_empty layout.ptr_bitmap
-      then Bitmap.empty
-      else Bitmap.shift layout.ptr_bitmap ~words:first_word
-    in
-    let scalars = Bitmap.of_word_range ~first_word ~last_word ~exclude:ptrs in
-    scalars, ptrs)
-;;
+(* A case occupies a contiguous interval, including padding. Whole-value memcpy
+   is safe iff every overlapping word agrees on pointer status. *)
+let tag_occupancy = reserve Occupancy.empty ~first:0 ~stop:1 Bitmap.empty
 
-let find_case_offset
-  (layout : t)
-  ~min_offset
-  ~reserved_range
-  ~used_scalar_words
-  ~used_ptr_words
-  =
+let find_case_offset (layout : t) ~min_offset ~reserved_range ~used =
   if layout.bytes = 0
-  then min_offset, Bitmap.empty, Bitmap.empty
+  then min_offset, used
   else (
-    let rec search off =
-      let off = round_up off ~align:layout.align in
+    let rec search state off =
+      let off = Extent.round_up off ~align:layout.align in
+      let end_ = Extent.add off layout.bytes in
       match reserved_range with
-      | Some (r_start, r_end) when off < r_end && off + layout.bytes > r_start
-        -> search r_end
+      | Some (r_start, r_end) when off < r_end && end_ > r_start ->
+        search state r_end
       | _ ->
-        let case_scalars, case_ptrs = layout_word_sets layout ~offset:off in
-        if (not (Bitmap.intersects case_ptrs used_scalar_words))
-           && not (Bitmap.intersects case_scalars used_ptr_words)
-        then off, case_scalars, case_ptrs
-        else (
-          let next_off =
-            if layout.align >= 8
-            then off + layout.align
-            else (
-              let w = ref (off / 8) in
-              let last_w = (off + layout.bytes - 1) / 8 in
-              while !w <= last_w && not (Bitmap.mem used_ptr_words !w) do
-                incr w
-              done;
-              (!w + 1) * 8)
-          in
-          search next_off)
+        (match
+           Occupancy.place
+             used
+             ~first:(off / 8)
+             ~stop:(((end_ - 1) / 8) + 1)
+             ~bits:layout.ptr_bitmap
+             ~aligned:(layout.align >= 8)
+             ~search:state
+         with
+         | Ok used -> off, used
+         | Error (next, state) -> search state (Extent.mul next 8))
     in
-    search min_offset)
+    search Occupancy.Search.empty min_offset)
 ;;
 
-let place_union_cases
-  cases
-  ~should_place
-  ~min_offset
-  ~reserved_range
-  ~init_scalar_words
-  ~init_ptr_words
-  =
-  let used_scalars = ref init_scalar_words in
-  let used_ptrs = ref init_ptr_words in
+let place_union_cases cases ~should_place ~min_offset ~reserved_range ~initial =
+  let used = ref initial in
   let places =
     Array.mapi cases ~f:(fun i layout ->
       if not (should_place i)
       then at_start layout
       else (
-        let offset, case_scalars, case_ptrs =
-          find_case_offset
-            layout
-            ~min_offset
-            ~reserved_range
-            ~used_scalar_words:!used_scalars
-            ~used_ptr_words:!used_ptrs
+        let offset, spans =
+          find_case_offset layout ~min_offset ~reserved_range ~used:!used
         in
-        used_scalars := Bitmap.union !used_scalars case_scalars;
-        used_ptrs := Bitmap.union !used_ptrs case_ptrs;
+        used := spans;
         { offset; layout }))
   in
-  places, !used_ptrs
+  places, Occupancy.bitmap !used
 ;;
 
 let of_places places ~ptr_bitmap ~discriminant ~min_bytes ~min_align ~niche =
@@ -376,9 +359,10 @@ let of_places places ~ptr_bitmap ~discriminant ~min_bytes ~min_align ~niche =
       places
       ~init:(min_bytes, min_align)
       ~f:(fun (end_, align) { offset; layout } ->
-        Int.max end_ (offset + layout.bytes), Int.max align layout.align)
+        ( Int.max end_ (Extent.add offset layout.bytes)
+        , Int.max align layout.align ))
   in
-  { bytes = round_up end_ ~align
+  { bytes = Extent.round_up end_ ~align
   ; align
   ; ptr_bitmap
   ; inhabited = Array.exists places ~f:(fun place -> place.layout.inhabited)
@@ -407,8 +391,7 @@ let tagged cases ~present =
       ~should_place:(fun i -> present.(i))
       ~min_offset:0
       ~reserved_range:(Some (0, tag_bytes))
-      ~init_scalar_words:(Bitmap.single 0)
-      ~init_ptr_words:Bitmap.empty
+      ~initial:tag_occupancy
   in
   of_places
     places
@@ -430,15 +413,14 @@ let c_tagged cases =
   let max_case_align =
     Array.fold cases ~init:1 ~f:(fun acc case -> Int.max acc case.align)
   in
-  let min_offset = round_up tag_bytes ~align:max_case_align in
+  let min_offset = Extent.round_up tag_bytes ~align:max_case_align in
   let places, ptr_bitmap =
     place_union_cases
       cases
       ~should_place:(fun _ -> true)
       ~min_offset
       ~reserved_range:(Some (0, min_offset))
-      ~init_scalar_words:(Bitmap.single 0)
-      ~init_ptr_words:Bitmap.empty
+      ~initial:tag_occupancy
   in
   of_places
     places
@@ -466,19 +448,20 @@ let niche_filled_with cases ~present ~untagged =
   if used > niche.available
   then None
   else (
-    let init_scalar_words, init_ptr_words =
-      layout_word_sets untagged_layout ~offset:0
-    in
     let niche_off = Leaf.offset niche.leaf in
-    let niche_end = niche_off + Leaf.bytes niche.leaf in
+    let niche_end = Extent.add niche_off (Leaf.bytes niche.leaf) in
     let places, ptr_bitmap =
       place_union_cases
         cases
         ~should_place:(fun i -> present.(i) && i <> untagged)
         ~min_offset:0
         ~reserved_range:(Some (niche_off, niche_end))
-        ~init_scalar_words
-        ~init_ptr_words
+        ~initial:
+          (reserve
+             Occupancy.empty
+             ~first:0
+             ~stop:(((untagged_layout.bytes - 1) / 8) + 1)
+             untagged_layout.ptr_bitmap)
     in
     Some
       (of_places
@@ -501,7 +484,11 @@ let niche_filled cases ~present =
     if not (present.(untagged) && Option.is_some case.niche)
     then best
     else (
-      match niche_filled_with cases ~present ~untagged, best with
+      let candidate =
+        try niche_filled_with cases ~present ~untagged with
+        | Extent.Overflow _ -> None
+      in
+      match candidate, best with
       | None, _ -> best
       | Some candidate, None -> Some candidate
       | Some candidate, Some prev ->
@@ -574,12 +561,18 @@ let union (repr : Shape.Repr.t) (cases : t list) =
              }
        }
      | _ ->
-       let tagged = tagged cases ~present in
-       (match niche_filled cases ~present with
-        | Some niche_filled
-          when [%compare: int * int] (key niche_filled) (key tagged) < 0 ->
-          niche_filled
-        | Some _ | None -> tagged))
+       (* An encoding can overflow even though another fits, for example when
+          adding a tag before a maximum-length pointer array. *)
+       let niche = niche_filled cases ~present in
+       (match tagged cases ~present with
+        | exception (Extent.Overflow _ as exn) ->
+          (match niche with
+           | Some t -> t
+           | None -> raise exn)
+        | tagged ->
+          (match niche with
+           | Some t when [%compare: int * int] (key t) (key tagged) < 0 -> t
+           | Some _ | None -> tagged)))
 ;;
 
 let rec of_shape_exn (shape : Shape.t) =
@@ -595,7 +588,7 @@ let rec of_shape_exn (shape : Shape.t) =
 let of_shape shape =
   match of_shape_exn shape with
   | t -> Ok t
-  | exception Invalid sexp ->
+  | exception (Invalid sexp | Extent.Overflow sexp) ->
     Or_error.error_s [%message "Layout.of_shape" ~_:(sexp : Sexp.t)]
 ;;
 
@@ -669,8 +662,9 @@ let write_plan t path ~case : Write_plan.t =
           Some (shift leaf, wrap ~bytes:(Leaf.bytes leaf) (start + case - first))
     in
     let ptr_offsets =
-      List.map (Bitmap.to_word_indices at.layout.ptr_bitmap) ~f:(fun w ->
-        at.offset + (w * 8))
+      List.map
+        (Bitmap.to_word_indices (ptr_bitmap at.layout))
+        ~f:(fun w -> at.offset + (w * 8))
     in
     { ptr_offsets; discriminant }
   | Scalar _ | Ptr | Struct _ | Array _ -> fail "not a union"

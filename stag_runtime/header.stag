@@ -113,6 +113,17 @@ let block_size_words (block : Unsafe.Raw_ptr.t) (h : int) : int =
     Int.add 1 (Unsafe.Int.lsr (Int.add (Int.mul cap elem_bytes) 7) 3)
   | false -> fixed_size_words h
 
+(* Check the last word first: normally the bitmap ends at a pointer, but
+   external descriptors may include trailing zeros. *)
+let bitmap_has_ptrs (bm_ptr : Unsafe.Raw_ptr.t) (ptrdata_words : int) : bool =
+  match Int.equal ptrdata_words 0 with
+  | true -> false
+  | false ->
+    let last = Unsafe.Int.lsr (Int.sub ptrdata_words 1) 6 in
+    match Int.equal (Unsafe.Raw_ptr.load_i64 bm_ptr (Int.mul last 8)) 0 with
+    | false -> true
+    | true -> bitmap_has_ptrs bm_ptr (Unsafe.Int.lsl last 6)
+
 let has_ptrs (h : int) : bool =
   let k = kind h in
   match Int.equal k kind_ptr_only with
@@ -125,10 +136,14 @@ let has_ptrs (h : int) : bool =
         | true -> Bool.not (Int.equal (inline_bitmap_bits h) 0)
         | false ->
           (match Int.equal k kind_desc_fixed with
-           | true -> Int.ugt (type_desc_ptrdata_words (desc_ptr h)) 0
+           | true ->
+             let td = desc_ptr h in
+             bitmap_has_ptrs (type_desc_bitmap_ptr td) (type_desc_ptrdata_words td)
            | false ->
              (match Int.equal k kind_desc_array with
-              | true -> Int.ugt (array_desc_elem_ptrdata_words (desc_ptr h)) 0
+              | true ->
+                let ad = desc_ptr h in
+                bitmap_has_ptrs (array_desc_bitmap_ptr ad) (array_desc_elem_ptrdata_words ad)
               | false -> false))))
 
 (* =========================================================================

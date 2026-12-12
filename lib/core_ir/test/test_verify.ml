@@ -789,6 +789,172 @@ let%expect_test "Verify rejects malformed SSA, dominators, types, bounds, and \
     |}]
 ;;
 
+let%expect_test "tail transfers preserve local address provenance through \
+                 integers"
+  =
+  let id = Core_ir.Fn_id.of_int 0 in
+  let instr i ty op : Core_ir.Instr.t = { dst = Some (v i, ty); op } in
+  let program ?(callee = Core_ir.Instr.Callee.Direct id) ptr word =
+    empty_program
+      { id
+      ; name = "f"
+      ; params = [ v 0, Ptr Raw; v 1, I64 ]
+      ; ret = None
+      ; scalar_slots = [||]
+      ; frame = Some { bytes = 16; ptr_bitmap = Bitmap.single 0 }
+      ; exn_slots = 0
+      ; export = None
+      ; entry = bb 0
+      ; blocks =
+          [| { id = bb 0
+             ; params = []
+             ; instrs =
+                 [| instr 2 (Ptr Raw) Frame_addr
+                  ; instr 3 I64 (Ptr_to_int (v 2))
+                  ; instr
+                      4
+                      (Ptr Raw)
+                      (Int_to_ptr { value = v 3; addr_space = Raw })
+                  ; instr 5 I64 (Const_i64 8L)
+                  ; instr 6 I64 (Binop { op = Add; lhs = v 5; rhs = v 3 })
+                 |]
+             ; term = Jump { target = bb 1; args = [ v 6 ] }
+             }
+           ; { id = bb 1
+             ; params = [ v 7, I64 ]
+             ; instrs =
+                 [| instr 8 (Ptr Raw) (Null_ptr Raw)
+                  ; instr 9 (Ptr Raw) (Ptr_add { ptr = v 8; offset = v 7 })
+                  ; instr 10 I32 (Trunc { value = v 7; to_ = I32 })
+                  ; instr 11 I64 (Zext { value = v 10; to_ = I64 })
+                  ; instr 12 I64 (Ptr_to_int (v 0))
+                  ; instr
+                      13
+                      (Ptr Raw)
+                      (Int_to_ptr { value = v 12; addr_space = Raw })
+                  ; { dst = None
+                    ; op =
+                        Store { ptr = v 2; offset = 8; value = v 1; ty = I64 }
+                    }
+                  ; instr 14 I64 (Load { ptr = v 2; offset = 8; ty = I64 })
+                 |]
+             ; term = Tail_call { callee; args = [ v ptr; v word ] }
+             }
+          |]
+      }
+  in
+  check_err "roundtrip" (program 4 1);
+  check_err "integer_arg" (program 0 3);
+  check_err "block_and_offset" (program 9 1);
+  check_err "narrow_and_extend" (program 0 11);
+  check_err
+    "indirect_target"
+    (program ~callee:(Indirect { fn_ptr = v 4; ret_ty = None }) 0 1);
+  Core_ir.Verify.check_program (program 13 14) |> Or_error.ok_exn;
+  print_endline "nonlocal roundtrip and frame contents: OK";
+  [%expect
+    {|
+    roundtrip: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    integer_arg: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    block_and_offset: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    narrow_and_extend: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    indirect_target: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    nonlocal roundtrip and frame contents: OK
+    |}]
+;;
+
+let%expect_test "local addresses cannot escape via returns or spilled words" =
+  let id = Core_ir.Fn_id.of_int 0 in
+  let instr i ty op : Core_ir.Instr.t = { dst = Some (v i, ty); op } in
+  let void op : Core_ir.Instr.t = { dst = None; op } in
+  let slot = Core_ir.Scalar_slot.of_int 0 in
+  let store ptr offset value =
+    void (Store { ptr = v ptr; offset; value = v value; ty = I64 })
+  in
+  let copy dst = void (Memcpy { dst = v dst; src = v 7; bytes = v 5 }) in
+  let load ptr offset = instr 8 I64 (Load { ptr = v ptr; offset; ty = I64 }) in
+  let tail : Core_ir.Terminator.t =
+    Tail_call { callee = Direct id; args = [ v 0; v 8 ] }
+  in
+  let program ops term =
+    empty_program
+      { id
+      ; name = "f"
+      ; params = [ v 0, Ptr Raw; v 1, I64 ]
+      ; ret = Some (Ptr Raw)
+      ; scalar_slots = [| { bytes = 16; align = 8 } |]
+      ; frame = Some { bytes = 16; ptr_bitmap = Bitmap.single 0 }
+      ; exn_slots = 0
+      ; export = None
+      ; entry = bb 0
+      ; blocks =
+          [| { id = bb 0
+             ; params = []
+             ; instrs =
+                 [| instr 2 (Ptr Raw) Frame_addr
+                  ; instr 3 I64 (Ptr_to_int (v 2))
+                  ; instr 4 (Ptr Raw) (Scalar_slot_addr slot)
+                  ; instr 5 I64 (Const_i64 8L)
+                  ; instr 6 (Ptr Raw) (Ptr_add { ptr = v 4; offset = v 5 })
+                  ; store 4 0 1
+                  ; store 6 0 3
+                 |]
+             ; term = Jump { target = bb 1; args = [] }
+             }
+           ; { id = bb 1
+             ; params = []
+             ; instrs =
+                 Array.of_list
+                   (instr 7 (Ptr Raw) (Ptr_add { ptr = v 4; offset = v 5 })
+                    :: ops)
+             ; term
+             }
+          |]
+      }
+  in
+  check_err "return_frame" (program [] (Return (Some (v 2))));
+  check_err "spill_reload_tail" (program [ load 4 8 ] tail);
+  let ret : Core_ir.Terminator.t = Return (Some (v 0)) in
+  check_err "write_to_caller" (program [ store 0 0 3 ] ret);
+  check_err "copy_to_caller" (program [ copy 0 ] ret);
+  check_err
+    "copy_reload_return"
+    (program
+       [ copy 2
+       ; load 2 0
+       ; instr 9 (Ptr Raw) (Int_to_ptr { value = v 8; addr_space = Raw })
+       ]
+       (Return (Some (v 9))));
+  check_err
+    "partial_overwrite"
+    (program
+       [ instr 9 I32 (Const_i32 0l)
+       ; void (Store { ptr = v 7; offset = 0; value = v 9; ty = I32 })
+       ; load 4 8
+       ]
+       tail);
+  List.iter
+    [ [ load 4 0 ]
+    ; [ store 4 8 1; load 7 0 ]
+    ; [ copy 2; store 2 8 1; load 2 8 ]
+    ; [ void (Memzero { dst = v 7; bytes = v 5 }); load 4 8 ]
+    ; [ void (Memcpy { dst = v 7; src = v 4; bytes = v 5 }); load 4 8 ]
+    ]
+    ~f:(fun ops ->
+      Core_ir.Verify.check_program (program ops tail) |> Or_error.ok_exn);
+  print_endline "disjoint and overwritten fields: OK";
+  [%expect
+    {|
+    return_frame: ERR ("Core_ir.Verify: local address escapes function" (ctx "fn f (fn0) bb1 term")
+    spill_reload_tail: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    write_to_caller: ERR ("Core_ir.Verify: local address may escape via write to untracked memory"
+    copy_to_caller: ERR ("Core_ir.Verify: local address may escape via write to untracked memory"
+    copy_reload_return: ERR ("Core_ir.Verify: local address escapes function" (ctx "fn f (fn0) bb1 term")
+    partial_overwrite: ERR ("Core_ir.Verify: tail_call argument escapes local stack slot"
+    disjoint and overwritten fields: OK
+    |}]
+;;
+
 let%expect_test "check_freestanding rejects managed statics, exn_names, and GC \
                  pointer ops"
   =

@@ -1,5 +1,38 @@
 open! Import
 
+let%expect_test "descriptor uint32 bounds, without allocating the payload" =
+  let rt = Rt.create () in
+  let bitmap = Bitmap.single 0 in
+  let fixed size_words =
+    Type_desc.Fixed.size_words
+      (Rt.alloc_type_desc rt ~size_words ~ptr_bitmap:bitmap)
+  in
+  let array elem_bytes =
+    Type_desc.Array.elem_bytes
+      (Rt.alloc_array_desc rt ~elem_bytes ~elem_bitmap:bitmap)
+  in
+  let show f n =
+    match Type_desc.catch (fun () -> Ok (f n)) with
+    | Ok stored -> printf "%d -> %d\n" n stored
+    | Error _ -> printf "%d rejected\n" n
+  in
+  let limit = 1 lsl 32 in
+  List.iter [ limit - 1; limit; limit + 64; 0 ] ~f:(show fixed);
+  List.iter [ limit - 8; limit; limit + 16; 9 ] ~f:(show array);
+  Rt.destroy rt;
+  [%expect
+    {|
+    4294967295 -> 4294967295
+    4294967296 rejected
+    4294967360 rejected
+    0 rejected
+    4294967288 -> 4294967288
+    4294967296 rejected
+    4294967312 rejected
+    9 rejected
+    |}]
+;;
+
 let hex t = sprintf "0x%016Lx" (Int64_u.to_int64 (Header.to_int64 t))
 
 let show t =

@@ -201,6 +201,18 @@ static inline uint64_t stag_block_size_words(const void *block, uint64_t header)
   return stag_fixed_header_size_words(header);
 }
 
+/* ptrdata_words bounds the bitmap, but it may include trailing zeros.
+ * Check the last word first: compiler-generated descriptors end at a pointer. */
+static inline bool stag_bitmap_has_ptrs(const uint64_t *bitmap,
+                                         uint32_t ptrdata_words) {
+  for (size_t n = stag_bitmap_word_count(ptrdata_words); n > 0; n--) {
+    if (bitmap[n - 1] != 0ULL) {
+      return true;
+    }
+  }
+  return false;
+}
+
 static inline bool stag_header_has_ptrs(uint64_t header) {
   switch (stag_header_kind(header)) {
     case STAG_KIND_PTR_ONLY:
@@ -209,10 +221,14 @@ static inline bool stag_header_has_ptrs(uint64_t header) {
       return (header >> 32) > 1ULL;
     case STAG_KIND_INLINE_BITMAP:
       return stag_header_inline_bitmap_bits(header) != 0ULL;
-    case STAG_KIND_DESC_FIXED:
-      return stag_header_type_desc(header)->ptrdata_words > 0U;
-    case STAG_KIND_DESC_ARRAY:
-      return stag_header_array_desc(header)->elem_ptrdata_words > 0U;
+    case STAG_KIND_DESC_FIXED: {
+      const stag_type_desc_t *td = stag_header_type_desc(header);
+      return stag_bitmap_has_ptrs(td->bitmap, td->ptrdata_words);
+    }
+    case STAG_KIND_DESC_ARRAY: {
+      const stag_array_desc_t *ad = stag_header_array_desc(header);
+      return stag_bitmap_has_ptrs(ad->elem_bitmap, ad->elem_ptrdata_words);
+    }
     case STAG_KIND_BYTES:
     case STAG_KIND_FREE:
     default:
@@ -416,7 +432,9 @@ size_t stag_rt_shadow_top_slots(const stag_rt_t *rt);
 void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index);
 void stag_rt_shadow_set(stag_rt_t *rt, size_t abs_index, void *ptr);
 
-/* Global & Extra Roots */
+/* Global & Extra Roots. Both unregister APIs remove the most recent
+ * registration for that base, preserving the order of all remaining ranges.
+ * Null bases and pointer-free ranges do not register; missing bases are a no-op. */
 void stag_rt_register_global_roots_desc(stag_rt_t *rt, void *base, uint64_t desc);
 void stag_rt_unregister_global_roots_desc(stag_rt_t *rt, void *base);
 void stag_rt_register_global_roots(stag_rt_t *rt, void **ptrs, size_t count);
@@ -522,7 +540,7 @@ bool stag_data_stack_live_contains(const void *addr);
 void stag_clear_dead_region_ptrs(void **slots, size_t count);
 void stag_clear_dead_region_ptrs_frame(void *frame, uint64_t frame_desc);
 
-/* Shadow Stack & Global Roots */
+/* Shadow Stack & Global Roots (same registration semantics as stag_rt_*). */
 void *stag_shadow_push_frame(uint64_t frame_desc);
 void stag_shadow_pop_frame(void);
 void **stag_shadow_push(size_t n_slots);
@@ -531,8 +549,6 @@ size_t stag_shadow_depth(void);
 void stag_register_global_roots_desc(void *base, uint64_t desc);
 void stag_unregister_global_roots_desc(void *base);
 void stag_register_global_roots(void **ptrs, size_t count);
-/* Unregisters the range starting at [ptrs] that [stag_register_global_roots]
-   registered. */
 void stag_unregister_global_roots(void **ptrs);
 void stag_register_static_blocks(const void *const *blocks, size_t count);
 

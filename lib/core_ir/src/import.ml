@@ -1,6 +1,7 @@
 include Core
 module Int64_u = Stdlib_upstream_compatible.Int64_u
 module Loc = Stag_common.Loc
+module Array_capacity = Stag_common.Array_capacity
 module Located = Stag_common.Located
 module Type = Stag_types.Type
 module Type_key = Stag_types.Type_key
@@ -22,7 +23,9 @@ module C_signature = Stag_ir.C_signature
 module C_int = Stag_ir.C_int
 module Memory = Stag_runtime.Memory
 module Bitmap = Stag_runtime.Bitmap
+module Type_desc = Stag_runtime.Type_desc
 module Header = Stag_runtime.Header
+module Runtime_block = Stag_runtime.Block
 module Shape = Stag_runtime.Shape
 module Layout = Stag_runtime.Layout
 module Rt = Stag_runtime.Rt

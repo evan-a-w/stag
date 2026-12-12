@@ -671,7 +671,23 @@ static void check_extra_root(void *vctx, void *ptr) {
   ctx->index++;
 }
 
-static void check_heap_block(void *block, void *vctx) {
+/* [available] includes the header and comes from the allocator, not the
+ * block. Bound the capacity by division before computing any byte products. */
+static bool block_fits(const void *block, uint64_t h, size_t available) {
+  size_t words = available / 8U;
+  if (stag_header_kind(h) != STAG_KIND_DESC_ARRAY) {
+    return stag_fixed_header_size_words(h) < words;
+  }
+  if (words < 2U) {
+    return false;
+  }
+  uint64_t capacity;
+  memcpy(&capacity, block, sizeof(capacity));
+  uint32_t stride = stag_header_array_desc(h)->elem_bytes;
+  return stride == 0U || capacity <= ((words - 2U) * 8U) / stride;
+}
+
+static void check_heap_block(void *block, size_t slot_bytes, void *vctx) {
   inv_ctx_t *ctx = (inv_ctx_t *)vctx;
   if (ctx->error != NULL) {
     return;
@@ -691,6 +707,12 @@ static void check_heap_block(void *block, void *vctx) {
   if (err != NULL) {
     snprintf(ctx->rt->gc.err_buf, sizeof(ctx->rt->gc.err_buf),
              "heap block[%zu] (%p): %s", ctx->index, block, err);
+    ctx->error = ctx->rt->gc.err_buf;
+    return;
+  }
+  if (!block_fits(block, h, slot_bytes)) {
+    snprintf(ctx->rt->gc.err_buf, sizeof(ctx->rt->gc.err_buf),
+             "heap block[%zu] (%p): overruns heap slot", ctx->index, block);
     ctx->error = ctx->rt->gc.err_buf;
     return;
   }
@@ -794,19 +816,12 @@ const char *stag_rt_gc_check_invariants(stag_rt_t *rt) {
         return rt->gc.err_buf;
       }
       size_t rem = seg->used - off;
-      if (stag_header_kind(h) == STAG_KIND_DESC_ARRAY && rem < 16U) {
-        snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
-                 "static block[%zu]: array block truncated before capacity",
-                 static_idx);
-        return rt->gc.err_buf;
-      }
-      uint64_t size_words = stag_block_size_words(block, h);
-      if (size_words > ((uint64_t)(rem / 8U)) - 1ULL) {
+      if (!block_fits(block, h, rem)) {
         snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
                  "static block[%zu]: overruns segment end", static_idx);
         return rt->gc.err_buf;
       }
-      uint64_t block_bytes = (size_words + 1ULL) * 8ULL;
+      uint64_t block_bytes = (stag_block_size_words(block, h) + 1ULL) * 8ULL;
       ctx.index = static_idx;
       if (!stag_scan_block_ptrs(block, h, check_slot_cb, &ctx)) {
         return ctx.error;
@@ -845,20 +860,13 @@ const char *stag_rt_gc_check_invariants(stag_rt_t *rt) {
         return rt->gc.err_buf;
       }
       size_t rem = (size_t)(end - cur);
-      if (stag_header_kind(h) == STAG_KIND_DESC_ARRAY && rem < 16U) {
-        snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
-                 "data_stack segment[%zu]: array block[%zu] truncated before capacity",
-                 s, ds_block_idx);
-        return rt->gc.err_buf;
-      }
-      uint64_t size_words = stag_block_size_words(block, h);
-      if (size_words > ((uint64_t)(rem / 8U)) - 1ULL) {
+      if (!block_fits(block, h, rem)) {
         snprintf(rt->gc.err_buf, sizeof(rt->gc.err_buf),
                  "data_stack segment[%zu]: block[%zu] overruns segment end",
                  s, ds_block_idx);
         return rt->gc.err_buf;
       }
-      uint64_t block_bytes = (size_words + 1ULL) * 8ULL;
+      uint64_t block_bytes = (stag_block_size_words(block, h) + 1ULL) * 8ULL;
       ctx.index = ds_block_idx;
       if (!stag_scan_block_ptrs(block, h, check_slot_cb, &ctx)) {
         return ctx.error;

@@ -10,7 +10,9 @@ val alloc_scalar_slot : t -> bytes:int -> align:int -> Scalar_slot.t
 
 (** Reserves [bytes] (rounded up to a multiple of 8, placed at an 8-byte aligned
     offset) in the function's unified shadow frame, unioning [ptr_bitmap]
-    shifted by [offset / 8]. Returns the byte offset from [Frame_addr]. *)
+    shifted by [offset / 8]. Returns the byte offset from [Frame_addr]. An
+    out-of-bounds pointer or unrepresentable combined frame raises before
+    modifying the builder; [Type_desc.catch] converts this to a diagnostic. *)
 val alloc_frame_region : t -> bytes:int -> ptr_bitmap:Bitmap.t -> int
 
 (** Reserves a single 8-byte GC pointer word in the function's unified shadow

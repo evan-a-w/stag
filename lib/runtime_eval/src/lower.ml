@@ -450,7 +450,7 @@ let with_transaction t ~f =
       }
     in
     t.active_tx <- Some tx;
-    (match f () with
+    (match Type_desc.catch f with
      | Ok _ as ok ->
        t.active_tx <- None;
        ok

@@ -26,6 +26,25 @@ val destroy : t -> unit
 val shadow_stack_depth : t -> int
 val live_root_count : t -> int
 
+module For_testing : sig
+  val budget_depth : t -> int
+
+  val with_call_frame
+    :  t
+    -> Frame_layout.t
+    -> f:
+         (replace:(Frame_layout.t -> unit)
+          -> exclave:(snapshot:(unit -> unit) -> unit)
+          -> unit)
+    -> unit Or_error.t
+
+  val with_fresh_frame
+    :  t
+    -> Frame_layout.t
+    -> f:(unit -> unit)
+    -> unit Or_error.t
+end
+
 (** Checks code anew as [Stag.Code.run] does, with the checker of the program
     being checked ([set_check_code]). *)
 val check_run_code

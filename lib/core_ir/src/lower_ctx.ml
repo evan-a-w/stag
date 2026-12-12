@@ -512,21 +512,26 @@ module Prog_ctx = struct
   let intern_type_desc t ~size_words ~ptr_bitmap =
     let key = { Type_desc_key.size_words; ptr_bitmap } in
     Hashtbl.find_or_add t.type_desc_memo key ~default:(fun () ->
+      let (_ : Type_desc.t) =
+        Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap
+      in
       add_static t (Static_data.Kind.Type_desc { size_words; ptr_bitmap }))
   ;;
 
   let intern_array_desc t ~elem_bytes ~elem_bitmap =
     let key = { Array_desc_key.elem_bytes; elem_bitmap } in
     Hashtbl.find_or_add t.array_desc_memo key ~default:(fun () ->
+      let (_ : Type_desc.t) =
+        Type_desc.Array.create_aligned_exn ~elem_bytes ~elem_bitmap
+      in
       add_static t (Static_data.Kind.Array_desc { elem_bytes; elem_bitmap }))
   ;;
 
   let maybe_type_desc t ~size_words ~ptr_bitmap =
-    if Bitmap.is_empty ptr_bitmap
-       || Bitmap.is_all_ones ptr_bitmap ~size_words
-       || Bitmap.fits_inline ptr_bitmap ~size_words
-    then None
-    else Some (intern_type_desc t ~size_words ~ptr_bitmap)
+    if Runtime_block.Repr.needs_desc
+         (Runtime_block.Repr.fixed_words ~size_words ~ptr_bitmap)
+    then Some (intern_type_desc t ~size_words ~ptr_bitmap)
+    else None
   ;;
 
   let define_static_scanned t id ~words ~ptr_bitmap =
@@ -643,32 +648,8 @@ module Prog_ctx = struct
 end
 
 let emit_fixed_header (prog : Prog_ctx.t) b ~bytes ~ptr_bitmap =
-  let size_words = (bytes + 7) / 8 in
-  if Bitmap.is_empty ptr_bitmap
-  then
-    Builder.const_i64
-      b
-      (Header.bytes ~length:bytes Unmarked
-       |> Header.to_int64
-       |> Int64_u.to_int64)
-  else if Bitmap.is_all_ones ptr_bitmap ~size_words
-  then
-    Builder.const_i64
-      b
-      (Header.ptr_only ~size_words Unmarked
-       |> Header.to_int64
-       |> Int64_u.to_int64)
-  else if Bitmap.fits_inline ptr_bitmap ~size_words
-  then
-    Builder.const_i64
-      b
-      (Header.inline_bitmap
-         ~size_words
-         ~bitmap:(Int64_u.of_int64 (Bitmap.inline_bits ptr_bitmap))
-         Unmarked
-       |> Header.to_int64
-       |> Int64_u.to_int64)
-  else (
+  match Runtime_block.Repr.fixed ~bytes ~ptr_bitmap with
+  | Desc_fixed { size_words; ptr_bitmap } ->
     let desc_sid = Prog_ctx.intern_type_desc prog ~size_words ~ptr_bitmap in
     let desc_ptr = Builder.emit_val b (Ptr Raw) (Static_addr desc_sid) in
     let desc_i = Builder.emit_val b I64 (Ptr_to_int desc_ptr) in
@@ -680,7 +661,13 @@ let emit_fixed_header (prog : Prog_ctx.t) b ~bytes ~ptr_bitmap =
       shifted
       (Builder.const_i64
          b
-         (Int64.of_int (Header.low_byte ~kind:Desc_fixed Unmarked))))
+         (Int64.of_int (Header.low_byte ~kind:Desc_fixed Unmarked)))
+  | repr ->
+    Builder.const_i64
+      b
+      (Runtime_block.Repr.header_inline repr Unmarked
+       |> Header.to_int64
+       |> Int64_u.to_int64)
 ;;
 
 let emit_layout_header prog b layout =

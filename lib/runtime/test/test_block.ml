@@ -30,6 +30,81 @@ let show_block rt name block ~lengths =
 let fixed shape = Block.fixed (layout shape)
 let arr shape = Block.array (layout shape)
 
+let%expect_test "literal and dynamic array limits agree without allocating a \
+                 payload"
+  =
+  let elem = layout (array i8 ~length:(1 lsl 55)) in
+  List.iter [ 0; 1; 2 ] ~f:(fun length ->
+    let literal = Block.array_capacity_fits elem ~length in
+    let dynamic = length <= Block.max_array_capacity elem in
+    printf "%d: literal=%b dynamic=%b\n" length literal dynamic);
+  [%expect
+    {|
+    0: literal=true dynamic=true
+    1: literal=true dynamic=true
+    2: literal=false dynamic=false
+    |}]
+;;
+
+let%expect_test "dynamic array payload limits, including capacity words" =
+  let check name shape max =
+    let block = arr shape in
+    let result length =
+      match Block.repr block ~length with
+      | _ -> "ok"
+      | exception Stag_runtime.Import.Extent.Overflow _ -> "overflow"
+    in
+    printf
+      "%s: %s, %s, %s\n"
+      name
+      (result max)
+      (result (max + 1))
+      (result (1 lsl 60))
+  in
+  check "bytes" i64 (Header.max_length / 8);
+  check "pointers" (struct_ [ ptr; ptr ]) (Header.max_ptr_only_words / 2);
+  check "mixed" (struct_ [ i64; ptr; i64 ]) ((Header.max_length - 8) / 24);
+  (* 6361 divides 2^53 - 1, leaving only seven bytes for a capacity word after
+     the final element if the whole header limit is used. *)
+  check
+    "mixed, capacity word costs one element"
+    (c_struct [ ptr; array i64 ~length:6360 ])
+    ((Header.max_length / (8 * 6361)) - 1);
+  print_s [%sexp (Block.repr (arr unit) ~length:Int.max_value : Block.Repr.t)];
+  [%expect
+    {|
+    bytes: ok, overflow, overflow
+    pointers: ok, overflow, overflow
+    mixed: ok, overflow, overflow
+    mixed, capacity word costs one element: ok, overflow, overflow
+    (Bytes (length 8))
+    |}]
+;;
+
+let%expect_test "block representations cannot contain unencodable sizes" =
+  let check name block =
+    let result = Type_desc.catch (fun () -> Ok (Block.repr block ~length:0)) in
+    printf "%s: %s\n" name (if Result.is_ok result then "ok" else "rejected")
+  in
+  let mixed words = c_struct [ ptr; array i64 ~length:(words - 1) ] in
+  let limit = 1 lsl 32 in
+  check "max bytes" (fixed (array i8 ~length:Header.max_length));
+  check "oversize bytes" (fixed (array i8 ~length:(Header.max_length + 1)));
+  check "max fixed words" (fixed (mixed (limit - 1)));
+  check "oversize fixed words" (fixed (mixed limit));
+  check "max aligned stride" (arr (mixed ((limit / 8) - 1)));
+  check "oversize stride" (arr (mixed (limit / 8)));
+  [%expect
+    {|
+    max bytes: ok
+    oversize bytes: rejected
+    max fixed words: ok
+    oversize fixed words: rejected
+    max aligned stride: ok
+    oversize stride: rejected
+    |}]
+;;
+
 let%expect_test "fixed blocks: Bytes, Ptr_only, Inline_bitmap, Desc_fixed" =
   let rt = Rt.create () in
   show_block rt "mixed small" (fixed (struct_ [ i64; ptr; i8 ])) ~lengths:[ 0 ];

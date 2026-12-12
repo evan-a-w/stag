@@ -244,7 +244,7 @@ typedef struct stag_sweep_stats {
   uint64_t kept_footprint_words;
 } stag_sweep_stats_t;
 
-typedef void (*stag_block_iter_fn)(void *block, void *ctx);
+typedef void (*stag_block_iter_fn)(void *block, size_t slot_bytes, void *ctx);
 
 void stag_heap_init_rt(stag_rt_t *rt);
 void stag_heap_finalize_handles_rt(stag_rt_t *rt);

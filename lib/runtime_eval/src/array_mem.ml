@@ -25,22 +25,6 @@ let[@inline] elem_addr ~elem_layout ~buf i =
   Addr.add (elem_base ~elem_layout buf) (i * Layout.bytes elem_layout)
 ;;
 
-let check_capacity ~elem_layout ~cap =
-  if cap < 0
-  then false
-  else if cap = 0
-  then true
-  else (
-    let stride = Layout.bytes elem_layout in
-    if stride = 0
-    then true
-    else if not (Layout.has_ptrs elem_layout)
-    then cap <= Header.max_length / stride
-    else if Layout.is_ptr_only elem_layout
-    then cap <= Header.max_ptr_only_words / (stride / 8)
-    else cap <= (Header.max_length - 8) / stride)
-;;
-
 let alloc_header state ~placement ~len ~cap =
   let header = Header.inline_bitmap ~size_words:3 ~bitmap:#0b100L Unmarked in
   let hdr = Runtime_state.alloc_with_header state ~placement header in
@@ -67,7 +51,7 @@ let alloc_buffer state ~placement ~elem_layout ~cap =
 
 let of_slots state ~placement ~elem_layout ~frame ~item_slots ~dst =
   let n = Array.length item_slots in
-  if not (check_capacity ~elem_layout ~cap:n)
+  if not (Block.array_capacity_fits elem_layout ~length:n)
   then Error `Overflow
   else (
     let hdr = alloc_header state ~placement ~len:n ~cap:n in
@@ -92,29 +76,26 @@ let of_slots state ~placement ~elem_layout ~frame ~item_slots ~dst =
 
 let make state ~placement ~elem_layout ~len:len_64 ~value ~dst =
   if Int64_u.compare len_64 #0L < 0
-     || Int64_u.compare len_64 (Int64_u.of_int Int.max_value) > 0
+     || Int64_u.compare
+          len_64
+          (Int64_u.of_int (Block.max_array_capacity elem_layout))
+        > 0
   then Error `Invalid_length
   else (
     let len = Int64_u.to_int len_64 in
-    if not (check_capacity ~elem_layout ~cap:len)
-    then Error `Invalid_length
-    else (
-      let hdr = alloc_header state ~placement ~len ~cap:len in
-      Memory.store_addr dst hdr;
-      let stride = Layout.bytes elem_layout in
-      if len > 0 && stride > 0
-      then (
-        let buf = alloc_buffer state ~placement ~elem_layout ~cap:len in
-        let hdr = Memory.load_addr dst in
-        Memory.store_addr (Addr.add hdr data_ptr_offset) buf;
-        let base = elem_base ~elem_layout buf in
-        for i = 0 to len - 1 do
-          Layout_mem.copy
-            elem_layout
-            ~src:value
-            ~dst:(Addr.add base (i * stride))
-        done);
-      Ok ()))
+    let hdr = alloc_header state ~placement ~len ~cap:len in
+    Memory.store_addr dst hdr;
+    let stride = Layout.bytes elem_layout in
+    if len > 0 && stride > 0
+    then (
+      let buf = alloc_buffer state ~placement ~elem_layout ~cap:len in
+      let hdr = Memory.load_addr dst in
+      Memory.store_addr (Addr.add hdr data_ptr_offset) buf;
+      let base = elem_base ~elem_layout buf in
+      for i = 0 to len - 1 do
+        Layout_mem.copy elem_layout ~src:value ~dst:(Addr.add base (i * stride))
+      done);
+    Ok ())
 ;;
 
 let get ~elem_layout ~arr ~idx:idx_64 ~dst =
@@ -167,41 +148,41 @@ let push state ~elem_layout ~arr ~value =
     Memory.store_64 hdr (Int64_u.of_int (len + 1));
     Ok ())
   else (
-    let new_cap =
-      if cap = 0 then 4 else if cap > Int.max_value / 2 then -1 else cap * 2
-    in
-    if not (check_capacity ~elem_layout ~cap:new_cap)
-    then Error `Overflow
-    else if stride = 0
-    then (
-      Memory.store_64 hdr (Int64_u.of_int (len + 1));
-      Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
-      Ok ())
-    else (
-      (* Growth always allocates on the GC heap: safe even for region-allocated
-         headers since elements are global. [arr] roots [hdr] and its old
-         buffer, and [value] is rooted in the caller's frame across
-         [alloc_buffer]. *)
-      let new_buf =
-        alloc_buffer state ~placement:Heap ~elem_layout ~cap:new_cap
-      in
-      let hdr = Memory.load_addr arr in
-      let old_buf = data_ptr hdr in
-      let new_base = elem_base ~elem_layout new_buf in
-      if len > 0
-      then
-        Memory.copy
-          ~src:(elem_base ~elem_layout old_buf)
-          ~dst:new_base
-          ~bytes:(len * stride);
-      Layout_mem.copy
-        elem_layout
-        ~src:value
-        ~dst:(Addr.add new_base (len * stride));
-      Memory.store_64 hdr (Int64_u.of_int (len + 1));
-      Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
-      Memory.store_addr (Addr.add hdr data_ptr_offset) new_buf;
-      Ok ()))
+    match
+      Array_capacity.grow ~limit:(Block.max_array_capacity elem_layout) cap
+    with
+    | None -> Error `Overflow
+    | Some new_cap ->
+      if stride = 0
+      then (
+        Memory.store_64 hdr (Int64_u.of_int (len + 1));
+        Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
+        Ok ())
+      else (
+        (* Growth always allocates on the GC heap: safe even for
+           region-allocated headers since elements are global. [arr] roots [hdr]
+           and its old buffer, and [value] is rooted in the caller's frame
+           across [alloc_buffer]. *)
+        let new_buf =
+          alloc_buffer state ~placement:Heap ~elem_layout ~cap:new_cap
+        in
+        let hdr = Memory.load_addr arr in
+        let old_buf = data_ptr hdr in
+        let new_base = elem_base ~elem_layout new_buf in
+        if len > 0
+        then
+          Memory.copy
+            ~src:(elem_base ~elem_layout old_buf)
+            ~dst:new_base
+            ~bytes:(len * stride);
+        Layout_mem.copy
+          elem_layout
+          ~src:value
+          ~dst:(Addr.add new_base (len * stride));
+        Memory.store_64 hdr (Int64_u.of_int (len + 1));
+        Memory.store_64 (Addr.add hdr 8) (Int64_u.of_int new_cap);
+        Memory.store_addr (Addr.add hdr data_ptr_offset) new_buf;
+        Ok ()))
 ;;
 
 let pop ~elem_layout ~(pop_plan : Compiled.Array_pop_plan.t) ~arr ~dst =

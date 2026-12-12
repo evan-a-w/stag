@@ -352,6 +352,8 @@ module Make (B : Ir_builder_intf.S) = struct
     (program : Core_ir.Program.t)
     : B.result Or_error.t
     =
+    Type_desc.catch
+    @@ fun () ->
     let%bind.Or_error jit =
       match linking with
       | Jit_program_object m ->
@@ -385,6 +387,9 @@ module Make (B : Ir_builder_intf.S) = struct
         if extern then Extern_decl else External
     in
     let%bind.Or_error () = validate_externs program.externs in
+    let%bind.Or_error () =
+      Core_ir.Verify.check_statics ~is_extern:static_is_extern program
+    in
     let%bind.Or_error () =
       validate_exports ~freestanding program.externs program.functions
     in
@@ -505,7 +510,8 @@ module Make (B : Ir_builder_intf.S) = struct
       |> Or_error.map ~f:Array.of_list
     in
     (* Pass 2: declare all static globals *)
-    let desc_struct_ty bm_word_count =
+    let desc_struct_ty bitmap =
+      let bm_word_count = (Bitmap.ptrdata_words bitmap + 63) / 64 in
       if bm_word_count = 0
       then B.struct_ty b ~packed:false [ ty_i32; ty_i32 ]
       else
@@ -531,13 +537,9 @@ module Make (B : Ir_builder_intf.S) = struct
         | Zero_buf len ->
           let ty = B.array_ty b ty_i8 len in
           B.declare_global b ~name ~linkage ~constant:false ~ty ~align:8
-        | Type_desc { size_words = _; ptr_bitmap } ->
-          let bm_words = Bitmap.to_words ptr_bitmap in
-          let ty = desc_struct_ty (Array.length bm_words) in
-          B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8
-        | Array_desc { elem_bytes = _; elem_bitmap } ->
-          let bm_words = Bitmap.to_words elem_bitmap in
-          let ty = desc_struct_ty (Array.length bm_words) in
+        | Type_desc { size_words = _; ptr_bitmap = bitmap }
+        | Array_desc { elem_bytes = _; elem_bitmap = bitmap } ->
+          let ty = desc_struct_ty bitmap in
           B.declare_global b ~name ~linkage ~constant:true ~ty ~align:8
         | Bytes str ->
           let len = String.length str in
@@ -578,19 +580,10 @@ module Make (B : Ir_builder_intf.S) = struct
       | Null -> B.const_null b ty_raw
       | Tag n -> B.const_int b ty_i64 (Int64.of_int n)
     in
-    let const_fixed_header_i64 ~size_words ~ptr_bitmap ~color =
-      let hdr =
-        if Bitmap.is_empty ptr_bitmap
-        then Header.bytes ~length:(size_words * 8) color
-        else if Bitmap.is_all_ones ptr_bitmap ~size_words
-        then Header.ptr_only ~size_words color
-        else
-          Header.inline_bitmap
-            ~size_words
-            ~bitmap:(Int64_u.of_int64 (Bitmap.inline_bits ptr_bitmap))
-            color
-      in
-      hdr |> Header.to_int64 |> Int64_u.to_int64
+    let const_fixed_header_i64 repr ~color =
+      Runtime_block.Repr.header_inline repr color
+      |> Header.to_int64
+      |> Int64_u.to_int64
     in
     let emit_desc_fixed_header_gv ~desc_gv ~color =
       let desc_ptr = B.global_value b desc_gv in
@@ -625,7 +618,9 @@ module Make (B : Ir_builder_intf.S) = struct
         ~desc_gv:(Map.find_exn static_globals desc_sid)
         ~color
     in
-    let const_desc_init ~first_u32 ~ptrdata_words ~bm_words =
+    let const_desc_init ({ first_u32; bitmap } : Type_desc.t) =
+      let ptrdata_words = Bitmap.ptrdata_words bitmap in
+      let bm_words = Bitmap.to_words bitmap in
       let c0 = B.const_int b ty_i32 (Int64.of_int first_u32) in
       let c1 = B.const_int b ty_i32 (Int64.of_int ptrdata_words) in
       if Array.length bm_words = 0
@@ -650,9 +645,8 @@ module Make (B : Ir_builder_intf.S) = struct
         ~default:(fun () ->
           let id = !next_local_desc in
           incr next_local_desc;
-          let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
-          let bm_words = Bitmap.to_words ptr_bitmap in
-          let ty = desc_struct_ty (Array.length bm_words) in
+          let desc = Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap in
+          let ty = desc_struct_ty desc.bitmap in
           let gv =
             B.declare_global
               b
@@ -662,22 +656,15 @@ module Make (B : Ir_builder_intf.S) = struct
               ~ty
               ~align:8
           in
-          B.set_initializer
-            b
-            gv
-            (const_desc_init ~first_u32:size_words ~ptrdata_words ~bm_words);
+          B.set_initializer b gv (const_desc_init desc);
           gv)
     in
     let emit_local_fixed_desc_i64 ~size_words ~ptr_bitmap ~color =
-      if Bitmap.is_empty ptr_bitmap
-         || Bitmap.is_all_ones ptr_bitmap ~size_words
-         || Bitmap.fits_inline ptr_bitmap ~size_words
+      let repr = Runtime_block.Repr.fixed_words ~size_words ~ptr_bitmap in
+      if not (Runtime_block.Repr.needs_desc repr)
       then
         B.const_value
-          (B.const_int
-             b
-             ty_i64
-             (const_fixed_header_i64 ~size_words ~ptr_bitmap ~color))
+          (B.const_int b ty_i64 (const_fixed_header_i64 repr ~color))
       else (
         let desc_gv = intern_local_type_desc ~size_words ~ptr_bitmap in
         emit_desc_fixed_header_gv ~desc_gv ~color)
@@ -695,19 +682,13 @@ module Make (B : Ir_builder_intf.S) = struct
         | Zero_buf len ->
           B.set_initializer b g (B.const_zero b (B.array_ty b ty_i8 len))
         | Type_desc { size_words; ptr_bitmap } ->
-          let ptrdata_words = Bitmap.ptrdata_words ptr_bitmap in
-          let bm_words = Bitmap.to_words ptr_bitmap in
-          B.set_initializer
-            b
-            g
-            (const_desc_init ~first_u32:size_words ~ptrdata_words ~bm_words)
+          let desc = Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap in
+          B.set_initializer b g (const_desc_init desc)
         | Array_desc { elem_bytes; elem_bitmap } ->
-          let ptrdata_words = Bitmap.ptrdata_words elem_bitmap in
-          let bm_words = Bitmap.to_words elem_bitmap in
-          B.set_initializer
-            b
-            g
-            (const_desc_init ~first_u32:elem_bytes ~ptrdata_words ~bm_words)
+          let desc =
+            Type_desc.Array.create_aligned_exn ~elem_bytes ~elem_bitmap
+          in
+          B.set_initializer b g (const_desc_init desc)
         | Bytes str ->
           let len = String.length str in
           let padded_len = if len = 0 then 8 else (len + 7) / 8 * 8 in
@@ -736,7 +717,9 @@ module Make (B : Ir_builder_intf.S) = struct
               Queue.enqueue desc_fixed_statics (g, desc_sid);
               0L
             | None ->
-              const_fixed_header_i64 ~size_words ~ptr_bitmap ~color:Immortal
+              const_fixed_header_i64
+                (Runtime_block.Repr.fixed_words ~size_words ~ptr_bitmap)
+                ~color:Immortal
           in
           let payload_consts =
             Array.to_list words |> List.map ~f:static_word_const
@@ -943,7 +926,7 @@ module Make (B : Ir_builder_intf.S) = struct
         Array.init fn.exn_slots ~f:(fun i ->
           B.build_alloca
             b
-            (B.array_ty b ty_i8 512)
+            (B.array_ty b ty_i8 Core_ir.Exn_slot.bytes)
             ~align:16
             ~name:(sprintf "exn%d" i))
       in

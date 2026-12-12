@@ -5,6 +5,8 @@
  (libraries
   core
   stag_common
+  stag_runtime
+  stag_runtime_types
   stag_types
   stag_syntax
   stag_ir

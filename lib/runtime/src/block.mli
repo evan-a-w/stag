@@ -14,7 +14,7 @@ open! Import
         elements start at byte offset 8). *)
 
 module Repr : sig
-  type t =
+  type t = private
     | Bytes of { length : int }
     | Ptr_only of { size_words : int }
     | Inline_bitmap of
@@ -31,6 +31,14 @@ module Repr : sig
         ; capacity : int
         }
   [@@deriving sexp_of, equal]
+
+  (** Checked fixed-block classification, also used for shadow frames and
+      statics that have no [Layout.t]. Traced blocks must be word-padded. *)
+  val fixed : bytes:int -> ptr_bitmap:Bitmap.t -> t
+
+  val fixed_words : size_words:int -> ptr_bitmap:Bitmap.t -> t
+  val needs_desc : t -> bool
+  val header_inline : t -> Header.Color.t -> Header.t
 end
 
 type t [@@deriving sexp_of]
@@ -48,7 +56,15 @@ val has_capacity_word : t -> bool
 (** Byte offset where elements start: [8] if [has_capacity_word], else [0]. *)
 val elements_offset : t -> int
 
-(** [length] must be [0] for a [fixed] block and [>= 0] for an [array] block. *)
+(** Maximum element count for a dynamic array, including the capacity word in
+    the payload size limit where necessary. Raises for an unencodable stride. *)
+val max_array_capacity : Layout.t -> int
+
+(** Check a known count, validating the element descriptor even at zero. *)
+val array_capacity_fits : Layout.t -> length:int -> bool
+
+(** [length] must be [0] for a [fixed] block and [>= 0] for an [array] block.
+    Raises for an unencodable header, descriptor, or capacity. *)
 val repr : t -> length:int -> Repr.t
 
 (** True iff [t] requires an external descriptor ([Desc_fixed] or [Desc_array]). *)

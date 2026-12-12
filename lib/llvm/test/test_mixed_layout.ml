@@ -105,13 +105,160 @@ let diff_source ?(runtime_codegen = false) ?(check_o2 = true) source =
   prog
 ;;
 
+let%expect_test "zero-stride array addresses share a header until copied" =
+  let module Value = Treewalk.Value in
+  let module Buf = Value.Array_buf in
+  let rt = Stag_runtime_types.create Stag_runtime_types.Resolver.empty in
+  let layout =
+    Stag_runtime_types.layout rt Type.unit |> Result.ok |> Option.value_exn
+  in
+  let buf =
+    Buf.create ~layout ~dummy:Value.Unit [ Value.Unit; Value.Unit ]
+    |> Option.value_exn
+  in
+  let addr buf i =
+    let data, index = Buf.address buf i in
+    Value.Element { data; index }
+  in
+  let old = addr buf 0 in
+  let show buf i = print_s [%sexp (Value.same_cell old (addr buf i) : bool)] in
+  show buf 1;
+  Option.value_exn (Buf.push buf Value.Unit ~dummy:Value.Unit);
+  show buf 2;
+  show (Buf.copy buf ~dummy:Value.Unit) 0;
+  [%expect {|
+    true
+    true
+    false
+    |}]
+;;
+
+let%expect_test "array capacity: physical and logical limits, growth and old \
+                 addresses"
+  =
+  let _ =
+    diff_source
+      {|
+let check f =
+  match f () with
+  | _ -> print_endline "ok"
+  | exception Invalid_argument msg -> print_endline msg
+
+let show_length a = print_int (Array.length a); print_endline ""
+let make n x = Array.make n x
+
+let main =
+  let max_len = 4611686018427387903 in
+  let last = 4611686018427387902 in
+  check (fun (_ : unit) -> Array.make 36028797018963968 1);
+  check (fun (_ : unit) -> make 9007199254740992 42);
+  check (fun (_ : unit) -> make 4503599627370496 (42, "mixed"));
+  check (fun (_ : unit) -> Array.make 4611686018427387904 ());
+  let a = make max_len () in
+  a.[last] <- ();
+  check (fun (_ : unit) -> a.[last]);
+  check (fun (_ : unit) -> a.[max_len]);
+  check (fun (_ : unit) -> Array.push a ());
+  show_length a;
+  let b = Array.copy a in
+  let _ = Array.pop b in
+  Array.push b ();
+  show_length b;
+  let c = Array.make 2305843009213693951 ((), ()) in
+  Array.push c ((), ());
+  show_length c;
+  let d = Array.make 2305843009213693952 () in
+  check (fun (_ : unit) -> Array.push d ());
+  show_length d;
+  let a = Array.make 4097 1 in
+  let p = &a.[4096] in
+  p.* <- 3;
+  let b = Array.copy a in
+  a.[4096] <- 5;
+  Array.push a 7;
+  p.* <- 9;
+  print_int a.[0]; print_string " ";
+  print_int a.[4096]; print_string " ";
+  print_int a.[4097]; print_string " ";
+  print_int b.[4096]; print_string " ";
+  print_int p.*;
+  print_endline "";
+  let small = Array.make 1024 0 in
+  let old = &small.[1023] in
+  old.* <- 1;
+  Array.push small 2;
+  old.* <- 3;
+  let tail = &small.[1024] in
+  let _ = Array.pop small in
+  print_int small.[1023]; print_string " ";
+  print_int tail.*; print_string " ";
+  print_int old.*; print_string " ";
+  Array.push small 4;
+  print_int tail.*; print_string " ";
+  let first = &small.[0] in
+  first.* <- 5;
+  let snapshot = Array.copy small in
+  Array.clear small;
+  let empty = Array.copy small in
+  print_int first.*; print_string " ";
+  Array.push small 6;
+  print_int first.*; print_string " ";
+  print_int snapshot.[0]; print_string " ";
+  print_int snapshot.[1024]; print_string " ";
+  print_int (Array.length empty);
+  print_endline ""
+|}
+  in
+  [%expect
+    {|
+    Array.make
+    Array.make
+    Array.make
+    Array.make
+    ok
+    index out of bounds
+    Array.push: capacity overflow
+    4611686018427387903
+    4611686018427387903
+    2305843009213693952
+    Array.push: capacity overflow
+    2305843009213693952
+    1 5 7 3 9
+    1 2 3 4 5 6 5 4 0
+    |}]
+;;
+
 (** Runs a native-only program (e.g. calling [stag_gc_collect]) across Core IR
     verification, C runtime (O0 and O2), and Stag runtime (O0 and O2). *)
-let run_native_both ?(runtime_codegen = false) source =
+let run_native_both ?(runtime_codegen = false) ?check_lifecycle source =
   let prog = lower_with_optional_jit ~runtime_codegen source in
   let first_out = ref None in
   List.iter [ Llvm.Opt_level.O0; O2 ] ~f:(fun opt_level ->
-    let c_res = compile_and_run_program ~opt_level ~runtime_codegen prog in
+    let run ?rt_archive () =
+      let compile ?env () =
+        compile_and_run_program
+          ~opt_level
+          ~runtime_codegen
+          ?env
+          ?rt_archive
+          prog
+      in
+      match check_lifecycle with
+      | None -> compile ()
+      | Some check ->
+        with_temp_dir ~f:(fun dir ->
+          let module Lifecycle = Stag_jit.Session.Lifecycle in
+          let path = Filename.concat dir "lifecycle.sexp" in
+          let res = compile ~env:[ Lifecycle.env_var, path ] () in
+          if res.exit_code = 0
+          then
+            In_channel.read_lines path
+            |> List.map ~f:(fun line ->
+              Lifecycle.t_of_sexp (Sexp.of_string line))
+            |> check;
+          res)
+    in
+    let c_res = run () in
     if c_res.exit_code <> 0 || not (String.is_empty c_res.stderr)
     then
       raise_s
@@ -119,13 +266,7 @@ let run_native_both ?(runtime_codegen = false) source =
           "Native (C runtime) failed"
             (opt_level : Llvm.Opt_level.t)
             (c_res : Run_result.t)];
-    let stag_res =
-      compile_and_run_program
-        ~opt_level
-        ~runtime_codegen
-        ~rt_archive:Stag_runtime_archive.content
-        prog
-    in
+    let stag_res = run ~rt_archive:Stag_runtime_archive.content () in
     if not (Run_result.equal c_res stag_res)
     then
       raise_s
@@ -845,9 +986,34 @@ let main =
     |}]
 ;;
 
-(* 6. JIT dlclose(run_object) descriptor lifetime: >50-word Desc_fixed &
-   Desc_array values returned from an unloaded run_object survive GC, and
-   stag_jit_fini_<id> unregisters a >50-word run-local global before unload. *)
+(* 6. Only the producer loads a single module. Churn repeatedly loads distinct
+   modules at a second site. Both sites precede the final two collections. *)
+let check_producer_unloaded events =
+  let open Stag_jit.Session.Lifecycle in
+  let fail () =
+    raise_s [%message "Unexpected JIT module lifecycle" (events : t list)]
+  in
+  let sites =
+    List.filter_map events ~f:(function
+      | Loaded { site; module_id } -> Some (site, module_id)
+      | Finalized _ | Unloaded _ -> None)
+    |> Int.Map.of_alist_multi
+    |> Map.data
+  in
+  let producer =
+    match sites with
+    | [ [ id ]; _ :: _ :: _ ] | [ _ :: _ :: _; [ id ] ] -> id
+    | _ -> fail ()
+  in
+  match
+    List.filter events ~f:(function
+      | Loaded { module_id; _ } | Finalized module_id | Unloaded module_id ->
+      module_id = producer)
+  with
+  | [ Loaded _; Finalized _; Unloaded _ ] -> ()
+  | _ -> fail ()
+;;
+
 let%expect_test "mixed layout: JIT run_object unload preserves Desc_fixed and \
                  Desc_array descriptors"
   =
@@ -855,6 +1021,7 @@ let%expect_test "mixed layout: JIT run_object unload preserves Desc_fixed and \
   let _ : Core_ir.Program.t =
     run_native_both
       ~runtime_codegen:true
+      ~check_lifecycle:check_producer_unloaded
       (big_decls
        ^ {|
 external gc_collect : unit -> unit = "stag_gc_collect"
@@ -875,23 +1042,21 @@ let churn (i : int) : unit =
 let main =
   let kept =
     Stag.Code.run
-      .< let run_glob : (big_mixed * list['a]) = (make_big "rglob_" 900, []) in
-         let ok_g =
-           match (run_glob : (big_mixed * list[int])) with
+      .< let local_pair : (big_mixed * list['a]) = (make_big "rglob_" 900, []) in
+         let ok_local =
+           match (local_pair : (big_mixed * list[int])) with
            | (r, _) -> check_big "rglob_" 900 r
          in
          let p = Ptr.make (make_big "kept_big_" 700) in
          let a_big = [| make_big "kept_ab0_" 800; make_big "kept_ab1_" 810 |] in
          let a_pair = [| (1, String.append "k" "1"); (2, String.append "k" "2") |] in
-         (ok_g, p, a_big, a_pair) >.
+         (ok_local, p, a_big, a_pair) >.
   in
-  (* >16 distinct unheld JIT runs + GC sweeps to unload the first run_object
-     and invoke stag_jit_fini_<id> on its >50-word run-local global. *)
   churn 24;
   gc_collect ();
   gc_collect ();
   match kept with
-  | (ok_g, p, a_big, a_pair) ->
+  | (ok_local, p, a_big, a_pair) ->
     let ok_p = check_big "kept_big_" 700 p.* in
     let ok_ab =
       band (check_big "kept_ab0_" 800 a_big.[0]) (check_big "kept_ab1_" 810 a_big.[1])
@@ -900,7 +1065,7 @@ let main =
       match a_pair.[1] with
       | (n, s) -> band (Int.equal n 2) (String.equal s "k2")
     in
-    print_bool ok_g; print_string " ";
+    print_bool ok_local; print_string " ";
     print_bool ok_p; print_string " ";
     print_bool ok_ab; print_string " ";
     print_bool ok_ap; print_endline ""
@@ -908,6 +1073,240 @@ let main =
       )
   in
   [%expect {| true true true true |}]
+;;
+
+(* A polymorphic let inside a quote is specialised inline, not necessarily
+   emitted as a global. Exercise the actual run-object entry and fini with a
+   definite mixed global. A C local is not a Stag root, so we can observe the
+   lifetime of its sole referent without exposing the GC's root table. *)
+let mixed_root_fixture (host : Core_ir.Program.t) =
+  let open Core_ir in
+  (* The executable exports its globals too. Keep the run object's symbols
+     distinct so that the loader cannot interpose a definition from the host. *)
+  let fresh map to_int of_int =
+    let next =
+      ref
+        (match Map.max_elt map with
+         | None -> 0
+         | Some (id, _) -> to_int id + 1)
+    in
+    fun () ->
+      let id = of_int !next in
+      incr next;
+      id
+  in
+  let global = fresh host.globals Global_id.to_int Global_id.of_int in
+  let entry = fresh host.functions Fn_id.to_int Fn_id.of_int () in
+  let b = Builder.create ~id:entry ~name:"noop" ~ret:None in
+  let (_ : Vreg.t) = Builder.add_param b (Ptr Raw) in
+  let (_ : Vreg.t) = Builder.add_param b (Ptr Raw) in
+  let bb, _ = Builder.new_block b () in
+  Builder.switch_to b bb;
+  Builder.terminate b (Return None);
+  let owner : Global.t =
+    { id = global ()
+    ; name = "owner"
+    ; bytes = 8
+    ; align = 8
+    ; ptr_bitmap = Stag_runtime.Bitmap.empty
+    ; mutable_ = true
+    ; init = Zero
+    }
+  in
+  let slot = 64 in
+  let mixed =
+    { owner with
+      id = global ()
+    ; name = "mixed"
+    ; bytes = 8 * (slot + 1)
+    ; ptr_bitmap = Stag_runtime.Bitmap.single slot
+    }
+  in
+  let program =
+    Program.of_arrays
+      ~statics:[||]
+      ~globals:[| owner; mixed |]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions:[| Builder.finalize b ~entry:bb |]
+      ~init_fns:[]
+      ~entry_fn:None
+  in
+  Or_error.ok_exn (Verify.check_program program);
+  let m : Lower.Jit.Module.t =
+    { id = 0
+    ; program_object = None
+    ; run_object =
+        { fns = Map.key_set program.functions
+        ; statics = Map.key_set program.statics
+        ; globals = Map.key_set program.globals
+        ; first_exn = 0
+        ; exn_names = [||]
+        ; program
+        }
+    ; entry
+    ; owner_cell = owner.id
+    ; poly_captures = []
+    ; seal_delta = ""
+    }
+  in
+  m, mixed.id, slot
+;;
+
+let%expect_test "split JIT statics: resolve declarations, not their \
+                 initialisers"
+  =
+  let open Core_ir in
+  let object_program statics =
+    Program.of_arrays
+      ~statics
+      ~globals:[||]
+      ~exn_names:[||]
+      ~externs:[||]
+      ~functions:[||]
+      ~init_fns:[]
+      ~entry_fn:None
+  in
+  let m, _, _ = mixed_root_fixture (object_program [||]) in
+  let ptr_bitmap = Stag_runtime.Bitmap.single 0 in
+  let imported : Static_data.t =
+    { id = Static_id.of_int 0
+    ; kind =
+        Scanned
+          { words =
+              [| Static_addr (Static_id.of_int 9); Fn_addr (Fn_id.of_int 121) |]
+          ; ptr_bitmap
+          ; header_desc = None
+          }
+    }
+  in
+  let desc : Static_data.t =
+    { id = Static_id.of_int 1
+    ; kind = Type_desc { size_words = 51; ptr_bitmap }
+    }
+  in
+  let words = Array.create ~len:51 (Static_data.Word.Int64 0L) in
+  words.(0) <- Static_addr imported.id;
+  let defined : Static_data.t =
+    { id = Static_id.of_int 2
+    ; kind = Scanned { words; ptr_bitmap; header_desc = Some desc.id }
+    }
+  in
+  let check name statics =
+    let program = object_program statics in
+    let obj : Lower.Jit.Object.t =
+      { fns = Fn_id.Set.empty
+      ; statics = Static_id.Set.singleton defined.id
+      ; globals = Global_id.Set.empty
+      ; first_exn = 0
+      ; exn_names = [||]
+      ; program
+      }
+    in
+    let linking =
+      Llvm.Linking.Jit_program_object { m with program_object = Some obj }
+    in
+    printf
+      "%s: emitted=%b\n"
+      name
+      (Result.is_ok (Llvm.Emit.emit_text ~linking program))
+  in
+  check "direct declarations present" [| imported; desc; defined |];
+  check "missing direct declaration" [| desc; defined |];
+  check "missing descriptor" [| imported; defined |];
+  check
+    "wrong external descriptor"
+    [| imported
+     ; { desc with kind = Type_desc { size_words = 52; ptr_bitmap } }
+     ; defined
+    |];
+  [%expect
+    {|
+    direct declarations present: emitted=true
+    missing direct declaration: emitted=false
+    missing descriptor: emitted=false
+    wrong external descriptor: emitted=false
+    |}]
+;;
+
+let%expect_test "mixed layout: JIT fini removes the large mixed global root" =
+  let host =
+    lower_source_exn
+      {|
+external probe : unit -> unit = "probe"
+let main = probe ()
+|}
+  in
+  let m, mixed, slot = mixed_root_fixture host in
+  let probe =
+    sprintf
+      {|
+#include "stag_rt.h"
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static void check(int ok, const char *what) {
+  if (!ok) { fprintf(stderr, "probe failed: %%s\n", what); exit(1); }
+}
+
+void probe(void) {
+  const char *path = getenv("STAG_TEST_MODULE");
+  check(path != NULL, "missing module path");
+  void *module = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+  if (!module) { fprintf(stderr, "dlopen: %%s\n", dlerror()); exit(1); }
+  void (*entry)(void *, void *) = dlsym(module, "%s");
+  void (*fini)(void) = dlsym(module, "%s");
+  void **root = dlsym(module, "%s");
+  check(entry && fini && root, "missing run-object symbol");
+  entry(NULL, NULL);
+  entry(NULL, NULL); /* register once, not twice */
+  void *p = stag_string_alloc("root", 4);
+  check(p != NULL, "allocation");
+  void **word = root + %d;
+  *word = p;
+  stag_gc_collect();
+  printf("registered=%%d ", stag_heap_block_start(p) == p);
+  fini();
+  check(*word == p, "fini cleared the pointer instead of unregistering");
+  stag_gc_collect();
+  printf("released=%%d ", stag_heap_block_start(p) == NULL);
+  if (dlclose(module)) { fprintf(stderr, "dlclose: %%s\n", dlerror()); exit(1); }
+  stag_gc_collect();
+  puts("collected after unload");
+}
+|}
+      (Llvm.Linking.entry_symbol m)
+      (Llvm.Linking.run_fini_symbol m)
+      (Llvm.Linking.global_symbol mixed)
+      slot
+  in
+  with_temp_dir ~f:(fun dir ->
+    let shim = Filename.concat dir "probe.c" in
+    let output = Filename.concat dir "run.so" in
+    Out_channel.write_all shim ~data:probe;
+    Or_error.ok_exn (Llvm.Compile.compile_jit_object m ~object_:`Run ~output);
+    let run rt_archive =
+      let res =
+        compile_and_run_program
+          ~runtime_codegen:true
+          ~rt_archive
+          ~extra_objects:
+            [ "-I"; Filename_unix.realpath "../../../c_runtime"; shim ]
+          ~env:[ "STAG_TEST_MODULE", output ]
+          host
+      in
+      if res.exit_code <> 0 || not (String.is_empty res.stderr)
+      then raise_s [%message "JIT global probe failed" (res : Run_result.t)];
+      print_string res.stdout
+    in
+    run (Llvm.Compile.embedded_rt_archive ());
+    run Stag_runtime_archive.content);
+  [%expect
+    {|
+    registered=1 released=1 collected after unload
+    registered=1 released=1 collected after unload
+    |}]
 ;;
 
 (* 7. Clear_region_ptrs (clear_words) preserves sub-word scalars (bool/char)

@@ -18,6 +18,60 @@ module Repr = struct
         ; capacity : int
         }
   [@@deriving sexp_of, equal]
+
+  let fixed ~bytes ~ptr_bitmap =
+    if Bitmap.is_empty ptr_bitmap
+    then (
+      if bytes < 0 || bytes > Header.max_length
+      then
+        raise
+          (Extent.Overflow [%message "invalid byte block length" (bytes : int)]);
+      Bytes { length = bytes })
+    else (
+      if bytes < 0 || bytes % 8 <> 0
+      then
+        raise
+          (Extent.Overflow [%message "invalid traced byte count" (bytes : int)]);
+      let size_words = bytes / 8 in
+      if Bitmap.is_all_ones ptr_bitmap ~size_words
+      then (
+        if size_words > Header.max_ptr_only_words
+        then
+          raise
+            (Extent.Overflow
+               [%message "invalid pointer count" (size_words : int)]);
+        Ptr_only { size_words })
+      else if Bitmap.fits_inline ptr_bitmap ~size_words
+      then Inline_bitmap { size_words; bitmap = Bitmap.inline_bits ptr_bitmap }
+      else (
+        let (_ : Type_desc.t) =
+          Type_desc.Fixed.create_exn ~size_words ~ptr_bitmap
+        in
+        Desc_fixed { size_words; ptr_bitmap }))
+  ;;
+
+  let fixed_words ~size_words ~ptr_bitmap =
+    fixed ~bytes:(Extent.mul size_words 8) ~ptr_bitmap
+  ;;
+
+  let needs_desc = function
+    | Desc_fixed _ | Desc_array _ -> true
+    | Bytes _ | Ptr_only _ | Inline_bitmap _ -> false
+  ;;
+
+  let header_inline repr color =
+    match repr with
+    | Bytes { length } -> Header.bytes ~length color
+    | Ptr_only { size_words } -> Header.ptr_only ~size_words color
+    | Inline_bitmap { size_words; bitmap } ->
+      Header.inline_bitmap ~size_words ~bitmap:(Int64_u.of_int64 bitmap) color
+    | Desc_fixed _ | Desc_array _ ->
+      (match
+         raise_s
+           [%message "Block.header_inline: requires descriptor" (repr : t)]
+       with
+       | (_ : Nothing.t) -> .)
+  ;;
 end
 
 type t =
@@ -53,18 +107,30 @@ let has_capacity_word = function
 
 let elements_offset t = if has_capacity_word t then 8 else 0
 
-let repr_fixed layout : Repr.t =
-  let bytes = Layout.bytes layout in
-  if not (Layout.has_ptrs layout)
-  then Bytes { length = bytes }
+let max_array_capacity layout =
+  let stride = Layout.bytes layout in
+  if stride = 0
+  then Stag_common.Array_capacity.max_length
+  else if not (Layout.has_ptrs layout)
+  then Header.max_length / stride
   else if Layout.is_ptr_only layout
-  then Ptr_only { size_words = bytes / 8 }
+  then Header.max_ptr_only_words / (stride / 8)
   else (
-    let size_words = (bytes + 7) / 8 in
-    let ptr_bitmap = Layout.ptr_bitmap layout in
-    if Bitmap.fits_inline ptr_bitmap ~size_words
-    then Inline_bitmap { size_words; bitmap = Bitmap.inline_bits ptr_bitmap }
-    else Desc_fixed { size_words; ptr_bitmap })
+    let (_ : Type_desc.t) =
+      Type_desc.Array.create_aligned_exn
+        ~elem_bytes:stride
+        ~elem_bitmap:(Layout.ptr_bitmap layout)
+    in
+    (Header.max_length - elements_offset (array layout)) / stride)
+;;
+
+let array_capacity_fits layout ~length =
+  let limit = max_array_capacity layout in
+  length >= 0 && length <= limit
+;;
+
+let repr_fixed layout : Repr.t =
+  Repr.fixed ~bytes:(Layout.bytes layout) ~ptr_bitmap:(Layout.ptr_bitmap layout)
 ;;
 
 let repr t ~length : Repr.t =
@@ -74,6 +140,12 @@ let repr t ~length : Repr.t =
     if length <> 0 then raise_s [%message "Block.repr: fixed" (length : int)];
     repr_fixed layout
   | Array { stride; layout } ->
+    let limit = max_array_capacity layout in
+    if length > limit
+    then
+      raise
+        (Extent.Overflow
+           [%message "array capacity overflow" (length : int) (limit : int)]);
     if not (Layout.has_ptrs layout)
     then
       if stride = 0
@@ -89,35 +161,13 @@ let repr t ~length : Repr.t =
         }
 ;;
 
-let needs_desc = function
-  | Fixed layout ->
-    (match repr_fixed layout with
-     | Desc_fixed _ -> true
-     | Bytes _ | Ptr_only _ | Inline_bitmap _ | Desc_array _ -> false)
-  | Array { layout; _ } ->
-    Layout.has_ptrs layout && not (Layout.is_ptr_only layout)
-;;
-
-let header_inline t ~length color =
-  match repr t ~length with
-  | Bytes { length } -> Header.bytes ~length color
-  | Ptr_only { size_words } -> Header.ptr_only ~size_words color
-  | Inline_bitmap { size_words; bitmap } ->
-    Header.inline_bitmap ~size_words ~bitmap:(Int64_u.of_int64 bitmap) color
-  | (Desc_fixed _ | Desc_array _) as repr ->
-    (match
-       raise_s
-         [%message "Block.header_inline: requires descriptor" (repr : Repr.t)]
-     with
-     | (_ : Nothing.t) -> .)
-;;
+let needs_desc t = Repr.needs_desc (repr t ~length:0)
+let header_inline t ~length color = Repr.header_inline (repr t ~length) color
 
 let header t ~length ~alloc_type_desc ~alloc_array_desc color =
   match repr t ~length with
-  | Bytes { length } -> Header.bytes ~length color
-  | Ptr_only { size_words } -> Header.ptr_only ~size_words color
-  | Inline_bitmap { size_words; bitmap } ->
-    Header.inline_bitmap ~size_words ~bitmap:(Int64_u.of_int64 bitmap) color
+  | (Bytes _ | Ptr_only _ | Inline_bitmap _) as repr ->
+    Repr.header_inline repr color
   | Desc_fixed { size_words; ptr_bitmap } ->
     let desc = alloc_type_desc ~size_words ~ptr_bitmap in
     Header.desc_fixed ~desc color

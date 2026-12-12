@@ -157,6 +157,30 @@ let load (m : Jit.Module.t) =
 let max_unheld = 16
 let debug = Option.is_some (Sys.getenv "STAG_JIT_DEBUG")
 
+module Lifecycle = struct
+  type t =
+    | Loaded of
+        { site : int
+        ; module_id : int
+        }
+    | Finalized of int
+    | Unloaded of int
+  [@@deriving sexp]
+
+  let env_var = "STAG_JIT_LIFECYCLE"
+  let path = Sys.getenv env_var
+
+  let emit event =
+    Option.iter path ~f:(fun path ->
+      (* A failed trace write must not interrupt fini -> dlclose -> free. *)
+      try
+        Out_channel.with_file ~append:true path ~f:(fun out ->
+          Out_channel.output_line out (Sexp.to_string_mach (sexp_of_t event)))
+      with
+      | Sys_error message -> eprintf "stag_jit: %s: %s\n%!" env_var message)
+  ;;
+end
+
 (* The run binds each plain capture from the box the code was built with: the
    run must lay it out as that box is. *)
 let captures_boxed_as_built
@@ -280,7 +304,9 @@ let resolve_poly_captures t (captures : Run_code.Decoded.Capture.t list) =
 let unload t key (loaded : Loaded.t) =
   (try
      call_void (dlsym loaded.run_object (Llvm.Linking.run_fini_symbol loaded.m));
+     Lifecycle.emit (Finalized loaded.m.id);
      dlclose loaded.run_object;
+     Lifecycle.emit (Unloaded loaded.m.id);
      Hashtbl.remove t.entries key;
      Owner.free loaded.owner;
      Jit.free
@@ -446,6 +472,7 @@ let compile_unprotected t ~site ~ast_bytes ~captures =
        in
        Hashtbl.set t.entries ~key ~data:loaded;
        refresh_statics t;
+       Lifecycle.emit (Loaded { site; module_id = m.id });
        Ok (use t loaded)
      | Error _ as error ->
        t.broken <- true;

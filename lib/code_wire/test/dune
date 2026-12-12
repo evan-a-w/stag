@@ -19,6 +19,7 @@
   stag_eval
   stag_driver
   stag_typecheck
+  stag_runtime
   stag_runtime_eval
   stag_code_wire
   stag_mode

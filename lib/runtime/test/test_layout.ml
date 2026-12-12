@@ -1,6 +1,151 @@
 open! Import
 open Layout_helpers
 
+let%expect_test "extent errors are reported before allocating bitmaps" =
+  let check name shape =
+    match Layout.of_shape shape with
+    | Ok t -> printf "%s: %d bytes\n" name (Layout.bytes t)
+    | Error _ -> printf "%s: rejected\n" name
+  in
+  let max = Int.max_value in
+  let huge = array i8 ~length:max in
+  check "largest byte array" huge;
+  check "zero stride" (array unit ~length:max);
+  check "last aligned" (array i64 ~length:(max / 8));
+  check "first oversized" (array i64 ~length:((max / 8) + 1));
+  check "wrap to zero" (array i64 ~length:(1 lsl 60));
+  check "nested" (array (array i64 ~length:(1 lsl 30)) ~length:(1 lsl 30));
+  check "struct sum" (struct_ [ huge; i8 ]);
+  check "field alignment" (struct_ [ huge; i64 ]);
+  check "final padding" (struct_ [ i64; array i8 ~length:(max - 8) ]);
+  check "union tag" (union [ unit; huge ]);
+  check "mixed" (array (struct_ [ ptr; i64 ]) ~length:(1 lsl 59));
+  let words = Header.max_size_words in
+  check "bitmap repeat" (array ptr ~length:(words + 1));
+  check "bitmap shift" (struct_ [ array i64 ~length:words; ptr ]);
+  check "last field" (struct_ [ array i64 ~length:(words - 1); ptr; ptr ]);
+  check "outer repetition" (array (array ptr ~length:words) ~length:2);
+  check "outer size" (array (array ptr ~length:words) ~length:max);
+  check
+    "last representable field"
+    (struct_ [ array i64 ~length:(words - 1); ptr ]);
+  check "union occupied words" (c_union [ unit; array i64 ~length:words ]);
+  check "conflicting span" (c_union [ array i64 ~length:words; ptr ]);
+  check "trailing scalar span" (c_union [ ptr; array i64 ~length:words ]);
+  printf
+    "all pointers: %b\n"
+    (Layout.is_ptr_only (layout (array ptr ~length:words)));
+  [%expect
+    {|
+    largest byte array: 4611686018427387903 bytes
+    zero stride: 0 bytes
+    last aligned: 4611686018427387896 bytes
+    first oversized: rejected
+    wrap to zero: rejected
+    nested: rejected
+    struct sum: rejected
+    field alignment: rejected
+    final padding: rejected
+    union tag: rejected
+    mixed: rejected
+    bitmap repeat: rejected
+    bitmap shift: rejected
+    last field: rejected
+    outer repetition: rejected
+    outer size: rejected
+    last representable field: 34359738360 bytes
+    union occupied words: 34359738368 bytes
+    conflicting span: rejected
+    trailing scalar span: 34359738376 bytes
+    all pointers: true
+    |}]
+;;
+
+let%expect_test "run-based union placement and bitmap materialisation" =
+  let a = array (struct_ [ i64; ptr ]) ~length:33 in
+  let b = array (struct_ [ ptr; i64 ]) ~length:33 in
+  let t = layout (c_union [ a; b; array i8 ~length:9 ]) in
+  List.iter [ 0; 1; 2 ] ~f:(fun i ->
+    printf "case %d: %d\n" i (Layout.place t [ Case i ]).offset);
+  let bits = Layout.ptr_bitmap t in
+  printf "extent: %d\n" (Bitmap.ptrdata_words bits);
+  print_endline
+    (Sexp.to_string [%sexp (Bitmap.to_word_indices bits : int list)]);
+  [%expect
+    {|
+    case 0: 8
+    case 1: 16
+    case 2: 536
+    extent: 67
+    (2 4 6 8 10 12 14 16 18 20 22 24 26 28 30 32 34 36 38 40 42 44 46 48 50 52 54 56 58 60 62 64 66)
+    |}]
+;;
+
+let%expect_test "symbolic bitmap boundaries and candidate-local overflow" =
+  let n = Header.max_size_words in
+  let max_shape = array ptr ~length:n in
+  let (niche, same, rejected, count), costs =
+    Stag_runtime.Import.Work.Private.measure (fun () ->
+      let option = layout (option max_shape) in
+      let niche =
+        match Layout.discriminant option with
+        | Some (Niche _) -> Layout.bytes option
+        | _ -> -1
+      in
+      let shape = struct_ [ array i64 ~length:(n - 1); ptr ] in
+      let last = layout shape in
+      let bits = Layout.ptr_bitmap last in
+      let count = List.length (Bitmap.to_word_indices bits) in
+      let same =
+        Bitmap.equal bits (Bitmap.single (n - 1))
+        && Bitmap.hash bits = Bitmap.hash (Bitmap.single (n - 1))
+        && Layout.compare last (layout shape) = 0
+        && Layout.hash last = Layout.hash (layout shape)
+      in
+      ignore (Layout.sexp_of_t option : Sexp.t);
+      ignore (Layout.sexp_of_t last : Sexp.t);
+      let rejected =
+        Or_error.is_error
+          (Or_error.try_with (fun () -> Block.max_array_capacity last))
+      in
+      niche, same, rejected, count)
+  in
+  printf
+    "bytes=%d equal=%b invalid stride rejected=%b pointer count=%d bounded \
+     allocation=%b\n"
+    niche
+    same
+    rejected
+    count
+    (Map.find_exn costs "allocated_words" < 100_000);
+  [%expect
+    {| bytes=34359738360 equal=true invalid stride rejected=true pointer count=1 bounded allocation=true |}]
+;;
+
+let%expect_test "periodic search: a long match followed by a disagreement" =
+  let test length =
+    let prefix = array (struct_ [ ptr; i64 ]) ~length in
+    let used = struct_ [ prefix; i64 ] in
+    let candidate = struct_ [ prefix; ptr ] in
+    let t, costs =
+      Stag_runtime.Import.Work.Private.measure (fun () ->
+        layout (c_union [ used; candidate ]))
+    in
+    printf
+      "length=%d correct offset=%b bounded comparisons=%b\n"
+      length
+      ((Layout.place t [ Case 1 ]).offset = ((2 * length) + 2) * 8)
+      (Map.find_exn costs "runtime.bitmap" < 100)
+  in
+  test 100;
+  test 1_000_000;
+  [%expect
+    {|
+    length=100 correct offset=true bounded comparisons=true
+    length=1000000 correct offset=true bounded comparisons=true
+    |}]
+;;
+
 let%expect_test "scalars and pointers" =
   List.iter [ i8; i16; i32; i64; f32; f64; code; ptr ] ~f:show;
   [%expect

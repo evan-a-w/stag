@@ -48,40 +48,22 @@ let alloc_header (ctx : Fn_ctx.t) ~placement ~len ~cap =
 
 let check_capacity (ctx : Fn_ctx.t) ~elem_layout ~cap ~on_overflow =
   let b = ctx.b in
-  let cap_neg = Builder.icmp b Slt cap (Builder.const_i64 b 0L) in
-  let ok_nonneg_bb, _ = Builder.new_block b () in
+  (* Unsigned comparison rejects negative lengths too. *)
+  let limit =
+    Builder.const_int b (Runtime_block.max_array_capacity elem_layout)
+  in
+  let too_big = Builder.icmp b Ugt cap limit in
+  let ok_bb, _ = Builder.new_block b () in
   Builder.terminate
     b
     (Branch
-       { cond = cap_neg
+       { cond = too_big
        ; then_ = on_overflow
        ; then_args = []
-       ; else_ = ok_nonneg_bb
+       ; else_ = ok_bb
        ; else_args = []
        });
-  Builder.switch_to b ok_nonneg_bb;
-  let stride = Layout.bytes elem_layout in
-  if stride > 0
-  then (
-    let max_cap =
-      if not (Layout.has_ptrs elem_layout)
-      then Int64.(of_int Header.max_length / of_int stride)
-      else if Layout.is_ptr_only elem_layout
-      then Int64.(of_int Header.max_ptr_only_words / of_int Int.(stride / 8))
-      else Int64.(of_int Int.(Header.max_length - 8) / of_int stride)
-    in
-    let too_big = Builder.icmp b Ugt cap (Builder.const_i64 b max_cap) in
-    let ok_cap_bb, _ = Builder.new_block b () in
-    Builder.terminate
-      b
-      (Branch
-         { cond = too_big
-         ; then_ = on_overflow
-         ; then_args = []
-         ; else_ = ok_cap_bb
-         ; else_args = []
-         });
-    Builder.switch_to b ok_cap_bb)
+  Builder.switch_to b ok_bb
 ;;
 
 let alloc_buffer (ctx : Fn_ctx.t) ~placement ~elem_layout ~cap =
@@ -137,23 +119,30 @@ let alloc_buffer (ctx : Fn_ctx.t) ~placement ~elem_layout ~cap =
 let lower_literal (ctx : Fn_ctx.t) ~elem_layout ~item_slots ~placement ~dst =
   let b = ctx.b in
   let n = Array.length item_slots in
-  let stride = Layout.bytes elem_layout in
-  let n_v = Builder.const_int b n in
-  let hdr = alloc_header ctx ~placement ~len:n_v ~cap:n_v in
-  Builder.store b ~ptr:dst ~offset:0 ~value:hdr (Ptr Gc);
-  if n > 0 && stride > 0
-  then (
-    let buf = alloc_buffer ctx ~placement ~elem_layout ~cap:n_v in
-    let hdr_reloaded = Builder.load b ~ptr:dst ~offset:0 (Ptr Gc) in
-    let hdr_raw = Builder.as_raw b hdr_reloaded in
-    Builder.store b ~ptr:hdr_raw ~offset:16 ~value:buf (Ptr Gc);
-    let base = elem_base_raw b ~elem_layout (Builder.as_raw b buf) in
-    Array.iteri item_slots ~f:(fun i slot ->
-      Builder.copy_layout
-        b
-        elem_layout
-        ~src:(Fn_ctx.slot_addr ctx slot)
-        ~dst:(Builder.ptr_add_const b Raw base (i * stride))))
+  if not (Runtime_block.array_capacity_fits elem_layout ~length:n)
+  then
+    Fn_ctx.raise_exn_string
+      ctx
+      ~exn_id:invalid_arg_exn_id
+      ~msg:"array literal overflow"
+  else (
+    let stride = Layout.bytes elem_layout in
+    let n_v = Builder.const_int b n in
+    let hdr = alloc_header ctx ~placement ~len:n_v ~cap:n_v in
+    Builder.store b ~ptr:dst ~offset:0 ~value:hdr (Ptr Gc);
+    if n > 0 && stride > 0
+    then (
+      let buf = alloc_buffer ctx ~placement ~elem_layout ~cap:n_v in
+      let hdr_reloaded = Builder.load b ~ptr:dst ~offset:0 (Ptr Gc) in
+      let hdr_raw = Builder.as_raw b hdr_reloaded in
+      Builder.store b ~ptr:hdr_raw ~offset:16 ~value:buf (Ptr Gc);
+      let base = elem_base_raw b ~elem_layout (Builder.as_raw b buf) in
+      Array.iteri item_slots ~f:(fun i slot ->
+        Builder.copy_layout
+          b
+          elem_layout
+          ~src:(Fn_ctx.slot_addr ctx slot)
+          ~dst:(Builder.ptr_add_const b Raw base (i * stride)))))
 ;;
 
 let lower_length (ctx : Fn_ctx.t) ~arr ~dst =
@@ -330,25 +319,20 @@ let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr ~value =
     (Branch
        { cond = cap_is_zero
        ; then_ = have_cap_bb
-       ; then_args = [ Builder.const_i64 b 4L ]
+       ; then_args = [ Builder.const_int b Array_capacity.initial ]
        ; else_ = double_bb
        ; else_args = []
        });
   Builder.switch_to b double_bb;
-  let half_max = Builder.const_i64 b Int64.(max_value / 2L) in
-  let cap_ovf = Builder.icmp b Sgt cap half_max in
-  let doubled_bb, _ = Builder.new_block b () in
-  Builder.terminate
-    b
-    (Branch
-       { cond = cap_ovf
-       ; then_ = overflow_bb
-       ; then_args = []
-       ; else_ = doubled_bb
-       ; else_args = []
-       });
-  Builder.switch_to b doubled_bb;
-  let cap2 = Builder.binop b I64 Shl cap (Builder.const_i64 b 1L) in
+  (* Valid capacities fit 62 bits, so doubling cannot overflow an i64. *)
+  let cap2 =
+    Builder.binop
+      b
+      I64
+      Mul
+      cap
+      (Builder.const_int b Array_capacity.growth_factor)
+  in
   Builder.terminate b (Jump { target = have_cap_bb; args = [ cap2 ] });
   Builder.switch_to b have_cap_bb;
   let new_cap = List.hd_exn cap_params in

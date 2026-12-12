@@ -4,6 +4,57 @@ open Type
 module Error = Shape_error
 module Resolver = Resolver
 
+let concrete_vars =
+  { Type.Iter.ty = (fun ~guarded:_ _ -> Error ())
+  ; row = (fun ~guarded:_ _ -> Error ())
+  ; presence = (fun ~guarded:_ _ -> Error ())
+  ; mode = (fun _ -> Ok ())
+  }
+;;
+
+let concretize ~fresh_id ~ty_map ~row_map ~pres_map ty =
+  let concrete_ty mapper ty =
+    if Result.is_ok (Type.iter_ty concrete_vars ty)
+    then Type.canonical_ty ty
+    else Type.map_ty mapper ty
+  in
+  let defaults : Type.Mapper.t =
+    { keeps = (fun _ -> false)
+    ; ty = (fun _ -> Type.unit)
+    ; row = (fun _ -> Type.REmpty)
+    ; presence = (fun _ -> Type.Absent)
+    ; mode = Fn.id
+    ; id = fresh_id
+    }
+  in
+  let instance : Type.Mapper.t =
+    { defaults with
+      ty =
+        (fun var ->
+          match Map.find ty_map var.id with
+          | Some bound_ty -> concrete_ty defaults bound_ty
+          | None -> Type.unit)
+    ; row =
+        (fun var ->
+          match Map.find row_map var.id with
+          | Some row ->
+            if Result.is_ok (Type.iter_row concrete_vars row)
+            then Type.canonical_row row
+            else Type.map_row defaults row
+          | None -> Type.REmpty)
+    ; presence =
+        (fun var ->
+          match Map.find pres_map var.id with
+          | Some bound_pres ->
+            (match Type.canonical_presence bound_pres with
+             | Present -> Type.Present
+             | Absent | PVar _ -> Type.Absent)
+          | None -> Type.Absent)
+    }
+  in
+  concrete_ty instance ty
+;;
+
 let rec map_result list ~f =
   match list with
   | [] -> Ok []
