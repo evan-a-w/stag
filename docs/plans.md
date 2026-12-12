@@ -51,7 +51,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   reserving the capacity word reduces the maximum by one element.
   Re-audit found `runtime_eval/frame_layout.ml` still accumulates unchecked
   sizes and can fail after entering a region but before cleanup is installed.
-  Share the transactional frame builder and test region balance on failure.
+  Both now use `Frame_layout.Builder`; recheck packed versus word-padded
+  placement, rollback and region balance for ordinary and tail calls.
   LLVM now shares `Verify.check_statics` to reject missing or mismatched
   descriptors. Verify externally declared JIT statics still pass.
 - [ ] **Array parity — under revision.** `Array.make 4611686018427387904 ()`
@@ -84,6 +85,14 @@ means edited locally, not verified. Keep the reproducers when closing items.
   can reconstruct an address. These are verifier examples, not evidence
   of a source-level safety failure. Test real lowered quotations and
   aggregate calls as positive controls.
+  Implementation plan: run `Local_provenance` after structural verification.
+  Separate parameter addresses from pointee contents. Track sparse half-open
+  ranges; strongly overwrite only unique in-bounds locations. Send handler
+  facts to the continuation after `Exn_setjmp`. Comparisons carry data
+  provenance, branch decisions do not. `Local_runtime_effect` classifies
+  runtime calls; summarise direct calls over the call graph. Test via
+  `test_provenance.ml`, `test_local_runtime_effect.ml` and real lowering
+  in `test_lowered_transfers.ml`.
   Mixed transfer tests cover self-assignment, projections,
   recursive swaps and escaping curried closures under GC; also check the
   intended indirect/tail transfer shapes, not just output.
@@ -111,8 +120,9 @@ The corpus count change did not recur; retain 270/268. Updated 47→43:
 each of two pushes combines the sign and capacity checks into one unsigned
 comparison and drops a redundant doubling-overflow branch. Recheck growth
 at the boundary against `Array_capacity.grow`.
-The next build caught a missing `~limit` on Treewalk's `Array_capacity.grow`
-during edits. Rebuild after the capacity changes settle.
+Two builds caught changing Treewalk interfaces mid-edit (`Array_capacity.grow`
+missing `~limit`, then `Array_buf.create` missing `~layout` and `~dummy`).
+Rebuild after the capacity changes settle.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
