@@ -81,7 +81,10 @@ fixtures), a local-mode mismatch in the LLVM test callback, and changed
 Core IR counts (`arrays.stag` 270→284 / 268→282, array blocks 47→43).
 The wire build caught a mid-edit OCaml integer/C array argument mismatch.
 On rerun both readers agreed; promoted only the diagnostic line wrapping.
-The corpus count change did not recur. Explain 47→43 before promoting.
+The corpus count change did not recur; retain 270/268. Updated 47→43:
+each of two pushes combines the sign and capacity checks into one unsigned
+comparison and drops a redundant doubling-overflow branch. Recheck growth
+at the boundary against `Array_capacity.grow`.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
