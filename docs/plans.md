@@ -148,8 +148,8 @@ means edited locally, not verified. Keep the reproducers when closing items.
   ownership on `free`, especially closures retaining earlier run objects.
   An unresolved Stag apply signature may receive future implementations
   under the borrowed aggregate ABI; unknown non-ABI calls need rejection.
-  Follow-up audit: ensure a failed load cannot leave a registered live
-  module, and bind cleanup to the actual owner. Test permitted prior-program
+  JIT load now uses a `~load` callback and session-bound run handles.
+  Verify failed loading, wrong-session and double frees, permitted prior-program
   references, forbidden direct references to earlier private run objects,
   unload/re-add and declaration shape checks for external statics. Rechecking
   all live bodies per addition can be quadratic; cached summaries must track
@@ -190,8 +190,9 @@ With the identifier fix, `@lib/core_ir/test/runtest` passed on Linux,
 including the lowered transfer tests. This is not a full-suite result and
 does not cover the follow-up findings on aliasing and runtime effects.
 Core IR and LLVM later passed together before the JIT ownership refactor.
-After that refactor, a test still used `~run_owner` instead of `~load`;
-recheck all call sites. Runtime and code-wire targets passed separately.
+After that refactor, callers were migrated from `~run_owner` to `~load`.
+Rebuild after the provenance summary widening changes. Runtime and
+code-wire targets passed separately. JIT cram tests are under `lib/llvm/test`.
 The Mac run exposed an optional zero-time `other` bucket; a deterministic
 allocation in `test_timings.ml` awaits verification.
 
