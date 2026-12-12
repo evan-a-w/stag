@@ -67,6 +67,11 @@ means edited locally, not verified. Keep the reproducers when closing items.
   against two scalar words should skip to word `2N` without walking the
   inner repetitions. Check clipping of inner and outer periodic witnesses
   with the additional 508 oracle cases, especially unequal expiry bounds.
+  Independent review found no skipped legal fits, but outer repetition
+  still scales linearly for `[(ptr,i64) × 4; ptr] × M` against two scalar
+  words (first relative fit `9M`). Lift an inner rejection into an enclosing
+  period only when its supporting mismatches remain within the clipped
+  range. Count witness reconstruction work, not only comparisons.
 - [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
   of `2^32+16` to 16 while indexing retained the original stride. Centralise
   fixed/array selection and validation across `Block`, `Type_desc`, lowering,
