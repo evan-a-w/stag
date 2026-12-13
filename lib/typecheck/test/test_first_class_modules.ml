@@ -1033,7 +1033,8 @@ let f _ =
   end in
   M.x <- 2
 |};
-  print_endline "=== sealing let mut as immutable val rejects address-of ===";
+  print_endline
+    "=== sealing let mut as immutable val gives read-only address-of ===";
   check
     {|
 module type IMMUT = sig
@@ -1043,7 +1044,22 @@ let f _ =
   let module M : IMMUT = struct
     let mut x = 1
   end in
-  &M.x
+  let p = &M.x in
+  p.* <- 2
+|};
+  print_endline
+    "=== sealing let mut as immutable val allows reading via address-of ===";
+  check
+    {|
+module type IMMUT = sig
+  val x : int
+end
+let f _ =
+  let module M : IMMUT = struct
+    let mut x = 1
+  end in
+  let p = &M.x in
+  p.*
 |};
   [%expect
     {|
@@ -1053,8 +1069,13 @@ let f _ =
     ERROR: This is read_only, because it is annotated read_only (at test.stag:10:17-23), but must be at most writable, because the signature requires mutable x to fit its modality (at test.stag:10:17-23)
     === sealing let mut as immutable val rejects assignment ===
     ERROR: The variable M.x is not mutable: only one bound by [let mut] can be assigned to
-    === sealing let mut as immutable val rejects address-of ===
-    ERROR: This has no address to take: the variable is not mutable: bind it with [let mut]
+    === sealing let mut as immutable val gives read-only address-of ===
+    ERROR: This is read_only, because M.x is sealed with its signature's access mode (at test.stag:9:10-14), then it is the address of M.x (at test.stag:9:10-14), then p is used (at test.stag:10:2-3), then it is read from a pointer's cell, which may hold it (at test.stag:10:2-5), then it is dereferenced (at test.stag:10:2-5), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at test.stag:10:2-5)
+    === sealing let mut as immutable val allows reading via address-of ===
+    module type IMMUT = sig
+      val x : int
+    end
+    val f : 'a -> int
     |}]
 ;;
 

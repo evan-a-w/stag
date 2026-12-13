@@ -2821,7 +2821,7 @@ and address_type t (scope : Scope.t) ~at ~loc place =
   | _ ->
     not_addressable
       ~children:[ discarded t scope place ]
-      "only a place's address can be taken: a [let mut] variable, a pointee \
+      "only a place's address can be taken: a local variable, a pointee \
        ([p.*]), an array element ([a.[i]]), or a field of one"
 
 and address_var
@@ -2879,40 +2879,18 @@ and address_var
      | None ->
        not_addressable
          ~children:[ discarded t scope root ]
-         "only a local [let mut] variable's address can be taken, not a \
-          toplevel's"
-     | Some (_, { held = None; _ }) ->
-       not_addressable "the variable is not mutable: bind it with [let mut]"
-     | Some (_, { binder = Toplevel _; _ }) ->
-       not_addressable "a toplevel's address can't be taken"
-     | Some
-         (name, ({ binder = Local _ as binder; held = Some held; _ } as entry))
-       ->
-       if List.exists
-            (Env.Entry.crossed entry ~locks:scope.locks)
-            ~f:(fun lock ->
-              match lock.kind with
-              | Quote _ | Splice -> true
-              | Closure _ | Exclave | Region -> false)
-       then not_addressable "the variable is bound at another stage"
-       else (
-         let ty = Uses.instantiate_entry t scope entry ~loc in
-         let var =
-           expr_node ~loc:(Source.Expr.loc root) (Var (Bound binder, [])) ty
-         in
-         let (addr : Typed.Expr.t) =
-           address var ~held:(Some (Var (held :> Mode.Var.t)))
-         in
-         Mode_rules.address
-           (Scope.modes scope)
-           at
-           entry
-           ~locks:scope.locks
-           ~ty:addr.ty
-           ~held_ty:ty
-           ~name
-           ~loc;
-         addr))
+         "only a local variable's address can be taken, not a toplevel's"
+     | Some (name, entry) ->
+       Uses.address_local_entry
+         t
+         scope
+         ~at
+         ~loc
+         ~root_loc:(Source.Expr.loc root)
+         ~name
+         entry
+         ~address
+         ~not_addressable)
 
 and assign_type t (scope : Scope.t) ~(at : Mode_rules.Expected.t) ~loc var value
   =

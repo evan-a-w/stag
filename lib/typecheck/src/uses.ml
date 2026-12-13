@@ -247,3 +247,74 @@ let resolution_type t (scope : Scope.t) ~at ~name ~loc : Resolution.t -> _
     ty, Typed.Var_ref.Free label
   | Unusable kind -> Typecheck_error.error ~loc kind
 ;;
+
+let crosses_stage_lock (scope : Scope.t) (entry : Env.Entry.t) =
+  List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
+    match lock.kind with
+    | Quote _ | Splice -> true
+    | Closure _ | Exclave | Region -> false)
+;;
+
+let address_local_entry
+  ?sealed_held
+  ?access
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~root_loc
+  ~name
+  (entry : Env.Entry.t)
+  ~address
+  ~not_addressable
+  =
+  match entry with
+  | { binder = Toplevel _; _ } ->
+    not_addressable "a toplevel's address can't be taken"
+  | { defining = true; _ } ->
+    not_addressable "a variable's address can't be taken in its own definition"
+  | { binder = Local _ as binder; held; _ } ->
+    if crosses_stage_lock scope entry
+    then not_addressable "the variable is bound at another stage"
+    else (
+      let ty = instantiate_entry t scope entry ~loc in
+      let var =
+        { Typed.Expr.loc = root_loc
+        ; desc = Var (Bound binder, [])
+        ; ty
+        ; made = Typed.Expr.Made.none
+        }
+      in
+      match held with
+      | Some entry_held ->
+        let held_arg : Mode_arg.t =
+          match sealed_held with
+          | Some const -> Fixed const
+          | None -> Var (entry_held :> Mode.Var.t)
+        in
+        let (addr : Typed.Expr.t) = address var ~held:(Some held_arg) in
+        Mode_rules.address
+          ?access
+          (Scope.modes scope)
+          at
+          entry
+          ~locks:scope.locks
+          ~ty:addr.ty
+          ~held_ty:ty
+          ~name
+          ~loc;
+        addr
+      | None ->
+        Mode_rules.address_immutable
+          ?sealed:sealed_held
+          (Scope.modes scope)
+          at
+          entry
+          ~locks:scope.locks
+          ~held_ty:ty
+          ~name
+          ~loc
+          (fun held_arg ->
+             let addr = address var ~held:(Some held_arg) in
+             addr, addr.ty))
+;;

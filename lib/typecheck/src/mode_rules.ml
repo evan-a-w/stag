@@ -1506,50 +1506,19 @@ let use
       |> Expected.gives expected)
 ;;
 
-(* The pointer is at least as local as the cell, which may be in the region the
-   variable is bound in. *)
-let address
-  ?access
+let finish_address
   ctx
   expected
   (entry : Env.Entry.t)
   ~locks
+  ~pointer
+  ~on_closure
+  ~runs_why
   ~ty
-  ~held_ty
   ~name
   ~loc
   =
   let reason what = reason ~loc (sprintf what name) in
-  let cell = (entry.mode :> Mode.Var.t) in
-  Option.iter entry.held ~f:(fun held ->
-    let held = (held : Binding.t :> Mode.Var.t) in
-    let why =
-      reason "the address of %s is taken, so it holds what a pointer's cell may"
-    in
-    Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
-      Result.all_unit
-        [ Mode.Var.at_most ~crossing held Locality Global why
-        ; Mode.Var.at_most ~crossing held Access Writable why
-        ]));
-  let pointer = Ctx.fresh ctx in
-  Ctx.add
-    ctx
-    ~loc
-    (Result.all_unit
-       ([ Mode.Var.submode cell pointer (reason "it is the address of %s")
-        ; Mode.Var.at_least
-            pointer
-            Locality
-            Local
-            (reason "it is the address of %s, which may be in its region")
-        ]
-        @ Option.value_map access ~default:[] ~f:(fun access ->
-          [ Mode.Var.at_least
-              pointer
-              Access
-              access
-              (reason "%s is sealed with its signature's access mode")
-          ])));
   let crossed = Env.Entry.crossed entry ~locks in
   List.iteri crossed ~f:(fun index (lock : Env.Lock.t) ->
     match lock.kind with
@@ -1569,13 +1538,9 @@ let address
              Locality
              Regional
              (Mode.Reason.create ~loc "the [exclave_] has ended its region")))
-    | Closure closure ->
-      Ctx.add
-        ctx
-        ~loc
-        (Mode.Var.submode cell closure (reason "%s is captured by a closure"))
+    | Closure closure -> on_closure closure
     | Region | Quote _ | Splice -> ());
-  runs ctx expected Nonportable ~loc ~why:(sprintf "%s is mutable" name);
+  runs ctx expected Nonportable ~loc ~why:runs_why;
   joins
     ctx
     expected
@@ -1584,6 +1549,154 @@ let address
     ~locality:(locality_map crossed)
     ~loc
     ~why:(sprintf "it is the address of %s" name)
+;;
+
+(* The pointer is at least as local as the cell, which may be in the region the
+   variable is bound in. *)
+let address
+  ?access
+  ctx
+  expected
+  (entry : Env.Entry.t)
+  ~locks
+  ~ty
+  ~held_ty
+  ~name
+  ~loc
+  =
+  let reason what = reason ~loc (sprintf what name) in
+  let cell = (entry.mode :> Mode.Var.t) in
+  let is_read_only =
+    match access with
+    | Some Mode.Access.Read_only -> true
+    | Some Writable | None -> false
+  in
+  Option.iter entry.held ~f:(fun held ->
+    let held = (held : Binding.t :> Mode.Var.t) in
+    let why =
+      reason "the address of %s is taken, so it holds what a pointer's cell may"
+    in
+    Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+      Result.all_unit
+        (Mode.Var.at_most ~crossing held Locality Global why
+         ::
+         (if is_read_only
+          then []
+          else [ Mode.Var.at_most ~crossing held Access Writable why ]))));
+  let pointer = Ctx.fresh ctx in
+  Ctx.add
+    ctx
+    ~loc
+    (Result.all_unit
+       ([ Mode.Var.submode cell pointer (reason "it is the address of %s")
+        ; Mode.Var.at_least
+            pointer
+            Locality
+            Local
+            (reason "it is the address of %s, which may be in its region")
+        ]
+        @ Option.value_map access ~default:[] ~f:(fun access ->
+          [ Mode.Var.at_least
+              pointer
+              Access
+              access
+              (reason "%s is sealed with its signature's access mode")
+          ])));
+  finish_address
+    ctx
+    expected
+    entry
+    ~locks
+    ~pointer
+    ~on_closure:(fun closure ->
+      Ctx.add
+        ctx
+        ~loc
+        (Mode.Var.submode cell closure (reason "%s is captured by a closure")))
+    ~runs_why:(sprintf "%s is mutable" name)
+    ~ty
+    ~name
+    ~loc
+;;
+
+let address_immutable
+  ?sealed
+  ctx
+  expected
+  (entry : Env.Entry.t)
+  ~locks
+  ~held_ty
+  ~name
+  ~loc
+  make
+  =
+  let reason what = reason ~loc (sprintf what name) in
+  let val_mode = (entry.mode :> Mode.Var.t) in
+  let why_held =
+    reason "the address of %s is taken, so it holds what a pointer's cell may"
+  in
+  let held_arg : Mode_arg.t =
+    match sealed with
+    | Some const ->
+      Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+        Mode.Var.at_most ~crossing val_mode Locality Global why_held);
+      Fixed const
+    | None ->
+      let held = Ctx.fresh ctx in
+      Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+        Result.all_unit
+          [ Mode.Var.at_most ~crossing val_mode Locality Global why_held
+          ; Mode.Var.submode_on ~crossing val_mode held Stage why_held
+          ; Mode.Var.submode_on ~crossing val_mode held Provenance why_held
+          ]);
+      Var held
+  in
+  let result, ty = make held_arg in
+  let pointer = Ctx.fresh ctx in
+  Ctx.add
+    ctx
+    ~loc
+    (Result.all_unit
+       [ Mode.Var.at_least
+           pointer
+           Stage
+           Nonportable
+           (reason "it is the address of %s")
+       ; Mode.Var.at_least
+           pointer
+           Locality
+           Local
+           (reason "it is the address of %s, which may be in its region")
+       ; Mode.Var.at_least
+           pointer
+           Provenance
+           Gc
+           (reason "it is the address of %s")
+       ; Mode.Var.at_least pointer Access Read_only (reason "%s is not mutable")
+       ]);
+  finish_address
+    ctx
+    expected
+    entry
+    ~locks
+    ~pointer
+    ~on_closure:(fun closure ->
+      let why_cap = reason "%s is captured by a closure" in
+      Ctx.add
+        ctx
+        ~loc
+        (Result.all_unit
+           [ Mode.Var.at_least closure Stage Nonportable why_cap
+           ; Mode.Var.at_least closure Locality Local why_cap
+           ; Mode.Var.at_least closure Provenance Gc why_cap
+           ]);
+      Ctx.add_crossing ~ty:held_ty ctx ~loc (fun crossing ->
+        Mode.Var.submode ~crossing val_mode closure why_cap))
+    ~runs_why:(sprintf "the address of %s is taken" name)
+    ~ty
+    ~name
+    ~loc;
+  result
 ;;
 
 (* The meet of two cells' modes, so that what fits it fits both, and what is

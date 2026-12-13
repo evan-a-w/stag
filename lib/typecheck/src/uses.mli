@@ -92,3 +92,21 @@ val resolution_type
   -> loc:Loc.t
   -> Resolution.t
   -> (Type.ty * Typed.Var_ref.t, Typecheck_error.t) Result.t
+
+val crosses_stage_lock : Scope.t -> Env.Entry.t -> bool
+
+(** Address a local binding [entry] (mutable or immutable), checking toplevel,
+    defining, and stage-lock restrictions. *)
+val address_local_entry
+  :  ?sealed_held:Mode_arg.Const.t
+  -> ?access:Mode.Access.t
+  -> Fresh.t
+  -> Scope.t
+  -> at:Mode_rules.Expected.t
+  -> loc:Loc.t
+  -> root_loc:Loc.t
+  -> name:string
+  -> Env.Entry.t
+  -> address:(Typed.Expr.t -> held:Mode_arg.t option -> Typed.Expr.t)
+  -> not_addressable:(string -> Typed.Expr.t)
+  -> Typed.Expr.t

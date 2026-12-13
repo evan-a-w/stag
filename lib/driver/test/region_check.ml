@@ -137,7 +137,7 @@ module Value = struct
 
   and binding =
     | Undefined (** A let's own binder, while its value is evaluated. *)
-    | Value of t
+    | Value of t * Region.t option
     | Generic_value of
         { body : Typed.Expr.t
         ; env : env
@@ -263,7 +263,7 @@ let rec captured env ~body =
     then (
       match !binding with
       | Undefined -> values
-      | Value value -> value :: values
+      | Value (value, _) -> value :: values
       | Generic_value { env; body; _ } ->
         captured (Map.remove env ident) ~body @ values
       | Generic_function { obj; _ } -> Obj obj :: values)
@@ -699,10 +699,10 @@ and reference t ctx env (expr : Typed.Expr.t) (var : Typed.Var_ref.t) =
                    depend on itself), at %s"
                   (Typed.Ident.to_string ident)
                   (Loc.to_string expr.loc)))
-        | Value (Obj ({ payload = Cell cell; _ } as obj)) ->
+        | Value (Obj ({ payload = Cell cell; _ } as obj), _) ->
           live obj ~what:"a read";
           with_made !cell
-        | Value value -> with_made value
+        | Value (value, _) -> with_made value
         | Generic_value { body; env; ctx = at; owner; scheme } as generic ->
           let instance =
             instantiate t ctx.instance ~owner ~scheme ~ty:expr.ty
@@ -971,11 +971,15 @@ and call t ctx obj closure args ~tail =
       escapes arg ~what:"a reference, from an argument of a tail call,");
   let region = Region.create (sprintf "the region of a call of %s" obj.site) in
   let env =
-    List.fold2_exn
-      closure.params
-      args
-      ~init:closure.env
-      ~f:(fun env param arg -> Map.set env ~key:param ~data:(ref (Value arg)))
+    Map.map closure.env ~f:(fun binding ->
+      match !binding with
+      | Value (v, None) -> ref (Value (v, Some region))
+      | Undefined | Value (_, Some _) | Generic_value _ | Generic_function _ ->
+        binding)
+  in
+  let env =
+    List.fold2_exn closure.params args ~init:env ~f:(fun env param arg ->
+      Map.set env ~key:param ~data:(ref (Value (arg, Some region))))
   in
   let result =
     eval
@@ -1033,7 +1037,7 @@ and partial t ctx obj closure args ~tail =
             params = unapplied
           ; env =
               List.fold2_exn params args ~init:closure.env ~f:(fun env p a ->
-                Map.set env ~key:p ~data:(ref (Value a)))
+                Map.set env ~key:p ~data:(ref (Value (a, None))))
           ; partials = List.drop closure.partials given
           })
        placement)
@@ -1135,7 +1139,7 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        binding
        := if generalized
           then Generic_function { obj; owner = owner (); scheme = scheme () }
-          else Value (Obj obj)
+          else Value (Obj obj, Some ctx.current)
      | [] ->
        binding
        := if generalized
@@ -1147,16 +1151,23 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
               ; owner = owner ()
               ; scheme = scheme ()
               }
-          else Value (eval' ~env:env' body));
+          else Value (eval' ~env:env' body, Some ctx.current));
     eval' ~env:env' ~tail in_
   | Let_mut { ident; body; in_; _ } ->
     let value = eval' body in
     let cell = make t ctx (made t expr) (Cell (ref value)) in
-    eval' ~env:(Map.set env ~key:ident ~data:(ref (Value (Obj cell)))) ~tail in_
+    eval'
+      ~env:
+        (Map.set
+           env
+           ~key:ident
+           ~data:(ref (Value (Obj cell, Some ctx.current))))
+      ~tail
+      in_
   | Assign (Bound (Local ident), _, value) ->
     let value = eval' value in
     (match Option.map (Map.find env ident) ~f:( ! ) with
-     | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
+     | Some (Value (Obj ({ payload = Cell cell; _ } as obj), _)) ->
        live obj ~what:"an assignment";
        escapes value ~what:"a reference, from what is assigned,";
        if Region.is_heap obj.region
@@ -1166,12 +1177,51 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
        unit
      | _ -> unsupported "assigning a non-cell")
   | Assign _ -> unsupported "assigning a toplevel"
-  | Addr { desc = Var ((Bound (Local ident) | Persistent (Local ident)), _); _ }
-    ->
+  | Addr
+      ({ desc = Var ((Bound (Local ident) | Persistent (Local ident)), _); _ }
+       as place) ->
     (match Option.map (Map.find env ident) ~f:( ! ) with
-     | Some (Value (Obj ({ payload = Cell cell; _ } as obj))) ->
+     | Some (Value (Obj ({ payload = Cell cell; _ } as obj), _)) ->
        live obj ~what:"taking its address";
        Obj { obj with payload = Ptr cell }
+     | Some (Value (value, region)) ->
+       let region = Option.value region ~default:ctx.region in
+       let site =
+         sprintf
+           "cell of %s at %s"
+           (Typed.Ident.to_string ident)
+           (Loc.to_string expr.loc)
+       in
+       let obj =
+         { id = t.next_id + 1; region; site; payload = Ptr (ref value) }
+       in
+       live obj ~what:"taking its address";
+       t.next_id <- obj.id;
+       if Region.is_heap region
+       then (
+         t.on_heap <- t.on_heap + 1;
+         check_heap_pointers t [ value ] ~from:site)
+       else t.in_regions <- t.in_regions + 1;
+       escapes value ~what:(sprintf "a pointer, from the %s," site);
+       Obj obj
+     | Some (Generic_value _ | Generic_function _) ->
+       let value = eval' place in
+       let site =
+         sprintf
+           "cell of %s at %s"
+           (Typed.Ident.to_string ident)
+           (Loc.to_string expr.loc)
+       in
+       t.next_id <- t.next_id + 1;
+       t.on_heap <- t.on_heap + 1;
+       escapes value ~what:(sprintf "a pointer, from the %s," site);
+       check_heap_pointers t [ value ] ~from:site;
+       Obj
+         { id = t.next_id
+         ; region = Region.heap
+         ; site
+         ; payload = Ptr (ref value)
+         }
      | _ -> unsupported "addressing a non-cell")
   | Addr _ -> unsupported "an address of a non-variable"
   | Offset_base | Offset _ | At_offset _ -> unsupported "an offset"
@@ -1303,7 +1353,9 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
     let value = eval' scrutinee in
     (match
        List.find_map cases ~f:(fun (pattern, body) ->
-         Option.map (matches env pattern value) ~f:(fun env -> env, body))
+         Option.map
+           (matches ~region:ctx.current env pattern value)
+           ~f:(fun env -> env, body))
      with
      | Some (env, body) -> eval' ~env ~tail body
      | None -> unsupported "no case matches")
@@ -1341,38 +1393,40 @@ and block t ctx (allocation : Allocation.t) arg =
         | Closure | Partial_application | Code | Array | Cell | Package ->
           unsupported "applying what isn't [Box.make] or [Ptr.make]"))
 
-and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
+and matches ~region env (pattern : Typed.Pattern.t) (value : Value.t) =
   match pattern.desc, value with
   | Any, _ -> Some env
   | Or (left, right), _ ->
-    (match matches env left value with
+    (match matches ~region env left value with
      | Some env -> Some env
-     | None -> matches env right value)
-  | Var ident, _ -> Some (Map.set env ~key:ident ~data:(ref (Value value)))
+     | None -> matches ~region env right value)
+  | Var ident, _ ->
+    Some (Map.set env ~key:ident ~data:(ref (Value (value, Some region))))
   | Lit lit, Prim_value value ->
     if [%equal: Sexp.t]
          [%sexp (prim_of_lit lit : Prim.Value.t)]
          [%sexp (value : Prim.Value.t)]
     then Some env
     else None
-  | Tuple patterns, Tuple values -> all env patterns values
+  | Tuple patterns, Tuple values -> all ~region env patterns values
   | Array { items; open_ }, Obj ({ payload = Array elems; _ } as obj) ->
     live obj ~what:"a match";
     let len = Array.length !elems in
     let n = List.length items in
     if if open_ then len < n else len <> n
     then None
-    else all env items (List.init n ~f:(fun i -> !elems.(i)))
+    else all ~region env items (List.init n ~f:(fun i -> !elems.(i)))
   | ( Deref pattern
     , Obj ({ payload = Box value | Ptr { contents = value }; _ } as obj) ) ->
     live obj ~what:"a match";
-    matches env pattern value
+    matches ~region env pattern value
   | Construct (constructor, patterns), Construct (constructor', values) ->
     if Canonical_name.equal constructor.name constructor'.name
-    then all env patterns values
+    then all ~region env patterns values
     else None
   | Record fields, Record values ->
     all
+      ~region
       env
       (List.map fields ~f:snd)
       (List.map fields ~f:(fun (field, _) -> values.(field.index)))
@@ -1381,11 +1435,12 @@ and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
     then (
       match pattern with
       | None -> Some env
-      | Some pattern -> matches env pattern value)
+      | Some pattern -> matches ~region env pattern value)
     else None
   | Poly_record { fields; rest }, Poly_record values ->
     let env =
       all
+        ~region
         env
         (List.map fields ~f:snd)
         (List.map fields ~f:(fun (name, _) -> Map.find_exn values name))
@@ -1398,12 +1453,15 @@ and matches env (pattern : Typed.Pattern.t) (value : Value.t) =
            List.fold fields ~init:values ~f:(fun values (name, _) ->
              Map.remove values name)
          in
-         Map.set env ~key:ident ~data:(ref (Value (Poly_record rest)))))
+         Map.set
+           env
+           ~key:ident
+           ~data:(ref (Value (Poly_record rest, Some region)))))
   | _ -> unsupported "a pattern of another shape"
 
-and all env patterns values =
+and all ~region env patterns values =
   List.fold2_exn patterns values ~init:(Some env) ~f:(fun env pattern value ->
-    Option.bind env ~f:(fun env -> matches env pattern value))
+    Option.bind env ~f:(fun env -> matches ~region env pattern value))
 ;;
 
 let run ?(override = Fn.id) ?(tail_calls_end_regions = true) source ~entry =

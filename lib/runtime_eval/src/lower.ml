@@ -90,16 +90,30 @@ module Poly_binding = struct
   [@@deriving sexp_of]
 end
 
+module Local_cell = struct
+  type t =
+    | Value
+    | Mut_cell
+    | Imm_cell of Slot.t
+end
+
+module Capture_cell = struct
+  type t =
+    | Value
+    | Mut_cell
+    | Imm_cell of Slot.t option
+end
+
 module Binding = struct
   type t =
     | Local of
         { slot : Slot.t
-        ; is_cell : bool
+        ; cell : Local_cell.t
         ; ty : Type.ty
         }
     | Capture of
         { place : Layout.Place.t
-        ; is_cell : bool
+        ; cell : Capture_cell.t
         ; ty : Type.ty
         }
     | Known_fn of
@@ -107,6 +121,7 @@ module Binding = struct
         ; arity : int
         ; placement : Compiled.Placement.t
         ; ty : Type.ty
+        ; cell_slot : Slot.t option
         }
     | Self_fn of
         { fn_id : Compiled.Fn_id.t
@@ -191,6 +206,262 @@ module Binding = struct
         }
 end
 
+let rec addr_root_local (e : Typed.Expr.t) =
+  let e = Typed.Expr.unwrap e in
+  match e.desc with
+  | Field (inner, _) | Poly_field (inner, _) -> addr_root_local inner
+  | Var ((Bound (Local id) | Persistent (Local id)), _) -> Some id
+  | _ -> None
+;;
+
+let bind_sub_captures
+  ~(env : Binding.t Typed.Ident.Map.t)
+  (sub_captures : (Typed.Ident.t * Typed.Ident.t) list)
+  =
+  List.fold sub_captures ~init:env ~f:(fun acc (orig_ident, target_ident) ->
+    match Map.find env target_ident with
+    | Some binding -> Map.set acc ~key:orig_ident ~data:binding
+    | None -> acc)
+;;
+
+module Local_uses = struct
+  module Flags = struct
+    type t =
+      { mutable addressed : bool
+      ; mutable non_addr : bool
+      ; mutable captured_in_closure : bool
+      }
+
+    let create () =
+      { addressed = false; non_addr = false; captured_in_closure = false }
+    ;;
+  end
+
+  type t =
+    { flags : Flags.t Typed.Ident.Table.t
+    ; captured_order : Typed.Ident.t list
+    ; addressed_captures : Typed.Ident.Hash_set.t
+    }
+
+  let is_addressed t ident =
+    match Hashtbl.find t.flags ident with
+    | Some f -> f.addressed
+    | None -> false
+  ;;
+
+  let has_non_addr_use t ident =
+    match Hashtbl.find t.flags ident with
+    | Some f -> f.non_addr
+    | None -> false
+  ;;
+
+  let is_captured_in_closure t ident =
+    match Hashtbl.find t.flags ident with
+    | Some f -> f.captured_in_closure
+    | None -> false
+  ;;
+
+  let captured_idents t = t.captured_order
+  let addressed_captures t = t.addressed_captures
+
+  let analyze
+    ~(env : Binding.t Typed.Ident.Map.t)
+    ?(sub_captures = [])
+    ~params
+    ~self
+    (body : Typed.Expr.t)
+    : t
+    =
+    let flags = Typed.Ident.Table.create () in
+    let bind_depth = Typed.Ident.Table.create () in
+    let captured_order = Queue.create () in
+    let captured_set = Typed.Ident.Hash_set.create () in
+    let addressed_captures = Typed.Ident.Hash_set.create () in
+    let visited_generics = Typed.Ident.Hash_set.create () in
+    let visited_sub_polys = Typed.Ident.Hash_set.create () in
+    let get_flags ident =
+      Hashtbl.find_or_add flags ident ~default:Flags.create
+    in
+    let record_capture ident =
+      if not (Hash_set.mem captured_set ident)
+      then (
+        Hash_set.add captured_set ident;
+        Queue.enqueue captured_order ident)
+    in
+    let resolve_subst subst_ident id =
+      Map.find subst_ident id |> Option.value ~default:id
+    in
+    let compose_sub_captures subst_ident sub_captures =
+      List.fold
+        sub_captures
+        ~init:Typed.Ident.Map.empty
+        ~f:(fun acc (orig, target) ->
+          Map.set acc ~key:orig ~data:(resolve_subst subst_ident target))
+    in
+    let collect_sub_leaves ~subst_ident sub_captures =
+      let rec visit target_ident =
+        match Map.find env target_ident with
+        | None
+        | Some (Known_fn _)
+        | Some (Self_fn { has_captures = false; _ })
+        | Some (Persistent_value _)
+        | Some (Persistent_poly_fn _)
+        | Some (Persistent_poly_value _)
+        | Some (Generic_value _)
+        | Some (Generic_fn _) -> ()
+        | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
+          (get_flags target_ident).non_addr <- true;
+          record_capture target_ident
+        | Some (Captured_poly_fn { sub_captures; _ })
+        | Some (Captured_poly_value { sub_captures; _ }) ->
+          if not (Hash_set.mem visited_sub_polys target_ident)
+          then (
+            Hash_set.add visited_sub_polys target_ident;
+            List.iter sub_captures ~f:(fun (_, sub_target) -> visit sub_target))
+      in
+      List.iter sub_captures ~f:(fun (_, target_ident) ->
+        visit (resolve_subst subst_ident target_ident))
+    in
+    let record_local_flag ident ~closure_depth ~is_addr =
+      let f = get_flags ident in
+      if is_addr then f.addressed <- true else f.non_addr <- true;
+      match Hashtbl.find bind_depth ident with
+      | Some d when closure_depth > d -> f.captured_in_closure <- true
+      | Some _ | None -> ()
+    in
+    let rec visit_ident ~bound ~subst_ident ~closure_depth ~is_addr raw_ident =
+      if Set.mem bound raw_ident
+      then record_local_flag raw_ident ~closure_depth ~is_addr
+      else (
+        let ident = resolve_subst subst_ident raw_ident in
+        if Hashtbl.mem bind_depth ident
+        then record_local_flag ident ~closure_depth ~is_addr
+        else (
+          match Map.find env ident with
+          | None
+          | Some (Known_fn { cell_slot = None; _ })
+          | Some (Self_fn { has_captures = false; _ })
+          | Some (Persistent_value _)
+          | Some (Persistent_poly_fn _)
+          | Some (Persistent_poly_value _) -> ()
+          | Some (Known_fn { cell_slot = Some _; _ }) ->
+            let f = get_flags ident in
+            if is_addr
+            then (
+              f.addressed <- true;
+              Hash_set.add addressed_captures ident;
+              record_capture ident)
+            else f.non_addr <- true
+          | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
+            let f = get_flags ident in
+            if is_addr
+            then (
+              f.addressed <- true;
+              Hash_set.add addressed_captures ident)
+            else f.non_addr <- true;
+            record_capture ident
+          | Some (Generic_value gv) ->
+            if not (Hash_set.mem visited_generics ident)
+            then (
+              Hash_set.add visited_generics ident;
+              scan
+                ~bound:(Typed.Ident.Set.singleton ident)
+                ~subst_ident:Typed.Ident.Map.empty
+                ~closure_depth
+                gv.body)
+          | Some (Generic_fn gf) ->
+            if not (Hash_set.mem visited_generics ident)
+            then (
+              Hash_set.add visited_generics ident;
+              let gf_bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
+              scan
+                ~bound:gf_bound
+                ~subst_ident:Typed.Ident.Map.empty
+                ~closure_depth:(closure_depth + 1)
+                gf.body)
+          | Some (Captured_poly_fn pf) ->
+            if not (Hash_set.mem visited_generics ident)
+            then (
+              Hash_set.add visited_generics ident;
+              let child_subst =
+                compose_sub_captures subst_ident pf.sub_captures
+              in
+              let pf_bound = Typed.Ident.Set.of_list (pf.self :: pf.params) in
+              scan
+                ~bound:pf_bound
+                ~subst_ident:child_subst
+                ~closure_depth:(closure_depth + 1)
+                pf.body;
+              collect_sub_leaves ~subst_ident pf.sub_captures)
+          | Some (Captured_poly_value pv) ->
+            if not (Hash_set.mem visited_generics ident)
+            then (
+              Hash_set.add visited_generics ident;
+              let child_subst =
+                compose_sub_captures subst_ident pv.sub_captures
+              in
+              scan
+                ~bound:(Typed.Ident.Set.singleton pv.memo_ident)
+                ~subst_ident:child_subst
+                ~closure_depth
+                pv.body;
+              collect_sub_leaves ~subst_ident pv.sub_captures)))
+    and scan ~bound ~subst_ident ~closure_depth (expr : Typed.Expr.t) =
+      match expr.desc with
+      | Addr place ->
+        (match addr_root_local place with
+         | Some id ->
+           visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:true id
+         | None -> scan ~bound ~subst_ident ~closure_depth place)
+      | Pack { slots; _ } ->
+        List.iter slots ~f:(function
+          | Typed.Expr.Pack_slot.Mut (Local id) ->
+            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:true id
+          | Exn (Local (Bound (Local id) | Persistent (Local id))) ->
+            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:false id
+          | Val sub
+          | Mut (Package_slot { pkg = sub; _ })
+          | Exn (Package_slot { pkg = sub; _ }) ->
+            scan ~bound ~subst_ident ~closure_depth sub
+          | Mut (Toplevel _) | Exn (Static _ | Local _) -> ())
+      | Fun { args; body; _ } ->
+        let child_depth = closure_depth + 1 in
+        let args = Nonempty_list.to_list args in
+        List.iter args ~f:(fun arg ->
+          Hashtbl.set bind_depth ~key:arg ~data:child_depth);
+        let bound = List.fold args ~init:bound ~f:Set.add in
+        scan ~bound ~subst_ident ~closure_depth:child_depth body
+      | Let { ident; args = _ :: _ as args; body; in_; _ } ->
+        Hashtbl.set bind_depth ~key:ident ~data:closure_depth;
+        let bound_with_ident = Set.add bound ident in
+        let child_depth = closure_depth + 1 in
+        List.iter args ~f:(fun arg ->
+          Hashtbl.set bind_depth ~key:arg ~data:child_depth);
+        let body_bound = List.fold args ~init:bound_with_ident ~f:Set.add in
+        scan ~bound:body_bound ~subst_ident ~closure_depth:child_depth body;
+        scan ~bound:bound_with_ident ~subst_ident ~closure_depth in_
+      | _ ->
+        Typed.Expr.iter_own_refs expr ~f:(function
+          | Free _ | Binder (Toplevel _) -> ()
+          | Binder (Local ident) ->
+            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:false ident);
+        Typed.Expr.iter_children expr ~f:(fun child sub ->
+          List.iter child.binds ~f:(fun id ->
+            Hashtbl.set bind_depth ~key:id ~data:closure_depth);
+          let bound = List.fold child.binds ~init:bound ~f:Set.add in
+          scan ~bound ~subst_ident ~closure_depth sub)
+    in
+    let init_list = Option.to_list self @ params in
+    List.iter init_list ~f:(fun id -> Hashtbl.set bind_depth ~key:id ~data:0);
+    let init_bound = Typed.Ident.Set.of_list init_list in
+    let init_subst = compose_sub_captures Typed.Ident.Map.empty sub_captures in
+    scan ~bound:init_bound ~subst_ident:init_subst ~closure_depth:0 body;
+    if not (List.is_empty sub_captures)
+    then collect_sub_leaves ~subst_ident:Typed.Ident.Map.empty sub_captures;
+    { flags; captured_order = Queue.to_list captured_order; addressed_captures }
+  ;;
+end
+
 module Frame_ctx = struct
   type t =
     { builder : Frame_layout.Builder.t
@@ -200,6 +471,7 @@ module Frame_ctx = struct
     ; instance : Type_instance.t
     ; level : int
     ; viewpoint : Module_path.t option
+    ; local_uses : Local_uses.t
     }
 end
 
@@ -1101,171 +1373,110 @@ let extend_owner
   | Some _, None | None, _ -> None
 ;;
 
-let rec is_addressed ident (expr : Typed.Expr.t) =
-  let rec root (e : Typed.Expr.t) =
-    let e = Typed.Expr.unwrap e in
-    match e.desc with
-    | Field (inner, _) | Poly_field (inner, _) -> root inner
-    | _ -> e
-  in
-  match expr.desc with
-  | Addr place ->
-    (match (root place).desc with
-     | Var ((Bound (Local id) | Persistent (Local id)), _) ->
-       Typed.Ident.equal id ident
-     | _ -> is_addressed ident place)
-  | Pack { slots; _ } ->
-    List.exists slots ~f:(function
-      | Typed.Expr.Pack_slot.Mut (Local id) -> Typed.Ident.equal id ident
-      | Val _ | Mut (Toplevel _ | Package_slot _) | Exn _ -> false)
-    || List.exists (Typed.Expr.sub_exprs expr) ~f:(is_addressed ident)
-  | _ -> List.exists (Typed.Expr.sub_exprs expr) ~f:(is_addressed ident)
-;;
-
-let is_captured_in_closure ident (expr : Typed.Expr.t) =
-  let rec go ~in_closure (e : Typed.Expr.t) =
-    let own =
-      if in_closure
-      then (
-        let found = ref false in
-        Typed.Expr.iter_own_refs e ~f:(function
-          | Binder (Local id) when Typed.Ident.equal id ident -> found := true
-          | Binder _ | Free _ -> ());
-        !found)
-      else false
-    in
-    own
-    ||
-    match e.desc with
-    | Fun { body; _ } -> go ~in_closure:true body
-    | Let { args = _ :: _; body; in_; _ } ->
-      go ~in_closure:true body || go ~in_closure in_
-    | _ -> List.exists (Typed.Expr.sub_exprs e) ~f:(go ~in_closure)
-  in
-  go ~in_closure:false expr
-;;
-
-(* Computes the deterministic list of enclosing frame locals captured by [body]
-   (excluding [params] and [self]), expanding through any generalized local
-   [let]s referenced inside [body]. *)
-let bind_sub_captures
+let build_capture_env
+  t
   ~(env : Binding.t Typed.Ident.Map.t)
-  (sub_captures : (Typed.Ident.t * Typed.Ident.t) list)
+  ~addressed_set
+  cap_idents
   =
-  List.fold sub_captures ~init:env ~f:(fun acc (orig_ident, target_ident) ->
-    match Map.find env target_ident with
-    | Some binding -> Map.set acc ~key:orig_ident ~data:binding
-    | None -> acc)
-;;
-
-let collect_sub_capture_idents
-  ~(env : Binding.t Typed.Ident.Map.t)
-  ~captured_order
-  ~captured_set
-  ~visited_polys
-  sub_captures
-  =
-  let rec visit target_ident =
-    match Map.find env target_ident with
-    | None
-    | Some (Known_fn _)
-    | Some (Self_fn { has_captures = false; _ })
-    | Some (Persistent_value _)
-    | Some (Persistent_poly_fn _)
-    | Some (Persistent_poly_value _)
-    | Some (Generic_value _)
-    | Some (Generic_fn _) -> ()
-    | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
-      if not (Hash_set.mem captured_set target_ident)
-      then (
-        Hash_set.add captured_set target_ident;
-        Queue.enqueue captured_order target_ident)
-    | Some (Captured_poly_fn { sub_captures; _ })
-    | Some (Captured_poly_value { sub_captures; _ }) ->
-      if not (Hash_set.mem visited_polys target_ident)
-      then (
-        Hash_set.add visited_polys target_ident;
-        List.iter sub_captures ~f:(fun (_, sub_target) -> visit sub_target))
-  in
-  List.iter sub_captures ~f:(fun (_, target_ident) -> visit target_ident)
-;;
-
-let collect_capture_idents
-  ~(env : Binding.t Typed.Ident.Map.t)
-  ~params
-  ~self
-  (body : Typed.Expr.t)
-  =
-  let captured_order = Queue.create () in
-  let captured_set = Typed.Ident.Hash_set.create () in
-  let visited_generics = Typed.Ident.Hash_set.create () in
-  let rec scan bound (expr : Typed.Expr.t) =
-    Typed.Expr.iter_own_refs expr ~f:(function
-      | Free _ | Binder (Toplevel _) -> ()
-      | Binder (Local ident) ->
-        if not (Set.mem bound ident)
-        then (
-          match Map.find env ident with
-          | None
-          | Some (Known_fn _)
-          | Some (Self_fn { has_captures = false; _ })
-          | Some (Persistent_value _)
-          | Some (Persistent_poly_fn _)
-          | Some (Persistent_poly_value _) -> ()
-          | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
-            if not (Hash_set.mem captured_set ident)
-            then (
-              Hash_set.add captured_set ident;
-              Queue.enqueue captured_order ident)
-          | Some (Generic_value gv) ->
-            if not (Hash_set.mem visited_generics ident)
-            then (
-              Hash_set.add visited_generics ident;
-              scan (Typed.Ident.Set.singleton ident) gv.body)
-          | Some (Generic_fn gf) ->
-            if not (Hash_set.mem visited_generics ident)
-            then (
-              Hash_set.add visited_generics ident;
-              let gf_bound = Typed.Ident.Set.of_list (gf.ident :: gf.params) in
-              scan gf_bound gf.body)
-          | Some (Captured_poly_fn { sub_captures; _ })
-          | Some (Captured_poly_value { sub_captures; _ }) ->
-            if not (Hash_set.mem visited_generics ident)
-            then (
-              Hash_set.add visited_generics ident;
-              collect_sub_capture_idents
-                ~env
-                ~captured_order
-                ~captured_set
-                ~visited_polys:visited_generics
-                sub_captures)));
-    Typed.Expr.iter_children expr ~f:(fun child sub ->
-      let bound = List.fold child.binds ~init:bound ~f:Set.add in
-      scan bound sub)
-  in
-  let init_bound = Typed.Ident.Set.of_list (Option.to_list self @ params) in
-  scan init_bound body;
-  Queue.to_list captured_order
-;;
-
-let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
   let%bind capture_info =
     List.fold_result cap_idents ~init:[] ~f:(fun acc ident ->
+      let wants_addr = Hash_set.mem addressed_set ident in
       match Map.find env ident with
-      | Some (Local { slot; is_cell; ty }) ->
-        let%map shape =
-          if is_cell then Ok Shape.Ptr else shape_of_concrete_ty t ty
-        in
-        (ident, Compiled.Capture_src.Local slot, is_cell, ty, shape) :: acc
-      | Some (Capture { place; is_cell; ty }) ->
-        let%map shape =
-          if is_cell then Ok Shape.Ptr else shape_of_concrete_ty t ty
-        in
-        (ident, Compiled.Capture_src.Outer_capture place, is_cell, ty, shape)
-        :: acc
+      | Some (Local { slot; cell; ty }) ->
+        (match cell with
+         | Value ->
+           let%map shape = shape_of_concrete_ty t ty in
+           ( ident
+           , Compiled.Capture_src.Local slot
+           , Capture_cell.Value
+           , ty
+           , shape )
+           :: acc
+         | Mut_cell ->
+           Ok
+             (( ident
+              , Compiled.Capture_src.Local slot
+              , Capture_cell.Mut_cell
+              , ty
+              , Shape.Ptr )
+              :: acc)
+         | Imm_cell cell_slot ->
+           if wants_addr
+           then
+             Ok
+               (( ident
+                , Compiled.Capture_src.Local cell_slot
+                , Capture_cell.Imm_cell None
+                , ty
+                , Shape.Ptr )
+                :: acc)
+           else (
+             let%map shape = shape_of_concrete_ty t ty in
+             ( ident
+             , Compiled.Capture_src.Local slot
+             , Capture_cell.Value
+             , ty
+             , shape )
+             :: acc))
+      | Some (Known_fn { cell_slot = Some cell_slot; ty; _ }) when wants_addr ->
+        Ok
+          (( ident
+           , Compiled.Capture_src.Local cell_slot
+           , Capture_cell.Imm_cell None
+           , ty
+           , Shape.Ptr )
+           :: acc)
+      | Some (Capture { place; cell; ty }) ->
+        (match cell with
+         | Value ->
+           let%map shape = shape_of_concrete_ty t ty in
+           ( ident
+           , Compiled.Capture_src.Outer_capture place
+           , Capture_cell.Value
+           , ty
+           , shape )
+           :: acc
+         | Mut_cell ->
+           Ok
+             (( ident
+              , Compiled.Capture_src.Outer_capture place
+              , Capture_cell.Mut_cell
+              , ty
+              , Shape.Ptr )
+              :: acc)
+         | Imm_cell val_slot_opt ->
+           if wants_addr
+           then
+             Ok
+               (( ident
+                , Compiled.Capture_src.Outer_capture place
+                , Capture_cell.Imm_cell None
+                , ty
+                , Shape.Ptr )
+                :: acc)
+           else (
+             match val_slot_opt with
+             | Some val_slot ->
+               let%map shape = shape_of_concrete_ty t ty in
+               ( ident
+               , Compiled.Capture_src.Local val_slot
+               , Capture_cell.Value
+               , ty
+               , shape )
+               :: acc
+             | None ->
+               Or_error.error_s
+                 [%message
+                   "Lower: immutable cell capture missing value slot"
+                     (ident : Typed.Ident.t)]))
       | Some (Self_fn { has_captures = true; ty; _ }) ->
         Ok
-          ((ident, Compiled.Capture_src.Self_closure, false, ty, Shape.Ptr)
+          (( ident
+           , Compiled.Capture_src.Self_closure
+           , Capture_cell.Value
+           , ty
+           , Shape.Ptr )
            :: acc)
       | Some
           ( Known_fn _
@@ -1295,7 +1506,12 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
       { Compiled.Capture.src; dst })
   in
   let env_fields =
-    Array.of_list_map capture_info ~f:(fun (_, _, is_cell, ty, _) ->
+    Array.of_list_map capture_info ~f:(fun (_, _, cell, ty, _) ->
+      let is_cell =
+        match cell with
+        | Capture_cell.Value -> false
+        | Mut_cell | Imm_cell _ -> true
+      in
       ty, is_cell)
   in
   (* Carry forward non-frame-dependent bindings ([Known_fn], captureless
@@ -1304,8 +1520,8 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
      idents to their [Capture] places. *)
   let child_env =
     Map.filter_map env ~f:(function
-      | ( Known_fn _
-        | Generic_value _
+      | Known_fn kf -> Some (Binding.Known_fn { kf with cell_slot = None })
+      | ( Generic_value _
         | Generic_fn _
         | Persistent_value _
         | Persistent_poly_fn _
@@ -1313,16 +1529,17 @@ let build_capture_env t ~(env : Binding.t Typed.Ident.Map.t) cap_idents =
         | Captured_poly_fn _
         | Captured_poly_value _ ) as binding -> Some binding
       | Self_fn { fn_id; arity; has_captures = false; placement; ty } ->
-        Some (Binding.Known_fn { fn_id; arity; placement; ty })
+        Some
+          (Binding.Known_fn { fn_id; arity; placement; ty; cell_slot = None })
       | Local _ | Capture _ | Self_fn { has_captures = true; _ } -> None)
   in
   let child_env =
     List.foldi
       capture_info
       ~init:child_env
-      ~f:(fun i acc (ident, _, is_cell, ty, _) ->
+      ~f:(fun i acc (ident, _, cell, ty, _) ->
         let place = Layout.place env_layout [ Field i ] in
-        Map.set acc ~key:ident ~data:(Binding.Capture { place; is_cell; ty }))
+        Map.set acc ~key:ident ~data:(Binding.Capture { place; cell; ty }))
   in
   env_layout, env_fields, captures, child_env
 ;;
@@ -1640,6 +1857,13 @@ and specialize_toplevel_global_unowned
         in
         let%bind layout = layout_of_concrete_ty t concrete_ty in
         let builder = Frame_layout.Builder.create ~with_owner:false () in
+        let local_uses =
+          Local_uses.analyze
+            ~env:Typed.Ident.Map.empty
+            ~params:[]
+            ~self:None
+            top.body
+        in
         let ctx : Frame_ctx.t =
           { builder
           ; subst = child_subst
@@ -1648,6 +1872,7 @@ and specialize_toplevel_global_unowned
           ; instance = Type_instance.of_mono_key ~parent:Root mono_key
           ; level = 0
           ; viewpoint = Some top.viewpoint
+          ; local_uses
           }
         in
         let%map init =
@@ -1700,12 +1925,53 @@ and compile_fn_body
       let%bind ty = param_ty t subst param in
       let%map layout = layout_of_concrete_ty t ty in
       let slot = Frame_layout.Builder.alloc builder layout in
-      (param, slot, ty) :: acc)
+      (param, slot, ty, layout) :: acc)
     >>| List.rev
   in
-  let env =
-    List.fold param_bindings ~init:env ~f:(fun env (param, slot, ty) ->
-      Map.set env ~key:param ~data:(Binding.Local { slot; is_cell = false; ty }))
+  let local_uses = Local_uses.analyze ~env ~params ~self:None body in
+  let%bind env, capture_vals =
+    Map.to_alist env
+    |> List.fold_result ~init:(env, []) ~f:(fun (env, acc) (ident, binding) ->
+      match (binding : Binding.t) with
+      | Capture { place; cell = Imm_cell None; ty }
+        when Local_uses.has_non_addr_use local_uses ident ->
+        let%map content_layout = layout_of_concrete_ty t ty in
+        let val_slot = Frame_layout.Builder.alloc builder content_layout in
+        let ptr_slot = Frame_layout.Builder.alloc builder Slot.ptr_layout in
+        let env =
+          Map.set
+            env
+            ~key:ident
+            ~data:
+              (Binding.Capture { place; cell = Imm_cell (Some val_slot); ty })
+        in
+        env, (val_slot, place, ptr_slot, content_layout) :: acc
+      | _ -> Ok (env, acc))
+  in
+  let env, param_cells =
+    List.fold
+      param_bindings
+      ~init:(env, [])
+      ~f:(fun (env, cells) (param, slot, ty, layout) ->
+        if Local_uses.is_addressed local_uses param
+        then (
+          let cell_slot = Frame_layout.Builder.alloc builder Slot.ptr_layout in
+          let value_slot = Frame_layout.Builder.alloc builder layout in
+          let env =
+            Map.set
+              env
+              ~key:param
+              ~data:(Binding.Local { slot; cell = Imm_cell cell_slot; ty })
+          in
+          env, (cell_slot, value_slot, layout, slot) :: cells)
+        else (
+          let env =
+            Map.set
+              env
+              ~key:param
+              ~data:(Binding.Local { slot; cell = Value; ty })
+          in
+          env, cells))
   in
   let ctx : Frame_ctx.t =
     { builder
@@ -1715,17 +1981,45 @@ and compile_fn_body
     ; instance
     ; level
     ; viewpoint
+    ; local_uses
     }
   in
   let%bind compiled_body = lower_expr t ctx env body ~tail:true in
+  let compiled_body =
+    List.fold
+      param_cells
+      ~init:compiled_body
+      ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+        Compiled.Expr.Let_mut_cell
+          { slot = cell_slot
+          ; value_slot
+          ; content_layout
+          ; placement = Compiled.Placement.Region
+          ; body = Compiled.Expr.Local slot
+          ; in_
+          })
+  in
+  let compiled_body =
+    List.fold
+      capture_vals
+      ~init:compiled_body
+      ~f:(fun in_ (val_slot, place, ptr_slot, content_layout) ->
+        Compiled.Expr.Let
+          { slot = val_slot
+          ; body =
+              Compiled.Expr.Deref
+                { ptr = Capture place; ptr_slot; content_layout }
+          ; in_
+          })
+  in
   let%map result_ty, result_layout = layout_of_ty t subst body.ty in
   let frame = Frame_layout.Builder.finalize builder in
   let arity = List.length params in
   let fn : Compiled.Fn.t =
     { id = fn_id
     ; name
-    ; params = Array.of_list_map param_bindings ~f:(fun (_, slot, _) -> slot)
-    ; param_tys = Array.of_list_map param_bindings ~f:(fun (_, _, ty) -> ty)
+    ; params = Array.of_list_map param_bindings ~f:(fun (_, slot, _, _) -> slot)
+    ; param_tys = Array.of_list_map param_bindings ~f:(fun (_, _, ty, _) -> ty)
     ; frame
     ; env_layout
     ; env_fields
@@ -1832,11 +2126,13 @@ and specialize_generic_fn
   ~scope_id
   ~instance_ty
   =
-  let cap_idents =
-    collect_capture_idents ~env ~params ~self:(Some ident) body
-  in
+  let uses = Local_uses.analyze ~env ~params ~self:(Some ident) body in
   let%bind env_layout, env_fields, captures, base_env =
-    build_capture_env t ~env cap_idents
+    build_capture_env
+      t
+      ~env
+      ~addressed_set:(Local_uses.addressed_captures uses)
+      (Local_uses.captured_idents uses)
   in
   specialize_poly_fn
     t
@@ -1888,20 +2184,15 @@ and specialize_captured_poly_fn
     Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) instance_ty
   in
   let sub_env = bind_sub_captures ~env sub_captures in
-  let cap_idents =
-    let captured_order = Queue.create () in
-    let captured_set = Typed.Ident.Hash_set.create () in
-    let visited_polys = Typed.Ident.Hash_set.create () in
-    collect_sub_capture_idents
-      ~env
-      ~captured_order
-      ~captured_set
-      ~visited_polys
-      sub_captures;
-    Queue.to_list captured_order
+  let uses =
+    Local_uses.analyze ~env ~sub_captures ~params ~self:(Some self) body
   in
   let%bind env_layout, env_fields, captures, base_env =
-    build_capture_env t ~env cap_idents
+    build_capture_env
+      t
+      ~env
+      ~addressed_set:(Local_uses.addressed_captures uses)
+      (Local_uses.captured_idents uses)
   in
   specialize_poly_fn
     t
@@ -2339,6 +2630,12 @@ and specialize_persistent_poly_value
     let gid = alloc_global_id t in
     add_global_memo t mono_key gid;
     let builder = Frame_layout.Builder.create ~with_owner:false () in
+    let child_env =
+      bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
+    in
+    let local_uses =
+      Local_uses.analyze ~env:child_env ~params:[] ~self:None body
+    in
     let pv_ctx : Frame_ctx.t =
       { builder
       ; subst = child_subst
@@ -2347,10 +2644,8 @@ and specialize_persistent_poly_value
       ; instance = Type_instance.of_mono_key ~parent:Root mono_key
       ; level
       ; viewpoint = Option.first_some viewpoint ctx.viewpoint
+      ; local_uses
       }
-    in
-    let child_env =
-      bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
     in
     let%map init = lower_expr t pv_ctx child_env body ~tail:false in
     let frame = Frame_layout.Builder.finalize builder in
@@ -2529,6 +2824,9 @@ and inline_poly_value
     Exn.protect
       ~finally:(fun () -> set_evaluating false)
       ~f:(fun () ->
+        let local_uses =
+          Local_uses.analyze ~env:value_env ~params:[] ~self:None body
+        in
         lower_expr
           t
           { ctx with
@@ -2537,6 +2835,7 @@ and inline_poly_value
           ; viewpoint
           ; scope_id = inline_scope_id
           ; instance
+          ; local_uses
           }
           value_env
           body
@@ -2909,15 +3208,17 @@ and lower_var
   = function
   | Bound (Local ident) | Persistent (Local ident) ->
     (match find_binding t env ident with
-     | Some (Local { slot; is_cell = false; _ }) ->
+     | Some (Local { slot; cell = Value | Imm_cell _; _ }) ->
        Ok (Compiled.Expr.Local slot)
-     | Some (Local { slot; is_cell = true; ty }) ->
+     | Some (Local { slot; cell = Mut_cell; ty }) ->
        let%map content_layout = layout_of_concrete_ty t ty in
        let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
        Compiled.Expr.Deref { ptr = Local slot; ptr_slot; content_layout }
-     | Some (Capture { place; is_cell = false; _ }) ->
+     | Some (Capture { place; cell = Value; _ }) ->
        Ok (Compiled.Expr.Capture place)
-     | Some (Capture { place; is_cell = true; ty }) ->
+     | Some (Capture { cell = Imm_cell (Some val_slot); _ }) ->
+       Ok (Compiled.Expr.Local val_slot)
+     | Some (Capture { place; cell = Mut_cell | Imm_cell None; ty }) ->
        let%map content_layout = layout_of_concrete_ty t ty in
        let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
        Compiled.Expr.Deref { ptr = Capture place; ptr_slot; content_layout }
@@ -3419,10 +3720,12 @@ and lower_pattern
       match vr with
       | Bound (Local ident) | Persistent (Local ident) ->
         (match find_binding t env ident with
-         | Some (Local { slot; is_cell = false; _ }) ->
+         | Some (Local { slot; cell = Value | Imm_cell _; _ }) ->
            Ok (Compiled.Pkg_ref.Local slot)
-         | Some (Capture { place; is_cell = false; _ }) ->
+         | Some (Capture { place; cell = Value; _ }) ->
            Ok (Compiled.Pkg_ref.Outer_capture place)
+         | Some (Capture { cell = Imm_cell (Some val_slot); _ }) ->
+           Ok (Compiled.Pkg_ref.Local val_slot)
          | Some (Persistent_value { persistent_ident; ty; _ }) ->
            (match%bind
               specialize_persistent_value
@@ -3699,14 +4002,50 @@ and lower_match_cases
         ~scrutinee_layout
         pattern
     in
-    let arm_env =
-      Map.fold bind_slots ~init:env ~f:(fun ~key:ident ~data:(slot, ty) env ->
-        Map.set
-          env
-          ~key:ident
-          ~data:(Binding.Local { slot; is_cell = false; ty }))
+    let arm_env, pat_cells =
+      Map.fold
+        bind_slots
+        ~init:(env, [])
+        ~f:(fun ~key:ident ~data:(slot, ty) (arm_env, cells) ->
+          if Local_uses.is_addressed ctx.local_uses ident
+          then (
+            let cell_slot =
+              Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+            in
+            let value_slot =
+              Frame_layout.Builder.alloc ctx.builder slot.layout
+            in
+            let arm_env =
+              Map.set
+                arm_env
+                ~key:ident
+                ~data:(Binding.Local { slot; cell = Imm_cell cell_slot; ty })
+            in
+            arm_env, (cell_slot, value_slot, slot.layout, slot) :: cells)
+          else (
+            let arm_env =
+              Map.set
+                arm_env
+                ~key:ident
+                ~data:(Binding.Local { slot; cell = Value; ty })
+            in
+            arm_env, cells))
     in
     let%map compiled_body = lower_expr t ctx arm_env body ~tail in
+    let compiled_body =
+      List.fold
+        pat_cells
+        ~init:compiled_body
+        ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+          Compiled.Expr.Let_mut_cell
+            { slot = cell_slot
+            ; value_slot
+            ; content_layout
+            ; placement = Compiled.Placement.Region
+            ; body = Compiled.Expr.Local slot
+            ; in_
+            })
+    in
     { Compiled.Match_case.pattern = compiled_pat; body = compiled_body } :: acc)
   >>| List.rev
   >>| Array.of_list
@@ -3793,10 +4132,16 @@ and capture_quote_ident
       in
       let%map kind, hit_cycle =
         ((match find_binding t env ident with
-          | Some (Local { slot; is_cell; ty }) ->
-            value (Local slot) ~is_cell ~ty
-          | Some (Capture { place; is_cell; ty }) ->
-            value (Outer_capture place) ~is_cell ~ty
+          | Some (Local { slot; cell = Value | Imm_cell _; ty }) ->
+            value (Local slot) ~is_cell:false ~ty
+          | Some (Local { slot; cell = Mut_cell; ty }) ->
+            value (Local slot) ~is_cell:true ~ty
+          | Some (Capture { place; cell = Value; ty }) ->
+            value (Outer_capture place) ~is_cell:false ~ty
+          | Some (Capture { cell = Imm_cell (Some val_slot); ty; _ }) ->
+            value (Local val_slot) ~is_cell:false ~ty
+          | Some (Capture { place; cell = Mut_cell | Imm_cell None; ty }) ->
+            value (Outer_capture place) ~is_cell:true ~ty
           | Some (Self_fn { has_captures = true; ty; _ }) ->
             value Self_closure ~is_cell:false ~ty
           | Some (Known_fn { fn_id; ty; _ })
@@ -4155,14 +4500,37 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       let slot = Frame_layout.Builder.alloc ctx.builder layout in
       let body_ctx = { ctx with owner = let_owner } in
       let%bind body = lower_expr t body_ctx env body ~tail:false in
-      let env' =
-        Map.set
-          env
-          ~key:ident
-          ~data:(Binding.Local { slot; is_cell = false; ty = concrete_ty })
-      in
-      let%map in_ = lower_expr t ctx env' in_ ~tail in
-      Compiled.Expr.Let { slot; body; in_ })
+      if Local_uses.is_addressed ctx.local_uses ident
+      then (
+        let cell_slot =
+          Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+        in
+        let env' =
+          Map.set
+            env
+            ~key:ident
+            ~data:
+              (Binding.Local
+                 { slot; cell = Imm_cell cell_slot; ty = concrete_ty })
+        in
+        let%map in_ = lower_expr t ctx env' in_ ~tail in
+        Compiled.Expr.Let_mut_cell
+          { slot = cell_slot
+          ; value_slot = slot
+          ; content_layout = layout
+          ; placement = Compiled.Placement.Region
+          ; body
+          ; in_
+          })
+      else (
+        let env' =
+          Map.set
+            env
+            ~key:ident
+            ~data:(Binding.Local { slot; cell = Value; ty = concrete_ty })
+        in
+        let%map in_ = lower_expr t ctx env' in_ ~tail in
+        Compiled.Expr.Let { slot; body; in_ }))
   | Let { ident; args = _ :: _ as args; generalized; body; in_; _ } ->
     let params, body = merged_params args body in
     let%bind info = Typed.Ident.info ident in
@@ -4202,11 +4570,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       lower_expr t ctx env' in_ ~tail)
     else (
       let arity = List.length params in
-      let cap_idents =
-        collect_capture_idents ~env ~params ~self:(Some ident) body
-      in
+      let uses = Local_uses.analyze ~env ~params ~self:(Some ident) body in
       let%bind env_layout, env_fields, captures, child_env =
-        build_capture_env t ~env cap_idents
+        build_capture_env
+          t
+          ~env
+          ~addressed_set:(Local_uses.addressed_captures uses)
+          (Local_uses.captured_idents uses)
       in
       let placement = placement_of_made t ctx.subst expr.made.made in
       let fn_id = alloc_fn_id t in
@@ -4241,32 +4611,96 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~env_fields
       in
       if not has_captures
-      then (
-        let env' =
-          Map.set
-            env
-            ~key:ident
-            ~data:(Binding.Known_fn { fn_id; arity; placement; ty = fn_ty })
-        in
-        lower_expr t ctx env' in_ ~tail)
+      then
+        if Local_uses.is_addressed ctx.local_uses ident
+        then (
+          let cell_slot =
+            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+          in
+          let value_slot =
+            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+          in
+          let env' =
+            Map.set
+              env
+              ~key:ident
+              ~data:
+                (Binding.Known_fn
+                   { fn_id
+                   ; arity
+                   ; placement
+                   ; ty = fn_ty
+                   ; cell_slot = Some cell_slot
+                   })
+          in
+          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          let closure =
+            Compiled.Expr.Make_closure
+              { fn = fn_id
+              ; placement
+              ; env_layout = Slot.unit_layout
+              ; captures = [||]
+              }
+          in
+          Compiled.Expr.Let_mut_cell
+            { slot = cell_slot
+            ; value_slot
+            ; content_layout = Slot.ptr_layout
+            ; placement = Compiled.Placement.Region
+            ; body = closure
+            ; in_
+            })
+        else (
+          let env' =
+            Map.set
+              env
+              ~key:ident
+              ~data:
+                (Binding.Known_fn
+                   { fn_id; arity; placement; ty = fn_ty; cell_slot = None })
+          in
+          lower_expr t ctx env' in_ ~tail)
       else (
         let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-        let env' =
-          Map.set
-            env
-            ~key:ident
-            ~data:(Binding.Local { slot; is_cell = false; ty = fn_ty })
-        in
-        let%map in_ = lower_expr t ctx env' in_ ~tail in
         let closure =
           Compiled.Expr.Make_closure
             { fn = fn_id; placement; env_layout; captures }
         in
-        Compiled.Expr.Let { slot; body = closure; in_ }))
+        if Local_uses.is_addressed ctx.local_uses ident
+        then (
+          let cell_slot =
+            Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+          in
+          let env' =
+            Map.set
+              env
+              ~key:ident
+              ~data:
+                (Binding.Local { slot; cell = Imm_cell cell_slot; ty = fn_ty })
+          in
+          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          Compiled.Expr.Let_mut_cell
+            { slot = cell_slot
+            ; value_slot = slot
+            ; content_layout = Slot.ptr_layout
+            ; placement = Compiled.Placement.Region
+            ; body = closure
+            ; in_
+            })
+        else (
+          let env' =
+            Map.set
+              env
+              ~key:ident
+              ~data:(Binding.Local { slot; cell = Value; ty = fn_ty })
+          in
+          let%map in_ = lower_expr t ctx env' in_ ~tail in
+          Compiled.Expr.Let { slot; body = closure; in_ })))
   | Let_mut { ident; body; in_; _ } ->
     let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
     let%bind body = lower_expr t ctx env body ~tail:false in
-    if is_captured_in_closure ident in_ || is_addressed ident in_
+    if Local_uses.is_captured_in_closure ctx.local_uses ident
+       || Local_uses.is_addressed ctx.local_uses ident
     then (
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
       let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
@@ -4275,7 +4709,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         Map.set
           env
           ~key:ident
-          ~data:(Binding.Local { slot; is_cell = true; ty = concrete_ty })
+          ~data:(Binding.Local { slot; cell = Mut_cell; ty = concrete_ty })
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut_cell
@@ -4286,7 +4720,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         Map.set
           env
           ~key:ident
-          ~data:(Binding.Local { slot; is_cell = false; ty = concrete_ty })
+          ~data:(Binding.Local { slot; cell = Value; ty = concrete_ty })
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut { slot; body; in_ })
@@ -4296,12 +4730,40 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let offset = Layout.address_offset root_layout steps in
     let%map base =
       match root.desc with
-      | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
-        (match Map.find env ident with
-         | Some (Local { slot; is_cell = true; _ }) ->
+      | Var (((Bound (Local ident) | Persistent (Local ident)) as var_ref), _)
+        ->
+        (match find_binding t env ident with
+         | Some (Local { slot; cell = Mut_cell; _ }) ->
            Ok (Compiled.Expr.Local slot)
-         | Some (Capture { place; is_cell = true; _ }) ->
+         | Some (Local { cell = Imm_cell cell_slot; _ }) ->
+           Ok (Compiled.Expr.Local cell_slot)
+         | Some (Known_fn { cell_slot = Some cell_slot; _ }) ->
+           Ok (Compiled.Expr.Local cell_slot)
+         | Some (Capture { place; cell = Mut_cell | Imm_cell _; _ }) ->
            Ok (Compiled.Expr.Capture place)
+         | Some
+             ( Generic_value _
+             | Generic_fn _
+             | Persistent_value _
+             | Persistent_poly_fn _
+             | Persistent_poly_value _
+             | Captured_poly_fn _
+             | Captured_poly_value _ ) ->
+           let%map value = lower_var t ctx env root ~tail:false var_ref in
+           let cell_slot =
+             Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+           in
+           let value_slot =
+             Frame_layout.Builder.alloc ctx.builder root_layout
+           in
+           Compiled.Expr.Let_mut_cell
+             { slot = cell_slot
+             ; value_slot
+             ; content_layout = root_layout
+             ; placement = Compiled.Placement.Heap
+             ; body = value
+             ; in_ = Compiled.Expr.Local cell_slot
+             }
          | _ ->
            Or_error.error_s
              [%message
@@ -4359,9 +4821,9 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     (match var_ref with
      | Bound (Local ident) | Persistent (Local ident) ->
        (match Map.find env ident with
-        | Some (Local { slot; is_cell = false; _ }) ->
+        | Some (Local { slot; cell = Value; _ }) ->
           Ok (Compiled.Expr.Assign_local { slot; value; value_slot })
-        | Some (Local { slot; is_cell = true; _ }) ->
+        | Some (Local { slot; cell = Mut_cell; _ }) ->
           let ptr_slot =
             Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
           in
@@ -4373,7 +4835,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                ; value
                ; value_slot
                })
-        | Some (Capture { place; is_cell = true; _ }) ->
+        | Some (Capture { place; cell = Mut_cell; _ }) ->
           let ptr_slot =
             Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
           in
@@ -4411,9 +4873,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
          [%message "Lower: assigning non-variable" (var_ref : Typed.Var_ref.t)])
   | Fun { args; body; _ } ->
     let params, body = merged_params (Nonempty_list.to_list args) body in
-    let cap_idents = collect_capture_idents ~env ~params ~self:None body in
+    let uses = Local_uses.analyze ~env ~params ~self:None body in
     let%bind env_layout, env_fields, captures, child_env =
-      build_capture_env t ~env cap_idents
+      build_capture_env
+        t
+        ~env
+        ~addressed_set:(Local_uses.addressed_captures uses)
+        (Local_uses.captured_idents uses)
     in
     let placement = placement_of_made t ctx.subst expr.made.made in
     let fn_id = alloc_fn_id t in
@@ -4850,9 +5316,9 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             Compiled.Expr.Val { expr = compiled; slot }
           | Mut (Local ident) ->
             (match find_binding t env ident with
-             | Some (Local { slot; is_cell = true; _ }) ->
+             | Some (Local { slot; cell = Mut_cell; _ }) ->
                Ok (Compiled.Expr.Mut_local slot)
-             | Some (Capture { place; is_cell = true; _ }) ->
+             | Some (Capture { place; cell = Mut_cell; _ }) ->
                Ok (Compiled.Expr.Mut_capture place)
              | _ ->
                Or_error.error_s
@@ -5059,18 +5525,8 @@ let compile_expr
         in
         let env =
           List.fold
-            bound_pairs
-            ~init:Typed.Ident.Map.empty
-            ~f:(fun env (ident, slot, ty) ->
-              Map.set
-                env
-                ~key:ident
-                ~data:(Binding.Local { slot; is_cell = false; ty }))
-        in
-        let env =
-          List.fold
             poly_bindings
-            ~init:env
+            ~init:Typed.Ident.Map.empty
             ~f:
               (fun
                 env
@@ -5118,6 +5574,43 @@ let compile_expr
               in
               Map.set env ~key:ident ~data:binding)
         in
+        let local_uses =
+          Local_uses.analyze
+            ~env
+            ~params:(List.map bound_pairs ~f:(fun (ident, _, _) -> ident))
+            ~self:None
+            expr
+        in
+        let env, bound_cells =
+          List.fold
+            bound_pairs
+            ~init:(env, [])
+            ~f:(fun (env, cells) (ident, slot, ty) ->
+              if Local_uses.is_addressed local_uses ident
+              then (
+                let cell_slot =
+                  Frame_layout.Builder.alloc builder Slot.ptr_layout
+                in
+                let value_slot =
+                  Frame_layout.Builder.alloc builder slot.layout
+                in
+                let env =
+                  Map.set
+                    env
+                    ~key:ident
+                    ~data:
+                      (Binding.Local { slot; cell = Imm_cell cell_slot; ty })
+                in
+                env, (cell_slot, value_slot, slot.layout, slot) :: cells)
+              else (
+                let env =
+                  Map.set
+                    env
+                    ~key:ident
+                    ~data:(Binding.Local { slot; cell = Value; ty })
+                in
+                env, cells))
+        in
         let ctx : Frame_ctx.t =
           { builder
           ; subst = Mono_type.Subst.empty_global
@@ -5126,9 +5619,24 @@ let compile_expr
           ; instance = Root
           ; level
           ; viewpoint
+          ; local_uses
           }
         in
         let%bind body = lower_expr t ctx env expr ~tail:false in
+        let body =
+          List.fold
+            bound_cells
+            ~init:body
+            ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+              Compiled.Expr.Let_mut_cell
+                { slot = cell_slot
+                ; value_slot
+                ; content_layout
+                ; placement = Compiled.Placement.Region
+                ; body = Compiled.Expr.Local slot
+                ; in_
+                })
+        in
         let%map result_ty, result_layout =
           match expr.desc with
           | Error _ -> Ok (Type.unit, Slot.unit_layout)

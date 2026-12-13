@@ -1717,6 +1717,24 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
   | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
     (match Env.find_slot env ~fallback:t.env ident with
      | This cell ->
+       let cell =
+         if Option.is_some (Scope.generic_let (Env.scope env) ident)
+         then (
+           match cell.value with
+           | This v ->
+             let v' =
+               instantiate_var
+                 t
+                 ~env
+                 ~ident
+                 ~caller:type_subst
+                 ~instance:expr.ty
+                 v
+             in
+             if phys_equal v' v then cell else { Env.Slot.value = This v' }
+           | Null -> cell)
+         else cell
+       in
        Eval_result.return { Store_place.cell = Slot cell; path = [] }
      | Null ->
        Eval_result.error_s

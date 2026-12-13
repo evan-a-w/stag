@@ -122,20 +122,22 @@ e.*.x <- v          (* write a field of the pointee *)
 it are reads and stores of the place:
 
 ```ocaml
-&x                  (* a let mut variable *)
+&x                  (* a local variable (writable for let mut, read_only for immutable) *)
 &x.f.g              (* a field of one *)
 &p.*   &p.*.f       (* a pointee (that is p), or a field of it *)
 &a.[i]   &a.[i].f   (* an array element, or a field of it *)
 &b.*.f              (* through a box[t]: a box, never stored to *)
 ```
 
-- `&x` is of a [`let mut`](syntax.md#mutable-variables) variable `x` bound
-  at the same stage: its cell, so a variable both captured by a closure and
-  addressed shares one cell. It is `local`, so cannot escape the variable's
-  region (nor be taken in an `exclave_`, whose region has ended), though it
-  may leave a closure or a `region_` inside it. An immutable variable, a
-  toplevel or a variable of another stage (`.< &x >.` of an `x` outside the
-  quote) has no address.
+- `&x` is of a local variable `x` bound at the same stage: a `writable` pointer
+  for [`let mut`](syntax.md#mutable-variables) (sharing its cell with any
+  closure capturing it), and a `read_only` pointer for an immutable local
+  (`let`, parameter, pattern binding, or concrete `let module M = struct ... end`
+  binding; its value must be `global` modulo crossing, and `&x` cannot be taken
+  in `x`'s own recursive definition). It is `local`, so cannot escape the variable's region (nor be
+  taken in an `exclave_`, whose region has ended), though it may leave a
+  closure or a `region_` inside it. A toplevel or a variable of another stage
+  (`.< &x >.` of an `x` outside the quote) has no address.
 - Locality, access and provenance come from the base: `&p.*.f` of a
   `read_only` `p` can't be stored through, and of a `local` one is `local`.
   The pointer's cell modality is the base's composed with the fields' along
@@ -212,11 +214,13 @@ Box.at         : box['s] -> offset['s, 'a @@ m] -> box['a]                (* &b.
 place.@o                                  (* the part of place at o *)
 ```
 
-- `place.@o` is a place, like `place.f`: it is read (`p.*.@o`), stored to
-  (`p.*.@o <- v`) and addressed (`&p.*.@o`, `&x.@o` of a `let mut` `x`) with
-  the rules of `&` above, so `Ptr.at p (.b)` is `&p.*.b`, with the same modes
-  (locality, access and provenance of the base; its cell composes the offset's modality). An
-  immutable value has no `.@` (`r.@o` is "no address to take").
+- `place.@o` is a place, like `place.f`: it is read (`p.*.@o`, `x.@o`), stored
+  to (`p.*.@o <- v`, `x.@o <- v` for a `let mut` `x`) and addressed
+  (`&p.*.@o`, `&x.@o`) with the rules of `&` above, so `Ptr.at p (.b)` is
+  `&p.*.b`, with the same modes (locality, access and provenance of the base;
+  its cell composes the offset's modality). For an immutable local `x`, `x.@o`
+  and `&x.@o` are `read_only` (so `x.@o <- v` is rejected). A non-place
+  expression has no `.@`.
 - Once monomorphised an offset is a byte offset (one word), and
   `Offset.compose` adds them. The [contiguity](#pointers) rule is the `&`
   one: a literal to a part with both scalars and pointers is an error when

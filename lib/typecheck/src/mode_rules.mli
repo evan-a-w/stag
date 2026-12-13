@@ -496,6 +496,21 @@ val address
   -> loc:Loc.t
   -> unit
 
+(** [&x], of an immutable local [entry]: a [local read_only] pointer to a cell
+    holding its value. Calls [make] with the cell's [Mode_arg.t] to build the
+    pointer expression and its type. *)
+val address_immutable
+  :  ?sealed:Mode_arg.Const.t
+  -> Ctx.t
+  -> Expected.t
+  -> Env.Entry.t
+  -> locks:Env.Lock.t list
+  -> held_ty:Type.ty
+  -> name:string
+  -> loc:Loc.t
+  -> (Mode_arg.t -> 'a * Type.ty)
+  -> 'a
+
 (** The meet of two cells' modes (or of offsets' modalities): exact, but when
     both are unknown variables, the first, constrained to be at most the second. *)
 val meet_cells : Ctx.t -> Mode_arg.t -> Mode_arg.t -> loc:Loc.t -> Mode_arg.t
