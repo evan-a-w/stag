@@ -328,7 +328,7 @@ module Builder = struct
       record t id r ~chain ~make:(fun row -> Entry.Record row)
     | TVariant { id; row = r } ->
       record t id r ~chain ~make:(fun row -> Entry.Variant row)
-    | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ ->
+    | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ | TImplicit _ ->
       through
         t
         ~linked:t.linked_tys
@@ -355,6 +355,9 @@ module Builder = struct
       let context = row t context in
       Code { inner; context; mode = side t mode }
     | TPackage pkg -> Package (package_sig t pkg)
+    | TImplicit _ ->
+      raise_s
+        [%message "Type_table.Builder: unresolved TImplicit in code value"]
     | TVar _ | TRecord _ | TVariant _ ->
       raise_s [%message "Type_table.Builder: not a structure"]
 

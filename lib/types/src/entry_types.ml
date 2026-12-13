@@ -119,6 +119,11 @@ let simplify ~is_generalized ~tys ~presences ~rows ~kept =
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
       then walk_row row
     | TPackage pkg -> walk_package_sig pkg
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> walk_ty w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) -> Option.iter st ~f:walk_ty);
+      Option.iter param.inline_sig ~f:walk_package_sig;
+      walk_ty body
   and walk_package_sig (pkg : Type.package_sig) =
     List.iter pkg.items ~f:(function
       | PType { kind = PAbstract; _ } -> ()

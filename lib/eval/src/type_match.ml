@@ -473,6 +473,46 @@ let walk_roots
     | TPackage ps, None -> walk_package_sig ~fuel ~self_map ~bound ps None
     | TPackage ps, Some (TPackage pi) ->
       walk_package_sig ~fuel ~self_map ~bound ps (Some pi)
+    | TImplicit { param = ps; body = bs }, None ->
+      List.iter ps.with_types ~f:(fun w ->
+        walk_ty
+          ~fuel
+          ~self_map
+          ~bound
+          ~expanding_s:empty
+          ~expanding_i:empty
+          w.rhs
+          None);
+      walk_ty
+        ~fuel
+        ~self_map
+        ~bound
+        ~expanding_s:empty
+        ~expanding_i:empty
+        bs
+        None
+    | ( TImplicit { param = ps; body = bs }
+      , Some (TImplicit { param = pi; body = bi }) ) ->
+      let self_map' = Map.set self_map ~key:ps.self ~data:pi.self in
+      if List.length ps.with_types = List.length pi.with_types
+      then
+        List.iter2_exn ps.with_types pi.with_types ~f:(fun ws wi ->
+          walk_ty
+            ~fuel
+            ~self_map
+            ~bound
+            ~expanding_s:empty
+            ~expanding_i:empty
+            ws.rhs
+            (Some wi.rhs));
+      walk_ty
+        ~fuel
+        ~self_map:self_map'
+        ~bound
+        ~expanding_s:empty
+        ~expanding_i:empty
+        bs
+        (Some bi)
     | _ -> ()
   and walk_package_sig
     ~fuel

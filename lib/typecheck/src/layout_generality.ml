@@ -39,7 +39,22 @@ let take tys =
   let reached = Scheme.reached_vars ~rank:0 tys in
   let free_pf = List.filter reached ~f:unrestricted_pf in
   let free_unsized = List.filter reached ~f:unrestricted_unsized in
+  let row_implicits =
+    List.filter_map reached ~f:(function
+      | Scheme.Reached.Row var ->
+        (match Type.canonical_row (RVar var) with
+         | RVar var ->
+           Some (var, Canonical_name.Set.of_list (Type.Var.row_implicits var))
+         | REmpty | RExtend _ -> None)
+      | Ty _ | Presence _ -> None)
+  in
   fun () ->
     List.for_all free_pf ~f:unrestricted_pf
     && List.for_all free_unsized ~f:unrestricted_unsized
+    && List.for_all row_implicits ~f:(fun (var, before) ->
+      match Type.canonical_row (RVar var) with
+      | RVar var ->
+        let now = Canonical_name.Set.of_list (Type.Var.row_implicits var) in
+        Set.is_subset now ~of_:before
+      | REmpty | RExtend _ -> false)
 ;;

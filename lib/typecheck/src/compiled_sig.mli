@@ -70,10 +70,25 @@ module Dropped : sig
   val declares : t -> Namespace.Name.t -> bool
 end
 
+(** Provenance of a compiled signature for signature-preserving printing of
+    [implicit module] items (e.g. [Copy with type t = int] or an [include]
+    bundle). *)
+module Sig_origin : sig
+  type t =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+  [@@deriving sexp_of]
+end
+
 type t =
   | Sig of
       { self : Module_path.t
       ; items : item list
+      ; named_sigs : Canonical_name.Set.t
+      ; sig_origin : Sig_origin.t option
       ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
       }
@@ -88,6 +103,15 @@ and param =
   ; self : int
   ; sig_ : t
   ; loc : Loc.t
+  }
+
+and implicit_module =
+  { name : string
+  ; type_params : (string * Type.arg) list
+  ; implicit_params : param list
+  ; sig_ : t
+  ; loc : Loc.t
+  ; name_loc : Loc.t
   }
 
 and item =
@@ -107,6 +131,7 @@ and item =
       ; loc : Loc.t
       ; name_loc : Loc.t
       }
+  | Implicit_module of implicit_module
 [@@deriving sexp_of]
 
 module Param : sig
@@ -115,6 +140,18 @@ module Param : sig
     ; self : int
     ; sig_ : t
     ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Implicit_module : sig
+  type nonrec t = implicit_module =
+    { name : string
+    ; type_params : (string * Type.arg) list
+    ; implicit_params : param list
+    ; sig_ : t
+    ; loc : Loc.t
+    ; name_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -137,11 +174,19 @@ module Item : sig
         ; loc : Loc.t
         ; name_loc : Loc.t
         }
+    | Implicit_module of implicit_module
   [@@deriving sexp_of]
 end
 
 val witness : t -> Error_sink.Reported.t option
 val with_witness : t -> Error_sink.Reported.t option -> t
+val named_sigs : t -> Canonical_name.Set.t
+val sig_origin : t -> Sig_origin.t option
+
+(** Marks a compiled signature as the definition of the named module type [cn],
+    adding [cn] to [named_sigs] and setting [sig_origin] to [Named]. *)
+val with_named_sig : Canonical_name.t -> t -> t
+
 val dropped : t -> Dropped.t
 val is_dropped : t -> bool
 
@@ -152,6 +197,8 @@ val find_val : t -> string -> Val.t option
 val find_type : t -> string -> Type_decl.t option
 val find_exception : t -> string -> Exception.t option
 val find_module : t -> string -> t option
+val find_implicit_module : t -> string -> Implicit_module.t option
+val implicit_modules : t -> Implicit_module.t list
 val find_module_type : t -> string -> t option
 val find_module_type_with_loc : t -> string -> (t * Loc.t) option
 val find_module_alias : t -> string -> Module_alias.t option
@@ -293,3 +340,4 @@ val apply_with_module
   -> t * (Canonical_name.t * Signature.Type_decl.t) list
 
 val to_signature_module_type : t -> Signature.Module_type.t
+val to_implicit_module_type : t -> Signature.Implicit_module_type.t

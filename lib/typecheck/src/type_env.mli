@@ -196,6 +196,14 @@ module Enclosing_vars : sig
   type t
 end
 
+(** Wraps an optional outer [Enclosing_vars.t] with additional rigid type
+    parameters [params] (shadowing any same-named outer variables). *)
+val enclosing_with_params
+  :  t
+  -> outer:Enclosing_vars.t option
+  -> params:Type.arg String.Map.t
+  -> Enclosing_vars.t
+
 (** Sets how [t] attaches the default sizedness watcher to newly created type
     and row variables in annotations, and checks sizedness of exception payload
     types. *)
@@ -218,6 +226,36 @@ val set_package_elaborate
       -> loc:Loc.t
       -> (Type.package_sig, Typecheck_error.t) Result.t)
   -> unit
+
+(** Registers the callback used by [Type_env] to elaborate [{M : S}] in
+    [Implicit_arrow] type expressions into a [Type.Implicit_sig.t] and a
+    [Local_lookup.Module.t] binding [M] in the codomain. *)
+val set_implicit_sig_elaborate
+  :  t
+  -> (module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> local_lookup:Local_lookup.t
+      -> param_name:string
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> ( Type.Implicit_sig.t * Local_lookup.Module.t
+           , Typecheck_error.t )
+           Result.t)
+  -> unit
+
+(** Records rigid abstract type parameters [['a, ...]] in scope inside the
+    [implicit module] at [path] while its signature and body are checked. *)
+val set_implicit_type_params
+  :  t
+  -> Module_path.t
+  -> (string * Canonical_name.t * Type.ty) list
+  -> unit
+
+val find_implicit_type_params
+  :  t
+  -> Module_path.t
+  -> (string * Canonical_name.t * Type.ty) list option
 
 (** Elaborates a type expression using [params] (bound locally, shadowing
     [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.

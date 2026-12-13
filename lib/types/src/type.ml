@@ -58,6 +58,27 @@ and ty =
       }
   | TVar of (ty, Nothing.t) var
   | TPackage of package_sig
+  | TImplicit of
+      { param : implicit_sig
+      ; body : ty
+      }
+
+and implicit_with_type =
+  { module_path : string list
+  ; name : string
+  ; params : arg list
+  ; rhs : ty
+  }
+
+and implicit_sig =
+  { param : string
+  ; self : int
+  ; sig_name : Canonical_name.t option
+  ; named_sigs : Canonical_name.Set.t
+  ; with_types : implicit_with_type list
+  ; sig_types : (string * ty option) list
+  ; inline_sig : package_sig option
+  }
 
 and package_sig =
   { self : Module_path.t
@@ -309,6 +330,39 @@ module Var = struct
     Option.is_some (Watcher.find t.watchers sized_row_key)
   ;;
 
+  let row_implicit_key : Canonical_name.t Type_equal.Id.t =
+    Type_equal.Id.create ~name:"row_implicit" Canonical_name.sexp_of_t
+  ;;
+
+  let row_implicits (t : (row, bound) t) =
+    Watcher.find_all t.watchers row_implicit_key
+    |> List.dedup_and_sort ~compare:Canonical_name.compare
+  ;;
+
+  let rec add_row_implicit (t : (row, bound) t) (sig_name : Canonical_name.t) =
+    let existing = Watcher.find_all t.watchers row_implicit_key in
+    if not (List.mem existing sig_name ~equal:Canonical_name.equal)
+    then (
+      let rec propagate_row (row : row) =
+        match row with
+        | REmpty -> Ok ()
+        | RVar { state = Link target; _ } -> propagate_row target
+        | RVar other ->
+          add_row_implicit other sig_name;
+          Ok ()
+        | RExtend (_, _, _, _, _, rest) -> propagate_row rest
+      in
+      let watcher =
+        Watcher.create
+          row_implicit_key
+          sig_name
+          ~bind:(fun _ row -> propagate_row row)
+          ~instantiate:(fun cn ~at:_ -> Some cn)
+          ~generalize:(fun _ -> Ok ())
+      in
+      set_watchers t (watcher :: t.watchers))
+  ;;
+
   let rank_exn t =
     match t.state with
     | Unbound rank -> rank
@@ -362,7 +416,8 @@ let[@zero_alloc] rec canonical_ty ty =
   | TCode _
   | TRecord _
   | TVariant _
-  | TPackage _ -> ty
+  | TPackage _
+  | TImplicit _ -> ty
 ;;
 
 let[@zero_alloc] rec canonical_row row =
@@ -523,7 +578,7 @@ module Frontier = struct
         | ARow _ | AMode _ -> raise Not_only_variables)
     | TTuple tys ->
       List.fold tys ~init:into ~f:(fun into ty -> collect ty ~into)
-    | TArrow _ | TCode _ | TRecord _ | TVariant _ | TPackage _ ->
+    | TArrow _ | TCode _ | TRecord _ | TVariant _ | TPackage _ | TImplicit _ ->
       raise Not_only_variables
 
   and add (var : (ty, Nothing.t) var) ~into =
@@ -802,6 +857,8 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
          | By_entries nodes ->
            Link_pairs.seen nodes id1 right || same_entries comparison row1 row2)
      | TPackage p1, TPackage p2 -> same_package_sig comparison p1 p2
+     | TImplicit { param = p1; body = b1 }, TImplicit { param = p2; body = b2 }
+       -> same_implicit_sig_and_body comparison p1 b1 p2 b2
      | ( ( TVar _
          | TCon _
          | TArrow _
@@ -809,8 +866,61 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
          | TCode _
          | TRecord _
          | TVariant _
-         | TPackage _ )
+         | TPackage _
+         | TImplicit _ )
        , _ ) -> false)
+
+and same_implicit_with_type (comparison : Comparison.t) w1 w2 =
+  List.equal String.equal w1.module_path w2.module_path
+  && String.equal w1.name w2.name
+  &&
+  match List.zip w1.params w2.params with
+  | Unequal_lengths -> false
+  | Ok pairs ->
+    let extended =
+      List.fold_until
+        pairs
+        ~init:comparison
+        ~f:(fun acc -> function
+          | ATy (TVar v1), ATy (TVar v2) ->
+            Continue { acc with ty_params = (v1.id, v2.id) :: acc.ty_params }
+          | ARow (RVar v1), ARow (RVar v2) ->
+            Continue { acc with row_params = (v1.id, v2.id) :: acc.row_params }
+          | AMode (Var m1), AMode (Var m2) ->
+            Continue
+              { acc with
+                mode_params =
+                  (Mode.Var.id m1, Mode.Var.id m2) :: acc.mode_params
+              }
+          | _ -> Stop None)
+        ~finish:Option.some
+    in
+    (match extended with
+     | Some extended -> same_ty' extended w1.rhs w2.rhs
+     | None ->
+       List.equal (same_arg comparison) w1.params w2.params
+       && same_ty' comparison w1.rhs w2.rhs)
+
+and same_implicit_sig_and_body comparison p1 b1 p2 b2 =
+  Option.equal
+    (same_canonical_name ~self_map:comparison.self_map)
+    p1.sig_name
+    p2.sig_name
+  && (let s1 = Set.to_list p1.named_sigs in
+      let s2 = Set.to_list p2.named_sigs in
+      List.equal (same_canonical_name ~self_map:comparison.self_map) s1 s2)
+  && List.equal (same_implicit_with_type comparison) p1.with_types p2.with_types
+  && List.equal
+       (fun (n1, t1) (n2, t2) ->
+         String.equal n1 n2 && Option.equal (same_ty' comparison) t1 t2)
+       p1.sig_types
+       p2.sig_types
+  &&
+  let comparison' =
+    { comparison with self_map = (p1.self, p2.self) :: comparison.self_map }
+  in
+  Option.equal (same_package_sig comparison') p1.inline_sig p2.inline_sig
+  && same_ty' comparison' b1 b2
 
 and same_package_sig (comparison : Comparison.t) p1 p2 =
   let comparison_opt =
@@ -1145,6 +1255,7 @@ let compare_ty ty1 ty2 =
     | TRecord _ -> 5
     | TVariant _ -> 6
     | TPackage _ -> 7
+    | TImplicit _ -> 8
   in
   let rec go_ty (env : Compare_env.t) ty1 ty2 =
     if phys_equal ty1 ty2
@@ -1183,6 +1294,8 @@ let compare_ty ty1 ty2 =
         | TVariant { id = id1; _ }, TVariant { id = id2; _ } ->
           Int.compare id1 id2
         | TPackage p1, TPackage p2 -> go_package_sig env p1 p2
+        | ( TImplicit { param = p1; body = b1 }
+          , TImplicit { param = p2; body = b2 } ) -> go_implicit env p1 b1 p2 b2
         | ( ( TVar _
             | TCon _
             | TArrow _
@@ -1190,8 +1303,67 @@ let compare_ty ty1 ty2 =
             | TCode _
             | TRecord _
             | TVariant _
-            | TPackage _ )
+            | TPackage _
+            | TImplicit _ )
           , _ ) -> Int.compare (ty_tag left) (ty_tag right)))
+  and go_implicit_with_type env w1 w2 =
+    let c = List.compare String.compare w1.module_path w2.module_path in
+    if c <> 0
+    then c
+    else (
+      let c = String.compare w1.name w2.name in
+      if c <> 0
+      then c
+      else (
+        let c = List.compare (go_arg env) w1.params w2.params in
+        if c <> 0 then c else go_ty env w1.rhs w2.rhs))
+  and go_implicit env p1 b1 p2 b2 =
+    let c =
+      Option.compare
+        (compare_canonical_name ~self_maps:env.self_maps)
+        p1.sig_name
+        p2.sig_name
+    in
+    if c <> 0
+    then c
+    else (
+      let c =
+        List.compare
+          (compare_canonical_name ~self_maps:env.self_maps)
+          (Set.to_list p1.named_sigs)
+          (Set.to_list p2.named_sigs)
+      in
+      if c <> 0
+      then c
+      else (
+        let c =
+          List.compare (go_implicit_with_type env) p1.with_types p2.with_types
+        in
+        if c <> 0
+        then c
+        else (
+          let c =
+            List.compare
+              (fun (n1, t1) (n2, t2) ->
+                let c = String.compare n1 n2 in
+                if c <> 0 then c else Option.compare (go_ty env) t1 t2)
+              p1.sig_types
+              p2.sig_types
+          in
+          if c <> 0
+          then c
+          else (
+            let env' =
+              { env with
+                self_maps =
+                  Compare_env.bind env.self_maps p1.self p2.self env.depth
+              ; depth = env.depth + 1
+              }
+            in
+            let c =
+              Option.compare (go_package_sig env') p1.inline_sig p2.inline_sig
+            in
+            if c <> 0 then c else go_ty env' b1 b2))))
   and go_package_sig env p1 p2 =
     match p1.self, p2.self with
     | { root = Self id1; segments = [] }, { root = Self id2; segments = [] } ->
@@ -1798,6 +1970,42 @@ let iterate
         ~extend_params:Bound_params.extend
         bound
         pkg [@nontail]
+    | TImplicit { param; body } ->
+      let rec iter_with_types = function
+        | [] -> Ok ()
+        | w :: rest ->
+          let bound' = Bound_params.extend bound w.params in
+          (match iter_ty ~guarded:true ~bound:bound' w.rhs with
+           | Ok () -> iter_with_types rest
+           | Error _ as err -> err)
+      in
+      let rec iter_sig_types = function
+        | [] -> Ok ()
+        | (_, None) :: rest -> iter_sig_types rest
+        | (_, Some t) :: rest ->
+          (match iter_ty ~guarded:true ~bound t with
+           | Ok () -> iter_sig_types rest
+           | Error _ as err -> err)
+      in
+      (match iter_with_types param.with_types with
+       | Error _ as err -> err
+       | Ok () ->
+         (match iter_sig_types param.sig_types with
+          | Error _ as err -> err
+          | Ok () ->
+            (match param.inline_sig with
+             | None -> iter_ty ~guarded ~bound body
+             | Some pkg ->
+               (match
+                  iter_package_sig_result
+                    ~on_path:(fun _ -> Ok ())
+                    ~on_ty:(fun bound ty -> iter_ty ~guarded:true ~bound ty)
+                    ~extend_params:Bound_params.extend
+                    bound
+                    pkg
+                with
+                | Ok () -> iter_ty ~guarded ~bound body
+                | Error _ as err -> err))))
   and iter_args ~guarded ~bound args =
     match args with
     | [] -> Ok ()
@@ -1907,6 +2115,61 @@ let iter_scoped_paths ~f (local_ (start : Iter_start.t)) =
         ~extend_params:(fun () _ -> ())
         ()
         pkg [@nontail]
+    | TImplicit { param; body } ->
+      let check_opt_cn = function
+        | None -> Ok ()
+        | Some cn -> f (Canonical_name.path cn)
+      in
+      let rec check_cns = function
+        | [] -> Ok ()
+        | cn :: rest ->
+          (match f (Canonical_name.path cn) with
+           | Ok () -> check_cns rest
+           | Error _ as err -> err)
+      in
+      let rec check_with_types = function
+        | [] -> Ok ()
+        | w :: rest ->
+          (match iter_args w.params with
+           | Error _ as err -> err
+           | Ok () ->
+             (match iter_ty w.rhs with
+              | Ok () -> check_with_types rest
+              | Error _ as err -> err))
+      in
+      let rec check_sig_types = function
+        | [] -> Ok ()
+        | (_, None) :: rest -> check_sig_types rest
+        | (_, Some t) :: rest ->
+          (match iter_ty t with
+           | Ok () -> check_sig_types rest
+           | Error _ as err -> err)
+      in
+      (match check_opt_cn param.sig_name with
+       | Error _ as err -> err
+       | Ok () ->
+         (match check_cns (Set.to_list param.named_sigs) with
+          | Error _ as err -> err
+          | Ok () ->
+            (match check_with_types param.with_types with
+             | Error _ as err -> err
+             | Ok () ->
+               (match check_sig_types param.sig_types with
+                | Error _ as err -> err
+                | Ok () ->
+                  (match param.inline_sig with
+                   | None -> iter_ty body
+                   | Some pkg ->
+                     (match
+                        iter_package_sig_result
+                          ~on_path:f
+                          ~on_ty:(fun () ty -> iter_ty ty)
+                          ~extend_params:(fun () _ -> ())
+                          ()
+                          pkg
+                      with
+                      | Ok () -> iter_ty body
+                      | Error _ as err -> err))))))
   and iter_args = function
     | [] -> Ok ()
     | ATy ty :: rest ->
@@ -1968,6 +2231,12 @@ let has_weak_variable ty =
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
     | TPackage pkg -> exists_package_sig ~on_ty:has_ty pkg [@nontail]
+    | TImplicit { param; body } ->
+      List.exists param.with_types ~f:(fun w -> has_ty w.rhs)
+      || List.exists param.sig_types ~f:(fun (_, t) ->
+        Option.exists t ~f:has_ty)
+      || Option.exists param.inline_sig ~f:(exists_package_sig ~on_ty:has_ty)
+      || has_ty body
   and has_arg = function
     | ATy ty -> has_ty ty
     | ARow row -> has_row row
@@ -2003,6 +2272,12 @@ let contains_error ty =
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
     | TPackage pkg -> exists_package_sig ~on_ty:has_ty pkg [@nontail]
+    | TImplicit { param; body } ->
+      List.exists param.with_types ~f:(fun w -> has_ty w.rhs)
+      || List.exists param.sig_types ~f:(fun (_, t) ->
+        Option.exists t ~f:has_ty)
+      || Option.exists param.inline_sig ~f:(exists_package_sig ~on_ty:has_ty)
+      || has_ty body
   and has_arg = function
     | ATy ty -> has_ty ty
     | ARow row -> has_row row
@@ -2168,6 +2443,33 @@ module Changes = struct
         ~extend_params:Bound_params.extend
         bound
         pkg
+    | TImplicit { param; body } ->
+      let acc =
+        List.fold param.with_types ~init:none ~f:(fun acc w ->
+          let bound' = Bound_params.extend bound w.params in
+          both acc (ty t ~bound:bound' w.rhs))
+      in
+      let acc =
+        List.fold param.sig_types ~init:acc ~f:(fun acc (_, st) ->
+          match st with
+          | None -> acc
+          | Some st -> both acc (ty t ~bound st))
+      in
+      let acc =
+        match param.inline_sig with
+        | None -> acc
+        | Some pkg ->
+          both
+            acc
+            (fold_package_sig
+               ~init:none
+               ~combine:both
+               ~on_ty:(fun bound ty' -> ty t ~bound ty')
+               ~extend_params:Bound_params.extend
+               bound
+               pkg)
+      in
+      both acc (ty t ~bound body)
 
   and con t ~bound name args =
     List.fold
@@ -2371,6 +2673,50 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
           pkg
       in
       if phys_equal pkg pkg' then ty else TPackage pkg'
+    | TImplicit { param; body } ->
+      let with_types' =
+        List.map param.with_types ~f:(fun w ->
+          let bound' = Bound_params.extend bound w.params in
+          let rhs' = map_ty ~bound:bound' w.rhs in
+          if phys_equal rhs' w.rhs then w else { w with rhs = rhs' })
+      in
+      let sig_types' =
+        List.map param.sig_types ~f:(fun ((n, st) as entry) ->
+          match st with
+          | None -> entry
+          | Some t ->
+            let t' = map_ty ~bound t in
+            if phys_equal t' t then entry else n, Some t')
+      in
+      let inline_sig' =
+        match param.inline_sig with
+        | None -> None
+        | Some pkg ->
+          let pkg' =
+            map_package_sig_preserving
+              ~on_ty:(fun bound ty -> map_ty ~bound ty)
+              ~extend_params:Bound_params.extend
+              bound
+              pkg
+          in
+          if phys_equal pkg' pkg then param.inline_sig else Some pkg'
+      in
+      let body' = map_ty ~bound body in
+      if List.for_all2_exn param.with_types with_types' ~f:phys_equal
+         && List.for_all2_exn param.sig_types sig_types' ~f:phys_equal
+         && phys_equal inline_sig' param.inline_sig
+         && phys_equal body' body
+      then ty
+      else
+        TImplicit
+          { param =
+              { param with
+                with_types = with_types'
+              ; sig_types = sig_types'
+              ; inline_sig = inline_sig'
+              }
+          ; body = body'
+          }
   and map_arg ~bound arg =
     match arg with
     | ATy ty ->
@@ -2485,6 +2831,12 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
         Hash_set.add scan_node_seen id;
         scan_row row)
     | TPackage pkg -> exists_package_sig ~on_ty:scan_ty pkg
+    | TImplicit { param; body } ->
+      List.exists param.with_types ~f:(fun w -> scan_ty w.rhs)
+      || List.exists param.sig_types ~f:(fun (_, t) ->
+        Option.exists t ~f:scan_ty)
+      || Option.exists param.inline_sig ~f:(exists_package_sig ~on_ty:scan_ty)
+      || scan_ty body
   and scan_arg : arg -> bool = function
     | ATy t -> scan_ty t
     | ARow r -> scan_row r
@@ -2595,6 +2947,49 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
             pkg
         in
         if phys_equal pkg' pkg then ty else TPackage pkg'
+      | TImplicit { param; body } ->
+        let with_types' =
+          List.map param.with_types ~f:(fun w ->
+            let rhs' = go_ty ~expanding w.rhs in
+            if phys_equal rhs' w.rhs then w else { w with rhs = rhs' })
+        in
+        let sig_types' =
+          List.map param.sig_types ~f:(fun ((n, st) as entry) ->
+            match st with
+            | None -> entry
+            | Some t ->
+              let t' = go_ty ~expanding t in
+              if phys_equal t' t then entry else n, Some t')
+        in
+        let inline_sig' =
+          match param.inline_sig with
+          | None -> None
+          | Some pkg ->
+            let pkg' =
+              map_package_sig_preserving
+                ~on_ty:(fun () t -> go_ty ~expanding t)
+                ~extend_params:(fun () _ -> ())
+                ()
+                pkg
+            in
+            if phys_equal pkg' pkg then param.inline_sig else Some pkg'
+        in
+        let body' = go_ty ~expanding body in
+        if List.for_all2_exn param.with_types with_types' ~f:phys_equal
+           && List.for_all2_exn param.sig_types sig_types' ~f:phys_equal
+           && phys_equal inline_sig' param.inline_sig
+           && phys_equal body' body
+        then ty
+        else
+          TImplicit
+            { param =
+                { param with
+                  with_types = with_types'
+                ; sig_types = sig_types'
+                ; inline_sig = inline_sig'
+                }
+            ; body = body'
+            }
     and rewrite_tcon ~expanding orig name args' args_changed =
       match rewrite_con ~expanding name args' with
       | `Unchanged -> if args_changed then TCon (name, args') else orig
@@ -2743,6 +3138,65 @@ let substitute_self_impl ~self ~target ~id:fresh_id =
       else (
         let pkg' = go_package_sig pkg in
         if phys_equal pkg' pkg then ty else TPackage pkg')
+    | TImplicit { param; body } ->
+      let subst_cn (cn : Canonical_name.t) =
+        let m' = subst_path cn.module_ in
+        if phys_equal m' cn.module_ && Module_path.equal m' cn.module_
+        then cn
+        else Canonical_name.create m' cn.name
+      in
+      let sig_name' = Option.map param.sig_name ~f:subst_cn in
+      let named_sigs' =
+        Set.map (module Canonical_name) param.named_sigs ~f:subst_cn
+      in
+      let with_types' =
+        List.map param.with_types ~f:(fun w ->
+          let rhs' = go_ty w.rhs in
+          if phys_equal rhs' w.rhs then w else { w with rhs = rhs' })
+      in
+      let sig_types' =
+        List.map param.sig_types ~f:(fun ((n, st) as entry) ->
+          match st with
+          | None -> entry
+          | Some t ->
+            let t' = go_ty t in
+            if phys_equal t' t then entry else n, Some t')
+      in
+      let inline_sig', body' =
+        if Int.equal param.self self
+        then param.inline_sig, body
+        else (
+          let inline_sig' =
+            match param.inline_sig with
+            | None -> None
+            | Some pkg ->
+              if shadows_self pkg
+              then param.inline_sig
+              else (
+                let pkg' = go_package_sig pkg in
+                if phys_equal pkg' pkg then param.inline_sig else Some pkg')
+          in
+          inline_sig', go_ty body)
+      in
+      if Option.equal Canonical_name.equal sig_name' param.sig_name
+         && Canonical_name.Set.equal named_sigs' param.named_sigs
+         && List.for_all2_exn param.with_types with_types' ~f:phys_equal
+         && List.for_all2_exn param.sig_types sig_types' ~f:phys_equal
+         && phys_equal inline_sig' param.inline_sig
+         && phys_equal body' body
+      then ty
+      else
+        TImplicit
+          { param =
+              { param with
+                sig_name = sig_name'
+              ; named_sigs = named_sigs'
+              ; with_types = with_types'
+              ; sig_types = sig_types'
+              ; inline_sig = inline_sig'
+              }
+          ; body = body'
+          }
   and go_package_sig (pkg : package_sig) : package_sig =
     let self' = subst_path pkg.self in
     let items' = List.map pkg.items ~f:go_package_item in
@@ -2984,6 +3438,8 @@ module Sexper = struct
     | TRecord { id; row = r } -> node t id ~name:"TRecord" r
     | TVariant { id; row = r } -> node t id ~name:"TVariant" r
     | TPackage pkg -> List [ Atom "TPackage"; package_sig t pkg ]
+    | TImplicit { param; body } ->
+      List [ Atom "TImplicit"; implicit_sig t param; ty t body ]
     | TVar { state = Link target; abbreviation = Some _; _ } -> ty t target
     | TVar v ->
       let structural target =
@@ -2992,6 +3448,73 @@ module Sexper = struct
         | _ -> false
       in
       List [ Atom "TVar"; var t t.tys v ~structural ~sexp_of_link:(ty t) ]
+
+  and implicit_with_type
+    t
+    ({ module_path; name; params; rhs } : implicit_with_type)
+    : Sexp.t
+    =
+    List
+      ([ Sexp.Atom "With_type"
+       ; List (List.map module_path ~f:(fun s -> Sexp.Atom s))
+       ; Atom name
+       ]
+       @ (if List.is_empty params
+          then []
+          else [ Sexp.List (List.map params ~f:(arg t)) ])
+       @ [ ty t rhs ])
+
+  and implicit_sig
+    t
+    ({ param; self; sig_name; named_sigs; with_types; sig_types; inline_sig } :
+      implicit_sig)
+    : Sexp.t
+    =
+    let fields =
+      [ Sexp.List [ Atom "param"; Atom param ]
+      ; List [ Atom "self"; Int.sexp_of_t self ]
+      ]
+      @ (match sig_name with
+         | None -> []
+         | Some cn ->
+           [ Sexp.List [ Atom "sig_name"; Canonical_name.sexp_of_t cn ] ])
+      @ (if Set.is_empty named_sigs
+         then []
+         else
+           [ Sexp.List
+               [ Atom "named_sigs"
+               ; List
+                   (List.map
+                      (Set.to_list named_sigs)
+                      ~f:Canonical_name.sexp_of_t)
+               ]
+           ])
+      @ (if List.is_empty with_types
+         then []
+         else
+           [ Sexp.List
+               [ Atom "with_types"
+               ; List (List.map with_types ~f:(implicit_with_type t))
+               ]
+           ])
+      @ (if List.is_empty sig_types
+         then []
+         else
+           [ Sexp.List
+               [ Atom "sig_types"
+               ; List
+                   (List.map sig_types ~f:(fun (n, opt) ->
+                      match opt with
+                      | None -> Sexp.Atom n
+                      | Some st -> Sexp.List [ Atom n; ty t st ]))
+               ]
+           ])
+      @
+      match inline_sig with
+      | None -> []
+      | Some pkg -> [ Sexp.List [ Atom "inline_sig"; package_sig t pkg ] ]
+    in
+    List fields
 
   and package_sig t ({ self; items; name } : package_sig) : Sexp.t =
     let fields =
@@ -3117,6 +3640,31 @@ let sexp_of_ty ty = Sexper.ty (Sexper.create ()) ty
 let sexp_of_row row = Sexper.row (Sexper.create ()) row
 let sexp_of_presence = Sexper.presence
 let sexp_of_arg arg = Sexper.arg (Sexper.create ()) arg
+
+module Implicit_with_type = struct
+  type t = implicit_with_type =
+    { module_path : string list
+    ; name : string
+    ; params : arg list
+    ; rhs : ty
+    }
+
+  let sexp_of_t w = Sexper.implicit_with_type (Sexper.create ()) w
+end
+
+module Implicit_sig = struct
+  type t = implicit_sig =
+    { param : string
+    ; self : int
+    ; sig_name : Canonical_name.t option
+    ; named_sigs : Canonical_name.Set.t
+    ; with_types : implicit_with_type list
+    ; sig_types : (string * ty option) list
+    ; inline_sig : package_sig option
+    }
+
+  let sexp_of_t s = Sexper.implicit_sig (Sexper.create ()) s
+end
 
 module Package_slot = struct
   type kind =
@@ -3246,6 +3794,12 @@ let side_variances ?(opaque = fun _ -> None) ~con start =
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first_visit id Invariant then row r
     | TPackage pkg -> package_sig variance pkg
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> ty Invariant w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) ->
+        Option.iter st ~f:(ty Invariant));
+      Option.iter param.inline_sig ~f:(package_sig Invariant);
+      ty variance body
   and package_sig variance pkg =
     List.iter pkg.items ~f:(function
       | PType { kind = PAbstract; _ } -> ()
@@ -3327,6 +3881,8 @@ module Printer = struct
     ; unsized : bool
         (* Whether to print [: unsized] on unsized-polymorphic vars. *)
     ; unsized_vars : string Queue.t (* Generic vars without sized watcher. *)
+    ; row_implicits : (string * Canonical_name.t) Queue.t
+        (* Row vars constrained by [..'r : Sig]. *)
     ; decl_param_ids : Int.Hash_set.t (* Type/row param ids of [PType] decls. *)
     ; layout_names : string Int.Table.t
         (* The names of the variables whose layouts are these, by id. *)
@@ -3351,7 +3907,7 @@ module Printer = struct
     ; exact : bool
     ; mutable relation : Mode_relation.t
     ; mutable side_polarities : Variance.t Int.Table.t
-    ; mutable self_prefixes : Module_path.t list
+    ; mutable self_prefixes : (Module_path.t * string option) list
     (* Of the type being rendered, as [side_variances] gives them read back. *)
     }
 
@@ -3397,6 +3953,7 @@ module Printer = struct
     ; pointer_free = Queue.create ()
     ; unsized
     ; unsized_vars = Queue.create ()
+    ; row_implicits = Queue.create ()
     ; decl_param_ids = Int.Hash_set.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()
@@ -3414,27 +3971,39 @@ module Printer = struct
 
   let print_type_name t (cn : Canonical_name.t) =
     match
-      List.find_map t.self_prefixes ~f:(fun prefix ->
-        Module_path.chop_prefix cn.module_ ~prefix)
+      List.find_map t.self_prefixes ~f:(fun (prefix, param_opt) ->
+        Option.map
+          (Module_path.chop_prefix cn.module_ ~prefix)
+          ~f:(fun segments -> param_opt, segments))
     with
-    | Some [] -> cn.name
-    | Some segments ->
+    | Some (None, []) -> cn.name
+    | Some (None, segments) ->
       String.concat
         ~sep:"."
         (List.map segments ~f:Module_path.Segment.to_string @ [ cn.name ])
+    | Some (Some param, segments) ->
+      String.concat
+        ~sep:"."
+        ((param :: List.map segments ~f:Module_path.Segment.to_string)
+         @ [ cn.name ])
     | None -> t.type_name cn
   ;;
 
   let print_module_path t (mp : Module_path.t) =
     match
-      List.find_map t.self_prefixes ~f:(fun prefix ->
-        Module_path.chop_prefix mp ~prefix)
+      List.find_map t.self_prefixes ~f:(fun (prefix, param_opt) ->
+        Option.map (Module_path.chop_prefix mp ~prefix) ~f:(fun segments ->
+          param_opt, segments))
     with
-    | Some (_ :: _ as segments) ->
+    | Some (None, (_ :: _ as segments)) ->
       String.concat
         ~sep:"."
         (List.map segments ~f:Module_path.Segment.to_string)
-    | Some [] | None -> Module_path.to_string_hum ~kind:`Module mp
+    | Some (Some param, segments) ->
+      String.concat
+        ~sep:"."
+        (param :: List.map segments ~f:Module_path.Segment.to_string)
+    | Some (None, []) | None -> Module_path.to_string_hum ~kind:`Module mp
   ;;
 
   let name t index ~weak =
@@ -4440,6 +5009,19 @@ module Printer = struct
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
     | TPackage pkg -> package_to_string ~polarity t pkg
+    | TImplicit { param; body } ->
+      let sig_str = implicit_sig_to_string t param in
+      let prev = t.self_prefixes in
+      t.self_prefixes
+      <- (Module_path.self param.self [], Some param.param) :: prev;
+      let body_str =
+        Exn.protect
+          ~finally:(fun () -> t.self_prefixes <- prev)
+          ~f:(fun () ->
+            ty_to_string ~on_spine ~polarity ~crossing t ~prec:0 body)
+      in
+      let s = sprintf "{%s : %s} -> %s" param.param sig_str body_str in
+      if prec > 0 then "(" ^ s ^ ")" else s
     | TVar var ->
       bounded_var_name
         t
@@ -4448,6 +5030,60 @@ module Printer = struct
         ~prefix:""
         ~bounds:(fun _ -> [])
 
+  and with_types_to_string t (with_types : implicit_with_type list) =
+    List.map with_types ~f:(fun { module_path; name; params; rhs } ->
+      let added_param_ids =
+        List.filter_map params ~f:(function
+          | ATy ty ->
+            (match canonical_ty ty with
+             | TVar v ->
+               Hash_set.add t.decl_param_ids v.id;
+               Some v.id
+             | _ -> None)
+          | ARow row ->
+            (match canonical_row row with
+             | RVar v ->
+               Hash_set.add t.decl_param_ids v.id;
+               Some v.id
+             | _ -> None)
+          | AMode _ -> None)
+      in
+      Exn.protect
+        ~finally:(fun () ->
+          List.iter added_param_ids ~f:(Hash_set.remove t.decl_param_ids))
+        ~f:(fun () ->
+          let qualified = String.concat ~sep:"." (module_path @ [ name ]) in
+          let head =
+            match params with
+            | [] -> qualified
+            | params ->
+              List.map params ~f:(function
+                | ATy ty -> ty_to_string t ~prec:0 ty
+                | ARow row -> record_to_string t row
+                | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+              |> String.concat ~sep:", "
+              |> sprintf "%s[%s]" qualified
+          in
+          sprintf " with type %s = %s" head (ty_to_string t ~prec:0 rhs)))
+    |> String.concat ~sep:""
+
+  and implicit_sig_to_string t (param : implicit_sig) =
+    let base =
+      match param.sig_name, param.inline_sig with
+      | Some cn, _ -> print_type_name t cn
+      | None, Some psig ->
+        package_sig_to_string ~polarity:Variance.Invariant t psig
+      | None, None ->
+        if Set.is_empty param.named_sigs
+        then "sig end"
+        else
+          Set.to_list param.named_sigs
+          |> List.map ~f:(fun cn -> "include " ^ print_type_name t cn)
+          |> String.concat ~sep:" "
+          |> sprintf "sig %s end"
+    in
+    base ^ with_types_to_string t param.with_types
+
   and package_to_string ~polarity t (pkg : package_sig) =
     match pkg.name with
     | Some cn -> sprintf "(module %s)" (print_type_name t cn)
@@ -4455,7 +5091,7 @@ module Printer = struct
 
   and package_sig_to_string ~polarity t (pkg : package_sig) =
     let prev = t.self_prefixes in
-    t.self_prefixes <- pkg.self :: prev;
+    t.self_prefixes <- (pkg.self, None) :: prev;
     let items =
       Exn.protect
         ~finally:(fun () -> t.self_prefixes <- prev)
@@ -4700,12 +5336,27 @@ module Printer = struct
       (locks_suffix t bound.locks)
 
   and row_var_name t var =
-    bounded_var_name
-      t
-      var
-      ~is_sized:(Var.is_sized_row var)
-      ~prefix:".."
-      ~bounds:(fun name -> List.map var.bounds ~f:(row_bound_to_string t name))
+    let first_appearance = not (Hashtbl.mem t.names var.id) in
+    let name =
+      bounded_var_name
+        t
+        var
+        ~is_sized:(Var.is_sized_row var)
+        ~prefix:".."
+        ~bounds:(fun name ->
+          List.map var.bounds ~f:(row_bound_to_string t name))
+    in
+    if first_appearance
+    then
+      List.iter (Var.row_implicits var) ~f:(fun cn ->
+        if not
+             (Queue.mem
+                t.row_implicits
+                (name, cn)
+                ~equal:(fun (n1, c1) (n2, c2) ->
+                  String.equal n1 n2 && Canonical_name.equal c1 c2))
+        then Queue.enqueue t.row_implicits (name, cn));
+    name
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
      it, as a generic variable does for a variable it is not generalized with. A
@@ -4916,6 +5567,7 @@ module Printer = struct
       ; bounded = Queue.create ()
       ; pointer_free = Queue.create ()
       ; unsized_vars = Queue.create ()
+      ; row_implicits = Queue.create ()
       ; decl_param_ids = Hash_set.copy t.decl_param_ids
       ; kept = Hash_set.copy t.kept
       ; elided = Hash_set.copy t.elided
@@ -5002,6 +5654,31 @@ module Printer = struct
       printed)
   ;;
 
+  let with_types t wt = eliding t ~render:(fun t -> with_types_to_string t wt)
+
+  let with_self_prefix t ~prefix ~param ~f =
+    let prev = t.self_prefixes in
+    t.self_prefixes <- (prefix, param) :: prev;
+    Exn.protect ~finally:(fun () -> t.self_prefixes <- prev) ~f
+  ;;
+
+  let register_param t (arg : arg) =
+    match arg with
+    | ATy ty ->
+      (match canonical_ty ty with
+       | TVar v ->
+         Hash_set.add t.decl_param_ids v.id;
+         var_name t v
+       | _ -> ty_to_string t ~prec:0 ty)
+    | ARow row ->
+      (match canonical_row row with
+       | RVar v ->
+         Hash_set.add t.decl_param_ids v.id;
+         ".." ^ var_name t v
+       | _ -> record_to_string t row)
+    | AMode mode -> mode_arg_to_string t mode ^ " : mode"
+  ;;
+
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
 
   let where t =
@@ -5010,6 +5687,8 @@ module Printer = struct
         name ^ " : pointer_free")
       @ List.map (Queue.to_list t.unsized_vars) ~f:(fun name ->
         name ^ " : unsized")
+      @ List.map (Queue.to_list t.row_implicits) ~f:(fun (name, cn) ->
+        sprintf "%s : %s" name (print_type_name t cn))
     in
     let modes =
       match t.modes with
@@ -5077,6 +5756,23 @@ module Snapshot = struct
     | TRecord { id; row = r } -> TRecord { id; row = row t r }
     | TVariant { id; row = r } -> TVariant { id; row = row t r }
     | TPackage pkg -> TPackage (package_sig t pkg)
+    | TImplicit { param; body } ->
+      TImplicit
+        { param =
+            { param with
+              with_types =
+                List.map param.with_types ~f:(fun w ->
+                  { w with
+                    params = List.map w.params ~f:(arg t)
+                  ; rhs = ty t w.rhs
+                  })
+            ; sig_types =
+                List.map param.sig_types ~f:(fun (n, st) ->
+                  n, Option.map st ~f:(ty t))
+            ; inline_sig = Option.map param.inline_sig ~f:(package_sig t)
+            }
+        ; body = ty t body
+        }
     | TVar v -> TVar (var t.tys v ~copy:(ty t))
 
   and package_sig t (pkg : package_sig) : package_sig =

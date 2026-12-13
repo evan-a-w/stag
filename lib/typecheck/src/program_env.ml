@@ -108,7 +108,8 @@ type t =
       (* Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
-  (* Of the signatures being elaborated, the named module types they use. *)
+      (* Of the signatures being elaborated, the named module types they use. *)
+  ; implicit_store : Implicit_entry.Store.t
   }
 
 let allocation_id t =
@@ -667,6 +668,7 @@ let create
       ; compiling_seals = Module_path.Table.create ()
       ; seal_module_types = Module_path.Table.create ()
       ; module_types_used = Stack.create ()
+      ; implicit_store = Implicit_entry.Store.create ()
       }
   in
   Lazy.force t
@@ -692,6 +694,8 @@ let set_import t import =
     if Imports.has_attributed_errors t.imports then report_used t decl)
 ;;
 
+let import_module t path = ignore (Imports.import t.imports path : bool)
+
 let add_unit
   t
   ~name
@@ -699,12 +703,14 @@ let add_unit
   ~shared
   ~toplevels
   ~types
+  ~implicits
   ~type_decls
   ~sccs
   ~mutable_idents
   ~uses
   =
   Type_env.add_slice t.type_env types;
+  Implicit_entry.Store.add_slice t.implicit_store implicits;
   List.iter type_decls ~f:(fun (name, decl) ->
     Interpreter.add_type_decl t.interpreter ~name ~decl);
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->

@@ -733,7 +733,8 @@ let%expect_test "constructors are made as the typechecker resolves them" =
       | Module_alias _
       | Module_type _
       | Module_functor _
-      | Functor _ -> [])
+      | Functor _
+      | Implicit_module _ -> [])
   in
   let source =
     List.mapi

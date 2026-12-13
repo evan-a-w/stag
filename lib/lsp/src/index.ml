@@ -810,7 +810,8 @@ let find_sig_val (items : Signature.t) name =
     | Module_alias _
     | Module_type _
     | Module_functor _
-    | Functor _ -> None)
+    | Functor _
+    | Implicit_module _ -> None)
 ;;
 
 let find_sig_module (items : Signature.t) name =
@@ -820,6 +821,7 @@ let find_sig_module (items : Signature.t) name =
     | Module _
     | Functor _
     | Module_functor _
+    | Implicit_module _
     | Module_alias _
     | Module_type _
     | Value _
@@ -838,6 +840,7 @@ let find_sig_module_or_functor (items : Signature.t) name =
     | Module _
     | Functor _
     | Module_functor _
+    | Implicit_module _
     | Module_alias _
     | Module_type _
     | Value _
@@ -852,6 +855,7 @@ let find_sig_functor (items : Signature.t) name =
     | Module _
     | Functor _
     | Module_functor _
+    | Implicit_module _
     | Module_alias _
     | Module_type _
     | Value _
@@ -866,6 +870,7 @@ let find_sig_module_type (items : Signature.t) name =
     | Module _
     | Functor _
     | Module_functor _
+    | Implicit_module _
     | Module_alias _
     | Module_type _
     | Value _
@@ -1173,7 +1178,8 @@ let collect_self_paths ~of_prelude (signature : Signature.t) =
         walk_mty
           ~prefix:(Module_path.child prefix (Name name))
           (Functor { params; result })
-      | Value _ | Type _ | Exception _ | Module_alias _ -> ())
+      | Value _ | Type _ | Exception _ | Module_alias _ | Implicit_module _ ->
+        ())
   and walk_mty ~prefix (mty : Signature.Module_type.t) =
     match mty with
     | Sig { self; items } ->

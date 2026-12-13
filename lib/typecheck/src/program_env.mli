@@ -105,6 +105,7 @@ type t = private
   (** Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
+  ; implicit_store : Implicit_entry.Store.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -301,6 +302,9 @@ val at_compile_time
     as used ([Imports.record_use]), reporting their errors. *)
 val set_import : t -> (Module_path.t -> bool) -> unit
 
+(** Triggers lazy import of the prelude unit owning [path], if any. *)
+val import_module : t -> Module_path.t -> unit
+
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
     finished, its declarations, its components, and its errors, and tells
     [interpreter] of its types and components. *)
@@ -311,6 +315,7 @@ val add_unit
   -> shared:bool
   -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
+  -> implicits:Implicit_entry.Slice.t
   -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list

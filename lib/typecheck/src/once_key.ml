@@ -130,6 +130,14 @@ module Error_key = struct
           { name : string
           ; defined_at : Loc.t
           }
+      | Signature_not_implicit of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Signature_implicit_mismatch of
+          { name : string
+          ; reason : string
+          }
       | Signature_module_alias_mismatch of
           { name : string
           ; expected : Syntax.Decl_path.t
@@ -348,12 +356,21 @@ module Error_key = struct
       | Package_functor_sig
       | Package_polymorphic_value of string
       | Package_mode_polymorphic_value of string
+      | Package_implicit_value of string
+      | Package_implicit_module of string
       | Package_unsized_value of string * string * string
       | Package_type_unknown
       | Not_a_package of string
       | Unpack_type_unknown
       | Local_module_unsupported of string
       | Modular_implicits_not_implemented
+      | Misplaced_implicit_arrow
+      | Row_implicit_in_declaration of string
+      | Implicit_functor_sig
+      | Implicit_module_missing_sig of string
+      | Implicit_module_no_named_sig of string
+      | Implicit_module_unsupported_param of string * string
+      | Implicit_non_decreasing of string * string * string
       | Already_reported
       | Alias_unresolvable of Module_path.t
       | Internal_error of string
@@ -414,6 +431,10 @@ module Error_key = struct
         Signature_module_type_mismatch { name; defined_at }
       | Signature_not_mutable { name; defined_at } ->
         Signature_not_mutable { name; defined_at }
+      | Signature_not_implicit { name; defined_at } ->
+        Signature_not_implicit { name; defined_at }
+      | Signature_implicit_mismatch { name; reason } ->
+        Signature_implicit_mismatch { name; reason }
       | Signature_module_alias_mismatch { name; expected } ->
         Signature_module_alias_mismatch { name; expected }
       | Module_alias_cycle s -> Module_alias_cycle s
@@ -562,6 +583,8 @@ module Error_key = struct
       | Package_polymorphic_value { name } -> Package_polymorphic_value name
       | Package_mode_polymorphic_value { name } ->
         Package_mode_polymorphic_value name
+      | Package_implicit_value { name } -> Package_implicit_value name
+      | Package_implicit_module { name } -> Package_implicit_module name
       | Package_unsized_value { kind; name; ty } ->
         Package_unsized_value (kind, name, ty)
       | Package_type_unknown -> Package_type_unknown
@@ -569,6 +592,16 @@ module Error_key = struct
       | Unpack_type_unknown -> Unpack_type_unknown
       | Local_module_unsupported what -> Local_module_unsupported what
       | Modular_implicits_not_implemented -> Modular_implicits_not_implemented
+      | Misplaced_implicit_arrow -> Misplaced_implicit_arrow
+      | Row_implicit_in_declaration row -> Row_implicit_in_declaration row
+      | Implicit_functor_sig -> Implicit_functor_sig
+      | Implicit_module_missing_sig name -> Implicit_module_missing_sig name
+      | Implicit_module_no_named_sig { name } ->
+        Implicit_module_no_named_sig name
+      | Implicit_module_unsupported_param { name; param } ->
+        Implicit_module_unsupported_param (name, param)
+      | Implicit_non_decreasing { name; param; reason } ->
+        Implicit_non_decreasing (name, param, reason)
       | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)

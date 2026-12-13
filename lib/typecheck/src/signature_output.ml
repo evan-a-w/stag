@@ -64,7 +64,22 @@ let rec compiled_items_direct fresh ~path (compiled : Compiled_sig.t)
       | Module_alias { name; target; views = _; loc = _; name_loc = _ } ->
         Some (Module_alias { name; target })
       | Module_type { name; sig_; loc = _; name_loc = _ } ->
-        Some (compiled_module_type_item ~name sig_))
+        Some (compiled_module_type_item ~name sig_)
+      | Implicit_module
+          { name; type_params; implicit_params; sig_; loc = _; name_loc = _ } ->
+        Some
+          (Implicit_module
+             { name
+             ; type_params = List.map type_params ~f:snd
+             ; implicit_params =
+                 List.map
+                   implicit_params
+                   ~f:(fun { name; self; sig_; loc = _ } ->
+                     ( name
+                     , Module_path.self self []
+                     , Compiled_sig.to_implicit_module_type sig_ ))
+             ; body = Compiled_sig.to_implicit_module_type sig_
+             }))
 
 and compiled_functor_item fresh ~name ~functor_path ~params ~result
   : Signature.Item.t
@@ -173,6 +188,21 @@ let rec sealed_signature
         Some (Module_alias { name; target })
       | Module_type { name; sig_; loc = _; name_loc = _ } ->
         Some (compiled_module_type_item ~name sig_)
+      | Implicit_module
+          { name; type_params; implicit_params; sig_; loc = _; name_loc = _ } ->
+        Some
+          (Implicit_module
+             { name
+             ; type_params = List.map type_params ~f:snd
+             ; implicit_params =
+                 List.map
+                   implicit_params
+                   ~f:(fun { name; self; sig_; loc = _ } ->
+                     ( name
+                     , Module_path.self self []
+                     , Compiled_sig.to_implicit_module_type sig_ ))
+             ; body = Compiled_sig.to_implicit_module_type sig_
+             })
       | Module { sig_ = Functor _; _ } when not functors -> None
       | Module
           { name
@@ -198,12 +228,14 @@ and signature t (program_env : Program_env.t) module_ ~complete =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Signature.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Implicit_module _
-      | Expect_test _
-      | Bench _
-      | Include _
-      | Attributed _
-      | Attribute _ -> None
+      | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
+      | Implicit_module { name; _ } ->
+        let sub_path =
+          Module_path.child (Module_scope.path module_) (Name name.txt)
+        in
+        Option.map
+          (Implicit_entry.Store.find program_env.implicit_store sub_path)
+          ~f:Implicit_entry.to_signature_item
       | Module_type (name, mty) ->
         let canon_name = canonical_name name.txt in
         let compiled =

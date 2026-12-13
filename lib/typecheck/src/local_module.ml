@@ -1447,7 +1447,8 @@ let seal
             ( { acc with
                 module_types = Map.set acc.module_types ~key:mtname ~data:mt_sig
               }
-            , type_map ))
+            , type_map )
+          | Implicit_module _ -> acc, type_map)
       in
       Hashtbl.set built ~key:cur_target ~data:result;
       result, type_map

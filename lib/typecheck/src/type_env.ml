@@ -323,6 +323,19 @@ type t =
       -> Syntax.Module_type.t
       -> loc:Loc.t
       -> (Type.package_sig, Typecheck_error.t) Result.t
+  ; mutable implicit_sig_elaborate :
+      module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> local_lookup:Local_lookup.t
+      -> param_name:string
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> ( Type.Implicit_sig.t * Local_lookup.Module.t
+           , Typecheck_error.t )
+           Result.t
+  ; implicit_type_params :
+      (string * Canonical_name.t * Type.ty) list Module_path.Table.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
   }
@@ -377,6 +390,21 @@ let create_tables
              ~loc
              (Internal_error
                 (Error.of_string "Type_env.package_elaborate not initialized"))))
+  ; implicit_sig_elaborate =
+      (fun ~module_:_
+        ~viewpoint:_
+        ~enclosing:_
+        ~local_lookup:_
+        ~param_name:_
+        _
+        ~loc ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.of_string
+                   "Type_env.implicit_sig_elaborate not initialized"))))
+  ; implicit_type_params = Module_path.Table.create ()
   }
 ;;
 
@@ -1355,7 +1383,12 @@ module Vars = struct
 
   (* [lower <= upper]: between variables, on every axis or the one named, or
      bounding a variable by the atoms, on their axes. *)
-  let rec mode_constraint t (constraint_ : Syntax.Mode_expr.Constraint.t) ~loc
+  let rec mode_constraint
+    ~module_
+    ~(local_lookup : Local_lookup.t)
+    t
+    (constraint_ : Syntax.Mode_expr.Constraint.t)
+    ~loc
     : (unit, Typecheck_error.t) Result.t
     =
     let reason =
@@ -1460,8 +1493,49 @@ module Vars = struct
                 Hashtbl.set vars.checked_unsized_rows ~key:name ~data:loc;
                 Ok ())))
     | _, Submode { lower; upper } -> submode t ~lower ~upper ~loc
-    | _, Row_implicit _ ->
-      Error (Typecheck_error.create ~loc Modular_implicits_not_implemented)
+    | Params _, Row_implicit { row; sig_path = _ } ->
+      error ~loc (Row_implicit_in_declaration row)
+    | Annotation vars, Row_implicit { row; sig_path } ->
+      (match Hashtbl.find vars.rows row with
+       | None ->
+         error
+           ~loc
+           (Unbound_constrained_variable
+              { var = Row row
+              ; other_kind = Hashtbl.mem vars.tys row
+              ; constraint_name = "implicit constraint"
+              })
+       | Some row_ty ->
+         let%bind.Result sig_cn =
+           match local_lookup.find_module_type sig_path.txt with
+           | Some csig ->
+             (match Compiled_sig.sig_origin csig with
+              | Some (Named { name; _ }) -> Ok name
+              | Some (Include_bundle _) | None ->
+                (match Set.min_elt (Compiled_sig.named_sigs csig) with
+                 | Some cn -> Ok cn
+                 | None ->
+                   Error
+                     (Typecheck_error.create
+                        ~loc:sig_path.loc
+                        (Unbound_module_type sig_path.txt))))
+           | None ->
+             let%map.Result cn, _, _, _ =
+               Module_scope.find_module_type
+                 module_
+                 sig_path.txt
+                 ~loc:sig_path.loc
+             in
+             cn
+         in
+         let rec attach_tail (r : Type.row) =
+           match Type.canonical_row r with
+           | RVar v -> Type.Var.add_row_implicit v sig_cn
+           | RExtend (_, _, _, _, _, rest) -> attach_tail rest
+           | REmpty -> ()
+         in
+         attach_tail row_ty;
+         Ok ())
 
   and submode t ~lower ~upper ~loc =
     let constraint_ : Syntax.Mode_expr.Constraint.t =
@@ -1778,10 +1852,65 @@ let seen_as_alias (decl : Decl.t) ~viewpoint =
       | Malformed _ ) ) -> false
 ;;
 
+let extend_local_lookup
+  (base : Local_lookup.t)
+  ~name
+  ~(mod_handle : Local_lookup.Module.t)
+  : Local_lookup.t
+  =
+  let path_names (path : Syntax.Decl_path.t) =
+    match path with
+    | Path segments -> Syntax.Path.names segments
+    | Root _ | Resolved _ | Resolved_module _ -> None
+  in
+  let rec descend_mod (m : Local_lookup.Module.t) = function
+    | [] -> Some m
+    | seg :: rest ->
+      Option.bind (m.find_submodule seg) ~f:(fun sub -> descend_mod sub rest)
+  in
+  let find_in_mod (m : Local_lookup.Module.t) = function
+    | [] -> None
+    | [ tname ] -> m.find_type tname
+    | segs ->
+      let rev = List.rev segs in
+      let tname = List.hd_exn rev in
+      let mods = List.rev (List.tl_exn rev) in
+      Option.bind (descend_mod m mods) ~f:(fun sub -> sub.find_type tname)
+  in
+  { find_type =
+      (fun path ->
+        match path_names path with
+        | Some (first :: (_ :: _ as rest)) when String.equal first name ->
+          find_in_mod mod_handle rest
+        | _ -> base.find_type path)
+  ; find_module =
+      (fun path ->
+        match path with
+        | Resolved_module mp when Module_path.equal mp mod_handle.path ->
+          Some mod_handle
+        | _ ->
+          (match path_names path with
+           | Some (first :: rest) when String.equal first name ->
+             descend_mod mod_handle rest
+           | _ -> base.find_module path))
+  ; find_module_type = base.find_module_type
+  }
+;;
+
+let find_implicit_type_param t module_ name =
+  List.find_map
+    (Module_scope.enclosing_implicit_type_param_owners module_)
+    ~f:(fun owner ->
+      Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
+        List.find_map params ~f:(fun (pname, _cn, ty) ->
+          Option.some_if (String.equal pname name) ty)))
+;;
+
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   ?(curried = Arrow_modes.default_const)
   ?(captured = [])
   t
@@ -1794,6 +1923,9 @@ let rec elaborate'
   =
   let elaborate =
     elaborate' ~local_lookup t module_ vars ~splices ~expansions
+  in
+  let elaborate_top =
+    elaborate' ~local_lookup ~allow_implicit t module_ vars ~splices ~expansions
   in
   let elaborate_row ?allow_mut row =
     elaborate_row
@@ -1810,8 +1942,21 @@ let rec elaborate'
   let%map.Result ty, txt =
     match expr.txt with
     | Var name ->
-      let%map.Result ty = Vars.ty vars name ~loc in
-      ty, expr.txt
+      let shadowed_by_param =
+        match vars with
+        | Vars.Params params -> Map.mem params name
+        | Vars.Annotation _ -> false
+      in
+      if shadowed_by_param
+      then (
+        let%map.Result ty = Vars.ty vars name ~loc in
+        ty, expr.txt)
+      else (
+        match find_implicit_type_param t module_ name with
+        | Some rigid_ty -> Ok (rigid_ty, expr.txt)
+        | None ->
+          let%map.Result ty = Vars.ty vars name ~loc in
+          ty, expr.txt)
     | Con (path, args) ->
       elaborate_con
         ~local_lookup
@@ -2043,7 +2188,7 @@ let rec elaborate'
       in
       ty, Type_expr.Recursive (syntax, var)
     | Bounded (ty, bounds) ->
-      let%bind.Result ty, syntax = elaborate ty in
+      let%bind.Result ty, syntax = elaborate_top ty in
       let%map.Result bounds =
         map_result
           bounds
@@ -2051,17 +2196,19 @@ let rec elaborate'
       in
       ty, Type_expr.Bounded (syntax, bounds)
     | Moded (ty, mode) ->
-      let%map.Result ty, syntax = elaborate ty in
+      let%map.Result ty, syntax = elaborate_top ty in
       ty, Type_expr.Moded (syntax, mode)
     | Constrained (ty, constraints) ->
       (match vars with
        | Annotation av ->
          Annotation_vars.register_unsized_constraints av constraints
        | Params _ -> ());
-      let%bind.Result ty, syntax = elaborate ty in
+      let%bind.Result ty, syntax = elaborate_top ty in
       let%map.Result () =
         List.fold_result constraints ~init:() ~f:(fun () constraint_ ->
           Vars.mode_constraint
+            ~module_
+            ~local_lookup
             vars
             constraint_
             ~loc:
@@ -2072,8 +2219,38 @@ let rec elaborate'
       in
       ty, Type_expr.Constrained (syntax, constraints)
     | Modality _ -> Error (Typecheck_error.create ~loc Misplaced_modality)
-    | Implicit_arrow _ ->
-      Error (Typecheck_error.create ~loc Modular_implicits_not_implemented)
+    | Implicit_arrow (param_name, mty, body) ->
+      if not allow_implicit
+      then Error (Typecheck_error.create ~loc Misplaced_implicit_arrow)
+      else (
+        let viewpoint = Option.value t.viewpoint ~default:module_ in
+        let enclosing = enclosing_of_vars ~local_lookup t vars in
+        let%bind.Result implicit_sig, mod_handle =
+          t.implicit_sig_elaborate
+            ~module_
+            ~viewpoint
+            ~enclosing:(Some enclosing)
+            ~local_lookup
+            ~param_name:param_name.txt
+            mty
+            ~loc:mty.loc
+        in
+        let local_lookup' =
+          extend_local_lookup local_lookup ~name:param_name.txt ~mod_handle
+        in
+        let%map.Result body_ty, body_syntax =
+          elaborate'
+            ~local_lookup:local_lookup'
+            ~allow_implicit:true
+            t
+            module_
+            vars
+            ~splices
+            ~expansions
+            body
+        in
+        ( Type.TImplicit { param = implicit_sig; body = body_ty }
+        , Type_expr.Implicit_arrow (param_name, mty, body_syntax) ))
     | Package mty ->
       let viewpoint = Option.value t.viewpoint ~default:module_ in
       let enclosing = enclosing_of_vars ~local_lookup t vars in
@@ -2633,6 +2810,7 @@ let elaborate
   let elaborated =
     elaborate'
       ~local_lookup
+      ~allow_implicit:true
       t
       module_
       (Annotation vars)
@@ -2822,7 +3000,9 @@ let declare_sig
 ;;
 
 let declare_compiled t module_ name (compiled : Signature.Type_decl.t) =
-  assert (Module_path.mentions_self name.Canonical_name.module_);
+  assert (
+    Module_path.mentions_self name.Canonical_name.module_
+    || Module_path.is_local name.Canonical_name.module_);
   let params_syntax =
     List.mapi compiled.params ~f:(fun i arg ->
       let pname = sprintf "'p%d" i in
@@ -3107,7 +3287,7 @@ let sized_params t (root : Canonical_name.t) : Int.Set.t option =
                      else (
                        Hash_set.add seen_nodes id;
                        walk_row ~seen_links ~seen_nodes acc row)
-                   | TPackage _ -> acc
+                   | TPackage _ | TImplicit _ -> acc
                    | TCon (other, other_args) ->
                      if Type.is_always_sized_con other
                         || List.is_empty other_args
@@ -3372,6 +3552,13 @@ let set_attach_sized t ~ty ~row ~require_sized =
 ;;
 
 let set_package_elaborate t f = t.package_elaborate <- f
+let set_implicit_sig_elaborate t f = t.implicit_sig_elaborate <- f
+
+let set_implicit_type_params t path params =
+  Hashtbl.set t.implicit_type_params ~key:path ~data:params
+;;
+
+let find_implicit_type_params t path = Hashtbl.find t.implicit_type_params path
 
 let elaborate_with_enclosing
   _t
@@ -4054,7 +4241,7 @@ let pointer_free' ~viewpoint ?generated t ~check root =
     | _ ->
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
-       | TVar _ | TArrow _ | TCode _ | TPackage _ -> false
+       | TVar _ | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> false
        | TCon (name, args) ->
          (match Builtin_type.find name with
           | Some builtin -> builtin_pointer_free builtin
@@ -4561,6 +4748,11 @@ let ensure_with t ~visited =
     | TRecord { id; row } | TVariant { id; row } ->
       if visit id then walk_row row
     | TPackage psig -> walk_package_sig psig
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> walk_ty w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) -> Option.iter st ~f:walk_ty);
+      Option.iter param.inline_sig ~f:walk_package_sig;
+      walk_ty body
   and walk_package_sig (psig : Type.package_sig) =
     List.iter psig.items ~f:(function
       | Type.PVal { ty; _ } -> walk_ty ty
@@ -5029,6 +5221,21 @@ let elaborate_viewed_declared
   |> Result.map ~f:fst
 ;;
 
+let enclosing_with_params t ~(outer : Enclosing_vars.t option) ~params
+  : Enclosing_vars.t
+  =
+  { elaborate =
+      (fun mod_ ~viewpoint ~params:inner expr ->
+        let merged =
+          Map.merge_skewed params inner ~combine:(fun ~key:_ _ v -> v)
+        in
+        match outer with
+        | Some outer -> outer.elaborate mod_ ~viewpoint ~params:merged expr
+        | None ->
+          elaborate_viewed_declared t mod_ ~params:merged ~viewpoint expr)
+  }
+;;
+
 (* An exception's arguments are those of the outermost signature declaring it,
    as seen from [module_]. *)
 let view_exception t module_ ~seals (constructor : Constructor.t) =
@@ -5337,7 +5544,7 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
     | TVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
     | TVar _ -> unbound_var
-    | TArrow _ | TCode _ -> true
+    | TArrow _ | TCode _ | TImplicit _ -> true
     | TCon (name, args) ->
       (match Builtin_type.find name with
        | Some { cells = None_reached; _ } -> true

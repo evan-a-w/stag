@@ -95,6 +95,20 @@ module Item : sig
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
         }
+    | Implicit_module of
+        { name : string
+        ; type_params : Type.arg list
+        ; implicit_params : (string * Module_path.t * implicit_module_type) list
+        ; body : implicit_module_type
+        }
+
+  and implicit_module_type =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+    | Anonymous of module_type
 
   and module_type =
     | Sig of
@@ -105,6 +119,17 @@ module Item : sig
         { params : (string * Module_path.t * module_type) list
         ; result : module_type
         }
+  [@@deriving sexp_of]
+end
+
+module Implicit_module_type : sig
+  type t = Item.implicit_module_type =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+    | Anonymous of Item.module_type
   [@@deriving sexp_of]
 end
 

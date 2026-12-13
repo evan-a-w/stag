@@ -1077,6 +1077,16 @@ let print_parts ty =
         match slot.kind with
         | Val ty | Unsized_val ty | Mut ty | Unsized_mut ty -> go_ty ty
         | Exn -> ())
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun wt -> go_ty wt.rhs);
+      List.iter param.sig_types ~f:(fun (_, ty_opt) ->
+        Option.iter ty_opt ~f:go_ty);
+      Option.iter param.inline_sig ~f:(fun psig ->
+        List.iter (Type.package_slots psig) ~f:(fun slot ->
+          match slot.kind with
+          | Val ty | Unsized_val ty | Mut ty | Unsized_mut ty -> go_ty ty
+          | Exn -> ()));
+      go_ty body
   and go_row (row : Type.row) =
     match row with
     | REmpty -> ()
@@ -1124,7 +1134,8 @@ let h (z : t%d[int]) = g z
         | Module_alias _
         | Module_type _
         | Module_functor _
-        | Functor _ -> ()))
+        | Functor _
+        | Implicit_module _ -> ()))
   in
   check ~step:(fun t -> sprintf "[`L of %s | `R of %s]" t t);
   check ~step:(fun t -> sprintf "%s * %s" t t);

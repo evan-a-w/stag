@@ -118,7 +118,8 @@ let generated_concrete_types ~path items =
       | Exception _
       | Module_alias _
       | Module_type _
-      | Module_functor _ -> [])
+      | Module_functor _
+      | Implicit_module _ -> [])
   in
   Canonical_name.Set.of_list
     (go ~module_path:(Module_path.of_names Program path) items)

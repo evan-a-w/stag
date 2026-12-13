@@ -16,7 +16,8 @@ let rec module_items (items : Signature.Item.t list) = function
       | Module_alias _
       | Module_type _
       | Module_functor _
-      | Functor _ -> None)
+      | Functor _
+      | Implicit_module _ -> None)
 ;;
 
 let resolutions (items : Signature.Item.t list) ~name =
@@ -50,7 +51,8 @@ let resolutions (items : Signature.Item.t list) ~name =
     | Module_alias _
     | Module_type _
     | Module_functor _
-    | Functor _ -> [])
+    | Functor _
+    | Implicit_module _ -> [])
 ;;
 
 let%expect_test "every name of [Prelude_name] names a declaration of the \

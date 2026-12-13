@@ -147,8 +147,84 @@ let rec register_compiled_types type_env scope = function
             (Canonical_name.create self decl.name)
             decl
         | Module { sig_; _ } -> register_compiled_types type_env scope sig_
-        | Val _ | Exception _ | Module_alias _ | Module_type _ -> ())
+        | Implicit_module { type_params = []; implicit_params = []; sig_; _ } ->
+          register_compiled_types type_env scope sig_
+        | Implicit_module _
+        | Val _
+        | Exception _
+        | Module_alias _
+        | Module_type _ -> ())
   | Functor _ -> ()
+;;
+
+let ensure_implicit_type_params
+  (program : Program_env.t)
+  (mod_scope : Module_scope.t)
+  : (string * Canonical_name.t * Type.ty) list
+  =
+  let path = Module_scope.path mod_scope in
+  match Type_env.find_implicit_type_params program.type_env path with
+  | Some params -> params
+  | None ->
+    (match Module_scope.implicit_module_info mod_scope with
+     | Some { type_params = _ :: _ as type_params; _ } ->
+       let mod_display =
+         match Module_path.split_last path with
+         | Some (_, seg) -> Module_path.Segment.name seg
+         | None -> ""
+       in
+       let tp_path =
+         Module_path.local
+           ~id:(Program_env.fresh_self_id program)
+           ~name:mod_display
+           ~rank:0
+           []
+       in
+       let seen = String.Hash_set.create () in
+       let params =
+         List.filter_map
+           type_params
+           ~f:(fun (tp : Type_decl.Param.t Located.t) ->
+             let pname = Type_decl.Param.name tp.txt in
+             if Hash_set.strict_add seen pname
+                |> Hash_set.Ok_or_duplicate.is_duplicate
+             then None
+             else (
+               match tp.txt with
+               | Ty pname ->
+                 let rigid_name = "'" ^ pname in
+                 let cn = Canonical_name.create tp_path rigid_name in
+                 Type_env.declare_compiled
+                   program.type_env
+                   mod_scope
+                   cn
+                   { Signature.Type_decl.name = rigid_name
+                   ; params = []
+                   ; kind = Abstract
+                   };
+                 Some (pname, cn, Type.TCon (cn, []))
+               | Row _ | Mode _ ->
+                 ignore
+                   (Program_env.report
+                      program
+                      (Module_scope.within
+                         mod_scope
+                         (Typecheck_error.create
+                            ~loc:tp.loc
+                            (Implicit_module_unsupported_param
+                               { name =
+                                   (match Module_path.split_last path with
+                                    | Some (_, seg) ->
+                                      Module_path.Segment.name seg
+                                    | None -> "")
+                               ; param = pname
+                               })))
+                    : Error_sink.Reported.t);
+                 None))
+       in
+       Type_env.set_implicit_type_params program.type_env path params;
+       params
+     | Some { type_params = []; _ } | None -> [])
 ;;
 
 let rec descend_real_module ~viewpoint target = function
@@ -717,7 +793,7 @@ let rec match_compiled_sig
               if found
               then None
               else Some (Signature_missing { kind = "module"; name })
-            | _, Type _ | _, Module _ -> None)
+            | _, Type _ | _, Module _ | _, Implicit_module _ -> None)
       | Functor _, Sig _, _ ->
         Some (Invalid_constraint "A functor type is not a signature")
       | Sig _, Functor _, _ -> Some (Invalid_constraint "Expected a functor")
@@ -793,7 +869,8 @@ let declared_name_of_compiled : Compiled_sig.Item.t -> Item_namespace.Name.t
   | Type { decl; _ } -> Type, decl.name
   | Val { name; _ } -> Value, name
   | Exception { ctor; _ } -> Exception, ctor.name
-  | Module { name; _ } | Module_alias { name; _ } -> Module, name
+  | Module { name; _ } | Module_alias { name; _ } | Implicit_module { name; _ }
+    -> Module, name
   | Module_type { name; _ } -> Module_type, name
 ;;
 
@@ -1084,6 +1161,7 @@ let rec elaborate_mty
   | Sig raw_items ->
     elaborate_sig_items
       ~param_names
+      ?enclosing
       ?legacy_self
       ?display_path
       fresh
@@ -1113,7 +1191,13 @@ and elaborate_path
   =
   let dropped witness =
     Compiled_sig.Sig
-      { self; items = []; dropped = All witness; witness = Some witness }
+      { self
+      ; items = []
+      ; named_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
+      ; dropped = All witness
+      ; witness = Some witness
+      }
   in
   let instantiate compiled =
     let inst = Compiled_sig.instantiate_top fresh ~target:self compiled in
@@ -1868,6 +1952,8 @@ and resolve_functor_app_module
                                Compiled_sig.Sig
                                  { self = cur_path
                                  ; items
+                                 ; named_sigs = Canonical_name.Set.empty
+                                 ; sig_origin = None
                                  ; dropped = Intact
                                  ; witness = None
                                  }
@@ -2503,6 +2589,7 @@ and apply_constraint
 
 and elaborate_sig_items
   ~param_names
+  ?enclosing
   ?legacy_self
   ?display_path
   fresh
@@ -2690,7 +2777,18 @@ and elaborate_sig_items
         ( Canonical_name.create (Option.value display_path ~default:self) name
         , name_loc
         , Lazy.from_val sig_ )
-    | Val _ | Exception _ -> e
+    | Implicit_module { name; type_params = []; implicit_params = []; sig_; _ }
+      ->
+      add_local_module
+        e
+        name
+        { path = Module_path.child self (Name name)
+        ; sig_ = Lazy.from_val (Some sig_)
+        ; real = None
+        ; local = None
+        ; views = []
+        }
+    | Implicit_module _ | Val _ | Exception _ -> e
   in
   (* Step 2: declare the signature's types in the type environment, in order:
      after step 1, or those queued so far as soon as what an [Include] or module
@@ -2741,7 +2839,20 @@ and elaborate_sig_items
            ( Canonical_name.create (Option.value display_path ~default:self) name
            , name_loc
            , Lazy.from_val sig_ )
-    | `Compiled (Val _ | Exception _) -> ()
+    | `Compiled
+        (Implicit_module
+          { name; type_params = []; implicit_params = []; sig_; _ }) ->
+      pre_env
+      := add_local_module
+           !pre_env
+           name
+           { path = Module_path.child self (Name name)
+           ; sig_ = Lazy.from_val (Some sig_)
+           ; real = None
+           ; local = None
+           ; views = []
+           }
+    | `Compiled (Implicit_module _ | Val _ | Exception _) -> ()
     | `Written ({ txt = Type decl; loc } : Module_type.Item.t) ->
       let cn = Canonical_name.create self decl.name.txt in
       let declare_failed failed =
@@ -2817,7 +2928,7 @@ and elaborate_sig_items
       (match resolved with
        | Ok entry -> pre_env := add_local_module !pre_env name.txt entry
        | Error witness -> pre_env := Env.fail_module !pre_env name.txt witness)
-    | `Module_type _ | `Written _ -> ()
+    | `Module_type _ | `Written _ | `Implicit_module _ -> ()
   in
   let flush_pending () =
     if not (Queue.is_empty pending)
@@ -2833,11 +2944,19 @@ and elaborate_sig_items
     List.iter entries ~f:(fun entry ->
       (match entry with
        | `Compiled (Compiled_sig.Item.Type { decl; _ }) -> know_type decl.name
-       | `Compiled _ | `Written _ | `Module _ | `Module_type _ | `Module_alias _
-         -> ());
+       | `Compiled _
+       | `Written _
+       | `Module _
+       | `Module_type _
+       | `Module_alias _
+       | `Implicit_module _ -> ());
       Queue.enqueue pending entry);
     entries
   in
+  let included_named_sigs = ref Canonical_name.Set.empty in
+  let only_named_includes = ref true in
+  let included_bundle = Queue.create () in
+  let included_manifest_types = String.Table.create () in
   let flat_entries =
     Type_env.declaring_on_demand
       program.type_env
@@ -2845,12 +2964,16 @@ and elaborate_sig_items
       ~declare:flush_pending
       ~f:(fun () ->
         List.concat_map raw_items ~f:(fun (item : Module_type.Item.t) ->
+          (match item.txt with
+           | Include _ | Default_modality _ -> ()
+           | _ -> only_named_includes := false);
           queue
           @@
           match item.txt with
           | Include inc_mty ->
             let compiled_inc =
               elaborate_mty
+                ?enclosing
                 ?legacy_self
                 fresh
                 program
@@ -2865,6 +2988,7 @@ and elaborate_sig_items
             add_dropped (Compiled_sig.dropped compiled_inc);
             (match compiled_inc with
              | Functor _ ->
+               only_named_includes := false;
                add_dropped
                  (All
                     (report_here
@@ -2873,15 +2997,40 @@ and elaborate_sig_items
                           (Invalid_constraint
                              "A functor type is not a signature"))));
                []
-             | Sig { items = inc_items; _ } ->
+             | Sig { items = inc_items; named_sigs; sig_origin; _ } ->
+               included_named_sigs := Set.union !included_named_sigs named_sigs;
+               (match sig_origin with
+                | Some (Named { name = inc_name; with_types }) ->
+                  Queue.enqueue included_bundle (inc_name, with_types)
+                | Some (Include_bundle xs) ->
+                  List.iter xs ~f:(Queue.enqueue included_bundle)
+                | None -> only_named_includes := false);
                register_compiled_types program.type_env scope compiled_inc;
                List.filter_map inc_items ~f:(fun ci ->
-                 let dname = declared_name_of_compiled ci in
-                 if accept_name ~loc:item.loc dname
-                 then (
-                   before := add_compiled_to_env !before ci;
-                   Some (`Compiled ci))
-                 else None))
+                 let same_manifest_type =
+                   match ci with
+                   | Compiled_sig.Item.Type
+                       { decl = { name; params = []; kind = Alias rhs }; _ } ->
+                     (match Hashtbl.find included_manifest_types name with
+                      | Some prev_rhs -> Type.same_ty prev_rhs rhs
+                      | None -> false)
+                   | _ -> false
+                 in
+                 if same_manifest_type
+                 then None
+                 else (
+                   let dname = declared_name_of_compiled ci in
+                   if accept_name ~loc:item.loc dname
+                   then (
+                     (match ci with
+                      | Compiled_sig.Item.Type
+                          { decl = { name; params = []; kind = Alias rhs }; _ }
+                        ->
+                        Hashtbl.set included_manifest_types ~key:name ~data:rhs
+                      | _ -> ());
+                     before := add_compiled_to_env !before ci;
+                     Some (`Compiled ci))
+                   else None)))
           | _ ->
             let ok =
               match Stag_syntax.Interface.declared_name item with
@@ -2987,15 +3136,234 @@ and elaborate_sig_items
                    before := Env.fail_module !before name.txt witness);
                 [ `Module_alias (item, name, resolved) ]
               | Type _ | Val _ | Exception _ -> [ `Written item ]
-              | Implicit_module _ ->
-                let w =
-                  report_here
-                    (Typecheck_error.create
-                       ~loc:item.loc
-                       Modular_implicits_not_implemented)
+              | Implicit_module
+                  { name; type_params; implicit_params; mty = im_mty } ->
+                let sub_self = Module_path.child self (Name name.txt) in
+                let base_env = with_written_types !before in
+                let compiled_im =
+                  lazy
+                    (let seen_tp = String.Hash_set.create () in
+                     let _, tp_self = fresh_self program in
+                     let rigid_params =
+                       List.filter_map
+                         type_params
+                         ~f:(fun (tp : Type_decl.Param.t Located.t) ->
+                           let pname = Type_decl.Param.name tp.txt in
+                           if Hash_set.strict_add seen_tp pname
+                              |> Hash_set.Ok_or_duplicate.is_duplicate
+                           then (
+                             ignore
+                               (report_here
+                                  (Typecheck_error.create
+                                     ~loc:tp.loc
+                                     (Duplicate_type_parameter
+                                        { type_name = name.txt; param = pname }))
+                                : Error_sink.Reported.t);
+                             None)
+                           else (
+                             match tp.txt with
+                             | Ty pname ->
+                               let cn = Canonical_name.create tp_self pname in
+                               Type_env.declare_compiled
+                                 program.type_env
+                                 scope
+                                 cn
+                                 { Signature.Type_decl.name = pname
+                                 ; params = []
+                                 ; kind = Abstract
+                                 };
+                               Some (pname, cn, Type.TCon (cn, []))
+                             | Row _ | Mode _ ->
+                               ignore
+                                 (report_here
+                                    (Typecheck_error.create
+                                       ~loc:tp.loc
+                                       (Implicit_module_unsupported_param
+                                          { name = name.txt; param = pname }))
+                                  : Error_sink.Reported.t);
+                               None))
+                     in
+                     let im_enclosing =
+                       if List.is_empty rigid_params
+                       then enclosing
+                       else (
+                         let param_map =
+                           List.map rigid_params ~f:(fun (pname, _, ty) ->
+                             pname, Type.ATy ty)
+                           |> String.Map.of_alist_exn
+                         in
+                         Some
+                           (Type_env.enclosing_with_params
+                              program.type_env
+                              ~outer:enclosing
+                              ~params:param_map))
+                     in
+                     let param_env = ref base_env in
+                     let seen_ip = String.Hash_set.create () in
+                     let compiled_params =
+                       List.filter_map
+                         implicit_params
+                         ~f:(fun ((pname : Name.t), pmty) ->
+                           if Hash_set.strict_add seen_ip pname.txt
+                              |> Hash_set.Ok_or_duplicate.is_duplicate
+                           then (
+                             ignore
+                               (report_here
+                                  (Typecheck_error.create
+                                     ~loc:pname.loc
+                                     (Duplicate_signature_item
+                                        (Module, pname.txt)))
+                                : Error_sink.Reported.t);
+                             None)
+                           else (
+                             let pid, pself = fresh_self program in
+                             let psig =
+                               elaborate_mty
+                                 ?enclosing:im_enclosing
+                                 fresh
+                                 program
+                                 ~scope
+                                 ~viewpoint
+                                 ~self:pself
+                                 ~env:!param_env
+                                 ~report:report_here
+                                 pmty
+                             in
+                             Option.iter
+                               (Compiled_sig.witness psig)
+                               ~f:note_witness;
+                             (match psig with
+                              | Functor _ ->
+                                ignore
+                                  (report_here
+                                     (Typecheck_error.create
+                                        ~loc:pmty.loc
+                                        Implicit_functor_sig)
+                                   : Error_sink.Reported.t)
+                              | Sig _ ->
+                                register_compiled_types
+                                  program.type_env
+                                  scope
+                                  psig);
+                             param_env
+                             := add_local_module
+                                  !param_env
+                                  pname.txt
+                                  { path = pself
+                                  ; sig_ = Lazy.from_val (Some psig)
+                                  ; real = None
+                                  ; local = None
+                                  ; views = []
+                                  };
+                             Some
+                               { Compiled_sig.Param.name = pname.txt
+                               ; self = pid
+                               ; sig_ = psig
+                               ; loc = pname.loc
+                               }))
+                     in
+                     let res_sig =
+                       elaborate_mty
+                         ?enclosing:im_enclosing
+                         ?legacy_self:(sub_legacy name.txt)
+                         ?display_path:(sub_display name.txt)
+                         fresh
+                         program
+                         ~scope
+                         ~viewpoint
+                         ~self:sub_self
+                         ~env:!param_env
+                         ~report:report_here
+                         im_mty
+                     in
+                     Option.iter (Compiled_sig.witness res_sig) ~f:note_witness;
+                     (match res_sig with
+                      | Functor _ ->
+                        ignore
+                          (report_here
+                             (Typecheck_error.create
+                                ~loc:im_mty.loc
+                                Implicit_functor_sig)
+                           : Error_sink.Reported.t)
+                      | Sig _
+                        when (not (Compiled_sig.is_dropped res_sig))
+                             && Option.is_none (Compiled_sig.witness res_sig)
+                             && Set.is_empty (Compiled_sig.named_sigs res_sig)
+                        ->
+                        ignore
+                          (report_here
+                             (Typecheck_error.create
+                                ~loc:item.loc
+                                (Implicit_module_no_named_sig
+                                   { name = name.txt }))
+                           : Error_sink.Reported.t)
+                      | Sig _ -> ());
+                     let compiled_type_params, compiled_params, res_sig =
+                       if List.is_empty rigid_params
+                       then [], compiled_params, res_sig
+                       else (
+                         let cn_to_var = Canonical_name.Table.create () in
+                         let gen_params =
+                           List.map rigid_params ~f:(fun (pname, cn, _ty) ->
+                             let v =
+                               Type.TVar
+                                 (Type.Var.create (Fresh.id fresh) Generic)
+                             in
+                             Hashtbl.set cn_to_var ~key:cn ~data:v;
+                             pname, Type.ATy v)
+                         in
+                         let replace_ty ty =
+                           Compiled_sig.rewrite_ty_cons
+                             fresh
+                             ~needs_rewrite:(Hashtbl.mem cn_to_var)
+                             ~rewrite_con:(fun cn args ->
+                               match Hashtbl.find cn_to_var cn, args with
+                               | Some v, [] -> `Replace v
+                               | _ -> `Unchanged)
+                             ty
+                         in
+                         let compiled_params =
+                           List.map compiled_params ~f:(fun p ->
+                             { p with
+                               sig_ = Compiled_sig.map_types replace_ty p.sig_
+                             })
+                         in
+                         let res_sig =
+                           Compiled_sig.map_types replace_ty res_sig
+                         in
+                         gen_params, compiled_params, res_sig)
+                     in
+                     (match
+                        Implicit_termination.check
+                          ~name:name.txt
+                          ~loc:item.loc
+                          ~implicit_params:compiled_params
+                          ~result_sig:res_sig
+                      with
+                      | Ok () -> ()
+                      | Error err ->
+                        ignore (report_here err : Error_sink.Reported.t));
+                     { Compiled_sig.Implicit_module.name = name.txt
+                     ; type_params = compiled_type_params
+                     ; implicit_params = compiled_params
+                     ; sig_ = res_sig
+                     ; loc = item.loc
+                     ; name_loc = name.loc
+                     })
                 in
-                drop w [];
-                []
+                if List.is_empty type_params && List.is_empty implicit_params
+                then
+                  before
+                  := add_local_module
+                       !before
+                       name.txt
+                       { path = sub_self
+                       ; sig_ = Lazy.map compiled_im ~f:(fun im -> Some im.sig_)
+                       ; real = None
+                       ; local = None
+                       ; views = []
+                       };
+                [ `Implicit_module (item, name, compiled_im) ]
               | Include _ | Default_modality _ -> assert false)))
   in
   (* Keep only the last [val] of each name, as in OCaml. *)
@@ -3006,8 +3374,12 @@ and elaborate_sig_items
       | `Compiled (Compiled_sig.Item.Val { name; _ })
       | `Written { txt = Val { name = { txt = name; _ }; _ }; _ } ->
         Hash_set.strict_add seen_vals name |> Hash_set.Ok_or_duplicate.is_ok
-      | `Compiled _ | `Written _ | `Module _ | `Module_type _ | `Module_alias _
-        -> true)
+      | `Compiled _
+      | `Written _
+      | `Module _
+      | `Module_type _
+      | `Module_alias _
+      | `Implicit_module _ -> true)
     |> List.rev
   in
   flush_pending ();
@@ -3025,6 +3397,10 @@ and elaborate_sig_items
   List.iter flat_entries ~f:(function
     | `Module (_, _, sub_sig) ->
       register_compiled_types program.type_env scope (force sub_sig)
+    | `Implicit_module (_, _, compiled_im) ->
+      let im = force compiled_im in
+      if List.is_empty im.type_params && List.is_empty im.implicit_params
+      then register_compiled_types program.type_env scope im.sig_
     | `Compiled _ | `Written _ | `Module_alias _ | `Module_type _ -> ());
   let flat_arr = Array.of_list flat_entries in
   let results = Array.create ~len:(Array.length flat_arr) None in
@@ -3124,11 +3500,30 @@ and elaborate_sig_items
               ; sig_ = sub_sig
               ; loc = item.loc
               ; name_loc = name.loc
-              }));
+              })
+    | `Implicit_module (_item, name, compiled_im) ->
+      let im = force compiled_im in
+      if List.is_empty im.type_params && List.is_empty im.implicit_params
+      then
+        ordered
+        := add_local_module
+             !ordered
+             name.txt
+             { path = Module_path.child self (Name name.txt)
+             ; sig_ = Lazy.from_val (Some im.sig_)
+             ; real = None
+             ; local = None
+             ; views = []
+             };
+      results.(idx) <- Some (Compiled_sig.Item.Implicit_module im));
   let all_modules = !ordered.modules in
   Array.iteri flat_arr ~f:(fun idx entry ->
     match entry with
-    | `Compiled _ | `Module _ | `Module_alias _ | `Module_type _ -> ()
+    | `Compiled _
+    | `Module _
+    | `Module_alias _
+    | `Module_type _
+    | `Implicit_module _ -> ()
     | `Written (item : Module_type.Item.t) ->
       let val_env =
         match env_at.(idx) with
@@ -3354,7 +3749,21 @@ and elaborate_sig_items
        | Include _
        | Default_modality _ -> ()));
   let items = Array.to_list results |> List.filter_opt in
-  Compiled_sig.Sig { self; items; dropped = !dropped; witness = !witness }
+  let sig_origin =
+    if !only_named_includes && not (Queue.is_empty included_bundle)
+    then
+      Some
+        (Compiled_sig.Sig_origin.Include_bundle (Queue.to_list included_bundle))
+    else None
+  in
+  Compiled_sig.Sig
+    { self
+    ; items
+    ; named_sigs = !included_named_sigs
+    ; sig_origin
+    ; dropped = !dropped
+    ; witness = !witness
+    }
 
 and compile_named
   fresh
@@ -3392,6 +3801,7 @@ and compile_named
           ~env:(Env.empty ())
           ~report
           mty)
+      |> Compiled_sig.with_named_sig name
     in
     Program_env.set_compiled_module_type program name compiled;
     compiled
@@ -3423,6 +3833,8 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
          Compiled_sig.Sig
            { self = sealed_path
            ; items = []
+           ; named_sigs = Canonical_name.Set.empty
+           ; sig_origin = None
            ; dropped = All witness
            ; witness = Some witness
            }
@@ -3506,10 +3918,50 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                  | Some (_, Name name) -> Some name
                  | Some (_, (Apply _ | Struct_arg _)) | None -> None
                in
+               let implicit_enclosing =
+                 let owners =
+                   Module_scope.enclosing_implicit_type_param_owners sealed
+                 in
+                 let param_map =
+                   List.fold
+                     (List.rev owners)
+                     ~init:String.Map.empty
+                     ~f:(fun acc owner ->
+                       let owner_params =
+                         match
+                           Type_env.find_implicit_type_params
+                             program.type_env
+                             owner
+                         with
+                         | Some params -> params
+                         | None ->
+                           (match
+                              Module_scope.find_module_at_path sealed owner
+                            with
+                            | Some owner_scope ->
+                              ensure_implicit_type_params program owner_scope
+                            | None -> [])
+                       in
+                       List.fold
+                         owner_params
+                         ~init:acc
+                         ~f:(fun acc (pname, _, ty) ->
+                           Map.set acc ~key:pname ~data:(Type.ATy ty)))
+                 in
+                 if Map.is_empty param_map
+                 then None
+                 else
+                   Some
+                     (Type_env.enclosing_with_params
+                        program.type_env
+                        ~outer:None
+                        ~params:param_map)
+               in
                let compile_mty ?(self_to_real = []) ~scope ~env ~viewpoint mty =
                  let id, self = fresh_self program in
                  let raw_uninstantiated =
                    elaborate_mty
+                     ?enclosing:implicit_enclosing
                      ~legacy_self:sealed_path
                      ~display_path:sealed_path
                      fresh
@@ -3769,6 +4221,141 @@ let elaborate_sealed
     mty
 ;;
 
+let elaborate_implicit_sig
+  fresh
+  (program : Program_env.t)
+  ~module_
+  ~viewpoint
+  ~enclosing
+  ~local_lookup
+  ~param_name
+  mty
+  ~loc
+  : ( Type.Implicit_sig.t * Type_env.Local_lookup.Module.t
+      , Typecheck_error.t )
+      Result.t
+  =
+  let first_error = ref None in
+  let report err =
+    if Option.is_none !first_error then first_error := Some err;
+    Error_sink.Reported.assume Signature_check
+  in
+  let compiled =
+    elaborate
+      ~viewpoint
+      ~report
+      ?enclosing
+      ~local_lookup
+      fresh
+      program
+      module_
+      mty
+  in
+  match !first_error with
+  | Some err -> Error err
+  | None ->
+    (match compiled with
+     | Functor _ -> Error (Typecheck_error.create ~loc Implicit_functor_sig)
+     | Sig { self; items; named_sigs; sig_origin; _ } ->
+       register_compiled_types program.type_env module_ compiled;
+       let self_id =
+         match Module_path.self_id self with
+         | Some id -> id
+         | None -> Program_env.fresh_self_id program
+       in
+       let sig_name, with_types =
+         match sig_origin with
+         | Some (Named { name; with_types }) -> Some name, with_types
+         | Some (Include_bundle _) | None -> None, []
+       in
+       let sig_types =
+         List.filter_map items ~f:(function
+           | Compiled_sig.Item.Type { decl = { name; params = []; kind }; _ } ->
+             (match kind with
+              | Abstract | Abstract_unsized -> Some (name, None)
+              | Alias rhs -> Some (name, Some rhs)
+              | Variant _ | Record _ -> None)
+           | _ -> None)
+       in
+       let rec to_inline_package_sig (csig : Compiled_sig.t)
+         : Type.package_sig option
+         =
+         match csig with
+         | Functor _ -> None
+         | Sig { self = pself; items = pitems; _ } ->
+           let pitems =
+             List.filter_map pitems ~f:(function
+               | Compiled_sig.Item.Type { decl = { name; params; kind }; _ } ->
+                 Some
+                   (Type.PType
+                      { name
+                      ; params
+                      ; kind = Signature.Type_decl.Kind.to_package_kind kind
+                      })
+               | Val v ->
+                 Some
+                   (Type.PVal
+                      { name = v.name
+                      ; mut_ = v.mut_
+                      ; unsized = false
+                      ; ty = v.scheme
+                      ; stage = v.stage
+                      ; provenance = v.provenance
+                      ; access = v.access
+                      })
+               | Exception { ctor = { name; args; modalities }; _ } ->
+                 Some (Type.PException { name; args; modalities })
+               | Module { name; sig_; _ } ->
+                 Option.map (to_inline_package_sig sig_) ~f:(fun psig ->
+                   Type.PModule { name; sig_ = psig })
+               | Module_alias { name; target; _ } ->
+                 Some (Type.PModule_alias { name; target })
+               | Module_type { name; sig_; _ } ->
+                 Option.map (to_inline_package_sig sig_) ~f:(fun psig ->
+                   Type.PModule_type { name; sig_ = psig })
+               | Implicit_module _ -> None)
+           in
+           Some { Type.self = pself; items = pitems; name = None }
+       in
+       let inline_sig =
+         match sig_name with
+         | Some _ -> None
+         | None -> to_inline_package_sig compiled
+       in
+       let rec mod_handle_of_compiled (csig : Compiled_sig.t)
+         : Type_env.Local_lookup.Module.t option
+         =
+         match csig with
+         | Functor _ -> None
+         | Sig { self = cself; _ } ->
+           Some
+             { Type_env.Local_lookup.Module.path = cself
+             ; real_scope = None
+             ; find_submodule =
+                 (fun name ->
+                   Option.bind
+                     (Compiled_sig.find_module csig name)
+                     ~f:mod_handle_of_compiled)
+             ; find_type =
+                 (fun name ->
+                   Option.map (Compiled_sig.find_type csig name) ~f:(fun _ ->
+                     Canonical_name.create cself name))
+             }
+       in
+       let mod_handle = Option.value_exn (mod_handle_of_compiled compiled) in
+       let implicit_sig : Type.Implicit_sig.t =
+         { param = param_name
+         ; self = self_id
+         ; sig_name
+         ; named_sigs
+         ; with_types
+         ; sig_types
+         ; inline_sig
+         }
+       in
+       Ok (implicit_sig, mod_handle))
+;;
+
 let report_seal_errors fresh program sealed ~report =
   Option.map (compile_seal fresh program sealed) ~f:(fun seal ->
     Program_env.Compiled_seal.report_errors seal ~report;
@@ -3956,6 +4543,13 @@ let compiled_hooks fresh (program : Program_env.t) ~in_prelude
             program
             (Module_scope.canonical_name scope name)
             sig_
+        | Implicit_module im ->
+          Implicit_entry.Store.register
+            program.implicit_store
+            ~parent:(Module_scope.path scope)
+            (Implicit_entry.of_compiled_item
+               ~parent:(Module_scope.path scope)
+               im)
         | Module _ | Module_alias _ -> ())
   ; instantiate = instantiate fresh
   ; expand_aliases =

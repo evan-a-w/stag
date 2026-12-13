@@ -261,12 +261,17 @@ let declare
        name
        Syntax.Annot.none
        (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
+   | Implicit_module { name; type_params = _ :: _; _ }, _ ->
+     let sub = Module_scope.enter module_ name.txt in
+     ignore
+       (Compiled_sig_elab.ensure_implicit_type_params program sub
+        : (string * Canonical_name.t * Type.ty) list)
    | ( ( Module _
        | Module_splice _
        | Module_alias _
        | Sealed_module _
        | Module_apply _
-       | Implicit_module _
+       | Implicit_module { type_params = []; _ }
        | Functor _
        | Module_type _
        | Include _
@@ -335,6 +340,53 @@ let declare
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t)))
+    | Implicit_module { name; type_params = _; implicit_params; mty; rhs } ->
+      (match rhs with
+       | Implicit_alias _ ->
+         let check =
+           Seal_check.submodule (Module_scope.path module_) name.txt
+         in
+         alias check ~check:(fun () ->
+           match Module_scope.resolve_alias module_ name.txt with
+           | Error error ->
+             ignore (Program_env.report program error : Error_sink.Reported.t)
+           | Ok _ -> ())
+       | Implicit_struct _ | Implicit_apply _ -> ());
+      if not (List.is_empty implicit_params)
+      then (
+        let im_path =
+          Module_path.child (Module_scope.path module_) (Name name.txt)
+        in
+        seal
+          (Seal_check.submodule (Module_scope.path module_) name.txt)
+          ~match_:(Option.some_if (Option.is_some mty) (module_, name.txt))
+          ~check:(fun () ->
+            let sub = Module_scope.enter module_ name.txt in
+            let report error =
+              Program_env.report program (Module_scope.within module_ error)
+            in
+            let seals =
+              List.filter_map
+                (List.map implicit_params ~f:(fun (param, _) ->
+                   Module_scope.enter sub param.txt)
+                 @ if Option.is_some mty then [ sub ] else [])
+                ~f:(Compiled_sig_elab.report_seal_errors fresh program ~report)
+            in
+            let used =
+              List.concat_map
+                seals
+                ~f:(fun (seal : Program_env.Compiled_seal.t) ->
+                  seal.module_types)
+              |> List.stable_dedup ~compare:Canonical_name.compare
+            in
+            Program_env.record_seal_module_types program im_path used;
+            List.iter implicit_params ~f:(fun (param, _) ->
+              Program_env.record_seal_module_types
+                program
+                (Module_path.child im_path (Name param.txt))
+                used)))
+      else if Option.is_some mty
+      then sealed name
     | Type _
     | Exception _
     | Malformed_exception _
@@ -345,10 +397,5 @@ let declare
     | Module _
     | Module_splice _
     | Module_apply { mty = None; _ }
-    | Implicit_module _
-    | Include _
-    | Expect_test _
-    | Bench _
-    | Attributed _
-    | Attribute _ -> ()
+    | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ -> ()
 ;;

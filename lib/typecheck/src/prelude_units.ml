@@ -37,6 +37,7 @@ module Checked_unit = struct
     (** The units it uses, transitively, each after those it uses. *)
     ; toplevels : (Canonical_name.t * Toplevel_binding.t) list
     ; types : Type_env.Slice.t
+    ; implicits : Implicit_entry.Slice.t
     ; made : Module_scope.Made.t
     (** The instances its check made in its modules, which [types] declares. *)
     ; type_decls : (Canonical_name.t * Signature.Type_decl.t) list
@@ -117,6 +118,7 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
       | Module_alias (name, _, _)
       | Module_apply { name; _ }
       | Functor { name; _ }
+      | Implicit_module { name; _ }
       | Module_type (name, _) ) ) -> "Core." ^ name.txt
   | path, _ -> unit_of_path path
 ;;
@@ -217,6 +219,7 @@ let rec add (env : Program_env.t) (unit : Checked_unit.t) ~made ~added =
       ~shared:unit.shared
       ~toplevels:unit.toplevels
       ~types:unit.types
+      ~implicits:unit.implicits
       ~type_decls:unit.type_decls
       ~sccs:unit.sccs
       ~mutable_idents:unit.mutable_idents
@@ -271,6 +274,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
       List.map (Imports.Uses.reports dep.uses) ~f:(fun report -> report.error))
   in
   let types = Type_env.slice env.type_env ~own:own_name in
+  let implicits = Implicit_entry.Store.slice env.implicit_store ~own:own_path in
   let toplevels =
     Hashtbl.filteri env.toplevels ~f:(fun ~key ~data:_ -> own_name key)
     |> Hashtbl.to_alist
@@ -294,6 +298,7 @@ let finish t (env : Program_env.t) ~fresh ~name ~made ~first_id ~type_decls =
   ; deps
   ; toplevels
   ; types
+  ; implicits
   ; made = Module_scope.Made.owned made ~own:own_path
   ; type_decls
   ; sccs =

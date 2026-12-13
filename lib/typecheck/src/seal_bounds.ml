@@ -69,7 +69,8 @@ let universal_ids t =
          | TCode _
          | TRecord _
          | TVariant _
-         | TPackage _ -> false)
+         | TPackage _
+         | TImplicit _ -> false)
       | Row (var, _) ->
         (match Type.canonical_row (RVar var) with
          | RVar var -> add var

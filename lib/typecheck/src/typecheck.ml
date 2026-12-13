@@ -4598,9 +4598,16 @@ end
 module Checked = struct
   type sealed_implementations = Signature.t Path_key.Map.t
 
+  type implicit_env =
+    { fresh : Fresh.t
+    ; program_env : Program_env.t
+    ; root : Module_scope.t
+    }
+
   type t =
     { signature : Signature.t
     ; sealed_implementations : sealed_implementations
+    ; implicits : implicit_env
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     ; references : (Loc.t * Name_reference.t) list option
@@ -4635,6 +4642,34 @@ module Checked = struct
           | item -> item)
     in
     replace t.signature ~prefix:[] path
+  ;;
+
+  let scope_at_path { root; _ } path =
+    let target =
+      Module_path.append
+        (Module_scope.path root)
+        (List.map path ~f:(fun name -> Module_path.Segment.Name name))
+    in
+    Module_scope.at_path root target |> Option.value ~default:root
+  ;;
+
+  let lexical_implicits ?sig_name ~path t =
+    let scope = scope_at_path t.implicits path in
+    Implicit_env.lexical_implicits
+      ?sig_name
+      t.implicits.fresh
+      t.implicits.program_env
+      scope
+  ;;
+
+  let companion_implicits ?sig_name ~viewpoint t type_module =
+    let viewpoint = scope_at_path t.implicits viewpoint in
+    Implicit_env.companion_implicits
+      ?sig_name
+      t.implicits.fresh
+      t.implicits.program_env
+      ~viewpoint
+      type_module
   ;;
 end
 
@@ -4975,14 +5010,21 @@ let match_seal t program module_ ~name =
           , Module_scope.alias_source module_ name )
         with
         | Ok None, _ ->
+          let is_param_implicit =
+            match Module_scope.implicit_module_info sealed with
+            | Some { type_params = _ :: _; _ }
+            | Some { implicit_params = _ :: _; _ } -> true
+            | _ -> false
+          in
           let path =
-            (* No path names a functor's members. *)
+            (* No path names a functor's or parameterised implicit's members. *)
             match
               ( Module_scope.functor_params module_ (Name name)
-              , Module_scope.in_functor_body module_ )
+              , Module_scope.in_functor_body module_
+              , is_param_implicit )
             with
-            | Some _, _ | _, true -> None
-            | None, false ->
+            | Some _, _, _ | _, true, _ | _, _, true -> None
+            | None, false, false ->
               Module_scope.root_path sealed (Module_scope.path sealed)
           in
           Sig_match.match_sig
@@ -5151,14 +5193,193 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t))
-    | Implicit_module _ ->
-      ignore
-        (Program_env.report
-           program
-           (Typecheck_error.create
-              ~loc:toplevel.loc
-              Modular_implicits_not_implemented)
-         : Error_sink.Reported.t)
+    | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+      let sub = Module_scope.enter module_ name.txt in
+      let sub_path = Module_scope.path sub in
+      let report error =
+        Program_env.report program (Module_scope.within module_ error)
+      in
+      let rigid_params =
+        if List.is_empty type_params
+        then []
+        else Compiled_sig_elab.ensure_implicit_type_params program sub
+      in
+      let missing_struct_sig =
+        match rhs, mty with
+        | Implicit_struct _, None ->
+          ignore
+            (report
+               (Typecheck_error.create
+                  ~loc:toplevel.loc
+                  (Implicit_module_missing_sig name.txt))
+             : Error_sink.Reported.t);
+          true
+        | _ -> false
+      in
+      if not missing_struct_sig
+      then (
+        (match rhs with
+         | Implicit_alias _ | Implicit_apply _ ->
+           (match Module_scope.resolve_alias module_ name.txt with
+            | Error error ->
+              ignore (Program_env.report program error : Error_sink.Reported.t)
+            | Ok None -> ()
+            | Ok (Some target) ->
+              Program_env.use_seals program (Module (Module_scope.path target)));
+           Module_scope.ensure_view_populated sub;
+           Queue.enqueue views (module_, name.txt)
+         | Implicit_struct _ -> ());
+        if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
+        let rev_param_subs = ref [] in
+        let compiled_params =
+          List.filter_map implicit_params ~f:(fun (pname, pmty) ->
+            let pmod = Module_scope.enter sub pname.txt in
+            let ppath = Module_scope.path pmod in
+            let%map.Option p_seal =
+              Compiled_sig_elab.report_seal_errors t program pmod ~report
+            in
+            let psig =
+              Compiled_sig.substitute_paths
+                t
+                (List.rev !rev_param_subs)
+                p_seal.instantiated
+            in
+            (match psig with
+             | Functor _ ->
+               ignore
+                 (report
+                    (Typecheck_error.create ~loc:pmty.loc Implicit_functor_sig)
+                  : Error_sink.Reported.t)
+             | Sig _ -> ());
+            let pid = Program_env.fresh_self_id program in
+            let pself = Module_path.self pid [] in
+            let psig = Compiled_sig.substitute_paths t [ ppath, pself ] psig in
+            rev_param_subs := (ppath, pself) :: !rev_param_subs;
+            { Compiled_sig.Param.name = pname.txt
+            ; self = pid
+            ; sig_ = psig
+            ; loc = pname.loc
+            })
+        in
+        let param_subs = List.rev !rev_param_subs in
+        let result_sig_opt =
+          match mty with
+          | Some mty_syn ->
+            let%map.Option res_seal =
+              Compiled_sig_elab.report_seal_errors t program sub ~report
+            in
+            let rsig =
+              Compiled_sig.substitute_paths t param_subs res_seal.instantiated
+            in
+            (match rsig with
+             | Functor _ ->
+               ignore
+                 (report
+                    (Typecheck_error.create
+                       ~loc:mty_syn.loc
+                       Implicit_functor_sig)
+                  : Error_sink.Reported.t)
+             | Sig _ -> ());
+            rsig
+          | None ->
+            (match Module_scope.resolve_alias module_ name.txt with
+             | Error _ | Ok None -> None
+             | Ok (Some target) ->
+               let target_path = Module_scope.path target in
+               let inherited =
+                 match
+                   Implicit_entry.Store.find program.implicit_store target_path
+                 with
+                 | Some entry -> Some entry.sig_
+                 | None ->
+                   (match Module_scope.outer_view module_ target with
+                    | Some seal ->
+                      Compiled_sig_elab.seal_compiled
+                        ~viewpoint:module_
+                        t
+                        program
+                        seal
+                    | None ->
+                      Option.map
+                        (Compiled_sig_elab.compile_seal t program target)
+                        ~f:(fun s -> s.instantiated))
+               in
+               (match inherited with
+                | Some rsig ->
+                  Some (Compiled_sig.substitute_paths t param_subs rsig)
+                | None ->
+                  ignore
+                    (report
+                       (Typecheck_error.create
+                          ~loc:toplevel.loc
+                          (Implicit_module_no_named_sig { name = name.txt }))
+                     : Error_sink.Reported.t);
+                  None))
+        in
+        Option.iter result_sig_opt ~f:(fun raw_res_sig ->
+          (match raw_res_sig with
+           | Sig _
+             when (not (Compiled_sig.is_dropped raw_res_sig))
+                  && Option.is_none (Compiled_sig.witness raw_res_sig)
+                  && Set.is_empty (Compiled_sig.named_sigs raw_res_sig) ->
+             ignore
+               (report
+                  (Typecheck_error.create
+                     ~loc:toplevel.loc
+                     (Implicit_module_no_named_sig { name = name.txt }))
+                : Error_sink.Reported.t)
+           | Sig _ | Functor _ -> ());
+          let compiled_type_params, compiled_params, result_sig =
+            if List.is_empty rigid_params
+            then [], compiled_params, raw_res_sig
+            else (
+              let cn_to_var = Canonical_name.Table.create () in
+              let gen_params =
+                List.map rigid_params ~f:(fun (pname, cn, _ty) ->
+                  let v = Type.TVar (Type.Var.create (Fresh.id t) Generic) in
+                  Hashtbl.set cn_to_var ~key:cn ~data:v;
+                  pname, Type.ATy v)
+              in
+              let replace_ty ty =
+                Compiled_sig.rewrite_ty_cons
+                  t
+                  ~needs_rewrite:(Hashtbl.mem cn_to_var)
+                  ~rewrite_con:(fun cn args ->
+                    match Hashtbl.find cn_to_var cn, args with
+                    | Some v, [] -> `Replace v
+                    | _ -> `Unchanged)
+                  ty
+              in
+              let compiled_params =
+                List.map compiled_params ~f:(fun p ->
+                  { p with sig_ = Compiled_sig.map_types replace_ty p.sig_ })
+              in
+              let result_sig = Compiled_sig.map_types replace_ty raw_res_sig in
+              gen_params, compiled_params, result_sig)
+          in
+          (match
+             Implicit_termination.check
+               ~name:name.txt
+               ~loc:toplevel.loc
+               ~implicit_params:compiled_params
+               ~result_sig
+           with
+           | Ok () -> ()
+           | Error err -> ignore (report err : Error_sink.Reported.t));
+          let entry : Implicit_entry.t =
+            { path = sub_path
+            ; name = name.txt
+            ; type_params = compiled_type_params
+            ; implicit_params = compiled_params
+            ; sig_ = result_sig
+            ; named_sigs = Compiled_sig.named_sigs result_sig
+            ; loc = toplevel.loc
+            }
+          in
+          Implicit_entry.Store.register
+            program.implicit_store
+            ~parent:(Module_scope.path module_)
+            entry))
     | Functor { result = None; _ }
     | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ -> ()
 ;;
@@ -5475,6 +5696,9 @@ let program_env
        | first :: _ -> Error first
        | [] ->
          Package_sig.of_compiled_sig ?name t program.type_env ~loc compiled);
+  Type_env.set_implicit_sig_elaborate
+    program.type_env
+    (Compiled_sig_elab.elaborate_implicit_sig t program);
   program
 ;;
 
@@ -5564,6 +5788,9 @@ let rec check_unit
            program_env.type_env
            ~loc
            compiled);
+  Type_env.set_implicit_sig_elaborate
+    program_env.type_env
+    (Compiled_sig_elab.elaborate_implicit_sig fresh program_env);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     Toplevel_declare.declare
@@ -5626,7 +5853,8 @@ let rec check_unit
             ~f:check
         | Sealed_module (name, _, _)
         | Module_alias (name, _, _)
-        | Module_apply { name; _ } ->
+        | Module_apply { name; _ }
+        | Implicit_module { name; _ } ->
           within_seal
             (Seal_check.submodule (Module_scope.path module_) name.txt)
             ~f:check
@@ -5868,6 +6096,7 @@ let check_module t (program_env : Program_env.t) module_
         Path_key.Map.of_alist_reduce
           (collect_sealed_implementations module_ ~prefix:[])
           ~f:(fun first _ -> first)
+    ; implicits = { fresh = t; program_env; root = module_ }
     ; program
     ; expansions = Compile_time.expansions module_
     ; references = Type_env.references program_env.type_env

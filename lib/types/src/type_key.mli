@@ -44,6 +44,14 @@ type t =
   | Record of row
   | Variant of row
   | Package of package_sig
+  | Implicit of
+      { sig_name : Canonical_name.t option
+      ; named_sigs : Canonical_name.t list
+      ; with_types : (string list * string * arg list * t) list
+      ; sig_types : (string * t option) list
+      ; inline_sig : package_sig option
+      ; body : t
+      }
   | Var of int
   | Cycle of int
   | Struct_cycle of int

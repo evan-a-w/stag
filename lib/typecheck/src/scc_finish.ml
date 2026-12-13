@@ -272,6 +272,12 @@ let has_poly_var ty =
       then walk_row row
       else false
     | TPackage psig -> walk_package_sig psig
+    | TImplicit { param; body } ->
+      List.exists param.with_types ~f:(fun w -> walk_ty w.rhs)
+      || List.exists param.sig_types ~f:(fun (_, st) ->
+        Option.exists st ~f:walk_ty)
+      || Option.exists param.inline_sig ~f:walk_package_sig
+      || walk_ty body
   and walk_package_sig (psig : Type.package_sig) =
     List.exists psig.items ~f:(function
       | Type.PVal { ty; _ } -> walk_ty ty

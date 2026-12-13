@@ -120,6 +120,14 @@ module Kind = struct
         { name : string
         ; defined_at : Loc.t
         }
+    | Signature_not_implicit of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_implicit_mismatch of
+        { name : string
+        ; reason : string
+        }
     | Signature_module_alias_mismatch of
         { name : string
         ; expected : Syntax.Decl_path.t
@@ -127,6 +135,8 @@ module Kind = struct
     | Package_functor_sig
     | Package_polymorphic_value of { name : string }
     | Package_mode_polymorphic_value of { name : string }
+    | Package_implicit_value of { name : string }
+    | Package_implicit_module of { name : string }
     | Package_unsized_value of
         { kind : string
         ; name : string
@@ -137,6 +147,20 @@ module Kind = struct
     | Unpack_type_unknown
     | Local_module_unsupported of string
     | Modular_implicits_not_implemented
+    | Misplaced_implicit_arrow
+    | Row_implicit_in_declaration of string
+    | Implicit_functor_sig
+    | Implicit_module_missing_sig of string
+    | Implicit_module_no_named_sig of { name : string }
+    | Implicit_module_unsupported_param of
+        { name : string
+        ; param : string
+        }
+    | Implicit_non_decreasing of
+        { name : string
+        ; param : string
+        ; reason : string
+        }
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
@@ -534,6 +558,8 @@ let splice_evaluation_error t =
     | Exception_views_differ _
     | Signature_module_type_mismatch _
     | Signature_not_mutable _
+    | Signature_not_implicit _
+    | Signature_implicit_mismatch _
     | Signature_module_alias_mismatch _
     | Module_alias_cycle _
     | Module_type_cycle _
@@ -625,12 +651,21 @@ let splice_evaluation_error t =
     | Package_functor_sig
     | Package_polymorphic_value _
     | Package_mode_polymorphic_value _
+    | Package_implicit_value _
+    | Package_implicit_module _
     | Package_unsized_value _
     | Package_type_unknown
     | Not_a_package _
     | Unpack_type_unknown
     | Local_module_unsupported _
     | Modular_implicits_not_implemented
+    | Misplaced_implicit_arrow
+    | Row_implicit_in_declaration _
+    | Implicit_functor_sig
+    | Implicit_module_missing_sig _
+    | Implicit_module_no_named_sig _
+    | Implicit_module_unsupported_param _
+    | Implicit_non_decreasing _
     | Already_reported _
     | Alias_unresolvable _
     | Internal_error _ -> None
@@ -1065,6 +1100,18 @@ let rec kind_message (kind : Kind.t) ~show =
       "The signature has [val mut %s], but the module's %s is not mutable"
       name
       name
+  | Signature_not_implicit { name; defined_at = _ } ->
+    sprintf
+      "The signature requires [implicit module %s], but the module's %s is not \
+       declared implicit"
+      name
+      name
+  | Signature_implicit_mismatch { name; reason } ->
+    sprintf
+      "The implicit module %s does not match its declaration in the signature: \
+       %s"
+      name
+      reason
   | Signature_module_alias_mismatch { name; expected } ->
     sprintf
       "The module %s does not match its declaration in the signature: it must \
@@ -1613,6 +1660,16 @@ let rec kind_message (kind : Kind.t) ~show =
        without a unique most-general monomorphic mode; annotate its modes \
        explicitly"
       name
+  | Package_implicit_value { name } ->
+    sprintf
+      "The value `%s` in a first-class module package cannot take implicit \
+       module parameters"
+      name
+  | Package_implicit_module { name } ->
+    sprintf
+      "First-class module package signatures cannot contain `implicit module \
+       %s`; implicits are resolved statically"
+      name
   | Package_unsized_value { kind; name; ty } ->
     sprintf
       "The %s `%s` of type `%s` in a first-class module package has an \
@@ -1634,6 +1691,37 @@ let rec kind_message (kind : Kind.t) ~show =
     sprintf "%s is not supported inside a local module" what
   | Modular_implicits_not_implemented ->
     "Modular implicits are not implemented in the typechecker yet"
+  | Misplaced_implicit_arrow ->
+    "Implicit module parameters `{M : S} -> ...` may only appear at the top \
+     level of a value or function type"
+  | Row_implicit_in_declaration row ->
+    sprintf
+      "Row implicit constraint `..'%s : ...` is not allowed in a type \
+       declaration"
+      row
+  | Implicit_functor_sig ->
+    "An implicit module or implicit parameter cannot have a functor signature"
+  | Implicit_module_missing_sig name ->
+    sprintf
+      "Implicit module `%s` defined as a `struct ... end` requires a signature \
+       annotation `: S`"
+      name
+  | Implicit_module_no_named_sig { name } ->
+    sprintf
+      "Implicit module `%s` has no named signature; annotate it with a named \
+       module type or `include` a named module type"
+      name
+  | Implicit_module_unsupported_param { name; param } ->
+    sprintf
+      "Implicit module `%s` parameter `%s` must be a plain type parameter"
+      name
+      param
+  | Implicit_non_decreasing { name; param; reason } ->
+    sprintf
+      "Implicit module `%s` fails the termination check on parameter `%s`: %s"
+      name
+      param
+      reason
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

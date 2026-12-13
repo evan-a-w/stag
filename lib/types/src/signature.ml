@@ -178,6 +178,20 @@ module Item = struct
         ; params : (string * t list) list
         ; items : t list (** Of its result. *)
         }
+    | Implicit_module of
+        { name : string
+        ; type_params : Type.arg list
+        ; implicit_params : (string * Module_path.t * implicit_module_type) list
+        ; body : implicit_module_type
+        }
+
+  and implicit_module_type =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+    | Anonymous of module_type
 
   and module_type =
     | Sig of
@@ -188,6 +202,17 @@ module Item = struct
         { params : (string * Module_path.t * module_type) list
         ; result : module_type
         }
+  [@@deriving sexp_of]
+end
+
+module Implicit_module_type = struct
+  type t = Item.implicit_module_type =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+    | Anonymous of Item.module_type
   [@@deriving sexp_of]
 end
 
@@ -256,7 +281,8 @@ module Scope = struct
           | Exception _
           | Module _
           | Module_alias _
-          | Module_type _ -> None)
+          | Module_type _
+          | Implicit_module _ -> None)
         |> Module_path.Set.of_list
     ; types =
         List.filter_map items ~f:(function
@@ -267,7 +293,8 @@ module Scope = struct
           | Module_alias _
           | Module_type _
           | Module_functor _
-          | Functor _ -> None)
+          | Functor _
+          | Implicit_module _ -> None)
         |> String.Set.of_list
     ; modules =
         List.filter_map items ~f:(function
@@ -288,6 +315,13 @@ module Scope = struct
                   { path = Option.value implementation ~default:(child name)
                   ; items = None
                   } )
+          | Implicit_module { name; body; _ } ->
+            let items =
+              match body with
+              | Anonymous mty -> sig_items mty
+              | Named _ | Include_bundle _ -> None
+            in
+            Some (name, Declared { path = child name; items })
           | Value _ | Type _ | Exception _ | Module_type _ -> None)
         |> String.Map.of_alist_reduce ~f:(fun _ last -> last)
     }
@@ -1027,6 +1061,73 @@ and lines
         (": sig" :: indented (result_scope :: enclosing) items) @ [ "end" ]
     in
     List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append_chunk
+  | Implicit_module { name; type_params; implicit_params; body } ->
+    let printer =
+      Type.Printer.create
+        ~type_name:(Scope.relative_name ~of_prelude enclosing)
+        ~modes
+        ~signature:(interface || in_module_type)
+        ~unsized:false
+        ~abbreviations:effective_abbreviations
+        ?crosses
+        ~crosses_access
+        ()
+    in
+    let rel_name cn = Scope.relative_name ~of_prelude enclosing cn in
+    let tparams_str =
+      match type_params with
+      | [] -> ""
+      | params ->
+        List.map params ~f:(Type.Printer.register_param printer)
+        |> String.concat ~sep:", "
+        |> sprintf " [%s]"
+    in
+    let render_imty ~binder imty =
+      match (imty : Implicit_module_type.t) with
+      | Named { name = cn; with_types } ->
+        [ rel_name cn ^ Type.Printer.with_types printer with_types ]
+      | Include_bundle [] -> [ "sig end" ]
+      | Include_bundle includes ->
+        ("sig"
+         :: List.map includes ~f:(fun (cn, with_types) ->
+           "  include "
+           ^ rel_name cn
+           ^ Type.Printer.with_types printer with_types))
+        @ [ "end" ]
+      | Anonymous mty -> module_type_body ~binder enclosing mty
+    in
+    let rec render_params acc = function
+      | [] ->
+        let body_lines =
+          match render_imty ~binder:[ Name name ] body with
+          | first :: rest -> (": " ^ first) :: rest
+          | [] -> [ ": sig end" ]
+        in
+        let chunks = List.rev acc @ [ body_lines ] in
+        List.fold
+          chunks
+          ~init:[ sprintf "implicit module %s%s" name tparams_str ]
+          ~f:append_chunk
+      | (param_name, param_self, param_imty) :: rest ->
+        let param_lines =
+          match render_imty ~binder:[ Name param_name ] param_imty with
+          | [ single ] -> [ sprintf "{%s : %s}" param_name single ]
+          | first :: rest_lines ->
+            let rest_lines =
+              match List.rev rest_lines with
+              | last :: middle -> List.rev ((last ^ "}") :: middle)
+              | [] -> [ "}" ]
+            in
+            sprintf "{%s : %s" param_name first :: rest_lines
+          | [] -> [ sprintf "{%s : sig end}" param_name ]
+        in
+        Type.Printer.with_self_prefix
+          printer
+          ~prefix:param_self
+          ~param:(Some param_name)
+          ~f:(fun () -> render_params (param_lines :: acc) rest)
+    in
+    render_params [] implicit_params
   | Module { name; implementation = _; items = [] } ->
     [ sprintf "module %s : sig end" name ]
   | Module { name; implementation; items } ->
@@ -1093,7 +1194,8 @@ let declared_name : Item.t -> Item_namespace.Name.t = function
   | Module { name; _ }
   | Module_alias { name; _ }
   | Module_functor { name; _ }
-  | Functor { name; _ } -> Module, name
+  | Functor { name; _ }
+  | Implicit_module { name; _ } -> Module, name
   | Module_type { name; _ } -> Module_type, name
 ;;
 

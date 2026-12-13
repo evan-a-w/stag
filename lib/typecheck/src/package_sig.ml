@@ -206,7 +206,7 @@ let ty_sized_core
            ~seen_nodes
            ~seen_cons
            context
-    | TPackage _ -> true
+    | TPackage _ | TImplicit _ -> true
     | TArrow (arg, res, _) ->
       ty_sized
         ~abstract_types
@@ -646,7 +646,7 @@ and require_sized_core
       ~seen_nodes
       ~seen_cons
       context
-  | TPackage _ -> Ok ()
+  | TPackage _ | TImplicit _ -> Ok ()
   | TArrow (arg, res, _) ->
     let%bind.Result () =
       require_sized_core
@@ -1038,6 +1038,8 @@ let validate_and_mark_unsized fresh type_env (psig : Type.package_sig) ~loc
           walk_row ~abstract_types ~local_decls ~seen_cons row)
       | TPackage inner_psig ->
         walk_package_sig ~abstract_types ~local_decls ~seen_cons inner_psig
+      | TImplicit { body; _ } ->
+        walk_ty ~abstract_types ~local_decls ~seen_cons body
       | TCon (cn, args) ->
         let%bind.Result () =
           List.fold_result args ~init:() ~f:(fun () -> function
@@ -1258,7 +1260,14 @@ let rec convert_sig ?name fresh type_env ~loc (compiled : Compiled_sig.t)
     Error (Typecheck_error.already_reported w)
   | Functor _ -> Error (Typecheck_error.create ~loc Package_functor_sig)
   | Sig { witness = Some w; _ } -> Error (Typecheck_error.already_reported w)
-  | Sig { self; items; dropped = _; witness = None } ->
+  | Sig
+      { self
+      ; items
+      ; named_sigs = _
+      ; sig_origin = _
+      ; dropped = _
+      ; witness = None
+      } ->
     let%map.Result items =
       List.fold_result items ~init:[] ~f:(fun acc item ->
         let%map.Result converted = convert_item fresh type_env ~loc item in
@@ -1275,16 +1284,23 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
     let kind = Signature.Type_decl.Kind.to_package_kind kind in
     Ok (Type.PType { name; params; kind })
   | Val val_ ->
-    let%map.Result ty = pin_val_modes fresh type_env ~val_ in
-    Type.PVal
-      { name = val_.name
-      ; mut_ = val_.mut_
-      ; unsized = false
-      ; ty
-      ; stage = val_.stage
-      ; provenance = val_.provenance
-      ; access = val_.access
-      }
+    (match Type.canonical_ty val_.scheme with
+     | TImplicit _ ->
+       Error
+         (Typecheck_error.create
+            ~loc:val_.loc
+            (Package_implicit_value { name = val_.name }))
+     | _ ->
+       let%map.Result ty = pin_val_modes fresh type_env ~val_ in
+       Type.PVal
+         { name = val_.name
+         ; mut_ = val_.mut_
+         ; unsized = false
+         ; ty
+         ; stage = val_.stage
+         ; provenance = val_.provenance
+         ; access = val_.access
+         })
   | Exception { ctor = { name; args; modalities }; _ } ->
     Ok (Type.PException { name; args; modalities })
   | Module { name; sig_; loc = item_loc; _ } ->
@@ -1294,6 +1310,9 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
   | Module_type { name; sig_; loc = item_loc; _ } ->
     let%map.Result sig_ = convert_sig fresh type_env ~loc:item_loc sig_ in
     Type.PModule_type { name; sig_ }
+  | Implicit_module { name; loc = item_loc; _ } ->
+    Error
+      (Typecheck_error.create ~loc:item_loc (Package_implicit_module { name }))
 ;;
 
 let of_compiled_sig ?name fresh type_env ~loc compiled =
@@ -1339,5 +1358,19 @@ let rec to_compiled_sig ?(loc = Loc.none) (psig : Type.package_sig)
         Compiled_sig.Item.Module_type
           { name; sig_ = to_compiled_sig ~loc sig_; loc; name_loc = loc })
   in
-  Compiled_sig.Sig { self = psig.self; items; dropped = Intact; witness = None }
+  let named_sigs, sig_origin =
+    match psig.name with
+    | Some cn ->
+      ( Canonical_name.Set.singleton cn
+      , Some (Compiled_sig.Sig_origin.Named { name = cn; with_types = [] }) )
+    | None -> Canonical_name.Set.empty, None
+  in
+  Compiled_sig.Sig
+    { self = psig.self
+    ; items
+    ; named_sigs
+    ; sig_origin
+    ; dropped = Intact
+    ; witness = None
+    }
 ;;

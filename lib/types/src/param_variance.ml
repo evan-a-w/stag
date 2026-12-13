@@ -77,6 +77,12 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
       let variance = Variance.compose ~outer:variance Invariant in
       if first_visit id variance then row variance r
     | TPackage pkg -> package_sig variance pkg
+    | TImplicit { param; body } ->
+      let inv = Variance.compose ~outer:variance Invariant in
+      List.iter param.with_types ~f:(fun w -> ty inv w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) -> Option.iter st ~f:(ty inv));
+      Option.iter param.inline_sig ~f:(package_sig inv);
+      ty variance body
   and package_sig variance (pkg : Type.package_sig) =
     let inv = Variance.compose ~outer:variance Invariant in
     List.iter pkg.items ~f:(function

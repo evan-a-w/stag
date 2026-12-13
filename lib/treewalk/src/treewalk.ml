@@ -499,7 +499,7 @@ let may_contain_instantiable ~aliases ~memo (ty : Type.ty) : bool =
           (match Map.find env_ty id with
            | Some bound -> Lazy.force bound
            | None -> true)
-        | TArrow _ | TCode _ | TPackage _ -> true
+        | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> true
         | TTuple ts ->
           List.exists
             ts

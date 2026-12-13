@@ -21,7 +21,8 @@ let rec add_items declarations ~module_ items =
       | Module_alias _
       | Module_type _
       | Module_functor _
-      | Functor _ -> declarations
+      | Functor _
+      | Implicit_module _ -> declarations
       | Type declaration ->
         add_decl
           declarations

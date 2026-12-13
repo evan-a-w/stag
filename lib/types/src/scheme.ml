@@ -987,6 +987,25 @@ let iter_used_vars
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
       then iter_row ~bound_ty ~bound_row ~bound_mode row
     | TPackage pkg -> iter_package_sig ~bound_ty ~bound_row ~bound_mode pkg
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w ->
+        let bound_ty, bound_row, bound_mode =
+          List.fold
+            w.params
+            ~init:(bound_ty, bound_row, bound_mode)
+            ~f:(fun (bt, br, bm) -> function
+            | ATy (TVar v) -> Set.add bt v.id, br, bm
+            | ARow (RVar v) -> bt, Set.add br v.id, bm
+            | AMode (Var v) -> bt, br, Set.add bm (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> bt, br, bm)
+        in
+        iter_ty ~bound_ty ~bound_row ~bound_mode w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) ->
+        Option.iter st ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode));
+      Option.iter
+        param.inline_sig
+        ~f:(iter_package_sig ~bound_ty ~bound_row ~bound_mode);
+      iter_ty ~bound_ty ~bound_row ~bound_mode body
   and iter_package_sig ~bound_ty ~bound_row ~bound_mode (pkg : Type.package_sig)
     =
     List.iter pkg.items ~f:(function
@@ -1187,7 +1206,8 @@ let drop_trivial_equalities
     | TCode _
     | TRecord _
     | TVariant _
-    | TPackage _ -> None
+    | TPackage _
+    | TImplicit _ -> None
   in
   let candidates : Type.presence_bound -> _ = function
     | If_present (ty1, ty2) -> List.filter_opt [ free ty1; free ty2 ]
@@ -1312,7 +1332,8 @@ let drop_witnessed_row_bounds
           | TCode _
           | TRecord _
           | TVariant _
-          | TPackage _ -> ()
+          | TPackage _
+          | TImplicit _ -> ()
         in
         side ty1 ty2;
         side ty2 ty1
@@ -1987,6 +2008,20 @@ let general_modes ~rank tys =
         Hash_set.add visited id;
         row_sides row)
     | TPackage pkg -> package_sides pkg
+    | TImplicit { param; body } ->
+      List.concat_map param.with_types ~f:(fun w ->
+        let bound_modes =
+          List.filter_map w.params ~f:(function
+            | AMode (Var v) -> Some (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> None)
+          |> Int.Set.of_list
+        in
+        List.filter (sides w.rhs) ~f:(fun v ->
+          not (Set.mem bound_modes (Mode.Var.id v))))
+      @ List.concat_map param.sig_types ~f:(fun (_, st) ->
+        Option.value_map st ~default:[] ~f:sides)
+      @ Option.value_map param.inline_sig ~default:[] ~f:package_sides
+      @ sides body
     | TVar _ -> []
   and package_sides (pkg : Type.package_sig) =
     List.concat_map pkg.items ~f:(function

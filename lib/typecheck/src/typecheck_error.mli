@@ -141,6 +141,14 @@ module Kind : sig
         { name : string
         ; defined_at : Loc.t
         }
+    | Signature_not_implicit of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_implicit_mismatch of
+        { name : string
+        ; reason : string
+        }
     | Signature_module_alias_mismatch of
         { name : string
         ; expected : Syntax.Decl_path.t
@@ -148,6 +156,8 @@ module Kind : sig
     | Package_functor_sig
     | Package_polymorphic_value of { name : string }
     | Package_mode_polymorphic_value of { name : string }
+    | Package_implicit_value of { name : string }
+    | Package_implicit_module of { name : string }
     | Package_unsized_value of
         { kind : string
         ; name : string
@@ -158,6 +168,20 @@ module Kind : sig
     | Unpack_type_unknown
     | Local_module_unsupported of string
     | Modular_implicits_not_implemented
+    | Misplaced_implicit_arrow
+    | Row_implicit_in_declaration of string
+    | Implicit_functor_sig
+    | Implicit_module_missing_sig of string
+    | Implicit_module_no_named_sig of { name : string }
+    | Implicit_module_unsupported_param of
+        { name : string
+        ; param : string
+        }
+    | Implicit_non_decreasing of
+        { name : string
+        ; param : string
+        ; reason : string
+        }
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t

@@ -48,6 +48,7 @@ val create
 
 module Checked : sig
   type sealed_implementations
+  type implicit_env
 
   type t =
     { signature : Signature.t
@@ -56,6 +57,8 @@ module Checked : sig
     ; sealed_implementations : sealed_implementations
     (** Unsealed implementation signatures of sealed modules at every nesting
         level. *)
+    ; implicits : implicit_env
+    (** Viewpoint- and seal-aware implicit environment for the checked program. *)
     ; program : Typed.Program.t
     ; expansions : Expansion.t list
     (** Of each [include%inline] and [module%inline], in source order. *)
@@ -85,6 +88,23 @@ module Checked : sig
       their unsealed implementations, while preserving seals inside [path] and
       in sibling modules. *)
   val implementation : t -> path:string list -> Signature.t
+
+  (** Lexical implicit modules visible from the module at [path] (innermost
+      scope first), optionally filtered to those implementing [sig_name]. *)
+  val lexical_implicits
+    :  ?sig_name:Canonical_name.t
+    -> path:string list
+    -> t
+    -> Implicit_entry.t list list
+
+  (** Companion implicit modules visible in [type_module] from the viewpoint at
+      [viewpoint], respecting module seals and triggering lazy prelude loading. *)
+  val companion_implicits
+    :  ?sig_name:Canonical_name.t
+    -> viewpoint:string list
+    -> t
+    -> Module_path.t
+    -> Implicit_entry.t list
 end
 
 (** What checked of a program with errors. *)

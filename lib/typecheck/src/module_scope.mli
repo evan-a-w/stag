@@ -803,3 +803,40 @@ val type_in_module
 (** Whether [target] has a submodule [name] as seen from [viewpoint], returning
     it if so. *)
 val submodule_in_module : viewpoint:t -> target:t -> string -> t option
+
+(** Information about an [implicit module] declaration or compiled signature
+    item. *)
+module Implicit_module_info : sig
+  type scope := t
+
+  type t =
+    { type_params : Syntax.Type_decl.Param.t Located.t list
+    ; implicit_params : Syntax.Implicit_param.t list
+    ; mty : Syntax.Module_type.t option
+    ; rhs : Syntax.Implicit_module_rhs.t option
+    ; compiled_item : Compiled_sig.Implicit_module.t option
+    ; decl_scope : scope
+    }
+end
+
+(** Whether [t] was declared as an [implicit module]. *)
+val is_implicit_module : t -> bool
+
+(** The [implicit module] metadata of [t], if it was declared as one. *)
+val implicit_module_info : t -> Implicit_module_info.t option
+
+(** The enclosing module scope of [t], if any (walks up through program root to
+    prelude root and builtins). *)
+val enclosing : t -> t option
+
+(** Resolves a canonical [Module_path.t] (program or prelude) to its
+    [Module_scope.t] as seen from [viewpoint]. *)
+val find_module_at_path : t -> Module_path.t -> t option
+
+(** The [implicit module] children declared directly in [t], in declaration
+    order. *)
+val implicit_modules : t -> (string * t) list
+
+(** Paths of enclosing [implicit module]s (including [t] itself) that declare
+    type parameters [['a, ...]], innermost first. *)
+val enclosing_implicit_type_param_owners : t -> Module_path.t list

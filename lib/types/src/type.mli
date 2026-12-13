@@ -67,6 +67,27 @@ and ty =
       }
   | TVar of (ty, Nothing.t) var
   | TPackage of package_sig
+  | TImplicit of
+      { param : implicit_sig
+      ; body : ty
+      }
+
+and implicit_with_type =
+  { module_path : string list
+  ; name : string
+  ; params : arg list
+  ; rhs : ty
+  }
+
+and implicit_sig =
+  { param : string
+  ; self : int
+  ; sig_name : Canonical_name.t option
+  ; named_sigs : Canonical_name.Set.t
+  ; with_types : implicit_with_type list
+  ; sig_types : (string * ty option) list
+  ; inline_sig : package_sig option
+  }
 
 and package_sig =
   { self : Module_path.t (** [Module_path.self id []] *)
@@ -282,6 +303,14 @@ module Var : sig
   val is_sized_ty : (ty, Nothing.t) t -> bool
   val is_sized_row : (row, bound) t -> bool
 
+  (** Attached to a row variable constrained by [..'r : Sig], carrying the
+      signature's canonical name. Multiple constraints attach separate watchers;
+      binding propagates them to any tail row variable. *)
+  val row_implicit_key : Canonical_name.t Type_equal.Id.t
+
+  val row_implicits : (row, bound) t -> Canonical_name.t list
+  val add_row_implicit : (row, bound) t -> Canonical_name.t -> unit
+
   (** Raises unless the variable is [Unbound]. *)
   val rank_exn : _ t -> Rank.t
 
@@ -311,6 +340,32 @@ val sexp_of_presence : presence -> Sexp.t
 val sexp_of_arg : arg -> Sexp.t
 val sexp_of_presence_bound : presence_bound -> Sexp.t
 val sexp_of_bound : bound -> Sexp.t
+
+module Implicit_with_type : sig
+  type t = implicit_with_type =
+    { module_path : string list
+    ; name : string
+    ; params : arg list
+    ; rhs : ty
+    }
+
+  val sexp_of_t : t -> Sexp.t
+end
+
+module Implicit_sig : sig
+  type t = implicit_sig =
+    { param : string
+    ; self : int
+    ; sig_name : Canonical_name.t option
+    ; named_sigs : Canonical_name.Set.t
+    ; with_types : implicit_with_type list
+    ; sig_types : (string * ty option) list
+    ; inline_sig : package_sig option
+    }
+
+  val sexp_of_t : t -> Sexp.t
+end
+
 val int : ty
 val bool : ty
 val string : ty
@@ -706,6 +761,24 @@ module Printer : sig
 
   (** Renders [ty] with the occurrences of itself within it as [name]. *)
   val recursive : t -> ty -> name:string -> string
+
+  (** Renders [implicit_with_type] constraints (e.g. [" with type t = int"]), or
+      [""] if empty. *)
+  val with_types : t -> implicit_with_type list -> string
+
+  (** Runs [f] with [prefix] mapped to [param] (e.g. [Some "E"] for [{E : S}],
+      so [#self<id>.t] prints as [E.t], or [None] to strip the prefix). *)
+  val with_self_prefix
+    :  t
+    -> prefix:Module_path.t
+    -> param:string option
+    -> f:(unit -> 'a)
+    -> 'a
+
+  (** Pre-registers a type/row/mode parameter so later references to it use the
+      same name, and returns its printed form (e.g. ["'a"], ["..'r"],
+      ["'m : mode"]). *)
+  val register_param : t -> arg -> string
 
   (** The bounds of the row and presence variables reached, as
       [" where ..'a <= {...}, 'b <= 'c"], and its type variables annotated
