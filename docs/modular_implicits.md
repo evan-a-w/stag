@@ -66,13 +66,13 @@ end
 
 module type COPY = sig
   include FREE
-  val copy : ptr[t] @ local read_only -> t
+  val copy : t @ local -> t
 end
 
 (* Ground implicit module — registers for both COPY and FREE via include *)
 implicit module Int_copy : COPY with type t = int = struct
   type t = int
-  let copy p = p.*
+  let copy x = x
   let free _ = ()
 end
 
@@ -84,23 +84,23 @@ end
 
 implicit module Array_copy {E : COPY} : COPY with type t = array[E.t] = struct
   type t = array[E.t]
-  let copy p = Array.map_ref p (fun elem -> E.copy elem)
+  let copy a = Array.map E.copy a
   let free a = Array.iter E.free a
 end
 
 (* Type-parameterised implicit module (no bound required on 'a) *)
 implicit module Incr_copy ['a] : COPY with type t = Incr.t['a] = struct
   type t = Incr.t['a]
-  let copy p = p.*   (* intentional shallow handle copy *)
+  let copy x = x     (* intentional shallow handle copy *)
   let free _ = ()    (* GC-managed handle; does not own the graph node *)
 end
 
 (* Functions taking an implicit module *)
 let free {F : FREE} (x : F.t @ local) : unit = F.free x
-let copy {C : COPY} (p : ptr[C.t] @ local read_only) : C.t = C.copy p
+let copy {C : COPY} (x : C.t @ local) : C.t = C.copy x
 
 (* Explicit override at a call site *)
-let c = copy {My_custom_copy} (&x)
+let c = copy {My_custom_copy} x
 ```
 
 - **Implicit parameters `{M : S}`:** Allowed on functions (`let f {S : SHOW} (x : S.t) = ...`, `val f : {S : SHOW} -> S.t -> string`) and implicit functors (`implicit module F {E : COPY} : ...`).
@@ -158,11 +158,11 @@ end
 
 module type COPY = sig
   include FREE
-  val copy : ptr[t] @ local read_only -> t
+  val copy : t @ local -> t
 end
 
 val free : {F : FREE} -> F.t @ local -> unit
-val copy : {C : COPY} -> ptr[C.t] @ local read_only -> C.t
+val copy : {C : COPY} -> C.t @ local -> C.t
 ```
 
 - **Why `COPY` includes `FREE`:** Under signature-indexed registration, any
@@ -175,18 +175,17 @@ val copy : {C : COPY} -> ptr[C.t] @ local read_only -> C.t
   no-op `free` (`fun _ -> ()`), which monomorphises away to zero instructions.
   Only types holding manual/external/CoW-refcounted resources—and containers or
   coroutines transitively containing them—do real work in `free`.
-- **Why `free : t @ local -> unit` (by value):** Taking `t @ local` directly
-  lets callers write `free x` on any value—immutable locals, record fields,
-  array elements (`Array.iter free a`)—without needing a `let mut` or pointer.
-  `copy` takes `ptr[t] @ local read_only` to avoid an extra by-value copy of
-  large structs/coroutine frames and to compose directly with `unsized` package
-  pointers (`&R.co`, `&R.fresh`). (Open: `copy : t @ local -> t` by value is
-  also viable—it avoids `&x` / `Array.map_ref` and lets CoW `copy` bump a
-  refcount, relying on inlining/indirect-ABI to avoid extra frame copies.)
+- **Why `free : t @ local -> unit` and `copy : t @ local -> t` (by value):**
+  Taking `t @ local` directly lets callers write `copy x` and `free x` on any
+  value—immutable locals, record fields, array elements (`Array.map copy a`,
+  `Array.iter free a`)—without needing `let mut`, `&x`, or `Array.map_ref`,
+  and allows CoW implementations to bump a refcount on `copy` (not blocked by
+  `read_only`). Under monomorphisation/inlining and indirect ABI for large
+  values, large frames avoid unnecessary copies.
 - **Deeply immutable (`Access`-crossing) types:** Any type that crosses the
   `Access` mode axis (reaches no `ptr` or `array`—primitives, `string`, `box`
   of immutable data, immutable records/variants/lists) automatically satisfies
-  both `FREE` (`fun _ -> ()`) and `COPY` (`fun p -> p.*`, plain by-value copy),
+  both `FREE` (`fun _ -> ()`) and `COPY` (`fun x -> x`, plain by-value copy),
   with zero boilerplate and zero overhead.
 - **Mutable collections (`array`, `Lru`, future `Cow_array`):** Export
   companion `implicit module Free` and `Copy`. For a GC-only `array[int]`,
@@ -197,22 +196,16 @@ val copy : {C : COPY} -> ptr[C.t] @ local read_only -> C.t
 - **`box[t]`:** When `t` crosses `Access`, `box[t]` crosses `Access` (O(1)
   pointer copy, no-op `free`). When `t` reaches mutable state (e.g.
   `box[array[int]]`), `Box_copy {E : COPY}` copies into a fresh
-  `Box.make (E.copy (&b.*))`; `Box_free` is a no-op since a `box` is GC-managed
+  `Box.make (E.copy b.*)`; `Box_free` is a no-op since a `box` is GC-managed
   and shared.
 - **Shared handles (`Incr.t['a]`, `Shared.t['a]`):** Export
-  `implicit module Copy ['a]` where `copy p = p.*` and `free _ = ()`
+  `implicit module Copy ['a]` where `copy x = x` and `free _ = ()`
   (intentional shallow handle copy; GC-managed handle does not own the shared
   target).
 - **Raw `ptr[t]`:** Has **no default `COPY` or `FREE` implicit**. Holding a raw
   `ptr` across a `yield` in a copied/freed coroutine fails to resolve `COPY`/
   `FREE` at compile time, forcing an explicit wrapper (`Shared.t`, `Owned.t`,
   `Array`, `Incr.t`, etc.) or custom impl.
-- **Supporting borrowing primitives:**
-  - Allow read-only `&x` on immutable locals (`&x : ptr[t] @ local read_only`),
-    safe under M2's mixed layout + `Access` + `Locality` modes.
-  - Provide safe scoped array element borrowing (`Array.map_ref`,
-    `Array.iter_ref`) so `Array_copy` / `Array_free` work for pointer-bearing
-    elements without weakening `&a.[i]`'s `pointer_free` invariant.
 
 ### Coroutine Frame `COPY` and `FREE` Synthesis
 
@@ -242,8 +235,8 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
      shared cell and disqualifies `COPY` (and does not own the cell for `FREE`)
      unless wrapped explicitly (e.g. `Shared.t`).
 3. **Lowering in `Suspension_plan`:** Both synthesised functions lower once in
-   `Suspension_plan` by switching on `src.*.state`:
-   - `copy_k (src : ptr[Frame_k] @ local read_only) : Frame_k`:
+   `Suspension_plan` by switching on the frame's state:
+   - `copy_k (x : Frame_k @ local) : Frame_k`:
      - `Start` → copy captured environment slots.
      - `State_i` → copy only the slots live at yield point `i`.
      - `Done` → return `Done` (no payload).
@@ -257,10 +250,11 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
    `Treewalk`, `Runtime_eval`, `Core_ir`/`LLVM`, and `Stag.Code.run`.
 4. **Erased coroutines (`RUNNER_OPS` / `DYN_CO` with `type k : unsized`):**
    - `RUNNER_OPS` is packed where `'k` is concrete, so `snapshot` packs
-     `fun p -> Box.make (Copy.copy p)`, `reset`/`restore` free the overwritten
-     frame and copy the source (`Free.free dst.*; dst.* <- Copy.copy src`), and
-     checkpoint eviction / node teardown calls `O.free` (which runs
-     `Free.free p.*`) on discarded frames.
+     `fun p -> Box.make (Copy.copy p.*)`, `reset`/`restore` free the
+     overwritten frame and copy the source
+     (`Free.free dst.*; dst.* <- Copy.copy src.*`), and checkpoint eviction /
+     node teardown calls `O.free` (which runs `Free.free p.*`) on discarded
+     frames.
 
 ---
 
@@ -282,14 +276,13 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
 
 ## Implementation Plan (Milestone 4)
 
-1. **Read-only `&x` on immutable locals & `Array.map_ref`/`Array.iter_ref`** (small prerequisite; can also land alongside M3 if convenient).
-2. **Syntax, AST, parser, printer, formatter, LSP, VS Code:** `implicit module` declarations/signature items, `implicit module M ['a] {E : S} : T`, `{M : S}` parameters/arrows, `{M}` explicit call arguments, and `..'r : COPY` / `..'r : FREE` constraint printing.
-3. **Typechecker (`lib/types`, `lib/typecheck`):**
+1. **Syntax, AST, parser, printer, formatter, LSP, VS Code:** `implicit module` declarations/signature items, `implicit module M ['a] {E : S} : T`, `{M : S}` parameters/arrows, `{M}` explicit call arguments, and `..'r : COPY` / `..'r : FREE` constraint printing.
+2. **Typechecker (`lib/types`, `lib/typecheck`):**
    - Signature-indexed implicit environment (lexical + `open` + prelude + companion-module lookup respecting `.stagi` seals), transitive registration via `include`, structural-decreasing termination check, and `Compiled_sig` / `Sig_match` / `print-interface` support.
    - Deferred implicit resolution integrated with HM unification, functor bodies (`Splice_agreement`), quotes, and `Package_sig` rejection of unresolved implicit `val`s.
-4. **Monomorphisation & Backends (`Treewalk`, `Runtime_eval`, `Core_ir`, `LLVM`, `Code_wire`, `Stag.Code.run`):**
+3. **Monomorphisation & Backends (`Treewalk`, `Runtime_eval`, `Core_ir`, `LLVM`, `Code_wire`, `Stag.Code.run`):**
    - Elaborate resolved implicit parameters to explicit static module references in typed trees and monomorphisation keys (sharing existing functor specialisation machinery).
-5. **Prelude `FREE` / `COPY` & stdlib implicits:**
+4. **Prelude `FREE` / `COPY` & stdlib implicits:**
    - `FREE` and `COPY` (`include FREE`) signatures + `free`/`copy`, `Access`-crossing automatic trivial `FREE`/`COPY`, compiler-synthesised tuple/structural-record/variant `FREE`/`COPY`, `Array`/`Box`/`Lru`/`Incr` companion implicits, plus `EQ`/`ORD`/`SHOW`/`SEXP` and updated `Sexp.derive` / `Copy.derive` / `Free.derive`.
-6. **Coroutine integration (Milestone 5):**
+5. **Coroutine integration (Milestone 5):**
    - Typecheck-time coroutine liveness + synthesised conditional `FREE` and `COPY` implicit functors for `'k`, lowered in `Suspension_plan` across all 4 backends, and wired into `RUNNER_OPS` / `DYN_CO`.
