@@ -19,9 +19,17 @@ end
 type t =
   { leaves : Leaf.t Int.Table.t
   ; taken : Int.Hash_set.t
+  ; exn_tags : Int.Hash_set.t
+  ; taken_exn_tags : Int.Hash_set.t
   }
 
-let create () = { leaves = Int.Table.create (); taken = Int.Hash_set.create () }
+let create () =
+  { leaves = Int.Table.create ()
+  ; taken = Int.Hash_set.create ()
+  ; exn_tags = Int.Hash_set.create ()
+  ; taken_exn_tags = Int.Hash_set.create ()
+  }
+;;
 
 let add_leaf t ~word leaf =
   match Hashtbl.find t.leaves word with
@@ -40,6 +48,8 @@ let add_leaf t ~word leaf =
             ~then_:(Leaf.to_string_hum leaf : string)]
 ;;
 
+let add_exn_tag t ~byte_offset = Hash_set.add t.exn_tags byte_offset
+
 let take_pending t =
   let pending =
     Hashtbl.to_alist t.leaves
@@ -47,5 +57,15 @@ let take_pending t =
     |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
   in
   List.iter pending ~f:(fun (word, _) -> Hash_set.add t.taken word);
+  pending
+;;
+
+let take_pending_exn_tags t =
+  let pending =
+    Hash_set.to_list t.exn_tags
+    |> List.filter ~f:(fun off -> not (Hash_set.mem t.taken_exn_tags off))
+    |> List.sort ~compare:Int.compare
+  in
+  List.iter pending ~f:(fun off -> Hash_set.add t.taken_exn_tags off);
   pending
 ;;

@@ -1,18 +1,18 @@
 open! Import
 
 module Array_buf : sig
-  type 'a t =
-    { mutable data : 'a array
-    ; mutable length : int
-    }
+  type 'a t
 
-  val create : 'a list -> 'a t
-  val make : int -> 'a -> 'a t
-  val copy : 'a t -> 'a t
+  val create : ?layout:Layout.t -> dummy:'a -> 'a list -> 'a t option
+  val make : ?layout:Layout.t -> int64 -> 'a -> 'a t option
+  val copy : 'a t -> dummy:'a -> 'a t
+  val length : 'a t -> int
   val check_index : 'a t -> int64 -> int option
+  val address : 'a t -> int -> 'a array * int
+  val get_unchecked : 'a t -> int -> 'a
   val get : 'a t -> int64 -> 'a option
   val set : 'a t -> int64 -> 'a -> bool
-  val push : 'a t -> 'a -> dummy:'a -> unit
+  val push : 'a t -> 'a -> dummy:'a -> unit option
 
   (** [pop] and [clear] leave the removed elements in the buffer, as compiled
       code leaves the scalars of an element: a pointer to the element still

@@ -7,6 +7,7 @@
    (glob_files ../../../tests/*.stag)
    (glob_files ../../../stdlib/core/*.stag)
    (glob_files ../../../bench/programs/*.stag)
+   ../../../c_runtime/stag_rt.h
    ../../jit/runner/stag_jit_runner.so))
  (libraries
   core

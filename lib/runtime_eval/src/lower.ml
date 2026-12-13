@@ -450,7 +450,7 @@ let with_transaction t ~f =
       }
     in
     t.active_tx <- Some tx;
-    (match f () with
+    (match Type_desc.catch f with
      | Ok _ as ok ->
        t.active_tx <- None;
        ok
@@ -991,9 +991,9 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
     let summary layout =
       [%message
         ""
-          ~scalar_bytes:(Layout.scalar_bytes layout : int)
-          ~scalar_align:(Layout.scalar_align layout : int)
-          ~ptr_words:(Layout.ptr_words layout : int)]
+          ~bytes:(Layout.bytes layout : int)
+          ~align:(Layout.align layout : int)
+          ~ptrdata:(Layout.ptrdata layout : int)]
     in
     if not (Layout.transmutable src dst)
     then
@@ -1388,9 +1388,7 @@ let place_path t (ctx : Frame_ctx.t) (place : Typed.Expr.t) =
 let case_is_stored (union_layout : Layout.t) ~case =
   let case_place = Layout.place union_layout [ Case case ] in
   let has_rep =
-    Layout.inhabited case_place.layout
-    || Layout.scalar_bytes case_place.layout > 0
-    || Layout.ptr_words case_place.layout > 0
+    Layout.inhabited case_place.layout || Layout.bytes case_place.layout > 0
   in
   has_rep
   &&
@@ -1641,7 +1639,7 @@ and specialize_toplevel_global_unowned
             top.scheme
         in
         let%bind layout = layout_of_concrete_ty t concrete_ty in
-        let builder = Frame_layout.Builder.create () in
+        let builder = Frame_layout.Builder.create ~with_owner:false () in
         let ctx : Frame_ctx.t =
           { builder
           ; subst = child_subst
@@ -1692,7 +1690,7 @@ and compile_fn_body
   ~env_layout
   ~env_fields
   =
-  let builder = Frame_layout.Builder.create () in
+  let builder = Frame_layout.Builder.create ~with_owner:true () in
   let owner_slot =
     Option.map t.run_owner ~f:(fun _ ->
       Frame_layout.Builder.alloc builder Slot.ptr_layout)
@@ -2340,7 +2338,7 @@ and specialize_persistent_poly_value
     let%bind layout = layout_of_concrete_ty t concrete_ty in
     let gid = alloc_global_id t in
     add_global_memo t mono_key gid;
-    let builder = Frame_layout.Builder.create () in
+    let builder = Frame_layout.Builder.create ~with_owner:false () in
     let pv_ctx : Frame_ctx.t =
       { builder
       ; subst = child_subst
@@ -4108,10 +4106,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Marked (Stack, inner) -> lower_expr t ctx env inner ~tail
   | Marked (Nontail, inner) -> lower_expr t ctx env inner ~tail:false
   | Marked (Region, inner) ->
-    let first_ptr = Frame_layout.Builder.ptr_words ctx.builder in
+    Frame_layout.Builder.align_to_word ctx.builder;
+    let first_word = Frame_layout.Builder.word_count ctx.builder in
     let%map body = lower_expr t ctx env inner ~tail:false in
-    let after_ptr = Frame_layout.Builder.ptr_words ctx.builder in
-    Compiled.Expr.Region { body; clear_ptrs = first_ptr, after_ptr - first_ptr }
+    Frame_layout.Builder.align_to_word ctx.builder;
+    let after_word = Frame_layout.Builder.word_count ctx.builder in
+    Compiled.Expr.Region
+      { body; clear_words = first_word, after_word - first_word }
   | Marked (Exclave, inner) ->
     let%map inner = lower_expr t ctx env inner ~tail in
     Compiled.Expr.Exclave inner
@@ -4292,84 +4293,55 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Addr place ->
     let%bind root, steps = place_path t ctx place in
     let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
-    (match Layout.address_offset root_layout steps with
-     | None ->
-       let%bind part_ty, _ = layout_of_ty t ctx.subst place.ty in
-       Error
-         (Runtime_error.to_error
-            (Runtime_error.create
-               ~loc:expr.loc
-               (sprintf
-                  "This has no address to take: its type %s has both scalars \
-                   and pointers, which are stored apart"
-                  (Type.to_string_hum part_ty))))
-     | Some offset ->
-       let%map base =
-         match root.desc with
-         | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
-           (match Map.find env ident with
-            | Some (Local { slot; is_cell = true; _ }) ->
-              Ok (Compiled.Expr.Local slot)
-            | Some (Capture { place; is_cell = true; _ }) ->
-              Ok (Compiled.Expr.Capture place)
-            | _ ->
-              Or_error.error_s
-                [%message
-                  "Address of a variable not in a cell" (ident : Typed.Ident.t)])
-         | Deref ptr -> lower_expr t ctx env ptr ~tail:false
-         | Package_get_mut { pkg; index; slot_kinds; content_ty = _ } ->
-           let%bind pkg_layout =
-             package_layout_of_slot_kinds t ctx slot_kinds
-           in
-           let place = Layout.place pkg_layout [ Field index ] in
-           let pkg_slot =
-             Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-           in
-           let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-           Compiled.Expr.Package_addr_mut
-             { pkg = compiled_pkg; pkg_slot; pkg_layout; place }
-         | Index (arr_expr, idx_expr) ->
-           let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
-           let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
-           let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
-           let%bind _, idx_layout = layout_of_ty t ctx.subst idx_expr.ty in
-           let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
-           let%map idx = lower_expr t ctx env idx_expr ~tail:false in
-           Compiled.Expr.Element_addr
-             { arr
-             ; arr_slot
-             ; idx
-             ; idx_slot
-             ; elem_layout = root_layout
-             ; loc = expr.loc
-             }
+    let offset = Layout.address_offset root_layout steps in
+    let%map base =
+      match root.desc with
+      | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
+        (match Map.find env ident with
+         | Some (Local { slot; is_cell = true; _ }) ->
+           Ok (Compiled.Expr.Local slot)
+         | Some (Capture { place; is_cell = true; _ }) ->
+           Ok (Compiled.Expr.Capture place)
          | _ ->
            Or_error.error_s
              [%message
-               "Address of an unsupported place" ~loc:(expr.loc : Loc.t)]
-       in
-       if offset = 0
-       then base
-       else (
-         let base_slot =
-           Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-         in
-         Compiled.Expr.Interior { base; base_slot; offset }))
+               "Address of a variable not in a cell" (ident : Typed.Ident.t)])
+      | Deref ptr -> lower_expr t ctx env ptr ~tail:false
+      | Package_get_mut { pkg; index; slot_kinds; content_ty = _ } ->
+        let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+        let place = Layout.place pkg_layout [ Field index ] in
+        let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+        let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+        Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
+      | Index (arr_expr, idx_expr) ->
+        let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
+        let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
+        let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
+        let%bind _, idx_layout = layout_of_ty t ctx.subst idx_expr.ty in
+        let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
+        let%map idx = lower_expr t ctx env idx_expr ~tail:false in
+        Compiled.Expr.Element_addr
+          { arr
+          ; arr_slot
+          ; idx
+          ; idx_slot
+          ; elem_layout = root_layout
+          ; loc = expr.loc
+          }
+      | _ ->
+        Or_error.error_s
+          [%message "Address of an unsupported place" ~loc:(expr.loc : Loc.t)]
+    in
+    if offset = 0
+    then base
+    else (
+      let base_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+      Compiled.Expr.Interior { base; base_slot; offset })
   | Offset path ->
     let%bind root, steps = place_path t ctx path in
-    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
-    (match Layout.address_offset root_layout steps with
-     | Some offset -> Ok (Compiled.Expr.Lit (Int (Int64.of_int offset)))
-     | None ->
-       let%bind part_ty, _ = layout_of_ty t ctx.subst path.ty in
-       Error
-         (Runtime_error.to_error
-            (Runtime_error.create
-               ~loc:expr.loc
-               (sprintf
-                  "This offset is to no address: its part's type %s has both \
-                   scalars and pointers, which are stored apart"
-                  (Type.to_string_hum part_ty)))))
+    let%map _, root_layout = layout_of_ty t ctx.subst root.ty in
+    let offset = Layout.address_offset root_layout steps in
+    Compiled.Expr.Lit (Int (Int64.of_int offset))
   | Offset_base ->
     Or_error.error_s
       [%message "Lower: a bare offset base" ~loc:(expr.loc : Loc.t)]
@@ -4397,7 +4369,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             (Compiled.Expr.Store
                { ptr = Local slot
                ; ptr_slot
-               ; root_layout = value_layout
                ; place = Slot.root_place value_layout
                ; value
                ; value_slot
@@ -4410,7 +4381,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             (Compiled.Expr.Store
                { ptr = Capture place
                ; ptr_slot
-               ; root_layout = value_layout
                ; place = Slot.root_place value_layout
                ; value
                ; value_slot
@@ -4820,8 +4790,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         let place = Layout.place pkg_layout [ Field index ] in
         let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-        Compiled.Expr.Package_addr_mut
-          { pkg = compiled_pkg; pkg_slot; pkg_layout; place }
+        Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
       | _ ->
         Or_error.error_s
           [%message
@@ -4833,7 +4802,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let value_slot = Frame_layout.Builder.alloc ctx.builder place.layout in
     let%map value = lower_expr t ctx env value_expr ~tail:false in
-    Compiled.Expr.Store { ptr; ptr_slot; root_layout; place; value; value_slot }
+    Compiled.Expr.Store { ptr; ptr_slot; place; value; value_slot }
   | Match { scrutinee; cases; exception_cases } ->
     let%bind scrutinee_ty, scrutinee_layout =
       layout_of_ty t ctx.subst scrutinee.ty
@@ -4918,11 +4887,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             in
             let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
             Compiled.Expr.Mut_pkg_slot
-              { pkg = compiled_pkg
-              ; pkg_slot
-              ; pkg_layout = src_pkg_layout
-              ; place = src_place
-              }
+              { pkg = compiled_pkg; pkg_slot; place = src_place }
           | Exn (Static cn) -> Ok (Compiled.Expr.Exn_static cn)
           | Exn (Local vr) ->
             let tag_expr : Typed.Expr.t =
@@ -4945,11 +4910,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             in
             let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
             Compiled.Expr.Exn_pkg_slot
-              { pkg = compiled_pkg
-              ; pkg_slot
-              ; pkg_layout = src_pkg_layout
-              ; place = src_place
-              }
+              { pkg = compiled_pkg; pkg_slot; place = src_place }
         in
         (dst_place, compiled_slot) :: acc)
       >>| List.rev
@@ -4961,8 +4922,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let place = Layout.place pkg_layout [ Field index ] in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-    Compiled.Expr.Package_get
-      { pkg = compiled_pkg; pkg_slot; pkg_layout; place }
+    Compiled.Expr.Package_get { pkg = compiled_pkg; pkg_slot; place }
   | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
     let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
@@ -4970,7 +4930,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
     Compiled.Expr.Package_get_mut
-      { pkg = compiled_pkg; pkg_slot; pkg_layout; place; content_layout }
+      { pkg = compiled_pkg; pkg_slot; place; content_layout }
   | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
     let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
@@ -4982,7 +4942,6 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     Compiled.Expr.Package_set_mut
       { pkg = compiled_pkg
       ; pkg_slot
-      ; pkg_layout
       ; place
       ; content_layout
       ; value = compiled_val
@@ -4993,8 +4952,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let place = Layout.place pkg_layout [ Field index ] in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-    Compiled.Expr.Package_addr_mut
-      { pkg = compiled_pkg; pkg_slot; pkg_layout; place }
+    Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
   | Fresh_exn { name } -> Ok (Compiled.Expr.Fresh_exn { name })
   | Dynamic_exn_construct { source; modalities = _; args } ->
     let%bind compiled_source =
@@ -5016,8 +4974,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         let place = Layout.place pkg_layout [ Field index ] in
         let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-        Compiled.Expr.Pkg_slot
-          { pkg = compiled_pkg; pkg_slot; pkg_layout; place }
+        Compiled.Expr.Pkg_slot { pkg = compiled_pkg; pkg_slot; place }
     in
     let%bind arg_info =
       List.fold_result args ~init:[] ~f:(fun acc (arg : Typed.Expr.t) ->
@@ -5090,7 +5047,7 @@ let compile_expr
     ~finally:(fun () -> t.run_owner <- saved)
     ~f:(fun () ->
       with_transaction t ~f:(fun () ->
-        let builder = Frame_layout.Builder.create () in
+        let builder = Frame_layout.Builder.create ~with_owner:false () in
         let%bind bound_pairs =
           List.fold_result bindings ~init:[] ~f:(fun acc (ident, ty) ->
             let%map concrete_ty, layout =

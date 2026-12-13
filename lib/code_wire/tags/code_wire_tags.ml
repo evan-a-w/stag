@@ -466,7 +466,10 @@ module Path_segment = struct
 end
 
 let magic = "STGC"
-let version = 7
+
+(* v8 replaces v7's scalar-byte and pointer counts with total bytes and a
+   length-prefixed bitmap for each plain capture. *)
+let version = 8
 let initial_quote_stamp = 1 lsl 40
 let no_ref = 0xFFFF_FFFF
 let no_sealed_ty = 0

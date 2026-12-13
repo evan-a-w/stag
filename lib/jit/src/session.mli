@@ -5,6 +5,22 @@ open! Import
 
 type t
 
+(** Set [env_var] to a file path to append one machine-readable S-expression
+    after each successful run-object load, finalizer call and dlclose.
+    [module_id] identifies a particular load within the session, not a site. *)
+module Lifecycle : sig
+  type t =
+    | Loaded of
+        { site : int
+        ; module_id : int
+        }
+    | Finalized of int
+    | Unloaded of int
+  [@@deriving sexp]
+
+  val env_var : string
+end
+
 (** Of the program [program] ([Program_source.to_string]) describes, which must
     be the one running: errs if it lowers differently. [lib] is as
     [Core_ir.Runtime_codegen.t]'s. *)

@@ -2,8 +2,8 @@ open! Import
 
 module Capture_box = struct
   type t =
-    { scalar_bytes : int
-    ; ptr_words : int
+    { bytes : int
+    ; ptr_bitmap : int64 array
     }
   [@@deriving equal, sexp_of]
 end

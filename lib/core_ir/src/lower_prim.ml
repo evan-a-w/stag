@@ -4,8 +4,7 @@ open Lower_ctx
 module Arg_loc = struct
   type t =
     { layout : Layout.t
-    ; s : Vreg.t
-    ; p : Vreg.t
+    ; addr : Vreg.t
     }
 end
 
@@ -30,20 +29,14 @@ let prim_param_layouts prim =
 ;;
 
 let prim_result_layout prim = layout_of_base_type (Prim.result_type prim)
-let load_i64 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I64
-let load_i8 b (a : Arg_loc.t) = Builder.load b ~ptr:a.s ~offset:0 I8
-let load_ptr b (a : Arg_loc.t) = Builder.load b ~ptr:a.p ~offset:0 (Ptr Gc)
+let load_i64 b (a : Arg_loc.t) = Builder.load b ~ptr:a.addr ~offset:0 I64
+let load_i8 b (a : Arg_loc.t) = Builder.load b ~ptr:a.addr ~offset:0 I8
+let load_ptr b (a : Arg_loc.t) = Builder.load b ~ptr:a.addr ~offset:0 (Ptr Gc)
 
-let lower_prim_op
-  (ctx : Fn_ctx.t)
-  (op : Compiled.Prim_op.t)
-  ~args
-  ~dst_s
-  ~dst_p:_
-  =
+let lower_prim_op (ctx : Fn_ctx.t) (op : Compiled.Prim_op.t) ~args ~dst =
   let b = ctx.b in
-  let store64 v = Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64 in
-  let store8 v = Builder.store b ~ptr:dst_s ~offset:0 ~value:v I8 in
+  let store64 v = Builder.store b ~ptr:dst ~offset:0 ~value:v I64 in
+  let store8 v = Builder.store b ~ptr:dst ~offset:0 ~value:v I8 in
   match op with
   | Int_add ->
     store64
@@ -169,7 +162,7 @@ let lower_prim_op
     store8 r
 ;;
 
-let lower_prim (ctx : Fn_ctx.t) prim ~args ~dst_s ~dst_p =
+let lower_prim (ctx : Fn_ctx.t) prim ~args ~dst =
   let b = ctx.b in
   let call_void fn call_args =
     Builder.emit_void b (Runtime_call { fn; args = call_args })
@@ -178,14 +171,14 @@ let lower_prim (ctx : Fn_ctx.t) prim ~args ~dst_s ~dst_p =
     let r =
       Builder.emit_val b (Ptr Gc) (Runtime_call { fn; args = call_args })
     in
-    Builder.store b ~ptr:dst_p ~offset:0 ~value:r (Ptr Gc)
+    Builder.store b ~ptr:dst ~offset:0 ~value:r (Ptr Gc)
   in
   let call_i64 fn call_args =
     let r = Builder.emit_val b I64 (Runtime_call { fn; args = call_args }) in
-    Builder.store b ~ptr:dst_s ~offset:0 ~value:r I64
+    Builder.store b ~ptr:dst ~offset:0 ~value:r I64
   in
   match Compiled.Prim_op.classify prim with
-  | Fast op -> lower_prim_op ctx op ~args ~dst_s ~dst_p
+  | Fast op -> lower_prim_op ctx op ~args ~dst
   | Slow slow ->
     (match slow with
      | Print_string -> call_void Print_string [ load_ptr b args.(0) ]
@@ -321,8 +314,7 @@ let lower_extern_call
   ~symbol
   ~(signature : C_signature.t)
   ~args
-  ~dst_s
-  ~dst_p:_
+  ~dst
   =
   let b = ctx.b in
   let extern = Prog_ctx.intern_extern ctx.prog ~symbol ~signature in
@@ -437,14 +429,14 @@ let lower_extern_call
   Option.iter temp_mark ~f:(fun m -> Builder.emit_void b (Region_exit m));
   match signature.result, ret_opt with
   | Unit, None -> ()
-  | Int, Some v -> Builder.store b ~ptr:dst_s ~offset:0 ~value:v I64
+  | Int, Some v -> Builder.store b ~ptr:dst ~offset:0 ~value:v I64
   | Raw_ptr, Some v ->
     let i = Builder.emit_val b I64 (Ptr_to_int v) in
-    Builder.store b ~ptr:dst_s ~offset:0 ~value:i I64
+    Builder.store b ~ptr:dst ~offset:0 ~value:i I64
   | Bool, Some v ->
     let norm = Builder.icmp b Ne v (Builder.const_i8 b 0) in
-    Builder.store b ~ptr:dst_s ~offset:0 ~value:norm I8
-  | Char, Some v -> Builder.store b ~ptr:dst_s ~offset:0 ~value:v I8
+    Builder.store b ~ptr:dst ~offset:0 ~value:norm I8
+  | Char, Some v -> Builder.store b ~ptr:dst ~offset:0 ~value:v I8
   | C_int kind, Some v ->
     let v64 =
       match kind with
@@ -477,6 +469,6 @@ let lower_extern_call
           Builder.switch_to b ok_bb;
           v)
     in
-    Builder.store b ~ptr:dst_s ~offset:0 ~value:v64 I64
+    Builder.store b ~ptr:dst ~offset:0 ~value:v64 I64
   | _ -> assert false
 ;;

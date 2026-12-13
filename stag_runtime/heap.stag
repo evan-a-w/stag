@@ -654,57 +654,39 @@ let is_registered_static_block (addr : Unsafe.Raw_ptr.t) : bool =
      | false -> is_reg_static_loop addr 0)
 
 let validate_alloc_header (header : int) : unit =
-  let k = Header.kind header in
-  let c = Header.color header in
-  let valid_k =
-    match Int.equal k Header.kind_scanned with
-    | true -> true
-    | false ->
-      (match Int.equal k Header.kind_bytes with
-       | true -> true
-       | false -> Int.equal k Header.kind_handle)
-  in
-  (match valid_k with
-   | true -> ()
-   | false ->
-     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid block kind") in
-     State.fatal_msg State.g_fatal_buf len);
-  let valid_c =
-    match Int.equal c Header.color_unmarked with
-    | true -> true
-    | false -> Int.equal c Header.color_immortal
-  in
-  (match valid_c with
-   | true -> ()
-   | false ->
-     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid block color") in
-     State.fatal_msg State.g_fatal_buf len);
-  let words = Header.size_words header in
-  (match Int.equal k Header.kind_scanned with
-   | true ->
-     (match Int.ugt (Header.scalar_words header) words with
-      | true ->
-        let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: scalar_words > size_words") in
-        State.fatal_msg State.g_fatal_buf len
-      | false -> ())
-   | false -> ());
-  match Int.equal k Header.kind_handle with
-  | true ->
-    let low = Int.band (Unsafe.Int.lsr header 8) Header.max_scalar_words in
-    (match Int.ult words 1 with
-     | true ->
-       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid handle size") in
-       State.fatal_msg State.g_fatal_buf len
-     | false ->
-       (match Int.equal low 1 with
-        | true -> ()
-        | false ->
-          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid handle scalar_words") in
-          State.fatal_msg State.g_fatal_buf len))
-  | false -> ()
+  match Header.validate_fixed_header header true true false with
+  | true -> ()
+  | false ->
+    let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: invalid block header") in
+    State.fatal_msg State.g_fatal_buf len
 
-let footprint_words (header : int) : int =
-  let words = Header.size_words header in
+let array_alloc_size_words (desc : Unsafe.Raw_ptr.t) (capacity : int) : int =
+  (match Header.validate_array_desc desc with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "alloc_array: invalid array descriptor") in
+     State.fatal_msg State.g_fatal_buf len);
+  let elem_bytes = Header.array_desc_elem_bytes desc in
+  let umax = Header.u64_max () in
+  (match Int.ugt elem_bytes 0 with
+   | false -> ()
+   | true ->
+     (match Int.ugt capacity (Unsafe.Int.udiv (Int.sub umax 7) elem_bytes) with
+      | true ->
+        let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "alloc_array: size overflow") in
+        State.fatal_msg State.g_fatal_buf len
+      | false -> ()));
+  let payload_bytes = Int.mul capacity elem_bytes in
+  let data_words = Unsafe.Int.lsr (Int.add payload_bytes 7) 3 in
+  let max_data_w = Int.sub (Unsafe.Int.udiv umax 8) 2 in
+  (match Int.ugt data_words max_data_w with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "alloc_array: allocation too large") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  Int.add 1 data_words
+
+let footprint_words_for_size (words : int) : int =
   match Int.equal words 0 with
   | true -> 0
   | false ->
@@ -712,39 +694,52 @@ let footprint_words (header : int) : int =
      | true -> Int.mul (large_pages words) page_words
      | false -> Int.add (class_words (class_of_words words)) 1)
 
+let footprint_words (header : int) : int =
+  footprint_words_for_size (Header.fixed_size_words header)
+
+let alloc_raw (header : int) (words : int) : Unsafe.Raw_ptr.t =
+  let block =
+    match Int.ugt words max_small_words with
+    | true -> alloc_large header words
+    | false ->
+      let ci = class_of_words words in
+      (match Unsafe.Raw_ptr.is_null (free_list_get ci) with
+       | true -> add_page ci
+       | false -> ());
+      let blk = free_list_get ci in
+      (match Unsafe.Raw_ptr.is_null blk with
+       | true ->
+         let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: empty free list after add_page") in
+         State.fatal_msg State.g_fatal_buf len
+       | false -> ());
+      free_list_set ci (Unsafe.Raw_ptr.load_ptr blk 0);
+      Header.store blk header;
+      Unsafe.Raw_ptr.memzero blk (Int.mul (class_words ci) 8);
+      blk
+  in
+  g_live_blocks <- Int.add g_live_blocks 1;
+  g_live_words <- Int.add g_live_words words;
+  block
+
 let alloc (header : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
   validate_alloc_header header;
   let k = Header.kind header in
-  let words = Header.size_words header in
+  let words = Header.fixed_size_words header in
   match Int.equal words 0 with
   | true ->
     (match Int.equal k Header.kind_bytes with
      | true -> Header.empty_bytes ()
      | false -> Header.empty_block ())
-  | false ->
-    let block =
-      match Int.ugt words max_small_words with
-      | true -> alloc_large header words
-      | false ->
-        let ci = class_of_words words in
-        (match Unsafe.Raw_ptr.is_null (free_list_get ci) with
-         | true -> add_page ci
-         | false -> ());
-        let blk = free_list_get ci in
-        (match Unsafe.Raw_ptr.is_null blk with
-         | true ->
-           let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "heap_alloc: empty free list after add_page") in
-           State.fatal_msg State.g_fatal_buf len
-         | false -> ());
-        free_list_set ci (Unsafe.Raw_ptr.load_ptr blk 0);
-        Header.store blk header;
-        Unsafe.Raw_ptr.memzero blk (Int.mul (class_words ci) 8);
-        blk
-    in
-    g_live_blocks <- Int.add g_live_blocks 1;
-    g_live_words <- Int.add g_live_words words;
-    block
+  | false -> alloc_raw header words
+
+let alloc_array (desc : Unsafe.Raw_ptr.t) (capacity : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let words = array_alloc_size_words desc capacity in
+  let header = Header.make_desc_array desc Header.color_unmarked in
+  let block = alloc_raw header words in
+  Unsafe.Raw_ptr.store_i64 block 0 capacity;
+  block
 
 let owns (addr : Unsafe.Raw_ptr.t) : bool =
   match State.g_initialized with
@@ -789,7 +784,7 @@ let block_start (addr : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t =
                    (match Int.equal (Header.kind h) Header.kind_free with
                     | true -> Unsafe.Raw_ptr.null
                     | false ->
-                      (match Int.ult within (Int.mul (Header.size_words h) 8) with
+                      (match Int.ult within (Int.mul (Header.block_size_words block h) 8) with
                        | true -> block
                        | false -> Unsafe.Raw_ptr.null)))))))
 
@@ -844,12 +839,12 @@ let sweep_scan_slots
                    g_handle_finalizer_userdata)
             | false -> ());
            g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
-           g_sw_freed_words <- Int.add g_sw_freed_words (Header.size_words h);
+           g_sw_freed_words <- Int.add g_sw_freed_words (Header.block_size_words block h);
            Header.store block free_hdr;
            kept
          | false ->
            g_sw_kept_blocks <- Int.add g_sw_kept_blocks 1;
-           g_sw_kept_words <- Int.add g_sw_kept_words (Header.size_words h);
+           g_sw_kept_words <- Int.add g_sw_kept_words (Header.block_size_words block h);
            g_sw_kept_footprint_words <- Int.add g_sw_kept_footprint_words (Int.add cw 1);
            (match Int.equal c Header.color_marked with
             | true -> Header.store block (Header.with_color h Header.color_unmarked)
@@ -912,7 +907,7 @@ let sweep_walk_regions (prev : Unsafe.Raw_ptr.t) (r : Unsafe.Raw_ptr.t) : unit =
                   g_handle_finalizer_userdata)
            | false -> ());
           g_sw_freed_blocks <- Int.add g_sw_freed_blocks 1;
-          g_sw_freed_words <- Int.add g_sw_freed_words (Header.size_words h);
+          g_sw_freed_words <- Int.add g_sw_freed_words (Header.block_size_words block h);
           (match Unsafe.Raw_ptr.is_null prev with
            | true -> g_regions <- next
            | false -> reg_set_next prev next);
@@ -921,7 +916,7 @@ let sweep_walk_regions (prev : Unsafe.Raw_ptr.t) (r : Unsafe.Raw_ptr.t) : unit =
           sweep_walk_regions prev next
         | false ->
           g_sw_kept_blocks <- Int.add g_sw_kept_blocks 1;
-          g_sw_kept_words <- Int.add g_sw_kept_words (Header.size_words h);
+          g_sw_kept_words <- Int.add g_sw_kept_words (Header.block_size_words block h);
           g_sw_kept_footprint_words <- Int.add g_sw_kept_footprint_words fp;
           (match Int.equal c Header.color_marked with
            | true -> Header.store block (Header.with_color h Header.color_unmarked)

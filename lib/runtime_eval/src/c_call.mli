@@ -15,16 +15,14 @@ val call_slots
   -> signature:C_signature.t
   -> at_compile_time:Compile_time_c_calls.Policy.t
   -> is_compile_time:bool
-  -> frame_s:Memory.Addr.t
-  -> frame_p:Memory.Addr.t
+  -> frame:Memory.Addr.t
   -> arg_slots:Slot.t array
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> (unit, Call_error.t) Result.t
 
 (** Calls a saturated curried external. [applied] holds the previously applied
-    arguments in parameter order (oldest first); [(last_s, last_p)] holds the
-    final argument. *)
+    arguments in parameter order (oldest first); [last] holds the final
+    argument. *)
 val call_snapshots
   :  t
   -> symbol:string
@@ -32,8 +30,6 @@ val call_snapshots
   -> at_compile_time:Compile_time_c_calls.Policy.t
   -> is_compile_time:bool
   -> applied:Runtime_objects.Value_snapshot.t list
-  -> last_s:Memory.Addr.t
-  -> last_p:Memory.Addr.t
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> last:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> (unit, Call_error.t) Result.t

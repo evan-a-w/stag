@@ -226,20 +226,8 @@ void stag_data_stack_unwind_rt(stag_rt_t *rt,
   ds->depth = target_depth;
 }
 
-void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header) {
-  stag_rt_require(rt, "stag_rt_region_alloc");
+static void *ds_alloc_raw(stag_rt_t *rt, uint64_t header, uint64_t words) {
   stag_data_stack_t *ds = &rt->ds;
-  uint8_t kind = stag_header_kind(header);
-  if (kind != STAG_KIND_SCANNED && kind != STAG_KIND_BYTES) {
-    stag_rt_fatal("stag_rt_region_alloc: invalid block kind %u", (unsigned)kind);
-  }
-  uint64_t words = stag_header_size_words(header);
-  if (kind == STAG_KIND_SCANNED && stag_header_scalar_words(header) > words) {
-    stag_rt_fatal("stag_rt_region_alloc: scalar_words > size_words");
-  }
-  if (words == 0) {
-    return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
-  }
   if (words > ((uint64_t)SIZE_MAX / 8ULL) - 1ULL) {
     stag_rt_fatal("stag_rt_region_alloc: allocation too large (%" PRIu64 " words)",
                   words);
@@ -253,6 +241,34 @@ void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header) {
   rt->gc.total_stack_words += words + 1ULL;
   stag_header_store(block, stag_header_with_color(header, STAG_COLOR_UNMARKED));
   memset(block, 0, (size_t)(words * 8ULL));
+  return block;
+}
+
+void *stag_rt_region_alloc(stag_rt_t *rt, uint64_t header) {
+  stag_rt_require(rt, "stag_rt_region_alloc");
+  const char *err = stag_validate_fixed_header(
+      header, /*allow_handle=*/false, /*allow_immortal=*/true,
+      /*allow_marked=*/true);
+  if (err != NULL) {
+    stag_rt_fatal("stag_rt_region_alloc: %s", err);
+  }
+  uint8_t kind = stag_header_kind(header);
+  uint64_t words = stag_fixed_header_size_words(header);
+  if (words == 0) {
+    return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
+  }
+  return ds_alloc_raw(rt, header, words);
+}
+
+void *stag_rt_region_alloc_array(stag_rt_t *rt,
+                                 const stag_array_desc_t *desc,
+                                 uint64_t capacity) {
+  stag_rt_require(rt, "stag_rt_region_alloc_array");
+  uint64_t words = stag_array_alloc_size_words(desc, capacity,
+                                               "stag_rt_region_alloc_array");
+  uint64_t header = stag_header_desc_array(desc, STAG_COLOR_UNMARKED);
+  void *block = ds_alloc_raw(rt, header, words);
+  memcpy(block, &capacity, sizeof(capacity));
   return block;
 }
 
@@ -288,20 +304,42 @@ bool stag_rt_data_stack_live_contains(const stag_rt_t *rt, const void *addr) {
   return false;
 }
 
+static bool clear_dead_slot_cb(void *slot_addr, size_t word_index, void *ctx) {
+  (void)word_index;
+  const stag_rt_t *rt = (const stag_rt_t *)ctx;
+  void *w = NULL;
+  memcpy(&w, slot_addr, sizeof(w));
+  if (!stag_is_non_pointer(w) &&
+      stag_rt_data_stack_contains(rt, w) &&
+      !stag_rt_data_stack_live_contains(rt, w)) {
+    void *null_ptr = NULL;
+    memcpy(slot_addr, &null_ptr, sizeof(null_ptr));
+  }
+  return true;
+}
+
+void stag_rt_clear_dead_region_ptrs_frame(const stag_rt_t *rt,
+                                          void *frame,
+                                          uint64_t frame_desc) {
+  if (rt == NULL || !rt->initialized || frame == NULL) {
+    return;
+  }
+  const char *err =
+      stag_validate_fixed_header(frame_desc, false, true, false);
+  if (err != NULL) {
+    stag_rt_fatal("stag_rt_clear_dead_region_ptrs_frame: %s", err);
+  }
+  stag_scan_fixed_desc_ptrs(frame, frame_desc, clear_dead_slot_cb, (void *)rt);
+}
+
 void stag_rt_clear_dead_region_ptrs(const stag_rt_t *rt,
                                     void **slots,
                                     size_t count) {
-  if (rt == NULL || !rt->initialized) {
+  if (rt == NULL || !rt->initialized || slots == NULL || count == 0U) {
     return;
   }
-  for (size_t i = 0; i < count; i++) {
-    void *w = slots[i];
-    if (!stag_is_non_pointer(w) &&
-        stag_rt_data_stack_contains(rt, w) &&
-        !stag_rt_data_stack_live_contains(rt, w)) {
-      slots[i] = NULL;
-    }
-  }
+  stag_rt_clear_dead_region_ptrs_frame(
+      rt, (void *)slots, stag_header_ptr_only((uint64_t)count, STAG_COLOR_UNMARKED));
 }
 
 bool stag_rt_region_mark_is_live(const stag_rt_t *rt, stag_region_mark_t mark) {
@@ -341,7 +379,7 @@ void stag_rt_data_stack_iter(const stag_rt_t *rt,
     while (cur < end) {
       void *block = cur + 8U;
       uint64_t h = stag_header_load(block);
-      uint64_t size_words = stag_header_size_words(h);
+      uint64_t size_words = stag_block_size_words(block, h);
       size_t step = (size_t)((size_words + 1ULL) * 8ULL);
       fn(block, userdata);
       cur += step;
@@ -439,14 +477,25 @@ static void ss_ensure_slot_index(stag_shadow_stack_t *ss, size_t needed) {
   ss->slot_index_cap = cap;
 }
 
-void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots) {
-  stag_rt_require(rt, "stag_rt_shadow_push");
-  stag_shadow_stack_t *ss = &rt->ss;
-  if (n_slots > (SIZE_MAX - sizeof(stag_shadow_frame_t)) / sizeof(void *) ||
-      n_slots > SIZE_MAX - ss->total_slots) {
-    stag_rt_fatal("stag_rt_shadow_push: too many slots (%zu)", n_slots);
+void *stag_rt_shadow_push_frame(stag_rt_t *rt, uint64_t frame_desc) {
+  stag_rt_require(rt, "stag_rt_shadow_push_frame");
+  const char *err = stag_validate_fixed_header(
+      frame_desc, /*allow_handle=*/false, /*allow_immortal=*/true,
+      /*allow_marked=*/false);
+  if (err != NULL) {
+    stag_rt_fatal("stag_rt_shadow_push_frame: %s", err);
   }
-  size_t bytes = sizeof(stag_shadow_frame_t) + (n_slots * sizeof(void *));
+  uint64_t n_words_u64 = stag_fixed_header_size_words(frame_desc);
+  if (n_words_u64 > (uint64_t)((SIZE_MAX - sizeof(stag_shadow_frame_t)) / 8U)) {
+    stag_rt_fatal("stag_rt_shadow_push_frame: frame too large (%" PRIu64 " words)",
+                  n_words_u64);
+  }
+  size_t n_words = (size_t)n_words_u64;
+  stag_shadow_stack_t *ss = &rt->ss;
+  if (n_words > SIZE_MAX - ss->total_slots) {
+    stag_rt_fatal("stag_rt_shadow_push_frame: too many slots (%zu)", n_words);
+  }
+  size_t bytes = sizeof(stag_shadow_frame_t) + (n_words * sizeof(uint64_t));
   stag_ss_segment_t *seg = &ss->segs[ss->cur_seg];
   if (seg->cap - seg->used < bytes) {
     ss_grow(ss, bytes);
@@ -455,22 +504,32 @@ void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots) {
   size_t off = seg->used;
   stag_shadow_frame_t *frame = (stag_shadow_frame_t *)(void *)(seg->base + off);
   frame->prev = ss->top;
-  frame->num_slots = n_slots;
+  frame->desc = stag_header_with_color(frame_desc, STAG_COLOR_UNMARKED);
+  frame->num_words = n_words;
   frame->base_slot = ss->total_slots;
   frame->seg_index = ss->cur_seg;
   frame->seg_offset = off;
   seg->used = off + bytes;
-  if (n_slots > 0) {
-    memset(frame->slots, 0, n_slots * sizeof(void *));
-    ss_ensure_slot_index(ss, ss->total_slots + n_slots);
-    for (size_t i = 0; i < n_slots; i++) {
-      ss->slot_index[ss->total_slots + i] = &frame->slots[i];
+  if (n_words > 0U) {
+    memset(frame->data, 0, n_words * sizeof(uint64_t));
+    ss_ensure_slot_index(ss, ss->total_slots + n_words);
+    for (size_t i = 0; i < n_words; i++) {
+      ss->slot_index[ss->total_slots + i] = (void **)&frame->data[i];
     }
-    ss->total_slots += n_slots;
+    ss->total_slots += n_words;
   }
   ss->top = frame;
   ss->depth++;
-  return frame->slots;
+  return (void *)frame->data;
+}
+
+void **stag_rt_shadow_push(stag_rt_t *rt, size_t n_slots) {
+  stag_rt_require(rt, "stag_rt_shadow_push");
+  if ((uint64_t)n_slots > STAG_HEADER_MAX_PTR_ONLY_WORDS) {
+    stag_rt_fatal("stag_rt_shadow_push: too many slots (%zu)", n_slots);
+  }
+  return (void **)stag_rt_shadow_push_frame(
+      rt, stag_header_ptr_only((uint64_t)n_slots, STAG_COLOR_UNMARKED));
 }
 
 static void ss_pop_frame_unchecked(stag_shadow_stack_t *ss) {
@@ -494,9 +553,10 @@ void stag_rt_shadow_pop(stag_rt_t *rt, size_t n_slots) {
   if (ss->depth == 0 || ss->top == NULL) {
     stag_rt_fatal("stag_rt_shadow_pop: empty shadow stack");
   }
-  if (ss->top->num_slots != n_slots) {
+  if (stag_header_kind(ss->top->desc) != STAG_KIND_PTR_ONLY ||
+      ss->top->num_words != n_slots) {
     stag_rt_fatal("stag_rt_shadow_pop: slot count mismatch (expected %zu, got %zu)",
-                  ss->top->num_slots, n_slots);
+                  ss->top->num_words, n_slots);
   }
   ss_pop_frame_unchecked(ss);
 }
@@ -528,7 +588,7 @@ size_t stag_rt_shadow_top_slots(const stag_rt_t *rt) {
   if (rt == NULL || !rt->initialized || rt->ss.top == NULL) {
     return 0U;
   }
-  return rt->ss.top->num_slots;
+  return rt->ss.top->num_words;
 }
 
 void *stag_rt_shadow_get(const stag_rt_t *rt, size_t abs_index) {
@@ -562,18 +622,19 @@ void stag_shadow_unwind_rt(stag_rt_t *rt, size_t target_depth) {
 
 void stag_shadow_clear_dead_region_ptrs_rt(stag_rt_t *rt) {
   for (stag_shadow_frame_t *f = rt->ss.top; f != NULL; f = f->prev) {
-    stag_rt_clear_dead_region_ptrs(rt, f->slots, f->num_slots);
+    stag_rt_clear_dead_region_ptrs_frame(rt, (void *)f->data, f->desc);
   }
 }
 
-void stag_shadow_iter_roots_rt(const stag_rt_t *rt,
-                               stag_root_iter_fn fn,
+bool stag_shadow_iter_roots_rt(const stag_rt_t *rt,
+                               stag_ptr_slot_fn fn,
                                void *ctx) {
   for (stag_shadow_frame_t *f = rt->ss.top; f != NULL; f = f->prev) {
-    for (size_t i = 0; i < f->num_slots; i++) {
-      fn(&f->slots[i], ctx);
+    if (!stag_scan_fixed_desc_ptrs((void *)f->data, f->desc, fn, ctx)) {
+      return false;
     }
   }
+  return true;
 }
 
 /* =========================================================================
@@ -606,6 +667,11 @@ void *stag_region_alloc(uint64_t header) {
   return stag_rt_region_alloc(stag_rt_require_default("stag_region_alloc"), header);
 }
 
+void *stag_region_alloc_array(const stag_array_desc_t *desc, uint64_t capacity) {
+  return stag_rt_region_alloc_array(
+      stag_rt_require_default("stag_region_alloc_array"), desc, capacity);
+}
+
 bool stag_data_stack_contains(const void *addr) {
   return stag_rt_data_stack_contains(stag_rt_default(), addr);
 }
@@ -616,6 +682,19 @@ bool stag_data_stack_live_contains(const void *addr) {
 
 void stag_clear_dead_region_ptrs(void **slots, size_t count) {
   stag_rt_clear_dead_region_ptrs(stag_rt_default(), slots, count);
+}
+
+void stag_clear_dead_region_ptrs_frame(void *frame, uint64_t frame_desc) {
+  stag_rt_clear_dead_region_ptrs_frame(stag_rt_default(), frame, frame_desc);
+}
+
+void *stag_shadow_push_frame(uint64_t frame_desc) {
+  return stag_rt_shadow_push_frame(
+      stag_rt_require_default("stag_shadow_push_frame"), frame_desc);
+}
+
+void stag_shadow_pop_frame(void) {
+  stag_rt_shadow_pop_frame(stag_rt_require_default("stag_shadow_pop_frame"));
 }
 
 void **stag_shadow_push(size_t n_slots) {

@@ -60,6 +60,9 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
 #define stag_rt_gc_alloc(rt, hdr) ((void)(rt), stag_gc_alloc((hdr)))
 #define stag_rt_shadow_push(rt, n) ((void)(rt), stag_shadow_push((n)))
 #define stag_rt_shadow_pop(rt, n) ((void)(rt), stag_shadow_pop((n)))
+#define stag_rt_shadow_push_frame(rt, d) \
+  ((void)(rt), stag_shadow_push_frame((d)))
+#define stag_rt_shadow_pop_frame(rt) ((void)(rt), stag_shadow_pop_frame())
 #define stag_rt_register_global_roots(rt, p, n) \
   ((void)(rt), stag_register_global_roots((p), (n)))
 #define stag_rt_string_alloc(rt, b, l) \
@@ -67,6 +70,13 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
 #define stag_rt_reached_error(rt, loc) ((void)(rt), stag_reached_error((loc)))
 #define stag_rt_runtime_error(rt, loc, msg) \
   ((void)(rt), stag_runtime_error((loc), (msg)))
+
+typedef struct stag_quote_desc_node {
+  struct stag_quote_desc_node *next;
+  stag_type_desc_t *desc;
+} stag_quote_desc_node_t;
+
+static stag_quote_desc_node_t *g_standalone_type_descs = NULL;
 #endif
 
 /* =========================================================================
@@ -101,6 +111,129 @@ static void *xrealloc(void *ptr, size_t bytes) {
     stag_rt_fatal("stag_quote: out of memory (realloc %zu bytes)", bytes);
   }
   return p;
+}
+
+static const stag_type_desc_t *quote_intern_type_desc(stag_rt_t *rt,
+                                                      uint32_t size_words,
+                                                      uint32_t ptrdata_words,
+                                                      const uint64_t *bitmap) {
+#ifdef STAG_QUOTE_STANDALONE
+  (void)rt;
+  size_t n_words = stag_bitmap_word_count(ptrdata_words);
+  for (stag_quote_desc_node_t *n = g_standalone_type_descs; n != NULL;
+       n = n->next) {
+    if (n->desc->size_words == size_words &&
+        n->desc->ptrdata_words == ptrdata_words &&
+        (n_words == 0U ||
+         memcmp(n->desc->bitmap, bitmap, n_words * sizeof(uint64_t)) ==
+             0)) {
+      return n->desc;
+    }
+  }
+  size_t total =
+      sizeof(stag_type_desc_t) + (n_words * sizeof(uint64_t));
+  stag_type_desc_t *desc = (stag_type_desc_t *)xcalloc(1U, total);
+  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
+    free(desc);
+    stag_rt_fatal("quote_intern_type_desc: invalid descriptor address");
+  }
+  desc->size_words = size_words;
+  desc->ptrdata_words = ptrdata_words;
+  if (n_words > 0U) {
+    memcpy(desc->bitmap, bitmap, n_words * sizeof(uint64_t));
+  }
+  stag_quote_desc_node_t *node =
+      (stag_quote_desc_node_t *)xmalloc(sizeof(stag_quote_desc_node_t));
+  node->desc = desc;
+  node->next = g_standalone_type_descs;
+  g_standalone_type_descs = node;
+  return desc;
+#else
+  return stag_rt_intern_type_desc(rt, size_words, ptrdata_words, bitmap);
+#endif
+}
+
+static uint64_t bitmap_ptrdata_words(const uint64_t *bitmap,
+                                     uint32_t bitmap_words) {
+  for (uint32_t i = bitmap_words; i > 0U; i--) {
+    uint64_t w = bitmap[i - 1U];
+    if (w != 0ULL) {
+      uint32_t bit = 63U;
+      while ((w & (UINT64_C(1) << bit)) == 0ULL) {
+        bit--;
+      }
+      return ((uint64_t)(i - 1U) * 64ULL) + (uint64_t)bit + 1ULL;
+    }
+  }
+  return 0ULL;
+}
+
+static bool bitmap_is_all_ones(const uint64_t *bitmap,
+                               uint32_t bitmap_words,
+                               uint32_t size_words) {
+  if (size_words == 0U) {
+    return false;
+  }
+  uint32_t full = size_words / 64U;
+  uint32_t rem = size_words % 64U;
+  uint32_t needed = full + (rem > 0U ? 1U : 0U);
+  if (bitmap_words < needed) {
+    return false;
+  }
+  for (uint32_t i = 0U; i < full; i++) {
+    if (bitmap[i] != ~UINT64_C(0)) {
+      return false;
+    }
+  }
+  if (rem > 0U) {
+    uint64_t mask = (UINT64_C(1) << rem) - 1ULL;
+    if (bitmap[full] != mask) {
+      return false;
+    }
+  }
+  for (uint32_t i = needed; i < bitmap_words; i++) {
+    if (bitmap[i] != 0ULL) {
+      return false;
+    }
+  }
+  return true;
+}
+
+static uint64_t quote_make_fixed_header(stag_rt_t *rt,
+                                        uint32_t bytes,
+                                        const uint64_t *bitmap,
+                                        uint32_t bitmap_words,
+                                        const char *where) {
+  uint64_t size_words_u64 = ((uint64_t)bytes + 7ULL) / 8ULL;
+  if (size_words_u64 > STAG_HEADER_MAX_SIZE_WORDS) {
+    stag_rt_fatal("%s: block too large (%" PRIu32 " bytes)", where, bytes);
+  }
+  uint32_t size_words = (uint32_t)size_words_u64;
+  uint64_t ptrdata_u64 = bitmap_ptrdata_words(bitmap, bitmap_words);
+  if (ptrdata_u64 > (uint64_t)size_words) {
+    stag_rt_fatal("%s: pointer bitmap exceeds block size (ptrdata=%" PRIu64
+                  ", size_words=%" PRIu32 ")",
+                  where, ptrdata_u64, size_words);
+  }
+  if (ptrdata_u64 > 0ULL && (bytes % 8U) != 0U) {
+    stag_rt_fatal("%s: pointer-bearing block size %" PRIu32
+                  " is not a multiple of 8",
+                  where, bytes);
+  }
+  uint32_t ptrdata = (uint32_t)ptrdata_u64;
+  if (ptrdata == 0U) {
+    return stag_header_bytes((uint64_t)bytes, STAG_COLOR_UNMARKED);
+  }
+  if (bitmap_is_all_ones(bitmap, bitmap_words, size_words)) {
+    return stag_header_ptr_only((uint64_t)size_words, STAG_COLOR_UNMARKED);
+  }
+  if (size_words <= STAG_HEADER_MAX_INLINE_WORDS) {
+    return stag_header_inline_bitmap(
+        size_words, bitmap_words > 0U ? bitmap[0] : 0ULL, STAG_COLOR_UNMARKED);
+  }
+  const stag_type_desc_t *desc =
+      quote_intern_type_desc(rt, size_words, ptrdata, bitmap);
+  return stag_header_desc_fixed(desc, STAG_COLOR_UNMARKED);
 }
 
 /* =========================================================================
@@ -255,8 +388,9 @@ typedef struct stag_capture {
     struct {
       stag_ty_ref_t ty;
       uint8_t binding[4];
-      uint32_t scalar_bytes;
-      uint32_t ptr_words;
+      uint32_t bytes;
+      uint32_t bitmap_words;
+      uint64_t *ptr_bitmap;
     } plain;
     struct {
       uint32_t poly_id;
@@ -707,6 +841,14 @@ void stag_quote_standalone_shutdown(void) {
   capture_pool_shutdown(&g_standalone_capture_pool);
   g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   extra_seals_shutdown_all();
+  stag_quote_desc_node_t *n = g_standalone_type_descs;
+  while (n != NULL) {
+    stag_quote_desc_node_t *next = n->next;
+    free(n->desc);
+    free(n);
+    n = next;
+  }
+  g_standalone_type_descs = NULL;
 }
 #else
 void stag_quote_shutdown_rt(stag_rt_t *rt) {
@@ -732,6 +874,7 @@ static void capture_unref(stag_capture_t *cap) {
     }
     if (cap->kind == STAG_CAPTURE_PLAIN) {
       ty_ref_free(&cap->u.plain.ty);
+      free(cap->u.plain.ptr_bitmap);
     } else {
       for (uint32_t i = 0; i < cap->u.poly.num_subs; i++) {
         capture_unref(cap->u.poly.subs[i]);
@@ -3527,8 +3670,8 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
 }
 
 /* The header of code (see stag_code_wire.h) and its capture table, then the
- * viewpoint it was built in and its location. With [capture_srcs], each capture is boxed from
- * its source, [scalar][pointer] words; without, the table must be empty. */
+ * viewpoint it was built in and its location. With [capture_srcs], each capture
+ * is boxed from its mixed-layout source; without, the table must be empty. */
 static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
                               void *const *capture_srcs,
                               uint64_t num_captures, const char *where,
@@ -3538,7 +3681,8 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
   ctx->r.num_static_ptrs =
       static_ptrs == NULL
           ? 0U
-          : (size_t)stag_header_size_words(stag_header_load(static_ptrs));
+          : (size_t)stag_block_size_words(static_ptrs,
+                                          stag_header_load(static_ptrs));
   bin_need(r, STAG_CODE_WIRE_MAGIC_LEN, where);
   if (memcmp(r->data, STAG_CODE_WIRE_MAGIC, STAG_CODE_WIRE_MAGIC_LEN) != 0) {
     stag_rt_fatal("%s: not code (bad magic)", where);
@@ -3604,24 +3748,39 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
       for (size_t a = 0; a < 4U; a++) {
         binding[a] = bin_u8(r, where);
       }
-      uint32_t scalar_bytes = bin_u32(r, where);
-      uint32_t ptr_words = bin_u32(r, where);
-      uint32_t scalar_words = (scalar_bytes + 7U) / 8U;
+      uint32_t bytes = bin_u32(r, where);
+      uint32_t bitmap_words = bin_u32(r, where);
+      if ((size_t)bitmap_words > (r->len - r->pos) / sizeof(uint64_t)) {
+        stag_rt_fatal("%s: capture bitmap count %" PRIu32
+                      " exceeds remaining %zu bytes",
+                      where, bitmap_words, r->len - r->pos);
+      }
+      uint64_t *ptr_bitmap = NULL;
+      if (bitmap_words > 0U) {
+        ptr_bitmap = (uint64_t *)xcalloc(bitmap_words, sizeof(uint64_t));
+        for (uint32_t j = 0U; j < bitmap_words; j++) {
+          ptr_bitmap[j] = bin_u64(r, where);
+        }
+        if (ptr_bitmap[bitmap_words - 1U] == 0ULL) {
+          stag_rt_fatal("%s: trailing zero capture bitmap word", where);
+        }
+      }
       cap->u.plain.ty = ty;
       memcpy(cap->u.plain.binding, binding, sizeof(binding));
-      cap->u.plain.scalar_bytes = scalar_bytes;
-      cap->u.plain.ptr_words = ptr_words;
+      cap->u.plain.bytes = bytes;
+      cap->u.plain.bitmap_words = bitmap_words;
+      cap->u.plain.ptr_bitmap = ptr_bitmap;
       cap->slot = capture_slot_alloc(ctx->rt, &cap->pool);
-      void *box = stag_rt_gc_alloc(
-          ctx->rt, stag_header_scanned(scalar_words + ptr_words, scalar_words,
-                                       STAG_COLOR_UNMARKED));
-      if (scalar_words > 0U) {
-        memset(box, 0, (size_t)scalar_words * 8U);
-        memcpy(box, capture_srcs[i * 2U], (size_t)scalar_bytes);
+      if (bytes > 0U && capture_srcs[i] == NULL) {
+        stag_rt_fatal("%s: NULL source address for capture %" PRIu32
+                      " (%" PRIu32 " bytes)",
+                      where, i, bytes);
       }
-      if (ptr_words > 0U) {
-        memcpy((char *)box + (size_t)scalar_words * 8U,
-               capture_srcs[i * 2U + 1U], (size_t)ptr_words * 8U);
+      uint64_t hdr = quote_make_fixed_header(ctx->rt, bytes, ptr_bitmap,
+                                             bitmap_words, where);
+      void *box = stag_rt_gc_alloc(ctx->rt, hdr);
+      if (bytes > 0U) {
+        memcpy(box, capture_srcs[i], (size_t)bytes);
       }
       *cap->slot = box;
     } else {
@@ -3641,9 +3800,9 @@ static void parse_code_prefix(parse_ctx_t *ctx, const void *static_ptrs,
           cap->u.poly.subs[j] = capture_ref(r->captures[sub]);
         }
       }
-      if (capture_srcs != NULL && capture_srcs[i * 2U + 1U] != NULL) {
+      if (capture_srcs != NULL && capture_srcs[i] != NULL) {
         cap->slot = capture_slot_alloc(ctx->rt, &cap->pool);
-        *cap->slot = *(void *const *)capture_srcs[i * 2U + 1U];
+        *cap->slot = *(void *const *)capture_srcs[i];
       }
     }
     r->captures[i] = cap;
@@ -6097,16 +6256,15 @@ static void erase_ctx_destroy(erase_ctx_t *ctx) {
  * ========================================================================= */
 
 typedef struct {
-  uint32_t scalar_offset;
-  uint32_t ptr_index;
+  uint32_t byte_offset;
   uint32_t ty_id;
 } lift_field_desc_t;
 
 typedef struct {
-  uint32_t zero_ptr_index;
-  uint32_t zero_ptr_words;
+  uint32_t num_zero_ptr_offsets;
+  uint32_t *zero_ptr_offsets;
   stag_lift_disc_kind_t disc_kind;
-  uint32_t disc_pos;
+  uint32_t disc_offset;
   uint64_t disc_val;
   uint32_t num_fields;
   lift_field_desc_t *fields;
@@ -6116,13 +6274,13 @@ typedef struct {
   stag_lift_ty_kind_t kind;
   union {
     struct {
-      uint32_t scalar_bytes;
-      uint32_t ptr_words;
+      uint32_t bytes;
     } static_copy;
     struct {
       uint32_t elem_ty_id;
-      uint32_t elem_scalar_bytes;
-      uint32_t elem_ptr_words;
+      uint32_t elem_bytes;
+      uint32_t elem_bitmap_words;
+      uint64_t *elem_bitmap;
     } indir; /* BOX, PTR */
     struct {
       uint32_t num_fields;
@@ -6138,17 +6296,23 @@ typedef struct {
 typedef struct {
   uint32_t num_types;
   uint32_t root_expr_ty_id;
-  uint32_t root_scalar_bytes;
-  uint32_t root_ptr_words;
+  uint32_t root_bytes;
+  uint32_t root_bitmap_words;
+  uint64_t *root_bitmap;
   lift_ty_desc_t *types;
 } lift_layout_t;
 
 static void lift_layout_free(lift_layout_t *l) {
+  free(l->root_bitmap);
   for (uint32_t i = 0; i < l->num_types; i++) {
-    if (l->types[i].kind == STAG_LIFT_TY_PRODUCT) {
+    if (l->types[i].kind == STAG_LIFT_TY_BOX ||
+        l->types[i].kind == STAG_LIFT_TY_PTR) {
+      free(l->types[i].u.indir.elem_bitmap);
+    } else if (l->types[i].kind == STAG_LIFT_TY_PRODUCT) {
       free(l->types[i].u.prod.fields);
     } else if (l->types[i].kind == STAG_LIFT_TY_VARIANT) {
       for (uint32_t c = 0; c < l->types[i].u.var.num_cases; c++) {
+        free(l->types[i].u.var.cases[c].zero_ptr_offsets);
         free(l->types[i].u.var.cases[c].fields);
       }
       free(l->types[i].u.var.cases);
@@ -6156,6 +6320,26 @@ static void lift_layout_free(lift_layout_t *l) {
   }
   free(l->types);
   memset(l, 0, sizeof(*l));
+}
+
+static uint64_t *bin_bitmap(bin_reader_t *r,
+                            const char *where,
+                            uint32_t *out_words) {
+  uint32_t n = bin_u32(r, where);
+  if ((size_t)n > (r->len - r->pos) / sizeof(uint64_t)) {
+    stag_rt_fatal("%s: bitmap word count %" PRIu32
+                  " exceeds remaining %zu bytes",
+                  where, n, r->len - r->pos);
+  }
+  *out_words = n;
+  if (n == 0U) {
+    return NULL;
+  }
+  uint64_t *bm = (uint64_t *)xcalloc(n, sizeof(uint64_t));
+  for (uint32_t i = 0U; i < n; i++) {
+    bm[i] = bin_u64(r, where);
+  }
+  return bm;
 }
 
 static void parse_layout_desc(const void *bytes,
@@ -6175,8 +6359,8 @@ static void parse_layout_desc(const void *bytes,
   memset(out, 0, sizeof(*out));
   out->num_types = bin_u32(&r, where);
   out->root_expr_ty_id = bin_u32(&r, where);
-  out->root_scalar_bytes = bin_u32(&r, where);
-  out->root_ptr_words = bin_u32(&r, where);
+  out->root_bytes = bin_u32(&r, where);
+  out->root_bitmap = bin_bitmap(&r, where, &out->root_bitmap_words);
   if (out->num_types == 0U || out->root_expr_ty_id >= out->num_types) {
     stag_rt_fatal("%s: invalid root_expr_ty_id %" PRIu32 " (num_types=%" PRIu32 ")",
                   where, out->root_expr_ty_id, out->num_types);
@@ -6201,26 +6385,27 @@ static void parse_layout_desc(const void *bytes,
       case STAG_LIFT_TY_SEALED_EXPR:
         break;
       case STAG_LIFT_TY_STATIC_COPY:
-        td->u.static_copy.scalar_bytes = bin_u32(&r, where);
-        td->u.static_copy.ptr_words = bin_u32(&r, where);
+        td->u.static_copy.bytes = bin_u32(&r, where);
         break;
       case STAG_LIFT_TY_BOX:
       case STAG_LIFT_TY_PTR: {
         td->u.indir.elem_ty_id = bin_u32(&r, where);
-        td->u.indir.elem_scalar_bytes = bin_u32(&r, where);
-        td->u.indir.elem_ptr_words = bin_u32(&r, where);
+        td->u.indir.elem_bytes = bin_u32(&r, where);
+        td->u.indir.elem_bitmap =
+            bin_bitmap(&r, where, &td->u.indir.elem_bitmap_words);
         if (td->u.indir.elem_ty_id >= out->num_types) {
           stag_rt_fatal("%s: type %" PRIu32 " invalid elem_ty_id %" PRIu32,
                         where, i, td->u.indir.elem_ty_id);
         }
-        uint64_t scalar_words =
-            ((uint64_t)td->u.indir.elem_scalar_bytes + 7ULL) / 8ULL;
-        uint64_t size_words = scalar_words + (uint64_t)td->u.indir.elem_ptr_words;
-        if (scalar_words > STAG_HEADER_MAX_SCALAR_WORDS ||
-            size_words > STAG_HEADER_MAX_SIZE_WORDS) {
-          stag_rt_fatal("%s: type %" PRIu32 " block header overflow "
-                        "(scalar_words=%" PRIu64 ", size_words=%" PRIu64 ")",
-                        where, i, scalar_words, size_words);
+        uint64_t size_words = ((uint64_t)td->u.indir.elem_bytes + 7ULL) / 8ULL;
+        uint64_t ptrdata = bitmap_ptrdata_words(td->u.indir.elem_bitmap,
+                                                td->u.indir.elem_bitmap_words);
+        if (size_words > STAG_HEADER_MAX_SIZE_WORDS ||
+            ptrdata > size_words ||
+            (ptrdata > 0ULL && (td->u.indir.elem_bytes % 8U) != 0U)) {
+          stag_rt_fatal("%s: type %" PRIu32 " invalid block descriptor "
+                        "(bytes=%" PRIu32 ", ptrdata=%" PRIu64 ")",
+                        where, i, td->u.indir.elem_bytes, ptrdata);
         }
         break;
       }
@@ -6231,8 +6416,7 @@ static void parse_layout_desc(const void *bytes,
           td->u.prod.fields =
               (lift_field_desc_t *)xcalloc(nf, sizeof(lift_field_desc_t));
           for (uint32_t f = 0; f < nf; f++) {
-            td->u.prod.fields[f].scalar_offset = bin_u32(&r, where);
-            td->u.prod.fields[f].ptr_index = bin_u32(&r, where);
+            td->u.prod.fields[f].byte_offset = bin_u32(&r, where);
             td->u.prod.fields[f].ty_id = bin_u32(&r, where);
             if (td->u.prod.fields[f].ty_id >= out->num_types) {
               stag_rt_fatal("%s: product %" PRIu32 " invalid field ty_id %" PRIu32,
@@ -6250,15 +6434,28 @@ static void parse_layout_desc(const void *bytes,
               (lift_case_desc_t *)xcalloc(nc, sizeof(lift_case_desc_t));
           for (uint32_t c = 0; c < nc; c++) {
             lift_case_desc_t *cd = &td->u.var.cases[c];
-            cd->zero_ptr_index = bin_u32(&r, where);
-            cd->zero_ptr_words = bin_u32(&r, where);
+            uint32_t nz = bin_count(&r, where);
+            if ((size_t)nz > (r.len - r.pos) / sizeof(uint32_t)) {
+              stag_rt_fatal("%s: variant %" PRIu32 " case %" PRIu32
+                            " zero_ptr_offsets count %" PRIu32
+                            " exceeds remaining %zu bytes",
+                            where, i, c, nz, r.len - r.pos);
+            }
+            cd->num_zero_ptr_offsets = nz;
+            if (nz > 0U) {
+              cd->zero_ptr_offsets =
+                  (uint32_t *)xcalloc(nz, sizeof(uint32_t));
+              for (uint32_t z = 0U; z < nz; z++) {
+                cd->zero_ptr_offsets[z] = bin_u32(&r, where);
+              }
+            }
             uint8_t dk = bin_u8(&r, where);
             if (dk > STAG_LIFT_DISC_PTR) {
               stag_rt_fatal("%s: variant %" PRIu32 " case %" PRIu32 " invalid disc_kind %u",
                             where, i, c, (unsigned)dk);
             }
             cd->disc_kind = (stag_lift_disc_kind_t)dk;
-            cd->disc_pos = bin_u32(&r, where);
+            cd->disc_offset = bin_u32(&r, where);
             cd->disc_val = bin_u64(&r, where);
             uint32_t nf = bin_count(&r, where);
             cd->num_fields = nf;
@@ -6266,8 +6463,7 @@ static void parse_layout_desc(const void *bytes,
               cd->fields =
                   (lift_field_desc_t *)xcalloc(nf, sizeof(lift_field_desc_t));
               for (uint32_t f = 0; f < nf; f++) {
-                cd->fields[f].scalar_offset = bin_u32(&r, where);
-                cd->fields[f].ptr_index = bin_u32(&r, where);
+                cd->fields[f].byte_offset = bin_u32(&r, where);
                 cd->fields[f].ty_id = bin_u32(&r, where);
                 if (cd->fields[f].ty_id >= out->num_types) {
                   stag_rt_fatal("%s: variant %" PRIu32 " case %" PRIu32
@@ -6294,8 +6490,7 @@ static void stag_lift_write(stag_rt_t *rt,
                             const lift_layout_t *layout,
                             uint32_t ty_id,
                             const lift_node_t *node,
-                            char *dst_s,
-                            void **dst_p) {
+                            char *dst) {
   const lift_ty_desc_t *td = &layout->types[ty_id];
   switch (td->kind) {
     case STAG_LIFT_TY_UNIT:
@@ -6310,7 +6505,7 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected INT, got node kind %u",
                       (unsigned)node->kind);
       }
-      memcpy(dst_s, &node->u.i64, sizeof(int64_t));
+      memcpy(dst, &node->u.i64, sizeof(int64_t));
       break;
 
     case STAG_LIFT_TY_BOOL:
@@ -6318,7 +6513,7 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected BOOL, got node kind %u",
                       (unsigned)node->kind);
       }
-      memcpy(dst_s, &node->u.u8, sizeof(uint8_t));
+      memcpy(dst, &node->u.u8, sizeof(uint8_t));
       break;
 
     case STAG_LIFT_TY_CHAR:
@@ -6326,7 +6521,7 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected CHAR, got node kind %u",
                       (unsigned)node->kind);
       }
-      memcpy(dst_s, &node->u.u8, sizeof(uint8_t));
+      memcpy(dst, &node->u.u8, sizeof(uint8_t));
       break;
 
     case STAG_LIFT_TY_STRING: {
@@ -6335,7 +6530,7 @@ static void stag_lift_write(stag_rt_t *rt,
                       (unsigned)node->kind);
       }
       void *str = stag_rt_string_alloc(rt, node->u.str.data, (size_t)node->u.str.len);
-      dst_p[0] = str;
+      memcpy(dst, &str, sizeof(void *));
       break;
     }
 
@@ -6344,7 +6539,7 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected RAW_PTR, got node kind %u",
                       (unsigned)node->kind);
       }
-      dst_p[0] = node->u.ptr;
+      memcpy(dst, &node->u.ptr, sizeof(void *));
       break;
 
     case STAG_LIFT_TY_SEALED_EXPR: {
@@ -6354,8 +6549,9 @@ static void stag_lift_write(stag_rt_t *rt,
       }
       stag_ast_t *ast = node->u.sealed.ast;
       ast->refcount++;
-      dst_p[0] = alloc_code_handle(rt, ast, node->u.sealed.vp_id,
-                                   code_loc_ref(node->u.sealed.loc));
+      void *h = alloc_code_handle(rt, ast, node->u.sealed.vp_id,
+                                  code_loc_ref(node->u.sealed.loc));
+      memcpy(dst, &h, sizeof(void *));
       break;
     }
 
@@ -6364,18 +6560,12 @@ static void stag_lift_write(stag_rt_t *rt,
         stag_rt_fatal("stag_lift_write: expected STATIC_COPY, got node kind %u",
                       (unsigned)node->kind);
       }
-      uint32_t sb = td->u.static_copy.scalar_bytes;
-      uint32_t pw = td->u.static_copy.ptr_words;
-      if ((sb > 0U || pw > 0U) && node->u.ptr == NULL) {
+      uint32_t nb = td->u.static_copy.bytes;
+      if (nb > 0U && node->u.ptr == NULL) {
         stag_rt_fatal("stag_lift_write: NULL static_copy source");
       }
-      const char *src = (const char *)node->u.ptr;
-      if (sb > 0U) {
-        memcpy(dst_s, src, (size_t)sb);
-      }
-      if (pw > 0U) {
-        size_t ptr_off = ((size_t)sb + 7U) & ~(size_t)7U;
-        memcpy(dst_p, src + ptr_off, (size_t)pw * sizeof(void *));
+      if (nb > 0U) {
+        memcpy(dst, node->u.ptr, (size_t)nb);
       }
       break;
     }
@@ -6390,27 +6580,15 @@ static void stag_lift_write(stag_rt_t *rt,
                       (td->kind == STAG_LIFT_TY_BOX) ? "BOX" : "PTR",
                       (unsigned)node->kind);
       }
-      uint32_t elem_sb = td->u.indir.elem_scalar_bytes;
-      uint32_t elem_pw = td->u.indir.elem_ptr_words;
-      uint64_t scalar_words = ((uint64_t)elem_sb + 7ULL) / 8ULL;
-      uint64_t size_words = scalar_words + (uint64_t)elem_pw;
-      if (scalar_words > STAG_HEADER_MAX_SCALAR_WORDS ||
-          size_words > STAG_HEADER_MAX_SIZE_WORDS) {
-        stag_rt_fatal("stag_lift_write: block header overflow "
-                      "(scalar_words=%" PRIu64 ", size_words=%" PRIu64 ")",
-                      scalar_words, size_words);
-      }
-      void *blk = stag_rt_gc_alloc(
-          rt,
-          stag_header_scanned((uint32_t)size_words, (uint32_t)scalar_words,
-                              STAG_COLOR_UNMARKED));
-      dst_p[0] = blk;
+      uint64_t hdr = quote_make_fixed_header(
+          rt, td->u.indir.elem_bytes, td->u.indir.elem_bitmap,
+          td->u.indir.elem_bitmap_words, "stag_lift_write");
+      void *blk = stag_rt_gc_alloc(rt, hdr);
+      memcpy(dst, &blk, sizeof(void *));
       void **slot = stag_rt_shadow_push(rt, 1U);
       slot[0] = blk;
-      char *blk_s = (char *)blk;
-      void **blk_p = (void **)(void *)(blk_s + ((size_t)scalar_words * 8U));
       stag_lift_write(rt, layout, td->u.indir.elem_ty_id,
-                      node->u.child, blk_s, blk_p);
+                      node->u.child, (char *)blk);
       stag_rt_shadow_pop(rt, 1U);
       break;
     }
@@ -6427,10 +6605,8 @@ static void stag_lift_write(stag_rt_t *rt,
       }
       for (uint32_t i = 0; i < td->u.prod.num_fields; i++) {
         const lift_field_desc_t *f = &td->u.prod.fields[i];
-        char *child_s = (dst_s != NULL) ? (dst_s + f->scalar_offset) : NULL;
-        void **child_p = (dst_p != NULL) ? (dst_p + f->ptr_index) : NULL;
-        stag_lift_write(rt, layout, f->ty_id, node->u.prod.elems[i],
-                        child_s, child_p);
+        char *child = (dst != NULL) ? (dst + f->byte_offset) : NULL;
+        stag_lift_write(rt, layout, f->ty_id, node->u.prod.elems[i], child);
       }
       break;
     }
@@ -6453,43 +6629,43 @@ static void stag_lift_write(stag_rt_t *rt,
                       cidx, node->u.var.num_fields, cd->num_fields);
       }
       /* Write_plan order: 1. zero ptrs -> 2. fill fields -> 3. write discriminant. */
-      if (cd->zero_ptr_words > 0U) {
-        memset(dst_p + cd->zero_ptr_index, 0,
-               (size_t)cd->zero_ptr_words * sizeof(void *));
+      for (uint32_t z = 0U; z < cd->num_zero_ptr_offsets; z++) {
+        void *null_p = NULL;
+        memcpy(dst + cd->zero_ptr_offsets[z], &null_p, sizeof(void *));
       }
       for (uint32_t i = 0; i < cd->num_fields; i++) {
         const lift_field_desc_t *f = &cd->fields[i];
-        char *child_s = (dst_s != NULL) ? (dst_s + f->scalar_offset) : NULL;
-        void **child_p = (dst_p != NULL) ? (dst_p + f->ptr_index) : NULL;
-        stag_lift_write(rt, layout, f->ty_id, node->u.var.fields[i],
-                        child_s, child_p);
+        char *child = (dst != NULL) ? (dst + f->byte_offset) : NULL;
+        stag_lift_write(rt, layout, f->ty_id, node->u.var.fields[i], child);
       }
       switch (cd->disc_kind) {
         case STAG_LIFT_DISC_NONE:
           break;
         case STAG_LIFT_DISC_U8: {
           uint8_t v = (uint8_t)cd->disc_val;
-          memcpy(dst_s + cd->disc_pos, &v, sizeof(v));
+          memcpy(dst + cd->disc_offset, &v, sizeof(v));
           break;
         }
         case STAG_LIFT_DISC_U16: {
           uint16_t v = (uint16_t)cd->disc_val;
-          memcpy(dst_s + cd->disc_pos, &v, sizeof(v));
+          memcpy(dst + cd->disc_offset, &v, sizeof(v));
           break;
         }
         case STAG_LIFT_DISC_U32: {
           uint32_t v = (uint32_t)cd->disc_val;
-          memcpy(dst_s + cd->disc_pos, &v, sizeof(v));
+          memcpy(dst + cd->disc_offset, &v, sizeof(v));
           break;
         }
         case STAG_LIFT_DISC_U64: {
           uint64_t v = cd->disc_val;
-          memcpy(dst_s + cd->disc_pos, &v, sizeof(v));
+          memcpy(dst + cd->disc_offset, &v, sizeof(v));
           break;
         }
-        case STAG_LIFT_DISC_PTR:
-          dst_p[cd->disc_pos] = (void *)(uintptr_t)cd->disc_val;
+        case STAG_LIFT_DISC_PTR: {
+          void *p = (void *)(uintptr_t)cd->disc_val;
+          memcpy(dst + cd->disc_offset, &p, sizeof(void *));
           break;
+        }
       }
       break;
     }
@@ -6501,7 +6677,7 @@ static void code_erase_impl(stag_rt_t *rt,
                             const void *layout_desc, uint64_t layout_desc_len,
                             const void *layout_static_ptrs,
                             const char *loc,
-                            void *dst_s, void **dst_p,
+                            void *dst,
                             const void *seal_table,
                             int64_t caller_vp_id,
                             uint64_t root_ty_id) {
@@ -6548,47 +6724,26 @@ static void code_erase_impl(stag_rt_t *rt,
   }
   erase_ctx_destroy(&ctx);
 
-  /* Parse layout_desc and lift into shadow-rooted staging buffers. */
+  /* Parse layout_desc and lift into a shadow-rooted staging frame. */
   lift_layout_t layout;
   parse_layout_desc(layout_desc, layout_desc_len, &layout);
 
-  if (layout.root_scalar_bytes > 0U && dst_s == NULL) {
+  if (layout.root_bytes > 0U && dst == NULL) {
     lift_layout_free(&layout);
     lift_node_free(root);
-    stag_rt_fatal("stag_rt_code_erase: dst_s is NULL");
-  }
-  if (layout.root_ptr_words > 0U && dst_p == NULL) {
-    lift_layout_free(&layout);
-    lift_node_free(root);
-    stag_rt_fatal("stag_rt_code_erase: dst_p is NULL");
+    stag_rt_fatal("stag_rt_code_erase: dst is NULL");
   }
 
-  char stack_s[64];
-  char *staging_s = NULL;
-  if (layout.root_scalar_bytes > 0U) {
-    if (layout.root_scalar_bytes <= sizeof(stack_s)) {
-      memset(stack_s, 0, (size_t)layout.root_scalar_bytes);
-      staging_s = stack_s;
-    } else {
-      staging_s = (char *)xcalloc(1U, (size_t)layout.root_scalar_bytes);
-    }
-  }
-  void **staging_p = (layout.root_ptr_words > 0U)
-                         ? stag_rt_shadow_push(rt, (size_t)layout.root_ptr_words)
-                         : NULL;
-
-  stag_lift_write(rt, &layout, layout.root_expr_ty_id,
-                  root, staging_s, staging_p);
-
-  if (layout.root_scalar_bytes > 0U) {
-    memcpy(dst_s, staging_s, (size_t)layout.root_scalar_bytes);
-  }
-  if (layout.root_ptr_words > 0U) {
-    memcpy(dst_p, staging_p, (size_t)layout.root_ptr_words * sizeof(void *));
-    stag_rt_shadow_pop(rt, (size_t)layout.root_ptr_words);
-  }
-  if (staging_s != NULL && staging_s != stack_s) {
-    free(staging_s);
+  if (layout.root_bytes > 0U) {
+    uint64_t root_hdr = quote_make_fixed_header(
+        rt, layout.root_bytes, layout.root_bitmap, layout.root_bitmap_words,
+        "stag_rt_code_erase");
+    char *staging = (char *)stag_rt_shadow_push_frame(rt, root_hdr);
+    stag_lift_write(rt, &layout, layout.root_expr_ty_id, root, staging);
+    memcpy(dst, staging, (size_t)layout.root_bytes);
+    stag_rt_shadow_pop_frame(rt);
+  } else {
+    stag_lift_write(rt, &layout, layout.root_expr_ty_id, root, NULL);
   }
   lift_layout_free(&layout);
   lift_node_free(root);
@@ -6600,12 +6755,12 @@ void stag_rt_code_erase(stag_rt_t *rt,
                         const void *layout_desc, uint64_t layout_desc_len,
                         const void *layout_static_ptrs,
                         const char *loc,
-                        void *dst_s, void **dst_p,
+                        void *dst,
                         const void *seal_table,
                         int64_t caller_vp_id,
                         uint64_t root_ty_id) {
   code_erase_impl(rt, code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p,
+                  layout_static_ptrs, loc, dst,
                   seal_table, caller_vp_id, root_ty_id);
 }
 #endif
@@ -6614,13 +6769,13 @@ void stag_code_erase(void *code_handle,
                      const void *layout_desc, uint64_t layout_desc_len,
                      const void *layout_static_ptrs,
                      const char *loc,
-                     void *dst_s, void **dst_p,
+                     void *dst,
                      const void *seal_table,
                      int64_t caller_vp_id,
                      uint64_t root_ty_id) {
   code_erase_impl(stag_rt_require_default("stag_code_erase"),
                   code_handle, layout_desc, layout_desc_len,
-                  layout_static_ptrs, loc, dst_s, dst_p,
+                  layout_static_ptrs, loc, dst,
                   seal_table, caller_vp_id, root_ty_id);
 }
 
@@ -7440,8 +7595,11 @@ static void *code_erase_run_impl(stag_rt_t *rt,
       for (size_t a = 0; a < 4U; a++) {
         ser_u8(&out, cap->u.plain.binding[a]);
       }
-      ser_u32(&out, cap->u.plain.scalar_bytes);
-      ser_u32(&out, cap->u.plain.ptr_words);
+      ser_u32(&out, cap->u.plain.bytes);
+      ser_u32(&out, cap->u.plain.bitmap_words);
+      for (uint32_t j = 0U; j < cap->u.plain.bitmap_words; j++) {
+        ser_u64(&out, cap->u.plain.ptr_bitmap[j]);
+      }
     } else {
       ser_u32(&out, cap->u.poly.poly_id);
       ser_u32(&out, cap->u.poly.num_subs);
@@ -7466,9 +7624,34 @@ static void *code_erase_run_impl(stag_rt_t *rt,
   free(out.buf);
 
   size_t num_refs = body.refs.len;
-  void *block = stag_rt_gc_alloc(
-      rt, stag_header_scanned((uint32_t)(1U + num_refs + num_plain),
-                              (uint32_t)(1U + num_refs), STAG_COLOR_UNMARKED));
+  size_t total_words = 1U + num_refs + num_plain;
+  if (total_words > (size_t)(UINT32_MAX / 8U)) {
+    stag_rt_fatal("stag_code_erase_run: captures block too large (%zu words)",
+                  total_words);
+  }
+  uint32_t bm_words =
+      (num_plain == 0U) ? 0U
+                        : (uint32_t)stag_bitmap_word_count((uint32_t)total_words);
+  uint64_t stack_bm[4];
+  uint64_t *bm = NULL;
+  if (bm_words > 0U) {
+    if (bm_words <= 4U) {
+      memset(stack_bm, 0, sizeof(stack_bm));
+      bm = stack_bm;
+    } else {
+      bm = (uint64_t *)xcalloc(bm_words, sizeof(uint64_t));
+    }
+    for (size_t k = 0U; k < num_plain; k++) {
+      size_t w = 1U + num_refs + k;
+      bm[w / 64U] |= UINT64_C(1) << (w % 64U);
+    }
+  }
+  uint64_t cap_hdr = quote_make_fixed_header(
+      rt, (uint32_t)(total_words * 8U), bm, bm_words, "stag_code_erase_run");
+  if (bm != NULL && bm != stack_bm) {
+    free(bm);
+  }
+  void *block = stag_rt_gc_alloc(rt, cap_hdr);
   uint64_t *words = (uint64_t *)block;
   words[0] = (uint64_t)num_refs;
   for (size_t i = 0; i < num_refs; i++) {

@@ -22,5 +22,12 @@ val create : unit -> t
     [Value]s are as [Type_layout_util.expand_ty] gives them. *)
 val add_leaf : t -> word:int -> Leaf.t -> unit Or_error.t
 
+(** Records an inline [Exn_tag] word at [byte_offset] from the block's payload
+    start (so for [Desc_array], element 0 begins at byte offset 8). *)
+val add_exn_tag : t -> byte_offset:int -> unit
+
 (** The leaves added since the last call, by word. *)
 val take_pending : t -> (int * Leaf.t) list
+
+(** The [Exn_tag] byte offsets added since the last call, sorted ascending. *)
+val take_pending_exn_tags : t -> int list

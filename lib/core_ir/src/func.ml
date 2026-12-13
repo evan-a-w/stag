@@ -8,13 +8,23 @@ module Scalar_slot_decl = struct
   [@@deriving sexp_of, compare, equal]
 end
 
+module Frame_desc = struct
+  type t =
+    { bytes : int
+    ; ptr_bitmap : Bitmap.t
+    }
+  [@@deriving sexp_of, compare, equal]
+
+  let size_words t = t.bytes / 8
+end
+
 type t =
   { id : Fn_id.t
   ; name : string
   ; params : (Vreg.t * Ty.t) list
   ; ret : Ty.t option
   ; scalar_slots : Scalar_slot_decl.t array
-  ; shadow_slots : int
+  ; frame : Frame_desc.t option [@sexp.option]
   ; exn_slots : int
   ; export : (string * C_signature.t) option [@sexp.option]
   ; entry : Block_id.t

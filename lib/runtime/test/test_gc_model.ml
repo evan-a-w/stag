@@ -242,8 +242,9 @@ let%expect_test "random mutation against a model" =
     ; statics = Int.Table.create ()
     ; frames = []
     ; global_slots =
-        Array.init 2 ~f:(fun i ->
-          to_int (Addr.add (Rt.Global.ptrs global) (i * 8)))
+        [| to_int (Rt.Global.addr global)
+         ; to_int (Addr.add (Rt.Global.addr global) 16)
+        |]
     ; globals = Array.create ~len:2 Value.Null
     ; next_id = 0
     ; regions = []
@@ -307,7 +308,7 @@ let%expect_test "random mutation against a model" =
     let addr =
       Rt.static_alloc
         rt
-        (Header.scanned ~size_words:words ~scalar_words:scalars Unmarked)
+        (mixed_header ~rt ~size_words:words ~scalar_words:scalars Unmarked)
     in
     let index = Hashtbl.length model.statics in
     let block =
@@ -419,16 +420,22 @@ let%expect_test "random mutation against a model" =
     in
     let immortal = words > 0 && words < 100 && int 30 = 0 in
     let bytes = words > 0 && (not immortal) && int 5 = 0 in
+    let scalar_words =
+      if bytes
+      then words
+      else (
+        match scalars with
+        | Some scalars -> scalars
+        | None -> if words = 0 then 0 else int (words + 1))
+    in
     let header =
       if bytes
       then Header.bytes ~length:((words * 8) - int 8) Unmarked
       else
-        Header.scanned
+        mixed_header
+          ~rt
           ~size_words:words
-          ~scalar_words:
-            (match scalars with
-             | Some scalars -> scalars
-             | None -> if words = 0 then 0 else int (words + 1))
+          ~scalar_words
           (if immortal then Immortal else Unmarked)
     in
     let addr = Rt.gc_alloc rt header in
@@ -443,7 +450,7 @@ let%expect_test "random mutation against a model" =
       model.next_id <- id + 1;
       let block =
         { Block.addr = to_int addr
-        ; scalars = Header.scalar_words header
+        ; scalars = scalar_words
         ; words = Array.create ~len:words Value.Null
         ; immortal
         }
@@ -492,11 +499,7 @@ let%expect_test "random mutation against a model" =
     let root = List.nth_exn (Model.root_slots model) 2 in
     let words = 1500 in
     let wide =
-      let addr =
-        Rt.gc_alloc
-          rt
-          (Header.scanned ~size_words:words ~scalar_words:0 Unmarked)
-      in
+      let addr = Rt.gc_alloc rt (Header.ptr_only ~size_words:words Unmarked) in
       sync_collections ~fresh:(to_int addr) ();
       let id = model.next_id in
       model.next_id <- id + 1;
@@ -534,7 +537,7 @@ let%expect_test "random mutation against a model" =
     let addr =
       Rt.gc_alloc
         rt
-        (Header.scanned ~size_words:words ~scalar_words:(words - 1) Unmarked)
+        (mixed_header ~rt ~size_words:words ~scalar_words:(words - 1) Unmarked)
     in
     sync_collections ~fresh:(to_int addr) ();
     let id = model.next_id in
@@ -601,19 +604,16 @@ let%expect_test "random mutation against a model" =
     (* Some larger than a 64 KiB data-stack segment (> 8192 words). *)
     let words = if int 30 = 0 then 9000 + int 1000 else 1 + int 8 in
     let bytes = int 6 = 0 in
+    let scalar_words = if bytes then words else int (words + 1) in
     let header =
       if bytes
       then Header.bytes ~length:((words * 8) - int 8) Unmarked
-      else
-        Header.scanned
-          ~size_words:words
-          ~scalar_words:(int (words + 1))
-          Unmarked
+      else mixed_header ~rt ~size_words:words ~scalar_words Unmarked
     in
     let addr = Rt.region_alloc rt header in
     let block =
       { Local_block.addr = to_int addr
-      ; scalars = Header.scalar_words header
+      ; scalars = scalar_words
       ; words = Array.create ~len:words Value.Null
       }
     in

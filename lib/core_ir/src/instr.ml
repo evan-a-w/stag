@@ -82,9 +82,9 @@ module Op = struct
     | Null_ptr of Addr_space.t
     | Static_addr of Static_id.t
     | Fn_addr of Fn_id.t
-    | Global_scalar_addr of Global_id.t
-    | Global_ptr_addr of Global_id.t
+    | Global_addr of Global_id.t
     | Scalar_slot_addr of Scalar_slot.t
+    | Frame_addr
     | Exn_slot_addr of Exn_slot.t
     | Binop of
         { op : Binop.t
@@ -143,23 +143,21 @@ module Op = struct
         { dst : Vreg.t
         ; bytes : Vreg.t
         }
-    | Memzero_ptrs of
-        { dst : Vreg.t
-        ; count : Vreg.t
-        }
-    | Shadow_load of Shadow_slot.t
-    | Shadow_store of
-        { slot : Shadow_slot.t
-        ; value : Vreg.t
-        }
-    | Shadow_slot_addr of Shadow_slot.t
     | Clear_region_ptrs of
-        { first : Shadow_slot.t
+        { first_word : int
         ; count : int
         }
     | Clear_all_dead_region_ptrs
     | Gc_alloc of { header : Vreg.t }
+    | Gc_alloc_array of
+        { desc : Vreg.t
+        ; capacity : Vreg.t
+        }
     | Region_alloc of { header : Vreg.t }
+    | Region_alloc_array of
+        { desc : Vreg.t
+        ; capacity : Vreg.t
+        }
     | Region_enter
     | Region_exit of Vreg.t
     | Direct_call of
@@ -183,8 +181,6 @@ module Op = struct
     | Exn_pop of Exn_slot.t
     | Exn_setjmp of Exn_slot.t
     | Opaque of Vreg.t
-    (** Uses the value, so it is computed, in a way the optimiser can't see
-        through, which may read and write any memory. *)
   [@@deriving sexp_of, compare, equal]
 
   let iter_uses t ~f =
@@ -197,12 +193,10 @@ module Op = struct
     | Null_ptr _
     | Static_addr _
     | Fn_addr _
-    | Global_scalar_addr _
-    | Global_ptr_addr _
+    | Global_addr _
     | Scalar_slot_addr _
+    | Frame_addr
     | Exn_slot_addr _
-    | Shadow_load _
-    | Shadow_slot_addr _
     | Clear_region_ptrs _
     | Clear_all_dead_region_ptrs
     | Region_enter
@@ -222,10 +216,13 @@ module Op = struct
     | Int_to_ptr { value = v; addr_space = _ }
     | Addr_space_cast { value = v; to_ = _ }
     | Load { ptr = v; offset = _; ty = _ }
-    | Shadow_store { slot = _; value = v }
     | Gc_alloc { header = v }
     | Region_alloc { header = v }
     | Region_exit v -> f v
+    | Gc_alloc_array { desc; capacity } | Region_alloc_array { desc; capacity }
+      ->
+      f desc;
+      f capacity
     | Ptr_add { ptr; offset } ->
       f ptr;
       f offset
@@ -239,9 +236,6 @@ module Op = struct
     | Memzero { dst; bytes } ->
       f dst;
       f bytes
-    | Memzero_ptrs { dst; count } ->
-      f dst;
-      f count
     | Direct_call { callee = _; args }
     | Runtime_call { fn = _; args }
     | Extern_c_call { extern = _; args } -> List.iter args ~f
@@ -254,7 +248,7 @@ module Op = struct
     match t with
     | Static_addr sid -> f (Static sid)
     | Fn_addr fid | Direct_call { callee = fid; args = _ } -> f (Fn fid)
-    | Global_scalar_addr gid | Global_ptr_addr gid -> f (Global gid)
+    | Global_addr gid -> f (Global gid)
     | Extern_c_call { extern; args = _ } -> f (Extern extern)
     | Const_i64 _
     | Const_i32 _
@@ -263,6 +257,7 @@ module Op = struct
     | Const_f64 _
     | Null_ptr _
     | Scalar_slot_addr _
+    | Frame_addr
     | Exn_slot_addr _
     | Binop _
     | Icmp _
@@ -279,14 +274,12 @@ module Op = struct
     | Store _
     | Memcpy _
     | Memzero _
-    | Memzero_ptrs _
-    | Shadow_load _
-    | Shadow_store _
-    | Shadow_slot_addr _
     | Clear_region_ptrs _
     | Clear_all_dead_region_ptrs
     | Gc_alloc _
+    | Gc_alloc_array _
     | Region_alloc _
+    | Region_alloc_array _
     | Region_enter
     | Region_exit _
     | Indirect_call _

@@ -30,32 +30,36 @@ module Value_snapshot = struct
   type t =
     { ty : Mono_type.Mono_ty.t
     ; layout : Layout.t
-    ; scalars : bytes
-    ; ptrs : Addr.t array
+    ; bytes : bytes
     }
 
-  let sexp_of_t { ty; layout; scalars; ptrs } =
+  let sexp_of_t { ty; layout; bytes } =
     [%sexp
       { ty : Mono_type.Mono_ty.t
       ; layout : Layout.t
-      ; scalar_bytes = (Bytes.length scalars : int)
-      ; ptr_words = (Array.length ptrs : int)
+      ; bytes = (Bytes.length bytes : int)
       }]
   ;;
 
-  let of_memory ~ty ~layout ~src_s ~src_p =
-    let scalars =
-      Layout_mem.read_bytes src_s ~len:(Layout.scalar_bytes layout)
-    in
-    let ptrs = Layout_mem.read_ptrs src_p ~count:(Layout.ptr_words layout) in
-    { ty; layout; scalars; ptrs }
+  let of_memory ~ty ~layout ~src =
+    let bytes = Layout_mem.read_bytes src ~len:(Layout.bytes layout) in
+    { ty; layout; bytes }
   ;;
 
-  let write_to_memory t ~dst_s ~dst_p =
-    if Bytes.length t.scalars > 0
-    then Layout_mem.write_bytes t.scalars ~dst:dst_s;
-    if Array.length t.ptrs > 0 then Layout_mem.write_ptrs t.ptrs ~dst:dst_p
+  let of_ptr ~ty addr =
+    let bytes = Bytes.create 8 in
+    Stdlib.Bytes.set_int64_le
+      bytes
+      0
+      (Int64.of_nativeint (Nativeint_u.to_nativeint (Addr.to_word addr)));
+    { ty; layout = Slot.ptr_layout; bytes }
   ;;
+
+  let write_to_memory t ~dst =
+    if Bytes.length t.bytes > 0 then Layout_mem.write_bytes t.bytes ~dst
+  ;;
+
+  let live_ptrs t = Layout_mem.extract_live_ptrs t.layout t.bytes
 end
 
 module Partial_desc = struct
@@ -72,11 +76,7 @@ module Partial_desc = struct
   [@@deriving sexp_of]
 
   let[@inline] [@zero_alloc] tag_word t = -(t.id + 1)
-  let[@inline] [@zero_alloc] payload_scalars block = Addr.add block 8
-
-  let[@inline] [@zero_alloc] payload_ptrs t block =
-    Addr.add block (8 + t.payload_layout.scalar_bytes)
-  ;;
+  let[@inline] [@zero_alloc] payload block = Addr.add block 8
 end
 
 module Partial_key = struct
@@ -104,11 +104,7 @@ module Intrinsic_partial_desc = struct
   [@@deriving sexp_of]
 
   let[@inline] [@zero_alloc] tag_word t = -(t.id + 1)
-  let[@inline] [@zero_alloc] payload_scalars block = Addr.add block 8
-
-  let[@inline] [@zero_alloc] payload_ptrs t block =
-    Addr.add block (8 + t.payload_layout.scalar_bytes)
-  ;;
+  let[@inline] [@zero_alloc] payload block = Addr.add block 8
 end
 
 module Partial_table = struct
@@ -169,7 +165,7 @@ module Partial_table = struct
     | None ->
       let id = t.next_id in
       t.next_id <- id + 1;
-      let builder = Frame_layout.Builder.create () in
+      let builder = Frame_layout.Builder.create ~with_owner:false () in
       let env_slot = Frame_layout.Builder.alloc builder env_layout in
       let arg_slots =
         Array.map arg_layouts ~f:(Frame_layout.Builder.alloc builder)
@@ -203,7 +199,7 @@ module Partial_table = struct
     | None ->
       let id = t.next_id in
       t.next_id <- id + 1;
-      let builder = Frame_layout.Builder.create () in
+      let builder = Frame_layout.Builder.create ~with_owner:false () in
       let arg_slots =
         Array.map arg_layouts ~f:(Frame_layout.Builder.alloc builder)
       in
@@ -332,20 +328,9 @@ let[@inline] [@zero_alloc] closure_tag block =
   Int64_u.to_int (Memory.load_64 block)
 ;;
 
-let[@inline] [@zero_alloc] closure_env_scalars block = Addr.add block 8
-
-let[@inline] closure_env_ptrs env_layout block =
-  Addr.add block (8 + Layout_mem.round_up_word (Layout.scalar_bytes env_layout))
-;;
-
+let[@inline] [@zero_alloc] closure_env block = Addr.add block 8
 let[@inline] [@zero_alloc] exn_id block = Int64_u.to_int (Memory.load_64 block)
-let[@inline] [@zero_alloc] exn_payload_scalars block = Addr.add block 8
-
-let[@inline] exn_payload_ptrs payload_layout block =
-  Addr.add
-    block
-    (8 + Layout_mem.round_up_word (Layout.scalar_bytes payload_layout))
-;;
+let[@inline] [@zero_alloc] exn_payload block = Addr.add block 8
 
 module Callable = struct
   type t =
@@ -367,8 +352,7 @@ module Callable = struct
 
   let refs = function
     | Prim { applied; _ } | External { applied; _ } ->
-      concat_live_ptrs
-        (List.map applied ~f:(fun (s : Value_snapshot.t) -> s.ptrs))
+      concat_live_ptrs (List.map applied ~f:Value_snapshot.live_ptrs)
     | Intrinsic _ -> [||]
   ;;
 
@@ -409,8 +393,9 @@ module Persistent_entry = struct
   [@@deriving sexp_of]
 
   let rec collect_arrays acc = function
-    | Value { snap; capture_ty = _ } ->
-      if Array.length snap.ptrs > 0 then snap.ptrs :: acc else acc
+    | Value { snap; capture_ty = _; capture_modes = _ } ->
+      let ptrs = Value_snapshot.live_ptrs snap in
+      if Array.length ptrs > 0 then ptrs :: acc else acc
     | Poly_fn { captures; _ } | Poly_value { captures; _ } ->
       List.fold captures ~init:acc ~f:(fun acc (_, entry) ->
         collect_arrays acc entry)

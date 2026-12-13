@@ -54,7 +54,6 @@ type t =
   | Code_erase
   | Code_erase_run
   | Jit_run
-  | Clear_dead_region_ptrs
   | Data_stack_contains
   | Test_start_index
   | Test_marker
@@ -68,6 +67,29 @@ type t =
 [@@deriving sexp_of, compare, equal, hash, enumerate]
 
 val c_name : t -> string
+
+module Param : sig
+  module Flow : sig
+    type t =
+      | Result
+      | Retained
+      | Output
+      | Result_and_output
+  end
+
+  (** [Bits] describes the argument itself; [Pointee] the bytes it addresses.
+      [Capture_vector] borrows both the vector and its entries, but retains the
+      payloads addressed by those entries. [Destination] is the ABI's borrowed
+      output pointer. *)
+  type t =
+    | Borrow of Ty.t
+    | Bits of Ty.t * Flow.t
+    | Pointee of Addr_space.t * Flow.t
+    | Capture_vector
+    | Destination
+end
+
+val parameters : t -> Param.t list
 val param_tys : t -> Ty.t list
 val ret_ty : t -> Ty.t option
 val is_noreturn : t -> bool

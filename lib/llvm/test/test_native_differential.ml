@@ -2519,8 +2519,8 @@ let _ =
           {|
 #include <stddef.h>
 #include <stdint.h>
-extern void **stag_shadow_push(size_t n_slots);
-extern void stag_shadow_pop(size_t n_slots);
+extern void *stag_shadow_push_frame(uint64_t frame_desc);
+extern void stag_shadow_pop_frame(void);
 extern void *stag_string_alloc(const char *bytes, size_t len);
 extern int64_t stag_string_compare(const void *a, const void *b);
 extern void stag_print_string(const void *s);
@@ -2530,8 +2530,13 @@ extern void stag_rename_file(const void *old_path, const void *new_path);
 extern void stag_mkdir(const void *path, int64_t mode);
 extern void *stag_readdir(const void *path);
 extern void *stag_getenv(const void *name);
-void **test_shadow_push(size_t n_slots) { return stag_shadow_push(n_slots); }
-void test_shadow_pop(size_t n_slots) { stag_shadow_pop(n_slots); }
+void **test_shadow_push(size_t n_slots) {
+  return (void **)stag_shadow_push_frame((uint64_t)n_slots << 8);
+}
+void test_shadow_pop(size_t n_slots) {
+  (void)n_slots;
+  stag_shadow_pop_frame();
+}
 void *test_string_alloc(const char *bytes, size_t len) { return stag_string_alloc(bytes, len); }
 int64_t test_string_compare(const void *a, const void *b) { return stag_string_compare(a, b); }
 void test_print_string(const void *s) { stag_print_string(s); }
@@ -3040,7 +3045,9 @@ let%expect_test "local and global uses" =
   [%expect {| (native ((exit_code 0) (stdout "ok 1 2\n") (stderr ""))) |}]
 ;;
 
-let%expect_test "[Jit.add] reaching a lifted block at a new word errs" =
+let%expect_test "[Jit.add] reaching a lifted block at a new word emits an \
+                 extension node"
+  =
   (* The program reaches only [p_a]: the code added later reaches another word
      of its block, through [p_b]. *)
   let source =
@@ -3070,22 +3077,45 @@ let%expect_test "b" = print_string p_b.*
       |> Or_error.ok_exn
     in
     let _, expr = List.hd_exn added in
-    let run_owner = Runtime_eval.Run_owner.create ~freed:(Queue.create ()) in
-    let unit_ =
-      Runtime_eval.Lower.compile_expr lower ~run_owner expr |> Or_error.ok_exn
+    let run, () =
+      Core_ir.Lower.Jit.add
+        jit
+        expr
+        ~num_refs:0
+        ~load:(fun _ -> Ok ())
+        ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
+      |> Or_error.ok_exn
+    in
+    let m = Core_ir.Lower.Jit.Run.module_ run in
+    let has_ext_node_in_program_object =
+      match m.program_object with
+      | None -> false
+      | Some obj ->
+        Set.exists obj.fns ~f:(fun fid ->
+          match Map.find obj.program.functions fid with
+          | Some fn ->
+            String.is_prefix fn.name ~prefix:"ensure_persistent_node_"
+          | None -> false)
+        && Set.exists obj.globals ~f:(fun gid ->
+          match Map.find obj.program.globals gid with
+          | Some g -> String.is_prefix g.name ~prefix:"persistent_node_"
+          | None -> false)
+    in
+    let has_node_in_run_object =
+      Set.exists m.run_object.fns ~f:(fun fid ->
+        match Map.find m.run_object.program.functions fid with
+        | Some fn -> String.is_prefix fn.name ~prefix:"ensure_persistent_node_"
+        | None -> false)
+      || Set.exists m.run_object.globals ~f:(fun gid ->
+        match Map.find m.run_object.program.globals gid with
+        | Some g -> String.is_prefix g.name ~prefix:"persistent_node_"
+        | None -> false)
     in
     print_s
-      [%sexp
-        (Core_ir.Lower.Jit.add
-           jit
-           unit_
-           ~num_refs:0
-           ~run_owner
-           ~static_bufs:(Core_ir.Lower.Jit.Static_bufs.create ())
-         |> Or_error.map ~f:ignore
-         : unit Or_error.t)]);
+      [%message
+        (has_ext_node_in_program_object : bool) (has_node_in_run_object : bool)]);
   [%expect
-    {| (Error "Persistent_lift: a block lifted before is reached at new words") |}]
+    {| ((has_ext_node_in_program_object true) (has_node_in_run_object false)) |}]
 ;;
 
 let%expect_test "native parity: a persisted block's words seen through \
@@ -3277,7 +3307,7 @@ let%expect_test "native parity: runtime shutdown/re-init resets counters, \
                 Plain
                   { ty = Type.string, Int.Map.empty
                   ; binding = Mode.Const.min
-                  ; box = { scalar_bytes = 0; ptr_words = 1 }
+                  ; box = { bytes = 8; ptr_bitmap = [| 1L |] }
                   }
             }
           ]
@@ -3310,8 +3340,8 @@ extern const char *stag_gc_check_invariants(void);
 extern uint64_t stag_region_enter(void);
 extern void stag_region_exit(uint64_t mark);
 extern void *stag_region_alloc(uint64_t header);
-extern void **stag_shadow_push(size_t n_slots);
-extern void stag_shadow_pop(size_t n_slots);
+extern void *stag_shadow_push_frame(uint64_t frame_desc);
+extern void stag_shadow_pop_frame(void);
 extern void *stag_string_alloc(const char *bytes, size_t len);
 extern size_t stag_string_len(const void *str);
 extern const char *stag_string_data(const void *str);
@@ -3327,8 +3357,14 @@ extern void *stag_quote_build_captured(const void *tmpl_bytes, uint64_t tmpl_len
                                        uint64_t num_captures);
 extern void *stag_code_erase_run(void *code_handle, const char *loc, void **dst_ast_bytes_p);
 
-static uint64_t hdr_scanned(uint32_t size_words, uint32_t scalar_words) {
-  return ((uint64_t)size_words << 32) | ((uint64_t)scalar_words << 8);
+static uint64_t hdr_ptr_only(uint64_t size_words) {
+  return size_words << 8;
+}
+
+static uint64_t hdr_inline_bitmap(uint32_t size_words, uint64_t bitmap) {
+  return (((uint64_t)size_words & 0x3FU) << 8) |
+         ((bitmap & ((UINT64_C(1) << 50) - 1U)) << 14) |
+         (UINT64_C(4) << 2);
 }
 
 static uint64_t hdr_bytes(uint64_t len, uint8_t color) {
@@ -3338,9 +3374,9 @@ static uint64_t hdr_bytes(uint64_t len, uint8_t color) {
 int main(void) {
   /* 1. Counters reset across shutdown + re-init */
   stag_rt_init(0, NULL);
-  (void)stag_gc_alloc(hdr_scanned(4U, 4U));
+  (void)stag_gc_alloc(hdr_bytes(32ULL, 0U));
   uint64_t mark = stag_region_enter();
-  (void)stag_region_alloc(hdr_scanned(3U, 3U));
+  (void)stag_region_alloc(hdr_bytes(24ULL, 0U));
   stag_region_exit(mark);
   stag_gc_collect();
   int64_t c1[3] = {0, 0, 0};
@@ -3352,13 +3388,13 @@ int main(void) {
 |}
     ^ captured_x_template
     ^ {|
-  void **r1 = stag_shadow_push(2U);
+  void **r1 = (void **)stag_shadow_push_frame(hdr_ptr_only(2U));
   r1[0] = stag_string_alloc("first", 5U);
-  void *srcs1[2] = {NULL, &r1[0]};
+  void *srcs1[1] = {&r1[0]};
   r1[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
                                     srcs1, 1U);
   r1[0] = NULL;
-  stag_shadow_pop(2U);
+  stag_shadow_pop_frame();
   stag_gc_collect();
   stag_rt_shutdown();
 
@@ -3369,9 +3405,9 @@ int main(void) {
          (long long)c2[0], (long long)c2[1], (long long)c2[2]);
 
   /* 2. Capture root pool after re-init keeps captured string alive across GC */
-  void **r2 = stag_shadow_push(3U);
+  void **r2 = (void **)stag_shadow_push_frame(hdr_ptr_only(3U));
   r2[0] = stag_string_alloc("reinit-ok", 9U);
-  void *srcs2[2] = {NULL, &r2[0]};
+  void *srcs2[1] = {&r2[0]};
   r2[1] = stag_quote_build_captured(tmpl, sizeof(tmpl), NULL, NULL, 0U, 0,
                                     srcs2, 1U);
   r2[0] = NULL;
@@ -3386,7 +3422,7 @@ int main(void) {
   printf("capture_after_reinit: inv=%s str=%.*s\n",
          inv == NULL ? "ok" : inv,
          (int)stag_string_len(str), stag_string_data(str));
-  stag_shadow_pop(3U);
+  stag_shadow_pop_frame();
 
   /* 3. Out-of-order exn names & append-only static blocks */
   static const char *const base[] = {"Division_by_zero", "Invalid_argument", "Failure", "Sys_error"};
@@ -3405,16 +3441,16 @@ int main(void) {
   stag_register_static_blocks(b1, 1U);
   stag_register_static_blocks(b2, 1U);
 
-  void **exn_roots = stag_shadow_push(2U);
-  exn_roots[0] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  void **exn_roots = (void **)stag_shadow_push_frame(hdr_ptr_only(2U));
+  exn_roots[0] = stag_gc_alloc(hdr_inline_bitmap(2U, UINT64_C(0x2)));
   ((int64_t *)exn_roots[0])[0] = 4;
   ((void **)exn_roots[0])[1] = &s1[1];
-  exn_roots[1] = stag_gc_alloc(hdr_scanned(2U, 1U));
+  exn_roots[1] = stag_gc_alloc(hdr_inline_bitmap(2U, UINT64_C(0x2)));
   ((int64_t *)exn_roots[1])[0] = 5;
   ((void **)exn_roots[1])[1] = &s2[1];
   stag_fprint_uncaught_exn(stdout, exn_roots[0]);
   stag_fprint_uncaught_exn(stdout, exn_roots[1]);
-  stag_shadow_pop(2U);
+  stag_shadow_pop_frame();
   stag_rt_shutdown();
   return 0;
 }
@@ -4186,5 +4222,140 @@ let main =
   [%expect {|
     (all_match true)
     0 2 1 3 5 7 8
+    |}]
+;;
+
+let%expect_test "native parity: dynamic Persistent_lift (ensure_block) of \
+                 mixed ptr, Desc_fixed ptr, Desc_array, and local generative \
+                 Exn_tag closures"
+  =
+  let n = 56 in
+  let fields =
+    List.init n ~f:(fun i ->
+      if i % 2 = 0 then sprintf "f%02d : int" i else sprintf "f%02d : string" i)
+    |> String.concat ~sep:"; "
+  in
+  let make_fields =
+    List.init n ~f:(fun i ->
+      if i % 2 = 0
+      then sprintf "f%02d = Int.add seed %d" i i
+      else
+        sprintf
+          "f%02d = String.append prefix (Int.to_string (Int.add seed %d))"
+          i
+          i)
+    |> String.concat ~sep:"; "
+  in
+  let check_expr =
+    List.fold_right
+      (List.init n ~f:(fun i ->
+         if i % 2 = 0
+         then sprintf "Int.equal r.f%02d (Int.add seed %d)" i i
+         else
+           sprintf
+             "String.equal r.f%02d (String.append prefix (Int.to_string \
+              (Int.add seed %d)))"
+             i
+             i))
+      ~init:"true"
+      ~f:(fun cond rest -> sprintf "band (%s) (%s)" cond rest)
+  in
+  let source =
+    sprintf
+      {|
+let band (a : bool) (b : bool) : bool =
+  match a with
+  | true -> b
+  | false -> false
+
+let print_bool (b : bool) =
+  match b with
+  | true -> print_string "true"
+  | false -> print_string "false"
+
+type mixed = { a : int; b : string; c : int }
+
+type big_mixed = { %s }
+
+let make_big (prefix : string) (seed : int) : big_mixed =
+  { %s }
+
+let check_big (prefix : string) (seed : int) (r : big_mixed) : bool =
+  %s
+
+let p_ptr_mixed : ptr[mixed] =
+  Ptr.make { a = 11; b = String.append "pm" "ix"; c = 22 }
+
+let p_ptr_big : ptr[big_mixed] =
+  Ptr.make (make_big "pbig_" 300)
+
+let p_arr_mixed : array[int * string] =
+  [| (1, String.append "a" "1"); (2, String.append "a" "2") |]
+
+let p_arr_big : array[big_mixed] =
+  [| make_big "ab0_" 400; make_big "ab1_" 500 |]
+
+let make_exn_closure (label : string) (init_n : int) : int -> (int * string) =
+  let module Local = struct
+    exception Local_boom of (int * string)
+  end in
+  let mut state = { a = init_n; b = label; c = 1 } in
+  fun (delta : int) ->
+    state <- { a = Int.add state.a delta; b = String.append state.b "!"; c = Int.add state.c 1 };
+    match raise (Local.Local_boom (state.a, state.b)) with
+    | () -> (0, "")
+    | exception Local.Local_boom res -> res
+
+let p_ptr_closure : ptr[int -> (int * string)] =
+  Ptr.make (make_exn_closure (String.append "pc" "_") 10)
+
+let p_arr_closure : array[int * (int -> (int * string))] =
+  [| (7, make_exn_closure (String.append "ac" "_") 20) |]
+
+let%%expect_test "dynamic_persistent_mixed_blocks" =
+  print_int p_ptr_mixed.*.a; print_string ":";
+  print_string p_ptr_mixed.*.b; print_string ":";
+  print_int p_ptr_mixed.*.c; print_string " ";
+  p_ptr_mixed.* <- { a = 99; b = String.append "upd" "!"; c = 88 };
+  print_int p_ptr_mixed.*.a; print_string ":";
+  print_string p_ptr_mixed.*.b; print_string " ";
+  print_bool (check_big "pbig_" 300 p_ptr_big.*); print_string " ";
+  p_ptr_big.* <- make_big "pbig2_" 350;
+  print_bool (check_big "pbig2_" 350 p_ptr_big.*); print_string " ";
+  (match p_arr_mixed.[1] with
+   | (n, s) -> print_int n; print_string ":"; print_string s);
+  print_string " ";
+  Array.push p_arr_mixed (3, String.append "a" "3");
+  (match p_arr_mixed.[2] with
+   | (n, s) -> print_int n; print_string ":"; print_string s);
+  print_string " ";
+  print_bool (band (check_big "ab0_" 400 p_arr_big.[0]) (check_big "ab1_" 500 p_arr_big.[1]));
+  print_string " ";
+  (match p_ptr_closure.* 5 with
+   | (n, s) -> print_int n; print_string ":"; print_string s);
+  print_string " ";
+  (match p_arr_closure.[0] with
+   | (k, f) ->
+     match f k with
+     | (n, s) -> print_int n; print_string ":"; print_string s);
+  print_endline ""
+|}
+      fields
+      make_fields
+      check_expr
+  in
+  let tw_out, tw_err, native = run_persisted_differential source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout "11:pmix:22 99:upd! true true 2:a2 3:a3 true 15:pc_! 27:ac_!\n")
+       (stderr ""))))
     |}]
 ;;

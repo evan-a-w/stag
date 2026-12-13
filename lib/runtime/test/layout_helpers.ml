@@ -33,11 +33,11 @@ let path_to_string path =
 
 let scalar_to_string scalar = Sexp.to_string [%sexp (scalar : Shape.Scalar.t)]
 
-let leaf_to_string ?(scalar_base = 0) ?(ptr_base = 0) (leaf : Layout.Leaf.t) =
+let leaf_to_string ?(base = 0) (leaf : Layout.Leaf.t) =
   match leaf with
-  | Scalar { scalar_offset; scalar } ->
-    sprintf "%s @%d" (scalar_to_string scalar) (scalar_base + scalar_offset)
-  | Ptr { ptr_index } -> sprintf "ptr #%d" (ptr_base + ptr_index)
+  | Scalar { offset; scalar } ->
+    sprintf "%s @%d" (scalar_to_string scalar) (base + offset)
+  | Ptr { offset } -> sprintf "ptr @%d" (base + offset)
 ;;
 
 let niche_to_string (niche : Layout.Niche.t option) =
@@ -47,17 +47,15 @@ let niche_to_string (niche : Layout.Niche.t option) =
     sprintf "niche %s from %d (%d)" (leaf_to_string leaf) start available
 ;;
 
-(* Every leaf of [shape] by path, with its place in [root], and every union's
-   discriminant. *)
+(* Every leaf of [shape] by path, with its byte offset in [root], and every
+   union's discriminant. *)
 let rec lines root (shape : Shape.t) path =
-  let { Layout.Place.scalar_offset; ptr_index; layout } =
-    Layout.place root path
-  in
+  let { Layout.Place.offset; layout } = Layout.place root path in
   let here line = [ path_to_string path, line ] in
   match shape with
   | Scalar { scalar; _ } ->
-    here (sprintf "%s @%d" (scalar_to_string scalar) scalar_offset)
-  | Ptr -> here (sprintf "ptr #%d" ptr_index)
+    here (sprintf "%s @%d" (scalar_to_string scalar) offset)
+  | Ptr -> here (sprintf "ptr @%d" offset)
   | Struct { fields; _ } ->
     List.concat_mapi fields ~f:(fun i field ->
       lines root field (path @ [ Field i ]))
@@ -69,14 +67,11 @@ let rec lines root (shape : Shape.t) path =
       match Option.value_exn (Layout.discriminant layout) with
       | Uninhabited -> "uninhabited"
       | Single { case } -> sprintf "single |%d" case
-      | Tag leaf ->
-        sprintf
-          "tag %s"
-          (leaf_to_string leaf ~scalar_base:scalar_offset ~ptr_base:ptr_index)
+      | Tag leaf -> sprintf "tag %s" (leaf_to_string leaf ~base:offset)
       | Niche { leaf; untagged; first; last; start } ->
         sprintf
           "niche %s: |%d untagged, |%d..|%d from %d"
-          (leaf_to_string leaf ~scalar_base:scalar_offset ~ptr_base:ptr_index)
+          (leaf_to_string leaf ~base:offset)
           untagged
           first
           last
@@ -92,10 +87,11 @@ let show shape =
   | Error error -> print_s [%sexp (error : Error.t)]
   | Ok layout ->
     printf
-      "scalar %d (align %d), %d ptrs, %s\n"
-      (Layout.scalar_bytes layout)
-      (Layout.scalar_align layout)
-      (Layout.ptr_words layout)
+      "%d bytes (align %d), ptrdata %d, ptrs %s, %s\n"
+      (Layout.bytes layout)
+      (Layout.align layout)
+      (Layout.ptrdata layout)
+      (Sexp.to_string [%sexp (Layout.ptr_bitmap layout : Bitmap.t)])
       (niche_to_string (Layout.niche layout));
     let lines = lines layout shape [] in
     let width =

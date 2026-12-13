@@ -16,9 +16,8 @@ type t =
       earlier program objects: defines [run_object], [entry_symbol] and
       [run_fini_symbol]. *)
 
-(** The symbol of a run object's entry:
-    [void entry(void *dst_s, void *dst_p, void *captures)]. Unique to the
-    module. *)
+(** The symbol of a run object's entry: [void entry(void *dst, void *captures)].
+    Unique to the module. *)
 val entry_symbol : Core_ir.Lower.Jit.Module.t -> string
 
 (** [void init(void)] of a program object. *)
@@ -43,5 +42,5 @@ val program_digest : Core_ir.Program.t -> string
     with one. *)
 val static_symbol : Core_ir.Static_id.t -> string
 
-(** Of a global's scalar words. *)
-val global_scalar_symbol : Core_ir.Global_id.t -> string
+(** Of a global's storage. *)
+val global_symbol : Core_ir.Global_id.t -> string

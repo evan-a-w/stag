@@ -1,21 +1,162 @@
 open! Import
 
 module Array_buf = struct
+  (* Treewalk stores even a zero-byte element as a Value.t. Materialise large
+     repeated arrays a page at a time, so their logical size isn't constrained
+     by the size of an OCaml array. *)
+  module Storage = struct
+    type 'a t =
+      | Dense of 'a array
+      | Zero of
+          { capacity : int
+          ; header : 'a array
+          }
+      | Paged of
+          { capacity : int
+          ; default : 'a
+          ; pages : 'a array Int.Table.t
+          }
+
+    let page_size = 1024
+
+    let capacity = function
+      | Dense data -> Array.length data
+      | Zero { capacity; _ } -> capacity
+      | Paged { capacity; _ } -> capacity
+    ;;
+
+    let make n default =
+      if n <= page_size
+      then Dense (Array.create ~len:n default)
+      else Paged { capacity = n; default; pages = Int.Table.create () }
+    ;;
+
+    let address data i =
+      match data with
+      | Dense data -> data, i
+      | Zero { header; _ } -> header, 0
+      | Paged { default; pages; _ } ->
+        let page =
+          Hashtbl.find_or_add pages (i / page_size) ~default:(fun () ->
+            Array.create ~len:page_size default)
+        in
+        page, i % page_size
+    ;;
+
+    let read data i =
+      match data with
+      | Dense data -> data.(i)
+      | Zero { header; _ } -> header.(0)
+      | Paged { default; pages; _ } ->
+        (match Hashtbl.find pages (i / page_size) with
+         | None -> default
+         | Some page -> page.(i % page_size))
+    ;;
+
+    (* Copy the backing arrays, not just the table: a pointer taken before
+       growth still refers to the old page. *)
+    let copy_prefix data ~capacity ~len ~dummy =
+      match data with
+      | Zero { header; _ } ->
+        Zero
+          { capacity; header = [| (if len = 0 then dummy else header.(0)) |] }
+      | _ when capacity <= page_size ->
+        let dst = Array.create ~len:capacity dummy in
+        for i = 0 to len - 1 do
+          dst.(i) <- read data i
+        done;
+        Dense dst
+      | Dense data ->
+        let dst = make capacity dummy in
+        for i = 0 to len - 1 do
+          let page, index = address dst i in
+          page.(index) <- data.(i)
+        done;
+        dst
+      | Paged { default; pages; _ } ->
+        let pages =
+          Hashtbl.filter_mapi pages ~f:(fun ~key ~data ->
+            let live = len - (key * page_size) in
+            if live <= 0
+            then None
+            else if live >= page_size
+            then Some (Array.copy data)
+            else (
+              let page = Array.create ~len:page_size dummy in
+              Array.blit ~src:data ~src_pos:0 ~dst:page ~dst_pos:0 ~len:live;
+              Some page))
+        in
+        let default =
+          if Hashtbl.length pages * page_size >= len then dummy else default
+        in
+        Paged { capacity; default; pages }
+    ;;
+
+    let grow data ~capacity:new_capacity ~dummy =
+      match data with
+      | Zero { header; _ } ->
+        (* Every zero-stride address is the array header, which never moves. *)
+        Zero { capacity = new_capacity; header }
+      | _ -> copy_prefix data ~capacity:new_capacity ~len:(capacity data) ~dummy
+    ;;
+  end
+
   type 'a t =
-    { mutable data : 'a array
+    { mutable data : 'a Storage.t
     ; mutable length : int
+    ; limit : int
     }
 
-  let create items =
-    let data = Array.of_list items in
-    { data; length = Array.length data }
+  let allocate ~layout ~length ~default ~nonzero =
+    let limit, is_zero =
+      match layout with
+      | Some layout ->
+        Runtime_block.max_array_capacity layout, Layout.bytes layout = 0
+      | None -> Array_capacity.max_length, false
+    in
+    if Int64.(length < 0L || length > of_int limit)
+    then None
+    else (
+      let length = Int64.to_int_trunc length in
+      let data =
+        if is_zero
+        then Storage.Zero { capacity = length; header = [| default |] }
+        else nonzero length
+      in
+      Some { data; length; limit })
   ;;
 
-  let make n x = { data = Array.create ~len:n x; length = n }
+  let create ?layout ~dummy items =
+    let default =
+      match items with
+      | [] -> dummy
+      | h :: _ -> h
+    in
+    allocate
+      ~layout
+      ~length:(Int64.of_int (List.length items))
+      ~default
+      ~nonzero:(fun _ -> Storage.Dense (Array.of_list items))
+  ;;
 
-  let copy t =
-    let data = Array.sub t.data ~pos:0 ~len:t.length in
-    { data; length = t.length }
+  let make ?layout length x =
+    allocate ~layout ~length ~default:x ~nonzero:(fun n -> Storage.make n x)
+  ;;
+
+  let copy t ~dummy =
+    let data =
+      Storage.copy_prefix t.data ~capacity:t.length ~len:t.length ~dummy
+    in
+    { t with data }
+  ;;
+
+  let length t = t.length
+  let address t i = Storage.address t.data i
+  let get_unchecked t i = Storage.read t.data i
+
+  let write t i v =
+    let data, index = address t i in
+    data.(index) <- v
   ;;
 
   let check_index t i =
@@ -27,26 +168,27 @@ module Array_buf = struct
   let get t i =
     match check_index t i with
     | None -> None
-    | Some i -> Some t.data.(i)
+    | Some i -> Some (get_unchecked t i)
   ;;
 
   let set t i v =
     match check_index t i with
     | None -> false
     | Some i ->
-      t.data.(i) <- v;
+      write t i v;
       true
   ;;
 
   let push t v ~dummy =
-    let cap = Array.length t.data in
-    if t.length = cap
-    then (
-      let new_cap = if cap = 0 then 4 else cap * 2 in
-      let next = Array.create ~len:new_cap dummy in
-      Array.blit ~src:t.data ~src_pos:0 ~dst:next ~dst_pos:0 ~len:t.length;
-      t.data <- next);
-    t.data.(t.length) <- v;
+    let cap = Storage.capacity t.data in
+    let%map.Option () =
+      if t.length < cap
+      then Some ()
+      else (
+        let%map.Option capacity = Array_capacity.grow ~limit:t.limit cap in
+        t.data <- Storage.grow t.data ~capacity ~dummy)
+    in
+    write t t.length v;
     t.length <- t.length + 1
   ;;
 
@@ -55,7 +197,7 @@ module Array_buf = struct
     then None
     else (
       t.length <- t.length - 1;
-      Some t.data.(t.length))
+      Some (get_unchecked t t.length))
   ;;
 
   let clear t = t.length <- 0
@@ -377,8 +519,14 @@ let sexp_of_t value =
         else
           List
             (Atom "Array"
-             :: List.init buf.length ~f:(fun i ->
-               sexp (depth + 1) pointers (buf :: arrays) buf.data.(i)))
+             :: List.init
+                  (Int.min (Array_buf.length buf) (!remaining + 1))
+                  ~f:(fun i ->
+                    sexp
+                      (depth + 1)
+                      pointers
+                      (buf :: arrays)
+                      (Array_buf.get_unchecked buf i)))
       | Ptr { cell; path } ->
         if List.exists pointers ~f:(same_cell cell)
         then Atom "<cycle>"
@@ -485,15 +633,15 @@ let to_string_hum ?max_length value =
     | Array buf ->
       if List.exists !arrays ~f:(phys_equal buf)
       then add "<cycle>"
-      else if buf.length = 0
+      else if Array_buf.length buf = 0
       then add "[| |]"
       else (
         let previous = !arrays in
         arrays := buf :: previous;
         add "[| ";
-        for i = 0 to buf.length - 1 do
+        for i = 0 to Array_buf.length buf - 1 do
           if i > 0 then add "; ";
-          value_ buf.data.(i)
+          value_ (Array_buf.get_unchecked buf i)
         done;
         add " |]";
         arrays := previous)

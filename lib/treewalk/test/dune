@@ -1,0 +1,6 @@
+(library
+ (name test_treewalk)
+ (preprocess
+  (pps ppx_jane))
+ (inline_tests)
+ (libraries core stag_common stag_syntax stag_driver stag_treewalk))

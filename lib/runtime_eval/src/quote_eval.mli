@@ -5,8 +5,7 @@ open! Import
 (** Evaluates a [Compiled.Expr.Quote], calling [eval_splice i] lazily as each
     depth-1 splice is encountered in AST traversal order, capturing persistent
     locals, allocating the resulting [Runtime_objects.Code.t] handle via
-    [Runtime_state.alloc_handle], and storing it into the caller's rooted
-    [dst_p]. *)
+    [Runtime_state.alloc_handle], and storing it into the caller's rooted [dst]. *)
 val eval_quote
   :  state:Runtime_state.t
   -> runtime_types:Runtime_types.t
@@ -14,16 +13,14 @@ val eval_quote
   -> budget:Budget.t
   -> find_persistent:
        (Typed.Ident.t -> Runtime_objects.Persistent_entry.t option)
-  -> frame_s:Memory.Addr.t
-  -> frame_p:Memory.Addr.t
-  -> env_s:Memory.Addr.t
-  -> env_p:Memory.Addr.t
+  -> frame:Memory.Addr.t
+  -> env:Memory.Addr.t
   -> self_closure:Memory.Addr.t
   -> body:Typed.Expr.t
   -> viewpoint:Module_path.t
   -> captures:Compiled.Quote_capture.t array
   -> level:int
-  -> eval_splice:(int -> dst_p:Memory.Addr.t -> unit Or_error.t)
+  -> eval_splice:(int -> dst:Memory.Addr.t -> unit Or_error.t)
   -> splice_sealed_ty:(int -> Type.ty)
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> unit Or_error.t

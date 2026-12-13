@@ -115,7 +115,7 @@ Freestanding rejects GC-allocating code cleanly:
   > EOF
   $ stag compile --freestanding -c -o fs_bad.o fs_bad.stag
   Error: ("Freestanding verification failed: function uses shadow stack" (fn Fs_bad.f)
-   (shadow_slots 1))
+   (frame ((bytes 32) (ptr_bitmap (2)))))
   [1]
 
 Compile and run with --runtime=stag (GC, exceptions, strings, and runtime quotes):

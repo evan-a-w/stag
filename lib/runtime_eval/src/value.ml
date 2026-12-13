@@ -2,37 +2,19 @@ open! Import
 open Type_layout_util
 module Addr = Memory.Addr
 
-let live_ptrs state (ptrs : Addr.t array) : Addr.t array =
+let live_ptrs state (snapshot : Runtime_objects.Value_snapshot.t) : Addr.t array
+  =
   let rt = Runtime_state.rt state in
-  let n = Array.length ptrs in
-  let mutable count = 0 in
-  for i = 0 to n - 1 do
-    let a = ptrs.(i) in
-    if not (Addr.is_non_pointer a)
-    then (
-      if Rt.data_stack_contains rt a
-      then
-        raise_s
-          [%message
-            "Value: cannot capture pointer into Data_stack (region-allocated \
-             value)"];
-      count <- count + 1)
+  let ptrs = Runtime_objects.Value_snapshot.live_ptrs snapshot in
+  for i = 0 to Array.length ptrs - 1 do
+    if Rt.data_stack_contains rt ptrs.(i)
+    then
+      raise_s
+        [%message
+          "Value: cannot capture pointer into Data_stack (region-allocated \
+           value)"]
   done;
-  if count = 0
-  then [||]
-  else if count = n
-  then ptrs
-  else (
-    let out = Array.create ~len:count (Addr.null ()) in
-    let mutable pos = 0 in
-    for i = 0 to n - 1 do
-      let a = ptrs.(i) in
-      if not (Addr.is_non_pointer a)
-      then (
-        out.(pos) <- a;
-        pos <- pos + 1)
-    done;
-    out)
+  ptrs
 ;;
 
 type t =
@@ -52,7 +34,7 @@ let of_snapshot
   ~runtime_types
   (snapshot : Runtime_objects.Value_snapshot.t)
   =
-  let live = live_ptrs state snapshot.ptrs in
+  let live = live_ptrs state snapshot in
   let root_id =
     if Array.length live = 0
     then None
@@ -73,16 +55,14 @@ let of_snapshot
   t
 ;;
 
-let of_memory ~state ~runtime_types ~ty ~layout ~src_s ~src_p =
-  let snapshot =
-    Runtime_objects.Value_snapshot.of_memory ~ty ~layout ~src_s ~src_p
-  in
+let of_memory ~state ~runtime_types ~ty ~layout ~src =
+  let snapshot = Runtime_objects.Value_snapshot.of_memory ~ty ~layout ~src in
   of_snapshot ~state ~runtime_types snapshot
 ;;
 
-let write_to_memory t ~dst_s ~dst_p =
+let write_to_memory t ~dst =
   ensure_alive t;
-  Runtime_objects.Value_snapshot.write_to_memory t.snapshot ~dst_s ~dst_p
+  Runtime_objects.Value_snapshot.write_to_memory t.snapshot ~dst
 ;;
 
 let release t =
@@ -105,24 +85,16 @@ let snapshot t =
 let print_budget = 100_000
 let max_print_depth = 1024
 
-let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
+let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src : Sexp.t =
   let remaining = ref print_budget in
   let resolver = Runtime_types.resolver runtime_types in
-  let rec sexp depth (pointers : Nativeint.t list) ty layout src_s src_p
-    : Sexp.t
-    =
+  let rec sexp depth (pointers : Nativeint.t list) ty layout src : Sexp.t =
     if !remaining = 0 || depth >= max_print_depth
     then Atom "<truncated>"
     else (
       decr remaining;
       let sub ~ty ~(place : Layout.Place.t) =
-        sexp
-          (depth + 1)
-          pointers
-          ty
-          place.layout
-          (Addr.add src_s place.scalar_offset)
-          (Addr.add src_p (place.ptr_index * 8))
+        sexp (depth + 1) pointers ty place.layout (Addr.add src place.offset)
       in
       let expanded = expand_ty runtime_types ty in
       match expanded with
@@ -130,7 +102,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
       | TArrow _ -> Atom "<fun>"
       | TPackage _ -> Atom "<module>"
       | TCode _ ->
-        let addr = Memory.load_addr src_p in
+        let addr = Memory.load_addr src in
         (match
            Runtime_state.get_handle state Runtime_objects.Code.handle_kind addr
          with
@@ -165,7 +137,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
       | TVariant { row; _ } ->
         let entries = Mono_type.Subst.sorted_concrete_row_entries row in
         let disc = Layout.discriminant layout |> Option.value_exn in
-        let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+        let case = Layout_mem.read_discriminant disc ~src in
         let label, payload_ty = List.nth_exn entries case in
         if is_unit_ty runtime_types payload_ty
         then Atom ("`" ^ label)
@@ -175,33 +147,29 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
       | TCon (name, args) ->
         (match Builtin_type.find_kind name, args with
          | Some Int, [] ->
-           Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+           Atom (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src)))
          | Some Exn_tag, [] -> Atom "<exn_tag>"
          | Some Offset, _ -> Atom "<offset>"
          | Some Raw_ptr, [] ->
            List
              [ Atom "Raw_ptr"
-             ; Atom (sprintf "0x%Lx" (Int64_u.to_int64 (Memory.load_64 src_s)))
+             ; Atom (sprintf "0x%Lx" (Int64_u.to_int64 (Memory.load_64 src)))
              ]
-         | Some Bool, [] ->
-           sexp_of_bool (Layout_mem.load_scalar_int I8 src_s <> 0)
+         | Some Bool, [] -> sexp_of_bool (Layout_mem.load_scalar_int I8 src <> 0)
          | Some Char, [] ->
-           let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
+           let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src) in
            List [ Atom "Char"; sexp_of_char c ]
          | Some String, [] ->
-           let s = Runtime_state.read_string (Memory.load_addr src_p) in
+           let s = Runtime_state.read_string (Memory.load_addr src) in
            List [ Atom "String"; Atom s ]
          | Some Unit, [] -> Atom "()"
          | Some Exn, [] ->
-           let addr = Memory.load_addr src_p in
+           let addr = Memory.load_addr src in
            let id = Runtime_objects.exn_id addr in
            let desc =
              Runtime_objects.Exn_table.find (Runtime_state.exn_table state) id
            in
-           let p_s = Runtime_objects.exn_payload_scalars addr in
-           let p_p =
-             Runtime_objects.exn_payload_ptrs desc.payload_layout addr
-           in
+           let payload = Runtime_objects.exn_payload addr in
            let args =
              Array.to_list
                (Array.mapi desc.arg_tys ~f:(fun i arg_ty ->
@@ -211,12 +179,11 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                     pointers
                     arg_ty
                     place.layout
-                    (Addr.add p_s place.scalar_offset)
-                    (Addr.add p_p (place.ptr_index * 8))))
+                    (Addr.add payload place.offset)))
            in
            List (Atom (Canonical_name.to_string_hum desc.name) :: args)
          | Some Ptr, args ->
-           let addr = Memory.load_addr src_p in
+           let addr = Memory.load_addr src in
            let word = addr_to_nativeint addr in
            if List.exists pointers ~f:(Nativeint.equal word)
            then Atom "<cycle>"
@@ -225,30 +192,16 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
              let elem_layout = layout_of_ty_exn runtime_types elem_ty in
              List
                [ Atom "Ptr"
-               ; sexp
-                   (depth + 1)
-                   (word :: pointers)
-                   elem_ty
-                   elem_layout
-                   addr
-                   (Layout_mem.block_ptrs elem_layout addr)
+               ; sexp (depth + 1) (word :: pointers) elem_ty elem_layout addr
                ])
          | Some Box, args ->
-           let addr = Memory.load_addr src_p in
+           let addr = Memory.load_addr src in
            let elem_ty = extract_single_ty_arg args |> Option.value_exn in
            let elem_layout = layout_of_ty_exn runtime_types elem_ty in
            List
-             [ Atom "Box"
-             ; sexp
-                 (depth + 1)
-                 pointers
-                 elem_ty
-                 elem_layout
-                 addr
-                 (Layout_mem.block_ptrs elem_layout addr)
-             ]
+             [ Atom "Box"; sexp (depth + 1) pointers elem_ty elem_layout addr ]
          | Some Array, args ->
-           let hdr = Memory.load_addr src_p in
+           let hdr = Memory.load_addr src in
            let word = addr_to_nativeint hdr in
            if List.exists pointers ~f:(Nativeint.equal word)
            then Atom "<cycle>"
@@ -256,18 +209,18 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
              let elem_ty = extract_single_ty_arg args |> Option.value_exn in
              let elem_layout = layout_of_ty_exn runtime_types elem_ty in
              let len = Array_mem.length hdr in
-             let cap = Array_mem.capacity hdr in
-             let data_ptr = Array_mem.data_ptr hdr in
+             let buf = Array_mem.data_ptr hdr in
              List
                (Atom "Array"
-                :: List.init len ~f:(fun i ->
-                  sexp
-                    (depth + 1)
-                    (word :: pointers)
-                    elem_ty
-                    elem_layout
-                    (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
-                    (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i))))
+                :: List.init
+                     (Int.min len (!remaining + 1))
+                     ~f:(fun i ->
+                       sexp
+                         (depth + 1)
+                         (word :: pointers)
+                         elem_ty
+                         elem_layout
+                         (Array_mem.elem_addr ~elem_layout ~buf i))))
          | ( ( Some
                  ( Int
                  | Bool
@@ -282,7 +235,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
            , args ) ->
            (match Prelude_type.find name with
             | Some Stag_type ->
-              let addr = Memory.load_addr src_p in
+              let addr = Memory.load_addr src in
               let ty_expr =
                 Runtime_state.get_handle
                   state
@@ -294,7 +247,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
             | Some
                 (Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref)
               ->
-              let addr = Memory.load_addr src_p in
+              let addr = Memory.load_addr src in
               let ref_ =
                 Runtime_state.get_handle
                   state
@@ -304,7 +257,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
               in
               List [ Atom "Ref"; Decl_ref.sexp_of_t ref_ ]
             | Some Sealed_expr ->
-              let addr = Memory.load_addr src_p in
+              let addr = Memory.load_addr src in
               let sealed =
                 Runtime_state.get_handle
                   state
@@ -324,9 +277,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                  (match decl.kind with
                   | Variant constructors ->
                     let disc = Layout.discriminant layout |> Option.value_exn in
-                    let case =
-                      Layout_mem.read_discriminant disc ~src_s ~src_p
-                    in
+                    let case = Layout_mem.read_discriminant disc ~src in
                     let ctor = List.nth_exn constructors case in
                     let canon_name = qualify_member ~type_name:name ctor.name in
                     let arg_tys = List.map ctor.args ~f:subst in
@@ -362,8 +313,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                                   Layout.place layout [ Case case; Field 0 ]
                                 in
                                 let box_addr =
-                                  Memory.load_addr
-                                    (Addr.add src_p (place.ptr_index * 8))
+                                  Memory.load_addr (Addr.add src place.offset)
                                 in
                                 let cell_layout =
                                   layout_of_ty_exn runtime_types cell_ty
@@ -375,9 +325,6 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
                                      cell_ty
                                      cell_layout
                                      box_addr
-                                     (Layout_mem.block_ptrs
-                                        cell_layout
-                                        box_addr)
                                  with
                                  | List (Atom "Tuple" :: values) ->
                                    List (Atom "Cons" :: values)
@@ -430,39 +377,30 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p : Sexp.t =
     (entry : Runtime_objects.Persistent_entry.t)
     =
     match entry with
-    | Value { snap; capture_ty = _ } ->
-      Runtime_state.with_snapshot state snap ~f:(fun ~scalars ~ptrs ->
-        sexp depth pointers snap.ty snap.layout scalars ptrs)
+    | Value { snap; capture_ty = _; capture_modes = _ } ->
+      Runtime_state.with_snapshot state snap ~f:(fun ~addr ->
+        sexp depth pointers snap.ty snap.layout addr)
     | Poly_fn _ -> Atom "<fun>"
     | Poly_value _ -> Atom "<poly_value>"
   in
-  sexp 0 [] ty layout src_s src_p
+  sexp 0 [] ty layout src
 ;;
 
 let sexp_of_t t =
   ensure_alive t;
-  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
+  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~addr ->
     sexp_of_mem
       ~state:t.state
       ~runtime_types:t.runtime_types
       ~ty:t.snapshot.ty
       ~layout:t.snapshot.layout
-      ~src_s:scalars
-      ~src_p:ptrs)
+      ~src:addr)
 ;;
 
 exception Too_long
 exception Print_limit
 
-let to_string_hum_mem
-  ~max_length
-  ~state
-  ~runtime_types
-  ~ty
-  ~layout
-  ~src_s
-  ~src_p
-  =
+let to_string_hum_mem ~max_length ~state ~runtime_types ~ty ~layout ~src =
   let buffer = Buffer.create 64 in
   let depth = ref 0 in
   let remaining = ref print_budget in
@@ -474,19 +412,19 @@ let to_string_hum_mem
     | Some max_length when Buffer.length buffer > max_length -> raise Too_long
     | Some _ | None -> ()
   in
-  let needs_parens ty layout src_s src_p =
+  let needs_parens ty layout src =
     match expand_ty runtime_types ty with
     | TVariant { row; _ } ->
       let entries = Mono_type.Subst.sorted_concrete_row_entries row in
       let disc = Layout.discriminant layout |> Option.value_exn in
-      let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+      let case = Layout_mem.read_discriminant disc ~src in
       let _, payload_ty = List.nth_exn entries case in
       not (is_unit_ty runtime_types payload_ty)
     | TCon (name, args) ->
       (match Builtin_type.find_kind name, args with
-       | Some Int, [] -> Int64_u.compare (Memory.load_64 src_s) #0L < 0
+       | Some Int, [] -> Int64_u.compare (Memory.load_64 src) #0L < 0
        | Some Ptr, _ ->
-         let word = addr_to_nativeint (Memory.load_addr src_p) in
+         let word = addr_to_nativeint (Memory.load_addr src) in
          not (List.exists !pointers ~f:(Nativeint.equal word))
        | Some Box, _ -> true
        | ( Some
@@ -501,7 +439,7 @@ let to_string_hum_mem
              | Error )
          , _ ) -> false
        | Some Exn, [] ->
-         let addr = Memory.load_addr src_p in
+         let addr = Memory.load_addr src in
          let desc =
            Runtime_objects.Exn_table.find
              (Runtime_state.exn_table state)
@@ -522,38 +460,37 @@ let to_string_hum_mem
             (match Runtime_types.Resolver.find resolver name with
              | Some { kind = Variant constructors; _ } ->
                let disc = Layout.discriminant layout |> Option.value_exn in
-               let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+               let case = Layout_mem.read_discriminant disc ~src in
                let ctor = List.nth_exn constructors case in
                not (List.is_empty ctor.args)
              | Some _ | None -> false)))
     | _ -> false
   in
-  let rec value_ ty layout src_s src_p =
+  let rec value_ ty layout src =
     if !remaining = 0 then raise Print_limit;
     if !depth >= max_print_depth
     then add "<truncated>"
     else (
       incr depth;
       decr remaining;
-      print_value ty layout src_s src_p;
+      print_value ty layout src;
       decr depth)
-  and print_ctor ~hum_name ~arg_tys ~arg_place ~base_s ~base_p =
+  and print_ctor ~hum_name ~arg_tys ~arg_place ~base =
     match arg_tys with
     | [] -> add hum_name
     | [ arg_ty ] ->
       let place = arg_place 0 in
-      let arg_s = Addr.add base_s place.Layout.Place.scalar_offset in
-      let arg_p = Addr.add base_p (place.ptr_index * 8) in
+      let arg = Addr.add base place.Layout.Place.offset in
       (match expand_ty runtime_types arg_ty with
        | TTuple _ ->
          add hum_name;
          add " (";
-         value_ arg_ty place.layout arg_s arg_p;
+         value_ arg_ty place.layout arg;
          add ")"
        | _ ->
          add hum_name;
          add " ";
-         argument arg_ty place.layout arg_s arg_p)
+         argument arg_ty place.layout arg)
     | _ ->
       add hum_name;
       add " ";
@@ -561,13 +498,9 @@ let to_string_hum_mem
       List.iteri arg_tys ~f:(fun j arg_ty ->
         if j > 0 then add ", ";
         let place = arg_place j in
-        value_
-          arg_ty
-          place.layout
-          (Addr.add base_s place.scalar_offset)
-          (Addr.add base_p (place.ptr_index * 8)));
+        value_ arg_ty place.layout (Addr.add base place.offset));
       add ")"
-  and print_value ty layout src_s src_p =
+  and print_value ty layout src =
     match expand_ty runtime_types ty with
     | TVar _ -> add "()"
     | TArrow _ -> add "<fun>"
@@ -578,11 +511,7 @@ let to_string_hum_mem
       List.iteri tys ~f:(fun i elem_ty ->
         if i > 0 then add ", ";
         let place = Layout.place layout [ Field i ] in
-        value_
-          elem_ty
-          place.layout
-          (Addr.add src_s place.scalar_offset)
-          (Addr.add src_p (place.ptr_index * 8)));
+        value_ elem_ty place.layout (Addr.add src place.offset));
       add ")"
     | TRecord { row; _ } ->
       let entries = Mono_type.Subst.sorted_concrete_row_entries row in
@@ -591,62 +520,51 @@ let to_string_hum_mem
         if i > 0 then add "; ";
         add (sprintf "`%s = " label);
         let place = Layout.place layout [ Field i ] in
-        value_
-          field_ty
-          place.layout
-          (Addr.add src_s place.scalar_offset)
-          (Addr.add src_p (place.ptr_index * 8)));
+        value_ field_ty place.layout (Addr.add src place.offset));
       add "}"
     | TVariant { row; _ } ->
       let entries = Mono_type.Subst.sorted_concrete_row_entries row in
       let disc = Layout.discriminant layout |> Option.value_exn in
-      let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+      let case = Layout_mem.read_discriminant disc ~src in
       let label, payload_ty = List.nth_exn entries case in
       if is_unit_ty runtime_types payload_ty
       then add ("`" ^ label)
       else (
         add (sprintf "`%s " label);
         let place = Layout.place layout [ Case case; Field 0 ] in
-        argument
-          payload_ty
-          place.layout
-          (Addr.add src_s place.scalar_offset)
-          (Addr.add src_p (place.ptr_index * 8)))
+        argument payload_ty place.layout (Addr.add src place.offset))
     | TCon (name, args) ->
       (match Builtin_type.find_kind name, args with
        | Some Int, [] ->
-         add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src_s)))
+         add (Int64.to_string (Int64_u.to_int64 (Memory.load_64 src)))
        | Some Exn_tag, [] -> add "<exn_tag>"
        | Some Offset, _ -> add "<offset>"
        | Some Raw_ptr, [] ->
-         add
-           (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src_s)))
+         add (sprintf "<raw_ptr 0x%Lx>" (Int64_u.to_int64 (Memory.load_64 src)))
        | Some Bool, [] ->
-         add (Bool.to_string (Layout_mem.load_scalar_int I8 src_s <> 0))
+         add (Bool.to_string (Layout_mem.load_scalar_int I8 src <> 0))
        | Some Char, [] ->
-         let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src_s) in
+         let c = Char.of_int_exn (Layout_mem.load_scalar_int I8 src) in
          add (sprintf "%C" c)
        | Some String, [] ->
-         let s = Runtime_state.read_string (Memory.load_addr src_p) in
+         let s = Runtime_state.read_string (Memory.load_addr src) in
          add (sprintf "%S" s)
        | Some Unit, [] -> add "()"
        | Some Exn, [] ->
-         let addr = Memory.load_addr src_p in
+         let addr = Memory.load_addr src in
          let desc =
            Runtime_objects.Exn_table.find
              (Runtime_state.exn_table state)
              (Runtime_objects.exn_id addr)
          in
-         let p_s = Runtime_objects.exn_payload_scalars addr in
-         let p_p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr in
+         let payload = Runtime_objects.exn_payload addr in
          print_ctor
            ~hum_name:(Canonical_name.to_string_hum desc.name)
            ~arg_tys:(Array.to_list desc.arg_tys)
            ~arg_place:(fun j -> Layout.place desc.payload_layout [ Field j ])
-           ~base_s:p_s
-           ~base_p:p_p
+           ~base:payload
        | Some Ptr, args ->
-         let addr = Memory.load_addr src_p in
+         let addr = Memory.load_addr src in
          let word = addr_to_nativeint addr in
          if List.exists !pointers ~f:(Nativeint.equal word)
          then add "<cycle>"
@@ -656,24 +574,16 @@ let to_string_hum_mem
            let previous = !pointers in
            pointers := word :: previous;
            add "Ptr.make ";
-           argument
-             elem_ty
-             elem_layout
-             addr
-             (Layout_mem.block_ptrs elem_layout addr);
+           argument elem_ty elem_layout addr;
            pointers := previous)
        | Some Box, args ->
-         let addr = Memory.load_addr src_p in
+         let addr = Memory.load_addr src in
          let elem_ty = extract_single_ty_arg args |> Option.value_exn in
          let elem_layout = layout_of_ty_exn runtime_types elem_ty in
          add "Box.make ";
-         argument
-           elem_ty
-           elem_layout
-           addr
-           (Layout_mem.block_ptrs elem_layout addr)
+         argument elem_ty elem_layout addr
        | Some Array, args ->
-         let hdr = Memory.load_addr src_p in
+         let hdr = Memory.load_addr src in
          let word = addr_to_nativeint hdr in
          if List.exists !pointers ~f:(Nativeint.equal word)
          then add "<cycle>"
@@ -684,8 +594,7 @@ let to_string_hum_mem
            else (
              let elem_ty = extract_single_ty_arg args |> Option.value_exn in
              let elem_layout = layout_of_ty_exn runtime_types elem_ty in
-             let cap = Array_mem.capacity hdr in
-             let data_ptr = Array_mem.data_ptr hdr in
+             let buf = Array_mem.data_ptr hdr in
              let previous = !pointers in
              pointers := word :: previous;
              add "[| ";
@@ -694,8 +603,7 @@ let to_string_hum_mem
                value_
                  elem_ty
                  elem_layout
-                 (Array_mem.elem_scalars ~elem_layout ~data_ptr i)
-                 (Array_mem.elem_ptrs ~elem_layout ~cap ~data_ptr i)
+                 (Array_mem.elem_addr ~elem_layout ~buf i)
              done;
              add " |]";
              pointers := previous))
@@ -716,7 +624,7 @@ let to_string_hum_mem
           | Some
               (Type_ref | Constructor_ref | Field_ref | Value_ref | Module_ref)
             ->
-            let addr = Memory.load_addr src_p in
+            let addr = Memory.load_addr src in
             let ref_ =
               Runtime_state.get_handle
                 state
@@ -737,7 +645,7 @@ let to_string_hum_mem
                (match decl.kind with
                 | Variant constructors ->
                   let disc = Layout.discriminant layout |> Option.value_exn in
-                  let case = Layout_mem.read_discriminant disc ~src_s ~src_p in
+                  let case = Layout_mem.read_discriminant disc ~src in
                   let ctor = List.nth_exn constructors case in
                   let canon_name = qualify_member ~type_name:name ctor.name in
                   print_ctor
@@ -745,8 +653,7 @@ let to_string_hum_mem
                     ~arg_tys:(List.map ctor.args ~f:subst)
                     ~arg_place:(fun j ->
                       Layout.place layout [ Case case; Field j ])
-                    ~base_s:src_s
-                    ~base_p:src_p
+                    ~base:src
                 | Record fields ->
                   add "{";
                   List.iteri fields ~f:(fun index (field : Signature.Field.t) ->
@@ -763,23 +670,22 @@ let to_string_hum_mem
                     value_
                       (subst field.ty)
                       place.layout
-                      (Addr.add src_s place.scalar_offset)
-                      (Addr.add src_p (place.ptr_index * 8)));
+                      (Addr.add src place.offset));
                   add "}"
                 | Alias _ | Abstract ->
                   raise_s
                     [%message
                       "Value.to_string_hum: unexpected declaration kind"
                         (name : Canonical_name.t)]))))
-  and argument ty layout src_s src_p =
-    if needs_parens ty layout src_s src_p
+  and argument ty layout src =
+    if needs_parens ty layout src
     then (
       add "(";
-      value_ ty layout src_s src_p;
+      value_ ty layout src;
       add ")")
-    else value_ ty layout src_s src_p
+    else value_ ty layout src
   in
-  match value_ ty layout src_s src_p with
+  match value_ ty layout src with
   | () -> Buffer.contents buffer
   | exception Print_limit ->
     (match add "<truncated>" with
@@ -794,63 +700,55 @@ let to_string_hum_mem
 
 let to_string_hum ?max_length t =
   ensure_alive t;
-  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
+  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~addr ->
     to_string_hum_mem
       ~max_length
       ~state:t.state
       ~runtime_types:t.runtime_types
       ~ty:t.snapshot.ty
       ~layout:t.snapshot.layout
-      ~src_s:scalars
-      ~src_p:ptrs)
+      ~src:addr)
 ;;
 
 let to_string_for_message t = to_string_hum ~max_length:1000 t
 
-let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src_s ~src_p =
+let to_string_for_message_mem ~state ~runtime_types ~ty ~layout ~src =
   to_string_hum_mem
     ~max_length:(Some 1000)
     ~state
     ~runtime_types
     ~ty
     ~layout
-    ~src_s
-    ~src_p
+    ~src
 ;;
 
 module Place = struct
   type t =
     { ty : Type.ty
     ; layout : Layout.t
-    ; s : Addr.t
-    ; p : Addr.t
+    ; addr : Addr.t
     }
 
   let sub t ~ty path =
     let place = Layout.place t.layout path in
-    { ty
-    ; layout = place.layout
-    ; s = Addr.add t.s place.scalar_offset
-    ; p = Addr.add t.p (place.ptr_index * 8)
-    }
+    { ty; layout = place.layout; addr = Addr.add t.addr place.offset }
   ;;
 
   (* What the pointer at [t] points to, of type [ty]. *)
   let pointee t ~runtime_types ~ty =
-    let addr = Memory.load_addr t.p in
+    let addr = Memory.load_addr t.addr in
     let layout = layout_of_ty_exn runtime_types ty in
-    { ty; layout; s = addr; p = Layout_mem.block_ptrs layout addr }
+    { ty; layout; addr }
   ;;
 
-  let pointer t = addr_to_nativeint (Memory.load_addr t.p)
-  let int64 t = Int64_u.to_int64 (Memory.load_64 t.s)
-  let i8 t = Layout_mem.load_scalar_int I8 t.s
+  let pointer t = addr_to_nativeint (Memory.load_addr t.addr)
+  let int64 t = Int64_u.to_int64 (Memory.load_64 t.addr)
+  let i8 t = Layout_mem.load_scalar_int I8 t.addr
 
   let case t =
     Layout_mem.read_discriminant
       (Option.value_exn (Layout.discriminant t.layout))
-      ~src_s:t.s
-      ~src_p:t.p
+      ~src:t.addr
   ;;
 end
 
@@ -929,11 +827,11 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
         | Some (Bool | Char) -> Place.i8 a = Place.i8 b
         | Some String ->
           String.equal
-            (Runtime_state.read_string (Memory.load_addr a.p))
-            (Runtime_state.read_string (Memory.load_addr b.p))
+            (Runtime_state.read_string (Memory.load_addr a.addr))
+            (Runtime_state.read_string (Memory.load_addr b.addr))
         | Some Exn ->
           let payload (place : Place.t) =
-            let addr = Memory.load_addr place.p in
+            let addr = Memory.load_addr place.addr in
             let desc =
               Runtime_objects.Exn_table.find
                 (Runtime_state.exn_table state)
@@ -942,8 +840,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
             ( desc
             , { Place.ty = place.ty
               ; layout = desc.payload_layout
-              ; s = Runtime_objects.exn_payload_scalars addr
-              ; p = Runtime_objects.exn_payload_ptrs desc.payload_layout addr
+              ; addr = Runtime_objects.exn_payload addr
               } )
           in
           let a_desc, a_payload = payload a in
@@ -974,7 +871,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                Runtime_state.get_handle
                  state
                  Runtime_objects.Type_val.handle_kind
-                 (Memory.load_addr place.p)
+                 (Memory.load_addr place.addr)
                |> Option.value_exn
              in
              Resolved_names.same_type_expr
@@ -988,7 +885,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                Runtime_state.get_handle
                  state
                  Runtime_objects.Decl_ref_val.handle_kind
-                 (Memory.load_addr place.p)
+                 (Memory.load_addr place.addr)
                |> Option.value_exn
              in
              Resolved_names.same_decl_ref (decl_ref a) (decl_ref b) ~same_name
@@ -997,7 +894,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                Runtime_state.get_handle
                  state
                  Runtime_objects.Sealed_expr_val.handle_kind
-                 (Memory.load_addr place.p)
+                 (Memory.load_addr place.addr)
                |> Option.value_exn
              in
              Resolved_names.same_sealed_expr
@@ -1054,48 +951,38 @@ let same a b ~same_name =
   ensure_alive a;
   ensure_alive b;
   phys_equal a.state b.state
-  && Runtime_state.with_snapshot a.state a.snapshot ~f:(fun ~scalars ~ptrs ->
+  && Runtime_state.with_snapshot a.state a.snapshot ~f:(fun ~addr:a_addr ->
     let a_place =
-      { Place.ty = a.snapshot.ty
-      ; layout = a.snapshot.layout
-      ; s = scalars
-      ; p = ptrs
-      }
+      { Place.ty = a.snapshot.ty; layout = a.snapshot.layout; addr = a_addr }
     in
-    Runtime_state.with_snapshot b.state b.snapshot ~f:(fun ~scalars ~ptrs ->
+    Runtime_state.with_snapshot b.state b.snapshot ~f:(fun ~addr:b_addr ->
       same_mem
         ~state:a.state
         ~runtime_types:a.runtime_types
         ~same_name
         a_place
-        { ty = b.snapshot.ty
-        ; layout = b.snapshot.layout
-        ; s = scalars
-        ; p = ptrs
-        }))
+        { ty = b.snapshot.ty; layout = b.snapshot.layout; addr = b_addr }))
 ;;
 
 let type_id = Type_equal.Id.create ~name:"Runtime_eval.Value" sexp_of_t
 
 let to_syntax kind t ~loc =
   ensure_alive t;
-  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~scalars ~ptrs ->
+  Runtime_state.with_snapshot t.state t.snapshot ~f:(fun ~addr ->
     Syntax_decode.decode
       ~state:t.state
       ~runtime_types:t.runtime_types
-      ~format_value:(fun ~ty ~layout ~src_s ~src_p ->
+      ~format_value:(fun ~ty ~layout ~src ->
         to_string_hum_mem
           ~max_length:(Some 1000)
           ~state:t.state
           ~runtime_types:t.runtime_types
           ~ty
           ~layout
-          ~src_s
-          ~src_p)
+          ~src)
       ~loc
       kind
       ~ty:t.snapshot.ty
       ~layout:t.snapshot.layout
-      ~src_s:scalars
-      ~src_p:ptrs)
+      ~src:addr)
 ;;

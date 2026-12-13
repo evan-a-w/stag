@@ -17,6 +17,7 @@ Core unit and stress tests for libstag_rt.a:
   quote gc stress & finalizers: ok
   quote viewpoint erase: ok
   capture root pool & exn abi: ok
+  mixed layout gc: ok
   all c_runtime tests passed
 
 argv () returns program arguments excluding argv[0]:

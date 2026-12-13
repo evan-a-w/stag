@@ -3,8 +3,8 @@ module Addr = Memory.Addr
 
 let manual = { Rt.Gc_config.space_overhead = 100; min_words = Int.max_value }
 
-let scanned ?(color = Header.Color.Unmarked) ?(scalar = 0) words =
-  Header.scanned ~size_words:words ~scalar_words:scalar color
+let scanned ?rt ?(color = Header.Color.Unmarked) ?(scalar = 0) words =
+  mixed_header ?rt ~size_words:words ~scalar_words:scalar color
 ;;
 
 (* [n] blocks, the [i]th of [header i]. *)
@@ -153,13 +153,13 @@ let%expect_test "zero-size blocks are shared immortal atoms" =
   [%expect
     {|
     ((same_scanned true) (same_bytes true) (scanned_is_bytes false)
-     (scanned (Scanned (size_words 0) (scalar_words 0) (color Immortal)))
+     (scanned (Ptr_only (size_words 0) (color Immortal)))
      (bytes (Bytes (length 0) (color Immortal))) (owned false)
      (block_start_null true) (live_blocks 0)
      (stats
       ((collections 1) (marked_blocks 0) (marked_words 0) (freed_blocks 0)
        (freed_words 0) (live_words 0)))
-     (after (Scanned (size_words 0) (scalar_words 0) (color Immortal))))
+     (after (Ptr_only (size_words 0) (color Immortal))))
     |}]
 ;;
 
@@ -182,7 +182,7 @@ let%expect_test "allocating invalid headers raises" =
       (header (Free (size_words 1) (color Unmarked)))))
     (Error
      ("Rt.gc_alloc: a Marked header"
-      (header (Scanned (size_words 1) (scalar_words 0) (color Marked)))))
+      (header (Ptr_only (size_words 1) (color Marked)))))
     (Error
      ("Rt.gc_alloc: use Rt.alloc_handle"
       (header (Handle (size_words 1) (color Unmarked)))))
@@ -290,7 +290,7 @@ let%expect_test "large blocks" =
   let rt = Rt.create ~gc_config:manual () in
   (* 1500 words (> 1024): 1 page (12032 bytes). Bytes length 200_000 (25000
      words): 4 pages (200032 bytes). *)
-  let one = Rt.gc_alloc rt (scanned ~scalar:3 1500) in
+  let one = Rt.gc_alloc rt (scanned ~rt ~scalar:3 1500) in
   let four = Rt.gc_alloc rt (Header.bytes ~length:200_000 Unmarked) in
   let resolves blk offset =
     Addr.equal (Rt.heap_block_start rt (Addr.add blk offset)) blk
@@ -322,7 +322,8 @@ let%expect_test "large blocks" =
   Rt.destroy rt;
   [%expect
     {|
-    ((one_header (Scanned (size_words 1500) (scalar_words 3) (color Unmarked)))
+    ((one_header
+      (Desc_fixed (size_words 1500) (ptrdata_words 1500) (color Unmarked)))
      (four_header (Bytes (length 200000) (color Unmarked)))
      (one_bounds (true true true true true true))
      (four_bounds (true true true true true true)))
@@ -423,8 +424,8 @@ let%expect_test "immortal blocks are kept as they are" =
        (freed_words 0) (live_words 2001)))
      (inv (Ok ()))
      (headers
-      ((Scanned (size_words 1) (scalar_words 0) (color Immortal))
-       (Scanned (size_words 2000) (scalar_words 0) (color Immortal))))
+      ((Ptr_only (size_words 1) (color Immortal))
+       (Ptr_only (size_words 2000) (color Immortal))))
      (still_live true))
     |}]
 ;;
@@ -613,8 +614,8 @@ let%expect_test "a rooted large block survives sweep" =
     ((stats1
       ((collections 1) (marked_blocks 1) (marked_words 2000) (freed_blocks 0)
        (freed_words 0) (live_words 2000)))
-     (header (Scanned (size_words 2000) (scalar_words 0) (color Unmarked)))
-     (start_ok true) (interior_ok true)
+     (header (Ptr_only (size_words 2000) (color Unmarked))) (start_ok true)
+     (interior_ok true)
      (stats2
       ((collections 2) (marked_blocks 0) (marked_words 0) (freed_blocks 1)
        (freed_words 2000) (live_words 0))))

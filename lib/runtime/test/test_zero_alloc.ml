@@ -29,31 +29,31 @@ let[@zero_alloc] round_trip chunk addr =
 let[@zero_alloc] mark block =
   let header = Header.load block in
   Header.store block (Header.with_color header Marked);
-  Header.size_words header - Header.scalar_words header
+  Header.size_words header
 ;;
 
 let%expect_test "no allocation at run time" =
   let chunk = Chunk.create ~bytes:64 ~align:8 in
   let block = Addr.add (Chunk.base chunk) 8 in
-  Header.store block (Header.scanned ~size_words:3 ~scalar_words:1 Unmarked);
+  Header.store block (Header.inline_bitmap ~size_words:3 ~bitmap:#6L Unmarked);
   store_64 (Addr.add block 8) #5L;
   let before = Gc.minor_words () in
-  let pointers = mark block in
+  let words = mark block in
   round_trip chunk block;
   let sum = sum_words block ~words:3 in
   let allocated = Gc.minor_words () - before in
   print_s
     [%message
       ""
-        (pointers : int)
+        (words : int)
         ~sum:(Int64_u.to_int64 sum : int64)
         ~header:(Header.load block : Header.t)
         (allocated : int)];
   Chunk.destroy chunk;
   [%expect
     {|
-    ((pointers 2) (sum 5)
-     (header (Scanned (size_words 3) (scalar_words 1) (color Marked)))
+    ((words 3) (sum 5)
+     (header (Inline_bitmap (size_words 3) (bitmap (1 2)) (color Marked)))
      (allocated 0))
     |}]
 ;;
@@ -69,12 +69,8 @@ let[@zero_alloc] resolve_words rt block ~words =
 
 let%expect_test "no allocation in Rt lookups" =
   let rt = Rt.create () in
-  let block =
-    Rt.gc_alloc rt (Header.scanned ~size_words:4 ~scalar_words:0 Unmarked)
-  in
-  let large =
-    Rt.gc_alloc rt (Header.scanned ~size_words:2000 ~scalar_words:0 Unmarked)
-  in
+  let block = Rt.gc_alloc rt (Header.ptr_only ~size_words:4 Unmarked) in
+  let large = Rt.gc_alloc rt (Header.ptr_only ~size_words:2000 Unmarked) in
   let before = Gc.minor_words () in
   let small_found = resolve_words rt block ~words:4 in
   let large_found = resolve_words rt large ~words:2000 in
@@ -132,7 +128,7 @@ let[@zero_alloc] regions rt ~blocks =
     let block =
       Rt.region_alloc
         rt
-        (Header.scanned ~size_words:(1 + (i land 7)) ~scalar_words:1 Unmarked)
+        (Header.inline_bitmap ~size_words:(1 + (i land 7)) ~bitmap:#0L Unmarked)
     in
     store_addr block block;
     if Rt.data_stack_live_contains rt block then live <- live + 1;
@@ -156,7 +152,7 @@ let%expect_test "no allocation in Rt data stack regions" =
 let alloc_cells rt ~n =
   for _ = 1 to n do
     ignore
-      (Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:1 Unmarked)
+      (Rt.gc_alloc rt (Header.inline_bitmap ~size_words:2 ~bitmap:#2L Unmarked)
        : Addr.t)
   done
 ;;
@@ -172,7 +168,7 @@ let%expect_test "no OCaml allocation in Rt.gc_alloc fast path" =
   store_addr root (Addr.null ());
   for _ = 1 to 2_000 do
     let cell =
-      Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:1 Unmarked)
+      Rt.gc_alloc rt (Header.inline_bitmap ~size_words:2 ~bitmap:#2L Unmarked)
     in
     store_addr (Addr.add cell 8) (load_addr root);
     store_addr root cell

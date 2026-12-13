@@ -1,225 +1,173 @@
 open! Import
 open Or_error.Let_syntax
 open Lower_ctx
+module Array_header = Runtime_block.Array_header
 
 let invalid_arg_exn_id = 1
-let max_scalar_words = Int64.of_int Header.max_scalar_words
-let max_size_words = Int64.of_int Header.max_size_words
+
+let elem_base_raw b ~elem_layout buf_raw =
+  let off = Runtime_block.array_elements_offset elem_layout in
+  if off = 0 then buf_raw else Builder.ptr_add_const b Raw buf_raw off
+;;
+
+let elem_addr_raw b ~elem_layout ~buf_raw idx =
+  let stride = Layout.bytes elem_layout in
+  if stride = 0
+  then Builder.null_ptr b Raw
+  else (
+    let base = elem_base_raw b ~elem_layout buf_raw in
+    let off = Builder.binop b I64 Mul idx (Builder.const_int b stride) in
+    Builder.ptr_add b Raw base off)
+;;
 
 let alloc_header (ctx : Fn_ctx.t) ~placement ~len ~cap =
   let b = ctx.b in
   let hdr_word =
-    Builder.const_i64 b (header_scanned_i64 ~size_words:3 ~scalar_words:2)
+    Builder.const_i64
+      b
+      (Array_header.header Unmarked |> Header.to_int64 |> Int64_u.to_int64)
   in
   let hdr = Fn_ctx.alloc_with_header ctx ~placement hdr_word in
   let hdr_raw = Builder.as_raw b hdr in
-  Builder.store b ~ptr:hdr_raw ~offset:0 ~value:len I64;
-  Builder.store b ~ptr:hdr_raw ~offset:8 ~value:cap I64;
+  Builder.store b ~ptr:hdr_raw ~offset:Array_header.length_offset ~value:len I64;
   Builder.store
     b
     ~ptr:hdr_raw
-    ~offset:16
+    ~offset:Array_header.capacity_offset
+    ~value:cap
+    I64;
+  Builder.store
+    b
+    ~ptr:hdr_raw
+    ~offset:Array_header.data_offset
     ~value:(Builder.null_ptr b Gc)
     (Ptr Gc);
   hdr
 ;;
 
-let emit_buf_scalar_words (ctx : Fn_ctx.t) ~elem_layout ~cap =
+let check_capacity (ctx : Fn_ctx.t) ~elem_layout ~cap ~on_overflow =
   let b = ctx.b in
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  if scalar_stride = 0
-  then Builder.const_i64 b 0L
-  else (
-    let bytes =
-      Builder.binop b I64 Mul cap (Builder.const_int b scalar_stride)
-    in
-    let plus7 = Builder.binop b I64 Add bytes (Builder.const_i64 b 7L) in
-    Builder.binop b I64 Lshr plus7 (Builder.const_i64 b 3L))
-;;
-
-let emit_checked_buf_words (ctx : Fn_ctx.t) ~elem_layout ~cap ~on_overflow
-  : Vreg.t * Vreg.t * Vreg.t
-  =
-  let b = ctx.b in
-  let cap_neg = Builder.icmp b Slt cap (Builder.const_i64 b 0L) in
-  let ok_nonneg_bb, _ = Builder.new_block b () in
+  (* Unsigned comparison rejects negative lengths too. *)
+  let limit =
+    Builder.const_int b (Runtime_block.max_array_capacity elem_layout)
+  in
+  let too_big = Builder.icmp b Ugt cap limit in
+  let ok_bb, _ = Builder.new_block b () in
   Builder.terminate
     b
     (Branch
-       { cond = cap_neg
+       { cond = too_big
        ; then_ = on_overflow
        ; then_args = []
-       ; else_ = ok_nonneg_bb
+       ; else_ = ok_bb
        ; else_args = []
        });
-  Builder.switch_to b ok_nonneg_bb;
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
-  if scalar_stride = 0 && ptr_stride = 0
-  then Builder.const_i64 b 0L, Builder.const_i64 b 0L, Builder.const_i64 b 0L
+  Builder.switch_to b ok_bb
+;;
+
+let alloc_buffer (ctx : Fn_ctx.t) ~placement ~elem_layout ~cap =
+  let b = ctx.b in
+  let stride = Layout.bytes elem_layout in
+  if not (Layout.has_ptrs elem_layout)
+  then (
+    let total_bytes =
+      Builder.binop b I64 Mul cap (Builder.const_int b stride)
+    in
+    let shifted =
+      Builder.binop b I64 Shl total_bytes (Builder.const_i64 b 8L)
+    in
+    let hdr =
+      Builder.binop
+        b
+        I64
+        Or
+        shifted
+        (Builder.const_i64
+           b
+           (Int64.of_int (Header.low_byte ~kind:Bytes Unmarked)))
+    in
+    Fn_ctx.alloc_with_header ctx ~placement hdr)
+  else if Layout.is_ptr_only elem_layout
+  then (
+    let words_per_elem = stride / 8 in
+    let total_words =
+      Builder.binop b I64 Mul cap (Builder.const_int b words_per_elem)
+    in
+    let shifted =
+      Builder.binop b I64 Shl total_words (Builder.const_i64 b 8L)
+    in
+    let low = Header.low_byte ~kind:Ptr_only Unmarked in
+    let hdr =
+      if low = 0
+      then shifted
+      else
+        Builder.binop b I64 Or shifted (Builder.const_i64 b (Int64.of_int low))
+    in
+    Fn_ctx.alloc_with_header ctx ~placement hdr)
   else (
-    let buf_sw =
-      if scalar_stride = 0
-      then Builder.const_i64 b 0L
-      else (
-        let max_cap_s =
-          Int64.(max_scalar_words * 8L / Int64.of_int scalar_stride)
-        in
-        let too_big_s =
-          Builder.icmp b Ugt cap (Builder.const_i64 b max_cap_s)
-        in
-        let ok_s_bb, _ = Builder.new_block b () in
-        Builder.terminate
-          b
-          (Branch
-             { cond = too_big_s
-             ; then_ = on_overflow
-             ; then_args = []
-             ; else_ = ok_s_bb
-             ; else_args = []
-             });
-        Builder.switch_to b ok_s_bb;
-        let sw = emit_buf_scalar_words ctx ~elem_layout ~cap in
-        let sw_bad =
-          Builder.icmp b Ugt sw (Builder.const_i64 b max_scalar_words)
-        in
-        let ok_sw_bb, _ = Builder.new_block b () in
-        Builder.terminate
-          b
-          (Branch
-             { cond = sw_bad
-             ; then_ = on_overflow
-             ; then_args = []
-             ; else_ = ok_sw_bb
-             ; else_args = []
-             });
-        Builder.switch_to b ok_sw_bb;
-        sw)
+    let desc_sid =
+      Prog_ctx.intern_array_desc
+        ctx.prog
+        ~elem_bytes:stride
+        ~elem_bitmap:(Layout.ptr_bitmap elem_layout)
     in
-    let buf_pw =
-      if ptr_stride = 0
-      then Builder.const_i64 b 0L
-      else (
-        let max_cap_p = Int64.(max_size_words / Int64.of_int ptr_stride) in
-        let too_big_p =
-          Builder.icmp b Ugt cap (Builder.const_i64 b max_cap_p)
-        in
-        let ok_p_bb, _ = Builder.new_block b () in
-        Builder.terminate
-          b
-          (Branch
-             { cond = too_big_p
-             ; then_ = on_overflow
-             ; then_args = []
-             ; else_ = ok_p_bb
-             ; else_args = []
-             });
-        Builder.switch_to b ok_p_bb;
-        Builder.binop b I64 Mul cap (Builder.const_int b ptr_stride))
-    in
-    let buf_size = Builder.binop b I64 Add buf_sw buf_pw in
-    let size_bad =
-      Builder.icmp b Ugt buf_size (Builder.const_i64 b max_size_words)
-    in
-    let ok_size_bb, _ = Builder.new_block b () in
-    Builder.terminate
-      b
-      (Branch
-         { cond = size_bad
-         ; then_ = on_overflow
-         ; then_args = []
-         ; else_ = ok_size_bb
-         ; else_args = []
-         });
-    Builder.switch_to b ok_size_bb;
-    buf_sw, buf_pw, buf_size)
+    let desc = Builder.emit_val b (Ptr Raw) (Static_addr desc_sid) in
+    Fn_ctx.alloc_array_block ctx ~placement ~desc ~capacity:cap)
 ;;
 
-let emit_scanned_header_dynamic (ctx : Fn_ctx.t) ~size_words ~scalar_words =
-  let b = ctx.b in
-  let hi = Builder.binop b I64 Shl size_words (Builder.const_i64 b 32L) in
-  let mid = Builder.binop b I64 Shl scalar_words (Builder.const_i64 b 8L) in
-  Builder.binop b I64 Or hi mid
-;;
-
-let emit_elem_addrs (ctx : Fn_ctx.t) ~elem_layout ~cap ~buf_raw ~idx =
-  let b = ctx.b in
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
-  let elem_s =
-    if scalar_stride = 0
-    then Builder.null_ptr b Raw
-    else (
-      let off =
-        Builder.binop b I64 Mul idx (Builder.const_int b scalar_stride)
-      in
-      Builder.ptr_add b Raw buf_raw off)
-  in
-  let elem_p =
-    if ptr_stride = 0
-    then Builder.null_ptr b Raw
-    else (
-      let buf_sw = emit_buf_scalar_words ctx ~elem_layout ~cap in
-      let idx_pw =
-        Builder.binop b I64 Mul idx (Builder.const_int b ptr_stride)
-      in
-      let total_w = Builder.binop b I64 Add buf_sw idx_pw in
-      let byte_off = Builder.binop b I64 Shl total_w (Builder.const_i64 b 3L) in
-      Builder.ptr_add b Raw buf_raw byte_off)
-  in
-  elem_s, elem_p
-;;
-
-let lower_literal (ctx : Fn_ctx.t) ~elem_layout ~item_slots ~placement ~dst_p =
+let lower_literal (ctx : Fn_ctx.t) ~elem_layout ~item_slots ~placement ~dst =
   let b = ctx.b in
   let n = Array.length item_slots in
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
-  let buf_sw = ((n * scalar_stride) + 7) / 8 in
-  let buf_pw = n * ptr_stride in
-  let buf_size = buf_sw + buf_pw in
-  let n_v = Builder.const_int b n in
-  let hdr = alloc_header ctx ~placement ~len:n_v ~cap:n_v in
-  Builder.store b ~ptr:dst_p ~offset:0 ~value:hdr (Ptr Gc);
-  if n > 0 && buf_size > 0
-  then (
-    let buf_hdr =
-      Builder.const_i64
+  if not (Runtime_block.array_capacity_fits elem_layout ~length:n)
+  then
+    Fn_ctx.raise_exn_string
+      ctx
+      ~exn_id:invalid_arg_exn_id
+      ~msg:"array literal overflow"
+  else (
+    let stride = Layout.bytes elem_layout in
+    let n_v = Builder.const_int b n in
+    let hdr = alloc_header ctx ~placement ~len:n_v ~cap:n_v in
+    Builder.store b ~ptr:dst ~offset:0 ~value:hdr (Ptr Gc);
+    if n > 0 && stride > 0
+    then (
+      let buf = alloc_buffer ctx ~placement ~elem_layout ~cap:n_v in
+      let hdr_reloaded = Builder.load b ~ptr:dst ~offset:0 (Ptr Gc) in
+      let hdr_raw = Builder.as_raw b hdr_reloaded in
+      Builder.store
         b
-        (header_scanned_i64 ~size_words:buf_size ~scalar_words:buf_sw)
-    in
-    let buf = Fn_ctx.alloc_with_header ctx ~placement buf_hdr in
-    let hdr_reloaded = Builder.load b ~ptr:dst_p ~offset:0 (Ptr Gc) in
-    let hdr_raw = Builder.as_raw b hdr_reloaded in
-    Builder.store b ~ptr:hdr_raw ~offset:16 ~value:buf (Ptr Gc);
-    let buf_raw = Builder.as_raw b buf in
-    let ptr_base = Builder.ptr_add_const b Raw buf_raw (buf_sw * 8) in
-    Array.iteri item_slots ~f:(fun i slot ->
-      Builder.copy_layout
-        b
-        elem_layout
-        ~src_s:(Fn_ctx.slot_s ctx slot)
-        ~src_p:(Fn_ctx.slot_p ctx slot)
-        ~dst_s:(Builder.ptr_add_const b Raw buf_raw (i * scalar_stride))
-        ~dst_p:(Builder.ptr_add_const b Raw ptr_base (i * ptr_stride * 8))))
+        ~ptr:hdr_raw
+        ~offset:Array_header.data_offset
+        ~value:buf
+        (Ptr Gc);
+      let base = elem_base_raw b ~elem_layout (Builder.as_raw b buf) in
+      Array.iteri item_slots ~f:(fun i slot ->
+        Builder.copy_layout
+          b
+          elem_layout
+          ~src:(Fn_ctx.slot_addr ctx slot)
+          ~dst:(Builder.ptr_add_const b Raw base (i * stride)))))
 ;;
 
-let lower_length (ctx : Fn_ctx.t) ~arr_p ~dst_s =
+let lower_length (ctx : Fn_ctx.t) ~arr ~dst =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
-  let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
-  Builder.store b ~ptr:dst_s ~offset:0 ~value:len I64
+  let len =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.length_offset I64
+  in
+  Builder.store b ~ptr:dst ~offset:0 ~value:len I64
 ;;
 
-(* The array's header and the index, raising unless it is in bounds. *)
-let checked_index (ctx : Fn_ctx.t) ~arr_p ~idx_s =
+let checked_index (ctx : Fn_ctx.t) ~arr ~idx =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
-  let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
-  let idx = Builder.load b ~ptr:idx_s ~offset:0 I64 in
-  let in_bounds = Builder.icmp b Ult idx len in
+  let len =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.length_offset I64
+  in
+  let idx_v = Builder.load b ~ptr:idx ~offset:0 I64 in
+  let in_bounds = Builder.icmp b Ult idx_v len in
   let ok_bb, _ = Builder.new_block b () in
   let oob_bb, _ = Builder.new_block b () in
   Builder.terminate
@@ -237,80 +185,70 @@ let checked_index (ctx : Fn_ctx.t) ~arr_p ~idx_s =
     ~exn_id:invalid_arg_exn_id
     ~msg:"index out of bounds";
   Builder.switch_to b ok_bb;
-  hdr, hdr_raw, idx
+  hdr, hdr_raw, idx_v
 ;;
 
-let elem_addrs (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s =
+let lower_get (ctx : Fn_ctx.t) ~elem_layout ~arr ~idx ~dst =
   let b = ctx.b in
-  let _, hdr_raw, idx = checked_index ctx ~arr_p ~idx_s in
-  let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
-  let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
-  let buf_raw = Builder.as_raw b buf in
-  emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx
+  let _, hdr_raw, idx_v = checked_index ctx ~arr ~idx in
+  if Layout.bytes elem_layout > 0
+  then (
+    let buf =
+      Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+    in
+    let src =
+      elem_addr_raw b ~elem_layout ~buf_raw:(Builder.as_raw b buf) idx_v
+    in
+    Builder.copy_layout b elem_layout ~src ~dst)
 ;;
 
-let lower_get ctx ~elem_layout ~arr_p ~idx_s ~dst_s ~dst_p =
-  let elem_s, elem_p = elem_addrs ctx ~elem_layout ~arr_p ~idx_s in
-  Builder.copy_layout
-    ctx.b
-    elem_layout
-    ~src_s:elem_s
-    ~src_p:elem_p
-    ~dst_s
-    ~dst_p
-;;
-
-let lower_set ctx ~elem_layout ~arr_p ~idx_s ~val_s ~val_p =
-  let elem_s, elem_p = elem_addrs ctx ~elem_layout ~arr_p ~idx_s in
-  Builder.copy_layout
-    ctx.b
-    elem_layout
-    ~src_s:val_s
-    ~src_p:val_p
-    ~dst_s:elem_s
-    ~dst_p:elem_p
-;;
-
-let lower_element_addr (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~idx_s ~dst_p =
+let lower_set (ctx : Fn_ctx.t) ~elem_layout ~arr ~idx ~value =
   let b = ctx.b in
-  let hdr, hdr_raw, idx = checked_index ctx ~arr_p ~idx_s in
+  let _, hdr_raw, idx_v = checked_index ctx ~arr ~idx in
+  if Layout.bytes elem_layout > 0
+  then (
+    let buf =
+      Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+    in
+    let dst =
+      elem_addr_raw b ~elem_layout ~buf_raw:(Builder.as_raw b buf) idx_v
+    in
+    Builder.copy_layout b elem_layout ~src:value ~dst)
+;;
+
+let lower_element_addr (ctx : Fn_ctx.t) ~elem_layout ~arr ~idx ~dst =
+  let b = ctx.b in
+  let hdr, hdr_raw, idx_v = checked_index ctx ~arr ~idx in
   let addr =
-    match Layout.scalar_bytes elem_layout with
+    match Layout.bytes elem_layout with
     | 0 -> hdr
     | stride ->
-      let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
+      let buf =
+        Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+      in
+      let off = Runtime_block.array_elements_offset elem_layout in
+      let base = if off = 0 then buf else Builder.ptr_add_const b Gc buf off in
       Builder.ptr_add
         b
         Gc
-        buf
-        (Builder.binop b I64 Mul idx (Builder.const_int b stride))
+        base
+        (Builder.binop b I64 Mul idx_v (Builder.const_int b stride))
   in
-  Builder.store b ~ptr:dst_p ~offset:0 ~value:addr (Ptr Gc)
+  Builder.store b ~ptr:dst ~offset:0 ~value:addr (Ptr Gc)
 ;;
 
-let lower_make
-  (ctx : Fn_ctx.t)
-  ~placement
-  ~elem_layout
-  ~len_s
-  ~val_s
-  ~val_p
-  ~dst_p
-  =
+let lower_make (ctx : Fn_ctx.t) ~placement ~elem_layout ~len ~value ~dst =
   let b = ctx.b in
-  let len = Builder.load b ~ptr:len_s ~offset:0 I64 in
+  let len_v = Builder.load b ~ptr:len ~offset:0 I64 in
   let bad_bb, _ = Builder.new_block b () in
-  let buf_sw, _buf_pw, buf_size =
-    emit_checked_buf_words ctx ~elem_layout ~cap:len ~on_overflow:bad_bb
-  in
-  let hdr = alloc_header ctx ~placement ~len ~cap:len in
-  Builder.store b ~ptr:dst_p ~offset:0 ~value:hdr (Ptr Gc);
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
+  check_capacity ctx ~elem_layout ~cap:len_v ~on_overflow:bad_bb;
+  let hdr = alloc_header ctx ~placement ~len:len_v ~cap:len_v in
+  Builder.store b ~ptr:dst ~offset:0 ~value:hdr (Ptr Gc);
+  let stride = Layout.bytes elem_layout in
   let done_bb, _ = Builder.new_block b () in
-  if scalar_stride > 0 || ptr_stride > 0
+  if stride > 0
   then (
-    let has_items = Builder.icmp b Sgt len (Builder.const_i64 b 0L) in
+    let has_items = Builder.icmp b Sgt len_v (Builder.const_i64 b 0L) in
     let alloc_bb, _ = Builder.new_block b () in
     Builder.terminate
       b
@@ -322,13 +260,15 @@ let lower_make
          ; else_args = []
          });
     Builder.switch_to b alloc_bb;
-    let buf_hdr =
-      emit_scanned_header_dynamic ctx ~size_words:buf_size ~scalar_words:buf_sw
-    in
-    let buf = Fn_ctx.alloc_with_header ctx ~placement buf_hdr in
-    let hdr_reloaded = Builder.load b ~ptr:dst_p ~offset:0 (Ptr Gc) in
+    let buf = alloc_buffer ctx ~placement ~elem_layout ~cap:len_v in
+    let hdr_reloaded = Builder.load b ~ptr:dst ~offset:0 (Ptr Gc) in
     let hdr_raw = Builder.as_raw b hdr_reloaded in
-    Builder.store b ~ptr:hdr_raw ~offset:16 ~value:buf (Ptr Gc);
+    Builder.store
+      b
+      ~ptr:hdr_raw
+      ~offset:Array_header.data_offset
+      ~value:buf
+      (Ptr Gc);
     let buf_raw = Builder.as_raw b buf in
     let loop_bb, loop_params = Builder.new_block b ~params:[ I64 ] () in
     let body_bb, _ = Builder.new_block b () in
@@ -337,27 +277,19 @@ let lower_make
       (Jump { target = loop_bb; args = [ Builder.const_i64 b 0L ] });
     Builder.switch_to b loop_bb;
     let i = List.hd_exn loop_params in
-    let cond = Builder.icmp b Slt i len in
+    let more = Builder.icmp b Slt i len_v in
     Builder.terminate
       b
       (Branch
-         { cond
+         { cond = more
          ; then_ = body_bb
          ; then_args = []
          ; else_ = done_bb
          ; else_args = []
          });
     Builder.switch_to b body_bb;
-    let elem_s, elem_p =
-      emit_elem_addrs ctx ~elem_layout ~cap:len ~buf_raw ~idx:i
-    in
-    Builder.copy_layout
-      b
-      elem_layout
-      ~src_s:val_s
-      ~src_p:val_p
-      ~dst_s:elem_s
-      ~dst_p:elem_p;
+    let el = elem_addr_raw b ~elem_layout ~buf_raw i in
+    Builder.copy_layout b elem_layout ~src:value ~dst:el;
     let next_i = Builder.binop b I64 Add i (Builder.const_i64 b 1L) in
     Builder.terminate b (Jump { target = loop_bb; args = [ next_i ] }))
   else Builder.terminate b (Jump { target = done_bb; args = [] });
@@ -366,12 +298,16 @@ let lower_make
   Builder.switch_to b done_bb
 ;;
 
-let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~val_s ~val_p =
+let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr ~value =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
-  let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
-  let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
+  let len =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.length_offset I64
+  in
+  let cap =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.capacity_offset I64
+  in
   let has_space = Builder.icmp b Slt len cap in
   let fast_bb, _ = Builder.new_block b () in
   let grow_bb, _ = Builder.new_block b () in
@@ -386,23 +322,38 @@ let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~val_s ~val_p =
        ; else_args = []
        });
   Builder.switch_to b fast_bb;
-  let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
-  let buf_raw = Builder.as_raw b buf in
-  let elem_s, elem_p =
-    emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx:len
-  in
-  Builder.copy_layout
-    b
-    elem_layout
-    ~src_s:val_s
-    ~src_p:val_p
-    ~dst_s:elem_s
-    ~dst_p:elem_p;
+  let stride = Layout.bytes elem_layout in
+  if stride > 0
+  then (
+    let buf =
+      Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+    in
+    let el = elem_addr_raw b ~elem_layout ~buf_raw:(Builder.as_raw b buf) len in
+    Builder.copy_layout b elem_layout ~src:value ~dst:el);
   let len1 = Builder.binop b I64 Add len (Builder.const_i64 b 1L) in
-  Builder.store b ~ptr:hdr_raw ~offset:0 ~value:len1 I64;
+  Builder.store
+    b
+    ~ptr:hdr_raw
+    ~offset:Array_header.length_offset
+    ~value:len1
+    I64;
   Builder.terminate b (Jump { target = done_bb; args = [] });
   Builder.switch_to b grow_bb;
   let overflow_bb, _ = Builder.new_block b () in
+  let limit_int = Runtime_block.max_array_capacity elem_layout in
+  let limit = Builder.const_int b limit_int in
+  let at_limit = Builder.icmp b Uge cap limit in
+  let can_grow_bb, _ = Builder.new_block b () in
+  Builder.terminate
+    b
+    (Branch
+       { cond = at_limit
+       ; then_ = overflow_bb
+       ; then_args = []
+       ; else_ = can_grow_bb
+       ; else_args = []
+       });
+  Builder.switch_to b can_grow_bb;
   let cap_is_zero = Builder.icmp b Eq cap (Builder.const_i64 b 0L) in
   let double_bb, _ = Builder.new_block b () in
   let have_cap_bb, cap_params = Builder.new_block b ~params:[ I64 ] () in
@@ -411,64 +362,56 @@ let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~val_s ~val_p =
     (Branch
        { cond = cap_is_zero
        ; then_ = have_cap_bb
-       ; then_args = [ Builder.const_i64 b 4L ]
+       ; then_args =
+           [ Builder.const_int b (Int.min Array_capacity.initial limit_int) ]
        ; else_ = double_bb
        ; else_args = []
        });
   Builder.switch_to b double_bb;
-  let half_max = Builder.const_i64 b Int64.(max_value / 2L) in
-  let cap_ovf = Builder.icmp b Sgt cap half_max in
-  let doubled_bb, _ = Builder.new_block b () in
+  (* Valid capacities satisfy [cap < limit <= 2^62 - 1], so doubling fits in i64
+     before clamping to [limit]. *)
+  let cap2 =
+    Builder.binop
+      b
+      I64
+      Mul
+      cap
+      (Builder.const_int b Array_capacity.growth_factor)
+  in
+  let exceeds_limit = Builder.icmp b Ugt cap2 limit in
   Builder.terminate
     b
     (Branch
-       { cond = cap_ovf
-       ; then_ = overflow_bb
-       ; then_args = []
-       ; else_ = doubled_bb
-       ; else_args = []
+       { cond = exceeds_limit
+       ; then_ = have_cap_bb
+       ; then_args = [ limit ]
+       ; else_ = have_cap_bb
+       ; else_args = [ cap2 ]
        });
-  Builder.switch_to b doubled_bb;
-  let cap2 = Builder.binop b I64 Shl cap (Builder.const_i64 b 1L) in
-  Builder.terminate b (Jump { target = have_cap_bb; args = [ cap2 ] });
   Builder.switch_to b have_cap_bb;
   let new_cap = List.hd_exn cap_params in
-  let new_sw, new_pw, new_size =
-    emit_checked_buf_words
-      ctx
-      ~elem_layout
-      ~cap:new_cap
-      ~on_overflow:overflow_bb
-  in
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
   let new_len = Builder.binop b I64 Add len (Builder.const_i64 b 1L) in
-  if scalar_stride = 0 && ptr_stride = 0
+  if stride = 0
   then (
-    Builder.store b ~ptr:hdr_raw ~offset:0 ~value:new_len I64;
-    Builder.store b ~ptr:hdr_raw ~offset:8 ~value:new_cap I64;
+    Builder.store
+      b
+      ~ptr:hdr_raw
+      ~offset:Array_header.length_offset
+      ~value:new_len
+      I64;
+    Builder.store
+      b
+      ~ptr:hdr_raw
+      ~offset:Array_header.capacity_offset
+      ~value:new_cap
+      I64;
     Builder.terminate b (Jump { target = done_bb; args = [] }))
   else (
-    let new_buf_hdr =
-      emit_scanned_header_dynamic ctx ~size_words:new_size ~scalar_words:new_sw
-    in
-    let new_buf = Fn_ctx.alloc_with_header ctx ~placement:Heap new_buf_hdr in
+    (* Growth allocates on Heap: gc_alloc/gc_alloc_array zeroes the buffer. *)
+    let new_buf = alloc_buffer ctx ~placement:Heap ~elem_layout ~cap:new_cap in
     let new_buf_raw = Builder.as_raw b new_buf in
-    let new_p_base_opt =
-      if ptr_stride > 0
-      then (
-        let new_p_off =
-          Builder.binop b I64 Shl new_sw (Builder.const_i64 b 3L)
-        in
-        let new_p_base = Builder.ptr_add b Raw new_buf_raw new_p_off in
-        Builder.emit_void b (Memzero_ptrs { dst = new_p_base; count = new_pw });
-        Some new_p_base)
-      else None
-    in
-    let hdr_reloaded = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+    let hdr_reloaded = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
     let hdr_r = Builder.as_raw b hdr_reloaded in
-    let old_buf = Builder.load b ~ptr:hdr_r ~offset:16 (Ptr Gc) in
-    let old_buf_raw = Builder.as_raw b old_buf in
     let has_old = Builder.icmp b Sgt len (Builder.const_i64 b 0L) in
     let copy_old_bb, _ = Builder.new_block b () in
     let store_new_bb, _ = Builder.new_block b () in
@@ -482,42 +425,37 @@ let lower_push (ctx : Fn_ctx.t) ~elem_layout ~arr_p ~val_s ~val_p =
          ; else_args = []
          });
     Builder.switch_to b copy_old_bb;
-    if scalar_stride > 0
-    then (
-      let s_bytes =
-        Builder.binop b I64 Mul len (Builder.const_int b scalar_stride)
-      in
-      Builder.emit_void
-        b
-        (Memcpy { dst = new_buf_raw; src = old_buf_raw; bytes = s_bytes }));
-    (match new_p_base_opt with
-     | Some new_p_base ->
-       let old_sw = emit_buf_scalar_words ctx ~elem_layout ~cap in
-       let old_p_off =
-         Builder.binop b I64 Shl old_sw (Builder.const_i64 b 3L)
-       in
-       let old_p_base = Builder.ptr_add b Raw old_buf_raw old_p_off in
-       let p_bytes =
-         Builder.binop b I64 Mul len (Builder.const_int b (ptr_stride * 8))
-       in
-       Builder.emit_void
-         b
-         (Memcpy { dst = new_p_base; src = old_p_base; bytes = p_bytes })
-     | None -> ());
+    let new_base = elem_base_raw b ~elem_layout new_buf_raw in
+    let old_buf =
+      Builder.load b ~ptr:hdr_r ~offset:Array_header.data_offset (Ptr Gc)
+    in
+    let old_base = elem_base_raw b ~elem_layout (Builder.as_raw b old_buf) in
+    let copy_bytes = Builder.binop b I64 Mul len (Builder.const_int b stride) in
+    Builder.emit_void
+      b
+      (Memcpy { dst = new_base; src = old_base; bytes = copy_bytes });
     Builder.terminate b (Jump { target = store_new_bb; args = [] });
     Builder.switch_to b store_new_bb;
-    let dst_s, dst_p =
-      emit_elem_addrs
-        ctx
-        ~elem_layout
-        ~cap:new_cap
-        ~buf_raw:new_buf_raw
-        ~idx:len
-    in
-    Builder.copy_layout b elem_layout ~src_s:val_s ~src_p:val_p ~dst_s ~dst_p;
-    Builder.store b ~ptr:hdr_r ~offset:0 ~value:new_len I64;
-    Builder.store b ~ptr:hdr_r ~offset:8 ~value:new_cap I64;
-    Builder.store b ~ptr:hdr_r ~offset:16 ~value:new_buf (Ptr Gc);
+    let dst_el = elem_addr_raw b ~elem_layout ~buf_raw:new_buf_raw len in
+    Builder.copy_layout b elem_layout ~src:value ~dst:dst_el;
+    Builder.store
+      b
+      ~ptr:hdr_r
+      ~offset:Array_header.length_offset
+      ~value:new_len
+      I64;
+    Builder.store
+      b
+      ~ptr:hdr_r
+      ~offset:Array_header.capacity_offset
+      ~value:new_cap
+      I64;
+    Builder.store
+      b
+      ~ptr:hdr_r
+      ~offset:Array_header.data_offset
+      ~value:new_buf
+      (Ptr Gc);
     Builder.terminate b (Jump { target = done_bb; args = [] }));
   Builder.switch_to b overflow_bb;
   Fn_ctx.raise_exn_string
@@ -531,14 +469,15 @@ let lower_pop
   (ctx : Fn_ctx.t)
   ~elem_layout
   ~(pop_plan : Compiled.Array_pop_plan.t)
-  ~arr_p
-  ~dst_s
-  ~dst_p
+  ~arr
+  ~dst
   =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
-  let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
+  let len =
+    Builder.load b ~ptr:hdr_raw ~offset:Array_header.length_offset I64
+  in
   let is_empty = Builder.icmp b Eq len (Builder.const_i64 b 0L) in
   let empty_bb, _ = Builder.new_block b () in
   let nonempty_bb, _ = Builder.new_block b () in
@@ -553,9 +492,7 @@ let lower_pop
        ; else_args = []
        });
   Builder.switch_to b empty_bb;
-  let%bind () =
-    Fn_ctx.write_discriminant ctx pop_plan.none_plan ~dst_s ~dst_p
-  in
+  let%bind () = Fn_ctx.write_discriminant ctx pop_plan.none_plan ~dst in
   Builder.terminate b (Jump { target = done_bb; args = [] });
   Builder.switch_to b nonempty_bb;
   let%map () =
@@ -565,44 +502,42 @@ let lower_pop
       Ok ()
     | Some (some_plan, some_payload) ->
       let new_len = Builder.binop b I64 Sub len (Builder.const_i64 b 1L) in
-      let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
-      let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
-      let buf_raw = Builder.as_raw b buf in
-      let elem_s, elem_p =
-        emit_elem_addrs ctx ~elem_layout ~cap ~buf_raw ~idx:new_len
-      in
-      Fn_ctx.write_plan_zero_ptrs ctx some_plan ~dst_p;
-      let target_s =
-        Builder.ptr_add_const b Raw dst_s some_payload.scalar_offset
-      in
-      let target_p =
-        Builder.ptr_add_const b Raw dst_p (some_payload.ptr_index * 8)
-      in
-      Builder.copy_layout
+      Fn_ctx.write_plan_zero_ptrs ctx some_plan ~dst;
+      let stride = Layout.bytes elem_layout in
+      if stride > 0
+      then (
+        let buf =
+          Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+        in
+        let el =
+          elem_addr_raw b ~elem_layout ~buf_raw:(Builder.as_raw b buf) new_len
+        in
+        let target = Builder.ptr_add_const b Raw dst some_payload.offset in
+        Builder.copy_layout b elem_layout ~src:el ~dst:target;
+        if Layout.has_ptrs elem_layout
+        then Builder.memzero_const b ~dst:el ~bytes:stride);
+      let%map () = Fn_ctx.write_plan_tag ctx some_plan ~dst in
+      Builder.store
         b
-        elem_layout
-        ~src_s:elem_s
-        ~src_p:elem_p
-        ~dst_s:target_s
-        ~dst_p:target_p;
-      let%map () = Fn_ctx.write_plan_tag ctx some_plan ~dst_s ~dst_p in
-      let ptr_stride = Layout.ptr_words elem_layout in
-      if ptr_stride > 0
-      then Builder.memzero_ptrs_const b ~dst:elem_p ~count:ptr_stride;
-      Builder.store b ~ptr:hdr_raw ~offset:0 ~value:new_len I64;
+        ~ptr:hdr_raw
+        ~offset:Array_header.length_offset
+        ~value:new_len
+        I64;
       Builder.terminate b (Jump { target = done_bb; args = [] })
   in
   Builder.switch_to b done_bb
 ;;
 
-let lower_clear (ctx : Fn_ctx.t) ~elem_layout ~arr_p =
+let lower_clear (ctx : Fn_ctx.t) ~elem_layout ~arr =
   let b = ctx.b in
-  let hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let hdr_raw = Builder.as_raw b hdr in
-  let ptr_stride = Layout.ptr_words elem_layout in
-  if ptr_stride > 0
+  let stride = Layout.bytes elem_layout in
+  if stride > 0 && Layout.has_ptrs elem_layout
   then (
-    let len = Builder.load b ~ptr:hdr_raw ~offset:0 I64 in
+    let len =
+      Builder.load b ~ptr:hdr_raw ~offset:Array_header.length_offset I64
+    in
     let has_elems = Builder.icmp b Sgt len (Builder.const_i64 b 0L) in
     let zero_bb, _ = Builder.new_block b () in
     let done_bb, _ = Builder.new_block b () in
@@ -616,29 +551,33 @@ let lower_clear (ctx : Fn_ctx.t) ~elem_layout ~arr_p =
          ; else_args = []
          });
     Builder.switch_to b zero_bb;
-    let cap = Builder.load b ~ptr:hdr_raw ~offset:8 I64 in
-    let buf = Builder.load b ~ptr:hdr_raw ~offset:16 (Ptr Gc) in
-    let buf_raw = Builder.as_raw b buf in
-    let buf_sw = emit_buf_scalar_words ctx ~elem_layout ~cap in
-    let ptr_off = Builder.binop b I64 Shl buf_sw (Builder.const_i64 b 3L) in
-    let ptr_base = Builder.ptr_add b Raw buf_raw ptr_off in
-    let count = Builder.binop b I64 Mul len (Builder.const_int b ptr_stride) in
-    Builder.emit_void b (Memzero_ptrs { dst = ptr_base; count });
+    let buf =
+      Builder.load b ~ptr:hdr_raw ~offset:Array_header.data_offset (Ptr Gc)
+    in
+    let base = elem_base_raw b ~elem_layout (Builder.as_raw b buf) in
+    let bytes = Builder.binop b I64 Mul len (Builder.const_int b stride) in
+    Builder.emit_void b (Memzero { dst = base; bytes });
     Builder.terminate b (Jump { target = done_bb; args = [] });
     Builder.switch_to b done_bb);
-  Builder.store b ~ptr:hdr_raw ~offset:0 ~value:(Builder.const_i64 b 0L) I64
+  Builder.store
+    b
+    ~ptr:hdr_raw
+    ~offset:Array_header.length_offset
+    ~value:(Builder.const_i64 b 0L)
+    I64
 ;;
 
-let lower_copy (ctx : Fn_ctx.t) ~placement ~elem_layout ~arr_p ~dst_p =
+let lower_copy (ctx : Fn_ctx.t) ~placement ~elem_layout ~arr ~dst =
   let b = ctx.b in
-  let src_hdr = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
+  let src_hdr = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
   let src_hdr_raw = Builder.as_raw b src_hdr in
-  let len = Builder.load b ~ptr:src_hdr_raw ~offset:0 I64 in
+  let len =
+    Builder.load b ~ptr:src_hdr_raw ~offset:Array_header.length_offset I64
+  in
   let dst_hdr = alloc_header ctx ~placement ~len ~cap:len in
-  Builder.store b ~ptr:dst_p ~offset:0 ~value:dst_hdr (Ptr Gc);
-  let scalar_stride = Layout.scalar_bytes elem_layout in
-  let ptr_stride = Layout.ptr_words elem_layout in
-  if scalar_stride > 0 || ptr_stride > 0
+  Builder.store b ~ptr:dst ~offset:0 ~value:dst_hdr (Ptr Gc);
+  let stride = Layout.bytes elem_layout in
+  if stride > 0
   then (
     let has_elems = Builder.icmp b Sgt len (Builder.const_i64 b 0L) in
     let copy_bb, _ = Builder.new_block b () in
@@ -653,47 +592,29 @@ let lower_copy (ctx : Fn_ctx.t) ~placement ~elem_layout ~arr_p ~dst_p =
          ; else_args = []
          });
     Builder.switch_to b copy_bb;
-    let dst_sw = emit_buf_scalar_words ctx ~elem_layout ~cap:len in
-    let dst_pw =
-      if ptr_stride = 0
-      then Builder.const_i64 b 0L
-      else Builder.binop b I64 Mul len (Builder.const_int b ptr_stride)
-    in
-    let dst_size = Builder.binop b I64 Add dst_sw dst_pw in
-    let buf_hdr =
-      emit_scanned_header_dynamic ctx ~size_words:dst_size ~scalar_words:dst_sw
-    in
-    let dst_buf = Fn_ctx.alloc_with_header ctx ~placement buf_hdr in
-    let dst_buf_raw = Builder.as_raw b dst_buf in
-    let src_hdr2 = Builder.load b ~ptr:arr_p ~offset:0 (Ptr Gc) in
-    let src_hdr2_raw = Builder.as_raw b src_hdr2 in
-    let src_cap = Builder.load b ~ptr:src_hdr2_raw ~offset:8 I64 in
-    let src_buf = Builder.load b ~ptr:src_hdr2_raw ~offset:16 (Ptr Gc) in
-    let src_buf_raw = Builder.as_raw b src_buf in
-    if scalar_stride > 0
-    then (
-      let s_bytes =
-        Builder.binop b I64 Mul len (Builder.const_int b scalar_stride)
-      in
-      Builder.emit_void
+    let dst_buf = alloc_buffer ctx ~placement ~elem_layout ~cap:len in
+    let dst_base = elem_base_raw b ~elem_layout (Builder.as_raw b dst_buf) in
+    let src_hdr2 = Builder.load b ~ptr:arr ~offset:0 (Ptr Gc) in
+    let src_buf =
+      Builder.load
         b
-        (Memcpy { dst = dst_buf_raw; src = src_buf_raw; bytes = s_bytes }));
-    if ptr_stride > 0
-    then (
-      let src_sw = emit_buf_scalar_words ctx ~elem_layout ~cap:src_cap in
-      let src_p_off = Builder.binop b I64 Shl src_sw (Builder.const_i64 b 3L) in
-      let dst_p_off = Builder.binop b I64 Shl dst_sw (Builder.const_i64 b 3L) in
-      let src_p_base = Builder.ptr_add b Raw src_buf_raw src_p_off in
-      let dst_p_base = Builder.ptr_add b Raw dst_buf_raw dst_p_off in
-      let p_bytes =
-        Builder.binop b I64 Mul len (Builder.const_int b (ptr_stride * 8))
-      in
-      Builder.emit_void
-        b
-        (Memcpy { dst = dst_p_base; src = src_p_base; bytes = p_bytes }));
-    let dst_hdr2 = Builder.load b ~ptr:dst_p ~offset:0 (Ptr Gc) in
+        ~ptr:(Builder.as_raw b src_hdr2)
+        ~offset:Array_header.data_offset
+        (Ptr Gc)
+    in
+    let src_base = elem_base_raw b ~elem_layout (Builder.as_raw b src_buf) in
+    let copy_bytes = Builder.binop b I64 Mul len (Builder.const_int b stride) in
+    Builder.emit_void
+      b
+      (Memcpy { dst = dst_base; src = src_base; bytes = copy_bytes });
+    let dst_hdr2 = Builder.load b ~ptr:dst ~offset:0 (Ptr Gc) in
     let dst_hdr2_raw = Builder.as_raw b dst_hdr2 in
-    Builder.store b ~ptr:dst_hdr2_raw ~offset:16 ~value:dst_buf (Ptr Gc);
+    Builder.store
+      b
+      ~ptr:dst_hdr2_raw
+      ~offset:Array_header.data_offset
+      ~value:dst_buf
+      (Ptr Gc);
     Builder.terminate b (Jump { target = done_bb; args = [] });
     Builder.switch_to b done_bb)
 ;;

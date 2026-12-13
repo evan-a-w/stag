@@ -17,9 +17,9 @@ end
 type t =
   { id : Global_id.t
   ; name : string
-  ; scalar_bytes : int
-  ; scalar_align : int
-  ; ptr_words : int
+  ; bytes : int
+  ; align : int
+  ; ptr_bitmap : Bitmap.t
   ; mutable_ : bool
   ; init : Init.t
   }

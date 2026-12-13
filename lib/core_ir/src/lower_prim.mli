@@ -4,8 +4,7 @@ open Lower_ctx
 module Arg_loc : sig
   type t =
     { layout : Layout.t
-    ; s : Vreg.t
-    ; p : Vreg.t
+    ; addr : Vreg.t
     }
 end
 
@@ -16,16 +15,14 @@ val lower_prim_op
   :  Fn_ctx.t
   -> Compiled.Prim_op.t
   -> args:Arg_loc.t array
-  -> dst_s:Vreg.t
-  -> dst_p:Vreg.t
+  -> dst:Vreg.t
   -> unit
 
 val lower_prim
   :  Fn_ctx.t
   -> Prim.t
   -> args:Arg_loc.t array
-  -> dst_s:Vreg.t
-  -> dst_p:Vreg.t
+  -> dst:Vreg.t
   -> unit
 
 val extern_param_layouts : C_signature.t -> Layout.t array
@@ -36,6 +33,5 @@ val lower_extern_call
   -> symbol:string
   -> signature:C_signature.t
   -> args:Arg_loc.t array
-  -> dst_s:Vreg.t
-  -> dst_p:Vreg.t
+  -> dst:Vreg.t
   -> unit

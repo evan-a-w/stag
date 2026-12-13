@@ -1,11 +1,11 @@
 open! Import
 
-(** The box a capture of code is passed to its run in: its scalar bytes, then
-    its pointer words. *)
+(** The box a capture of code is passed to its run in: its total byte size and
+    normalized word-level pointer bitmap (matching [Bitmap.to_words]). *)
 module Capture_box : sig
   type t =
-    { scalar_bytes : int
-    ; ptr_words : int
+    { bytes : int
+    ; ptr_bitmap : int64 array
     }
   [@@deriving equal, sexp_of]
 end

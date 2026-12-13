@@ -24,7 +24,7 @@
  * ========================================================================= */
 
 static uint64_t g_empty_block[2] = {
-  ((uint64_t)STAG_KIND_SCANNED << 2) | (uint64_t)STAG_COLOR_IMMORTAL,
+  ((uint64_t)STAG_KIND_PTR_ONLY << 2) | (uint64_t)STAG_COLOR_IMMORTAL,
   0ULL,
 };
 
@@ -463,8 +463,8 @@ void stag_heap_shutdown_rt(stag_rt_t *rt) {
   memset(heap, 0, sizeof(*heap));
 }
 
-uint64_t stag_heap_footprint_words_rt(const stag_rt_t *rt, uint64_t header) {
-  uint64_t words = stag_header_size_words(header);
+uint64_t stag_heap_footprint_words_for_size_rt(const stag_rt_t *rt,
+                                               uint64_t words) {
   if (words == 0) {
     return 0;
   }
@@ -474,36 +474,14 @@ uint64_t stag_heap_footprint_words_rt(const stag_rt_t *rt, uint64_t header) {
   return (uint64_t)k_size_classes[rt->heap.class_of_words[words]] + 1ULL;
 }
 
-void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header) {
-  stag_rt_require(rt, "stag_heap_alloc");
-  stag_heap_state_t *heap = &rt->heap;
+uint64_t stag_heap_footprint_words_rt(const stag_rt_t *rt, uint64_t header) {
+  return stag_heap_footprint_words_for_size_rt(
+      rt, stag_fixed_header_size_words(header));
+}
 
-  uint8_t kind = stag_header_kind(header);
-  uint8_t color = stag_header_color(header);
-  if (kind != STAG_KIND_SCANNED &&
-      kind != STAG_KIND_BYTES &&
-      kind != STAG_KIND_HANDLE) {
-    stag_rt_fatal("stag_heap_alloc: invalid block kind %u", (unsigned)kind);
-  }
-  if (color == STAG_COLOR_MARKED || color > STAG_COLOR_IMMORTAL) {
-    stag_rt_fatal("stag_heap_alloc: invalid block color %u", (unsigned)color);
-  }
-  uint64_t words = stag_header_size_words(header);
-  if (kind == STAG_KIND_SCANNED && stag_header_scalar_words(header) > words) {
-    stag_rt_fatal("stag_heap_alloc: scalar_words > size_words");
-  }
-  if (kind == STAG_KIND_HANDLE) {
-    uint64_t low = (header >> 8) & STAG_HEADER_MAX_SCALAR_WORDS;
-    if (words < 1ULL || low != 1ULL) {
-      stag_rt_fatal("stag_heap_alloc: invalid handle header (size=%" PRIu64
-                    ", low=%" PRIu64 ")",
-                    words, low);
-    }
-  }
-  if (words == 0) {
-    return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
-  }
-
+static void *heap_alloc_raw(stag_heap_state_t *heap,
+                            uint64_t header,
+                            uint64_t words) {
   void *block = NULL;
   if (words > STAG_MAX_SMALL_WORDS) {
     block = alloc_large(heap, header, words);
@@ -523,6 +501,34 @@ void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header) {
 
   heap->live_blocks++;
   heap->live_words += words;
+  return block;
+}
+
+void *stag_heap_alloc_rt(stag_rt_t *rt, uint64_t header) {
+  stag_rt_require(rt, "stag_heap_alloc");
+  const char *err = stag_validate_fixed_header(
+      header, /*allow_handle=*/true, /*allow_immortal=*/true,
+      /*allow_marked=*/false);
+  if (err != NULL) {
+    stag_rt_fatal("stag_heap_alloc: %s", err);
+  }
+  uint8_t kind = stag_header_kind(header);
+  uint64_t words = stag_fixed_header_size_words(header);
+  if (words == 0) {
+    return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
+  }
+  return heap_alloc_raw(&rt->heap, header, words);
+}
+
+void *stag_heap_alloc_array_rt(stag_rt_t *rt,
+                               const stag_array_desc_t *desc,
+                               uint64_t capacity) {
+  stag_rt_require(rt, "stag_heap_alloc_array");
+  uint64_t words = stag_array_alloc_size_words(desc, capacity,
+                                               "stag_heap_alloc_array");
+  uint64_t header = stag_header_desc_array(desc, STAG_COLOR_UNMARKED);
+  void *block = heap_alloc_raw(&rt->heap, header, words);
+  memcpy(block, &capacity, sizeof(capacity));
   return block;
 }
 
@@ -563,7 +569,7 @@ void *stag_rt_heap_block_start(const stag_rt_t *rt, const void *addr) {
   if (stag_header_kind(header) == STAG_KIND_FREE) {
     return NULL;
   }
-  if (within < stag_header_size_words(header) * 8ULL) {
+  if (within < stag_block_size_words(block, header) * 8ULL) {
     return block;
   }
   return NULL;
@@ -621,23 +627,24 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
           continue;
         }
         uint8_t color = stag_header_color(h);
+        uint64_t words = stag_block_size_words(block, h);
         if (color == STAG_COLOR_UNMARKED) {
           if (kind == STAG_KIND_HANDLE && heap->handle_finalizer != NULL) {
             heap->handle_finalizer(block, heap->handle_finalizer_userdata);
           }
           stats.freed_blocks++;
-          stats.freed_words += stag_header_size_words(h);
+          stats.freed_words += words;
           stag_header_store(block, stag_header_free(class_words));
         } else if (color == STAG_COLOR_MARKED) {
           kept++;
           stats.kept_blocks++;
-          stats.kept_words += stag_header_size_words(h);
+          stats.kept_words += words;
           stats.kept_footprint_words += (uint64_t)class_words + 1ULL;
           stag_header_store(block, stag_header_with_color(h, STAG_COLOR_UNMARKED));
         } else { /* STAG_COLOR_IMMORTAL */
           kept++;
           stats.kept_blocks++;
-          stats.kept_words += stag_header_size_words(h);
+          stats.kept_words += words;
           stats.kept_footprint_words += (uint64_t)class_words + 1ULL;
         }
       }
@@ -660,19 +667,20 @@ stag_sweep_stats_t stag_heap_sweep_rt(stag_rt_t *rt) {
       uint64_t h = stag_header_load(block);
       uint8_t kind = stag_header_kind(h);
       uint8_t color = stag_header_color(h);
+      uint64_t words = stag_block_size_words(block, h);
       uint64_t footprint = (uint64_t)r->pages * (STAG_PAGE_BYTES / 8U);
       if (color == STAG_COLOR_UNMARKED) {
         if (kind == STAG_KIND_HANDLE && heap->handle_finalizer != NULL) {
           heap->handle_finalizer(block, heap->handle_finalizer_userdata);
         }
         stats.freed_blocks++;
-        stats.freed_words += stag_header_size_words(h);
+        stats.freed_words += words;
         *link = r->next;
         release_region_backing(heap, r);
         freed_any_region = true;
       } else {
         stats.kept_blocks++;
-        stats.kept_words += stag_header_size_words(h);
+        stats.kept_words += words;
         stats.kept_footprint_words += footprint;
         if (color == STAG_COLOR_MARKED) {
           stag_header_store(block, stag_header_with_color(h, STAG_COLOR_UNMARKED));
@@ -706,10 +714,21 @@ void stag_heap_iter_rt(const stag_rt_t *rt, stag_block_iter_fn fn, void *ctx) {
     for (size_t i = 0; i < r->slots; i++) {
       void *block = region_block(r, i);
       if (stag_header_kind(stag_header_load(block)) != STAG_KIND_FREE) {
-        fn(block, ctx);
+        fn(block, r->slot_bytes, ctx);
       }
     }
   }
+}
+
+typedef struct {
+  stag_block_visit_fn fn;
+  void *userdata;
+} heap_visitor_t;
+
+static void visit_heap_block(void *block, size_t slot_bytes, void *ctx) {
+  (void)slot_bytes;
+  heap_visitor_t *visitor = ctx;
+  visitor->fn(block, visitor->userdata);
 }
 
 void stag_rt_heap_iter(const stag_rt_t *rt,
@@ -718,7 +737,8 @@ void stag_rt_heap_iter(const stag_rt_t *rt,
   if (rt == NULL || !rt->initialized || fn == NULL) {
     return;
   }
-  stag_heap_iter_rt(rt, fn, userdata);
+  heap_visitor_t visitor = {fn, userdata};
+  stag_heap_iter_rt(rt, visit_heap_block, &visitor);
 }
 
 /* =========================================================================
@@ -787,14 +807,14 @@ void stag_register_static_blocks(const void *const *blocks, size_t count) {
 void *stag_rt_static_alloc(stag_rt_t *rt, uint64_t header) {
   stag_rt_require(rt, "stag_rt_static_alloc");
 
+  const char *err = stag_validate_fixed_header(
+      header, /*allow_handle=*/false, /*allow_immortal=*/true,
+      /*allow_marked=*/true);
+  if (err != NULL) {
+    stag_rt_fatal("stag_rt_static_alloc: %s", err);
+  }
   uint8_t kind = stag_header_kind(header);
-  if (kind != STAG_KIND_SCANNED && kind != STAG_KIND_BYTES) {
-    stag_rt_fatal("stag_rt_static_alloc: invalid block kind %u", (unsigned)kind);
-  }
-  uint64_t words = stag_header_size_words(header);
-  if (kind == STAG_KIND_SCANNED && stag_header_scalar_words(header) > words) {
-    stag_rt_fatal("stag_rt_static_alloc: scalar_words > size_words");
-  }
+  uint64_t words = stag_fixed_header_size_words(header);
   if (words == 0) {
     return (kind == STAG_KIND_BYTES) ? stag_empty_bytes() : stag_empty_block();
   }
@@ -847,7 +867,8 @@ bool stag_rt_static_owns(const stag_rt_t *rt, const void *addr) {
       continue;
     }
     uintptr_t base = (uintptr_t)block;
-    uint64_t words = stag_header_size_words(stag_header_load(block));
+    uint64_t h = stag_header_load(block);
+    uint64_t words = stag_block_size_words(block, h);
     if (words == 0ULL) {
       if (p == base) {
         return true;
@@ -889,7 +910,7 @@ bool stag_static_is_block_base_rt(const stag_rt_t *rt, const void *addr) {
         return false;
       }
       uint64_t h = stag_header_load(block);
-      uint64_t size_words = stag_header_size_words(h);
+      uint64_t size_words = stag_block_size_words(block, h);
       if (size_words > ((uint64_t)(seg->used - off) / 8ULL) - 1ULL) {
         return false;
       }
@@ -941,7 +962,7 @@ void stag_rt_static_iter(const stag_rt_t *rt,
     while (off < seg->used) {
       void *block = seg->base + off + 8U;
       uint64_t h = stag_header_load(block);
-      uint64_t size_words = stag_header_size_words(h);
+      uint64_t size_words = stag_block_size_words(block, h);
       size_t step = (size_t)((size_words + 1ULL) * 8ULL);
       fn(block, userdata);
       off += step;
@@ -950,6 +971,153 @@ void stag_rt_static_iter(const stag_rt_t *rt,
   if (segs != stack_buf) {
     free(segs);
   }
+}
+
+/* =========================================================================
+ * Runtime-Owned Descriptor Interning Pool
+ * ========================================================================= */
+
+void stag_desc_pool_init_rt(stag_rt_t *rt) {
+  memset(&rt->desc_pool, 0, sizeof(rt->desc_pool));
+}
+
+void stag_desc_pool_shutdown_rt(stag_rt_t *rt) {
+  stag_desc_pool_t *p = &rt->desc_pool;
+  for (size_t i = 0; i < p->type_count; i++) {
+    free(p->type_descs[i]);
+  }
+  free(p->type_descs);
+  for (size_t i = 0; i < p->array_count; i++) {
+    free(p->array_descs[i]);
+  }
+  free(p->array_descs);
+  memset(p, 0, sizeof(*p));
+}
+
+static void check_bitmap_tail(const uint64_t *bitmap,
+                              uint32_t ptrdata_words,
+                              const char *where) {
+  uint32_t rem = ptrdata_words % 64U;
+  if (rem != 0U) {
+    uint64_t last = bitmap[ptrdata_words / 64U];
+    uint64_t valid_mask = (UINT64_C(1) << rem) - 1ULL;
+    if ((last & ~valid_mask) != 0ULL) {
+      stag_rt_fatal("%s: bitmap has set bits beyond ptrdata_words (%u)",
+                    where, ptrdata_words);
+    }
+  }
+}
+
+const stag_type_desc_t *stag_rt_intern_type_desc(stag_rt_t *rt,
+                                                 uint32_t size_words,
+                                                 uint32_t ptrdata_words,
+                                                 const uint64_t *bitmap) {
+  stag_rt_require(rt, "stag_rt_intern_type_desc");
+  if (ptrdata_words > size_words) {
+    stag_rt_fatal("stag_rt_intern_type_desc: ptrdata_words (%u) > size_words (%u)",
+                  ptrdata_words, size_words);
+  }
+  size_t n_words = stag_bitmap_word_count(ptrdata_words);
+  if (n_words > 0U && bitmap == NULL) {
+    stag_rt_fatal("stag_rt_intern_type_desc: NULL bitmap with ptrdata_words=%u",
+                  ptrdata_words);
+  }
+  check_bitmap_tail(bitmap, ptrdata_words, "stag_rt_intern_type_desc");
+
+  stag_desc_pool_t *p = &rt->desc_pool;
+  for (size_t i = 0; i < p->type_count; i++) {
+    stag_type_desc_t *d = p->type_descs[i];
+    if (d->size_words == size_words &&
+        d->ptrdata_words == ptrdata_words &&
+        (n_words == 0U ||
+         memcmp(d->bitmap, bitmap, n_words * sizeof(uint64_t)) == 0)) {
+      return d;
+    }
+  }
+
+  size_t alloc_bytes = sizeof(stag_type_desc_t) + n_words * sizeof(uint64_t);
+  stag_type_desc_t *desc = (stag_type_desc_t *)xmalloc(alloc_bytes);
+  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
+    free(desc);
+    stag_rt_fatal("stag_rt_intern_type_desc: invalid descriptor address");
+  }
+  desc->size_words = size_words;
+  desc->ptrdata_words = ptrdata_words;
+  if (n_words > 0U) {
+    memcpy(desc->bitmap, bitmap, n_words * sizeof(uint64_t));
+  }
+
+  if (p->type_count == p->type_cap) {
+    size_t new_cap = (p->type_cap == 0U) ? 16U : (p->type_cap * 2U);
+    if (new_cap < p->type_cap ||
+        new_cap > SIZE_MAX / sizeof(stag_type_desc_t *)) {
+      free(desc);
+      stag_rt_fatal("stag_rt_intern_type_desc: table overflow");
+    }
+    p->type_descs = (stag_type_desc_t **)xrealloc(
+        p->type_descs, new_cap * sizeof(stag_type_desc_t *));
+    p->type_cap = new_cap;
+  }
+  p->type_descs[p->type_count++] = desc;
+  return desc;
+}
+
+const stag_array_desc_t *stag_rt_intern_array_desc(stag_rt_t *rt,
+                                                   uint32_t elem_bytes,
+                                                   uint32_t elem_ptrdata_words,
+                                                   const uint64_t *elem_bitmap) {
+  stag_rt_require(rt, "stag_rt_intern_array_desc");
+  if (elem_ptrdata_words > 0U) {
+    if ((elem_bytes % 8U) != 0U ||
+        (uint64_t)elem_ptrdata_words * 8ULL > (uint64_t)elem_bytes) {
+      stag_rt_fatal("stag_rt_intern_array_desc: invalid elem_bytes=%u for "
+                    "elem_ptrdata_words=%u",
+                    elem_bytes, elem_ptrdata_words);
+    }
+  }
+  size_t n_words = stag_bitmap_word_count(elem_ptrdata_words);
+  if (n_words > 0U && elem_bitmap == NULL) {
+    stag_rt_fatal("stag_rt_intern_array_desc: NULL bitmap with elem_ptrdata_words=%u",
+                  elem_ptrdata_words);
+  }
+  check_bitmap_tail(elem_bitmap, elem_ptrdata_words, "stag_rt_intern_array_desc");
+
+  stag_desc_pool_t *p = &rt->desc_pool;
+  for (size_t i = 0; i < p->array_count; i++) {
+    stag_array_desc_t *d = p->array_descs[i];
+    if (d->elem_bytes == elem_bytes &&
+        d->elem_ptrdata_words == elem_ptrdata_words &&
+        (n_words == 0U ||
+         memcmp(d->elem_bitmap, elem_bitmap, n_words * sizeof(uint64_t)) == 0)) {
+      return d;
+    }
+  }
+
+  size_t alloc_bytes = sizeof(stag_array_desc_t) + n_words * sizeof(uint64_t);
+  stag_array_desc_t *desc = (stag_array_desc_t *)xmalloc(alloc_bytes);
+  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
+    free(desc);
+    stag_rt_fatal("stag_rt_intern_array_desc: invalid descriptor address");
+  }
+  desc->elem_bytes = elem_bytes;
+  desc->elem_ptrdata_words = elem_ptrdata_words;
+  if (n_words > 0U) {
+    memcpy(desc->elem_bitmap, elem_bitmap, n_words * sizeof(uint64_t));
+  }
+
+  if (p->array_count == p->array_cap) {
+    size_t new_cap = (p->array_cap == 0U) ? 16U : (p->array_cap * 2U);
+    if (new_cap < p->array_cap ||
+        new_cap > SIZE_MAX / sizeof(stag_array_desc_t *)) {
+      free(desc);
+      stag_rt_fatal("stag_rt_intern_array_desc: table overflow");
+    }
+    p->array_descs = (stag_array_desc_t **)xrealloc(
+        p->array_descs, new_cap * sizeof(stag_array_desc_t *));
+    p->array_cap = new_cap;
+  }
+  p->array_descs[p->array_count++] = desc;
+  return desc;
 }
 
 /* =========================================================================

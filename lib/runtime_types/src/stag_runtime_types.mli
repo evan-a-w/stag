@@ -59,3 +59,13 @@ val shape : t -> Type.ty -> (Shape.t, Error.t) Result.t
 
 (** [shape], laid out by [Layout.of_shape]. *)
 val layout : t -> Type.ty -> (Layout.t, Error.t) Result.t
+
+(** Apply concrete instance bindings and default any remaining open type, row or
+    presence variables for physical layout only. *)
+val concretize
+  :  fresh_id:(unit -> int)
+  -> ty_map:Type.ty Int.Map.t
+  -> row_map:Type.row Int.Map.t
+  -> pres_map:Type.presence Int.Map.t
+  -> Type.ty
+  -> Type.ty

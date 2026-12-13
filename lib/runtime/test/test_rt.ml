@@ -11,13 +11,9 @@ let%expect_test "lifecycle, empty atoms, and use-after-destroy" =
   let rt = Rt.create () in
   let e_blk = Rt.empty_block () in
   let e_bytes = Rt.empty_bytes () in
-  let g_empty =
-    Rt.gc_alloc rt (Header.scanned ~size_words:0 ~scalar_words:0 Unmarked)
-  in
+  let g_empty = Rt.gc_alloc rt (Header.ptr_only ~size_words:0 Unmarked) in
   let g_empty_b = Rt.gc_alloc rt (Header.bytes ~length:0 Unmarked) in
-  let r_empty =
-    Rt.region_alloc rt (Header.scanned ~size_words:0 ~scalar_words:0 Unmarked)
-  in
+  let r_empty = Rt.region_alloc rt (Header.ptr_only ~size_words:0 Unmarked) in
   let s_empty = Rt.static_alloc rt (Header.bytes ~length:0 Immortal) in
   let atoms_match =
     Addr.equal e_blk g_empty
@@ -34,11 +30,7 @@ let%expect_test "lifecycle, empty atoms, and use-after-destroy" =
   Rt.destroy rt;
   let after_destroy =
     [ capture_exn (fun () ->
-        ignore
-          (Rt.gc_alloc
-             rt
-             (Header.scanned ~size_words:1 ~scalar_words:1 Unmarked)
-           : Addr.t))
+        ignore (Rt.gc_alloc rt (Header.bytes ~length:8 Unmarked) : Addr.t))
     ; capture_exn (fun () -> ignore (Rt.gc_collect rt : Rt.Gc_stats.t))
     ; capture_exn (fun () -> ignore (Rt.region_enter rt : Rt.Region_mark.t))
     ; capture_exn (fun () -> ignore (Rt.shadow_push rt ~slots:1 : Addr.t))
@@ -61,7 +53,7 @@ let%expect_test "lifecycle, empty atoms, and use-after-destroy" =
     {|
     ((atoms_match true)
      (empty_headers
-      ((Scanned (size_words 0) (scalar_words 0) (color Immortal))
+      ((Ptr_only (size_words 0) (color Immortal))
        (Bytes (length 0) (color Immortal))))
      (is_destroyed true) (all_raised true) (inv_error true))
     |}]
@@ -71,14 +63,10 @@ let%expect_test "heap, interior pointers, large blocks, and GC" =
   let rt = Rt.create () in
   let slot = Rt.shadow_push rt ~slots:2 in
   let small =
-    Rt.gc_alloc rt (Header.scanned ~size_words:4 ~scalar_words:2 Unmarked)
+    Rt.gc_alloc rt (Header.inline_bitmap ~size_words:4 ~bitmap:#0xCL Unmarked)
   in
-  let large =
-    Rt.gc_alloc rt (Header.scanned ~size_words:1500 ~scalar_words:1500 Unmarked)
-  in
-  let dead =
-    Rt.gc_alloc rt (Header.scanned ~size_words:3 ~scalar_words:3 Unmarked)
-  in
+  let large = Rt.gc_alloc rt (Header.bytes ~length:(1500 * 8) Unmarked) in
+  let dead = Rt.gc_alloc rt (Header.bytes ~length:24 Unmarked) in
   Memory.store_64 small #42L;
   Memory.store_64 (Addr.add large (1499 * 8)) #99L;
   Memory.store_addr slot small;
@@ -133,11 +121,9 @@ let%expect_test "data stack regions, GC rooting, and stale mark errors" =
   let rt = Rt.create () in
   let m1 = Rt.region_enter rt in
   let reg_blk =
-    Rt.region_alloc rt (Header.scanned ~size_words:2 ~scalar_words:1 Unmarked)
+    Rt.region_alloc rt (Header.inline_bitmap ~size_words:2 ~bitmap:#2L Unmarked)
   in
-  let heap_blk =
-    Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:2 Unmarked)
-  in
+  let heap_blk = Rt.gc_alloc rt (Header.bytes ~length:16 Unmarked) in
   Memory.store_64 heap_blk #777L;
   Memory.store_addr (Addr.add reg_blk 8) heap_blk;
   let m2 = Rt.region_enter rt in
@@ -202,7 +188,7 @@ let%expect_test "shadow stack, static globals, and extra root slots" =
   let _ = Rt.shadow_push rt ~slots:1 in
   Rt.shadow_set rt 0 b_shadow;
   let shadow_roundtrip = Addr.equal (Rt.shadow_get rt 0) b_shadow in
-  Memory.store_addr (Rt.Global.ptrs g) b_global;
+  Memory.store_addr (Addr.add (Rt.Global.addr g) 8) b_global;
   let ridx = Rt.root_slot_push rt b_extra in
   let extra_roundtrip = Addr.equal (Rt.root_slot_get rt ridx) b_extra in
   let stats1 = Rt.gc_collect rt in

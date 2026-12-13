@@ -169,255 +169,60 @@ let with_state ?gc_config f =
 
 let make_value state rt ty ~init =
   let layout = layout_exn rt ty in
-  Runtime_state.with_temp_value state layout ~f:(fun ~scalars ~ptrs ->
-    init ~layout ~dst_s:scalars ~dst_p:ptrs;
-    Value.of_memory
-      ~state
-      ~runtime_types:rt
-      ~ty
-      ~layout
-      ~src_s:scalars
-      ~src_p:ptrs)
+  Runtime_state.with_temp_value state layout ~f:(fun ~addr ->
+    init ~layout ~dst:addr;
+    Value.of_memory ~state ~runtime_types:rt ~ty ~layout ~src:addr)
 ;;
 
-let write_int dst_s n = Memory.store_64 dst_s (Int64_u.of_int n)
+let write_int dst n = Memory.store_64 dst (Int64_u.of_int n)
+let write_bool dst b = Memory.store_8 dst (Int8_u.of_int (if b then 1 else 0))
+let write_char dst c = Memory.store_8 dst (Int8_u.of_int (Char.to_int c))
 
-let write_bool dst_s b =
-  Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
+let write_str state dst s =
+  Memory.store_addr dst (Runtime_state.alloc_string state s)
 ;;
 
-let write_char dst_s c = Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
-
-let write_str state dst_p s =
-  Memory.store_addr dst_p (Runtime_state.alloc_string state s)
-;;
-
-let write_case layout ~case ~dst_s ~dst_p ~fields =
+let write_case layout ~case ~dst ~fields =
   let plan = Layout.write_plan layout [] ~case in
-  Layout_mem.zero_plan_ptrs plan ~dst_p;
+  Layout_mem.zero_plan_ptrs plan ~dst;
   List.iteri fields ~f:(fun j f ->
     let place = Layout.place layout [ Case case; Field j ] in
-    f
-      ~layout:place.layout
-      ~dst_s:(Addr.add dst_s place.scalar_offset)
-      ~dst_p:(Addr.add dst_p (place.ptr_index * 8)));
-  Layout_mem.write_plan_tag plan ~dst_s ~dst_p
+    f ~layout:place.layout ~dst:(Addr.add dst place.offset));
+  Layout_mem.write_plan_tag plan ~dst
 ;;
 
-let write_struct layout ~dst_s ~dst_p ~fields =
-  Layout_mem.zero_ptrs dst_p ~count:(Layout.ptr_words layout);
+let write_struct layout ~dst ~fields =
+  Layout_mem.zero_ptrs (Layout.ptr_bitmap layout) ~dst;
   List.iteri fields ~f:(fun i f ->
     let place = Layout.place layout [ Field i ] in
-    f
-      ~layout:place.layout
-      ~dst_s:(Addr.add dst_s place.scalar_offset)
-      ~dst_p:(Addr.add dst_p (place.ptr_index * 8)))
+    f ~layout:place.layout ~dst:(Addr.add dst place.offset))
 ;;
 
-let write_box state elem_layout ~dst_p ~init =
+let write_box state elem_layout ~dst ~init =
   let block = Runtime_state.alloc_heap_block state elem_layout in
-  Memory.store_addr dst_p block;
-  init
-    ~layout:elem_layout
-    ~dst_s:block
-    ~dst_p:(Layout_mem.block_ptrs elem_layout block)
+  Memory.store_addr dst block;
+  init ~layout:elem_layout ~dst:block
 ;;
 
-let rec write_list state rt elem_ty elem_writer elems ~layout ~dst_s ~dst_p =
+let rec write_list state rt elem_ty elem_writer elems ~layout ~dst =
   match elems with
-  | [] -> write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]
+  | [] -> write_case layout ~case:0 ~dst ~fields:[]
   | x :: xs ->
     let pair_ty = Type.TTuple [ elem_ty; list_ty elem_ty ] in
     let pair_layout = layout_exn rt pair_ty in
     write_case
       layout
       ~case:1
-      ~dst_s
-      ~dst_p
+      ~dst
       ~fields:
-        [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-            write_box
-              state
-              pair_layout
-              ~dst_p
-              ~init:(fun ~layout ~dst_s ~dst_p ->
-                write_struct
-                  layout
-                  ~dst_s
-                  ~dst_p
-                  ~fields:
-                    [ elem_writer x
-                    ; write_list state rt elem_ty elem_writer xs
-                    ]))
+        [ (fun ~layout:_ ~dst ->
+            write_box state pair_layout ~dst ~init:(fun ~layout ~dst ->
+              write_struct
+                layout
+                ~dst
+                ~fields:
+                  [ elem_writer x; write_list state rt elem_ty elem_writer xs ]))
         ]
-;;
-
-let%expect_test "Scalar_stack: alignment, zeroing, 0-byte alloc, mark reuse" =
-  let live_before = Memory.Chunk.For_testing.live () in
-  let stack = Scalar_stack.create () in
-  let m0 = Scalar_stack.enter stack in
-  let a0 = Scalar_stack.alloc stack 0 in
-  let sizes = [| 1; 3; 7; 8; 9; 15; 16 |] in
-  let addrs = Array.create ~len:(Array.length sizes) (Addr.null ()) in
-  for i = 0 to Array.length sizes - 1 do
-    addrs.(i) <- Scalar_stack.alloc stack sizes.(i)
-  done;
-  let aligned =
-    List.init (Array.length addrs) ~f:(fun i -> Addr.is_aligned addrs.(i) 8)
-    |> List.for_all ~f:Fn.id
-  in
-  let diffs =
-    List.init
-      (Array.length addrs - 1)
-      ~f:(fun i -> Addr.diff addrs.(i + 1) addrs.(i))
-  in
-  let first = addrs.(0) in
-  let initially_zero = Int64_u.to_int (Memory.load_64 first) = 0 in
-  Memory.store_64 first (Int64_u.of_int 0x1234_5678_9abc);
-  let after_write = Int64_u.to_int (Memory.load_64 first) in
-  Scalar_stack.exit stack m0;
-  let m1 = Scalar_stack.enter stack in
-  let reused = Scalar_stack.alloc stack 8 in
-  let same_addr = Addr.equal first reused in
-  let zeroed_on_reuse = Int64_u.to_int (Memory.load_64 reused) = 0 in
-  Scalar_stack.exit stack m1;
-  let neg_exn =
-    capture_exn (fun () -> ignore (Scalar_stack.alloc stack (-1) : Addr.t))
-  in
-  let bad_seg_exn =
-    capture_exn (fun () ->
-      ignore (Scalar_stack.create ~segment_bytes:4 () : Scalar_stack.t))
-  in
-  Scalar_stack.destroy stack;
-  let after_destroy =
-    [ capture_exn (fun () ->
-        ignore (Scalar_stack.enter stack : Scalar_stack.Mark.t))
-    ; capture_exn (fun () -> ignore (Scalar_stack.alloc stack 8 : Addr.t))
-    ; capture_exn (fun () -> Scalar_stack.exit stack m1)
-    ; capture_exn (fun () -> Scalar_stack.destroy stack)
-    ]
-  in
-  let leaked = Memory.Chunk.For_testing.live () - live_before in
-  print_s
-    [%message
-      ""
-        (Addr.is_null a0 : bool)
-        (aligned : bool)
-        (diffs : int list)
-        (initially_zero : bool)
-        (after_write : int)
-        (same_addr : bool)
-        (zeroed_on_reuse : bool)
-        (neg_exn : Sexp.t)
-        (bad_seg_exn : Sexp.t)
-        (after_destroy : Sexp.t list)
-        (leaked : int)];
-  [%expect
-    {|
-    (("Addr.is_null a0" true) (aligned true) (diffs (8 8 8 8 16 16))
-     (initially_zero true) (after_write 20015998343868) (same_addr true)
-     (zeroed_on_reuse true) (neg_exn (Scalar_stack.alloc (bytes -1)))
-     (bad_seg_exn (Scalar_stack.create (segment_bytes 4)))
-     (after_destroy
-      ("Scalar_stack.enter: destroyed" "Scalar_stack.alloc: destroyed"
-       ("Scalar_stack.exit: not a live mark" (mark ((depth 1) (generation 2))))
-       "Scalar_stack.destroy: destroyed"))
-     (leaked 0))
-    |}]
-;;
-
-let%expect_test "Scalar_stack: multi-segment (>64 KiB), oversized frames, deep \
-                 marks"
-  =
-  let live_before = Memory.Chunk.For_testing.live () in
-  let stack = Scalar_stack.create () in
-  let m = Scalar_stack.enter stack in
-  let blocks = Array.create ~len:20 (Addr.null ()) in
-  for i = 0 to 19 do
-    let a = Scalar_stack.alloc stack 4096 in
-    Memory.store_64 a (Int64_u.of_int ((i * 100) + 7));
-    Memory.store_64 (Addr.add a 4088) (Int64_u.of_int ((i * 100) + 99));
-    blocks.(i) <- a
-  done;
-  let all_preserved =
-    List.init 20 ~f:(fun i ->
-      let a = blocks.(i) in
-      Int64_u.to_int (Memory.load_64 a) = (i * 100) + 7
-      && Int64_u.to_int (Memory.load_64 (Addr.add a 4088)) = (i * 100) + 99)
-    |> List.for_all ~f:Fn.id
-  in
-  let chunks_for_80k = Memory.Chunk.For_testing.live () - live_before in
-  Scalar_stack.exit stack m;
-  Scalar_stack.destroy stack;
-  let s2 = Scalar_stack.create ~segment_bytes:64 () in
-  let m_outer = Scalar_stack.enter s2 in
-  let seg_addrs = Array.create ~len:6 (Addr.null ()) in
-  for i = 0 to 5 do
-    let a = Scalar_stack.alloc s2 64 in
-    Memory.store_64 a (Int64_u.of_int (i + 1));
-    seg_addrs.(i) <- a
-  done;
-  let six_segs_ok =
-    List.init 6 ~f:(fun i ->
-      Int64_u.to_int (Memory.load_64 seg_addrs.(i)) = i + 1)
-    |> List.for_all ~f:Fn.id
-  in
-  Scalar_stack.exit s2 m_outer;
-  let m_ov = Scalar_stack.enter s2 in
-  let _fill0 = Scalar_stack.alloc s2 64 in
-  let ov256 = Scalar_stack.alloc s2 256 in
-  Memory.store_64 (Addr.add ov256 248) (Int64_u.of_int 42);
-  Scalar_stack.exit s2 m_ov;
-  let m_reuse = Scalar_stack.enter s2 in
-  let _fill0' = Scalar_stack.alloc s2 64 in
-  let ov128 = Scalar_stack.alloc s2 128 in
-  let reused_oversized = Addr.equal ov256 ov128 in
-  let ov128_zeroed = Int64_u.to_int (Memory.load_64 ov128) = 0 in
-  Scalar_stack.exit s2 m_reuse;
-  let m_grow = Scalar_stack.enter s2 in
-  let _fill0'' = Scalar_stack.alloc s2 64 in
-  let ov512 = Scalar_stack.alloc s2 512 in
-  Memory.store_64 (Addr.add ov512 504) (Int64_u.of_int 777);
-  let ov512_ok = Int64_u.to_int (Memory.load_64 (Addr.add ov512 504)) = 777 in
-  Scalar_stack.exit s2 m_grow;
-  let marks = Array.init 24 ~f:(fun _ -> Scalar_stack.enter s2) in
-  let mid_mark = marks.(10) in
-  let leaf_mark = marks.(23) in
-  Scalar_stack.exit s2 mid_mark;
-  let stale_leaf_exn = capture_exn (fun () -> Scalar_stack.exit s2 leaf_mark) in
-  let double_mid_exn = capture_exn (fun () -> Scalar_stack.exit s2 mid_mark) in
-  let fresh_at_10 = Scalar_stack.enter s2 in
-  let stale_gen_exn = capture_exn (fun () -> Scalar_stack.exit s2 mid_mark) in
-  let marks_distinct = not (Scalar_stack.Mark.equal mid_mark fresh_at_10) in
-  Scalar_stack.exit s2 marks.(0);
-  Scalar_stack.destroy s2;
-  let leaked = Memory.Chunk.For_testing.live () - live_before in
-  print_s
-    [%message
-      ""
-        (all_preserved : bool)
-        (chunks_for_80k : int)
-        (six_segs_ok : bool)
-        (reused_oversized : bool)
-        (ov128_zeroed : bool)
-        (ov512_ok : bool)
-        (stale_leaf_exn : Sexp.t)
-        (double_mid_exn : Sexp.t)
-        (stale_gen_exn : Sexp.t)
-        (marks_distinct : bool)
-        (leaked : int)];
-  [%expect
-    {|
-    ((all_preserved true) (chunks_for_80k 2) (six_segs_ok true)
-     (reused_oversized true) (ov128_zeroed true) (ov512_ok true)
-     (stale_leaf_exn
-      ("Scalar_stack.exit: not a live mark" (mark ((depth 24) (generation 1)))))
-     (double_mid_exn
-      ("Scalar_stack.exit: not a live mark" (mark ((depth 11) (generation 1)))))
-     (stale_gen_exn
-      ("Scalar_stack.exit: not a live mark" (mark ((depth 11) (generation 1)))))
-     (marks_distinct true) (leaked 0))
-    |}]
 ;;
 
 let root_table_words rt =
@@ -521,7 +326,7 @@ let%expect_test "Root_table: GC integration with Rt.gc_collect and \
   let live_before = Memory.Chunk.For_testing.live () in
   let c_rt = Rt.create () in
   let rt = Root_table.create c_rt in
-  let hdr = Header.scanned ~size_words:2 ~scalar_words:2 Unmarked in
+  let hdr = Header.bytes ~length:16 Unmarked in
   let b1 = Rt.gc_alloc c_rt hdr in
   let b2 = Rt.gc_alloc c_rt hdr in
   let b3 = Rt.gc_alloc c_rt hdr in
@@ -615,20 +420,18 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
                  & ptr, Uninhabited)"
   =
   let chunk = Memory.Chunk.create ~bytes:256 ~align:8 in
-  let base_s = Memory.Chunk.base chunk in
-  let base_p = Addr.add base_s 128 in
+  let base = Memory.Chunk.base chunk in
   let unit_s = Shape.Struct { repr = Default; fields = [] } in
   let uninhabited_s = Shape.Union { repr = Default; cases = [] } in
   let test_disc label layout cases ~prepare_case =
     let disc = Layout.discriminant layout |> Option.value_exn in
     let results =
       List.map cases ~f:(fun c ->
-        Memory.fill_zero base_s ~bytes:128;
-        Memory.fill_zero base_p ~bytes:128;
+        Memory.fill_zero base ~bytes:128;
         let plan = Layout.write_plan layout [] ~case:c in
-        Layout_mem.write_discriminant plan ~dst_s:base_s ~dst_p:base_p;
-        prepare_case c layout base_s base_p;
-        c, Layout_mem.read_discriminant disc ~src_s:base_s ~src_p:base_p)
+        Layout_mem.write_discriminant plan ~dst:base;
+        prepare_case c layout base;
+        c, Layout_mem.read_discriminant disc ~src:base)
     in
     label, disc, results
   in
@@ -637,7 +440,7 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
       (Union { repr = Default; cases = [ uninhabited_s; unit_s ] })
   in
   let r_single =
-    test_disc "single" single_layout [ 1 ] ~prepare_case:(fun _ _ _ _ -> ())
+    test_disc "single" single_layout [ 1 ] ~prepare_case:(fun _ _ _ -> ())
   in
   let tag_i8 =
     shape_layout_exn
@@ -651,7 +454,7 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
          })
   in
   let r_tag_i8 =
-    test_disc "tag_i8" tag_i8 [ 0; 1; 2 ] ~prepare_case:(fun _ _ _ _ -> ())
+    test_disc "tag_i8" tag_i8 [ 0; 1; 2 ] ~prepare_case:(fun _ _ _ -> ())
   in
   let tag_c =
     shape_layout_exn
@@ -659,7 +462,7 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
          { repr = C; cases = [ Scalar { scalar = I8; valid = None }; unit_s ] })
   in
   let r_tag_c =
-    test_disc "tag_c" tag_c [ 0; 1 ] ~prepare_case:(fun _ _ _ _ -> ())
+    test_disc "tag_c" tag_c [ 0; 1 ] ~prepare_case:(fun _ _ _ -> ())
   in
   (* 3. Wrapped scalar Niche (I8): valid=(5,254) -> niche start=255, available=6
      values: 255, 0, 1, 2, 3, 4. Put untagged at case 1 so case 0 gets 255, case
@@ -681,13 +484,13 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
       "wrapped_i8_niche"
       wrapped_i8
       [ 0; 1; 2; 3 ]
-      ~prepare_case:(fun c _ s _ ->
-        if c = 1 then Memory.store_8 s (Int8_u.of_int 5))
+      ~prepare_case:(fun c _ dst ->
+        if c = 1 then Memory.store_8 dst (Int8_u.of_int 5))
   in
   let wrapped_i8_upper_ok =
     let disc = Layout.discriminant wrapped_i8 |> Option.value_exn in
-    Memory.store_8 base_s (Int8_u.of_int 254);
-    Layout_mem.read_discriminant disc ~src_s:base_s ~src_p:base_p = 1
+    Memory.store_8 base (Int8_u.of_int 254);
+    Layout_mem.read_discriminant disc ~src:base = 1
   in
   (* 4. Wrapped scalar Niche (I16): valid=(5, 65534) -> start=65535, wraps to
      0, 1. *)
@@ -707,16 +510,16 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
       "wrapped_i16_niche"
       wrapped_i16
       [ 0; 1; 2 ]
-      ~prepare_case:(fun c _ s _ ->
-        if c = 1 then Memory.store_16 s (Int16_u.of_int 65534))
+      ~prepare_case:(fun c _ dst ->
+        if c = 1 then Memory.store_16 dst (Int16_u.of_int 65534))
   in
   let ptr_niche =
     shape_layout_exn (Union { repr = Default; cases = [ unit_s; Ptr; unit_s ] })
   in
   let r_ptr_niche =
-    test_disc "ptr_niche" ptr_niche [ 0; 1; 2 ] ~prepare_case:(fun c _ _ p ->
+    test_disc "ptr_niche" ptr_niche [ 0; 1; 2 ] ~prepare_case:(fun c _ dst ->
       if c = 1
-      then Memory.store_addr p (Addr.of_word (Nativeint_u.of_int 0x10000)))
+      then Memory.store_addr dst (Addr.of_word (Nativeint_u.of_int 0x10000)))
   in
   let inner_opt_ptr = Shape.Union { repr = Default; cases = [ unit_s; Ptr ] } in
   let nested_ptr_niche =
@@ -730,30 +533,20 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
   in
   let nested_results =
     let p0 = Layout.write_plan nested_ptr_niche [] ~case:0 in
-    Layout_mem.write_discriminant p0 ~dst_s:base_s ~dst_p:base_p;
-    let a =
-      Layout_mem.read_discriminant nested_disc ~src_s:base_s ~src_p:base_p
-    in
+    Layout_mem.write_discriminant p0 ~dst:base;
+    let a = Layout_mem.read_discriminant nested_disc ~src:base in
     let p1 = Layout.write_plan nested_ptr_niche [] ~case:1 in
-    Layout_mem.zero_plan_ptrs p1 ~dst_p:base_p;
+    Layout_mem.zero_plan_ptrs p1 ~dst:base;
     let pi0 = Layout.write_plan nested_ptr_niche [ Case 1 ] ~case:0 in
-    Layout_mem.write_discriminant pi0 ~dst_s:base_s ~dst_p:base_p;
-    Layout_mem.write_plan_tag p1 ~dst_s:base_s ~dst_p:base_p;
-    let b_outer =
-      Layout_mem.read_discriminant nested_disc ~src_s:base_s ~src_p:base_p
-    in
-    let b_inner =
-      Layout_mem.read_discriminant inner_disc ~src_s:base_s ~src_p:base_p
-    in
-    Layout_mem.zero_plan_ptrs p1 ~dst_p:base_p;
-    Memory.store_addr base_p (Addr.of_word (Nativeint_u.of_int 0x20000));
-    Layout_mem.write_plan_tag p1 ~dst_s:base_s ~dst_p:base_p;
-    let c_outer =
-      Layout_mem.read_discriminant nested_disc ~src_s:base_s ~src_p:base_p
-    in
-    let c_inner =
-      Layout_mem.read_discriminant inner_disc ~src_s:base_s ~src_p:base_p
-    in
+    Layout_mem.write_discriminant pi0 ~dst:base;
+    Layout_mem.write_plan_tag p1 ~dst:base;
+    let b_outer = Layout_mem.read_discriminant nested_disc ~src:base in
+    let b_inner = Layout_mem.read_discriminant inner_disc ~src:base in
+    Layout_mem.zero_plan_ptrs p1 ~dst:base;
+    Memory.store_addr base (Addr.of_word (Nativeint_u.of_int 0x20000));
+    Layout_mem.write_plan_tag p1 ~dst:base;
+    let c_outer = Layout_mem.read_discriminant nested_disc ~src:base in
+    let c_inner = Layout_mem.read_discriminant inner_disc ~src:base in
     a, (b_outer, b_inner), (c_outer, c_inner)
   in
   let union_with_ptrs =
@@ -763,49 +556,42 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
          ; cases = [ unit_s; Struct { repr = Default; fields = [ Ptr; Ptr ] } ]
          })
   in
-  Memory.store_addr base_p (Addr.of_word (Nativeint_u.of_int 0xdead0));
+  Memory.store_addr base (Addr.of_word (Nativeint_u.of_int 0xdead0));
   Memory.store_addr
-    (Addr.add base_p 8)
+    (Addr.add base 8)
     (Addr.of_word (Nativeint_u.of_int 0xdead8));
   let plan_unit = Layout.write_plan union_with_ptrs [] ~case:0 in
-  Layout_mem.write_discriminant plan_unit ~dst_s:base_s ~dst_p:base_p;
+  Layout_mem.write_discriminant plan_unit ~dst:base;
   let stale_ptrs_zeroed =
-    Addr.is_non_pointer (Memory.load_addr base_p)
-    && Addr.is_null (Memory.load_addr (Addr.add base_p 8))
+    Addr.is_non_pointer (Memory.load_addr base)
+    && Addr.is_null (Memory.load_addr (Addr.add base 8))
   in
   let uninh_layout = shape_layout_exn uninhabited_s in
   let uninh_disc = Layout.discriminant uninh_layout |> Option.value_exn in
   let uninh_exn =
     capture_exn (fun () ->
-      ignore
-        (Layout_mem.read_discriminant uninh_disc ~src_s:base_s ~src_p:base_p
-         : int))
+      ignore (Layout_mem.read_discriminant uninh_disc ~src:base : int))
   in
   let ptr_niche_real_heap =
     with_state (fun state ->
       let real_ptr = Runtime_state.alloc_string state "real-heap-ptr" in
       let disc = Layout.discriminant ptr_niche |> Option.value_exn in
-      Memory.store_addr base_p real_ptr;
-      let with_heap_ptr =
-        Layout_mem.read_discriminant disc ~src_s:base_s ~src_p:base_p
-      in
-      Memory.store_addr base_p (Addr.of_word (Nativeint_u.of_int 50));
+      Memory.store_addr base real_ptr;
+      let with_heap_ptr = Layout_mem.read_discriminant disc ~src:base in
+      Memory.store_addr base (Addr.of_word (Nativeint_u.of_int 50));
       let with_out_of_range_non_ptr =
-        Layout_mem.read_discriminant disc ~src_s:base_s ~src_p:base_p
+        Layout_mem.read_discriminant disc ~src:base
       in
       with_heap_ptr, with_out_of_range_non_ptr)
   in
-  let ptr_tag_disc = Layout.Discriminant.Tag (Ptr { ptr_index = 0 }) in
+  let ptr_tag_disc = Layout.Discriminant.Tag (Ptr { offset = 0 }) in
   let ptr_tag_results =
     List.map [ 0; 1; 2 ] ~f:(fun c ->
       let plan : Layout.Write_plan.t =
-        { ptr_index = 0
-        ; ptr_words = 1
-        ; discriminant = Some (Ptr { ptr_index = 0 }, c)
-        }
+        { ptr_offsets = [ 0 ]; discriminant = Some (Ptr { offset = 0 }, c) }
       in
-      Layout_mem.write_discriminant plan ~dst_s:base_s ~dst_p:base_p;
-      c, Layout_mem.read_discriminant ptr_tag_disc ~src_s:base_s ~src_p:base_p)
+      Layout_mem.write_discriminant plan ~dst:base;
+      c, Layout_mem.read_discriminant ptr_tag_disc ~src:base)
   in
   Memory.Chunk.destroy chunk;
   print_s
@@ -827,24 +613,22 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
     {|
     ((r_single (single (Single (case 1)) ((1 1))))
      (r_tag_i8
-      (tag_i8 (Tag (Scalar (scalar_offset 0) (scalar I8))) ((0 0) (1 1) (2 2))))
-     (r_tag_c
-      (tag_c (Tag (Scalar (scalar_offset 0) (scalar I32))) ((0 0) (1 1))))
+      (tag_i8 (Tag (Scalar (offset 0) (scalar I8))) ((0 0) (1 1) (2 2))))
+     (r_tag_c (tag_c (Tag (Scalar (offset 0) (scalar I32))) ((0 0) (1 1))))
      (r_wrapped_i8
       (wrapped_i8_niche
-       (Niche (leaf (Scalar (scalar_offset 0) (scalar I8))) (untagged 1)
-        (first 0) (last 3) (start 255))
+       (Niche (leaf (Scalar (offset 0) (scalar I8))) (untagged 1) (first 0)
+        (last 3) (start 255))
        ((0 0) (1 1) (2 2) (3 3))))
      (wrapped_i8_upper_ok true)
      (r_wrapped_i16
       (wrapped_i16_niche
-       (Niche (leaf (Scalar (scalar_offset 0) (scalar I16))) (untagged 1)
-        (first 0) (last 2) (start 65535))
+       (Niche (leaf (Scalar (offset 0) (scalar I16))) (untagged 1) (first 0)
+        (last 2) (start 65535))
        ((0 0) (1 1) (2 2))))
      (r_ptr_niche
       (ptr_niche
-       (Niche (leaf (Ptr (ptr_index 0))) (untagged 1) (first 0) (last 2)
-        (start 0))
+       (Niche (leaf (Ptr (offset 0))) (untagged 1) (first 0) (last 2) (start 0))
        ((0 0) (1 1) (2 2))))
      (ptr_niche_real_heap (1 1)) (ptr_tag_results ((0 0) (1 1) (2 2)))
      (nested_results (0 (1 0) (1 1))) (stale_ptrs_zeroed true)
@@ -852,9 +636,7 @@ let%expect_test "Layout_mem: discriminants (Single, Tag, wrapped Niche scalar \
     |}]
 ;;
 
-let%expect_test "Layout_mem: copy, copy_to_block, copy_from_block, zero_ptrs, \
-                 bytes/ptrs"
-  =
+let%expect_test "Layout_mem: copy, zero_ptrs, extract_live_ptrs, bytes" =
   let layout =
     shape_layout_exn
       (Struct
@@ -868,66 +650,60 @@ let%expect_test "Layout_mem: copy, copy_to_block, copy_from_block, zero_ptrs, \
          })
   in
   let chunk = Memory.Chunk.create ~bytes:256 ~align:8 in
-  let src_s = Memory.Chunk.base chunk in
-  let src_p = Addr.add src_s 32 in
-  let blk = Addr.add src_s 64 in
-  let dst_s = Addr.add src_s 128 in
-  let dst_p = Addr.add src_s 160 in
+  let src = Memory.Chunk.base chunk in
+  let dst = Addr.add src 64 in
+  let dst2 = Addr.add src 128 in
   let p_i64 = Layout.place layout [ Field 0 ] in
   let p_i8 = Layout.place layout [ Field 1 ] in
   let p_ptr0 = Layout.place layout [ Field 2 ] in
   let p_ptr1 = Layout.place layout [ Field 3 ] in
-  Memory.store_64 (Addr.add src_s p_i64.scalar_offset) (Int64_u.of_int 987654);
-  Memory.store_8 (Addr.add src_s p_i8.scalar_offset) (Int8_u.of_int 0xab);
+  Memory.store_64 (Addr.add src p_i64.offset) (Int64_u.of_int 987654);
+  Memory.store_8 (Addr.add src p_i8.offset) (Int8_u.of_int 0xab);
   let w0 = Addr.of_word (Nativeint_u.of_int 0x10000) in
   let w1 = Addr.of_word (Nativeint_u.of_int 0x20000) in
-  Memory.store_addr (Addr.add src_p (p_ptr0.ptr_index * 8)) w0;
-  Memory.store_addr (Addr.add src_p (p_ptr1.ptr_index * 8)) w1;
-  Layout_mem.copy_to_block layout ~src_s ~src_p ~dst:blk;
-  Layout_mem.copy_from_block layout ~src:blk ~dst_s ~dst_p;
-  let dst2_s = Addr.add src_s 192 in
-  let dst2_p = Addr.add src_s 224 in
-  Layout_mem.copy layout ~src_s:dst_s ~src_p:dst_p ~dst_s:dst2_s ~dst_p:dst2_p;
+  Memory.store_addr (Addr.add src p_ptr0.offset) w0;
+  Memory.store_addr (Addr.add src p_ptr1.offset) w1;
+  Layout_mem.copy layout ~src ~dst;
+  Layout_mem.copy layout ~src:dst ~dst:dst2;
   let empty_layout =
     shape_layout_exn (Struct { repr = Default; fields = [] })
   in
-  Layout_mem.copy
-    empty_layout
-    ~src_s:(Addr.null ())
-    ~src_p:(Addr.null ())
-    ~dst_s:(Addr.null ())
-    ~dst_p:(Addr.null ());
-  let block_ptr_offset = Addr.diff (Layout_mem.block_ptrs layout blk) blk in
+  Layout_mem.copy empty_layout ~src:(Addr.null ()) ~dst:(Addr.null ());
   let copied_i64 =
-    Int64_u.to_int (Memory.load_64 (Addr.add dst2_s p_i64.scalar_offset))
+    Int64_u.to_int (Memory.load_64 (Addr.add dst2 p_i64.offset))
   in
-  let copied_i8 =
-    Layout_mem.load_scalar_int I8 (Addr.add dst2_s p_i8.scalar_offset)
+  let copied_i8 = Layout_mem.load_scalar_int I8 (Addr.add dst2 p_i8.offset) in
+  let extracted =
+    Layout_mem.extract_live_ptrs
+      layout
+      (Layout_mem.read_bytes dst2 ~len:(Layout.bytes layout))
   in
-  let copied_ptrs = Layout_mem.read_ptrs dst2_p ~count:2 in
   let ptrs_match =
-    Addr.equal copied_ptrs.(0) w0 && Addr.equal copied_ptrs.(1) w1
+    Array.length extracted = 2
+    && Addr.equal extracted.(0) w0
+    && Addr.equal extracted.(1) w1
   in
-  Layout_mem.zero_ptrs dst_p ~count:2;
+  Layout_mem.zero_ptrs (Layout.ptr_bitmap layout) ~dst;
   let zeroed_ptrs =
-    let after = Layout_mem.read_ptrs dst_p ~count:2 in
-    Addr.is_null after.(0) && Addr.is_null after.(1)
+    Addr.is_null (Memory.load_addr (Addr.add dst p_ptr0.offset))
+    && Addr.is_null (Memory.load_addr (Addr.add dst p_ptr1.offset))
+    && Int64_u.to_int (Memory.load_64 (Addr.add dst p_i64.offset)) = 987654
   in
   let bytes_roundtrip =
     List.map
       [ ""; "abc"; "12345678"; "hello, world!"; "0123456789abcdefABCDEFGH" ]
       ~f:(fun s ->
         let buf = Bytes.of_string s in
-        Layout_mem.write_bytes buf ~dst:dst_s;
-        let out = Layout_mem.read_bytes dst_s ~len:(String.length s) in
+        Layout_mem.write_bytes buf ~dst;
+        let out = Layout_mem.read_bytes dst ~len:(String.length s) in
         String.equal s (Bytes.to_string out))
   in
   Memory.Chunk.destroy chunk;
   print_s
     [%message
       ""
-        (Layout.scalar_bytes layout : int)
-        (block_ptr_offset : int)
+        (Layout.bytes layout : int)
+        (Layout.ptrdata layout : int)
         (copied_i64 : int)
         (copied_i8 : int)
         (ptrs_match : bool)
@@ -935,7 +711,7 @@ let%expect_test "Layout_mem: copy, copy_to_block, copy_from_block, zero_ptrs, \
         (bytes_roundtrip : bool list)];
   [%expect
     {|
-    (("Layout.scalar_bytes layout" 16) (block_ptr_offset 16) (copied_i64 987654)
+    (("Layout.bytes layout" 32) ("Layout.ptrdata layout" 32) (copied_i64 987654)
      (copied_i8 171) (ptrs_match true) (zeroed_ptrs true)
      (bytes_roundtrip (true true true true true)))
     |}]
@@ -1047,21 +823,20 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     let p_block =
       Runtime_state.alloc_partial_block state ~placement:Region p1
     in
-    let p_s = Runtime_objects.Partial_desc.payload_scalars p_block in
-    let p_p = Runtime_objects.Partial_desc.payload_ptrs p1 p_block in
+    let p_payload = Runtime_objects.Partial_desc.payload p_block in
     Memory.store_64
-      (Addr.add p_s p1.arg_slots.(0).scalar_offset)
+      (Addr.add p_payload p1.arg_slots.(0).offset)
       (Int64_u.of_int 55);
     let s_arg = Runtime_state.alloc_string state "partial-arg" in
-    Memory.store_addr (Addr.add p_p (p1.arg_slots.(1).ptr_index * 8)) s_arg;
+    Memory.store_addr (Addr.add p_payload p1.arg_slots.(1).offset) s_arg;
     let partial_readback =
       let found_p1 = Runtime_objects.Partial_table.find pt p1.id in
       ( Runtime_objects.closure_tag p_block
       , found_p1.applied_count
       , Int64_u.to_int
-          (Memory.load_64 (Addr.add p_s p1.arg_slots.(0).scalar_offset))
+          (Memory.load_64 (Addr.add p_payload p1.arg_slots.(0).offset))
       , Runtime_state.read_string
-          (Memory.load_addr (Addr.add p_p (p1.arg_slots.(1).ptr_index * 8))) )
+          (Memory.load_addr (Addr.add p_payload p1.arg_slots.(1).offset)) )
     in
     Rt.region_exit (Runtime_state.rt state) dmark;
     let et = Runtime_state.exn_table state in
@@ -1094,16 +869,13 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
     in
     let exn_root = Runtime_state.register_root state [| exn_blk |] in
     let exn_str = Runtime_state.alloc_string state "boom" in
-    Memory.store_addr
-      (Runtime_objects.exn_payload_ptrs str_layout exn_blk)
-      exn_str;
+    Memory.store_addr (Runtime_objects.exn_payload exn_blk) exn_str;
     let exn_readback =
       let found_e0 = Runtime_objects.Exn_table.find et e0.id in
       ( Runtime_objects.exn_id exn_blk
       , found_e0.name
       , Runtime_state.read_string
-          (Memory.load_addr
-             (Runtime_objects.exn_payload_ptrs str_layout exn_blk))
+          (Memory.load_addr (Runtime_objects.exn_payload exn_blk))
       , Option.is_some (Runtime_objects.Exn_table.find_opt et e0.id)
       , Option.is_some (Runtime_objects.Exn_table.find_opt et 999) )
     in
@@ -1168,42 +940,21 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
           h_intr )
     in
     let shadow_depth_before = Rt.shadow_depth (Runtime_state.rt state) in
-    let ss = Runtime_state.scalar_stack state in
-    let probe_mark_before = Scalar_stack.enter ss in
-    let probe_addr_before = Scalar_stack.alloc ss 8 in
-    Scalar_stack.exit ss probe_mark_before;
     let temp_exn =
       capture_exn (fun () ->
-        Runtime_state.with_temp_value
-          state
-          env_layout
-          ~f:(fun ~scalars:_ ~ptrs:_ -> failwith "abort"))
+        Runtime_state.with_temp_value state env_layout ~f:(fun ~addr:_ ->
+          failwith "abort"))
     in
     let shadow_depth_after = Rt.shadow_depth (Runtime_state.rt state) in
-    let probe_mark_after = Scalar_stack.enter ss in
-    let probe_addr_after = Scalar_stack.alloc ss 8 in
-    Scalar_stack.exit ss probe_mark_after;
-    let temp_unwound_ok =
-      shadow_depth_before = shadow_depth_after
-      && Addr.equal probe_addr_before probe_addr_after
-    in
+    let temp_unwound_ok = shadow_depth_before = shadow_depth_after in
     let opt_str_layout = layout_exn rt (option_ty Type.string) in
     let none_snap =
-      Runtime_state.with_temp_value
-        state
-        opt_str_layout
-        ~f:(fun ~scalars ~ptrs ->
-          write_case
-            opt_str_layout
-            ~case:0
-            ~dst_s:scalars
-            ~dst_p:ptrs
-            ~fields:[];
-          Runtime_objects.Value_snapshot.of_memory
-            ~ty:(option_ty Type.string)
-            ~layout:opt_str_layout
-            ~src_s:scalars
-            ~src_p:ptrs)
+      Runtime_state.with_temp_value state opt_str_layout ~f:(fun ~addr ->
+        write_case opt_str_layout ~case:0 ~dst:addr ~fields:[];
+        Runtime_objects.Value_snapshot.of_memory
+          ~ty:(option_ty Type.string)
+          ~layout:opt_str_layout
+          ~src:addr)
     in
     let h_prim_niche =
       Runtime_state.alloc_handle
@@ -1272,8 +1023,6 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
           (temp_exn : Sexp.t)
           (shadow_depth_before : int)
           (shadow_depth_after : int)
-          (probe_mark_before : Scalar_stack.Mark.t)
-          (probe_mark_after : Scalar_stack.Mark.t)
           (temp_unwound_ok : bool)
           (inv_after_niche_gc : unit Or_error.t)
           (inv : unit Or_error.t)]);
@@ -1286,71 +1035,68 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       ("Partial_table.intern: conflicting layouts for existing descriptor"
        (fn_id 0) (applied_count 1)
        (existing_env
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 1) (inhabited true)
-         (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
+        ((bytes 16) (align 8) (ptr_bitmap (1)) (inhabited true)
+         (niche ((leaf (Ptr (offset 8))) (start 0) (available 4096)))
          (desc
           (Struct (repr Default)
            (places
-            (((scalar_offset 0) (ptr_index 0)
+            (((offset 0)
               (layout
-               ((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+               ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
                 (desc (Scalar I64)))))
-             ((scalar_offset 8) (ptr_index 0)
+             ((offset 8)
               (layout
-               ((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-                (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
-                (desc Ptr))))))
-           (reserved 0)))))
+               ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+                (niche ((leaf (Ptr (offset 0))) (start 0) (available 4096)))
+                (desc Ptr))))))))))
        (new_env
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+        ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
          (desc (Scalar I64))))
        (existing_args
-        (((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+        (((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
           (desc (Scalar I64)))))
        (new_args
-        (((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+        (((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
           (desc (Scalar I64)))))))
      (partial_conflict_args_exn
       ("Partial_table.intern: conflicting layouts for existing descriptor"
        (fn_id 0) (applied_count 1)
        (existing_env
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 1) (inhabited true)
-         (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
+        ((bytes 16) (align 8) (ptr_bitmap (1)) (inhabited true)
+         (niche ((leaf (Ptr (offset 8))) (start 0) (available 4096)))
          (desc
           (Struct (repr Default)
            (places
-            (((scalar_offset 0) (ptr_index 0)
+            (((offset 0)
               (layout
-               ((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+               ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
                 (desc (Scalar I64)))))
-             ((scalar_offset 8) (ptr_index 0)
+             ((offset 8)
               (layout
-               ((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-                (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
-                (desc Ptr))))))
-           (reserved 0)))))
+               ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+                (niche ((leaf (Ptr (offset 0))) (start 0) (available 4096)))
+                (desc Ptr))))))))))
        (new_env
-        ((scalar_bytes 8) (scalar_align 8) (ptr_words 1) (inhabited true)
-         (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
+        ((bytes 16) (align 8) (ptr_bitmap (1)) (inhabited true)
+         (niche ((leaf (Ptr (offset 8))) (start 0) (available 4096)))
          (desc
           (Struct (repr Default)
            (places
-            (((scalar_offset 0) (ptr_index 0)
+            (((offset 0)
               (layout
-               ((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+               ((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
                 (desc (Scalar I64)))))
-             ((scalar_offset 8) (ptr_index 0)
+             ((offset 8)
               (layout
-               ((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-                (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
-                (desc Ptr))))))
-           (reserved 0)))))
+               ((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+                (niche ((leaf (Ptr (offset 0))) (start 0) (available 4096)))
+                (desc Ptr))))))))))
        (existing_args
-        (((scalar_bytes 8) (scalar_align 8) (ptr_words 0) (inhabited true)
+        (((bytes 8) (align 8) (ptr_bitmap ()) (inhabited true)
           (desc (Scalar I64)))))
        (new_args
-        (((scalar_bytes 0) (scalar_align 1) (ptr_words 1) (inhabited true)
-          (niche ((leaf (Ptr (ptr_index 0))) (start 0) (available 4096)))
+        (((bytes 8) (align 8) (ptr_bitmap (0)) (inhabited true)
+          (niche ((leaf (Ptr (offset 0))) (start 0) (available 4096)))
           (desc Ptr))))))
      (partial_tags (-1 -2)) (partial_readback (-2 2 55 partial-arg))
      (exn_dedup true) (exn_readback (0 Failure boom true false))
@@ -1359,9 +1105,7 @@ let%expect_test "Runtime_objects & Runtime_state: closures, partials, exns, \
       (true true ((type M.t))
        ((Intrinsic (intrinsic Box_make) (intrinsic_info ())))))
      (temp_exn (Failure abort)) (shadow_depth_before 0) (shadow_depth_after 0)
-     (probe_mark_before ((depth 1) (generation 1)))
-     (probe_mark_after ((depth 1) (generation 3))) (temp_unwound_ok true)
-     (inv_after_niche_gc (Ok ())) (inv (Ok ())))
+     (temp_unwound_ok true) (inv_after_niche_gc (Ok ())) (inv (Ok ())))
     |}]
 ;;
 
@@ -1380,13 +1124,12 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       }
     in
     let mk_str_snap s =
-      Runtime_state.with_temp_value state str_layout ~f:(fun ~scalars ~ptrs ->
-        Memory.store_addr ptrs (Runtime_state.alloc_string state s);
+      Runtime_state.with_temp_value state str_layout ~f:(fun ~addr ->
+        Memory.store_addr addr (Runtime_state.alloc_string state s);
         Runtime_objects.Value_snapshot.of_memory
           ~ty:Type.string
           ~layout:str_layout
-          ~src_s:scalars
-          ~src_p:ptrs)
+          ~src:addr)
     in
     (* Build a Code handle referencing strings directly and via nested
        Poly_fn/Poly_value *)
@@ -1399,15 +1142,16 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     let s3 = mk_str_snap "poly-val-capture" in
     let s_prim = mk_str_snap "prim-applied-arg" in
     let s_ext = mk_str_snap "ext-applied-arg" in
+    let snap_ptr snap = (Runtime_objects.Value_snapshot.live_ptrs snap).(0) in
     (* Keep the snapshot pointers rooted across handle allocation! *)
     let snap_root =
       Runtime_state.register_root
         state
-        [| s1.ptrs.(0)
-         ; s2.ptrs.(0)
-         ; s3.ptrs.(0)
-         ; s_prim.ptrs.(0)
-         ; s_ext.ptrs.(0)
+        [| snap_ptr s1
+         ; snap_ptr s2
+         ; snap_ptr s3
+         ; snap_ptr s_prim
+         ; snap_ptr s_ext
         |]
     in
     let persistent =
@@ -1495,7 +1239,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     (* Also root a global pointing to a heap string. *)
     let g = Runtime_state.alloc_global state str_layout in
     let g_str = Runtime_state.alloc_string state "global-string" in
-    Memory.store_addr (Rt.Global.ptrs g) g_str;
+    Memory.store_addr (Rt.Global.addr g) g_str;
     (* Root only the handles, release snap_root so handles are the SOLE roots
        for s1..s_ext! *)
     let handle_root =
@@ -1513,7 +1257,7 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
     in
     let inv_during = Runtime_state.check_invariants state in
     let read_snap (snap : Runtime_objects.Value_snapshot.t) =
-      Runtime_state.read_string snap.ptrs.(0)
+      Runtime_state.read_string (snap_ptr snap)
     in
     let code_payload =
       Runtime_state.get_handle state Runtime_objects.Code.handle_kind h_code
@@ -1562,13 +1306,13 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
       ; get_val id3
       ; prim_s
       ; ext_s
-      ; Runtime_state.read_string (Memory.load_addr (Rt.Global.ptrs g))
+      ; Runtime_state.read_string (Memory.load_addr (Rt.Global.addr g))
       ]
     in
     (* Release handle_root and global, collect, and verify handles + strings are
        reclaimed. *)
     Runtime_state.unregister_root state handle_root;
-    Memory.store_addr (Rt.Global.ptrs g) (Addr.null ());
+    Memory.store_addr (Rt.Global.addr g) (Addr.null ());
     let stats_after_release = Runtime_state.collect state in
     let inv_after = Runtime_state.check_invariants state in
     print_s
@@ -1592,8 +1336,8 @@ let%expect_test "Runtime_objects & Runtime_state: GC stress with handles, \
 
 let[@inline never] alloc_transient_string_value state rt s =
   let v =
-    make_value state rt Type.string ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-      write_str state dst_p s)
+    make_value state rt Type.string ~init:(fun ~layout:_ ~dst ->
+      write_str state dst s)
   in
   let count_while_live =
     Root_table.live_count (Runtime_state.root_table state)
@@ -1609,14 +1353,13 @@ let%expect_test "Value: of_memory, of_snapshot, write_to_memory, release, and \
   with_state (fun state ->
     let pair_ty = Type.TTuple [ Type.int; Type.string ] in
     let v1 =
-      make_value state rt pair_ty ~init:(fun ~layout ~dst_s ~dst_p ->
+      make_value state rt pair_ty ~init:(fun ~layout ~dst ->
         write_struct
           layout
-          ~dst_s
-          ~dst_p
+          ~dst
           ~fields:
-            [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 77)
-            ; (fun ~layout:_ ~dst_s:_ ~dst_p -> write_str state dst_p "rooted")
+            [ (fun ~layout:_ ~dst -> write_int dst 77)
+            ; (fun ~layout:_ ~dst -> write_str state dst "rooted")
             ])
     in
     let live_after_create =
@@ -1628,16 +1371,15 @@ let%expect_test "Value: of_memory, of_snapshot, write_to_memory, release, and \
     in
     let pair_layout = Value.layout v1 in
     let roundtrip_hum =
-      Runtime_state.with_temp_value state pair_layout ~f:(fun ~scalars ~ptrs ->
-        Value.write_to_memory v1 ~dst_s:scalars ~dst_p:ptrs;
+      Runtime_state.with_temp_value state pair_layout ~f:(fun ~addr ->
+        Value.write_to_memory v1 ~dst:addr;
         let v3 =
           Value.of_memory
             ~state
             ~runtime_types:rt
             ~ty:pair_ty
             ~layout:pair_layout
-            ~src_s:scalars
-            ~src_p:ptrs
+            ~src:addr
         in
         let s = Value.to_string_hum v3 in
         Value.release v3;
@@ -1689,12 +1431,12 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
     let str_layout = layout_exn rt Type.string in
     let int_layout = layout_exn rt Type.int in
     let v_str =
-      make_value state rt Type.string ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-        write_str state dst_p "hello")
+      make_value state rt Type.string ~init:(fun ~layout:_ ~dst ->
+        write_str state dst "hello")
     in
     let v_long =
-      make_value state rt Type.string ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-        write_str state dst_p (String.make 1200 'a'))
+      make_value state rt Type.string ~init:(fun ~layout:_ ~dst ->
+        write_str state dst (String.make 1200 'a'))
     in
     let short_msg = Value.to_string_for_message v_str in
     let long_msg = Value.to_string_for_message v_long in
@@ -1703,7 +1445,7 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
     Value.release v_long;
     Value.release v_str;
     let use_after_release_str =
-      Runtime_state.with_temp_value state str_layout ~f:(fun ~scalars ~ptrs ->
+      Runtime_state.with_temp_value state str_layout ~f:(fun ~addr ->
         [ ( "to_string_hum"
           , capture_exn (fun () -> ignore (Value.to_string_hum v_str : string))
           )
@@ -1718,8 +1460,7 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
                 (Value.to_syntax Expr v_str ~loc:Loc.none
                  : Syntax.Expr.t Or_error.t)) )
         ; ( "write_to_memory"
-          , capture_exn (fun () ->
-              Value.write_to_memory v_str ~dst_s:scalars ~dst_p:ptrs) )
+          , capture_exn (fun () -> Value.write_to_memory v_str ~dst:addr) )
         ; ( "snapshot"
           , capture_exn (fun () ->
               ignore (Value.snapshot v_str : Runtime_objects.Value_snapshot.t))
@@ -1727,8 +1468,7 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
         ])
     in
     let v_int =
-      make_value state rt Type.int ~init:(fun ~layout:_ ~dst_s ~dst_p:_ ->
-        write_int dst_s 5)
+      make_value state rt Type.int ~init:(fun ~layout:_ ~dst -> write_int dst 5)
     in
     Value.release v_int;
     let use_after_release_scalar =
@@ -1741,30 +1481,20 @@ let%expect_test "Value: use-after-release, Data_stack capture rejection, and \
     let ptr_int_layout = layout_exn rt ptr_int_ty in
     let roots_before = Root_table.live_count (Runtime_state.root_table state) in
     let of_memory_region_exn =
-      Runtime_state.with_temp_value
-        state
-        ptr_int_layout
-        ~f:(fun ~scalars ~ptrs ->
-          Memory.store_addr ptrs reg_blk;
-          capture_exn (fun () ->
-            ignore
-              (Value.of_memory
-                 ~state
-                 ~runtime_types:rt
-                 ~ty:ptr_int_ty
-                 ~layout:ptr_int_layout
-                 ~src_s:scalars
-                 ~src_p:ptrs
-               : Value.t)))
+      Runtime_state.with_temp_value state ptr_int_layout ~f:(fun ~addr ->
+        Memory.store_addr addr reg_blk;
+        capture_exn (fun () ->
+          ignore
+            (Value.of_memory
+               ~state
+               ~runtime_types:rt
+               ~ty:ptr_int_ty
+               ~layout:ptr_int_layout
+               ~src:addr
+             : Value.t)))
     in
     let of_snapshot_region_exn =
-      let snap : Runtime_objects.Value_snapshot.t =
-        { ty = ptr_int_ty
-        ; layout = ptr_int_layout
-        ; scalars = Bytes.create 0
-        ; ptrs = [| reg_blk |]
-        }
-      in
+      let snap = Runtime_objects.Value_snapshot.of_ptr ~ty:ptr_int_ty reg_blk in
       capture_exn (fun () ->
         ignore (Value.of_snapshot ~state ~runtime_types:rt snap : Value.t))
     in
@@ -1899,19 +1629,18 @@ let v_fun (x : int) = x
     let mk name init = make_value state rt (top_ty name) ~init in
     let point_ty = top_ty "v_rec" in
     let shape_ty = top_ty "v_var_empty" in
-    let write_point x y ~layout ~dst_s ~dst_p =
+    let write_point x y ~layout ~dst =
       write_struct
         layout
-        ~dst_s
-        ~dst_p
+        ~dst
         ~fields:
-          [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s x)
-          ; (fun ~layout:_ ~dst_s:_ ~dst_p -> write_str state dst_p y)
+          [ (fun ~layout:_ ~dst -> write_int dst x)
+          ; (fun ~layout:_ ~dst -> write_str state dst y)
           ]
     in
-    let rec write_tree t ~layout ~dst_s ~dst_p =
+    let rec write_tree t ~layout ~dst =
       match t with
-      | `Leaf -> write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]
+      | `Leaf -> write_case layout ~case:0 ~dst ~fields:[]
       | `Node (l, v, r) ->
         let tree_ty = top_ty "v_tree" in
         let tup_ty = Type.TTuple [ tree_ty; Type.int; tree_ty ] in
@@ -1919,254 +1648,210 @@ let v_fun (x : int) = x
         write_case
           layout
           ~case:1
-          ~dst_s
-          ~dst_p
+          ~dst
           ~fields:
-            [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                write_box
-                  state
-                  tup_layout
-                  ~dst_p
-                  ~init:(fun ~layout ~dst_s ~dst_p ->
-                    write_struct
-                      layout
-                      ~dst_s
-                      ~dst_p
-                      ~fields:
-                        [ write_tree l
-                        ; (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s v)
-                        ; write_tree r
-                        ]))
+            [ (fun ~layout:_ ~dst ->
+                write_box state tup_layout ~dst ~init:(fun ~layout ~dst ->
+                  write_struct
+                    layout
+                    ~dst
+                    ~fields:
+                      [ write_tree l
+                      ; (fun ~layout:_ ~dst -> write_int dst v)
+                      ; write_tree r
+                      ]))
             ]
     in
     let results =
       [ check
           "v_int_pos"
-          (mk "v_int_pos" (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 42))
+          (mk "v_int_pos" (fun ~layout:_ ~dst -> write_int dst 42))
       ; check
           "v_int_neg"
-          (mk "v_int_neg" (fun ~layout:_ ~dst_s ~dst_p:_ ->
-             write_int dst_s (-17)))
+          (mk "v_int_neg" (fun ~layout:_ ~dst -> write_int dst (-17)))
       ; check
           "v_bool_t"
-          (mk "v_bool_t" (fun ~layout:_ ~dst_s ~dst_p:_ ->
-             write_bool dst_s true))
+          (mk "v_bool_t" (fun ~layout:_ ~dst -> write_bool dst true))
       ; check
           "v_bool_f"
-          (mk "v_bool_f" (fun ~layout:_ ~dst_s ~dst_p:_ ->
-             write_bool dst_s false))
+          (mk "v_bool_f" (fun ~layout:_ ~dst -> write_bool dst false))
       ; check
           "v_char_a"
-          (mk "v_char_a" (fun ~layout:_ ~dst_s ~dst_p:_ -> write_char dst_s 'a'))
+          (mk "v_char_a" (fun ~layout:_ ~dst -> write_char dst 'a'))
       ; check
           "v_char_nl"
-          (mk "v_char_nl" (fun ~layout:_ ~dst_s ~dst_p:_ ->
-             write_char dst_s '\n'))
-      ; check "v_unit" (mk "v_unit" (fun ~layout:_ ~dst_s:_ ~dst_p:_ -> ()))
+          (mk "v_char_nl" (fun ~layout:_ ~dst -> write_char dst '\n'))
+      ; check "v_unit" (mk "v_unit" (fun ~layout:_ ~dst:_ -> ()))
       ; check
           "v_str_empty"
-          (mk "v_str_empty" (fun ~layout:_ ~dst_s:_ ~dst_p ->
-             write_str state dst_p ""))
+          (mk "v_str_empty" (fun ~layout:_ ~dst -> write_str state dst ""))
       ; check
           "v_str"
-          (mk "v_str" (fun ~layout:_ ~dst_s:_ ~dst_p ->
-             write_str state dst_p "hello\n\"world\""))
+          (mk "v_str" (fun ~layout:_ ~dst ->
+             write_str state dst "hello\n\"world\""))
       ; check
           "v_tuple"
-          (mk "v_tuple" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_tuple" (fun ~layout ~dst ->
              write_struct
                layout
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 1)
-                 ; (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout:_ ~dst -> write_int dst 1)
+                 ; (fun ~layout ~dst ->
                      write_struct
                        layout
-                       ~dst_s
-                       ~dst_p
+                       ~dst
                        ~fields:
-                         [ (fun ~layout:_ ~dst_s ~dst_p:_ ->
-                             write_int dst_s (-5))
-                         ; (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                             write_str state dst_p "ok")
+                         [ (fun ~layout:_ ~dst -> write_int dst (-5))
+                         ; (fun ~layout:_ ~dst -> write_str state dst "ok")
                          ])
                  ]))
       ; check "v_rec" (mk "v_rec" (write_point 10 "ten"))
       ; check
           "v_poly_rec"
-          (mk "v_poly_rec" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_poly_rec" (fun ~layout ~dst ->
              (* Sorted labels: a (int), b (string) *)
              write_struct
                layout
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 1)
-                 ; (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                     write_str state dst_p "two")
+                 [ (fun ~layout:_ ~dst -> write_int dst 1)
+                 ; (fun ~layout:_ ~dst -> write_str state dst "two")
                  ]))
       ; check
           "v_var_empty"
-          (mk "v_var_empty" (fun ~layout ~dst_s ~dst_p ->
-             write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
+          (mk "v_var_empty" (fun ~layout ~dst ->
+             write_case layout ~case:0 ~dst ~fields:[]))
       ; check
           "v_var_single_pos"
-          (mk "v_var_single_pos" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_single_pos" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:[ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 7) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_int dst 7) ]))
       ; check
           "v_var_single_neg"
-          (mk "v_var_single_neg" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_single_neg" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s (-7)) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_int dst (-7)) ]))
       ; check
           "v_var_pair"
-          (mk "v_var_pair" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_pair" (fun ~layout ~dst ->
              write_case
                layout
                ~case:2
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 3)
-                 ; (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                     write_str state dst_p "three")
+                 [ (fun ~layout:_ ~dst -> write_int dst 3)
+                 ; (fun ~layout:_ ~dst -> write_str state dst "three")
                  ]))
       ; check
           "v_var_tuple_arg"
-          (mk "v_var_tuple_arg" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_tuple_arg" (fun ~layout ~dst ->
              write_case
                layout
                ~case:3
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout ~dst ->
                      write_struct
                        layout
-                       ~dst_s
-                       ~dst_p
+                       ~dst
                        ~fields:
-                         [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 1)
-                         ; (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 2)
+                         [ (fun ~layout:_ ~dst -> write_int dst 1)
+                         ; (fun ~layout:_ ~dst -> write_int dst 2)
                          ])
                  ]))
       ; check
           "v_var_nested_unit"
-          (mk "v_var_nested_unit" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_nested_unit" (fun ~layout ~dst ->
              ignore (shape_ty : Type.ty);
              write_case
                layout
                ~case:0
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
-                     write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
+                 [ (fun ~layout ~dst ->
+                     write_case layout ~case:0 ~dst ~fields:[])
                  ]))
       ; check
           "v_var_nested_arg"
-          (mk "v_var_nested_arg" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_nested_arg" (fun ~layout ~dst ->
              write_case
                layout
                ~case:0
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout ~dst ->
                      write_case
                        layout
                        ~case:1
-                       ~dst_s
-                       ~dst_p
-                       ~fields:
-                         [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 9)
-                         ])
+                       ~dst
+                       ~fields:[ (fun ~layout:_ ~dst -> write_int dst 9) ])
                  ]))
       ; check
           "v_var_with_rec"
-          (mk "v_var_with_rec" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_var_with_rec" (fun ~layout ~dst ->
              ignore (point_ty : Type.ty);
-             write_case
-               layout
-               ~case:4
-               ~dst_s
-               ~dst_p
-               ~fields:[ write_point 1 "one" ]))
+             write_case layout ~case:4 ~dst ~fields:[ write_point 1 "one" ]))
       ; check
           "v_opt_bool_none"
-          (mk "v_opt_bool_none" (fun ~layout ~dst_s ~dst_p ->
-             write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
+          (mk "v_opt_bool_none" (fun ~layout ~dst ->
+             write_case layout ~case:0 ~dst ~fields:[]))
       ; check
           "v_opt_bool_some"
-          (mk "v_opt_bool_some" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_opt_bool_some" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_bool dst_s true) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_bool dst true) ]))
       ; check
           "v_opt_str_none"
-          (mk "v_opt_str_none" (fun ~layout ~dst_s ~dst_p ->
-             write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
+          (mk "v_opt_str_none" (fun ~layout ~dst ->
+             write_case layout ~case:0 ~dst ~fields:[]))
       ; check
           "v_opt_str_some"
-          (mk "v_opt_str_some" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_opt_str_some" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:
-                 [ (fun ~layout:_ ~dst_s:_ ~dst_p -> write_str state dst_p "hi")
-                 ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_str state dst "hi") ]))
       ; check
           "v_opt_opt_none"
-          (mk "v_opt_opt_none" (fun ~layout ~dst_s ~dst_p ->
-             write_case layout ~case:0 ~dst_s ~dst_p ~fields:[]))
+          (mk "v_opt_opt_none" (fun ~layout ~dst ->
+             write_case layout ~case:0 ~dst ~fields:[]))
       ; check
           "v_opt_opt_some_none"
-          (mk "v_opt_opt_some_none" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_opt_opt_some_none" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
-                     write_case layout ~case:0 ~dst_s ~dst_p ~fields:[])
+                 [ (fun ~layout ~dst ->
+                     write_case layout ~case:0 ~dst ~fields:[])
                  ]))
       ; check
           "v_opt_opt_some_some"
-          (mk "v_opt_opt_some_some" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_opt_opt_some_some" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout ~dst ->
                      write_case
                        layout
                        ~case:1
-                       ~dst_s
-                       ~dst_p
+                       ~dst
                        ~fields:
-                         [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                             write_str state dst_p "deep")
-                         ])
+                         [ (fun ~layout:_ ~dst -> write_str state dst "deep") ])
                  ]))
       ; check
           "v_list_nil"
@@ -2176,7 +1861,7 @@ let v_fun (x : int) = x
                 state
                 rt
                 Type.int
-                (fun n ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s n)
+                (fun n ~layout:_ ~dst -> write_int dst n)
                 []))
       ; check
           "v_list_cons"
@@ -2186,7 +1871,7 @@ let v_fun (x : int) = x
                 state
                 rt
                 Type.int
-                (fun n ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s n)
+                (fun n ~layout:_ ~dst -> write_int dst n)
                 [ 1; 2 ]))
       ; check
           "v_tree"
@@ -2195,110 +1880,99 @@ let v_fun (x : int) = x
              (write_tree (`Node (`Leaf, 10, `Node (`Leaf, 20, `Leaf)))))
       ; check
           "v_pvar_unit"
-          (mk "v_pvar_unit" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_pvar_unit" (fun ~layout ~dst ->
              write_case
                layout
                ~case:0
-               ~dst_s
-               ~dst_p
-               ~fields:[ (fun ~layout:_ ~dst_s:_ ~dst_p:_ -> ()) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst:_ -> ()) ]))
       ; check
           "v_pvar_pos"
-          (mk "v_pvar_pos" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_pvar_pos" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:[ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 5) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_int dst 5) ]))
       ; check
           "v_pvar_neg"
-          (mk "v_pvar_neg" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_pvar_neg" (fun ~layout ~dst ->
              write_case
                layout
                ~case:1
-               ~dst_s
-               ~dst_p
-               ~fields:
-                 [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s (-5)) ]))
+               ~dst
+               ~fields:[ (fun ~layout:_ ~dst -> write_int dst (-5)) ]))
       ; check
           "v_pvar_nested"
-          (mk "v_pvar_nested" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_pvar_nested" (fun ~layout ~dst ->
              write_case
                layout
                ~case:0
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout ~dst ->
                      (* Sorted labels: In (0), U (1) *)
                      write_case
                        layout
                        ~case:0
-                       ~dst_s
-                       ~dst_p
-                       ~fields:
-                         [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 3)
-                         ])
+                       ~dst
+                       ~fields:[ (fun ~layout:_ ~dst -> write_int dst 3) ])
                  ]))
       ; check
           "v_pvar_nested_u"
-          (mk "v_pvar_nested_u" (fun ~layout ~dst_s ~dst_p ->
+          (mk "v_pvar_nested_u" (fun ~layout ~dst ->
              write_case
                layout
                ~case:0
-               ~dst_s
-               ~dst_p
+               ~dst
                ~fields:
-                 [ (fun ~layout ~dst_s ~dst_p ->
+                 [ (fun ~layout ~dst ->
                      write_case
                        layout
                        ~case:1
-                       ~dst_s
-                       ~dst_p
-                       ~fields:[ (fun ~layout:_ ~dst_s:_ ~dst_p:_ -> ()) ])
+                       ~dst
+                       ~fields:[ (fun ~layout:_ ~dst:_ -> ()) ])
                  ]))
       ; check
           "v_box"
-          (mk "v_box" (fun ~layout:_ ~dst_s:_ ~dst_p ->
+          (mk "v_box" (fun ~layout:_ ~dst ->
              write_box
                state
                (layout_exn rt Type.int)
-               ~dst_p
-               ~init:(fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 42)))
+               ~dst
+               ~init:(fun ~layout:_ ~dst -> write_int dst 42)))
       ; check
           "v_box_neg"
-          (mk "v_box_neg" (fun ~layout:_ ~dst_s:_ ~dst_p ->
+          (mk "v_box_neg" (fun ~layout:_ ~dst ->
              write_box
                state
                (layout_exn rt Type.int)
-               ~dst_p
-               ~init:(fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s (-3))))
+               ~dst
+               ~init:(fun ~layout:_ ~dst -> write_int dst (-3))))
       ; check
           "v_box_box"
-          (mk "v_box_box" (fun ~layout:_ ~dst_s:_ ~dst_p ->
+          (mk "v_box_box" (fun ~layout:_ ~dst ->
              write_box
                state
                (layout_exn rt (box_ty Type.int))
-               ~dst_p
-               ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+               ~dst
+               ~init:(fun ~layout:_ ~dst ->
                  write_box
                    state
                    (layout_exn rt Type.int)
-                   ~dst_p
-                   ~init:(fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 1))))
+                   ~dst
+                   ~init:(fun ~layout:_ ~dst -> write_int dst 1))))
       ; check
           "v_ptr"
-          (mk "v_ptr" (fun ~layout:_ ~dst_s:_ ~dst_p ->
+          (mk "v_ptr" (fun ~layout:_ ~dst ->
              write_box
                state
                (layout_exn rt Type.string)
-               ~dst_p
-               ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
-                 write_str state dst_p "cell")))
+               ~dst
+               ~init:(fun ~layout:_ ~dst -> write_str state dst "cell")))
       ; check
           "v_fun"
-          (mk "v_fun" (fun ~layout:_ ~dst_s:_ ~dst_p ->
+          (mk "v_fun" (fun ~layout:_ ~dst ->
              let blk =
                Runtime_state.alloc_closure_block
                  state
@@ -2306,7 +1980,7 @@ let v_fun (x : int) = x
                  ~fn_id:(Compiled.Fn_id.of_int 0)
                  ~env_layout:(layout_exn rt Type.unit)
              in
-             Memory.store_addr dst_p blk))
+             Memory.store_addr dst blk))
       ]
     in
     List.iter results ~f:(fun (name, sexp, hum) ->
@@ -2449,28 +2123,21 @@ type node = { tag : int; next : option[ptr[node]] }
     let opt_ptr_node_ty = option_ty (ptr_ty node_ty) in
     let p_node = ptr_ty node_ty in
     let cyclic_v =
-      make_value state rt p_node ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+      make_value state rt p_node ~init:(fun ~layout:_ ~dst ->
         let blk = Runtime_state.alloc_heap_block state node_layout in
-        Memory.store_addr dst_p blk;
-        let b_s = blk in
-        let b_p = Layout_mem.block_ptrs node_layout blk in
+        Memory.store_addr dst blk;
         write_struct
           node_layout
-          ~dst_s:b_s
-          ~dst_p:b_p
+          ~dst:blk
           ~fields:
-            [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 1)
-            ; (fun ~layout ~dst_s ~dst_p ->
+            [ (fun ~layout:_ ~dst -> write_int dst 1)
+            ; (fun ~layout ~dst ->
                 ignore (opt_ptr_node_ty : Type.ty);
                 write_case
                   layout
                   ~case:1
-                  ~dst_s
-                  ~dst_p
-                  ~fields:
-                    [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                        Memory.store_addr dst_p blk)
-                    ])
+                  ~dst
+                  ~fields:[ (fun ~layout:_ ~dst -> Memory.store_addr dst blk) ])
             ])
     in
     let cyclic_sexp = Value.sexp_of_t cyclic_v in
@@ -2514,49 +2181,41 @@ type node = { tag : int; next : option[ptr[node]] }
     in
     let exn_ty = Type.exn in
     let mk_exn_val desc fill =
-      make_value state rt exn_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+      make_value state rt exn_ty ~init:(fun ~layout:_ ~dst ->
         let blk =
           Runtime_state.alloc_exn_block
             state
             ~exn_id:desc.Runtime_objects.Exn_desc.id
             ~payload_layout:desc.payload_layout
         in
-        Memory.store_addr dst_p blk;
-        fill
-          ~dst_s:(Runtime_objects.exn_payload_scalars blk)
-          ~dst_p:(Runtime_objects.exn_payload_ptrs desc.payload_layout blk))
+        Memory.store_addr dst blk;
+        fill ~dst:(Runtime_objects.exn_payload blk))
     in
-    let v_e0 = mk_exn_val e0 (fun ~dst_s:_ ~dst_p:_ -> ()) in
+    let v_e0 = mk_exn_val e0 (fun ~dst:_ -> ()) in
     let v_e1 =
-      mk_exn_val e1 (fun ~dst_s ~dst_p ->
+      mk_exn_val e1 (fun ~dst ->
         write_struct
           e1_layout
-          ~dst_s
-          ~dst_p
-          ~fields:[ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s (-9)) ])
+          ~dst
+          ~fields:[ (fun ~layout:_ ~dst -> write_int dst (-9)) ])
     in
     let v_e2 =
-      mk_exn_val e2 (fun ~dst_s ~dst_p ->
+      mk_exn_val e2 (fun ~dst ->
         write_struct
           e2_layout
-          ~dst_s
-          ~dst_p
+          ~dst
           ~fields:
-            [ (fun ~layout:_ ~dst_s ~dst_p:_ -> write_int dst_s 5)
-            ; (fun ~layout:_ ~dst_s:_ ~dst_p -> write_str state dst_p "err")
+            [ (fun ~layout:_ ~dst -> write_int dst 5)
+            ; (fun ~layout:_ ~dst -> write_str state dst "err")
             ])
     in
     let v_opt_e2 =
-      make_value state rt (option_ty exn_ty) ~init:(fun ~layout ~dst_s ~dst_p ->
+      make_value state rt (option_ty exn_ty) ~init:(fun ~layout ~dst ->
         write_case
           layout
           ~case:1
-          ~dst_s
-          ~dst_p
-          ~fields:
-            [ (fun ~layout:_ ~dst_s:_ ~dst_p ->
-                Value.write_to_memory v_e2 ~dst_s ~dst_p)
-            ])
+          ~dst
+          ~fields:[ (fun ~layout:_ ~dst -> Value.write_to_memory v_e2 ~dst) ])
     in
     let exns =
       List.map [ v_e0; v_e1; v_e2; v_opt_e2 ] ~f:(fun v ->
@@ -2573,7 +2232,7 @@ type node = { tag : int; next : option[ptr[node]] }
       }
     in
     let v_code_empty =
-      make_value state rt code_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+      make_value state rt code_ty ~init:(fun ~layout:_ ~dst ->
         let h =
           Runtime_state.alloc_handle
             state
@@ -2584,36 +2243,38 @@ type node = { tag : int; next : option[ptr[node]] }
             ; viewpoint = Module_path.program []
             }
         in
-        Memory.store_addr dst_p h)
+        Memory.store_addr dst h)
     in
     let int_snap =
       Runtime_state.with_temp_value
         state
         (layout_exn rt Type.int)
-        ~f:(fun ~scalars ~ptrs ->
-          write_int scalars 99;
+        ~f:(fun ~addr ->
+          write_int addr 99;
           Runtime_objects.Value_snapshot.of_memory
             ~ty:Type.int
             ~layout:(layout_exn rt Type.int)
-            ~src_s:scalars
-            ~src_p:ptrs)
+            ~src:addr)
     in
     let str_snap =
       Runtime_state.with_temp_value
         state
         (layout_exn rt Type.string)
-        ~f:(fun ~scalars ~ptrs ->
-          write_str state ptrs "persisted-str";
+        ~f:(fun ~addr ->
+          write_str state addr "persisted-str";
           Runtime_objects.Value_snapshot.of_memory
             ~ty:Type.string
             ~layout:(layout_exn rt Type.string)
-            ~src_s:scalars
-            ~src_p:ptrs)
+            ~src:addr)
     in
     let v_code_pers =
-      let tmp_root = Runtime_state.register_root state str_snap.ptrs in
+      let tmp_root =
+        Runtime_state.register_root
+          state
+          (Runtime_objects.Value_snapshot.live_ptrs str_snap)
+      in
       let v =
-        make_value state rt code_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+        make_value state rt code_ty ~init:(fun ~layout:_ ~dst ->
           let persistent =
             Typed.Ident.Map.of_alist_exn
               [ ( Typed.Ident.create ~name:"n" ~stamp:1 ()
@@ -2666,7 +2327,7 @@ type node = { tag : int; next : option[ptr[node]] }
               ; viewpoint = Module_path.program []
               }
           in
-          Memory.store_addr dst_p h)
+          Memory.store_addr dst h)
       in
       Runtime_state.unregister_root state tmp_root;
       ignore (Runtime_state.collect state : Rt.Gc_stats.t);
@@ -2680,14 +2341,14 @@ type node = { tag : int; next : option[ptr[node]] }
       prelude_con Prelude_name.Stag.Type.t [ Type.ATy Type.int ]
     in
     let v_type =
-      make_value state rt stag_type_ty ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+      make_value state rt stag_type_ty ~init:(fun ~layout:_ ~dst ->
         let h =
           Runtime_state.alloc_handle
             state
             Runtime_objects.Type_val.handle_kind
             type_expr
         in
-        Memory.store_addr dst_p h)
+        Memory.store_addr dst h)
     in
     let tv_type = Treewalk.Value.Type type_expr in
     let type_parity =
@@ -2701,7 +2362,7 @@ type node = { tag : int; next : option[ptr[node]] }
         state
         rt
         (prelude_con Prelude_name.Stag.Type_ref.t [])
-        ~init:(fun ~layout:_ ~dst_s:_ ~dst_p ->
+        ~init:(fun ~layout:_ ~dst ->
           let h =
             Runtime_state.alloc_handle
               state
@@ -2715,7 +2376,7 @@ type node = { tag : int; next : option[ptr[node]] }
                           "bar")
                  })
           in
-          Memory.store_addr dst_p h)
+          Memory.store_addr dst h)
     in
     let tv_ref =
       Treewalk.Value.Ref
@@ -3267,12 +2928,11 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
     let write_prim_ok =
       let sl_ty = list_ty Type.string in
       let sl_layout = layout_exn rt sl_ty in
-      Runtime_state.with_temp_value state sl_layout ~f:(fun ~scalars ~ptrs ->
+      Runtime_state.with_temp_value state sl_layout ~f:(fun ~addr ->
         Syntax_lift.write_prim
           ~state
           ~runtime_types:rt
-          ~dst_s:scalars
-          ~dst_p:ptrs
+          ~dst:addr
           (String_list [ "x"; "y" ]);
         let v =
           Value.of_memory
@@ -3280,8 +2940,7 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
             ~runtime_types:rt
             ~ty:sl_ty
             ~layout:sl_layout
-            ~src_s:scalars
-            ~src_p:ptrs
+            ~src:addr
         in
         let ok =
           String.equal
@@ -3298,21 +2957,15 @@ let%expect_test "Syntax_lift: type_ref_path, reflected_decl, and Prim.Value \
       let e =
         Parser.expr ~file:"t" "(1, \"ok\")" |> Result.ok |> Option.value_exn
       in
-      Runtime_state.with_temp_value state expr_layout ~f:(fun ~scalars ~ptrs ->
-        Syntax_lift.write_expr
-          ~state
-          ~runtime_types:rt
-          ~dst_s:scalars
-          ~dst_p:ptrs
-          e;
+      Runtime_state.with_temp_value state expr_layout ~f:(fun ~addr ->
+        Syntax_lift.write_expr ~state ~runtime_types:rt ~dst:addr e;
         let v =
           Value.of_memory
             ~state
             ~runtime_types:rt
             ~ty:expr_ty
             ~layout:expr_layout
-            ~src_s:scalars
-            ~src_p:ptrs
+            ~src:addr
         in
         let decoded = Value.to_syntax Expr v ~loc:Loc.none |> Or_error.ok_exn in
         let expected =
@@ -3409,8 +3062,8 @@ let fn_%d (x : int) (y : string) : (int * string) =
     let stats_after_release = Runtime_state.collect state in
     let inv_after_release = Runtime_state.check_invariants state in
     let bad_type_val =
-      make_value state rt Type.int ~init:(fun ~layout:_ ~dst_s ~dst_p:_ ->
-        write_int dst_s 42)
+      make_value state rt Type.int ~init:(fun ~layout:_ ~dst ->
+        write_int dst 42)
     in
     let err_wrong_type = Value.to_syntax Expr bad_type_val ~loc:Loc.none in
     Value.release bad_type_val;
@@ -3462,140 +3115,118 @@ let%expect_test "Array_mem: 64-bit signed bounds reject values that truncate \
     let min_i64_plus_1 = Int64.(min_value + 1L) in
     let max_i64 = Int64.max_value in
     let bit_62 = Int64.shift_left 1L 62 in
-    Runtime_state.with_temp_value
-      state
-      ptr_layout
-      ~f:(fun ~scalars:_ ~ptrs:arr_p ->
-        Runtime_state.with_temp_value
-          state
-          elem_layout
-          ~f:(fun ~scalars:val_s ~ptrs:val_p ->
-            Memory.store_64 val_s (Int64_u.of_int 42);
-            let make_ok =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout
-                ~len:(Int64_u.of_int 3)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let get_min =
-              Array_mem.get
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 min_i64)
-                ~dst_s:val_s
-                ~dst_p:val_p
-            in
-            let get_min1 =
-              Array_mem.get
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 min_i64_plus_1)
-                ~dst_s:val_s
-                ~dst_p:val_p
-            in
-            let get_max =
-              Array_mem.get
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 max_i64)
-                ~dst_s:val_s
-                ~dst_p:val_p
-            in
-            let get_bit62 =
-              Array_mem.get
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 bit_62)
-                ~dst_s:val_s
-                ~dst_p:val_p
-            in
-            let set_min =
-              Array_mem.set
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 min_i64)
-                ~val_s
-                ~val_p
-            in
-            let set_min1 =
-              Array_mem.set
-                ~elem_layout
-                ~arr_p
-                ~idx:(Int64_u.of_int64 min_i64_plus_1)
-                ~val_s
-                ~val_p
-            in
-            let make_min =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout
-                ~len:(Int64_u.of_int64 min_i64)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let make_min1 =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout
-                ~len:(Int64_u.of_int64 min_i64_plus_1)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let make_max =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout
-                ~len:(Int64_u.of_int64 max_i64)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let make_unit_min =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout:unit_layout
-                ~len:(Int64_u.of_int64 min_i64)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let make_unit_max =
-              Array_mem.make
-                state
-                ~placement:Heap
-                ~elem_layout:unit_layout
-                ~len:(Int64_u.of_int64 max_i64)
-                ~val_s
-                ~val_p
-                ~dst_p:arr_p
-            in
-            let inv = Runtime_state.check_invariants state in
-            print_s
-              [%message
-                ""
-                  (make_ok : (unit, [ `Invalid_length ]) Result.t)
-                  (get_min : bool)
-                  (get_min1 : bool)
-                  (get_max : bool)
-                  (get_bit62 : bool)
-                  (set_min : bool)
-                  (set_min1 : bool)
-                  (make_min : (unit, [ `Invalid_length ]) Result.t)
-                  (make_min1 : (unit, [ `Invalid_length ]) Result.t)
-                  (make_max : (unit, [ `Invalid_length ]) Result.t)
-                  (make_unit_min : (unit, [ `Invalid_length ]) Result.t)
-                  (make_unit_max : (unit, [ `Invalid_length ]) Result.t)
-                  (inv : unit Or_error.t)])));
+    Runtime_state.with_temp_value state ptr_layout ~f:(fun ~addr:arr ->
+      Runtime_state.with_temp_value state elem_layout ~f:(fun ~addr:value ->
+        Memory.store_64 value (Int64_u.of_int 42);
+        let make_ok =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout
+            ~len:(Int64_u.of_int 3)
+            ~value
+            ~dst:arr
+        in
+        let get_min =
+          Array_mem.get
+            ~elem_layout
+            ~arr
+            ~idx:(Int64_u.of_int64 min_i64)
+            ~dst:value
+        in
+        let get_min1 =
+          Array_mem.get
+            ~elem_layout
+            ~arr
+            ~idx:(Int64_u.of_int64 min_i64_plus_1)
+            ~dst:value
+        in
+        let get_max =
+          Array_mem.get
+            ~elem_layout
+            ~arr
+            ~idx:(Int64_u.of_int64 max_i64)
+            ~dst:value
+        in
+        let get_bit62 =
+          Array_mem.get
+            ~elem_layout
+            ~arr
+            ~idx:(Int64_u.of_int64 bit_62)
+            ~dst:value
+        in
+        let set_min =
+          Array_mem.set ~elem_layout ~arr ~idx:(Int64_u.of_int64 min_i64) ~value
+        in
+        let set_min1 =
+          Array_mem.set
+            ~elem_layout
+            ~arr
+            ~idx:(Int64_u.of_int64 min_i64_plus_1)
+            ~value
+        in
+        let make_min =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout
+            ~len:(Int64_u.of_int64 min_i64)
+            ~value
+            ~dst:arr
+        in
+        let make_min1 =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout
+            ~len:(Int64_u.of_int64 min_i64_plus_1)
+            ~value
+            ~dst:arr
+        in
+        let make_max =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout
+            ~len:(Int64_u.of_int64 max_i64)
+            ~value
+            ~dst:arr
+        in
+        let make_unit_min =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout:unit_layout
+            ~len:(Int64_u.of_int64 min_i64)
+            ~value
+            ~dst:arr
+        in
+        let make_unit_max =
+          Array_mem.make
+            state
+            ~placement:Heap
+            ~elem_layout:unit_layout
+            ~len:(Int64_u.of_int64 max_i64)
+            ~value
+            ~dst:arr
+        in
+        let inv = Runtime_state.check_invariants state in
+        print_s
+          [%message
+            ""
+              (make_ok : (unit, [ `Invalid_length ]) Result.t)
+              (get_min : bool)
+              (get_min1 : bool)
+              (get_max : bool)
+              (get_bit62 : bool)
+              (set_min : bool)
+              (set_min1 : bool)
+              (make_min : (unit, [ `Invalid_length ]) Result.t)
+              (make_min1 : (unit, [ `Invalid_length ]) Result.t)
+              (make_max : (unit, [ `Invalid_length ]) Result.t)
+              (make_unit_min : (unit, [ `Invalid_length ]) Result.t)
+              (make_unit_max : (unit, [ `Invalid_length ]) Result.t)
+              (inv : unit Or_error.t)])));
   [%expect
     {|
     ((make_ok (Ok ())) (get_min false) (get_min1 false) (get_max false)

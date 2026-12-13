@@ -111,7 +111,7 @@ type t =
   (** Each has a slot in [env] once queued, filled once [Evaluated]. Once
       queued, only [force] and [bind_functions] change its state. *)
   ; root : Scope.t (** Of the program's binders. *)
-  ; type_decls : Signature.Type_decl.t Canonical_name.Table.t
+  ; runtime_types : Runtime_types.t
   ; toplevel_bodies : Typed.Expr.t Typed.Toplevel_ident.Table.t
   ; observes_memo : Observes_modes.Memo.t
   ; followed_lets : Typed.Allocation.Id.Hash_set.t
@@ -174,7 +174,7 @@ let create ~stamps () =
   let root = Scope.root () in
   { toplevels = Typed.Toplevel_ident.Table.create ()
   ; root
-  ; type_decls = Canonical_name.Table.create ()
+  ; runtime_types = Runtime_types.create Runtime_types.Resolver.empty
   ; toplevel_bodies = Typed.Toplevel_ident.Table.create ()
   ; observes_memo = Observes_modes.Memo.create ()
   ; followed_lets = Typed.Allocation.Id.Hash_set.create ()
@@ -207,7 +207,59 @@ let set_limits t limits = Budget.set_limits t.budget limits
 let set_check_code t check = t.check_code <- Some check
 let set_viewpoint_seal t seal = t.viewpoint_seal <- Some seal
 let set_fresh_type_id t fresh = t.fresh_type_id <- fresh
-let add_type_decl t ~name ~decl = Hashtbl.set t.type_decls ~key:name ~data:decl
+
+let add_type_decl t ~name ~decl =
+  Runtime_types.add_decl t.runtime_types ~name ~decl
+;;
+
+let head_expand t ty =
+  let rec go ~fuel ty =
+    let ty = Type.canonical_ty ty in
+    match ty with
+    | Type.TCon (name, args) when fuel > 0 ->
+      (match
+         Type_subst.expand_alias_once
+           (Runtime_types.resolver t.runtime_types)
+           ~fresh_id:t.fresh_type_id
+           name
+           args
+       with
+       | Some ty -> go ~fuel:(fuel - 1) ty
+       | None -> ty)
+    | _ -> ty
+  in
+  go ~fuel:128 ty
+;;
+
+let array_layout t ~type_subst ~ty : Layout.t option Eval_result.t @ local
+  = exclave_
+  let fresh_id = t.fresh_type_id in
+  let inst =
+    match ty with
+    | `Element ty | `Literal ty -> Type_subst.apply type_subst ~fresh_id ty
+  in
+  let%bindl.Local_result { global = element } =
+    match ty with
+    | `Element _ -> Eval_result.return inst
+    | `Literal _ ->
+      (match Type.of_array (head_expand t inst) with
+       | Some element -> Eval_result.return element
+       | None -> Eval_result.error_s [%message "Treewalk: expected array type"])
+  in
+  match Runtime_types.layout t.runtime_types element with
+  | Ok layout ->
+    (match
+       Stag_runtime.Type_desc.catch (fun () ->
+         Ok (Runtime_block.max_array_capacity layout))
+     with
+     | Ok (_ : int) -> Eval_result.return (Some layout)
+     | Error err -> Eval_result.error err)
+  | Error (Unresolved_ty _ | Unresolved_row _ | Unresolved_presence _) ->
+    Eval_result.return None
+  | Error err ->
+    Eval_result.error_s
+      [%message "Treewalk: array element layout" (err : Runtime_types.Error.t)]
+;;
 
 let add_scc t (scc : Typed.Scc.t) ~allocations =
   List.iter scc.members ~f:(fun { ident; body; _ } ->
@@ -324,6 +376,894 @@ let observes_modes t ~scope ident ~body =
       |> Option.map ~f:(fun ({ body; _ } : Scope.Generic_let.t) -> body, ()))
 ;;
 
+let instantiate_function
+  t
+  ~mark_captures
+  ~caller
+  ~scheme
+  ~instance
+  (v : Value.t)
+  =
+  match v with
+  | Value.Function fn ->
+    let type_subst =
+      Type_subst.match_scheme
+        ~aliases:(Runtime_types.resolver t.runtime_types)
+        ~fresh_id:t.fresh_type_id
+        ~parent:fn.type_subst
+        ~caller
+        ~observed:
+          (observes_modes
+             t
+             ~scope:(Env.scope fn.env)
+             (List.last_exn fn.args)
+             ~body:fn.body)
+        ~scheme
+        ~instance
+    in
+    if phys_equal type_subst fn.type_subst
+    then v
+    else (
+      let env =
+        if mark_captures
+        then Env.mark_captures_for_instantiation fn.env
+        else fn.env
+      in
+      Value.Function { fn with type_subst; env })
+  | _ -> v
+;;
+
+(* Physical-identity memo table keyed by a shallow structural hash with a
+   bounded bucket size, so shared DAGs reuse entries in O(1) while linear
+   structures with hash collisions never degrade to quadratic time. *)
+module Phys_memo = struct
+  type ('k, 'v) t = ('k * 'v) list Int.Table.t
+
+  let bucket_limit = 64
+  let create () : ('k, 'v) t = Int.Table.create ()
+  let key x = Stdlib.Hashtbl.hash_param 4 8 x
+
+  let find t x =
+    match Hashtbl.find t (key x) with
+    | None -> None
+    | Some bucket ->
+      List.find_map bucket ~f:(fun (k, v) ->
+        if phys_equal k x then Some v else None)
+  ;;
+
+  let add t x v =
+    let h = key x in
+    let bucket =
+      match Hashtbl.find t h with
+      | None -> [ x, v ]
+      | Some prev -> (x, v) :: List.take prev (bucket_limit - 1)
+    in
+    Hashtbl.set t ~key:h ~data:bucket
+  ;;
+end
+
+let rec peel_aliases aliases ~fresh_id ~fuel (ty : Type.ty) =
+  let ty = Type.canonical_ty ty in
+  if fuel <= 0
+  then ty
+  else (
+    match ty with
+    | TCon (name, args) ->
+      (match Type_subst.expand_alias_once aliases ~fresh_id name args with
+       | Some expanded ->
+         peel_aliases aliases ~fresh_id ~fuel:(fuel - 1) expanded
+       | None -> ty)
+    | _ -> ty)
+;;
+
+(* Sound conservative check: returns [false] only when values of [ty] cannot
+   contain any [Value.Function] or [Value.Code] that [instantiate_value] needs
+   to rewrite. *)
+let may_contain_instantiable ~aliases ~memo (ty : Type.ty) : bool =
+  let rec check_ty
+    ~env_ty
+    ~env_row
+    ~visiting_cons
+    ~visiting_nodes
+    ~visiting_ty_links
+    ~visiting_row_links
+    (ty : Type.ty)
+    =
+    let cacheable =
+      Map.is_empty env_ty
+      && Map.is_empty env_row
+      && Set.is_empty visiting_cons
+      && Set.is_empty visiting_nodes
+      && Set.is_empty visiting_ty_links
+      && Set.is_empty visiting_row_links
+    in
+    match if cacheable then Phys_memo.find memo ty else None with
+    | Some cached -> cached
+    | None ->
+      let res =
+        match ty with
+        | TVar { id; state = Link target; _ } ->
+          if Set.mem visiting_ty_links id
+          then false
+          else
+            check_ty
+              ~env_ty
+              ~env_row
+              ~visiting_cons
+              ~visiting_nodes
+              ~visiting_ty_links:(Set.add visiting_ty_links id)
+              ~visiting_row_links
+              target
+        | TVar { id; state = Generic | Unbound _; _ } ->
+          (match Map.find env_ty id with
+           | Some bound -> Lazy.force bound
+           | None -> true)
+        | TArrow _ | TCode _ | TPackage _ -> true
+        | TTuple ts ->
+          List.exists
+            ts
+            ~f:
+              (check_ty
+                 ~env_ty
+                 ~env_row
+                 ~visiting_cons
+                 ~visiting_nodes
+                 ~visiting_ty_links
+                 ~visiting_row_links)
+        | TRecord { id; row } | TVariant { id; row } ->
+          if Set.mem visiting_nodes id
+          then false
+          else
+            check_row
+              ~env_ty
+              ~env_row
+              ~visiting_cons
+              ~visiting_nodes:(Set.add visiting_nodes id)
+              ~visiting_ty_links
+              ~visiting_row_links
+              row
+        | TCon (name, args) ->
+          (match Stag_types.Builtin_type.find_kind name with
+           | Some
+               ( Int
+               | Bool
+               | Char
+               | Unit
+               | String
+               | Exn_tag
+               | Error
+               | Ptr
+               | Array
+               | Offset
+               | Raw_ptr ) -> false
+           | Some Exn -> true
+           | Some Box ->
+             check_args
+               ~env_ty
+               ~env_row
+               ~visiting_cons
+               ~visiting_nodes
+               ~visiting_ty_links
+               ~visiting_row_links
+               args
+           | None ->
+             (match Prelude_type.find name with
+              | Some
+                  ( Stag_type
+                  | Type_ref
+                  | Constructor_ref
+                  | Field_ref
+                  | Value_ref
+                  | Module_ref
+                  | Sealed_expr ) -> false
+              | Some (List | Option) | None ->
+                (match Runtime_types.Resolver.find aliases name with
+                 | None | Some { kind = Abstract; _ } -> true
+                 | Some decl ->
+                   if Set.mem visiting_cons name
+                   then
+                     check_args
+                       ~env_ty
+                       ~env_row
+                       ~visiting_cons
+                       ~visiting_nodes
+                       ~visiting_ty_links
+                       ~visiting_row_links
+                       args
+                   else if List.length decl.params <> List.length args
+                   then true
+                   else (
+                     let inner_ty = ref Int.Map.empty in
+                     let inner_row = ref Int.Map.empty in
+                     List.iter2_exn
+                       decl.params
+                       args
+                       ~f:(fun (param : Type.arg) (arg : Type.arg) ->
+                         match param, arg with
+                         | ATy param, ATy arg ->
+                           (match Type.canonical_ty param with
+                            | TVar { id; _ } ->
+                              let v =
+                                lazy
+                                  (check_ty
+                                     ~env_ty
+                                     ~env_row
+                                     ~visiting_cons
+                                     ~visiting_nodes
+                                     ~visiting_ty_links
+                                     ~visiting_row_links
+                                     arg)
+                              in
+                              inner_ty := Map.set !inner_ty ~key:id ~data:v
+                            | _ -> ())
+                         | ATy param, ARow row ->
+                           (match Type.canonical_ty param with
+                            | TVar { id; _ } ->
+                              let v =
+                                lazy
+                                  (check_row
+                                     ~env_ty
+                                     ~env_row
+                                     ~visiting_cons
+                                     ~visiting_nodes
+                                     ~visiting_ty_links
+                                     ~visiting_row_links
+                                     row)
+                              in
+                              inner_ty := Map.set !inner_ty ~key:id ~data:v
+                            | _ -> ())
+                         | ARow param, ARow arg ->
+                           (match Type.canonical_row param with
+                            | RVar { id; _ } ->
+                              let v =
+                                lazy
+                                  (check_row
+                                     ~env_ty
+                                     ~env_row
+                                     ~visiting_cons
+                                     ~visiting_nodes
+                                     ~visiting_ty_links
+                                     ~visiting_row_links
+                                     arg)
+                              in
+                              inner_row := Map.set !inner_row ~key:id ~data:v
+                            | _ -> ())
+                         | AMode _, _ | _, AMode _ | ARow _, ATy _ -> ());
+                     let visiting_cons = Set.add visiting_cons name in
+                     let check_member =
+                       check_ty
+                         ~env_ty:!inner_ty
+                         ~env_row:!inner_row
+                         ~visiting_cons
+                         ~visiting_nodes
+                         ~visiting_ty_links
+                         ~visiting_row_links
+                     in
+                     match decl.kind with
+                     | Alias body -> check_member body
+                     | Record fields ->
+                       List.exists fields ~f:(fun (f : Signature.Field.t) ->
+                         check_member f.ty)
+                     | Variant ctors ->
+                       List.exists
+                         ctors
+                         ~f:(fun (c : Signature.Constructor.t) ->
+                           List.exists c.args ~f:check_member)
+                     | Abstract -> true))))
+      in
+      if cacheable then Phys_memo.add memo ty res;
+      res
+  and check_args
+    ~env_ty
+    ~env_row
+    ~visiting_cons
+    ~visiting_nodes
+    ~visiting_ty_links
+    ~visiting_row_links
+    args
+    =
+    List.exists args ~f:(function
+      | Type.ATy ty ->
+        check_ty
+          ~env_ty
+          ~env_row
+          ~visiting_cons
+          ~visiting_nodes
+          ~visiting_ty_links
+          ~visiting_row_links
+          ty
+      | Type.ARow row ->
+        check_row
+          ~env_ty
+          ~env_row
+          ~visiting_cons
+          ~visiting_nodes
+          ~visiting_ty_links
+          ~visiting_row_links
+          row
+      | Type.AMode _ -> false)
+  and check_row
+    ~env_ty
+    ~env_row
+    ~visiting_cons
+    ~visiting_nodes
+    ~visiting_ty_links
+    ~visiting_row_links
+    (row : Type.row)
+    =
+    match row with
+    | REmpty -> false
+    | RVar { id; state = Link target; _ } ->
+      if Set.mem visiting_row_links id
+      then false
+      else
+        check_row
+          ~env_ty
+          ~env_row
+          ~visiting_cons
+          ~visiting_nodes
+          ~visiting_ty_links
+          ~visiting_row_links:(Set.add visiting_row_links id)
+          target
+    | RVar { id; state = Generic | Unbound _; _ } ->
+      (match Map.find env_row id with
+       | Some bound -> Lazy.force bound
+       | None -> true)
+    | RExtend (_, presence, _, _, field_ty, rest) ->
+      (match Type.canonical_presence presence with
+       | Absent ->
+         check_row
+           ~env_ty
+           ~env_row
+           ~visiting_cons
+           ~visiting_nodes
+           ~visiting_ty_links
+           ~visiting_row_links
+           rest
+       | Present | PVar _ ->
+         check_ty
+           ~env_ty
+           ~env_row
+           ~visiting_cons
+           ~visiting_nodes
+           ~visiting_ty_links
+           ~visiting_row_links
+           field_ty
+         || check_row
+              ~env_ty
+              ~env_row
+              ~visiting_cons
+              ~visiting_nodes
+              ~visiting_ty_links
+              ~visiting_row_links
+              rest)
+  in
+  check_ty
+    ~env_ty:Int.Map.empty
+    ~env_row:Int.Map.empty
+    ~visiting_cons:Canonical_name.Set.empty
+    ~visiting_nodes:Int.Set.empty
+    ~visiting_ty_links:Int.Set.empty
+    ~visiting_row_links:Int.Set.empty
+    ty
+;;
+
+let substitute_decl_ty ~fresh_id (params : Type.arg list) (args : Type.arg list)
+  =
+  let tys = ref Int.Map.empty in
+  let rows = ref Int.Map.empty in
+  List.iter2_exn params args ~f:(fun (param : Type.arg) (arg : Type.arg) ->
+    match param, arg with
+    | ATy param, ATy arg ->
+      (match Type.canonical_ty param with
+       | TVar { id; _ } -> tys := Map.set !tys ~key:id ~data:arg
+       | _ -> ())
+    | ATy param, ARow row ->
+      (match Type.canonical_ty param with
+       | TVar { id; _ } ->
+         tys
+         := Map.set !tys ~key:id ~data:(Type.TRecord { id = fresh_id (); row })
+       | _ -> ())
+    | ARow param, ARow arg ->
+      (match Type.canonical_row param with
+       | RVar { id; _ } -> rows := Map.set !rows ~key:id ~data:arg
+       | _ -> ())
+    | AMode _, _ | _, AMode _ | ARow _, ATy _ -> ());
+  let tys = !tys
+  and rows = !rows in
+  if Map.is_empty tys && Map.is_empty rows
+  then Fn.id
+  else (
+    let mapper : Type.Mapper.t =
+      { keeps =
+          (fun var -> (not (Map.mem tys var.id)) && not (Map.mem rows var.id))
+      ; ty =
+          (fun var ->
+            match Map.find tys var.id with
+            | Some ty -> ty
+            | None -> TVar var)
+      ; row =
+          (fun var ->
+            match Map.find rows var.id with
+            | Some row -> row
+            | None -> RVar var)
+      ; presence = (fun var -> PVar var)
+      ; mode = Fn.id
+      ; id = fresh_id
+      }
+    in
+    Type.map_ty mapper)
+;;
+
+let row_field_types (row : Type.row) : Type.ty String.Map.t =
+  let rec loop visiting seen acc (row : Type.row) =
+    match row with
+    | REmpty -> acc
+    | RVar { id; state = Link target; _ } ->
+      if Set.mem visiting id
+      then acc
+      else loop (Set.add visiting id) seen acc target
+    | RVar _ -> acc
+    | RExtend (label, presence, _, _, ty, rest) ->
+      if Set.mem seen label
+      then loop visiting seen acc rest
+      else (
+        let seen = Set.add seen label in
+        let acc =
+          match Type.canonical_presence presence with
+          | Absent -> acc
+          | Present | PVar _ -> Map.set acc ~key:label ~data:ty
+        in
+        loop visiting seen acc rest)
+  in
+  loop Int.Set.empty String.Set.empty String.Map.empty row
+;;
+
+let find_row_entry (row : Type.row) ~tag : Type.ty option =
+  let rec loop visiting (row : Type.row) =
+    match row with
+    | REmpty -> None
+    | RVar { id; state = Link target; _ } ->
+      if Set.mem visiting id then None else loop (Set.add visiting id) target
+    | RVar _ -> None
+    | RExtend (label, presence, _, _, ty, rest) ->
+      if String.equal label tag
+      then (
+        match Type.canonical_presence presence with
+        | Absent -> None
+        | Present | PVar _ -> Some ty)
+      else loop visiting rest
+  in
+  loop Int.Set.empty row
+;;
+
+let instantiate_value
+  t
+  ~caller
+  ~scheme
+  ~instance
+  ~matched
+  ~ty_memo
+  (v : Value.t)
+  =
+  let aliases = Runtime_types.resolver t.runtime_types in
+  let val_memo = Phys_memo.create () in
+  let matched_unobserved =
+    lazy
+      (Type_subst.match_scheme
+         ~aliases
+         ~fresh_id:t.fresh_type_id
+         ~parent:Type_subst.empty
+         ~caller
+         ~observed:false
+         ~scheme
+         ~instance)
+  in
+  let rec map_list_untyped xs =
+    match xs with
+    | [] -> xs
+    | x :: rest ->
+      let x' = go None x in
+      let rest' = map_list_untyped rest in
+      if phys_equal x' x && phys_equal rest' rest then xs else x' :: rest'
+  and map_list_typed tys xs =
+    match tys, xs with
+    | [], [] -> xs
+    | ty :: ty_rest, x :: rest ->
+      let x' = go (Some ty) x in
+      let rest' = map_list_typed ty_rest rest in
+      if phys_equal x' x && phys_equal rest' rest then xs else x' :: rest'
+    | _, _ -> map_list_untyped xs
+  and map_array_with_ty ~field_ty arr =
+    let n = Array.length arr in
+    let rec loop i =
+      if i = n
+      then arr
+      else (
+        let x = arr.(i) in
+        let x' = go (field_ty i) x in
+        if phys_equal x' x
+        then loop (i + 1)
+        else (
+          let copy = Array.copy arr in
+          copy.(i) <- x';
+          for j = i + 1 to n - 1 do
+            copy.(j) <- go (field_ty j) arr.(j)
+          done;
+          copy))
+    in
+    loop 0
+  and go (ty_opt : Type.ty option) (v : Value.t) : Value.t =
+    match v with
+    | Value.Int _
+    | Value.Bool _
+    | Value.String _
+    | Value.Char _
+    | Value.Unit
+    | Value.Array _
+    | Value.Ptr _
+    | Value.Raw_ptr _
+    | Value.Offset _
+    | Value.Prim _
+    | Value.External _
+    | Value.Intrinsic _
+    | Value.Type _
+    | Value.Ref _
+    | Value.Sealed_expr _
+    | Value.Construct (_, []) -> v
+    | Value.Function _
+    | Value.Code _
+    | Value.Tuple _
+    | Value.Record _
+    | Value.Poly_record _
+    | Value.Construct (_, _ :: _)
+    | Value.Dynamic_exn _ | Value.Poly_variant _ | Value.Box _ | Value.Package _
+      ->
+      (match ty_opt with
+       | Some ty when not (may_contain_instantiable ~aliases ~memo:ty_memo ty)
+         -> v
+       | _ ->
+         (match Phys_memo.find val_memo v with
+          | Some cached -> cached
+          | None ->
+            let v' =
+              match v with
+              | Value.Function fn ->
+                let observed =
+                  observes_modes
+                    t
+                    ~scope:(Env.scope fn.env)
+                    (List.last_exn fn.args)
+                    ~body:fn.body
+                in
+                let type_subst =
+                  if phys_equal fn.type_subst Type_subst.empty
+                  then
+                    if observed then matched else Lazy.force matched_unobserved
+                  else
+                    Type_subst.match_scheme
+                      ~aliases
+                      ~fresh_id:t.fresh_type_id
+                      ~parent:fn.type_subst
+                      ~caller
+                      ~observed
+                      ~scheme
+                      ~instance
+                in
+                if phys_equal type_subst fn.type_subst
+                then v
+                else
+                  Value.Function
+                    { fn with
+                      type_subst
+                    ; env = Env.mark_captures_for_instantiation fn.env
+                    }
+              | Value.Code code ->
+                let type_subst =
+                  if phys_equal code.type_subst Type_subst.empty
+                  then matched
+                  else
+                    Type_subst.match_scheme
+                      ~aliases
+                      ~fresh_id:t.fresh_type_id
+                      ~parent:code.type_subst
+                      ~caller
+                      ~observed:true
+                      ~scheme
+                      ~instance
+                in
+                if phys_equal type_subst code.type_subst
+                then v
+                else Value.Code { code with type_subst }
+              | Value.Tuple vs ->
+                let peeled =
+                  Option.map
+                    ty_opt
+                    ~f:
+                      (peel_aliases aliases ~fresh_id:t.fresh_type_id ~fuel:128)
+                in
+                let vs' =
+                  match peeled with
+                  | Some (Type.TTuple ts) when List.length ts = List.length vs
+                    -> map_list_typed ts vs
+                  | _ -> map_list_untyped vs
+                in
+                if phys_equal vs' vs then v else Value.Tuple vs'
+              | Value.Record (r, vs) ->
+                let peeled =
+                  Option.map
+                    ty_opt
+                    ~f:
+                      (peel_aliases aliases ~fresh_id:t.fresh_type_id ~fuel:128)
+                in
+                let field_tys =
+                  match peeled with
+                  | Some (Type.TCon (name, args)) ->
+                    (match Runtime_types.Resolver.find aliases name with
+                     | Some { params; kind = Record fields; _ }
+                       when List.length params = List.length args
+                            && List.length fields = Array.length vs ->
+                       let subst =
+                         substitute_decl_ty
+                           ~fresh_id:t.fresh_type_id
+                           params
+                           args
+                       in
+                       Some
+                         (Array.of_list_map
+                            fields
+                            ~f:(fun (f : Signature.Field.t) -> subst f.ty))
+                     | _ -> None)
+                  | _ -> None
+                in
+                let field_ty =
+                  match field_tys with
+                  | Some arr -> fun i -> Some arr.(i)
+                  | None -> fun _ -> None
+                in
+                let vs' = map_array_with_ty ~field_ty vs in
+                if phys_equal vs' vs then v else Value.Record (r, vs')
+              | Value.Poly_record fields ->
+                if Map.is_empty fields
+                then v
+                else (
+                  let peeled =
+                    Option.map
+                      ty_opt
+                      ~f:
+                        (peel_aliases
+                           aliases
+                           ~fresh_id:t.fresh_type_id
+                           ~fuel:128)
+                  in
+                  let field_tys =
+                    match peeled with
+                    | Some (Type.TRecord { row; _ }) ->
+                      Some (row_field_types row)
+                    | _ -> None
+                  in
+                  let changed = ref false in
+                  let fields' =
+                    Map.mapi fields ~f:(fun ~key ~data:x ->
+                      let child_ty =
+                        Option.bind field_tys ~f:(fun m -> Map.find m key)
+                      in
+                      let x' = go child_ty x in
+                      if not (phys_equal x' x) then changed := true;
+                      x')
+                  in
+                  if !changed then Value.Poly_record fields' else v)
+              | Value.Construct (ctor, vs) ->
+                let peeled =
+                  if Typed.Constructor_ref.is_exception ctor
+                  then None
+                  else
+                    Option.map
+                      ty_opt
+                      ~f:
+                        (peel_aliases
+                           aliases
+                           ~fresh_id:t.fresh_type_id
+                           ~fuel:128)
+                in
+                let arg_tys =
+                  match peeled with
+                  | Some (Type.TCon (name, args)) ->
+                    (match Runtime_types.Resolver.find aliases name with
+                     | Some { params; kind = Variant ctors; _ }
+                       when List.length params = List.length args ->
+                       (match List.nth ctors ctor.index with
+                        | Some (c : Signature.Constructor.t)
+                          when List.length c.args = List.length vs ->
+                          let subst =
+                            substitute_decl_ty
+                              ~fresh_id:t.fresh_type_id
+                              params
+                              args
+                          in
+                          Some (List.map c.args ~f:subst)
+                        | _ -> None)
+                     | _ -> None)
+                  | _ -> None
+                in
+                let vs' =
+                  match arg_tys with
+                  | Some ts -> map_list_typed ts vs
+                  | None -> map_list_untyped vs
+                in
+                if phys_equal vs' vs then v else Value.Construct (ctor, vs')
+              | Value.Dynamic_exn ({ args; _ } as e) ->
+                let args' = map_list_untyped args in
+                if phys_equal args' args
+                then v
+                else Value.Dynamic_exn { e with args = args' }
+              | Value.Poly_variant (tag, arg) ->
+                let peeled =
+                  Option.map
+                    ty_opt
+                    ~f:
+                      (peel_aliases aliases ~fresh_id:t.fresh_type_id ~fuel:128)
+                in
+                let arg_ty =
+                  match peeled with
+                  | Some (Type.TVariant { row; _ }) -> find_row_entry row ~tag
+                  | _ -> None
+                in
+                let arg' = go arg_ty arg in
+                if phys_equal arg' arg then v else Value.Poly_variant (tag, arg')
+              | Value.Box x ->
+                let peeled =
+                  Option.map
+                    ty_opt
+                    ~f:
+                      (peel_aliases aliases ~fresh_id:t.fresh_type_id ~fuel:128)
+                in
+                let inner_ty =
+                  match peeled with
+                  | Some (Type.TCon (name, [ Type.ATy inner ]))
+                    when Option.equal
+                           Stag_types.Builtin_type.Kind.equal
+                           (Stag_types.Builtin_type.find_kind name)
+                           (Some Stag_types.Builtin_type.Kind.Box) -> Some inner
+                  | _ -> None
+                in
+                let x' = go inner_ty x in
+                if phys_equal x' x then v else Value.Box x'
+              | Value.Package slots ->
+                let n = Array.length slots in
+                let rec loop i =
+                  if i = n
+                  then v
+                  else (
+                    match slots.(i) with
+                    | Value.Val x ->
+                      let x' = go None x in
+                      if phys_equal x' x
+                      then loop (i + 1)
+                      else (
+                        let copy = Array.copy slots in
+                        copy.(i) <- Value.Val x';
+                        for j = i + 1 to n - 1 do
+                          match slots.(j) with
+                          | Value.Val y -> copy.(j) <- Value.Val (go None y)
+                          | Value.Mut _ | Value.Exn _ -> ()
+                        done;
+                        Value.Package copy)
+                    | Value.Mut _ | Value.Exn _ -> loop (i + 1))
+                in
+                loop 0
+              | Value.Int _
+              | Value.Bool _
+              | Value.String _
+              | Value.Char _
+              | Value.Unit
+              | Value.Array _
+              | Value.Ptr _
+              | Value.Raw_ptr _
+              | Value.Offset _
+              | Value.Prim _
+              | Value.External _
+              | Value.Intrinsic _
+              | Value.Type _
+              | Value.Ref _
+              | Value.Sealed_expr _ -> v
+            in
+            Phys_memo.add val_memo v v';
+            v'))
+  in
+  go (Some scheme) v
+;;
+
+let instantiate_var t ~env ~ident ~caller ~instance (v : Value.t) : Value.t =
+  match v with
+  | Value.Function _ ->
+    (match Typed.Ident.find_info ident with
+     | Some info ->
+       let mark_captures =
+         Option.is_some (Typed.Toplevel_ident.of_ident ident)
+         || Option.is_some (Scope.generic_let (Env.scope env) ident)
+         || Option.is_some (Scope.find_embedded (Env.scope env) ident)
+         || Env.needs_instantiation env ident
+       in
+       instantiate_function t ~mark_captures ~caller ~scheme:info.ty ~instance v
+     | None -> v)
+  | Value.Intrinsic ({ intrinsic = Erase; applied = []; viewpoint = None } as r)
+    ->
+    (match t.viewpoint with
+     | Some ({ root = Program; _ } as vp) ->
+       Value.Intrinsic { r with viewpoint = Some vp }
+     | Some { root = Prelude | Self _ | Local _; _ } | None -> v)
+  | Value.Code _ | Value.Tuple _ | Value.Record _ | Value.Poly_record _
+  | Value.Construct (_, _ :: _)
+  | Value.Dynamic_exn _ | Value.Poly_variant _ | Value.Box _ | Value.Package _
+    ->
+    let is_generalized =
+      Option.is_some (Typed.Toplevel_ident.of_ident ident)
+      || Option.is_some (Scope.generic_let (Env.scope env) ident)
+      || Option.is_some (Scope.find_embedded (Env.scope env) ident)
+      || ((not (phys_equal caller Type_subst.empty))
+          && Env.needs_instantiation env ident)
+    in
+    if not is_generalized
+    then v
+    else (
+      match Typed.Ident.find_info ident with
+      | None -> v
+      | Some info ->
+        let aliases = Runtime_types.resolver t.runtime_types in
+        let ty_memo = Phys_memo.create () in
+        let applied_instance =
+          if phys_equal caller Type_subst.empty
+          then instance
+          else Type_subst.apply caller ~fresh_id:t.fresh_type_id instance
+        in
+        if (not (may_contain_instantiable ~aliases ~memo:ty_memo info.ty))
+           || not
+                (may_contain_instantiable
+                   ~aliases
+                   ~memo:ty_memo
+                   applied_instance)
+        then v
+        else (
+          let matched =
+            Type_subst.match_scheme
+              ~aliases
+              ~fresh_id:t.fresh_type_id
+              ~parent:Type_subst.empty
+              ~caller
+              ~observed:true
+              ~scheme:info.ty
+              ~instance
+          in
+          if phys_equal matched Type_subst.empty
+          then v
+          else
+            instantiate_value
+              t
+              ~caller
+              ~scheme:info.ty
+              ~instance
+              ~matched
+              ~ty_memo
+              v))
+  | Value.Construct (_, [])
+  | Value.Int _
+  | Value.Bool _
+  | Value.String _
+  | Value.Char _
+  | Value.Unit
+  | Value.Array _
+  | Value.Ptr _
+  | Value.Raw_ptr _
+  | Value.Offset _
+  | Value.Prim _
+  | Value.External _
+  | Value.Intrinsic _
+  | Value.Type _
+  | Value.Ref _
+  | Value.Sealed_expr _ -> v
+;;
+
 let instantiate_ctx t : Code_instantiate.Ctx.t =
   { stamps = t.stamps; budget = t.budget }
 ;;
@@ -389,7 +1329,8 @@ let rec match_pattern
     match_all ~lookup_pkg env pattern patterns values
   | Array { items; open_ }, Array buf ->
     let n = List.length items in
-    if if open_ then buf.length < n else buf.length <> n
+    let length = Value.Array_buf.length buf in
+    if if open_ then length < n else length <> n
     then Eval_result.return false
     else
       match_all
@@ -397,7 +1338,7 @@ let rec match_pattern
         env
         pattern
         items
-        (List.init n ~f:(fun i -> buf.data.(i)))
+        (List.init n ~f:(Value.Array_buf.get_unchecked buf))
   | Deref inner, Ptr { cell; path } ->
     (match Value.load ~cell ~path with
      | Ok value -> match_pattern ~lookup_pkg env inner value
@@ -767,8 +1708,9 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
             ~loc:expr.loc
             (prim_exception (Invalid_argument "index out of bounds"))
         | Some index ->
+          let data, index = Value.Array_buf.address buf index in
           Eval_result.return
-            { Store_place.cell = Element { data = buf.data; index }; path = [] })
+            { Store_place.cell = Element { data; index }; path = [] })
      | _ ->
        Eval_result.error_s
          [%message "Indexed a non-array" (arr : Value.t) (idx : Value.t)])
@@ -903,36 +1845,7 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
      | Error _ as err -> err
      | Ok { global = v } ->
        let v =
-         match v with
-         | Value.Function fn ->
-           (match Typed.Ident.find_info ident with
-            | Some info ->
-              let type_subst =
-                Type_subst.match_scheme
-                  ~aliases:t.type_decls
-                  ~fresh_id:t.fresh_type_id
-                  ~parent:fn.type_subst
-                  ~caller:type_subst
-                  ~observed:
-                    (observes_modes
-                       t
-                       ~scope:(Env.scope fn.env)
-                       (List.last_exn fn.args)
-                       ~body:fn.body)
-                  ~scheme:info.ty
-                  ~instance:expr.ty
-              in
-              if phys_equal type_subst fn.type_subst
-              then v
-              else Value.Function { fn with type_subst }
-            | None -> v)
-         | Value.Intrinsic
-             ({ intrinsic = Erase; applied = []; viewpoint = None } as r) ->
-           (match t.viewpoint with
-            | Some ({ root = Program; _ } as vp) ->
-              Value.Intrinsic { r with viewpoint = Some vp }
-            | Some { root = Prelude | Self _ | Local _; _ } | None -> v)
-         | _ -> v
+         instantiate_var t ~env ~ident ~caller:type_subst ~instance:expr.ty v
        in
        Eval_result.return v)
   | Var (Free name, _) ->
@@ -1028,10 +1941,18 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
     in
     { global = Value.Tuple values }
   | Array exprs ->
-    let%mapl_fun.Local_result { global = values } =
+    let%bindl.Local_result { global = values } =
       eval_all t ~env ~level ~type_subst exprs
     in
-    { global = Value.Array (Value.Array_buf.create values) }
+    let%bindl.Local_result { global = layout } =
+      array_layout t ~type_subst ~ty:(`Literal expr.ty)
+    in
+    (match Value.Array_buf.create ?layout ~dummy:Value.Unit values with
+     | Some buf -> Eval_result.return (Value.Array buf)
+     | None ->
+       raise_exn
+         ~loc:expr.loc
+         (prim_exception (Invalid_argument "array literal overflow")))
   | Index (arr, idx) ->
     let%bindl.Local_result { global = arr } =
       eval t ~env ~level ~type_subst arr
@@ -1550,30 +2471,8 @@ and check_run t (code : Value.code) ~run_ty ~modes
         checked, run_level, scope, persistent)
 
 and code_inner_ty t ~type_subst (arg_ty : Type.ty) =
-  let rec head_expand ~fuel ~expanding (ty : Type.ty) =
-    let ty = Type.canonical_ty ty in
-    if fuel <= 0
-    then ty
-    else (
-      match ty with
-      | Type.TCon (name, args) when not (Set.mem expanding name) ->
-        (match
-           Type_subst.expand_alias_once
-             t.type_decls
-             ~fresh_id:t.fresh_type_id
-             name
-             args
-         with
-         | Some expanded ->
-           head_expand
-             ~fuel:(fuel - 1)
-             ~expanding:(Set.add expanding name)
-             expanded
-         | None -> ty)
-      | other -> other)
-  in
   let inst = Type_subst.apply type_subst ~fresh_id:t.fresh_type_id arg_ty in
-  match head_expand ~fuel:128 ~expanding:Canonical_name.Set.empty inst with
+  match head_expand t inst with
   | Type.TCode { inner; _ } -> Some inner
   | _ -> None
 
@@ -1608,7 +2507,7 @@ and apply t (f : Value.t) arg ~arg_ty ~type_subst ~loc : Next.t =
                | None -> code.type_subst
                | Some instance ->
                  Type_subst.match_scheme
-                   ~aliases:t.type_decls
+                   ~aliases:(Runtime_types.resolver t.runtime_types)
                    ~fresh_id:t.fresh_type_id
                    ~parent:code.type_subst
                    ~caller:Type_subst.empty_global
@@ -1737,7 +2636,8 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           "Unsafe.transmute is not supported by Treewalk, whose values have no \
            layout"
       | Array_length, [ Array buf ] ->
-        Eval_result.return (Value.Int (Int64.of_int buf.length))
+        Eval_result.return
+          (Value.Int (Int64.of_int (Value.Array_buf.length buf)))
       | Array_get, [ Array buf; Int i ] ->
         (match Value.Array_buf.get buf i with
          | Some value -> Eval_result.return value
@@ -1753,14 +2653,20 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
             ~loc
             (prim_exception (Invalid_argument "index out of bounds"))
       | Array_make, [ Int n; value ] ->
-        if Int64.(n < 0L || n > of_int Sys.max_array_length)
-        then raise_exn ~loc (prim_exception (Invalid_argument "Array.make"))
-        else
-          Eval_result.return
-            (Value.Array (Value.Array_buf.make (Int64.to_int_trunc n) value))
+        let%bindl.Local_result { global = layout } =
+          array_layout t ~type_subst ~ty:(`Element arg_ty)
+        in
+        (match Value.Array_buf.make ?layout n value with
+         | Some buf -> Eval_result.return (Value.Array buf)
+         | None ->
+           raise_exn ~loc (prim_exception (Invalid_argument "Array.make")))
       | Array_push, [ Array buf; value ] ->
-        Value.Array_buf.push buf value ~dummy:Value.Unit;
-        Eval_result.return Value.Unit
+        (match Value.Array_buf.push buf value ~dummy:Value.Unit with
+         | Some () -> Eval_result.return Value.Unit
+         | None ->
+           raise_exn
+             ~loc
+             (prim_exception (Invalid_argument "Array.push: capacity overflow")))
       | Array_pop, [ Array buf ] ->
         (match Value.Array_buf.pop buf with
          | None -> Eval_result.return option_none
@@ -1769,7 +2675,8 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
         Value.Array_buf.clear buf;
         Eval_result.return Value.Unit
       | Array_copy, [ Array buf ] ->
-        Eval_result.return (Value.Array (Value.Array_buf.copy buf))
+        Eval_result.return
+          (Value.Array (Value.Array_buf.copy buf ~dummy:Value.Unit))
       | Int_lsl, [ Int a; Int b ] ->
         if Int64.(b < 0L || b >= 64L)
         then

@@ -39,7 +39,11 @@ let rec index_generic_lets t (expr : Typed.Expr.t) =
 ;;
 
 let rec generic_let t ident =
-  match Hashtbl.find t.generic_lets ident with
+  match
+    if Hashtbl.is_empty t.generic_lets
+    then None
+    else Hashtbl.find t.generic_lets ident
+  with
   | Some _ as found -> found
   | None ->
     (match t.parent with
@@ -50,7 +54,9 @@ let rec generic_let t ident =
 let add_embedded t ~ident ~entry = Hashtbl.set t.embedded ~key:ident ~data:entry
 
 let rec find_embedded t ident =
-  match Hashtbl.find t.embedded ident with
+  match
+    if Hashtbl.is_empty t.embedded then None else Hashtbl.find t.embedded ident
+  with
   | Some _ as found -> found
   | None ->
     (match t.parent with

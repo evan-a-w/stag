@@ -65,31 +65,23 @@ module Node_lift = Lift.Make (struct
     ;;
   end)
 
-let rec emit_node
-  ~state
-  ~runtime_types
-  ~ty
-  ~layout
-  ~dst_s
-  ~dst_p
-  (node : Node.t)
-  =
+let rec emit_node ~state ~runtime_types ~ty ~layout ~dst (node : Node.t) =
   let resolver = Runtime_types.resolver runtime_types in
   match node with
   | Int n ->
     expect_prim_ty runtime_types ty Int;
-    Memory.store_64 dst_s (Int64_u.of_int64 n)
+    Memory.store_64 dst (Int64_u.of_int64 n)
   | Bool b ->
     expect_prim_ty runtime_types ty Bool;
-    Memory.store_8 dst_s (Int8_u.of_int (if b then 1 else 0))
+    Memory.store_8 dst (Int8_u.of_int (if b then 1 else 0))
   | Char c ->
     expect_prim_ty runtime_types ty Char;
-    Memory.store_8 dst_s (Int8_u.of_int (Char.to_int c))
+    Memory.store_8 dst (Int8_u.of_int (Char.to_int c))
   | Unit -> expect_prim_ty runtime_types ty Unit
   | String s ->
     expect_prim_ty runtime_types ty String;
     let addr = Runtime_state.alloc_string state s in
-    Memory.store_addr dst_p addr
+    Memory.store_addr dst addr
   | Ref ref_ ->
     (match expand_ty runtime_types ty with
      | TCon (name, _) when Prelude_type.is_ref_name name ->
@@ -99,7 +91,7 @@ let rec emit_node
            Runtime_objects.Decl_ref_val.handle_kind
            ref_
        in
-       Memory.store_addr dst_p addr
+       Memory.store_addr dst addr
      | expanded ->
        raise_s
          [%message
@@ -119,7 +111,7 @@ let rec emit_node
            Runtime_objects.Sealed_expr_val.handle_kind
            sealed
        in
-       Memory.store_addr dst_p addr
+       Memory.store_addr dst addr
      | expanded ->
        raise_s
          [%message
@@ -135,8 +127,7 @@ let rec emit_node
            ~runtime_types
            ~ty:elem_ty
            ~layout:place.layout
-           ~dst_s:(Addr.add dst_s place.scalar_offset)
-           ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+           ~dst:(Addr.add dst place.offset)
            elem)
      | expanded ->
        raise_s
@@ -164,8 +155,7 @@ let rec emit_node
            ~runtime_types
            ~ty:field_ty
            ~layout:place.layout
-           ~dst_s:(Addr.add dst_s place.scalar_offset)
-           ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+           ~dst:(Addr.add dst place.offset)
            field_node)
      | expanded ->
        raise_s
@@ -188,8 +178,7 @@ let rec emit_node
               ~runtime_types
               ~ty:(subst field.ty)
               ~layout:place.layout
-              ~dst_s:(Addr.add dst_s place.scalar_offset)
-              ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+              ~dst:(Addr.add dst place.offset)
               values.(i))
         | _ ->
           raise_s
@@ -217,16 +206,15 @@ let rec emit_node
        let elem_ty = extract_single_ty_arg args |> Option.value_exn in
        let elem_layout = layout_of_ty_exn runtime_types elem_ty in
        let block = Runtime_state.alloc_heap_block state elem_layout in
-       (* Store [block] in the already-rooted [dst_p] before recursing so any GC
+       (* Store [block] in the already-rooted [dst] before recursing so any GC
           during child allocations keeps [block] and its written fields alive. *)
-       Memory.store_addr dst_p block;
+       Memory.store_addr dst block;
        emit_node
          ~state
          ~runtime_types
          ~ty:elem_ty
          ~layout:elem_layout
-         ~dst_s:block
-         ~dst_p:(Layout_mem.block_ptrs elem_layout block)
+         ~dst:block
          inner
      | expanded ->
        raise_s
@@ -276,7 +264,7 @@ let rec emit_node
                   ~expected:(List.length arg_tys : int)
                   ~got:(List.length arg_nodes : int)];
           let plan = Layout.write_plan layout [] ~case in
-          Layout_mem.zero_plan_ptrs plan ~dst_p;
+          Layout_mem.zero_plan_ptrs plan ~dst;
           List.iteri
             (List.zip_exn arg_nodes arg_tys)
             ~f:(fun j (arg_node, arg_ty) ->
@@ -286,10 +274,9 @@ let rec emit_node
                 ~runtime_types
                 ~ty:arg_ty
                 ~layout:place.layout
-                ~dst_s:(Addr.add dst_s place.scalar_offset)
-                ~dst_p:(Addr.add dst_p (place.ptr_index * 8))
+                ~dst:(Addr.add dst place.offset)
                 arg_node);
-          Layout_mem.write_plan_tag plan ~dst_s ~dst_p
+          Layout_mem.write_plan_tag plan ~dst
         | Record _ | Alias _ | Abstract ->
           raise_s
             [%message
@@ -304,17 +291,17 @@ let rec emit_node
              ~ty:(Type.to_string_hum expanded : string)])
 ;;
 
-let write_node ~state ~runtime_types ~ty ~dst_s ~dst_p node =
+let write_node ~state ~runtime_types ~ty ~dst node =
   let layout = layout_of_ty_exn runtime_types ty in
-  Layout_mem.zero_ptrs dst_p ~count:(Layout.ptr_words layout);
-  emit_node ~state ~runtime_types ~ty ~layout ~dst_s ~dst_p node
+  Layout_mem.zero_ptrs (Layout.ptr_bitmap layout) ~dst;
+  emit_node ~state ~runtime_types ~ty ~layout ~dst node
 ;;
 
 let lift_node ~state ~runtime_types ~ty node =
   let layout = layout_of_ty_exn runtime_types ty in
-  Runtime_state.with_temp_value state layout ~f:(fun ~scalars ~ptrs ->
-    emit_node ~state ~runtime_types ~ty ~layout ~dst_s:scalars ~dst_p:ptrs node;
-    Value.of_memory ~state ~runtime_types ~ty ~layout ~src_s:scalars ~src_p:ptrs)
+  Runtime_state.with_temp_value state layout ~f:(fun ~addr ->
+    emit_node ~state ~runtime_types ~ty ~layout ~dst:addr node;
+    Value.of_memory ~state ~runtime_types ~ty ~layout ~src:addr)
 ;;
 
 let type_expr_ty = Type.TCon (Prelude_name.Stag.Type_expr.t, [])
@@ -327,27 +314,20 @@ let type_ref_path_ty = Type.TCon (Prelude_name.Stag.Type_ref.Path.t, [])
 let string_list_ty = Type.TCon (Prelude_name.list, [ Type.ATy Type.string ])
 let string_option_ty = Type.TCon (Prelude_name.option, [ Type.ATy Type.string ])
 
-let write_type_expr ~state ~runtime_types ~dst_s ~dst_p t =
-  write_node
-    ~state
-    ~runtime_types
-    ~ty:type_expr_ty
-    ~dst_s
-    ~dst_p
-    (Node_lift.type_expr t)
+let write_type_expr ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:type_expr_ty ~dst (Node_lift.type_expr t)
 ;;
 
 let type_expr ~state ~runtime_types t =
   lift_node ~state ~runtime_types ~ty:type_expr_ty (Node_lift.type_expr t)
 ;;
 
-let write_type_decl_kind ~state ~runtime_types ~dst_s ~dst_p t =
+let write_type_decl_kind ~state ~runtime_types ~dst t =
   write_node
     ~state
     ~runtime_types
     ~ty:type_decl_kind_ty
-    ~dst_s
-    ~dst_p
+    ~dst
     (Node_lift.type_decl_kind t)
 ;;
 
@@ -359,50 +339,32 @@ let type_decl_kind ~state ~runtime_types t =
     (Node_lift.type_decl_kind t)
 ;;
 
-let write_pattern ~state ~runtime_types ~dst_s ~dst_p t =
-  write_node
-    ~state
-    ~runtime_types
-    ~ty:pattern_ty
-    ~dst_s
-    ~dst_p
-    (Node_lift.pattern t)
+let write_pattern ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:pattern_ty ~dst (Node_lift.pattern t)
 ;;
 
 let pattern ~state ~runtime_types t =
   lift_node ~state ~runtime_types ~ty:pattern_ty (Node_lift.pattern t)
 ;;
 
-let write_expr ~state ~runtime_types ~dst_s ~dst_p t =
-  write_node ~state ~runtime_types ~ty:expr_ty ~dst_s ~dst_p (Node_lift.expr t)
+let write_expr ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:expr_ty ~dst (Node_lift.expr t)
 ;;
 
 let expr ~state ~runtime_types t =
   lift_node ~state ~runtime_types ~ty:expr_ty (Node_lift.expr t)
 ;;
 
-let write_toplevel ~state ~runtime_types ~dst_s ~dst_p t =
-  write_node
-    ~state
-    ~runtime_types
-    ~ty:toplevel_ty
-    ~dst_s
-    ~dst_p
-    (Node_lift.toplevel t)
+let write_toplevel ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:toplevel_ty ~dst (Node_lift.toplevel t)
 ;;
 
 let toplevel ~state ~runtime_types t =
   lift_node ~state ~runtime_types ~ty:toplevel_ty (Node_lift.toplevel t)
 ;;
 
-let write_program ~state ~runtime_types ~dst_s ~dst_p t =
-  write_node
-    ~state
-    ~runtime_types
-    ~ty:program_ty
-    ~dst_s
-    ~dst_p
-    (Node_lift.program t)
+let write_program ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:program_ty ~dst (Node_lift.program t)
 ;;
 
 let program ~state ~runtime_types t =
@@ -420,13 +382,12 @@ let type_ref_path_node = function
       , [ Node_lift.list (fun s -> Node.String s) path ] )
 ;;
 
-let write_type_ref_path ~state ~runtime_types ~dst_s ~dst_p path =
+let write_type_ref_path ~state ~runtime_types ~dst path =
   write_node
     ~state
     ~runtime_types
     ~ty:type_ref_path_ty
-    ~dst_s
-    ~dst_p
+    ~dst
     (type_ref_path_node path)
 ;;
 
@@ -465,13 +426,12 @@ let reflected_decl_ty (decl_type : Typed.Record_type.t) =
   Type.TCon (Prelude_name.option, [ Type.ATy (Type.TCon (decl_type.name, [])) ])
 ;;
 
-let write_reflected_decl ~state ~runtime_types ~decl_type ~dst_s ~dst_p decl =
+let write_reflected_decl ~state ~runtime_types ~decl_type ~dst decl =
   write_node
     ~state
     ~runtime_types
     ~ty:(reflected_decl_ty decl_type)
-    ~dst_s
-    ~dst_p
+    ~dst
     (reflected_decl_node decl)
 ;;
 
@@ -495,9 +455,9 @@ let prim_ty_and_node : Prim.Value.t -> Type.ty * Node.t = function
     string_option_ty, Node_lift.option (fun s -> Node.String s) opt
 ;;
 
-let write_prim ~state ~runtime_types ~dst_s ~dst_p v =
+let write_prim ~state ~runtime_types ~dst v =
   let ty, node = prim_ty_and_node v in
-  write_node ~state ~runtime_types ~ty ~dst_s ~dst_p node
+  write_node ~state ~runtime_types ~ty ~dst node
 ;;
 
 let of_prim ~state ~runtime_types v =

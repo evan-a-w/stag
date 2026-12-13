@@ -2,7 +2,11 @@ open! Import
 module Addr = Memory.Addr
 
 let scanned ~size ~scalars =
-  Header.scanned ~size_words:size ~scalar_words:scalars Unmarked
+  mixed_header ~size_words:size ~scalar_words:scalars Unmarked
+;;
+
+let scanned_rt rt ~size ~scalars =
+  mixed_header ~rt ~size_words:size ~scalar_words:scalars Unmarked
 ;;
 
 let word block i = Addr.add block (i * 8)
@@ -87,10 +91,10 @@ let%expect_test "regions nest" =
     {|
     ((outer ((depth 1) (generation 1))) (inner ((depth 2) (generation 1)))
      (depth 2))
-    ((Scanned (size_words 2) (scalar_words 1) (color Unmarked))
+    ((Inline_bitmap (size_words 2) (bitmap (1)) (color Unmarked))
      (Bytes (length 3) (color Unmarked))
-     (Scanned (size_words 1) (scalar_words 0) (color Unmarked)))
-    ((Scanned (size_words 2) (scalar_words 1) (color Unmarked)))
+     (Ptr_only (size_words 1) (color Unmarked)))
+    ((Inline_bitmap (size_words 2) (bitmap (1)) (color Unmarked)))
     ((reused 24) (zeroed 0))
     ((blocks ()) (depth 0))
     |}]
@@ -157,17 +161,16 @@ let%expect_test "segments: blocks never move, large ones get their own" =
   Rt.destroy rt;
   [%expect
     {|
-    ((Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-     (Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-     (Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-     (Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-     (Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-     (Scanned (size_words 10000) (scalar_words 10000) (color Unmarked))
-     (Scanned (size_words 1) (scalar_words 1) (color Unmarked)))
+    ((Bytes (length 24000) (color Unmarked))
+     (Bytes (length 24000) (color Unmarked))
+     (Bytes (length 24000) (color Unmarked))
+     (Bytes (length 24000) (color Unmarked))
+     (Bytes (length 24000) (color Unmarked))
+     (Bytes (length 80000) (color Unmarked)) (Bytes (length 8) (color Unmarked)))
     ((still (0 1 2 3 4)) (segments 5) (contains (true true false false)))
     ((blocks
-      ((Scanned (size_words 3000) (scalar_words 3000) (color Unmarked))
-       (Scanned (size_words 12000) (scalar_words 12000) (color Unmarked))))
+      ((Bytes (length 24000) (color Unmarked))
+       (Bytes (length 96000) (color Unmarked))))
      (segments 5) (invariants (Ok ())))
     |}]
 ;;
@@ -211,7 +214,7 @@ let%expect_test "marks in earlier segments and header/destroy errors" =
   [%expect
     {|
     (Ok ())
-    (blocks ((Scanned (size_words 5000) (scalar_words 5000) (color Unmarked))))
+    (blocks ((Bytes (length 40000) (color Unmarked))))
     (Error ("Rt.region_exit: not a live mark" (mark ((depth 2) (generation 1)))))
     (Error
      ("Rt.region_alloc: a Free header"
@@ -354,7 +357,7 @@ let%expect_test "stale and out-of-order marks raise" =
     ("inner, exited with it"
      (Error
       ("Rt.region_exit: not a live mark" (mark ((depth 3) (generation 1))))))
-    (blocks ((Scanned (size_words 4) (scalar_words 4) (color Unmarked))))
+    (blocks ((Bytes (length 32) (color Unmarked))))
     (Error ("Rt: destroyed" (name region_enter)))
     |}]
 ;;
@@ -408,16 +411,16 @@ let%expect_test "check_invariants: dangling pointers into the data stack, and \
   check ();
   Memory.store_addr old (Addr.null ());
   (* A global may never point into the data stack. *)
-  Memory.store_addr (Rt.Global.ptrs global) old;
+  Memory.store_addr (Rt.Global.addr global) old;
   check ();
-  Memory.store_addr (Rt.Global.ptrs global) (Addr.null ());
+  Memory.store_addr (Rt.Global.addr global) (Addr.null ());
   check ();
   (* A header the walk can't step over: overwritten by a program bug. *)
-  Header.store old (Header.scanned ~size_words:100 ~scalar_words:100 Unmarked);
+  Header.store old (Header.bytes ~length:800 Unmarked);
   check ();
   Header.store old (Header.free ~size_words:1);
   check ();
-  Header.store old (Header.scanned ~size_words:1 ~scalar_words:0 Marked);
+  Header.store old (Header.ptr_only ~size_words:1 Marked);
   check ();
   Header.store old (scanned ~size:1 ~scalars:0);
   Rt.region_exit rt mark;
@@ -433,7 +436,7 @@ let%expect_test "check_invariants: dangling pointers into the data stack, and \
     (Error "global[0][0]: forbidden pointer into data stack (<addr>)")
     (Ok ())
     (Error "data_stack segment[0]: block[0] overruns segment end")
-    (Error "data_stack block[0]: invalid kind 2")
+    (Error "data_stack block[0]: invalid block kind")
     (Error "data_stack block[0]: expected Unmarked, got color 1")
     |}]
 ;;
@@ -443,7 +446,7 @@ let%expect_test "the GC ignores stale blocks in a reused segment" =
   let mark = Rt.region_enter rt in
   (* Fill multiple 64 KiB segments with blocks pointing to heap blocks. *)
   for _ = 1 to 6 do
-    let local = Rt.region_alloc rt (scanned ~size:3000 ~scalars:2998) in
+    let local = Rt.region_alloc rt (scanned_rt rt ~size:3000 ~scalars:2998) in
     Memory.store_addr
       (word local 2998)
       (Rt.gc_alloc rt (scanned ~size:1 ~scalars:1));

@@ -70,7 +70,11 @@ and mapper t ~fresh_id ~resolving : Type.Mapper.t =
 let apply t ~fresh_id ty = apply_ty t ~fresh_id ~resolving:Int.Set.empty ty
 
 let expand_alias_once aliases ~fresh_id name args =
-  Alias_expansion.expand_once ~find:(Hashtbl.find aliases) ~fresh_id name args
+  Alias_expansion.expand_once
+    ~find:(Runtime_types.Resolver.find aliases)
+    ~fresh_id
+    name
+    args
 ;;
 
 let match_scheme ~aliases ~fresh_id ~parent ~caller ~observed ~scheme ~instance =

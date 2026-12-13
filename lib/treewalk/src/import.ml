@@ -1,5 +1,9 @@
 include Core
 module Limits = Stag_common.Limits
+module Array_capacity = Stag_common.Array_capacity
+module Runtime_types = Stag_runtime_types
+module Runtime_block = Stag_runtime.Block
+module Layout = Stag_runtime.Layout
 module Int_prim = Stag_common.Int_prim
 module Loc = Stag_common.Loc
 module Located = Stag_common.Located

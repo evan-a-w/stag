@@ -34,28 +34,29 @@ extern "C" {
  * Header:
  *   u32 num_types
  *   u32 root_expr_ty_id       (< num_types, describes Stag.Expr.t)
- *   u32 root_scalar_bytes     (scalar size of Stag.Expr.t)
- *   u32 root_ptr_words        (pointer word count of Stag.Expr.t)
+ *   u32 root_bytes            (total byte size of Stag.Expr.t)
+ *   u32 root_bitmap_words, u64 root_bitmap[root_bitmap_words]
  *
  * Followed by `num_types` sequential type descriptors (ty_id = 0..num_types-1):
  *   u8 kind (stag_lift_ty_kind_t)
  *   payload by kind:
- *     UNIT, INT, BOOL, CHAR, STRING, RAW_PTR:
+ *     UNIT, INT, BOOL, CHAR, STRING, RAW_PTR, SEALED_EXPR:
  *       (no payload)
  *     STATIC_COPY:
- *       u32 scalar_bytes, u32 ptr_words
+ *       u32 bytes
  *     BOX, PTR:
- *       u32 elem_ty_id, u32 elem_scalar_bytes, u32 elem_ptr_words
+ *       u32 elem_ty_id, u32 elem_bytes,
+ *       u32 elem_bitmap_words, u64 elem_bitmap[elem_bitmap_words]
  *     PRODUCT:
- *       u32 num_fields, { u32 scalar_offset, u32 ptr_index, u32 ty_id }[num_fields]
+ *       u32 num_fields, { u32 byte_offset, u32 ty_id }[num_fields]
  *     VARIANT:
  *       u32 num_cases,
- *       { u32 zero_ptr_index, u32 zero_ptr_words,
+ *       { u32 num_zero_ptr_offsets, u32 zero_ptr_offsets[num_zero_ptr_offsets],
  *         u8  disc_kind (stag_lift_disc_kind_t),
- *         u32 disc_pos,
+ *         u32 disc_offset,
  *         u64 disc_val,
  *         u32 num_fields,
- *         { u32 scalar_offset, u32 ptr_index, u32 ty_id }[num_fields]
+ *         { u32 byte_offset, u32 ty_id }[num_fields]
  *       }[num_cases]
  * ========================================================================= */
 

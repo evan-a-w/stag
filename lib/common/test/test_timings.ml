@@ -5,6 +5,8 @@ let%expect_test "nested phases are counted to their own, net of those inside" =
   let allocate n =
     ignore (Sys.opaque_identity (Array.create ~len:n 0) : int array)
   in
+  (* Give [other] measurable work even if the clock doesn't tick between phases. *)
+  allocate 2000;
   Timings.record Typecheck (fun () ->
     allocate 1000;
     Timings.record Generalize (fun () -> allocate 50_000);
@@ -41,7 +43,7 @@ let%expect_test "nested phases are counted to their own, net of those inside" =
     generalize 50k 2
     compile_time <1k 1
     eval <1k 1
-    other <1k 0
-    total 51k
+    other 2k 0
+    total 53k
     |}]
 ;;

@@ -6,8 +6,7 @@ open! Import
 module Arg : sig
   type t =
     { layout : Layout.t
-    ; s : Memory.Addr.t
-    ; p : Memory.Addr.t
+    ; addr : Memory.Addr.t
     }
 end
 
@@ -20,8 +19,7 @@ val eval
   -> run_code:
        (Runtime_objects.Code.t
         -> result_ty:Type.ty
-        -> dst_s:Memory.Addr.t
-        -> dst_p:Memory.Addr.t
+        -> dst:Memory.Addr.t
         -> unit Or_error.t)
   -> raise_stag_exn:(loc:Loc.t -> Memory.Addr.t -> unit)
   -> raise_prim_exn:(Prim.Exception.t -> unit)
@@ -31,6 +29,5 @@ val eval
   -> loc:Loc.t
   -> Intrinsic.t
   -> args:Arg.t array
-  -> dst_s:Memory.Addr.t
-  -> dst_p:Memory.Addr.t
+  -> dst:Memory.Addr.t
   -> unit Or_error.t

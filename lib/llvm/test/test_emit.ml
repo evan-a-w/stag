@@ -1,6 +1,113 @@
 open! Import
 open Test_helpers
 
+let%expect_test "descriptor bounds checked independently by verification and \
+                 emission"
+  =
+  let open Core_ir in
+  let b = Builder.create ~id:(Fn_id.of_int 0) ~name:"entry" ~ret:None in
+  let entry, _ = Builder.new_block b () in
+  Builder.switch_to b entry;
+  Builder.terminate b (Return None);
+  let fn = Builder.finalize b ~entry in
+  let ptr_bitmap = Stag_runtime.Bitmap.single 0 in
+  let check label ?frame statics =
+    let program =
+      Program.of_arrays
+        ~statics
+        ~globals:[||]
+        ~exn_names:[||]
+        ~externs:[||]
+        ~functions:[| { fn with frame } |]
+        ~init_fns:[]
+        ~entry_fn:(Some fn.id)
+    in
+    printf
+      "%s: verified=%b emitted=%b\n"
+      label
+      (Result.is_ok (Verify.check_program program))
+      (Result.is_ok (Llvm.Compile.emit_llvm_ir program))
+  in
+  let limit = 1 lsl 32 in
+  let static label kind =
+    check label [| { Static_data.id = Static_id.of_int 0; kind } |]
+  in
+  let fixed label size_words =
+    static label (Type_desc { size_words; ptr_bitmap })
+  in
+  let array label elem_bytes =
+    static label (Array_desc { elem_bytes; elem_bitmap = ptr_bitmap })
+  in
+  let frame label size_words =
+    check label ~frame:{ bytes = size_words * 8; ptr_bitmap } [||]
+  in
+  fixed "max fixed" (limit - 1);
+  fixed "oversized fixed" limit;
+  array "max aligned stride" (limit - 8);
+  array "oversized stride" limit;
+  array "would truncate to 16" (limit + 16);
+  let empty label elem_bytes =
+    static
+      label
+      (Array_desc { elem_bytes; elem_bitmap = Stag_runtime.Bitmap.empty })
+  in
+  empty "empty bitmap, zero stride" 0;
+  empty "empty bitmap, unaligned stride" 3;
+  empty "empty bitmap, aligned stride" 8;
+  frame "max frame" (limit - 1);
+  frame "oversized frame" limit;
+  let desc_id = Static_id.of_int 0 in
+  let scanned ?(length = 51) header_desc : Static_data.t =
+    let words =
+      Array.init length ~f:(fun i ->
+        if i = 0 then Static_data.Word.Null else Int64 0L)
+    in
+    { id = Static_id.of_int 1
+    ; kind = Scanned { words; ptr_bitmap; header_desc }
+    }
+  in
+  let desc size_words ptr_bitmap : Static_data.t =
+    { id = desc_id; kind = Type_desc { size_words; ptr_bitmap } }
+  in
+  let valid = desc 51 ptr_bitmap in
+  let referenced = scanned (Some desc_id) in
+  check "matching descriptor" [| valid; referenced |];
+  check "missing descriptor" [| valid; scanned None |];
+  check "unknown descriptor" [| valid; scanned (Some (Static_id.of_int 2)) |];
+  check
+    "unexpected inline descriptor"
+    [| desc 50 ptr_bitmap; scanned ~length:50 (Some desc_id) |];
+  check
+    "wrong descriptor kind"
+    [| { Static_data.id = desc_id; kind = Bytes "not a descriptor" }
+     ; referenced
+    |];
+  check "wrong descriptor size" [| desc 52 ptr_bitmap; referenced |];
+  check
+    "wrong descriptor bitmap"
+    [| desc 51 (Stag_runtime.Bitmap.single 1); referenced |];
+  [%expect
+    {|
+    max fixed: verified=true emitted=true
+    oversized fixed: verified=false emitted=false
+    max aligned stride: verified=true emitted=true
+    oversized stride: verified=false emitted=false
+    would truncate to 16: verified=false emitted=false
+    empty bitmap, zero stride: verified=false emitted=false
+    empty bitmap, unaligned stride: verified=false emitted=false
+    empty bitmap, aligned stride: verified=true emitted=true
+    max frame: verified=true emitted=true
+    oversized frame: verified=false emitted=false
+    matching descriptor: verified=true emitted=true
+    missing descriptor: verified=false emitted=false
+    unknown descriptor: verified=false emitted=false
+    unexpected inline descriptor: verified=false emitted=false
+    wrong descriptor kind: verified=false emitted=false
+    wrong descriptor size: verified=false emitted=false
+    wrong descriptor bitmap: verified=false emitted=false
+    |}]
+;;
+
 let run_both_opts source =
   let prog = lower_source_exn source in
   Or_error.ok_exn (check_zero_clang_warnings ~opt_level:O0 prog);
@@ -556,9 +663,9 @@ let _ = print_int (bad ())
     ; "stag_exit"
     ; "stag_fn_0_entry"
     ; "stag_s_0"
-    ; "stag_g_0_scalar"
+    ; "stag_g_0"
     ; "stag_exn_names"
-    ; "stag_static_bytes"
+    ; "stag_static_blocks"
     ; "stag_string_len"
     ; "stag_empty_block"
     ; "stag_empty_bytes"
@@ -592,12 +699,12 @@ let _ =
      (symbol stag_fn_0_entry))
     stag_s_0: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_s_0))
-    stag_g_0_scalar: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
-     (symbol stag_g_0_scalar))
+    stag_g_0: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_g_0))
     stag_exn_names: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_exn_names))
-    stag_static_bytes: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
-     (symbol stag_static_bytes))
+    stag_static_blocks: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
+     (symbol stag_static_blocks))
     stag_string_len: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"
      (symbol stag_string_len))
     stag_empty_block: ("Stag_llvm.Emit: external symbol collides with a reserved compiler/runtime symbol"

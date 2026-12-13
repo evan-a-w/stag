@@ -257,51 +257,48 @@ let ds_unwind (target_mark : int) (target_depth : int) (target_pos : int) : unit
     g_ds_top <- Unsafe.Raw_ptr.add (ds_seg_base seg) off;
     g_ds_depth <- target_depth
 
+let ds_alloc_raw (header : int) (words : int) : Unsafe.Raw_ptr.t =
+  let max_w = Int.sub (Unsafe.Int.udiv (Header.u64_max ()) 8) 1 in
+  (match Int.ugt words max_w with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: allocation too large") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  let bytes = Int.mul (Int.add words 1) 8 in
+  let avail = Unsafe.Raw_ptr.sub g_ds_limit g_ds_top in
+  (match Int.ult avail bytes with
+   | true -> ds_grow bytes
+   | false -> ());
+  let block = Unsafe.Raw_ptr.add g_ds_top 8 in
+  g_ds_top <- Unsafe.Raw_ptr.add g_ds_top bytes;
+  g_total_stack_words <- Int.add g_total_stack_words (Int.add words 1);
+  Header.store block (Header.with_color header Header.color_unmarked);
+  Unsafe.Raw_ptr.memzero block (Int.mul words 8);
+  block
+
 let region_alloc (header : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
-  let k = Header.kind header in
-  let valid_k =
-    match Int.equal k Header.kind_scanned with
-    | true -> true
-    | false -> Int.equal k Header.kind_bytes
-  in
-  (match valid_k with
+  (match Header.validate_fixed_header header false true true with
    | true -> ()
    | false ->
-     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: invalid block kind") in
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: invalid block header") in
      State.fatal_msg State.g_fatal_buf len);
-  let words = Header.size_words header in
-  (match Int.equal k Header.kind_scanned with
-   | true ->
-     (match Int.ugt (Header.scalar_words header) words with
-      | true ->
-        let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: scalar_words > size_words") in
-        State.fatal_msg State.g_fatal_buf len
-      | false -> ())
-   | false -> ());
+  let k = Header.kind header in
+  let words = Header.fixed_size_words header in
   match Int.equal words 0 with
   | true ->
     (match Int.equal k Header.kind_bytes with
      | true -> Header.empty_bytes ()
      | false -> Header.empty_block ())
-  | false ->
-    let max_w = Int.sub (Unsafe.Int.udiv (Header.u64_max ()) 8) 1 in
-    (match Int.ugt words max_w with
-     | true ->
-       let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "region_alloc: allocation too large") in
-       State.fatal_msg State.g_fatal_buf len
-     | false -> ());
-    let bytes = Int.mul (Int.add words 1) 8 in
-    let avail = Unsafe.Raw_ptr.sub g_ds_limit g_ds_top in
-    (match Int.ult avail bytes with
-     | true -> ds_grow bytes
-     | false -> ());
-    let block = Unsafe.Raw_ptr.add g_ds_top 8 in
-    g_ds_top <- Unsafe.Raw_ptr.add g_ds_top bytes;
-    g_total_stack_words <- Int.add g_total_stack_words (Int.add words 1);
-    Header.store block (Header.with_color header Header.color_unmarked);
-    Unsafe.Raw_ptr.memzero block (Int.mul words 8);
-    block
+  | false -> ds_alloc_raw header words
+
+let region_alloc_array (desc : Unsafe.Raw_ptr.t) (capacity : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  let words = Heap.array_alloc_size_words desc capacity in
+  let header = Header.make_desc_array desc Header.color_unmarked in
+  let block = ds_alloc_raw header words in
+  Unsafe.Raw_ptr.store_i64 block 0 capacity;
+  block
 
 let ds_contains_loop (p : int) (i : int) : bool =
   match Int.uge i g_ds_seg_count with
@@ -350,12 +347,13 @@ let data_stack_live_contains (addr : Unsafe.Raw_ptr.t) : bool =
      | true -> false
      | false -> ds_live_contains_loop (Unsafe.Raw_ptr.to_int addr) 0)
 
-let clear_dead_loop (slots : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
-  match Int.uge i count with
+let clear_dead_frame_loop (frame : Unsafe.Raw_ptr.t) (desc : int) (from_w : int) : unit =
+  let wi = Header.next_ptr_in_fixed desc from_w in
+  match Int.lt wi 0 with
   | true -> ()
   | false ->
-    let off = Int.mul i 8 in
-    let w = Unsafe.Raw_ptr.load_ptr slots off in
+    let off = Int.mul wi 8 in
+    let w = Unsafe.Raw_ptr.load_ptr frame off in
     (match Header.is_non_pointer w with
      | true -> ()
      | false ->
@@ -364,13 +362,25 @@ let clear_dead_loop (slots : Unsafe.Raw_ptr.t) (count : int) (i : int) : unit =
         | true ->
           (match data_stack_live_contains w with
            | true -> ()
-           | false -> Unsafe.Raw_ptr.store_ptr slots off Unsafe.Raw_ptr.null)));
-    clear_dead_loop slots count (Int.add i 1)
+           | false -> Unsafe.Raw_ptr.store_ptr frame off Unsafe.Raw_ptr.null)));
+    clear_dead_frame_loop frame desc (Int.add wi 1)
 
-let clear_dead_region_ptrs (slots : Unsafe.Raw_ptr.t) (count : int) : unit =
+let clear_dead_region_ptrs_frame (frame : Unsafe.Raw_ptr.t) (frame_desc : int) : unit =
   match State.g_initialized with
   | false -> ()
-  | true -> clear_dead_loop slots count 0
+  | true ->
+    (match Unsafe.Raw_ptr.is_null frame with
+     | true -> ()
+     | false ->
+       (match Header.validate_fixed_header frame_desc false true false with
+        | true -> ()
+        | false ->
+          let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "clear_dead_region_ptrs_frame: invalid descriptor") in
+          State.fatal_msg State.g_fatal_buf len);
+       clear_dead_frame_loop frame frame_desc 0)
+
+let clear_dead_region_ptrs (slots : Unsafe.Raw_ptr.t) (count : int) : unit =
+  clear_dead_region_ptrs_frame slots (Header.make_ptr_only count Header.color_unmarked)
 
 let ds_live_segments (_ : unit) : int =
   match State.g_initialized with
@@ -390,16 +400,17 @@ let ds_segment_end (s : int) : Unsafe.Raw_ptr.t =
  *   0: base (ptr)
  *   8: cap (i64)
  *  16: used (i64)
- * Each ss_frame is 40 + num_slots * 8 bytes:
+ * Each ss_frame is 48 + num_words * 8 bytes:
  *   0: prev (ptr)
- *   8: num_slots (i64)
- *  16: base_slot (i64)
- *  24: seg_index (i64)
- *  32: seg_offset (i64)
- *  40+: slots[0..num_slots-1]
+ *   8: desc (i64, fixed header describing frame words)
+ *  16: num_words (i64)
+ *  24: base_slot (i64)
+ *  32: seg_index (i64)
+ *  40: seg_offset (i64)
+ *  48+: data[0..num_words-1]
  * ========================================================================= *)
 
-let ss_frame_hdr_bytes = 40
+let ss_frame_hdr_bytes = 48
 
 let mut g_ss_top = Unsafe.Raw_ptr.null
 let mut g_ss_depth = 0
@@ -421,11 +432,12 @@ let ss_seg_set (i : int) (base : Unsafe.Raw_ptr.t) (cap : int) (used : int) : un
   Unsafe.Raw_ptr.store_i64 g_ss_segs (Int.add off 16) used
 
 let ss_frame_prev (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.load_ptr f 0
-let ss_frame_num_slots (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 8
-let ss_frame_base_slot (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 16
-let ss_frame_seg_index (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 24
-let ss_frame_seg_offset (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 32
-let ss_frame_slots (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add f ss_frame_hdr_bytes
+let ss_frame_desc (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 8
+let ss_frame_num_words (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 16
+let ss_frame_base_slot (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 24
+let ss_frame_seg_index (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 32
+let ss_frame_seg_offset (f : Unsafe.Raw_ptr.t) : int = Unsafe.Raw_ptr.load_i64 f 40
+let ss_frame_data (f : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add f ss_frame_hdr_bytes
 
 let ss_top (_ : unit) : Unsafe.Raw_ptr.t = g_ss_top
 
@@ -489,15 +501,21 @@ let ss_grow (bytes : int) : unit =
     ss_seg_set next base cap 0;
     g_ss_cur_seg <- next
 
-let shadow_push (n_slots : int) : Unsafe.Raw_ptr.t =
+let shadow_push_frame (frame_desc : int) : Unsafe.Raw_ptr.t =
   State.require_init ();
-  let max_slots = Unsafe.Int.udiv (Int.sub (Header.u64_max ()) ss_frame_hdr_bytes) 8 in
-  (match Int.ugt n_slots max_slots with
+  (match Header.validate_fixed_header frame_desc false true false with
+   | true -> ()
+   | false ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_push_frame: invalid descriptor") in
+     State.fatal_msg State.g_fatal_buf len);
+  let n_words = Header.fixed_size_words frame_desc in
+  let max_words = Unsafe.Int.udiv (Int.sub (Header.u64_max ()) ss_frame_hdr_bytes) 8 in
+  (match Int.ugt n_words max_words with
    | true ->
-     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_push: too many slots") in
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_push_frame: frame too large") in
      State.fatal_msg State.g_fatal_buf len
    | false -> ());
-  let bytes = Int.add ss_frame_hdr_bytes (Int.mul n_slots 8) in
+  let bytes = Int.add ss_frame_hdr_bytes (Int.mul n_words 8) in
   let avail = Int.sub (ss_seg_cap g_ss_cur_seg) (ss_seg_used g_ss_cur_seg) in
   (match Int.ult avail bytes with
    | true -> ss_grow bytes
@@ -505,20 +523,30 @@ let shadow_push (n_slots : int) : Unsafe.Raw_ptr.t =
   let off = ss_seg_used g_ss_cur_seg in
   let frame = Unsafe.Raw_ptr.add (ss_seg_base g_ss_cur_seg) off in
   Unsafe.Raw_ptr.store_ptr frame 0 g_ss_top;
-  Unsafe.Raw_ptr.store_i64 frame 8 n_slots;
-  Unsafe.Raw_ptr.store_i64 frame 16 g_ss_total_slots;
-  Unsafe.Raw_ptr.store_i64 frame 24 g_ss_cur_seg;
-  Unsafe.Raw_ptr.store_i64 frame 32 off;
+  Unsafe.Raw_ptr.store_i64 frame 8 (Header.with_color frame_desc Header.color_unmarked);
+  Unsafe.Raw_ptr.store_i64 frame 16 n_words;
+  Unsafe.Raw_ptr.store_i64 frame 24 g_ss_total_slots;
+  Unsafe.Raw_ptr.store_i64 frame 32 g_ss_cur_seg;
+  Unsafe.Raw_ptr.store_i64 frame 40 off;
   ss_seg_set_used g_ss_cur_seg (Int.add off bytes);
-  let slots = ss_frame_slots frame in
-  (match Int.ugt n_slots 0 with
+  let data = ss_frame_data frame in
+  (match Int.ugt n_words 0 with
    | true ->
-     Unsafe.Raw_ptr.memzero slots (Int.mul n_slots 8);
-     g_ss_total_slots <- Int.add g_ss_total_slots n_slots
+     Unsafe.Raw_ptr.memzero data (Int.mul n_words 8);
+     g_ss_total_slots <- Int.add g_ss_total_slots n_words
    | false -> ());
   g_ss_top <- frame;
   g_ss_depth <- Int.add g_ss_depth 1;
-  slots
+  data
+
+let shadow_push (n_slots : int) : Unsafe.Raw_ptr.t =
+  State.require_init ();
+  (match Int.ugt n_slots (Header.max_length ()) with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_push: too many slots") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  shadow_push_frame (Header.make_ptr_only n_slots Header.color_unmarked)
 
 let ss_pop_unchecked (_ : unit) : unit =
   let frame = g_ss_top in
@@ -533,6 +561,15 @@ let ss_pop_unchecked (_ : unit) : unit =
   g_ss_top <- prev;
   g_ss_depth <- Int.sub g_ss_depth 1
 
+let shadow_pop_frame (_ : unit) : unit =
+  State.require_init ();
+  (match Int.equal g_ss_depth 0 with
+   | true ->
+     let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_pop_frame: empty shadow stack") in
+     State.fatal_msg State.g_fatal_buf len
+   | false -> ());
+  ss_pop_unchecked ()
+
 let shadow_pop (n_slots : int) : unit =
   State.require_init ();
   (match Int.equal g_ss_depth 0 with
@@ -540,7 +577,13 @@ let shadow_pop (n_slots : int) : unit =
      let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_pop: empty shadow stack") in
      State.fatal_msg State.g_fatal_buf len
    | false -> ());
-  (match Int.equal (ss_frame_num_slots g_ss_top) n_slots with
+  let desc = ss_frame_desc g_ss_top in
+  let ok =
+    match Int.equal (Header.kind desc) Header.kind_ptr_only with
+    | false -> false
+    | true -> Int.equal (ss_frame_num_words g_ss_top) n_slots
+  in
+  (match ok with
    | true -> ()
    | false ->
      let len = .~(Cstr.put_lit .< State.g_fatal_buf >. .< 0 >. "shadow_pop: slot count mismatch") in
@@ -571,7 +614,7 @@ let shadow_clear_loop (f : Unsafe.Raw_ptr.t) : unit =
   match Unsafe.Raw_ptr.is_null f with
   | true -> ()
   | false ->
-    clear_dead_region_ptrs (ss_frame_slots f) (ss_frame_num_slots f);
+    clear_dead_region_ptrs_frame (ss_frame_data f) (ss_frame_desc f);
     shadow_clear_loop (ss_frame_prev f)
 
 let shadow_clear_dead_region_ptrs (_ : unit) : unit =

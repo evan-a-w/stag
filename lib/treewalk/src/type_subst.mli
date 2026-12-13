@@ -26,7 +26,7 @@ val same : t -> t -> bool
 val apply : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
 val expand_alias_once
-  :  Signature.Type_decl.t Canonical_name.Table.t
+  :  Runtime_types.Resolver.t
   -> fresh_id:(unit -> int)
   -> Canonical_name.t
   -> Type.arg list
@@ -36,7 +36,7 @@ val expand_alias_once
     Unless [observed] (the instance builds or runs code: [Observes_modes]), its
     modes are not read, so not fixed. *)
 val match_scheme
-  :  aliases:Signature.Type_decl.t Canonical_name.Table.t
+  :  aliases:Runtime_types.Resolver.t
   -> fresh_id:(unit -> int)
   -> parent:t
   -> caller:t

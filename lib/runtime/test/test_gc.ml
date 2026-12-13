@@ -53,7 +53,11 @@ let collect rt =
 let alloc ?(scalars = 0) rt ~ptrs =
   Rt.gc_alloc
     rt
-    (Header.scanned ~size_words:(scalars + ptrs) ~scalar_words:scalars Unmarked)
+    (mixed_header
+       ~rt
+       ~size_words:(scalars + ptrs)
+       ~scalar_words:scalars
+       Unmarked)
 ;;
 
 let word block i = Addr.add block (i * 8)
@@ -310,12 +314,8 @@ let%expect_test "globals are roots" =
 
 let%expect_test "immortal blocks are not traced" =
   let rt = Rt.create ~gc_config:manual () in
-  let immortal =
-    Rt.gc_alloc rt (Header.scanned ~size_words:2 ~scalar_words:0 Immortal)
-  in
-  let immortal' =
-    Rt.gc_alloc rt (Header.scanned ~size_words:1 ~scalar_words:0 Immortal)
-  in
+  let immortal = Rt.gc_alloc rt (Header.ptr_only ~size_words:2 Immortal) in
+  let immortal' = Rt.gc_alloc rt (Header.ptr_only ~size_words:1 Immortal) in
   set immortal 0 immortal';
   check rt;
   let mortal = alloc rt ~ptrs:0 ~scalars:1 in
@@ -445,8 +445,7 @@ let%expect_test "destroy" =
   try_ (fun () -> ignore (Rt.gc_collect rt : Rt.Gc_stats.t));
   try_ (fun () ->
     ignore
-      (Rt.gc_alloc rt (Header.scanned ~size_words:1 ~scalar_words:0 Unmarked)
-       : Memory.Addr.t));
+      (Rt.gc_alloc rt (Header.ptr_only ~size_words:1 Unmarked) : Memory.Addr.t));
   (* Destroy is idempotent on Rt. *)
   try_ (fun () -> Rt.destroy rt);
   [%expect

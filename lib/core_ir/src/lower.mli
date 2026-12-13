@@ -74,7 +74,9 @@ module Jit : sig
       ; program_object : Object.t option (** [None] if it would be empty. *)
       ; run_object : Object.t
       ; entry : Fn_id.t
-      (** Writes the code's result to its two arguments, [dst_s] and [dst_p]. *)
+      (** Writes the code's result to its first argument [dst] (with its second
+          argument holding the captured locals block from
+          [stag_code_erase_run]). *)
       ; owner_cell : Global_id.t
       (** Of the run object: a word holding the address of its owner handle,
           which its functions hold in a shadow slot and its closures and partial
@@ -90,7 +92,7 @@ module Jit : sig
   end
 
   (** Lowers the program exactly as [of_lower] (or [with_harness] if [harness])
-      with [runtime_codegen] did, to know the ids of what it lowered. *)
+      with [runtime_codegen] did, then verifies it. *)
   val create
     :  Eval_lower.t
     -> state:Runtime_state.t
@@ -102,6 +104,10 @@ module Jit : sig
 
   (** As [of_lower] lowered it. *)
   val program : t -> Program.t
+
+  (** Whether a previous lowering or loading failure left the session unable to
+      accept further additions. *)
+  val is_broken : t -> bool
 
   (** The type run site [site] (as passed to [Runtime_fn.Jit_run]) runs code at. *)
   val run_site_ty : t -> int -> Type.ty option
@@ -131,23 +137,59 @@ module Jit : sig
 
   module Static_bufs = Static_bufs
 
-  (** Lowers a module whose entry runs [unit_], lowered by [Eval_lower] with
-      [run_owner], given the block [stag_code_erase_run] returns for code of
-      [num_refs] references. The static buffers its run object's call sites
+  module Run : sig
+    type t
+
+    val module_ : t -> Module.t
+  end
+
+  (** Lowers a module whose entry runs the given expression, given the block
+      [stag_code_erase_run] returns for code of [num_refs] references. The
+      static buffers its run object's call sites
       ([Compiled.Static_buf_site.Run]) have are [static_bufs]'s, which holds
       those of the code [unit_] was compiled from: empty the first time, the
       same again when the code is compiled again after its module is unloaded,
-      so they live on with the program. If it fails, [t] is not usable anymore. *)
-  val add
-    :  t
-    -> Compiled.Expr_unit.t
-    -> num_refs:int
-    -> run_owner:Run_owner.t
-    -> static_bufs:Static_bufs.t
-    -> Module.t Or_error.t
+      so they live on with the program.
 
-  (** Forgets [m]'s run object, given what [Eval_lower.free_run_owner] freed for
-      its run owner: its functions and globals are removed (later objects can't
-      name them), and what was freed is lowered afresh if reached again. *)
-  val free : t -> Module.t -> Eval_lower.Freed.t -> unit
+      Verification precedes splitting. Its input includes the host and the
+      definitions of all live objects. Previously loaded program objects can be
+      named directly; earlier run objects can be called only through their
+      owner-holding closures, never via a link-time reference. [free] removes
+      those definitions from subsequent verification.
+
+      [check] validates the bindings before lowering. Errors before lowering
+      mutates the program (such as [check] failures) abort the addition and
+      leave the session ready for further additions. Only a successful [load]
+      commits the addition, returning a session-bound run handle. Failure during
+      lowering or loading aborts the addition and prevents further additions:
+      the loader may already have registered permanent program statics. *)
+  val add
+    :  ?bindings:(Typed.Ident.t * Type.ty) list
+    -> ?poly_bindings:Eval_lower.Poly_binding.t list
+    -> ?level:int
+    -> ?check:(Compiled.Expr_unit.t -> unit Or_error.t)
+    -> t
+    -> Typed.Expr.t
+    -> num_refs:int
+    -> static_bufs:Static_bufs.t
+    -> load:(Module.t -> 'a Or_error.t)
+    -> (Run.t * 'a) Or_error.t
+
+  (** After successful unload, remove the run's functions and globals and
+      release precisely its evaluator owner. A handle may be freed only once, in
+      the session that created it. *)
+  val free : t -> Run.t -> unit
+
+  module For_testing : sig
+    val not_linkable
+      :  t
+      -> run_fns:Fn_id.Set.t
+      -> run_globals:Global_id.Set.t
+      -> from:[ `Run | `Program ]
+      -> Name.t
+      -> bool
+
+    val verifier_live_fns : t -> Fn_id.Set.t
+    val verifier_analyses_performed : t -> int
+  end
 end

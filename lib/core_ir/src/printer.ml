@@ -6,7 +6,6 @@ let fn_id f = sprintf "fn%d" (Fn_id.to_int f)
 let global_id g = sprintf "g%d" (Global_id.to_int g)
 let static_id s = sprintf "s%d" (Static_id.to_int s)
 let scalar_slot s = sprintf "ss%d" (Scalar_slot.to_int s)
-let shadow_slot s = sprintf "sh%d" (Shadow_slot.to_int s)
 let exn_slot s = sprintf "ex%d" (Exn_slot.to_int s)
 let extern_id e = sprintf "ext%d" (Extern_id.to_int e)
 
@@ -62,10 +61,9 @@ let op_to_string ?program (op : Instr.Op.t) =
   | Null_ptr as_ -> sprintf "null.%s" (Addr_space.to_string as_)
   | Static_addr s -> sprintf "static_addr %s" (static_id s)
   | Fn_addr f -> sprintf "fn_addr %s" (fn_ref ?program f)
-  | Global_scalar_addr g ->
-    sprintf "global_scalar_addr %s" (global_ref ?program g)
-  | Global_ptr_addr g -> sprintf "global_ptr_addr %s" (global_ref ?program g)
+  | Global_addr g -> sprintf "global_addr %s" (global_ref ?program g)
   | Scalar_slot_addr s -> sprintf "scalar_slot_addr %s" (scalar_slot s)
+  | Frame_addr -> "frame_addr"
   | Exn_slot_addr s -> sprintf "exn_slot_addr %s" (exn_slot s)
   | Binop { op; lhs; rhs } ->
     sprintf "%s %s, %s" (Instr.Binop.to_string op) (vreg lhs) (vreg rhs)
@@ -95,17 +93,15 @@ let op_to_string ?program (op : Instr.Op.t) =
   | Memcpy { dst; src; bytes } ->
     sprintf "memcpy %s, %s, %s" (vreg dst) (vreg src) (vreg bytes)
   | Memzero { dst; bytes } -> sprintf "memzero %s, %s" (vreg dst) (vreg bytes)
-  | Memzero_ptrs { dst; count } ->
-    sprintf "memzero_ptrs %s, %s" (vreg dst) (vreg count)
-  | Shadow_load s -> sprintf "shadow_load %s" (shadow_slot s)
-  | Shadow_store { slot; value } ->
-    sprintf "shadow_store %s, %s" (shadow_slot slot) (vreg value)
-  | Shadow_slot_addr s -> sprintf "shadow_slot_addr %s" (shadow_slot s)
-  | Clear_region_ptrs { first; count } ->
-    sprintf "clear_region_ptrs %s, %d" (shadow_slot first) count
+  | Clear_region_ptrs { first_word; count } ->
+    sprintf "clear_region_ptrs w%d, %d" first_word count
   | Clear_all_dead_region_ptrs -> "clear_all_dead_region_ptrs"
   | Gc_alloc { header } -> sprintf "gc_alloc %s" (vreg header)
+  | Gc_alloc_array { desc; capacity } ->
+    sprintf "gc_alloc_array %s, %s" (vreg desc) (vreg capacity)
   | Region_alloc { header } -> sprintf "region_alloc %s" (vreg header)
+  | Region_alloc_array { desc; capacity } ->
+    sprintf "region_alloc_array %s, %s" (vreg desc) (vreg capacity)
   | Region_enter -> "region_enter"
   | Region_exit mark -> sprintf "region_exit %s" (vreg mark)
   | Direct_call { callee; args } ->
@@ -180,9 +176,13 @@ let add_fn ?program buf (fn : Func.t) =
                  |> List.mapi ~f:(fun i (d : Func.Scalar_slot_decl.t) ->
                    sprintf "ss%d:%d@%d" i d.bytes d.align)
                  |> String.concat ~sep:", ")))
-      ; (if fn.shadow_slots = 0
-         then None
-         else Some (sprintf "shadows=%d" fn.shadow_slots))
+      ; Option.map fn.frame ~f:(fun (fd : Func.Frame_desc.t) ->
+          let ptrs =
+            Bitmap.to_word_indices fd.ptr_bitmap
+            |> List.map ~f:Int.to_string
+            |> String.concat ~sep:","
+          in
+          sprintf "frame=%dB[%s]" fd.bytes ptrs)
       ; (if fn.exn_slots = 0
          then None
          else Some (sprintf "exns=%d" fn.exn_slots))
@@ -224,24 +224,57 @@ let program_to_string (p : Program.t) =
     | C_string str -> bprintf buf "static %s = cstr %S\n" (static_id s.id) str
     | Zero_buf len ->
       bprintf buf "static %s = zero_buf %d\n" (static_id s.id) len
-    | Scanned { scalar_words; ptr_words } ->
-      let sw =
-        Array.to_list scalar_words
+    | Type_desc { size_words; ptr_bitmap } ->
+      let ptrs =
+        Bitmap.to_word_indices ptr_bitmap
+        |> List.map ~f:Int.to_string
+        |> String.concat ~sep:","
+      in
+      bprintf
+        buf
+        "static %s = type_desc words=%d ptrs=[%s]\n"
+        (static_id s.id)
+        size_words
+        ptrs
+    | Array_desc { elem_bytes; elem_bitmap } ->
+      let ptrs =
+        Bitmap.to_word_indices elem_bitmap
+        |> List.map ~f:Int.to_string
+        |> String.concat ~sep:","
+      in
+      bprintf
+        buf
+        "static %s = array_desc elem_bytes=%d ptrs=[%s]\n"
+        (static_id s.id)
+        elem_bytes
+        ptrs
+    | Scanned { words; ptr_bitmap; header_desc } ->
+      let ws =
+        Array.to_list words
         |> List.map ~f:(function
           | Static_data.Word.Int64 n -> sprintf "%Ld" n
           | Fn_addr f -> sprintf "fn_addr(%s)" (fn_ref ~program:p f)
-          | Static_addr st -> sprintf "static_addr(%s)" (static_id st))
+          | Static_addr st -> static_id st
+          | Null -> "null"
+          | Tag n -> sprintf "tag(%d)" n)
         |> String.concat ~sep:", "
       in
-      let pw =
-        Array.to_list ptr_words
-        |> List.map ~f:(function
-          | Static_data.Ptr_word.Null -> "null"
-          | Tag n -> sprintf "tag(%d)" n
-          | Static_addr st -> static_id st)
-        |> String.concat ~sep:", "
+      let ptrs =
+        Bitmap.to_word_indices ptr_bitmap
+        |> List.map ~f:Int.to_string
+        |> String.concat ~sep:","
       in
-      bprintf buf "static %s = scanned [%s | %s]\n" (static_id s.id) sw pw);
+      let desc_s =
+        Option.value_map header_desc ~default:"" ~f:(fun sid ->
+          sprintf " desc=%s" (static_id sid))
+      in
+      bprintf
+        buf
+        "static %s = scanned [%s] ptrs=[%s]%s\n"
+        (static_id s.id)
+        ws
+        ptrs
+        desc_s);
   Map.iter p.globals ~f:(fun (g : Global.t) ->
     let init_str =
       match g.init with
@@ -253,19 +286,26 @@ let program_to_string (p : Program.t) =
           |> List.map ~f:(function
             | Static_data.Word.Int64 n -> sprintf "%Ld" n
             | Fn_addr f -> sprintf "fn_addr(%s)" (fn_ref ~program:p f)
-            | Static_addr st -> sprintf "static_addr(%s)" (static_id st))
+            | Static_addr st -> sprintf "static_addr(%s)" (static_id st)
+            | Null -> "null"
+            | Tag n -> sprintf "tag(%d)" n)
           |> String.concat ~sep:", "
         in
         sprintf " = words [%s]" ws
     in
+    let ptrs =
+      Bitmap.to_word_indices g.ptr_bitmap
+      |> List.map ~f:Int.to_string
+      |> String.concat ~sep:","
+    in
     bprintf
       buf
-      "global %s %s: bytes=%d align=%d ptrs=%d%s%s\n"
+      "global %s %s: bytes=%d align=%d ptrs=[%s]%s%s\n"
       (global_id g.id)
       g.name
-      g.scalar_bytes
-      g.scalar_align
-      g.ptr_words
+      g.bytes
+      g.align
+      ptrs
       (if g.mutable_ then " mut" else "")
       init_str);
   if not (Array.is_empty p.exn_names)

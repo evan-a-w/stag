@@ -57,6 +57,14 @@ let stag_register_static_blocks (blocks : C.ptr) (count : C.size_t) : unit =
   Heap.register_static_blocks blocks count
 [@@export "stag_register_static_blocks"]
 
+let stag_register_global_roots_desc (base : C.ptr) (desc : C.uint64) : unit =
+  Gc.register_global_roots_desc base desc
+[@@export "stag_register_global_roots_desc"]
+
+let stag_unregister_global_roots_desc (base : C.ptr) : unit =
+  Gc.unregister_global_roots_desc base
+[@@export "stag_unregister_global_roots_desc"]
+
 let stag_register_global_roots (ptrs : C.ptr) (count : C.size_t) : unit =
   Gc.register_global_roots ptrs count
 [@@export "stag_register_global_roots"]
@@ -85,6 +93,10 @@ let stag_set_handle_finalizer_if_null (fn : C.ptr) (userdata : C.ptr) : unit =
 
 let stag_gc_alloc (header : C.uint64) : C.ptr = Gc.alloc header
 [@@export "stag_gc_alloc"]
+
+let stag_gc_alloc_array (desc : C.ptr) (capacity : C.uint64) : C.ptr =
+  Gc.alloc_array desc capacity
+[@@export "stag_gc_alloc_array"]
 
 let stag_gc_collect (_ : unit) : unit = Gc.collect ()
 [@@export "stag_gc_collect"]
@@ -118,6 +130,10 @@ let stag_region_exit (mark : C.uint64) : unit = Stack.region_exit mark
 let stag_region_alloc (header : C.uint64) : C.ptr = Stack.region_alloc header
 [@@export "stag_region_alloc"]
 
+let stag_region_alloc_array (desc : C.ptr) (capacity : C.uint64) : C.ptr =
+  Stack.region_alloc_array desc capacity
+[@@export "stag_region_alloc_array"]
+
 let stag_data_stack_contains (addr : C.ptr) : bool =
   Stack.data_stack_contains addr
 [@@export "stag_data_stack_contains"]
@@ -129,6 +145,17 @@ let stag_data_stack_live_contains (addr : C.ptr) : bool =
 let stag_clear_dead_region_ptrs (slots : C.ptr) (count : C.size_t) : unit =
   Stack.clear_dead_region_ptrs slots count
 [@@export "stag_clear_dead_region_ptrs"]
+
+let stag_clear_dead_region_ptrs_frame (frame : C.ptr) (frame_desc : C.uint64) : unit =
+  Stack.clear_dead_region_ptrs_frame frame frame_desc
+[@@export "stag_clear_dead_region_ptrs_frame"]
+
+let stag_shadow_push_frame (frame_desc : C.uint64) : C.ptr =
+  Stack.shadow_push_frame frame_desc
+[@@export "stag_shadow_push_frame"]
+
+let stag_shadow_pop_frame (_ : unit) : unit = Stack.shadow_pop_frame ()
+[@@export "stag_shadow_pop_frame"]
 
 let stag_shadow_push (n_slots : C.size_t) : C.ptr = Stack.shadow_push n_slots
 [@@export "stag_shadow_push"]

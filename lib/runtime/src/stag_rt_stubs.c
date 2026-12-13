@@ -200,6 +200,90 @@ CAMLprim value stag_rt_ocaml_gc_alloc_bc(value v_rt, value v_header) {
       stag_rt_ocaml_gc_alloc(v_rt, Int64_val(v_header))));
 }
 
+intnat stag_rt_ocaml_gc_alloc_array(value v_rt, intnat desc, value v_capacity) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    return 0;
+  }
+  void *block = stag_rt_gc_alloc_array(
+      w->rt, (const stag_array_desc_t *)(uintptr_t)desc, (uint64_t)Long_val(v_capacity));
+  return (intnat)(uintptr_t)block;
+}
+
+CAMLprim value stag_rt_ocaml_gc_alloc_array_bc(value v_rt,
+                                               value v_desc,
+                                               value v_capacity) {
+  CAMLparam3(v_rt, v_desc, v_capacity);
+  CAMLreturn(caml_copy_nativeint(
+      stag_rt_ocaml_gc_alloc_array(v_rt, Nativeint_val(v_desc), v_capacity)));
+}
+
+CAMLprim value stag_rt_ocaml_intern_type_desc(value v_rt,
+                                              value v_size_words,
+                                              value v_ptrdata_words,
+                                              value v_bitmap_arr) {
+  CAMLparam4(v_rt, v_size_words, v_ptrdata_words, v_bitmap_arr);
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    CAMLreturn(caml_copy_nativeint(0));
+  }
+  uint32_t size_words = (uint32_t)Long_val(v_size_words);
+  uint32_t ptrdata_words = (uint32_t)Long_val(v_ptrdata_words);
+  size_t n_words = stag_bitmap_word_count(ptrdata_words);
+  size_t arr_len = (size_t)Wosize_val(v_bitmap_arr);
+  uint64_t stack_buf[8];
+  uint64_t *buf = stack_buf;
+  if (n_words > 8U) {
+    buf = (uint64_t *)malloc(n_words * sizeof(uint64_t));
+    if (buf == NULL) {
+      caml_failwith("Rt.alloc_type_desc: out of memory");
+    }
+  }
+  for (size_t i = 0; i < n_words; i++) {
+    buf[i] = (i < arr_len) ? (uint64_t)Int64_val(Field(v_bitmap_arr, i)) : 0ULL;
+  }
+  const stag_type_desc_t *desc =
+      stag_rt_intern_type_desc(w->rt, size_words, ptrdata_words,
+                               n_words > 0U ? buf : NULL);
+  if (buf != stack_buf) {
+    free(buf);
+  }
+  CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)desc));
+}
+
+CAMLprim value stag_rt_ocaml_intern_array_desc(value v_rt,
+                                               value v_elem_bytes,
+                                               value v_elem_ptrdata_words,
+                                               value v_bitmap_arr) {
+  CAMLparam4(v_rt, v_elem_bytes, v_elem_ptrdata_words, v_bitmap_arr);
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    CAMLreturn(caml_copy_nativeint(0));
+  }
+  uint32_t elem_bytes = (uint32_t)Long_val(v_elem_bytes);
+  uint32_t elem_ptrdata_words = (uint32_t)Long_val(v_elem_ptrdata_words);
+  size_t n_words = stag_bitmap_word_count(elem_ptrdata_words);
+  size_t arr_len = (size_t)Wosize_val(v_bitmap_arr);
+  uint64_t stack_buf[8];
+  uint64_t *buf = stack_buf;
+  if (n_words > 8U) {
+    buf = (uint64_t *)malloc(n_words * sizeof(uint64_t));
+    if (buf == NULL) {
+      caml_failwith("Rt.alloc_array_desc: out of memory");
+    }
+  }
+  for (size_t i = 0; i < n_words; i++) {
+    buf[i] = (i < arr_len) ? (uint64_t)Int64_val(Field(v_bitmap_arr, i)) : 0ULL;
+  }
+  const stag_array_desc_t *desc =
+      stag_rt_intern_array_desc(w->rt, elem_bytes, elem_ptrdata_words,
+                                n_words > 0U ? buf : NULL);
+  if (buf != stack_buf) {
+    free(buf);
+  }
+  CAMLreturn(caml_copy_nativeint((intnat)(uintptr_t)desc));
+}
+
 CAMLprim value stag_rt_ocaml_gc_collect(value v_rt) {
   stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
   if (w != NULL && w->rt != NULL) {
@@ -407,6 +491,38 @@ CAMLprim value stag_rt_ocaml_static_owns_bc(value v_rt, value v_addr) {
   return stag_rt_ocaml_static_owns(v_rt, Nativeint_val(v_addr));
 }
 
+CAMLprim value stag_rt_ocaml_register_global_roots_desc(value v_rt,
+                                                        intnat base,
+                                                        int64_t desc) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w != NULL && w->rt != NULL) {
+    stag_rt_register_global_roots_desc(
+        w->rt, (void *)(uintptr_t)base, (uint64_t)desc);
+  }
+  return Val_unit;
+}
+
+CAMLprim value stag_rt_ocaml_register_global_roots_desc_bc(value v_rt,
+                                                           value v_base,
+                                                           value v_desc) {
+  return stag_rt_ocaml_register_global_roots_desc(
+      v_rt, Nativeint_val(v_base), Int64_val(v_desc));
+}
+
+CAMLprim value stag_rt_ocaml_unregister_global_roots_desc(value v_rt,
+                                                          intnat base) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w != NULL && w->rt != NULL) {
+    stag_rt_unregister_global_roots_desc(w->rt, (void *)(uintptr_t)base);
+  }
+  return Val_unit;
+}
+
+CAMLprim value stag_rt_ocaml_unregister_global_roots_desc_bc(value v_rt,
+                                                             value v_base) {
+  return stag_rt_ocaml_unregister_global_roots_desc(v_rt, Nativeint_val(v_base));
+}
+
 CAMLprim value stag_rt_ocaml_register_global_roots(value v_rt,
                                                    intnat ptrs,
                                                    value v_count) {
@@ -481,6 +597,24 @@ CAMLprim value stag_rt_ocaml_region_alloc_bc(value v_rt, value v_header) {
       stag_rt_ocaml_region_alloc(v_rt, Int64_val(v_header))));
 }
 
+intnat stag_rt_ocaml_region_alloc_array(value v_rt, intnat desc, value v_capacity) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    return 0;
+  }
+  void *block = stag_rt_region_alloc_array(
+      w->rt, (const stag_array_desc_t *)(uintptr_t)desc, (uint64_t)Long_val(v_capacity));
+  return (intnat)(uintptr_t)block;
+}
+
+CAMLprim value stag_rt_ocaml_region_alloc_array_bc(value v_rt,
+                                                   value v_desc,
+                                                   value v_capacity) {
+  CAMLparam3(v_rt, v_desc, v_capacity);
+  CAMLreturn(caml_copy_nativeint(
+      stag_rt_ocaml_region_alloc_array(v_rt, Nativeint_val(v_desc), v_capacity)));
+}
+
 CAMLprim value stag_rt_ocaml_data_stack_contains(value v_rt, intnat addr) {
   stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
   if (w == NULL || w->rt == NULL) {
@@ -526,6 +660,24 @@ CAMLprim value stag_rt_ocaml_clear_dead_region_ptrs_bc(value v_rt,
       v_rt, Nativeint_val(v_slots), v_count);
 }
 
+CAMLprim value stag_rt_ocaml_clear_dead_region_ptrs_frame(value v_rt,
+                                                          intnat frame,
+                                                          int64_t frame_desc) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w != NULL && w->rt != NULL) {
+    stag_rt_clear_dead_region_ptrs_frame(
+        w->rt, (void *)(uintptr_t)frame, (uint64_t)frame_desc);
+  }
+  return Val_unit;
+}
+
+CAMLprim value stag_rt_ocaml_clear_dead_region_ptrs_frame_bc(value v_rt,
+                                                             value v_frame,
+                                                             value v_desc) {
+  return stag_rt_ocaml_clear_dead_region_ptrs_frame(
+      v_rt, Nativeint_val(v_frame), Int64_val(v_desc));
+}
+
 CAMLprim value stag_rt_ocaml_data_stack_depth(value v_rt) {
   stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
   if (w == NULL || w->rt == NULL) {
@@ -545,6 +697,21 @@ CAMLprim value stag_rt_ocaml_data_stack_segment_count(value v_rt) {
 /* =========================================================================
  * Shadow Stack
  * ========================================================================= */
+
+intnat stag_rt_ocaml_shadow_push_frame(value v_rt, int64_t frame_desc) {
+  stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);
+  if (w == NULL || w->rt == NULL) {
+    return 0;
+  }
+  void *frame = stag_rt_shadow_push_frame(w->rt, (uint64_t)frame_desc);
+  return (intnat)(uintptr_t)frame;
+}
+
+CAMLprim value stag_rt_ocaml_shadow_push_frame_bc(value v_rt, value v_desc) {
+  CAMLparam2(v_rt, v_desc);
+  CAMLreturn(caml_copy_nativeint(
+      stag_rt_ocaml_shadow_push_frame(v_rt, Int64_val(v_desc))));
+}
 
 intnat stag_rt_ocaml_shadow_push(value v_rt, value v_n_slots) {
   stag_rt_ocaml_wrapper_t *w = Wrapper_val(v_rt);

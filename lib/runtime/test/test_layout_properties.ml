@@ -1,12 +1,13 @@
 open! Import
 open Layout_helpers
 
-(* Random shapes, laid out; random values of them, written into a model of
-   memory (scalar bytes and pointer slots, initially garbage) by their layout,
-   unions by [Layout.write_plan], and read back. Writing checks each place is in
-   bounds and that no two parts of a value share memory (including
-   discriminants), and reading that the discriminants tell the cases apart,
-   without relying on what was there before. *)
+(* Random shapes, laid out in the single-base mixed layout; random values of
+   them, written into a flat byte-array memory model (initially random garbage)
+   by their layout, unions by [Layout.write_plan], and read back. Writing checks
+   each place is in bounds, that no two parts of a value share memory (including
+   discriminants), that scalar bytes NEVER touch any pointer word in
+   [ptr_bitmap], that pointer words NEVER lie outside [ptr_bitmap], and that
+   every pointer word in [ptr_bitmap] is written or nulled before GC sees it. *)
 
 module Value = struct
   type t =
@@ -75,7 +76,6 @@ let rec gen_shape random ~depth : Shape.t =
     | 5 | 6 | 7 ->
       Union { repr = repr (); cases = children (Random.State.int random 5) }
     | 8 when Random.State.bool random ->
-      (* A leaf and empty cases: niche-filled in its leaf. *)
       union
         (leaf () :: List.init (1 + Random.State.int random 4) ~f:(fun _ -> unit))
     | 8 ->
@@ -92,7 +92,6 @@ let rec gen_shape random ~depth : Shape.t =
 
 let scalar_bytes (scalar : Shape.Scalar.t) = Shape.Scalar.bytes scalar
 
-(* Values that fit in an [int], including the edges of valid ranges. *)
 let gen_scalar random (scalar : Shape.Scalar.t) ~valid =
   match valid, scalar with
   | Some (min, max), _ ->
@@ -128,7 +127,7 @@ let rec gen_value random (shape : Shape.t) : Value.t option =
 ;;
 
 module Memory_model = struct
-  module Slot = struct
+  module Ptr_slot = struct
     type t =
       | Garbage
       | Nulled
@@ -136,92 +135,101 @@ module Memory_model = struct
   end
 
   type t =
-    { scalars : int array (** By byte. *)
-    ; scalar_owner : string option array
-    ; ptrs : int array
-    ; ptr_slots : Slot.t array
+    { bytes : int array
+    ; byte_owner : string option array
+    ; ptr_bitmap : Bitmap.t
+    ; ptr_slots : Ptr_slot.t array
     }
 
   let create random layout =
-    let garbage () = Random.State.int random (1 lsl 30) in
-    { scalars =
-        Array.init (Layout.scalar_bytes layout) ~f:(fun _ ->
-          Random.State.int random 256)
-    ; scalar_owner = Array.create ~len:(Layout.scalar_bytes layout) None
-    ; ptrs = Array.init (Layout.ptr_words layout) ~f:(fun _ -> garbage ())
-    ; ptr_slots = Array.create ~len:(Layout.ptr_words layout) Slot.Garbage
+    let total_bytes = Layout.bytes layout in
+    let total_words = (total_bytes + 7) / 8 in
+    { bytes = Array.init total_bytes ~f:(fun _ -> Random.State.int random 256)
+    ; byte_owner = Array.create ~len:total_bytes None
+    ; ptr_bitmap = Layout.ptr_bitmap layout
+    ; ptr_slots = Array.create ~len:total_words Ptr_slot.Garbage
     }
   ;;
 
   let write t (leaf : Layout.Leaf.t) value ~owner =
     match leaf with
-    | Scalar { scalar_offset; scalar } ->
+    | Scalar { offset; scalar } ->
       for i = 0 to scalar_bytes scalar - 1 do
-        let byte = scalar_offset + i in
-        if byte >= Array.length t.scalars
+        let byte = offset + i in
+        if byte >= Array.length t.bytes
         then raise_s [%message "scalar out of bounds" owner (byte : int)];
-        (match t.scalar_owner.(byte) with
+        if Bitmap.mem t.ptr_bitmap (byte / 8)
+        then
+          raise_s
+            [%message "scalar write overlaps pointer word!" owner (byte : int)];
+        (match t.byte_owner.(byte) with
          | Some with_ -> raise_s [%message "overlap" owner with_]
          | None -> ());
-        t.scalars.(byte) <- (value lsr (8 * i)) land 0xff;
-        t.scalar_owner.(byte) <- Some owner
+        t.bytes.(byte) <- (value lsr (8 * i)) land 0xff;
+        t.byte_owner.(byte) <- Some owner
       done
-    | Ptr { ptr_index } ->
-      if ptr_index >= Array.length t.ptrs
-      then raise_s [%message "ptr out of bounds" owner (ptr_index : int)];
-      (match t.ptr_slots.(ptr_index) with
-       | Written with_ -> raise_s [%message "overlap" owner with_]
+    | Ptr { offset } ->
+      if offset % 8 <> 0 || offset + 8 > Array.length t.bytes
+      then raise_s [%message "ptr out of bounds/unaligned" owner (offset : int)];
+      let w = offset / 8 in
+      if not (Bitmap.mem t.ptr_bitmap w)
+      then raise_s [%message "ptr write outside ptr_bitmap!" owner (w : int)];
+      (match t.ptr_slots.(w) with
+       | Written with_ -> raise_s [%message "ptr overlap" owner with_]
        | Garbage | Nulled -> ());
-      t.ptrs.(ptr_index) <- value;
-      t.ptr_slots.(ptr_index) <- Written owner
+      for i = 0 to 7 do
+        let byte = offset + i in
+        (match t.byte_owner.(byte) with
+         | Some with_ -> raise_s [%message "ptr byte overlap" owner with_]
+         | None -> ());
+        t.bytes.(byte) <- (value lsr (8 * i)) land 0xff;
+        t.byte_owner.(byte) <- Some owner
+      done;
+      t.ptr_slots.(w) <- Written owner
   ;;
 
-  let null t ~ptr_index ~ptr_words ~owner =
-    for i = ptr_index to ptr_index + ptr_words - 1 do
-      if i >= Array.length t.ptrs
-      then raise_s [%message "null out of bounds" owner (i : int)];
-      (match t.ptr_slots.(i) with
-       | Written with_ -> raise_s [%message "nulled a written slot" owner with_]
+  let zero_ptrs t ~ptr_offsets ~owner =
+    List.iter ptr_offsets ~f:(fun offset ->
+      if offset % 8 <> 0 || offset + 8 > Array.length t.bytes
+      then raise_s [%message "zero_ptrs out of bounds" owner (offset : int)];
+      let w = offset / 8 in
+      if not (Bitmap.mem t.ptr_bitmap w)
+      then raise_s [%message "zero_ptrs outside ptr_bitmap" owner (w : int)];
+      (match t.ptr_slots.(w) with
+       | Written with_ -> raise_s [%message "zeroed a written ptr" owner with_]
        | Garbage | Nulled -> ());
-      t.ptrs.(i) <- 0;
-      t.ptr_slots.(i) <- Nulled
-    done
+      for i = 0 to 7 do
+        t.bytes.(offset + i) <- 0
+      done;
+      t.ptr_slots.(w) <- Nulled)
   ;;
 
-  (* Every pointer slot was written or nulled, so the GC never sees garbage. *)
+  (* Every pointer word in [ptr_bitmap] was written or nulled, never garbage! *)
   let check_no_garbage t =
-    Array.iteri t.ptr_slots ~f:(fun i slot ->
-      match (slot : Slot.t) with
-      | Garbage -> raise_s [%message "garbage pointer slot" (i : int)]
+    Bitmap.iter_set t.ptr_bitmap ~f:(fun w ->
+      match t.ptr_slots.(w) with
+      | Garbage -> raise_s [%message "garbage pointer word" (w : int)]
       | Nulled | Written _ -> ())
   ;;
 
   let read t (leaf : Layout.Leaf.t) =
-    match leaf with
-    | Scalar { scalar_offset; scalar } ->
-      List.init (scalar_bytes scalar) ~f:(fun i ->
-        t.scalars.(scalar_offset + i) lsl (8 * i))
-      |> List.fold ~init:0 ~f:( lor )
-    | Ptr { ptr_index } -> t.ptrs.(ptr_index)
+    let offset = Layout.Leaf.offset leaf in
+    let n = Layout.Leaf.bytes leaf in
+    List.init n ~f:(fun i -> t.bytes.(offset + i) lsl (8 * i))
+    |> List.fold ~init:0 ~f:( lor )
   ;;
 end
 
-let shift leaf ~(at : Layout.Place.t) =
+let shift_leaf leaf ~offset =
   match (leaf : Layout.Leaf.t) with
-  | Scalar { scalar_offset; scalar } ->
-    Layout.Leaf.Scalar
-      { scalar_offset = scalar_offset + at.scalar_offset; scalar }
-  | Ptr { ptr_index } -> Ptr { ptr_index = ptr_index + at.ptr_index }
-;;
-
-let leaf_bytes (leaf : Layout.Leaf.t) =
-  match leaf with
-  | Scalar { scalar; _ } -> scalar_bytes scalar
-  | Ptr _ -> 8
+  | Scalar { offset = o; scalar } ->
+    Layout.Leaf.Scalar { offset = o + offset; scalar }
+  | Ptr { offset = o } -> Ptr { offset = o + offset }
 ;;
 
 let wrap leaf v =
-  if leaf_bytes leaf >= 8 then v else v land ((1 lsl (8 * leaf_bytes leaf)) - 1)
+  let n = Layout.Leaf.bytes leaf in
+  if n >= 8 then v else v land ((1 lsl (8 * n)) - 1)
 ;;
 
 let rec encode memory root (shape : Shape.t) (value : Value.t) path =
@@ -229,13 +237,9 @@ let rec encode memory root (shape : Shape.t) (value : Value.t) path =
   let owner = path_to_string path in
   match shape, value with
   | Scalar { scalar; _ }, Scalar v ->
-    Memory_model.write
-      memory
-      (Scalar { scalar_offset = at.scalar_offset; scalar })
-      v
-      ~owner
+    Memory_model.write memory (Scalar { offset = at.offset; scalar }) v ~owner
   | Ptr, Ptr v ->
-    Memory_model.write memory (Ptr { ptr_index = at.ptr_index }) v ~owner
+    Memory_model.write memory (Ptr { offset = at.offset }) v ~owner
   | Struct { fields; _ }, Struct values ->
     List.iteri (List.zip_exn fields values) ~f:(fun i (field, value) ->
       encode memory root field value (path @ [ Field i ]))
@@ -244,11 +248,7 @@ let rec encode memory root (shape : Shape.t) (value : Value.t) path =
       encode memory root elt value (path @ [ Index i ]))
   | Union { cases; _ }, Union (case, value) ->
     let plan = Layout.write_plan root path ~case in
-    Memory_model.null
-      memory
-      ~ptr_index:plan.ptr_index
-      ~ptr_words:plan.ptr_words
-      ~owner;
+    Memory_model.zero_ptrs memory ~ptr_offsets:plan.ptr_offsets ~owner;
     encode memory root (List.nth_exn cases case) value (path @ [ Case case ]);
     Option.iter plan.discriminant ~f:(fun (leaf, v) ->
       Memory_model.write memory leaf v ~owner:(owner ^ " discriminant"))
@@ -259,11 +259,8 @@ let rec decode memory root (shape : Shape.t) path : Value.t =
   let at = Layout.place root path in
   match shape with
   | Scalar { scalar; _ } ->
-    Scalar
-      (Memory_model.read
-         memory
-         (Scalar { scalar_offset = at.scalar_offset; scalar }))
-  | Ptr -> Ptr (Memory_model.read memory (Ptr { ptr_index = at.ptr_index }))
+    Scalar (Memory_model.read memory (Scalar { offset = at.offset; scalar }))
+  | Ptr -> Ptr (Memory_model.read memory (Ptr { offset = at.offset }))
   | Struct { fields; _ } ->
     Struct
       (List.mapi fields ~f:(fun i field ->
@@ -277,10 +274,14 @@ let rec decode memory root (shape : Shape.t) path : Value.t =
       match Option.value_exn (Layout.discriminant at.layout) with
       | Uninhabited -> raise_s [%message "decoded an uninhabited value"]
       | Single { case } -> case
-      | Tag leaf -> Memory_model.read memory (shift leaf ~at)
+      | Tag leaf -> Memory_model.read memory (shift_leaf leaf ~offset:at.offset)
       | Niche { leaf; untagged; first; last; start } ->
-        let k = wrap leaf (Memory_model.read memory (shift leaf ~at) - start) in
-        (* Unsigned: a negative [k] of an 8 byte leaf is out of range. *)
+        let k =
+          wrap
+            leaf
+            (Memory_model.read memory (shift_leaf leaf ~offset:at.offset)
+             - start)
+        in
         if k >= 0 && k <= last - first && first + k <> untagged
         then first + k
         else untagged
@@ -289,7 +290,6 @@ let rec decode memory root (shape : Shape.t) path : Value.t =
       (case, decode memory root (List.nth_exn cases case) (path @ [ Case case ]))
 ;;
 
-(* The value at the root's niche is never one of the niche's. *)
 let check_niche memory layout =
   Option.iter (Layout.niche layout) ~f:(fun { leaf; start; available } ->
     let k = wrap leaf (Memory_model.read memory leaf - start) in
@@ -297,21 +297,43 @@ let check_niche memory layout =
     then raise_s [%message "a valid value in the niche" (k : int)])
 ;;
 
-(* Every place of every path of [shape] lies within [root], aligned. *)
+(* Every place of every path of [shape] lies within [root], aligned, and its
+   pointer words match [root]'s bitmap (so whole-value [memcpy] of any part
+   never clobbers a pointer word with scalar/padding bytes). *)
 let rec check_bounds root (shape : Shape.t) path =
   let at = Layout.place root path in
-  let align = Layout.scalar_align at.layout in
+  let align = Layout.align at.layout in
+  let bytes = Layout.bytes at.layout in
   let fits =
-    at.scalar_offset >= 0
-    && at.scalar_offset + Layout.scalar_bytes at.layout
-       <= Layout.scalar_bytes root
-    && at.ptr_index >= 0
-    && at.ptr_index + Layout.ptr_words at.layout <= Layout.ptr_words root
-    && Layout.scalar_bytes at.layout % align = 0
-    && at.scalar_offset % align = 0
-    && Layout.scalar_align root % align = 0
+    at.offset >= 0
+    && at.offset + bytes <= Layout.bytes root
+    && bytes % align = 0
+    && at.offset % align = 0
+    && Layout.align root % align = 0
+    && ((not (Layout.has_ptrs at.layout)) || align >= 8)
+    && Layout.ptrdata at.layout <= bytes
+    && Layout.address_offset root path >= 0
   in
   if not fits then raise_s [%message "out of bounds" (path : Layout.Path.t)];
+  if bytes > 0
+  then (
+    let first_w = at.offset / 8 in
+    let last_w = (at.offset + bytes - 1) / 8 in
+    let sub_ptrs =
+      if Layout.has_ptrs at.layout
+      then Bitmap.shift (Layout.ptr_bitmap at.layout) ~words:first_w
+      else Bitmap.empty
+    in
+    let root_ptrs = Layout.ptr_bitmap root in
+    for w = first_w to last_w do
+      if Bool.(Bitmap.mem sub_ptrs w <> Bitmap.mem root_ptrs w)
+      then
+        raise_s
+          [%message
+            "bitmap mismatch between sub-layout and root"
+              (path : Layout.Path.t)
+              (w : int)]
+    done);
   match shape with
   | Scalar _ | Ptr -> ()
   | Struct { fields; _ } ->
@@ -325,7 +347,6 @@ let rec check_bounds root (shape : Shape.t) path =
     |> List.iter ~f:(fun i -> check_bounds root elt (path @ [ Index i ]))
 ;;
 
-(* How many unions of [shape] are stored each way, for coverage. *)
 let rec count_discriminants root (shape : Shape.t) path counts =
   match shape with
   | Scalar _ | Ptr -> ()
@@ -350,8 +371,8 @@ let rec count_discriminants root (shape : Shape.t) path counts =
       | C, Tag _ -> "repr C tag"
       | _, Tag _ -> "tag"
       | _, Niche { leaf = Scalar _ as leaf; first; last; start; _ } ->
-        if leaf_bytes leaf < 8
-           && start + last - first >= 1 lsl (8 * leaf_bytes leaf)
+        let n = Layout.Leaf.bytes leaf in
+        if n < 8 && start + last - first >= 1 lsl (8 * n)
         then "wrapping scalar niche"
         else "scalar niche"
       | _, Niche { leaf = Ptr _; _ } -> "ptr niche"
@@ -361,7 +382,7 @@ let rec count_discriminants root (shape : Shape.t) path counts =
       count_discriminants root case (path @ [ Case i ]) counts)
 ;;
 
-let%expect_test "random shapes: in bounds, no overlap, discriminants round trip"
+let%expect_test "random shapes: in bounds, bitmap-sound, no overlap, round trip"
   =
   let random = Random.State.make [| 42 |] in
   let shapes = ref 0 in
@@ -373,13 +394,17 @@ let%expect_test "random shapes: in bounds, no overlap, discriminants round trip"
     match Layout.of_shape shape with
     | Error error ->
       let error = Error.to_string_hum error in
-      (match
-         List.find
-           [ "repr C with pointers"; "repr C union with no cases" ]
-           ~f:(fun substring -> String.is_substring error ~substring)
-       with
-       | Some kind -> Hashtbl.incr errors kind
-       | None -> raise_s [%message (error : string)])
+      if String.is_substring error ~substring:"repr C union with no cases"
+      then Hashtbl.incr errors "repr C union with no cases"
+      else if String.is_substring
+                error
+                ~substring:
+                  "repr C union has conflicting pointer and scalar fields"
+      then
+        Hashtbl.incr
+          errors
+          "repr C union has conflicting pointer and scalar fields"
+      else raise_s [%message (error : string)]
     | Ok layout ->
       incr shapes;
       check_bounds layout shape [];
@@ -418,17 +443,21 @@ let%expect_test "random shapes: in bounds, no overlap, discriminants round trip"
         (unions : int String.Table.t)];
   [%expect
     {|
-    ((shapes 2827) (values 26180)
-     (errors (("repr C union with no cases" 60) ("repr C with pointers" 113)))
+    ((shapes 2859) (values 26910)
+     (errors
+      (("repr C union has conflicting pointer and scalar fields" 57)
+       ("repr C union with no cases" 84)))
      (unions
-      (("ptr niche" 160) ("repr C tag" 170) ("scalar niche" 580) (single 364)
-       (tag 646) (uninhabited 349) ("wrapping scalar niche" 5))))
+      (("ptr niche" 180) ("repr C tag" 209) ("scalar niche" 703) (single 391)
+       (tag 657) (uninhabited 299) ("wrapping scalar niche" 12))))
     |}]
 ;;
 
-let%expect_test "random blocks: lengths round trip, parts fit" =
+let%expect_test "random blocks: fixed and array headers match layouts" =
+  let rt = Rt.create () in
   let random = Random.State.make [| 7 |] in
-  let blocks = ref 0 in
+  let fixed_count = ref 0 in
+  let array_count = ref 0 in
   let kinds = String.Table.create () in
   let gen_layout () =
     match
@@ -437,57 +466,112 @@ let%expect_test "random blocks: lengths round trip, parts fit" =
     | Ok layout -> Some layout
     | Error _ -> None
   in
-  for _ = 1 to 3000 do
-    match gen_layout (), gen_layout () with
-    | None, _ | _, None -> ()
-    | Some prefix, Some elt ->
-      let block = Block.variable ~prefix ~elt in
-      incr blocks;
-      let element = Option.value_exn (Block.element block) in
-      let length = Random.State.int random 20 in
-      let header = Block.header block ~length Unmarked in
-      let kind = Sexp.to_string [%sexp (Header.kind header : Header.Kind.t)] in
-      Hashtbl.incr
-        kinds
-        (if Block.has_hidden_length block then kind ^ " hidden" else kind);
-      let fail message =
+  for _ = 1 to 2000 do
+    match gen_layout () with
+    | None -> ()
+    | Some elt ->
+      (* Fixed block *)
+      let fb = Block.fixed elt in
+      let fh =
+        Block.header
+          fb
+          ~length:0
+          ~alloc_type_desc:(Rt.alloc_type_desc rt)
+          ~alloc_array_desc:(Rt.alloc_array_desc rt)
+          Unmarked
+      in
+      incr fixed_count;
+      let fkind =
+        "fixed:" ^ Sexp.to_string [%sexp (Header.kind fh : Header.Kind.t)]
+      in
+      Hashtbl.incr kinds fkind;
+      let expected_words = (Layout.bytes elt + 7) / 8 in
+      if Header.size_words fh <> expected_words
+      then
         raise_s
           [%message
-            message
-              (prefix : Layout.t)
+            "fixed size_words mismatch"
               (elt : Layout.t)
-              (length : int)
-              (header : Header.t)]
+              (fh : Header.t)
+              (expected_words : int)];
+      (* Array block *)
+      let ab = Block.array elt in
+      let length = Random.State.int random 20 in
+      let ah =
+        Block.header
+          ab
+          ~length
+          ~alloc_type_desc:(Rt.alloc_type_desc rt)
+          ~alloc_array_desc:(Rt.alloc_array_desc rt)
+          Unmarked
       in
-      if Block.has_hidden_length block
-      then (
-        if Block.prefix_offset block <> 8 then fail "prefix after the length")
-      else if Block.length block header <> length
-      then fail "length";
-      let scalar_end =
-        Block.elements_offset block + (length * element.scalar_stride)
+      incr array_count;
+      let akind =
+        "array:"
+        ^ Sexp.to_string [%sexp (Header.kind ah : Header.Kind.t)]
+        ^ if Block.has_capacity_word ab then "+cap" else ""
       in
-      let scalar_room =
-        match Header.kind header with
-        | Bytes -> Header.length header
-        | Scanned | Free | Handle -> 8 * Header.scalar_words header
-      in
-      if scalar_end > scalar_room || scalar_room - scalar_end >= 8
-      then fail "scalar part";
-      if Block.prefix_offset block + Layout.scalar_bytes prefix
-         > Block.elements_offset block
-         || Block.elements_offset block % Layout.scalar_align elt <> 0
-      then fail "elements offset";
-      if Header.size_words header - Header.scalar_words header
-         <> Layout.ptr_words prefix + (length * element.ptr_stride)
-         && not (Header.Kind.equal (Header.kind header) Bytes)
-      then fail "pointer words"
+      Hashtbl.incr kinds akind;
+      if not (Block.has_capacity_word ab)
+      then
+        if Block.length ab ah <> length
+        then
+          raise_s
+            [%message
+              "array length round-trip mismatch"
+                (elt : Layout.t)
+                (length : int)
+                (ah : Header.t)]
   done;
-  print_s [%message (blocks : int ref) (kinds : int String.Table.t)];
+  Rt.destroy rt;
+  print_s
+    [%message
+      (fixed_count : int ref)
+        (array_count : int ref)
+        (kinds : int String.Table.t)];
   [%expect
     {|
-    ((blocks 2841)
+    ((fixed_count 1955) (array_count 1955)
      (kinds
-      ((Bytes 2022) ("Bytes hidden" 231) (Scanned 418) ("Scanned hidden" 170))))
+      ((array:Bytes 1546) (array:Bytes+cap 190) (array:Desc_array+cap 90)
+       (array:Ptr_only 129) (fixed:Bytes 1736) (fixed:Inline_bitmap 90)
+       (fixed:Ptr_only 129))))
+    |}]
+;;
+
+let%expect_test "uninhabited zero-size union cases do not inflate alignment" =
+  let never8 : Shape.t =
+    Struct
+      { repr = Default
+      ; fields =
+          [ Array { elt = Scalar { scalar = I64; valid = None }; length = 0 }
+          ; Union { repr = Default; cases = [] }
+          ]
+      }
+  in
+  let i8 : Shape.t = Scalar { scalar = I8; valid = None } in
+  let bool_ : Shape.t = Scalar { scalar = I8; valid = Some (0, 1) } in
+  let unit_ : Shape.t = Struct { repr = Default; fields = [] } in
+  let check_union name cases =
+    let shape : Shape.t = Union { repr = Default; cases } in
+    let layout = Or_error.ok_exn (Layout.of_shape shape) in
+    check_bounds layout shape [];
+    printf
+      "%s: bytes=%d align=%d inhabited=%b\n"
+      name
+      (Layout.bytes layout)
+      (Layout.align layout)
+      (Layout.inhabited layout)
+  in
+  check_union "Union [I8; never8]" [ i8; never8 ];
+  check_union "Union [I8; I8; never8]" [ i8; i8; never8 ];
+  check_union "Union [Bool; Unit; never8]" [ bool_; unit_; never8 ];
+  check_union "Union [never8]" [ never8 ];
+  [%expect
+    {|
+    Union [I8; never8]: bytes=1 align=1 inhabited=true
+    Union [I8; I8; never8]: bytes=2 align=1 inhabited=true
+    Union [Bool; Unit; never8]: bytes=1 align=1 inhabited=true
+    Union [never8]: bytes=0 align=1 inhabited=false
     |}]
 ;;

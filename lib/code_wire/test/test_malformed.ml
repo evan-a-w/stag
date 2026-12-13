@@ -1,7 +1,11 @@
 open! Import
 module Tags = Code_wire.Tags
 
-external c_reads : string -> int -> unit = "stag_code_wire_test_c_reads"
+external c_reads
+  :  string
+  -> (int * int array) array
+  -> unit
+  = "stag_code_wire_test_c_reads"
 
 (* Code written byte by byte, to make code no writer makes. *)
 module Bytes_out = struct
@@ -95,15 +99,19 @@ let var ?(ty = ty_ref 0) (var_ref : Tags.Var_ref.t) payload b =
   payload b
 ;;
 
-(* A capture of an int-sized box, at entry 0. *)
-let capture name b =
+let capture_prefix name b =
   u8 b (Tags.Capture_kind.to_int Plain);
   string b name;
   u32 b 0;
   ty_ref 0 b;
-  List.iter [ 0; 0; 0; 0 ] ~f:(u8 b);
-  u32 b 8;
-  u32 b 0
+  List.iter [ 0; 0; 0; 0 ] ~f:(u8 b)
+;;
+
+let capture ?(bytes = 8) ?(bitmap = []) name b =
+  capture_prefix name b;
+  u32 b bytes;
+  u32 b (List.length bitmap);
+  List.iter bitmap ~f:(u64 b)
 ;;
 
 let code
@@ -145,13 +153,13 @@ let ocaml_reads bytes =
 
 (* The C reader in a child, as rejecting code is fatal there: what it says on
    stderr, or that it accepted the code. *)
-let c_says bytes ~num_captures =
+let c_says bytes ~layouts =
   let read_fd, write_fd = Core_unix.pipe () in
   match Core_unix.fork () with
   | `In_the_child ->
     Core_unix.close read_fd;
     Core_unix.dup2 ~src:write_fd ~dst:Core_unix.stderr ();
-    c_reads bytes num_captures;
+    c_reads bytes layouts;
     Out_channel.output_string stderr "accepted";
     Out_channel.flush stderr;
     Core_unix.exit_immediately 0
@@ -159,27 +167,102 @@ let c_says bytes ~num_captures =
     Core_unix.close write_fd;
     let said = In_channel.input_all (Core_unix.in_channel_of_descr read_fd) in
     Core_unix.close read_fd;
-    ignore (Core_unix.waitpid child : Core_unix.Exit_or_signal.t);
+    let status = Core_unix.waitpid child in
+    if String.is_empty said
+    then
+      raise_s
+        [%message
+          "C reader produced no output" (status : Core_unix.Exit_or_signal.t)];
     String.strip said
 ;;
 
-let both ?(num_captures = 0) bytes =
+let both ?(layouts = [||]) bytes =
   print_s
     [%message
       ""
         ~ocaml:(ocaml_reads bytes : unit Or_error.t)
-        ~c:(c_says bytes ~num_captures : string)]
+        ~c:(c_says bytes ~layouts : string)]
 ;;
 
 let%expect_test "well-formed code is read by both" =
   both (code (int_lit 1));
   both
-    ~num_captures:1
+    ~layouts:[| 8, [||] |]
     (code ~captures:[ capture "x" ] (var Capture (fun b -> u32 b 0)));
+  both
+    ~layouts:[| 1032, [| 0; 128 |] |]
+    (code
+       ~captures:[ capture ~bytes:1032 ~bitmap:[ 1; 0; 1 ] "x" ]
+       (var Capture (fun b -> u32 b 0)));
   [%expect
     {|
     ((ocaml (Ok ())) (c accepted))
     ((ocaml (Ok ())) (c accepted))
+    ((ocaml (Ok ())) (c accepted))
+    |}]
+;;
+
+let%expect_test "v7 single-pointer capture rejected before reading the bitmap" =
+  let string_ty b =
+    u8 b (Tags.Ty_entry.to_int Con);
+    u8 b (Tags.Path_root.to_int Program);
+    u32 b 0;
+    string b "string";
+    u32 b 0
+  in
+  let v7_string_capture b =
+    capture_prefix "s" b;
+    u32 b 0;
+    (* One pointer word, with no following bitmap in v7. *)
+    u32 b 1
+  in
+  both
+    ~layouts:[| 8, [| 0 |] |]
+    (code
+       ~version:7
+       ~tables:[ table [ string_ty ] ]
+       ~captures:[ v7_string_capture ]
+       (var Capture (fun b -> u32 b 0)));
+  [%expect
+    {|
+    ((ocaml
+      (Error ("Code_wire.Reader: unsupported version" (version 7) (expected 8))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: code of version 7 (flags 0), expected 8"))
+    |}]
+;;
+
+let%expect_test "both readers require canonical capture bitmaps" =
+  List.iter
+    [ 8, [ 2 ]; 9, [ 1 ]; 8, [ 0 ]; 520, [ 1; 0 ]; 512, [ 0; 1 ] ]
+    ~f:(fun (bytes, bitmap) ->
+      both
+        ~layouts:[| bytes, [||] |]
+        (code
+           ~captures:[ capture ~bytes ~bitmap "x" ]
+           (var Capture (fun b -> u32 b 0))));
+  [%expect
+    {|
+    ((ocaml
+      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 67))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: pointer bitmap exceeds block size (ptrdata=2, size_words=1)"))
+    ((ocaml
+      (Error (Code_wire.Reader "unaligned pointer-bearing capture" (pos 67))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: pointer-bearing block size 9 is not a multiple of 8"))
+    ((ocaml
+      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 67))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: trailing zero capture bitmap word"))
+    ((ocaml
+      (Error (Code_wire.Reader "trailing zero capture bitmap word" (pos 75))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: trailing zero capture bitmap word"))
+    ((ocaml
+      (Error (Code_wire.Reader "pointer bitmap exceeds capture size" (pos 75))))
+     (c
+      "stag runtime fatal error: stag_rt_quote_build: pointer bitmap exceeds block size (ptrdata=65, size_words=64)"))
     |}]
 ;;
 
@@ -214,9 +297,9 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: not code (bad magic)"))
     other version
     ((ocaml
-      (Error ("Code_wire.Reader: unsupported version" (version 8) (expected 7))))
+      (Error ("Code_wire.Reader: unsupported version" (version 9) (expected 8))))
      (c
-      "stag runtime fatal error: stag_rt_quote_build: code of version 8 (flags 0), expected 7"))
+      "stag runtime fatal error: stag_rt_quote_build: code of version 9 (flags 0), expected 8"))
     truncated
     ((ocaml (Error (Code_wire.Reader "unexpected end of code" (pos 77))))
      (c
@@ -248,11 +331,11 @@ let%expect_test "malformed code is rejected by both" =
     |}];
   print_endline "capture of no index";
   both
-    ~num_captures:1
+    ~layouts:[| 8, [||] |]
     (code ~captures:[ capture "x" ] (var Capture (fun b -> u32 b 1)));
   print_endline "invalid capture kind";
   both
-    ~num_captures:1
+    ~layouts:[| 8, [||] |]
     (code
        ~captures:
          [ (fun b ->
@@ -263,7 +346,7 @@ let%expect_test "malformed code is rejected by both" =
        (int_lit 1));
   print_endline "polymorphic capture referring forward";
   both
-    ~num_captures:1
+    ~layouts:[| 8, [||] |]
     (code
        ~captures:
          [ (fun b ->

@@ -18,12 +18,10 @@ let run_fini_symbol ({ id; _ } : Core_ir.Lower.Jit.Module.t) =
   sprintf "stag_jit_fini_%d" id
 ;;
 
-let global_scalar_symbol id =
-  sprintf "stag_g_%d_scalar" (Core_ir.Global_id.to_int id)
-;;
+let global_symbol id = sprintf "stag_g_%d" (Core_ir.Global_id.to_int id)
 
 let owner_cell_symbol ({ owner_cell; _ } : Core_ir.Lower.Jit.Module.t) =
-  global_scalar_symbol owner_cell
+  global_symbol owner_cell
 ;;
 
 let digest_symbol = "stag_program_digest"
