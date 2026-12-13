@@ -31,7 +31,7 @@ let resolutions (items : Signature.Item.t list) ~name =
             Option.some_if
               (String.equal constructor.name name)
               ("constructor of type " ^ decl.name))
-        | Record _ | Alias _ | Abstract -> []
+        | Record _ | Alias _ | Abstract | Abstract_unsized -> []
       in
       if String.equal decl.name name
       then
@@ -39,7 +39,8 @@ let resolutions (items : Signature.Item.t list) ~name =
          | Variant _ -> "variant type"
          | Record _ -> "record type"
          | Alias _ -> "type alias"
-         | Abstract -> "abstract type")
+         | Abstract -> "abstract type"
+         | Abstract_unsized -> "unsized abstract type")
         :: constructors
       else constructors
     | Exception exn when String.equal exn.name name -> [ "exception" ]

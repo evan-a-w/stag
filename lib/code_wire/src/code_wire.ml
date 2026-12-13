@@ -439,10 +439,11 @@ module Ty_wire = struct
            Out.string out fname;
            Out.u32 out ty;
            write_modality out m))
-    | Val { name; mut_; ty; stage; provenance; access } ->
+    | Val { name; mut_; unsized; ty; stage; provenance; access } ->
       tag Val;
       Out.string out name;
       Out.bool out mut_;
+      Out.bool out unsized;
       Out.u32 out ty;
       Out.u8 out (Mode.Stage.index stage);
       Out.u8 out (Mode.Provenance.index provenance);
@@ -509,11 +510,12 @@ module Ty_wire = struct
     | Val ->
       let name = In.string r in
       let mut_ = In.bool r in
+      let unsized = In.bool r in
       let ty = In.u32 r in
       let stage = read_axis r Mode.Stage.all in
       let provenance = read_axis r Mode.Provenance.all in
       let access = read_axis r Mode.Access.all in
-      Val { name; mut_; ty; stage; provenance; access }
+      Val { name; mut_; unsized; ty; stage; provenance; access }
     | Exception ->
       let name = In.string r in
       let args = In.list r (fun () -> In.u32 r) in
@@ -825,8 +827,14 @@ module Writer = struct
         | Val ty ->
           tag Val;
           ty_ref (node_entry ty)
+        | Unsized_val ty ->
+          tag Unsized_val;
+          ty_ref (node_entry ty)
         | Mut ty ->
           tag Mut;
+          ty_ref (node_entry ty)
+        | Unsized_mut ty ->
+          tag Unsized_mut;
           ty_ref (node_entry ty)
         | Exn -> tag Exn)
     in
@@ -1207,6 +1215,12 @@ module Writer = struct
         package_slot_kinds slot_kinds;
         ty_ref (node_entry content_ty);
         expr ~depth value
+      | Package_addr { pkg; index; slot_kinds; content_ty } ->
+        tag Package_addr;
+        let%map () = expr ~depth pkg in
+        Out.u32 w index;
+        package_slot_kinds slot_kinds;
+        ty_ref (node_entry content_ty)
       | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
         tag Package_addr_mut;
         let%map () = expr ~depth pkg in
@@ -1489,7 +1503,9 @@ module Reader = struct
               In.tag r (module Tags.Package_slot_kind) "package slot kind"
             with
             | Val -> Val (ty_ref ())
+            | Unsized_val -> Unsized_val (ty_ref ())
             | Mut -> Mut (ty_ref ())
+            | Unsized_mut -> Unsized_mut (ty_ref ())
             | Exn -> Exn
           in
           { Decoded.Package_slot.path; kind })
@@ -1764,6 +1780,12 @@ module Reader = struct
             let content_ty = ty_ref () in
             let value = expr () in
             Package_set_mut { pkg; index; slot_kinds; content_ty; value }
+          | Package_addr ->
+            let pkg = expr () in
+            let index = In.u32 r in
+            let slot_kinds = package_slot_kinds () in
+            let content_ty = ty_ref () in
+            Package_addr { pkg; index; slot_kinds; content_ty }
           | Package_addr_mut ->
             let pkg = expr () in
             let index = In.u32 r in

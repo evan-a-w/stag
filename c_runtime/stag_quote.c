@@ -428,7 +428,7 @@ typedef struct {
   stag_str_t *path;
   uint32_t path_len;
   stag_package_slot_kind_tag_t kind;
-  stag_ty_ref_t ty; /* for STAG_PKG_SLOT_VAL, STAG_PKG_SLOT_MUT */
+  stag_ty_ref_t ty; /* for STAG_PKG_SLOT_{VAL,UNSIZED_VAL,MUT,UNSIZED_MUT} */
 } stag_pkg_slot_desc_t;
 
 typedef struct {
@@ -897,7 +897,9 @@ static void pkg_slots_free(stag_pkg_slots_t *s) {
     }
     free(s->items[i].path);
     if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
-        s->items[i].kind == STAG_PKG_SLOT_MUT) {
+        s->items[i].kind == STAG_PKG_SLOT_UNSIZED_VAL ||
+        s->items[i].kind == STAG_PKG_SLOT_MUT ||
+        s->items[i].kind == STAG_PKG_SLOT_UNSIZED_MUT) {
       ty_ref_free(&s->items[i].ty);
     }
   }
@@ -1234,6 +1236,7 @@ static void stag_ast_unref(stag_ast_t *ast) {
       pkg_slots_free(&ast->u.pkg_op.slot_kinds);
       break;
     case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT:
       stag_ast_unref(ast->u.pkg_op.pkg);
       pkg_slots_free(&ast->u.pkg_op.slot_kinds);
@@ -2028,7 +2031,9 @@ static stag_pkg_slots_t bin_pkg_slots(bin_reader_t *r, const char *where) {
       uint8_t ktag = bin_u8(r, where);
       switch (ktag) {
         case STAG_PKG_SLOT_VAL:
+        case STAG_PKG_SLOT_UNSIZED_VAL:
         case STAG_PKG_SLOT_MUT:
+        case STAG_PKG_SLOT_UNSIZED_MUT:
           out.items[i].kind = (stag_package_slot_kind_tag_t)ktag;
           out.items[i].ty = bin_ty_ref(r, where);
           break;
@@ -2233,7 +2238,9 @@ static stag_pkg_slots_t inst_pkg_slots(inst_ctx_t *ctx,
       }
       out.items[i].kind = s->items[i].kind;
       if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
-          s->items[i].kind == STAG_PKG_SLOT_MUT) {
+          s->items[i].kind == STAG_PKG_SLOT_UNSIZED_VAL ||
+          s->items[i].kind == STAG_PKG_SLOT_MUT ||
+          s->items[i].kind == STAG_PKG_SLOT_UNSIZED_MUT) {
         out.items[i].ty = inst_ty_ref(ctx, &s->items[i].ty);
       }
     }
@@ -2754,6 +2761,7 @@ static stag_ast_t *inst_expr(inst_ctx_t *ctx,
       out->u.pkg_op.slot_kinds = inst_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
       break;
     case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT:
       out->u.pkg_op.pkg = inst_expr(ctx, depth, e->u.pkg_op.pkg);
       out->u.pkg_op.index = e->u.pkg_op.index;
@@ -3558,6 +3566,7 @@ static stag_ast_t *parse_expr(parse_ctx_t *ctx, int64_t depth) {
       node->u.pkg_op.slot_kinds = bin_pkg_slots(&ctx->r, where);
       break;
     case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT:
       node->u.pkg_op.pkg = parse_expr(ctx, depth);
       node->u.pkg_op.index = bin_u32(&ctx->r, where);
@@ -5120,6 +5129,7 @@ static uses_t erase_analyze(erase_ctx_t *ctx, const stag_ast_t *e) {
       break;
     case STAG_EXPR_PACKAGE_GET:
     case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT: {
       uses_t u = erase_analyze(ctx, e->u.pkg_op.pkg);
       uses_union_into(&acc, &u);
@@ -6190,6 +6200,7 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
     case STAG_EXPR_PACKAGE_GET:
     case STAG_EXPR_PACKAGE_GET_MUT:
     case STAG_EXPR_PACKAGE_SET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT:
     case STAG_EXPR_FRESH_EXN:
     case STAG_EXPR_DYNAMIC_EXN_CONSTRUCT:
@@ -7077,7 +7088,9 @@ static void ser_pkg_slots(ser_ctx_t *ctx, const stag_pkg_slots_t *s) {
     }
     ser_u8(ctx, (uint8_t)s->items[i].kind);
     if (s->items[i].kind == STAG_PKG_SLOT_VAL ||
-        s->items[i].kind == STAG_PKG_SLOT_MUT) {
+        s->items[i].kind == STAG_PKG_SLOT_UNSIZED_VAL ||
+        s->items[i].kind == STAG_PKG_SLOT_MUT ||
+        s->items[i].kind == STAG_PKG_SLOT_UNSIZED_MUT) {
       ser_ty_ref(ctx, &s->items[i].ty);
     }
   }
@@ -7441,6 +7454,7 @@ static bool ser_expr(ser_ctx_t *ctx, const stag_ast_t *e) {
       ser_pkg_slots(ctx, &e->u.pkg_op.slot_kinds);
       return true;
     case STAG_EXPR_PACKAGE_GET_MUT:
+    case STAG_EXPR_PACKAGE_ADDR:
     case STAG_EXPR_PACKAGE_ADDR_MUT:
       if (!ser_expr(ctx, e->u.pkg_op.pkg)) return false;
       ser_u32(ctx, e->u.pkg_op.index);

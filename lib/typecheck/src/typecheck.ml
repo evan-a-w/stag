@@ -181,6 +181,207 @@ let use_seals (program : Program_env.t) seals =
     Program_env.use_seals program (Module (Module_scope.path seal.module_)))
 ;;
 
+(* Already-typechecked expressions (splices and [Stag.Code.run] bodies) have had
+   [let module] unpacks erased to plain [Let] bindings whose abstract types
+   still carry [Module_path.Root.Local { rank; _ }] from their original nesting
+   depth. Re-checking them at a lower outer [scope.rank] would spuriously reject
+   intra-code fresh unification variables against those local abstract types
+   while the outer expected type [ty] still guards against escape into the
+   enclosing scope. *)
+let max_local_rank_of_typed (root : Typed.Expr.t) =
+  let max_rank = ref 0 in
+  let check_path path =
+    match Module_path.max_local_rank path with
+    | Some r when r > !max_rank -> max_rank := r
+    | _ -> ()
+  in
+  let check_ty ty =
+    ignore
+      (Type.iter_scoped_paths_ty ty ~f:(fun path ->
+         check_path path;
+         Ok ())
+       : (unit, Nothing.t) Result.t)
+  in
+  let check_views (views : Syntax.Decl_name.View.t list) =
+    List.iter views ~f:(fun (v : Syntax.Decl_name.View.t) ->
+      check_path v.path;
+      check_path v.target)
+  in
+  let check_var_ref = function
+    | Typed.Var_ref.Bound (Toplevel tid)
+    | Persistent (Toplevel tid)
+    | By_symbol tid -> check_path (Typed.Toplevel_ident.name tid).module_
+    | Bound (Local _) | Persistent (Local _) | Free _ | Prim _ | Intrinsic _ ->
+      ()
+  in
+  let check_syntax_ty (syn : Syntax.Type_expr.t) =
+    ignore
+      (Type_expr_paths.map_type_paths syn ~f:(fun p ->
+         (match p.txt with
+          | Resolved { name; views } ->
+            check_path name.module_;
+            check_views views
+          | Resolved_module path -> check_path path
+          | Path _ | Root _ -> ());
+         p)
+       : Syntax.Type_expr.t)
+  in
+  let check_slot_kinds (slot_kinds : Type.Package_slot.t list) =
+    List.iter slot_kinds ~f:(fun (slot : Type.Package_slot.t) ->
+      match slot.kind with
+      | Val ty | Unsized_val ty | Mut ty | Unsized_mut ty -> check_ty ty
+      | Exn -> ())
+  in
+  let rec check_pattern (pat : Typed.Pattern.t) =
+    check_ty pat.ty;
+    match pat.desc with
+    | Dynamic_exception { tag; arg_tys; modalities = _; args } ->
+      (match tag with
+       | Package_slot { slot_kinds; _ } -> check_slot_kinds slot_kinds
+       | Local _ -> ());
+      List.iter arg_tys ~f:check_ty;
+      List.iter args ~f:check_pattern
+    | Construct (ctor, ps) ->
+      check_path ctor.type_name.module_;
+      check_path ctor.name.module_;
+      check_views ctor.views;
+      List.iter ps ~f:check_pattern
+    | Record fields ->
+      List.iter fields ~f:(fun ((field : Typed.Field_ref.t), p) ->
+        check_path field.record.name.module_;
+        check_pattern p)
+    | Any | Var _ | Lit _ | Poly_variant (_, None) -> ()
+    | Tuple ps | Array { items = ps; open_ = _ } | Error ps ->
+      List.iter ps ~f:check_pattern
+    | Deref p | Poly_variant (_, Some p) -> check_pattern p
+    | Or (p, q) ->
+      check_pattern p;
+      check_pattern q
+    | Poly_record { fields; rest = _ } ->
+      List.iter fields ~f:(fun (_, p) -> check_pattern p)
+  in
+  let rec visit (e : Typed.Expr.t) =
+    check_ty e.ty;
+    (match e.desc with
+     | Pack { slot_kinds; slots } ->
+       check_slot_kinds slot_kinds;
+       List.iter slots ~f:(function
+         | Typed.Expr.Pack_slot.Mut (Package_slot { slot_kinds; content_ty; _ })
+           ->
+           check_slot_kinds slot_kinds;
+           check_ty content_ty
+         | Mut (Toplevel tid) ->
+           check_path (Typed.Toplevel_ident.name tid).module_
+         | Exn (Package_slot { slot_kinds; _ }) -> check_slot_kinds slot_kinds
+         | Exn (Static cn) -> check_path cn.module_
+         | Val _ | Mut (Local _) | Exn (Local _) -> ())
+     | Package_get { slot_kinds; _ } -> check_slot_kinds slot_kinds
+     | Package_get_mut { slot_kinds; content_ty; _ }
+     | Package_set_mut { slot_kinds; content_ty; _ }
+     | Package_addr { slot_kinds; content_ty; _ }
+     | Package_addr_mut { slot_kinds; content_ty; _ } ->
+       check_slot_kinds slot_kinds;
+       check_ty content_ty
+     | Dynamic_exn_construct { source; _ } ->
+       (match source with
+        | Package_slot { slot_kinds; _ } -> check_slot_kinds slot_kinds
+        | Static cn -> check_path cn.module_
+        | Local _ -> ())
+     | Fresh_exn { name } -> check_path name.module_
+     | Match { cases; exception_cases; _ } ->
+       List.iter cases ~f:(fun (p, _) -> check_pattern p);
+       List.iter exception_cases ~f:(fun (p, _) -> check_pattern p)
+     | Type syn -> check_syntax_ty syn
+     | Let { annots; result_annot; _ } ->
+       List.iter annots ~f:(fun (_, (a : Syntax.Annot.t)) ->
+         Option.iter a.ty ~f:check_syntax_ty);
+       Option.iter result_annot ~f:check_syntax_ty
+     | Let_mut { annot; _ } -> Option.iter annot ~f:check_syntax_ty
+     | Fun { annots; _ } ->
+       List.iter annots ~f:(fun (_, (a : Syntax.Annot.t)) ->
+         Option.iter a.ty ~f:check_syntax_ty)
+     | Annotated (_, a) -> Option.iter a.ty ~f:check_syntax_ty
+     | Quote { viewpoint; _ } -> check_path viewpoint
+     | In_viewpoint { viewpoint; sealed_ty; _ } ->
+       check_path viewpoint;
+       Option.iter sealed_ty ~f:check_ty
+     | Construct (ctor, _) ->
+       check_path ctor.type_name.module_;
+       check_path ctor.name.module_;
+       check_views ctor.views
+     | Record { record; fields } | Record_update { record; fields; _ } ->
+       check_path record.name.module_;
+       List.iter fields ~f:(fun ((field : Typed.Field_ref.t), _) ->
+         check_path field.record.name.module_)
+     | Field (_, field) -> check_path field.record.name.module_
+     | Var (var_ref, views) | Assign (var_ref, views, _) ->
+       check_var_ref var_ref;
+       check_views views
+     | Lit _
+     | App _
+     | Seq _
+     | Marked _
+     | Splice _
+     | Settled_splice _
+     | Toplevel_splice _
+     | Tuple _
+     | Array _
+     | Index _
+     | Index_set _
+     | Deref _
+     | Addr _
+     | Offset_base
+     | Offset _
+     | At_offset _
+     | Store _
+     | Poly_record _
+     | Poly_field _
+     | Poly_extend _
+     | Poly_restrict _
+     | Poly_update _
+     | Poly_variant _
+     | Expect _
+     | External _
+     | Error _ -> ());
+    Typed.Expr.iter_children e ~f:(fun _ child -> visit child)
+  in
+  visit root;
+  !max_rank
+;;
+
+let max_local_rank_of_type_table (table : Type_table.t) =
+  let max_rank = ref 0 in
+  let check_path path =
+    match Module_path.max_local_rank path with
+    | Some r when r > !max_rank -> max_rank := r
+    | _ -> ()
+  in
+  let rec check_psig (psig : Type_table.Package_sig.t) =
+    check_path psig.self;
+    Option.iter psig.name ~f:(fun cn -> check_path cn.module_);
+    List.iter psig.items ~f:(function
+      | Module { sig_; _ } | Module_type { sig_; _ } -> check_psig sig_
+      | Module_alias { target; _ } -> check_path target
+      | Type _ | Val _ | Exception _ -> ())
+  in
+  Array.iter (Type_table.entries table) ~f:(function
+    | Con (cn, _) -> check_path cn.module_
+    | Package psig -> check_psig psig
+    | Arrow _
+    | Tuple _
+    | Code _
+    | Record _
+    | Variant _
+    | Ty_var _
+    | Row_empty
+    | Row_extend _
+    | Row_var _
+    | Present
+    | Absent
+    | Presence_var _ -> ());
+  !max_rank
+;;
+
 let rec var_type t scope ~at ~path ~loc =
   let%map.Result ty, var_ref, (_ : Syntax.Decl_name.View.t list) =
     named_var_type t scope ~at ~path ~loc
@@ -1033,6 +1234,7 @@ and require_sized_expr t (scope : Scope.t) (typed : Typed.Expr.t) =
       | Pack _
       | Package_get _
       | Package_get_mut _
+      | Package_addr _
       | Package_addr_mut _
       | Dynamic_exn_construct _
       | External _ -> true
@@ -1127,6 +1329,7 @@ and expr_type_of_view
   | Type ty ->
     (match
        Type_env.elaborate
+         ~local_lookup:(Scope.local_lookup scope)
          scope.program.type_env
          scope.module_
          (Type_env.Annotation_vars.create
@@ -1753,10 +1956,11 @@ and expr_type_of_view
       =
       let stage, provenance, access = package_slot_modalities pkg_ty index in
       let name = package_slot_name slot_kinds index in
-      let slot_ty =
+      let slot_ty, is_unsized_val =
         match List.nth slot_kinds index with
-        | Some { kind = Val ty | Mut ty; _ } -> ty
-        | Some { kind = Exn; _ } | None -> Type.error
+        | Some { kind = Val ty | Mut ty | Unsized_mut ty; _ } -> ty, false
+        | Some { kind = Unsized_val ty; _ } -> ty, true
+        | Some { kind = Exn; _ } | None -> Type.error, false
       in
       match slot with
       | Val e ->
@@ -1771,7 +1975,36 @@ and expr_type_of_view
             ~access
             ~name
             ~loc
-            (fun slot_at -> expr_type t scope ~at:slot_at ~expr:e)
+            (fun slot_at ->
+               let allow_unsized_source =
+                 is_unsized_val
+                 &&
+                 match Source.Expr.view e with
+                 | Package_get _ -> true
+                 | Var (Ref (var_ref, _)) ->
+                   (match var_ref with
+                    | Bound (Toplevel tl)
+                    | Persistent (Toplevel tl)
+                    | By_symbol tl ->
+                      (match
+                         Program_env.find_toplevel
+                           scope.program
+                           (Typed.Toplevel_ident.name tl)
+                       with
+                       | Some toplevel -> not (Toplevel_binding.is_mut toplevel)
+                       | None -> true)
+                    | Bound (Local _)
+                    | Persistent (Local _)
+                    | Free _ | Prim _ | Intrinsic _ -> false)
+                 | _ -> false
+               in
+               if allow_unsized_source
+               then (
+                 let typed = expr_type_of_view t scope ~at:slot_at ~expr:e in
+                 match Source.Expr.recorded e ~rank:scope.rank with
+                 | None -> typed
+                 | Some recorded -> at_recorded t scope typed ~recorded)
+               else expr_type t scope ~at:slot_at ~expr:e)
         in
         Val e
       | Mut (Local ident) ->
@@ -1941,7 +2174,7 @@ and expr_type_of_view
     in
     let ty =
       match List.nth slot_kinds index with
-      | Some { kind = Val ty; _ } -> ty
+      | Some { kind = Val ty | Unsized_val ty; _ } -> ty
       | _ -> Scope.fresh_ty t scope
     in
     let stage, provenance, access = package_slot_modalities pkg.ty index in
@@ -2002,9 +2235,53 @@ and expr_type_of_view
         ~loc
         (fun val_at -> check_expr t scope ~at:val_at ~expr:value ~ty:content_ty)
     in
-    node
-      (Package_set_mut { pkg; index; slot_kinds; content_ty; value })
-      Type.unit
+    let set_node =
+      node
+        (Package_set_mut { pkg; index; slot_kinds; content_ty; value })
+        Type.unit
+    in
+    if not scope.check_modes
+    then set_node
+    else (
+      match
+        Package_sig.require_sized_result t scope.program.type_env content_ty
+      with
+      | Ok () -> set_node
+      | Error error ->
+        ignore
+          (Scope.report scope (Typecheck_error.unification_error ~loc error)
+           : Error_sink.Reported.t);
+        node (Error [ set_node ]) Type.error)
+  | Package_addr { pkg; index; slot_kinds; content_ty; ptr_ty } ->
+    let name = package_slot_name slot_kinds index in
+    let pkg, pkg_mode =
+      Mode_rules.evaluate
+        modes
+        at
+        ~loc
+        ~why:(sprintf "%s is accessed" name)
+        (fun pkg_at -> expr_type t scope ~at:pkg_at ~expr:pkg)
+    in
+    let ty =
+      match Type.of_ptr ptr_ty with
+      | Some (_, held) -> Type.ptr ~held content_ty
+      | None -> Type.ptr content_ty
+    in
+    let slot_is_mut =
+      match List.nth slot_kinds index with
+      | Some { kind = Mut _ | Unsized_mut _; _ } -> true
+      | Some { kind = Val _ | Unsized_val _ | Exn; _ } | None -> false
+    in
+    Mode_rules.Package.addr_of_mode
+      modes
+      at
+      ~pkg_mode
+      ~slot_is_mut
+      ~content_ty
+      ~ptr_ty:ty
+      ~name
+      ~loc;
+    node (Package_addr { pkg; index; slot_kinds; content_ty }) ty
   | Package_addr_mut { pkg; index; slot_kinds; content_ty; ptr_ty } ->
     let name = package_slot_name slot_kinds index in
     let pkg, pkg_mode =
@@ -2732,7 +3009,7 @@ and address_type t (scope : Scope.t) ~at ~loc place =
     let root_node = expr_node ~loc:(Source.Expr.loc root) in
     let check_pointee pointee ~held =
       let addr_expr = address (root_node (Deref pointer) pointee) ~held in
-      if not scope.check_modes
+      if (not scope.check_modes) || List.is_empty fields
       then addr_expr
       else (
         match addr_expr.desc with
@@ -4080,12 +4357,12 @@ and expand
            ident, sub.ty, Map.find_exn modes (Typed.Ident.to_string ident)))
       ~f:(fun () ->
         (* Each expansion's annotations name their own type variables. *)
+        let rank = Int.max scope.rank (max_local_rank_of_typed generated) in
         let scope =
           { scope with
-            annotation_vars =
-              Type_env.Annotation_vars.create
-                scope.program.type_env
-                ~rank:scope.rank
+            rank
+          ; annotation_vars =
+              Type_env.Annotation_vars.create scope.program.type_env ~rank
           ; expansion = true
           }
         in
@@ -4519,6 +4796,18 @@ let check_run_code
                           ~id:(fun () -> Fresh.id t)
                           ~modes:scope.program.modes)
                        ~f:(fun () ->
+                         let rank =
+                           Int.max scope.rank (max_local_rank_of_typed expr)
+                         in
+                         let scope =
+                           { scope with
+                             rank
+                           ; annotation_vars =
+                               Type_env.Annotation_vars.create
+                                 scope.program.type_env
+                                 ~rank
+                           }
+                         in
                          check_expr t scope ~at ~expr:(Generated expr) ~ty))
                 | Decoded { code; poly_captures } ->
                   let recorded = Source.Recorded.create code t in
@@ -4591,6 +4880,22 @@ let check_run_code
                            ident
                            (mode :> Mode.Var.t)));
                      bind (Queue.to_list direct_bindings) ~f:(fun () ->
+                       let rank =
+                         Array.fold
+                           code.instances
+                           ~init:scope.rank
+                           ~f:(fun acc table ->
+                             Int.max acc (max_local_rank_of_type_table table))
+                       in
+                       let scope =
+                         { scope with
+                           rank
+                         ; annotation_vars =
+                             Type_env.Annotation_vars.create
+                               scope.program.type_env
+                               ~rank
+                         }
+                       in
                        check_expr
                          t
                          scope
@@ -4787,7 +5092,8 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
     | Type decl ->
       (match decl.kind with
        | Malformed _ -> Program_env.mark_syntax_errors program
-       | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> ());
+       | Variant _ | Record _ | Alias _ | Abstract | Abstract_unsized | Splice _
+         -> ());
       let name = Module_scope.canonical_name module_ decl.name.txt in
       Type_env.check program.type_env name |> report_if_error;
       Type_env.ensure_decl program.type_env name
@@ -5122,9 +5428,14 @@ let program_env
   in
   Type_env.set_seal_lookup program.type_env (fun ~viewpoint seal ->
     Compiled_sig_elab.seal_compiled ~viewpoint t program seal);
+  Type_env.set_attach_sized
+    program.type_env
+    ~ty:Package_sig.attach_sized_ty
+    ~row:Package_sig.attach_sized_row
+    ~require_sized:(Package_sig.require_sized_result t program.type_env);
   Type_env.set_package_elaborate
     program.type_env
-    (fun ~module_ ~viewpoint ~enclosing mty ~loc ->
+    (fun ~module_ ~viewpoint ~enclosing ~local_lookup mty ~loc ->
        let errors = ref [] in
        let report err =
          errors := err :: !errors;
@@ -5133,9 +5444,12 @@ let program_env
        let name =
          match mty.txt with
          | Path path ->
-           (match Module_scope.find_module_type module_ path ~loc with
-            | Ok (cn, _, _, _) -> Some cn
-            | Error _ -> None)
+           (match local_lookup.find_module_type path with
+            | Some _ -> None
+            | None ->
+              (match Module_scope.find_module_type module_ path ~loc with
+               | Ok (cn, _, _, _) -> Some cn
+               | Error _ -> None))
          | _ -> None
        in
        let compiled =
@@ -5143,6 +5457,7 @@ let program_env
            ~viewpoint
            ~report
            ?enclosing
+           ~local_lookup
            t
            program
            module_
@@ -5197,9 +5512,14 @@ let rec check_unit
   in
   Type_env.set_seal_lookup program_env.type_env (fun ~viewpoint seal ->
     Compiled_sig_elab.seal_compiled ~viewpoint fresh program_env seal);
+  Type_env.set_attach_sized
+    program_env.type_env
+    ~ty:Package_sig.attach_sized_ty
+    ~row:Package_sig.attach_sized_row
+    ~require_sized:(Package_sig.require_sized_result fresh program_env.type_env);
   Type_env.set_package_elaborate
     program_env.type_env
-    (fun ~module_ ~viewpoint ~enclosing mty ~loc ->
+    (fun ~module_ ~viewpoint ~enclosing ~local_lookup mty ~loc ->
        let errors = ref [] in
        let report err =
          errors := err :: !errors;
@@ -5208,9 +5528,12 @@ let rec check_unit
        let name =
          match mty.txt with
          | Path path ->
-           (match Module_scope.find_module_type module_ path ~loc with
-            | Ok (cn, _, _, _) -> Some cn
-            | Error _ -> None)
+           (match local_lookup.find_module_type path with
+            | Some _ -> None
+            | None ->
+              (match Module_scope.find_module_type module_ path ~loc with
+               | Ok (cn, _, _, _) -> Some cn
+               | Error _ -> None))
          | _ -> None
        in
        let compiled =
@@ -5218,6 +5541,7 @@ let rec check_unit
            ~viewpoint
            ~report
            ?enclosing
+           ~local_lookup
            fresh
            program_env
            module_

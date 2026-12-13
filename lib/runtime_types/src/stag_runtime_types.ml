@@ -453,7 +453,7 @@ and declared t context ~name ~args =
           in
           let%bind.Result shape =
             match declaration.kind with
-            | Abstract -> Error (Error.Abstract_type name)
+            | Abstract | Abstract_unsized -> Error (Error.Abstract_type name)
             | Alias body -> shape t context body
             | Variant constructors ->
               let%map.Result cases =

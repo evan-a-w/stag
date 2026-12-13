@@ -579,7 +579,7 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
     member Type name
     ::
     (let rec kind_members : Type_decl.Kind.t -> _ = function
-       | Alias _ | Abstract | Splice _ -> []
+       | Alias _ | Abstract | Abstract_unsized | Splice _ -> []
        | Malformed kind -> kind_members kind
        | Variant constructors ->
          List.map constructors ~f:(fun (name, _) -> member Constructor name)
@@ -623,14 +623,16 @@ let rec unique_among ~path taken toplevels ~report =
     let params_unique =
       match toplevel.txt with
       | Type decl ->
+        let type_name =
+          Canonical_name.to_string (member_string path decl.name.txt)
+        in
         (match
-           Type_decl_check.duplicate_param
-             ~type_name:
-               (Canonical_name.to_string (member_string path decl.name.txt))
-             decl
+           Option.first_some
+             (Type_decl_check.abstract_unsized ~type_name decl)
+             (Type_decl_check.duplicate_param ~type_name decl)
          with
-         | Some duplicate ->
-           report duplicate;
+         | Some err ->
+           report err;
            None
          | None -> Some ())
       | Let _
@@ -679,7 +681,7 @@ let rec unique_among ~path taken toplevels ~report =
         | Variant constructors -> Variant (List.filter constructors ~f:kept)
         | Record fields -> Record (List.filter fields ~f:kept)
         | Malformed kind -> Malformed (kept_kind kind)
-        | (Alias _ | Abstract | Splice _) as kind -> kind
+        | (Alias _ | Abstract | Abstract_unsized | Splice _) as kind -> kind
       in
       Some
         (Toplevel.map_unattributed written ~f:(fun toplevel ->
@@ -1573,7 +1575,7 @@ let rec register_compiled_sig
          | Record fields ->
            List.iter fields ~f:(fun (f : Signature.Field.t) ->
              add_member (Member Field) f.name)
-         | Alias _ | Abstract -> ());
+         | Alias _ | Abstract | Abstract_unsized -> ());
         hooks.declare_item scope item
       | Val v ->
         add_member (Member Value) v.name;
@@ -3313,7 +3315,7 @@ and populate_view ?viewer module_ alias =
                    List.iter fields ~f:(fun (f : Signature.Field.t) ->
                      add_member (Member Field) f.name);
                    declare item
-                 | Alias _ | Abstract ->
+                 | Alias _ | Abstract | Abstract_unsized ->
                    declare
                      (Type
                         { type_ with
@@ -3857,8 +3859,14 @@ module Type_visibility = struct
   type t =
     | Transparent
     | Abstract
+    | Abstract_unsized
     | Hidden
   [@@deriving sexp_of, compare, equal]
+
+  let is_abstract = function
+    | Abstract | Abstract_unsized -> true
+    | Transparent | Hidden -> false
+  ;;
 end
 
 (* Whether an enclosing functor instance of [t] has a parameter whose signature
@@ -3871,7 +3879,7 @@ let param_manifest t (module_ : module_) type_name =
   let manifest (decl : Compiled_sig.Type_decl.t) =
     match decl.decl.kind with
     | Alias _ | Variant _ | Record _ -> Some decl
-    | Abstract -> None
+    | Abstract | Abstract_unsized -> None
   in
   List.find_map (enclosing_instances t.module_) ~f:(fun (_, inst) ->
     Hashtbl.to_alist inst.params
@@ -3949,11 +3957,21 @@ let type_visibility
                         declared
                         ~f:(fun (decl : Compiled_sig.Type_decl.t) ->
                           match decl.decl.kind with
-                          | Abstract -> true
+                          | Abstract | Abstract_unsized -> true
                           | _ -> false))
          then
            if Option.is_some (param_manifest t module_ type_name)
            then Transparent
+           else if List.exists views ~f:(fun seals ->
+                     let declared = List.filter_map seals ~f:sig_type in
+                     (not (List.is_empty declared))
+                     && List.for_all
+                          declared
+                          ~f:(fun (decl : Compiled_sig.Type_decl.t) ->
+                            match decl.decl.kind with
+                            | Abstract_unsized -> true
+                            | _ -> false))
+           then Abstract_unsized
            else Abstract
          else if List.exists views ~f:(fun seals ->
                    List.is_empty (List.filter_map seals ~f:sig_type))
@@ -4040,7 +4058,8 @@ let sig_manifest t name =
             | Some
                 ({ decl = { kind = Alias _ | Variant _ | Record _; _ }; _ } as
                  decl) -> Some (seal.module_, decl)
-            | Some { decl = { kind = Abstract; _ }; _ } | None -> None))
+            | Some { decl = { kind = Abstract | Abstract_unsized; _ }; _ }
+            | None -> None))
       with
       | Some _ as found -> found
       | None -> param_manifest t module_ type_name)

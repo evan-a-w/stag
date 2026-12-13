@@ -10,6 +10,7 @@ type list['a] = Nil | Cons of box['a * list['a]]
 type with_x[{..'r}] = {`x : int; ..'r}
 type point = {x : int; y : M.t}
 type t
+type u_abs : unsized
 type nonrec u = t
 type f = int -> bool * string
 type tags[{..'r}] = [`A of int | `B; ..'r]
@@ -34,6 +35,7 @@ let%expect_test "test" =
 let%bench "b" = ()
 let%bench "b2" n in [1; 2] = n
 let f x = x [@@warning "-all"]
+let f_u (p : ptr['a]) : ptr['a] with 'a : unsized = p
 let nonrec g = g
 let mut c : int = 0
 |stag}

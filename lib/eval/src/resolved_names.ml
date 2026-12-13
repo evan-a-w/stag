@@ -45,6 +45,7 @@ module Ty_shape = struct
     | PVal of
         { name : string
         ; mut_ : bool
+        ; unsized : bool
         ; ty : t
         ; stage : Mode.Stage.t
         ; provenance : Mode.Provenance.t
@@ -193,8 +194,8 @@ module Ty_shape = struct
             PRecord (List.map fields ~f:(fun (f, ty, m) -> f, go_ty ty, m))
         in
         PType { name; params; kind }
-      | PVal { name; mut_; ty; stage; provenance; access } ->
-        PVal { name; mut_; ty = go_ty ty; stage; provenance; access }
+      | PVal { name; mut_; unsized; ty; stage; provenance; access } ->
+        PVal { name; mut_; unsized; ty = go_ty ty; stage; provenance; access }
       | PException { name; args; modalities } ->
         PException { name; args = List.map args ~f:go_ty; modalities }
       | PModule { name; sig_ } -> PModule { name; sig_ = go_package_sig sig_ }

@@ -112,7 +112,9 @@ module Key = struct
 
       type pkg_slot_kind =
         | Pkg_val of int
+        | Pkg_unsized_val of int
         | Pkg_mut of int
+        | Pkg_unsized_mut of int
         | Pkg_exn
       [@@deriving compare, equal, hash, sexp_of]
 
@@ -156,7 +158,9 @@ module Key = struct
   module T = struct
     type pkg_slot_kind =
       | Pkg_val of t
+      | Pkg_unsized_val of t
       | Pkg_mut of t
+      | Pkg_unsized_mut of t
       | Pkg_exn
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -467,7 +471,9 @@ module Subst = struct
           let kind : Key.Graph_node.pkg_slot_kind =
             match kind with
             | Pkg_val s -> Pkg_val (state s)
+            | Pkg_unsized_val s -> Pkg_unsized_val (state s)
             | Pkg_mut s -> Pkg_mut (state s)
+            | Pkg_unsized_mut s -> Pkg_unsized_mut (state s)
             | Pkg_exn -> Pkg_exn
           in
           path, kind)
@@ -776,7 +782,9 @@ module Subst = struct
             let kind : Key.Graph_node.pkg_slot_kind =
               match kind with
               | Val ty -> Pkg_val (build_ty ty)
+              | Unsized_val ty -> Pkg_unsized_val (build_ty ty)
               | Mut ty -> Pkg_mut (build_ty ty)
+              | Unsized_mut ty -> Pkg_unsized_mut (build_ty ty)
               | Exn -> Pkg_exn
             in
             path, kind)
@@ -941,7 +949,11 @@ module Subst = struct
             let kind : Key.pkg_slot_kind =
               match kind with
               | Val ty -> Pkg_val (go_ty ~ty_links ~row_links ~nodes ty)
+              | Unsized_val ty ->
+                Pkg_unsized_val (go_ty ~ty_links ~row_links ~nodes ty)
               | Mut ty -> Pkg_mut (go_ty ~ty_links ~row_links ~nodes ty)
+              | Unsized_mut ty ->
+                Pkg_unsized_mut (go_ty ~ty_links ~row_links ~nodes ty)
               | Exn -> Pkg_exn
             in
             path, kind)

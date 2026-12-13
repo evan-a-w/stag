@@ -45,6 +45,30 @@ val declare
   -> Syntax.Type_decl.t
   -> unit
 
+(** Local module resolution hooks active while elaborating types inside a
+    lexical scope with [let module] bindings. *)
+module Local_lookup : sig
+  (** A handle to a resolved lexical local module (from [let module M = ...]),
+      allowing submodule descent and type lookup while preserving submodule
+      aliases, [include] re-exports, and wrapped static modules. *)
+  module Module : sig
+    type t =
+      { path : Module_path.t
+      ; real_scope : Module_scope.t option
+      ; find_submodule : string -> t option
+      ; find_type : string -> Canonical_name.t option
+      }
+  end
+
+  type t =
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
+    ; find_module : Syntax.Decl_path.t -> Module.t option
+    }
+
+  val empty : t
+end
+
 (** Declares a signature-local syntax type under a [Self]-mentioning canonical
     [name] for checking in [Type_env] without publishing it to the program's
     constructors, fields, references, or [on_type_decl]. *)
@@ -52,6 +76,7 @@ val declare_sig
   :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
   -> ?wrap_error:(Typecheck_error.t -> Typecheck_error.t)
   -> ?failed:Error_sink.Reported.t
+  -> ?local_lookup:Local_lookup.t
   -> t
   -> Module_scope.t
   -> Canonical_name.t
@@ -100,13 +125,30 @@ val declare_local_type
   -> Signature.Type_decl.t
   -> unit
 
-(** Whether [name] is an unsized abstract local type (from an unpacked
-    first-class module package, or sealed over one). *)
+(** Whether [name] is an unsized abstract type (from an unpacked first-class
+    module package, sealed over one, or declared [type t : unsized] in a
+    signature / interface stub / functor parameter as seen from the current
+    viewpoint). *)
 val is_unsized_abstract : t -> Canonical_name.t -> bool
+
+(** Records that an [Abstract_unsized] type exists in the program (e.g. in a
+    compiled signature seal), so sizedness checks do not assume all top-level
+    types are sized. *)
+val note_unsized_type : t -> unit
+
+(** Whether any unsized abstract type or [type t : unsized] seal has been
+    declared in [t]. *)
+val has_unsized_types : t -> bool
 
 (** Returns [name]'s already-checked declaration if available, without forcing
     unchecked or splice declarations. *)
 val checked_decl : t -> Canonical_name.t -> Signature.Type_decl.t option
+
+(** Returns [name]'s declaration if already checked or compiled, or checks it on
+    demand when safe (not currently being checked, not failed, and does not
+    reach any splice). Returns [None] if unknown, in a cycle, splice-reaching,
+    or failed. *)
+val check_decl_if_safe : t -> Canonical_name.t -> Signature.Type_decl.t option
 
 (** For an already-checked top-level type constructor [name], returns the cached
     set of 0-based parameter indices that must be sized (i.e. appear outside
@@ -119,6 +161,7 @@ val sized_params : t -> Canonical_name.t -> Int.Set.t option
     and notifying [on_type_decl]. *)
 val declare_local_syntax_type
   :  ?report:(Typecheck_error.t -> Error_sink.Reported.t)
+  -> ?local_lookup:Local_lookup.t
   -> t
   -> Module_scope.t
   -> Canonical_name.t
@@ -147,26 +190,21 @@ val set_seal_lookup
   -> (viewpoint:Module_scope.t -> Module_scope.Seal.t -> Compiled_sig.t option)
   -> unit
 
-(** Local module resolution hooks active while elaborating types inside a
-    lexical scope with [let module] bindings. *)
-module Local_lookup : sig
-  type t =
-    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
-    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
-    ; find_module_path : Syntax.Decl_path.t -> Module_path.t option
-    }
-
-  val empty : t
-end
-
-val with_local_lookup : t -> Local_lookup.t -> (unit -> 'a) -> 'a
-val local_lookup : t -> Local_lookup.t
-
 (** Enclosing type variable scope (either an annotation's variables or a type
     declaration's parameters) threaded into [(module S with type t = 'a)]. *)
 module Enclosing_vars : sig
   type t
 end
+
+(** Sets how [t] attaches the default sizedness watcher to newly created type
+    and row variables in annotations, and checks sizedness of exception payload
+    types. *)
+val set_attach_sized
+  :  t
+  -> ty:((Type.ty, Nothing.t) Type.Var.t -> unit)
+  -> row:((Type.row, Type.bound) Type.Var.t -> unit)
+  -> require_sized:(Type.ty -> (unit, Type.unification_error) Result.t)
+  -> unit
 
 (** Sets how [t] elaborates a package type [(module S)] into a
     [Type.package_sig]. *)
@@ -175,6 +213,7 @@ val set_package_elaborate
   -> (module_:Module_scope.t
       -> viewpoint:Module_scope.t
       -> enclosing:Enclosing_vars.t option
+      -> local_lookup:Local_lookup.t
       -> Syntax.Module_type.t
       -> loc:Loc.t
       -> (Type.package_sig, Typecheck_error.t) Result.t)
@@ -366,6 +405,17 @@ module Annotation_vars : sig
 
   (** Makes [name] stand for the variable, of its kind. *)
   val bind : t -> string -> Param_var.t -> unit
+
+  (** Pre-registers any [: unsized] constraints in [expr] so type/row variables
+      introduced in earlier annotations of the same header (e.g. function
+      parameters before a constrained return annotation) do not receive the
+      default sizedness watcher. *)
+  val pre_register_unsized : t -> Syntax.Type_expr.t -> unit
+
+  (** Verifies that no variable explicitly marked [: unsized] has since acquired
+      a sizedness watcher (e.g. from being used in a by-value parameter or
+      return position of the same function header). *)
+  val verify_unsized : t -> (unit, Typecheck_error.t) Result.t
 end
 
 (** The type, and the syntax with each type it names by its canonical name
@@ -374,7 +424,8 @@ end
     splice), which may not itself contain a splice; without, it is an error, as
     in quotes and compile-time code. *)
 val elaborate
-  :  t
+  :  ?local_lookup:Local_lookup.t
+  -> t
   -> Module_scope.t
   -> Annotation_vars.t
   -> Syntax.Type_expr.t
@@ -560,7 +611,8 @@ val expand_aliases_for_viewpoint
 (** As [elaborate] without splices, resolved at [module_] but seen from
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed
-  :  t
+  :  ?local_lookup:Local_lookup.t
+  -> t
   -> Module_scope.t
   -> Annotation_vars.t
   -> Syntax.Type_expr.t
@@ -571,7 +623,8 @@ val elaborate_viewed
     [elaborate_viewed]: a signature's exception arguments, or a declaration's
     member types, its parameters being [params]. *)
 val elaborate_viewed_declared
-  :  ?params:Type.arg String.Map.t
+  :  ?local_lookup:Local_lookup.t
+  -> ?params:Type.arg String.Map.t
   -> t
   -> Module_scope.t
   -> Syntax.Type_expr.t

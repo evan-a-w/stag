@@ -187,7 +187,9 @@ module Package_slot_kind = struct
   module T = struct
     type t =
       | Val
+      | Unsized_val
       | Mut
+      | Unsized_mut
       | Exn
     [@@deriving sexp_of, equal, compare, hash, enumerate]
 
@@ -326,6 +328,7 @@ module Expr = struct
       | Package_get
       | Package_get_mut
       | Package_set_mut
+      | Package_addr
       | Package_addr_mut
       | Fresh_exn
       | Dynamic_exn_construct

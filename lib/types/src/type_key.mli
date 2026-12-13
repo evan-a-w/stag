@@ -62,6 +62,7 @@ and package_item =
   | PVal of
       { name : string
       ; mut_ : bool
+      ; unsized : bool
       ; ty : t
       ; stage : int
       ; provenance : int

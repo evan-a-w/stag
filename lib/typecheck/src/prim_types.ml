@@ -134,6 +134,20 @@ let value_sites ?(alias = false) (scope : Scope.t) (expr : Typed.Expr.t) =
 ;;
 
 let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
+  let fresh_sized_ty () =
+    let ty = Scope.fresh_ty t scope in
+    (match Type.canonical_ty ty with
+     | TVar var -> Package_sig.attach_sized_ty var
+     | _ -> ());
+    ty
+  in
+  let fresh_sized_row () =
+    let row = Scope.fresh_row t scope in
+    (match Type.canonical_row row with
+     | RVar var -> Package_sig.attach_sized_row var
+     | _ -> ());
+    row
+  in
   match intrinsic with
   | Offset_compose ->
     let modes = Scope.modes scope in
@@ -152,7 +166,7 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
             b))
   | Assume_global ->
     (* Only its locality is assumed. *)
-    let ty = Scope.fresh_ty t scope in
+    let ty = fresh_sized_ty () in
     let arg, res = Mode_rules.assume_global (Scope.modes scope) in
     Type.TArrow
       ( ty
@@ -161,81 +175,87 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
   | Transmute ->
     let arg, res = Mode_rules.transmute (Scope.modes scope) in
     Type.TArrow
-      ( Scope.fresh_ty t scope
-      , Scope.fresh_ty t scope
+      ( fresh_sized_ty ()
+      , fresh_sized_ty ()
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Opaque_identity ->
-    let ty = Scope.fresh_ty t scope in
+    let ty = fresh_sized_ty () in
     let arg, res = Mode_rules.opaque_identity (Scope.modes scope) in
     Type.TArrow
       ( ty
       , ty
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Ptr_make ->
-    let pointee = Scope.fresh_ty t scope in
+    let pointee = fresh_sized_ty () in
     let arg, res, held = Mode_rules.ptr_make (Scope.modes scope) in
     Type.TArrow
       ( pointee
       , Type.ptr ~held pointee
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Box_make ->
-    let contents = Scope.fresh_ty t scope in
+    let contents = fresh_sized_ty () in
     let arg, res = Mode_rules.box_make (Scope.modes scope) in
     Type.TArrow
       ( contents
       , Type.box contents
       , { arg = Var arg; res = Var res; curry = Arrow_modes.default_curry } )
   | Array_length ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     Type.TArrow
       (Type.array elem, Type.int, Mode_rules.array_length (Scope.modes scope))
   | Array_pop ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     let option_elem = Type.TCon (Prelude_name.option, [ ATy elem ]) in
     Type.TArrow
       (Type.array elem, option_elem, Mode_rules.array_pop (Scope.modes scope))
   | Array_clear ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     Type.TArrow
       (Type.array elem, Type.unit, Mode_rules.array_clear (Scope.modes scope))
   | Array_copy ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     Type.TArrow
       ( Type.array elem
       , Type.array elem
       , Mode_rules.array_copy (Scope.modes scope) )
   | Array_get ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     List.fold_right2_exn
       [ Type.array elem; Type.int ]
       (Mode_rules.array_get (Scope.modes scope))
       ~init:elem
       ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
   | Array_set ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     List.fold_right2_exn
       [ Type.array elem; Type.int; elem ]
       (Mode_rules.array_set (Scope.modes scope))
       ~init:Type.unit
       ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
   | Array_push ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     List.fold_right2_exn
       [ Type.array elem; elem ]
       (Mode_rules.array_push (Scope.modes scope))
       ~init:Type.unit
       ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
   | Array_make ->
-    let elem = Scope.fresh_ty t scope in
+    let elem = fresh_sized_ty () in
     List.fold_right2_exn
       [ Type.int; elem ]
       (Mode_rules.array_make (Scope.modes scope))
       ~init:(Type.array elem)
       ~f:(fun arg modes res -> Type.TArrow (arg, res, modes))
-  | _ ->
+  | Type_expr ->
     Intrinsic.ty
       intrinsic
       ~var:(fun () -> Scope.fresh_ty t scope)
       ~row:(fun () -> Scope.fresh_row t scope)
+      ~mode:(fun () -> Mode_rules.arrow_mode (Scope.modes scope))
+  | _ ->
+    Intrinsic.ty
+      intrinsic
+      ~var:fresh_sized_ty
+      ~row:fresh_sized_row
       ~mode:(fun () -> Mode_rules.arrow_mode (Scope.modes scope))
 ;;

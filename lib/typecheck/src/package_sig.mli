@@ -8,8 +8,10 @@ open! Import
     - Rejects polymorphic values ([Package_polymorphic_value]).
     - Resolves mode-polymorphic values to their unique most-general monomorphic
       modes, or rejects them ([Package_mode_polymorphic_value]).
-    - Checks the Milestone 1 sized-values rule for all value and exception types
-      ([Package_unsized_value]). *)
+    - Checks the sizedness rules for package values and exceptions: top-level
+      [PVal]s may have unsized types (recorded in [PVal.unsized]), while
+      [PException] payloads and [TArrow] parameter/return types inside [PVal]
+      must be sized ([Package_unsized_value]). *)
 val of_compiled_sig
   :  ?name:Canonical_name.t
   -> Fresh.t
@@ -23,8 +25,25 @@ val of_compiled_sig
 val to_compiled_sig : ?loc:Loc.t -> Type.package_sig -> Compiled_sig.t
 
 (** Whether [ty] is sized in the current scope (contains no unsized abstract
-    types from unpacked first-class modules outside [box]/[ptr]/etc.). *)
+    types or unsized-polymorphic variables outside [box]/[ptr]/etc.). *)
 val is_sized_in_scope : Fresh.t -> Type_env.t -> Type.ty -> bool
+
+(** Whether a type declaration [decl] (optionally named [name]) defines a sized
+    type (not [Abstract_unsized], not marked unsized abstract under [name] from
+    the current viewpoint, and its body does not contain unsized abstract types,
+    treating [decl.params] as sized parameters). *)
+val is_type_decl_sized
+  :  Fresh.t
+  -> Type_env.t
+  -> ?name:Canonical_name.t
+  -> Signature.Type_decl.t
+  -> bool
+
+(** Attaches the sizedness watcher to a type or row variable if not already
+    present. *)
+val attach_sized_ty : (Type.ty, Nothing.t) Type.Var.t -> unit
+
+val attach_sized_row : (Type.row, Type.bound) Type.Var.t -> unit
 
 (** Scopes the current typecheck context [(fresh, type_env)] used by sizedness
     watchers when a polymorphic type/row variable from another unit or earlier

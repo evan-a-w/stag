@@ -366,7 +366,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src : Sexp.t =
                               let place = Layout.place layout [ Field i ] in
                               Sexp.List
                                 [ Atom field.name; sub ~ty:field_ty ~place ]))
-                  | Alias _ | Abstract ->
+                  | Alias _ | Abstract | Abstract_unsized ->
                     raise_s
                       [%message
                         "Value.sexp_of_t: unexpected declaration kind"
@@ -672,7 +672,7 @@ let to_string_hum_mem ~max_length ~state ~runtime_types ~ty ~layout ~src =
                       place.layout
                       (Addr.add src place.offset));
                   add "}"
-                | Alias _ | Abstract ->
+                | Alias _ | Abstract | Abstract_unsized ->
                   raise_s
                     [%message
                       "Value.to_string_hum: unexpected declaration kind"
@@ -932,7 +932,8 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
                  (List.map a_fields ~f:(fun field -> a_subst field.ty))
                  (List.map b_fields ~f:(fun field -> b_subst field.ty))
                  ~path:(fun i -> [ Field i ])
-          | (Variant _ | Record _ | Alias _ | Abstract), _ -> false)
+          | (Variant _ | Record _ | Alias _ | Abstract | Abstract_unsized), _ ->
+            false)
        | None, _ | _, None -> false)
     | ( ( TVar _
         | TArrow _

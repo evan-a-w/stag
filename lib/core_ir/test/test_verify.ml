@@ -1366,3 +1366,109 @@ let%expect_test "Verify.Incremental rejects duplicate live fns and shrinks \
     full_check: ok
     |}]
 ;;
+
+let%expect_test "Verify rejects out-of-bounds and invalid \
+                 Static_data.Word.Reloc"
+  =
+  let sid = Core_ir.Static_id.of_int in
+  let with_statics (statics : Core_ir.Static_data.t list) : Core_ir.Program.t =
+    let base =
+      empty_program
+        { id = Core_ir.Fn_id.of_int 0
+        ; name = "f"
+        ; params = []
+        ; ret = None
+        ; scalar_slots = [||]
+        ; frame = None
+        ; exn_slots = 0
+        ; export = None
+        ; entry = bb 0
+        ; blocks =
+            [| { id = bb 0; params = []; instrs = [||]; term = Return None } |]
+        }
+    in
+    { base with
+      statics =
+        List.fold statics ~init:Core_ir.Static_id.Map.empty ~f:(fun acc s ->
+          Map.set acc ~key:s.id ~data:s)
+    }
+  in
+  let target_2w : Core_ir.Static_data.t =
+    { id = sid 0
+    ; kind =
+        Scanned
+          { words = [| Int64 1L; Int64 2L |]
+          ; ptr_bitmap = Bitmap.empty
+          ; header_desc = None
+          }
+    }
+  in
+  let target_0w : Core_ir.Static_data.t =
+    { id = sid 2
+    ; kind =
+        Scanned { words = [||]; ptr_bitmap = Bitmap.empty; header_desc = None }
+    }
+  in
+  let target_raw : Core_ir.Static_data.t =
+    { id = sid 3; kind = C_string "raw" }
+  in
+  let ptr_reloc target_id offset : Core_ir.Static_data.t =
+    { id = sid 1
+    ; kind =
+        Scanned
+          { words = [| Reloc { static_id = target_id; offset } |]
+          ; ptr_bitmap = Bitmap.single 0
+          ; header_desc = None
+          }
+    }
+  in
+  let non_ptr_reloc target_id offset : Core_ir.Static_data.t =
+    { id = sid 1
+    ; kind =
+        Scanned
+          { words = [| Reloc { static_id = target_id; offset } |]
+          ; ptr_bitmap = Bitmap.empty
+          ; header_desc = None
+          }
+    }
+  in
+  let check_ok label prog =
+    match Core_ir.Verify.check_program prog with
+    | Ok () -> printf "%s: ok\n" label
+    | Error err ->
+      printf "%s: UNEXPECTED ERROR %s\n" label (Error.to_string_hum err)
+  in
+  check_ok
+    "ptr_reloc_in_bounds"
+    (with_statics [ target_2w; ptr_reloc (sid 0) 8 ]);
+  check_ok
+    "ptr_reloc_zero_on_empty"
+    (with_statics [ target_0w; ptr_reloc (sid 2) 0 ]);
+  check_err
+    "ptr_reloc_oob_exact"
+    (with_statics [ target_2w; ptr_reloc (sid 0) 16 ]);
+  check_err
+    "ptr_reloc_oob_empty"
+    (with_statics [ target_0w; ptr_reloc (sid 2) 1 ]);
+  check_err
+    "ptr_reloc_negative"
+    (with_statics [ target_2w; ptr_reloc (sid 0) (-8) ]);
+  check_err "ptr_reloc_raw" (with_statics [ target_raw; ptr_reloc (sid 3) 0 ]);
+  check_err
+    "non_ptr_reloc_negative"
+    (with_statics [ target_2w; non_ptr_reloc (sid 0) (-1) ]);
+  check_err
+    "non_ptr_reloc_missing"
+    (with_statics [ target_2w; non_ptr_reloc (sid 99) 0 ]);
+  [%expect
+    {|
+    ptr_reloc_in_bounds: ok
+    ptr_reloc_zero_on_empty: ok
+    ptr_reloc_oob_exact: ERR ("Core_ir.Verify: Reloc offset out of bounds" (i 1) (wi 0) (sid 0)
+    ptr_reloc_oob_empty: ERR ("Core_ir.Verify: Reloc offset out of bounds" (i 1) (wi 0) (sid 2) (offset 1)
+    ptr_reloc_negative: ERR ("Core_ir.Verify: negative Reloc offset" (i 1) (wi 0) (offset -8))
+    ptr_reloc_raw: ERR ("Core_ir.Verify: static scanned ptr word points to Raw static" (i 1)
+    non_ptr_reloc_negative: ERR ("Core_ir.Verify: negative Reloc offset" (i 1) (wi 0) (offset -1))
+    non_ptr_reloc_missing: ERR ("Core_ir.Verify: undefined" (what static) (undefined ((Static 99))))
+    |}]
+;;

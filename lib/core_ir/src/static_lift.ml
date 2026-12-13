@@ -244,21 +244,28 @@ let rec emit_decl_ref t (ref_ : Decl_ref.t) : Static_id.t =
         let path_word =
           if has_decl (runtime_types t) type_ref_path_name
           then (
-            let path_node =
-              match Decl_ref.root_path ref_ with
-              | `Prelude path ->
+            match Decl_ref.root_path_opt ref_ with
+            | Some (`Prelude path) ->
+              let path_node =
                 Node.Con
                   ( Prelude_name.Stag.Type_ref.Path.prelude
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
-              | `Program path ->
+              in
+              let path_box_sid =
+                emit_boxed_node t ~ty:type_ref_path_ty path_node
+              in
+              Static_data.Word.Static_addr path_box_sid
+            | Some (`Program path) ->
+              let path_node =
                 Node.Con
                   ( Prelude_name.Stag.Type_ref.Path.program
                   , [ Node_lift.list (fun s -> Node.String s) path ] )
-            in
-            let path_box_sid =
-              emit_boxed_node t ~ty:type_ref_path_ty path_node
-            in
-            Static_data.Word.Static_addr path_box_sid)
+              in
+              let path_box_sid =
+                emit_boxed_node t ~ty:type_ref_path_ty path_node
+              in
+              Static_data.Word.Static_addr path_box_sid
+            | None -> Static_data.Word.Null)
           else Static_data.Word.Null
         in
         [| Static_data.Word.Static_addr short_name_sid; path_word |]
@@ -463,7 +470,7 @@ and emit_node_into t ~ty ~layout ~buf ~relocs ~off (node : Node.t) =
                (if value = 0
                 then Static_data.Word.Null
                 else Static_data.Word.Tag value))
-        | Record _ | Alias _ | Abstract ->
+        | Record _ | Alias _ | Abstract | Abstract_unsized ->
           raise_s
             [%message
               "Static_lift: expected variant type"
@@ -1030,7 +1037,7 @@ let emit_erase_layout_desc t : (Static_id.t * int * Static_id.t) Or_error.t =
                          >>| List.rev
                        in
                        Lift_ty_desc.Variant cases
-                     | Alias _ | Abstract ->
+                     | Alias _ | Abstract | Abstract_unsized ->
                        Or_error.error_s
                          [%message
                            "Static_lift.emit_erase_layout_desc: unexpected \

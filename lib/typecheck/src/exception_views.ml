@@ -87,9 +87,8 @@ let equivalent
     | Ok None | Error _ -> None
   in
   let is_abstract name =
-    Module_scope.Type_visibility.equal
+    Module_scope.Type_visibility.is_abstract
       (Module_scope.type_visibility viewpoint name)
-      Abstract
   in
   let rec decide same (a : Type.ty) (b : Type.ty) =
     match a, b with

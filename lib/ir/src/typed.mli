@@ -649,6 +649,12 @@ module Expr : sig
           ; content_ty : Type.ty
           ; value : 'e
           }
+      | Package_addr of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          }
       | Package_addr_mut of
           { pkg : 'e
           ; index : int

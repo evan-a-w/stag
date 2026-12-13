@@ -36,7 +36,7 @@ let type_decl_symbol
       )
     | Record fields ->
       Struct, List.map fields ~f:(fun (name, _) -> member ~kind:Field name)
-    | Alias _ | Abstract | Splice _ -> Class, []
+    | Alias _ | Abstract | Abstract_unsized | Splice _ -> Class, []
   in
   let symbol_kind, children = symbols kind in
   symbol text ~children ~kind:symbol_kind ~loc ~name_loc:name.loc name.txt

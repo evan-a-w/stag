@@ -5,8 +5,8 @@ let unrestricted_layouts var =
     Mode.Layout.may_hold_pointers layout)
 ;;
 
-(* Whether the variable, as it is now, still allows any layout. *)
-let unrestricted : Scheme.Reached.t -> bool = function
+(* Whether the variable, as it is now, still allows any pointer-ness. *)
+let unrestricted_pf : Scheme.Reached.t -> bool = function
   | Ty var ->
     (match Type.canonical_ty (TVar var) with
      | TVar var -> unrestricted_layouts var
@@ -21,7 +21,25 @@ let unrestricted : Scheme.Reached.t -> bool = function
      | Present | Absent -> false)
 ;;
 
+(* Whether the variable, as it is now, is still unsized-polymorphic (has no
+   sized watcher attached). *)
+let unrestricted_unsized : Scheme.Reached.t -> bool = function
+  | Ty var ->
+    (match Type.canonical_ty (TVar var) with
+     | TVar var -> not (Type.Var.is_sized_ty var)
+     | _ -> false)
+  | Row var ->
+    (match Type.canonical_row (RVar var) with
+     | RVar var -> not (Type.Var.is_sized_row var)
+     | REmpty | RExtend _ -> false)
+  | Presence _ -> false
+;;
+
 let take tys =
-  let free = List.filter (Scheme.reached_vars ~rank:0 tys) ~f:unrestricted in
-  fun () -> List.for_all free ~f:unrestricted
+  let reached = Scheme.reached_vars ~rank:0 tys in
+  let free_pf = List.filter reached ~f:unrestricted_pf in
+  let free_unsized = List.filter reached ~f:unrestricted_unsized in
+  fun () ->
+    List.for_all free_pf ~f:unrestricted_pf
+    && List.for_all free_unsized ~f:unrestricted_unsized
 ;;

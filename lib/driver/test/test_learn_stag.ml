@@ -745,7 +745,7 @@ let%expect_test "learn_stag.md" =
       val color_of_sexp : Core.Sexp.t -> result[color, Core.Sexp.Of_sexp_error.t]
       val s : string
       val back : result[color, Core.Sexp.Of_sexp_error.t]
-      val constructors : Stag.Type.t['a] -> int
+      val constructors : Stag.Type.t['a] -> int with 'a : unsized
       val n_colors : int
       val make_answer : int -> list[Stag.Toplevel.t]
       module Answer : sig

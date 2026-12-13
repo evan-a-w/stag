@@ -368,8 +368,8 @@ let shown = print_int (get_x N.v)
     {|
     module A : sig
       val fst : 'a * 'b -> 'a
-      val getter : Stag.Type.t['a] -> Stag.Field_ref.t -> Stag.Toplevel.t
-      val getters : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      val getter : Stag.Type.t['a] -> Stag.Field_ref.t -> Stag.Toplevel.t with 'a : unsized
+      val getters : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
       module N : sig
         type r = { x : int; y : bool }
         val v : r

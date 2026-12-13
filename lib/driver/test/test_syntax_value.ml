@@ -93,14 +93,14 @@ let%expect_test "the prelude's signature" =
     end
     module Ptr : sig
       val make : 'a -> ptr['a]
-      val at : ptr['a] -> offset['a, 'b] -> ptr['b]
+      val at : ptr['a] -> offset['a, 'b] -> ptr['b] with 'a : unsized and 'b : unsized
     end
     module Offset : sig
-      val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c]
+      val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c] with 'a : unsized and 'b : unsized and 'c : unsized
     end
     module Box : sig
       val make : 'a -> box['a]
-      val at : box['a] -> offset['a, 'b] -> box['b]
+      val at : box['a] -> offset['a, 'b] -> box['b] with 'a : unsized and 'b : unsized
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
@@ -181,7 +181,7 @@ let%expect_test "the prelude's signature" =
           type t = Ty of string | Row of string
         end
         module Constraint : sig
-          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of Layout_var.t
+          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of Layout_var.t | Unsized of Layout_var.t
         end
       end
       module Type_expr : sig
@@ -200,7 +200,7 @@ let%expect_test "the prelude's signature" =
           type t = Ty of string | Row of string | Mode of string
         end
         module Kind : sig
-          type t = Variant of list[string * list[Type_expr.t]] | Record of list[string * Type_expr.t] | Alias of Type_expr.t | Abstract | Splice of Expr.t
+          type t = Variant of list[string * list[Type_expr.t]] | Record of list[string * Type_expr.t] | Alias of Type_expr.t | Abstract | Abstract_unsized | Splice of Expr.t
         end
         type t = {`kind : Kind.t; `name : string; `params : list[Param.t]}
       end
@@ -259,7 +259,7 @@ let%expect_test "the prelude's signature" =
         module Decl : sig
           type t = { params : list[Type_decl.Param.t]; kind : Kind.t }
         end
-        val expr : t['a] -> Type_expr.t
+        val expr : t['a] -> Type_expr.t with 'a : unsized
         val decl : Type_ref.t -> option[Decl.t]
       end
     end
@@ -783,7 +783,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 158)
+    ((constructors 160)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
@@ -800,6 +800,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Bound.At_least prelude.Stag.Mode_expr.Bound.At_most
        prelude.Stag.Mode_expr.Constraint.Pointer_free
+       prelude.Stag.Mode_expr.Constraint.Unsized
        prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
        prelude.Stag.Mode_expr.Term.Axis
        prelude.Stag.Mode_expr.Term.Const_if_static
@@ -812,11 +813,13 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Toplevel.External prelude.Stag.Toplevel.Let_nonrec
        prelude.Stag.Toplevel.Module_alias prelude.Stag.Toplevel.Type_nonrec
        prelude.Stag.Type.Kind.Alias prelude.Stag.Type.Kind.Record
-       prelude.Stag.Type.Kind.Variant prelude.Stag.Type_decl.Param.Mode
-       prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
-       prelude.Stag.Type_expr.Recursive prelude.Stag.Type_expr.Write_mode
-       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Row.Absent
-       prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
+       prelude.Stag.Type.Kind.Variant
+       prelude.Stag.Type_decl.Kind.Abstract_unsized
+       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Maybe_mut
+       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Recursive
+       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
+       prelude.Stag.Type_expr.Row.Absent prelude.Stag.Type_ref.Path.Prelude
+       prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
 ;;

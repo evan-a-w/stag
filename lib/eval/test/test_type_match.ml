@@ -401,6 +401,7 @@ let%expect_test "TPackage matches with alpha-renamed self and bound \
               { name = "get"
               ; ty = Type.TArrow (box_t, outer_ty, Arrow_modes.default)
               ; mut_ = false
+              ; unsized = false
               ; stage = Nonportable
               ; provenance = Gc
               ; access = Writable

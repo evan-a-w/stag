@@ -163,7 +163,7 @@ let of_package_sig
       let is_exn =
         match slot.kind with
         | Exn -> true
-        | Val _ | Mut _ -> false
+        | Val _ | Unsized_val _ | Mut _ | Unsized_mut _ -> false
       in
       Map.set acc ~key:(slot.path, is_exn) ~data:index)
   in
@@ -197,6 +197,7 @@ let of_package_sig
           let sig_kind : Signature.Type_decl.Kind.t =
             match Signature.Type_decl.Kind.of_package_kind kind with
             | Abstract -> Abstract
+            | Abstract_unsized -> Abstract_unsized
             | Alias ty -> Alias (apply_substs substs ty)
             | Variant ctors ->
               Variant
@@ -209,7 +210,7 @@ let of_package_sig
           in
           let unsized_abstract =
             match sig_kind with
-            | Abstract -> true
+            | Abstract | Abstract_unsized -> true
             | Alias _ | Variant _ | Record _ -> false
           in
           let decl : Signature.Type_decl.t =
@@ -229,7 +230,8 @@ let of_package_sig
                   m
                   ~key:c.name
                   ~data:(Canonical_name.create cur_target c.name, idx))
-            | Abstract | Alias _ | Record _ -> acc.constructors
+            | Abstract | Abstract_unsized | Alias _ | Record _ ->
+              acc.constructors
           in
           let fields =
             match sig_kind with
@@ -239,14 +241,16 @@ let of_package_sig
                   m
                   ~key:f.name
                   ~data:(Canonical_name.create cur_target f.name, idx))
-            | Abstract | Alias _ | Variant _ -> acc.fields
+            | Abstract | Abstract_unsized | Alias _ | Variant _ -> acc.fields
           in
           { acc with
             types = Map.set acc.types ~key:tname ~data:cn
           ; constructors
           ; fields
           }
-        | PVal { name = vname; mut_; ty; stage; provenance; access } ->
+        | PVal
+            { name = vname; mut_; unsized = _; ty; stage; provenance; access }
+          ->
           let full_path = List.rev (vname :: prefix) in
           let index = Map.find_exn slot_indices (full_path, false) in
           let ty = apply_substs substs ty in
@@ -591,12 +595,19 @@ let check_type_item
              expand_with_type_map fresh program ~viewpoint ~type_map ty
            in
            match decl.kind with
-           | Abstract -> true
+           | Abstract_unsized -> true
+           | Abstract ->
+             Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+               Package_sig.is_type_decl_sized
+                 fresh
+                 program.type_env
+                 ~name:src_cn
+                 defined)
            | Alias sig_rhs ->
              let src_ty =
                match defined.kind with
                | Alias b -> b
-               | Abstract | Variant _ | Record _ ->
+               | Abstract | Abstract_unsized | Variant _ | Record _ ->
                  Type.TCon (src_cn, defined.params)
              in
              Type_env.with_viewpoint program.type_env viewpoint
@@ -873,13 +884,17 @@ let match_and_pack
             ~source:src
             ~sig_self:psig.self
             { Signature.Type_decl.name; params; kind = sig_kind })
-      | PVal { name; mut_; ty; stage; provenance; access } ->
+      | PVal { name; mut_; unsized; ty; stage; provenance; access } ->
         let expected_ty =
           expand_with_type_map fresh program ~viewpoint ~type_map ty
         in
         let slot_path = List.rev (name :: prefix) in
         let slot_kind : Type.Package_slot.kind =
-          if mut_ then Mut expected_ty else Val expected_ty
+          match mut_, unsized with
+          | false, false -> Val expected_ty
+          | false, true -> Unsized_val expected_ty
+          | true, false -> Mut expected_ty
+          | true, true -> Unsized_mut expected_ty
         in
         Queue.enqueue
           slot_kinds
@@ -1135,6 +1150,7 @@ let seal
             let sealed_kind : Signature.Type_decl.Kind.t =
               match decl.kind with
               | Abstract -> Abstract
+              | Abstract_unsized -> Abstract_unsized
               | Alias ty -> Alias (apply_seal_subst ty)
               | Variant ctors ->
                 Variant
@@ -1150,22 +1166,30 @@ let seal
             in
             let runtime_decl =
               match sealed_kind with
-              | Abstract ->
+              | Abstract | Abstract_unsized ->
                 (match find_type src [ decl.name ] with
-                 | Some src_cn
-                   when Package_sig.is_sized_in_scope
-                          fresh
-                          program.type_env
-                          (Type.TCon (src_cn, decl.params)) ->
-                   Some
+                 | Some src_cn ->
+                   let alias_decl : Signature.Type_decl.t =
                      { sealed_decl with
                        kind = Alias (Type.TCon (src_cn, decl.params))
                      }
-                 | _ -> None)
+                   in
+                   if Type_env.with_viewpoint
+                        program.type_env
+                        viewpoint
+                        (fun () ->
+                           Package_sig.is_type_decl_sized
+                             fresh
+                             program.type_env
+                             alias_decl)
+                   then Some alias_decl
+                   else None
+                 | None -> None)
               | Alias _ | Variant _ | Record _ -> None
             in
             let unsized_abstract =
               match sealed_kind, runtime_decl with
+              | Abstract_unsized, _ -> true
               | Abstract, None -> true
               | _ -> false
             in
@@ -1184,7 +1208,8 @@ let seal
                     m
                     ~key:c.name
                     ~data:(Canonical_name.create cur_target c.name, idx))
-              | Abstract | Alias _ | Record _ -> acc.constructors
+              | Abstract | Abstract_unsized | Alias _ | Record _ ->
+                acc.constructors
             in
             let fields =
               match sealed_kind with
@@ -1194,7 +1219,7 @@ let seal
                     m
                     ~key:f.name
                     ~data:(Canonical_name.create cur_target f.name, idx))
-              | Abstract | Alias _ | Variant _ -> acc.fields
+              | Abstract | Abstract_unsized | Alias _ | Variant _ -> acc.fields
             in
             ( { acc with
                 types = Map.set acc.types ~key:decl.name ~data:sealed_cn

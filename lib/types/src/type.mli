@@ -84,6 +84,7 @@ and package_item =
   | PVal of
       { name : string
       ; mut_ : bool
+      ; unsized : bool
       ; ty : ty
       ; stage : Mode.Stage.t
       ; provenance : Mode.Provenance.t
@@ -273,6 +274,14 @@ module Var : sig
   val layouts : _ t -> (Module_path.t option * Mode.Layout.t) list
   val layout_at : _ t -> viewpoint:Module_path.t option -> Mode.Layout.t option
 
+  (** Attached to a type or row variable that must be instantiated with a sized
+      type / row of sized entries. *)
+  val sized_ty_key : unit Type_equal.Id.t
+
+  val sized_row_key : unit Type_equal.Id.t
+  val is_sized_ty : (ty, Nothing.t) t -> bool
+  val is_sized_row : (row, bound) t -> bool
+
   (** Raises unless the variable is [Unbound]. *)
   val rank_exn : _ t -> Rank.t
 
@@ -353,6 +362,11 @@ val offset_name : Canonical_name.t
 
 (** [Stag.Type.t]'s canonical name. *)
 val stag_type_name : Canonical_name.t
+
+(** Builtin type constructors whose runtime representation is always sized
+    regardless of their type arguments ([box], [ptr], [Stag.Type.t], [raw_ptr],
+    [offset]). *)
+val is_always_sized_con : Canonical_name.t -> bool
 
 (** [offset[whole, part @@ modality]]: a path from a [whole] to a [part] inside
     it, through fields whose modalities compose to [modality] ([Const.top], the
@@ -491,7 +505,9 @@ val rename_cons
 module Package_slot : sig
   type kind =
     | Val of ty
+    | Unsized_val of ty
     | Mut of ty
+    | Unsized_mut of ty
     | Exn
   [@@deriving sexp_of]
 
@@ -660,6 +676,7 @@ module Printer : sig
     :  ?type_name:(Canonical_name.t -> string)
     -> ?modes:bool
     -> ?signature:bool
+    -> ?unsized:bool
     -> ?name_mode_args:bool
     -> ?declaration:bool
     -> ?abbreviations:(Canonical_name.t -> bool)

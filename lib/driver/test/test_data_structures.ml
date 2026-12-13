@@ -25,8 +25,8 @@ let%expect_test "signatures" =
     module Map : sig
       type t['a, 'b, 'm0 : mode] = Empty | Node of box[node['a, 'b, 'm0]]
       type node['a, 'b, 'm0 : mode] = { left : t['a, 'b, 'm0]; key : 'a @@ 'm0; value : 'b @@ 'm0; right : t['a, 'b, 'm0]; height : int }
-      val empty : t['a, 'b, _]
-      val is_empty : t['a, 'b, _] @ _ -> bool @ _
+      val empty : t['a, 'b, _] with 'a : unsized and 'b : unsized
+      val is_empty : t['a, 'b, _] @ _ -> bool @ _ with 'a : unsized and 'b : unsized
       val height : t['a, 'b, _] @ _ -> int @ _
       val min_binding : t['a, 'b, 'm1] @ 'm0 -> option['a * 'b] @ 'm2 with portable <= 'm0 and stage('m0) <= stage('m2) and release(locality('m0)) <= locality('m2) and access('m0) <= access('m2) and 'm1 <= 'm2
       val max_binding : t['a, 'b, 'm1] @ 'm0 -> option['a * 'b] @ 'm2 with portable <= 'm0 and stage('m0) <= stage('m2) and release(locality('m0)) <= locality('m2) and access('m0) <= access('m2) and 'm1 <= 'm2
@@ -59,8 +59,8 @@ let%expect_test "signatures" =
       type link['a, 'b, 'm0 : mode] = Nil | Entry of ptr[entry['a, 'b, 'm0] @@ 'm0]
       type entry['a, 'b, 'm0 : mode] = { key : 'a; value : 'b; prev : link['a, 'b, 'm0]; next : link['a, 'b, 'm0] }
       type t['a, 'b, 'm0 : mode] = { capacity : int; compare : 'a @ local 'm0 -> ('a @ local 'm0 -> int) @ local external; index : ptr[Map.t['a, ptr[entry['a, 'b, 'm0] @@ 'm0], 'm0] @@ 'm0]; first : ptr[link['a, 'b, 'm0] @@ 'm0]; last : ptr[link['a, 'b, 'm0] @@ 'm0]; size : ptr[int] }
-      val create : int @ _ -> ('a @ local 'm1 -> ('a @ local 'm1 -> int) @ local external) @ 'm0 -> t['a, 'b, 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and nonportable gc <= 'm2
-      val length : t['a, 'b, _] @ _ -> int @ _
+      val create : int @ _ -> ('a @ local 'm1 -> ('a @ local 'm1 -> int) @ local external) @ 'm0 -> t['a, 'b, 'm1] @ 'm2 with 'b : unsized and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and nonportable gc <= 'm2
+      val length : t['a, 'b, _] @ _ -> int @ _ with 'b : unsized
       module Internal : sig
         val unlink : t['a, 'b, 'm1] @ 'm0 -> ptr[entry['a, 'b, 'm1] @@ 'm3] @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= writable and 'm3 <= 'm1
         val push_front : t['a, 'b, 'm1] @ 'm0 -> ptr[entry['a, 'b, 'm1] @@ 'm1] @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable
@@ -69,9 +69,9 @@ let%expect_test "signatures" =
       end
       val find : t['a, 'b, 'm1] @ 'm0 -> 'a @ 'm2 -> option['b] @ 'm3 with 'm0 <= writable and portable <= 'm1 and 'm1 <= 'm3 and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1)
       val add : t['a, 'b, 'm1] @ 'm0 -> 'a @ 'm2 -> 'b @ 'm3 -> unit @ _ with 'm0 <= writable and nonportable gc <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable and 'm3 <= 'm1 and 'm3 <= global writable
-      val mem : t['a, 'b, 'm0] @ _ -> 'a @ 'm1 -> bool @ _ with portable <= 'm0 and 'm1 <= 'm0
+      val mem : t['a, 'b, 'm0] @ _ -> 'a @ 'm1 -> bool @ _ with 'b : unsized and portable <= 'm0 and 'm1 <= 'm0
       val remove : t['a, 'b, 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and gc <= 'm1 and 'm2 <= 'm1
-      val clear : t['a, 'b, _] @ 'm0 -> unit @ _ with 'm0 <= writable
+      val clear : t['a, 'b, _] @ 'm0 -> unit @ _ with 'b : unsized and 'm0 <= writable
       val to_list : t['a, 'b, 'm1] @ 'm0 -> list['a * 'b] @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2 and gc <= 'm2
     end
     |}]

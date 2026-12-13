@@ -155,11 +155,11 @@ let computed = let x = Int.add 1 2 in Nil
   [%expect
     {|
     type list['a] = Nil | Cons of box['a * list['a]]
-    val nil : list['a]
+    val nil : list['a] with 'a : unsized
     val applied : list['_a]
-    val quoted : <list['a]>{..'b}
-    val matched : list['a]
-    val local : list['a] * list['b]
+    val quoted : <list['a]>{..'b} with 'a : unsized
+    val matched : list['a] with 'a : unsized
+    val local : list['a] * list['b] with 'a : unsized and 'b : unsized
     val computed : list['_a]
     |}]
 ;;
@@ -382,7 +382,7 @@ let caught_in_quote f =
     val read : list['_a]
     val read_in_quote : <'_a>{x : '_a; ..'_b}
     val caught : list[int]
-    val caught_in_quote : (unit -> 'a) -> <list['b]>{y : list['b]; ..'c}
+    val caught_in_quote : (unit -> 'a) -> <list['b]>{y : list['b]; ..'c} with 'b : unsized
     |}]
 ;;
 

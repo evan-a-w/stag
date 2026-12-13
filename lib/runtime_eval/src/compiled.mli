@@ -281,6 +281,8 @@ module Intrinsic_info : sig
     (** The unexpanded inner code type and caller viewpoint at
         [Stag.Code.erase]. *)
     | Static_buf of Static_buf_site.t
+    | Cell of Mono_type.Mono_ty.t
+    (** Concrete element type for first-class [Ptr_make]/[Box_make]. *)
   [@@deriving sexp_of, compare, equal, hash]
 end
 
@@ -427,12 +429,14 @@ module Expr : sig
         { value : t
         ; value_slot : Slot.t
         ; content_layout : Layout.t
+        ; content_ty : Type.ty
         ; placement : Placement.t
         }
     | Box_make of
         { value : t
         ; value_slot : Slot.t
         ; content_layout : Layout.t
+        ; content_ty : Type.ty
         ; placement : Placement.t
         }
     | Intrinsic_call of
@@ -584,6 +588,7 @@ module Expr : sig
         { slot : Slot.t
         ; value_slot : Slot.t
         ; content_layout : Layout.t
+        ; content_ty : Type.ty
         ; placement : Placement.t
         ; body : t
         ; in_ : t
@@ -636,6 +641,7 @@ module Expr : sig
         { placement : Placement.t
         ; pkg_layout : Layout.t
         ; slots : (Layout.Place.t * pack_slot) array
+        ; meta : package_meta
         }
     | Package_get of
         { pkg : t
@@ -656,7 +662,12 @@ module Expr : sig
         ; value : t
         ; value_slot : Slot.t
         }
-    | Package_addr_mut of
+    | Package_addr_inline of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; offset : int
+        }
+    | Package_addr_ptr of
         { pkg : t
         ; pkg_slot : Slot.t
         ; place : Layout.Place.t
@@ -686,7 +697,23 @@ module Expr : sig
         { expr : t
         ; slot : Slot.t
         }
+    | Unsized_val_inline of
+        { expr : t
+        ; slot : Slot.t
+        ; trail_place : Layout.Place.t
+        ; trail_addr_offset : int
+        }
+    | Unsized_val_pkg_slot of
+        { pkg : t
+        ; pkg_slot : Slot.t
+        ; place : Layout.Place.t
+        }
     | Mut_local of Slot.t
+    | Mut_local_inline of
+        { slot : Slot.t
+        ; trail_place : Layout.Place.t
+        ; trail_addr_offset : int
+        }
     | Mut_capture of Layout.Place.t
     | Mut_global of
         { global : Global_id.t
@@ -707,6 +734,42 @@ module Expr : sig
         ; pkg_slot : Slot.t
         ; place : Layout.Place.t
         }
+
+  and package_meta_slot =
+    | Meta_val of
+        { place : Layout.Place.t
+        ; ty : Mono_type.Mono_ty.t
+        ; from_pkg_slot : (Slot.t * int) option
+        }
+    | Meta_unsized_val_inline of
+        { ptr_place : Layout.Place.t
+        ; trail_place : Layout.Place.t
+        ; trail_addr_offset : int
+        ; ty : Mono_type.Mono_ty.t
+        }
+    | Meta_unsized_val_pkg_slot of
+        { ptr_place : Layout.Place.t
+        ; pkg_slot : Slot.t
+        ; src_index : int
+        ; ty : Mono_type.Mono_ty.t
+        }
+    | Meta_mut_ptr of
+        { ptr_place : Layout.Place.t
+        ; ty : Mono_type.Mono_ty.t
+        ; from_pkg_slot : (Slot.t * int) option
+        }
+    | Meta_mut_inline of
+        { ptr_place : Layout.Place.t
+        ; trail_place : Layout.Place.t
+        ; trail_addr_offset : int
+        ; ty : Mono_type.Mono_ty.t
+        }
+    | Meta_exn of { place : Layout.Place.t }
+
+  and package_meta =
+    { layout : Layout.t
+    ; slots : package_meta_slot array
+    }
 
   and match_case =
     { pattern : Pattern.t

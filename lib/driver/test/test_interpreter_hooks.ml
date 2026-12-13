@@ -188,6 +188,7 @@ let use
             (String.concat ~sep:"," (List.map fs ~f:(fun f -> f.name)))
         | Alias _ -> "Alias"
         | Abstract -> "Abstract"
+        | Abstract_unsized -> "Abstract_unsized"
       in
       name, decl.name, kind)
   in

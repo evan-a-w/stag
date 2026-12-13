@@ -284,11 +284,52 @@ let callable_partial_frame (arg_layouts : Layout.t array) =
 
 let field_ty_of_env_field (ty, is_cell) = if is_cell then Type.ptr ty else ty
 
-let package_slots_and_layout rt_types (psig : Type.package_sig) =
-  Type_layout_util.register_package_sig_types rt_types psig;
-  let slots = Type.package_slots psig in
-  let%map pkg_layout = Type_layout_util.package_layout rt_types slots in
-  slots, pkg_layout
+let resolve_package_info ~state ~rt_types ~addr (psig : Type.package_sig)
+  : Runtime_state.Package_info.t Or_error.t
+  =
+  match Runtime_state.find_package state addr with
+  | Some info -> Ok info
+  | None ->
+    Type_layout_util.register_package_sig_types rt_types psig;
+    let slots = Type.package_slots psig in
+    let%bind pkg_layout =
+      Type_layout_util.package_fixed_layout rt_types slots
+    in
+    let%map info_slots =
+      List.foldi slots ~init:(Ok []) ~f:(fun i acc { kind; path = _ } ->
+        let%bind acc in
+        let place = Layout.place pkg_layout [ Field i ] in
+        let%map slot =
+          match kind with
+          | Val ty -> Ok (Runtime_state.Package_info.Slot.Val { place; ty })
+          | Mut ty -> Ok (Mut_ptr { ptr_place = place; ty })
+          | Exn -> Ok (Exn { place })
+          | Unsized_val _ | Unsized_mut _ ->
+            Or_error.error_string
+              "Persistent_lift: unregistered package with unsized slot"
+        in
+        slot :: acc)
+      >>| List.rev
+      >>| Array.of_list
+    in
+    { Runtime_state.Package_info.layout = pkg_layout; slots = info_slots }
+;;
+
+let resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
+  : (Type.ty * Layout.t) Or_error.t
+  =
+  match Type_layout_util.layout_of_ty rt_types elem_ty with
+  | Ok layout -> Ok (elem_ty, layout)
+  | Error _ as orig_err ->
+    if Addr.equal addr (Rt.empty_block ())
+       || Addr.equal addr (Rt.empty_bytes ())
+    then Ok (Type.unit, Eval_slot.unit_layout)
+    else (
+      match Runtime_state.find_cell_ty state addr with
+      | Some cell_ty ->
+        let%map layout = Type_layout_util.layout_of_ty rt_types cell_ty in
+        cell_ty, layout
+      | None -> orig_err)
 ;;
 
 (* Calls [f] on each pointer word of a value, with the type of the value it
@@ -371,7 +412,7 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
                    part
                      ~ty:(subst arg_ty)
                      ~place:(Layout.place layout [ Case case; Field j ]))
-               | Alias _ | Abstract -> Ok ())))
+               | Alias _ | Abstract | Abstract_unsized -> Ok ())))
       | other ->
         Or_error.error_s
           [%message
@@ -440,7 +481,7 @@ let ty_may_contain_exn_tag rt_types ty =
                    List.exists ctors ~f:(fun ctor ->
                      List.exists ctor.args ~f:(fun arg_ty ->
                        go ~active_cons ~active_nodes (subst arg_ty)))
-                 | Alias _ | Abstract -> false))))
+                 | Alias _ | Abstract | Abstract_unsized -> false))))
   in
   go ~active_cons:Canonical_name.Set.empty ~active_nodes:Int.Set.empty ty
 ;;
@@ -527,7 +568,7 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
                    part
                      ~ty:(subst arg_ty)
                      ~place:(Layout.place layout [ Case case; Field j ]))
-               | Alias _ | Abstract -> Ok ()))))
+               | Alias _ | Abstract | Abstract_unsized -> Ok ()))))
   in
   go ~ty ~layout ~src
 ;;
@@ -592,6 +633,7 @@ let collect_reachable_fns
     (* By type too: an interior [box] can be at the address of its block, or of
        another part of it. *)
     let visited = Static_visit_key.Hash_set.create () in
+    let visited_pkg_blocks = Nativeint.Hash_set.create () in
     let visit_addr ~ty addr =
       let w =
         ( Type_layout_util.addr_to_nativeint addr
@@ -635,7 +677,74 @@ let collect_reachable_fns
             ~byte_offset:(Addr.diff at start_addr);
           Ok ()))
     in
-    let rec walk_value ~ty ~layout ~src : unit Or_error.t =
+    let rec walk_package_block
+      ~start_addr
+      ~block_opt
+      (info : Runtime_state.Package_info.t)
+      : unit Or_error.t
+      =
+      let key = Type_layout_util.addr_to_nativeint start_addr in
+      if Hash_set.mem visited_pkg_blocks key
+      then Ok ()
+      else (
+        Hash_set.add visited_pkg_blocks key;
+        let record_inline ~ty ~layout ~src =
+          match block_opt with
+          | None -> Ok ()
+          | Some block ->
+            let%bind () = add_value_leaves block ~ty ~layout ~src in
+            add_exn_tag_leaves block ~ty ~layout ~src
+        in
+        Array.fold info.slots ~init:(Ok ()) ~f:(fun acc slot ->
+          let%bind () = acc in
+          match slot with
+          | Val { place; ty = slot_ty } ->
+            let slot_addr = Addr.add start_addr place.offset in
+            let%bind () =
+              record_inline ~ty:slot_ty ~layout:place.layout ~src:slot_addr
+            in
+            walk_value ~ty:slot_ty ~layout:place.layout ~src:slot_addr
+          | Unsized_val_inline { ptr_place; trail_place; ty = slot_ty; _ }
+          | Mut_inline { ptr_place; trail_place; ty = slot_ty; _ } ->
+            let%bind () =
+              match block_opt with
+              | None -> Ok ()
+              | Some block ->
+                add_leaf
+                  block
+                  ~at:(Addr.add start_addr ptr_place.offset)
+                  Block_ptr
+            in
+            let trail_addr = Addr.add start_addr trail_place.offset in
+            let%bind () =
+              record_inline
+                ~ty:slot_ty
+                ~layout:trail_place.layout
+                ~src:trail_addr
+            in
+            walk_value ~ty:slot_ty ~layout:trail_place.layout ~src:trail_addr
+          | Unsized_val_ptr { ptr_place; ty = slot_ty }
+          | Mut_ptr { ptr_place; ty = slot_ty } ->
+            let ptr_addr = Addr.add start_addr ptr_place.offset in
+            let%bind () =
+              match block_opt with
+              | None -> Ok ()
+              | Some block ->
+                add_leaf
+                  block
+                  ~at:ptr_addr
+                  (Value
+                     (Type_layout_util.expand_ty rt_types (Type.ptr slot_ty)))
+            in
+            walk_value
+              ~ty:(Type.ptr slot_ty)
+              ~layout:Eval_slot.ptr_layout
+              ~src:ptr_addr
+          | Exn { place } ->
+            Option.iter block_opt ~f:(fun (_start, block) ->
+              Persisted_block.add_exn_tag block ~byte_offset:place.offset);
+            Ok ()))
+    and walk_value ~ty ~layout ~src : unit Or_error.t =
       if not (Layout.has_ptrs layout)
       then Ok ()
       else (
@@ -647,22 +756,11 @@ let collect_reachable_fns
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
           then Ok ()
           else (
-            let%bind slots, pkg_layout =
-              package_slots_and_layout rt_types psig
-            in
-            List.foldi slots ~init:(Ok ()) ~f:(fun i acc { kind; path = _ } ->
-              let%bind () = acc in
-              let place = Layout.place pkg_layout [ Field i ] in
-              let slot_addr = Addr.add addr place.offset in
-              match kind with
-              | Val slot_ty ->
-                walk_value ~ty:slot_ty ~layout:place.layout ~src:slot_addr
-              | Mut slot_ty ->
-                walk_value
-                  ~ty:(Type.ptr slot_ty)
-                  ~layout:Eval_slot.ptr_layout
-                  ~src:slot_addr
-              | Exn -> Ok ()))
+            let%bind info = resolve_package_info ~state ~rt_types ~addr psig in
+            walk_package_block
+              ~start_addr:addr
+              ~block_opt:(heap_block addr)
+              info)
         | TCon (type_name, args) ->
           let walk_box_or_ptr ~is_ptr args =
             let addr = Memory.load_addr src in
@@ -672,27 +770,65 @@ let collect_reachable_fns
               let elem_ty =
                 Type_layout_util.extract_single_ty_arg args |> Option.value_exn
               in
-              let%bind elem_layout =
-                Type_layout_util.layout_of_ty rt_types elem_ty
+              let block_opt = if is_ptr then heap_block addr else None in
+              let pkg_or_cell =
+                match block_opt with
+                | Some (start, _) ->
+                  let start_addr = Type_layout_util.addr_of_nativeint start in
+                  (match Runtime_state.find_block_meta state start_addr with
+                   | Some (Package info) -> `Package (start, info)
+                   | Some (Cell cell_ty) -> `Cell (start, cell_ty)
+                   | None -> `Normal)
+                | None -> `Normal
               in
-              let%bind () =
-                match is_ptr, heap_block addr with
-                | true, Some block ->
-                  let%bind () =
-                    add_value_leaves
+              match pkg_or_cell with
+              | `Package (start, info) ->
+                walk_package_block
+                  ~start_addr:(Type_layout_util.addr_of_nativeint start)
+                  ~block_opt
+                  info
+              | (`Cell _ | `Normal) as kind ->
+                let%bind walk_ty, walk_layout, walk_src_key =
+                  match kind with
+                  | `Cell (start, cell_ty) ->
+                    (match Type_layout_util.layout_of_ty rt_types elem_ty with
+                     | Ok layout ->
+                       Ok
+                         ( elem_ty
+                         , layout
+                         , Type_layout_util.addr_to_nativeint addr )
+                     | Error _ ->
+                       let%map layout =
+                         Type_layout_util.layout_of_ty rt_types cell_ty
+                       in
+                       cell_ty, layout, start)
+                  | `Normal ->
+                    let%map ty, layout =
+                      resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
+                    in
+                    ty, layout, Type_layout_util.addr_to_nativeint addr
+                in
+                let walk_src =
+                  Type_layout_util.addr_of_nativeint walk_src_key
+                in
+                let%bind () =
+                  match block_opt with
+                  | Some block ->
+                    let%bind () =
+                      add_value_leaves
+                        block
+                        ~ty:walk_ty
+                        ~layout:walk_layout
+                        ~src:walk_src
+                    in
+                    add_exn_tag_leaves
                       block
-                      ~ty:elem_ty
-                      ~layout:elem_layout
-                      ~src:addr
-                  in
-                  add_exn_tag_leaves
-                    block
-                    ~ty:elem_ty
-                    ~layout:elem_layout
-                    ~src:addr
-                | true, None | false, _ -> Ok ()
-              in
-              walk_value ~ty:elem_ty ~layout:elem_layout ~src:addr)
+                      ~ty:walk_ty
+                      ~layout:walk_layout
+                      ~src:walk_src
+                  | None -> Ok ()
+                in
+                walk_value ~ty:walk_ty ~layout:walk_layout ~src:walk_src)
           in
           (match Builtin_type.find_kind type_name, args with
            | Some (String | Int | Bool | Char | Unit | Raw_ptr | Exn_tag), []
@@ -849,7 +985,7 @@ let collect_reachable_fns
                        ~ty:(subst arg_ty)
                        ~layout:place.layout
                        ~src:(Addr.add src place.offset))
-                 | Alias _ | Abstract -> Ok ())))
+                 | Alias _ | Abstract | Abstract_unsized -> Ok ())))
         | TArrow _ ->
           let addr = Memory.load_addr src in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
@@ -997,21 +1133,22 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
           then true
           else (
             Hash_set.add visited w;
-            Type_layout_util.register_package_sig_types rt_types psig;
-            let slots = Type.package_slots psig in
-            let pkg_layout =
-              Or_error.ok_exn (Type_layout_util.package_layout rt_types slots)
-            in
-            List.for_alli slots ~f:(fun i { kind; path = _ } ->
-              match kind with
-              | Val slot_ty ->
-                let place = Layout.place pkg_layout [ Field i ] in
-                go
-                  ~ty:slot_ty
-                  ~layout:place.layout
-                  ~src:(Addr.add addr place.offset)
-              | Mut _ -> false
-              | Exn -> true)))
+            match resolve_package_info ~state ~rt_types ~addr psig with
+            | Error _ -> false
+            | Ok info ->
+              Array.for_all info.slots ~f:(function
+                | Val { place; ty = slot_ty } ->
+                  go
+                    ~ty:slot_ty
+                    ~layout:place.layout
+                    ~src:(Addr.add addr place.offset)
+                | Unsized_val_inline { trail_place; ty = slot_ty; _ } ->
+                  go
+                    ~ty:slot_ty
+                    ~layout:trail_place.layout
+                    ~src:(Addr.add addr trail_place.offset)
+                | Exn _ -> true
+                | Unsized_val_ptr _ | Mut_ptr _ | Mut_inline _ -> false)))
       | TCon (type_name, args) ->
         (match Builtin_type.find_kind type_name, args with
          | Some (String | Int | Bool | Char | Unit | Raw_ptr | Exn_tag), []
@@ -1033,10 +1170,12 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
                let elem_ty =
                  Type_layout_util.extract_single_ty_arg args |> Option.value_exn
                in
-               let elem_layout =
-                 Type_layout_util.layout_of_ty_exn rt_types elem_ty
-               in
-               go ~ty:elem_ty ~layout:elem_layout ~src:addr))
+               match
+                 resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
+               with
+               | Ok (elem_ty, elem_layout) ->
+                 go ~ty:elem_ty ~layout:elem_layout ~src:addr
+               | Error _ -> false))
          | Some Exn, [] ->
            let addr = Memory.load_addr src in
            if Addr.is_non_pointer addr
@@ -1107,7 +1246,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
                      ~ty:(subst arg_ty)
                      ~layout:place.layout
                      ~src:(Addr.add src place.offset))
-               | Alias _ | Abstract -> true)))
+               | Alias _ | Abstract | Abstract_unsized -> true)))
       | TArrow _ ->
         let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
@@ -1370,8 +1509,8 @@ let lower_persistent_global
                   Type_layout_util.extract_single_ty_arg args
                   |> Option.value_exn
                 in
-                let%bind elem_layout =
-                  Type_layout_util.layout_of_ty rt_types elem_ty
+                let%bind elem_ty, elem_layout =
+                  resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
                 in
                 let sid = Prog_ctx.reserve_static_id prog in
                 Hashtbl.set t.static_visited ~key ~data:sid;
@@ -1533,9 +1672,8 @@ let lower_persistent_global
                          ~ty:(Type.to_string_hum ty : string)]))
            | TArrow _ -> emit_static_arrow ~ty ~addr ~visit_key:key
            | TPackage psig ->
-             let%bind slots, pkg_layout =
-               package_slots_and_layout rt_types psig
-             in
+             let%bind info = resolve_package_info ~state ~rt_types ~addr psig in
+             let pkg_layout = info.layout in
              let sid = Prog_ctx.reserve_static_id prog in
              Hashtbl.set t.static_visited ~key ~data:sid;
              let total_bytes = Layout.bytes pkg_layout in
@@ -1547,44 +1685,71 @@ let lower_persistent_global
                ~bitmap:ptr_bitmap
                ~relocs
                ~word_off:0;
-             List.iteri slots ~f:(fun i { kind; path = _ } ->
-               match kind with
-               | Exn ->
-                 let place = Layout.place pkg_layout [ Field i ] in
+             Array.iter info.slots ~f:(function
+               | Exn { place } ->
                  let eval_exn_id =
                    Int64_u.to_int (Memory.load_64 (Addr.add addr place.offset))
                  in
                  let core_exn_id = lift_exn_id prog state eval_exn_id in
                  write_i64_le buf place.offset core_exn_id
-               | Val _ | Mut _ -> ());
+               | Val _
+               | Unsized_val_inline _
+               | Unsized_val_ptr _
+               | Mut_ptr _
+               | Mut_inline _ -> ());
              let%map () =
-               List.foldi
-                 slots
-                 ~init:(Ok ())
-                 ~f:(fun i acc { kind; path = _ } ->
-                   let%bind () = acc in
-                   let place = Layout.place pkg_layout [ Field i ] in
-                   match kind with
-                   | Val slot_ty ->
-                     let slot_src = Addr.add addr place.offset in
-                     let%bind () =
-                       patch_exn_tags_in_bytes
-                         ~ty:slot_ty
-                         ~layout:place.layout
-                         ~src:slot_src
-                         ~dst_bytes:buf
-                         ~dst_offset:place.offset
-                     in
-                     emit_static_inline
+               Array.fold info.slots ~init:(Ok ()) ~f:(fun acc slot ->
+                 let%bind () = acc in
+                 match slot with
+                 | Val { place; ty = slot_ty } ->
+                   let slot_src = Addr.add addr place.offset in
+                   let%bind () =
+                     patch_exn_tags_in_bytes
                        ~ty:slot_ty
                        ~layout:place.layout
                        ~src:slot_src
-                       ~relocs
-                       ~byte_off:place.offset
-                   | Mut _ ->
-                     Or_error.error_string
-                       "Persistent_lift: Mut slot in static package"
-                   | Exn -> Ok ())
+                       ~dst_bytes:buf
+                       ~dst_offset:place.offset
+                   in
+                   emit_static_inline
+                     ~ty:slot_ty
+                     ~layout:place.layout
+                     ~src:slot_src
+                     ~relocs
+                     ~byte_off:place.offset
+                 | Unsized_val_inline
+                     { ptr_place; trail_place; trail_addr_offset; ty = slot_ty }
+                   ->
+                   assert (ptr_place.offset % 8 = 0);
+                   relocs.(ptr_place.offset / 8)
+                   <- Some
+                        (if trail_addr_offset = 0
+                         then Static_data.Word.Static_addr sid
+                         else
+                           Static_data.Word.Reloc
+                             { static_id = sid; offset = trail_addr_offset });
+                   let trail_src = Addr.add addr trail_place.offset in
+                   let%bind () =
+                     patch_exn_tags_in_bytes
+                       ~ty:slot_ty
+                       ~layout:trail_place.layout
+                       ~src:trail_src
+                       ~dst_bytes:buf
+                       ~dst_offset:trail_place.offset
+                   in
+                   emit_static_inline
+                     ~ty:slot_ty
+                     ~layout:trail_place.layout
+                     ~src:trail_src
+                     ~relocs
+                     ~byte_off:trail_place.offset
+                 | Mut_ptr _ | Mut_inline _ ->
+                   Or_error.error_string
+                     "Persistent_lift: mutable slot in static package"
+                 | Unsized_val_ptr _ ->
+                   Or_error.error_string
+                     "Persistent_lift: repacked unsized slot in static package"
+                 | Exn _ -> Ok ())
              in
              Prog_ctx.define_static_scanned
                prog
@@ -2020,7 +2185,7 @@ let lower_persistent_global
                          ~src:(Addr.add src place.offset)
                          ~relocs
                          ~byte_off:(byte_off + place.offset))
-                   | Alias _ | Abstract -> Ok ())))
+                   | Alias _ | Abstract | Abstract_unsized -> Ok ())))
           | other ->
             Or_error.error_s
               [%message
@@ -2149,6 +2314,7 @@ let lower_persistent_global
           match ty, heap_block_start addr with
           | TCon (name, _), Some start when is_mutable_block name ->
             emit_block_ref b ~start ~addr
+          | TPackage _, Some start -> emit_block_ref b ~start ~addr
           | _ ->
             (* By type too, as [static_visited]. Also a [ptr] outside the heap:
                to a zero-size value, the shared empty block. *)
@@ -2161,11 +2327,11 @@ let lower_persistent_global
             call_node b ensure_fn)
       and emit_block_ref b ~start ~addr =
         let%map ensure_fn = ensure_block ~start_key:start in
-        Builder.ptr_add_const
-          b
-          Gc
-          (call_node b ensure_fn)
-          (Addr.diff addr (Type_layout_util.addr_of_nativeint start))
+        let base = call_node b ensure_fn in
+        let offset =
+          Addr.diff addr (Type_layout_util.addr_of_nativeint start)
+        in
+        if offset = 0 then base else Builder.ptr_add_const b Gc base offset
       and ensure_block ~start_key : Fn_id.t Or_error.t =
         let start = Type_layout_util.addr_of_nativeint start_key in
         let node_key : Dyn_node_key.t = Block start_key in
@@ -2464,6 +2630,12 @@ let lower_persistent_global
                  | None ->
                    Or_error.error_string
                      "Persistent_lift: array buffer outside the heap")
+              | Block_ptr ->
+                (match heap_block_start addr with
+                 | Some start -> emit_block_ref nb ~start ~addr
+                 | None ->
+                   Or_error.error_string
+                     "Persistent_lift: block pointer outside the heap")
             in
             Builder.store nb ~ptr:blk_raw ~offset:(word * 8) ~value:v (Ptr Gc)))
       and ensure_dyn_node ~ty ~addr ~node_key : Fn_id.t Or_error.t =
@@ -2545,8 +2717,8 @@ let lower_persistent_global
                   Type_layout_util.extract_single_ty_arg args
                   |> Option.value_exn
                 in
-                let%bind elem_layout =
-                  Type_layout_util.layout_of_ty rt_types elem_ty
+                let%bind elem_ty, elem_layout =
+                  resolve_cell_ty_and_layout ~state ~rt_types ~addr elem_ty
                 in
                 let elem_bytes = Layout.bytes elem_layout in
                 let elem_bm = Layout.ptr_bitmap elem_layout in
@@ -2679,80 +2851,13 @@ let lower_persistent_global
                     "Persistent_lift: cannot emit dynamic block for type"
                       ~ty:(Type.to_string_hum ty : string)])
            | TArrow _ -> ensure_dyn_arrow ~ty ~addr ~node_key
-           | TPackage psig ->
-             let%bind slots, pkg_layout =
-               package_slots_and_layout rt_types psig
-             in
-             let pkg_bytes = Layout.bytes pkg_layout in
-             let pkg_bm = Layout.ptr_bitmap pkg_layout in
-             with_dyn_node ~node_key (fun nb ~node_slot ->
-               let hdr = emit_layout_header prog nb pkg_layout in
-               let blk =
-                 Builder.emit_val nb (Ptr Gc) (Gc_alloc { header = hdr })
-               in
-               let blk_raw = Builder.as_raw nb blk in
-               let%bind () =
-                 if pkg_bytes > 0
-                 then (
-                   let raw = Layout_mem.read_bytes addr ~len:pkg_bytes in
-                   sanitize_ptr_words_in_bytes
-                     ~src:addr
-                     ~bitmap:pkg_bm
-                     ~dst_bytes:raw
-                     ~dst_byte_off:0;
-                   let%map () =
-                     List.foldi
-                       slots
-                       ~init:(Ok ())
-                       ~f:(fun i acc { kind; path = _ } ->
-                         let%bind () = acc in
-                         let place = Layout.place pkg_layout [ Field i ] in
-                         match kind with
-                         | Exn ->
-                           let eval_exn_id =
-                             Int64_u.to_int
-                               (Memory.load_64 (Addr.add addr place.offset))
-                           in
-                           let core_exn_id =
-                             lift_exn_id prog state eval_exn_id
-                           in
-                           write_i64_le raw place.offset core_exn_id;
-                           Ok ()
-                         | Val slot_ty ->
-                           patch_exn_tags_in_bytes
-                             ~ty:slot_ty
-                             ~layout:place.layout
-                             ~src:(Addr.add addr place.offset)
-                             ~dst_bytes:raw
-                             ~dst_offset:place.offset
-                         | Mut _ -> Ok ())
-                   in
-                   emit_bytes nb ~bytes:raw ~dst:blk_raw)
-                 else Ok ()
-               in
-               Builder.store nb ~ptr:node_slot ~offset:0 ~value:blk (Ptr Gc);
-               List.foldi
-                 slots
-                 ~init:(Ok ())
-                 ~f:(fun i acc { kind; path = _ } ->
-                   let%bind () = acc in
-                   let place = Layout.place pkg_layout [ Field i ] in
-                   match kind with
-                   | Val slot_ty ->
-                     emit_dyn_inline_ptrs
-                       nb
-                       ~ty:slot_ty
-                       ~layout:place.layout
-                       ~src:(Addr.add addr place.offset)
-                       ~dst:(Builder.ptr_add_const nb Raw blk_raw place.offset)
-                   | Mut slot_ty ->
-                     emit_dyn_inline_ptrs
-                       nb
-                       ~ty:(Type.ptr slot_ty)
-                       ~layout:Eval_slot.ptr_layout
-                       ~src:(Addr.add addr place.offset)
-                       ~dst:(Builder.ptr_add_const nb Raw blk_raw place.offset)
-                   | Exn -> Ok ()))
+           | TPackage _ ->
+             (* Every non-empty heap package lifts through [ensure_block] (via
+                [emit_dyn_ptr_val]), and empty zero-size packages satisfy
+                [is_pure_static_graph] and lift statically. *)
+             Or_error.error_string
+               "Persistent_lift: unreachable dynamic TPackage in \
+                ensure_dyn_node"
            | other ->
              Or_error.error_s
                [%message

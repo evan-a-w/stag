@@ -828,6 +828,22 @@ module Package : sig
     -> (Expected.t -> 'a)
     -> 'a
 
+  (** Takes the read-only address of an immutable [val] slot (or a [val mut]
+      slot sealed as [val]) of a package whose evaluated mode is [pkg_mode].
+      When [not slot_is_mut], requires [pkg_mode] to be [global] unless
+      [content_ty] crosses locality, because the resulting [ptr] cell has no
+      locality axis and reading through it yields [global] values. *)
+  val addr_of_mode
+    :  Ctx.t
+    -> Expected.t
+    -> pkg_mode:Mode.Var.t
+    -> slot_is_mut:bool
+    -> content_ty:Type.ty
+    -> ptr_ty:Type.ty
+    -> name:string
+    -> loc:Loc.t
+    -> unit
+
   (** Takes the address of a [val mut] slot of a package whose evaluated mode is
       [pkg_mode]. *)
   val addr_mut_of_mode
@@ -888,6 +904,21 @@ module Package : sig
     -> loc:Loc.t
     -> (Expected.t -> 'a)
     -> 'a
+
+  (** Uses [pkg_entry] (crossing [locks]) and takes the read-only address of an
+      immutable [val] slot (or a [val mut] slot sealed as [val]). *)
+  val addr
+    :  ?embedding:((unit -> unit) -> unit)
+    -> Ctx.t
+    -> Expected.t
+    -> pkg_entry:Env.Entry.t
+    -> locks:Env.Lock.t list
+    -> slot_is_mut:bool
+    -> content_ty:Type.ty
+    -> ptr_ty:Type.ty
+    -> name:string
+    -> loc:Loc.t
+    -> unit
 
   (** Uses [pkg_entry] (crossing [locks]) and takes the address of a [val mut]
       slot, returning a pointer whose mode reflects the package and slot's

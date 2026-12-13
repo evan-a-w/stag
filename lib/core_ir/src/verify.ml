@@ -938,6 +938,52 @@ let check_static ~is_extern (program : Program.t) sid (s : Static_data.t)
                    (i : int)
                    (wi : int)
                    (sid : Static_id.t)])
+        | Reloc { static_id = _; offset } when not resolve ->
+          if offset >= 0
+          then Ok ()
+          else
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: negative Reloc offset"
+                  (i : int)
+                  (wi : int)
+                  (offset : int)]
+        | Reloc { static_id = sid; offset } ->
+          let%bind () =
+            if offset >= 0
+            then Ok ()
+            else
+              Or_error.error_s
+                [%message
+                  "Core_ir.Verify: negative Reloc offset"
+                    (i : int)
+                    (wi : int)
+                    (offset : int)]
+          in
+          let%bind target = find_static ~what:"static ptr word" program sid in
+          let%bind payload_bytes =
+            match target.kind with
+            | Bytes s -> Ok (String.length s)
+            | Scanned { words; _ } -> Ok (Array.length words * 8)
+            | Type_desc _ | Array_desc _ | C_string _ | Zero_buf _ ->
+              Or_error.error_s
+                [%message
+                  "Core_ir.Verify: static scanned ptr word points to Raw static"
+                    (i : int)
+                    (wi : int)
+                    (sid : Static_id.t)]
+          in
+          if offset = 0 || offset < payload_bytes
+          then Ok ()
+          else
+            Or_error.error_s
+              [%message
+                "Core_ir.Verify: Reloc offset out of bounds"
+                  (i : int)
+                  (wi : int)
+                  (sid : Static_id.t)
+                  (offset : int)
+                  (payload_bytes : int)]
         | Int64 _ | Fn_addr _ ->
           Or_error.error_s
             [%message
@@ -948,6 +994,25 @@ let check_static ~is_extern (program : Program.t) sid (s : Static_data.t)
       else (
         match w with
         | Static_data.Word.Int64 _ | Fn_addr _ | Static_addr _ | Null -> Ok ()
+        | Reloc { static_id = sid; offset } ->
+          let%bind () =
+            if offset >= 0
+            then Ok ()
+            else
+              Or_error.error_s
+                [%message
+                  "Core_ir.Verify: negative Reloc offset"
+                    (i : int)
+                    (wi : int)
+                    (offset : int)]
+          in
+          if resolve
+          then (
+            let%map (_ : Static_data.t) =
+              find_static ~what:"static non-ptr word" program sid
+            in
+            ())
+          else Ok ()
         | Tag n ->
           Or_error.error_s
             [%message

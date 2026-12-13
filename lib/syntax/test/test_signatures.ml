@@ -230,3 +230,47 @@ end
     t.stag:1:31-34: expected a mode like `local`, or a mode variable like `'m`, found `end`
     |}]
 ;;
+
+let%expect_test "unsized types and mode constraints" =
+  print
+    {|
+module type UNSIZED_SIG = sig
+  type t : unsized
+  type box_like['a] : unsized
+  type row_like['a, {..'r}] : unsized
+  val id_ptr : ptr['a] -> ptr['a] with 'a : unsized
+  val id_row : ptr[{..'r}] -> ptr[{..'r}] with ..'r : unsized
+  val mixed : ptr['a] -> 'b -> ptr['a] with 'a : unsized and 'b : pointer_free
+  type unsized = int
+  val unsized : unsized
+end
+let unsized = 1
+let id_ptr (p : ptr['a]) : ptr['a] with 'a : unsized = p
+|};
+  [%expect
+    {|
+    module type UNSIZED_SIG = sig
+      type t : unsized
+      type box_like['a] : unsized
+      type row_like['a, {..'r}] : unsized
+      val id_ptr : ptr['a] -> ptr['a] with 'a : unsized
+      val id_row : ptr[{..'r}] -> ptr[{..'r}] with ..'r : unsized
+      val mixed : ptr['a] -> 'b -> ptr['a] with 'a : unsized and 'b : pointer_free
+      type unsized = int
+      val unsized : unsized
+    end
+
+    let unsized = 1
+    let id_ptr (p : ptr['a]) : ptr['a] with 'a : unsized = p
+    |}];
+  print_error "module type BAD = UNSIZED_SIG with type t : unsized";
+  print_error "module type BAD = sig type t : bogus end";
+  print_error
+    "module type BAD = sig val f : ptr['a] -> unit with 'a : bogus end";
+  [%expect
+    {|
+    t.stag:1:40-41: expected `type t = ty` after `with`
+    t.stag:1:31-36: expected `unsized`, found `bogus`
+    t.stag:1:56-61: expected `pointer_free` or `unsized`, found `bogus`
+    |}]
+;;

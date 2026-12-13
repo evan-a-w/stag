@@ -4,15 +4,18 @@ module Leaf = struct
   type t =
     | Value of Type.ty
     | Array_buffer
+    | Block_ptr
 
   let key = function
-    | Value ty -> Some (Mono_type.Subst.key_of_concrete_ty ty)
-    | Array_buffer -> None
+    | Value ty -> `Value (Mono_type.Subst.key_of_concrete_ty ty)
+    | Array_buffer -> `Array_buffer
+    | Block_ptr -> `Block_ptr
   ;;
 
   let to_string_hum = function
     | Value ty -> Type.to_string_hum ty
     | Array_buffer -> "an array's buffer"
+    | Block_ptr -> "a block pointer"
   ;;
 end
 
@@ -37,7 +40,13 @@ let add_leaf t ~word leaf =
     Hashtbl.set t.leaves ~key:word ~data:leaf;
     Ok ()
   | Some existing ->
-    if [%equal: Mono_type.Key.t option] (Leaf.key existing) (Leaf.key leaf)
+    let equal_key a b =
+      match a, b with
+      | `Value k1, `Value k2 -> Mono_type.Key.equal k1 k2
+      | `Array_buffer, `Array_buffer | `Block_ptr, `Block_ptr -> true
+      | (`Value _ | `Array_buffer | `Block_ptr), _ -> false
+    in
+    if equal_key (Leaf.key existing) (Leaf.key leaf)
     then Ok ()
     else
       Or_error.error_s

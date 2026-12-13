@@ -596,10 +596,15 @@ let optional_presence t =
   else None
 ;;
 
-let pointer_free t =
+let layout_constraint t var : Mode_expr.Constraint.t =
   match peek t with
-  | Lident "pointer_free" -> advance t
-  | _ -> expected t "`pointer_free`"
+  | Lident "pointer_free" ->
+    advance t;
+    Pointer_free var
+  | Lident "unsized" ->
+    advance t;
+    Unsized var
+  | _ -> expected t "`pointer_free` or `unsized`"
 ;;
 
 (** [with 'm <= 'n and ...], after the [with]. *)
@@ -612,8 +617,7 @@ let mode_constraints t =
         let var = layout_var t in
         if not (is t Colon) then expected t "`:`";
         advance t;
-        pointer_free t;
-        Pointer_free var
+        layout_constraint t var
       | _ ->
         let lower = constraint_term t in
         if not (is t Less && Token.equal (peek_at t 1) Equal)
@@ -2263,7 +2267,7 @@ let type_kind t ~(parsed : Type_decl.Kind.t -> unit) : Type_decl.Kind.t =
 ;;
 
 (* [salvage] is told what parsed of it so far, as it is parsed. *)
-let type_decl t ~salvage : Type_decl.t =
+let type_decl ?(allow_unsized = true) t ~salvage : Type_decl.t =
   let nonrec_ = nonrec_ t in
   let name = lident t ~what:"a type name" in
   let salvage params kind =
@@ -2287,6 +2291,14 @@ let type_decl t ~salvage : Type_decl.t =
     then (
       advance t;
       type_kind t ~parsed:(salvage params))
+    else if allow_unsized && is t Colon
+    then (
+      advance t;
+      match peek t with
+      | Lident "unsized" ->
+        advance t;
+        Abstract_unsized
+      | _ -> expected t "`unsized`")
     else Abstract
   in
   salvage params kind;
@@ -2848,7 +2860,7 @@ and constraints t ~start mty =
           | _ -> List.rev acc
         in
         let modules = modules [] in
-        let decl = type_decl t ~salvage:ignore in
+        let decl = type_decl ~allow_unsized:false t ~salvage:ignore in
         (match decl.kind with
          | Alias _ -> ()
          | _ -> fail (prev_loc t) "expected `type t = ty` after `with`");

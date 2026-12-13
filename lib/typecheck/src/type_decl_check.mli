@@ -16,6 +16,18 @@ val duplicate_param
   -> Type_decl.t
   -> Typecheck_error.t option
 
-(** The first error of [duplicate_param], a member's modality, or an unbound or
-    kind-mismatched variable in the declaration's body. *)
-val error : type_name:string -> Type_decl.t -> Typecheck_error.t option
+(** The error if [decl] is [type t : unsized], which is only valid in
+    signatures. *)
+val abstract_unsized
+  :  type_name:string
+  -> Type_decl.t
+  -> Typecheck_error.t option
+
+(** The first error of [abstract_unsized] (unless [allow_unsized]),
+    [duplicate_param], a member's modality, or an unbound or kind-mismatched
+    variable in the declaration's body. *)
+val error
+  :  ?allow_unsized:bool
+  -> type_name:string
+  -> Type_decl.t
+  -> Typecheck_error.t option

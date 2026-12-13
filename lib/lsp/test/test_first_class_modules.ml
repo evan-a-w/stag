@@ -241,7 +241,7 @@ let use (p : (module S)) =
 let%expect_test "first-class modules semantic tokens" =
   let source =
     {|module type S = sig
-  type t
+  type t : unsized
   val x : box[t]
   val f : box[t] -> int
 end
@@ -277,6 +277,7 @@ let use (e : (module S)) =
         0:16+3 Keyword "sig"
         1:2+4 Keyword "type"
         1:7+1 Type (declaration) "t"
+        1:11+7 Variable "unsized"
         2:2+3 Keyword "val"
         2:6+1 Variable (declaration) "x"
         2:10+3 Type "box"
@@ -384,5 +385,65 @@ let use (e : (module S)) =
         19:2+1 Namespace "U"
         19:4+1 Function "f"
         19:6+1 Variable "b"
+        |}])
+;;
+
+let%expect_test "unsized first-class modules: Package_addr hover and definition"
+  =
+  let source =
+    {|module type UNSIZED_BOX = sig
+  type t : unsized
+  val x : t
+  val mut y : t
+  val n : int
+  val read : ptr[t] @ read_only -> int
+  val bump : ptr[t] -> int
+end
+
+let id_ptr (p : ptr['a] @ 'm) : ptr['a] @ 'm with 'a : unsized = p
+
+let use_unsized (e : (module UNSIZED_BOX)) =
+  let module U = (val e) in
+  let px = id_ptr (&U.x) in
+  let py = id_ptr (&U.y) in
+  let pn = &U.n in
+  Int.add (U.read px) (Int.add (U.bump py) pn.*)
+|}
+  in
+  Client.with_server
+    ~files:[ "a.stag", source ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      [%expect {| |}];
+      print_at
+        client
+        "a.stag"
+        [ 1, 7 (* t in type t : unsized *)
+        ; 9, 4 (* id_ptr *)
+        ; 13, 19 (* & in &U.x *)
+        ; 13, 22 (* U.x in &U.x *)
+        ; 14, 19 (* & in &U.y *)
+        ; 14, 22 (* U.y in &U.y *)
+        ; 15, 11 (* & in &U.n *)
+        ; 15, 14 (* U.n in &U.n *)
+        ];
+      [%expect
+        {|
+        1:7 1:7-1:8 ```stag type t ```
+        1:7 no definition
+        9:4 9:4-9:10 ```stag A.id_ptr : ptr['a] -> ptr['a] ```
+        9:4 -> a.stag 9:4-9:10
+        13:19 13:18-13:24 ```stag ptr[U.t] ```
+        13:19 no definition
+        13:22 13:20-13:23 ```stag U.x : U.t ```
+        13:22 -> a.stag 12:13-12:14
+        14:19 14:18-14:24 ```stag ptr[U.t] ```
+        14:19 no definition
+        14:22 14:20-14:23 ```stag U.y : U.t ```
+        14:22 -> a.stag 12:13-12:14
+        15:11 15:11-15:15 ```stag ptr[int] ```
+        15:11 no definition
+        15:14 15:12-15:15 ```stag U.n : int ```
+        15:14 -> a.stag 12:13-12:14
         |}])
 ;;

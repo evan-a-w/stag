@@ -1075,7 +1075,7 @@ let print_parts ty =
     | TPackage psig ->
       List.iter (Type.package_slots psig) ~f:(fun slot ->
         match slot.kind with
-        | Val ty | Mut ty -> go_ty ty
+        | Val ty | Unsized_val ty | Mut ty | Unsized_mut ty -> go_ty ty
         | Exn -> ())
   and go_row (row : Type.row) =
     match row with

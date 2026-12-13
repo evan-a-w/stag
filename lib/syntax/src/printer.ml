@@ -1154,6 +1154,7 @@ and type_decl roots ({ name; params; kind; nonrec_ } : Type_decl.t) =
   in
   let rec kind_doc : Type_decl.Kind.t -> _ = function
     | Abstract -> lhs
+    | Abstract_unsized -> lhs ^^ text " : unsized"
     | Malformed kind -> kind_doc kind
     | Alias t when starts_with_splice t ->
       definition lhs (parens (type_expr_doc roots t))

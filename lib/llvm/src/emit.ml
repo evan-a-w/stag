@@ -554,7 +554,7 @@ module Make (B : Ir_builder_intf.S) = struct
     in
     let static_word_ty = function
       | Core_ir.Static_data.Word.Int64 _ | Tag _ -> ty_i64
-      | Fn_addr _ | Static_addr _ | Null -> ty_raw
+      | Fn_addr _ | Static_addr _ | Reloc _ | Null -> ty_raw
     in
     let static_globals =
       Map.map program.statics ~f:(fun (s : Core_ir.Static_data.t) ->
@@ -598,16 +598,18 @@ module Make (B : Ir_builder_intf.S) = struct
             ~ty
             ~align:8)
     in
-    let static_raw_const (sid : Core_ir.Static_id.t) =
+    let static_raw_const ?(offset = 0) (sid : Core_ir.Static_id.t) =
       let g_ptr = B.const_global_ptr b (Map.find_exn static_globals sid) in
       match (Map.find_exn program.statics sid).kind with
-      | C_string _ | Zero_buf _ | Type_desc _ | Array_desc _ -> g_ptr
-      | Bytes _ | Scanned _ -> B.const_gep_bytes b g_ptr 8
+      | C_string _ | Zero_buf _ | Type_desc _ | Array_desc _ ->
+        if offset = 0 then g_ptr else B.const_gep_bytes b g_ptr offset
+      | Bytes _ | Scanned _ -> B.const_gep_bytes b g_ptr (8 + offset)
     in
     let static_word_const = function
       | Core_ir.Static_data.Word.Int64 n -> B.const_int b ty_i64 n
       | Fn_addr fid -> B.const_fn_ptr b (Map.find_exn user_fns fid)
       | Static_addr sid -> static_raw_const sid
+      | Reloc { static_id; offset } -> static_raw_const ~offset static_id
       | Null -> B.const_null b ty_raw
       | Tag n -> B.const_int b ty_i64 (Int64.of_int n)
     in

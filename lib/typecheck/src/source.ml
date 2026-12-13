@@ -68,7 +68,9 @@ module Recorded = struct
     let kind : Type.Package_slot.kind =
       match kind with
       | Val r -> Val (ty t r ~rank)
+      | Unsized_val r -> Unsized_val (ty t r ~rank)
       | Mut r -> Mut (ty t r ~rank)
+      | Unsized_mut r -> Unsized_mut (ty t r ~rank)
       | Exn -> Exn
     in
     { path; kind }
@@ -442,6 +444,13 @@ module Expr = struct
           ; content_ty : Type.ty
           ; value : t
           }
+      | Package_addr of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; ptr_ty : Type.ty
+          }
       | Package_addr_mut of
           { pkg : t
           ; index : int
@@ -718,6 +727,8 @@ module Expr = struct
     | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
       Package_set_mut
         { pkg = sub pkg; index; slot_kinds; content_ty; value = sub value }
+    | Package_addr { pkg; index; slot_kinds; content_ty } ->
+      Package_addr { pkg = sub pkg; index; slot_kinds; content_ty; ptr_ty = ty }
     | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
       Package_addr_mut
         { pkg = sub pkg; index; slot_kinds; content_ty; ptr_ty = ty }
@@ -888,6 +899,14 @@ module Expr = struct
         ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
         ; content_ty = Recorded.ty recorded content_ty ~rank:0
         ; value = sub value
+        }
+    | Package_addr { pkg; index; slot_kinds; content_ty } ->
+      Package_addr
+        { pkg = sub pkg
+        ; index
+        ; slot_kinds = Recorded.package_slots recorded slot_kinds ~rank:0
+        ; content_ty = Recorded.ty recorded content_ty ~rank:0
+        ; ptr_ty = Recorded.ty recorded expr.ty ~rank:0
         }
     | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
       Package_addr_mut

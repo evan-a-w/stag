@@ -123,7 +123,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
       | Record fields ->
         List.iter fields ~f:(fun (_, ty) -> type_expr ~shadowed ty)
       | Alias ty -> type_expr ~shadowed ty
-      | Abstract | Splice _ -> ()
+      | Abstract | Abstract_unsized | Splice _ -> ()
       | Malformed k -> kind k
     in
     kind decl.kind

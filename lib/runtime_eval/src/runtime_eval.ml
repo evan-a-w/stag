@@ -66,20 +66,20 @@ module Fn_region = struct
     | Open _ | Exited -> ()
   ;;
 
-  let release rt t =
+  let release state t =
     (match !t with
-     | Open mark -> Rt.region_exit rt mark
+     | Open mark -> Runtime_state.region_exit state mark
      | Dormant | Exited -> ());
     t := Dormant
   ;;
 
-  let exclave rt t ~snapshot =
+  let exclave state t ~snapshot =
     match !t with
     | Open mark ->
       (* The enclosing call is still responsible for this mark if saving its
          closure environment fails. *)
       let saved = snapshot () in
-      Rt.region_exit rt mark;
+      Runtime_state.region_exit state mark;
       t := Exited;
       Some saved
     | Dormant | Exited ->
@@ -106,14 +106,14 @@ module Frame = struct
     if Fn_region.is_open t.fn_region then t.fn_region := Fn_region.Dormant
   ;;
 
-  let release_regions rt ~inner_regions ~fn_region =
+  let release_regions state ~inner_regions ~fn_region =
     List.iter !inner_regions ~f:(fun (r : Region_entry.t) ->
       if not r.exited
       then (
         r.exited <- true;
-        Rt.region_exit rt r.mark));
+        Runtime_state.region_exit state r.mark));
     inner_regions := [];
-    Fn_region.release rt fn_region
+    Fn_region.release state fn_region
   ;;
 
   let ensure_region_open rt t =
@@ -203,15 +203,15 @@ module Call_state = struct
     ; inner_regions : Region_entry.t list ref
     }
 
-  let release rt t =
+  let release state t =
     Frame.release_regions
-      rt
+      state
       ~inner_regions:t.inner_regions
       ~fn_region:t.fn_region;
     if t.shadow_pushed
     then (
       t.shadow_pushed <- false;
-      Rt.shadow_pop_frame rt)
+      Rt.shadow_pop_frame (Runtime_state.rt state))
   ;;
 
   let push rt t (desc : Header.t) =
@@ -223,7 +223,7 @@ module Call_state = struct
   let replace state t layout =
     let rt = Runtime_state.rt state in
     let desc = Runtime_state.frame_desc_of_layout state layout in
-    release rt t;
+    release state t;
     push rt t desc
   ;;
 end
@@ -475,7 +475,7 @@ let with_fresh_frame t layout ~f =
   let frame = Rt.shadow_push_frame rt ~desc:frame_desc in
   Exn.protect
     ~finally:(fun () ->
-      Frame.release_regions rt ~inner_regions ~fn_region;
+      Frame.release_regions t.state ~inner_regions ~fn_region;
       Rt.shadow_pop_frame rt)
     ~f:(fun () ->
       Fn_region.ensure_open rt fn_region;
@@ -506,7 +506,7 @@ let with_call_frame t ~loc layout ~f =
    | Error err -> raise (Eval_failed err));
   Exn.protect
     ~finally:(fun () ->
-      Call_state.release rt st;
+      Call_state.release t.state st;
       Memory.store_addr (Rt.Global.addr t.tail_owner) (Addr.null ());
       Budget.exit t.budget)
     ~f:(fun () ->
@@ -527,7 +527,8 @@ module For_testing = struct
       with_call_frame t ~loc:Loc.none layout ~f:(fun st ->
         Fn_region.ensure_open rt st.fn_region;
         f ~replace:(Call_state.replace t.state st) ~exclave:(fun ~snapshot ->
-          ignore (Fn_region.exclave rt st.fn_region ~snapshot : unit option))))
+          ignore
+            (Fn_region.exclave t.state st.fn_region ~snapshot : unit option))))
   ;;
 end
 
@@ -1215,8 +1216,8 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     in
     Memory.store_addr dst handle;
     Done
-  | Ptr_make { value; value_slot; content_layout; placement }
-  | Box_make { value; value_slot; content_layout; placement } ->
+  | Ptr_make { value; value_slot; content_layout; content_ty; placement }
+  | Box_make { value; value_slot; content_layout; content_ty; placement } ->
     eval_into_slot t frame value value_slot;
     let rt = Runtime_state.rt t.state in
     let src = slot_addr frame.frame value_slot in
@@ -1225,6 +1226,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk = Runtime_state.alloc_block t.state ~placement content_layout in
+    Runtime_state.register_cell t.state blk content_ty;
     Memory.store_addr dst blk;
     Layout_mem.copy content_layout ~src ~dst:blk;
     Done
@@ -1569,7 +1571,8 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
   | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
     eval_into_slot t frame body slot;
     eval_expr t frame in_ ~tail ~dst
-  | Let_mut_cell { slot; value_slot; content_layout; placement; body; in_ } ->
+  | Let_mut_cell
+      { slot; value_slot; content_layout; content_ty; placement; body; in_ } ->
     eval_into_slot t frame body value_slot;
     let rt = Runtime_state.rt t.state in
     let src = slot_addr frame.frame value_slot in
@@ -1578,6 +1581,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     in
     let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
     let blk = Runtime_state.alloc_block t.state ~placement content_layout in
+    Runtime_state.register_cell t.state blk content_ty;
     Memory.store_addr (slot_addr frame.frame slot) blk;
     Layout_mem.copy content_layout ~src ~dst:blk;
     eval_expr t frame in_ ~tail ~dst
@@ -1603,9 +1607,8 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     eval_into_slot t frame first first_slot;
     eval_expr t frame second ~tail ~dst
   | Region { body; clear_words = first_word, count } ->
-    let rt = Runtime_state.rt t.state in
     let entry : Region_entry.t =
-      { mark = Rt.region_enter rt; exited = false }
+      { mark = Runtime_state.region_enter t.state; exited = false }
     in
     frame.inner_regions := entry :: !(frame.inner_regions);
     Exn.protect
@@ -1619,7 +1622,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
            | others ->
              frame.inner_regions
              := List.filter others ~f:(fun r -> not (phys_equal r entry)));
-          Rt.region_exit rt entry.mark);
+          Runtime_state.region_exit t.state entry.mark);
         if count > 0
         then
           Memory.fill_zero
@@ -1637,7 +1640,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
         if not entry.exited
         then (
           entry.exited <- true;
-          Rt.region_exit rt entry.mark;
+          Runtime_state.region_exit t.state entry.mark;
           clear_dangling_frame_ptrs t frame);
         frame
       | [] ->
@@ -1647,7 +1650,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
           | Some _ -> Memory.load_addr frame.frame
         in
         (match
-           Fn_region.exclave rt frame.fn_region ~snapshot:(fun () ->
+           Fn_region.exclave t.state frame.fn_region ~snapshot:(fun () ->
              match frame.fn with
              | Some fn
                when (not (Addr.is_non_pointer env_owner))
@@ -1818,22 +1821,26 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
             (Error.create_s
                [%message "[%expect] outside a running expect test"])))
   | Error loc -> raise_reached_error ~loc
-  | Pack { placement; pkg_layout; slots } ->
+  | Pack { placement; pkg_layout; slots; meta } ->
     for i = 0 to Array.length slots - 1 do
       match snd slots.(i) with
-      | Val { expr; slot } | Exn_tag_expr { expr; slot } ->
-        eval_into_slot t frame expr slot
-      | Mut_local _ | Mut_capture _ | Exn_static _ -> ()
+      | Val { expr; slot }
+      | Unsized_val_inline { expr; slot; _ }
+      | Exn_tag_expr { expr; slot } -> eval_into_slot t frame expr slot
+      | Mut_local _ | Mut_local_inline _ | Mut_capture _ | Exn_static _ -> ()
       | Mut_global { global; loc } ->
         ignore (ensure_global_ready t global ~loc : Global_entry.t)
-      | Mut_pkg_slot { pkg; pkg_slot; _ } | Exn_pkg_slot { pkg; pkg_slot; _ } ->
-        eval_into_slot t frame pkg pkg_slot
+      | Unsized_val_pkg_slot { pkg; pkg_slot; _ }
+      | Mut_pkg_slot { pkg; pkg_slot; _ }
+      | Exn_pkg_slot { pkg; pkg_slot; _ } -> eval_into_slot t frame pkg pkg_slot
     done;
     let rt = Runtime_state.rt t.state in
     let has_ds_ptr =
       Array.exists slots ~f:(fun (_, slot_op) ->
         match slot_op with
-        | Val { slot; _ } ->
+        | Val { slot; _ }
+        | Unsized_val_inline { slot; _ }
+        | Mut_local_inline { slot; _ } ->
           Layout_mem.layout_has_data_stack
             rt
             slot.layout
@@ -1843,6 +1850,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
         | Mut_capture cell_place ->
           addr_is_data_stack rt (Addr.add frame.env cell_place.offset)
         | Mut_global _ | Exn_static _ | Exn_tag_expr _ | Exn_pkg_slot _ -> false
+        | Unsized_val_pkg_slot { pkg_slot; place = src_place; _ }
         | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
           let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
           addr_is_data_stack rt (Addr.add src_pkg src_place.offset))
@@ -1859,6 +1867,13 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
           dst_place.layout
           ~src:(slot_addr frame.frame slot)
           ~dst:slot_dst
+      | Unsized_val_inline { slot; trail_place; trail_addr_offset; _ }
+      | Mut_local_inline { slot; trail_place; trail_addr_offset } ->
+        Layout_mem.copy
+          trail_place.layout
+          ~src:(slot_addr frame.frame slot)
+          ~dst:(Addr.add blk trail_place.offset);
+        Memory.store_addr slot_dst (Addr.add blk trail_addr_offset)
       | Mut_local cell_slot ->
         Memory.store_addr
           slot_dst
@@ -1872,6 +1887,7 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
         Memory.store_addr
           slot_dst
           (Memory.load_addr (Rt.Global.addr entry.storage))
+      | Unsized_val_pkg_slot { pkg_slot; place = src_place; _ }
       | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
         let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
         let cell_ptr = Memory.load_addr (Addr.add src_pkg src_place.offset) in
@@ -1892,6 +1908,50 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
         let exn_id = Memory.load_64 (Addr.add src_pkg src_place.offset) in
         Memory.store_64 slot_dst exn_id
     done;
+    if Rt.heap_is_live rt blk || Rt.data_stack_live_contains rt blk
+    then (
+      let resolve_from_pkg ~fallback pkg_slot src_index =
+        let src_pkg = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+        match Runtime_state.find_package t.state src_pkg with
+        | Some src_info when src_index < Array.length src_info.slots ->
+          Option.value
+            (Runtime_state.Package_info.Slot.ty src_info.slots.(src_index))
+            ~default:fallback
+        | _ -> fallback
+      in
+      let info_slots =
+        Array.map meta.slots ~f:(fun (s : Compiled.Expr.package_meta_slot) ->
+          match s with
+          | Meta_val { place; ty; from_pkg_slot } ->
+            let ty =
+              match from_pkg_slot with
+              | Some (pkg_slot, src_index) ->
+                resolve_from_pkg ~fallback:ty pkg_slot src_index
+              | None -> ty
+            in
+            Runtime_state.Package_info.Slot.Val { place; ty }
+          | Meta_unsized_val_inline
+              { ptr_place; trail_place; trail_addr_offset; ty } ->
+            Unsized_val_inline { ptr_place; trail_place; trail_addr_offset; ty }
+          | Meta_unsized_val_pkg_slot { ptr_place; pkg_slot; src_index; ty } ->
+            let ty = resolve_from_pkg ~fallback:ty pkg_slot src_index in
+            Unsized_val_ptr { ptr_place; ty }
+          | Meta_mut_ptr { ptr_place; ty; from_pkg_slot } ->
+            let ty =
+              match from_pkg_slot with
+              | Some (pkg_slot, src_index) ->
+                resolve_from_pkg ~fallback:ty pkg_slot src_index
+              | None -> ty
+            in
+            Mut_ptr { ptr_place; ty }
+          | Meta_mut_inline { ptr_place; trail_place; trail_addr_offset; ty } ->
+            Mut_inline { ptr_place; trail_place; trail_addr_offset; ty }
+          | Meta_exn { place } -> Exn { place })
+      in
+      Runtime_state.register_package
+        t.state
+        blk
+        { layout = meta.layout; slots = info_slots });
     Done
   | Package_get { pkg; pkg_slot; place } ->
     eval_into_slot t frame pkg pkg_slot;
@@ -1915,7 +1975,12 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
       ~src:(slot_addr frame.frame value_slot)
       ~dst:cell;
     Done
-  | Package_addr_mut { pkg; pkg_slot; place } ->
+  | Package_addr_inline { pkg; pkg_slot; offset } ->
+    eval_into_slot t frame pkg pkg_slot;
+    let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
+    Memory.store_addr dst (Addr.add blk offset);
+    Done
+  | Package_addr_ptr { pkg; pkg_slot; place } ->
     eval_into_slot t frame pkg pkg_slot;
     let blk = Memory.load_addr (slot_addr frame.frame pkg_slot) in
     let cell = Memory.load_addr (Addr.add blk place.offset) in
@@ -2763,6 +2828,7 @@ and force_global t gid : unit Or_error.t =
                    let blk =
                      Runtime_state.alloc_block t.state ~placement:Heap g.layout
                    in
+                   Runtime_state.register_cell t.state blk g.ty;
                    Memory.store_addr dst blk;
                    eval_in_fresh_frame
                      t

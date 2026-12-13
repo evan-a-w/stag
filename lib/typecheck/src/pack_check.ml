@@ -410,15 +410,29 @@ let local_assign
             ~loc
             (fun at -> cb.check_expr t scope ~at ~expr:value ~ty:ps.ty)
         in
-        node
-          (Package_set_mut
-             { pkg = pkg_expr
-             ; index = ps.index
-             ; slot_kinds = ps.pkg_slots
-             ; content_ty = ps.ty
-             ; value
-             })
-          Type.unit)
+        let set_node =
+          node
+            (Package_set_mut
+               { pkg = pkg_expr
+               ; index = ps.index
+               ; slot_kinds = ps.pkg_slots
+               ; content_ty = ps.ty
+               ; value
+               })
+            Type.unit
+        in
+        if not scope.check_modes
+        then set_node
+        else (
+          match
+            Package_sig.require_sized_result t scope.program.type_env ps.ty
+          with
+          | Ok () -> set_node
+          | Error error ->
+            ignore
+              (Scope.report scope (Typecheck_error.unification_error ~loc error)
+               : Error_sink.Reported.t);
+            node (Error [ set_node ]) Type.error))
   | Toplevel { toplevel; seals = _; sealed_ty; mut_; sealed_modality } ->
     Mode_rules.runs modes at Nonportable ~loc ~why:"it assigns a variable";
     if (not mut_) || not (Toplevel_binding.is_mut toplevel)
@@ -472,10 +486,7 @@ let local_address
   match binding with
   | Toplevel _ -> not_addressable "a toplevel's address can't be taken"
   | Package_slot ps ->
-    if not ps.mut_
-    then
-      not_addressable "the variable is not mutable: declare it with [val mut]"
-    else if Uses.crosses_stage_lock scope ps.pkg_entry
+    if Uses.crosses_stage_lock scope ps.pkg_entry
     then not_addressable "the variable is bound at another stage"
     else (
       match resolve_entry_var_ref scope ~name ~loc:root_loc ps.pkg_entry with
@@ -489,32 +500,74 @@ let local_address
         in
         let ptr_ty = Type.ptr ~held ps.ty in
         let addr_node =
-          expr_node
-            ~loc:(if fields then root_loc else loc)
-            (Package_addr_mut
-               { pkg = pkg_expr
-               ; index = ps.index
-               ; slot_kinds = ps.pkg_slots
-               ; content_ty = ps.ty
-               })
-            ptr_ty
+          let desc =
+            if ps.mut_
+            then
+              Typed.Expr.Desc.Package_addr_mut
+                { pkg = pkg_expr
+                ; index = ps.index
+                ; slot_kinds = ps.pkg_slots
+                ; content_ty = ps.ty
+                }
+            else
+              Typed.Expr.Desc.Package_addr
+                { pkg = pkg_expr
+                ; index = ps.index
+                ; slot_kinds = ps.pkg_slots
+                ; content_ty = ps.ty
+                }
+          in
+          expr_node ~loc:(if fields then root_loc else loc) desc ptr_ty
         in
-        Mode_rules.Package.addr_mut
-          ?embedding
-          (Scope.modes scope)
-          at
-          ~pkg_entry
-          ~locks:scope.locks
-          ~ptr_ty
-          ~access:ps.access
-          ~name
-          ~loc;
+        if ps.mut_
+        then
+          Mode_rules.Package.addr_mut
+            ?embedding
+            (Scope.modes scope)
+            at
+            ~pkg_entry
+            ~locks:scope.locks
+            ~ptr_ty
+            ~access:ps.access
+            ~name
+            ~loc
+        else
+          Mode_rules.Package.addr
+            ?embedding
+            (Scope.modes scope)
+            at
+            ~pkg_entry
+            ~locks:scope.locks
+            ~slot_is_mut:ps.slot_is_mut
+            ~content_ty:ps.ty
+            ~ptr_ty
+            ~name
+            ~loc;
         if not fields
         then addr_node
-        else
-          address
-            (expr_node ~loc:root_loc (Deref addr_node) ps.ty)
-            ~held:(Some held))
+        else (
+          let addr_expr =
+            address
+              (expr_node ~loc:root_loc (Deref addr_node) ps.ty)
+              ~held:(Some held)
+          in
+          if not scope.check_modes
+          then addr_expr
+          else (
+            match addr_expr.desc with
+            | Error _ -> addr_expr
+            | _ ->
+              (match
+                 Package_sig.require_sized_result t scope.program.type_env ps.ty
+               with
+               | Ok () -> addr_expr
+               | Error error ->
+                 ignore
+                   (Scope.report
+                      scope
+                      (Typecheck_error.unification_error ~loc error)
+                    : Error_sink.Reported.t);
+                 expr_node ~loc (Error [ addr_expr ]) Type.error))))
   | Local { entry; mut_; sealed_modality } ->
     let sealed_held =
       Option.map sealed_modality ~f:(fun { stage; provenance; access = _ } ->
@@ -554,14 +607,14 @@ let elaborate_package_sig (scope : Scope.t) (mty : Syntax.Module_type.t) ~loc
 let elaborate_local_mty t (scope : Scope.t) (mty : Syntax.Module_type.t)
   : Compiled_sig.t
   =
-  Scope.with_local_lookup scope (fun () ->
-    Compiled_sig_elab.elaborate
-      ~viewpoint:scope.module_
-      ~report:(Scope.report scope)
-      t
-      scope.program
-      scope.module_
-      mty)
+  Compiled_sig_elab.elaborate
+    ~viewpoint:scope.module_
+    ~report:(Scope.report scope)
+    ~local_lookup:(Scope.local_lookup scope)
+    t
+    scope.program
+    scope.module_
+    mty
 ;;
 
 let make_match_callbacks
@@ -692,6 +745,25 @@ let make_match_callbacks
     let pkg_mode =
       Option.value_exn pkg_mode ~message:"pack_val called without pkg_mode"
     in
+    let unsized_mut_snapshot =
+      let is_mut_binding =
+        match (binding : Local_module.Value_binding.t) with
+        | Package_slot ps -> ps.slot_is_mut
+        | Toplevel { toplevel; mut_; _ } ->
+          mut_ || Toplevel_binding.is_mut toplevel
+        | Local { entry; mut_; _ } -> mut_ || Option.is_some entry.held
+      in
+      if not is_mut_binding
+      then false
+      else (
+        match
+          Package_sig.require_sized_result t scope.program.type_env expected_ty
+        with
+        | Ok () -> false
+        | Error error ->
+          report (Typecheck_error.unification_error ~loc error);
+          true)
+    in
     Mode_rules.Package.pack_val
       modes
       at
@@ -708,7 +780,9 @@ let make_match_callbacks
            report err;
            expr_node ~loc (Error []) Type.error
          | Ok expr ->
-           if Scope.subtypes t scope ~lower:expr.ty ~upper:expected_ty ~loc
+           if unsized_mut_snapshot
+           then expr_node ~loc (Error [ expr ]) Type.error
+           else if Scope.subtypes t scope ~lower:expr.ty ~upper:expected_ty ~loc
            then expr
            else expr_node ~loc (Error [ expr ]) Type.error)
   in
@@ -1058,13 +1132,13 @@ let rec check_local_struct_items
          else { lm with types = Map.set lm.types ~key:decl.name.txt ~data:cn }
        in
        let checked_res =
-         Scope.with_local_lookup (scope_with_struct lm_for_check) (fun () ->
-           Type_env.declare_local_syntax_type
-             ~report:(Scope.report scope)
-             scope.program.type_env
-             scope.module_
-             cn
-             decl)
+         Type_env.declare_local_syntax_type
+           ~local_lookup:(Scope.local_lookup (scope_with_struct lm_for_check))
+           ~report:(Scope.report scope)
+           scope.program.type_env
+           scope.module_
+           cn
+           decl
        in
        let lm =
          match checked_res with
@@ -1079,7 +1153,8 @@ let rec check_local_struct_items
                    m
                    ~key:c.name
                    ~data:(Canonical_name.create struct_path c.name, idx))
-             | Abstract | Alias _ | Record _ -> lm.constructors
+             | Abstract | Abstract_unsized | Alias _ | Record _ ->
+               lm.constructors
            in
            let fields =
              match checked.kind with
@@ -1089,7 +1164,7 @@ let rec check_local_struct_items
                    m
                    ~key:f.name
                    ~data:(Canonical_name.create struct_path f.name, idx))
-             | Abstract | Alias _ | Variant _ -> lm.fields
+             | Abstract | Abstract_unsized | Alias _ | Variant _ -> lm.fields
            in
            { lm with
              types = Map.set lm.types ~key:decl.name.txt ~data:cn
@@ -1100,9 +1175,10 @@ let rec check_local_struct_items
        check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k
      | Exception (ename, arg_tys) ->
        let cn = Canonical_name.create struct_path ename.txt in
+       let local_lookup = Scope.local_lookup (scope_with_struct lm) in
        let args_res =
-         Scope.with_local_lookup (scope_with_struct lm) (fun () ->
-           List.map arg_tys ~f:(fun (arg : Syntax.Type_expr.t) ->
+         List.map arg_tys ~f:(fun (arg : Syntax.Type_expr.t) ->
+           let%bind.Result ty, modality =
              match arg.txt with
              | Modality (inner, mode) ->
                let%bind.Result modality =
@@ -1110,6 +1186,7 @@ let rec check_local_struct_items
                in
                let%map.Result ty =
                  Type_env.elaborate_viewed_declared
+                   ~local_lookup
                    scope.program.type_env
                    scope.module_
                    inner
@@ -1119,13 +1196,25 @@ let rec check_local_struct_items
              | _ ->
                let%map.Result ty =
                  Type_env.elaborate_viewed_declared
+                   ~local_lookup
                    scope.program.type_env
                    scope.module_
                    arg
                    ~viewpoint:scope.module_
                in
-               ty, Member_modality.Id)
-           |> Result.all)
+               ty, Member_modality.Id
+           in
+           match
+             Type_env.with_viewpoint
+               scope.program.type_env
+               scope.module_
+               (fun () ->
+                  Package_sig.require_sized_result t scope.program.type_env ty)
+           with
+           | Ok () -> Ok (ty, modality)
+           | Error err ->
+             Error (Typecheck_error.unification_error ~loc:arg.loc err))
+         |> Result.all
        in
        let args, modalities =
          match args_res with

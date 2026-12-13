@@ -4,9 +4,16 @@ module Member_modality = Stag_types.Member_modality
 module Type_key = Stag_types.Type_key
 module Variance = Stag_types.Variance
 
-let pval ?(mut_ = false) name ty =
+let pval ?(mut_ = false) ?(unsized = false) name ty =
   Type.PVal
-    { name; mut_; ty; stage = Nonportable; provenance = Gc; access = Writable }
+    { name
+    ; mut_
+    ; unsized
+    ; ty
+    ; stage = Nonportable
+    ; provenance = Gc
+    ; access = Writable
+    }
 ;;
 
 let%expect_test "Module_path.Local properties" =
@@ -667,5 +674,119 @@ let%expect_test "Type.side_variances traverses TCode.mode and AMode" =
   [%expect
     {|
     (side_variances (code_mode (Covariant)) (holder_mode (Contravariant)))
+    |}]
+;;
+
+let%expect_test "unsized watcher keys, Package_slot, Printer, Type_table" =
+  let fresh = Fresh.conservative () in
+  let v_unsized = Type.Var.create (Fresh.id fresh) Generic in
+  let v_sized = Type.Var.create (Fresh.id fresh) Generic in
+  Type.Var.set_watchers
+    v_sized
+    [ Stag_types.Watcher.create
+        Type.Var.sized_ty_key
+        ()
+        ~bind:(fun () _ -> Ok ())
+        ~instantiate:(fun () ~at:_ -> Some ())
+        ~generalize:(fun () -> Ok ())
+    ];
+  let r_unsized = Type.Var.create (Fresh.id fresh) Generic in
+  let r_sized = Type.Var.create (Fresh.id fresh) Generic in
+  Type.Var.set_watchers
+    r_sized
+    [ Stag_types.Watcher.create
+        Type.Var.sized_row_key
+        ()
+        ~bind:(fun () _ -> Ok ())
+        ~instantiate:(fun () ~at:_ -> Some ())
+        ~generalize:(fun () -> Ok ())
+    ];
+  print_s
+    [%message
+      "watcher keys"
+        ~v_unsized:(Type.Var.is_sized_ty v_unsized : bool)
+        ~v_sized:(Type.Var.is_sized_ty v_sized : bool)
+        ~r_unsized:(Type.Var.is_sized_row r_unsized : bool)
+        ~r_sized:(Type.Var.is_sized_row r_sized : bool)];
+  let show_ty ty =
+    let p = Type.Printer.create ~unsized:true () in
+    let s = Type.Printer.ty p ty in
+    s ^ Type.Printer.where p
+  in
+  print_endline
+    (show_ty
+       (Type.arrow (Type.ptr (TVar v_unsized)) (Type.ptr (TVar v_unsized))));
+  print_endline
+    (show_ty (Type.arrow (Type.ptr (TVar v_sized)) (Type.ptr (TVar v_sized))));
+  print_endline
+    (show_ty
+       (Type.arrow
+          (Type.ptr (TRecord { id = 1; row = RVar r_unsized }))
+          (Type.ptr (TRecord { id = 2; row = RVar r_sized }))));
+  let mk_pkg self_id ~unsized ~mut_ =
+    let self = Module_path.self self_id [] in
+    let t_cn = Canonical_name.create self "t" in
+    Type.TPackage
+      { self
+      ; name = None
+      ; items =
+          [ PType { name = "t"; params = []; kind = PAbstract }
+          ; PVal
+              { name = "x"
+              ; mut_
+              ; unsized
+              ; ty = TCon (t_cn, [])
+              ; stage = Nonportable
+              ; provenance = Gc
+              ; access = Writable
+              }
+          ]
+      }
+  in
+  let pkg_u_val = mk_pkg 100 ~unsized:true ~mut_:false in
+  let pkg_s_val = mk_pkg 101 ~unsized:false ~mut_:false in
+  let pkg_u_mut = mk_pkg 102 ~unsized:true ~mut_:true in
+  let slot_names ty =
+    match ty with
+    | Type.TPackage psig ->
+      List.map (Type.package_slots psig) ~f:(fun slot ->
+        match slot.kind with
+        | Val _ -> "Val"
+        | Unsized_val _ -> "Unsized_val"
+        | Mut _ -> "Mut"
+        | Unsized_mut _ -> "Unsized_mut"
+        | Exn -> "Exn")
+    | _ -> []
+  in
+  let builder = Type_table.Builder.create () in
+  let id_u = Type_table.Builder.ty builder pkg_u_val in
+  let id_s = Type_table.Builder.ty builder pkg_s_val in
+  let table = Type_table.Builder.finish builder ~fix:(fun _ -> Int.Map.empty) in
+  let mat = Type_table.Materialiser.create table fresh in
+  let decoded_u = Type_table.Materialiser.ty mat id_u ~rank:1 in
+  let decoded_s = Type_table.Materialiser.ty mat id_s ~rank:1 in
+  print_s
+    [%message
+      "package unsized"
+        ~same_u_vs_s:(Type.same_ty pkg_u_val pkg_s_val : bool)
+        ~unify_u_vs_s:
+          (Result.is_ok (Unify.unify_ty fresh ~ty1:pkg_u_val ~ty2:pkg_s_val)
+           : bool)
+        ~slots_u_val:(slot_names pkg_u_val : string list)
+        ~slots_s_val:(slot_names pkg_s_val : string list)
+        ~slots_u_mut:(slot_names pkg_u_mut : string list)
+        ~roundtrip_u:(Type.same_ty pkg_u_val decoded_u : bool)
+        ~roundtrip_s:(Type.same_ty pkg_s_val decoded_s : bool)
+        ~roundtrip_distinct:(not (Type.same_ty decoded_u decoded_s) : bool)];
+  [%expect
+    {|
+    ("watcher keys" (v_unsized false) (v_sized true) (r_unsized false)
+     (r_sized true))
+    ptr['a] -> ptr['a] with 'a : unsized
+    ptr['a] -> ptr['a]
+    ptr[{..'a}] -> ptr[{..'b}] with ..'a : unsized
+    ("package unsized" (same_u_vs_s false) (unify_u_vs_s false)
+     (slots_u_val (Unsized_val)) (slots_s_val (Val)) (slots_u_mut (Unsized_mut))
+     (roundtrip_u true) (roundtrip_s true) (roundtrip_distinct true))
     |}]
 ;;

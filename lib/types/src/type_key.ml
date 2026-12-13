@@ -81,6 +81,7 @@ and package_item =
   | PVal of
       { name : string
       ; mut_ : bool
+      ; unsized : bool
       ; ty : t
       ; stage : int
       ; provenance : int
@@ -517,10 +518,11 @@ and package_item (ctx : Ctx.t) (item : Type.package_item) : package_item =
     ctx.bound_row_params <- prev_row;
     ctx.bound_mode_params <- prev_mode;
     PType { name; params; kind }
-  | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
+  | PVal { name; mut_; unsized; ty = ty'; stage; provenance; access } ->
     PVal
       { name
       ; mut_
+      ; unsized
       ; ty = ty ctx ty'
       ; stage = Mode.Stage.index stage
       ; provenance = Mode.Provenance.index provenance

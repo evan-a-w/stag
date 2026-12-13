@@ -92,7 +92,7 @@ let collect ?(walk_expansion = Fn.const true) f =
           type_expr ty)
       | Alias ty -> type_expr ty
       | Splice e -> expr e.txt
-      | Abstract -> ()
+      | Abstract | Abstract_unsized -> ()
       | Malformed kind -> decl_kind kind
     in
     decl_kind kind

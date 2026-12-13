@@ -36,7 +36,7 @@ let shown = print_endline (Color.to_string Color.Green)
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -72,7 +72,7 @@ let shown = print_int (Int.add Outer.x Outer.after)
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -170,7 +170,7 @@ let shown = match swap some with Some (a, b) -> print_int a; print_int b
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -217,7 +217,7 @@ let b = y
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -240,7 +240,7 @@ module E = .~(enum (Cons (Box.make ( ("A", Nil)))))
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -271,7 +271,7 @@ let shown = print_int N.c
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -393,7 +393,7 @@ let shown = N.p_before N.before; print_int (Int.add N.after N.p_after)
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -430,7 +430,7 @@ let shown = print_int N.y; print_int N.z
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -467,7 +467,7 @@ end
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -484,7 +484,7 @@ end
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -581,7 +581,7 @@ let shown = print_int x; print_int y; print_int Inner.z
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -610,7 +610,7 @@ let shown = print_int a
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -670,7 +670,7 @@ let shown = print_endline Inner.seen; print_endline Inner2.seen; print_endline x
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -802,7 +802,7 @@ include .~(value "x" (Stag.Expr.int one))
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
@@ -852,7 +852,7 @@ let o = Some 1
       module Stag : sig
         val mine : int
       end
-      val l : list['a]
+      val l : list['a] with 'a : unsized
       val m : int
       val o : option[int]
     end
@@ -1667,12 +1667,12 @@ include .~(value "other" (update (Stag.Path.Ref (first_field (type s))) (Stag.Ex
   [%expect
     {|
     module A : sig
-      val constructor : 'a -> 'a * list['b]
+      val constructor : 'a -> 'a * list['b] with 'b : unsized
       val arm : string -> Stag.Pattern.t * Stag.Expr.t
       val enum : list[string] -> list[Stag.Toplevel.t]
       val value : string -> Stag.Expr.t -> list[Stag.Toplevel.t]
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val first_field : Stag.Type.t['a] -> Stag.Field_ref.t
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val first_field : Stag.Type.t['a] -> Stag.Field_ref.t with 'a : unsized
       val update : Stag.Path.t[Stag.Field_ref.t] -> Stag.Expr.t -> Stag.Expr.t
       module N : sig
         type r = { x : int; y : bool }

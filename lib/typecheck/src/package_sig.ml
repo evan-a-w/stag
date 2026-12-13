@@ -158,18 +158,12 @@ let rec collect_package_types (psig : Type.package_sig) ~abstract ~decls =
       abstract, decls)
 ;;
 
-let is_always_sized_con (name : Canonical_name.t) =
-  Canonical_name.equal name Type.box_name
-  || Canonical_name.equal name Type.ptr_name
-  || Canonical_name.equal name Type.stag_type_name
-  || Canonical_name.equal name Type.raw_ptr_name
-  || Canonical_name.equal name Type.offset_name
-;;
-
 let ty_sized_core
   fresh
   type_env
   ~treat_abstract_unsized
+  ~var_is_sized
+  ~row_var_is_sized
   ~abstract_types
   ~local_decls
   start_ty
@@ -196,7 +190,7 @@ let ty_sized_core
           ~seen_nodes
           ~seen_cons
           target)
-    | TVar { state = Unbound _ | Generic; _ } -> true
+    | TVar ({ state = Unbound _ | Generic; _ } as var) -> var_is_sized var
     | TCode { inner; context; mode = _ } ->
       ty_sized
         ~abstract_types
@@ -212,20 +206,7 @@ let ty_sized_core
            ~seen_nodes
            ~seen_cons
            context
-    | TPackage inner_psig ->
-      let abstract_types, local_decls =
-        collect_package_types
-          inner_psig
-          ~abstract:abstract_types
-          ~decls:local_decls
-      in
-      package_sig_sized
-        ~abstract_types
-        ~local_decls
-        ~seen_links
-        ~seen_nodes
-        ~seen_cons
-        inner_psig
+    | TPackage _ -> true
     | TArrow (arg, res, _) ->
       ty_sized
         ~abstract_types
@@ -264,7 +245,7 @@ let ty_sized_core
           ~seen_cons
           row)
     | TCon (name, args) ->
-      if is_always_sized_con name
+      if Type.is_always_sized_con name
       then true
       else if Set.mem abstract_types name
       then false
@@ -301,7 +282,7 @@ let ty_sized_core
               then Compiled_sig.substitute_params fresh ~params ~args t
               else t
             in
-            match kind with
+            match (kind : Type.package_type_kind) with
             | PAbstract -> false
             | PAlias body ->
               ty_sized
@@ -354,7 +335,8 @@ let ty_sized_core
                       ~seen_links
                       ~seen_nodes
                       ~seen_cons)
-             else if (not (Module_path.mentions_self name.module_))
+             else if (not (Type_env.has_unsized_types type_env))
+                     && (not (Module_path.mentions_self name.module_))
                      && Option.is_none (Module_path.max_local_rank name.module_)
                      && List.for_all
                           args
@@ -366,23 +348,22 @@ let ty_sized_core
                                ~seen_nodes
                                ~seen_cons)
              then true
+             else if treat_abstract_unsized name
+             then false
              else (
                let seen_cons = Set.add seen_cons name in
-               match Type_env.check type_env name with
-               | Error _ ->
-                 if treat_abstract_unsized name
-                 then false
-                 else
-                   List.for_all
-                     args
-                     ~f:
-                       (arg_sized
-                          ~abstract_types
-                          ~local_decls
-                          ~seen_links
-                          ~seen_nodes
-                          ~seen_cons)
-               | Ok { params; kind; _ } ->
+               match Type_env.check_decl_if_safe type_env name with
+               | None ->
+                 List.for_all
+                   args
+                   ~f:
+                     (arg_sized
+                        ~abstract_types
+                        ~local_decls
+                        ~seen_links
+                        ~seen_nodes
+                        ~seen_cons)
+               | Some { params; kind; _ } ->
                  let subst t =
                    if List.length params = List.length args
                       && not (List.is_empty params)
@@ -390,6 +371,7 @@ let ty_sized_core
                    else t
                  in
                  (match kind with
+                  | Abstract_unsized -> false
                   | Abstract ->
                     if treat_abstract_unsized name
                     then false
@@ -430,43 +412,6 @@ let ty_sized_core
                         ~seen_nodes
                         ~seen_cons
                         (subst f.ty))))))
-  and package_sig_sized
-    ~abstract_types
-    ~local_decls
-    ~seen_links
-    ~seen_nodes
-    ~seen_cons
-    (sig_ : Type.package_sig)
-    : bool
-    =
-    List.for_all sig_.items ~f:(function
-      | Type.PVal { ty; _ } ->
-        ty_sized
-          ~abstract_types
-          ~local_decls
-          ~seen_links
-          ~seen_nodes
-          ~seen_cons
-          ty
-      | PException { args; _ } ->
-        List.for_all
-          args
-          ~f:
-            (ty_sized
-               ~abstract_types
-               ~local_decls
-               ~seen_links
-               ~seen_nodes
-               ~seen_cons)
-      | PModule { sig_ = sub; _ } ->
-        package_sig_sized
-          ~abstract_types
-          ~local_decls
-          ~seen_links
-          ~seen_nodes
-          ~seen_cons
-          sub
-      | PType _ | PModule_alias _ | PModule_type _ -> true)
   and arg_sized ~abstract_types ~local_decls ~seen_links ~seen_nodes ~seen_cons
     : Type.arg -> bool
     = function
@@ -504,7 +449,7 @@ let ty_sized_core
           ~seen_nodes
           ~seen_cons
           next)
-    | RVar { state = Unbound _ | Generic; _ } -> true
+    | RVar ({ state = Unbound _ | Generic; _ } as var) -> row_var_is_sized var
     | RExtend (_, pres, _, _, ty, rest) ->
       (match Type.canonical_presence pres with
        | Absent -> true
@@ -537,12 +482,62 @@ let is_sized_in_scope fresh type_env ty =
   ty_sized_core
     fresh
     type_env
-    ~treat_abstract_unsized:(fun name ->
-      Type_env.is_unsized_abstract type_env name
-      || Module_path.mentions_self name.module_)
+    ~treat_abstract_unsized:(Type_env.is_unsized_abstract type_env)
+    ~var_is_sized:Type.Var.is_sized_ty
+    ~row_var_is_sized:Type.Var.is_sized_row
     ~abstract_types:Canonical_name.Set.empty
     ~local_decls:Canonical_name.Map.empty
     ty
+;;
+
+let is_type_decl_sized
+  fresh
+  type_env
+  ?(name : Canonical_name.t option)
+  (decl : Signature.Type_decl.t)
+  =
+  let treat_abstract_unsized = Type_env.is_unsized_abstract type_env in
+  if Option.exists name ~f:treat_abstract_unsized
+  then false
+  else (
+    let param_ty_ids, param_row_ids =
+      List.fold
+        decl.params
+        ~init:(Int.Set.empty, Int.Set.empty)
+        ~f:(fun (ty_ids, row_ids) arg ->
+          match arg with
+          | Type.ATy pty ->
+            (match Type.canonical_ty pty with
+             | TVar v -> Set.add ty_ids v.id, row_ids
+             | _ -> ty_ids, row_ids)
+          | ARow prow ->
+            (match Type.canonical_row prow with
+             | RVar v -> ty_ids, Set.add row_ids v.id
+             | _ -> ty_ids, row_ids)
+          | AMode _ -> ty_ids, row_ids)
+    in
+    let check_ty ty =
+      ty_sized_core
+        fresh
+        type_env
+        ~treat_abstract_unsized
+        ~var_is_sized:(fun v ->
+          Set.mem param_ty_ids v.id || Type.Var.is_sized_ty v)
+        ~row_var_is_sized:(fun v ->
+          Set.mem param_row_ids v.id || Type.Var.is_sized_row v)
+        ~abstract_types:Canonical_name.Set.empty
+        ~local_decls:Canonical_name.Map.empty
+        ty
+    in
+    match decl.kind with
+    | Abstract_unsized -> false
+    | Abstract -> true
+    | Alias body -> check_ty body
+    | Variant ctors ->
+      List.for_all ctors ~f:(fun (c : Signature.Constructor.t) ->
+        List.for_all c.args ~f:check_ty)
+    | Record fields ->
+      List.for_all fields ~f:(fun (f : Signature.Field.t) -> check_ty f.ty))
 ;;
 
 let current_sized_ctx : (Fresh.t * Type_env.t) option ref = ref None
@@ -551,14 +546,6 @@ let with_sized_ctx fresh type_env ~f =
   let prev = !current_sized_ctx in
   current_sized_ctx := Some (fresh, type_env);
   Exn.protect ~f ~finally:(fun () -> current_sized_ctx := prev)
-;;
-
-let sized_ty_key : unit Type_equal.Id.t =
-  Type_equal.Id.create ~name:"sized_ty" sexp_of_unit
-;;
-
-let sized_row_key : unit Type_equal.Id.t =
-  Type_equal.Id.create ~name:"sized_row" sexp_of_unit
 ;;
 
 let same_type_arg (a : Type.arg) (b : Type.arg) =
@@ -571,25 +558,43 @@ let same_type_arg (a : Type.arg) (b : Type.arg) =
 
 let rec ty_watcher () =
   Watcher.create
-    sized_ty_key
+    Type.Var.sized_ty_key
     ()
     ~bind:(fun () target ->
       match !current_sized_ctx with
-      | None -> Ok ()
-      | Some (fresh, type_env) -> require_sized_result fresh type_env target)
+      | Some (fresh, type_env) -> require_sized_result fresh type_env target
+      | None ->
+        (match Type.canonical_ty target with
+         | TVar ({ state = Unbound _ | Generic; _ } as var) ->
+           attach_sized_ty var;
+           Ok ()
+         | _ -> Ok ()))
     ~instantiate:(fun () ~at:_ -> Some ())
     ~generalize:(fun () -> Ok ())
 
 and row_watcher () =
   Watcher.create
-    sized_row_key
+    Type.Var.sized_row_key
     ()
     ~bind:(fun () target ->
       match !current_sized_ctx with
-      | None -> Ok ()
-      | Some (fresh, type_env) -> require_row_sized_result fresh type_env target)
+      | Some (fresh, type_env) -> require_row_sized_result fresh type_env target
+      | None ->
+        (match Type.canonical_row target with
+         | RVar ({ state = Unbound _ | Generic; _ } as var) ->
+           attach_sized_row var;
+           Ok ()
+         | _ -> Ok ()))
     ~instantiate:(fun () ~at:_ -> Some ())
     ~generalize:(fun () -> Ok ())
+
+and attach_sized_ty (var : (Type.ty, Nothing.t) Type.Var.t) =
+  if not (Type.Var.is_sized_ty var)
+  then Type.Var.set_watchers var (ty_watcher () :: var.watchers)
+
+and attach_sized_row (var : (Type.row, Type.bound) Type.Var.t) =
+  if not (Type.Var.is_sized_row var)
+  then Type.Var.set_watchers var (row_watcher () :: var.watchers)
 
 and require_sized_core
   fresh
@@ -618,8 +623,7 @@ and require_sized_core
         ~seen_cons
         target)
   | TVar ({ state = Unbound _ | Generic; _ } as var) ->
-    if Option.is_none (Watcher.find var.watchers sized_ty_key)
-    then Type.Var.set_watchers var (ty_watcher () :: var.watchers);
+    attach_sized_ty var;
     Ok ()
   | TCode { inner; context; mode = _ } ->
     let%bind.Result () =
@@ -642,22 +646,7 @@ and require_sized_core
       ~seen_nodes
       ~seen_cons
       context
-  | TPackage inner_psig ->
-    let abstract_types, local_decls =
-      collect_package_types
-        inner_psig
-        ~abstract:abstract_types
-        ~decls:local_decls
-    in
-    require_package_sig_sized
-      fresh
-      type_env
-      ~abstract_types
-      ~local_decls
-      ~seen_links
-      ~seen_nodes
-      ~seen_cons
-      inner_psig
+  | TPackage _ -> Ok ()
   | TArrow (arg, res, _) ->
     let%bind.Result () =
       require_sized_core
@@ -724,9 +713,9 @@ and require_sized_core
         else t
       in
       match kind with
+      | Abstract_unsized -> Error (Unification_error.Unsized_type ty)
       | Abstract ->
         if Type_env.is_unsized_abstract type_env name
-           || Module_path.mentions_self name.module_
         then Error (Unification_error.Unsized_type ty)
         else check_args ()
       | Alias body ->
@@ -766,7 +755,7 @@ and require_sized_core
             ~seen_cons
             (subst f.ty))
     in
-    if is_always_sized_con name
+    if Type.is_always_sized_con name
     then Ok ()
     else if Set.mem abstract_types name
     then Error (Unification_error.Unsized_type ty)
@@ -786,7 +775,6 @@ and require_sized_core
              (Signature.Type_decl.Kind.of_package_kind kind))
       | None ->
         if Type_env.is_unsized_abstract type_env name
-           || Module_path.mentions_self name.module_
         then Error (Unification_error.Unsized_type ty)
         else (
           match Builtin_type.find name with
@@ -798,7 +786,8 @@ and require_sized_core
              | Some _ -> check_args ()
              | None ->
                let is_top =
-                 (not (Module_path.mentions_self name.module_))
+                 (not (Type_env.has_unsized_types type_env))
+                 && (not (Module_path.mentions_self name.module_))
                  && Option.is_none (Module_path.max_local_rank name.module_)
                in
                if is_top
@@ -825,55 +814,10 @@ and require_sized_core
                        else Ok ()))
                else (
                  let seen_cons = Map.set seen_cons ~key:name ~data:args in
-                 match Type_env.check type_env name with
-                 | Error _ -> check_args ()
-                 | Ok { params; kind; _ } ->
+                 match Type_env.check_decl_if_safe type_env name with
+                 | None -> check_args ()
+                 | Some { params; kind; _ } ->
                    check_decl_kind ~seen_cons params kind))))
-
-and require_package_sig_sized
-  fresh
-  type_env
-  ~abstract_types
-  ~local_decls
-  ~seen_links
-  ~seen_nodes
-  ~seen_cons
-  (sig_ : Type.package_sig)
-  : (unit, Unification_error.t) Result.t
-  =
-  List.fold_result sig_.items ~init:() ~f:(fun () -> function
-    | Type.PVal { ty; _ } ->
-      require_sized_core
-        fresh
-        type_env
-        ~abstract_types
-        ~local_decls
-        ~seen_links
-        ~seen_nodes
-        ~seen_cons
-        ty
-    | PException { args; _ } ->
-      List.fold_result args ~init:() ~f:(fun () arg ->
-        require_sized_core
-          fresh
-          type_env
-          ~abstract_types
-          ~local_decls
-          ~seen_links
-          ~seen_nodes
-          ~seen_cons
-          arg)
-    | PModule { sig_ = sub; _ } ->
-      require_package_sig_sized
-        fresh
-        type_env
-        ~abstract_types
-        ~local_decls
-        ~seen_links
-        ~seen_nodes
-        ~seen_cons
-        sub
-    | PType _ | PModule_alias _ | PModule_type _ -> Ok ())
 
 and require_arg_sized_core
   fresh
@@ -935,8 +879,7 @@ and require_row_sized_core
         ~seen_cons
         next)
   | RVar ({ state = Unbound _ | Generic; _ } as var) ->
-    if Option.is_none (Watcher.find var.watchers sized_row_key)
-    then Type.Var.set_watchers var (row_watcher () :: var.watchers);
+    attach_sized_row var;
     Ok ()
   | RExtend (_, pres, _, _, ty, rest) ->
     let%bind.Result () =
@@ -966,12 +909,12 @@ and require_row_sized_core
 and require_sized_result fresh type_env ty =
   match ty with
   | TVar ({ state = Unbound _ | Generic; _ } as var) ->
-    if Option.is_none (Watcher.find var.watchers sized_ty_key)
-    then Type.Var.set_watchers var (ty_watcher () :: var.watchers);
+    attach_sized_ty var;
     Ok ()
-  | TCon (name, _) when is_always_sized_con name -> Ok ()
+  | TCon (name, _) when Type.is_always_sized_con name -> Ok ()
   | TCon (name, [])
-    when (not (Type_env.is_unsized_abstract type_env name))
+    when (not (Type_env.has_unsized_types type_env))
+         && (not (Type_env.is_unsized_abstract type_env name))
          && (not (Module_path.mentions_self name.module_))
          && Option.is_none (Module_path.max_local_rank name.module_) -> Ok ()
   | _ ->
@@ -997,56 +940,314 @@ and require_row_sized_result fresh type_env row =
     row
 ;;
 
-let check_sized fresh type_env (psig : Type.package_sig) ~loc =
+let validate_and_mark_unsized fresh type_env (psig : Type.package_sig) ~loc
+  : (Type.package_sig, Typecheck_error.t) Result.t
+  =
   let abstract_types, local_decls =
     collect_package_types
       psig
       ~abstract:Canonical_name.Set.empty
       ~decls:Canonical_name.Map.empty
   in
-  let treat_abstract_unsized (name : Canonical_name.t) =
-    Type_env.is_unsized_abstract type_env name
-    || Module_path.mentions_self name.module_
+  let treat_abstract_unsized = Type_env.is_unsized_abstract type_env in
+  let is_sized ~abstract_types ~local_decls ty =
+    ty_sized_core
+      fresh
+      type_env
+      ~treat_abstract_unsized
+      ~var_is_sized:Type.Var.is_sized_ty
+      ~row_var_is_sized:Type.Var.is_sized_row
+      ~abstract_types
+      ~local_decls
+      ty
   in
-  let check_ty ~cur_self ~kind ~name ~item_loc ty =
-    if ty_sized_core
-         fresh
-         type_env
-         ~treat_abstract_unsized
-         ~abstract_types
-         ~local_decls
-         ty
-    then Ok ()
-    else (
-      let printer =
-        Type.Printer.create
-          ~type_name:(fun cn ->
-            match Module_path.chop_prefix cn.module_ ~prefix:cur_self with
-            | Some [] -> cn.name
-            | Some segs ->
-              String.concat
-                ~sep:"."
-                (List.map segs ~f:Module_path.Segment.to_string @ [ cn.name ])
-            | None -> Canonical_name.to_string_hum cn)
-          ()
+  let unsized_error ~cur_self ~kind ~name ~item_loc ty =
+    let printer =
+      Type.Printer.create
+        ~unsized:true
+        ~type_name:(fun cn ->
+          match Module_path.chop_prefix cn.module_ ~prefix:cur_self with
+          | Some [] -> cn.name
+          | Some segs ->
+            String.concat
+              ~sep:"."
+              (List.map segs ~f:Module_path.Segment.to_string @ [ cn.name ])
+          | None -> Canonical_name.to_string_hum cn)
+        ()
+    in
+    let ty_str = Type.Printer.ty printer ty in
+    Error
+      (Typecheck_error.create
+         ~loc:item_loc
+         (Package_unsized_value
+            { kind; name; ty = ty_str ^ Type.Printer.where printer }))
+  in
+  (* Checks that every [TArrow (arg, res, _)] reachable inside [ty] (including
+     through aliases and inside [box]/[ptr]/records/variants/tuples) has sized
+     parameter and return types, and that any nested [TPackage] does not claim
+     [unsized = false] on a slot (or [PException] payload) that became unsized
+     under this outer package's abstract types. *)
+  let check_inner_sizedness
+    ~abstract_types
+    ~local_decls
+    ~cur_self
+    ~kind
+    ~name
+    ~item_loc
+    root_ty
+    =
+    let seen_links = Int.Hash_set.create () in
+    let seen_nodes = Int.Hash_set.create () in
+    let rec walk_ty ~abstract_types ~local_decls ~seen_cons (ty : Type.ty) =
+      match ty with
+      | TVar { id; state = Link target; _ } ->
+        if Hash_set.mem seen_links id
+        then Ok ()
+        else (
+          Hash_set.add seen_links id;
+          walk_ty ~abstract_types ~local_decls ~seen_cons target)
+      | TVar { state = Unbound _ | Generic; _ } -> Ok ()
+      | TArrow (arg, res, _) ->
+        let%bind.Result () =
+          if is_sized ~abstract_types ~local_decls arg
+          then Ok ()
+          else unsized_error ~cur_self ~kind ~name ~item_loc root_ty
+        in
+        let%bind.Result () =
+          if is_sized ~abstract_types ~local_decls res
+          then Ok ()
+          else unsized_error ~cur_self ~kind ~name ~item_loc root_ty
+        in
+        let%bind.Result () =
+          walk_ty ~abstract_types ~local_decls ~seen_cons arg
+        in
+        walk_ty ~abstract_types ~local_decls ~seen_cons res
+      | TTuple tys ->
+        List.fold_result tys ~init:() ~f:(fun () t ->
+          walk_ty ~abstract_types ~local_decls ~seen_cons t)
+      | TCode { inner; context; mode = _ } ->
+        let%bind.Result () =
+          walk_ty ~abstract_types ~local_decls ~seen_cons inner
+        in
+        walk_row ~abstract_types ~local_decls ~seen_cons context
+      | TRecord { id; row } | TVariant { id; row } ->
+        if Hash_set.mem seen_nodes id
+        then Ok ()
+        else (
+          Hash_set.add seen_nodes id;
+          walk_row ~abstract_types ~local_decls ~seen_cons row)
+      | TPackage inner_psig ->
+        walk_package_sig ~abstract_types ~local_decls ~seen_cons inner_psig
+      | TCon (cn, args) ->
+        let%bind.Result () =
+          List.fold_result args ~init:() ~f:(fun () -> function
+            | Type.ATy t -> walk_ty ~abstract_types ~local_decls ~seen_cons t
+            | ARow r -> walk_row ~abstract_types ~local_decls ~seen_cons r
+            | AMode _ -> Ok ())
+        in
+        let arg_sizedness =
+          List.map args ~f:(function
+            | Type.ATy t -> is_sized ~abstract_types ~local_decls t
+            | ARow r ->
+              is_sized
+                ~abstract_types
+                ~local_decls
+                (TRecord { id = -1; row = r })
+            | AMode _ -> true)
+        in
+        let prev_entries = Map.find seen_cons cn |> Option.value ~default:[] in
+        if List.exists prev_entries ~f:(fun (prev_args, prev_sized) ->
+             List.equal same_type_arg prev_args args
+             || List.equal Bool.equal prev_sized arg_sizedness)
+        then Ok ()
+        else (
+          let seen_cons =
+            Map.set
+              seen_cons
+              ~key:cn
+              ~data:((args, arg_sizedness) :: prev_entries)
+          in
+          match Map.find local_decls cn with
+          | Some (params, pkind) ->
+            let subst t =
+              if List.length params = List.length args
+                 && not (List.is_empty params)
+              then Compiled_sig.substitute_params fresh ~params ~args t
+              else t
+            in
+            (match pkind with
+             | PAbstract -> Ok ()
+             | PAlias body ->
+               walk_ty ~abstract_types ~local_decls ~seen_cons (subst body)
+             | PVariant ctors ->
+               List.fold_result ctors ~init:() ~f:(fun () (_, cargs, _) ->
+                 List.fold_result cargs ~init:() ~f:(fun () a ->
+                   walk_ty ~abstract_types ~local_decls ~seen_cons (subst a)))
+             | PRecord fields ->
+               List.fold_result fields ~init:() ~f:(fun () (_, fty, _) ->
+                 walk_ty ~abstract_types ~local_decls ~seen_cons (subst fty)))
+          | None ->
+            (match Type_env.check_decl_if_safe type_env cn with
+             | Some { params; kind = decl_kind; _ } ->
+               let subst t =
+                 if List.length params = List.length args
+                    && not (List.is_empty params)
+                 then Compiled_sig.substitute_params fresh ~params ~args t
+                 else t
+               in
+               (match decl_kind with
+                | Abstract | Abstract_unsized -> Ok ()
+                | Alias body ->
+                  walk_ty ~abstract_types ~local_decls ~seen_cons (subst body)
+                | Variant ctors ->
+                  List.fold_result
+                    ctors
+                    ~init:()
+                    ~f:(fun () (c : Signature.Constructor.t) ->
+                      List.fold_result c.args ~init:() ~f:(fun () a ->
+                        walk_ty
+                          ~abstract_types
+                          ~local_decls
+                          ~seen_cons
+                          (subst a)))
+                | Record fields ->
+                  List.fold_result
+                    fields
+                    ~init:()
+                    ~f:(fun () (f : Signature.Field.t) ->
+                      walk_ty
+                        ~abstract_types
+                        ~local_decls
+                        ~seen_cons
+                        (subst f.ty)))
+             | None -> Ok ()))
+    and walk_package_sig
+      ~abstract_types
+      ~local_decls
+      ~seen_cons
+      (inner_psig : Type.package_sig)
+      =
+      let abstract_types, local_decls =
+        collect_package_types
+          inner_psig
+          ~abstract:abstract_types
+          ~decls:local_decls
       in
-      Error
-        (Typecheck_error.create
-           ~loc:item_loc
-           (Package_unsized_value
-              { kind; name; ty = Type.Printer.ty printer ty })))
+      List.fold_result inner_psig.items ~init:() ~f:(fun () item ->
+        match item with
+        | Type.PVal { name = vname; ty; unsized; _ } ->
+          let%bind.Result () =
+            if unsized || is_sized ~abstract_types ~local_decls ty
+            then Ok ()
+            else unsized_error ~cur_self ~kind:"value" ~name:vname ~item_loc ty
+          in
+          walk_ty ~abstract_types ~local_decls ~seen_cons ty
+        | PException { name = ename; args; _ } ->
+          List.fold_result args ~init:() ~f:(fun () arg ->
+            let%bind.Result () =
+              if is_sized ~abstract_types ~local_decls arg
+              then Ok ()
+              else
+                unsized_error
+                  ~cur_self
+                  ~kind:"exception"
+                  ~name:ename
+                  ~item_loc
+                  arg
+            in
+            walk_ty ~abstract_types ~local_decls ~seen_cons arg)
+        | PModule { name = _; sig_ = sub }
+        | PModule_type { name = _; sig_ = sub } ->
+          walk_package_sig ~abstract_types ~local_decls ~seen_cons sub
+        | PType _ | PModule_alias _ -> Ok ())
+    and walk_row ~abstract_types ~local_decls ~seen_cons (row : Type.row) =
+      match row with
+      | REmpty | RVar { state = Unbound _ | Generic; _ } -> Ok ()
+      | RVar { id; state = Link next; _ } ->
+        if Hash_set.mem seen_links id
+        then Ok ()
+        else (
+          Hash_set.add seen_links id;
+          walk_row ~abstract_types ~local_decls ~seen_cons next)
+      | RExtend (_, pres, _, _, ty, rest) ->
+        let%bind.Result () =
+          match Type.canonical_presence pres with
+          | Absent -> Ok ()
+          | Present | PVar _ ->
+            walk_ty ~abstract_types ~local_decls ~seen_cons ty
+        in
+        walk_row ~abstract_types ~local_decls ~seen_cons rest
+    in
+    walk_ty
+      ~abstract_types
+      ~local_decls
+      ~seen_cons:Canonical_name.Map.empty
+      root_ty
   in
-  let rec check_sig (psig : Type.package_sig) =
-    List.fold_result psig.items ~init:() ~f:(fun () -> function
-      | Type.PVal { name; ty; _ } ->
-        check_ty ~cur_self:psig.self ~kind:"value" ~name ~item_loc:loc ty
-      | PException { name; args; _ } ->
-        List.fold_result args ~init:() ~f:(fun () arg ->
-          check_ty ~cur_self:psig.self ~kind:"exception" ~name ~item_loc:loc arg)
-      | PModule { sig_; _ } -> check_sig sig_
-      | PType _ | PModule_alias _ | PModule_type _ -> Ok ())
+  let rec check_sig ~abstract_types ~local_decls (psig : Type.package_sig)
+    : (Type.package_sig, Typecheck_error.t) Result.t
+    =
+    let%map.Result items =
+      List.fold_result psig.items ~init:[] ~f:(fun acc item ->
+        let%map.Result item' =
+          match item with
+          | Type.PVal ({ name; ty; _ } as v) ->
+            let%map.Result () =
+              check_inner_sizedness
+                ~abstract_types
+                ~local_decls
+                ~cur_self:psig.self
+                ~kind:"value"
+                ~name
+                ~item_loc:loc
+                ty
+            in
+            let unsized = not (is_sized ~abstract_types ~local_decls ty) in
+            Type.PVal { v with unsized }
+          | PException { name; args; _ } ->
+            let%map.Result () =
+              List.fold_result args ~init:() ~f:(fun () arg ->
+                let%bind.Result () =
+                  if is_sized ~abstract_types ~local_decls arg
+                  then Ok ()
+                  else
+                    unsized_error
+                      ~cur_self:psig.self
+                      ~kind:"exception"
+                      ~name
+                      ~item_loc:loc
+                      arg
+                in
+                check_inner_sizedness
+                  ~abstract_types
+                  ~local_decls
+                  ~cur_self:psig.self
+                  ~kind:"exception"
+                  ~name
+                  ~item_loc:loc
+                  arg)
+            in
+            item
+          | PModule { name; sig_ } ->
+            let%map.Result sig_ = check_sig ~abstract_types ~local_decls sig_ in
+            Type.PModule { name; sig_ }
+          | PModule_type { name; sig_ } ->
+            let abstract_types, local_decls =
+              collect_package_types
+                sig_
+                ~abstract:abstract_types
+                ~decls:local_decls
+            in
+            let%map.Result sig_ = check_sig ~abstract_types ~local_decls sig_ in
+            Type.PModule_type { name; sig_ }
+          | (PType _ | PModule_alias _) as item -> Ok item
+        in
+        item' :: acc)
+      |> Result.map ~f:List.rev
+    in
+    { psig with items }
   in
-  check_sig psig
+  check_sig ~abstract_types ~local_decls psig
 ;;
 
 let rec convert_sig ?name fresh type_env ~loc (compiled : Compiled_sig.t)
@@ -1078,6 +1279,7 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
     Type.PVal
       { name = val_.name
       ; mut_ = val_.mut_
+      ; unsized = false
       ; ty
       ; stage = val_.stage
       ; provenance = val_.provenance
@@ -1096,8 +1298,7 @@ and convert_item fresh type_env ~loc (item : Compiled_sig.Item.t)
 
 let of_compiled_sig ?name fresh type_env ~loc compiled =
   let%bind.Result psig = convert_sig ?name fresh type_env ~loc compiled in
-  let%map.Result () = check_sized fresh type_env psig ~loc in
-  psig
+  validate_and_mark_unsized fresh type_env psig ~loc
 ;;
 
 let rec to_compiled_sig ?(loc = Loc.none) (psig : Type.package_sig)
@@ -1113,7 +1314,7 @@ let rec to_compiled_sig ?(loc = Loc.none) (psig : Type.package_sig)
           ; loc
           ; name_loc = loc
           }
-      | PVal { name; mut_; ty; stage; provenance; access } ->
+      | PVal { name; mut_; unsized = _; ty; stage; provenance; access } ->
         Compiled_sig.Item.Val
           { name
           ; mut_

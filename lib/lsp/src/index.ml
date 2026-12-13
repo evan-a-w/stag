@@ -586,6 +586,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
          ; ty = Some content_ty
          ; target = package_target pkg
          })
+   | Package_addr { pkg; index; slot_kinds; content_ty }
    | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
      typed ();
      let label = package_slot_label syntax pkg.loc ~index ~slot_kinds in
@@ -647,6 +648,7 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   | Pack _
   | Package_get _
   | Package_get_mut _
+  | Package_addr _
   | Package_addr_mut _
   | Fresh_exn _ -> ()
   | Package_set_mut { value; _ } -> recurse value
@@ -1524,7 +1526,7 @@ let hover t ~file ~offset =
         { cn with module_ = resolve_module_path cn.module_ }
   in
   let ty ty =
-    let printer = Type.Printer.create ~type_name () in
+    let printer = Type.Printer.create ~type_name ~unsized:true () in
     Type.Printer.ty printer ty ^ Type.Printer.where printer
   in
   let format_label = function
@@ -1543,7 +1545,7 @@ let hover t ~file ~offset =
     | Some (Label.Module (m, None)), Some ty' ->
       (match Type.canonical_ty ty' with
        | TPackage psig ->
-         let printer = Type.Printer.create ~type_name () in
+         let printer = Type.Printer.create ~type_name ~unsized:true () in
          Some
            (sprintf
               "module %s : %s%s"

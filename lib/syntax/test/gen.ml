@@ -210,8 +210,9 @@ and annot_type t : Type_expr.t =
       pick t Mode_expr.Layout_var.[ Ty "a"; Ty "b"; Row "r" ]
     in
     let constraint_ () : Mode_expr.Constraint.t =
-      match int t 8 with
+      match int t 9 with
       | 0 -> Pointer_free (layout_var ())
+      | 1 -> Unsized (layout_var ())
       | _ ->
         let lower, upper = submode () in
         Submode { lower; upper }
@@ -440,14 +441,15 @@ and type_decl t : Type_decl.t =
            | 1 -> Row "r"
            | _ -> Mode "p"))
   ; kind =
-      (match int t 5 with
+      (match int t 6 with
        | 0 -> Abstract
-       | 1 -> Alias (type_expr t)
-       | 2 ->
+       | 1 -> Abstract_unsized
+       | 2 -> Alias (type_expr t)
+       | 3 ->
          Variant
            (list t ~min:0 ~max:3 (fun t ->
               loc (uident t), list t ~min:0 ~max:3 maybe_modality))
-       | 3 -> Record (list t ~min:1 ~max:3 (fun t -> name t, maybe_modality t))
+       | 4 -> Record (list t ~min:1 ~max:3 (fun t -> name t, maybe_modality t))
        | _ -> Splice (Located.create (expr t)))
   ; nonrec_ = bool t
   }

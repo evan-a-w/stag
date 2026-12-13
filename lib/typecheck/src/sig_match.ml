@@ -46,7 +46,9 @@ let ty_vars (ty : Type.ty) =
 ;;
 
 let with_modes ty =
-  let printer = Type.Printer.create ~modes:true ~signature:true () in
+  let printer =
+    Type.Printer.create ~modes:true ~signature:true ~unsized:true ()
+  in
   let printed = Type.Printer.ty printer ty in
   printed ^ Type.Printer.where printer
 ;;
@@ -344,8 +346,13 @@ let check_value_type
   =
   let name = compiled_val.name in
   let loc = compiled_val.loc in
+  let print_unsized ty =
+    let printer = Type.Printer.create ~unsized:true () in
+    let printed = Type.Printer.ty printer ty in
+    printed ^ Type.Printer.where printer
+  in
   let got_string =
-    Type.to_string_hum (display (Option.value got_scheme ~default:got))
+    print_unsized (display (Option.value got_scheme ~default:got))
   in
   let got_moded = with_modes (display (Option.value got_scheme ~default:got)) in
   let got = Compiled_modules.expand t ~viewpoint known got in
@@ -369,7 +376,9 @@ let check_value_type
   | false ->
     let suggested =
       expected_printed ~print:(fun ty ->
-        let printer = Type.Printer.create ~curried_moded:true () in
+        let printer =
+          Type.Printer.create ~unsized:true ~curried_moded:true ()
+        in
         let printed = Type.Printer.ty printer ty in
         printed ^ Type.Printer.where printer)
     in
@@ -402,13 +411,14 @@ let check_value_type
                 Type.Printer.create
                   ~modes:true
                   ~signature:true
+                  ~unsized:true
                   ~name_modes:true
                   ()
               in
               let printed = Type.Printer.ty printer ty in
               printed ^ Type.Printer.where printer) )
         else (
-          let expected_string = expected_printed ~print:Type.to_string_hum in
+          let expected_string = expected_printed ~print:print_unsized in
           if String.equal got_string expected_string
           then got_moded, expected_printed ~print:with_modes
           else got_string, expected_string)
@@ -806,9 +816,10 @@ let rec equivalent_module_types
             String.equal ta.decl.name tb.decl.name
             &&
               (match ta.decl.kind, tb.decl.kind with
-              | Abstract, Abstract ->
+              | Abstract, Abstract | Abstract_unsized, Abstract_unsized ->
                 Compiled_sig.same_param_kinds ta.decl.params tb.decl.params
-              | Abstract, _ | _, Abstract -> false
+              | (Abstract | Abstract_unsized), _
+              | _, (Abstract | Abstract_unsized) -> false
               | _ ->
                 matches_type_decl
                   ~known:Compiled_modules.empty
@@ -1338,9 +1349,18 @@ and match_compiled_sigs
              let got_name = Canonical_name.create got_path decl.name in
              let matches =
                match decl.kind, defined.kind with
+               | Abstract_unsized, _ ->
+                 Compiled_sig.same_param_kinds decl.params defined.params
+               | Abstract, Abstract_unsized -> false
                | Abstract, _ ->
                  Compiled_sig.same_param_kinds decl.params defined.params
-               | (Alias _ | Variant _ | Record _), Abstract ->
+                 && Package_sig.is_type_decl_sized
+                      t
+                      program.type_env
+                      ~name:got_name
+                      defined
+               | (Alias _ | Variant _ | Record _), (Abstract | Abstract_unsized)
+                 ->
                  matches_type_decl
                    ~known
                    t
@@ -1881,17 +1901,27 @@ and match_sig_with_mismatched
            missing ~namespace:Type ~kind:"type" ~loc:name_loc decl.name
          | `Failed -> ()
          | `Found (defined, defined_at) ->
+           let target_cn = Module_scope.canonical_name target decl.name in
            let defined =
              match defined.kind, decl.kind with
-             | Abstract, (Alias _ | Variant _ | Record _) ->
-               let cn = Module_scope.canonical_name target decl.name in
-               { defined with kind = Alias (Type.TCon (cn, defined.params)) }
+             | (Abstract | Abstract_unsized), (Alias _ | Variant _ | Record _)
+               ->
+               { defined with
+                 kind = Alias (Type.TCon (target_cn, defined.params))
+               }
              | _ -> defined
            in
            let matches =
              match decl.kind with
+             | Abstract_unsized ->
+               Compiled_sig.same_param_kinds decl.params defined.params
              | Abstract ->
                Compiled_sig.same_param_kinds decl.params defined.params
+               && Package_sig.is_type_decl_sized
+                    t
+                    program.type_env
+                    ~name:target_cn
+                    defined
              | Alias _ | Variant _ | Record _ ->
                matches_type_decl
                  ~known

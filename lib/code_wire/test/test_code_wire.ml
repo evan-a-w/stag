@@ -971,6 +971,7 @@ let c_pack_and_repack = .<
         | Poly_restrict (body, _)
         | Package_get { pkg = body; _ }
         | Package_get_mut { pkg = body; _ }
+        | Package_addr { pkg = body; _ }
         | Package_addr_mut { pkg = body; _ } -> walk body
         | Package_set_mut { pkg; value; _ } ->
           walk pkg;
@@ -1016,5 +1017,107 @@ let c_pack_and_repack = .<
     ((i 1) (same_through_c true) (fresh_exn true) (dyn_ctor_local false)
      (dyn_ctor_pkg true) (dyn_pat_local false) (dyn_pat_pkg true)
      (pack_exn_local true) (pack_exn_pkg true))
+    |}]
+;;
+
+let%expect_test "round trip unsized package slots, Package_addr, and 'a : \
+                 unsized through OCaml and C"
+  =
+  let source =
+    {|
+module type UNSIZED_WIRE = sig
+  type t : unsized
+  val x : t
+  val mut y : t
+  val tag : int
+  val get : ptr[t] @ read_only -> int
+end
+
+type wire_rec = { a : int; b : string }
+
+let id_ptr (p : ptr['a] @ 'm) : ptr['a] @ 'm with 'a : unsized = p
+
+let q = .<
+  let p : (module UNSIZED_WIRE) =
+    (module struct
+      type t = wire_rec
+      let x = { a = 1; b = "hi" }
+      let mut y = { a = 2; b = "yo" }
+      let tag = 3
+      let get (r : ptr[t] @ read_only) = r.*.a
+    end : UNSIZED_WIRE)
+  in
+  let module M = (val p) in
+  let px = id_ptr (&M.x) in
+  let py = id_ptr (&M.y) in
+  let pt = &M.tag in
+  Int.add (M.get px) (Int.add (M.get py) pt.*)
+>.
+|}
+  in
+  List.iteri (quotes source) ~f:(fun i quote ->
+    match write_and_read quote with
+    | Error error -> print_s [%message "error" (i : int) (error : Error.t)]
+    | Ok (written, num_statics, read) ->
+      let has_unsized_val = ref false in
+      let has_unsized_mut = ref false in
+      let has_pkg_addr = ref false in
+      let has_pkg_addr_mut = ref false in
+      let check_slots (slots : Run_code.Decoded.Package_slot.t list) =
+        List.iter slots ~f:(fun s ->
+          match s.kind with
+          | Unsized_val _ -> has_unsized_val := true
+          | Unsized_mut _ -> has_unsized_mut := true
+          | Val _ | Mut _ | Exn -> ())
+      in
+      let rec walk (e : Run_code.Decoded.Expr.t) =
+        match e.desc with
+        | Pack { slots; slot_kinds } ->
+          check_slots slot_kinds;
+          List.iter slots ~f:(function
+            | Val sub -> walk sub
+            | Mut (Package_slot { pkg; _ }) | Exn (Package_slot { pkg; _ }) ->
+              walk pkg
+            | Mut (Local _ | Toplevel _) | Exn (Static _ | Local _) -> ())
+        | Package_addr { pkg; slot_kinds; _ } ->
+          has_pkg_addr := true;
+          check_slots slot_kinds;
+          walk pkg
+        | Package_addr_mut { pkg; slot_kinds; _ } ->
+          has_pkg_addr_mut := true;
+          check_slots slot_kinds;
+          walk pkg
+        | Let { body; in_; _ } | Let_mut { body; in_; _ } ->
+          walk body;
+          walk in_
+        | App (a, b) | Seq (a, b) | Store (a, b) ->
+          walk a;
+          walk b
+        | Fun { body; _ }
+        | Quote { body; _ }
+        | In_viewpoint { expr = body; _ }
+        | Annotated (body, _)
+        | Marked (_, body)
+        | Deref body
+        | Addr body
+        | Field (body, _)
+        | Package_get { pkg = body; _ }
+        | Package_get_mut { pkg = body; _ } -> walk body
+        | Record fs -> List.iter fs ~f:(fun (_, e) -> walk e)
+        | _ -> ()
+      in
+      walk read.expr;
+      print_s
+        [%message
+          (i : int)
+            ~same_through_c:(same_through_c written ~num_statics : bool)
+            ~unsized_val:(!has_unsized_val : bool)
+            ~unsized_mut:(!has_unsized_mut : bool)
+            ~pkg_addr:(!has_pkg_addr : bool)
+            ~pkg_addr_mut:(!has_pkg_addr_mut : bool)]);
+  [%expect
+    {|
+    ((i 0) (same_through_c true) (unsized_val true) (unsized_mut true)
+     (pkg_addr true) (pkg_addr_mut true))
     |}]
 ;;

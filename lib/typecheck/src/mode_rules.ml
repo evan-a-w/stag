@@ -2671,6 +2671,91 @@ module Package = struct
       f
   ;;
 
+  let addr_of_mode
+    ctx
+    expected
+    ~pkg_mode
+    ~slot_is_mut
+    ~content_ty
+    ~ptr_ty
+    ~name
+    ~loc
+    =
+    if slot_is_mut
+    then
+      runs
+        ctx
+        expected
+        Nonportable
+        ~loc
+        ~why:(sprintf "the address of %s is taken" name);
+    let ptr_mode = Ctx.fresh ctx in
+    let why =
+      reason ~loc (sprintf "it is the address of package field %s" name)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Result.all_unit
+         ([ Mode.Var.submode pkg_mode ptr_mode why
+          ; Mode.Var.at_least ptr_mode Access Read_only why
+          ]
+          @
+          if slot_is_mut
+          then
+            [ Mode.Var.at_least ptr_mode Stage Nonportable why
+            ; Mode.Var.at_least ptr_mode Provenance Gc why
+            ]
+          else []));
+    if not slot_is_mut
+    then
+      Ctx.add_crossing ~ty:content_ty ctx ~loc (fun crossing ->
+        Mode.Var.at_most
+          ~crossing
+          pkg_mode
+          Locality
+          Global
+          (reason
+             ~loc
+             (sprintf
+                "the address of immutable package field %s yields a pointer \
+                 whose cell is global"
+                name)));
+    joins
+      ctx
+      expected
+      ptr_mode
+      ~ty:ptr_ty
+      ~loc
+      ~why:(sprintf "it is the address of %s" name)
+  ;;
+
+  let addr
+    ?embedding
+    ctx
+    expected
+    ~pkg_entry
+    ~locks
+    ~slot_is_mut
+    ~content_ty
+    ~ptr_ty
+    ~name
+    ~loc
+    =
+    let pkg_mode =
+      use_pkg ?embedding ctx expected ~pkg_entry ~locks ~name ~loc
+    in
+    addr_of_mode
+      ctx
+      expected
+      ~pkg_mode
+      ~slot_is_mut
+      ~content_ty
+      ~ptr_ty
+      ~name
+      ~loc
+  ;;
+
   let addr_mut_of_mode ctx expected ~pkg_mode ~ptr_ty ~access ~name ~loc =
     runs
       ctx

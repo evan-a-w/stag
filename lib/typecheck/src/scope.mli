@@ -59,7 +59,6 @@ val add_local_module : t -> string -> Local_module.t -> t
 val find_local_module : t -> string -> Local_module.t option
 val find_local_module_by_path : t -> Module_path.t -> Local_module.t option
 val local_lookup : t -> Type_env.Local_lookup.t
-val with_local_lookup : t -> (unit -> 'a) -> 'a
 
 (** The entry of [ident], whose mode becomes the binder's unless [defining]: the
     entry a definition's body sees of itself. *)

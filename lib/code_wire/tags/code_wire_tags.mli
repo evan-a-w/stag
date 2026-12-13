@@ -96,12 +96,14 @@ module Pat : sig
   include Enum with type t := t
 end
 
-(** [Val], [Mut]: [ty_ref]; [Exn]: nothing. Each slot entry is
-    [u32 n, string* path, tag, payload]. *)
+(** [Val], [Unsized_val], [Mut], [Unsized_mut]: [ty_ref]; [Exn]: nothing. Each
+    slot entry is [u32 n, string* path, tag, payload]. *)
 module Package_slot_kind : sig
   type t =
     | Val
+    | Unsized_val
     | Mut
+    | Unsized_mut
     | Exn
 
   include Enum with type t := t
@@ -206,6 +208,8 @@ module Expr : sig
     (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
     | Package_set_mut
     (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty, expr value] *)
+    | Package_addr
+    (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
     | Package_addr_mut
     (** [expr pkg, u32 index, package_slot_kinds, ty_ref content_ty] *)
     | Fresh_exn (** [ref] *)

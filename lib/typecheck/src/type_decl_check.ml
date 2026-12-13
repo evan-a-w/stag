@@ -50,19 +50,34 @@ let duplicate_param ~type_name (decl : Type_decl.t) =
     ~finish:(fun _ -> None)
 ;;
 
-let error ~type_name (decl : Type_decl.t) =
+let abstract_unsized ~type_name (decl : Type_decl.t) =
+  let rec is_abstract_unsized : Type_decl.Kind.t -> bool = function
+    | Abstract_unsized -> true
+    | Malformed k -> is_abstract_unsized k
+    | Variant _ | Record _ | Alias _ | Abstract | Splice _ -> false
+  in
+  if is_abstract_unsized decl.kind
+  then
+    Some
+      (Typecheck_error.create
+         ~loc:decl.name.loc
+         (Abstract_unsized_in_struct type_name))
+  else None
+;;
+
+let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
   let rec members : Type_decl.Kind.t -> Type_expr.t list = function
     | Record fields -> List.map fields ~f:snd
     | Variant constructors -> List.concat_map constructors ~f:snd
     | Malformed kind -> members kind
-    | Alias _ | Abstract | Splice _ -> []
+    | Alias _ | Abstract | Abstract_unsized | Splice _ -> []
   in
   let rec body_exprs : Type_decl.Kind.t -> Type_expr.t list = function
     | Alias ty -> [ ty ]
     | Record fields -> List.map fields ~f:snd
     | Variant constructors -> List.concat_map constructors ~f:snd
     | Malformed kind -> body_exprs kind
-    | Abstract | Splice _ -> []
+    | Abstract | Abstract_unsized | Splice _ -> []
   in
   let param_kinds =
     List.fold
@@ -164,9 +179,9 @@ let error ~type_name (decl : Type_decl.t) =
         (List.find_map constraints ~f:(function
           | Mode_expr.Constraint.Submode { lower; upper } ->
             Option.first_some (check_term lower) (check_term upper)
-          | Pointer_free (Row name) ->
+          | Pointer_free (Row name) | Unsized (Row name) ->
             check_row_var (Located.create ~loc:ty.loc name)
-          | Pointer_free (Ty name) ->
+          | Pointer_free (Ty name) | Unsized (Ty name) ->
             check_ty_var ~allow_mode:false ~loc:ty.loc name))
     | Bounded (inner, bounds) ->
       Option.first_some
@@ -231,17 +246,23 @@ let error ~type_name (decl : Type_decl.t) =
     | Extend (_, ty, rest) -> Option.first_some (check_ty ty) (check_row rest)
     | Absent (_, rest) -> check_row rest
   in
-  match duplicate_param ~type_name decl with
-  | Some error -> Some error
+  let unsized_err =
+    if allow_unsized then None else abstract_unsized ~type_name decl
+  in
+  match unsized_err with
+  | Some _ as err -> err
   | None ->
-    let modality_error =
-      List.find_map (members decl.kind) ~f:(fun member ->
-        match member.txt with
-        | Modality (_, mode) ->
-          member_modality ~params:decl.params mode |> Result.error
-        | _ -> None)
-    in
-    (match modality_error with
-     | Some _ as err -> err
-     | None -> List.find_map (body_exprs decl.kind) ~f:check_ty)
+    (match duplicate_param ~type_name decl with
+     | Some error -> Some error
+     | None ->
+       let modality_error =
+         List.find_map (members decl.kind) ~f:(fun member ->
+           match member.txt with
+           | Modality (_, mode) ->
+             member_modality ~params:decl.params mode |> Result.error
+           | _ -> None)
+       in
+       (match modality_error with
+        | Some _ as err -> err
+        | None -> List.find_map (body_exprs decl.kind) ~f:check_ty))
 ;;

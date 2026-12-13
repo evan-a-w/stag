@@ -469,6 +469,7 @@ let expr_or_error
     | Package_get _
     | Package_get_mut _
     | Package_set_mut _
+    | Package_addr _
     | Package_addr_mut _
     | Fresh_exn _
     | Dynamic_exn_construct _ ->

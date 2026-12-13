@@ -433,7 +433,7 @@ let%expect_test "cycles named twice" =
     File "a.stagi", line 1, characters 0-36:
     1 | val f : (list['a] as 'a) -> list['b]
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: The value f has type list['a] -> list['a], which is not as general as the type list[(list['a] as 'a)] -> list['b] of the signature
+    Error: The value f has type list['a] -> list['a] with 'a : unsized, which is not as general as the type list[(list['a] as 'a)] -> list['b] of the signature
     File "a.stag", line 1, characters 0-47:
     1 | let f x = match x with | Nil -> x | Cons _ -> x
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

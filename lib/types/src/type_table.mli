@@ -49,6 +49,7 @@ module Package_sig : sig
     | Val of
         { name : string
         ; mut_ : bool
+        ; unsized : bool
         ; ty : int
         ; stage : Mode.Stage.t
         ; provenance : Mode.Provenance.t

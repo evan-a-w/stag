@@ -494,6 +494,20 @@
           "match": "'_[A-Za-z0-9_']+"
         },
         {
+          "match": "('[A-Za-z][A-Za-z0-9_']*)\\s*(:)\\s*(unsized|pointer_free)(?![A-Za-z0-9_'])",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.parameter.stag"
+            },
+            "2": {
+              "name": "keyword.operator.colon.stag"
+            },
+            "3": {
+              "name": "storage.modifier.$3.stag"
+            }
+          }
+        },
+        {
           "name": "entity.name.type.parameter.stag",
           "match": "'[A-Za-z][A-Za-z0-9_']*"
         }
@@ -532,13 +546,49 @@
           }
         },
         {
-          "match": "\\b(type)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)",
+          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)(\\[[^\\]]*\\])\\s*(:)\\s*(unsized)(?![A-Za-z0-9_'])",
           "captures": {
             "1": {
               "name": "storage.type.type.stag"
             },
             "2": {
+              "name": "keyword.other.nonrec.stag"
+            },
+            "3": {
               "name": "entity.name.type.stag"
+            },
+            "4": {
+              "patterns": [
+                {
+                  "include": "$self"
+                }
+              ]
+            },
+            "5": {
+              "name": "keyword.operator.colon.stag"
+            },
+            "6": {
+              "name": "storage.modifier.unsized.stag"
+            }
+          }
+        },
+        {
+          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)(?:\\s*(:)\\s*(unsized)(?![A-Za-z0-9_']))?",
+          "captures": {
+            "1": {
+              "name": "storage.type.type.stag"
+            },
+            "2": {
+              "name": "keyword.other.nonrec.stag"
+            },
+            "3": {
+              "name": "entity.name.type.stag"
+            },
+            "4": {
+              "name": "keyword.operator.colon.stag"
+            },
+            "5": {
+              "name": "storage.modifier.unsized.stag"
             }
           }
         },

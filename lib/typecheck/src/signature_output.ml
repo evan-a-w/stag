@@ -129,11 +129,10 @@ let rec sealed_signature
             Canonical_name.create (Module_scope.path sealed) decl.name
           in
           match decl.kind with
-          | Abstract -> Some (Type decl)
+          | Abstract | Abstract_unsized -> Some (Type decl)
           | _
-            when Module_scope.Type_visibility.equal
-                   (Module_scope.type_visibility outside canonical_name)
-                   Abstract ->
+            when Module_scope.Type_visibility.is_abstract
+                   (Module_scope.type_visibility outside canonical_name) ->
             Some
               (Type
                  { decl with kind = Alias (TCon (canonical_name, decl.params)) })

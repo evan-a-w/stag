@@ -280,9 +280,12 @@ module Kind = struct
     | Writable_modality
     | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
     | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t
+    | Unsized_in_declaration of Syntax.Mode_expr.Layout_var.t
+    | Abstract_unsized_in_struct of string
     | Unbound_constrained_variable of
         { var : Syntax.Mode_expr.Layout_var.t
         ; other_kind : bool
+        ; constraint_name : string
         }
     | Anonymous_mode_in_constraint
     | Invalid_mode of string
@@ -585,6 +588,8 @@ let splice_evaluation_error t =
     | Writable_modality
     | Mode_variable_in_declaration _
     | Pointer_free_in_declaration _
+    | Unsized_in_declaration _
+    | Abstract_unsized_in_struct _
     | Unbound_constrained_variable _
     | Anonymous_mode_in_constraint
     | Invalid_mode _
@@ -718,7 +723,11 @@ let mode_message : Mode.Error.t -> string =
 
 let unification_message (error : Unification_error.t) ~show_type =
   let printer =
-    Type.Printer.create ~type_name:show_type ~name_mode_args:true ()
+    Type.Printer.create
+      ~type_name:show_type
+      ~unsized:true
+      ~name_mode_args:true
+      ()
   in
   let ty = Type.Printer.ty printer in
   let row row = ty (TRecord { id = -1; row }) in
@@ -792,14 +801,25 @@ let unification_message (error : Unification_error.t) ~show_type =
         expected
         reason
     | Occurs_check_failed var ->
-      (* Named as the variable of the scheme it would be in, not as weak. *)
-      let var : Type.arg =
+      (* Named as the variable of the scheme it would be in, not as weak. Use a
+         printer without [~unsized:true] so the synthetic generic var does not
+         emit a spurious [with 'a : unsized] clause on the error message. *)
+      let occurs_printer = Type.Printer.create ~type_name:show_type () in
+      let var_str =
         match var with
-        | ATy (TVar var) -> ATy (TVar (Type.Var.create var.id Generic))
-        | ARow (RVar var) -> ARow (RVar (Type.Var.create var.id Generic))
-        | ATy _ | ARow _ | AMode _ -> var
+        | ATy (TVar var) ->
+          Type.Printer.ty occurs_printer (TVar (Type.Var.create var.id Generic))
+        | ARow (RVar var) ->
+          "row "
+          ^ Type.Printer.ty
+              occurs_printer
+              (TRecord { id = -1; row = RVar (Type.Var.create var.id Generic) })
+        | ATy t -> Type.Printer.ty occurs_printer t
+        | ARow r ->
+          "row " ^ Type.Printer.ty occurs_printer (TRecord { id = -1; row = r })
+        | AMode _ -> "a mode"
       in
-      sprintf "The type variable %s occurs inside its own definition" (arg var)
+      sprintf "The type variable %s occurs inside its own definition" var_str
     | Assigned_in_record (name, assigned) ->
       sprintf
         "The row %s has %s assigned by code, but it is also the row of a \
@@ -1340,7 +1360,11 @@ let rec kind_message (kind : Kind.t) ~show =
      generated, so it could not be corrected"
   | Toplevel_splice_of_neither ty ->
     let printer =
-      Type.Printer.create ~type_name:show_type ~name_mode_args:true ()
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
     in
     let ty = Type.Printer.ty printer ty in
     sprintf
@@ -1379,29 +1403,46 @@ let rec kind_message (kind : Kind.t) ~show =
       "The constraint %s : pointer_free is not allowed in a declaration: its \
        layouts are those of its parameters"
       (Syntax.Mode_expr.Layout_var.to_string var)
-  | Unbound_constrained_variable { var; other_kind } ->
+  | Unsized_in_declaration var ->
+    sprintf
+      "The constraint %s : unsized is not allowed in a declaration: its \
+       layouts are those of its parameters"
+      (Syntax.Mode_expr.Layout_var.to_string var)
+  | Abstract_unsized_in_struct name ->
+    sprintf
+      "The type %s cannot be declared `: unsized` in a structure: `type %s : \
+       unsized` is only allowed in signatures"
+      name
+      name
+  | Unbound_constrained_variable { var; other_kind; constraint_name } ->
     let shown = Syntax.Mode_expr.Layout_var.to_string var in
     (match var, other_kind with
      | Ty name, true ->
        sprintf
          "The constrained variable %s is not in the type: ..'%s is a row \
-          variable, constrained as ..'%s : pointer_free"
+          variable, constrained as ..'%s : %s"
          shown
          name
          name
+         constraint_name
      | Row name, true ->
        sprintf
          "The constrained variable %s is not in the type: '%s is a type \
-          variable, constrained as '%s : pointer_free"
+          variable, constrained as '%s : %s"
          shown
          name
          name
+         constraint_name
      | (Ty _ | Row _), false ->
        sprintf "The constrained variable %s is not in the type" shown)
   | Invalid_mode why -> sprintf "This mode is invalid: %s" why
   | Invalid_external { symbol; problem } ->
     let printer =
-      Type.Printer.create ~type_name:show_type ~name_mode_args:true ()
+      Type.Printer.create
+        ~type_name:show_type
+        ~unsized:true
+        ~name_mode_args:true
+        ()
     in
     let problem =
       match problem with
