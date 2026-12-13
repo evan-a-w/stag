@@ -632,7 +632,11 @@ module Make (B : Ir_builder_intf.S) = struct
           Shl
           ty_i64
           desc_i
-          (B.const_value (B.const_int b ty_i64 8L))
+          (B.const_value
+             (B.const_int
+                b
+                ty_i64
+                (Int64.of_int Stag_runtime.Abi.header_upper_shift)))
           ~name:"desc_shl"
       in
       let tag = Int64.of_int (Header.low_byte ~kind:Desc_fixed color) in

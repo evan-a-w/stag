@@ -19,6 +19,11 @@ is rejected by the backend (the interpreter supports everything).
 - Records, tuples, nominal and polymorphic variants are by value (C structs and
   tagged unions). Polymorphic records and variants are monomorphised, so their
   layout is static.
+- A `repr C` tagged union has a 32-bit tag followed by the aligned C
+  union payload. Every member starts at offset zero **within that payload**.
+  All overlapping words (including padding) must agree on whether they
+  contain a GC pointer, so the collector can use one fixed bitmap. A conflict
+  is a layout error; only default layout may move cases apart to avoid it.
 - Pointers are of two types: `ptr[t]`, a mutable cell, and `box[t]`, an
   immutable one (`Box.make v`), which share a representation. Where the
   pointee lives (static data, GC heap, data stack) is given by the pointer's

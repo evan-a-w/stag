@@ -1,9 +1,24 @@
 (rule
+ (target stag_abi.h)
+ (action
+  (with-stdout-to
+   %{target}
+   (run %{exe:../lib/runtime/gen/gen_abi.exe} c))))
+
+(rule
  (target stag_code_wire.h)
  (action
   (with-stdout-to
    %{target}
    (run %{exe:../lib/code_wire/gen/gen_header.exe}))))
+
+; Use the same glob directly in compilation rules: an alias alone doesn't
+; populate Dune's sandbox with the headers.
+
+(alias
+ (name headers)
+ (deps
+  (glob_files stag_*.h)))
 
 (foreign_library
  (archive_name stag_rt)
@@ -17,10 +32,13 @@
   stag_quote
   stag_harness
   stag_jit)
- (extra_deps stag_code_wire.h)
+ (extra_deps
+  (glob_files stag_*.h))
  (flags
   (-std=c11 -fPIC -Wall -Wextra -Werror -O2)))
 
 (alias
  (name all)
- (deps libstag_rt.a stag_rt.h stag_quote.h stag_code_wire.h))
+ (deps
+  libstag_rt.a
+  (alias headers)))

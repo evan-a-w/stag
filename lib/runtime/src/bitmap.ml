@@ -25,7 +25,7 @@ and slice =
   ; bits : t
   }
 
-let max_inline_words = 50
+let max_inline_words = Abi.header_max_inline_words
 let extent = Extent.add ~limit:Extent.max_uint32
 let empty = { extent = 0; form = Ones }
 let is_empty t = t.extent = 0

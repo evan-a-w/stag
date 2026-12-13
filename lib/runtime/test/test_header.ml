@@ -1,5 +1,36 @@
 open! Import
 
+let%expect_test "block ABI: all tags and descriptor boundaries" =
+  List.iter Header.Kind.all ~f:(fun kind ->
+    let tags = List.map Header.Color.all ~f:(Header.low_byte ~kind) in
+    print_s [%sexp (kind : Header.Kind.t), (tags : int list)]);
+  let module Abi = Stag_runtime.Abi in
+  printf
+    "shifts: %d %d %d %d; inline words: %d\n"
+    Abi.header_kind_shift
+    Abi.header_upper_shift
+    Abi.header_bitmap_shift
+    Abi.header_size_shift
+    Header.max_inline_words;
+  printf
+    "descriptor: ptrdata @%d bitmap @%d; capacity: %d bytes\n"
+    Abi.desc_ptrdata_offset
+    Abi.desc_bitmap_offset
+    Abi.array_capacity_bytes;
+  [%expect
+    {|
+    (Ptr_only (0 1 2))
+    (Bytes (4 5 6))
+    (Free (8 9 10))
+    (Handle (12 13 14))
+    (Inline_bitmap (16 17 18))
+    (Desc_fixed (20 21 22))
+    (Desc_array (24 25 26))
+    shifts: 2 8 14 32; inline words: 50
+    descriptor: ptrdata @4 bitmap @8; capacity: 8 bytes
+    |}]
+;;
+
 let%expect_test "descriptor uint32 bounds, without allocating the payload" =
   let rt = Rt.create () in
   let bitmap = Bitmap.single 0 in

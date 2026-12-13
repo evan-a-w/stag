@@ -42,25 +42,7 @@ extern "C" {
  *                         (payload word 0 = uint64_t capacity; elems at +8)
  * ========================================================================= */
 
-#define STAG_NON_POINTER_LIMIT ((uintptr_t)4096U)
-
-#define STAG_COLOR_UNMARKED ((uint8_t)0U)
-#define STAG_COLOR_MARKED   ((uint8_t)1U)
-#define STAG_COLOR_IMMORTAL ((uint8_t)2U)
-
-#define STAG_KIND_PTR_ONLY      ((uint8_t)0U)
-#define STAG_KIND_BYTES         ((uint8_t)1U)
-#define STAG_KIND_FREE          ((uint8_t)2U)
-#define STAG_KIND_HANDLE        ((uint8_t)3U)
-#define STAG_KIND_INLINE_BITMAP ((uint8_t)4U)
-#define STAG_KIND_DESC_FIXED    ((uint8_t)5U)
-#define STAG_KIND_DESC_ARRAY    ((uint8_t)6U)
-
-#define STAG_HEADER_MAX_SIZE_WORDS     ((uint64_t)0xFFFFFFFFULL)
-#define STAG_HEADER_MAX_PTR_ONLY_WORDS ((uint64_t)0x00FFFFFFFFFFFFFFULL)
-#define STAG_HEADER_MAX_LENGTH         ((uint64_t)0x00FFFFFFFFFFFFFFULL)
-#define STAG_HEADER_MAX_INLINE_WORDS   ((uint32_t)50U)
-#define STAG_HEADER_INLINE_BITMAP_MASK ((UINT64_C(1) << 50) - 1ULL)
+#include "stag_abi.h"
 
 typedef struct stag_type_desc {
   uint32_t size_words;
@@ -74,28 +56,44 @@ typedef struct stag_array_desc {
   uint64_t elem_bitmap[];
 } stag_array_desc_t;
 
+#ifndef __cplusplus
+_Static_assert(sizeof(uint64_t) == STAG_ARRAY_CAPACITY_BYTES, "array prefix");
+_Static_assert(sizeof(stag_type_desc_t) == STAG_DESC_BITMAP_OFFSET &&
+               offsetof(stag_type_desc_t, size_words) == 0 &&
+               offsetof(stag_type_desc_t, ptrdata_words) == STAG_DESC_PTRDATA_OFFSET &&
+               offsetof(stag_type_desc_t, bitmap) == STAG_DESC_BITMAP_OFFSET,
+               "fixed descriptor ABI");
+_Static_assert(sizeof(stag_array_desc_t) == STAG_DESC_BITMAP_OFFSET &&
+               offsetof(stag_array_desc_t, elem_bytes) == 0 &&
+               offsetof(stag_array_desc_t, elem_ptrdata_words) == STAG_DESC_PTRDATA_OFFSET &&
+               offsetof(stag_array_desc_t, elem_bitmap) == STAG_DESC_BITMAP_OFFSET,
+               "array descriptor ABI");
+#endif
+
 static inline size_t stag_bitmap_word_count(uint32_t ptrdata_words) {
   return (size_t)(((uint64_t)ptrdata_words + 63ULL) >> 6);
 }
 
+static inline uint64_t stag_header_tag(uint8_t kind, uint8_t color) {
+  return ((uint64_t)kind << STAG_HEADER_KIND_SHIFT) |
+         (color & STAG_HEADER_COLOR_MASK);
+}
+
 /* Requires size_words <= STAG_HEADER_MAX_PTR_ONLY_WORDS. */
 static inline uint64_t stag_header_ptr_only(uint64_t size_words, uint8_t color) {
-  return ((size_words & STAG_HEADER_MAX_PTR_ONLY_WORDS) << 8) |
-         ((uint64_t)STAG_KIND_PTR_ONLY << 2) |
-         ((uint64_t)color & 3ULL);
+  return ((size_words & STAG_HEADER_MAX_PTR_ONLY_WORDS) << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_PTR_ONLY, color);
 }
 
 /* Requires length <= STAG_HEADER_MAX_LENGTH. */
 static inline uint64_t stag_header_bytes(uint64_t length, uint8_t color) {
-  return ((length & STAG_HEADER_MAX_LENGTH) << 8) |
-         ((uint64_t)STAG_KIND_BYTES << 2) |
-         ((uint64_t)color & 3ULL);
+  return ((length & STAG_HEADER_MAX_LENGTH) << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_BYTES, color);
 }
 
 static inline uint64_t stag_header_free(uint32_t size_words) {
-  return ((uint64_t)size_words << 32) |
-         ((uint64_t)STAG_KIND_FREE << 2) |
-         (uint64_t)STAG_COLOR_UNMARKED;
+  return ((uint64_t)size_words << STAG_HEADER_SIZE_SHIFT) |
+         stag_header_tag(STAG_KIND_FREE, STAG_COLOR_UNMARKED);
 }
 
 /* Matches lib/runtime/src/header.ml [Header.handle ~refs]:
@@ -103,10 +101,9 @@ static inline uint64_t stag_header_free(uint32_t size_words) {
  *   low = 1, kind = Handle, color = Unmarked.
  * Requires refs < STAG_HEADER_MAX_SIZE_WORDS (0xFFFFFFFF). */
 static inline uint64_t stag_header_handle(uint32_t refs) {
-  return (((uint64_t)refs + 1ULL) << 32) |
-         (UINT64_C(1) << 8) |
-         ((uint64_t)STAG_KIND_HANDLE << 2) |
-         (uint64_t)STAG_COLOR_UNMARKED;
+  return (((uint64_t)refs + 1ULL) << STAG_HEADER_SIZE_SHIFT) |
+         (UINT64_C(1) << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_HANDLE, STAG_COLOR_UNMARKED);
 }
 
 /* Requires size_words <= STAG_HEADER_MAX_INLINE_WORDS (50) and no bit >= size_words
@@ -114,72 +111,69 @@ static inline uint64_t stag_header_handle(uint32_t refs) {
 static inline uint64_t stag_header_inline_bitmap(uint32_t size_words,
                                                  uint64_t bitmap,
                                                  uint8_t color) {
-  return ((bitmap & STAG_HEADER_INLINE_BITMAP_MASK) << 14) |
-         (((uint64_t)size_words & 0x3FULL) << 8) |
-         ((uint64_t)STAG_KIND_INLINE_BITMAP << 2) |
-         ((uint64_t)color & 3ULL);
+  return ((bitmap & STAG_HEADER_INLINE_BITMAP_MASK) << STAG_HEADER_BITMAP_SHIFT) |
+         ((size_words & STAG_HEADER_INLINE_SIZE_MASK) << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_INLINE_BITMAP, color);
 }
 
 /* Requires desc != NULL and ((uintptr_t)desc >> 56) == 0. */
 static inline uint64_t stag_header_desc_fixed(const stag_type_desc_t *desc,
                                               uint8_t color) {
-  return ((uint64_t)(uintptr_t)desc << 8) |
-         ((uint64_t)STAG_KIND_DESC_FIXED << 2) |
-         ((uint64_t)color & 3ULL);
+  return ((uint64_t)(uintptr_t)desc << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_DESC_FIXED, color);
 }
 
 /* Requires desc != NULL and ((uintptr_t)desc >> 56) == 0. */
 static inline uint64_t stag_header_desc_array(const stag_array_desc_t *desc,
                                               uint8_t color) {
-  return ((uint64_t)(uintptr_t)desc << 8) |
-         ((uint64_t)STAG_KIND_DESC_ARRAY << 2) |
-         ((uint64_t)color & 3ULL);
+  return ((uint64_t)(uintptr_t)desc << STAG_HEADER_UPPER_SHIFT) |
+         stag_header_tag(STAG_KIND_DESC_ARRAY, color);
 }
 
 static inline uint8_t stag_header_kind(uint64_t header) {
-  return (uint8_t)((header >> 2) & 0x3FULL);
+  return (uint8_t)((header >> STAG_HEADER_KIND_SHIFT) & STAG_HEADER_KIND_MASK);
 }
 
 static inline uint8_t stag_header_color(uint64_t header) {
-  return (uint8_t)(header & 3ULL);
+  return (uint8_t)(header & STAG_HEADER_COLOR_MASK);
 }
 
 static inline uint64_t stag_header_with_color(uint64_t header, uint8_t color) {
-  return (header & ~3ULL) | ((uint64_t)color & 3ULL);
+  return (header & ~STAG_HEADER_COLOR_MASK) | (color & STAG_HEADER_COLOR_MASK);
 }
 
 static inline uint64_t stag_header_bytes_len(uint64_t header) {
-  return header >> 8;
+  return header >> STAG_HEADER_UPPER_SHIFT;
 }
 
 static inline uint32_t stag_header_inline_size_words(uint64_t header) {
-  return (uint32_t)((header >> 8) & 0x3FULL);
+  return (uint32_t)((header >> STAG_HEADER_UPPER_SHIFT) & STAG_HEADER_INLINE_SIZE_MASK);
 }
 
 static inline uint64_t stag_header_inline_bitmap_bits(uint64_t header) {
-  return header >> 14;
+  return header >> STAG_HEADER_BITMAP_SHIFT;
 }
 
 static inline const stag_type_desc_t *stag_header_type_desc(uint64_t header) {
-  return (const stag_type_desc_t *)(uintptr_t)(header >> 8);
+  return (const stag_type_desc_t *)(uintptr_t)(header >> STAG_HEADER_UPPER_SHIFT);
 }
 
 static inline const stag_array_desc_t *stag_header_array_desc(uint64_t header) {
-  return (const stag_array_desc_t *)(uintptr_t)(header >> 8);
+  return (const stag_array_desc_t *)(uintptr_t)(header >> STAG_HEADER_UPPER_SHIFT);
 }
 
 /* Payload word count for any non-array header (all kinds except DESC_ARRAY). */
 static inline uint64_t stag_fixed_header_size_words(uint64_t header) {
   switch (stag_header_kind(header)) {
     case STAG_KIND_PTR_ONLY:
-      return header >> 8;
+      return header >> STAG_HEADER_UPPER_SHIFT;
     case STAG_KIND_BYTES: {
       uint64_t len = stag_header_bytes_len(header);
       return (len + 7ULL) >> 3;
     }
     case STAG_KIND_FREE:
     case STAG_KIND_HANDLE:
-      return header >> 32;
+      return header >> STAG_HEADER_SIZE_SHIFT;
     case STAG_KIND_INLINE_BITMAP:
       return (uint64_t)stag_header_inline_size_words(header);
     case STAG_KIND_DESC_FIXED:
@@ -216,9 +210,9 @@ static inline bool stag_bitmap_has_ptrs(const uint64_t *bitmap,
 static inline bool stag_header_has_ptrs(uint64_t header) {
   switch (stag_header_kind(header)) {
     case STAG_KIND_PTR_ONLY:
-      return (header >> 8) > 0ULL;
+      return (header >> STAG_HEADER_UPPER_SHIFT) > 0ULL;
     case STAG_KIND_HANDLE:
-      return (header >> 32) > 1ULL;
+      return (header >> STAG_HEADER_SIZE_SHIFT) > 1ULL;
     case STAG_KIND_INLINE_BITMAP:
       return stag_header_inline_bitmap_bits(header) != 0ULL;
     case STAG_KIND_DESC_FIXED: {

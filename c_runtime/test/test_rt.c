@@ -3126,6 +3126,14 @@ static void test_mixed_layout_gc(void) {
   CHECK(ad1 == ad2);
   CHECK(ad1->elem_bytes == 24U && ad1->elem_ptrdata_words == 3U);
 
+  /* Growing either table must preserve the descriptors already handed out. */
+  for (uint32_t i = 1U; i <= 64U; i++) {
+    CHECK(stag_rt_intern_type_desc(rt, i, 0U, NULL)->size_words == i);
+    CHECK(stag_rt_intern_array_desc(rt, i, 0U, NULL)->elem_bytes == i);
+  }
+  CHECK(stag_rt_intern_type_desc(rt, 80U, 71U, bm_fixed) == td1);
+  CHECK(stag_rt_intern_array_desc(rt, 24U, 3U, bm_arr) == ad1);
+
   /* 2. Inline_bitmap up to 50 words (max inline size):
    *    words 0, 25, 49 are pointers; all other words hold arbitrary scalars
    *    (including fake addresses pointing into dead memory!). */

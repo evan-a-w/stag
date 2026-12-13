@@ -48,7 +48,7 @@ const char *stag_validate_array_desc(const stag_array_desc_t *desc) {
   if (((uintptr_t)desc & 7U) != 0U) {
     return "unaligned array descriptor";
   }
-  if (((uintptr_t)desc >> 56) != 0U) {
+  if (((uintptr_t)desc >> STAG_HEADER_UPPER_BITS) != 0U) {
     return "array descriptor address exceeds 56 bits";
   }
   if (desc->elem_ptrdata_words > 0U) {
@@ -90,8 +90,8 @@ const char *stag_validate_block_header(uint64_t header,
       if (!allow_handle) {
         return "Handle kind not allowed here";
       }
-      uint64_t words = header >> 32;
-      uint64_t low = (header >> 8) & 0xFFFFFFULL;
+      uint64_t words = header >> STAG_HEADER_SIZE_SHIFT;
+      uint64_t low = (header >> STAG_HEADER_UPPER_SHIFT) & STAG_HEADER_LOW_MASK;
       if (words < 1ULL || low != 1ULL) {
         return "invalid handle header";
       }
@@ -196,7 +196,7 @@ bool stag_scan_fixed_desc_ptrs(void *base,
                                void *ctx) {
   switch (stag_header_kind(desc)) {
     case STAG_KIND_PTR_ONLY: {
-      uint64_t n = desc >> 8;
+      uint64_t n = desc >> STAG_HEADER_UPPER_SHIFT;
       for (uint64_t i = 0; i < n; i++) {
         if (!fn((char *)base + ((size_t)i * 8U), (size_t)i, ctx)) {
           return false;
@@ -206,7 +206,7 @@ bool stag_scan_fixed_desc_ptrs(void *base,
     }
 
     case STAG_KIND_HANDLE: {
-      uint64_t n = desc >> 32;
+      uint64_t n = desc >> STAG_HEADER_SIZE_SHIFT;
       for (uint64_t i = 1; i < n; i++) {
         if (!fn((char *)base + ((size_t)i * 8U), (size_t)i, ctx)) {
           return false;
@@ -252,7 +252,8 @@ bool stag_scan_block_ptrs(void *block,
     memcpy(&capacity, block, sizeof(capacity));
     size_t elem_words = (size_t)(ad->elem_bytes / 8U);
     for (uint64_t i = 0; i < capacity; i++) {
-      size_t base_word = 1U + (size_t)i * elem_words;
+      size_t base_word = STAG_ARRAY_CAPACITY_BYTES / sizeof(uint64_t) +
+                         (size_t)i * elem_words;
       if (!scan_bitmap_words(block, base_word, ad->elem_bitmap,
                              ad->elem_ptrdata_words, fn, ctx)) {
         return false;

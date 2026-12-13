@@ -22,6 +22,8 @@
  (foreign_stubs
   (language c)
   (names stag_jit_stubs)
+  (extra_deps
+   (glob_files ../../../c_runtime/stag_*.h))
   (include_dirs ../../../c_runtime)
   (flags
    (:standard -std=c11 -Wall -Wextra -Werror -O2))))

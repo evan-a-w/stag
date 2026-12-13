@@ -298,9 +298,22 @@ let emit_checked_cstr (ctx : Fn_ctx.t) ~temp_mark ~symbol ~index ~str_gc =
     ~msg:(C_signature.Marshalling_error.nul_in_string ~symbol ~index);
   Builder.switch_to b ok_bb;
   let len1 = Builder.binop b I64 Add len (Builder.const_i64 b 1L) in
-  (* Header.bytes: (length << 8) | (STAG_KIND_BYTES << 2) *)
-  let hdr_len = Builder.binop b I64 Shl len1 (Builder.const_i64 b 8L) in
-  let hdr = Builder.binop b I64 Or hdr_len (Builder.const_i64 b 4L) in
+  let hdr_len =
+    Builder.binop
+      b
+      I64
+      Shl
+      len1
+      (Builder.const_int b Stag_runtime.Abi.header_upper_shift)
+  in
+  let hdr =
+    Builder.binop
+      b
+      I64
+      Or
+      hdr_len
+      (Builder.const_int b (Header.low_byte ~kind:Bytes Unmarked))
+  in
   let buf_gc = Builder.emit_val b (Ptr Gc) (Region_alloc { header = hdr }) in
   let buf_raw = Builder.as_raw b buf_gc in
   Builder.emit_void b (Memcpy { dst = buf_raw; src = data; bytes = len });

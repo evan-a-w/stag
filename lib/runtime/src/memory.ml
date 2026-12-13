@@ -36,7 +36,7 @@ module Addr = struct
     Nativeint_u.unsigned_compare (to_word a) (to_word b)
   ;;
 
-  let non_pointer_bound = 4096
+  let non_pointer_bound = Abi.non_pointer_limit
 
   let[@inline] [@zero_alloc] is_non_pointer t =
     Int.( < ) (compare t (of_word (Nativeint_u.of_int non_pointer_bound))) 0
