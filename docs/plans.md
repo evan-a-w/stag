@@ -215,12 +215,30 @@ different interior aliases of an already persisted block.
 
 ### After M2
 
-M3 owns existential package storage and M4 owns concrete coroutine frames.
-Use one byte offset per dynamically located field, not split bases. Preserve
-mutable aliasing on repack and allow a **read-only** local address for
-`&R.fresh`. Test two hidden payloads before integrating `DYN_CO` and nested
-`RUNNER_OPS`. Section 3 records the shared suspension plan and the initial
-caller contract for replay. The local `docs/incr.md` design is not yet tracked.
+M1 (sized first-class modules) landed in #131 and M2 (Go-style mixed layout)
+landed in #132 (`cbee0ef8`). Remaining M2 follow-ups to keep on the radar:
+`repr C` union placement can differ from C when pointer/scalar slots conflict;
+avoid duplicating standalone quote descriptor interning and runtime ABI
+constants; `Persistent_lift` still lacks late relocation discovery through
+different interior aliases of an already persisted block.
+
+Next milestones in order:
+
+- **M3 (`unsized` first-class modules):** existential package storage using one
+  byte offset per dynamically located field (not split bases), `type t : unsized`,
+  `'a : unsized` generic code, preserving mutable aliasing on repack, and
+  allowing a **read-only** local address for `&S.x` (e.g. `&R.fresh`). Test two
+  hidden payloads before integrating `DYN_CO` and nested `RUNNER_OPS`.
+- **M4 (Modular Implicits and prelude `Copy` / `Free`):** signature-indexed
+  modular implicits with companion-module lookup, type-parameterised implicit
+  modules, and prelude `FREE` / `COPY` (`COPY` includes `FREE`; GC-managed
+  types have a no-op `free`, while manual/external/CoW-refcounted resources
+  free cleanly by convention) while keeping default value copying as plain
+  bit-copying; see [modular_implicits.md](modular_implicits.md).
+- **M5 (Coroutines + `DYN_CO` + `size_of`):** concrete coroutine frames with
+  shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
+  conditional `FREE` and `COPY` implicit functors for `'k`, and `RUNNER_OPS`
+  using `copy` and `free`. The local `docs/incr.md` design is not yet tracked.
 
 ## Roadmap
 
@@ -943,13 +961,16 @@ together, shipping as two PRs (functors first):
      arguments in declarations, though `F(G(A)).t` paths work).
    - Every instance's body is rechecked per application (errors muted), so
      checking cost grows with the number of distinct instances.
-3. First-class modules over sized values: packing, `(val e)`, `let module`,
-   the escape check, and the monomorphic-values rule. Treewalk,
+3. *(done, #131)* First-class modules over sized values: packing, `(val e)`,
+   `let module`, the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.
-4. `unsized`, unsized values in packages with hidden offset words, and
-   access through local `ptr`s. After the
-   mixed layout, which replaces the hidden offset words (redesign then).
-5. `DYN_CO`, after section 3.
+4. *(M3, next)* `unsized`, inline unsized values in packages with one byte
+   offset per dynamically located field (post-M2 mixed layout), and access
+   through local `ptr`s (`&S.x`, `read_only` for `val`, `writable` for `val mut`).
+5. *(M4)* Modular implicits and prelude `FREE` / `COPY` (`free` / `copy`, see
+   [modular_implicits.md](modular_implicits.md)), before coroutines so
+   stateful coroutine frames get type-directed cloning and cleanup from the start.
+6. *(M5)* `DYN_CO`, alongside section 3 (coroutines).
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`
 (reinterpreting a layout is separate), the coroutine `'k` and lambda sets
@@ -1110,10 +1131,19 @@ yield e                 (* e : y; evaluates to the next resume's a *)
 
 ### Semantics
 
-- **Copying:** copying a coroutine copies its state (forking it). Captured
-  `let mut` cells are shared between copies. Frame-local values, including
-  a suspended `yield_from` child, fork by value. Taking a local address does
-  not by itself make a variable shared. Copying never replays the body.
+- **Copying and freeing:** coroutines remain plain bit-copyable values by
+  default (copying the frame state by value). For frames holding heap-backed
+  mutable state (arrays, `Lru`, CoW tables, manual/external resources)
+  alongside shared handles (`Incr.t`), the compiler synthesises conditional
+  `FREE` and `COPY` (`include FREE`) implicit functors for `'k` (see
+  [modular_implicits.md](modular_implicits.md)): GC-managed values have a
+  no-op `free`, concrete live types resolve at the literal's definition site,
+  generic live types become `{F : FREE}` / `{C : COPY}` parameters, captured
+  `let mut` cells disqualify `COPY`, and `Suspension_plan` lowers `copy_k` and
+  `free_k` by switching on the frame state (`Running` is a runtime error;
+  `Done` copies nothing / is a no-op; `free_k` transitions the frame to `Done`).
+  Frame-local values, including a suspended `yield_from` child, copy/free
+  recursively. Copying never replays the body.
 - **Exceptions:** preserve lexical handlers across suspension. A handler
   protects its scrutinee, not its arms. An exception escaping the body sets
   the frame to `Done` before propagating to the caller.
