@@ -96,6 +96,7 @@ module Module_group = struct
             | Module_type _
             | Functor _
             | Module_apply _
+            | Implicit_module _
             | Include _
             | Expect_test _
             | Bench _

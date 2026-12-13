@@ -450,6 +450,7 @@ let rec has_splice (expr : Type_expr.t) =
       | Mode _ -> false)
   | Arrow (ty1, ty2) | Curried_arrow (ty1, _, ty2) ->
     has_splice ty1 || has_splice ty2
+  | Implicit_arrow (_, mty, ty) -> mty_has_splice mty || has_splice ty
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
@@ -484,6 +485,9 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
       | Exception (_, tys) -> List.exists tys ~f:has_splice
       | Module (_, sub) | Module_type (_, sub) | Include sub ->
         mty_has_splice sub
+      | Implicit_module { implicit_params; mty; _ } ->
+        List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
+        || mty_has_splice mty
       | Module_alias _ | Default_modality _ -> false)
   | With (inner, With_type (_, decl)) ->
     mty_has_splice inner || kind_has_splice decl.kind
@@ -719,7 +723,7 @@ module Annotation_vars = struct
       | Syntax.Mode_expr.Constraint.Unsized (Ty name) ->
         Hash_set.add t.unsized_tys name
       | Unsized (Row name) -> Hash_set.add t.unsized_rows name
-      | Pointer_free _ | Submode _ -> ())
+      | Pointer_free _ | Submode _ | Row_implicit _ -> ())
   ;;
 
   let rec pre_register_unsized t (expr : Syntax.Type_expr.t) =
@@ -739,6 +743,7 @@ module Annotation_vars = struct
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       pre_register_unsized t a;
       pre_register_unsized t b
+    | Implicit_arrow (_, _, b) -> pre_register_unsized t b
     | Tuple xs -> List.iter xs ~f:(pre_register_unsized t)
     | Con (_, args) ->
       List.iter args ~f:(function
@@ -1455,6 +1460,8 @@ module Vars = struct
                 Hashtbl.set vars.checked_unsized_rows ~key:name ~data:loc;
                 Ok ())))
     | _, Submode { lower; upper } -> submode t ~lower ~upper ~loc
+    | _, Row_implicit _ ->
+      Error (Typecheck_error.create ~loc Modular_implicits_not_implemented)
 
   and submode t ~lower ~upper ~loc =
     let constraint_ : Syntax.Mode_expr.Constraint.t =
@@ -2061,10 +2068,12 @@ let rec elaborate'
               (match constraint_ with
                | Submode { lower; upper } ->
                  Loc.merge (Vars.term_loc lower) (Vars.term_loc upper)
-               | Pointer_free _ | Unsized _ -> loc))
+               | Pointer_free _ | Unsized _ | Row_implicit _ -> loc))
       in
       ty, Type_expr.Constrained (syntax, constraints)
     | Modality _ -> Error (Typecheck_error.create ~loc Misplaced_modality)
+    | Implicit_arrow _ ->
+      Error (Typecheck_error.create ~loc Modular_implicits_not_implemented)
     | Package mty ->
       let viewpoint = Option.value t.viewpoint ~default:module_ in
       let enclosing = enclosing_of_vars ~local_lookup t vars in
@@ -4435,6 +4444,9 @@ let decl_reaches_splice t root =
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
       || expr_reaches_splice module_ ~by_value:false b
+    | Implicit_arrow (_, mty, b) ->
+      mty_reaches_splice module_ mty
+      || expr_reaches_splice module_ ~by_value:false b
     | Code { inner; context } ->
       expr_reaches_splice module_ ~by_value:false inner
       || row_reaches_splice module_ ~by_value:false context
@@ -4513,6 +4525,10 @@ let decl_reaches_splice t root =
           List.exists tys ~f:(expr_reaches_splice module_ ~by_value:true)
         | Module (_, sub) | Module_type (_, sub) | Include sub ->
           mty_reaches_splice module_ sub
+        | Implicit_module { implicit_params; mty; _ } ->
+          List.exists implicit_params ~f:(fun (_, p) ->
+            mty_reaches_splice module_ p)
+          || mty_reaches_splice module_ mty
         | Module_alias _ -> true
         | Default_modality _ -> false)
     | With (inner, With_type (_, decl)) ->

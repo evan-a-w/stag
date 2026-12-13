@@ -136,6 +136,7 @@ module Kind = struct
     | Not_a_package of { got : string }
     | Unpack_type_unknown
     | Local_module_unsupported of string
+    | Modular_implicits_not_implemented
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
@@ -629,6 +630,7 @@ let splice_evaluation_error t =
     | Not_a_package _
     | Unpack_type_unknown
     | Local_module_unsupported _
+    | Modular_implicits_not_implemented
     | Already_reported _
     | Alias_unresolvable _
     | Internal_error _ -> None
@@ -1630,6 +1632,8 @@ let rec kind_message (kind : Kind.t) ~show =
     "Cannot determine the module type to unpack; annotate it as `(val e : S)`"
   | Local_module_unsupported what ->
     sprintf "%s is not supported inside a local module" what
+  | Modular_implicits_not_implemented ->
+    "Modular implicits are not implemented in the typechecker yet"
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

@@ -689,6 +689,7 @@ let decode
            | "Let", 5 ->
              Let
                ( arg 0 binder
+               , []
                , arg 1 (list binding)
                , arg 2 annot
                , arg 3 expr
@@ -696,6 +697,7 @@ let decode
            | "Let_nonrec", 5 ->
              Let_nonrec
                ( arg 0 binder
+               , []
                , arg 1 (list binding)
                , arg 2 annot
                , arg 3 expr
@@ -704,7 +706,7 @@ let decode
              Let_mut (arg 0 binder, arg 1 annot, arg 2 expr, arg 3 expr)
            | "Assign", 2 -> Assign (arg 0 (decl_path Lower), arg 1 expr)
            | "Store", 2 -> Store (arg 0 expr, arg 1 expr)
-           | "Fun", 2 -> Fun (arg 0 (params binding), arg 1 expr)
+           | "Fun", 2 -> Fun ([], arg 0 (params binding), arg 1 expr)
            | "Splice", 1 ->
              arg 0 (fun splice : Expr.desc ->
                Splice
@@ -806,12 +808,14 @@ let decode
            | "Let", 4 ->
              Let
                ( arg 0 (name Binder)
+               , []
                , arg 1 (list binding)
                , arg 2 annot
                , arg 3 expr )
            | "Let_nonrec", 4 ->
              Let_nonrec
                ( arg 0 (name Binder)
+               , []
                , arg 1 (list binding)
                , arg 2 annot
                , arg 3 expr )

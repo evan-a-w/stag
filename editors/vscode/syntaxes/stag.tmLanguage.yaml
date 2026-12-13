@@ -7,7 +7,7 @@ fileTypes: [stag, stagi]
 variables:
   ident_char: '[A-Za-z0-9_'']'
   not_ident: '(?![A-Za-z0-9_''])'
-  keywords: '(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|struct|sig|functor|val|include|end|true|false)'
+  keywords: '(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)'
   escape: '\\(?:[ntrb \\"'']|x[0-9A-Fa-f]{2}|25[0-5]|2[0-4][0-9]|[01][0-9]{2})'
 
 patterns:
@@ -245,6 +245,18 @@ repository:
           '1': { name: entity.name.type.parameter.stag }
           '2': { name: keyword.operator.colon.stag }
           '3': { name: storage.modifier.$3.stag }
+      - match: '(?<=\.\.)(''[A-Za-z]{{ident_char}}*)\s*(:)\s*(\.)?((?:[A-Z]{{ident_char}}*\.)*)([A-Z]{{ident_char}}*){{not_ident}}'
+        captures:
+          '1': { name: entity.name.type.parameter.stag }
+          '2': { name: keyword.operator.colon.stag }
+          '3': { name: punctuation.accessor.root.stag }
+          '4':
+            patterns:
+              - match: '([A-Z]{{ident_char}}*)(\.)'
+                captures:
+                  '1': { name: entity.name.namespace.stag }
+                  '2': { name: punctuation.accessor.stag }
+          '5': { name: entity.name.type.module.stag }
       - name: entity.name.type.parameter.stag
         match: '''[A-Za-z]{{ident_char}}*'
 
@@ -261,6 +273,42 @@ repository:
 
   declaration:
     patterns:
+      - match: '\b(let)\s+(implicit)\s+(module)\s+([A-Z]{{ident_char}}*)'
+        captures:
+          '1': { name: keyword.other.let.stag }
+          '2': { name: keyword.other.implicit.stag }
+          '3': { name: storage.type.module.stag }
+          '4': { name: entity.name.namespace.stag }
+      - match: '\b(implicit)\s+(module)\s+([A-Z]{{ident_char}}*)'
+        captures:
+          '1': { name: keyword.other.implicit.stag }
+          '2': { name: storage.type.module.stag }
+          '3': { name: entity.name.namespace.stag }
+      - match: '(\{)\s*([A-Z]{{ident_char}}*)\s*(:)\s*(?:(\.)?((?:[A-Z]{{ident_char}}*\.)*)([A-Z]{{ident_char}}*){{not_ident}})?'
+        captures:
+          '1': { name: punctuation.section.braces.begin.stag }
+          '2': { name: entity.name.namespace.stag }
+          '3': { name: keyword.operator.colon.stag }
+          '4': { name: punctuation.accessor.root.stag }
+          '5':
+            patterns:
+              - match: '([A-Z]{{ident_char}}*)(\.)'
+                captures:
+                  '1': { name: entity.name.namespace.stag }
+                  '2': { name: punctuation.accessor.stag }
+          '6': { name: entity.name.type.module.stag }
+      - match: '(\{)\s*(\.)?((?:[A-Z]{{ident_char}}*\.)*)([A-Z]{{ident_char}}*)\s*(\})'
+        captures:
+          '1': { name: punctuation.section.braces.begin.stag }
+          '2': { name: punctuation.accessor.root.stag }
+          '3':
+            patterns:
+              - match: '([A-Z]{{ident_char}}*)(\.)'
+                captures:
+                  '1': { name: entity.name.namespace.stag }
+                  '2': { name: punctuation.accessor.stag }
+          '4': { name: entity.name.namespace.stag }
+          '5': { name: punctuation.section.braces.end.stag }
       - match: '\b(module)\s+(type)\s+([A-Z]{{ident_char}}*)'
         captures:
           '1': { name: storage.type.module.stag }

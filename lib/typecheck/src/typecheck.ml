@@ -5103,8 +5103,8 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
         program.type_env
         (Module_scope.canonical_name module_ name.txt)
       |> report_if_error
-    | Let (name, _, _, _)
-    | Let_nonrec (name, _, _, _)
+    | Let (name, _, _, _, _)
+    | Let_nonrec (name, _, _, _, _)
     | Let_mut (name, _, _)
     | External { name; _ } ->
       let toplevel =
@@ -5151,6 +5151,14 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t))
+    | Implicit_module _ ->
+      ignore
+        (Program_env.report
+           program
+           (Typecheck_error.create
+              ~loc:toplevel.loc
+              Modular_implicits_not_implemented)
+         : Error_sink.Reported.t)
     | Functor { result = None; _ }
     | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ -> ()
 ;;
@@ -5284,8 +5292,8 @@ let rec items (program_env : Program_env.t) module_ =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Typed.Program.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Let ({ txt = name; loc = _ }, _, _, _)
-      | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
+      | Let ({ txt = name; loc = _ }, _, _, _, _)
+      | Let_nonrec ({ txt = name; loc = _ }, _, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)
       | External { name = { txt = name; loc = _ }; _ } ->
         Program_env.find_toplevel
@@ -5321,7 +5329,7 @@ let rec items (program_env : Program_env.t) module_ =
          | [] -> None
          | [ item ] -> Some item
          | items -> Some (Module (name, items)))
-      | Functor _ -> None
+      | Functor _ | Implicit_module _ -> None
       | Type _
       | Exception _
       | Malformed_exception _

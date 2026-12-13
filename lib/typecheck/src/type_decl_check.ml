@@ -157,6 +157,8 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
       Option.first_some
         (check_ty a)
         (Option.first_some (check_mode m) (check_ty b))
+    | Implicit_arrow (_, mty, b) ->
+      Option.first_some (check_mty mty) (check_ty b)
     | Tuple tys -> List.find_map tys ~f:check_ty
     | Code { inner; context } ->
       Option.first_some (check_ty inner) (check_row context)
@@ -181,6 +183,8 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
             Option.first_some (check_term lower) (check_term upper)
           | Pointer_free (Row name) | Unsized (Row name) ->
             check_row_var (Located.create ~loc:ty.loc name)
+          | Row_implicit { row; sig_path = _ } ->
+            check_row_var (Located.create ~loc:ty.loc row)
           | Pointer_free (Ty name) | Unsized (Ty name) ->
             check_ty_var ~allow_mode:false ~loc:ty.loc name))
     | Bounded (inner, bounds) ->
@@ -218,6 +222,10 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
         | Val { name = _; mut_ = _; ty } -> check_ty ty
         | Exception (_, tys) -> List.find_map tys ~f:check_ty
         | Module (_, sub) | Module_type (_, sub) | Include sub -> check_mty sub
+        | Implicit_module { implicit_params; mty; _ } ->
+          Option.first_some
+            (List.find_map implicit_params ~f:(fun (_, p) -> check_mty p))
+            (check_mty mty)
         | Type _ | Module_alias _ | Default_modality _ -> None)
     | With (inner, With_type (_, decl)) ->
       let inner_err = check_mty inner in

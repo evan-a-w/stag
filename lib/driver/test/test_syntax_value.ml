@@ -1244,13 +1244,18 @@ let%expect_test "names" =
       , of_expr (fun name ->
           expr
             (Let
-               (Syntax.Binder.Name (at name), [], Syntax.Annot.none, unit, unit)))
-      )
+               ( Syntax.Binder.Name (at name)
+               , []
+               , []
+               , Syntax.Annot.none
+               , unit
+               , unit ))) )
     ; ( "param"
       , of_expr (fun name ->
           expr
             (Let
                ( Syntax.Binder.Name (at "f")
+               , []
                , [ Syntax.Binder.Name (at name), Syntax.Annot.none ]
                , Syntax.Annot.none
                , unit
@@ -1488,6 +1493,7 @@ let%expect_test "modes and modalities only where the parser puts them" =
         (Syntax.Toplevel.Let
            ( at "v"
            , []
+           , []
            , Syntax.Annot.none
            , at
                (Syntax.Expr.Var
@@ -1647,6 +1653,7 @@ let decls =
            ~loc:Loc.none
            (Syntax.Toplevel.Let
               ( Located.create ~loc:Loc.none "bad"
+              , []
               , []
               , Syntax.Annot.none
               , Located.create

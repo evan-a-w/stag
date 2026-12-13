@@ -156,8 +156,9 @@ module Syntax_at = struct
     | App (a, b) | Seq (a, b) ->
       recurse a;
       recurse b
-    | Let (name, bindings, _, body, in_)
-    | Let_nonrec (name, bindings, _, body, in_) ->
+    | Implicit_app (f, _) -> recurse f
+    | Let (name, _, bindings, _, body, in_)
+    | Let_nonrec (name, _, bindings, _, body, in_) ->
       set t.lets e.loc (name, bindings);
       recurse body;
       recurse in_
@@ -171,7 +172,7 @@ module Syntax_at = struct
     | Store (target, value) ->
       recurse target;
       recurse value
-    | Fun (bindings, body) ->
+    | Fun (_, bindings, body) ->
       set t.funs e.loc bindings;
       recurse body
     | Splice { expr; subs } ->
@@ -227,7 +228,7 @@ module Syntax_at = struct
     | Annotated (e, _) -> recurse e
     | Forget (_, e) | In_viewpoint { expr = e; _ } -> recurse e
     | Pack (mod_expr, _) -> module_expr t ~bound_as:None mod_expr
-    | Let_module { name; mty; mod_expr; body } ->
+    | Let_module { name; mty; mod_expr; body; implicit_ = _ } ->
       let mty_target = named_mty_target t mty in
       Queue.enqueue t.local_modules (name, mty_target);
       module_expr t ~bound_as:(Some (name, Option.is_some mty_target)) mod_expr;
@@ -248,7 +249,8 @@ module Syntax_at = struct
   and local_struct_item t (item : Syntax.Toplevel.t) =
     match item.txt with
     | Attributed (inner, _) -> local_struct_item t inner
-    | Let (name, bindings, _, rhs) | Let_nonrec (name, bindings, _, rhs) ->
+    | Let (name, _, bindings, _, rhs) | Let_nonrec (name, _, bindings, _, rhs)
+      ->
       set t.lets item.loc (Syntax.Binder.Name name, bindings);
       expr t rhs
     | Let_mut (name, _, rhs) ->
@@ -269,6 +271,7 @@ module Syntax_at = struct
     | Module_type _
     | Functor _
     | Module_apply _
+    | Implicit_module _
     | Module_splice _
     | Include _
     | Expect_test _
@@ -689,6 +692,7 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
       | Type _
       | Exception _
       | Module_alias _
+      | Implicit_module _
       | Module_type _
       | Include _
       | Default_modality _ -> ())
@@ -720,7 +724,7 @@ let rec declarations
     match toplevel.txt with
     | Attributed (toplevel, _) -> item toplevel
     | Attribute _ -> ()
-    | Let (name, bindings, _, _) | Let_nonrec (name, bindings, _, _) ->
+    | Let (name, _, bindings, _, _) | Let_nonrec (name, _, bindings, _, _) ->
       set t.values name;
       Hashtbl.set values ~key:(canonical name) ~data:(name, bindings)
     | Let_mut (name, _, _) ->
@@ -779,7 +783,11 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
+    | Expect_test _
+    | Bench _
+    | Module_alias _
+    | Module_type _
+    | Implicit_module _ -> ()
   in
   List.iter toplevels ~f:item
 ;;
@@ -973,8 +981,12 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         ~target:sub_target
         ~prefix:(Module_path.child prefix (Name name.txt))
         mty
-    | Type _ | Exception _ | Module_alias _ | Include _ | Default_modality _ ->
-      ())
+    | Type _
+    | Exception _
+    | Module_alias _
+    | Implicit_module _
+    | Include _
+    | Default_modality _ -> ())
 ;;
 
 let rec sig_vals
@@ -1085,7 +1097,12 @@ let rec sig_vals
     | External _
     | Malformed_exception _
     | Module_alias (_, None, _)
-    | Module_splice _ | Include _ | Expect_test _ | Bench _ | Attribute _ -> ())
+    | Implicit_module _
+    | Module_splice _
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attribute _ -> ())
 ;;
 
 let enter_module (prefix : Module_path.t) name =
@@ -1210,6 +1227,18 @@ let create
          | Arg_path _ -> []
          | Arg_struct toplevels ->
            List.concat_map toplevels.txt ~f:toplevel_files)
+     | Implicit_module { implicit_params; mty; rhs; _ } ->
+       List.map implicit_params ~f:(fun (_, mty) -> mty.loc.file)
+       @ Option.to_list (Option.map mty ~f:(fun mty -> mty.loc.file))
+       @
+         (match rhs with
+         | Implicit_struct members -> List.concat_map members ~f:toplevel_files
+         | Implicit_alias _ -> []
+         | Implicit_apply { args; _ } ->
+           List.concat_map args ~f:(function
+             | Arg_path _ -> []
+             | Arg_struct toplevels ->
+               List.concat_map toplevels.txt ~f:toplevel_files))
      | Attributed (toplevel, _) -> toplevel_files toplevel
      | Let _
      | Let_nonrec _
@@ -1260,8 +1289,8 @@ let create
       List.iter
         (up_to_date_expansion ~up_to_date toplevel)
         ~f:syntax_of_toplevel
-    | Let (_, _, _, e)
-    | Let_nonrec (_, _, _, e)
+    | Let (_, _, _, _, e)
+    | Let_nonrec (_, _, _, _, e)
     | Let_mut (_, _, e)
     | Expect_test { body = e; _ } -> Syntax_at.expr syntax e
     | Bench { param; body; name = _ } ->
@@ -1278,6 +1307,15 @@ let create
       List.iter args ~f:(function
         | Arg_path _ -> ()
         | Arg_struct toplevels -> List.iter toplevels.txt ~f:syntax_of_toplevel)
+    | Implicit_module { rhs; _ } ->
+      (match rhs with
+       | Implicit_struct toplevels -> List.iter toplevels ~f:syntax_of_toplevel
+       | Implicit_alias _ -> ()
+       | Implicit_apply { args; _ } ->
+         List.iter args ~f:(function
+           | Arg_path _ -> ()
+           | Arg_struct toplevels ->
+             List.iter toplevels.txt ~f:syntax_of_toplevel))
     | Attributed (toplevel, _) -> syntax_of_toplevel toplevel
     | Type _
     | Exception _

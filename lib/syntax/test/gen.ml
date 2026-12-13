@@ -210,9 +210,14 @@ and annot_type t : Type_expr.t =
       pick t Mode_expr.Layout_var.[ Ty "a"; Ty "b"; Row "r" ]
     in
     let constraint_ () : Mode_expr.Constraint.t =
-      match int t 9 with
+      match int t 10 with
       | 0 -> Pointer_free (layout_var ())
       | 1 -> Unsized (layout_var ())
+      | 2 ->
+        Row_implicit
+          { row = pick t [ "r"; "s" ]
+          ; sig_path = loc (decl_path t ~last:uident)
+          }
       | _ ->
         let lower, upper = submode () in
         Submode { lower; upper }
@@ -255,6 +260,8 @@ and type_expr t : Type_expr.t =
                              ]))) ))
          ; (fun t -> Arrow (moded t, moded t))
          ; (fun t -> Curried_arrow (moded t, side_mode t, moded t))
+         ; (fun t ->
+             Implicit_arrow (loc (uident t), simple_module_type t, moded t))
          ; (fun t -> Tuple (list t ~min:2 ~max:3 type_expr))
          ; (fun t ->
              Code
@@ -322,6 +329,14 @@ and pattern t : Pattern.t =
          ; (fun t -> Or (pattern t, pattern t))
          ])
 
+and simple_module_type t : Module_type.t =
+  loc (Module_type.Path (decl_path t ~last:uident))
+
+and implicit_param t : Implicit_param.t = loc (uident t), simple_module_type t
+
+and implicit_params t : Implicit_param.t list =
+  if int t 4 = 0 then list t ~min:1 ~max:2 implicit_param else []
+
 and binding t : Binding.t = binder t, annot t
 
 and expr t : Expr.t =
@@ -347,15 +362,26 @@ and expr t : Expr.t =
        ~nodes:
          [ (fun t -> App (expr t, expr t))
          ; (fun t -> App (expr t, expr t))
+         ; (fun t -> Implicit_app (expr t, loc (decl_path t ~last:uident)))
          ; (fun t -> Expr.Array (list t ~min:1 ~max:3 expr))
          ; (fun t -> Expr.Index (expr t, expr t))
          ; (fun t -> Expr.Index_set (expr t, expr t, expr t))
          ; (fun t ->
              Let
-               (binder t, list t ~min:0 ~max:2 binding, annot t, expr t, expr t))
+               ( binder t
+               , implicit_params t
+               , list t ~min:0 ~max:2 binding
+               , annot t
+               , expr t
+               , expr t ))
          ; (fun t ->
              Let_nonrec
-               (binder t, list t ~min:0 ~max:2 binding, annot t, expr t, expr t))
+               ( binder t
+               , implicit_params t
+               , list t ~min:0 ~max:2 binding
+               , annot t
+               , expr t
+               , expr t ))
          ; (fun t -> Seq (expr t, expr t))
          ; (fun t -> Let_mut (Name (name t), annot t, expr t, expr t))
          ; (fun t -> Assign (loc (decl_path t ~last:lident), expr t))
@@ -370,7 +396,10 @@ and expr t : Expr.t =
              Store
                ( loc (Expr.Poly_field (loc (Expr.Deref (expr t)), label t))
                , expr t ))
-         ; (fun t -> Fun (list t ~min:1 ~max:2 binding, expr t))
+         ; (fun t ->
+             let ips = implicit_params t in
+             let min = if List.is_empty ips then 1 else 0 in
+             Fun (ips, list t ~min ~max:2 binding, expr t))
          ; (fun t ->
              Splice
                { expr = expr t
@@ -456,8 +485,14 @@ and type_decl t : Type_decl.t =
 
 and toplevel t : Toplevel.t =
   loc
-    (match int t 15 with
-     | 0 -> Toplevel.Let (name t, list t ~min:0 ~max:2 binding, annot t, expr t)
+    (match int t 16 with
+     | 0 ->
+       Toplevel.Let
+         ( name t
+         , implicit_params t
+         , list t ~min:0 ~max:2 binding
+         , annot t
+         , expr t )
      | 1 | 2 -> Type (type_decl t)
      | 3 -> Expect_test { name = loc (string t); body = expr t }
      | 4 when t.size > 0 ->
@@ -482,7 +517,13 @@ and toplevel t : Toplevel.t =
      | 9 ->
        External { name = name t; ty = type_expr t; symbol = loc (string t) }
      | 10 -> Let_mut (name t, annot t, expr t)
-     | 11 -> Let_nonrec (name t, list t ~min:0 ~max:2 binding, annot t, expr t)
+     | 11 ->
+       Let_nonrec
+         ( name t
+         , implicit_params t
+         , list t ~min:0 ~max:2 binding
+         , annot t
+         , expr t )
      | 12 when t.size > 0 ->
        t.size <- t.size - 1;
        (match toplevel t with
@@ -492,7 +533,35 @@ and toplevel t : Toplevel.t =
      | 14 ->
        Module_type
          (loc (uident t), loc (Module_type.Sig (list t ~min:0 ~max:4 sig_item)))
-     | _ -> Let (name t, [], Annot.none, expr t))
+     | 15 when t.size > 0 ->
+       t.size <- t.size - 1;
+       let rhs, mty =
+         match int t 3 with
+         | 0 ->
+           ( Implicit_module_rhs.Implicit_struct (list t ~min:0 ~max:2 toplevel)
+           , Some (simple_module_type t) )
+         | 1 ->
+           ( Implicit_alias (loc (decl_path t ~last:uident))
+           , Option.some_if (bool t) (simple_module_type t) )
+         | _ ->
+           ( Implicit_apply
+               { functor_ = loc (decl_path t ~last:uident)
+               ; args =
+                   list t ~min:1 ~max:2 (fun t ->
+                     Module_arg.Arg_path (loc (decl_path t ~last:uident)))
+               }
+           , Option.some_if (bool t) (simple_module_type t) )
+       in
+       Implicit_module
+         { name = loc (uident t)
+         ; type_params =
+             list t ~min:0 ~max:2 (fun t ->
+               loc (Type_decl.Param.Ty (pick t [ "a"; "b" ])))
+         ; implicit_params = implicit_params t
+         ; mty
+         ; rhs
+         }
+     | _ -> Let (name t, [], [], Annot.none, expr t))
 
 (* Module types are not traversed, so their types have no splices: arrows
    between variables, their sides maybe moded. *)
@@ -502,15 +571,24 @@ and sig_item t : Module_type.Item.t =
     if bool t then loc (Type_expr.Moded (var, side_mode t)) else var
   in
   loc
-    (if int t 3 = 0
-     then
+    (match int t 4 with
+     | 0 ->
        Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
-     else (
+     | 1 ->
+       Module_type.Item.Implicit_module
+         { name = loc (uident t)
+         ; type_params =
+             list t ~min:0 ~max:2 (fun t ->
+               loc (Type_decl.Param.Ty (pick t [ "a"; "b" ])))
+         ; implicit_params = implicit_params t
+         ; mty = simple_module_type t
+         }
+     | _ ->
        let ty = loc (Type_expr.Arrow (side t, side t)) in
        let ty =
          if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
        in
-       Val { name = name t; mut_ = bool t; ty }))
+       Val { name = name t; mut_ = bool t; ty })
 
 and expansion t =
   if t.size > 0 && bool t

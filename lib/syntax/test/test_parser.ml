@@ -209,8 +209,10 @@ let%expect_test "a constructor's arguments, or its one tuple argument" =
     (Construct C ((Var a ()) (Tuple ((Var b ()) (Var c ())))))
     (Construct C ((Field (Tuple ((Var a ()) (Var b ()))) x)))
     (Construct C ((App (Tuple ((Var a ()) (Var b ()))) (Var x ()))))
-    (Construct C ((Let x () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ()))))))
-    (Construct C ((Let x () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ()))))))
+    (Construct C
+     ((Let x () () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ()))))))
+    (Construct C
+     ((Let x () () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ()))))))
     (Construct C ((Seq (Var a ()) (Tuple ((Var b ()) (Var c ()))))))
     (Construct C ((Construct D ((Var a ()) (Var b ())))))
     (Construct C ((Construct D ((Var a ()) (Var b ())))))
@@ -251,15 +253,15 @@ let%expect_test "tuples, sequences, let and match" =
       (Poly_variant A ((Var c ())))))
     (Seq (Var a ()) (Seq (Var b ()) (Var c ())))
     (Seq (Tuple ((Var a ()) (Var b ()))) (Var c ()))
-    (Let x () () (Lit (Int 1)) (Var x ()))
-    (Let f ((x ()) (y ((ty (Con int ())))) (_ ()) (_ ((ty (Con bool ())))))
+    (Let x () () () (Lit (Int 1)) (Var x ()))
+    (Let f () ((x ()) (y ((ty (Con int ())))) (_ ()) (_ ((ty (Con bool ())))))
      ((ty (Con t ()))) (Var e ()) (Var f ()))
-    (Let _ () () (Var a ()) (Var b ()))
-    (Let x () () (Lit (Int 1)) (Seq (Var a ()) (Var b ())))
-    (Seq (Var a ()) (Let x () () (Lit (Int 1)) (Seq (Var b ()) (Var c ()))))
-    (Let x () () (Let y () () (Lit (Int 1)) (Var y ())) (Var x ()))
+    (Let _ () () () (Var a ()) (Var b ()))
+    (Let x () () () (Lit (Int 1)) (Seq (Var a ()) (Var b ())))
+    (Seq (Var a ()) (Let x () () () (Lit (Int 1)) (Seq (Var b ()) (Var c ()))))
+    (Let x () () () (Let y () () () (Lit (Int 1)) (Var y ())) (Var x ()))
     (Tuple
-     ((Var a ()) (Let x () () (Lit (Int 1)) (Tuple ((Var x ()) (Var y ()))))))
+     ((Var a ()) (Let x () () () (Lit (Int 1)) (Tuple ((Var x ()) (Var y ()))))))
     (Match (Var x ())
      (((Construct A ()) (Lit (Int 1))) ((Construct B ((Var y))) (Lit (Int 2)))))
     (Match (Var x ())
@@ -299,16 +301,17 @@ let%expect_test "anonymous functions" =
   expr "f fun x -> x";
   [%expect
     {|
-    (Fun ((x ())) (Var x ()))
-    (Fun ((x ()) (y ((ty (Con int ())))) (_ ()) (_ ((ty (Con bool ())))))
+    (Fun () ((x ())) (Var x ()))
+    (Fun () ((x ()) (y ((ty (Con int ())))) (_ ()) (_ ((ty (Con bool ())))))
      (App (App (Var f ()) (Var x ())) (Var y ())))
-    (Fun ((x ())) (Seq (Var a ()) (Var b ())))
-    (Fun ((x ())) (Fun ((y ())) (Tuple ((Var x ()) (Var y ())))))
-    (App (App (Var f ()) (Fun ((x ())) (Var x ()))) (Var y ()))
-    (Tuple ((Var a ()) (Fun ((x ())) (Tuple ((Var x ()) (Var y ()))))))
+    (Fun () ((x ())) (Seq (Var a ()) (Var b ())))
+    (Fun () ((x ())) (Fun () ((y ())) (Tuple ((Var x ()) (Var y ())))))
+    (App (App (Var f ()) (Fun () ((x ())) (Var x ()))) (Var y ()))
+    (Tuple ((Var a ()) (Fun () ((x ())) (Tuple ((Var x ()) (Var y ()))))))
     (Match (Var x ())
-     (((Construct A ()) (Fun ((y ())) (Var y ()))) ((Construct B ()) (Var b ()))))
-    (Record ((x (Fun ((y ())) (Var y ()))) (z (Lit (Int 1)))))
+     (((Construct A ()) (Fun () ((y ())) (Var y ())))
+      ((Construct B ()) (Var b ()))))
+    (Record ((x (Fun () ((y ())) (Var y ()))) (z (Lit (Int 1)))))
     t.stag:1:4-6: expected a parameter, found `->`
     t.stag:1:5-5: expected `->`, found end of file
     t.stag:1:4-5: patterns are not allowed as parameters, only `x`, `_`, `(x : t)` or `(x @ m)`; use `match`
@@ -420,7 +423,7 @@ let%expect_test "staging" =
     (App (Splice (expr (Var f ())) (subs (((x ())))))
      (Splice (expr (Var g ())) (subs (((y ((Lit (Int 1)))))))))
     (Splice (expr (Var f ()))
-     (subs (((x ((Let a () () (Lit (Int 1)) (Var a ())))) (y ())))))
+     (subs (((x ((Let a () () () (Lit (Int 1)) (Var a ())))) (y ())))))
     (Splice (expr (Var f ()))
      (subs
       (((x
@@ -596,8 +599,8 @@ let%expect_test "declarations" =
     |};
   [%expect
     {|
-    ((Let f ((x ()) (y ())) () (Var e ()))
-     (Let g () ((ty (Con int ()))) (Lit (Int 1)))
+    ((Let f () ((x ()) (y ())) () (Var e ()))
+     (Let g () () ((ty (Con int ()))) (Lit (Int 1)))
      (Type ((name nat) (params ()) (kind (Variant ((Z ()) (S ((Con nat ()))))))))
      (Type
       ((name list) (params ((Ty a)))
@@ -621,7 +624,7 @@ let%expect_test "declarations" =
      (Type ((name c) (params ()) (kind (Variant ((A ())))))) (Exception E ())
      (Exception F ((Con int ()) (Con M.t ())))
      (Exception G ((Tuple ((Con int ()) (Con string ())))))
-     (Module M ((Let x () () (Lit (Int 1))) (Module N ()))))
+     (Module M ((Let x () () () (Lit (Int 1))) (Module N ()))))
     |}]
 ;;
 
@@ -956,24 +959,24 @@ let%expect_test "let and match in braces end at `;`" =
   expr "match a with A -> {x = 1}; b | B -> c";
   [%expect
     {|
-    (Record ((x (Let a () () (Lit (Int 1)) (Var a ()))) (y (Lit (Int 2)))))
+    (Record ((x (Let a () () () (Lit (Int 1)) (Var a ()))) (y (Lit (Int 2)))))
     (Poly_record
-     ((x (Let a () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ())))))
+     ((x (Let a () () () (Lit (Int 1)) (Tuple ((Var a ()) (Var b ())))))
       (y (Lit (Int 2)))))
-    (Poly_extend ((x (Lit (Int 1)))) (Let r () () (Var s ()) (Var r ())))
+    (Poly_extend ((x (Lit (Int 1)))) (Let r () () () (Var s ()) (Var r ())))
     (Poly_update (Var r ())
      ((x
        (Match (Var a ())
         (((Construct A ()) (Lit (Int 1)))
-         ((Construct B ()) (Let b () () (Lit (Int 2)) (Var b ()))))))
+         ((Construct B ()) (Let b () () () (Lit (Int 2)) (Var b ()))))))
       (y (Lit (Int 2)))))
     (Record
-     ((x (Let a () () (Lit (Int 1)) (Seq (Var a ()) (Var b ()))))
+     ((x (Let a () () () (Lit (Int 1)) (Seq (Var a ()) (Var b ()))))
       (y (Lit (Int 2)))))
     (Record
-     ((x (Let a () () (Lit (Int 1)) (Let b () () (Var a ()) (Var b ()))))
+     ((x (Let a () () () (Lit (Int 1)) (Let b () () () (Var a ()) (Var b ()))))
       (y (Lit (Int 2)))))
-    (Let a () () (Record ((x (Lit (Int 1))))) (Seq (Var a ()) (Var b ())))
+    (Let a () () () (Record ((x (Lit (Int 1))))) (Seq (Var a ()) (Var b ())))
     (Match (Var a ())
      (((Construct A ()) (Seq (Record ((x (Lit (Int 1))))) (Var b ())))
       ((Construct B ()) (Var c ()))))
@@ -1022,7 +1025,7 @@ let%expect_test "slack and misplaced syntax" =
     t.stag:1:2-3: expected end of file, found `@`
     t.stag:1:2-4: a modality (`@@`) is only written on a type argument, as in `ptr[t @@ external]`
     t.stag:1:6-7: unknown mode `m`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
-    ((Let x () ((mode (Atoms (Const)))) (Lit (Int 1))))
+    ((Let x () () ((mode (Atoms (Const)))) (Lit (Int 1))))
     t.stag:1:7-8: expected a type parameter, found `]`
     t.stag:1:5-6: expected a row variable like `..'r` after `;`, found `]`
     t.stag:1:6-7: expected a polymorphic variant tag like `A, found `]`
@@ -1133,7 +1136,7 @@ module%inline M = .~e end%inline
     {|
     ((Include (App (Var gen ()) (Type (Con t ())))
       (((Type ((name t) (params ()) (kind (Variant ((A ()))))))
-        (Let x () () (Lit (Int 1))))))
+        (Let x () () () (Lit (Int 1))))))
      (Module_splice M (Var e ()) (())))
     |}];
   List.iter
@@ -1273,7 +1276,7 @@ let%expect_test "mutable variables" =
     (Assign x (Assign y (Lit (Int 1))))
     (App (Var f ()) (Assign x (Lit (Int 1))))
     (Match (Var x ()) ((Any (Seq (Assign x (Lit (Int 1))) (Lit (Int 2))))))
-    (Fun ((u ())) (Seq (Assign x (Lit (Int 1))) (Lit (Int 2))))
+    (Fun () ((u ())) (Seq (Assign x (Lit (Int 1))) (Lit (Int 2))))
     (Construct <Cons>
      ((App (Var <Box.make> ())
        (Tuple
@@ -1290,7 +1293,7 @@ let%expect_test "mutable variables" =
     t.stag:1:0-3: only a variable or a dereference can be assigned to
     ((Let_mut x () (Lit (Int 1)))
      (Let_mut y ((ty (Con list ((Ty (Con int ())))))) (Construct <Nil> ()))
-     (Let f ((u ())) ()
+     (Let f () ((u ())) ()
       (Assign x (App (App (Var add ()) (Var x ())) (Lit (Int 1))))))
     t.stag:1:8-9: a mutable variable has no parameters
     |}]

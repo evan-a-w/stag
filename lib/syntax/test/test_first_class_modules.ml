@@ -114,16 +114,16 @@ let p6 = (module (M : S))
 |};
   [%expect
     {|
-    (((Let (p1 @ test.stag:2:4-6) () ()
+    (((Let (p1 @ test.stag:2:4-6) () () ()
        ((Pack ((Path (M @ test.stag:2:17-18)) @ test.stag:2:17-18)
          (((Path S) @ test.stag:2:21-22)))
         @ test.stag:2:9-23))
       @ test.stag:2:0-23)
-     ((Let (p2 @ test.stag:3:4-6) () ()
+     ((Let (p2 @ test.stag:3:4-6) () () ()
        ((Pack ((Path (M @ test.stag:3:17-18)) @ test.stag:3:17-18) ()) @
         test.stag:3:9-19))
       @ test.stag:3:0-19)
-     ((Let (p3 @ test.stag:4:4-6) () ()
+     ((Let (p3 @ test.stag:4:4-6) () () ()
        ((Pack
          ((Struct
            (((Type
@@ -131,14 +131,14 @@ let p6 = (module (M : S))
                (kind
                 (Alias ((Con (int @ test.stag:4:33-36) ()) @ test.stag:4:33-36)))))
              @ test.stag:4:24-36)
-            ((Let (x @ test.stag:4:41-42) () ()
+            ((Let (x @ test.stag:4:41-42) () () ()
               ((Lit (Int 1)) @ test.stag:4:45-46))
              @ test.stag:4:37-46)))
           @ test.stag:4:17-50)
          (((Path S) @ test.stag:4:53-54)))
         @ test.stag:4:9-55))
       @ test.stag:4:0-55)
-     ((Let (p4 @ test.stag:5:4-6) () ()
+     ((Let (p4 @ test.stag:5:4-6) () () ()
        ((Pack
          ((Apply ((Path (F @ test.stag:5:17-18)) @ test.stag:5:17-18)
            ((Path (A @ test.stag:5:20-21)) @ test.stag:5:20-21))
@@ -146,12 +146,12 @@ let p6 = (module (M : S))
          (((Path S) @ test.stag:5:25-26)))
         @ test.stag:5:9-27))
       @ test.stag:5:0-27)
-     ((Let (p5 @ test.stag:6:4-6) () ()
+     ((Let (p5 @ test.stag:6:4-6) () () ()
        ((Pack
          ((Apply
            ((Apply ((Path (F @ test.stag:6:17-18)) @ test.stag:6:17-18)
              ((Struct
-               (((Let (x @ test.stag:6:31-32) () ()
+               (((Let (x @ test.stag:6:31-32) () () ()
                   ((Lit (Int 1)) @ test.stag:6:35-36))
                  @ test.stag:6:27-36)))
               @ test.stag:6:20-40))
@@ -163,7 +163,7 @@ let p6 = (module (M : S))
          (((Path T) @ test.stag:6:57-58)))
         @ test.stag:6:9-59))
       @ test.stag:6:0-59)
-     ((Let (p6 @ test.stag:7:4-6) () ()
+     ((Let (p6 @ test.stag:7:4-6) () () ()
        ((Pack
          ((Constrained ((Path (M @ test.stag:7:18-19)) @ test.stag:7:18-19)
            ((Path S) @ test.stag:7:22-23))
@@ -224,7 +224,7 @@ let f (p : (module S)) =
 |};
   [%expect
     {|
-    (((Let (f @ test.stag:2:4-5)
+    (((Let (f @ test.stag:2:4-5) ()
        (((p @ test.stag:2:7-8)
          ((ty ((Package ((Path S) @ test.stag:2:19-20)) @ test.stag:2:11-21)))))
        ()
@@ -242,7 +242,7 @@ let f (p : (module S)) =
              ((Let_module (name (L @ test.stag:5:13-14)) (mty ())
                (mod_expr
                 ((Struct
-                  (((Let (x @ test.stag:5:28-29) () ()
+                  (((Let (x @ test.stag:5:28-29) () () ()
                      ((Lit (Int 1)) @ test.stag:5:32-33))
                     @ test.stag:5:24-33)))
                  @ test.stag:5:17-37))
@@ -292,7 +292,7 @@ let g p =
 |};
   [%expect
     {|
-    (((Let (g @ test.stag:2:4-5) (((p @ test.stag:2:6-7) ())) ()
+    (((Let (g @ test.stag:2:4-5) () (((p @ test.stag:2:6-7) ())) ()
        ((Match ((Var p ()) @ test.stag:3:8-9)
          ((((Var x) @ test.stag:4:4-5)
            ((Let_module (name (M @ test.stag:5:15-16)) (mty ())

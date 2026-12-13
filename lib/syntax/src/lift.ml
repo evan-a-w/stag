@@ -214,6 +214,10 @@ module Make (B : Builder) = struct
            | Row name ->
              con (stag [ "Mode_expr"; "Layout_var" ] "Row") [ B.string name ])
         ]
+    | Row_implicit _ ->
+      raise_s
+        [%message
+          "Lift: row implicit constraints are not supported in struct quotes"]
   ;;
 
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =
@@ -289,6 +293,10 @@ module Make (B : Builder) = struct
       | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
       | Bounded _ | Curried_arrow _ ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Implicit_arrow _ ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
       | Package _ ->
         raise_s
           [%message
@@ -358,21 +366,33 @@ module Make (B : Builder) = struct
       | Lit l -> con "Lit" [ lit l ]
       | Var (p, a) -> con "Var" [ decl_path_txt Value p; annot a ]
       | App (f, x) -> con "App" [ expr f; expr x ]
-      | Let (var, bindings, a, equal, body) ->
+      | Implicit_app _ ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
+      | Let (var, [], bindings, a, equal, body) ->
         con
           "Let"
           [ binder var; list binding bindings; annot a; expr equal; expr body ]
-      | Let_nonrec (var, bindings, a, equal, body) ->
+      | Let_nonrec (var, [], bindings, a, equal, body) ->
         con
           "Let_nonrec"
           [ binder var; list binding bindings; annot a; expr equal; expr body ]
+      | Let (_, _ :: _, _, _, _, _) | Let_nonrec (_, _ :: _, _, _, _, _) ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
       | Seq (first, second) -> con "Seq" [ expr first; expr second ]
       | Let_mut (var, a, equal, body) ->
         con "Let_mut" [ binder var; annot a; expr equal; expr body ]
       | Assign (p, value) ->
         con "Assign" [ decl_path_txt Value p.txt; expr value ]
       | Store (target, value) -> con "Store" [ expr target; expr value ]
-      | Fun (params, body) -> con "Fun" [ list binding params; expr body ]
+      | Fun ([], params, body) -> con "Fun" [ list binding params; expr body ]
+      | Fun (_ :: _, _, _) ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
       | Splice { expr = spliced; subs } ->
         (match A.antiquote Expr spliced with
          | Some lifted -> lifted
@@ -434,10 +454,14 @@ module Make (B : Builder) = struct
     and toplevel ({ txt; loc = _ } : Toplevel.t) =
       let con = con_in [ "Toplevel" ] in
       match txt with
-      | Let (var, bindings, a, body) ->
+      | Let (var, [], bindings, a, body) ->
         con "Let" [ name var; list binding bindings; annot a; expr body ]
-      | Let_nonrec (var, bindings, a, body) ->
+      | Let_nonrec (var, [], bindings, a, body) ->
         con "Let_nonrec" [ name var; list binding bindings; annot a; expr body ]
+      | Let (_, _ :: _, _, _, _) | Let_nonrec (_, _ :: _, _, _, _) ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
       | Let_mut (var, a, body) -> con "Let_mut" [ name var; annot a; expr body ]
       | Type decl ->
         con (if decl.nonrec_ then "Type_nonrec" else "Type") [ type_decl decl ]
@@ -460,6 +484,10 @@ module Make (B : Builder) = struct
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Functor _ | Module_apply _ ->
         raise_s [%message "Lift: functors are not supported in struct quotes"]
+      | Implicit_module _ ->
+        raise_s
+          [%message
+            "Lift: modular implicits are not supported in struct quotes"]
       | Module_splice (module_name, e, _) ->
         (match A.antiquote Item e with
          | Some items -> con "Module" [ name module_name; items ]

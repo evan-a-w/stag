@@ -37,6 +37,7 @@ let constructor_refs =
        | Module_type _
        | Functor _
        | Module_apply _
+       | Implicit_module _
        | Include _
        | Sealed_module (_, _, Interface_stub)
        | Attribute _ -> ()
@@ -769,6 +770,7 @@ module Of_value = struct
            | "Let", 5 ->
              Let
                ( arg 0 (binder ~loc)
+               , []
                , arg 1 (list (binding ~loc))
                , arg 2 (annot ~loc)
                , arg 3 (expr ~loc)
@@ -776,6 +778,7 @@ module Of_value = struct
            | "Let_nonrec", 5 ->
              Let_nonrec
                ( arg 0 (binder ~loc)
+               , []
                , arg 1 (list (binding ~loc))
                , arg 2 (annot ~loc)
                , arg 3 (expr ~loc)
@@ -789,7 +792,8 @@ module Of_value = struct
            | "Assign", 2 ->
              Assign (arg 0 (decl_path Lower ~loc), arg 1 (expr ~loc))
            | "Store", 2 -> Store (arg 0 (expr ~loc), arg 1 (expr ~loc))
-           | "Fun", 2 -> Fun (arg 0 (params (binding ~loc)), arg 1 (expr ~loc))
+           | "Fun", 2 ->
+             Fun ([], arg 0 (params (binding ~loc)), arg 1 (expr ~loc))
            | "Splice", 1 ->
              arg 0 (fun splice : Expr.desc ->
                Splice
@@ -891,12 +895,14 @@ module Of_value = struct
            | "Let", 4 ->
              Let
                ( arg 0 (name Binder ~loc)
+               , []
                , arg 1 (list (binding ~loc))
                , arg 2 (annot ~loc)
                , arg 3 (expr ~loc) )
            | "Let_nonrec", 4 ->
              Let_nonrec
                ( arg 0 (name Binder ~loc)
+               , []
                , arg 1 (list (binding ~loc))
                , arg 2 (annot ~loc)
                , arg 3 (expr ~loc) )

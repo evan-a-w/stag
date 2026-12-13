@@ -620,8 +620,8 @@ module Seen = struct
     | Members module_ ->
       (match
          declaration_loc module_ ~f:(function
-           | Syntax.Toplevel.Let (name', _, _, _)
-           | Let_nonrec (name', _, _, _)
+           | Syntax.Toplevel.Let (name', _, _, _, _)
+           | Let_nonrec (name', _, _, _, _)
            | Let_mut (name', _, _)
            | External { name = name'; _ } -> String.equal name'.txt name
            | _ -> false)

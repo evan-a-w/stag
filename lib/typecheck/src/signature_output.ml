@@ -198,7 +198,12 @@ and signature t (program_env : Program_env.t) module_ ~complete =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Signature.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
+      | Implicit_module _
+      | Expect_test _
+      | Bench _
+      | Include _
+      | Attributed _
+      | Attribute _ -> None
       | Module_type (name, mty) ->
         let canon_name = canonical_name name.txt in
         let compiled =
@@ -287,8 +292,8 @@ and signature t (program_env : Program_env.t) module_ ~complete =
                     sealed
                     instantiated
               })
-      | Let ({ txt = name; loc = _ }, _, _, _)
-      | Let_nonrec ({ txt = name; loc = _ }, _, _, _)
+      | Let ({ txt = name; loc = _ }, _, _, _, _)
+      | Let_nonrec ({ txt = name; loc = _ }, _, _, _, _)
       | Let_mut ({ txt = name; loc = _ }, _, _)
       | External { name = { txt = name; loc = _ }; _ } ->
         let toplevel = Program_env.toplevel program_env (canonical_name name) in

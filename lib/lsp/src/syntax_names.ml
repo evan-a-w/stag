@@ -38,7 +38,7 @@ let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
 
 let rec is_function_type (ty : Syntax.Type_expr.t) =
   match ty.txt with
-  | Arrow _ | Curried_arrow _ -> true
+  | Arrow _ | Curried_arrow _ | Implicit_arrow _ -> true
   | Moded (inner, _)
   | Write_mode (inner, _)
   | Modality (inner, _)
@@ -143,11 +143,21 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Module_alias (module_name, target) ->
       name ~declaration:true Module module_name;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
+    | Implicit_module
+        { name = module_name; type_params = _; implicit_params; mty } ->
+      name ~declaration:true Module module_name;
+      walk_implicit_params ~quoted implicit_params;
+      walk_module_type ~quoted mty
     | Module_type (mty_name, mty) ->
       name ~declaration:true Kind.Module_type mty_name;
       walk_module_type ~quoted mty
     | Include mty -> walk_module_type ~quoted mty
     | Default_modality _ -> ()
+  and walk_implicit_params ~quoted params =
+    let add = add ~quoted in
+    List.iter params ~f:(fun ((param : Syntax.Name.t), mty) ->
+      add ~declaration:true ~kind:Kind.Module ~loc:param.loc [ param.txt ];
+      walk_module_type ~quoted mty)
   and walk_toplevel ~quoted (toplevel : Syntax.Toplevel.t) =
     let add = add ~quoted in
     let name ?declaration kind (name : Syntax.Name.t) =
@@ -158,12 +168,20 @@ let collect ?(walk_expansion = Fn.const true) f =
     let type_decl = walk_type_decl ~quoted in
     let module_type = walk_module_type ~quoted in
     match toplevel.txt with
-    | Let (binder, bindings, annot, body)
-    | Let_nonrec (binder, bindings, annot, body) ->
-      let_ ~add ~type_expr (Syntax.Binder.Name binder) bindings annot body;
+    | Let (binder, implicit_params, bindings, annot, body)
+    | Let_nonrec (binder, implicit_params, bindings, annot, body) ->
+      let_
+        ~quoted
+        ~add
+        ~type_expr
+        (Syntax.Binder.Name binder)
+        implicit_params
+        bindings
+        annot
+        body;
       expr body
     | Let_mut (binder, annot, body) ->
-      let_ ~add ~type_expr (Syntax.Binder.Name binder) [] annot body;
+      let_ ~quoted ~add ~type_expr (Syntax.Binder.Name binder) [] [] annot body;
       expr body
     | Type decl -> type_decl decl
     | Exception (exn, args) | Malformed_exception (exn, args) ->
@@ -218,21 +236,38 @@ let collect ?(walk_expansion = Fn.const true) f =
       List.iter args ~f:(function
         | Arg_path path -> decl_path ~add ~kind:Module ~loc:path.loc path.txt
         | Arg_struct toplevels -> walk_toplevels ~quoted toplevels.txt)
+    | Implicit_module
+        { name = module_name; type_params = _; implicit_params; mty; rhs } ->
+      name ~declaration:true Module module_name;
+      walk_implicit_params ~quoted implicit_params;
+      Option.iter mty ~f:module_type;
+      (match rhs with
+       | Implicit_struct body -> walk_toplevels ~quoted body
+       | Implicit_alias target ->
+         decl_path ~add ~kind:Module ~loc:target.loc target.txt
+       | Implicit_apply { functor_; args } ->
+         decl_path ~add ~kind:Module ~loc:functor_.loc functor_.txt;
+         List.iter args ~f:(function
+           | Arg_path path -> decl_path ~add ~kind:Module ~loc:path.loc path.txt
+           | Arg_struct toplevels -> walk_toplevels ~quoted toplevels.txt))
     | Attribute _ -> ()
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)
       when walk_expansion expansion -> walk_toplevels expansion.txt
     | Some _ | None -> ()
   and let_
+    ~quoted
     ~(add : add)
     ~type_expr
     (binder : Syntax.Binder.t)
+    implicit_params
     bindings
     annot
     body
     =
     let is_function =
-      (not (List.is_empty bindings))
+      (not (List.is_empty implicit_params))
+      || (not (List.is_empty bindings))
       ||
       match (body : Syntax.Expr.t).txt with
       | Fun _ -> true
@@ -243,6 +278,7 @@ let collect ?(walk_expansion = Fn.const true) f =
       ~kind:(Kind.Let { is_function })
       ~loc:(Syntax.Binder.loc binder)
       [ Syntax.Binder.to_string binder ];
+    walk_implicit_params ~quoted implicit_params;
     walk_bindings ~add ~type_expr bindings;
     Option.iter annot.Syntax.Annot.ty ~f:type_expr
   and walk_bindings ~(add : add) ~type_expr bindings =
@@ -267,6 +303,14 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       recurse a;
       recurse b
+    | Implicit_arrow (param_name, mty, b) ->
+      add
+        ~declaration:true
+        ~kind:Kind.Module
+        ~loc:param_name.loc
+        [ param_name.txt ];
+      walk_module_type ~quoted mty;
+      recurse b
     | Tuple tys -> List.iter tys ~f:recurse
     | Code { inner; context } ->
       recurse inner;
@@ -279,9 +323,14 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Maybe_present (_, ty)
     | Moded (ty, _)
     | Write_mode (ty, _)
-    | Constrained (ty, _)
     | Recursive (ty, _)
     | Modality (ty, _) -> recurse ty
+    | Constrained (ty, cs) ->
+      recurse ty;
+      List.iter cs ~f:(function
+        | Syntax.Mode_expr.Constraint.Row_implicit { sig_path; _ } ->
+          decl_path ~add ~kind:Kind.Module_type ~loc:sig_path.loc sig_path.txt
+        | Submode _ | Pointer_free _ | Unsized _ -> ())
     | Bounded (ty, bounds) ->
       recurse ty;
       List.iter bounds ~f:(fun (bound : Syntax.Type_expr.Bound.t) ->
@@ -360,13 +409,16 @@ let collect ?(walk_expansion = Fn.const true) f =
     | App (f, arg) | Seq (f, arg) ->
       recurse f;
       recurse arg
-    | Let (binder, bindings, annot, body, in_)
-    | Let_nonrec (binder, bindings, annot, body, in_) ->
-      let_ ~add ~type_expr binder bindings annot body;
+    | Implicit_app (f, mod_path) ->
+      recurse f;
+      decl_path ~add ~kind:Kind.Module ~loc:mod_path.loc mod_path.txt
+    | Let (binder, implicit_params, bindings, annot, body, in_)
+    | Let_nonrec (binder, implicit_params, bindings, annot, body, in_) ->
+      let_ ~quoted ~add ~type_expr binder implicit_params bindings annot body;
       recurse body;
       recurse in_
     | Let_mut (binder, annot, body, in_) ->
-      let_ ~add ~type_expr binder [] annot body;
+      let_ ~quoted ~add ~type_expr binder [] [] annot body;
       recurse body;
       recurse in_
     | Assign (path, value) ->
@@ -375,7 +427,8 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Store (target, value) ->
       recurse target;
       recurse value
-    | Fun (bindings, body) ->
+    | Fun (implicit_params, bindings, body) ->
+      walk_implicit_params ~quoted implicit_params;
       walk_bindings ~add ~type_expr bindings;
       recurse body
     | Splice { expr; subs } ->
@@ -457,7 +510,7 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Pack (mod_expr, mty) ->
       walk_module_expr ~quoted mod_expr;
       Option.iter mty ~f:(walk_module_type ~quoted)
-    | Let_module { name; mty; mod_expr; body } ->
+    | Let_module { name; mty; mod_expr; body; implicit_ = _ } ->
       add ~declaration:true ~kind:Kind.Module ~loc:name.loc [ name.txt ];
       Option.iter mty ~f:(walk_module_type ~quoted);
       walk_module_expr ~quoted mod_expr;

@@ -124,7 +124,11 @@ let written_members (item : Module_type.Item.t) : Namespace.Name.t list =
   | Type decl -> members_of_type decl
   | Exception (name, _) -> [ Constructor, name.txt ]
   | Module_type (name, _) -> [ Module_type, name.txt ]
-  | Module _ | Module_alias _ | Include _ | Default_modality _ -> []
+  | Module _
+  | Module_alias _
+  | Implicit_module _
+  | Include _
+  | Default_modality _ -> []
 ;;
 
 let names_segments names =
@@ -2983,6 +2987,15 @@ and elaborate_sig_items
                    before := Env.fail_module !before name.txt witness);
                 [ `Module_alias (item, name, resolved) ]
               | Type _ | Val _ | Exception _ -> [ `Written item ]
+              | Implicit_module _ ->
+                let w =
+                  report_here
+                    (Typecheck_error.create
+                       ~loc:item.loc
+                       Modular_implicits_not_implemented)
+                in
+                drop w [];
+                []
               | Include _ | Default_modality _ -> assert false)))
   in
   (* Keep only the last [val] of each name, as in OCaml. *)
@@ -3051,6 +3064,7 @@ and elaborate_sig_items
        | Val _ | Exception _ -> env_at.(idx) <- Some !ordered
        | Module _
        | Module_alias _
+       | Implicit_module _
        | Module_type _
        | Include _
        | Default_modality _ -> assert false)
@@ -3335,6 +3349,7 @@ and elaborate_sig_items
        | Type _
        | Module _
        | Module_alias _
+       | Implicit_module _
        | Module_type _
        | Include _
        | Default_modality _ -> ()));

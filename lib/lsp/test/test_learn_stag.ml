@@ -98,8 +98,8 @@ let check_semantic_tokens ~context ~client ~file ~contents failures =
 
 let rec expected_toplevel_names (toplevel : Stag_syntax.Syntax.Toplevel.t) =
   match toplevel.txt with
-  | Let (name, _, _, _)
-  | Let_nonrec (name, _, _, _)
+  | Let (name, _, _, _, _)
+  | Let_nonrec (name, _, _, _, _)
   | Let_mut (name, _, _)
   | External { name; _ }
   | Type { name; _ }
@@ -111,6 +111,7 @@ let rec expected_toplevel_names (toplevel : Stag_syntax.Syntax.Toplevel.t) =
   | Module_type (name, _)
   | Functor { name; _ }
   | Module_apply { name; _ }
+  | Implicit_module { name; _ }
   | Module_splice (name, _, _)
   | Expect_test { name; _ }
   | Bench { name; _ } -> [ name.txt ]

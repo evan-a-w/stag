@@ -81,8 +81,8 @@ let declare
                       })))
            : Error_sink.Reported.t);
       None
-    | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
-      ->
+    | ( (_, sym) :: rest
+      , (Let (_, _, _ :: _, _, _) | Let_nonrec (_, _, _ :: _, _, _)) ) ->
       List.iter rest ~f:(fun (attr_loc, extra) ->
         ignore
           (Program_env.report
@@ -213,8 +213,18 @@ let declare
        args
        ~malformed:true
        ~wrap_error
-   | Let (name, args, annot, expr), _ | Let_nonrec (name, args, annot, expr), _
-     ->
+   | Let (name, implicit_params, args, annot, expr), _
+   | Let_nonrec (name, implicit_params, args, annot, expr), _ ->
+     if not (List.is_empty implicit_params)
+     then
+       ignore
+         (Program_env.report
+            program
+            (wrap_error
+               (Typecheck_error.create
+                  ~loc:toplevel.loc
+                  Modular_implicits_not_implemented))
+          : Error_sink.Reported.t);
      let kind : Toplevel_binding.Kind.t =
        match Nonempty_list.of_list args with
        | None -> Value
@@ -256,6 +266,7 @@ let declare
        | Module_alias _
        | Sealed_module _
        | Module_apply _
+       | Implicit_module _
        | Functor _
        | Module_type _
        | Include _
@@ -334,5 +345,10 @@ let declare
     | Module _
     | Module_splice _
     | Module_apply { mty = None; _ }
-    | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ -> ()
+    | Implicit_module _
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attributed _
+    | Attribute _ -> ()
 ;;

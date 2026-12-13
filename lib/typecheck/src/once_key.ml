@@ -353,6 +353,7 @@ module Error_key = struct
       | Not_a_package of string
       | Unpack_type_unknown
       | Local_module_unsupported of string
+      | Modular_implicits_not_implemented
       | Already_reported
       | Alias_unresolvable of Module_path.t
       | Internal_error of string
@@ -567,6 +568,7 @@ module Error_key = struct
       | Not_a_package { got } -> Not_a_package got
       | Unpack_type_unknown -> Unpack_type_unknown
       | Local_module_unsupported what -> Local_module_unsupported what
+      | Modular_implicits_not_implemented -> Modular_implicits_not_implemented
       | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)

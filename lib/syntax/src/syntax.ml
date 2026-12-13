@@ -25,202 +25,9 @@ end
     the same declaration wherever it is. *)
 module Decl_name = Decl_name
 
-module Path_types = struct
-  type path = segment list
-
-  and segment =
-    | Name of string
-    | Apply of string * decl_path list
-    (** The functor of this name applied to the modules the paths name:
-        [F(A)(.B)]. *)
-    | Struct_arg of string * int
-    (** The module of the [i]th (from 0) [struct] argument of
-        [module name = F (struct ... end)], [name#(i + 1)]: only generated code
-        ([Stag.Path.Name]) names it, as an application's argument. *)
-
-  and decl_path =
-    | Path of path
-    | Root of path
-    | Resolved of Decl_name.t
-    | Resolved_module of Module_path.t
-    (** A module by its canonical path, which the checker makes. *)
-  [@@deriving compare, equal, hash]
-
-  let rec path_to_string path =
-    String.concat ~sep:"." (List.map path ~f:segment_to_string)
-
-  and segment_to_string = function
-    | Name name -> name
-    | Struct_arg (name, i) -> sprintf "%s#%d" name (i + 1)
-    | Apply (functor_, args) ->
-      functor_
-      ^ String.concat
-          (List.map args ~f:(fun arg -> "(" ^ decl_path_to_string arg ^ ")"))
-
-  and decl_path_to_string = function
-    | Path path -> path_to_string path
-    | Root path -> "." ^ path_to_string path
-    | Resolved name -> sprintf "<%s>" (Decl_name.to_string_hum name)
-    | Resolved_module path ->
-      sprintf "<%s>" (Module_path.to_string_hum ~kind:`Module path)
-  ;;
-end
-
-module Path = struct
-  module Segment = struct
-    type t = Path_types.segment =
-      | Name of string
-      | Apply of string * Path_types.decl_path list
-      | Struct_arg of string * int
-    [@@deriving compare, equal, hash]
-
-    let to_string = Path_types.segment_to_string
-    let sexp_of_t t = Sexp.Atom (to_string t)
-
-    (* The name of what it names, or of the functor it applies. *)
-    let name = function
-      | Name name | Apply (name, _) | Struct_arg (name, _) -> name
-    ;;
-  end
-
-  (** Non-empty. Rendered as its segments joined with [.]. *)
-  type t = Segment.t list [@@deriving compare, equal, hash]
-
-  let of_segments_exn = function
-    | [] -> raise_s [%message "Path.of_segments_exn: empty path"]
-    | segments -> segments
-  ;;
-
-  let of_list_exn names =
-    of_segments_exn (List.map names ~f:(fun name -> Segment.Name name))
-  ;;
-
-  let name name = [ Segment.Name name ]
-  let to_string = Path_types.path_to_string
-  let sexp_of_t t = Sexp.Atom (to_string t)
-
-  (** Its names, if it applies no functor. *)
-  let names t =
-    List.map t ~f:(function
-      | Segment.Name name -> Some name
-      | Apply _ | Struct_arg _ -> None)
-    |> Option.all
-  ;;
-
-  let last t = Segment.name (List.last_exn t)
-
-  (** The segments naming the modules of [path], its applications' arguments by
-      [arg]. *)
-  let rec written_segments (path : Module_path.t) ~arg =
-    List.map path.segments ~f:(written_segment ~arg) |> Option.all
-
-  and written_segment ~arg : Module_path.segment -> Segment.t option = function
-    | Name name -> Some (Name name)
-    | Struct_arg (name, i) -> Some (Struct_arg (name, i))
-    | Apply (Name functor_, args) ->
-      Some (Apply (functor_, List.map args ~f:arg))
-    | Apply ((Apply _ | Struct_arg _), _) -> None
-  ;;
-end
-
-module Decl_path = struct
-  type t = Path_types.decl_path =
-    | Path of Path.t
-    | Root of Path.t
-    | Resolved of Decl_name.t
-    | Resolved_module of Module_path.t
-  [@@deriving compare, equal, hash]
-
-  let resolved name = Resolved (Decl_name.of_canonical name)
-
-  (** A path naming the module of canonical path [path] from anywhere: its root
-      path, if the program's and written, else [Resolved_module]. *)
-  let rec of_module_path (path : Module_path.t) =
-    match path.root, Path.written_segments path ~arg:of_module_path with
-    | Program, Some (_ :: _ as segments) -> Root segments
-    | Program, (Some [] | None) | Prelude, _ | Self _, _ | Local _, _ ->
-      Resolved_module path
-  ;;
-
-  (** A path naming the member of canonical name [name], for messages about
-      names that are not found: as written from the root (the prelude's from its
-      root module), unless not written. *)
-  let of_canonical (name : Canonical_name.t) =
-    match
-      name.module_.root, Path.written_segments name.module_ ~arg:of_module_path
-    with
-    | Prelude, Some segments ->
-      Path
-        ((Path.Segment.Name Prelude_path.root :: segments) @ [ Name name.name ])
-    | Program, Some segments -> Path (segments @ [ Name name.name ])
-    | (Self _ | Local _), _ | (Prelude | Program), None ->
-      Resolved (Decl_name.of_canonical name)
-  ;;
-
-  (** As [of_canonical], for a local's name too. *)
-  let of_value_name : Value_name.t -> t = function
-    | Toplevel name -> of_canonical name
-    | Local name -> Path [ Name name ]
-  ;;
-
-  (** The path from the root of member [name] of the program's module [path], if
-      written. *)
-  let program_member (path : Module_path.t) name =
-    match path.root, Path.written_segments path ~arg:of_module_path with
-    | Program, Some segments ->
-      Some (Root (segments @ [ Path.Segment.Name name ]))
-    | Program, None | Prelude, _ | Self _, _ | Local _, _ -> None
-  ;;
-
-  (** As parsed, and a [Resolved] as [<name>], or [<name via V>] seen through
-      the view [V]. *)
-  let to_string = Path_types.decl_path_to_string
-
-  let sexp_of_t t = Sexp.Atom (to_string t)
-
-  (** The source naming the declaration of canonical name [name] from anywhere,
-      given the program's root modules: its root path, functors' arguments by
-      theirs ([.F(.A).t]). Unless nothing names it: where the first module of a
-      prelude path in it is a root module, or the prelude's intrinsics (named
-      only within the prelude), or a module no source names (a [struct]
-      argument's or a signature's stub) is in it. Then it is [<prelude.P>],
-      which does not parse, [P] its public path. *)
-  let resolved_source ~root_modules name =
-    let name = Canonical_name.public name in
-    let rec named (path : Module_path.t) =
-      (match path with
-       | { root = Prelude; segments = first :: _ } ->
-         let first = Module_path.Segment.name first in
-         not
-           (Set.mem root_modules first
-            || String.equal first Prelude_path.intrinsic_module)
-       | { root = Prelude | Program; segments = _ } -> true
-       | { root = Self _ | Local _; segments = _ } -> false)
-      && List.for_all path.segments ~f:named_segment
-    and named_segment : Module_path.segment -> bool = function
-      | Name _ -> true
-      | Apply (functor_, args) ->
-        named_segment functor_
-        && List.for_all args ~f:(fun arg -> named (Module_path.public arg))
-      | Struct_arg _ -> false
-    in
-    let rec source segments =
-      String.concat ~sep:"." (List.map segments ~f:segment_source)
-    and segment_source : Module_path.segment -> string = function
-      | Apply (functor_, args) ->
-        segment_source functor_
-        ^ String.concat
-            (List.map args ~f:(fun arg ->
-               "(." ^ source (Module_path.public arg).segments ^ ")"))
-      | (Name _ | Struct_arg _) as segment ->
-        Module_path.Segment.to_string segment
-    in
-    if named name.module_
-    then "." ^ source (Canonical_name.path name).segments
-    else sprintf "<%s>" (Canonical_name.to_string name)
-  ;;
-end
-
+module Path_types = Decl_path.Path_types
+module Path = Decl_path.Path
+module Decl_path = Decl_path
 module Mode_expr = Mode_expr
 
 (** A name as written, eg. a binder or a label. *)
@@ -382,6 +189,8 @@ module Defs = struct
     | Arrow of type_expr * type_expr
     | Curried_arrow of type_expr * Mode_expr.t * type_expr
     (** [a -> @(m) b]: a curried arrow whose partial application has mode [m]. *)
+    | Implicit_arrow of Name.t * module_type * type_expr
+    (** [{M : S} -> t]: a function type taking an implicit module parameter. *)
     | Tuple of type_expr list
     | Code of
         { inner : type_expr
@@ -552,8 +361,11 @@ module Defs = struct
     | Lit of Lit.t
     | Var of Decl_path.t * annot
     | App of expr * expr
-    | Let of Binder.t * binding list * annot * expr * expr
-    | Let_nonrec of Binder.t * binding list * annot * expr * expr
+    | Implicit_app of expr * Decl_path.t Located.t
+    (** [f {M}]: explicit implicit module argument at a call site. *)
+    | Let of Binder.t * implicit_param list * binding list * annot * expr * expr
+    | Let_nonrec of
+        Binder.t * implicit_param list * binding list * annot * expr * expr
     (** [let nonrec x = e in body]: [x] is not bound in [e]. *)
     | Seq of expr * expr (** [e1; e2] *)
     | Let_mut of Binder.t * annot * expr * expr
@@ -562,7 +374,8 @@ module Defs = struct
     | Store of expr * expr
     (** [e <- v], where [e] is a place: a dereference [p.*], or a field of one,
         [p.*.f] or [p.*.`f]. *)
-    | Fun of binding list * expr (** [fun x (y : t) -> e], of some params. *)
+    | Fun of implicit_param list * binding list * expr
+    (** [fun {M : S} x (y : t) -> e], of some params. *)
     | Splice of
         { expr : expr
         ; subs : (Name.t * expr option) list option
@@ -615,7 +428,11 @@ module Defs = struct
         ; mty : module_type option
         ; mod_expr : module_expr
         ; body : expr
-        } (** [let module M (: S)? = me in e]: binds a local module in [e]. *)
+        ; implicit_ : bool [@sexp.bool]
+        }
+    (** [let module M (: S)? = me in e], or
+        [let implicit module M (: S)? = me in e]: binds a local module (or local
+        implicit override) in [e]. *)
     | In_viewpoint of sealed_expr
     (** An expression erased across a seal boundary, carrying the quote's
         viewpoint and optional sealed type; opaque in [Stag.Expr.t]. *)
@@ -637,8 +454,8 @@ module Defs = struct
   and toplevel = toplevel_desc Located.t
 
   and toplevel_desc =
-    | Let of Name.t * binding list * annot * expr
-    | Let_nonrec of Name.t * binding list * annot * expr
+    | Let of Name.t * implicit_param list * binding list * annot * expr
+    | Let_nonrec of Name.t * implicit_param list * binding list * annot * expr
     (** [let nonrec x = e]: [x] is not bound in [e]. *)
     | Let_mut of Name.t * annot * expr
     | Type of type_decl
@@ -671,6 +488,14 @@ module Defs = struct
         ; functor_ : Decl_path.t Located.t
         ; args : module_arg list (** Not empty. *)
         } (** [module M = F (A) (struct ... end)], or [module M : S = F (A)]. *)
+    | Implicit_module of
+        { name : Name.t
+        ; type_params : type_decl_param Located.t list
+        ; implicit_params : implicit_param list
+        ; mty : module_type option
+        ; rhs : implicit_module_rhs
+        }
+    (** [implicit module M ['a] {E : S} (: T)? = struct ... end | P | F (A)]. *)
     | Module_splice of Name.t * expr * toplevel list Located.t option
     (** [module M = .~e], or with its expansion
         [module%inline M = .~e ... end%inline]. *)
@@ -695,6 +520,18 @@ module Defs = struct
 
   (** [(X : S)]. *)
   and functor_param = Name.t * module_type
+
+  (** [{M : S}]. *)
+  and implicit_param = Name.t * module_type
+
+  (** The right-hand side of an [implicit module] declaration. *)
+  and implicit_module_rhs =
+    | Implicit_struct of toplevel list
+    | Implicit_alias of Decl_path.t Located.t
+    | Implicit_apply of
+        { functor_ : Decl_path.t Located.t
+        ; args : module_arg list
+        }
 
   (** What a [Sealed_module] is made of. *)
   and sealed_body =
@@ -743,6 +580,12 @@ module Defs = struct
     | Exception of Name.t * type_expr list
     | Module of Name.t * module_type (** [module M : S] *)
     | Module_alias of Name.t * Decl_path.t Located.t (** [module N = M] *)
+    | Implicit_module of
+        { name : Name.t
+        ; type_params : type_decl_param Located.t list
+        ; implicit_params : implicit_param list
+        ; mty : module_type
+        } (** [implicit module M ['a] {E : S} : T] *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Include of module_type
     | Default_modality of Mode_expr.t
@@ -768,6 +611,7 @@ module Type_expr = struct
     | Con of Decl_path.t Located.t * arg list
     | Arrow of t * t
     | Curried_arrow of t * Mode_expr.t * t
+    | Implicit_arrow of Name.t * module_type * t
     | Tuple of t list
     | Code of
         { inner : t
@@ -971,13 +815,15 @@ module Expr = struct
     | Lit of Lit.t
     | Var of Decl_path.t * Annot.t
     | App of t * t
-    | Let of Binder.t * Binding.t list * Annot.t * t * t
-    | Let_nonrec of Binder.t * Binding.t list * Annot.t * t * t
+    | Implicit_app of t * Decl_path.t Located.t
+    | Let of Binder.t * implicit_param list * Binding.t list * Annot.t * t * t
+    | Let_nonrec of
+        Binder.t * implicit_param list * Binding.t list * Annot.t * t * t
     | Seq of t * t
     | Let_mut of Binder.t * Annot.t * t * t
     | Assign of Decl_path.t Located.t * t
     | Store of t * t
-    | Fun of Binding.t list * t
+    | Fun of implicit_param list * Binding.t list * t
     | Splice of
         { expr : t
         ; subs : (Name.t * t option) list option
@@ -1018,6 +864,7 @@ module Expr = struct
         ; mty : module_type option
         ; mod_expr : module_expr
         ; body : t
+        ; implicit_ : bool
         }
     | In_viewpoint of sealed_expr
     | Antiquote of int
@@ -1085,6 +932,12 @@ module Module_type = struct
       | Exception of Name.t * Type_expr.t list
       | Module of Name.t * module_type
       | Module_alias of Name.t * Decl_path.t Located.t
+      | Implicit_module of
+          { name : Name.t
+          ; type_params : Type_decl.Param.t Located.t list
+          ; implicit_params : implicit_param list
+          ; mty : module_type
+          }
       | Module_type of Name.t * module_type
       | Include of module_type
       | Default_modality of Mode_expr.t
@@ -1140,12 +993,35 @@ module Bench_param = struct
   let equal = equal_bench_param
 end
 
+module Implicit_param = struct
+  type t = implicit_param
+
+  let sexp_of_t = sexp_of_implicit_param
+  let compare = compare_implicit_param
+  let equal = equal_implicit_param
+end
+
+module Implicit_module_rhs = struct
+  type t = implicit_module_rhs =
+    | Implicit_struct of toplevel list
+    | Implicit_alias of Decl_path.t Located.t
+    | Implicit_apply of
+        { functor_ : Decl_path.t Located.t
+        ; args : module_arg list
+        }
+
+  let sexp_of_t = sexp_of_implicit_module_rhs
+  let compare = compare_implicit_module_rhs
+  let equal = equal_implicit_module_rhs
+end
+
 module Toplevel = struct
   type t = toplevel
 
   type desc = toplevel_desc =
-    | Let of Name.t * Binding.t list * Annot.t * Expr.t
-    | Let_nonrec of Name.t * Binding.t list * Annot.t * Expr.t
+    | Let of Name.t * Implicit_param.t list * Binding.t list * Annot.t * Expr.t
+    | Let_nonrec of
+        Name.t * Implicit_param.t list * Binding.t list * Annot.t * Expr.t
     | Let_mut of Name.t * Annot.t * Expr.t
     | Type of Type_decl.t
     | Exception of Name.t * Type_expr.t list
@@ -1170,6 +1046,13 @@ module Toplevel = struct
         ; mty : module_type option
         ; functor_ : Decl_path.t Located.t
         ; args : module_arg list
+        }
+    | Implicit_module of
+        { name : Name.t
+        ; type_params : Type_decl.Param.t Located.t list
+        ; implicit_params : Implicit_param.t list
+        ; mty : module_type option
+        ; rhs : Implicit_module_rhs.t
         }
     | Module_splice of Name.t * Expr.t * t list Located.t option
     | Include of Expr.t * t list Located.t option

@@ -592,7 +592,7 @@ let defined_by source ~name =
   let stop =
     List.filter_map (parse_exn source) ~f:(fun { txt; loc } ->
       match txt with
-      | (Let (name', _, _, _) | Let_mut (name', _, _))
+      | (Let (name', _, _, _, _) | Let_mut (name', _, _))
         when String.equal name'.txt name -> Some loc.stop.#offset
       | _ -> None)
     |> List.last_exn

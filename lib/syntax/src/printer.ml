@@ -189,7 +189,7 @@ end
 
 let rec unwrap (e : Expr.t) =
   match e.txt with
-  | Tuple [ e ] | Fun ([], e) -> unwrap e
+  | Tuple [ e ] | Fun ([], [], e) -> unwrap e
   | _ -> e
 ;;
 
@@ -220,7 +220,7 @@ let level (e : Expr.t) : Level.t =
   | Nontail _ | Attributed _ -> Construct
   | Lit (Int n) when Int64.(n < 0L) -> Item
   | _ when is_construct e -> Construct
-  | App _ -> App
+  | App _ | Implicit_app _ -> App
   | Splice _ -> Splice
   | Addr _ -> Splice
   | Type _ -> Construct
@@ -273,11 +273,11 @@ let rec ends_with_match ~seq:in_seq e =
   match e.txt with
   | Match _ -> true
   | Seq (_, second) -> ends_with_match ~seq:true second
-  | Let (_, _, _, _, body)
-  | Let_nonrec (_, _, _, _, body)
+  | Let (_, _, _, _, _, body)
+  | Let_nonrec (_, _, _, _, _, body)
   | Let_mut (_, _, _, body)
   | Let_module { body; _ }
-  | Fun (_, body)
+  | Fun (_, _, body)
   | Forget (_, body) ->
     bare_at (Ctx.body { Ctx.top with seq = in_seq }) body
     && ends_with_match ~seq:in_seq body
@@ -345,6 +345,7 @@ module Kind = struct
     | Sealed_module _
     | Functor _
     | Module_apply _
+    | Implicit_module _
     | Module_type _
     | Expect_test _
     | Bench _
@@ -363,15 +364,18 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
          (group
             (separate (text "," ^^ line) (List.map args ~f:(type_arg roots))))
     ^^ text "]"
-  | Arrow _ | Curried_arrow _ ->
+  | Arrow _ | Curried_arrow _ | Implicit_arrow _ ->
     let rec arrows (t : Type_expr.t) =
       match t.txt with
       | Arrow (domain, codomain) ->
         let rest, last = arrows codomain in
-        (domain, None) :: rest, last
+        `Arrow (domain, None) :: rest, last
       | Curried_arrow (domain, mode, codomain) ->
         let rest, last = arrows codomain in
-        (domain, Some mode) :: rest, last
+        `Arrow (domain, Some mode) :: rest, last
+      | Implicit_arrow (name, mty, codomain) ->
+        let rest, last = arrows codomain in
+        `Implicit (name, mty) :: rest, last
       | _ -> [], t
     in
     let args, last = arrows t in
@@ -379,14 +383,21 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
       List.fold_right
         args
         ~init:(type_expr roots ~prec:0 last)
-        ~f:(fun (domain, mode) acc ->
-          let arrow =
-            match mode with
-            | None -> text " ->"
-            | Some mode ->
-              text (" -> @(" ^ Mode_expr.to_string ~bracketed:true mode ^ ")")
-          in
-          type_expr roots ~prec:1 domain ^^ arrow ^^ line ^^ acc)
+        ~f:(fun arg acc ->
+          match arg with
+          | `Arrow (domain, mode) ->
+            let arrow =
+              match mode with
+              | None -> text " ->"
+              | Some mode ->
+                text (" -> @(" ^ Mode_expr.to_string ~bracketed:true mode ^ ")")
+            in
+            type_expr roots ~prec:1 domain ^^ arrow ^^ line ^^ acc
+          | `Implicit (name, mty) ->
+            implicit_param_doc roots ~indent:0 (name, mty)
+            ^^ text " ->"
+            ^^ line
+            ^^ acc)
     in
     paren_if (prec > 0) (group body)
   | Tuple [] -> text "()"
@@ -424,7 +435,7 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
   | Constrained (t, constraints) ->
     paren_if
       (prec > 0)
-      (type_expr roots ~prec:0 t ^^ constraints_doc constraints)
+      (type_expr roots ~prec:0 t ^^ constraints_doc roots constraints)
   | Recursive (t, var) ->
     text "(" ^^ type_expr roots ~prec:0 t ^^ text (" as '" ^ var.txt ^ ")")
   | Bounded (t, bounds) ->
@@ -504,7 +515,7 @@ and locks_doc locks =
               | Exclave -> "exclave"))
        ^ "]")
 
-and constraints_doc constraints =
+and constraints_doc roots constraints =
   group
     (nest
        2
@@ -513,8 +524,12 @@ and constraints_doc constraints =
         ^^ group
              (separate
                 (line ^^ text "and ")
-                (List.map constraints ~f:(fun c ->
-                   text (Mode_expr.Constraint.to_string c))))))
+                (List.map constraints ~f:(fun (c : Mode_expr.Constraint.t) ->
+                   match c with
+                   | Row_implicit { row; sig_path } ->
+                     text ("..'" ^ row ^ " : ") ^^ decl_path roots sig_path
+                   | Submode _ | Pointer_free _ | Unsized _ ->
+                     text (Mode_expr.Constraint.to_string c))))))
 
 (* A [{...}] argument is a row, so a type argument starting with a record type
    is parenthesized. *)
@@ -531,7 +546,7 @@ and type_arg roots : Type_expr.arg -> Doc.t = function
 (* Whether [t], printed at precedence 0, starts with a record type. *)
 and starts_with_record (t : Type_expr.t) =
   match t.txt with
-  | Record _ -> true
+  | Record _ | Implicit_arrow _ -> true
   | Arrow (first, _)
   | Curried_arrow (first, _, _)
   | Tuple (first :: _)
@@ -575,6 +590,7 @@ and starts_with_splice (t : Type_expr.t) =
   | Maybe_mut _
   | Maybe_present _
   | Recursive _
+  | Implicit_arrow _
   | Package _ -> false
 
 (* Each entry: its name, and its type unless absent. *)
@@ -746,7 +762,7 @@ and annot_doc roots ({ ty; mode } : Annot.t) =
   | Some t ->
     let t, constraints =
       match t.txt with
-      | Constrained (t, constraints) -> t, constraints_doc constraints
+      | Constrained (t, constraints) -> t, constraints_doc roots constraints
       | _ -> t, empty
     in
     let prec = if Option.is_some mode then 1 else 0 in
@@ -762,13 +778,16 @@ and binding roots ((binder : Binder.t), annot) =
   then text name
   else parens (text name ^^ annot_doc roots annot)
 
-and let_lhs roots keyword name params annot =
+and let_lhs roots keyword name implicit_params params annot =
   let annot = annot_doc roots annot in
   group
     (text (keyword ^ " " ^ name)
      ^^ nest
           4
-          (concat (List.map params ~f:(fun p -> line ^^ binding roots p))
+          (concat
+             (List.map implicit_params ~f:(fun p ->
+                line ^^ implicit_param_doc roots ~indent:0 p))
+           ^^ concat (List.map params ~f:(fun p -> line ^^ binding roots p))
            ^^ annot))
 
 and expr roots ?(parenthesize = false) (ctx : Ctx.t) e =
@@ -791,8 +810,8 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     ^^ text ";"
     ^^ (if ctx.flat then line else hardline)
     ^^ expr roots { ctx with level = Seq } second
-  | Let (name, params, annot, rhs, body)
-  | Let_nonrec (name, params, annot, rhs, body) ->
+  | Let (name, implicit_params, params, annot, rhs, body)
+  | Let_nonrec (name, implicit_params, params, annot, rhs, body) ->
     let keyword =
       match e.txt with
       | Let_nonrec _ -> "let nonrec"
@@ -801,7 +820,13 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     definition
       ~record:(is_bracketed rhs)
       ~ending:"in"
-      (let_lhs roots keyword (Binder.to_string name) params annot)
+      (let_lhs
+         roots
+         keyword
+         (Binder.to_string name)
+         implicit_params
+         params
+         annot)
       (expr roots Ctx.top rhs)
     ^^ (if ctx.flat then line else hardline)
     ^^ expr roots { ctx with level = Ctx.body ctx } body
@@ -809,13 +834,15 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
     definition
       ~record:(is_bracketed rhs)
       ~ending:"in"
-      (let_lhs roots "let mut" (Binder.to_string name) [] annot)
+      (let_lhs roots "let mut" (Binder.to_string name) [] [] annot)
       (expr roots Ctx.top rhs)
     ^^ (if ctx.flat then line else hardline)
     ^^ expr roots { ctx with level = Ctx.body ctx } body
-  | Let_module { name; mty; mod_expr; body } ->
+  | Let_module { name; mty; mod_expr; body; implicit_ } ->
     let lhs =
-      text ("let module " ^ name.txt)
+      text
+        ((if implicit_ then "let implicit module " else "let module ")
+         ^ name.txt)
       ^^
       match mty with
       | None -> empty
@@ -841,13 +868,17 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
        ^^ flat roots idx
        ^^ text "] <-"
        ^^ nest 2 (line ^^ expr roots { ctx with level = Assign } value))
-  | Fun (params, body) ->
+  | Fun (implicit_params, params, body) ->
     group
       (group
          (text "fun"
           ^^ nest
                4
-               (concat (List.map params ~f:(fun p -> line ^^ binding roots p)))
+               (concat
+                  (List.map implicit_params ~f:(fun p ->
+                     line ^^ implicit_param_doc roots ~indent:0 p))
+                ^^ concat
+                     (List.map params ~f:(fun p -> line ^^ binding roots p)))
           ^^ text " ->")
        ^^ nest 2 (line ^^ expr roots { ctx with level = Ctx.body ctx } body))
   | Match (scrutinee, arms) ->
@@ -933,10 +964,11 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
       | _ -> expr roots (Ctx.at App) inner
     in
     group (inner ^^ nest 2 (line ^^ attribute Expr a))
-  | App _ ->
+  | App _ | Implicit_app _ ->
     let rec spine (e : Expr.t) args =
       match e.txt with
-      | App (f, arg) -> spine f (arg :: args)
+      | App (f, arg) -> spine f (`Value arg :: args)
+      | Implicit_app (f, mod_path) -> spine f (`Implicit mod_path :: args)
       | _ -> e, args
     in
     let f, args = spine e [] in
@@ -952,13 +984,16 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
        ^^ nest
             2
             (concat
-               (List.map args ~f:(fun arg ->
-                  let parenthesize =
-                    match (unwrap arg).txt with
-                    | Poly_restrict _ -> true
-                    | _ -> false
-                  in
-                  line ^^ expr roots ~parenthesize (Ctx.at Splice) arg))))
+               (List.map args ~f:(function
+                 | `Implicit mod_path ->
+                   line ^^ text "{" ^^ decl_path roots mod_path ^^ text "}"
+                 | `Value arg ->
+                   let parenthesize =
+                     match (unwrap arg).txt with
+                     | Poly_restrict _ -> true
+                     | _ -> false
+                   in
+                   line ^^ expr roots ~parenthesize (Ctx.at Splice) arg))))
   | Construct (c, []) -> decl_path roots c
   | Poly_variant (tag, None) -> text ("`" ^ tag.txt)
   | Construct _ | Poly_variant _ -> construct roots e
@@ -1183,27 +1218,27 @@ and type_decl roots ({ name; params; kind; nonrec_ } : Type_decl.t) =
 
 and toplevel roots ~indent (t : Toplevel.t) =
   match t.txt with
-  | Let (name, params, annot, rhs) ->
+  | Let (name, implicit_params, params, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let" name.txt params annot)
+      (let_lhs roots "let" name.txt implicit_params params annot)
       (expr_doc roots rhs)
-  | Let_nonrec (name, params, annot, rhs) ->
+  | Let_nonrec (name, implicit_params, params, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let nonrec" name.txt params annot)
+      (let_lhs roots "let nonrec" name.txt implicit_params params annot)
       (expr_doc roots rhs)
   | Let_mut (name, annot, rhs) ->
     definition
       ~record:(is_bracketed rhs)
-      (let_lhs roots "let mut" name.txt [] annot)
+      (let_lhs roots "let mut" name.txt [] [] annot)
       (expr_doc roots rhs)
   | Type decl -> type_decl roots decl
   | Exception (name, args) | Malformed_exception (name, args) ->
     text "exception " ^^ constructor_decl roots (name, args)
   | External { name; ty; symbol } ->
     definition
-      (let_lhs roots "external" name.txt [] { ty = Some ty; mode = None })
+      (let_lhs roots "external" name.txt [] [] { ty = Some ty; mode = None })
       (text (string_literal symbol.txt))
   | Module (name, []) -> text (module_open ~name:name.txt ^ " " ^ module_close)
   | Module (name, members) ->
@@ -1253,6 +1288,47 @@ and toplevel roots ~indent (t : Toplevel.t) =
                 | Arg_path path -> decl_path roots path
                 | Arg_struct toplevels -> struct_doc roots ~indent toplevels.txt)
             ^^ text ")"))
+  | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+    let header =
+      match implicit_params, mty with
+      | [], None ->
+        text ("implicit module " ^ name.txt) ^^ implicit_type_params type_params
+      | [], Some mty ->
+        text ("implicit module " ^ name.txt)
+        ^^ implicit_type_params type_params
+        ^^ text " : "
+        ^^ module_type roots ~indent mty
+      | _ :: _, _ ->
+        group
+          (text ("implicit module " ^ name.txt)
+           ^^ implicit_type_params type_params
+           ^^ nest
+                2
+                (concat
+                   (List.map implicit_params ~f:(fun p ->
+                      line ^^ implicit_param_doc roots ~indent p))
+                 ^^
+                 match mty with
+                 | None -> empty
+                 | Some mty ->
+                   line ^^ text ": " ^^ module_type roots ~indent mty))
+    in
+    header
+    ^^ text " = "
+    ^^
+      (match rhs with
+      | Implicit_struct members -> struct_doc roots ~indent members
+      | Implicit_alias target -> decl_path roots target
+      | Implicit_apply { functor_; args } ->
+        decl_path roots functor_
+        ^^ concat
+             (List.map args ~f:(fun (arg : Module_arg.t) ->
+                text " ("
+                ^^ (match arg with
+                    | Arg_path path -> decl_path roots path
+                    | Arg_struct toplevels ->
+                      struct_doc roots ~indent toplevels.txt)
+                ^^ text ")")))
   | Module_splice (name, e, expansion) ->
     splice_toplevel
       roots
@@ -1325,6 +1401,18 @@ and functor_params roots ~indent params =
        ^^ module_type roots ~indent mty
        ^^ text ")"))
 
+and implicit_param_doc roots ~indent ((name : Name.t), mty) =
+  group
+    (text ("{" ^ name.txt ^ " : ") ^^ module_type roots ~indent mty ^^ text "}")
+
+and implicit_type_params = function
+  | [] -> empty
+  | params ->
+    text " ["
+    ^^ align
+         (group (separate (text "," ^^ line) (List.map params ~f:type_param)))
+    ^^ text "]"
+
 (* The parameters of nested functor types, and the innermost result. *)
 and functor_type (t : Module_type.t) =
   match t.txt with
@@ -1383,7 +1471,7 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
        let ty, constraints =
          match ty.txt with
          | Constrained (inner, constraints) ->
-           inner, constraints_doc constraints
+           inner, constraints_doc roots constraints
          | _ -> ty, empty
        in
        let ty, bounds =
@@ -1410,6 +1498,25 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
     text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
   | Module_alias (name, target) ->
     text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
+  | Implicit_module { name; type_params; implicit_params; mty } ->
+    (match implicit_params with
+     | [] ->
+       text ("implicit module " ^ name.txt)
+       ^^ implicit_type_params type_params
+       ^^ text " : "
+       ^^ module_type roots ~indent mty
+     | _ :: _ ->
+       group
+         (text ("implicit module " ^ name.txt)
+          ^^ implicit_type_params type_params
+          ^^ nest
+               2
+               (concat
+                  (List.map implicit_params ~f:(fun p ->
+                     line ^^ implicit_param_doc roots ~indent p))
+                ^^ line
+                ^^ text ": "
+                ^^ module_type roots ~indent mty)))
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Include mty -> text "include " ^^ module_type roots ~indent mty

@@ -115,6 +115,8 @@ function inputs() {
     "[-`A; ..'r] a - b -1 --1 ? 'a val mut x : int let nonrec f = 1",
     "module type S = sig val x : int end functor (X : S) -> S external f : int = \"f\"",
     "stack_ exclave_ region_ global_ forget ...x >..x a*).x (*.*).x",
+    "implicit module M ['a] {E : Copy} : .Core.Copy = struct end implicit.x",
+    "copy {My_copy} {.Mod.My_copy} x val f : {S : Show} -> S.t -> string with ..'r : Core.Copy",
   ];
   edgeCases.forEach((text, i) =>
     result.push({ name: `edge case ${i}: ${JSON.stringify(text)}`, text }),

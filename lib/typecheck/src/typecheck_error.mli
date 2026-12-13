@@ -157,6 +157,7 @@ module Kind : sig
     | Not_a_package of { got : string }
     | Unpack_type_unknown
     | Local_module_unsupported of string
+    | Modular_implicits_not_implemented
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t

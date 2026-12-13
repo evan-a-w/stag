@@ -146,6 +146,7 @@ let%expect_test "expansion" =
       (Syntax.Toplevel.Let
          ( Located.create ~loc "x"
          , []
+         , []
          , { ty = Some bounded; mode = None }
          , Located.create ~loc (Syntax.Expr.Lit Unit) ))
   in
@@ -161,6 +162,7 @@ let%expect_test "expansion" =
         ~loc:Loc.none
         (Syntax.Toplevel.Let
            ( Located.create ~loc:Loc.none "q"
+           , []
            , []
            , Syntax.Annot.none
            , Located.create
@@ -179,7 +181,7 @@ let%expect_test "struct quote parse error bails cleanly" =
   List.iter errors ~f:(fun error ->
     print_endline (Parser.Error.to_string error));
   (match program with
-   | [ { txt = Let (_, _, _, { txt = Struct_quote toplevels; loc }); _ } ] ->
+   | [ { txt = Let (_, _, _, _, { txt = Struct_quote toplevels; loc }); _ } ] ->
      (match Struct_quote.expand toplevels ~loc with
       | Ok expr -> print_endline (Printer.expr ~width:80 expr)
       | Error (_, message) -> print_endline message)

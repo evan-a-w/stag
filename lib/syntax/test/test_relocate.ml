@@ -45,7 +45,7 @@ let%expect_test "relocating" =
   show ~written:"let x =\n  f   (y)" "let x = f y";
   [%expect
     {|
-    ((((Let (x @ t.stag:1:4-5) () ()
+    ((((Let (x @ t.stag:1:4-5) () () ()
         ((App ((Var f ()) @ t.stag:2:2-3) ((Var y ()) @ t.stag:2:6-9)) @
          t.stag:2:2-9))
        @ t.stag:1:0-2:9)))
@@ -104,7 +104,7 @@ let%expect_test "relocating" =
     "let f (x : string @ 'm0 -> @('m2) string @ _ -> bool) = x";
   [%expect
     {|
-    ((((Let (f @ t.stag:1:4-5)
+    ((((Let (f @ t.stag:1:4-5) ()
         (((x @ t.stag:1:7-8)
           ((ty
             ((Curried_arrow

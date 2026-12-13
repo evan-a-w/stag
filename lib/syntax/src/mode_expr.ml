@@ -284,11 +284,17 @@ module Constraint = struct
         }
     | Pointer_free of Layout_var.t
     | Unsized of Layout_var.t
+    | Row_implicit of
+        { row : string
+        ; sig_path : Decl_path.t Located.t
+        }
   [@@deriving sexp_of, compare, equal]
 
   let to_string = function
     | Pointer_free var -> Layout_var.to_string var ^ " : pointer_free"
     | Unsized var -> Layout_var.to_string var ^ " : unsized"
+    | Row_implicit { row; sig_path } ->
+      sprintf "..'%s : %s" row (Decl_path.to_string sig_path.txt)
     | Submode { lower; upper } ->
       Term.to_string lower ^ " <= " ^ Term.to_string upper
   ;;
@@ -342,7 +348,7 @@ module Constraint = struct
   ;;
 
   let check = function
-    | Pointer_free _ | Unsized _ -> Ok ()
+    | Pointer_free _ | Unsized _ | Row_implicit _ -> Ok ()
     | Submode { lower; upper } -> check_submode ~lower ~upper
   ;;
 end

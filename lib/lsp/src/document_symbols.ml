@@ -79,6 +79,15 @@ and of_sig_item text (item : Syntax.Module_type.Item.t) =
     ]
   | Module_alias (name, _) ->
     [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
+  | Implicit_module { name; type_params = _; implicit_params = _; mty } ->
+    [ symbol
+        ~children:(of_module_type text mty)
+        ~detail:"implicit"
+        ~kind:Module
+        ~loc
+        ~name_loc:name.loc
+        name.txt
+    ]
   | Module_type (name, mty) ->
     [ symbol
         ~children:(of_module_type text mty)
@@ -96,9 +105,11 @@ let of_toplevels text toplevels =
   let rec of_toplevel (toplevel : Syntax.Toplevel.t) =
     let loc = toplevel.loc in
     match toplevel.txt with
-    | Let (name, bindings, _, body) | Let_nonrec (name, bindings, _, body) ->
+    | Let (name, implicit_params, bindings, _, body)
+    | Let_nonrec (name, implicit_params, bindings, _, body) ->
       let is_function =
-        (not (List.is_empty bindings))
+        (not (List.is_empty implicit_params))
+        || (not (List.is_empty bindings))
         ||
         match body.txt with
         | Fun _ -> true
@@ -166,6 +177,21 @@ let of_toplevels text toplevels =
       ]
     | Module_apply { name; mty = _; functor_ = _; args = _ } ->
       [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
+    | Implicit_module
+        { name; type_params = _; implicit_params = _; mty = _; rhs } ->
+      let children =
+        match rhs with
+        | Implicit_struct toplevels -> List.concat_map toplevels ~f:of_toplevel
+        | Implicit_alias _ | Implicit_apply _ -> []
+      in
+      [ symbol
+          ~children
+          ~detail:"implicit"
+          ~kind:Module
+          ~loc
+          ~name_loc:name.loc
+          name.txt
+      ]
     | Module_splice (name, _, expansion) ->
       [ symbol
           ~children:(of_expansion expansion)

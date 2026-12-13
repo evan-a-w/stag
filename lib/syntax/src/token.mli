@@ -31,6 +31,7 @@ type t =
   | Type
   | Of
   | Module
+  | Implicit
   | Struct
   | Sig
   | Functor

@@ -95,11 +95,15 @@ let%expect_test "nominal types" =
        (parse_exn (nominal_decls ^ "let v = {x = 1}"))
        ~f:(fun (toplevel : Syntax.Toplevel.t) ->
          match toplevel.txt with
-         | Let (name, args, annot, ({ txt = Record _; _ } as record)) ->
+         | Let (name, ips, args, annot, ({ txt = Record _; _ } as record)) ->
            { toplevel with
              txt =
                Syntax.Toplevel.Let
-                 (name, args, annot, { record with txt = Syntax.Expr.Record [] })
+                 ( name
+                 , ips
+                 , args
+                 , annot
+                 , { record with txt = Syntax.Expr.Record [] } )
            }
          | _ -> toplevel));
   (* the record [1] *)

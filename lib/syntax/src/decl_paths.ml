@@ -57,7 +57,8 @@ let map (t : Toplevel.t) ~f =
             let locals =
               match namespace with
               | Value -> locals
-              | Type | Constructor | Field -> String.Set.empty
+              | Type | Constructor | Field | Module | Module_type ->
+                String.Set.empty
             in
             f namespace ~modules ~locals path)
     }

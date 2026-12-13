@@ -309,6 +309,7 @@ let expr_or_error
       node
         (Let
            ( binder outer ident
+           , []
            , List.map args ~f:(binding inner annots)
            , { (ty_annot result_annot) with mode }
            , body
@@ -317,7 +318,7 @@ let expr_or_error
       let args = Nonempty_list.to_list args in
       let names = Names.bind names args in
       let%bind body = go names body in
-      node (Fun (List.map args ~f:(binding names annots), body))
+      node (Fun ([], List.map args ~f:(binding names annots), body))
     | Splice { code; subs } ->
       let%bind code = go names code in
       let%bind subs =

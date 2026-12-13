@@ -31,6 +31,7 @@ type t =
   | Type
   | Of
   | Module
+  | Implicit
   | Struct
   | Sig
   | Functor
@@ -101,6 +102,7 @@ let keyword = function
   | "type" -> Some Type
   | "of" -> Some Of
   | "module" -> Some Module
+  | "implicit" -> Some Implicit
   | "struct" -> Some Struct
   | "sig" -> Some Sig
   | "functor" -> Some Functor
@@ -140,6 +142,7 @@ let to_string = function
   | Type -> "type"
   | Of -> "of"
   | Module -> "module"
+  | Implicit -> "implicit"
   | Struct -> "struct"
   | Sig -> "sig"
   | Functor -> "functor"
@@ -227,6 +230,7 @@ let ends_atom : t -> bool = function
   | Type
   | Of
   | Module
+  | Implicit
   | Struct
   | Sig
   | Functor
@@ -305,6 +309,7 @@ let ends_code : t -> bool = function
   | External
   | Type
   | Module
+  | Implicit
   | Include
   | Module_inline
   | Include_inline

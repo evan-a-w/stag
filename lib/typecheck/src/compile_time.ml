@@ -50,17 +50,22 @@ let expansion_status splice generated =
           generated
           ~column:toplevel.loc.start.#col
           ~path:(fun namespace ~modules ~locals path ->
-            Module_scope.path_from_splice
-              splice
-              generated
-              (match namespace with
-               | Type -> Type
-               | Constructor -> Constructor
-               | Field -> Field
-               | Value -> Value)
-              ~modules
-              ~locals
-              path) )
+            match namespace with
+            | Module -> None
+            | Type | Constructor | Field | Value | Module_type ->
+              Module_scope.path_from_splice
+                splice
+                generated
+                (match namespace with
+                 | Type -> Type
+                 | Constructor -> Constructor
+                 | Field -> Field
+                 | Value -> Value
+                 | Module_type -> Module_type
+                 | Module -> assert false)
+                ~modules
+                ~locals
+                path) )
   | _ -> None
 ;;
 

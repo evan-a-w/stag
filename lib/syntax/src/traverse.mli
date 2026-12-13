@@ -30,6 +30,8 @@ module Namespace : sig
     | Constructor
     | Field
     | Value
+    | Module
+    | Module_type
   [@@deriving sexp_of, compare, equal]
 end
 

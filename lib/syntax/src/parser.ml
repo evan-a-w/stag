@@ -596,7 +596,7 @@ let optional_presence t =
   else None
 ;;
 
-let layout_constraint t var : Mode_expr.Constraint.t =
+let layout_constraint t (var : Mode_expr.Layout_var.t) : Mode_expr.Constraint.t =
   match peek t with
   | Lident "pointer_free" ->
     advance t;
@@ -604,7 +604,26 @@ let layout_constraint t var : Mode_expr.Constraint.t =
   | Lident "unsized" ->
     advance t;
     Unsized var
-  | _ -> expected t "`pointer_free` or `unsized`"
+  | Uident _ | Root ->
+    (match var with
+     | Row row ->
+       let sig_path = uppercase_path ~applications:`Yes t ~what:"a signature" in
+       Row_implicit { row; sig_path }
+     | Ty name ->
+       fail
+         (loc t)
+         (sprintf
+            "implicit signature bounds only apply to row variables like `..'%s \
+             : Copy`, not type variables `'%s`; use an implicit module \
+             parameter `{M : S}` instead"
+            name
+            name))
+  | _ ->
+    expected
+      t
+      (match var with
+       | Row _ -> "`pointer_free`, `unsized`, or a signature like `Copy`"
+       | Ty _ -> "`pointer_free` or `unsized`")
 ;;
 
 (** [with 'm <= 'n and ...], after the [with]. *)
@@ -640,6 +659,27 @@ let mode_constraints t =
   loop []
 ;;
 
+(** [{M : S}]: an implicit module parameter. *)
+let implicit_param t : Implicit_param.t =
+  let open_loc = loc t in
+  expect t Lbrace;
+  let name = uident t ~what:"an implicit module parameter's name" in
+  expect t Colon;
+  let mty = t.module_type t in
+  close t Rbrace ~opener:Lbrace ~open_loc;
+  name, mty
+;;
+
+(** Zero or more leading [{M : S}] implicit module parameters. *)
+let implicit_params t : Implicit_param.t list =
+  let rec loop acc =
+    match peek t, peek_at t 1 with
+    | Lbrace, Uident _ -> loop (implicit_param t :: acc)
+    | _ -> List.rev acc
+  in
+  loop []
+;;
+
 let misplaced_mode =
   "a mode is only written on a function type's argument or result, as in `t @ \
    local -> u`, or on an annotation, as in `(x : t @ local)`"
@@ -654,24 +694,34 @@ let rec type_expr t : Type_expr.t =
 
 (* A type, or [t @ m] that is an annotation's type and mode. *)
 and moded_type_expr t : Type_expr.t =
-  let domain = arrow_operand t in
-  if is t Arrow
-  then (
-    advance t;
-    if is t At
+  match peek t, peek_at t 1 with
+  | Lbrace, Uident _ ->
+    let start = loc t in
+    let name, mty = implicit_param t in
+    expect t Arrow;
+    let codomain = moded_type_expr t in
+    located
+      ~loc:(Loc.merge start codomain.loc)
+      (Type_expr.Implicit_arrow (name, mty, codomain))
+  | _ ->
+    let domain = arrow_operand t in
+    if is t Arrow
     then (
       advance t;
-      let mode = curried_mode t in
-      let codomain = moded_type_expr t in
-      located
-        ~loc:(Loc.merge domain.loc codomain.loc)
-        (Type_expr.Curried_arrow (domain, mode, codomain)))
-    else (
-      let codomain = moded_type_expr t in
-      located
-        ~loc:(Loc.merge domain.loc codomain.loc)
-        (Type_expr.Arrow (domain, codomain))))
-  else domain
+      if is t At
+      then (
+        advance t;
+        let mode = curried_mode t in
+        let codomain = moded_type_expr t in
+        located
+          ~loc:(Loc.merge domain.loc codomain.loc)
+          (Type_expr.Curried_arrow (domain, mode, codomain)))
+      else (
+        let codomain = moded_type_expr t in
+        located
+          ~loc:(Loc.merge domain.loc codomain.loc)
+          (Type_expr.Arrow (domain, codomain))))
+    else domain
 
 and arrow_operand t : Type_expr.t =
   let ty = type_tuple t in
@@ -741,8 +791,12 @@ and type_arg t : Type_expr.arg =
     | _ -> false
   in
   match peek t with
-  (* A row argument may be a code context's, so its entries may have modes. *)
-  | Lbrace -> Row (record_row ~allow_modes:true t)
+  (* A row argument may be a code context's, so its entries may have modes.
+     [{M : S} -> ...] starts with [{ Uident], which is never a row. *)
+  | Lbrace
+    when match peek_at t 1 with
+         | Uident _ -> false
+         | _ -> true -> Row (record_row ~allow_modes:true t)
   | first when is_atom first && is_atom (peek_at t 1) -> Mode (mode_expr t)
   (* A keyword, so never a type. *)
   | External -> Mode (mode_expr t)
@@ -1483,6 +1537,13 @@ let params t =
   let rec loop acc =
     match peek t with
     | Lident _ | Underscore | Lparen -> loop (param t :: acc)
+    | Lbrace ->
+      (match peek_at t 1 with
+       | Uident _ ->
+         fail
+           (loc t)
+           "implicit module parameters `{M : S}` must precede value parameters"
+       | _ -> List.rev acc)
     | _ -> List.rev acc
   in
   loop []
@@ -1535,20 +1596,21 @@ and binding_name t : Binder.t =
     Wildcard loc
   | _ -> Name (lident t ~what:"a name to bind")
 
-(** [name params : t @ m = e], after [let]. *)
+(** [name implicit_params params : t @ m = e], after [let]. *)
 and binding t =
   let name = binding_name t in
+  let implicit_params = implicit_params t in
   let params = params t in
   let annot = annot t in
   expect t Equal;
-  name, params, annot, expr t
+  name, implicit_params, params, annot, expr t
 
 (** [name : t = e], after [let mut]. *)
 and mut_binding t =
   expect t Mut;
   if is t Nonrec then fail (loc t) mut_nonrec;
   let name = binding_name t in
-  if not (List.is_empty (params t))
+  if (not (List.is_empty (implicit_params t))) || not (List.is_empty (params t))
   then fail (Binder.loc name) "a mutable variable has no parameters";
   let annot = annot t in
   expect t Equal;
@@ -1557,9 +1619,7 @@ and mut_binding t =
 and let_ t ~seq : Expr.t =
   let start = loc t in
   expect t Let;
-  match peek t with
-  | Module ->
-    advance t;
+  let let_module ~implicit_ =
     let name = uident t ~what:"a module name" in
     let mty =
       if is t Colon
@@ -1574,7 +1634,16 @@ and let_ t ~seq : Expr.t =
     let body = expr t ~seq in
     expr_at
       ~loc:(Loc.merge start body.loc)
-      (Expr.Let_module { name; mty; mod_expr; body })
+      (Expr.Let_module { name; mty; mod_expr; body; implicit_ })
+  in
+  match peek t with
+  | Module ->
+    advance t;
+    let_module ~implicit_:false
+  | Implicit ->
+    advance t;
+    expect t Module;
+    let_module ~implicit_:true
   | _ ->
     let nonrec_ = let_nonrec t in
     (match peek t with
@@ -1586,14 +1655,15 @@ and let_ t ~seq : Expr.t =
          ~loc:(Loc.merge start body.loc)
          (Expr.Let_mut (name, annot, equal, body))
      | _ ->
-       let name, params, annot, equal = binding t in
+       let name, implicit_params, params, annot, equal = binding t in
        expect_for t In ~opener:Let ~open_loc:start;
        let body = expr t ~seq in
        expr_at
          ~loc:(Loc.merge start body.loc)
          (if nonrec_
-          then Expr.Let_nonrec (name, params, annot, equal, body)
-          else Expr.Let (name, params, annot, equal, body)))
+          then
+            Expr.Let_nonrec (name, implicit_params, params, annot, equal, body)
+          else Expr.Let (name, implicit_params, params, annot, equal, body)))
 
 (** [x <- e], right associative, looser than [,]. *)
 and assignment t ~seq : Expr.t =
@@ -1644,8 +1714,9 @@ and store_target (target : Expr.t) : Expr.t -> Expr.desc =
 and fun_ t ~seq : Expr.t =
   let start = loc t in
   expect t Fun;
+  let implicit_params = implicit_params t in
   let params = params t in
-  if List.is_empty params
+  if List.is_empty implicit_params && List.is_empty params
   then (
     match peek t with
     | Uident _
@@ -1661,7 +1732,9 @@ and fun_ t ~seq : Expr.t =
     | _ -> expected t "a parameter");
   expect t Arrow;
   let body = expr t ~seq in
-  expr_at ~loc:(Loc.merge start body.loc) (Expr.Fun (params, body))
+  expr_at
+    ~loc:(Loc.merge start body.loc)
+    (Expr.Fun (implicit_params, params, body))
 
 and match_ t ~seq : Expr.t =
   let start = loc t in
@@ -1784,11 +1857,49 @@ and construct ?(in_argument = false) t : Expr.t =
     expr_since t start (Type (type_app t))
   | _ -> app ~in_argument t
 
+(* At [{], whether it is an explicit implicit module argument [{M}], [{M.N}],
+   [{.M.N}], [{F(A)}], [{F(A).Sub}], etc., immediately closed by [}].
+   Distinguishes [{M}] from record expressions like [{M.x = 1}], [{.M.x = 1}],
+   [{M.r with x = 1}], and [{Empty with x = 1}]. *)
+and implicit_arg_ahead t =
+  let rec mod_path i =
+    let i = if Token.equal (peek_at t i) Root then i + 1 else i in
+    segments i
+  and segments i =
+    match peek_at t i with
+    | Uident _ ->
+      let i = functor_args (i + 1) in
+      (match peek_at t i with
+       | Dot -> segments (i + 1)
+       | _ -> Some i)
+    | _ -> None
+  and functor_args i =
+    match peek_at t i with
+    | Lparen ->
+      (match mod_path (i + 1) with
+       | Some j when Token.equal (peek_at t j) Rparen -> functor_args (j + 1)
+       | _ -> i)
+    | _ -> i
+  in
+  if not (is t Lbrace)
+  then false
+  else (
+    match mod_path 1 with
+    | Some j -> Token.equal (peek_at t j) Rbrace
+    | None -> false)
+
 (* [in_argument]: [t] is a constructor's argument, which an attribute can't
    follow, as it would read as applying to the construction. *)
 and app ?(in_argument = false) t : Expr.t =
   let rec loop (f : Expr.t) =
-    if starts_atom (peek t) && not (any_attribute_ahead t)
+    if implicit_arg_ahead t
+    then (
+      let open_loc = loc t in
+      advance t;
+      let mod_path = uppercase_path ~applications:`Yes t ~what:"a module" in
+      close t Rbrace ~opener:Lbrace ~open_loc;
+      loop (expr_since t f.loc (Expr.Implicit_app (f, mod_path))))
+    else if starts_atom (peek t) && not (any_attribute_ahead t)
     then (
       let arg = splice t in
       loop (expr_at ~loc:(Loc.merge f.loc arg.loc) (Expr.App (f, arg))))
@@ -1812,8 +1923,9 @@ and attributes ?(in_argument = false) t (e : Expr.t) : Expr.t =
            name)
     in
     match name, e.txt with
-    | "nontail", App _ when in_argument -> after_argument ()
-    | "nontail", App _ -> attributes t (expr_since t e.loc (Nontail e))
+    | "nontail", (App _ | Implicit_app _) when in_argument -> after_argument ()
+    | "nontail", (App _ | Implicit_app _) ->
+      attributes t (expr_since t e.loc (Nontail e))
     | "nontail", _ -> fail attribute.loc nontail_without_application_message
     | _ when in_argument -> after_argument ()
     | _ -> attributes t (expr_since t e.loc (Attributed (e, attribute.txt))))
@@ -2305,6 +2417,18 @@ let type_decl ?(allow_unsized = true) t ~salvage : Type_decl.t =
   { name; params; kind; nonrec_ }
 ;;
 
+let optional_type_params t =
+  if is t Lbracket && not (any_attribute_ahead t)
+  then (
+    let params =
+      delimited t ~opener:Lbracket ~close:Rbracket ~sep:Comma ~item:type_param
+    in
+    if List.is_empty params
+    then fail (prev_loc t) "expected a type parameter, found `]`";
+    params)
+  else []
+;;
+
 (* What follows a skipped lexeme in a toplevel parsed as if it were not there,
    so the toplevel is salvaged as if it were a syntax error. Those in a [struct]
    are in the toplevels in it. *)
@@ -2312,7 +2436,11 @@ let with_lex_errors t (toplevel : Toplevel.t) ~start =
   let start = t.tokens.(start).loc.start.#offset in
   let stop = (loc t).start.#offset in
   match toplevel.txt, t.salvage with
-  | ( ( Module _ | Sealed_module _ | Functor _ | Module_apply _
+  | ( ( Module _
+      | Sealed_module _
+      | Functor _
+      | Module_apply _
+      | Implicit_module _
       | Module_splice (_, _, Some _)
       | Include (_, Some _) )
     , _ )
@@ -2346,6 +2474,7 @@ let starts_toplevel_at t i ~col =
   | Exception
   | External
   | Module
+  | Implicit
   | Module_inline
   | Include
   | Include_inline
@@ -2447,30 +2576,32 @@ and item t : Toplevel.t =
   | Let ->
     advance t;
     let nonrec_ = let_nonrec t in
-    let let_ name params annot body : Toplevel.desc =
+    let let_ name implicit_params params annot body : Toplevel.desc =
       if nonrec_
-      then Let_nonrec (name, params, annot, body)
-      else Let (name, params, annot, body)
+      then Let_nonrec (name, implicit_params, params, annot, body)
+      else Let (name, implicit_params, params, annot, body)
     in
     let name =
       match binding_name t with
       | Name name -> name
       | Wildcard loc -> located ~loc "_"
     in
-    salvage t (fun error -> let_ name [] Annot.none error);
+    salvage t (fun error -> let_ name [] [] Annot.none error);
+    let implicit_params = implicit_params t in
+    salvage t (fun error -> let_ name implicit_params [] Annot.none error);
     let params = params t in
-    salvage t (fun error -> let_ name params Annot.none error);
+    salvage t (fun error -> let_ name implicit_params params Annot.none error);
     let annot = annot t in
-    salvage t (fun error -> let_ name params annot error);
+    salvage t (fun error -> let_ name implicit_params params annot error);
     expect t Equal;
     let equal = expr t in
     if is t In
     then (
-      salvage t (fun _ -> let_ name params annot equal);
+      salvage t (fun _ -> let_ name implicit_params params annot equal);
       fail
         (loc t)
         "unexpected `in`: a toplevel `let` is a declaration, without `in`");
-    since t start (let_ name params annot equal)
+    since t start (let_ name implicit_params params annot equal)
   | Type ->
     advance t;
     let decl =
@@ -2499,6 +2630,46 @@ and item t : Toplevel.t =
       | _ -> expected t "the external's C symbol, a string"
     in
     since t start (Toplevel.External { name; ty; symbol })
+  | Implicit ->
+    advance t;
+    expect t Module;
+    let name = uident t ~what:"an implicit module name" in
+    let type_params = optional_type_params t in
+    let implicit_params = implicit_params t in
+    let mty =
+      if is t Colon
+      then (
+        advance t;
+        Some (module_type t))
+      else None
+    in
+    expect t Equal;
+    let rhs : Implicit_module_rhs.t =
+      match peek t with
+      | Uident _ | Root ->
+        let target =
+          uppercase_path ~applications:`Not_last t ~what:"a module"
+        in
+        (match module_args t with
+         | [] -> Implicit_alias target
+         | args -> Implicit_apply { functor_ = target; args })
+      | _ ->
+        let struct_loc = loc t in
+        if Option.is_none mty
+        then
+          fail
+            struct_loc
+            "an `implicit module` with a `struct ... end` body requires a \
+             signature annotation `: S`";
+        expect t Struct;
+        let toplevels = toplevels t ~in_struct:true in
+        close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
+        Implicit_struct toplevels
+    in
+    since
+      t
+      start
+      (Toplevel.Implicit_module { name; type_params; implicit_params; mty; rhs })
   | Module when Token.equal (peek_at t 1) Type ->
     advance t;
     advance t;
@@ -2953,6 +3124,19 @@ and sig_item t : Module_type.Item.t =
      | _ ->
        expect t Colon;
        since t start (Module_type.Item.Module (name, module_type t)))
+  | Implicit ->
+    advance t;
+    expect t Module;
+    let name = uident t ~what:"an implicit module name" in
+    let type_params = optional_type_params t in
+    let implicit_params = implicit_params t in
+    expect t Colon;
+    let mty = module_type t in
+    since
+      t
+      start
+      (Module_type.Item.Implicit_module
+         { name; type_params; implicit_params; mty })
   | Include ->
     advance t;
     since t start (Module_type.Item.Include (module_type t))

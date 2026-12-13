@@ -499,7 +499,8 @@ module Expr = struct
     | Lit lit -> Lit lit
     | Var (path, annot) -> Var (Path (path, annot))
     | App (f, x) -> App (sub f, sub x)
-    | Let (binder, args, annot, equal, in_) ->
+    | Implicit_app _ -> Error
+    | Let (binder, _implicit_params, args, annot, equal, in_) ->
       Let
         { binder = Binder.of_syntax binder
         ; nonrec_ = false
@@ -509,7 +510,7 @@ module Expr = struct
         ; body = sub equal
         ; in_ = sub in_
         }
-    | Let_nonrec (binder, args, annot, equal, in_) ->
+    | Let_nonrec (binder, _implicit_params, args, annot, equal, in_) ->
       Let
         { binder = Binder.of_syntax binder
         ; nonrec_ = true
@@ -531,7 +532,7 @@ module Expr = struct
     | Assign (path, value) ->
       Assign (Path (path.txt, Syntax.Annot.none), sub value)
     | Store (target, value) -> Store (sub target, sub value)
-    | Fun (args, body) ->
+    | Fun (_implicit_params, args, body) ->
       Fun { args = List.map args ~f:binding; body = sub body }
     | Splice { expr; subs } ->
       Splice
@@ -594,7 +595,7 @@ module Expr = struct
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
     | Pack (mod_expr, mty) -> Pack_syntax (mod_expr, mty)
-    | Let_module { name; mty; mod_expr; body } ->
+    | Let_module { name; mty; mod_expr; body; implicit_ = _ } ->
       Let_module { name; mty; mod_expr; body = sub body }
     | Antiquote _ | Error -> Error
   ;;

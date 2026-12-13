@@ -111,6 +111,7 @@ let resolved : Syntax.Program.t =
       (Syntax.Toplevel.Let
          ( at "resolved"
          , []
+         , []
          , Syntax.Annot.none
          , expr
              (Tuple

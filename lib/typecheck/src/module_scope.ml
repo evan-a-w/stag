@@ -571,8 +571,8 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
   in
   match toplevel.txt with
   | Attributed (toplevel, _) -> members toplevel
-  | Let (name, _, _, _)
-  | Let_nonrec (name, _, _, _)
+  | Let (name, _, _, _, _)
+  | Let_nonrec (name, _, _, _, _)
   | Let_mut (name, _, _)
   | External { name; _ } -> [ member Value name ]
   | Type { name; params = _; kind; nonrec_ = _ } ->
@@ -607,7 +607,7 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
         in
         Some ((Member_kind.Module, arg_name.txt), arg_name))
   | Module_type (name, _) -> [ member Module_type name ]
-  | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
+  | Implicit_module _ | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
 ;;
 
 (* [toplevels] but those whose names, or type parameters, are taken by those
@@ -648,6 +648,7 @@ let rec unique_among ~path taken toplevels ~report =
       | Module_splice _
       | Functor _
       | Module_apply _
+      | Implicit_module _
       | Expect_test _
       | Bench _
       | Include _
@@ -702,6 +703,7 @@ let rec unique_among ~path taken toplevels ~report =
         | Module_splice _
         | Functor _
         | Module_apply _
+        | Implicit_module _
         | Expect_test _
         | Bench _
         | Include _
@@ -811,6 +813,7 @@ let rec unique_among ~path taken toplevels ~report =
            | Module_alias _
            | Module_type _
            | Module_splice _
+           | Implicit_module _
            | Expect_test _
            | Bench _
            | Include _
@@ -952,6 +955,7 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
        | Module_splice _
        | Functor _
        | Module_apply _
+       | Implicit_module _
        | Attributed _ ->
          Queue.enqueue
            into
@@ -1088,6 +1092,7 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
           | Malformed_exception _
           | Expect_test _
           | Bench _
+          | Implicit_module _
           | Include _
           | Attributed _
           | Attribute _ -> ());
@@ -4764,6 +4769,7 @@ let iter ?(within_instance = fun _ ~f -> f ()) t ~f ~instances_only =
          | Expect_test _
          | Bench _
          | Module_type _
+         | Implicit_module _
          | Include _
          | Attributed _
          | Attribute _ -> ()))

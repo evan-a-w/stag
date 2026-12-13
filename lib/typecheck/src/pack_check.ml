@@ -1277,7 +1277,7 @@ let rec check_local_struct_items
             ; in_
             })
          in_.ty
-     | Let (vname, args, annot, rhs) ->
+     | Let (vname, _implicit_params, args, annot, rhs) ->
        cb.let_type_k
          t
          (scope_with_struct lm)
@@ -1304,7 +1304,7 @@ let rec check_local_struct_items
              | None -> lm
            in
            check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
-     | Let_nonrec (vname, args, annot, rhs) ->
+     | Let_nonrec (vname, _implicit_params, args, annot, rhs) ->
        cb.let_type_k
          t
          (scope_with_struct lm)
@@ -1444,7 +1444,12 @@ let rec check_local_struct_items
          }
        in
        check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k
-     | External _ | Functor _ | Module_apply _ | Module_splice _ | Include _
+     | External _
+     | Functor _
+     | Module_apply _
+     | Implicit_module _
+     | Module_splice _
+     | Include _
      | Sealed_module (_, _, Interface_stub)
      | Malformed_exception _ | Expect_test _ | Bench _ ->
        ignore

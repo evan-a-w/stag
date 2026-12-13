@@ -1068,14 +1068,14 @@ let%expect_test "closures assigning through spliced code are not persistent" =
   check
     {|
 let incr = .<x <- Int.add x 1>.
-let implicit = .<let mut x = 0 in let g u = .~incr in forget g in .<g ()>.>.
+let implicit_splice = .<let mut x = 0 in let g u = .~incr in forget g in .<g ()>.>.
 let explicit = .<let mut y = 0 in let g u = .~incr.{x = y} in forget g in .<g ()>.>.
 let fine = .<let mut x = 0 in let g u = .~incr in g (); x>.
 |};
   [%expect
     {|
     val incr : <unit>{x : mut int; ..'a}
-    val implicit : <<'a>{g : unit -> 'a; ..'b}>{..'c}
+    val implicit_splice : <<'a>{g : unit -> 'a; ..'b}>{..'c}
     val explicit : <<'a>{g : unit -> 'a; ..'b}>{..'c}
     val fine : <int>{..'a}
     |}]

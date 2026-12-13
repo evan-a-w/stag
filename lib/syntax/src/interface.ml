@@ -41,7 +41,8 @@ let declared_name (item : Module_type.Item.t) =
   | Val { name; _ } -> Some (Item_namespace.Value, name.txt)
   | Type decl -> Some (Type, decl.name.txt)
   | Exception (name, _) -> Some (Exception, name.txt)
-  | Module (name, _) | Module_alias (name, _) -> Some (Module, name.txt)
+  | Module (name, _) | Module_alias (name, _) | Implicit_module { name; _ } ->
+    Some (Module, name.txt)
   | Module_type (name, _) -> Some (Module_type, name.txt)
   | Include _ | Default_modality _ -> None
 ;;

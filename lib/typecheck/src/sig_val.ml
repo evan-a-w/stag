@@ -56,6 +56,7 @@ let apply_defaults (items : Syntax.Module_type.Item.t list) ~report =
         | Exception _
         | Module _
         | Module_alias _
+        | Implicit_module _
         | Module_type _
         | Include _ )
       , _ ) -> default, Some item)
@@ -72,6 +73,7 @@ let default_after (items : Syntax.Module_type.Item.t list) ~active =
     | Exception _
     | Module _
     | Module_alias _
+    | Implicit_module _
     | Module_type _
     | Include _ -> active)
 ;;
