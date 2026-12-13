@@ -1141,7 +1141,7 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   generic live types become `{F : FREE}` / `{C : COPY}` parameters, captured
   `let mut` cells disqualify `COPY`, and `Suspension_plan` lowers `copy_k` and
   `free_k` by switching on the frame state (`Running` is a runtime error;
-  `Done` copies nothing / is a no-op; `free_k` transitions the frame to `Done`).
+  `Done` copies nothing / is a no-op).
   Frame-local values, including a suspended `yield_from` child, copy/free
   recursively. Copying never replays the body.
 - **Exceptions:** preserve lexical handlers across suspension. A handler
