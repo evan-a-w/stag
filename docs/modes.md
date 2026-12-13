@@ -123,11 +123,13 @@ needs it `writable`; reads need nothing. It is deep: anything projected out of a
 matching), `&` of a part, `.@` and `Ptr.at`, and `Array.copy` (the copy shares
 the elements). A `read_only` closure's result is as its type says: it is not
 part of the closure. Arrow sides default to `writable`, so an unannotated function is unchanged; one may take
-`ptr[t] @ read_only` to promise not to store through it. `&x` is `writable`.
-A cell (a pointer's, an array's, a `let mut` whose address is taken) holds
-only `writable` values, so `Ptr.make`, `Array.make`, array literals and stores
-into cells need what they store `writable`; a box keeps its contents' access, as
-does `Unsafe.assume_global`. No modality makes a part writable: a `writable`
+`ptr[t] @ read_only` to promise not to store through it. `&x` is `writable` for
+a `let mut` local and `read_only` for an immutable local.
+A writable cell (a writable pointer's, an array's, a `let mut` whose address is
+taken as writable) holds only `writable` values, so `Ptr.make`, `Array.make`,
+array literals and stores into cells need what they store `writable` (a
+`let mut` sealed as `read_only` may still hold `read_only` values when addressed
+as `read_only`); a box keeps its contents' access, as does `Unsafe.assume_global`. No modality makes a part writable: a `writable`
 modality on a field or constructor argument is an error. A code type records
 its value's access as it does the other axes (see [Code modes](#code-modes)),
 so `Stag.Code.run` of code giving a `read_only` value gives a `read_only` one.
@@ -762,8 +764,11 @@ the splice's level. Modes don't change this: the entry is a variable of the
 level the code is spliced at, never one crossing a lock, so the provider's
 value mode is checked against `m` as for any assignment there.
 
-`&x` of a mutable variable is a `local`, `writable` pointer to its cell; stores
-through pointers and arrays need `writable` on the access axis (see
+`&x` of a `let mut` local is a `local`, `writable` pointer to its cell, and `&x`
+of an immutable local is a `local`, `read_only` pointer to a cell holding its
+value (requiring the value to be `global` modulo crossing, as dereferencing a
+`ptr` yields `global`, and forcing any closure capturing `&x` to be `local`);
+stores through pointers and arrays need `writable` on the access axis (see
 [The access axis](#the-access-axis)). `&` of a part (`&p.*.f`, `&a.[i]`) is
 typed as reading it from its base, so its locality, access and provenance are
 the base's; the pointer's cell is the base cell's held mode met with the

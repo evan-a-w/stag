@@ -98,22 +98,28 @@ let length (a : array[int] @ read_only) = Array.length a
     |}]
 ;;
 
-let%expect_test "only a [let mut] in the same stage can be addressed" =
+let%expect_test "only a local variable in the same stage can be addressed" =
   check
     {|
-let immutable (u : unit) = let x = 1 in &x
+let immutable_escape (u : unit) = let x = 1 in &x
 let pointee (p : ptr[int]) = &p.*
 let mut counter = 0
 let toplevel (u : unit) = &counter
 let quoted (u : unit) = let mut x = 1 in .< &x >.
+let quoted_imm (u : unit) = let x = 1 in .< &x >.
 let bad_place (u : unit) = &(1, 2)
+let self_rec (n : int) = let _ = &self_rec in n
+let local_self_rec (u : unit) = let f (n : int) = let _ = &f in n in f 1
 |};
   [%expect
     {|
-    t.stag:2:40-42: This has no address to take: the variable is not mutable: bind it with [let mut]
-    t.stag:5:26-34: This has no address to take: only a local [let mut] variable's address can be taken, not a toplevel's
+    t.stag:2:34-49: This is local, because it is the address of x, which may be in its region (at t.stag:2:47-49), then it is the address of x (at t.stag:2:47-49), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:2:34-49)
+    t.stag:5:26-34: This has no address to take: only a local variable's address can be taken, not a toplevel's
     t.stag:6:44-46: This has no address to take: the variable is bound at another stage
-    t.stag:7:27-34: This has no address to take: only a place's address can be taken: a [let mut] variable, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
+    t.stag:7:44-46: This has no address to take: the variable is bound at another stage
+    t.stag:8:27-34: This has no address to take: only a place's address can be taken: a local variable, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
+    t.stag:9:33-42: This has no address to take: only a local variable's address can be taken, not a toplevel's
+    t.stag:10:58-60: This has no address to take: a variable's address can't be taken in its own definition
     |}]
 ;;
 
@@ -269,7 +275,7 @@ let not_record (p : ptr[int]) = &p.*.a
 |};
   [%expect
     {|
-    t.stag:4:22-31: This has no address to take: only a place's address can be taken: a [let mut] variable, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
+    t.stag:4:22-31: This has no address to take: only a place's address can be taken: a local variable, a pointee ([p.*]), an array element ([a.[i]]), or a field of one
     t.stag:5:33-36: This expression has type int but an expression was expected of type s
     |}]
 ;;
@@ -375,5 +381,139 @@ let field (q : ptr[int]) = let mut x = { a = q; b = 2 } in x.@(.a).* <- 1; (&x.b
     type r = { a : ptr[int]; b : int }
     val global : ptr[int] @ 'm0 -> ptr[int] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global writable and nonportable <= 'm1
     val field : ptr[int] @ 'm0 -> int @ _ with 'm0 <= global writable
+    |}]
+;;
+
+let%expect_test "[&x] of an immutable local is [local read_only]" =
+  check
+    {|
+type r = { a : int; b : string }
+let read_ptr (p : ptr[int] @ local read_only) = p.*
+let read_local (u : unit) = let x = 1 in read_ptr (&x) [@nontail]
+let read_param (x : int) = read_ptr (&x) [@nontail]
+let read_field (x : r) = read_ptr (&x.a) [@nontail]
+let read_offset (x : r) = x.@(.a)
+let read_addr_offset (x : r) = read_ptr (&x.@(.a)) [@nontail]
+let keep_const (u : unit) =
+  let x @ const = 42 in
+  let _ = (&x).* in
+  .< x >.
+let read_only_local (r : ptr[int] @ read_only) =
+  let p = &r in
+  p.*.*
+let region_exclave (u : unit) =
+  let x = 1 in
+  let p = region_ (exclave_ (&x)) in
+  p.*
+let exclave_bind (u : unit) : ptr[int] @ local read_only =
+  exclave_ (let x = 1 in &x)
+let local_module (u : unit) =
+  let module M = struct let x = 7 end in
+  (&M.x).*
+let local_closure (u : unit) =
+  let x = 1 in
+  let g (u : unit) = &x in
+  (g ()).*
+let global_reader (u : unit) =
+  let x = 1 in
+  let _ = (&x).* in
+  let g (u : unit) = x in
+  g
+let nested_global_reader (u : unit) =
+  let x = 1 in
+  let h (u : unit) =
+    let _ = (&x).* in
+    let g (u : unit) = x in
+    g
+  in
+  h () [@nontail]
+let poly_local (u : unit) =
+  let id y = y in
+  let p = &id in
+  p.* 42
+let external_local (s : string @ external) =
+  (&s).*
+let local_ptr_free (u : unit) =
+  let x @ local = { a = 1; b = "s" } in
+  let _ = x in
+  let y @ local = { `a = 1; `b = 2 } in
+  (&y.`b).*
+let same_stage_splice (u : unit) =
+  let x = 1 in
+  .< .~(let _ = (&x).* in .< 2 >.) >.
+let sealed_modalities (s : string @ external) (ro : ptr[int] @ read_only) =
+  let module M1 : sig val x : string @@ external end = struct
+    let x = s
+  end in
+  let module M2 : sig val x : int @@ portable end = struct
+    let x = 5
+  end in
+  let module M3 : sig val x : ptr[int] @@ read_only end = struct
+    let mut x = ro
+  end in
+  ((&M1.x).*, (&M2.x).*, (&M3.x).*.*)
+let pack_addressed_local_module (u : unit) =
+  let module M = struct let x = 9 end in
+  let h (u : unit) =
+    let _ = (&M.x).* in
+    (module M : sig val x : int end)
+  in
+  h () [@nontail]
+|};
+  [%expect
+    {|
+    type r = { a : int; b : string }
+    val read_ptr : ptr[int] @ 'm0 -> int @ _ with local read_only <= 'm0
+    val read_local : unit @ _ -> int @ _
+    val read_param : int @ _ -> int @ _
+    val read_field : r @ 'm0 -> int @ _ with 'm0 <= global gc
+    val read_offset : r @ 'm0 -> int @ _ with 'm0 <= global
+    val read_addr_offset : r @ 'm0 -> int @ _ with 'm0 <= global gc
+    val keep_const : unit @ _ -> <int @ _>{..'a} @ _
+    val read_only_local : ptr[int] @ 'm0 -> int @ _ with read_only <= 'm0 and 'm0 <= global
+    val region_exclave : unit @ _ -> int @ _
+    val exclave_bind : unit @ _ -> ptr[int] @ 'm0 with local nonportable gc read_only <= 'm0
+    val local_module : unit @ _ -> int @ _
+    val local_closure : unit @ _ -> int @ _
+    val global_reader : unit @ _ -> (unit @ _ -> int @ _) @ _
+    val nested_global_reader : unit @ _ -> (unit @ _ -> int @ _) @ 'm0 with nonportable <= 'm0
+    val poly_local : unit @ _ -> int @ _
+    val external_local : string @ 'm0 -> string @ 'm1 with external <= 'm0 and 'm0 <= 'm1 and 'm0 <= global
+    val local_ptr_free : unit @ _ -> int @ _
+    val same_stage_splice : unit @ _ -> <int @ 'm1>{..'a} @ 'm0 with nonportable <= 'm1 and gc <= 'm0
+    val sealed_modalities : string @ 'm0 -> (ptr[int] @ 'm2 -> string * int * int @ 'm3) @ 'm1 with external <= 'm0 and 'm0 <= 'm1 and 'm0 <= global and read_only <= 'm2 and 'm2 <= global gc and nonportable external <= 'm3
+    val pack_addressed_local_module : unit @ _ -> (module sig val x : int end) @ 'm0 with nonportable <= 'm0
+    |}];
+  check
+    {|
+type r = { a : int; b : string }
+let write_int (u : unit) = let x = 1 in (&x).* <- 2
+let write_field (x : r) = (&x.a).* <- 2
+let write_offset (x : r) = x.@(.a) <- 2
+let pass_writable (p : ptr[int] @ local) = p.* <- 1
+let call_writable (u : unit) = let x = 1 in pass_writable (&x) [@nontail]
+let write_through_ro (r : ptr[int] @ read_only) = ((&r).*).* <- 1
+let in_exclave (u : unit) = let x = 1 in exclave_ (&x).*
+let local_box (u : unit) = let b = stack_ (Box.make 1) in (&b).*
+let local_closure_addr (u : unit) =
+  let b = stack_ (Box.make 1) in
+  let g (u : unit) = b in
+  (&g).*
+let global_closure_capturing_addr (u : unit) =
+  let x = 1 in
+  let g (u : unit) = (&x).* in
+  g
+|};
+  [%expect
+    {|
+    t.stag:3:40-46: This is read_only, because x is not mutable (at t.stag:3:40-44), then it is the address of x (at t.stag:3:40-44), then it is read from a pointer's cell, which may hold it (at t.stag:3:40-46), then it is dereferenced (at t.stag:3:40-46), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:3:40-46)
+    t.stag:4:26-34: This is read_only, because x is not mutable (at t.stag:4:26-32), then it is the address of x (at t.stag:4:26-32), then it is read from a pointer's cell, which may hold it (at t.stag:4:26-34), then it is dereferenced (at t.stag:4:26-34), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:4:26-34)
+    t.stag:5:27-34: This is read_only, because x is not mutable (at t.stag:5:27-28), then it is the address of x (at t.stag:5:27-28), then it is read from a pointer's cell, which may hold it (at t.stag:5:27-34), then it is dereferenced (at t.stag:5:27-34), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:27-34)
+    t.stag:7:44-62: This is read_only, because x is not mutable (at t.stag:7:58-62), then it is the address of x (at t.stag:7:58-62), then it is passed to a function (at t.stag:7:44-62), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:43-46), then it is dereferenced (at t.stag:6:43-46), then it is read from a pointer's cell, which may hold it (at t.stag:6:43-46), then p is used (at t.stag:6:43-44), then p is passed to the function (at t.stag:6:43-51)
+    t.stag:8:50-60: This is read_only, because r is not mutable (at t.stag:8:51-55), then it is the address of r (at t.stag:8:51-55), then it is read from a pointer's cell, which may hold it (at t.stag:8:50-58), then it is dereferenced (at t.stag:8:50-58), then it is read from a pointer's cell, which may hold it (at t.stag:8:50-60), then it is dereferenced (at t.stag:8:50-60), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:8:50-60)
+    t.stag:9:50-54: This is local, because it is the address of x, which may be in its region (at t.stag:9:50-54), then the address of x is taken in an [exclave_] (at t.stag:9:50-54), but must be at most regional, because the [exclave_] has ended its region (at t.stag:9:50-54)
+    t.stag:10:58-62: This is local, because it is allocated by [stack_] (at t.stag:10:35-54), then it is part of the value (at t.stag:10:35-54), but must be at most global, because the address of b is taken, so it holds what a pointer's cell may (at t.stag:10:58-62)
+    t.stag:14:2-6: This is local, because it is allocated by [stack_] (at t.stag:12:10-29), then it is part of the value (at t.stag:12:10-29), then b is captured by a closure (at t.stag:13:21-22), then the closure is made (at t.stag:13:2-14:8), but must be at most global, because the address of g is taken, so it holds what a pointer's cell may (at t.stag:14:2-6)
+    t.stag:16:2-18:3: This is local, because x is captured by a closure (at t.stag:17:21-25), then the closure is made (at t.stag:17:2-18:3), then g is used (at t.stag:18:2-3), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:16:2-18:3)
     |}]
 ;;

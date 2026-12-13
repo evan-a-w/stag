@@ -606,20 +606,20 @@ has a weak type, fixed by its uses). Only a variable bound by `let mut` can be
 assigned; `<-` takes a path (`x`, `M.x`). Fields are assigned through a
 pointer (see [Stores](#stores)): records have no mutable fields.
 
-`&x` is a `local`, `writable` `ptr[t]` to the cell of a `let mut` local `x :
-t`, of the same stage: reads and stores through it are of `x`. `&` also takes
-the address of a field of one (`&x.f.g`), of a pointee or a field of it
-(`&p.*`, `&p.*.f`), and of an array element or a field of it (`&a.[i]`,
-`&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
+`&x` is a `local` `ptr[t]` to the cell of a local `x : t` of the same stage:
+`writable` for a `let mut` local (reads and stores through it are of `x`), and
+`read_only` for an immutable local (`let`, parameter, pattern binding, or
+concrete `let module M = struct ... end` binding). `&` also takes the address of a field of one (`&x.f.g`), of a
+pointee or a field of it (`&p.*`, `&p.*.f`), and of an array element or a field
+of it (`&a.[i]`, `&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
 [semantics.md](semantics.md#pointers) for which parts can be addressed. A
-toplevel, an immutable variable or any other expression has no address to
-take.
+toplevel or any other non-place expression has no address to take.
 
 An offset literal is a non-empty field path in parentheses starting with a
 dot: `(.b)`, `(.a.b)`, `` (.`x.b) `` (a structural record's field),
 `(.M.f)`, `(.(.M.f))` (a root path). `e.@o`, with `o` an atom (a variable,
 literal or parenthesized expression), is the part of the place `e` at offset
-`o`: `p.*.@o`, `p.*.@(.a.b) <- v`, `&p.*.@o.c`, `x.@o` of a `let mut` `x`.
+`o`: `p.*.@o`, `p.*.@(.a.b) <- v`, `&p.*.@o.c`, `x.@o` of a local `x`.
 `.@` lexes as one token. Its type is `offset[s, t]`, or `offset[s, t @@ m]`
 through fields with modalities (as `ptr[t @@ m]`, `m` a mode argument). See
 [semantics.md](semantics.md#offsets).

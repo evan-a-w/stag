@@ -850,3 +850,50 @@ let main (u : unit) =
     (Returned (value 42) (on_heap 1) (in_regions 2))
     |}]
 ;;
+
+let%expect_test "read-only [&x] on immutable locals respects regions" =
+  let source =
+    {|
+let basic (u : unit) =
+  let x = Int.add 10 0 in
+  let p = &x in
+  p.*
+let reg_exclave (u : unit) =
+  let x = Int.add 20 0 in
+  let p = region_ (exclave_ (&x)) in
+  p.*
+let exclave_mk (u : unit) : ptr[int] @ local read_only =
+  exclave_ (let x = Int.add 30 0 in &x)
+let use_exclave (u : unit) =
+  let p = exclave_mk () in
+  p.*
+let local_closure (u : unit) =
+  let x = Int.add 40 0 in
+  let g (u : unit) = &x in
+  (g ()).*
+let poly (u : unit) =
+  let id y = y in
+  let g (u : unit) = &id in
+  (g ()).* 50
+let add_addr (a : int) (b : int) = Int.add (&a).* (&b).*
+let partial_addr (u : unit) =
+  let g = add_addr 10 in
+  g 20
+|}
+  in
+  run source ~entry:"basic";
+  run source ~entry:"reg_exclave";
+  run source ~entry:"use_exclave";
+  run source ~entry:"local_closure";
+  run source ~entry:"poly";
+  run source ~entry:"partial_addr";
+  [%expect
+    {|
+    (Returned (value 10) (on_heap 0) (in_regions 1))
+    (Returned (value 20) (on_heap 0) (in_regions 1))
+    (Returned (value 30) (on_heap 0) (in_regions 1))
+    (Returned (value 40) (on_heap 0) (in_regions 2))
+    (Returned (value 50) (on_heap 2) (in_regions 1))
+    (Returned (value 30) (on_heap 1) (in_regions 2))
+    |}]
+;;

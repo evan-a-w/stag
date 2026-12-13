@@ -121,13 +121,6 @@ let resolve_entry_var_ref (scope : Scope.t) ~name ~loc (entry : Env.Entry.t)
          (Not_in_scope (Syntax.Decl_path.Path [ Name name ])))
 ;;
 
-let crosses_stage_lock (scope : Scope.t) (entry : Env.Entry.t) =
-  List.exists (Env.Entry.crossed entry ~locks:scope.locks) ~f:(fun lock ->
-    match lock.kind with
-    | Quote _ | Splice -> true
-    | Closure _ | Exclave | Region -> false)
-;;
-
 let local_value_expr
   (cb : Callbacks.t)
   t
@@ -482,7 +475,7 @@ let local_address
     if not ps.mut_
     then
       not_addressable "the variable is not mutable: declare it with [val mut]"
-    else if crosses_stage_lock scope ps.pkg_entry
+    else if Uses.crosses_stage_lock scope ps.pkg_entry
     then not_addressable "the variable is bound at another stage"
     else (
       match resolve_entry_var_ref scope ~name ~loc:root_loc ps.pkg_entry with
@@ -523,38 +516,27 @@ let local_address
             (expr_node ~loc:root_loc (Deref addr_node) ps.ty)
             ~held:(Some held))
   | Local { entry; mut_; sealed_modality } ->
-    if not mut_
-    then not_addressable "the variable is not mutable: bind it with [let mut]"
-    else (
-      match entry with
-      | { held = None; _ } ->
-        not_addressable "the variable is not mutable: bind it with [let mut]"
-      | { binder = Toplevel _; _ } ->
-        not_addressable "a toplevel's address can't be taken"
-      | { binder = Local _ as binder; held = Some entry_held; _ } ->
-        if crosses_stage_lock scope entry
-        then not_addressable "the variable is bound at another stage"
-        else (
-          let ty = Uses.instantiate_entry t scope entry ~loc in
-          let var = expr_node ~loc:root_loc (Var (Bound binder, [])) ty in
-          let held_arg : Mode_arg.t =
-            match sealed_modality with
-            | Some { stage; provenance; access = _ } ->
-              Fixed { stage; provenance }
-            | None -> Var (entry_held :> Mode.Var.t)
-          in
-          let (addr : Typed.Expr.t) = address var ~held:(Some held_arg) in
-          Mode_rules.address
-            ?access:(Option.map sealed_modality ~f:(fun sm -> sm.access))
-            (Scope.modes scope)
-            at
-            entry
-            ~locks:scope.locks
-            ~ty:addr.ty
-            ~held_ty:ty
-            ~name
-            ~loc;
-          addr))
+    let sealed_held =
+      Option.map sealed_modality ~f:(fun { stage; provenance; access = _ } ->
+        { Mode_arg.Const.stage; provenance })
+    in
+    let access =
+      if mut_
+      then Option.map sealed_modality ~f:(fun sm -> sm.access)
+      else Some Mode.Access.Read_only
+    in
+    Uses.address_local_entry
+      ?sealed_held
+      ?access
+      t
+      scope
+      ~at
+      ~loc
+      ~root_loc
+      ~name
+      entry
+      ~address
+      ~not_addressable
 ;;
 
 let elaborate_package_sig (scope : Scope.t) (mty : Syntax.Module_type.t) ~loc
@@ -738,7 +720,7 @@ let make_match_callbacks
     | Local { entry; mut_; sealed_modality } ->
       (match mut_, entry.held, entry.binder with
        | true, Some entry_held, Local ident ->
-         if crosses_stage_lock scope entry
+         if Uses.crosses_stage_lock scope entry
          then (
            report
              (Typecheck_error.create
@@ -850,7 +832,7 @@ let make_match_callbacks
              (Signature_not_mutable { name; defined_at = loc }));
         Typed.Expr.Mut_target.Local
           (Typed.Ident.fresh scope.program.stamps name))
-      else if crosses_stage_lock scope ps.pkg_entry
+      else if Uses.crosses_stage_lock scope ps.pkg_entry
       then (
         report
           (Typecheck_error.create

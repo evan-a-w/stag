@@ -4359,3 +4359,412 @@ let%%expect_test "dynamic_persistent_mixed_blocks" =
        (stderr ""))))
     |}]
 ;;
+
+let%expect_test "differential: read-only &x on immutable locals across all \
+                 backends"
+  =
+  let source =
+    {|
+type inner = { a : int; b : int }
+type nested = { tag : int; inner : inner }
+type mixed = { n : int; s : string; m : int }
+type big = { f1 : int; f2 : string; f3 : int; f4 : string; f5 : int; f6 : int }
+type ab = A of int | B of int
+exception Boom of (int * string)
+module type EXN = sig
+  exception Local_e of int
+end
+
+module type VAL_S = sig
+  val x : int
+end
+
+let top_init_addr : int =
+  let x = Int.add 40 2 in
+  (&x).*
+
+let partial_add_addr (a : int) (b : int) = Int.add (&a).* (&b).*
+
+(* Regression test for Finding #1: let mut holding a polymorphic function inside
+   a polymorphic function must never detach its Env.Slot.t when addressed. *)
+let test_mut_fn_in_poly (x : 'a) (alt : 'a -> 'a) =
+  let id y = y in
+  let mut f = id in
+  let p = &f in
+  p.* <- alt;
+  let r1 = f x in
+  let mut f2 = id in
+  let p2 = &f2 in
+  f2 <- alt;
+  let r2 = p2.* x in
+  (r1, r2)
+
+let read_int (p : ptr[int] @ local read_only) = p.*
+let read_str (p : ptr[string] @ local read_only) = p.*
+let read_unit (p : ptr[unit] @ local read_only) = p.*
+let read_mixed (p : ptr[mixed] @ local read_only) = p.*
+
+let test_lets (u : unit) =
+  let x = 42 in
+  let mix = { n = 10; s = String.append "he" "llo"; m = 20 } in
+  let z = () in
+  let nest = { tag = 7; inner = { a = 3; b = 4 } } in
+  let poly_rec = { `k = 99; `v = "ok" } in
+  let _ = read_unit (&z) [@nontail] in
+  let r_mix = read_mixed (&mix) [@nontail] in
+  let v1 = read_int (&x) [@nontail] in
+  let v2 = read_int (&nest.inner.b) [@nontail] in
+  let v3 = nest.@(.inner.a) in
+  let v4 = read_int (&nest.@(.inner.b)) [@nontail] in
+  let v5 = read_int (&poly_rec.`k) [@nontail] in
+  let v6 = read_str (&mix.s) [@nontail] in
+  print_int v1; print_string " ";
+  print_int r_mix.n; print_string ":"; print_string v6; print_string ":"; print_int r_mix.m; print_string " ";
+  print_int v2; print_string " ";
+  print_int v3; print_string " ";
+  print_int v4; print_string " ";
+  print_int v5; print_endline ""
+
+let test_params (x : int) (b : big) =
+  let p1 = &x in
+  let p2 = &b.f4 in
+  let p3 = &b.f6 in
+  print_int p1.*; print_string ":";
+  print_string p2.*; print_string ":";
+  print_int p3.*; print_endline ""
+
+let tail_loop (n : int) (acc : int) : int =
+  match Int.le n 0 with
+  | true -> acc
+  | false ->
+    let p = &n in
+    let v = p.* in
+    tail_loop (Int.sub v 1) (Int.add acc 1)
+
+let test_patterns (v : ab) =
+  let r1 =
+    match (11, String.append "p" "at") with
+    | (k, s) ->
+      let pk = &k in
+      let ps = &s in
+      Int.add pk.* (String.length ps.*)
+  in
+  let r2 =
+    match v with
+    | A x | B x ->
+      let px = &x in
+      px.*
+  in
+  let r3 =
+    match raise (Boom (55, String.append "ex" "n")) with
+    | () -> 0
+    | exception Boom pair ->
+      let pp = &pair in
+      match pp.* with
+      | (n, s) -> Int.add n (String.length s)
+  in
+  let r4 =
+    match (`Tag 66 : [ `Tag of int | `Other ]) with
+    | `Tag n -> (&n).*
+    | `Other -> 0
+  in
+  (* Dynamic exception matched inside a closure that also takes &pkg *)
+  let r5 =
+    let pkg = (module struct exception Local_e of int end : EXN) in
+    let module E = (val pkg : EXN) in
+    let h_exn (u : unit) =
+      let _ = &pkg in
+      match raise (E.Local_e 91) with
+      | () -> 0
+      | exception E.Local_e k -> (&k).*
+    in
+    h_exn () [@nontail]
+  in
+  print_int r1; print_string " ";
+  print_int r2; print_string " ";
+  print_int r3; print_string " ";
+  print_int r4; print_string " ";
+  print_int r5; print_endline ""
+
+let make_exclave_ptr (u : unit) : ptr[int] @ local read_only =
+  exclave_ (let x = Int.add 100 23 in &x)
+
+let test_closures (u : unit) =
+  (* Local closure capturing &x *)
+  let x = Int.add 30 5 in
+  let get_p (u : unit) = &x in
+  let c1 = (get_p ()).* in
+  (* Global closure reading x while outer scope takes &x *)
+  let y = { n = 1; s = String.append "gl" "ob"; m = 2 } in
+  let py = &y.n in
+  let g_outer (u : unit) = y.s in
+  let c2 = py.* in
+  (* Nested global closure reading z inside a local closure that also takes &z *)
+  let z = { n = 8; s = String.append "ne" "st"; m = 9 } in
+  let h1 (u : unit) =
+    let pz = &z.n in
+    let zn = pz.* in
+    let g_inner (u : unit) = (zn, z.s) in
+    g_inner
+  in
+  let g_inner = h1 () [@nontail] in
+  match g_inner () with
+  | (c3, c3s) ->
+    (* Captureless Known_fn addressed both directly and inside a closure *)
+    let inc (k : int) = Int.add k 1 in
+    let p_inc = &inc in
+    let h_inc (u : unit) = (&inc).* 10 in
+    let c4 = Int.add (p_inc.* 4) (h_inc () [@nontail]) in
+    (* Capturing monomorphic let function addressed *)
+    let offset = 7 in
+    let add_off (k : int) = Int.add k offset in
+    let p_add = &add_off in
+    let c5 = p_add.* 3 in
+    (* exclave_ binding & region_ (exclave_ (&x)) *)
+    let p_exc = make_exclave_ptr () in
+    let c6 = p_exc.* in
+    let p_reg = region_ (exclave_ (&x)) in
+    let c7 = p_reg.* in
+    (* Local module and sealed let mut as val *)
+    let module M = struct
+      let a = 6
+    end in
+    let module N : sig
+      val v : int
+      val bump : unit -> unit
+    end = struct
+      let mut v = 10
+      let bump (u : unit) = v <- Int.add v 5
+    end in
+    let pa = &M.a in
+    let pv = &N.v in
+    let before = pv.* in
+    N.bump ();
+    let after = pv.* in
+    print_int c1; print_string " ";
+    print_int c2; print_string ":"; print_string (g_outer ()); print_string " ";
+    print_int c3; print_string ":"; print_string c3s; print_string " ";
+    print_int c4; print_string " ";
+    print_int c5; print_string " ";
+    print_int c6; print_string " ";
+    print_int c7; print_string " ";
+    print_int pa.*; print_string " ";
+    print_int before; print_string "->"; print_int after; print_endline ""
+
+let test_poly_and_jit (u : unit) =
+  (* Polymorphic local function addressed at two types and via closure *)
+  let id y = y in
+  let pi = &id in
+  let ps = &id in
+  let get_id (u : unit) = &id in
+  let r1 = pi.* 77 in
+  let r2 = ps.* (String.append "po" "ly") in
+  let r3 = (get_id ()).* 88 in
+  (* Polymorphic empty list value addressed *)
+  let empty = [] in
+  let pe = &empty in
+  let r4 =
+    match pe.* with
+    | [] -> 1
+    | _ -> 0
+  in
+  (* Mode-polymorphic local function addressed *)
+  let echo (s : string) = s in
+  let pf = &echo in
+  let r5 = pf.* "mode" in
+  (* Outer polymorphic function addressing x, called from a closure *)
+  let x = Int.add 12 3 in
+  let poly_addr y = ((&x).*, y) in
+  let call_poly (u : unit) = poly_addr 4 in
+  match call_poly () [@nontail] with
+  | (r6a, r6b) ->
+    (* Outer polymorphic function reading x, called inside nested global closure *)
+    let poly_read y = (x, y) in
+    let h_poly (u : unit) =
+      let _ = (&x).* in
+      let g_poly (u : unit) = poly_read 5 in
+      g_poly
+    in
+    let g_poly = h_poly () [@nontail] in
+    match g_poly () with
+    | (r7a, r7b) ->
+      (* Quote lifting immutable x inside a local closure that also takes &x *)
+      let q = 42 in
+      let h_quote (u : unit) =
+        let _ = (&q).* in
+        .< q >.
+      in
+      let r8 = Stag.Code.run (h_quote () [@nontail]) in
+      (* JIT code taking &x of immutable local *)
+      let r9 =
+        Stag.Code.run .<
+          let a = 123 in
+          let pa = &a in
+          pa.*
+        >.
+      in
+      (* Same-stage splice inside a quote taking &x *)
+      let sp = 19 in
+      let r10 = Stag.Code.run .< .~(let v = (&sp).* in .< Int.add 2 1 >.) >. in
+      (* Pointer-free local crossing to global *)
+      let pfree @ local = { a = 1; b = 22 } in
+      let r11 = (&pfree.b).* in
+      (* Partial application of multi-arg function addressing both params *)
+      let g_part = partial_add_addr 10 in
+      let r12 = g_part 20 in
+      (* Known_fn addressed in outer scope and in closure h, with nested global closure g calling Known_fn *)
+      let inc2 (k : int) = Int.add k 2 in
+      let _ = (&inc2).* 1 in
+      let h_kf (u : unit) =
+        let _ = (&inc2).* 3 in
+        let g_kf (u : unit) = inc2 40 in
+        g_kf
+      in
+      let g_kf = h_kf () [@nontail] in
+      let r13 = g_kf () in
+      (* Packing a local module whose immutable val is addressed inside a closure *)
+      let module PM = struct let x = 67 end in
+      let h_pack (u : unit) =
+        let _ = (&PM.x).* in
+        (module PM : VAL_S)
+      in
+      let packed = h_pack () [@nontail] in
+      let module UP = (val packed : VAL_S) in
+      let r14 = UP.x in
+      (* Regression for Finding #1: let mut fn inside polymorphic function *)
+      match test_mut_fn_in_poly 10 (fun n -> Int.add n 5) with
+      | (m1, m2) ->
+        print_int r1; print_string ":"; print_string r2; print_string ":"; print_int r3; print_string " ";
+        print_int r4; print_string ":"; print_string r5; print_string " ";
+        print_int r6a; print_string ":"; print_int r6b; print_string " ";
+        print_int r7a; print_string ":"; print_int r7b; print_string " ";
+        print_int r8; print_string " ";
+        print_int r9; print_string " ";
+        print_int top_init_addr; print_string " ";
+        print_int r10; print_string " ";
+        print_int r11; print_string " ";
+        print_int r12; print_string " ";
+        print_int r13; print_string " ";
+        print_int r14; print_string " ";
+        print_int m1; print_string ":"; print_int m2; print_endline ""
+
+let%expect_test "readonly_addr_local" =
+  test_lets ();
+  test_params 9 { f1 = 1; f2 = "two"; f3 = 3; f4 = String.append "fo" "ur"; f5 = 5; f6 = 6 };
+  print_int (tail_loop 50000 0); print_endline "";
+  test_patterns (A 21);
+  test_patterns (B 34);
+  test_closures ();
+  test_poly_and_jit ()
+|}
+  in
+  let source_file =
+    { Source_file.path = "readonly_addr.stag"; contents = source }
+  in
+  let jit_src =
+    Stag_jit.Program_source.create ~expect_tests:true [ source_file ]
+  in
+  let runtime_codegen =
+    { Core_ir.Runtime_codegen.program =
+        Stag_jit.Program_source.to_string jit_src
+    ; lib = Filename_unix.realpath jit_lib
+    }
+  in
+  (* 1. Treewalk *)
+  let tw_out = Buffer.create 256 in
+  let tw_driver =
+    match
+      Driver.check_files
+        ~interpreter:Treewalk.interpreter
+        ~limits:corpus_limits
+        ~output:(Buffer.add_string tw_out)
+        [ source_file ]
+    with
+    | Ok d -> d
+    | Error err ->
+      raise_s
+        [%message "Treewalk check_files failed" (err : Driver.Error.t list)]
+  in
+  Buffer.clear tw_out;
+  Or_error.ok_exn (Driver.eval ~limits:corpus_limits tw_driver);
+  List.iter (Driver.checked tw_driver).program.expect_tests ~f:(fun t ->
+    Or_error.ok_exn
+      (Interpreter.run_expect_test
+         (Driver.interpreter tw_driver)
+         t
+         ~on_expect:(fun _ -> ())));
+  let tw_stdout = Buffer.contents tw_out in
+  (* 2. Runtime_eval (direct execution) + Core IR lowering *)
+  let rt_out = Buffer.create 256 in
+  let rt_driver =
+    Driver.check_files
+      ~interpreter:Runtime_eval.interpreter
+      ~limits:corpus_limits
+      ~output:(Buffer.add_string rt_out)
+      [ source_file ]
+    |> Result.ok
+    |> Option.value_exn
+  in
+  Buffer.clear rt_out;
+  Or_error.ok_exn (Driver.eval ~limits:corpus_limits rt_driver);
+  List.iter (Driver.checked rt_driver).program.expect_tests ~f:(fun t ->
+    Or_error.ok_exn
+      (Interpreter.run_expect_test
+         (Driver.interpreter rt_driver)
+         t
+         ~on_expect:(fun _ -> ())));
+  let rt_stdout = Buffer.contents rt_out in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  let prog =
+    Exn.protect
+      ~finally:(fun () -> Runtime_eval.destroy rt)
+      ~f:(fun () ->
+        Core_ir.Lower.of_lower
+          (Runtime_eval.lower rt)
+          ~state:(Runtime_eval.runtime_state rt)
+          ~toplevels:(Driver.eval_order rt_driver)
+          ~extra_exprs:(Stag_jit.Program_source.extra_exprs jit_src rt_driver)
+          ~runtime_codegen
+          ()
+        |> Or_error.ok_exn)
+  in
+  Or_error.ok_exn (Core_ir.Verify.check_program prog);
+  (* 3. Native C runtime + Stag runtime at O0 and O2 with JIT *)
+  let o0 =
+    compile_and_run_both_programs
+      ~opt_level:Llvm.Opt_level.O0
+      ~runtime_codegen:true
+      prog
+  in
+  let o2 =
+    compile_and_run_both_programs
+      ~opt_level:Llvm.Opt_level.O2
+      ~runtime_codegen:true
+      prog
+  in
+  let tw_matches_rt = String.equal tw_stdout rt_stdout in
+  let tw_matches_o0 = String.equal tw_stdout o0.stdout in
+  let o0_matches_o2 = Run_result.equal o0 o2 in
+  print_s
+    [%message
+      (tw_matches_rt : bool)
+        (tw_matches_o0 : bool)
+        (o0_matches_o2 : bool)
+        (o0 : Run_result.t)];
+  [%expect
+    {|
+    ((tw_matches_rt true) (tw_matches_o0 true) (o0_matches_o2 true)
+     (o0
+      ((exit_code 0)
+       (stdout
+         "42 10:hello:20 4 3 4 99\
+        \n9:four:6\
+        \n50000\
+        \n14 21 58 66 91\
+        \n14 34 58 66 91\
+        \n35 1:glob 8:nest 16 10 123 35 6 10->15\
+        \n77:poly:88 1:mode 15:4 15:5 42 123 42 3 22 30 42 67 15:15\
+        \n")
+       (stderr ""))))
+    |}]
+;;

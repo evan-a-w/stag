@@ -589,7 +589,9 @@ module Expr : sig
       | Index of 'e * 'e
       | Index_set of 'e * 'e * 'e
       | Deref of 'e
-      | Addr of 'e (** [&e], [e] a place: a [let mut] variable. *)
+      | Addr of 'e
+      (** [&e], [e] a place: a local variable, pointee, array element, or field
+          of one. *)
       | Offset_base
       (** Within an [Offset] only: the record its path starts from. *)
       | Offset of 'e

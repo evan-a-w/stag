@@ -162,16 +162,17 @@ type g = { x : string @@ gc; y : string }
 type h = { g : g }
 let modality = (.x)
 let deep_modality = (.g.x)
-let immutable (u : unit) = let x = { a = 1; b = 2 } in x.@(.b)
+let immutable_read (u : unit) = let x = { a = 1; b = 2 } in x.@(.b)
+let immutable_store (u : unit) = let x = { a = 1; b = 2 } in x.@(.b) <- 3
 let wrong (p : ptr[u]) = p.*.@(.b)
 let not_offset (p : ptr[u]) = p.*.@1
 |}
     );
   [%expect
     {|
-    t.stag:9:55-56: This has no address to take: the variable is not mutable: bind it with [let mut]
-    t.stag:10:32-33: The record type u has no field b
-    t.stag:11:35-36: This expression has type int but an expression was expected of type offset[u, '_a @@ 'm0]
+    t.stag:10:61-68: This is read_only, because x is not mutable (at t.stag:10:61-62), then it is the address of x (at t.stag:10:61-62), then it is read from a pointer's cell, which may hold it (at t.stag:10:61-68), then it is dereferenced (at t.stag:10:61-68), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:10:61-68)
+    t.stag:11:32-33: The record type u has no field b
+    t.stag:12:35-36: This expression has type int but an expression was expected of type offset[u, '_a @@ 'm0]
     |}]
 ;;
 
