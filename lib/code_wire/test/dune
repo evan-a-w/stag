@@ -7,7 +7,8 @@
   (language c)
   (names code_wire_stubs)
   (include_dirs ../../../c_runtime)
-  (extra_deps ../../../c_runtime/stag_code_wire.h)
+  (extra_deps
+   (glob_files ../../../c_runtime/stag_*.h))
   (flags
    (:standard -std=c11 -Wall -Wextra -Werror -O2)))
  (libraries

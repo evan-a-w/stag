@@ -368,7 +368,7 @@ let scan_block_ptrs (block : Unsafe.Raw_ptr.t) (h : int) (mode : int) : unit =
        let cap = Unsafe.Raw_ptr.load_i64 block 0 in
        let elem_bytes = Header.array_desc_elem_bytes ad in
        scan_array_elems_loop
-         (Unsafe.Raw_ptr.add block 8)
+         (Unsafe.Raw_ptr.add block Abi.array_capacity_bytes)
          elem_bytes
          (Header.array_desc_bitmap_ptr ad)
          pd

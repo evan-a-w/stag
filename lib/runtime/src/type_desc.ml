@@ -17,11 +17,12 @@ let[@inline] [@zero_alloc] load_u32 addr =
 ;;
 
 let[@inline] [@zero_alloc] load_bitmap_word addr word_index =
-  Memory.load_64 (Memory.Addr.add addr (8 + (word_index * 8)))
+  Memory.load_64
+    (Memory.Addr.add addr (Abi.desc_bitmap_offset + (word_index * 8)))
 ;;
 
 let[@inline] [@zero_alloc] desc_byte_size ~ptrdata_words =
-  8 + ((ptrdata_words + 63) / 64 * 8)
+  Abi.desc_bitmap_offset + ((ptrdata_words + 63) / 64 * 8)
 ;;
 
 module Fixed = struct
@@ -41,7 +42,7 @@ module Fixed = struct
   let[@inline] [@zero_alloc] size_words addr = load_u32 addr
 
   let[@inline] [@zero_alloc] ptrdata_words addr =
-    load_u32 (Memory.Addr.add addr 4)
+    load_u32 (Memory.Addr.add addr Abi.desc_ptrdata_offset)
   ;;
 
   let[@inline] [@zero_alloc] bitmap_word addr i = load_bitmap_word addr i
@@ -74,7 +75,7 @@ module Array = struct
   let[@inline] [@zero_alloc] elem_bytes addr = load_u32 addr
 
   let[@inline] [@zero_alloc] elem_ptrdata_words addr =
-    load_u32 (Memory.Addr.add addr 4)
+    load_u32 (Memory.Addr.add addr Abi.desc_ptrdata_offset)
   ;;
 
   let[@inline] [@zero_alloc] bitmap_word addr i = load_bitmap_word addr i

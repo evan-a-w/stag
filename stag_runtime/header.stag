@@ -2,72 +2,69 @@
    pointer tagging, 64-bit bounds, and empty atoms.
    Matches c_runtime/stag_rt.h and lib/runtime/src/header.ml bit for bit. *)
 
-let non_pointer_limit = 4096
+let non_pointer_limit = Abi.non_pointer_limit
 
-let color_unmarked = 0
-let color_marked = 1
-let color_immortal = 2
+let color_unmarked = Abi.color_unmarked
+let color_marked = Abi.color_marked
+let color_immortal = Abi.color_immortal
 
-let kind_ptr_only = 0
-let kind_bytes = 1
-let kind_free = 2
-let kind_handle = 3
-let kind_inline_bitmap = 4
-let kind_desc_fixed = 5
-let kind_desc_array = 6
+let kind_ptr_only = Abi.kind_ptr_only
+let kind_bytes = Abi.kind_bytes
+let kind_free = Abi.kind_free
+let kind_handle = Abi.kind_handle
+let kind_inline_bitmap = Abi.kind_inline_bitmap
+let kind_desc_fixed = Abi.kind_desc_fixed
+let kind_desc_array = Abi.kind_desc_array
 
-let max_size_words = 4294967295
-let max_inline_words = 50
+let max_size_words = Abi.header_max_size_words
+let max_inline_words = Abi.header_max_inline_words
 
 (* 64-bit bounds (folded to constants by LLVM -O2). *)
 let u64_max (_ : unit) : int = Int.neg 1
 let i64_min (_ : unit) : int = Unsafe.Int.lsl 1 63
 let i64_max (_ : unit) : int = Unsafe.Int.lsr (Int.neg 1) 1
-let max_length (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 56) 1
-let inline_bitmap_mask (_ : unit) : int = Int.sub (Unsafe.Int.lsl 1 50) 1
+let max_length (_ : unit) : int = Abi.header_max_length
+
+let tag (k : int) (c : int) : int =
+  Int.bor (Unsafe.Int.lsl k Abi.header_kind_shift) (Int.band c Abi.header_color_mask)
+
+let make_upper (upper : int) (k : int) (c : int) : int =
+  Int.bor (Unsafe.Int.lsl upper Abi.header_upper_shift) (tag k c)
 
 let make_ptr_only (size_w : int) (c : int) : int =
-  Int.bor
-    (Unsafe.Int.lsl (Int.band size_w (max_length ())) 8)
-    (Int.bor (Unsafe.Int.lsl kind_ptr_only 2) (Int.band c 3))
+  make_upper size_w kind_ptr_only c
 
 let make_bytes (length : int) (c : int) : int =
-  Int.bor
-    (Unsafe.Int.lsl (Int.band length (max_length ())) 8)
-    (Int.bor (Unsafe.Int.lsl kind_bytes 2) (Int.band c 3))
+  make_upper length kind_bytes c
 
 let make_free (size_w : int) : int =
-  Int.bor (Unsafe.Int.lsl size_w 32) (Unsafe.Int.lsl kind_free 2)
+  Int.bor (Unsafe.Int.lsl size_w Abi.header_size_shift) (tag kind_free color_unmarked)
 
 let make_inline_bitmap (size_w : int) (bitmap : int) (c : int) : int =
   Int.bor
-    (Unsafe.Int.lsl (Int.band bitmap (inline_bitmap_mask ())) 14)
-    (Int.bor
-       (Unsafe.Int.lsl (Int.band size_w 63) 8)
-       (Int.bor (Unsafe.Int.lsl kind_inline_bitmap 2) (Int.band c 3)))
+    (Unsafe.Int.lsl (Int.band bitmap Abi.header_inline_bitmap_mask) Abi.header_bitmap_shift)
+    (make_upper (Int.band size_w Abi.header_inline_size_mask) kind_inline_bitmap c)
 
 let make_desc_fixed (desc : Unsafe.Raw_ptr.t) (c : int) : int =
-  Int.bor
-    (Unsafe.Int.lsl (Unsafe.Raw_ptr.to_int desc) 8)
-    (Int.bor (Unsafe.Int.lsl kind_desc_fixed 2) (Int.band c 3))
+  make_upper (Unsafe.Raw_ptr.to_int desc) kind_desc_fixed c
 
 let make_desc_array (desc : Unsafe.Raw_ptr.t) (c : int) : int =
-  Int.bor
-    (Unsafe.Int.lsl (Unsafe.Raw_ptr.to_int desc) 8)
-    (Int.bor (Unsafe.Int.lsl kind_desc_array 2) (Int.band c 3))
+  make_upper (Unsafe.Raw_ptr.to_int desc) kind_desc_array c
 
-let kind (h : int) : int = Int.band (Unsafe.Int.lsr h 2) 63
-let color (h : int) : int = Int.band h 3
+let kind (h : int) : int = Int.band (Unsafe.Int.lsr h Abi.header_kind_shift) Abi.header_kind_mask
+let color (h : int) : int = Int.band h Abi.header_color_mask
 
 let with_color (h : int) (c : int) : int =
-  Int.bor (Int.band h (Int.bnot 3)) (Int.band c 3)
+  Int.bor (Int.band h (Int.bnot Abi.header_color_mask)) (color c)
 
-let bytes_len (h : int) : int = Unsafe.Int.lsr h 8
-let inline_size_words (h : int) : int = Int.band (Unsafe.Int.lsr h 8) 63
-let inline_bitmap_bits (h : int) : int = Unsafe.Int.lsr h 14
+let upper (h : int) : int = Unsafe.Int.lsr h Abi.header_upper_shift
+let sized_words (h : int) : int = Unsafe.Int.lsr h Abi.header_size_shift
+let bytes_len (h : int) : int = upper h
+let inline_size_words (h : int) : int = Int.band (upper h) Abi.header_inline_size_mask
+let inline_bitmap_bits (h : int) : int = Unsafe.Int.lsr h Abi.header_bitmap_shift
 
 let desc_ptr (h : int) : Unsafe.Raw_ptr.t =
-  Unsafe.Raw_ptr.of_int (Unsafe.Int.lsr h 8)
+  Unsafe.Raw_ptr.of_int (upper h)
 
 (* Descriptor struct layouts:
    stag_type_desc_t  { u32 size_words @0; u32 ptrdata_words @4; u64 bitmap[] @8 }
@@ -76,17 +73,17 @@ let load_u32 (p : Unsafe.Raw_ptr.t) (off : int) : int =
   Unsafe.Raw_ptr.load_u32 p off
 
 let type_desc_size_words (td : Unsafe.Raw_ptr.t) : int = load_u32 td 0
-let type_desc_ptrdata_words (td : Unsafe.Raw_ptr.t) : int = load_u32 td 4
-let type_desc_bitmap_ptr (td : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add td 8
+let type_desc_ptrdata_words (td : Unsafe.Raw_ptr.t) : int = load_u32 td Abi.desc_ptrdata_offset
+let type_desc_bitmap_ptr (td : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add td Abi.desc_bitmap_offset
 
 let array_desc_elem_bytes (ad : Unsafe.Raw_ptr.t) : int = load_u32 ad 0
-let array_desc_elem_ptrdata_words (ad : Unsafe.Raw_ptr.t) : int = load_u32 ad 4
-let array_desc_bitmap_ptr (ad : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add ad 8
+let array_desc_elem_ptrdata_words (ad : Unsafe.Raw_ptr.t) : int = load_u32 ad Abi.desc_ptrdata_offset
+let array_desc_bitmap_ptr (ad : Unsafe.Raw_ptr.t) : Unsafe.Raw_ptr.t = Unsafe.Raw_ptr.add ad Abi.desc_bitmap_offset
 
 let fixed_size_words (h : int) : int =
   let k = kind h in
   match Int.equal k kind_ptr_only with
-  | true -> Unsafe.Int.lsr h 8
+  | true -> upper h
   | false ->
     (match Int.equal k kind_bytes with
      | true -> Unsafe.Int.lsr (Int.add (bytes_len h) 7) 3
@@ -98,10 +95,10 @@ let fixed_size_words (h : int) : int =
            | true -> type_desc_size_words (desc_ptr h)
            | false ->
              (match Int.equal k kind_free with
-              | true -> Unsafe.Int.lsr h 32
+              | true -> sized_words h
               | false ->
                 (match Int.equal k kind_handle with
-                 | true -> Unsafe.Int.lsr h 32
+                 | true -> sized_words h
                  | false -> 0)))))
 
 let block_size_words (block : Unsafe.Raw_ptr.t) (h : int) : int =
@@ -127,10 +124,10 @@ let bitmap_has_ptrs (bm_ptr : Unsafe.Raw_ptr.t) (ptrdata_words : int) : bool =
 let has_ptrs (h : int) : bool =
   let k = kind h in
   match Int.equal k kind_ptr_only with
-  | true -> Int.ugt (Unsafe.Int.lsr h 8) 0
+  | true -> Int.ugt (upper h) 0
   | false ->
     (match Int.equal k kind_handle with
-     | true -> Int.ugt (Unsafe.Int.lsr h 32) 1
+     | true -> Int.ugt (sized_words h) 1
      | false ->
        (match Int.equal k kind_inline_bitmap with
         | true -> Bool.not (Int.equal (inline_bitmap_bits h) 0)
@@ -168,7 +165,7 @@ let validate_array_desc (ad : Unsafe.Raw_ptr.t) : bool =
     (match Bool.not (Int.equal (Int.band addr 7) 0) with
      | true -> false
      | false ->
-       (match Bool.not (Int.equal (Unsafe.Int.lsr addr 56) 0) with
+       (match Bool.not (Int.equal (Unsafe.Int.lsr addr Abi.header_upper_bits) 0) with
         | true -> false
         | false ->
           let eb = array_desc_elem_bytes ad in
@@ -216,8 +213,8 @@ let validate_block_header
              (match allow_handle with
               | false -> false
               | true ->
-                let sw = Unsafe.Int.lsr h 32 in
-                let low = Int.band (Unsafe.Int.lsr h 8) 16777215 in
+                let sw = sized_words h in
+                let low = Int.band (upper h) Abi.header_low_mask in
                 (match Int.ult sw 1 with
                  | true -> false
                  | false -> Int.equal low 1))
@@ -306,14 +303,14 @@ let next_ptr_in_fixed (desc : int) (from_word : int) : int =
   let k = kind desc in
   match Int.equal k kind_ptr_only with
   | true ->
-    let n = Unsafe.Int.lsr desc 8 in
+    let n = upper desc in
     (match Int.ult from_word n with
      | true -> from_word
      | false -> Int.neg 1)
   | false ->
     (match Int.equal k kind_handle with
      | true ->
-       let n = Unsafe.Int.lsr desc 32 in
+       let n = sized_words desc in
        let w =
          match Int.ult from_word 1 with
          | true -> 1

@@ -520,6 +520,42 @@ let%expect_test "Default and repr C both keep declaration order" =
     |}]
 ;;
 
+let%expect_test "repr C uses a single payload base, including empty and short \
+                 cases"
+  =
+  let mixed = c_struct [ i8; ptr ] in
+  let short = c_struct [ i32 ] in
+  let conflict = c_struct [ i64; i8 ] in
+  let offsets cases =
+    match Layout.of_shape (c_union cases) with
+    | Error e -> print_s (Error.sexp_of_t e)
+    | Ok t ->
+      let offsets =
+        List.mapi cases ~f:(fun i _ -> (Layout.place t [ Case i ]).offset)
+      in
+      let ptrs = Bitmap.to_word_indices (Layout.ptr_bitmap t) in
+      print_s [%message (offsets : int list) (ptrs : int list)]
+  in
+  offsets [ i8; i32; unit ];
+  offsets [ ptr; array ptr ~length:2; unit ];
+  offsets [ mixed; short; unit; c_struct [ i64; ptr; i8 ] ];
+  offsets [ short; mixed; conflict ];
+  offsets [ conflict; short; mixed ];
+  let t = layout (union [ mixed; conflict ]) in
+  printf
+    "default separates payloads: %b\n"
+    ((Layout.place t [ Case 0 ]).offset <> (Layout.place t [ Case 1 ]).offset);
+  [%expect
+    {|
+    ((offsets (4 4 4)) (ptrs ()))
+    ((offsets (8 8 8)) (ptrs (1 2)))
+    ((offsets (8 8 8 8)) (ptrs (2)))
+    (Layout.of_shape "repr C union has conflicting pointer and scalar fields")
+    (Layout.of_shape "repr C union has conflicting pointer and scalar fields")
+    default separates payloads: true
+    |}]
+;;
+
 let%expect_test "repr C with pointers is legal in structs and compatible unions"
   =
   show (c_struct [ i64; ptr ]);

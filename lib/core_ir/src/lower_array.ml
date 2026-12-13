@@ -74,7 +74,12 @@ let alloc_buffer (ctx : Fn_ctx.t) ~placement ~elem_layout ~cap =
       Builder.binop b I64 Mul cap (Builder.const_int b stride)
     in
     let shifted =
-      Builder.binop b I64 Shl total_bytes (Builder.const_i64 b 8L)
+      Builder.binop
+        b
+        I64
+        Shl
+        total_bytes
+        (Builder.const_int b Stag_runtime.Abi.header_upper_shift)
     in
     let hdr =
       Builder.binop
@@ -94,7 +99,12 @@ let alloc_buffer (ctx : Fn_ctx.t) ~placement ~elem_layout ~cap =
       Builder.binop b I64 Mul cap (Builder.const_int b words_per_elem)
     in
     let shifted =
-      Builder.binop b I64 Shl total_words (Builder.const_i64 b 8L)
+      Builder.binop
+        b
+        I64
+        Shl
+        total_words
+        (Builder.const_int b Stag_runtime.Abi.header_upper_shift)
     in
     let low = Header.low_byte ~kind:Ptr_only Unmarked in
     let hdr =

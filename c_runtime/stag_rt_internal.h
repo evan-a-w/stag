@@ -1,6 +1,7 @@
 #ifndef STAG_RT_INTERNAL_H
 #define STAG_RT_INTERNAL_H
 
+#include "stag_desc_pool.h"
 #include "stag_quote.h"
 #include "stag_rt.h"
 
@@ -20,9 +21,6 @@
 #define STAG_GC_ERR_BUF_SIZE     ((size_t)512U)
 #define STAG_CAPTURE_CHUNK_SLOTS ((size_t)64U)
 #define STAG_FRESH_EXN_ID_BASE   ((int64_t)1LL << 62)
-
-/* Fatal internal runtime error (aborts process). */
-STAG_NORETURN void stag_rt_fatal(const char *fmt, ...);
 
 /* Returns default runtime instance, or aborts if uninitialized. */
 stag_rt_t *stag_rt_require_default(const char *fn_name);
@@ -153,15 +151,6 @@ typedef struct {
   void *base;
   uint64_t desc;
 } stag_global_range_t;
-
-typedef struct {
-  stag_type_desc_t **type_descs;
-  size_t type_count;
-  size_t type_cap;
-  stag_array_desc_t **array_descs;
-  size_t array_count;
-  size_t array_cap;
-} stag_desc_pool_t;
 
 typedef struct {
   size_t space_overhead;

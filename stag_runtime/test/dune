@@ -1,6 +1,8 @@
 (rule
  (target test_gc_parity.o)
- (deps test_gc_parity.c ../../c_runtime/stag_rt.h)
+ (deps
+  test_gc_parity.c
+  (glob_files ../../c_runtime/stag_*.h))
  (action
   (run
    cc

@@ -24,12 +24,12 @@
  * ========================================================================= */
 
 static uint64_t g_empty_block[2] = {
-  ((uint64_t)STAG_KIND_PTR_ONLY << 2) | (uint64_t)STAG_COLOR_IMMORTAL,
+  (STAG_KIND_PTR_ONLY << STAG_HEADER_KIND_SHIFT) | STAG_COLOR_IMMORTAL,
   0ULL,
 };
 
 static uint64_t g_empty_bytes[2] = {
-  ((uint64_t)STAG_KIND_BYTES << 2) | (uint64_t)STAG_COLOR_IMMORTAL,
+  (STAG_KIND_BYTES << STAG_HEADER_KIND_SHIFT) | STAG_COLOR_IMMORTAL,
   0ULL,
 };
 
@@ -982,142 +982,25 @@ void stag_desc_pool_init_rt(stag_rt_t *rt) {
 }
 
 void stag_desc_pool_shutdown_rt(stag_rt_t *rt) {
-  stag_desc_pool_t *p = &rt->desc_pool;
-  for (size_t i = 0; i < p->type_count; i++) {
-    free(p->type_descs[i]);
-  }
-  free(p->type_descs);
-  for (size_t i = 0; i < p->array_count; i++) {
-    free(p->array_descs[i]);
-  }
-  free(p->array_descs);
-  memset(p, 0, sizeof(*p));
-}
-
-static void check_bitmap_tail(const uint64_t *bitmap,
-                              uint32_t ptrdata_words,
-                              const char *where) {
-  uint32_t rem = ptrdata_words % 64U;
-  if (rem != 0U) {
-    uint64_t last = bitmap[ptrdata_words / 64U];
-    uint64_t valid_mask = (UINT64_C(1) << rem) - 1ULL;
-    if ((last & ~valid_mask) != 0ULL) {
-      stag_rt_fatal("%s: bitmap has set bits beyond ptrdata_words (%u)",
-                    where, ptrdata_words);
-    }
-  }
+  stag_desc_pool_clear(&rt->desc_pool);
 }
 
 const stag_type_desc_t *stag_rt_intern_type_desc(stag_rt_t *rt,
                                                  uint32_t size_words,
                                                  uint32_t ptrdata_words,
                                                  const uint64_t *bitmap) {
-  stag_rt_require(rt, "stag_rt_intern_type_desc");
-  if (ptrdata_words > size_words) {
-    stag_rt_fatal("stag_rt_intern_type_desc: ptrdata_words (%u) > size_words (%u)",
-                  ptrdata_words, size_words);
-  }
-  size_t n_words = stag_bitmap_word_count(ptrdata_words);
-  if (n_words > 0U && bitmap == NULL) {
-    stag_rt_fatal("stag_rt_intern_type_desc: NULL bitmap with ptrdata_words=%u",
-                  ptrdata_words);
-  }
-  check_bitmap_tail(bitmap, ptrdata_words, "stag_rt_intern_type_desc");
-
-  stag_desc_pool_t *p = &rt->desc_pool;
-  for (size_t i = 0; i < p->type_count; i++) {
-    stag_type_desc_t *d = p->type_descs[i];
-    if (d->size_words == size_words &&
-        d->ptrdata_words == ptrdata_words &&
-        (n_words == 0U ||
-         memcmp(d->bitmap, bitmap, n_words * sizeof(uint64_t)) == 0)) {
-      return d;
-    }
-  }
-
-  size_t alloc_bytes = sizeof(stag_type_desc_t) + n_words * sizeof(uint64_t);
-  stag_type_desc_t *desc = (stag_type_desc_t *)xmalloc(alloc_bytes);
-  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
-    free(desc);
-    stag_rt_fatal("stag_rt_intern_type_desc: invalid descriptor address");
-  }
-  desc->size_words = size_words;
-  desc->ptrdata_words = ptrdata_words;
-  if (n_words > 0U) {
-    memcpy(desc->bitmap, bitmap, n_words * sizeof(uint64_t));
-  }
-
-  if (p->type_count == p->type_cap) {
-    size_t new_cap = (p->type_cap == 0U) ? 16U : (p->type_cap * 2U);
-    if (new_cap < p->type_cap ||
-        new_cap > SIZE_MAX / sizeof(stag_type_desc_t *)) {
-      free(desc);
-      stag_rt_fatal("stag_rt_intern_type_desc: table overflow");
-    }
-    p->type_descs = (stag_type_desc_t **)xrealloc(
-        p->type_descs, new_cap * sizeof(stag_type_desc_t *));
-    p->type_cap = new_cap;
-  }
-  p->type_descs[p->type_count++] = desc;
-  return desc;
+  stag_rt_require(rt, __func__);
+  return stag_desc_pool_intern_type(&rt->desc_pool, size_words, ptrdata_words,
+                                    bitmap, __func__);
 }
 
 const stag_array_desc_t *stag_rt_intern_array_desc(stag_rt_t *rt,
                                                    uint32_t elem_bytes,
                                                    uint32_t elem_ptrdata_words,
                                                    const uint64_t *elem_bitmap) {
-  stag_rt_require(rt, "stag_rt_intern_array_desc");
-  if (elem_ptrdata_words > 0U) {
-    if ((elem_bytes % 8U) != 0U ||
-        (uint64_t)elem_ptrdata_words * 8ULL > (uint64_t)elem_bytes) {
-      stag_rt_fatal("stag_rt_intern_array_desc: invalid elem_bytes=%u for "
-                    "elem_ptrdata_words=%u",
-                    elem_bytes, elem_ptrdata_words);
-    }
-  }
-  size_t n_words = stag_bitmap_word_count(elem_ptrdata_words);
-  if (n_words > 0U && elem_bitmap == NULL) {
-    stag_rt_fatal("stag_rt_intern_array_desc: NULL bitmap with elem_ptrdata_words=%u",
-                  elem_ptrdata_words);
-  }
-  check_bitmap_tail(elem_bitmap, elem_ptrdata_words, "stag_rt_intern_array_desc");
-
-  stag_desc_pool_t *p = &rt->desc_pool;
-  for (size_t i = 0; i < p->array_count; i++) {
-    stag_array_desc_t *d = p->array_descs[i];
-    if (d->elem_bytes == elem_bytes &&
-        d->elem_ptrdata_words == elem_ptrdata_words &&
-        (n_words == 0U ||
-         memcmp(d->elem_bitmap, elem_bitmap, n_words * sizeof(uint64_t)) == 0)) {
-      return d;
-    }
-  }
-
-  size_t alloc_bytes = sizeof(stag_array_desc_t) + n_words * sizeof(uint64_t);
-  stag_array_desc_t *desc = (stag_array_desc_t *)xmalloc(alloc_bytes);
-  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
-    free(desc);
-    stag_rt_fatal("stag_rt_intern_array_desc: invalid descriptor address");
-  }
-  desc->elem_bytes = elem_bytes;
-  desc->elem_ptrdata_words = elem_ptrdata_words;
-  if (n_words > 0U) {
-    memcpy(desc->elem_bitmap, elem_bitmap, n_words * sizeof(uint64_t));
-  }
-
-  if (p->array_count == p->array_cap) {
-    size_t new_cap = (p->array_cap == 0U) ? 16U : (p->array_cap * 2U);
-    if (new_cap < p->array_cap ||
-        new_cap > SIZE_MAX / sizeof(stag_array_desc_t *)) {
-      free(desc);
-      stag_rt_fatal("stag_rt_intern_array_desc: table overflow");
-    }
-    p->array_descs = (stag_array_desc_t **)xrealloc(
-        p->array_descs, new_cap * sizeof(stag_array_desc_t *));
-    p->array_cap = new_cap;
-  }
-  p->array_descs[p->array_count++] = desc;
-  return desc;
+  stag_rt_require(rt, __func__);
+  return stag_desc_pool_intern_array(&rt->desc_pool, elem_bytes,
+                                     elem_ptrdata_words, elem_bitmap, __func__);
 }
 
 /* =========================================================================

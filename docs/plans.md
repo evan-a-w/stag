@@ -207,19 +207,15 @@ nix develop -c bash -c 'ulimit -v 8000000; timeout 1800 dune build -j 2 \
 ```
 
 Then check formatting, re-audit fixes, run full Linux `@runtest` including
-both runtimes, and only then open the M2 PR. Further review topics:
-`repr C` union placement can differ from C when pointer/scalar slots conflict;
-avoid duplicating standalone quote descriptor interning and runtime ABI
-constants; `Persistent_lift` still lacks late relocation discovery through
-different interior aliases of an already persisted block.
+both runtimes, and only then open the M2 PR.
 
 ### After M2
 
 M1 (sized first-class modules) landed in #131 and M2 (Go-style mixed layout)
-landed in #132 (`cbee0ef8`). Remaining M2 follow-ups to keep on the radar:
-`repr C` union placement can differ from C when pointer/scalar slots conflict;
-avoid duplicating standalone quote descriptor interning and runtime ABI
-constants; `Persistent_lift` still lacks late relocation discovery through
+landed in #132 (`cbee0ef8`). `repr C` unions reject conflicting pointer/scalar
+slots. The standalone quote shim shares the C descriptor pool implementation;
+`lib/runtime/gen/gen_abi.ml` defines the block ABI constants for all runtimes.
+`Persistent_lift` still lacks late relocation discovery through
 different interior aliases of an already persisted block.
 
 Next milestones in order:

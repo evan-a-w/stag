@@ -122,10 +122,12 @@ let has_capacity_word = function
 ;;
 
 let[@inline] array_elements_offset layout =
-  if has_capacity_word_for_layout layout then 8 else 0
+  if has_capacity_word_for_layout layout then Abi.array_capacity_bytes else 0
 ;;
 
-let elements_offset t = if has_capacity_word t then 8 else 0
+let elements_offset t =
+  if has_capacity_word t then Abi.array_capacity_bytes else 0
+;;
 
 let max_array_capacity layout =
   let stride = Layout.bytes layout in

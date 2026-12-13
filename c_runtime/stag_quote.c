@@ -2,7 +2,7 @@
 
 #include "stag_quote.h"
 #ifdef STAG_QUOTE_STANDALONE
-#include "stag_rt.h"
+#include "stag_desc_pool.h"
 #else
 #include "stag_rt_internal.h"
 #endif
@@ -71,12 +71,7 @@ static inline void stag_rt_require(const stag_rt_t *rt, const char *fn_name) {
 #define stag_rt_runtime_error(rt, loc, msg) \
   ((void)(rt), stag_runtime_error((loc), (msg)))
 
-typedef struct stag_quote_desc_node {
-  struct stag_quote_desc_node *next;
-  stag_type_desc_t *desc;
-} stag_quote_desc_node_t;
-
-static stag_quote_desc_node_t *g_standalone_type_descs = NULL;
+static stag_desc_pool_t g_standalone_desc_pool = {0};
 #endif
 
 /* =========================================================================
@@ -119,35 +114,8 @@ static const stag_type_desc_t *quote_intern_type_desc(stag_rt_t *rt,
                                                       const uint64_t *bitmap) {
 #ifdef STAG_QUOTE_STANDALONE
   (void)rt;
-  size_t n_words = stag_bitmap_word_count(ptrdata_words);
-  for (stag_quote_desc_node_t *n = g_standalone_type_descs; n != NULL;
-       n = n->next) {
-    if (n->desc->size_words == size_words &&
-        n->desc->ptrdata_words == ptrdata_words &&
-        (n_words == 0U ||
-         memcmp(n->desc->bitmap, bitmap, n_words * sizeof(uint64_t)) ==
-             0)) {
-      return n->desc;
-    }
-  }
-  size_t total =
-      sizeof(stag_type_desc_t) + (n_words * sizeof(uint64_t));
-  stag_type_desc_t *desc = (stag_type_desc_t *)xcalloc(1U, total);
-  if (((uintptr_t)desc >> 56) != 0U || ((uintptr_t)desc & 7U) != 0U) {
-    free(desc);
-    stag_rt_fatal("quote_intern_type_desc: invalid descriptor address");
-  }
-  desc->size_words = size_words;
-  desc->ptrdata_words = ptrdata_words;
-  if (n_words > 0U) {
-    memcpy(desc->bitmap, bitmap, n_words * sizeof(uint64_t));
-  }
-  stag_quote_desc_node_t *node =
-      (stag_quote_desc_node_t *)xmalloc(sizeof(stag_quote_desc_node_t));
-  node->desc = desc;
-  node->next = g_standalone_type_descs;
-  g_standalone_type_descs = node;
-  return desc;
+  return stag_desc_pool_intern_type(&g_standalone_desc_pool, size_words,
+                                    ptrdata_words, bitmap, __func__);
 #else
   return stag_rt_intern_type_desc(rt, size_words, ptrdata_words, bitmap);
 #endif
@@ -841,14 +809,7 @@ void stag_quote_standalone_shutdown(void) {
   capture_pool_shutdown(&g_standalone_capture_pool);
   g_standalone_quote_stamp = STAG_INITIAL_QUOTE_STAMP;
   extra_seals_shutdown_all();
-  stag_quote_desc_node_t *n = g_standalone_type_descs;
-  while (n != NULL) {
-    stag_quote_desc_node_t *next = n->next;
-    free(n->desc);
-    free(n);
-    n = next;
-  }
-  g_standalone_type_descs = NULL;
+  stag_desc_pool_clear(&g_standalone_desc_pool);
 }
 #else
 void stag_quote_shutdown_rt(stag_rt_t *rt) {

@@ -653,7 +653,14 @@ let emit_fixed_header (prog : Prog_ctx.t) b ~bytes ~ptr_bitmap =
     let desc_sid = Prog_ctx.intern_type_desc prog ~size_words ~ptr_bitmap in
     let desc_ptr = Builder.emit_val b (Ptr Raw) (Static_addr desc_sid) in
     let desc_i = Builder.emit_val b I64 (Ptr_to_int desc_ptr) in
-    let shifted = Builder.binop b I64 Shl desc_i (Builder.const_i64 b 8L) in
+    let shifted =
+      Builder.binop
+        b
+        I64
+        Shl
+        desc_i
+        (Builder.const_int b Stag_runtime.Abi.header_upper_shift)
+    in
     Builder.binop
       b
       I64
