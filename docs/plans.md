@@ -235,6 +235,10 @@ Next milestones in order:
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
   conditional `FREE` and `COPY` implicit functors for `'k`, and `RUNNER_OPS`
   using `copy` and `free` (see [incr.md](incr.md)).
+- **Macros (`%apply`, `default %apply`, and signature splices):** first-class
+  compile-time AST transformers on declarations, signature items, and
+  expressions, replacing hardcoded `default @@ m` and simplifying `.stagi`
+  files and deriving (see [macros.md](macros.md)).
 
 ## Roadmap
 
@@ -489,8 +493,10 @@ module N : ORD with type t = int = struct ... end
   ]
   ```
 - **Later:** declaration splices in signatures (`include .~e` in a `.stagi`
-  or `sig`), and typed `<sig ... end>` quotes. `[%%generated]` blocks can then
-  be replaced by splices where that is cleaner.
+  or `sig`), `%apply` / `default %apply` macros (replacing `default @@ m`,
+  see [macros.md](macros.md)), and typed `<sig ... end>` quotes.
+  `[%%generated]` blocks can then be replaced by splices/macros where that is
+  cleaner.
 
 ### Functors
 
