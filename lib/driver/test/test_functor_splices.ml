@@ -1665,10 +1665,10 @@ end
     {|
     ((Splice_evaluation_failed
       (code
-       (Let (ident _n/20) (args ()) (generalized false)
+       (Let (ident _n/19) (args ()) (generalized false)
         (body
          (App (Var (Bound (Toplevel prelude.Stag.Code.run)) : "<int>{} -> int")
-          (Var (Bound (Toplevel "G(F.O).c/22")) : <int>{}) : int))
+          (Var (Bound (Toplevel "G(F.O).c/21")) : <int>{}) : int))
         (in_ (Quote (Lit (Int 1) : int) : "<int @ const static>{}")) :
         "<int @ const static>{}"))
       (error

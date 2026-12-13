@@ -38,7 +38,7 @@ let params t = t.params
    the innermost body. *)
 let rec nested_funs (body : Source.Expr.t) =
   match Source.Expr.view body with
-  | Fun { args; body = inner } ->
+  | Fun { implicit_params = []; args; body = inner } ->
     let levels, innermost = nested_funs inner in
     (args, Source.Expr.loc body) :: levels, innermost
   | _ -> [], body

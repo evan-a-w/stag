@@ -39,6 +39,43 @@ module Compiled_seal : sig
     -> unit
 end
 
+module Implicit_spec_key : sig
+  type t =
+    { template : Canonical_name.t
+    ; args : Module_path.t list
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Functor_body_implicit_key : sig
+  type t =
+    { body_module : Module_path.t
+    ; loc : Loc.t
+    ; param_index : int
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Functor_body_implicit_val : sig
+  type resolved =
+    | Static of Module_path.t
+    | Apply_implicit of
+        { functor_path : Module_path.t
+        ; args : resolved list
+        }
+    | Local_name of string
+  [@@deriving equal, sexp_of]
+
+  type t =
+    | Same of resolved
+    | Varies
+  [@@deriving sexp_of]
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -106,6 +143,14 @@ type t = private
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
   ; implicit_store : Implicit_entry.Store.t
+  ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
+  ; pending_specializations : Toplevel_binding.t Queue.t
+  ; mutable specialize_depth : int
+  ; registered_implicit_modules : Module_path.Hash_set.t
+  ; registering_implicit_modules : Module_path.Hash_set.t
+  ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; functor_body_implicits :
+      Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -425,3 +470,35 @@ val record_seal_module_types
 (** If any named module type referenced by the seal or parameter signature of
     [path] failed to compile, returns its error witness. *)
 val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option
+
+(** Registers the callback invoked by [Implicit_env] to lazily register all
+    [implicit module] declarations in a module on demand. *)
+val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
+
+(** Ensures all [implicit module] declarations directly in [scope] are
+    registered in [t.implicit_store]. *)
+val ensure_module_implicits : t -> Module_scope.t -> unit
+
+(** Registers a memoised specialised toplevel [tl] under [key] and in
+    [t.toplevels] + [t.pending_specializations]. *)
+val add_implicit_specialization
+  :  t
+  -> Implicit_spec_key.t
+  -> Toplevel_binding.t
+  -> unit
+
+(** Runs [f] with incremented [specialize_depth] (restored on exit). *)
+val with_specialize_depth : t -> f:(int -> 'a) -> 'a
+
+(** Records a functor body's resolution of an implicit parameter at [key]. *)
+val record_functor_body_implicit
+  :  t
+  -> Functor_body_implicit_key.t
+  -> Functor_body_implicit_val.resolved
+  -> unit
+
+(** Looks up a functor body's unique resolution for [key], if consistent. *)
+val find_functor_body_implicit
+  :  t
+  -> Functor_body_implicit_key.t
+  -> Functor_body_implicit_val.resolved option

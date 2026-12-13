@@ -7,18 +7,64 @@ module Param = struct
     }
 end
 
+module Pending_implicit = struct
+  type t =
+    { min_unbound_rank : unit -> Type.Rank.t option
+    ; settle : unit -> unit
+    }
+end
+
+module Local_implicit_fun = struct
+  type t =
+    { stamp : int
+    ; name : string
+    ; level : Env.Level.t
+    ; nonrec_ : bool
+    ; implicit_params : Syntax.Implicit_param.t list
+    ; args : (Source.Binder.t * Syntax.Annot.t) list
+    ; annot : Syntax.Type_expr.t option
+    ; mode_annot : Syntax.Mode_expr.t option
+    ; whole_annot : bool
+    ; body : Source.Expr.t
+    ; loc : Loc.t
+    ; scheme : Type.ty
+    ; def_locals : Env.t
+    ; def_local_modules : Local_module.t String.Map.t
+    ; def_local_implicits : Implicit_resolve.Local_implicit.t list list
+    ; def_local_implicit_funs : t String.Map.t
+    ; def_module : Module_scope.t
+    }
+end
+
+module Local_spec_key = struct
+  module T = struct
+    type t =
+      { id : int
+      ; args : Implicit_resolve.Resolved.Key.t list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 type t =
   { program : Program_env.t
   ; level : Env.Level.t
   ; rank : Type.Rank.t
   ; locals : Env.t
   ; local_modules : Local_module.t String.Map.t
+  ; local_implicits : Implicit_resolve.Local_implicit.t list list
+  ; local_implicit_funs : Local_implicit_fun.t String.Map.t
+  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
   ; quote : quote option
   ; module_ : Module_scope.t
   ; scc : Scc_frame.t
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool
+  ; in_generic_implicit_body : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; locks : Env.Lock.t list
@@ -27,6 +73,7 @@ type t =
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
   ; pending_splices : Pending_splices.t
+  ; pending_implicits : Pending_implicit.t Queue.t
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; check_modes : bool
@@ -46,6 +93,55 @@ let add_local_module t name lm =
 ;;
 
 let find_local_module t name = Map.find t.local_modules name
+
+let push_local_implicits t entries =
+  if List.is_empty entries
+  then t
+  else { t with local_implicits = entries :: t.local_implicits }
+;;
+
+let find_local_implicit_by_name t name =
+  List.find_map t.local_implicits ~f:(fun level ->
+    List.find level ~f:(fun (l : Implicit_resolve.Local_implicit.t) ->
+      String.equal l.name name))
+;;
+
+let add_local_implicit_fun t (lif : Local_implicit_fun.t) =
+  { t with
+    local_implicit_funs = Map.set t.local_implicit_funs ~key:lif.name ~data:lif
+  }
+;;
+
+let find_local_implicit_fun t name =
+  match Map.find t.local_implicit_funs name with
+  | None -> None
+  | Some lif ->
+    (match Env.lookup t.locals name ~level:t.level with
+     | Forgotten -> None
+     | Bound entry ->
+       let ident = Typed.Binder.ident entry.binder in
+       if entry.level >= lif.level && ident.stamp > lif.stamp
+       then None
+       else Some lif
+     | Unbound -> Some lif)
+;;
+
+let add_pending_implicit t p = Queue.enqueue t.pending_implicits p
+
+let settle_pending ?bubble_to t =
+  let rec loop () =
+    Pending_splices.settle t.pending_splices;
+    match Queue.dequeue t.pending_implicits with
+    | None -> ()
+    | Some p ->
+      (match bubble_to, p.min_unbound_rank () with
+       | Some outer, Some r when r <= outer.rank ->
+         Queue.enqueue outer.pending_implicits p
+       | _ -> p.settle ());
+      loop ()
+  in
+  loop ()
+;;
 
 let find_local_module_by_path t (path : Module_path.t) : Local_module.t option =
   let rec match_lm (lm : Local_module.t) =
@@ -355,10 +451,11 @@ let subtypes ids t ~lower ~upper ~loc =
       false)
 ;;
 
-let elaborate_resolved t annot =
+let elaborate_resolved ?(allow_implicit = false) t annot =
   Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
     Type_env.elaborate
       ~local_lookup:(local_lookup t)
+      ~allow_implicit
       t.program.type_env
       t.module_
       t.annotation_vars

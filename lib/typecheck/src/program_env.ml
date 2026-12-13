@@ -67,6 +67,49 @@ module Sinks = struct
     }
 end
 
+module Implicit_spec_key = struct
+  module T = struct
+    type t =
+      { template : Canonical_name.t
+      ; args : Module_path.t list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Functor_body_implicit_key = struct
+  module T = struct
+    type t =
+      { body_module : Module_path.t
+      ; loc : Loc.t
+      ; param_index : int
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Functor_body_implicit_val = struct
+  type resolved =
+    | Static of Module_path.t
+    | Apply_implicit of
+        { functor_path : Module_path.t
+        ; args : resolved list
+        }
+    | Local_name of string
+  [@@deriving equal, sexp_of]
+
+  type t =
+    | Same of resolved
+    | Varies
+  [@@deriving sexp_of]
+end
+
 type t =
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -110,6 +153,14 @@ type t =
   ; module_types_used : Canonical_name.t Queue.t Stack.t
       (* Of the signatures being elaborated, the named module types they use. *)
   ; implicit_store : Implicit_entry.Store.t
+  ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
+  ; pending_specializations : Toplevel_binding.t Queue.t
+  ; mutable specialize_depth : int
+  ; registered_implicit_modules : Module_path.Hash_set.t
+  ; registering_implicit_modules : Module_path.Hash_set.t
+  ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; functor_body_implicits :
+      Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   }
 
 let allocation_id t =
@@ -669,6 +720,13 @@ let create
       ; seal_module_types = Module_path.Table.create ()
       ; module_types_used = Stack.create ()
       ; implicit_store = Implicit_entry.Store.create ()
+      ; implicit_specializations = Implicit_spec_key.Table.create ()
+      ; pending_specializations = Queue.create ()
+      ; specialize_depth = 0
+      ; registered_implicit_modules = Module_path.Hash_set.create ()
+      ; registering_implicit_modules = Module_path.Hash_set.create ()
+      ; ensure_module_implicits = (fun _ -> ())
+      ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
       }
   in
   Lazy.force t
@@ -926,6 +984,7 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
         ~expr:placeholder_expr
         ~export:None
         ~generated:None
+        ()
     in
     Toplevel_binding.set_state
       toplevel
@@ -973,4 +1032,40 @@ let failed_seal_witness t path =
     Option.bind
       (Hashtbl.find t.compiled_module_types name)
       ~f:Compiled_sig.witness)
+;;
+
+let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
+let ensure_module_implicits t scope = t.ensure_module_implicits scope
+
+let add_implicit_specialization t key (tl : Toplevel_binding.t) =
+  Hashtbl.set t.implicit_specializations ~key ~data:tl;
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl);
+  Queue.enqueue t.pending_specializations tl
+;;
+
+let with_specialize_depth t ~f =
+  let next = t.specialize_depth + 1 in
+  t.specialize_depth <- next;
+  Exn.protect
+    ~f:(fun () -> f next)
+    ~finally:(fun () -> t.specialize_depth <- next - 1)
+;;
+
+let record_functor_body_implicit t key resolved =
+  Hashtbl.update t.functor_body_implicits key ~f:(function
+    | None -> Functor_body_implicit_val.Same resolved
+    | Some (Same prev) ->
+      if Functor_body_implicit_val.equal_resolved prev resolved
+      then Same prev
+      else Varies
+    | Some Varies -> Varies)
+;;
+
+let find_functor_body_implicit t key =
+  match Hashtbl.find t.functor_body_implicits key with
+  | Some (Same r) -> Some r
+  | Some Varies | None -> None
 ;;

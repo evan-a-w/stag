@@ -804,6 +804,23 @@ val type_in_module
     it if so. *)
 val submodule_in_module : viewpoint:t -> target:t -> string -> t option
 
+(** Finds a value member [name] of module [target] as seen from [viewpoint],
+    following module aliases and views without walking up [target]'s enclosing
+    scopes or re-resolving relative module paths. *)
+val value_in_module
+  :  viewpoint:t
+  -> target:t
+  -> string
+  -> (Canonical_name.t * Seal.t list) option
+
+(** Finds a module type member [name] of module [target] as seen from
+    [viewpoint], without walking up [target]'s enclosing scopes. *)
+val module_type_in_module
+  :  viewpoint:t
+  -> target:t
+  -> string
+  -> (Canonical_name.t * Loc.t * Syntax.Module_type.t * t) option
+
 (** Information about an [implicit module] declaration or compiled signature
     item. *)
 module Implicit_module_info : sig
@@ -840,3 +857,12 @@ val implicit_modules : t -> (string * t) list
 (** Paths of enclosing [implicit module]s (including [t] itself) that declare
     type parameters [['a, ...]], innermost first. *)
 val enclosing_implicit_type_param_owners : t -> Module_path.t list
+
+(** Instantiates a parameterised [implicit module] with concrete static argument
+    modules (memoised by [(functor_path, arg_paths)], reusing
+    [Module_path.Segment.Apply]). *)
+val instantiate_implicit : within:t -> loc:Loc.t -> t -> t list -> t
+
+(** Resubstitutes a functor-body path into the functor instance [t] is in (the
+    inverse of [body_relative_path]). *)
+val resubstitute_path : t -> Module_path.t -> Module_path.t

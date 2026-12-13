@@ -88,7 +88,7 @@ end
        (Base_types_not_equal string int)))
      @ t.stag:15:23-28)
     ((Mode_error
-      ("Mode mismatch" (var m92) (axis access) (lower Read_only) (upper Writable)
+      ("Mode mismatch" (var m94) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives F.O.G(A).p mode read_only" t.stag:8:24-33)
          ("F.O.G(A).p is used" t.stag:16:20-23)
@@ -206,7 +206,7 @@ end
           (instance (t.stag:9:25-28)))))))
      @ t.stag:9:25-28)
     ((Mode_error
-      ("Mode mismatch" (var m104) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m106) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives F.X.p mode read_only" t.stag:3:26-35)

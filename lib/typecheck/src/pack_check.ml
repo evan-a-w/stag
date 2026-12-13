@@ -1277,60 +1277,82 @@ let rec check_local_struct_items
             ; in_
             })
          in_.ty
-     | Let (vname, _implicit_params, args, annot, rhs) ->
-       cb.let_type_k
-         t
-         (scope_with_struct lm)
-         ~at
-         ~loc:item_loc
-         ~nonrec_:false
-         ~binder:(Source.Binder.Name vname)
-         ~args:(List.map args ~f:Source.Expr.binding)
-         ~annot:annot.ty
-         ~mode_annot:annot.mode
-         ~body:(Source.Expr.Syntax rhs)
-         ~k:(fun entry_opt ->
-           let lm =
-             match entry_opt with
-             | Some entry ->
-               { lm with
-                 values =
-                   Map.set
-                     lm.values
-                     ~key:vname.txt
-                     ~data:
-                       (Local { entry; mut_ = false; sealed_modality = None })
-               }
-             | None -> lm
-           in
-           check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
-     | Let_nonrec (vname, _implicit_params, args, annot, rhs) ->
-       cb.let_type_k
-         t
-         (scope_with_struct lm)
-         ~at
-         ~loc:item_loc
-         ~nonrec_:true
-         ~binder:(Source.Binder.Name vname)
-         ~args:(List.map args ~f:Source.Expr.binding)
-         ~annot:annot.ty
-         ~mode_annot:annot.mode
-         ~body:(Source.Expr.Syntax rhs)
-         ~k:(fun entry_opt ->
-           let lm =
-             match entry_opt with
-             | Some entry ->
-               { lm with
-                 values =
-                   Map.set
-                     lm.values
-                     ~key:vname.txt
-                     ~data:
-                       (Local { entry; mut_ = false; sealed_modality = None })
-               }
-             | None -> lm
-           in
-           check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
+     | Let (vname, implicit_params, args, annot, rhs) ->
+       if not (List.is_empty implicit_params)
+       then (
+         ignore
+           (Scope.report
+              scope
+              (Typecheck_error.create
+                 ~loc:item_loc
+                 (Local_module_unsupported "Implicit function declarations"))
+            : Error_sink.Reported.t);
+         check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
+       else
+         cb.let_type_k
+           t
+           (scope_with_struct lm)
+           ~at
+           ~loc:item_loc
+           ~nonrec_:false
+           ~binder:(Source.Binder.Name vname)
+           ~args:(List.map args ~f:Source.Expr.binding)
+           ~annot:annot.ty
+           ~mode_annot:annot.mode
+           ~body:(Source.Expr.Syntax rhs)
+           ~k:(fun entry_opt ->
+             let lm =
+               match entry_opt with
+               | Some entry ->
+                 { lm with
+                   values =
+                     Map.set
+                       lm.values
+                       ~key:vname.txt
+                       ~data:
+                         (Local { entry; mut_ = false; sealed_modality = None })
+                 }
+               | None -> lm
+             in
+             check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
+     | Let_nonrec (vname, implicit_params, args, annot, rhs) ->
+       if not (List.is_empty implicit_params)
+       then (
+         ignore
+           (Scope.report
+              scope
+              (Typecheck_error.create
+                 ~loc:item_loc
+                 (Local_module_unsupported "Implicit function declarations"))
+            : Error_sink.Reported.t);
+         check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
+       else
+         cb.let_type_k
+           t
+           (scope_with_struct lm)
+           ~at
+           ~loc:item_loc
+           ~nonrec_:true
+           ~binder:(Source.Binder.Name vname)
+           ~args:(List.map args ~f:Source.Expr.binding)
+           ~annot:annot.ty
+           ~mode_annot:annot.mode
+           ~body:(Source.Expr.Syntax rhs)
+           ~k:(fun entry_opt ->
+             let lm =
+               match entry_opt with
+               | Some entry ->
+                 { lm with
+                   values =
+                     Map.set
+                       lm.values
+                       ~key:vname.txt
+                       ~data:
+                         (Local { entry; mut_ = false; sealed_modality = None })
+                 }
+               | None -> lm
+             in
+             check_local_struct_items cb t scope ~at ~struct_path ~lm rest ~k)
      | Let_mut (vname, annot, rhs) ->
        cb.let_mut_type_k
          t
@@ -1362,7 +1384,7 @@ let rec check_local_struct_items
        check_local_struct_items
          cb
          t
-         (scope_with_struct lm)
+         { (scope_with_struct lm) with locals = Env.snapshot scope.locals }
          ~at
          ~struct_path:sub_path
          ~lm:sub_init
@@ -1381,7 +1403,7 @@ let rec check_local_struct_items
        check_local_struct_items
          cb
          t
-         (scope_with_struct lm)
+         { (scope_with_struct lm) with locals = Env.snapshot scope.locals }
          ~at
          ~struct_path:sub_path
          ~lm:sub_init
@@ -1727,7 +1749,9 @@ and with_mod_expr
     maybe_seal scope lm ~created_fresh_types:false ~seal_mty:mty
   | Struct items ->
     let inner_rank = scope.rank + 1 in
-    let inner_scope = { scope with rank = inner_rank } in
+    let inner_scope =
+      { scope with rank = inner_rank; locals = Env.snapshot scope.locals }
+    in
     let local_id = Fresh.id t in
     let struct_path =
       Module_path.local ~id:local_id ~name ~rank:inner_rank []
@@ -1742,7 +1766,11 @@ and with_mod_expr
       ~lm:init_lm
       items
       ~k:(fun after_scope lm ->
-        maybe_seal after_scope lm ~created_fresh_types:true ~seal_mty:mty)
+        maybe_seal
+          { after_scope with locals = scope.locals }
+          lm
+          ~created_fresh_types:true
+          ~seal_mty:mty)
 ;;
 
 let pack_syntax_type
@@ -1828,46 +1856,386 @@ let pack_syntax_type
     attach_made pkg_expr
 ;;
 
+let check_local_struct
+  (cb : Callbacks.t)
+  t
+  (scope : Scope.t)
+  ~(at : Mode_rules.Expected.t)
+  ~name
+  (items : Syntax.Toplevel.t list)
+  ~k
+  : Typed.Expr.t
+  =
+  let local_id = Fresh.id t in
+  let struct_path = Module_path.local ~id:local_id ~name ~rank:scope.rank [] in
+  let init_lm = Local_module.empty ~path:struct_path ~local_id () in
+  let struct_scope = { scope with locals = Env.snapshot scope.locals } in
+  check_local_struct_items
+    cb
+    t
+    struct_scope
+    ~at
+    ~struct_path
+    ~lm:init_lm
+    items
+    ~k:(fun after_scope lm ->
+      k
+        { after_scope with
+          locals = scope.locals
+        ; local_struct = scope.local_struct
+        }
+        lm)
+;;
+
+let check_local_matches_sig
+  (cb : Callbacks.t)
+  t
+  (scope : Scope.t)
+  ~loc
+  ~name
+  ~(source : Local_module.t)
+  (compiled : Compiled_sig.t)
+  : bool
+  =
+  let failed = ref false in
+  let base_cb =
+    make_match_callbacks
+      cb
+      t
+      scope
+      ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
+      ~pkg_mode:None
+  in
+  let match_cb =
+    { base_cb with
+      report =
+        (fun err ->
+          failed := true;
+          base_cb.report err)
+    }
+  in
+  let local_id = Fresh.id t in
+  ignore
+    (Local_module.seal
+       ~find_outer_local:(Scope.find_local_module_by_path scope)
+       t
+       scope.program
+       ~viewpoint:scope.module_
+       ~rank:scope.rank
+       ~loc
+       ~local_id
+       ~name
+       match_cb
+       ~source
+       compiled
+     : Local_module.t);
+  not !failed
+;;
+
+let rec unwrap_mod_expr (me : Syntax.Module_expr.t) mty =
+  match me.txt with
+  | Constrained (inner, inner_mty) ->
+    let outer = Option.first_some mty (Some inner_mty) in
+    unwrap_mod_expr inner outer
+  | _ -> me, mty
+;;
+
 let let_module_type
   (cb : Callbacks.t)
   t
   (scope : Scope.t)
   ~(at : Mode_rules.Expected.t)
   ~loc
+  ~implicit_
   ~(name : Syntax.Name.t)
   ~(mty : Syntax.Module_type.t option)
   ~(mod_expr : Syntax.Module_expr.t)
   ~check_body
   : Typed.Expr.t
   =
-  with_mod_expr
-    cb
-    t
-    scope
-    ~at
-    ~name:name.txt
-    ~mty
-    ~mod_expr
-    ~k:(fun inner_scope lm ~created_fresh_types ->
-      let body_scope =
-        Scope.add_local_module
-          { inner_scope with local_struct = scope.local_struct }
-          name.txt
-          lm
-      in
-      let (body_typed : Typed.Expr.t) =
-        check_body body_scope ~at:(Mode_rules.Expected.whole at)
-      in
-      if created_fresh_types
+  let effective_me, effective_mty = unwrap_mod_expr mod_expr mty in
+  let is_unpack =
+    match effective_me.txt with
+    | Unpack _ -> true
+    | _ -> false
+  in
+  let missing_struct_sig =
+    implicit_
+    &&
+    match effective_me.txt, effective_mty with
+    | Struct _, None -> true
+    | _ -> false
+  in
+  if implicit_ && is_unpack
+  then (
+    ignore
+      (Scope.report
+         scope
+         (Typecheck_error.create
+            ~loc
+            (Implicit_local_unpacked_package name.txt))
+       : Error_sink.Reported.t);
+    check_body scope ~at:(Mode_rules.Expected.whole at))
+  else if missing_struct_sig
+  then (
+    ignore
+      (Scope.report
+         scope
+         (Typecheck_error.create ~loc (Implicit_module_missing_sig name.txt))
+       : Error_sink.Reported.t);
+    check_body scope ~at:(Mode_rules.Expected.whole at))
+  else (
+    let explicit_compiled_sig =
+      if implicit_
+      then
+        Option.bind effective_mty ~f:(fun mty_syn ->
+          let first_error = ref None in
+          let compiled =
+            Compiled_sig_elab.elaborate
+              ~viewpoint:scope.module_
+              ~report:(fun err ->
+                if Option.is_none !first_error then first_error := Some err;
+                Error_sink.Reported.assume Signature_check)
+              ~local_lookup:(Scope.local_lookup scope)
+              t
+              scope.program
+              scope.module_
+              mty_syn
+          in
+          match !first_error with
+          | Some _ -> None
+          | None ->
+            (match compiled with
+             | Functor _ ->
+               ignore
+                 (Scope.report
+                    scope
+                    (Typecheck_error.create
+                       ~loc:mty_syn.loc
+                       Implicit_functor_sig)
+                  : Error_sink.Reported.t);
+               None
+             | Sig _ -> Some compiled))
+      else None
+    in
+    let orig_static_scope =
+      if implicit_
       then (
-        match Unify.check_no_escape ~rank:scope.rank body_typed.ty with
-        | Ok () -> body_typed
-        | Error err ->
-          ignore
-            (Scope.report
-               scope
-               (Typecheck_error.unification_error ~loc:body_typed.loc err)
-             : Error_sink.Reported.t);
-          expr_node ~loc (Error [ body_typed ]) Type.error)
-      else body_typed)
+        match effective_me.txt with
+        | Path path ->
+          (match path.txt with
+           | Path segments ->
+             (match Syntax.Path.names segments with
+              | Some (first :: _)
+                when Option.is_some (Scope.find_local_module scope first) ->
+                None
+              | _ ->
+                Module_scope.find_module_ordered
+                  ~functor_ok:true
+                  scope.module_
+                  path.txt
+                  ~loc:path.loc
+                |> Result.ok
+                |> Option.map ~f:fst)
+           | Root _ | Resolved _ | Resolved_module _ ->
+             Module_scope.find_module_ordered
+               ~functor_ok:true
+               scope.module_
+               path.txt
+               ~loc:path.loc
+             |> Result.ok
+             |> Option.map ~f:fst)
+        | Apply _ ->
+          Option.bind (module_expr_to_decl_path effective_me) ~f:(fun dp ->
+            Module_scope.find_module_ordered scope.module_ dp ~loc
+            |> Result.ok
+            |> Option.map ~f:fst)
+        | Struct _ | Unpack _ | Constrained _ -> None)
+      else None
+    in
+    with_mod_expr
+      cb
+      t
+      scope
+      ~at
+      ~name:name.txt
+      ~mty
+      ~mod_expr
+      ~k:(fun inner_scope lm ~created_fresh_types ->
+        let body_scope =
+          Scope.add_local_module
+            { inner_scope with local_struct = scope.local_struct }
+            name.txt
+            lm
+        in
+        let body_scope =
+          if not implicit_
+          then body_scope
+          else (
+            let implicit_info =
+              match explicit_compiled_sig with
+              | Some csig ->
+                let named_sigs = Compiled_sig.named_sigs csig in
+                if (not (Compiled_sig.is_dropped csig))
+                   && Option.is_none (Compiled_sig.witness csig)
+                   && Set.is_empty named_sigs
+                then (
+                  ignore
+                    (Scope.report
+                       scope
+                       (Typecheck_error.create
+                          ~loc
+                          (Implicit_module_no_named_sig { name = name.txt }))
+                     : Error_sink.Reported.t);
+                  None)
+                else (
+                  let has_abstract_types =
+                    match csig with
+                    | Functor _ -> false
+                    | Sig { items; _ } ->
+                      List.exists items ~f:(function
+                        | Compiled_sig.Item.Type
+                            { decl = { kind = Abstract | Abstract_unsized; _ }
+                            ; _
+                            } -> true
+                        | _ -> false)
+                  in
+                  let source : Implicit_resolve.Local_implicit.source =
+                    match orig_static_scope with
+                    | Some static_mod when not has_abstract_types ->
+                      Static_alias
+                        { name = name.txt
+                        ; path = Module_scope.path static_mod
+                        ; scope = static_mod
+                        }
+                    | _ -> Local_struct { name = name.txt; lm }
+                  in
+                  let sig_ =
+                    Compiled_sig.instantiate_top t ~target:lm.path csig
+                  in
+                  Some
+                    { Implicit_resolve.Local_implicit.name = name.txt
+                    ; source
+                    ; sig_
+                    ; named_sigs
+                    ; type_params = []
+                    ; implicit_params = []
+                    ; loc
+                    })
+              | None when Option.is_some effective_mty -> None
+              | None ->
+                (* Alias/apply with no explicit [: S]: inherit target's compiled
+                   signature. *)
+                (match orig_static_scope with
+                 | Some target ->
+                   let target_path = Module_scope.path target in
+                   Option.iter
+                     (Module_scope.enclosing target)
+                     ~f:(Program_env.ensure_module_implicits scope.program);
+                   (match
+                      Implicit_entry.Store.find
+                        scope.program.implicit_store
+                        target_path
+                    with
+                    | Some entry ->
+                      Some
+                        { Implicit_resolve.Local_implicit.name = name.txt
+                        ; source =
+                            Static_alias
+                              { name = name.txt
+                              ; path = target_path
+                              ; scope = target
+                              }
+                        ; sig_ = entry.sig_
+                        ; named_sigs = entry.named_sigs
+                        ; type_params = entry.type_params
+                        ; implicit_params = entry.implicit_params
+                        ; loc
+                        }
+                    | None ->
+                      let sealed_sig =
+                        match Module_scope.outer_view scope.module_ target with
+                        | Some seal ->
+                          Compiled_sig_elab.seal_compiled
+                            ~viewpoint:scope.module_
+                            t
+                            scope.program
+                            seal
+                        | None ->
+                          Option.map
+                            (Compiled_sig_elab.compile_seal
+                               t
+                               scope.program
+                               target)
+                            ~f:(fun s -> s.instantiated)
+                      in
+                      (match sealed_sig with
+                       | Some csig
+                         when not (Set.is_empty (Compiled_sig.named_sigs csig))
+                         ->
+                         Some
+                           { Implicit_resolve.Local_implicit.name = name.txt
+                           ; source =
+                               Static_alias
+                                 { name = name.txt
+                                 ; path = target_path
+                                 ; scope = target
+                                 }
+                           ; sig_ = csig
+                           ; named_sigs = Compiled_sig.named_sigs csig
+                           ; type_params = []
+                           ; implicit_params = []
+                           ; loc
+                           }
+                       | _ ->
+                         ignore
+                           (Scope.report
+                              scope
+                              (Typecheck_error.create
+                                 ~loc
+                                 (Implicit_module_no_named_sig
+                                    { name = name.txt }))
+                            : Error_sink.Reported.t);
+                         None))
+                 | None ->
+                   (* Target was a local module: inherit from local_implicits if
+                      it was registered there. *)
+                   let inherited_local =
+                     match effective_me.txt with
+                     | Path { txt = Path [ Name n ]; _ } ->
+                       Scope.find_local_implicit_by_name scope n
+                     | _ -> None
+                   in
+                   (match inherited_local with
+                    | Some existing ->
+                      Some { existing with name = name.txt; loc }
+                    | None ->
+                      ignore
+                        (Scope.report
+                           scope
+                           (Typecheck_error.create
+                              ~loc
+                              (Implicit_module_no_named_sig { name = name.txt }))
+                         : Error_sink.Reported.t);
+                      None))
+            in
+            match implicit_info with
+            | Some entry -> Scope.push_local_implicits body_scope [ entry ]
+            | None -> body_scope)
+        in
+        let (body_typed : Typed.Expr.t) =
+          check_body body_scope ~at:(Mode_rules.Expected.whole at)
+        in
+        if created_fresh_types
+        then (
+          match Unify.check_no_escape ~rank:scope.rank body_typed.ty with
+          | Ok () -> body_typed
+          | Error err ->
+            ignore
+              (Scope.report
+                 scope
+                 (Typecheck_error.unification_error ~loc:body_typed.loc err)
+               : Error_sink.Reported.t);
+            expr_node ~loc (Error [ body_typed ]) Type.error)
+        else body_typed))
 ;;

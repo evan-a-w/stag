@@ -723,13 +723,13 @@ end
 module Good_implicit_match (M : Source) : sig
   val f : {S2 : Show_alias} -> S2.t -> string
 end = struct
-  let f = M.f
+  let f {S1 : Show} (x : S1.t) = M.f x
 end
 
 module Bad_implicit_match (M : Source) : sig
   val f : {E : Eq} -> E.t -> string
 end = struct
-  let f = M.f
+  let f {S1 : Show} (x : S1.t) = M.f x
 end
 |};
   [%expect
@@ -805,4 +805,701 @@ end
              : string list)]);
   [%expect
     {| (prelude_companion (entries ("prelude.My_int.Copy [prelude.Copy]"))) |}]
+;;
+
+(* === Phase 3: End-to-end typing, resolution, specialisation, and errors === *)
+
+let%expect_test "Phase 3: implicit functions (let, nonrec, fun, 0-arg, \
+                 multi-param, transitive include)"
+  =
+  check
+    {|
+module type Eq = sig
+  type t
+  val eq : t -> t -> bool
+end
+
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+module type Default = sig
+  type t
+  val default : t
+end
+
+module type Free = sig
+  type t
+  val free : t -> unit
+end
+
+module type Copy = sig
+  include Free
+  val copy : t -> t
+end
+
+implicit module Int_eq : Eq with type t = int = struct
+  type t = int
+  let eq (x : int) (y : int) = Int.equal x y
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module Bool_show : Show with type t = bool = struct
+  type t = bool
+  let show (b : bool) = match b with | true -> "true" | false -> "false"
+end
+
+implicit module Int_default : Default with type t = int = struct
+  type t = int
+  let default = 0
+end
+
+implicit module Int_copy : Copy with type t = int = struct
+  type t = int
+  let free (_ : int) = ()
+  let copy (x : int) = x
+end
+
+(* Basic implicit function, 0-arg implicit value, let nonrec, let = fun *)
+let show {S : Show} (x : S.t) = S.show x
+let nonrec show_nr {S : Show} (x : S.t) = S.show x
+let show_fun = fun {S : Show} (x : S.t) -> S.show x
+let default {D : Default} = D.default
+
+(* Dependent and shared-tvar multi-param implicit functions *)
+let eq_and_show {E : Eq} {S : Show with type t = E.t} (x : E.t) (y : E.t) =
+  match E.eq x y with
+  | true -> S.show x
+  | false -> "diff"
+
+let eq_and_show_tvar {E : Eq with type t = 'a} {S : Show with type t = 'a} (x : 'a) (y : 'a) =
+  match E.eq x y with
+  | true -> S.show x
+  | false -> "diff"
+
+(* Two independent tvars: neither parameter should interfere with the other *)
+let show_pair {A : Show with type t = 'a} {B : Show with type t = 'b} (x : 'a) (y : 'b) =
+  (show x, show y)
+
+(* Transitive include: Copy parameter satisfies Free obligation *)
+let free {F : Free} (x : F.t) = F.free x
+let copy_and_free {C : Copy} (x : C.t) =
+  let y = C.copy x in
+  let _ = free x in
+  y
+
+let r1 = show 42
+let r2 = show_nr true
+let r3 = show_fun 7
+let r4 : int = default
+let r5 = eq_and_show 1 1
+let r6 = eq_and_show_tvar 1 2
+let r7 = show_pair 42 true
+let r8 = copy_and_free 99
+
+(* Local implicit functions and anonymous implicit fun *)
+let r9 =
+  let local_show {S : Show} (x : S.t) = S.show x in
+  let nonrec local_nr {S : Show} (x : S.t) = local_show x in
+  let f = fun {S : Show} (x : S.t) -> local_nr x in
+  (local_show 1, local_nr true, f 2)
+|};
+  [%expect
+    {|
+    module type Eq = sig
+      type t
+      val eq : t -> t -> bool
+    end
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    module type Default = sig
+      type t
+      val default : t
+    end
+    module type Free = sig
+      type t
+      val free : t -> unit
+    end
+    module type Copy = sig
+      type t
+      val free : t -> unit
+      val copy : t -> t
+    end
+    implicit module Int_eq : Eq with type t = int
+    implicit module Int_show : Show with type t = int
+    implicit module Bool_show : Show with type t = bool
+    implicit module Int_default : Default with type t = int
+    implicit module Int_copy : Copy with type t = int
+    val show : {S : Show} -> S.t -> string
+    val show_nr : {S : Show} -> S.t -> string
+    val show_fun : {S : Show} -> S.t -> string
+    val default : {D : Default} -> D.t
+    val eq_and_show : {E : Eq} -> {S : Show with type t = E.t} -> E.t -> E.t -> string
+    val eq_and_show_tvar : {E : Eq with type t = 'a} -> {S : Show with type t = 'a} -> 'a -> 'a -> string
+    val show_pair : {A : Show with type t = 'a} -> {B : Show with type t = 'b} -> 'a -> 'b -> string * string
+    val free : {F : Free} -> F.t -> unit
+    val copy_and_free : {C : Copy} -> C.t -> C.t
+    val r1 : string
+    val r2 : string
+    val r3 : string
+    val r4 : int
+    val r5 : string
+    val r6 : string
+    val r7 : string * string
+    val r8 : int
+    val r9 : string * string * string
+    |}]
+;;
+
+let%expect_test "Phase 3: parameterised implicit modules ['a] and {E : S}, \
+                 polymorphism, nominal escape"
+  =
+  check
+    {|
+module type Copy = sig
+  type t
+  val copy : t -> t
+end
+
+type shared['a] = Shared of 'a
+
+implicit module Shared_copy ['a] : Copy with type t = shared['a] = struct
+  type t = shared['a]
+  let copy (x : shared['a]) = x
+end
+
+let copy {C : Copy} (x : C.t) = C.copy x
+
+(* Polymorphic caller stays polymorphic in 'a *)
+let dup_shared (x : shared['a]) = copy x
+let s_int = dup_shared (Shared 1)
+let s_str = dup_shared (Shared "hi")
+
+(* Nested implicit functors *)
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  let show (p : A.t * B.t) =
+    match p with
+    | (a, b) -> String.append (A.show a) (B.show b)
+end
+
+implicit module List_show {E : Show} : Show with type t = list[E.t] = struct
+  type t = list[E.t]
+  let show (xs : list[E.t]) =
+    match xs with
+    | Nil -> "[]"
+    | Cons *(hd, tl) -> String.append (E.show hd) (show tl)
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let nested = show [ (1, 2); (3, 4) ]
+|};
+  (* Reject 'a escaping into nominal record/variant definitions inside M ['a] *)
+  check
+    {|
+module type Copy = sig
+  type t
+  val copy : t -> t
+end
+
+implicit module Bad_record ['a] : Copy with type t = int = struct
+  type t = int
+  type r = { v : 'a }
+  let copy (x : int) = x
+end
+
+implicit module Bad_variant ['a] : Copy with type t = int = struct
+  type t = int
+  type v = C of 'a
+  let copy (x : int) = x
+end
+|};
+  [%expect
+    {|
+    module type Copy = sig
+      type t
+      val copy : t -> t
+    end
+    type shared['a] = Shared of 'a
+    implicit module Shared_copy ['a] : Copy with type t = shared['a]
+    val copy : {C : Copy} -> C.t -> C.t
+    val dup_shared : shared['a] -> shared['a]
+    val s_int : shared[int]
+    val s_str : shared[string]
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    implicit module Int_show : Show with type t = int
+    implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t
+    implicit module List_show {E : Show} : Show with type t = list[E.t]
+    val show : {S : Show} -> S.t -> string
+    val nested : string
+
+    ERROR: Type parameter `'a` of enclosing implicit module cannot escape into nominal type definition `r`
+    ERROR: Type parameter `'a` of enclosing implicit module cannot escape into nominal type definition `v`
+    |}]
+;;
+
+let%expect_test "Phase 3: local let implicit module, overrides, first-class \
+                 uses, bubbling, recursion"
+  =
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module List_show {E : Show} : Show with type t = list[E.t] = struct
+  type t = list[E.t]
+  let show (xs : list[E.t]) =
+    match xs with
+    | Nil -> "[]"
+    | Cons *(hd, tl) -> String.append (E.show hd) (show tl)
+end
+
+module Plain_int : Show with type t = int = struct
+  type t = int
+  let show (_ : int) = "plain"
+end
+
+module Alt = struct
+  implicit module Custom_list {E : Show} : Show with type t = list[E.t] = struct
+    type t = list[E.t]
+    let show (_ : list[E.t]) = "custom-list"
+  end
+end
+
+let show {S : Show} (x : S.t) = S.show x
+
+(* Explicit overrides: plain module, implicit functor (auto-resolving E),
+   and explicit functor application *)
+let o1 = show {Plain_int} 42
+let o2 = show {Alt.Custom_list} [ 1; 2 ]
+let o3 = show {Alt.Custom_list(Plain_int)} [ 1; 2 ]
+
+(* Local let implicit module: capture-free, capturing, and static alias *)
+let l1 =
+  let implicit module Local : Show with type t = int = struct
+    type t = int
+    let show (_ : int) = "local"
+  end in
+  (show 42, show [ 1; 2 ])
+
+let l2 (prefix : string) =
+  let implicit module Local : Show with type t = int = struct
+    type t = int
+    let show (x : int) = String.append prefix (Int.to_string x)
+  end in
+  (show 42, show [ 1; 2 ])
+
+let l3 =
+  let implicit module M = Plain_int in
+  show 42
+
+(* First-class use and deferred bubbling *)
+let map f xs =
+  match xs with
+  | Nil -> Nil
+  | Cons *(hd, tl) -> Cons (Box.make (f hd, map f tl))
+
+let mapped = map show [ 1; 2; 3 ]
+
+let bubbled x =
+  let s = show x in
+  let _ = Int.add x 1 in
+  s
+
+(* Direct recursion on implicit function *)
+let show_n {S : Show} (n : int) (x : S.t) : string =
+  match Int.equal n 0 with
+  | true -> ""
+  | false -> String.append (S.show x) (show_n (Int.sub n 1) x)
+
+let rec_res = show_n 3 42
+
+(* Forward-declared implicit module (order independence) *)
+let fwd = show true
+
+implicit module Bool_show : Show with type t = bool = struct
+  type t = bool
+  let show (b : bool) = match b with | true -> "true" | false -> "false"
+end
+|};
+  [%expect
+    {|
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    implicit module Int_show : Show with type t = int
+    implicit module List_show {E : Show} : Show with type t = list[E.t]
+    module Plain_int : sig
+      type t = int
+      val show : t -> string
+    end
+    module Alt : sig
+      implicit module Custom_list {E : Show} : Show with type t = list[E.t]
+    end
+    val show : {S : Show} -> S.t -> string
+    val o1 : string
+    val o2 : string
+    val o3 : string
+    val l1 : string * string
+    val l2 : string -> string * string
+    val l3 : string
+    val map : ('a -> 'b) -> list['a] -> list['b]
+    val mapped : list[string]
+    val bubbled : int -> string
+    val show_n : {S : Show} -> int -> S.t -> string
+    val rec_res : string
+    val fwd : string
+    implicit module Bool_show : Show with type t = bool
+    |}]
+;;
+
+let%expect_test "Phase 3: error diagnostics (unconstrained, ambiguity, chained \
+                 trace, generic body, higher-rank, unpacked, depth)"
+  =
+  (* Generic body is checked even if never called *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+let uncalled_bad {S : Show} (x : S.t) = Int.add (S.show x) 1
+|};
+  (* Unconstrained type variable: no silent implicit inference *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let bad x = show x
+|};
+  (* Ambiguity at same precedence level *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show_a : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module Int_show_b : Show with type t = int = struct
+  type t = int
+  let show (_ : int) = "b"
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let ambig = show 42
+|};
+  (* Chained failure trace via implicit functor *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+type secret = Secret of int
+
+implicit module List_show {E : Show} : Show with type t = list[E.t] = struct
+  type t = list[E.t]
+  let show (_ : list[E.t]) = "[]"
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let missing = show [ Secret 1 ]
+|};
+  (* Higher-rank / escaping TImplicit rejected *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+let bad_hr (f : {S : Show} -> S.t -> string) = f
+|};
+  (* Unpacked package in let implicit module rejected *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+let bad_unpack (p : (module Show with type t = int)) =
+  let implicit module M : Show with type t = int = (val p) in
+  M.show 1
+|};
+  (* Too many implicit args, non-implicit callee, arg mismatch *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module Bool_show : Show with type t = bool = struct
+  type t = bool
+  let show (_ : bool) = "b"
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let id (x : int) = x
+
+let e1 = show {Int_show} {Int_show} 1
+let e2 = id {Int_show} 1
+let e3 = show {Bool_show} 1
+|};
+  (* Companion seal respected *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+module Sealed : sig
+  type t
+  val mk : int -> t
+end = struct
+  type t = Mk of int
+  let mk x = Mk x
+  implicit module Hidden_show : Show with type t = t = struct
+    type nonrec t = t
+    let show (_ : t) = "hidden"
+  end
+end
+
+let show {S : Show} (x : S.t) = S.show x
+let cannot_see = show (Sealed.mk 1)
+|};
+  [%expect
+    {|
+    ERROR: This expression has type string but an expression was expected of type int
+    ERROR: No implicit `Show` found for '_a: type variable is unconstrained (add an implicit parameter `{M : Show ...}`, a type annotation, or an explicit argument `{M}`)
+    ERROR: Ambiguous implicit `Show` for int: matching candidates Int_show_a, Int_show_b (pass an explicit argument `{M}` to disambiguate)
+    ERROR: No implicit `Show` for list[secret]: via List_show, missing Show for secret
+    ERROR: Implicit module parameters `{M : S} -> ...` may only appear at the top level of a value or function type
+    ERROR: Local implicit module `M` cannot unpack a first-class module `(val ...)`; implicit modules must be static
+    ERROR: Unbound module M
+    ERROR: Too many explicit implicit module arguments: expected at most 1, got 2
+    ERROR: This value does not take an implicit module parameter
+    ERROR: This expression has type int but an expression was expected of type bool
+    ERROR: No implicit `Show` found for Sealed.t
+    |}]
+;;
+
+let%expect_test "Phase 3: companion lookup, mutual recursion, multi-type \
+                 Convert, export rejection, specialization depth limit"
+  =
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+module Point = struct
+  type t = { x : int; y : int }
+  implicit module Show : Show with type t = t = struct
+    type nonrec t = t
+    let show (p : t) = String.append (Int.to_string p.x) (Int.to_string p.y)
+  end
+end
+
+let show {S : Show} (x : S.t) = S.show x
+
+(* Companion lookup finds Point.Show without opening Point *)
+let p_str = show { Point.x = 1; y = 2 }
+
+(* Mutual recursion between implicit functions *)
+let even_show {S : Show} (n : int) (x : S.t) : string =
+  match Int.equal n 0 with
+  | true -> S.show x
+  | false -> odd_show (Int.sub n 1) x
+
+let odd_show {S : Show} (n : int) (x : S.t) : string =
+  match Int.equal n 0 with
+  | true -> "odd"
+  | false -> even_show (Int.sub n 1) x
+
+let mut_res = even_show 4 { Point.x = 3; y = 4 }
+
+(* Multi-type-member signature (functional dependency src -> dst) *)
+module type Convert = sig
+  type src
+  type dst
+  val convert : src -> dst
+end
+
+implicit module Int_to_string : Convert with type src = int with type dst = string = struct
+  type src = int
+  type dst = string
+  let convert (x : int) = Int.to_string x
+end
+
+let convert {C : Convert} (x : C.src) : C.dst = C.convert x
+let conv_res = convert 42
+|};
+  (* Reject [@export] on implicit function *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+let bad_show {S : Show} (x : S.t) = S.show x [@@export "bad_show"]
+|};
+  (* Specialization depth limit catches polymorphic recursion blowup *)
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+
+implicit module List_show {E : Show} : Show with type t = list[E.t] = struct
+  type t = list[E.t]
+  let show (_ : list[E.t]) = "[]"
+end
+
+let blowup {S : Show} (x : S.t) : string = blowup [ x ]
+let boom = blowup 1
+|};
+  [%expect
+    {|
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    module Point : sig
+      type t = { x : int; y : int }
+      implicit module Show : Show with type t = t
+    end
+    val show : {S : Show} -> S.t -> string
+    val p_str : string
+    val even_show : {S : Show} -> int -> S.t -> string
+    val odd_show : {S : Show} -> int -> S.t -> string
+    val mut_res : string
+    module type Convert = sig
+      type src
+      type dst
+      val convert : src -> dst
+    end
+    implicit module Int_to_string : Convert with type src = int with type dst = string
+    val convert : {C : Convert} -> C.src -> C.dst
+    val conv_res : string
+
+    ERROR: Invalid [@@export "bad_show"]: functions with implicit module parameters cannot be exported
+    ERROR: Implicit specialisation depth limit (64) exceeded for `blowup` (possible polymorphic implicit recursion)
+    |}]
+;;
+
+let%expect_test "Phase 3: Apply_local explicit override validation, same-name \
+                 sibling locals, and local struct implicit-fun rejection"
+  =
+  check
+    {|
+module type Show = sig
+  type t
+  val show : t -> string
+end
+
+module Alt = struct
+  implicit module Custom_list {E : Show} : Show with type t = list[E.t] = struct
+    type t = list[E.t]
+    let show (xs : list[E.t]) =
+      match xs with
+      | Nil -> "<>"
+      | Cons *(hd, _) -> String.append "<" (E.show hd)
+  end
+end
+
+let show {S : Show} (x : S.t) = S.show x
+
+let ok_apply_local (prefix : string) =
+  let implicit module Local_int : Show with type t = int = struct
+    type t = int
+    let show (x : int) = String.append prefix (Int.to_string x)
+  end in
+  show {Alt.Custom_list(Local_int)} [ 1; 2 ]
+
+let bad_apply_local_ty =
+  let implicit module Local_bool : Show with type t = bool = struct
+    type t = bool
+    let show (_ : bool) = "b"
+  end in
+  show {Alt.Custom_list(Local_bool)} [ 1; 2 ]
+
+let bad_apply_local_sig =
+  let module Not_show = struct
+    type t = int
+  end in
+  show {Alt.Custom_list(Not_show)} [ 1; 2 ]
+
+let bad_local_struct_implicit_fun =
+  let module M = struct
+    let show {S : Show} (x : S.t) = S.show x
+  end in
+  ()
+|};
+  [%expect
+    {|
+    ERROR: This expression has type int but an expression was expected of type bool
+    ERROR: This expression has type int but an expression was expected of type bool
+    ERROR: The value show of the signature is not defined by the module
+    ERROR: Implicit function declarations is not supported inside a local module
+    |}]
 ;;

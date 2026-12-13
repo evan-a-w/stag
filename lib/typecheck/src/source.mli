@@ -196,9 +196,11 @@ module Expr : sig
       | Attributed of t * Syntax.Attribute.t
       | Marked of Typed.Marker.t * t
       | App of t * t
+      | Implicit_app of t * Syntax.Decl_path.t Located.t
       | Let of
           { binder : Binder.t
           ; nonrec_ : bool (** [binder] is not bound in [body]. *)
+          ; implicit_params : Syntax.Implicit_param.t list
           ; args : (Binder.t * Syntax.Annot.t) list
           ; annot : Syntax.Type_expr.t option
           ; mode : Syntax.Mode_expr.t option
@@ -216,7 +218,8 @@ module Expr : sig
       | Assign of Var.t * t
       | Store of t * t
       | Fun of
-          { args : (Binder.t * Syntax.Annot.t) list
+          { implicit_params : Syntax.Implicit_param.t list
+          ; args : (Binder.t * Syntax.Annot.t) list
           ; body : t
           }
       | Splice of
@@ -256,6 +259,7 @@ module Expr : sig
           ; mty : Syntax.Module_type.t option
           ; mod_expr : Syntax.Module_expr.t
           ; body : t
+          ; implicit_ : bool
           }
       | Pack_ir of
           { slots : t Pack_slot.t list

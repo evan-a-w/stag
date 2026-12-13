@@ -362,9 +362,11 @@ module Expr = struct
       | Attributed of t * Syntax.Attribute.t
       | Marked of Typed.Marker.t * t
       | App of t * t
+      | Implicit_app of t * Syntax.Decl_path.t Located.t
       | Let of
           { binder : Binder.t
           ; nonrec_ : bool
+          ; implicit_params : Syntax.Implicit_param.t list
           ; args : (Binder.t * Syntax.Annot.t) list
           ; annot : Syntax.Type_expr.t option
           ; mode : Syntax.Mode_expr.t option
@@ -382,7 +384,8 @@ module Expr = struct
       | Assign of Var.t * t
       | Store of t * t
       | Fun of
-          { args : (Binder.t * Syntax.Annot.t) list
+          { implicit_params : Syntax.Implicit_param.t list
+          ; args : (Binder.t * Syntax.Annot.t) list
           ; body : t
           }
       | Splice of
@@ -420,6 +423,7 @@ module Expr = struct
           ; mty : Syntax.Module_type.t option
           ; mod_expr : Syntax.Module_expr.t
           ; body : t
+          ; implicit_ : bool
           }
       | Pack_ir of
           { slots : t Pack_slot.t list
@@ -499,21 +503,23 @@ module Expr = struct
     | Lit lit -> Lit lit
     | Var (path, annot) -> Var (Path (path, annot))
     | App (f, x) -> App (sub f, sub x)
-    | Implicit_app _ -> Error
-    | Let (binder, _implicit_params, args, annot, equal, in_) ->
+    | Implicit_app (f, m) -> Implicit_app (sub f, m)
+    | Let (binder, implicit_params, args, annot, equal, in_) ->
       Let
         { binder = Binder.of_syntax binder
         ; nonrec_ = false
+        ; implicit_params
         ; args = List.map args ~f:binding
         ; annot = annot.ty
         ; mode = annot.mode
         ; body = sub equal
         ; in_ = sub in_
         }
-    | Let_nonrec (binder, _implicit_params, args, annot, equal, in_) ->
+    | Let_nonrec (binder, implicit_params, args, annot, equal, in_) ->
       Let
         { binder = Binder.of_syntax binder
         ; nonrec_ = true
+        ; implicit_params
         ; args = List.map args ~f:binding
         ; annot = annot.ty
         ; mode = annot.mode
@@ -532,8 +538,8 @@ module Expr = struct
     | Assign (path, value) ->
       Assign (Path (path.txt, Syntax.Annot.none), sub value)
     | Store (target, value) -> Store (sub target, sub value)
-    | Fun (_implicit_params, args, body) ->
-      Fun { args = List.map args ~f:binding; body = sub body }
+    | Fun (implicit_params, args, body) ->
+      Fun { implicit_params; args = List.map args ~f:binding; body = sub body }
     | Splice { expr; subs } ->
       Splice
         { code = sub expr
@@ -595,8 +601,8 @@ module Expr = struct
     | In_viewpoint { viewpoint; sealed_ty; expr } ->
       In_viewpoint { viewpoint; sealed_ty; expr = sub expr }
     | Pack (mod_expr, mty) -> Pack_syntax (mod_expr, mty)
-    | Let_module { name; mty; mod_expr; body; implicit_ = _ } ->
-      Let_module { name; mty; mod_expr; body = sub body }
+    | Let_module { name; mty; mod_expr; body; implicit_ } ->
+      Let_module { name; mty; mod_expr; body = sub body; implicit_ }
     | Antiquote _ | Error -> Error
   ;;
 
@@ -627,6 +633,7 @@ module Expr = struct
       Let
         { binder = Ident ident
         ; nonrec_ = false
+        ; implicit_params = []
         ; args = annotated_args args annots
         ; annot = result_annot
         ; mode
@@ -641,7 +648,8 @@ module Expr = struct
     | Store (target, value) -> Store (sub target, sub value)
     | Fun { args; annots; body } ->
       Fun
-        { args = annotated_args (Nonempty_list.to_list args) annots
+        { implicit_params = []
+        ; args = annotated_args (Nonempty_list.to_list args) annots
         ; body = sub body
         }
     | Splice { code; subs = Explicit subs } ->
@@ -778,6 +786,7 @@ module Expr = struct
       Let
         { binder = Ident ident
         ; nonrec_ = false
+        ; implicit_params = []
         ; args = annotated_args args annots
         ; annot = result_annot
         ; mode
@@ -792,7 +801,8 @@ module Expr = struct
     | Store (target, value) -> Store (sub target, sub value)
     | Fun { args; annots; body } ->
       Fun
-        { args = annotated_args (Nonempty_list.to_list args) annots
+        { implicit_params = []
+        ; args = annotated_args (Nonempty_list.to_list args) annots
         ; body = sub body
         }
     | Splice { code; subs = Explicit subs } ->

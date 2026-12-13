@@ -146,7 +146,6 @@ module Kind = struct
     | Not_a_package of { got : string }
     | Unpack_type_unknown
     | Local_module_unsupported of string
-    | Modular_implicits_not_implemented
     | Misplaced_implicit_arrow
     | Row_implicit_in_declaration of string
     | Implicit_functor_sig
@@ -161,6 +160,46 @@ module Kind = struct
         ; param : string
         ; reason : string
         }
+    | No_implicit_found of
+        { sig_name : string
+        ; target_types : string
+        ; unconstrained_var : bool
+        ; trace : string list
+        }
+    | Ambiguous_implicit of
+        { sig_name : string
+        ; target_types : string
+        ; candidates : string list
+        }
+    | Implicit_resolution_depth_exceeded of
+        { sig_name : string
+        ; target_types : string
+        ; limit : int
+        }
+    | Implicit_specialize_depth_exceeded of
+        { name : Canonical_name.t
+        ; limit : int
+        }
+    | Too_many_implicit_args of
+        { expected : int
+        ; got : int
+        }
+    | Not_an_implicit_function
+    | Implicit_arg_mismatch of
+        { param : string
+        ; arg : string
+        ; reason : string
+        }
+    | Implicit_local_unpacked_package of string
+    | Implicit_type_param_in_nominal_type of
+        { type_name : string
+        ; param : string
+        }
+    | Implicit_type_param_not_generalized of
+        { name : string
+        ; param : string
+        }
+    | Higher_rank_implicit
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t
@@ -658,7 +697,6 @@ let splice_evaluation_error t =
     | Not_a_package _
     | Unpack_type_unknown
     | Local_module_unsupported _
-    | Modular_implicits_not_implemented
     | Misplaced_implicit_arrow
     | Row_implicit_in_declaration _
     | Implicit_functor_sig
@@ -666,6 +704,17 @@ let splice_evaluation_error t =
     | Implicit_module_no_named_sig _
     | Implicit_module_unsupported_param _
     | Implicit_non_decreasing _
+    | No_implicit_found _
+    | Ambiguous_implicit _
+    | Implicit_resolution_depth_exceeded _
+    | Implicit_specialize_depth_exceeded _
+    | Too_many_implicit_args _
+    | Not_an_implicit_function
+    | Implicit_arg_mismatch _
+    | Implicit_local_unpacked_package _
+    | Implicit_type_param_in_nominal_type _
+    | Implicit_type_param_not_generalized _
+    | Higher_rank_implicit
     | Already_reported _
     | Alias_unresolvable _
     | Internal_error _ -> None
@@ -1689,8 +1738,6 @@ let rec kind_message (kind : Kind.t) ~show =
     "Cannot determine the module type to unpack; annotate it as `(val e : S)`"
   | Local_module_unsupported what ->
     sprintf "%s is not supported inside a local module" what
-  | Modular_implicits_not_implemented ->
-    "Modular implicits are not implemented in the typechecker yet"
   | Misplaced_implicit_arrow ->
     "Implicit module parameters `{M : S} -> ...` may only appear at the top \
      level of a value or function type"
@@ -1722,6 +1769,93 @@ let rec kind_message (kind : Kind.t) ~show =
       name
       param
       reason
+  | No_implicit_found { sig_name; target_types; unconstrained_var; trace } ->
+    let target_desc =
+      if String.is_empty target_types
+      then ""
+      else sprintf " for %s" target_types
+    in
+    if unconstrained_var
+    then
+      sprintf
+        "No implicit `%s` found%s: type variable is unconstrained (add an \
+         implicit parameter `{M : %s ...}`, a type annotation, or an explicit \
+         argument `{M}`)"
+        sig_name
+        target_desc
+        sig_name
+    else (
+      match trace with
+      | [] -> sprintf "No implicit `%s` found%s" sig_name target_desc
+      | _ ->
+        sprintf
+          "No implicit `%s`%s: %s"
+          sig_name
+          target_desc
+          (String.concat ~sep:"; " trace))
+  | Ambiguous_implicit { sig_name; target_types; candidates } ->
+    let target_desc =
+      if String.is_empty target_types
+      then ""
+      else sprintf " for %s" target_types
+    in
+    sprintf
+      "Ambiguous implicit `%s`%s: matching candidates %s (pass an explicit \
+       argument `{M}` to disambiguate)"
+      sig_name
+      target_desc
+      (String.concat ~sep:", " candidates)
+  | Implicit_resolution_depth_exceeded { sig_name; target_types; limit } ->
+    let target_desc =
+      if String.is_empty target_types
+      then ""
+      else sprintf " for %s" target_types
+    in
+    sprintf
+      "Implicit resolution depth limit (%d) exceeded while searching for `%s`%s"
+      limit
+      sig_name
+      target_desc
+  | Implicit_specialize_depth_exceeded { name; limit } ->
+    sprintf
+      "Implicit specialisation depth limit (%d) exceeded for `%s` (possible \
+       polymorphic implicit recursion)"
+      limit
+      (Canonical_name.to_string name)
+  | Too_many_implicit_args { expected; got } ->
+    sprintf
+      "Too many explicit implicit module arguments: expected at most %d, got %d"
+      expected
+      got
+  | Not_an_implicit_function ->
+    "This value does not take an implicit module parameter"
+  | Implicit_arg_mismatch { param; arg; reason } ->
+    sprintf
+      "Explicit implicit module argument `%s` for parameter `%s` does not \
+       match its signature: %s"
+      arg
+      param
+      reason
+  | Implicit_local_unpacked_package name ->
+    sprintf
+      "Local implicit module `%s` cannot unpack a first-class module `(val \
+       ...)`; implicit modules must be static"
+      name
+  | Implicit_type_param_in_nominal_type { type_name; param } ->
+    sprintf
+      "Type parameter `'%s` of enclosing implicit module cannot escape into \
+       nominal type definition `%s`"
+      param
+      type_name
+  | Implicit_type_param_not_generalized { name; param } ->
+    sprintf
+      "Type parameter `'%s` of enclosing implicit module could not be \
+       generalised in `%s`"
+      param
+      name
+  | Higher_rank_implicit ->
+    "Implicitly parameterised values cannot escape as first-class or \
+     higher-rank values"
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

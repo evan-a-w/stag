@@ -705,6 +705,85 @@ let finish_scc
       ~awaiting:(List.map others ~f:(fun (use : Quoted_use.t) -> use.ty))
   in
   List.iter allocations ~f:(Queue.enqueue program.allocations);
+  (* Rewrite any rigid type parameters [['a, ...]] from an enclosing
+     [implicit module M ['a, ...]] to fresh [Unbound] variables at
+     [Scc_frame.toplevel_rank] so they generalize into ordinary HM polymorphic
+     variables across the member's scheme and typed AST. *)
+  let rigid_param_entries =
+    List.concat_map members ~f:(fun member ->
+      if member.declared
+      then []
+      else
+        Type_env.enclosing_implicit_type_params program.type_env member.module_)
+  in
+  let tys, member_bodies =
+    if List.is_empty rigid_param_entries
+    then
+      ( tys
+      , List.map members ~f:(fun member ->
+          match member.state with
+          | In_progress { body = Some body; _ } -> body
+          | In_progress { body = None; _ } | Unchecked | Done _ ->
+            raise_s
+              [%message
+                "finish_scc: member not checked" (member : Toplevel_binding.t)])
+      )
+    else (
+      let cn_to_var = Canonical_name.Table.create () in
+      let used_rigid = Canonical_name.Hash_set.create () in
+      List.iter rigid_param_entries ~f:(fun (pname, cn, _ty) ->
+        if not (Hashtbl.mem cn_to_var cn)
+        then (
+          let v = Type.TVar (Fresh.var t ~rank:Scc_frame.toplevel_rank) in
+          Hashtbl.set cn_to_var ~key:cn ~data:(pname, v)));
+      let replace_ty ty =
+        Compiled_sig.rewrite_ty_cons
+          ~drop_changed_abbrev:true
+          t
+          ~needs_rewrite:(Hashtbl.mem cn_to_var)
+          ~rewrite_con:(fun cn args ->
+            match Hashtbl.find cn_to_var cn, args with
+            | Some (_, v), [] ->
+              Hash_set.add used_rigid cn;
+              `Replace v
+            | _ -> `Unchanged)
+          ty
+      in
+      let owner = Program_env.owner program in
+      let tys = List.map tys ~f:replace_ty in
+      let bodies =
+        List.map members ~f:(fun member ->
+          match member.state with
+          | In_progress { args; body = Some body; _ } ->
+            List.iter args ~f:(fun arg ->
+              Typed.Ident.map_info arg ~owner ~f:(fun info ->
+                { info with ty = replace_ty info.ty }));
+            Typed.Expr.map_types body ~owner ~f:replace_ty
+          | In_progress { body = None; _ } | Unchecked | Done _ ->
+            raise_s
+              [%message
+                "finish_scc: member not checked" (member : Toplevel_binding.t)])
+      in
+      if not generalize
+      then
+        Hashtbl.iteri cn_to_var ~f:(fun ~key:cn ~data:(pname, _) ->
+          if Hash_set.mem used_rigid cn
+          then
+            List.iter members ~f:(fun member ->
+              ignore
+                (Program_env.report
+                   program
+                   (Module_scope.within
+                      member.module_
+                      (Typecheck_error.create
+                         ~loc:(Toplevel_binding.error_loc member)
+                         (Implicit_type_param_not_generalized
+                            { name = Toplevel_binding.shown_name member
+                            ; param = pname
+                            })))
+                 : Error_sink.Reported.t)));
+      tys, bodies)
+  in
   let awaiting =
     if generalize
     then (
@@ -739,19 +818,12 @@ let finish_scc
   List.iter2_exn members tys ~f:(fun member ty ->
     Type_env.with_viewpoint program.type_env member.module_ (fun () ->
       default_mode_args t ty ~name:(Typed.Toplevel_ident.name member.ident)));
-  let members =
-    List.map2_exn members tys ~f:(fun member ty ->
+  let finished_members =
+    List.map3_exn members tys member_bodies ~f:(fun member ty body ->
       match member.state with
       | In_progress
-          { index
-          ; args
-          ; mode
-          ; held
-          ; body = Some body
-          ; partials
-          ; export_c_ints
-          ; _
-          } ->
+          { index; args; mode; held; body = Some _; partials; export_c_ints; _ }
+        ->
         Program_env.add_info
           program
           (Typed.Toplevel_ident.to_ident member.ident)
@@ -792,15 +864,18 @@ let finish_scc
              ; runtime_only
              ; awaiting
              });
-        index, typed
+        index, (member, typed)
       | In_progress { body = None; _ } | Unchecked | Done _ ->
         raise_s
           [%message
             "finish_scc: member not checked" (member : Toplevel_binding.t)])
     |> List.sort ~compare:(Comparable.lift Int.compare ~f:fst)
-    |> List.map ~f:snd
+    |> List.filter_map ~f:(fun (_, (member, typed)) ->
+      if Toplevel_binding.has_implicit_params member then None else Some typed)
   in
-  let scc = { Typed.Scc.members } in
-  Queue.enqueue program.sccs (scc, allocations);
-  Interpreter.add_scc program.interpreter scc ~allocations
+  if not (List.is_empty finished_members)
+  then (
+    let scc = { Typed.Scc.members = finished_members } in
+    Queue.enqueue program.sccs (scc, allocations);
+    Interpreter.add_scc program.interpreter scc ~allocations)
 ;;

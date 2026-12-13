@@ -8,7 +8,7 @@ let checking_code t (scope : Scope.t) f =
     Exn.protect
       ~f:(fun () ->
         let result = f () in
-        Pending_splices.settle scope.pending_splices;
+        Scope.settle_pending scope;
         result)
       ~finally:(fun () -> Uses.code_checked t scope))
 ;;
@@ -33,12 +33,16 @@ let toplevel_scope
   ; rank
   ; locals = Env.create ()
   ; local_modules = String.Map.empty
+  ; local_implicits = []
+  ; local_implicit_funs = String.Map.empty
+  ; local_spec_memo = Scope.Local_spec_key.Table.create ()
   ; local_struct = None
   ; quote = None
   ; module_
   ; scc
   ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
   ; in_expect_test
+  ; in_generic_implicit_body = false
   ; generated
   ; syntax_splice = None
   ; locks = []
@@ -47,6 +51,7 @@ let toplevel_scope
   ; owner = None
   ; uses = Uses.of_code program scc
   ; pending_splices = Pending_splices.create ()
+  ; pending_implicits = Queue.create ()
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; check_modes

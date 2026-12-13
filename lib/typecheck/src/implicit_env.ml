@@ -29,7 +29,9 @@ let module_implicits ?sig_name fresh (program : Program_env.t) ~viewpoint target
         | Some { instantiated; _ } ->
           entries_of_compiled_sig ~parent:target_path instantiated
         | None -> [])
-      else Implicit_entry.Store.in_module program.implicit_store target_path
+      else (
+        Program_env.ensure_module_implicits program target;
+        Implicit_entry.Store.in_module program.implicit_store target_path)
   in
   filter_sig ?sig_name entries
 ;;

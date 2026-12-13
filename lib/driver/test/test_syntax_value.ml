@@ -976,7 +976,7 @@ let%expect_test "declarations computed by a stag program" =
     {|
     ((Type
       ((name t) (params ()) (kind (Variant ((Red ()) (Green ()) (Blue ()))))))
-     (Let to_string ((x ())) ()
+     (Let to_string () ((x ())) ()
       (Match (Var x ())
        (((Construct Red ()) (Lit (String Red)))
         ((Construct Green ()) (Lit (String Green)))
@@ -1040,11 +1040,11 @@ let%expect_test "generated syntax the parser does not make" =
         (Variant
          ((C ((Tuple ((Con int ()) (Con ptr ((Ty (Con t ()))))))))
           (D ((Con int ()))))))))
-     (Let one_tuple () ()
+     (Let one_tuple () () ()
       (Construct C
        ((Tuple
          ((Lit (Int 1)) (App (Var Ptr.make ()) (Construct D ((Lit (Int 2))))))))))
-     (Let first () ()
+     (Let first () () ()
       (Match (Var one_tuple ())
        (((Construct C ((Tuple ((Var a) (Var b))))) (Var a ()))))))
     type t = C of (int * ptr[t]) | D of int
@@ -1119,7 +1119,7 @@ let other = Mine.Some 1
     | value -> value
   in
   print_program (replace_none (values "Other.decls"));
-  [%expect {| ((Let x () () (Lit (Int 1)))) |}];
+  [%expect {| ((Let x () () () (Lit (Int 1)))) |}];
   print_program (Int 1L);
   [%expect {| Malformed syntax: expected list, got 1 |}]
 ;;
@@ -1612,13 +1612,13 @@ let decls =
      (Type
       ((name pair) (params ())
        (kind (Variant ((P ((Tuple ((Con int ()) (Con int ()))))))))))
-     (Let absurd ((v ((ty (Con void ()))))) ((ty (Con int ())))
+     (Let absurd () ((v ((ty (Con void ()))))) ((ty (Con int ())))
       (Match (Var v ()) ()))
-     (Let p () () (Construct P ((Tuple ((Lit (Int 1)) (Lit (Int 2)))))))
-     (Let first ((p ())) ()
+     (Let p () () () (Construct P ((Tuple ((Lit (Int 1)) (Lit (Int 2)))))))
+     (Let first () ((p ())) ()
       (Match (Var p ()) (((Construct P ((Var q))) (Var q ())))))
-     (Let extended () () (Poly_extend () (Poly_record ((x (Lit (Int 1)))))))
-     (Let updated () () (Poly_update (Var extended ()) ())))
+     (Let extended () () () (Poly_extend () (Poly_record ((x (Lit (Int 1)))))))
+     (Let updated () () () (Poly_update (Var extended ()) ())))
     |}];
   Source_helpers.run_program
     ~prelude:false
@@ -1684,7 +1684,7 @@ let decls = Cons (Box.make ( (Stag.Toplevel.let_ "minus_one" Nil (Stag.Expr.int 
     Syntax_value.Program.of_value (values "Gen.decls") ~loc:Loc.none |> ok_exn
   in
   print_s [%sexp (program : Syntax.Program.t)];
-  [%expect {| ((Let minus_one () () (Lit (Int -1)))) |}];
+  [%expect {| ((Let minus_one () () () (Lit (Int -1)))) |}];
   Source_helpers.run_program
     ~prelude:false
     (program @ parse {|let printed = print_int minus_one; print_endline ""|});
@@ -1780,10 +1780,10 @@ let decls =
   print_s [%sexp (program : Syntax.Program.t)];
   [%expect
     {|
-    ((Let add ((x ()) (y ())) ()
+    ((Let add () ((x ()) (y ())) ()
       (App (App (Var Int.add ()) (Var x ())) (Var y ())))
-     (Let seven () ()
-      (Let double ((n ())) () (App (App (Var add ()) (Var n ())) (Var n ()))
+     (Let seven () () ()
+      (Let double () ((n ())) () (App (App (Var add ()) (Var n ())) (Var n ()))
        (Match (Tuple ((Lit (Int 3)) (Lit (Int 1))))
         (((Tuple ((Var a) (Var b)))
           (App (App (Var add ()) (App (Var double ()) (Var a ()))) (Var b ()))))))))
@@ -1837,28 +1837,28 @@ end >.
       ((name t) (params ())
        (kind
         (Variant ((A ((Modality (Con int ()) (Atoms (Global))) (Con int ()))))))))
-     (Let f
+     (Let f ()
       ((x ((mode (Atoms (Local)))))
        (y ((ty (Con int ())) (mode (Var (Named m))))))
       ((ty (Con int ())) (mode (Atoms (Global Portable))))
       (Exclave (Stack (Tuple ((Var x ()) (Var y ()))))))
-     (Let g
+     (Let g ()
       ((h
         ((ty
           (Arrow (Moded (Con int ()) (Atoms (Local)))
            (Moded (Con int ()) (Var (Named m))))))))
       () (Nontail (App (Var h ()) (Lit (Int 1)))))
-     (Let annotated () ()
+     (Let annotated () () ()
       (Var f
        ((ty
          (Arrow (Moded (Con int ()) (Atoms (Local)))
           (Arrow (Con int ()) (Tuple ((Con int ()) (Con int ())))))))))
-     (Let var () () (Var g ((mode (Atoms (Local))))))
-     (Let app () ()
+     (Let var () () () (Var g ((mode (Atoms (Local))))))
+     (Let app () () ()
       (Annotated (App (Var g ()) (Lit (Int 1)))
        ((ty (Con int ())) (mode (Atoms (Local))))))
      (Let_mut counter ((ty (Con int ())) (mode (Atoms (Static)))) (Lit (Int 0)))
-     (Let h
+     (Let h ()
       ((x
         ((ty
           (Constrained (Con int ())

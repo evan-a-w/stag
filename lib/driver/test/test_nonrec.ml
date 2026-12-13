@@ -34,9 +34,9 @@ type nonrec u = | A | B
 
     type nonrec t['a] = list[t['a]]
     type nonrec u = A | B
-    ((Let_nonrec f ((x ())) ()
-      (Let_nonrec x () () (App (App (Var Int.add ()) (Var x ())) (Lit (Int 1)))
-       (Var x ())))
+    ((Let_nonrec f () ((x ())) ()
+      (Let_nonrec x () () ()
+       (App (App (Var Int.add ()) (Var x ())) (Lit (Int 1))) (Var x ())))
      (Type
       ((name t) (params ((Ty a)))
        (kind (Alias (Con list ((Ty (Con t ((Ty (Var a))))))))) (nonrec_)))

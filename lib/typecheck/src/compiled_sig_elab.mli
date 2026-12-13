@@ -120,9 +120,10 @@ val register_compiled_types
   -> Compiled_sig.t
   -> unit
 
-(** Elaborates [{param_name : mty}] in an [Implicit_arrow] type expression into
-    a structural [Type.Implicit_sig.t] and a [Type_env.Local_lookup.Module.t]
-    binding [param_name] for the codomain. Suitable for
+(** Elaborates [{param_name : mty}] in an [Implicit_arrow] type expression or
+    implicit function parameter into a structural [Type.Implicit_sig.t], the
+    underlying [Compiled_sig.t], and a [Type_env.Local_lookup.Module.t] binding
+    [param_name] for the codomain. Suitable for
     [Type_env.set_implicit_sig_elaborate]. *)
 val elaborate_implicit_sig
   :  Fresh.t
@@ -134,7 +135,7 @@ val elaborate_implicit_sig
   -> param_name:string
   -> Syntax.Module_type.t
   -> loc:Loc.t
-  -> ( Type.Implicit_sig.t * Type_env.Local_lookup.Module.t
+  -> ( Type.Implicit_sig.t * Compiled_sig.t * Type_env.Local_lookup.Module.t
        , Typecheck_error.t )
        Result.t
 

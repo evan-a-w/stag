@@ -93,7 +93,7 @@ let e_type = Stag.Code.erase .< type list[r] >.
     (Construct <Core.Sexp.Atom> ((App (Var <Core.Int.to_string> ()) (Var x ()))))
     e_function:
     fun x -> .Core.Sexp.sexp_of_int x
-    (Fun ((x ())) (App (Var <Core.Sexp.sexp_of_int> ()) (Var x ())))
+    (Fun () ((x ())) (App (Var <Core.Sexp.sexp_of_int> ()) (Var x ())))
     e_prim:
     .String.length "a"
     (App (Var <Prim.String.length> ()) (Lit (String a)))
@@ -109,11 +109,11 @@ let e_type = Stag.Code.erase .< type list[r] >.
     | .Some z -> (fun w -> {`a = w; `b = `B z}) y
     | .None -> .raise (.Failure "none")
     | exception .Failure s -> .Gen.helper {`a = s; `b = `C}
-    (Let y () () (Var x ())
+    (Let y () () () (Var x ())
      (Match (Construct <Some> ((Var y ())))
       (((Construct <Some> ((Var z)))
         (App
-         (Fun ((w ()))
+         (Fun () ((w ()))
           (Poly_record ((a (Var w ())) (b (Poly_variant B ((Var z ())))))))
          (Var y ())))
        ((Construct <None> ())
@@ -123,7 +123,7 @@ let e_type = Stag.Code.erase .< type list[r] >.
          (Poly_record ((a (Var s ())) (b (Poly_variant C ())))))))))
     e_record:
     fun x -> {.Gen.f = x.(.Gen.f)}
-    (Fun ((x ())) (Record ((<Gen.f> (Field (Var x ()) <Gen.f>)))))
+    (Fun () ((x ())) (Record ((<Gen.f> (Field (Var x ()) <Gen.f>)))))
     e_nested:
     .< .Core.Int.to_string 3 >.
     (Quote (App (Var <Core.Int.to_string> ()) (Lit (Int 3))))
@@ -150,27 +150,27 @@ let e_shadowing = Stag.Code.erase .< fun x -> fun x -> x >.
     {|
     e_explicit:
     fun z -> fun z_1 -> z
-    (Fun ((z ())) (Fun ((z_1 ())) (Var z ())))
+    (Fun () ((z ())) (Fun () ((z_1 ())) (Var z ())))
     e_bound_in_let:
     fun x -> fun z -> x
-    (Fun ((x ())) (Fun ((z ())) (Var x ())))
+    (Fun () ((x ())) (Fun () ((z ())) (Var x ())))
     e_free_in_let:
     let x_1 = x in
     fun z -> x_1
-    (Let x_1 () () (Var x ()) (Fun ((z ())) (Var x_1 ())))
+    (Let x_1 () () () (Var x ()) (Fun () ((z ())) (Var x_1 ())))
     e_taken:
     fun x_1 ->
       let x_2 = (x, x_1) in
       fun z -> x_2
-    (Fun ((x_1 ()))
-     (Let x_2 () () (Tuple ((Var x ()) (Var x_1 ())))
-      (Fun ((z ())) (Var x_2 ()))))
+    (Fun () ((x_1 ()))
+     (Let x_2 () () () (Tuple ((Var x ()) (Var x_1 ())))
+      (Fun () ((z ())) (Var x_2 ()))))
     e_implicit:
     fun x -> fun z -> x
-    (Fun ((x ())) (Fun ((z ())) (Var x ())))
+    (Fun () ((x ())) (Fun () ((z ())) (Var x ())))
     e_shadowing:
     fun x -> fun x -> x
-    (Fun ((x ())) (Fun ((x ())) (Var x ())))
+    (Fun () ((x ())) (Fun () ((x ())) (Var x ())))
     |}]
 ;;
 
@@ -533,17 +533,17 @@ let e_reversed = Stag.Code.erase .< fun x -> fun y -> .~(.< (x, y) >.).{y = x; x
     {|
     e_provider:
     fun c -> .< fun x_1 -> (.~c.{x = x_1}, .< x >.) >.
-    (Fun ((c ()))
+    (Fun () ((c ()))
      (Quote
-      (Fun ((x_1 ()))
+      (Fun () ((x_1 ()))
        (Tuple
         ((Splice (expr (Var c ())) (subs (((x ((Var x_1 ())))))))
          (Quote (Var x ())))))))
     e_nested:
     fun c -> .< fun x_1 -> .< (.~(.~c.{x = x_1}), .< x >.) >. >.
-    (Fun ((c ()))
+    (Fun () ((c ()))
      (Quote
-      (Fun ((x_1 ()))
+      (Fun () ((x_1 ()))
        (Quote
         (Tuple
          ((Splice (expr (Splice (expr (Var c ())) (subs (((x ((Var x_1 ()))))))))
@@ -551,10 +551,11 @@ let e_reversed = Stag.Code.erase .< fun x -> fun y -> .~(.< (x, y) >.).{y = x; x
           (Quote (Var x ()))))))))
     e_kept:
     fun c -> .< fun x -> .~c >.
-    (Fun ((c ())) (Quote (Fun ((x ())) (Splice (expr (Var c ())) (subs ())))))
+    (Fun () ((c ()))
+     (Quote (Fun () ((x ())) (Splice (expr (Var c ())) (subs ())))))
     e_reversed:
     fun x -> fun y -> (y, x)
-    (Fun ((x ())) (Fun ((y ())) (Tuple ((Var y ()) (Var x ())))))
+    (Fun () ((x ())) (Fun () ((y ())) (Tuple ((Var y ()) (Var x ())))))
     |}];
   let gen =
     ( "gen.stag"
@@ -590,13 +591,13 @@ let e_twice = Stag.Code.erase (twice .< fun x -> x >.)
     {|
     e_free:
     fun x -> (x, x)
-    (Fun ((x ())) (Tuple ((Var x ()) (Var x ()))))
+    (Fun () ((x ())) (Tuple ((Var x ()) (Var x ()))))
     e_closed:
     fun x -> (x, 1)
-    (Fun ((x ())) (Tuple ((Var x ()) (Lit (Int 1)))))
+    (Fun () ((x ())) (Tuple ((Var x ()) (Lit (Int 1)))))
     e_twice:
     ((fun x -> x), fun x -> x)
-    (Tuple ((Fun ((x ())) (Var x ())) (Fun ((x ())) (Var x ()))))
+    (Tuple ((Fun () ((x ())) (Var x ())) (Fun () ((x ())) (Var x ()))))
     |}]
 ;;
 
@@ -614,11 +615,13 @@ let e_let =
     {|
     e_fun:
     (fun x -> x) (fun (y : .int) -> y)
-    (App (Fun ((x ())) (Var x ())) (Fun ((y ((ty (Con <int> ()))))) (Var y ())))
+    (App (Fun () ((x ())) (Var x ()))
+     (Fun () ((y ((ty (Con <int> ()))))) (Var y ())))
     e_let:
     let f (x : .option[.Gen.r]) (y : 'a) : .list['a] = [y] in
     (f : .option[.Gen.r] -> .int -> .list[.int])
-    (Let f ((x ((ty (Con <option> ((Ty (Con <Gen.r> ()))))))) (y ((ty (Var a)))))
+    (Let f ()
+     ((x ((ty (Con <option> ((Ty (Con <Gen.r> ()))))))) (y ((ty (Var a)))))
      ((ty (Con <list> ((Ty (Var a))))))
      (Construct <Cons>
       ((App (Var <Box.make> ()) (Tuple ((Var y ()) (Construct <Nil> ()))))))
@@ -702,12 +705,13 @@ let e_raise = Stag.Code.erase .< fun raise -> (raise 1, Int.to_string (String.le
     e_raise:
     fun raise ->
       (raise 1, .Int.to_string (.String.length "ab"), fun x -> .raise (.Failure x))
-    (Fun ((raise ()))
+    (Fun () ((raise ()))
      (Tuple
       ((App (Var raise ()) (Lit (Int 1)))
        (App (Var <Prim.Int.to_string> ())
         (App (Var <Prim.String.length> ()) (Lit (String ab))))
-       (Fun ((x ())) (App (Var <raise> ()) (Construct <Failure> ((Var x ()))))))))
+       (Fun () ((x ()))
+        (App (Var <raise> ()) (Construct <Failure> ((Var x ()))))))))
     |}]
 ;;
 

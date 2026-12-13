@@ -141,6 +141,8 @@ let declare
   in
   let add_toplevel
     ?(nonrec_ = false)
+    ?(implicit_params = [])
+    ?(whole_annot = false)
     ?(export = None)
     (kind : Toplevel_binding.Kind.t)
     (name : Syntax.Name.t)
@@ -164,6 +166,8 @@ let declare
               (Typed.Toplevel_ident.to_ident ident)
           | Value | Function _ | External _ -> ());
          Toplevel_binding.create
+           ~implicit_params
+           ~whole_annot
            ~ident
            ~module_:scope
            ~kind
@@ -174,7 +178,8 @@ let declare
            ~name_loc
            ~expr
            ~export
-           ~generated)
+           ~generated
+           ())
     in
     if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
     Hashtbl.add_exn program.toplevels ~key:name ~data:toplevel
@@ -215,16 +220,31 @@ let declare
        ~wrap_error
    | Let (name, implicit_params, args, annot, expr), _
    | Let_nonrec (name, implicit_params, args, annot, expr), _ ->
-     if not (List.is_empty implicit_params)
-     then
-       ignore
-         (Program_env.report
-            program
-            (wrap_error
-               (Typecheck_error.create
-                  ~loc:toplevel.loc
-                  Modular_implicits_not_implemented))
-          : Error_sink.Reported.t);
+     let implicit_params, args, expr, whole_annot =
+       match implicit_params, args, expr.txt with
+       | [], [], Fun ((_ :: _ as iparams), fargs, body) ->
+         iparams, fargs, body, true
+       | _ -> implicit_params, args, expr, false
+     in
+     let export =
+       match export, implicit_params with
+       | Some sym, _ :: _ ->
+         ignore
+           (Program_env.report
+              program
+              (wrap_error
+                 (Typecheck_error.create
+                    ~loc:sym.loc
+                    (Invalid_export
+                       { symbol = sym.txt
+                       ; reason =
+                           "functions with implicit module parameters cannot \
+                            be exported"
+                       })))
+            : Error_sink.Reported.t);
+         None
+       | _ -> export
+     in
      let kind : Toplevel_binding.Kind.t =
        match Nonempty_list.of_list args with
        | None -> Value
@@ -235,7 +255,15 @@ let declare
        | Let_nonrec _ -> true
        | _ -> false
      in
-     add_toplevel ~nonrec_ ~export kind name annot expr
+     add_toplevel
+       ~nonrec_
+       ~implicit_params
+       ~whole_annot
+       ~export
+       kind
+       name
+       annot
+       expr
    | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
    | External { name; ty; symbol }, _ ->
      (match Hashtbl.find program.exports symbol.txt with

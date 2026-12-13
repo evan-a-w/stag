@@ -228,8 +228,9 @@ val set_package_elaborate
   -> unit
 
 (** Registers the callback used by [Type_env] to elaborate [{M : S}] in
-    [Implicit_arrow] type expressions into a [Type.Implicit_sig.t] and a
-    [Local_lookup.Module.t] binding [M] in the codomain. *)
+    [Implicit_arrow] type expressions and implicit function parameters into a
+    [Type.Implicit_sig.t], its [Compiled_sig.t], and a [Local_lookup.Module.t]
+    binding [M] in the codomain. *)
 val set_implicit_sig_elaborate
   :  t
   -> (module_:Module_scope.t
@@ -239,7 +240,7 @@ val set_implicit_sig_elaborate
       -> param_name:string
       -> Syntax.Module_type.t
       -> loc:Loc.t
-      -> ( Type.Implicit_sig.t * Local_lookup.Module.t
+      -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
            , Typecheck_error.t )
            Result.t)
   -> unit
@@ -256,6 +257,13 @@ val find_implicit_type_params
   :  t
   -> Module_path.t
   -> (string * Canonical_name.t * Type.ty) list option
+
+(** All rigid type parameters [(name, cn, ty)] of enclosing [implicit module]s
+    in scope at [module_], innermost first. *)
+val enclosing_implicit_type_params
+  :  t
+  -> Module_scope.t
+  -> (string * Canonical_name.t * Type.ty) list
 
 (** Elaborates a type expression using [params] (bound locally, shadowing
     [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.
@@ -463,12 +471,28 @@ end
     in quotes and compile-time code. *)
 val elaborate
   :  ?local_lookup:Local_lookup.t
+  -> ?allow_implicit:bool
   -> t
   -> Module_scope.t
   -> Annotation_vars.t
   -> Syntax.Type_expr.t
   -> splices:bool
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
+(** Elaborates a function implicit parameter [{param_name : mty}] sharing
+    [Annotation_vars.t] with subsequent implicit parameters, value parameters,
+    and return annotations. *)
+val elaborate_implicit_param
+  :  ?local_lookup:Local_lookup.t
+  -> t
+  -> Module_scope.t
+  -> Annotation_vars.t
+  -> param_name:string
+  -> Syntax.Module_type.t
+  -> loc:Loc.t
+  -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
+       , Typecheck_error.t )
+       Result.t
 
 (** Evaluates (or retrieves the cached result of) the type splice [.~expr] at
     [loc] in [module_]. *)
@@ -650,6 +674,7 @@ val expand_aliases_for_viewpoint
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed
   :  ?local_lookup:Local_lookup.t
+  -> ?allow_implicit:bool
   -> t
   -> Module_scope.t
   -> Annotation_vars.t

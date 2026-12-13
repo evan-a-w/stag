@@ -143,11 +143,12 @@ let map_full name ~f =
 
 let unsubstitute_name levels name = map_full name ~f:(unsubstitute levels)
 
-let resubstitute_name levels name =
-  map_full name ~f:(fun path ->
-    List.fold (List.rev levels) ~init:path ~f:(fun path level ->
-      resubstituted_path level path))
+let resubstitute levels path =
+  List.fold (List.rev levels) ~init:path ~f:(fun path level ->
+    resubstituted_path level path)
 ;;
+
+let resubstitute_name levels name = map_full name ~f:(resubstitute levels)
 
 let body_paths levels path =
   List.fold levels ~init:[ path ] ~f:(fun paths level ->

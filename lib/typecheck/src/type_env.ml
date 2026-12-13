@@ -331,7 +331,7 @@ type t =
       -> param_name:string
       -> Syntax.Module_type.t
       -> loc:Loc.t
-      -> ( Type.Implicit_sig.t * Local_lookup.Module.t
+      -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
            , Typecheck_error.t )
            Result.t
   ; implicit_type_params :
@@ -2225,7 +2225,7 @@ let rec elaborate'
       else (
         let viewpoint = Option.value t.viewpoint ~default:module_ in
         let enclosing = enclosing_of_vars ~local_lookup t vars in
-        let%bind.Result implicit_sig, mod_handle =
+        let%bind.Result implicit_sig, _compiled, mod_handle =
           t.implicit_sig_elaborate
             ~module_
             ~viewpoint
@@ -2801,6 +2801,7 @@ and expand t (decl : Decl.t) ~args ~expansions body =
 
 let elaborate
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   t
   module_
   (vars : Annotation_vars.t)
@@ -2810,7 +2811,7 @@ let elaborate
   let elaborated =
     elaborate'
       ~local_lookup
-      ~allow_implicit:true
+      ~allow_implicit
       t
       module_
       (Annotation vars)
@@ -3554,11 +3555,39 @@ let set_attach_sized t ~ty ~row ~require_sized =
 let set_package_elaborate t f = t.package_elaborate <- f
 let set_implicit_sig_elaborate t f = t.implicit_sig_elaborate <- f
 
+let elaborate_implicit_param
+  ?(local_lookup = Local_lookup.empty)
+  t
+  module_
+  (vars : Annotation_vars.t)
+  ~param_name
+  mty
+  ~loc
+  =
+  let viewpoint = Option.value t.viewpoint ~default:module_ in
+  let enclosing = enclosing_of_vars ~local_lookup t (Vars.Annotation vars) in
+  t.implicit_sig_elaborate
+    ~module_
+    ~viewpoint
+    ~enclosing:(Some enclosing)
+    ~local_lookup
+    ~param_name
+    mty
+    ~loc
+;;
+
 let set_implicit_type_params t path params =
   Hashtbl.set t.implicit_type_params ~key:path ~data:params
 ;;
 
 let find_implicit_type_params t path = Hashtbl.find t.implicit_type_params path
+
+let enclosing_implicit_type_params t module_ =
+  List.concat_map
+    (Module_scope.enclosing_implicit_type_param_owners module_)
+    ~f:(fun owner ->
+      Hashtbl.find t.implicit_type_params owner |> Option.value ~default:[])
+;;
 
 let elaborate_with_enclosing
   _t
@@ -3729,6 +3758,61 @@ let prepare_kind t (decl : Decl.t) =
       let%map.Result elaborated, syntax = elaborate ty in
       elaborated, syntax, Member_modality.Id
   in
+  let rigid_params = enclosing_implicit_type_params t decl.module_ in
+  let check_no_rigid_param ~loc ty =
+    if List.is_empty rigid_params
+    then Ok ()
+    else (
+      let found = ref None in
+      let seen_nodes = Int.Hash_set.create () in
+      let rec check_ty ty =
+        if Option.is_some !found
+        then ()
+        else (
+          match Type.canonical_ty ty with
+          | TCon (cn, args) ->
+            (match
+               List.find rigid_params ~f:(fun (_, rcn, _) ->
+                 Canonical_name.equal cn rcn)
+             with
+             | Some (pname, _, _) -> found := Some pname
+             | None ->
+               List.iter args ~f:(function
+                 | Type.ATy a -> check_ty a
+                 | ARow r -> check_row r
+                 | AMode _ -> ()))
+          | TArrow (a, b, _) ->
+            check_ty a;
+            check_ty b
+          | TTuple ts -> List.iter ts ~f:check_ty
+          | TCode { inner; context; _ } ->
+            check_ty inner;
+            check_row context
+          | TRecord { id; row } | TVariant { id; row } ->
+            if Hash_set.strict_add seen_nodes id
+               |> Hash_set.Ok_or_duplicate.is_ok
+            then check_row row
+          | TVar _ | TPackage _ | TImplicit _ -> ())
+      and check_row row =
+        if Option.is_some !found
+        then ()
+        else (
+          match Type.canonical_row row with
+          | REmpty | RVar _ -> ()
+          | RExtend (_, _, _, _, entry_ty, rest) ->
+            check_ty entry_ty;
+            check_row rest)
+      in
+      check_ty ty;
+      match !found with
+      | None -> Ok ()
+      | Some param ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Implicit_type_param_in_nominal_type
+                { type_name = decl.name.name; param })))
+  in
   let canonical_name name = Canonical_name.create decl.name.module_ name in
   match decl.decl.kind with
   | Alias body ->
@@ -3749,8 +3833,12 @@ let prepare_kind t (decl : Decl.t) =
   | Variant constructors ->
     let%map.Result constructors =
       map_result constructors ~f:(fun ((name : Name.t), args) ->
-        let%map.Result args = map_result args ~f:member in
+        let%bind.Result args = map_result args ~f:member in
         let args, syntax, modalities = List.unzip3 args in
+        let%map.Result () =
+          List.fold_result args ~init:() ~f:(fun () ty ->
+            check_no_rigid_param ~loc:name.loc ty)
+        in
         ( { Signature.Constructor.name = name.txt; args; modalities }
         , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
     in
@@ -3760,7 +3848,8 @@ let prepare_kind t (decl : Decl.t) =
   | Record fields ->
     let%map.Result fields =
       map_result fields ~f:(fun ((name : Name.t), ty) ->
-        let%map.Result ty, syntax, modality = member ty in
+        let%bind.Result ty, syntax, modality = member ty in
+        let%map.Result () = check_no_rigid_param ~loc:name.loc ty in
         ( { Signature.Field.name = name.txt; ty; modality }
         , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
     in
@@ -5734,6 +5823,7 @@ let create
 
 let elaborate_viewed
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   t
   module_
   vars
@@ -5741,7 +5831,7 @@ let elaborate_viewed
   ~viewpoint
   =
   viewed t ~viewpoint (fun () ->
-    elaborate ~local_lookup t module_ vars expr ~splices:false)
+    elaborate ~local_lookup ~allow_implicit t module_ vars expr ~splices:false)
 ;;
 
 let params t name = Option.map (find t t.types name) ~f:Decl.params

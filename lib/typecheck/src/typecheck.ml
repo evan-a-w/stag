@@ -640,20 +640,23 @@ and resolved_value_type
   with
   | Some prim, _ -> Ok (Prim_types.prim_type scope prim, Typed.Var_ref.Prim prim)
   | None, Some toplevel ->
-    let%bind.Result found, seals =
-      Module_scope.resolved_seen
-        scope.module_
-        decl
-        Value
-        ~loc
-        ~unbound:(fun path -> Not_in_scope path)
-    in
-    let toplevel =
-      Option.value
-        (Program_env.find_toplevel scope.program found)
-        ~default:toplevel
-    in
-    seen_toplevel_type ?static t scope ~at toplevel ~seals ~loc
+    if Toplevel_binding.is_specialization toplevel
+    then seen_toplevel_type ?static t scope ~at toplevel ~seals:[] ~loc
+    else (
+      let%bind.Result found, seals =
+        Module_scope.resolved_seen
+          scope.module_
+          decl
+          Value
+          ~loc
+          ~unbound:(fun path -> Not_in_scope path)
+      in
+      let toplevel =
+        Option.value
+          (Program_env.find_toplevel scope.program found)
+          ~default:toplevel
+      in
+      seen_toplevel_type ?static t scope ~at toplevel ~seals ~loc)
   | None, None -> error ~loc (Not_in_scope (Syntax.Decl_path.of_canonical name))
 
 (* Generated code's variables are already resolved, so are found by binder
@@ -896,6 +899,177 @@ and check_toplevel t program (toplevel : Toplevel_binding.t) : Scc_frame.t =
           Imports.within program.imports (Toplevel toplevel.ident) ~f:(fun () ->
             check_toplevel_in t program toplevel scc ~index ~layouts)))
 
+(* Elaborates [{M1 : S1} {M2 : S2} ...] left-to-right into [scope], sharing
+   [scope.annotation_vars] with subsequent value parameters and return
+   annotations. Each parameter is added both to [local_modules] and as a
+   highest-precedence [local_implicits] entry carrying all transitive
+   [named_sigs]. *)
+and elaborate_implicit_params_into_scope
+  t
+  (scope : Scope.t)
+  (iparams : Syntax.Implicit_param.t list)
+  : Scope.t * Type.Implicit_sig.t list
+  =
+  Duplicates.report scope (List.map iparams ~f:fst) ~error:(fun name ->
+    Duplicate_parameter name);
+  let cur_scope, rev_isigs, rev_local_imps =
+    List.fold
+      iparams
+      ~init:(scope, [], [])
+      ~f:(fun (cur_scope, rev_isigs, rev_imps) (pname, pmty) ->
+        match
+          Type_env.elaborate_implicit_param
+            ~local_lookup:(Scope.local_lookup cur_scope)
+            cur_scope.program.type_env
+            cur_scope.module_
+            cur_scope.annotation_vars
+            ~param_name:pname.txt
+            pmty
+            ~loc:pmty.loc
+        with
+        | Error err ->
+          ignore (Scope.report cur_scope err : Error_sink.Reported.t);
+          cur_scope, rev_isigs, rev_imps
+        | Ok (isig, compiled, _mod_handle) ->
+          let lm =
+            Local_module.of_compiled_param
+              ~find_outer_local:(Scope.find_local_module_by_path cur_scope)
+              cur_scope.program
+              ~enclosing:cur_scope.module_
+              ~level:cur_scope.level
+              ~modes:(Scope.modes cur_scope)
+              ~loc:pmty.loc
+              compiled
+          in
+          let local_imp : Implicit_resolve.Local_implicit.t =
+            { name = pname.txt
+            ; source = Param { name = pname.txt; self = isig.self; lm }
+            ; sig_ = compiled
+            ; named_sigs = isig.named_sigs
+            ; type_params = []
+            ; implicit_params = []
+            ; loc = pmty.loc
+            }
+          in
+          let next_scope = Scope.add_local_module cur_scope pname.txt lm in
+          next_scope, isig :: rev_isigs, local_imp :: rev_imps)
+  in
+  let extended_scope =
+    Scope.push_local_implicits cur_scope (List.rev rev_local_imps)
+  in
+  extended_scope, List.rev rev_isigs
+
+(* Binds concrete resolved module arguments to [{M1 : S1} ...] in [spec_scope]
+   for specialisation: elaborates each [Si] against [spec_scope.annotation_vars]
+   so shared type variables (e.g. [{E : Eq with type t = 'a}]) unify with the
+   concrete argument's type members, registers each [Mi] in [local_modules], and
+   pushes [Mi] into Level-1 [local_implicits] so overrides propagate
+   transitively through inner implicit calls. *)
+and bind_specialised_implicits_into_scope
+  t
+  (spec_scope : Scope.t)
+  (iparams : Syntax.Implicit_param.t list)
+  (bound_args :
+    (Local_module.t
+    * Implicit_resolve.Local_implicit.source
+    * Canonical_name.Set.t)
+      list)
+  : Scope.t
+  =
+  let cur_scope, rev_local_imps =
+    List.fold2_exn
+      iparams
+      bound_args
+      ~init:(spec_scope, [])
+      ~f:(fun (cur_scope, rev_imps) (pname, pmty) (lm, source, extra_sigs) ->
+        let compiled_opt, isig_opt =
+          match
+            Type_env.elaborate_implicit_param
+              ~local_lookup:(Scope.local_lookup cur_scope)
+              cur_scope.program.type_env
+              cur_scope.module_
+              cur_scope.annotation_vars
+              ~param_name:pname.txt
+              pmty
+              ~loc:pmty.loc
+          with
+          | Ok (isig, compiled, _) ->
+            (* Unify any manifest [with type t = rhs] against [lm]'s type member
+               so shared annotation variables like ['a] become bound. *)
+            List.iter isig.with_types ~f:(fun (w : Type.Implicit_with_type.t) ->
+              if List.is_empty w.module_path && List.is_empty w.params
+              then
+                Option.iter (Local_module.find_type lm [ w.name ]) ~f:(fun cn ->
+                  let arg_ty =
+                    Type_env.con
+                      cur_scope.program.type_env
+                      ~viewpoint:cur_scope.module_
+                      cn
+                      []
+                  in
+                  ignore
+                    (Unify.unify_ty t ~ty1:arg_ty ~ty2:w.rhs
+                     : (unit, _) Result.t)));
+            Some compiled, Some isig
+          | Error _ -> None, None
+        in
+        let named_sigs =
+          match isig_opt with
+          | Some isig -> Set.union isig.named_sigs extra_sigs
+          | None -> extra_sigs
+        in
+        (* Strengthen [compiled] with [lm]'s actual types so Level-1 resolution
+           inside the specialised body matches the concrete target types. *)
+        let sig_for_resolve =
+          let base_sig =
+            match compiled_opt with
+            | Some compiled -> compiled
+            | None ->
+              Compiled_sig.Sig
+                { self = lm.path
+                ; items = []
+                ; named_sigs
+                ; sig_origin = None
+                ; dropped = Intact
+                ; witness = None
+                }
+          in
+          let resolve_type (cn : Canonical_name.t) args =
+            match Local_module.find_type lm [ cn.name ] with
+            | Some real_cn ->
+              Type_env.con
+                cur_scope.program.type_env
+                ~viewpoint:cur_scope.module_
+                real_cn
+                args
+            | None -> Type.TCon (cn, args)
+          in
+          Compiled_sig.strengthen
+            t
+            ~target:lm.path
+            ~submodule_target:(fun ~prefix:_ -> None)
+            ~resolve_type
+            base_sig
+        in
+        let local_imp : Implicit_resolve.Local_implicit.t =
+          { name = pname.txt
+          ; source
+          ; sig_ = sig_for_resolve
+          ; named_sigs
+          ; type_params = []
+          ; implicit_params = []
+          ; loc = pmty.loc
+          }
+        in
+        let next_scope = Scope.add_local_module cur_scope pname.txt lm in
+        next_scope, local_imp :: rev_imps)
+  in
+  Scope.push_local_implicits cur_scope (List.rev rev_local_imps)
+
+and wrap_implicit_sigs (isigs : Type.Implicit_sig.t list) (inner_ty : Type.ty) =
+  List.fold_right isigs ~init:inner_ty ~f:(fun param body ->
+    Type.TImplicit { param; body })
+
 and check_toplevel_in
   t
   program
@@ -904,166 +1078,248 @@ and check_toplevel_in
   ~index
   ~layouts
   =
-  Type_env.with_viewpoint program.type_env toplevel.module_
-  @@ fun () ->
-  let unfinished = Stack.length program.unfinished in
-  let mark = Program_env.mark program in
-  let rank = Scc_frame.toplevel_rank in
-  let sites =
-    Allocation_sites.create toplevel.ident ~fresh:(fun () ->
-      Program_env.allocation_id program)
-  in
-  let scope =
-    { Scope.program
-    ; level = 0
-    ; rank
-    ; locals = Env.create ()
-    ; local_modules = String.Map.empty
-    ; local_struct = None
-    ; quote = None
-    ; module_ = toplevel.module_
-    ; scc
-    ; annotation_vars =
-        Type_env.Annotation_vars.create
-          ~signature:toplevel.declared
-          program.type_env
-          ~rank
-    ; in_expect_test = false
-    ; generated = toplevel.generated
-    ; syntax_splice = None
-    ; locks = []
-    ; params = []
-    ; allocations = Some sites
-    ; owner = None
-    ; uses = Uses.of_code program scc
-    ; pending_splices = Pending_splices.create ()
-    ; expansion = false
-    ; warnings = Module_scope.warnings toplevel.module_
-    ; check_modes = true
-    }
-  in
-  let modes = Scope.modes scope in
-  let fn =
-    Function_type.create
-      ~result:(if Toplevel_binding.is_mut toplevel then `Join else `Fresh)
-      ~c_export:(Option.is_some toplevel.export)
-      t
-      scope
-      ~args:(List.map (Toplevel_binding.args toplevel) ~f:Source.Expr.binding)
-      ~annot:toplevel.annot
-      ~res_mode:
-        (if Toplevel_binding.is_function toplevel then toplevel.mode else None)
-      ~body:(Source.Expr.Syntax toplevel.expr)
-      ~loc:(Toplevel_binding.error_loc toplevel)
-  in
-  let { Function_type.args; res_ty; ty; export_c_ints; _ } = fn in
-  match toplevel.state with
-  | In_progress _ | Done _ ->
-    (* Checked while elaborating its annotations, through a type splice that
-       uses it: the cycle is reported. *)
-    Scc_frame.create index (Toplevel toplevel)
-  | Unchecked ->
-    Stack.push program.unfinished ty;
-    let loc = Toplevel_binding.error_loc toplevel in
-    let name = Toplevel_binding.shown_name toplevel in
-    let rules =
-      if toplevel.declared
-      then
-        Mode_rules.Toplevel.declared
-          modes
-          ~mut:(Toplevel_binding.is_mut toplevel)
-          (Option.value_exn toplevel.mode)
-          ~var:(Scope.mode_var scope)
-          ~name
-          ~loc
-      else
-        Mode_rules.Toplevel.create
-          modes
-          ~is_function:(Toplevel_binding.is_function toplevel)
-          ~mut:(Toplevel_binding.is_mut toplevel)
-          toplevel.mode
-          ~var:(Scope.mode_var scope)
-          ~name
-          ~loc
-    in
-    Toplevel_binding.set_state
-      toplevel
-      (In_progress
-         { index
-         ; ty
-         ; args = List.map args ~f:fst
-         ; mode = rules.binding
-         ; init_mode = rules.value
-         ; held = rules.held
-         ; body = None
-         ; partials = []
-         ; recursive = false
-         ; sites
-         ; export_c_ints
-         });
-    let body =
-      match
-        match toplevel.kind with
-        | External external_ -> check_external t scope external_ ~ty:res_ty
-        | Function _ ->
-          let body, partials =
-            check_body t scope ~closure:rules.value ~fn ~loc:toplevel.expr.loc
-          in
-          (match toplevel.state with
-           | In_progress in_progress -> in_progress.partials <- partials
-           | Unchecked | Done _ -> ());
-          body
-        | Value ->
-          check_expr
-            ~alias:true
-            t
-            scope
-            ~at:rules.expected
-            ~expr:(Source.Expr.Syntax toplevel.expr)
-            ~ty:res_ty
-        | Mut ->
-          check_expr
-            t
-            scope
-            ~at:rules.expected
-            ~expr:(Source.Expr.Syntax toplevel.expr)
-            ~ty:res_ty
-      with
-      | body -> body
-      | exception Program_env.Uses_unfinished ->
-        Compile_time.abandon program scc ~unfinished;
-        raise Program_env.Uses_unfinished
-    in
-    Pending_splices.settle scope.pending_splices;
-    Uses.code_checked t scope;
-    Mode_rules.Toplevel.outlives modes rules ~ty ~name ~loc;
+  (* For a functor instance's toplevel (non-specialisation), ensure the
+     corresponding functor-body toplevel has been checked first so its implicit
+     resolutions are recorded for functor-instance & [Splice_agreement]
+     coherence. *)
+  if Module_scope.in_instance toplevel.module_
+     && not (Toplevel_binding.is_specialization toplevel)
+  then
     Option.iter
-      (Program_env.reported_since program ~since:mark)
-      ~f:(Component.fail scc.component);
-    (match toplevel.state with
-     | In_progress in_progress -> in_progress.body <- Some body
-     | Unchecked | Done _ ->
-       raise_s
-         [%message
-           "check_toplevel: not in progress" (toplevel : Toplevel_binding.t)]);
-    if scc.lowlink = index
-    then (
-      let members = scc.pending in
-      Scc_finish.finish_scc
+      (Module_scope.in_body
+         toplevel.module_
+         (Typed.Toplevel_ident.name toplevel.ident))
+      ~f:(fun (body_cn, _, _) ->
+        match Program_env.find_toplevel program body_cn with
+        | Some body_tl
+          when match body_tl.state with
+               | Unchecked -> true
+               | In_progress _ | Done _ -> false ->
+          ignore (check_toplevel t program body_tl : Scc_frame.t)
+        | _ -> ());
+  let run () =
+    Type_env.with_viewpoint program.type_env toplevel.module_
+    @@ fun () ->
+    let unfinished = Stack.length program.unfinished in
+    let mark = Program_env.mark program in
+    let rank = Scc_frame.toplevel_rank in
+    let sites =
+      Allocation_sites.create toplevel.ident ~fresh:(fun () ->
+        Program_env.allocation_id program)
+    in
+    let base_scope =
+      { Scope.program
+      ; level = 0
+      ; rank
+      ; locals = Env.create ()
+      ; local_modules = String.Map.empty
+      ; local_implicits = []
+      ; local_implicit_funs = String.Map.empty
+      ; local_spec_memo = Scope.Local_spec_key.Table.create ()
+      ; local_struct = None
+      ; quote = None
+      ; module_ = toplevel.module_
+      ; scc
+      ; annotation_vars =
+          Type_env.Annotation_vars.create
+            ~signature:toplevel.declared
+            program.type_env
+            ~rank
+      ; in_expect_test = false
+      ; in_generic_implicit_body = Toplevel_binding.has_implicit_params toplevel
+      ; generated = toplevel.generated
+      ; syntax_splice = None
+      ; locks = []
+      ; params = []
+      ; allocations = Some sites
+      ; owner = None
+      ; uses = Uses.of_code program scc
+      ; pending_splices = Pending_splices.create ()
+      ; pending_implicits = Queue.create ()
+      ; expansion = false
+      ; warnings = Module_scope.warnings toplevel.module_
+      ; check_modes = true
+      }
+    in
+    let scope, implicit_sigs =
+      match toplevel.implicit_params, toplevel.bound_implicits with
+      | (_ :: _ as iparams), _ ->
+        elaborate_implicit_params_into_scope t base_scope iparams
+      | [], Some (iparams, arg_path_and_viewpoints) ->
+        let bound_args =
+          List.map arg_path_and_viewpoints ~f:(fun (arg_path, caller_vp) ->
+            let lm =
+              Implicit_specialize.local_module_of_static
+                t
+                program
+                ~viewpoint:caller_vp
+                ~rank:base_scope.rank
+                arg_path
+            in
+            let extra_sigs =
+              match
+                Implicit_entry.Store.find program.implicit_store arg_path
+              with
+              | Some e -> e.named_sigs
+              | None -> Canonical_name.Set.empty
+            in
+            let source : Implicit_resolve.Local_implicit.source =
+              match Module_scope.find_module_at_path caller_vp arg_path with
+              | Some m ->
+                Static_alias
+                  { name = Module_path.to_string arg_path
+                  ; path = arg_path
+                  ; scope = m
+                  }
+              | None ->
+                Local_struct { name = Module_path.to_string arg_path; lm }
+            in
+            lm, source, extra_sigs)
+        in
+        ( bind_specialised_implicits_into_scope t base_scope iparams bound_args
+        , [] )
+      | [], None -> base_scope, []
+    in
+    let modes = Scope.modes scope in
+    let fn_annot = if toplevel.whole_annot then None else toplevel.annot in
+    let fn =
+      Function_type.create
+        ~result:(if Toplevel_binding.is_mut toplevel then `Join else `Fresh)
+        ~c_export:(Option.is_some toplevel.export)
         t
-        program
-        members
-        ~layouts
-        ~component:scc.component
-        ~quoting:scc.quoting
-        ~siblings:(Scc_frame.siblings scc)
-        ~reopened:scc.reopened;
-      Scc_frame.clear scc;
-      while Stack.length program.unfinished > unfinished do
-        Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
-      done;
-      Scc_finish.settle t program members);
-    scc
+        scope
+        ~args:(List.map (Toplevel_binding.args toplevel) ~f:Source.Expr.binding)
+        ~annot:fn_annot
+        ~res_mode:
+          (if Toplevel_binding.is_function toplevel then toplevel.mode else None)
+        ~body:(Source.Expr.Syntax toplevel.expr)
+        ~loc:(Toplevel_binding.error_loc toplevel)
+    in
+    let { Function_type.args; res_ty; ty = inner_ty; export_c_ints; _ } = fn in
+    let ty = wrap_implicit_sigs implicit_sigs inner_ty in
+    (* If [let f : {M : S} -> ... = fun {M : S} ...], check whole annotation. *)
+    if toplevel.whole_annot && Toplevel_binding.has_implicit_params toplevel
+    then
+      Option.iter toplevel.annot ~f:(fun whole_annot ->
+        match
+          Scope.elaborate_resolved ~allow_implicit:true base_scope whole_annot
+        with
+        | Error err -> ignore (Scope.report scope err : Error_sink.Reported.t)
+        | Ok (annot_ty, _) ->
+          ignore
+            (Scope.unifies t scope ~ty1:ty ~ty2:annot_ty ~loc:whole_annot.loc
+             : bool));
+    match toplevel.state with
+    | In_progress _ | Done _ ->
+      (* Checked while elaborating its annotations, through a type splice that
+         uses it: the cycle is reported. *)
+      Scc_frame.create index (Toplevel toplevel)
+    | Unchecked ->
+      Stack.push program.unfinished ty;
+      let loc = Toplevel_binding.error_loc toplevel in
+      let name = Toplevel_binding.shown_name toplevel in
+      let rules =
+        if toplevel.declared
+        then
+          Mode_rules.Toplevel.declared
+            modes
+            ~mut:(Toplevel_binding.is_mut toplevel)
+            (Option.value_exn toplevel.mode)
+            ~var:(Scope.mode_var scope)
+            ~name
+            ~loc
+        else
+          Mode_rules.Toplevel.create
+            modes
+            ~is_function:(Toplevel_binding.is_function toplevel)
+            ~mut:(Toplevel_binding.is_mut toplevel)
+            toplevel.mode
+            ~var:(Scope.mode_var scope)
+            ~name
+            ~loc
+      in
+      Toplevel_binding.set_state
+        toplevel
+        (In_progress
+           { index
+           ; ty
+           ; args = List.map args ~f:fst
+           ; mode = rules.binding
+           ; init_mode = rules.value
+           ; held = rules.held
+           ; body = None
+           ; partials = []
+           ; recursive = false
+           ; sites
+           ; export_c_ints
+           });
+      let body =
+        match
+          match toplevel.kind with
+          | External external_ -> check_external t scope external_ ~ty:res_ty
+          | Function _ ->
+            let body, partials =
+              check_body t scope ~closure:rules.value ~fn ~loc:toplevel.expr.loc
+            in
+            (match toplevel.state with
+             | In_progress in_progress -> in_progress.partials <- partials
+             | Unchecked | Done _ -> ());
+            body
+          | Value ->
+            check_expr
+              ~alias:true
+              t
+              scope
+              ~at:rules.expected
+              ~expr:(Source.Expr.Syntax toplevel.expr)
+              ~ty:res_ty
+          | Mut ->
+            check_expr
+              t
+              scope
+              ~at:rules.expected
+              ~expr:(Source.Expr.Syntax toplevel.expr)
+              ~ty:res_ty
+        with
+        | body -> body
+        | exception Program_env.Uses_unfinished ->
+          Compile_time.abandon program scc ~unfinished;
+          raise Program_env.Uses_unfinished
+      in
+      Scope.settle_pending scope;
+      Uses.code_checked t scope;
+      Mode_rules.Toplevel.outlives modes rules ~ty:inner_ty ~name ~loc;
+      Option.iter
+        (Program_env.reported_since program ~since:mark)
+        ~f:(Component.fail scc.component);
+      (match toplevel.state with
+       | In_progress in_progress -> in_progress.body <- Some body
+       | Unchecked | Done _ ->
+         raise_s
+           [%message
+             "check_toplevel: not in progress" (toplevel : Toplevel_binding.t)]);
+      if scc.lowlink = index
+      then (
+        let members = scc.pending in
+        Scc_finish.finish_scc
+          t
+          program
+          members
+          ~layouts
+          ~component:scc.component
+          ~quoting:scc.quoting
+          ~siblings:(Scc_frame.siblings scc)
+          ~reopened:scc.reopened;
+        Scc_frame.clear scc;
+        while Stack.length program.unfinished > unfinished do
+          Unify.lower_ty ~rank:0 (Stack.pop_exn program.unfinished)
+        done;
+        Scc_finish.settle t program members);
+      scc
+  in
+  if Toplevel_binding.is_specialization toplevel
+  then Program_env.with_specialize_depth program ~f:(fun _ -> run ())
+  else run ()
 
 (* Its modes are as declared: C code is trusted to keep to them. *)
 and check_external
@@ -1344,53 +1600,57 @@ and expr_type_of_view
          (Type resolved)
          (TCon (Prelude_name.Stag.Type.t, [ ATy elaborated ])))
   | Var (Path (path, annot)) ->
-    (match
-       Mode_rules.annotated_use
-         modes
-         at
-         ~annot:annot.mode
-         ~var:(Scope.mode_var scope)
-         ~loc
-         (fun at ->
-            match Pack_check.find_local_value scope path with
-            | Some (Ok binding) ->
-              Pack_check.local_value_expr
-                (pack_callbacks ())
-                t
-                scope
-                ~at
-                ~loc
-                ~name:(Syntax.Decl_path.to_string path)
-                binding
-            | Some (Error err) -> Error err
-            | None ->
-              let%map.Result ty, var_ref, views =
-                match path with
-                | Path _ | Root _ | Resolved_module _ ->
-                  named_var_type t scope ~at ~path ~loc
-                | Resolved decl ->
-                  let%map.Result ty, var_ref =
-                    resolved_value_type t scope ~at decl ~loc
-                  in
-                  ty, var_ref, decl.views
-              in
-              node (Var (var_ref, views)) ty)
-     with
-     | Error error -> fail error
-     | Ok var ->
-       let annotated = Option.is_some annot.ty || Option.is_some annot.mode in
-       let var =
-         if applied && not annotated
-         then var
-         else Prim_types.value_sites ~alias:(alias && not annotated) scope var
-       in
-       annotate
+    var_or_implicit_app_type
+      ?expected
+      ~hint
+      ~applied
+      ~alias
+      t
+      scope
+      ~at
+      ~loc
+      ~path
+      ~annot
+      ~explicit_args:[]
+  | Implicit_app (f, arg) ->
+    let rec collect expr acc =
+      match Source.Expr.view expr with
+      | Implicit_app (inner, m) -> collect inner (m :: acc)
+      | _ -> expr, acc
+    in
+    let head, explicit_args = collect f [ arg ] in
+    (match Source.Expr.view head with
+     | Var (Path (path, annot)) ->
+       var_or_implicit_app_type
+         ?expected
+         ~hint
+         ~applied
+         ~alias
          t
          scope
-         var
-         annot
-         ~elaborated:(Option.map annot.ty ~f:(Scope.elaborate_resolved scope))
-         ~loc)
+         ~at
+         ~loc
+         ~path
+         ~annot
+         ~explicit_args
+     | Fun { implicit_params = _ :: _ as iparams; args; body } ->
+       check_anon_implicit_fun
+         ?expected
+         ~hint
+         t
+         scope
+         ~at
+         ~loc
+         ~fn_loc:(Source.Expr.loc head)
+         ~implicit_params:iparams
+         ~args
+         ~body
+         ~explicit_args
+     | _ ->
+       let head_typed = expr_type t scope ~at ~expr:head in
+       fail
+         ~children:[ head_typed ]
+         (Typecheck_error.create ~loc Not_an_implicit_function))
   | Marked (Nontail, inner) ->
     let inner =
       expr_type
@@ -1512,21 +1772,55 @@ and expr_type_of_view
        let var = node (Var (var_ref, views)) ty in
        if applied then var else Prim_types.value_sites ~alias scope var)
   | App (f, x) -> application_type ?expected ~hint ~applied t scope ~at ~loc f x
-  | Let { binder; nonrec_; args; annot; mode = mode_annot; body; in_ } ->
-    let_type
-      ?expected
-      ~hint
-      t
-      scope
-      ~at
-      ~loc
-      ~nonrec_
-      ~binder
-      ~args
-      ~annot
-      ~mode_annot
-      ~body
-      ~in_
+  | Let
+      { binder
+      ; nonrec_
+      ; implicit_params
+      ; args
+      ; annot
+      ; mode = mode_annot
+      ; body
+      ; in_
+      } ->
+    let implicit_params, args, body, whole_annot =
+      match implicit_params, args, Source.Expr.view body with
+      | [], [], Fun { implicit_params = _ :: _ as iparams; args = fargs; body }
+        -> iparams, fargs, body, true
+      | _ -> implicit_params, args, body, false
+    in
+    if List.is_empty implicit_params
+    then
+      let_type
+        ?expected
+        ~hint
+        t
+        scope
+        ~at
+        ~loc
+        ~nonrec_
+        ~binder
+        ~args
+        ~annot
+        ~mode_annot
+        ~body
+        ~in_
+    else
+      check_local_implicit_let
+        ?expected
+        ~hint
+        t
+        scope
+        ~at
+        ~loc
+        ~nonrec_
+        ~binder
+        ~implicit_params
+        ~args
+        ~annot
+        ~mode_annot
+        ~whole_annot
+        ~body
+        ~in_
   | Seq (first, second) ->
     let first, (_ : Mode.Var.t) =
       Mode_rules.evaluate modes at ~loc ~why:"it is sequenced" (fun first_at ->
@@ -1556,7 +1850,20 @@ and expr_type_of_view
       ~body
       ~in_
   | Assign (var, value) -> assign_type t scope ~at ~loc var value
-  | Fun { args; body } ->
+  | Fun { implicit_params = _ :: _ as iparams; args; body } ->
+    check_anon_implicit_fun
+      ?expected
+      ~hint
+      t
+      scope
+      ~at
+      ~loc
+      ~fn_loc:loc
+      ~implicit_params:iparams
+      ~args
+      ~body
+      ~explicit_args:[]
+  | Fun { implicit_params = []; args; body } ->
     let fn =
       Function_type.create t scope ~args ~annot:None ~res_mode:None ~body ~loc
     in
@@ -1935,13 +2242,14 @@ and expr_type_of_view
       ~loc
       mod_expr
       mty_opt
-  | Let_module { name; mty; mod_expr; body } ->
+  | Let_module { name; mty; mod_expr; body; implicit_ } ->
     Pack_check.let_module_type
       (pack_callbacks ())
       t
       scope
       ~at
       ~loc
+      ~implicit_
       ~name
       ~mty
       ~mod_expr
@@ -2536,6 +2844,7 @@ and let_type_k
       rank = scope.rank + 1
     ; uses = Local_uses.enter scope.uses
     ; pending_splices = Pending_splices.create ()
+    ; pending_implicits = Queue.create ()
     }
   in
   let is_function = not (List.is_empty args) in
@@ -2623,7 +2932,7 @@ and let_type_k
   let { Function_type.args = arg_types; annots; result_annot; ty; _ } = fn in
   let args = List.map arg_types ~f:fst in
   (* Its splices' entries may make its mode one not generalized. *)
-  Pending_splices.settle inner.pending_splices;
+  Scope.settle_pending ~bubble_to:scope inner;
   let generalized = Uses.generalizes scope mode ~is_function ~loc in
   let decided errors =
     List.iter errors ~f:(fun error ->
@@ -2701,6 +3010,1587 @@ and let_type_k
        ; generalized
        })
     in_.ty
+
+(* Helper types and functions for modular implicit calls, local implicit
+   functions, anonymous implicit lambdas, and inline specialisation. *)
+and resolve_explicit_implicit_arg
+  t
+  (scope : Scope.t)
+  ~(param : Type.Implicit_sig.t)
+  ~(targets : (string * Type.ty) list)
+  (arg_path : Syntax.Decl_path.t Located.t)
+  : ( [ `Resolved of Implicit_resolve.Resolved.t
+      | `Explicit_functor of Implicit_entry.t * Implicit_resolve.Obligation.t
+      ]
+      , Typecheck_error.t )
+      Result.t
+  =
+  let loc = arg_path.loc in
+  let check_ground_sig
+    ~(arg_name : string)
+    ~(arg_lm : Local_module.t)
+    ~has_named_sig
+    : (unit, Typecheck_error.t) Result.t
+    =
+    let sig_ok =
+      if has_named_sig
+      then true
+      else (
+        let expected_compiled =
+          match param.sig_name with
+          | Some cn -> Program_env.find_compiled_module_type scope.program cn
+          | None -> Option.map param.inline_sig ~f:Package_sig.to_compiled_sig
+        in
+        match expected_compiled with
+        | None -> true
+        | Some csig ->
+          Pack_check.check_local_matches_sig
+            (pack_callbacks ())
+            t
+            scope
+            ~loc
+            ~name:param.param
+            ~source:arg_lm
+            csig)
+    in
+    if not sig_ok
+    then
+      Error
+        (Typecheck_error.already_reported
+           (Error_sink.Reported.assume Signature_check))
+    else
+      List.fold_result targets ~init:() ~f:(fun () (tname, goal_ty) ->
+        match Local_module.find_type arg_lm [ tname ] with
+        | None ->
+          Error
+            (Typecheck_error.create
+               ~loc
+               (Implicit_arg_mismatch
+                  { param = param.param
+                  ; arg = arg_name
+                  ; reason = sprintf "missing type member `%s`" tname
+                  }))
+        | Some cn ->
+          let arg_ty =
+            Type_env.con scope.program.type_env ~viewpoint:scope.module_ cn []
+          in
+          Unify.unify_ty t ~ty1:arg_ty ~ty2:goal_ty
+          |> Result.map_error ~f:(Typecheck_error.unification_error ~loc))
+  in
+  let rec resolve_arg_path (dp : Syntax.Decl_path.t) ~loc
+    : ( [ `Local of
+          string * Local_module.t * Compiled_sig.t option * Canonical_name.Set.t
+        | `Static of Module_scope.t
+        | `Apply_local of Module_path.t * Implicit_resolve.Resolved.t list
+        ]
+        , Typecheck_error.t )
+        Result.t
+    =
+    match dp with
+    | Path segs ->
+      (match List.rev segs with
+       | Apply (fname, fargs) :: rev_prefix ->
+         let any_local =
+           List.exists fargs ~f:(function
+             | Syntax.Decl_path.Path [ Name n ] ->
+               Option.is_some (Scope.find_local_module scope n)
+             | _ -> false)
+         in
+         if any_local
+         then (
+           let functor_dp =
+             Syntax.Decl_path.Path
+               (List.rev (Syntax.Path.Segment.Name fname :: rev_prefix))
+           in
+           let%bind.Result fmod, _ =
+             Module_scope.find_module_ordered
+               ~functor_ok:true
+               scope.module_
+               functor_dp
+               ~loc
+           in
+           let%map.Result resolved_args =
+             List.map fargs ~f:(fun a ->
+               match%map.Result resolve_arg_path a ~loc with
+               | `Local (name, (lm : Local_module.t), csig_opt, named_sigs) ->
+                 let sig_ =
+                   Option.value
+                     csig_opt
+                     ~default:
+                       (Compiled_sig.Sig
+                          { self = lm.path
+                          ; items = []
+                          ; named_sigs
+                          ; sig_origin = None
+                          ; dropped = Intact
+                          ; witness = None
+                          })
+                 in
+                 Implicit_resolve.Resolved.Local { name; lm; sig_ }
+               | `Static m ->
+                 Implicit_resolve.Resolved.Static (Module_scope.path m)
+               | `Apply_local (fp, args) ->
+                 Implicit_resolve.Resolved.Apply_implicit
+                   { functor_path = fp; args })
+             |> Result.all
+           in
+           `Apply_local (Module_scope.path fmod, resolved_args))
+         else (
+           let%map.Result m, _ =
+             Module_scope.find_module_ordered
+               ~functor_ok:true
+               scope.module_
+               dp
+               ~loc
+           in
+           `Static m)
+       | _ ->
+         (match Syntax.Path.names segs with
+          | Some (first :: rest) ->
+            (match Scope.find_local_module scope first with
+             | Some lm ->
+               (match Local_module.find_submodule lm rest with
+                | Some sub ->
+                  let csig_opt, named_sigs =
+                    if List.is_empty rest
+                    then (
+                      match Scope.find_local_implicit_by_name scope first with
+                      | Some li -> Some li.sig_, li.named_sigs
+                      | None -> None, Canonical_name.Set.empty)
+                    else None, Canonical_name.Set.empty
+                  in
+                  Ok
+                    (`Local
+                      (Syntax.Decl_path.to_string dp, sub, csig_opt, named_sigs))
+                | None ->
+                  Error (Typecheck_error.create ~loc (Unbound_module dp)))
+             | None ->
+               let%map.Result m, _ =
+                 Module_scope.find_module_ordered
+                   ~functor_ok:true
+                   scope.module_
+                   dp
+                   ~loc
+               in
+               `Static m)
+          | Some [] | None ->
+            let%map.Result m, _ =
+              Module_scope.find_module_ordered
+                ~functor_ok:true
+                scope.module_
+                dp
+                ~loc
+            in
+            `Static m))
+    | Root _ | Resolved _ | Resolved_module _ ->
+      let%map.Result m, _ =
+        Module_scope.find_module_ordered ~functor_ok:true scope.module_ dp ~loc
+      in
+      `Static m
+  in
+  let%bind.Result resolved_kind = resolve_arg_path arg_path.txt ~loc in
+  match resolved_kind with
+  | `Local (name, (lm : Local_module.t), csig_opt, named_sigs) ->
+    let has_named_sig =
+      match param.sig_name with
+      | Some cn -> Set.mem named_sigs cn
+      | None -> false
+    in
+    let%map.Result () =
+      check_ground_sig ~arg_name:name ~arg_lm:lm ~has_named_sig
+    in
+    let sig_ =
+      Option.value
+        csig_opt
+        ~default:
+          (Compiled_sig.Sig
+             { self = lm.path
+             ; items = []
+             ; named_sigs
+             ; sig_origin = None
+             ; dropped = Intact
+             ; witness = None
+             })
+    in
+    `Resolved (Implicit_resolve.Resolved.Local { name; lm; sig_ })
+  | `Apply_local (functor_path, args) ->
+    Program_env.import_module scope.program functor_path;
+    (match Module_path.split_last functor_path with
+     | Some (parent, _) ->
+       Option.iter
+         (Module_scope.find_module_at_path scope.module_ parent)
+         ~f:(Program_env.ensure_module_implicits scope.program)
+     | None -> ());
+    (match
+       Implicit_entry.Store.find scope.program.implicit_store functor_path
+     with
+     | None ->
+       Ok
+         (`Resolved
+           (Implicit_resolve.Resolved.Apply_implicit { functor_path; args }))
+     | Some entry ->
+       let expected_n = List.length entry.implicit_params in
+       let got_n = List.length args in
+       let arg_display = Syntax.Decl_path.to_string arg_path.txt in
+       if got_n <> expected_n
+       then
+         Error
+           (Typecheck_error.create
+              ~loc
+              (Implicit_arg_mismatch
+                 { param = param.param
+                 ; arg = arg_display
+                 ; reason =
+                     sprintf "expected %d arguments, got %d" expected_n got_n
+                 }))
+       else (
+         let sig_matches =
+           match param.sig_name with
+           | Some cn -> Implicit_entry.matches_sig entry cn
+           | None -> true
+         in
+         if not sig_matches
+         then
+           Error
+             (Typecheck_error.create
+                ~loc
+                (Implicit_arg_mismatch
+                   { param = param.param
+                   ; arg = arg_display
+                   ; reason =
+                       "signature does not match expected implicit parameter"
+                   }))
+         else (
+           let rec check_args
+             (rem_params : Compiled_sig.Param.t list)
+             (rem_args : Implicit_resolve.Resolved.t list)
+             (cur_sig : Compiled_sig.t)
+             =
+             match rem_params, rem_args with
+             | [], [] -> Ok cur_sig
+             | p :: p_rest, arg :: a_rest ->
+               let lm_opt, arg_named_sigs =
+                 match arg with
+                 | Local { lm; sig_; _ } ->
+                   Some lm, Compiled_sig.named_sigs sig_
+                 | Static mpath ->
+                   let lm =
+                     Implicit_specialize.local_module_of_static
+                       t
+                       scope.program
+                       ~viewpoint:scope.module_
+                       ~rank:scope.rank
+                       mpath
+                   in
+                   let sigs =
+                     match
+                       Implicit_entry.Store.find
+                         scope.program.implicit_store
+                         mpath
+                     with
+                     | Some e -> e.named_sigs
+                     | None -> Canonical_name.Set.empty
+                   in
+                   Some lm, sigs
+                 | Apply_implicit _ | Synthesized _ ->
+                   None, Canonical_name.Set.empty
+               in
+               let%bind.Result () =
+                 match lm_opt with
+                 | None -> Ok ()
+                 | Some arg_lm ->
+                   let p_sigs = Compiled_sig.named_sigs p.sig_ in
+                   let already_ok =
+                     (not (Set.is_empty p_sigs))
+                     && Set.is_subset p_sigs ~of_:arg_named_sigs
+                   in
+                   if already_ok
+                   then Ok ()
+                   else if Pack_check.check_local_matches_sig
+                             (pack_callbacks ())
+                             t
+                             scope
+                             ~loc
+                             ~name:p.name
+                             ~source:arg_lm
+                             p.sig_
+                   then Ok ()
+                   else
+                     Error
+                       (Typecheck_error.already_reported
+                          (Error_sink.Reported.assume Signature_check))
+               in
+               let cn_to_ty = Canonical_name.Table.create () in
+               let param_path = Module_path.self p.self [] in
+               Option.iter lm_opt ~f:(fun arg_lm ->
+                 match p.sig_ with
+                 | Functor _ -> ()
+                 | Sig { items; _ } ->
+                   List.iter items ~f:(function
+                     | Compiled_sig.Item.Type
+                         { decl = { name = tname; params = []; _ }; _ } ->
+                       Option.iter
+                         (Local_module.find_type arg_lm [ tname ])
+                         ~f:(fun cn ->
+                           let ty =
+                             Type_env.con
+                               scope.program.type_env
+                               ~viewpoint:scope.module_
+                               cn
+                               []
+                           in
+                           Hashtbl.set
+                             cn_to_ty
+                             ~key:(Canonical_name.create param_path tname)
+                             ~data:ty)
+                     | _ -> ()));
+               let replace_ty ty =
+                 if Hashtbl.is_empty cn_to_ty
+                 then ty
+                 else
+                   Compiled_sig.rewrite_ty_cons
+                     t
+                     ~needs_rewrite:(Hashtbl.mem cn_to_ty)
+                     ~rewrite_con:(fun cn args ->
+                       match Hashtbl.find cn_to_ty cn, args with
+                       | Some repl, [] -> `Replace repl
+                       | _ -> `Unchanged)
+                     ty
+               in
+               let p_rest =
+                 List.map p_rest ~f:(fun q ->
+                   { q with sig_ = Compiled_sig.map_types replace_ty q.sig_ })
+               in
+               let cur_sig = Compiled_sig.map_types replace_ty cur_sig in
+               check_args p_rest a_rest cur_sig
+             | _, _ -> assert false
+           in
+           let%bind.Result inst_sig =
+             check_args entry.implicit_params args entry.sig_
+           in
+           let cand_targets =
+             Implicit_resolve.sig_target_types ~mod_path:functor_path inst_sig
+           in
+           let%map.Result () =
+             List.fold_result targets ~init:() ~f:(fun () (tname, goal_ty) ->
+               match List.Assoc.find cand_targets tname ~equal:String.equal with
+               | None ->
+                 Error
+                   (Typecheck_error.create
+                      ~loc
+                      (Implicit_arg_mismatch
+                         { param = param.param
+                         ; arg = arg_display
+                         ; reason = sprintf "missing type member `%s`" tname
+                         }))
+               | Some cand_ty ->
+                 Unify.unify_ty t ~ty1:cand_ty ~ty2:goal_ty
+                 |> Result.map_error ~f:(Typecheck_error.unification_error ~loc))
+           in
+           `Resolved
+             (Implicit_resolve.Resolved.Apply_implicit { functor_path; args }))))
+  | `Static m ->
+    let mpath = Module_scope.path m in
+    Option.iter
+      (Module_scope.enclosing m)
+      ~f:(Program_env.ensure_module_implicits scope.program);
+    let entry_opt =
+      Implicit_entry.Store.find scope.program.implicit_store mpath
+    in
+    (match entry_opt with
+     | Some entry when not (List.is_empty entry.implicit_params) ->
+       let ob : Implicit_resolve.Obligation.t =
+         { param_name = param.param
+         ; sig_name = param.sig_name
+         ; named_sigs = param.named_sigs
+         ; targets
+         ; loc
+         }
+       in
+       Ok (`Explicit_functor (entry, ob))
+     | _ ->
+       let has_named_sig =
+         match param.sig_name, entry_opt with
+         | Some cn, Some e -> Implicit_entry.matches_sig e cn
+         | _ -> false
+       in
+       let arg_lm =
+         Implicit_specialize.local_module_of_static
+           t
+           scope.program
+           ~viewpoint:scope.module_
+           ~rank:scope.rank
+           mpath
+       in
+       let%map.Result () =
+         check_ground_sig
+           ~arg_name:(Syntax.Decl_path.to_string arg_path.txt)
+           ~arg_lm
+           ~has_named_sig
+       in
+       `Resolved (Implicit_resolve.Resolved.Static mpath))
+
+and materialize_resolved_as_local
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  (resolved : Implicit_resolve.Resolved.t)
+  ~(k :
+      Scope.t
+      -> Local_module.t
+      -> Implicit_resolve.Local_implicit.source
+      -> Canonical_name.Set.t
+      -> Typed.Expr.t)
+  : Typed.Expr.t
+  =
+  match resolved with
+  | Local { name; lm; sig_ } ->
+    k scope lm (Local_struct { name; lm }) (Compiled_sig.named_sigs sig_)
+  | Static path ->
+    let lm =
+      Implicit_specialize.local_module_of_static
+        t
+        scope.program
+        ~viewpoint:scope.module_
+        ~rank:scope.rank
+        path
+    in
+    let extra_sigs =
+      match Implicit_entry.Store.find scope.program.implicit_store path with
+      | Some e -> e.named_sigs
+      | None -> Canonical_name.Set.empty
+    in
+    let source : Implicit_resolve.Local_implicit.source =
+      match Module_scope.find_module_at_path scope.module_ path with
+      | Some m ->
+        Static_alias { name = Module_path.to_string path; path; scope = m }
+      | None -> Local_struct { name = Module_path.to_string path; lm }
+    in
+    k scope lm source extra_sigs
+  | Apply_implicit { functor_path; args } ->
+    if not (Implicit_resolve.Resolved.contains_local resolved)
+    then (
+      match
+        Implicit_specialize.materialize_static_module
+          scope.program
+          ~viewpoint:scope.module_
+          ~loc
+          resolved
+      with
+      | Error err -> expr_fail scope ~loc err
+      | Ok (inst_path, inst_scope) ->
+        let lm =
+          Implicit_specialize.local_module_of_static
+            t
+            scope.program
+            ~viewpoint:scope.module_
+            ~rank:scope.rank
+            inst_path
+        in
+        let extra_sigs =
+          match
+            Implicit_entry.Store.find scope.program.implicit_store functor_path
+          with
+          | Some e -> e.named_sigs
+          | None -> Canonical_name.Set.empty
+        in
+        k
+          scope
+          lm
+          (Static_alias
+             { name = Module_path.to_string inst_path
+             ; path = inst_path
+             ; scope = inst_scope
+             })
+          extra_sigs)
+    else (
+      let rec mat_args cur_scope acc = function
+        | [] ->
+          let arg_infos = List.rev acc in
+          Program_env.import_module scope.program functor_path;
+          (match
+             Module_scope.find_module_at_path scope.module_ functor_path
+           with
+           | None ->
+             expr_fail
+               cur_scope
+               ~loc
+               (Typecheck_error.create
+                  ~loc
+                  (Unbound_module
+                     (Syntax.Decl_path.Resolved_module functor_path)))
+           | Some functor_scope ->
+             (match Module_scope.implicit_module_info functor_scope with
+              | Some
+                  { implicit_params
+                  ; rhs = Some (Implicit_struct body_items)
+                  ; decl_scope
+                  ; _
+                  } ->
+                let f_scope =
+                  bind_specialised_implicits_into_scope
+                    t
+                    { cur_scope with
+                      module_ = decl_scope
+                    ; locals = Env.create ()
+                    ; local_modules = String.Map.empty
+                    ; local_implicits = []
+                    ; local_implicit_funs = String.Map.empty
+                    }
+                    implicit_params
+                    arg_infos
+                in
+                let fname =
+                  Module_path.to_string_hum ~kind:`Module functor_path
+                in
+                let extra_sigs =
+                  match
+                    Implicit_entry.Store.find
+                      scope.program.implicit_store
+                      functor_path
+                  with
+                  | Some e -> e.named_sigs
+                  | None -> Canonical_name.Set.empty
+                in
+                Pack_check.check_local_struct
+                  (pack_callbacks ())
+                  t
+                  f_scope
+                  ~at
+                  ~name:fname
+                  body_items
+                  ~k:(fun after_scope result_lm ->
+                    k
+                      { cur_scope with uses = after_scope.uses }
+                      result_lm
+                      (Local_struct { name = fname; lm = result_lm })
+                      extra_sigs)
+              | _ ->
+                expr_fail
+                  cur_scope
+                  ~loc
+                  (Typecheck_error.create
+                     ~loc
+                     (Local_module_unsupported
+                        "Non-struct implicit functor applied to local module"))))
+        | arg :: rest ->
+          materialize_resolved_as_local
+            t
+            cur_scope
+            ~at
+            ~loc
+            arg
+            ~k:(fun next_scope lm src sigs ->
+              mat_args next_scope ((lm, src, sigs) :: acc) rest)
+      in
+      mat_args scope [] args)
+  | Synthesized _ ->
+    raise_s
+      [%message
+        "Typecheck.materialize_resolved_as_local: Synthesized not yet \
+         implemented (Phase 4)"]
+
+and materialize_all_resolved
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  (resolved_args : Implicit_resolve.Resolved.t list)
+  ~(k :
+      Scope.t
+      -> (Local_module.t
+         * Implicit_resolve.Local_implicit.source
+         * Canonical_name.Set.t)
+           list
+      -> Typed.Expr.t)
+  : Typed.Expr.t
+  =
+  let rec go cur_scope acc = function
+    | [] -> k cur_scope (List.rev acc)
+    | r :: rest ->
+      materialize_resolved_as_local
+        t
+        cur_scope
+        ~at
+        ~loc
+        r
+        ~k:(fun next_scope lm src sigs ->
+          go next_scope ((lm, src, sigs) :: acc) rest)
+  in
+  go scope [] resolved_args
+
+and specialize_inline_expr
+  t
+  (caller_scope : Scope.t)
+  ~at
+  ~loc
+  ~(memo_id : int option)
+  ~(name : string)
+  ~(nonrec_ : bool)
+  ~(def_module : Module_scope.t)
+  ~(def_locals : Env.t)
+  ~(def_local_modules : Local_module.t String.Map.t)
+  ~(def_local_implicits : Implicit_resolve.Local_implicit.t list list)
+  ~(def_local_implicit_funs : Scope.Local_implicit_fun.t String.Map.t)
+  ~(implicit_params : Syntax.Implicit_param.t list)
+  ~(args : (Source.Binder.t * Syntax.Annot.t) list)
+  ~(annot : Syntax.Type_expr.t option)
+  ~(mode_annot : Syntax.Mode_expr.t option)
+  ~(whole_annot : bool)
+  ~(body : Source.Expr.t)
+  ~(resolved_args : Implicit_resolve.Resolved.t list)
+  : Typed.Expr.t
+  =
+  let memo_key =
+    Option.map memo_id ~f:(fun id ->
+      { Scope.Local_spec_key.id
+      ; args = List.map resolved_args ~f:Implicit_resolve.Resolved.key
+      })
+  in
+  match Option.bind memo_key ~f:(Hashtbl.find caller_scope.local_spec_memo) with
+  | Some entry ->
+    (match
+       Uses.resolution_type
+         t
+         caller_scope
+         ~at
+         ~name
+         ~loc
+         (Resolution.of_entry caller_scope ~name:(Local name) (Some entry))
+     with
+     | Ok (ty, var_ref) -> expr_node ~loc (Var (var_ref, [])) ty
+     | Error err -> expr_fail caller_scope ~loc err)
+  | None ->
+    Program_env.with_specialize_depth caller_scope.program ~f:(fun depth ->
+      if depth > Implicit_specialize.max_specialize_depth
+      then
+        expr_fail
+          caller_scope
+          ~loc
+          (Typecheck_error.create
+             ~loc
+             (Implicit_specialize_depth_exceeded
+                { name = Module_scope.canonical_name def_module name
+                ; limit = Implicit_specialize.max_specialize_depth
+                }))
+      else
+        materialize_all_resolved
+          t
+          caller_scope
+          ~at
+          ~loc
+          resolved_args
+          ~k:(fun after_scope arg_infos ->
+            let spec_base =
+              { after_scope with
+                module_ = def_module
+              ; locals = def_locals
+              ; local_modules = def_local_modules
+              ; local_implicits = def_local_implicits
+              ; local_implicit_funs = def_local_implicit_funs
+              ; annotation_vars =
+                  Type_env.Annotation_vars.create
+                    after_scope.program.type_env
+                    ~rank:after_scope.rank
+              ; pending_splices = Pending_splices.create ()
+              ; pending_implicits = Queue.create ()
+              ; in_generic_implicit_body = false
+              }
+            in
+            let spec_scope =
+              bind_specialised_implicits_into_scope
+                t
+                spec_base
+                implicit_params
+                arg_infos
+            in
+            let fn_annot = if whole_annot then None else annot in
+            let res_expr =
+              match args with
+              | [] ->
+                let body_expr =
+                  match fn_annot with
+                  | Some a ->
+                    (match Scope.elaborate_resolved spec_scope a with
+                     | Ok (ty, _) -> check_expr t spec_scope ~at ~expr:body ~ty
+                     | Error err ->
+                       ignore
+                         (Scope.report spec_scope err : Error_sink.Reported.t);
+                       expr_type t spec_scope ~at ~expr:body)
+                  | None -> expr_type t spec_scope ~at ~expr:body
+                in
+                Scope.settle_pending ~bubble_to:caller_scope spec_scope;
+                body_expr
+              | _ :: _ ->
+                let modes = Scope.modes spec_scope in
+                let fn =
+                  Function_type.create
+                    t
+                    spec_scope
+                    ~args
+                    ~annot:fn_annot
+                    ~res_mode:mode_annot
+                    ~body
+                    ~loc
+                in
+                let { Function_type.args = fn_args; annots; ty; _ } = fn in
+                if nonrec_ || Option.is_none memo_key
+                then (
+                  let (checked_body, partials), made =
+                    Mode_rules.Alloc.closure modes at ~loc (fun closure ->
+                      check_body t spec_scope ~closure ~fn ~loc)
+                  in
+                  Scope.settle_pending ~bubble_to:caller_scope spec_scope;
+                  expr_node
+                    ~loc
+                    ~made:{ Typed.Expr.Made.none with made; partials }
+                    (Fun
+                       { args =
+                           Nonempty_list.of_list_exn (List.map fn_args ~f:fst)
+                       ; annots
+                       ; body = checked_body
+                       })
+                    ty)
+                else (
+                  let key = Option.value_exn memo_key in
+                  let ident =
+                    Program_env.bind
+                      spec_scope.program
+                      (Source.Binder.Name (Located.create ~loc name))
+                      ty
+                      ~level:spec_scope.level
+                  in
+                  let (checked_body, partials), made =
+                    Mode_rules.Alloc.closure modes at ~loc (fun closure ->
+                      let entry =
+                        Scope.entry
+                          spec_scope
+                          ~defining:true
+                          ~ident
+                          ~scheme:ty
+                          ~mode:(Mode_rules.Binding.closure closure)
+                      in
+                      Hashtbl.set spec_scope.local_spec_memo ~key ~data:entry;
+                      Exn.protect
+                        ~f:(fun () ->
+                          let res = check_body t spec_scope ~closure ~fn ~loc in
+                          Scope.settle_pending
+                            ~bubble_to:caller_scope
+                            spec_scope;
+                          res)
+                        ~finally:(fun () ->
+                          Hashtbl.remove spec_scope.local_spec_memo key))
+                  in
+                  let var_expr =
+                    expr_node ~loc (Var (Bound (Local ident), [])) ty
+                  in
+                  expr_node
+                    ~loc
+                    ~made:{ Typed.Expr.Made.none with made; partials }
+                    (Let
+                       { ident
+                       ; args = List.map fn_args ~f:fst
+                       ; annots
+                       ; result_annot = fn.result_annot
+                       ; mode = mode_annot
+                       ; generalized = false
+                       ; body = checked_body
+                       ; in_ = var_expr
+                       })
+                    ty)
+            in
+            res_expr))
+
+and instantiate_and_defer_implicit
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~(callee :
+      [ `Toplevel of
+        Toplevel_binding.t
+        * Module_scope.Seal.t list
+        * Syntax.Decl_name.View.t list
+        * string
+      | `Local_fun of Scope.Local_implicit_fun.t
+      | `Local_val of Local_module.Value_binding.t * string
+      | `Anon_fun of
+        Syntax.Implicit_param.t list
+        * (Source.Binder.t * Syntax.Annot.t) list
+        * Source.Expr.t
+        * Loc.t
+      ])
+  ~(scheme : Type.ty)
+  ~(explicit_args : Syntax.Decl_path.t Located.t list)
+  : Typed.Expr.t
+  =
+  let node = expr_node ~loc in
+  let inst_ty = Scope.instantiate ~at:loc t scope scheme in
+  let rec peel ty acc =
+    match Type.canonical_ty ty with
+    | TImplicit { param; body } ->
+      let param_path = Module_path.self param.self [] in
+      let cn_to_ty = Canonical_name.Table.create () in
+      let targets =
+        List.map param.sig_types ~f:(fun (tname, rhs_opt) ->
+          let cn = Canonical_name.create param_path tname in
+          let target_ty =
+            match rhs_opt with
+            | Some rhs -> rhs
+            | None -> Scope.fresh_ty t scope
+          in
+          Hashtbl.set cn_to_ty ~key:cn ~data:target_ty;
+          tname, target_ty)
+      in
+      let body =
+        if Hashtbl.is_empty cn_to_ty
+        then body
+        else
+          Compiled_sig.rewrite_ty_cons
+            t
+            ~needs_rewrite:(Hashtbl.mem cn_to_ty)
+            ~rewrite_con:(fun cn args ->
+              match Hashtbl.find cn_to_ty cn, args with
+              | Some repl, [] -> `Replace repl
+              | _ -> `Unchanged)
+            body
+      in
+      peel body ((param, targets) :: acc)
+    | _ -> List.rev acc, ty
+  in
+  let params_and_targets, call_ty = peel inst_ty [] in
+  let expected_count = List.length params_and_targets in
+  let explicit_count = List.length explicit_args in
+  if expected_count = 0
+  then
+    expr_fail scope ~loc (Typecheck_error.create ~loc Not_an_implicit_function)
+  else if explicit_count > expected_count
+  then
+    expr_fail
+      scope
+      ~loc
+      (Typecheck_error.create
+         ~loc
+         (Too_many_implicit_args
+            { expected = expected_count; got = explicit_count }))
+  else (
+    let explicit_failed = ref false in
+    let slot_plans =
+      List.mapi params_and_targets ~f:(fun i (param, targets) ->
+        match List.nth explicit_args i with
+        | Some arg_path ->
+          (match
+             resolve_explicit_implicit_arg t scope ~param ~targets arg_path
+           with
+           | Ok (`Resolved r) -> `Resolved r
+           | Ok (`Explicit_functor (entry, ob)) -> `Explicit_functor (entry, ob)
+           | Error err ->
+             explicit_failed := true;
+             ignore (Scope.report scope err : Error_sink.Reported.t);
+             `Failed)
+        | None ->
+          let ob : Implicit_resolve.Obligation.t =
+            { param_name = param.param
+            ; sig_name = param.sig_name
+            ; named_sigs = param.named_sigs
+            ; targets
+            ; loc
+            }
+          in
+          `Deferred (i, ob))
+    in
+    if !explicit_failed
+    then node (Error []) Type.error
+    else (
+      let settled =
+        Typed.Expr.Settled_splice.create ~code:(node (Error []) call_ty)
+      in
+      let all_deferred_targets () =
+        List.concat_map slot_plans ~f:(function
+          | `Deferred (_, ob) | `Explicit_functor (_, ob) -> ob.targets
+          | `Resolved _ | `Failed -> [])
+      in
+      let settle () =
+        let ctx : Implicit_resolve.Context.t =
+          { fresh = t
+          ; program = scope.program
+          ; viewpoint = scope.module_
+          ; local_implicits = scope.local_implicits
+          ; find_local_module_by_path = Scope.find_local_module_by_path scope
+          ; rank = scope.rank
+          ; fallback = Implicit_resolve.Fallback.none
+          }
+        in
+        let resolve_one = function
+          | `Resolved r -> Ok r
+          | `Failed ->
+            Error
+              (Typecheck_error.already_reported
+                 (Error_sink.Reported.assume Error_type))
+          | `Explicit_functor (entry, ob) ->
+            Implicit_resolve.resolve_explicit_implicit_entry ctx ~entry ob
+          | `Deferred (param_index, ob) ->
+            let body_key : Program_env.Functor_body_implicit_key.t =
+              { body_module = Module_scope.body_relative_module scope.module_
+              ; loc
+              ; param_index
+              }
+            in
+            let replayed =
+              if Module_scope.in_instance scope.module_
+              then
+                Option.bind
+                  (Program_env.find_functor_body_implicit
+                     scope.program
+                     body_key)
+                  ~f:(fun body_val ->
+                    Implicit_specialize.replay_functor_body_implicit
+                      ~viewpoint:scope.module_
+                      ~find_local:(Scope.find_local_implicit_by_name scope)
+                      body_val)
+              else None
+            in
+            (match replayed with
+             | Some r ->
+               (match r with
+                | Static p ->
+                  let lm =
+                    Implicit_specialize.local_module_of_static
+                      t
+                      scope.program
+                      ~viewpoint:scope.module_
+                      ~rank:scope.rank
+                      p
+                  in
+                  List.iter
+                    ob.Implicit_resolve.Obligation.targets
+                    ~f:(fun (tname, goal_ty) ->
+                      Option.iter
+                        (Local_module.find_type lm [ tname ])
+                        ~f:(fun cn ->
+                          let arg_ty =
+                            Type_env.con
+                              scope.program.type_env
+                              ~viewpoint:scope.module_
+                              cn
+                              []
+                          in
+                          ignore
+                            (Unify.unify_ty t ~ty1:arg_ty ~ty2:goal_ty
+                             : (unit, _) Result.t)))
+                | _ -> ());
+               Ok r
+             | None ->
+               let res = Implicit_resolve.resolve ctx ob in
+               (match res with
+                | Ok r
+                  when Module_scope.in_functor_body scope.module_
+                       && not scope.in_generic_implicit_body ->
+                  Option.iter
+                    (Implicit_resolve.Resolved.to_functor_body_val r)
+                    ~f:
+                      (Program_env.record_functor_body_implicit
+                         scope.program
+                         body_key)
+                | _ -> ());
+               res)
+        in
+        let resolved_result =
+          Type_env.with_viewpoint
+            scope.program.type_env
+            scope.module_
+            (fun () -> List.map slot_plans ~f:resolve_one |> Result.all)
+        in
+        match resolved_result with
+        | Error err ->
+          ignore (Scope.report scope err : Error_sink.Reported.t);
+          Typed.Expr.Settled_splice.settle settled (node (Error []) call_ty)
+        | Ok resolved_args ->
+          let settled_expr =
+            if scope.in_generic_implicit_body
+            then (
+              match callee with
+              | `Toplevel (toplevel, seals, views, _name) ->
+                (match seen_toplevel_entry t scope toplevel ~seals ~loc with
+                 | Ok entry ->
+                   ignore
+                     (Uses.resolution_type
+                        t
+                        scope
+                        ~at
+                        ~name:(Toplevel_binding.shown_name toplevel)
+                        ~loc
+                        (Resolution.of_entry
+                           scope
+                           ~name:
+                             (Toplevel
+                                (Typed.Toplevel_ident.name toplevel.ident))
+                           (Some { entry with scheme = call_ty }))
+                      : (Type.ty * Typed.Var_ref.t, Typecheck_error.t) Result.t);
+                   node (Var (Bound (Toplevel toplevel.ident), views)) call_ty
+                 | Error err -> expr_fail scope ~loc err)
+              | `Local_fun _ | `Local_val _ | `Anon_fun _ ->
+                node (Lit Unit) call_ty)
+            else (
+              let specialize_toplevel_call toplevel ~seals ~views ~name =
+                if toplevel.Toplevel_binding.declared
+                then (
+                  match seen_toplevel_entry t scope toplevel ~seals ~loc with
+                  | Error err -> expr_fail scope ~loc err
+                  | Ok entry ->
+                    (match
+                       Uses.resolution_type
+                         t
+                         scope
+                         ~at
+                         ~name
+                         ~loc
+                         (Resolution.of_entry
+                            scope
+                            ~name:
+                              (Toplevel
+                                 (Typed.Toplevel_ident.name toplevel.ident))
+                            (Some { entry with scheme = call_ty }))
+                     with
+                     | Error err -> expr_fail scope ~loc err
+                     | Ok (_, var_ref) -> node (Var (var_ref, views)) call_ty))
+                else if List.exists
+                          resolved_args
+                          ~f:Implicit_resolve.Resolved.contains_local
+                then (
+                  let spec_expr =
+                    specialize_inline_expr
+                      t
+                      scope
+                      ~at
+                      ~loc
+                      ~memo_id:
+                        (Some (Typed.Toplevel_ident.stamp toplevel.ident))
+                      ~name
+                      ~nonrec_:false
+                      ~def_module:toplevel.module_
+                      ~def_locals:(Env.create ())
+                      ~def_local_modules:String.Map.empty
+                      ~def_local_implicits:[]
+                      ~def_local_implicit_funs:String.Map.empty
+                      ~implicit_params:toplevel.implicit_params
+                      ~args:
+                        (List.map
+                           (Toplevel_binding.args toplevel)
+                           ~f:Source.Expr.binding)
+                      ~annot:toplevel.annot
+                      ~mode_annot:toplevel.mode
+                      ~whole_annot:toplevel.whole_annot
+                      ~body:(Source.Expr.Syntax toplevel.expr)
+                      ~resolved_args
+                  in
+                  ignore
+                    (Scope.subtypes
+                       t
+                       scope
+                       ~lower:spec_expr.ty
+                       ~upper:call_ty
+                       ~loc
+                     : bool);
+                  spec_expr)
+                else (
+                  match
+                    Implicit_specialize.specialize_toplevel_static
+                      scope.program
+                      ~viewpoint:scope.module_
+                      ~loc
+                      ~template:toplevel
+                      resolved_args
+                  with
+                  | Error err -> expr_fail scope ~loc err
+                  | Ok spec_tl ->
+                    (match
+                       seen_toplevel_entry t scope spec_tl ~seals:[] ~loc
+                     with
+                     | Error err -> expr_fail scope ~loc err
+                     | Ok entry ->
+                       (match
+                          Uses.resolution_type
+                            t
+                            scope
+                            ~at
+                            ~name:(Toplevel_binding.shown_name spec_tl)
+                            ~loc
+                            (Resolution.of_entry
+                               scope
+                               ~name:
+                                 (Toplevel
+                                    (Typed.Toplevel_ident.name spec_tl.ident))
+                               (Some entry))
+                        with
+                        | Error err -> expr_fail scope ~loc err
+                        | Ok (spec_ty, var_ref) ->
+                          ignore
+                            (Scope.subtypes
+                               t
+                               scope
+                               ~lower:spec_ty
+                               ~upper:call_ty
+                               ~loc
+                             : bool);
+                          node (Var (var_ref, [])) call_ty)))
+              in
+              match callee with
+              | `Toplevel (toplevel, seals, views, name) ->
+                specialize_toplevel_call toplevel ~seals ~views ~name
+              | `Local_fun lif ->
+                let spec_expr =
+                  specialize_inline_expr
+                    t
+                    scope
+                    ~at
+                    ~loc
+                    ~memo_id:(Some lif.stamp)
+                    ~name:lif.name
+                    ~nonrec_:lif.nonrec_
+                    ~def_module:lif.def_module
+                    ~def_locals:lif.def_locals
+                    ~def_local_modules:lif.def_local_modules
+                    ~def_local_implicits:lif.def_local_implicits
+                    ~def_local_implicit_funs:
+                      (if lif.nonrec_
+                       then lif.def_local_implicit_funs
+                       else
+                         Map.set
+                           lif.def_local_implicit_funs
+                           ~key:lif.name
+                           ~data:lif)
+                    ~implicit_params:lif.implicit_params
+                    ~args:lif.args
+                    ~annot:lif.annot
+                    ~mode_annot:lif.mode_annot
+                    ~whole_annot:lif.whole_annot
+                    ~body:lif.body
+                    ~resolved_args
+                in
+                ignore
+                  (Scope.subtypes
+                     t
+                     scope
+                     ~lower:spec_expr.ty
+                     ~upper:call_ty
+                     ~loc
+                   : bool);
+                spec_expr
+              | `Anon_fun (iparams, args, body, _fn_loc) ->
+                let spec_expr =
+                  specialize_inline_expr
+                    t
+                    scope
+                    ~at
+                    ~loc
+                    ~memo_id:None
+                    ~name:"<fun>"
+                    ~nonrec_:true
+                    ~def_module:scope.module_
+                    ~def_locals:scope.locals
+                    ~def_local_modules:scope.local_modules
+                    ~def_local_implicits:scope.local_implicits
+                    ~def_local_implicit_funs:scope.local_implicit_funs
+                    ~implicit_params:iparams
+                    ~args
+                    ~annot:None
+                    ~mode_annot:None
+                    ~whole_annot:false
+                    ~body
+                    ~resolved_args
+                in
+                ignore
+                  (Scope.subtypes
+                     t
+                     scope
+                     ~lower:spec_expr.ty
+                     ~upper:call_ty
+                     ~loc
+                   : bool);
+                spec_expr
+              | `Local_val (binding, name) ->
+                (match binding with
+                 | Local_module.Value_binding.Toplevel { toplevel; seals; _ } ->
+                   specialize_toplevel_call toplevel ~seals ~views:[] ~name
+                 | Local _ | Package_slot _ ->
+                   expr_fail
+                     scope
+                     ~loc
+                     (Typecheck_error.create
+                        ~loc
+                        (Local_module_unsupported
+                           "Implicit function values in local or first-class \
+                            modules"))))
+          in
+          Typed.Expr.Settled_splice.settle settled settled_expr
+      in
+      Scope.add_pending_implicit
+        scope
+        { min_unbound_rank =
+            (fun () ->
+              Implicit_resolve.min_unbound_rank (all_deferred_targets ()))
+        ; settle
+        };
+      node (Settled_splice settled) call_ty))
+
+and var_or_implicit_app_type
+  ?expected:_
+  ~hint:_
+  ~applied
+  ~alias
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~(path : Syntax.Decl_path.t)
+  ~(annot : Syntax.Annot.t)
+  ~(explicit_args : Syntax.Decl_path.t Located.t list)
+  : Typed.Expr.t
+  =
+  let modes = Scope.modes scope in
+  let node = expr_node ~loc in
+  let fail ?(children = []) error = expr_fail scope ~loc ~children error in
+  let is_implicit_scheme (ty : Type.ty) =
+    match Type.canonical_ty ty with
+    | TImplicit _ -> true
+    | _ -> false
+  in
+  let local_imp_fun =
+    match path with
+    | Path [ Name name ] -> Scope.find_local_implicit_fun scope name
+    | _ -> None
+  in
+  let expr_res =
+    Mode_rules.annotated_use
+      modes
+      at
+      ~annot:annot.mode
+      ~var:(Scope.mode_var scope)
+      ~loc
+      (fun at ->
+         match local_imp_fun with
+         | Some lif ->
+           Ok
+             (instantiate_and_defer_implicit
+                t
+                scope
+                ~at
+                ~loc
+                ~callee:(`Local_fun lif)
+                ~scheme:lif.scheme
+                ~explicit_args)
+         | None ->
+           (match Pack_check.find_local_value scope path with
+            | Some (Ok binding) ->
+              let scheme_opt =
+                match binding with
+                | Local { entry; _ } -> Some entry.scheme
+                | Toplevel { toplevel; seals; sealed_ty; _ } ->
+                  (match sealed_ty with
+                   | Some ty -> Some ty
+                   | None ->
+                     seen_toplevel_entry t scope toplevel ~seals ~loc
+                     |> Result.ok
+                     |> Option.map ~f:(fun (e : Env.Entry.t) -> e.scheme))
+                | Package_slot _ -> None
+              in
+              (match scheme_opt with
+               | Some scheme when is_implicit_scheme scheme ->
+                 let callee =
+                   match binding with
+                   | Toplevel { toplevel; seals; _ } ->
+                     `Toplevel
+                       (toplevel, seals, [], Syntax.Decl_path.to_string path)
+                   | Local _ | Package_slot _ ->
+                     `Local_val (binding, Syntax.Decl_path.to_string path)
+                 in
+                 Ok
+                   (instantiate_and_defer_implicit
+                      t
+                      scope
+                      ~at
+                      ~loc
+                      ~callee
+                      ~scheme
+                      ~explicit_args)
+               | _ ->
+                 if not (List.is_empty explicit_args)
+                 then
+                   Error (Typecheck_error.create ~loc Not_an_implicit_function)
+                 else
+                   Pack_check.local_value_expr
+                     (pack_callbacks ())
+                     t
+                     scope
+                     ~at
+                     ~loc
+                     ~name:(Syntax.Decl_path.to_string path)
+                     binding)
+            | Some (Error err) -> Error err
+            | None ->
+              let try_toplevel_implicit () =
+                match path with
+                | Path [ Name name ] ->
+                  (match Env.lookup scope.locals name ~level:scope.level with
+                   | Bound _ | Forgotten -> None
+                   | Unbound ->
+                     (match Module_scope.find_value scope.module_ path ~loc with
+                      | Ok (Toplevel { name = cn; seals; views })
+                        when not (Module_scope.in_cut_instance scope.module_ cn)
+                        ->
+                        Some
+                          (Program_env.toplevel scope.program cn, seals, views)
+                      | _ -> None))
+                | Path _ | Root _ | Resolved_module _ ->
+                  (match Module_scope.find_value scope.module_ path ~loc with
+                   | Ok (Toplevel { name = cn; seals; views })
+                     when not (Module_scope.in_cut_instance scope.module_ cn) ->
+                     Some (Program_env.toplevel scope.program cn, seals, views)
+                   | _ -> None)
+                | Resolved decl ->
+                  Option.map
+                    (Program_env.find_toplevel scope.program decl.name)
+                    ~f:(fun tl -> tl, [], decl.views)
+              in
+              let implicit_tl =
+                Option.bind
+                  (try_toplevel_implicit ())
+                  ~f:(fun (tl, seals, views) ->
+                    match seen_toplevel_entry t scope tl ~seals ~loc with
+                    | Ok entry when is_implicit_scheme entry.scheme ->
+                      Some (Ok (tl, seals, views, entry.scheme))
+                    | Error err when Toplevel_binding.has_implicit_params tl ->
+                      Some (Error err)
+                    | _ -> None)
+              in
+              (match implicit_tl with
+               | Some (Error err) -> Error err
+               | Some (Ok (toplevel, seals, views, scheme)) ->
+                 Ok
+                   (instantiate_and_defer_implicit
+                      t
+                      scope
+                      ~at
+                      ~loc
+                      ~callee:
+                        (`Toplevel
+                          ( toplevel
+                          , seals
+                          , views
+                          , Syntax.Decl_path.to_string path ))
+                      ~scheme
+                      ~explicit_args)
+               | None ->
+                 if not (List.is_empty explicit_args)
+                 then
+                   Error (Typecheck_error.create ~loc Not_an_implicit_function)
+                 else (
+                   let%map.Result ty, var_ref, views =
+                     match path with
+                     | Path _ | Root _ | Resolved_module _ ->
+                       named_var_type t scope ~at ~path ~loc
+                     | Resolved decl ->
+                       let%map.Result ty, var_ref =
+                         resolved_value_type t scope ~at decl ~loc
+                       in
+                       ty, var_ref, decl.views
+                   in
+                   node (Var (var_ref, views)) ty))))
+  in
+  match expr_res with
+  | Error error -> fail error
+  | Ok var ->
+    let annotated = Option.is_some annot.ty || Option.is_some annot.mode in
+    let var =
+      if applied && not annotated
+      then var
+      else Prim_types.value_sites ~alias:(alias && not annotated) scope var
+    in
+    annotate
+      t
+      scope
+      var
+      annot
+      ~elaborated:(Option.map annot.ty ~f:(Scope.elaborate_resolved scope))
+      ~loc
+
+and check_local_implicit_let
+  ?expected
+  ~hint
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~nonrec_
+  ~binder
+  ~implicit_params
+  ~args
+  ~annot
+  ~mode_annot
+  ~whole_annot
+  ~body
+  ~in_
+  : Typed.Expr.t
+  =
+  let inner_rank = scope.rank + 1 in
+  let stamp = Stamp_counter.next scope.program.stamps in
+  let def_locals = Env.snapshot scope.locals in
+  let base_inner =
+    { scope with
+      rank = inner_rank
+    ; annotation_vars =
+        Type_env.Annotation_vars.create scope.program.type_env ~rank:inner_rank
+    ; uses = Local_uses.enter scope.uses
+    ; pending_splices = Pending_splices.create ()
+    ; pending_implicits = Queue.create ()
+    ; in_generic_implicit_body = true
+    }
+  in
+  let gen_scope, isigs =
+    elaborate_implicit_params_into_scope t base_inner implicit_params
+  in
+  let fn_annot = if whole_annot then None else annot in
+  let fn =
+    Function_type.create
+      t
+      gen_scope
+      ~args
+      ~annot:fn_annot
+      ~res_mode:(if not (List.is_empty args) then mode_annot else None)
+      ~body
+      ~loc
+  in
+  let full_ty = wrap_implicit_sigs isigs fn.ty in
+  if whole_annot
+  then
+    Option.iter annot ~f:(fun wa ->
+      match Scope.elaborate_resolved ~allow_implicit:true base_inner wa with
+      | Error err -> ignore (Scope.report gen_scope err : Error_sink.Reported.t)
+      | Ok (annot_ty, _) ->
+        ignore
+          (Scope.unifies t gen_scope ~ty1:full_ty ~ty2:annot_ty ~loc:wa.loc
+           : bool));
+  let lif_opt =
+    Option.map (Source.Binder.binding_name binder) ~f:(fun name ->
+      { Scope.Local_implicit_fun.stamp
+      ; name
+      ; level = scope.level
+      ; nonrec_
+      ; implicit_params
+      ; args
+      ; annot
+      ; mode_annot
+      ; whole_annot
+      ; body
+      ; loc
+      ; scheme = full_ty
+      ; def_locals
+      ; def_local_modules = scope.local_modules
+      ; def_local_implicits = scope.local_implicits
+      ; def_local_implicit_funs = scope.local_implicit_funs
+      ; def_module = scope.module_
+      })
+  in
+  let body_check_scope =
+    match lif_opt with
+    | Some lif when not nonrec_ -> Scope.add_local_implicit_fun gen_scope lif
+    | _ -> gen_scope
+  in
+  let _generic_body =
+    let inner_at = Mode_rules.Expected.fresh (Scope.modes body_check_scope) in
+    match fn.args with
+    | [] -> check_expr t body_check_scope ~at:inner_at ~expr:body ~ty:fn.res_ty
+    | _ :: _ ->
+      let (b, _), _ =
+        Mode_rules.Alloc.closure
+          (Scope.modes body_check_scope)
+          inner_at
+          ~loc
+          (fun closure -> check_body t body_check_scope ~closure ~fn ~loc)
+      in
+      b
+  in
+  Scope.settle_pending ~bubble_to:scope body_check_scope;
+  Scheme.generalize t ~rank:scope.rank [ full_ty ];
+  let in_scope =
+    match lif_opt with
+    | Some lif -> Scope.add_local_implicit_fun scope lif
+    | None -> scope
+  in
+  expr_type
+    t
+    in_scope
+    ~at:(Mode_rules.Expected.whole at)
+    ~expr:in_
+    ?expected
+    ~hint
+
+and check_anon_implicit_fun
+  ?expected:_
+  ~hint:_
+  t
+  (scope : Scope.t)
+  ~at
+  ~loc
+  ~fn_loc
+  ~implicit_params
+  ~args
+  ~body
+  ~explicit_args
+  : Typed.Expr.t
+  =
+  let inner_rank = scope.rank + 1 in
+  let base_inner =
+    { scope with
+      rank = inner_rank
+    ; annotation_vars =
+        Type_env.Annotation_vars.create scope.program.type_env ~rank:inner_rank
+    ; uses = Local_uses.enter scope.uses
+    ; pending_splices = Pending_splices.create ()
+    ; pending_implicits = Queue.create ()
+    ; in_generic_implicit_body = true
+    }
+  in
+  let gen_scope, isigs =
+    elaborate_implicit_params_into_scope t base_inner implicit_params
+  in
+  let fn =
+    Function_type.create
+      t
+      gen_scope
+      ~args
+      ~annot:None
+      ~res_mode:None
+      ~body
+      ~loc:fn_loc
+  in
+  let full_ty = wrap_implicit_sigs isigs fn.ty in
+  let _generic_body =
+    let inner_at = Mode_rules.Expected.fresh (Scope.modes gen_scope) in
+    match fn.args with
+    | [] -> check_expr t gen_scope ~at:inner_at ~expr:body ~ty:fn.res_ty
+    | _ :: _ ->
+      let (b, _), _ =
+        Mode_rules.Alloc.closure
+          (Scope.modes gen_scope)
+          inner_at
+          ~loc:fn_loc
+          (fun closure -> check_body t gen_scope ~closure ~fn ~loc:fn_loc)
+      in
+      b
+  in
+  Scope.settle_pending ~bubble_to:scope gen_scope;
+  Scheme.generalize t ~rank:scope.rank [ full_ty ];
+  instantiate_and_defer_implicit
+    t
+    scope
+    ~at
+    ~loc
+    ~callee:(`Anon_fun (implicit_params, args, body, fn_loc))
+    ~scheme:full_ty
+    ~explicit_args
 
 and let_type
   ?expected
@@ -3507,6 +5397,7 @@ and splice_type
           rank = scope.rank
         ; locks = { id = Fresh.id t; kind = Splice } :: scope.locks
         ; pending_splices = scope.pending_splices
+        ; pending_implicits = scope.pending_implicits
         }
       , fun check -> Mode_rules.Splice.code ~code:quote.mode check )
     | None ->
@@ -3514,6 +5405,7 @@ and splice_type
       ( { scope with
           level = scope.level - 1
         ; pending_splices = Pending_splices.create ()
+        ; pending_implicits = Queue.create ()
         }
       , fun check -> check (Mode_rules.Expected.fresh modes) )
   in
@@ -3615,7 +5507,7 @@ and splice_type
           ?expected:code_expected
           ~hint:(Code_hint hint))
     in
-    Pending_splices.settle outside.pending_splices;
+    Scope.settle_pending outside;
     if is_syntax code.ty
     then (
       match subs with
@@ -5110,6 +7002,235 @@ end
 
 (* Checks [toplevel], of [module_], if not yet checked on demand, adding what is
    checked after all declarations to [pending]. *)
+(* Registers a single [implicit module] declaration into
+   [program.implicit_store] on demand (idempotent and cycle-guarded, enabling
+   order-independent forward references and companion lookups). *)
+let register_implicit_module
+  t
+  (program : Program_env.t)
+  ~parent
+  ~name
+  ~loc
+  (sub : Module_scope.t)
+  =
+  let sub_path = Module_scope.path sub in
+  if (not (Hash_set.mem program.registered_implicit_modules sub_path))
+     && not (Hash_set.mem program.registering_implicit_modules sub_path)
+  then (
+    Hash_set.add program.registering_implicit_modules sub_path;
+    Exn.protect
+      ~finally:(fun () ->
+        Hash_set.remove program.registering_implicit_modules sub_path;
+        Hash_set.add program.registered_implicit_modules sub_path)
+      ~f:(fun () ->
+        match Module_scope.implicit_module_info sub with
+        | None -> ()
+        | Some { type_params; implicit_params; mty; rhs; _ } ->
+          let report error =
+            Program_env.report program (Module_scope.within parent error)
+          in
+          let rigid_params =
+            if List.is_empty type_params
+            then []
+            else Compiled_sig_elab.ensure_implicit_type_params program sub
+          in
+          let missing_struct_sig =
+            match rhs, mty with
+            | Some (Implicit_struct _), None ->
+              ignore
+                (report
+                   (Typecheck_error.create
+                      ~loc
+                      (Implicit_module_missing_sig name))
+                 : Error_sink.Reported.t);
+              true
+            | _ -> false
+          in
+          if not missing_struct_sig
+          then (
+            let rev_param_subs = ref [] in
+            let compiled_params =
+              List.filter_map implicit_params ~f:(fun (pname, pmty) ->
+                let pmod = Module_scope.enter sub pname.txt in
+                let ppath = Module_scope.path pmod in
+                let%map.Option p_seal =
+                  Compiled_sig_elab.report_seal_errors t program pmod ~report
+                in
+                let psig =
+                  Compiled_sig.substitute_paths
+                    t
+                    (List.rev !rev_param_subs)
+                    p_seal.instantiated
+                in
+                (match psig with
+                 | Functor _ ->
+                   ignore
+                     (report
+                        (Typecheck_error.create
+                           ~loc:pmty.loc
+                           Implicit_functor_sig)
+                      : Error_sink.Reported.t)
+                 | Sig _ -> ());
+                let pid = Program_env.fresh_self_id program in
+                let pself = Module_path.self pid [] in
+                let psig =
+                  Compiled_sig.substitute_paths t [ ppath, pself ] psig
+                in
+                rev_param_subs := (ppath, pself) :: !rev_param_subs;
+                { Compiled_sig.Param.name = pname.txt
+                ; self = pid
+                ; sig_ = psig
+                ; loc = pname.loc
+                })
+            in
+            let param_subs = List.rev !rev_param_subs in
+            let result_sig_opt =
+              match mty with
+              | Some mty_syn ->
+                let%map.Option res_seal =
+                  Compiled_sig_elab.report_seal_errors t program sub ~report
+                in
+                let rsig =
+                  Compiled_sig.substitute_paths
+                    t
+                    param_subs
+                    res_seal.instantiated
+                in
+                (match rsig with
+                 | Functor _ ->
+                   ignore
+                     (report
+                        (Typecheck_error.create
+                           ~loc:mty_syn.loc
+                           Implicit_functor_sig)
+                      : Error_sink.Reported.t)
+                 | Sig _ -> ());
+                rsig
+              | None ->
+                (match Module_scope.resolve_alias parent name with
+                 | Error _ | Ok None -> None
+                 | Ok (Some target) ->
+                   let target_path = Module_scope.path target in
+                   Option.iter
+                     (Module_scope.enclosing target)
+                     ~f:(Program_env.ensure_module_implicits program);
+                   let inherited =
+                     match
+                       Implicit_entry.Store.find
+                         program.implicit_store
+                         target_path
+                     with
+                     | Some entry -> Some entry.sig_
+                     | None ->
+                       (match Module_scope.outer_view parent target with
+                        | Some seal ->
+                          Compiled_sig_elab.seal_compiled
+                            ~viewpoint:parent
+                            t
+                            program
+                            seal
+                        | None ->
+                          Option.map
+                            (Compiled_sig_elab.compile_seal t program target)
+                            ~f:(fun s -> s.instantiated))
+                   in
+                   (match inherited with
+                    | Some rsig ->
+                      Some (Compiled_sig.substitute_paths t param_subs rsig)
+                    | None ->
+                      ignore
+                        (report
+                           (Typecheck_error.create
+                              ~loc
+                              (Implicit_module_no_named_sig { name }))
+                         : Error_sink.Reported.t);
+                      None))
+            in
+            Option.iter result_sig_opt ~f:(fun raw_res_sig ->
+              (match raw_res_sig with
+               | Sig _
+                 when (not (Compiled_sig.is_dropped raw_res_sig))
+                      && Option.is_none (Compiled_sig.witness raw_res_sig)
+                      && Set.is_empty (Compiled_sig.named_sigs raw_res_sig) ->
+                 ignore
+                   (report
+                      (Typecheck_error.create
+                         ~loc
+                         (Implicit_module_no_named_sig { name }))
+                    : Error_sink.Reported.t)
+               | Sig _ | Functor _ -> ());
+              let compiled_type_params, compiled_params, result_sig =
+                if List.is_empty rigid_params
+                then [], compiled_params, raw_res_sig
+                else (
+                  let cn_to_var = Canonical_name.Table.create () in
+                  let gen_params =
+                    List.map rigid_params ~f:(fun (pname, cn, _ty) ->
+                      let v =
+                        Type.TVar (Type.Var.create (Fresh.id t) Generic)
+                      in
+                      Hashtbl.set cn_to_var ~key:cn ~data:v;
+                      pname, Type.ATy v)
+                  in
+                  let replace_ty ty =
+                    Compiled_sig.rewrite_ty_cons
+                      t
+                      ~needs_rewrite:(Hashtbl.mem cn_to_var)
+                      ~rewrite_con:(fun cn args ->
+                        match Hashtbl.find cn_to_var cn, args with
+                        | Some v, [] -> `Replace v
+                        | _ -> `Unchanged)
+                      ty
+                  in
+                  let compiled_params =
+                    List.map compiled_params ~f:(fun p ->
+                      { p with sig_ = Compiled_sig.map_types replace_ty p.sig_ })
+                  in
+                  let result_sig =
+                    Compiled_sig.map_types replace_ty raw_res_sig
+                  in
+                  gen_params, compiled_params, result_sig)
+              in
+              (match
+                 Implicit_termination.check
+                   ~name
+                   ~loc
+                   ~implicit_params:compiled_params
+                   ~result_sig
+               with
+               | Ok () -> ()
+               | Error err -> ignore (report err : Error_sink.Reported.t));
+              let entry : Implicit_entry.t =
+                { path = sub_path
+                ; name
+                ; type_params = compiled_type_params
+                ; implicit_params = compiled_params
+                ; sig_ = result_sig
+                ; named_sigs = Compiled_sig.named_sigs result_sig
+                ; loc
+                }
+              in
+              Implicit_entry.Store.register
+                program.implicit_store
+                ~parent:(Module_scope.path parent)
+                entry))))
+;;
+
+let ensure_module_implicits
+  t
+  (program : Program_env.t)
+  (parent : Module_scope.t)
+  =
+  List.iter (Module_scope.implicit_modules parent) ~f:(fun (name, sub) ->
+    register_implicit_module
+      t
+      program
+      ~parent
+      ~name
+      ~loc:(Module_scope.loc sub)
+      sub)
+;;
+
 let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
   let report_if_error = function
     | Ok _ -> ()
@@ -5193,193 +7314,31 @@ let check_declaration t (program : Program_env.t) ~(pending : Pending.t) =
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t))
-    | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+    | Implicit_module { name; type_params = _; implicit_params = _; mty; rhs }
+      ->
       let sub = Module_scope.enter module_ name.txt in
-      let sub_path = Module_scope.path sub in
-      let report error =
-        Program_env.report program (Module_scope.within module_ error)
-      in
-      let rigid_params =
-        if List.is_empty type_params
-        then []
-        else Compiled_sig_elab.ensure_implicit_type_params program sub
-      in
-      let missing_struct_sig =
-        match rhs, mty with
-        | Implicit_struct _, None ->
-          ignore
-            (report
-               (Typecheck_error.create
-                  ~loc:toplevel.loc
-                  (Implicit_module_missing_sig name.txt))
-             : Error_sink.Reported.t);
-          true
-        | _ -> false
-      in
-      if not missing_struct_sig
-      then (
-        (match rhs with
-         | Implicit_alias _ | Implicit_apply _ ->
-           (match Module_scope.resolve_alias module_ name.txt with
-            | Error error ->
-              ignore (Program_env.report program error : Error_sink.Reported.t)
-            | Ok None -> ()
-            | Ok (Some target) ->
-              Program_env.use_seals program (Module (Module_scope.path target)));
-           Module_scope.ensure_view_populated sub;
-           Queue.enqueue views (module_, name.txt)
-         | Implicit_struct _ -> ());
-        if Option.is_some mty then Queue.enqueue seals (module_, name.txt);
-        let rev_param_subs = ref [] in
-        let compiled_params =
-          List.filter_map implicit_params ~f:(fun (pname, pmty) ->
-            let pmod = Module_scope.enter sub pname.txt in
-            let ppath = Module_scope.path pmod in
-            let%map.Option p_seal =
-              Compiled_sig_elab.report_seal_errors t program pmod ~report
-            in
-            let psig =
-              Compiled_sig.substitute_paths
-                t
-                (List.rev !rev_param_subs)
-                p_seal.instantiated
-            in
-            (match psig with
-             | Functor _ ->
-               ignore
-                 (report
-                    (Typecheck_error.create ~loc:pmty.loc Implicit_functor_sig)
-                  : Error_sink.Reported.t)
-             | Sig _ -> ());
-            let pid = Program_env.fresh_self_id program in
-            let pself = Module_path.self pid [] in
-            let psig = Compiled_sig.substitute_paths t [ ppath, pself ] psig in
-            rev_param_subs := (ppath, pself) :: !rev_param_subs;
-            { Compiled_sig.Param.name = pname.txt
-            ; self = pid
-            ; sig_ = psig
-            ; loc = pname.loc
-            })
-        in
-        let param_subs = List.rev !rev_param_subs in
-        let result_sig_opt =
-          match mty with
-          | Some mty_syn ->
-            let%map.Option res_seal =
-              Compiled_sig_elab.report_seal_errors t program sub ~report
-            in
-            let rsig =
-              Compiled_sig.substitute_paths t param_subs res_seal.instantiated
-            in
-            (match rsig with
-             | Functor _ ->
-               ignore
-                 (report
-                    (Typecheck_error.create
-                       ~loc:mty_syn.loc
-                       Implicit_functor_sig)
-                  : Error_sink.Reported.t)
-             | Sig _ -> ());
-            rsig
-          | None ->
+      (match rhs, mty with
+       | Implicit_struct _, None -> ()
+       | _ ->
+         (match rhs with
+          | Implicit_alias _ | Implicit_apply _ ->
             (match Module_scope.resolve_alias module_ name.txt with
-             | Error _ | Ok None -> None
+             | Error error ->
+               ignore (Program_env.report program error : Error_sink.Reported.t)
+             | Ok None -> ()
              | Ok (Some target) ->
-               let target_path = Module_scope.path target in
-               let inherited =
-                 match
-                   Implicit_entry.Store.find program.implicit_store target_path
-                 with
-                 | Some entry -> Some entry.sig_
-                 | None ->
-                   (match Module_scope.outer_view module_ target with
-                    | Some seal ->
-                      Compiled_sig_elab.seal_compiled
-                        ~viewpoint:module_
-                        t
-                        program
-                        seal
-                    | None ->
-                      Option.map
-                        (Compiled_sig_elab.compile_seal t program target)
-                        ~f:(fun s -> s.instantiated))
-               in
-               (match inherited with
-                | Some rsig ->
-                  Some (Compiled_sig.substitute_paths t param_subs rsig)
-                | None ->
-                  ignore
-                    (report
-                       (Typecheck_error.create
-                          ~loc:toplevel.loc
-                          (Implicit_module_no_named_sig { name = name.txt }))
-                     : Error_sink.Reported.t);
-                  None))
-        in
-        Option.iter result_sig_opt ~f:(fun raw_res_sig ->
-          (match raw_res_sig with
-           | Sig _
-             when (not (Compiled_sig.is_dropped raw_res_sig))
-                  && Option.is_none (Compiled_sig.witness raw_res_sig)
-                  && Set.is_empty (Compiled_sig.named_sigs raw_res_sig) ->
-             ignore
-               (report
-                  (Typecheck_error.create
-                     ~loc:toplevel.loc
-                     (Implicit_module_no_named_sig { name = name.txt }))
-                : Error_sink.Reported.t)
-           | Sig _ | Functor _ -> ());
-          let compiled_type_params, compiled_params, result_sig =
-            if List.is_empty rigid_params
-            then [], compiled_params, raw_res_sig
-            else (
-              let cn_to_var = Canonical_name.Table.create () in
-              let gen_params =
-                List.map rigid_params ~f:(fun (pname, cn, _ty) ->
-                  let v = Type.TVar (Type.Var.create (Fresh.id t) Generic) in
-                  Hashtbl.set cn_to_var ~key:cn ~data:v;
-                  pname, Type.ATy v)
-              in
-              let replace_ty ty =
-                Compiled_sig.rewrite_ty_cons
-                  t
-                  ~needs_rewrite:(Hashtbl.mem cn_to_var)
-                  ~rewrite_con:(fun cn args ->
-                    match Hashtbl.find cn_to_var cn, args with
-                    | Some v, [] -> `Replace v
-                    | _ -> `Unchanged)
-                  ty
-              in
-              let compiled_params =
-                List.map compiled_params ~f:(fun p ->
-                  { p with sig_ = Compiled_sig.map_types replace_ty p.sig_ })
-              in
-              let result_sig = Compiled_sig.map_types replace_ty raw_res_sig in
-              gen_params, compiled_params, result_sig)
-          in
-          (match
-             Implicit_termination.check
-               ~name:name.txt
-               ~loc:toplevel.loc
-               ~implicit_params:compiled_params
-               ~result_sig
-           with
-           | Ok () -> ()
-           | Error err -> ignore (report err : Error_sink.Reported.t));
-          let entry : Implicit_entry.t =
-            { path = sub_path
-            ; name = name.txt
-            ; type_params = compiled_type_params
-            ; implicit_params = compiled_params
-            ; sig_ = result_sig
-            ; named_sigs = Compiled_sig.named_sigs result_sig
-            ; loc = toplevel.loc
-            }
-          in
-          Implicit_entry.Store.register
-            program.implicit_store
-            ~parent:(Module_scope.path module_)
-            entry))
+               Program_env.use_seals program (Module (Module_scope.path target)));
+            Module_scope.ensure_view_populated sub;
+            Queue.enqueue views (module_, name.txt)
+          | Implicit_struct _ -> ());
+         if Option.is_some mty then Queue.enqueue seals (module_, name.txt));
+      register_implicit_module
+        t
+        program
+        ~parent:module_
+        ~name:name.txt
+        ~loc:toplevel.loc
+        sub
     | Functor { result = None; _ }
     | Module _ | Module_splice _ | Include _ | Attributed _ | Attribute _ -> ()
 ;;
@@ -5487,7 +7446,19 @@ let drain_instances ?within_seal t (program : Program_env.t) module_ =
         ~f:(check_declaration t program ~pending)
     in
     let had_apps = check_pending_applications ?within_seal t program module_ in
-    if had_new || had_apps
+    let had_specs =
+      let ran_any = ref false in
+      while not (Queue.is_empty program.pending_specializations) do
+        let spec_tl = Queue.dequeue_exn program.pending_specializations in
+        match spec_tl.state with
+        | Unchecked ->
+          ran_any := true;
+          ignore (check_toplevel t program spec_tl : Scc_frame.t)
+        | In_progress _ | Done _ -> ()
+      done;
+      !ran_any
+    in
+    if had_new || had_apps || had_specs
     then
       loop true (deferred @ check_pending ?within_seal t program module_ pending)
     else ran, deferred
@@ -5520,13 +7491,29 @@ let rec items (program_env : Program_env.t) module_ =
         Program_env.find_toplevel
           program_env
           (Module_scope.canonical_name module_ name)
-        |> Option.map ~f:(fun (toplevel : Toplevel_binding.t) ->
-          Typed.Program.Item.Toplevel toplevel.ident)
+        |> Option.bind ~f:(fun (toplevel : Toplevel_binding.t) ->
+          if Toplevel_binding.has_implicit_params toplevel
+          then None
+          else Some (Typed.Program.Item.Toplevel toplevel.ident))
       | Module ({ txt = name; loc = _ }, _)
       | Sealed_module ({ txt = name; loc = _ }, _, _)
       | Module_splice ({ txt = name; loc = _ }, _, _) ->
         Some
           (Module (name, items program_env (Module_scope.enter module_ name)))
+      | Implicit_module
+          { name = { txt = name; loc = _ }
+          ; implicit_params = []
+          ; rhs = Implicit_struct _
+          ; _
+          } ->
+        Some
+          (Module (name, items program_env (Module_scope.enter module_ name)))
+      | Implicit_module
+          { name = { txt = name; loc = _ }
+          ; implicit_params = []
+          ; rhs = Implicit_apply { args; _ }
+          ; _
+          }
       | Module_apply { name = { txt = name; loc = _ }; args; _ } ->
         let args =
           List.concat_mapi args ~f:(fun i (arg : Syntax.Module_arg.t) ->
@@ -5699,6 +7686,9 @@ let program_env
   Type_env.set_implicit_sig_elaborate
     program.type_env
     (Compiled_sig_elab.elaborate_implicit_sig t program);
+  Program_env.set_ensure_module_implicits
+    program
+    (ensure_module_implicits t program);
   program
 ;;
 
@@ -5791,6 +7781,9 @@ let rec check_unit
   Type_env.set_implicit_sig_elaborate
     program_env.type_env
     (Compiled_sig_elab.elaborate_implicit_sig fresh program_env);
+  Program_env.set_ensure_module_implicits
+    program_env
+    (ensure_module_implicits fresh program_env);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     Toplevel_declare.declare

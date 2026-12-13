@@ -106,6 +106,10 @@ module Ident : sig
       another check owns it, or it has no info. *)
   val set_mode : t -> owner:Owner.t -> Mode.Var.t -> unit
 
+  (** By the check that owns it, transforms its [info] if present (e.g. when
+      generalizing rigid implicit-module type parameters). *)
+  val map_info : t -> owner:Owner.t -> f:(Ident_info.t -> Ident_info.t) -> unit
+
   (** [Value_name.to_string] of its name. *)
   val to_string : t -> string
 end
@@ -324,6 +328,10 @@ module Pattern : sig
 
   (** Of [Type.error]. *)
   val error : t list -> loc:Loc.t -> t
+
+  (** Maps [f] over every [Type.ty] stored in the pattern tree (and updates
+      bound [Ident.t] infos owned by [owner]). *)
+  val map_types : t -> owner:Ident.Owner.t -> f:(Type.ty -> Type.ty) -> t
 end
 
 (** The locality markers of expressions: [stack_ e], [exclave_ e], [region_ e]
@@ -740,6 +748,10 @@ module Expr : sig
   end
 
   val map_children : t -> f:(Child.t -> t -> t) @ local -> t
+
+  (** Maps [f] over every [Type.ty] stored in the expression tree, its patterns,
+      package slot kinds, and bound [Ident.t] infos owned by [owner]. *)
+  val map_types : t -> owner:Ident.Owner.t -> f:(Type.ty -> Type.ty) -> t
 
   (** Of a [Settled_splice] not settled yet, the child is its code. *)
   val iter_children : t -> f:(Child.t -> t -> unit) @ local -> unit

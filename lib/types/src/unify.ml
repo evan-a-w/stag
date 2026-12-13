@@ -1,5 +1,7 @@
 open! Import
 
+let atomically = Mode.Private.Undo.atomically
+
 (* Canonicalizes the bounds of [var], dropping the ones that are met: bounds by
    known presences have been propagated, and ones by [var] itself or repeated
    arise from unifying bounded variables. *)

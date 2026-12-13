@@ -264,7 +264,8 @@ val substitute_paths_type_decl
 (** Rewrites matching [TCon] nodes throughout [ty] (including inside [Generic]
     row/presence bounds while preserving [Var_layout] watchers and cycles). *)
 val rewrite_ty_cons
-  :  Fresh.t
+  :  ?drop_changed_abbrev:bool
+  -> Fresh.t
   -> needs_rewrite:(Canonical_name.t -> bool)
   -> rewrite_con:
        (Canonical_name.t

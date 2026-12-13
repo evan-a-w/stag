@@ -712,7 +712,7 @@ let bad =
     ((In_syntax_splice
       (generated
        ((Let_mut (n @ t.stag:3:2-12:130) () ((Lit (Int 0)) @ t.stag:3:2-12:130)
-         ((Let (f @ t.stag:3:2-12:130) (((u @ t.stag:3:2-12:130) ())) ()
+         ((Let (f @ t.stag:3:2-12:130) () (((u @ t.stag:3:2-12:130) ())) ()
            ((Var n ()) @ t.stag:3:2-12:130)
            ((Quote
              ((App ((Var f ()) @ t.stag:3:2-12:130)

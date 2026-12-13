@@ -395,7 +395,9 @@ module Type_rewriter = struct
     ; unexpand_abbrev : Canonical_name.t -> bool
     }
 
-  let rewrite_args t (roots : Type.arg list) : Type.arg list =
+  let rewrite_args ?(drop_changed_abbrev = false) t (roots : Type.arg list)
+    : Type.arg list
+    =
     let seen_ty = Int.Hash_set.create () in
     let seen_row = Int.Hash_set.create () in
     let seen_pres = Int.Hash_set.create () in
@@ -591,6 +593,11 @@ module Type_rewriter = struct
                   ty)
                 else (
                   Type.Var.set_state knot_var (Link target');
+                  let abbr' =
+                    if drop_changed_abbrev && not (phys_equal target' target)
+                    then None
+                    else abbr'
+                  in
                   Type.Var.set_abbreviation knot_var abbr';
                   knot)))
         | TVar { state = Unbound _ | Generic; _ } -> ty
@@ -911,8 +918,8 @@ module Type_rewriter = struct
       results)
   ;;
 
-  let rewrite_ty t ty =
-    match rewrite_args t [ ATy ty ] with
+  let rewrite_ty ?drop_changed_abbrev t ty =
+    match rewrite_args ?drop_changed_abbrev t [ ATy ty ] with
     | [ ATy ty' ] -> ty'
     | _ -> assert false
   ;;
@@ -1018,7 +1025,13 @@ let substitute_paths_type_decl fresh substitution decl =
     Type_rewriter.rewrite_type_decl rewriter decl)
 ;;
 
-let rewrite_ty_cons fresh ~needs_rewrite ~rewrite_con ty =
+let rewrite_ty_cons
+  ?(drop_changed_abbrev = false)
+  fresh
+  ~needs_rewrite
+  ~rewrite_con
+  ty
+  =
   let rewriter : Type_rewriter.t =
     { fresh
     ; path_hits = (fun _ -> false)
@@ -1028,7 +1041,7 @@ let rewrite_ty_cons fresh ~needs_rewrite ~rewrite_con ty =
     ; unexpand_abbrev = Fn.const false
     }
   in
-  Type_rewriter.rewrite_ty rewriter ty
+  Type_rewriter.rewrite_ty ~drop_changed_abbrev rewriter ty
 ;;
 
 let unexpand_abbreviations fresh should_unexpand ty =

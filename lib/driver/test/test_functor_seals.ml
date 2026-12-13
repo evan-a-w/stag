@@ -504,7 +504,7 @@ end
     ((Functor_signature_param_mismatch (name F) (param X) (impl_param X)
       (error
        (Mode_error
-        ("Mode mismatch" (var m108) (axis access) (lower Read_only)
+        ("Mode mismatch" (var m111) (axis access) (lower Read_only)
          (upper Writable)
          (lower_because
           (("the signature gives X.p mode read_only" t.stag:2:56-65)
@@ -562,7 +562,7 @@ let main _ = M.p2.* <- 99
        (Base_types_not_equal int string)))
      @ t.stag:22:31-35)
     ((Mode_error
-      ("Mode mismatch" (var m124) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m130) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Secret.p mode read_only" t.stag:6:22-31)
@@ -619,7 +619,7 @@ let main _ = M.p2.* <- 99
        (Base_types_not_equal int string)))
      @ t.stag:24:31-35)
     ((Mode_error
-      ("Mode mismatch" (var m124) (axis access) (lower Read_only)
+      ("Mode mismatch" (var m130) (axis access) (lower Read_only)
        (upper Writable)
        (lower_because
         (("the signature gives Secret.Pub.p mode read_only" t.stag:7:24-33)
@@ -1162,17 +1162,17 @@ let bad_var _ = match M.b with M.Box p -> p.*
      @ t.stag:26:25-28)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 63 1))) (AMode (Var 127))))
+       (TCon ptr ((ATy (TVar (Unbound 66 1))) (AMode (Var 133))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:27:16-21)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 68 1))) (AMode (Var 137))))
+       (TCon ptr ((ATy (TVar (Unbound 71 1))) (AMode (Var 143))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:28:16-23)
     ((Unification_error
       (Type_mismatch (TCon Secret.Pub.t ())
-       (TCon ptr ((ATy (TVar (Unbound 76 1))) (AMode (Var 148))))
+       (TCon ptr ((ATy (TVar (Unbound 79 1))) (AMode (Var 154))))
        (Base_types_not_equal Secret.Pub.t ptr)))
      @ t.stag:29:42-45)
     |}];
@@ -1413,7 +1413,7 @@ end
     {|
     ((Unification_error
       (Type_mismatch (TCon Outer.Secret.Pub.a ())
-       (TCon ptr ((ATy (TVar (Unbound 57 1))) (AMode (Var 106))))
+       (TCon ptr ((ATy (TVar (Unbound 59 1))) (AMode (Var 108))))
        (Base_types_not_equal Outer.Secret.Pub.a ptr)))
      @ t.stag:26:14-19)
     |}]

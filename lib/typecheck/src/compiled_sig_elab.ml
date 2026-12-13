@@ -3107,7 +3107,8 @@ and elaborate_sig_items
                        ~self:sub_self
                        ~env
                        ~report:report_here
-                       sub_mty)
+                       sub_mty
+                     |> Compiled_sig.with_named_sig canon_name)
                 in
                 before
                 := Env.add_module_type
@@ -3305,10 +3306,11 @@ and elaborate_sig_items
                          let cn_to_var = Canonical_name.Table.create () in
                          let gen_params =
                            List.map rigid_params ~f:(fun (pname, cn, _ty) ->
-                             let v =
-                               Type.TVar
-                                 (Type.Var.create (Fresh.id fresh) Generic)
+                             let tv =
+                               Type.Var.create (Fresh.id fresh) Generic
                              in
+                             Package_sig.attach_sized_ty tv;
+                             let v = Type.TVar tv in
                              Hashtbl.set cn_to_var ~key:cn ~data:v;
                              pname, Type.ATy v)
                          in
@@ -3555,9 +3557,45 @@ and elaborate_sig_items
                    program.type_env
                    ~rank:1
                in
+               let val_local_lookup : Type_env.Local_lookup.t =
+                 let base = val_env.local_lookup in
+                 let find_module_type (path : Decl_path.t) =
+                   match path with
+                   | Path [ Name mt_name ] ->
+                     (match Map.find val_env.module_types mt_name with
+                      | Some (_, _, compiled) -> Some (force compiled)
+                      | None -> base.find_module_type path)
+                   | Path segments ->
+                     (match Path.names segments with
+                      | Some (first :: (_ :: _ as rest)) ->
+                        (match Map.find val_env.modules first with
+                         | Some entry ->
+                           let prefix = List.drop_last_exn rest in
+                           let last = List.last_exn rest in
+                           (match
+                              Env_module.descend
+                                fresh
+                                ~scope
+                                ~viewpoint
+                                val_env
+                                entry
+                                prefix
+                            with
+                            | Ok sub ->
+                              Option.bind (Env.sig_ sub) ~f:(fun sub_sig ->
+                                Compiled_sig.find_module_type sub_sig last)
+                            | Error _ -> base.find_module_type path)
+                         | None -> base.find_module_type path)
+                      | _ -> base.find_module_type path)
+                   | Root _ | Resolved _ | Resolved_module _ ->
+                     base.find_module_type path
+                 in
+                 { base with find_module_type }
+               in
                (match
                   Type_env.elaborate_viewed
-                    ~local_lookup:val_env.local_lookup
+                    ~local_lookup:val_local_lookup
+                    ~allow_implicit:true
                     program.type_env
                     scope
                     vars
@@ -3868,8 +3906,12 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                        as_self
                        ||
                        match Module_scope.seal_info pscope with
-                       | Some (Functor_param _ | Instance_param _ | Compiled _)
-                         -> true
+                       | Some
+                           ( Functor_param _
+                           | Instance_param _
+                           | Compiled _
+                           | Sealed _
+                           | Instance_result _ ) -> true
                        | _ -> false
                      in
                      match
@@ -3918,10 +3960,11 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                  | Some (_, Name name) -> Some name
                  | Some (_, (Apply _ | Struct_arg _)) | None -> None
                in
-               let implicit_enclosing =
+               let implicit_owner_cns =
                  let owners =
                    Module_scope.enclosing_implicit_type_param_owners sealed
                  in
+                 let cns = ref [] in
                  let param_map =
                    List.fold
                      (List.rev owners)
@@ -3945,9 +3988,14 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                        List.fold
                          owner_params
                          ~init:acc
-                         ~f:(fun acc (pname, _, ty) ->
+                         ~f:(fun acc (pname, cn, ty) ->
+                           cns := cn :: !cns;
                            Map.set acc ~key:pname ~data:(Type.ATy ty)))
                  in
+                 !cns, param_map
+               in
+               let implicit_cns, param_map = implicit_owner_cns in
+               let implicit_enclosing =
                  if Map.is_empty param_map
                  then None
                  else
@@ -3956,6 +4004,56 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                         program.type_env
                         ~outer:None
                         ~params:param_map)
+               in
+               let generalize_vals_for_implicit_params (csig : Compiled_sig.t) =
+                 if List.is_empty implicit_cns
+                 then csig
+                 else (
+                   let rec walk_sig : Compiled_sig.t -> Compiled_sig.t
+                     = function
+                     | Functor _ as f -> f
+                     | Sig s ->
+                       let items =
+                         List.map s.items ~f:(function
+                           | Compiled_sig.Item.Val v ->
+                             let cn_to_gen = Canonical_name.Table.create () in
+                             List.iter implicit_cns ~f:(fun cn ->
+                               if not (Hashtbl.mem cn_to_gen cn)
+                               then (
+                                 let tv =
+                                   Type.Var.create (Fresh.id fresh) Generic
+                                 in
+                                 Package_sig.attach_sized_ty tv;
+                                 Hashtbl.set
+                                   cn_to_gen
+                                   ~key:cn
+                                   ~data:(Type.TVar tv)));
+                             let scheme =
+                               Compiled_sig.rewrite_ty_cons
+                                 ~drop_changed_abbrev:true
+                                 fresh
+                                 ~needs_rewrite:(Hashtbl.mem cn_to_gen)
+                                 ~rewrite_con:(fun cn args ->
+                                   match Hashtbl.find cn_to_gen cn, args with
+                                   | Some tv, [] -> `Replace tv
+                                   | _ -> `Unchanged)
+                                 v.scheme
+                             in
+                             Compiled_sig.Item.Val { v with scheme }
+                           | Compiled_sig.Item.Module m ->
+                             Compiled_sig.Item.Module
+                               { m with sig_ = walk_sig m.sig_ }
+                           | Compiled_sig.Item.Implicit_module im ->
+                             Compiled_sig.Item.Implicit_module
+                               { im with sig_ = walk_sig im.sig_ }
+                           | ( Type _
+                             | Exception _
+                             | Module_alias _
+                             | Module_type _ ) as item -> item)
+                       in
+                       Sig { s with items }
+                   in
+                   walk_sig csig)
                in
                let compile_mty ?(self_to_real = []) ~scope ~env ~viewpoint mty =
                  let id, self = fresh_self program in
@@ -3972,6 +4070,7 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                      ~env
                      ~report
                      mty
+                   |> generalize_vals_for_implicit_params
                  in
                  let uninstantiated =
                    if List.is_empty self_to_real
@@ -4231,7 +4330,7 @@ let elaborate_implicit_sig
   ~param_name
   mty
   ~loc
-  : ( Type.Implicit_sig.t * Type_env.Local_lookup.Module.t
+  : ( Type.Implicit_sig.t * Compiled_sig.t * Type_env.Local_lookup.Module.t
       , Typecheck_error.t )
       Result.t
   =
@@ -4353,7 +4452,7 @@ let elaborate_implicit_sig
          ; inline_sig
          }
        in
-       Ok (implicit_sig, mod_handle))
+       Ok (implicit_sig, compiled, mod_handle))
 ;;
 
 let report_seal_errors fresh program sealed ~report =
