@@ -61,7 +61,7 @@ in Stag today—no `noncopy` kind, move semantics, or borrow checker).
 (* Any signature can serve as an implicit interface *)
 module type FREE = sig
   type t
-  val free : ptr[t] @ local -> unit
+  val free : t @ local -> unit
 end
 
 module type COPY = sig
@@ -79,13 +79,13 @@ end
 (* Implicit functors (parameterised instances) *)
 implicit module Array_free {E : FREE} : FREE with type t = array[E.t] = struct
   type t = array[E.t]
-  let free p = Array.iter_ref p (fun elem -> E.free elem)
+  let free a = Array.iter E.free a
 end
 
 implicit module Array_copy {E : COPY} : COPY with type t = array[E.t] = struct
   type t = array[E.t]
   let copy p = Array.map_ref p (fun elem -> E.copy elem)
-  let free p = Array.iter_ref p (fun elem -> E.free elem)
+  let free a = Array.iter E.free a
 end
 
 (* Type-parameterised implicit module (no bound required on 'a) *)
@@ -96,7 +96,7 @@ implicit module Incr_copy ['a] : COPY with type t = Incr.t['a] = struct
 end
 
 (* Functions taking an implicit module *)
-let free {F : FREE} (p : ptr[F.t] @ local) : unit = F.free p
+let free {F : FREE} (x : F.t @ local) : unit = F.free x
 let copy {C : COPY} (p : ptr[C.t] @ local read_only) : C.t = C.copy p
 
 (* Explicit override at a call site *)
@@ -153,7 +153,7 @@ When resolving an implicit parameter `{M : S}` at a call site:
 ```ocaml
 module type FREE = sig
   type t
-  val free : ptr[t] @ local -> unit
+  val free : t @ local -> unit
 end
 
 module type COPY = sig
@@ -161,7 +161,7 @@ module type COPY = sig
   val copy : ptr[t] @ local read_only -> t
 end
 
-val free : {F : FREE} -> ptr[F.t] @ local -> unit
+val free : {F : FREE} -> F.t @ local -> unit
 val copy : {C : COPY} -> ptr[C.t] @ local read_only -> C.t
 ```
 
@@ -175,11 +175,14 @@ val copy : {C : COPY} -> ptr[C.t] @ local read_only -> C.t
   no-op `free` (`fun _ -> ()`), which monomorphises away to zero instructions.
   Only types holding manual/external/CoW-refcounted resources—and containers or
   coroutines transitively containing them—do real work in `free`.
-- **Why `ptr[t] @ local` / `ptr[t] @ local read_only`:** Borrowed inputs avoid
-  an extra by-value copy of large structs or coroutine frames, let `free` clear
-  handles or mark coroutine frames `Done` in place, and compose directly with
-  `unsized` package pointers (`&R.co`, `&R.fresh`) and read-only `&x` on
-  immutable locals.
+- **Why `free : t @ local -> unit` (by value):** Taking `t @ local` directly
+  lets callers write `free x` on any value—immutable locals, record fields,
+  array elements (`Array.iter free a`)—without needing a `let mut` or pointer.
+  `copy` takes `ptr[t] @ local read_only` to avoid an extra by-value copy of
+  large structs/coroutine frames and to compose directly with `unsized` package
+  pointers (`&R.co`, `&R.fresh`). (Open: `copy : t @ local -> t` by value is
+  also viable—it avoids `&x` / `Array.map_ref` and lets CoW `copy` bump a
+  refcount, relying on inlining/indirect-ABI to avoid extra frame copies.)
 - **Deeply immutable (`Access`-crossing) types:** Any type that crosses the
   `Access` mode axis (reaches no `ptr` or `array`—primitives, `string`, `box`
   of immutable data, immutable records/variants/lists) automatically satisfies
@@ -245,21 +248,19 @@ Because `(a =[y]=> r)['k]` has a compiler-generated frame layout:
      - `State_i` → copy only the slots live at yield point `i`.
      - `Done` → return `Done` (no payload).
      - `Running` → runtime error (same as reentrant `resume`).
-   - `free_k (p : ptr[Frame_k] @ local) : unit`:
-     - `Start` → `free` captured environment slots, set `p.*.state <- Done`.
-     - `State_i` → `free` only the slots live at yield point `i`, set
-       `p.*.state <- Done`.
-     - `Done` → no-op (safe to call `free` on an already-finished or already-freed
-       coroutine; subsequent `resume` hits the standard `Done` error).
+   - `free_k (x : Frame_k @ local) : unit`:
+     - `Start` → `free` captured environment slots.
+     - `State_i` → `free` only the slots live at yield point `i`.
+     - `Done` → no-op.
      - `Running` → runtime error (cannot free an actively executing frame).
    Lowering in `Suspension_plan` guarantees identical semantics across
    `Treewalk`, `Runtime_eval`, `Core_ir`/`LLVM`, and `Stag.Code.run`.
 4. **Erased coroutines (`RUNNER_OPS` / `DYN_CO` with `type k : unsized`):**
    - `RUNNER_OPS` is packed where `'k` is concrete, so `snapshot` packs
      `fun p -> Box.make (Copy.copy p)`, `reset`/`restore` free the overwritten
-     frame and copy the source (`Free.free dst; dst.* <- Copy.copy src`, or
-     destination-passing `copy_into`), and checkpoint eviction / node teardown
-     calls `O.free` on discarded frames.
+     frame and copy the source (`Free.free dst.*; dst.* <- Copy.copy src`), and
+     checkpoint eviction / node teardown calls `O.free` (which runs
+     `Free.free p.*`) on discarded frames.
 
 ---
 
