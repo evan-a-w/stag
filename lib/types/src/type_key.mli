@@ -117,6 +117,7 @@ and arg =
 [@@deriving compare, equal, hash, sexp_of]
 
 val of_ty : Type.ty -> t
+val of_row : Type.row -> row
 
 module Unification_error_key : sig
   module Type_mismatch_reason : sig

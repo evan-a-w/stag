@@ -90,6 +90,7 @@ type t =
       { self : Module_path.t
       ; items : item list
       ; named_sigs : Canonical_name.Set.t
+      ; direct_sigs : Canonical_name.Set.t
       ; sig_origin : Sig_origin.t option
       ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
@@ -195,6 +196,11 @@ let named_sigs = function
   | Functor _ -> Canonical_name.Set.empty
 ;;
 
+let direct_sigs = function
+  | Sig { direct_sigs; _ } -> direct_sigs
+  | Functor _ -> Canonical_name.Set.empty
+;;
+
 let sig_origin = function
   | Sig { sig_origin; _ } -> sig_origin
   | Functor _ -> None
@@ -205,6 +211,7 @@ let with_named_sig cn = function
     Sig
       { s with
         named_sigs = Set.add s.named_sigs cn
+      ; direct_sigs = Canonical_name.Set.singleton cn
       ; sig_origin = Some (Named { name = cn; with_types = [] })
       }
   | Functor _ as f -> f
@@ -1106,14 +1113,23 @@ let substitute_root fresh ~self ~target t =
               rewrite_cn_root cn, List.map wts ~f:rewrite_with_type)))
   in
   let rec go_sig = function
-    | Sig { self = sig_self; items; named_sigs; sig_origin; dropped; witness }
-      ->
+    | Sig
+        { self = sig_self
+        ; items
+        ; named_sigs
+        ; direct_sigs
+        ; sig_origin
+        ; dropped
+        ; witness
+        } ->
       let sig_self' = Module_path.substitute_root sig_self ~self ~target in
       Sig
         { self = sig_self'
         ; items = List.map items ~f:go_item
         ; named_sigs =
             Set.map (module Canonical_name) named_sigs ~f:rewrite_cn_root
+        ; direct_sigs =
+            Set.map (module Canonical_name) direct_sigs ~f:rewrite_cn_root
         ; sig_origin = rewrite_origin sig_origin
         ; dropped
         ; witness
@@ -1218,13 +1234,22 @@ let substitute_paths fresh substitution t =
                 rewrite_cn_paths cn, List.map wts ~f:rewrite_with_type)))
     in
     let rec go_sig = function
-      | Sig { self = sig_self; items; named_sigs; sig_origin; dropped; witness }
-        ->
+      | Sig
+          { self = sig_self
+          ; items
+          ; named_sigs
+          ; direct_sigs
+          ; sig_origin
+          ; dropped
+          ; witness
+          } ->
         Sig
           { self = Module_path.substitute sig_self substitution
           ; items = List.map items ~f:go_item
           ; named_sigs =
               Set.map (module Canonical_name) named_sigs ~f:rewrite_cn_paths
+          ; direct_sigs =
+              Set.map (module Canonical_name) direct_sigs ~f:rewrite_cn_paths
           ; sig_origin = rewrite_origin sig_origin
           ; dropped
           ; witness
@@ -1368,11 +1393,14 @@ let expand_aliases_in_sig
                 cn, List.map wts ~f:rewrite_with_type)))
     in
     let rec go_sig = function
-      | Sig { self; items; named_sigs; sig_origin; dropped; witness } ->
+      | Sig
+          { self; items; named_sigs; direct_sigs; sig_origin; dropped; witness }
+        ->
         Sig
           { self
           ; items = List.map items ~f:(go_item ~self)
           ; named_sigs
+          ; direct_sigs
           ; sig_origin = rewrite_origin sig_origin
           ; dropped
           ; witness
@@ -1706,8 +1734,14 @@ and map_item_types f = function
 
 let rec to_signature_module_type : t -> Signature.Module_type.t = function
   | Sig
-      { self; items; named_sigs = _; sig_origin = _; dropped = _; witness = _ }
-    -> Sig { self; items = List.map items ~f:item_to_signature }
+      { self
+      ; items
+      ; named_sigs = _
+      ; direct_sigs = _
+      ; sig_origin = _
+      ; dropped = _
+      ; witness = _
+      } -> Sig { self; items = List.map items ~f:item_to_signature }
   | Functor { params; result; witness = _ } ->
     Functor
       { params =
@@ -1745,6 +1779,7 @@ and item_to_signature : Item.t -> Signature.Item.t = function
             { self
             ; items
             ; named_sigs = _
+            ; direct_sigs = _
             ; sig_origin = _
             ; dropped = _
             ; witness = _

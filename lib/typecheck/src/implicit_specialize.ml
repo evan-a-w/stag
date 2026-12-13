@@ -49,11 +49,13 @@ let rec materialize_static_module
       [%message
         "Implicit_specialize.materialize_static_module: unexpected Local module"
           (name : string)]
-  | Synthesized _ ->
-    raise_s
-      [%message
-        "Implicit_specialize.materialize_static_module: Synthesized not yet \
-         implemented (Phase 4)"]
+  | Synthesized synth ->
+    Implicit_synth.materialize_static
+      program
+      ~viewpoint
+      ~loc
+      ~materialize_sub:(materialize_static_module program ~viewpoint ~loc)
+      synth
 ;;
 
 let find_implicit_entry_for_path
@@ -98,6 +100,8 @@ let local_module_of_static
 ;;
 
 let specialize_toplevel_static
+  ?(row_keys = [])
+  ?bound_row_scheme
   (program : Program_env.t)
   ~viewpoint
   ~loc
@@ -113,7 +117,7 @@ let specialize_toplevel_static
   let arg_paths = List.map arg_path_and_scopes ~f:fst in
   let tl_cn = Typed.Toplevel_ident.name template.ident in
   let key : Program_env.Implicit_spec_key.t =
-    { template = tl_cn; args = arg_paths }
+    { template = tl_cn; args = arg_paths; row_keys }
   in
   match Hashtbl.find program.implicit_specializations key with
   | Some existing -> Ok existing
@@ -127,18 +131,35 @@ let specialize_toplevel_static
               { name = tl_cn; limit = max_specialize_depth }))
     else (
       let spec_mod =
-        Module_path.child tl_cn.module_ (Apply (Name tl_cn.name, arg_paths))
+        if List.is_empty row_keys
+        then
+          Module_path.child tl_cn.module_ (Apply (Name tl_cn.name, arg_paths))
+        else (
+          let row_id = Program_env.fresh_synth_id program in
+          let seg_name = sprintf "%s$row%d" tl_cn.name row_id in
+          if List.is_empty arg_paths
+          then Module_path.child tl_cn.module_ (Name seg_name)
+          else
+            Module_path.child tl_cn.module_ (Apply (Name seg_name, arg_paths)))
       in
       let spec_cn = Canonical_name.create spec_mod tl_cn.name in
       let ident = Program_env.fresh_toplevel_ident program spec_cn in
-      let spec_tl =
-        Toplevel_binding.create
-          ~bound_implicits:
+      let bound_implicits =
+        if List.is_empty template.implicit_params
+        then None
+        else
+          Some
             ( template.implicit_params
             , List.map arg_paths ~f:(fun p -> p, viewpoint) )
+      in
+      let spec_tl =
+        Toplevel_binding.create
+          ?bound_implicits
+          ?bound_row_scheme
           ~whole_annot:template.whole_annot
           ~ident
-          ~module_:template.module_
+          ~module_:
+            (Module_scope.with_viewer_of ~viewer:viewpoint template.module_)
           ~kind:template.kind
           ~annot:template.annot
           ~mode:template.mode

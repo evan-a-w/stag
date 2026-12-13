@@ -10,7 +10,7 @@ end
 module Pending_implicit : sig
   type t =
     { min_unbound_rank : unit -> Type.Rank.t option
-    ; settle : unit -> unit
+    ; settle : escaping_ids:Int.Hash_set.t option -> unit
     }
 end
 
@@ -40,6 +40,7 @@ module Local_spec_key : sig
   type t =
     { id : int
     ; args : Implicit_resolve.Resolved.Key.t list
+    ; row_keys : Type_key.row list
     }
   [@@deriving compare, equal, hash, sexp_of]
 
@@ -117,7 +118,7 @@ val add_pending_implicit : t -> Pending_implicit.t -> unit
     When [bubble_to] is given (inside a nested [let]), obligations whose target
     types mention an unbound variable of rank [<= bubble_to.rank] are bubbled up
     to [bubble_to.pending_implicits] rather than settled prematurely. *)
-val settle_pending : ?bubble_to:t -> t -> unit
+val settle_pending : ?bubble_to:t -> ?escaping_tys:Type.ty list -> t -> unit
 
 val local_lookup : t -> Type_env.Local_lookup.t
 

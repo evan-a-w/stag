@@ -33,7 +33,9 @@ val local_module_of_static
     [program.pending_specializations] before its body is checked, supporting
     direct and mutual recursion. *)
 val specialize_toplevel_static
-  :  Program_env.t
+  :  ?row_keys:Type_key.row list
+  -> ?bound_row_scheme:Type.ty
+  -> Program_env.t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> template:Toplevel_binding.t

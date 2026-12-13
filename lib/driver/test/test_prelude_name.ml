@@ -45,6 +45,8 @@ let resolutions (items : Signature.Item.t list) ~name =
         :: constructors
       else constructors
     | Exception exn when String.equal exn.name name -> [ "exception" ]
+    | Module_type { name = mt_name; _ } when String.equal mt_name name ->
+      [ "module type" ]
     | Value _
     | Exception _
     | Module _
@@ -89,6 +91,8 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.None: constructor of type option
     prelude.Some: constructor of type option
     prelude.box: abstract type
+    prelude.Copy: module type
+    prelude.Free: module type
     prelude.list: variant type
     prelude.offset: abstract type
     prelude.option: variant type

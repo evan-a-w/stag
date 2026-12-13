@@ -24,23 +24,67 @@ module Local_implicit = struct
     ; source : source
     ; sig_ : Compiled_sig.t
     ; named_sigs : Canonical_name.Set.t
+    ; direct_sigs : Canonical_name.Set.t
     ; type_params : (string * Type.arg) list
     ; implicit_params : Compiled_sig.Param.t list
     ; loc : Loc.t
     }
 end
 
+module Synth_kind = struct
+  type t =
+    | Free
+    | Copy
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Synthesized = struct
   type t =
     { sig_name : Canonical_name.t
+    ; kind : Synth_kind.t
     ; target_ty : Type.ty
-    ; description : string
+    ; plan : plan
     }
+
+  and plan =
+    | Trivial
+    | Box_copy of
+        { elem_ty : Type.ty
+        ; elem_resolved : resolved
+        }
+    | Tuple of { elems : (Type.ty * resolved option) list }
+    | Record of
+        { struct_id : int
+        ; fields : (string * Type.ty * resolved option) list
+        }
+    | Variant of
+        { struct_id : int
+        ; tags : (string * Type.ty * resolved option) list
+        }
+    | Open_row of
+        { is_variant : bool
+        ; struct_id : int
+        ; tail_var : (Type.row, Type.bound) Type.Var.t
+        }
+    | Recursive_self of int
+
+  and resolved =
+    | Static of Module_path.t
+    | Apply_implicit of
+        { functor_path : Module_path.t
+        ; args : resolved list
+        }
+    | Local of
+        { name : string
+        ; lm : (Local_module.t[@sexp.opaque])
+        ; sig_ : Compiled_sig.t
+        }
+    | Synthesized of t
   [@@deriving sexp_of]
 end
 
 module Resolved = struct
-  type t =
+  type t = Synthesized.resolved =
     | Static of Module_path.t
     | Apply_implicit of
         { functor_path : Module_path.t
@@ -54,33 +98,63 @@ module Resolved = struct
     | Synthesized of Synthesized.t
 
   module Key = struct
-    type t =
-      | Static of Module_path.t
-      | Apply_implicit of Module_path.t * t list
-      | Local of Module_path.t
-      | Synthesized of Canonical_name.t * string
-    [@@deriving compare, equal, hash, sexp_of]
+    module T = struct
+      type t =
+        | Static of Module_path.t
+        | Apply_implicit of Module_path.t * t list
+        | Local of Module_path.t
+        | Synthesized of Synth_kind.t * Type_key.t * t list
+      [@@deriving compare, equal, hash, sexp_of]
+    end
+
+    include T
+    include Hashable.Make_plain (T)
   end
 
-  let rec key = function
+  let rec synth_sub_resolved (plan : Synthesized.plan) : t list =
+    match plan with
+    | Trivial | Open_row _ | Recursive_self _ -> []
+    | Box_copy { elem_resolved; _ } -> [ elem_resolved ]
+    | Tuple { elems } -> List.filter_map elems ~f:snd
+    | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
+    | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
+
+  and key = function
     | Static path -> Key.Static path
     | Apply_implicit { functor_path; args } ->
       Key.Apply_implicit (functor_path, List.map args ~f:key)
     | Local { lm; _ } -> Key.Local lm.path
-    | Synthesized { sig_name; description; _ } ->
-      Key.Synthesized (sig_name, description)
+    | Synthesized { kind; target_ty; plan; _ } ->
+      Key.Synthesized
+        ( kind
+        , Type_key.of_ty target_ty
+        , List.map (synth_sub_resolved plan) ~f:key )
   ;;
 
   let rec contains_local = function
-    | Static _ | Synthesized _ -> false
+    | Static _ -> false
     | Local _ -> true
     | Apply_implicit { args; _ } -> List.exists args ~f:contains_local
+    | Synthesized { plan; _ } ->
+      List.exists (synth_sub_resolved plan) ~f:contains_local
+  ;;
+
+  let rec contains_open_row = function
+    | Static _ | Local _ -> false
+    | Apply_implicit { args; _ } -> List.exists args ~f:contains_open_row
+    | Synthesized { plan = Open_row _; _ } -> true
+    | Synthesized { plan; _ } ->
+      List.exists (synth_sub_resolved plan) ~f:contains_open_row
   ;;
 
   let rec to_string_hum = function
     | Static path -> Module_path.to_string_hum ~kind:`Module path
     | Local { name; _ } -> name
-    | Synthesized { description; _ } -> description
+    | Synthesized { sig_name; target_ty; _ } ->
+      sprintf
+        "<synthesized %s for %s>"
+        (Canonical_name.to_string_hum sig_name)
+        (Type.to_string_hum target_ty)
     | Apply_implicit { functor_path; args } ->
       let head = Module_path.to_string_hum ~kind:`Module functor_path in
       let args =
@@ -114,14 +188,23 @@ module Obligation = struct
 end
 
 module Fallback = struct
+  type outcome =
+    [ `Synthesized of Synthesized.t
+    | `Refused of string
+    | `Not_applicable
+    ]
+
   type t =
-    Fresh.t
+    depth:int
+    -> resolve:
+         (depth:int -> Obligation.t -> (Resolved.t, Typecheck_error.t) Result.t)
+    -> Fresh.t
     -> Program_env.t
     -> viewpoint:Module_scope.t
     -> Obligation.t
-    -> Synthesized.t option
+    -> outcome
 
-  let none _ _ ~viewpoint:_ _ = None
+  let none ~depth:_ ~resolve:_ _ _ ~viewpoint:_ _ = `Not_applicable
 end
 
 module Context = struct
@@ -302,26 +385,27 @@ let sig_target_types ~mod_path (sig_ : Compiled_sig.t) : (string * Type.ty) list
    abbreviations (recording each abbreviation's defining module) and the final
    canonical [TCon]'s defining module (plus capitalized prelude companion
    modules for builtin/prelude-root types such as [array] -> [prelude.Array]). *)
+let prelude_result_cn = Canonical_name.prelude [] "result"
+
 let builtin_prelude_companion (cn : Canonical_name.t) : Module_path.t option =
-  let is_root =
-    match cn.module_.root, cn.module_.segments with
-    | (Program | Prelude), [] -> true
-    | _ -> false
-  in
-  if not is_root
-  then None
-  else (
-    match cn.name with
-    | "array" -> Some (Module_path.prelude [ Name "Array" ])
-    | "box" -> Some (Module_path.prelude [ Name "Box" ])
-    | "list" -> Some (Module_path.prelude [ Name "List" ])
-    | "option" -> Some (Module_path.prelude [ Name "Option" ])
-    | "ptr" -> Some (Module_path.prelude [ Name "Ptr" ])
-    | "int" -> Some (Module_path.prelude [ Name "Int" ])
-    | "bool" -> Some (Module_path.prelude [ Name "Bool" ])
-    | "char" -> Some (Module_path.prelude [ Name "Char" ])
-    | "string" -> Some (Module_path.prelude [ Name "String" ])
-    | _ -> None)
+  match Builtin_type.find_kind cn with
+  | Some Array -> Some (Module_path.prelude [ Name "Array" ])
+  | Some Box -> Some (Module_path.prelude [ Name "Box" ])
+  | Some Ptr -> Some (Module_path.prelude [ Name "Ptr" ])
+  | Some Int -> Some (Module_path.prelude [ Name "Int" ])
+  | Some Bool -> Some (Module_path.prelude [ Name "Bool" ])
+  | Some Char -> Some (Module_path.prelude [ Name "Char" ])
+  | Some String -> Some (Module_path.prelude [ Name "String" ])
+  | Some Unit -> Some (Module_path.prelude [ Name "Unit" ])
+  | Some (Exn | Exn_tag | Error | Offset | Raw_ptr) -> None
+  | None ->
+    if Canonical_name.equal cn Prelude_name.list
+    then Some (Module_path.prelude [ Name "List" ])
+    else if Canonical_name.equal cn Prelude_name.option
+    then Some (Module_path.prelude [ Name "Option" ])
+    else if Canonical_name.equal cn prelude_result_cn
+    then Some (Module_path.prelude [ Name "Result" ])
+    else None
 ;;
 
 let companion_modules_of_ty (ty : Type.ty) : Module_path.t list =
@@ -367,6 +451,11 @@ module Candidate = struct
   let named_sigs = function
     | Static_entry e -> e.named_sigs
     | Local_entry l -> l.named_sigs
+  ;;
+
+  let direct_sigs = function
+    | Static_entry e -> e.direct_sigs
+    | Local_entry l -> l.direct_sigs
   ;;
 
   let type_params = function
@@ -423,6 +512,16 @@ let matches_obligation_sig (ob : Obligation.t) (cand : Candidate.kind) =
       match cand with
       | Local_entry _ -> true
       | Static_entry _ -> false)
+;;
+
+let matches_obligation_direct (ob : Obligation.t) (cand : Candidate.kind) =
+  let cand_direct = Candidate.direct_sigs cand in
+  match ob.sig_name with
+  | Some cn -> Set.mem cand_direct cn
+  | None ->
+    if not (Set.is_empty ob.named_sigs)
+    then Set.is_subset ob.named_sigs ~of_:cand_direct
+    else false
 ;;
 
 type match_outcome =
@@ -653,7 +752,14 @@ and try_level
       | Matched _ -> matches := cand :: !matches
       | Head_mismatch -> ()
       | Head_matched_sub_failed msg -> sub_failures := msg :: !sub_failures);
-    match List.rev !matches with
+    let winners =
+      match List.rev !matches with
+      | _ :: _ :: _ as all ->
+        let direct = List.filter all ~f:(matches_obligation_direct ob) in
+        if List.is_empty direct then all else direct
+      | other -> other
+    in
+    match winners with
     | [] -> `No_match (List.rev !sub_failures)
     | [ winner ] ->
       (* Commit the unique winning candidate's unifications. *)
@@ -738,10 +844,12 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
       (match try_lexical lexical_levels with
        | Some result -> result
        | None ->
-         (* Level 3: companion implicits on nominal head types' defining
-            modules. *)
+         (* Level 3: companion implicits on nominal head types' defining modules
+            and the target signature's defining module, deduplicated by
+            canonical path. *)
          let companion_cands =
            let seen = Module_path.Hash_set.create () in
+           let seen_mods = Module_path.Hash_set.create () in
            let acc = ref [] in
            let add_entry (e : Implicit_entry.t) =
              if Hash_set.strict_add seen e.path
@@ -760,6 +868,7 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                       ; source = Local_struct { name = e.name; lm = sub_lm }
                       ; sig_ = e.sig_
                       ; named_sigs = e.named_sigs
+                      ; direct_sigs = e.direct_sigs
                       ; type_params = e.type_params
                       ; implicit_params = e.implicit_params
                       ; loc = e.loc
@@ -767,8 +876,10 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                     :: !acc
                | None -> acc := Candidate.Static_entry e :: !acc)
            in
-           List.iter ob.targets ~f:(fun (_, goal_ty) ->
-             List.iter (companion_modules_of_ty goal_ty) ~f:(fun mod_path ->
+           let search_companion_module mod_path =
+             if Hash_set.strict_add seen_mods mod_path
+                |> Hash_set.Ok_or_duplicate.is_ok
+             then
                if Module_path.is_self mod_path || Module_path.is_local mod_path
                then
                  Option.iter
@@ -788,7 +899,20 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                      ~viewpoint:ctx.viewpoint
                      mod_path
                  in
-                 List.iter entries ~f:add_entry)));
+                 List.iter entries ~f:add_entry)
+           in
+           List.iter ob.targets ~f:(fun (_, goal_ty) ->
+             List.iter
+               (companion_modules_of_ty goal_ty)
+               ~f:search_companion_module);
+           let sig_companions =
+             match ob.sig_name with
+             | Some cn -> [ cn.module_ ]
+             | None ->
+               Set.to_list ob.named_sigs
+               |> List.map ~f:(fun (cn : Canonical_name.t) -> cn.module_)
+           in
+           List.iter sig_companions ~f:search_companion_module;
            List.rev !acc
          in
          (match try_level ~depth ctx ob companion_cands with
@@ -796,12 +920,30 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
           | `Error err -> Error err
           | `No_match ts ->
             add_traces ts;
-            (* Level 4: Phase 4 fallback hook (Free/Copy synthesis). *)
+            (* Level 4: compiler-synthesised [Free]/[Copy] fallback hook. *)
             (match
-               ctx.fallback ctx.fresh ctx.program ~viewpoint:ctx.viewpoint ob
+               ctx.fallback
+                 ~depth
+                 ~resolve:(fun ~depth sub_ob -> resolve_at ~depth ctx sub_ob)
+                 ctx.fresh
+                 ctx.program
+                 ~viewpoint:ctx.viewpoint
+                 ob
              with
-             | Some synth -> Ok (Resolved.Synthesized synth)
-             | None ->
+             | `Synthesized synth -> Ok (Resolved.Synthesized synth)
+             | `Refused msg ->
+               add_traces [ msg ];
+               Error
+                 (Typecheck_error.create
+                    ~loc:ob.loc
+                    (No_implicit_found
+                       { sig_name = display_sig_name ob
+                       ; target_types = display_targets ob.targets
+                       ; unconstrained_var = false
+                       ; trace =
+                           List.stable_dedup !traces ~compare:String.compare
+                       }))
+             | `Not_applicable ->
                let unconstrained_var =
                  (not (List.is_empty ob.targets))
                  && List.for_all ob.targets ~f:(fun (_, g) ->

@@ -685,6 +685,7 @@ and kept ctx : Type.kept -> Kept_key.t = function
 ;;
 
 let of_ty t = ty (Ctx.create ()) t
+let of_row r = row (Ctx.create ()) r
 
 module Moded = struct
   module T = struct

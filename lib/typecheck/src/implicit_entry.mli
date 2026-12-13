@@ -18,6 +18,9 @@ type t =
   ; named_sigs : Canonical_name.Set.t
   (** Named signatures this entry registers under (mirror of
       [Compiled_sig.named_sigs sig_]). *)
+  ; direct_sigs : Canonical_name.Set.t
+  (** Named signatures directly named by this entry or its top-level [include]
+      bundle (mirror of [Compiled_sig.direct_sigs sig_]). *)
   ; loc : Loc.t
   }
 [@@deriving sexp_of]
@@ -30,6 +33,7 @@ val of_compiled_item
 val to_signature_item : t -> Signature.Item.t
 val is_ground : t -> bool
 val matches_sig : t -> Canonical_name.t -> bool
+val matches_sig_direct : t -> Canonical_name.t -> bool
 
 (** Immutable slice of implicit module registrations owned by a prelude unit,
     for caching across shared [Prelude_units] checks. *)

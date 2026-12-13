@@ -43,10 +43,32 @@ module Implicit_spec_key : sig
   type t =
     { template : Canonical_name.t
     ; args : Module_path.t list
+    ; row_keys : Type_key.row list
     }
   [@@deriving compare, equal, hash, sexp_of]
 
   include Hashable.S_plain with type t := t
+end
+
+module Synth_key : sig
+  type t =
+    { is_copy : bool
+    ; target : Type_key.t
+    ; sub_paths : Module_path.t list
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Synth_builder : sig
+  type t =
+    { ty : Type.ty
+    ; arg : Typed.Ident.t
+    ; build :
+        resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> Typed.Expr.t
+    }
 end
 
 module Functor_body_implicit_key : sig
@@ -145,6 +167,9 @@ type t = private
   ; implicit_store : Implicit_entry.Store.t
   ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
   ; pending_specializations : Toplevel_binding.t Queue.t
+  ; synth_modules : (Module_path.t * Module_scope.t) Synth_key.Table.t
+  ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
@@ -486,6 +511,14 @@ val add_implicit_specialization
   -> Implicit_spec_key.t
   -> Toplevel_binding.t
   -> unit
+
+(** Allocates a fresh numeric id for a compiler-synthesised [Free]/[Copy] module
+    name. *)
+val fresh_synth_id : t -> int
+
+(** Registers a compiler-synthesised toplevel and its builder in [t.toplevels]
+    and [t.synth_builders]. *)
+val add_synth_toplevel : t -> Toplevel_binding.t -> Synth_builder.t -> unit
 
 (** Runs [f] with incremented [specialize_depth] (restored on exit). *)
 val with_specialize_depth : t -> f:(int -> 'a) -> 'a

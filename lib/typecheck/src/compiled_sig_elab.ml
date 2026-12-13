@@ -1194,6 +1194,7 @@ and elaborate_path
       { self
       ; items = []
       ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
       ; sig_origin = None
       ; dropped = All witness
       ; witness = Some witness
@@ -1953,6 +1954,7 @@ and resolve_functor_app_module
                                  { self = cur_path
                                  ; items
                                  ; named_sigs = Canonical_name.Set.empty
+                                 ; direct_sigs = Canonical_name.Set.empty
                                  ; sig_origin = None
                                  ; dropped = Intact
                                  ; witness = None
@@ -2954,6 +2956,7 @@ and elaborate_sig_items
     entries
   in
   let included_named_sigs = ref Canonical_name.Set.empty in
+  let included_direct_sigs = ref Canonical_name.Set.empty in
   let only_named_includes = ref true in
   let included_bundle = Queue.create () in
   let included_manifest_types = String.Table.create () in
@@ -2997,8 +3000,11 @@ and elaborate_sig_items
                           (Invalid_constraint
                              "A functor type is not a signature"))));
                []
-             | Sig { items = inc_items; named_sigs; sig_origin; _ } ->
+             | Sig { items = inc_items; named_sigs; direct_sigs; sig_origin; _ }
+               ->
                included_named_sigs := Set.union !included_named_sigs named_sigs;
+               included_direct_sigs
+               := Set.union !included_direct_sigs direct_sigs;
                (match sig_origin with
                 | Some (Named { name = inc_name; with_types }) ->
                   Queue.enqueue included_bundle (inc_name, with_types)
@@ -3798,6 +3804,7 @@ and elaborate_sig_items
     { self
     ; items
     ; named_sigs = !included_named_sigs
+    ; direct_sigs = !included_direct_sigs
     ; sig_origin
     ; dropped = !dropped
     ; witness = !witness
@@ -3872,6 +3879,7 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
            { self = sealed_path
            ; items = []
            ; named_sigs = Canonical_name.Set.empty
+           ; direct_sigs = Canonical_name.Set.empty
            ; sig_origin = None
            ; dropped = All witness
            ; witness = Some witness

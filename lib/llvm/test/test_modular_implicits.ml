@@ -457,3 +457,101 @@ let _ =
     [7,8,9]
     |}]
 ;;
+
+let%expect_test "Phase 4a differential: prelude Copy/Free, Shared/Owned, \
+                 structural rows, open rows, Eq/Ord/Show, and JIT"
+  =
+  diff_source
+    ~runtime_codegen:true
+    {|
+let mut freed = 0
+
+module Res = struct
+  type t = { id : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = freed <- Int.add freed 1
+    let copy (r : t) : t = { id = Int.add r.id 100 }
+  end
+end
+
+let dup_rec (r : {`a : array[int]; ..'r}) = copy r
+let dup_var (v : [`A of array[int]; ..'r]) = copy v
+
+let _ =
+  (* Deep copy array[array[int]] *)
+  let m = [| [| 1; 2 |]; [| 3; 4 |] |] in
+  let m2 = copy m in
+  m2.[0].[0] <- 99;
+  print_int m.[0].[0];
+  print_string " ";
+  print_int m2.[0].[0];
+  print_endline "";
+
+  (* Box[array[int]] deep copy *)
+  let b = Box.make [| 5; 6 |] in
+  let b2 = copy b in
+  b2.*.[1] <- 66;
+  print_int b.*.[1];
+  print_string " ";
+  print_int b2.*.[1];
+  print_endline "";
+
+  (* Shared vs Owned in same record *)
+  let sh = Shared.make 10 in
+  let ow = Owned.make { Res.id = 7 } in
+  let rec1 = {`a = [| 1 |]; `sh = sh; `ow = ow} in
+  let rec2 = dup_rec rec1 in
+  rec2.`a.[0] <- 88;
+  Shared.set rec2.`sh 20;
+  print_int rec1.`a.[0];
+  print_string " ";
+  print_int rec2.`a.[0];
+  print_string " ";
+  print_int (Shared.get rec1.`sh);
+  print_string " ";
+  print_int (Owned.get rec1.`ow).id;
+  print_string " ";
+  print_int (Owned.get rec2.`ow).id;
+  print_endline "";
+
+  free rec2;
+  print_int freed;
+  print_endline "";
+
+  (* Open polymorphic variant *)
+  let v1 : [`A of array[int] | `B of int] = `A [| 3; 4 |] in
+  let v2 = dup_var v1 in
+  (match v2 with
+   | `A a -> a.[0] <- 33
+   | `B _ -> ());
+  (match (v1, v2) with
+   | `A a1, `A a2 ->
+     print_int a1.[0];
+     print_string " ";
+     print_int a2.[0];
+     print_endline ""
+   | _, _ -> ());
+
+  (* Prelude Eq / Ord / Show + JIT Stag.Code.run *)
+  print_endline (show ([| 1; 2 |], Some "ok"));
+  print_string (show (equal [ 1; 2 ] [ 1; 2 ]));
+  print_string " ";
+  print_int (compare (1, "a") (1, "b"));
+  print_endline "";
+  let jit_str = Stag.Code.run .< show (copy [| 7; 8 |]) >. in
+  print_endline jit_str
+|};
+  [%expect
+    {|
+    1 99
+    6 66
+    1 88 20 7 107
+    1
+    3 33
+    ([|1; 2|], Some("ok"))
+    true -1
+    [|7; 8|]
+    |}]
+;;

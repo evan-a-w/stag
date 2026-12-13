@@ -335,13 +335,25 @@ module Var = struct
   ;;
 
   let row_implicits (t : (row, bound) t) =
-    Watcher.find_all t.watchers row_implicit_key
-    |> List.dedup_and_sort ~compare:Canonical_name.compare
+    let all =
+      Watcher.find_all t.watchers row_implicit_key
+      |> List.dedup_and_sort ~compare:Canonical_name.compare
+    in
+    if List.mem all Prelude_name.copy ~equal:Canonical_name.equal
+    then
+      List.filter all ~f:(fun cn ->
+        not (Canonical_name.equal cn Prelude_name.free))
+    else all
   ;;
 
   let rec add_row_implicit (t : (row, bound) t) (sig_name : Canonical_name.t) =
     let existing = Watcher.find_all t.watchers row_implicit_key in
-    if not (List.mem existing sig_name ~equal:Canonical_name.equal)
+    let already_satisfied =
+      List.mem existing sig_name ~equal:Canonical_name.equal
+      || (Canonical_name.equal sig_name Prelude_name.free
+          && List.mem existing Prelude_name.copy ~equal:Canonical_name.equal)
+    in
+    if not already_satisfied
     then (
       let rec propagate_row (row : row) =
         match row with

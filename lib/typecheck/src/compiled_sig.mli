@@ -88,6 +88,7 @@ type t =
       { self : Module_path.t
       ; items : item list
       ; named_sigs : Canonical_name.Set.t
+      ; direct_sigs : Canonical_name.Set.t
       ; sig_origin : Sig_origin.t option
       ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
@@ -181,6 +182,7 @@ end
 val witness : t -> Error_sink.Reported.t option
 val with_witness : t -> Error_sink.Reported.t option -> t
 val named_sigs : t -> Canonical_name.Set.t
+val direct_sigs : t -> Canonical_name.Set.t
 val sig_origin : t -> Sig_origin.t option
 
 (** Marks a compiled signature as the definition of the named module type [cn],

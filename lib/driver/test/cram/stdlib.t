@@ -17,7 +17,7 @@ checkout is made outside it.
   type list['a] = Nil | Cons of box['a * list['a]]
   type option['a] = None | Some of 'a
   $ cd stdlib/core && stag check option.stag ../prelude/prelude.stag | grep -c . && cd ../..
-  262
+  352
 
 Names in the prelude's sources are as within the prelude, and a file given
 twice is checked once.
@@ -122,9 +122,9 @@ Errors are located in their files.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stdlib/prelude/prelude.stag", line 665, characters 11-25:
-  665 | let oops = Prim.Nope.nope
-                   ^^^^^^^^^^^^^^
+  File "stdlib/prelude/prelude.stag", line 1128, characters 11-25:
+  1128 | let oops = Prim.Nope.nope
+                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]
 
@@ -141,9 +141,9 @@ Prims are only the prelude's.
   16 |     | Cons * (_, rest) -> loop (Int.succc acc) rest
                                        ^^^^^^^^^
   Error: Unbound value Int.succc
-  File "stag/stdlib/prelude/prelude.stag", line 665, characters 11-25:
-  665 | let oops = Prim.Nope.nope
-                   ^^^^^^^^^^^^^^
+  File "stag/stdlib/prelude/prelude.stag", line 1128, characters 11-25:
+  1128 | let oops = Prim.Nope.nope
+                    ^^^^^^^^^^^^^^
   Error: Unbound value Prim.Nope.nope
   [1]
 

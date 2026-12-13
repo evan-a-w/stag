@@ -72,12 +72,37 @@ module Implicit_spec_key = struct
     type t =
       { template : Canonical_name.t
       ; args : Module_path.t list
+      ; row_keys : Type_key.row list
       }
     [@@deriving compare, equal, hash, sexp_of]
   end
 
   include T
   include Hashable.Make_plain (T)
+end
+
+module Synth_key = struct
+  module T = struct
+    type t =
+      { is_copy : bool
+      ; target : Type_key.t
+      ; sub_paths : Module_path.t list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Synth_builder = struct
+  type t =
+    { ty : Type.ty
+    ; arg : Typed.Ident.t
+    ; build :
+        resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> Typed.Expr.t
+    }
 end
 
 module Functor_body_implicit_key = struct
@@ -155,6 +180,9 @@ type t =
   ; implicit_store : Implicit_entry.Store.t
   ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
   ; pending_specializations : Toplevel_binding.t Queue.t
+  ; synth_modules : (Module_path.t * Module_scope.t) Synth_key.Table.t
+  ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; mutable next_synth_id : int
   ; mutable specialize_depth : int
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
@@ -722,6 +750,9 @@ let create
       ; implicit_store = Implicit_entry.Store.create ()
       ; implicit_specializations = Implicit_spec_key.Table.create ()
       ; pending_specializations = Queue.create ()
+      ; synth_modules = Synth_key.Table.create ()
+      ; synth_builders = Typed.Toplevel_ident.Table.create ()
+      ; next_synth_id = 0
       ; specialize_depth = 0
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
@@ -1044,6 +1075,20 @@ let add_implicit_specialization t key (tl : Toplevel_binding.t) =
     ~key:(Typed.Toplevel_ident.name tl.ident)
     ~data:(Lazy.from_val tl);
   Queue.enqueue t.pending_specializations tl
+;;
+
+let fresh_synth_id t =
+  let id = t.next_synth_id in
+  t.next_synth_id <- id + 1;
+  id
+;;
+
+let add_synth_toplevel t (tl : Toplevel_binding.t) (builder : Synth_builder.t) =
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl);
+  Hashtbl.set t.synth_builders ~key:tl.ident ~data:builder
 ;;
 
 let with_specialize_depth t ~f =

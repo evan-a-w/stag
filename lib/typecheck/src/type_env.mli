@@ -618,6 +618,16 @@ val crosses_access
   -> Type.ty
   -> bool
 
+(** Whether every value of [ty] crosses the access axis AND reaches no closures
+    ([TArrow]), code values ([TCode]), or implicit functions ([TImplicit]), so
+    [Copy] can be synthesised trivially as an identity function. *)
+val crosses_copy_trivial
+  :  ?viewpoint:Module_scope.t
+  -> ?generated:(Canonical_name.t -> bool)
+  -> t
+  -> Type.ty
+  -> bool
+
 (** The variances of the parameters of [name] (as seen from [viewpoint], if
     given). *)
 val variances

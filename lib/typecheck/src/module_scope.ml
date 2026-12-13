@@ -332,29 +332,56 @@ module Layer = struct
   type t = program
 end
 
+let rec is_outer_program ~(viewer : program) (target : program) =
+  let outside =
+    match viewer.top with
+    | Some top
+      when (not (phys_equal top.program viewer)) && not top.program.shared ->
+      top.program.outside
+    | _ -> viewer.outside
+  in
+  match outside with
+  | None -> false
+  | Some outside ->
+    let out_prog = outside.module_.program in
+    phys_equal out_prog target
+    || (Option.is_some out_prog.top
+        && Option.equal phys_equal out_prog.top target.top)
+    || is_outer_program ~viewer:out_prog target
+;;
+
 let viewer_of (t : t) =
   match t.layer with
-  | Some layer when t.module_.program.shared -> layer
+  | Some layer
+    when t.module_.program.shared
+         || is_outer_program ~viewer:layer t.module_.program -> layer
   | Some _ | None -> t.module_.program
 ;;
 
 let layer_of (viewer : program) (module_ : module_) =
   Option.some_if
-    (module_.program.shared
-     && (not viewer.shared)
-     && Option.equal phys_equal viewer.top module_.program.top)
+    ((module_.program.shared
+      && (not viewer.shared)
+      && Option.equal phys_equal viewer.top module_.program.top)
+     || ((not viewer.shared) && is_outer_program ~viewer module_.program))
     viewer
 ;;
 
 let with_viewer ~(viewer : program) (t : t) =
-  let t =
+  let replaced_layer =
     match t.layer with
-    | Some _ -> t
-    | None -> { t with layer = layer_of viewer t.module_ }
+    | None -> true
+    | Some existing -> is_outer_program ~viewer existing
   in
-  match t.hooks with
-  | Some _ -> t
-  | None -> { t with hooks = viewer.compiled }
+  let t =
+    if replaced_layer then { t with layer = layer_of viewer t.module_ } else t
+  in
+  if replaced_layer || Option.is_none t.hooks
+  then (
+    match viewer.compiled with
+    | Some _ as hooks -> { t with hooks }
+    | None -> t)
+  else t
 ;;
 
 let at_end ?viewer module_ =
@@ -2200,13 +2227,14 @@ let final ?viewer (module_ : module_) =
 (* The root module [path] is in: the program's, or the prelude's around it. *)
 let rec root_of t path =
   let root =
-    Option.value_or_thunk t.module_.program.top ~default:(fun () ->
+    Option.value_or_thunk (viewer_of t).top ~default:(fun () ->
       (root t).module_)
   in
   (* The program's root and the builtins' have the empty program path, the
      prelude's the empty prelude path. *)
   match
-    Option.bind root.program.outside ~f:(fun outside -> root_of outside path)
+    Option.bind root.program.outside ~f:(fun outside ->
+      root_of { outside with layer = None } path)
   with
   | Some (outer : module_)
     when not (Module_path.equal outer.path (Module_path.program [])) ->
@@ -2807,6 +2835,7 @@ let view_instance
                     { self = path
                     ; items = []
                     ; named_sigs = Canonical_name.Set.empty
+                    ; direct_sigs = Canonical_name.Set.empty
                     ; sig_origin = None
                     ; dropped = All witness
                     ; witness = Some witness
@@ -4761,10 +4790,17 @@ let type_in_real_module scope (m : module_) name =
               with
               | Some _ as found -> found
               | None ->
-                Option.bind m.compiled_seal ~f:(fun csig ->
-                  Option.map
-                    (Compiled_sig.find_type csig name)
-                    ~f:(fun (decl : Compiled_sig.Type_decl.t) -> decl.loc)))
+                (match
+                   Option.bind m.compiled_seal ~f:(fun csig ->
+                     Option.map
+                       (Compiled_sig.find_type csig name)
+                       ~f:(fun (decl : Compiled_sig.Type_decl.t) -> decl.loc))
+                 with
+                 | Some _ as found -> found
+                 | None ->
+                   Option.some_if
+                     (Hashtbl.mem m.members (Member Type, name))
+                     m.loc))
            | Ok (Hidden _ | Absent _) | Error _ -> None)))
   in
   from_module ~seen:Module_path.Set.empty m
@@ -6425,4 +6461,36 @@ let instantiate_implicit ~within ~loc (functor_ : t) (args : t list) : t =
 
 let resubstitute_path t path =
   Instance_paths.resubstitute (instance_levels t.module_) path
+;;
+
+let create_synth_module ~within ~name ~types ~values : t =
+  let viewer = viewer_of within in
+  let root =
+    match viewer.top with
+    | Some top -> top
+    | None -> within.module_
+  in
+  let seg = Module_path.Segment.Name name in
+  let path = Module_path.child root.path seg in
+  let synth =
+    create
+      ~path
+      ~loc:Loc.none
+      ~enclosing:(Some (at_end ~viewer root))
+      ~splice:None
+      ~program:viewer
+      ~warnings:Warning.Settings.off
+      ()
+  in
+  List.iter types ~f:(fun tname ->
+    Hashtbl.set synth.members ~key:(Member Type, tname) ~data:None);
+  List.iter values ~f:(fun vname ->
+    Hashtbl.set synth.members ~key:(Member Value, vname) ~data:None);
+  let maker = if root.program.shared then Some viewer else None in
+  add_made ~maker root seg synth;
+  at_end_from within synth
+;;
+
+let with_viewer_of ~viewer (target : t) : t =
+  with_viewer ~viewer:(viewer_of viewer) target
 ;;

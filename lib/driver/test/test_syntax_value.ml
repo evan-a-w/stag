@@ -28,6 +28,33 @@ let%expect_test "the prelude's signature" =
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
+    module type Free = sig
+      type t
+      val free : t @ local -> unit
+    end
+    module type Copy = sig
+      type t
+      val free : t @ local -> unit
+      val copy : t -> t
+    end
+    val free : {F : Free} -> F.t @ local -> unit
+    val copy : {C : Copy} -> C.t -> C.t
+    module type Eq = sig
+      type t
+      val equal : t @ local -> @(local) t @ local -> bool
+    end
+    module type Ord = sig
+      type t
+      val equal : t @ local -> @(local) t @ local -> bool
+      val compare : t @ local -> @(local) t @ local -> int
+    end
+    module type Show = sig
+      type t
+      val show : t @ local -> string
+    end
+    val equal : {E : Eq} -> E.t @ local -> E.t @ local -> bool
+    val compare : {O : Ord} -> O.t @ local -> O.t @ local -> int
+    val show : {S : Show} -> S.t @ local -> string
     exception Division_by_zero
     exception Invalid_argument of string
     exception Failure of string
@@ -94,6 +121,32 @@ let%expect_test "the prelude's signature" =
     module Ptr : sig
       val make : 'a -> ptr['a]
       val at : ptr['a] -> offset['a, 'b] -> ptr['b] with 'a : unsized and 'b : unsized
+      module Shallow : sig
+        implicit module Copy ['a] : Copy with type t = ptr['a]
+      end
+      module Deep : sig
+        implicit module Free {E : Free} : Free with type t = ptr[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = ptr[E.t]
+      end
+    end
+    module Shared : sig
+      type t['a] = { ptr : ptr['a] }
+      val make : 'a -> t['a]
+      val of_ptr : ptr['a] -> t['a]
+      val to_ptr : t['a] -> ptr['a]
+      val get : t['a] @ local -> 'a
+      val set : t['a] @ local -> 'a -> unit
+      implicit module Copy ['a] : Copy with type t = t['a]
+    end
+    module Owned : sig
+      type t['a] = { ptr : ptr['a] }
+      val make : 'a -> t['a]
+      val of_ptr : ptr['a] -> t['a]
+      val to_ptr : t['a] -> ptr['a]
+      val get : t['a] @ local -> 'a
+      val set : t['a] @ local -> 'a -> unit
+      implicit module Free {E : Free} : Free with type t = t[E.t]
+      implicit module Copy {E : Copy} : Copy with type t = t[E.t]
     end
     module Offset : sig
       val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c] with 'a : unsized and 'b : unsized and 'c : unsized
@@ -101,6 +154,13 @@ let%expect_test "the prelude's signature" =
     module Box : sig
       val make : 'a -> box['a]
       val at : box['a] -> offset['a, 'b] -> box['b] with 'a : unsized and 'b : unsized
+      implicit module Free ['a] : Free with type t = box['a]
+      module Deep : sig
+        implicit module Copy {E : Copy} : Copy with type t = box[E.t]
+      end
+      implicit module Eq {E : Eq} : Eq with type t = box[E.t]
+      implicit module Ord {O : Ord} : Ord with type t = box[O.t]
+      implicit module Show {S : Show} : Show with type t = box[S.t]
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
@@ -118,7 +178,37 @@ let%expect_test "the prelude's signature" =
       val iter : ('a -> 'b) -> array['a] @ local -> unit
       val map : ('a -> 'b) -> array['a] @ local -> array['b]
       val fold_left : ('a -> 'b -> 'a) -> 'a -> array['b] @ local -> 'a
+      implicit module Free {E : Free} : Free with type t = array[E.t]
+      implicit module Copy {E : Copy} : Copy with type t = array[E.t]
+      implicit module Eq {E : Eq} : Eq with type t = array[E.t]
+      implicit module Ord {O : Ord} : Ord with type t = array[O.t]
+      implicit module Show {S : Show} : Show with type t = array[S.t]
     end
+    implicit module Unit_ord : Ord with type t = unit
+    implicit module Unit_show : Show with type t = unit
+    implicit module Bool_ord : Ord with type t = bool
+    implicit module Bool_show : Show with type t = bool
+    implicit module Char_ord : Ord with type t = char
+    implicit module Char_show : Show with type t = char
+    implicit module Int_ord : Ord with type t = int
+    implicit module Int_show : Show with type t = int
+    implicit module String_ord : Ord with type t = string
+    implicit module String_show : Show with type t = string
+    implicit module Option_eq {E : Eq} : Eq with type t = option[E.t]
+    implicit module Option_ord {O : Ord} : Ord with type t = option[O.t]
+    implicit module Option_show {S : Show} : Show with type t = option[S.t]
+    implicit module List_eq {E : Eq} : Eq with type t = list[E.t]
+    implicit module List_ord {O : Ord} : Ord with type t = list[O.t]
+    implicit module List_show {S : Show} : Show with type t = list[S.t]
+    implicit module Result_eq {A : Eq} {E : Eq} : Eq with type t = result[A.t, E.t]
+    implicit module Result_ord {A : Ord} {E : Ord} : Ord with type t = result[A.t, E.t]
+    implicit module Result_show {A : Show} {E : Show} : Show with type t = result[A.t, E.t]
+    implicit module Pair_eq {A : Eq} {B : Eq} : Eq with type t = A.t * B.t
+    implicit module Pair_ord {A : Ord} {B : Ord} : Ord with type t = A.t * B.t
+    implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t
+    implicit module Triple_eq {A : Eq} {B : Eq} {C : Eq} : Eq with type t = A.t * B.t * C.t
+    implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t * B.t * C.t
+    implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t
     module Stag : sig
       val map : ('a -> 'b) -> list['a] -> list['b]
       val append : list['a] -> list['a] -> list['a]

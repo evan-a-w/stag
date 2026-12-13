@@ -7,6 +7,7 @@ type t =
   ; implicit_params : Compiled_sig.Param.t list
   ; sig_ : Compiled_sig.t
   ; named_sigs : Canonical_name.Set.t
+  ; direct_sigs : Canonical_name.Set.t
   ; loc : Loc.t
   }
 [@@deriving sexp_of]
@@ -18,6 +19,7 @@ let of_compiled_item ~parent (im : Compiled_sig.Implicit_module.t) : t =
   ; implicit_params = im.implicit_params
   ; sig_ = im.sig_
   ; named_sigs = Compiled_sig.named_sigs im.sig_
+  ; direct_sigs = Compiled_sig.direct_sigs im.sig_
   ; loc = im.loc
   }
 ;;
@@ -37,6 +39,7 @@ let to_signature_item (t : t) : Signature.Item.t =
 
 let is_ground t = List.is_empty t.type_params && List.is_empty t.implicit_params
 let matches_sig t sig_name = Set.mem t.named_sigs sig_name
+let matches_sig_direct t sig_name = Set.mem t.direct_sigs sig_name
 
 type entry = t
 

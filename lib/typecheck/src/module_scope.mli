@@ -866,3 +866,18 @@ val instantiate_implicit : within:t -> loc:Loc.t -> t -> t list -> t
 (** Resubstitutes a functor-body path into the functor instance [t] is in (the
     inverse of [body_relative_path]). *)
 val resubstitute_path : t -> Module_path.t -> Module_path.t
+
+(** Creates a synthetic child module under the check's root (invisible to user
+    signatures and lexical declarations) holding compiler-synthesised types and
+    values (e.g. [Free]/[Copy] instances). *)
+val create_synth_module
+  :  within:t
+  -> name:string
+  -> types:string list
+  -> values:string list
+  -> t
+
+(** Returns [target] viewed from [viewer]'s program (so [module_at] and
+    [type_visibility] can see modules of [viewer]'s program while lexical lookup
+    stays in [target]). *)
+val with_viewer_of : viewer:t -> t -> t

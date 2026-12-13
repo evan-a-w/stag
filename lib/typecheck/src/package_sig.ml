@@ -1264,6 +1264,7 @@ let rec convert_sig ?name fresh type_env ~loc (compiled : Compiled_sig.t)
       { self
       ; items
       ; named_sigs = _
+      ; direct_sigs = _
       ; sig_origin = _
       ; dropped = _
       ; witness = None
@@ -1369,6 +1370,7 @@ let rec to_compiled_sig ?(loc = Loc.none) (psig : Type.package_sig)
     { self = psig.self
     ; items
     ; named_sigs
+    ; direct_sigs = named_sigs
     ; sig_origin
     ; dropped = Intact
     ; witness = None

@@ -11,6 +11,8 @@ val nil : Canonical_name.t
 val none : Canonical_name.t
 val some : Canonical_name.t
 val box : Canonical_name.t
+val copy : Canonical_name.t
+val free : Canonical_name.t
 val list : Canonical_name.t
 val offset : Canonical_name.t
 val option : Canonical_name.t

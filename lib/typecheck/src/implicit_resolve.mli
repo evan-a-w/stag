@@ -7,11 +7,16 @@ open! Import
        (innermost scope first).
     2. Lexical [implicit module] declarations (current module, enclosing
        modules, prelude root — innermost first).
-    3. Companion [implicit module]s on the nominal head type's defining module
-       (respecting [.stagi] seals and lazy prelude imports).
-    4. Structured fallback hook for Phase 4 compiler-synthesised [Free]/[Copy]
-       instances ([Access]-crossing, structural tuples/records/variants, open
-       rows). *)
+    3. Companion [implicit module]s on the nominal head types' defining modules
+       and the target signature's defining module (deduplicated by canonical
+       path, respecting [.stagi] seals and lazy prelude imports).
+    4. Structured fallback hook for compiler-synthesised [Free]/[Copy] instances
+       ([Access]-crossing, [box[t]], structural tuples/records/ variants, and
+       open rows).
+
+    Within a single precedence level, candidates matching the target signature
+    directly ([direct_sigs]) take precedence over candidates matching only
+    transitively (via [include]). *)
 
 val max_depth : int
 
@@ -37,24 +42,67 @@ module Local_implicit : sig
     ; source : source
     ; sig_ : Compiled_sig.t
     ; named_sigs : Canonical_name.Set.t
+    ; direct_sigs : Canonical_name.Set.t
     ; type_params : (string * Type.arg) list
     ; implicit_params : Compiled_sig.Param.t list
     ; loc : Loc.t
     }
 end
 
+module Synth_kind : sig
+  type t =
+    | Free
+    | Copy
+  [@@deriving compare, equal, hash, sexp_of]
+end
+
 module Synthesized : sig
-  (** Hook payload for Phase 4 compiler-synthesised [Free]/[Copy] instances. *)
   type t =
     { sig_name : Canonical_name.t
+    ; kind : Synth_kind.t
     ; target_ty : Type.ty
-    ; description : string
+    ; plan : plan
     }
+
+  and plan =
+    | Trivial
+    | Box_copy of
+        { elem_ty : Type.ty
+        ; elem_resolved : resolved
+        }
+    | Tuple of { elems : (Type.ty * resolved option) list }
+    | Record of
+        { struct_id : int
+        ; fields : (string * Type.ty * resolved option) list
+        }
+    | Variant of
+        { struct_id : int
+        ; tags : (string * Type.ty * resolved option) list
+        }
+    | Open_row of
+        { is_variant : bool
+        ; struct_id : int
+        ; tail_var : (Type.row, Type.bound) Type.Var.t
+        }
+    | Recursive_self of int
+
+  and resolved =
+    | Static of Module_path.t
+    | Apply_implicit of
+        { functor_path : Module_path.t
+        ; args : resolved list
+        }
+    | Local of
+        { name : string
+        ; lm : Local_module.t
+        ; sig_ : Compiled_sig.t
+        }
+    | Synthesized of t
   [@@deriving sexp_of]
 end
 
 module Resolved : sig
-  type t =
+  type t = Synthesized.resolved =
     | Static of Module_path.t
     | Apply_implicit of
         { functor_path : Module_path.t
@@ -69,10 +117,13 @@ module Resolved : sig
 
   module Key : sig
     type t [@@deriving compare, equal, hash, sexp_of]
+
+    include Hashable.S_plain with type t := t
   end
 
   val key : t -> Key.t
   val contains_local : t -> bool
+  val contains_open_row : t -> bool
   val to_string_hum : t -> string
 
   (** Converts to a [Program_env.Functor_body_implicit_val.resolved] when
@@ -93,12 +144,21 @@ module Obligation : sig
 end
 
 module Fallback : sig
+  type outcome =
+    [ `Synthesized of Synthesized.t
+    | `Refused of string
+    | `Not_applicable
+    ]
+
   type t =
-    Fresh.t
+    depth:int
+    -> resolve:
+         (depth:int -> Obligation.t -> (Resolved.t, Typecheck_error.t) Result.t)
+    -> Fresh.t
     -> Program_env.t
     -> viewpoint:Module_scope.t
     -> Obligation.t
-    -> Synthesized.t option
+    -> outcome
 
   val none : t
 end
@@ -124,7 +184,7 @@ val resolve
   -> (Resolved.t, Typecheck_error.t) Result.t
 
 (** Resolves an explicit parameterised [implicit module] argument (e.g.
-    [copy {Ptr.Deep_copy} p]): matches [entry] against [obligation] and
+    [copy {Ptr.Deep.Copy} p]): matches [entry] against [obligation] and
     recursively solves [entry.implicit_params] under [ctx]. *)
 val resolve_explicit_implicit_entry
   :  ?depth:int

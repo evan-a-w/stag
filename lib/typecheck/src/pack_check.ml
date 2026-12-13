@@ -2118,6 +2118,7 @@ let let_module_type
                     ; source
                     ; sig_
                     ; named_sigs
+                    ; direct_sigs = Compiled_sig.direct_sigs csig
                     ; type_params = []
                     ; implicit_params = []
                     ; loc
@@ -2148,6 +2149,7 @@ let let_module_type
                               }
                         ; sig_ = entry.sig_
                         ; named_sigs = entry.named_sigs
+                        ; direct_sigs = entry.direct_sigs
                         ; type_params = entry.type_params
                         ; implicit_params = entry.implicit_params
                         ; loc
@@ -2183,6 +2185,7 @@ let let_module_type
                                  }
                            ; sig_ = csig
                            ; named_sigs = Compiled_sig.named_sigs csig
+                           ; direct_sigs = Compiled_sig.direct_sigs csig
                            ; type_params = []
                            ; implicit_params = []
                            ; loc

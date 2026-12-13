@@ -1503,3 +1503,230 @@ let bad_local_struct_implicit_fun =
     ERROR: Implicit function declarations is not supported inside a local module
     |}]
 ;;
+
+let%expect_test "Phase 4a: direct > transitive disambiguation and \
+                 signature-module companion lookup"
+  =
+  check
+    {|
+module My_proto = struct
+  module type Proto = sig
+    type t
+    val run : t -> int
+  end
+
+  implicit module Int_proto : Proto with type t = int = struct
+    type t = int
+    let run (x : int) = Int.add x 1
+  end
+
+  type tag = Tag of int
+
+  implicit module Tag_proto : Proto with type t = tag = struct
+    type t = tag
+    let run (v : tag) = match v with | Tag n -> n
+  end
+
+  let run {P : Proto} (x : P.t) = P.run x
+end
+
+let r1 = My_proto.run 41
+let r2 = My_proto.run (My_proto.Tag 7)
+
+(* Direct > transitive: Array exports both Free and Copy (which includes Free),
+   and both Eq and Ord (which includes Eq) — no ambiguity! *)
+let u_free = free [| 1; 2 |]
+let b_eq = equal [| 1; 2 |] [| 1; 2 |]
+let i_cmp = compare [| 1; 2 |] [| 1; 3 |]
+
+(* {C : Copy} still satisfies Free when no direct Free competes at the same level *)
+let drop_copyable {C : Copy} (x : C.t) = free x
+let d1 = drop_copyable [| 1; 2 |]
+let d2 = drop_copyable (Owned.make 5)
+|};
+  [%expect
+    {|
+    module My_proto : sig
+      module type Proto = sig
+        type t
+        val run : t -> int
+      end
+      implicit module Int_proto : Proto with type t = int
+      type tag = Tag of int
+      implicit module Tag_proto : Proto with type t = tag
+      val run : {P : Proto} -> P.t -> int
+    end
+    val r1 : int
+    val r2 : int
+    val u_free : unit
+    val b_eq : bool
+    val i_cmp : int
+    val drop_copyable : {C : Copy} -> C.t -> unit
+    val d1 : unit
+    val d2 : unit
+    |}]
+;;
+
+let%expect_test "Phase 4a: ambiguity still reported for two direct or two \
+                 transitive implicits at same level"
+  =
+  check
+    {|
+module type Base = sig
+  type t
+  val f : t -> int
+end
+
+module type Sub = sig
+  include Base
+  val g : t -> int
+end
+
+let call_base {B : Base} (x : B.t) = B.f x
+
+module Two_direct = struct
+  implicit module B1 : Base with type t = int = struct
+    type t = int
+    let f x = x
+  end
+  implicit module B2 : Base with type t = int = struct
+    type t = int
+    let f x = Int.add x 1
+  end
+  let bad = call_base 1
+end
+
+module Two_transitive = struct
+  implicit module S1 : Sub with type t = int = struct
+    type t = int
+    let f x = x
+    let g x = x
+  end
+  implicit module S2 : Sub with type t = int = struct
+    type t = int
+    let f x = Int.add x 1
+    let g x = x
+  end
+  let bad = call_base 1
+end
+|};
+  [%expect
+    {|
+    ERROR: Ambiguous implicit `Base` for int: matching candidates Two_direct.B1, Two_direct.B2 (pass an explicit argument `{M}` to disambiguate)
+    ERROR: Ambiguous implicit `Base` for int: matching candidates Two_transitive.S1, Two_transitive.S2 (pass an explicit argument `{M}` to disambiguate)
+    |}]
+;;
+
+let%expect_test "Phase 4a: Free/Copy synthesis diagnostics for closures, code, \
+                 raw ptr, and box[ptr]"
+  =
+  check
+    {|
+type imm = { a : int; b : string; c : list[int] }
+
+let ok_imm_free (x : imm) = free x
+let ok_imm_copy (x : imm) = copy x
+let ok_box_int_copy (b : box[int]) = copy b
+let ok_box_arr_copy (b : box[array[int]]) = copy b
+let ok_closure_free (f : int -> int) = free f
+let ok_code_free (c : <int>{}) = free c
+let ok_ptr_shallow (p : ptr[int]) = copy {Ptr.Shallow.Copy} p
+let ok_ptr_deep (p : ptr[int]) = copy {Ptr.Deep.Copy} p
+let ok_ptr_deep_free (p : ptr[int]) = free {Ptr.Deep.Free} p
+
+let bad_closure_copy (f : int -> int) = copy f
+let bad_code_copy (c : <int>{}) = copy c
+let bad_ptr_copy (p : ptr[int]) = copy p
+let bad_ptr_free (p : ptr[int]) = free p
+let bad_box_ptr_copy (b : box[ptr[int]]) = copy b
+|};
+  [%expect
+    {|
+    ERROR: No implicit `Copy` for int -> int: closures and code values have automatic `Free` but not automatic `Copy`
+    ERROR: No implicit `Copy` for <int>{}: closures and code values have automatic `Free` but not automatic `Copy`
+    ERROR: No implicit `Copy` for ptr[int]: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`)
+    ERROR: No implicit `Free` for ptr[int]: raw `ptr[...]` has no automatic `Free` (use `Shared.t`, `Owned.t`, or `{Ptr.Deep.Free}`)
+    ERROR: No implicit `Copy` for box[ptr[int]]: in `box` contents: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`)
+    |}]
+;;
+
+let%expect_test "Phase 4a: open row witnesses (..'r : Copy, ..'r : Free), \
+                 propagation, and rejection on ptr"
+  =
+  check
+    {|
+let dup_rec (r : {`a : array[int]; ..'r}) = copy r
+let dup_explicit (r : {`a : int; ..'r} with ..'r : Copy) = copy r
+let drop_from_copy (r : {`a : int; ..'r} with ..'r : Copy) = free r
+let drop_rec (r : {`a : Owned.t[int]; ..'r}) = free r
+let dup_wrap (r : {`a : array[int]; `b : string; ..'r}) = dup_rec r
+let dup_var (v : [`A of array[int]; ..'r]) = copy v
+
+let ok1 = dup_rec {`a = [| 1 |]; `b = [| 2 |]}
+let ok2 = dup_rec {`a = [| 1 |]}
+let ok3 = dup_wrap {`a = [| 1 |]; `b = "hi"; `c = Owned.make 3}
+let ok4 = dup_var (`A [| 1 |] : [`A of array[int] | `B of int])
+|};
+  [%expect
+    {|
+    val dup_rec : {`a : array[int]; ..'a} -> {`a : array[int]; ..'a} with ..'a : Copy
+    val dup_explicit : {`a : int; ..'a} -> {`a : int; ..'a} with ..'a : Copy
+    val drop_from_copy : {`a : int; ..'a} -> unit with ..'a : Copy
+    val drop_rec : {`a : Owned.t[int]; ..'a} -> unit with ..'a : Free
+    val dup_wrap : {`a : array[int]; `b : string; ..'a} -> {`a : array[int]; `b : string; ..'a} with ..'a : Copy
+    val dup_var : [`A of array[int]; ..'a] -> [`A of array[int]; ..'a] with ..'a : Copy
+    val ok1 : {`a : array[int]; `b : array[int]}
+    val ok2 : {`a : array[int]}
+    val ok3 : {`a : array[int]; `b : string; `c : Owned.t[int]}
+    val ok4 : [`A of array[int] | `B of int]
+    |}]
+;;
+
+let%expect_test "Phase 4a: open row rejected when instantiated with ptr[int]" =
+  check
+    {|
+let dup_rec (r : {`a : array[int]; ..'r}) = copy r
+let bad = dup_rec {`a = [| 1 |]; `b = Ptr.make 2}
+|};
+  [%expect
+    {| ERROR: No implicit `Copy` for ptr[int]: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`) |}]
+;;
+
+let%expect_test "Phase 4a: equirecursive structural variant Copy/Free and \
+                 sealed signature companion"
+  =
+  check
+    {|
+type tree = [`Leaf of array[int] | `Node of box[tree] * box[tree]]
+
+let dup_tree (t : tree) : tree = copy t
+let drop_tree (t : tree) : unit = free t
+
+module Sealed_proto : sig
+  module type P = sig
+    type t
+    val tag : t -> int
+  end
+  implicit module Int_p : P with type t = int
+  val run : {X : P} -> X.t -> int
+end = struct
+  module type P = sig
+    type t
+    val tag : t -> int
+  end
+  implicit module Int_p : P with type t = int = struct
+    type t = int
+    let tag x = x
+  end
+  implicit module Hidden_bool_p : P with type t = bool = struct
+    type t = bool
+    let tag b = match b with | true -> 1 | false -> 0
+  end
+  let run {X : P} (x : X.t) = X.tag x
+end
+
+let ok_sealed = Sealed_proto.run 42
+let bad_hidden = Sealed_proto.run true
+|};
+  [%expect {| ERROR: No implicit `Sealed_proto.P` found for bool |}]
+;;

@@ -54,6 +54,11 @@ let take tys =
     && List.for_all row_implicits ~f:(fun (var, before) ->
       match Type.canonical_row (RVar var) with
       | RVar var ->
+        let before =
+          if Set.mem before Prelude_name.copy
+          then Set.add before Prelude_name.free
+          else before
+        in
         let now = Canonical_name.Set.of_list (Type.Var.row_implicits var) in
         Set.is_subset now ~of_:before
       | REmpty | RExtend _ -> false)

@@ -10,7 +10,7 @@ end
 module Pending_implicit = struct
   type t =
     { min_unbound_rank : unit -> Type.Rank.t option
-    ; settle : unit -> unit
+    ; settle : escaping_ids:Int.Hash_set.t option -> unit
     }
 end
 
@@ -41,6 +41,7 @@ module Local_spec_key = struct
     type t =
       { id : int
       ; args : Implicit_resolve.Resolved.Key.t list
+      ; row_keys : Type_key.row list
       }
     [@@deriving compare, equal, hash, sexp_of]
   end
@@ -128,7 +129,10 @@ let find_local_implicit_fun t name =
 
 let add_pending_implicit t p = Queue.enqueue t.pending_implicits p
 
-let settle_pending ?bubble_to t =
+let settle_pending ?bubble_to ?escaping_tys t =
+  let escaping_ids =
+    Option.map escaping_tys ~f:(fun tys -> Scheme.reachable_ids ~rank:0 tys)
+  in
   let rec loop () =
     Pending_splices.settle t.pending_splices;
     match Queue.dequeue t.pending_implicits with
@@ -137,7 +141,7 @@ let settle_pending ?bubble_to t =
       (match bubble_to, p.min_unbound_rank () with
        | Some outer, Some r when r <= outer.rank ->
          Queue.enqueue outer.pending_implicits p
-       | _ -> p.settle ());
+       | _ -> p.settle ~escaping_ids);
       loop ()
   in
   loop ()

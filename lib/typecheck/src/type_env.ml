@@ -5573,7 +5573,14 @@ let layout_of ?viewpoint ?generated t ty : Var_layout.Layout_of.t =
   layout_of_at ~viewpoint ?generated t ty
 ;;
 
-let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
+let reaches_no_cell'
+  ~viewpoint
+  ?generated
+  ~unbound_var
+  ?(allow_closures = true)
+  t
+  ty
+  =
   Option.iter viewpoint ~f:(record_viewpoint t);
   let vp_path = Option.map viewpoint ~f:Module_scope.path in
   (* A conjunction over what is reachable, keyed by what is known of the
@@ -5581,7 +5588,9 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
   let cache =
     if unbound_var then t.link_no_cell_optimistic else t.link_no_cell_strict
   in
-  let can_cache = Option.is_none generated && Mode.Private.Undo.cacheable () in
+  let can_cache =
+    allow_closures && Option.is_none generated && Mode.Private.Undo.cacheable ()
+  in
   let seen = Reach_key.Hash_set.create () in
   let uncacheable = ref false in
   let once key f =
@@ -5633,7 +5642,7 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
     | TVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
     | TVar _ -> unbound_var
-    | TArrow _ | TCode _ | TImplicit _ -> true
+    | TArrow _ | TCode _ | TImplicit _ -> allow_closures
     | TCon (name, args) ->
       (match Builtin_type.find name with
        | Some { cells = None_reached; _ } -> true
@@ -5737,6 +5746,20 @@ let crosses_access ?viewpoint ?generated t ty =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
   match layout_of_at ~viewpoint ?generated t ty with
   | Pointer_free | Has_pointers -> reaches_no_cell_at ~viewpoint ?generated t ty
+  | Depends _ -> false
+;;
+
+let crosses_copy_trivial ?viewpoint ?generated t ty =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  match layout_of_at ~viewpoint ?generated t ty with
+  | Pointer_free | Has_pointers ->
+    reaches_no_cell'
+      ~viewpoint
+      ?generated
+      ~unbound_var:false
+      ~allow_closures:false
+      t
+      ty
   | Depends _ -> false
 ;;
 

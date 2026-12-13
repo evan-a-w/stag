@@ -99,7 +99,14 @@ let enqueue_kept ~pending ~seen_kept kept =
   then Queue.enqueue pending (Pending.Kept kept)
 ;;
 
-let instantiator ?at fresh ~rank ~(pending : Pending.t Queue.t) ~seen_kept
+let instantiator
+  ?at
+  ?(row_overrides = Int.Map.empty)
+  ?recorded_rows
+  fresh
+  ~rank
+  ~(pending : Pending.t Queue.t)
+  ~seen_kept
   : Type.Mapper.t
   =
   let tys = Int.Table.create () in
@@ -134,13 +141,25 @@ let instantiator ?at fresh ~rank ~(pending : Pending.t Queue.t) ~seen_kept
           ~bounds:(fun _ _ -> ()))
   ; row =
       (fun var ->
-        inst
-          rows
-          var
-          ~create:(fun () -> Fresh.var fresh ~rank)
-          ~wrap:(fun var -> Type.RVar var)
-          ~bounds:(fun var var' ->
-            Queue.enqueue pending (Row_bounds (var, var'))))
+        match var.state with
+        | Generic ->
+          (match Map.find row_overrides var.id with
+           | Some concrete_row -> concrete_row
+           | None ->
+             inst
+               rows
+               var
+               ~create:(fun () -> Fresh.var fresh ~rank)
+               ~wrap:(fun var -> Type.RVar var)
+               ~bounds:(fun var var' ->
+                 (match recorded_rows with
+                  | Some q ->
+                    let rimps = Type.Var.row_implicits var in
+                    if not (List.is_empty rimps)
+                    then Queue.enqueue q (var.id, rimps, var')
+                  | None -> ());
+                 Queue.enqueue pending (Row_bounds (var, var'))))
+        | Unbound _ | Link _ -> Type.RVar var)
   ; presence =
       (fun var ->
         inst
@@ -237,6 +256,53 @@ let instantiate ?at fresh ~rank =
     let ty = Type.map_ty mapper ty in
     add_instance_bounds fresh mapper pending;
     ty
+;;
+
+let instantiate_with_rows ?at ?(row_overrides = Int.Map.empty) fresh ~rank ty =
+  let pending = Queue.create () in
+  let recorded_rows = Queue.create () in
+  let mapper =
+    instantiator
+      ?at
+      ~row_overrides
+      ~recorded_rows
+      fresh
+      ~rank
+      ~pending
+      ~seen_kept:(Int.Hash_set.create ())
+  in
+  let ty = Type.map_ty mapper ty in
+  add_instance_bounds fresh mapper pending;
+  ty, Queue.to_list recorded_rows
+;;
+
+let row_implicit_vars ty =
+  let seen = Int.Hash_set.create () in
+  let acc = Queue.create () in
+  let rec iter : Nothing.t Type.Iter.t =
+    { ty = (fun ~guarded:_ _ -> Ok ())
+    ; row =
+        (fun ~guarded:_ var ->
+          match var.state with
+          | Generic ->
+            if Hash_set.strict_add seen var.id |> Hash_set.Ok_or_duplicate.is_ok
+            then (
+              let rimps = Type.Var.row_implicits var in
+              if not (List.is_empty rimps) then Queue.enqueue acc (var.id, rimps);
+              List.fold_result
+                var.bounds
+                ~init:()
+                ~f:(fun () (bound : Type.bound) -> iter_bound iter bound))
+            else Ok ()
+          | Unbound _ | Link _ -> Ok ())
+    ; presence = (fun ~guarded:_ _ -> Ok ())
+    ; mode = (fun _ -> Ok ())
+    }
+  in
+  (match Type.iter_ty iter ty with
+   | Ok () -> ()
+   | Error _ -> .);
+  Queue.to_list acc
 ;;
 
 let instantiate_args ?at fresh ~rank args =

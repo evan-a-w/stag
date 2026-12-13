@@ -1012,3 +1012,599 @@ let main =
     shadowed
     |}]
 ;;
+
+let%expect_test "Phase 4a: prelude copy/free, Array, Box, Shared vs Owned, Ptr \
+                 overrides, and manual resource free counts"
+  =
+  both
+    {|
+let mut freed_count = 0
+
+module Handle = struct
+  type t = { id : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit =
+      freed_count <- Int.add freed_count 1
+    let copy (h : t) : t = { id = Int.add h.id 100 }
+  end
+end
+
+let main =
+  (* Access-crossing primitives/strings/lists/boxes *)
+  let s1 = "hello" in
+  let s2 = copy s1 in
+  print_endline s2;
+  let b1 = Box.make 42 in
+  let b2 = copy b1 in
+  print_int b2.*;
+  print_endline "";
+
+  (* Deep copy of array[int] and array[array[int]] *)
+  let a = [| 1; 2; 3 |] in
+  let a2 = copy a in
+  a2.[0] <- 99;
+  print_int a.[0];
+  print_string " ";
+  print_int a2.[0];
+  print_endline "";
+
+  let m = [| [| 10; 20 |]; [| 30 |] |] in
+  let m2 = copy m in
+  m2.[0].[1] <- 777;
+  print_int m.[0].[1];
+  print_string " ";
+  print_int m2.[0].[1];
+  print_endline "";
+
+  (* Box of mutable array gets deep copy *)
+  let ba = Box.make [| 5; 6 |] in
+  let ba2 = copy ba in
+  ba2.*.[0] <- 55;
+  print_int ba.*.[0];
+  print_string " ";
+  print_int ba2.*.[0];
+  print_endline "";
+
+  (* Shared.t aliases on copy; Owned.t deep-copies and frees elements *)
+  let sh = Shared.make 10 in
+  let ow = Owned.make { Handle.id = 7 } in
+  let pair = (sh, ow) in
+  match copy pair with
+  | (sh2, ow2) ->
+    Shared.set sh2 20;
+    print_int (Shared.get sh);
+    print_string " ";
+    print_int (Owned.get ow).id;
+    print_string " ";
+    print_int (Owned.get ow2).id;
+    print_endline "";
+
+    (* Freeing array of Owned handles calls Handle.Copy.free on each element *)
+    let hs = [| Owned.make { Handle.id = 1 }; Owned.make { Handle.id = 2 } |] in
+    free hs;
+    free ow2;
+    print_int freed_count;
+    print_endline "";
+
+    (* Explicit Ptr.Shallow.Copy, Ptr.Deep.Copy, and let implicit module *)
+    let p = Ptr.make 10 in
+    let ps = copy {Ptr.Shallow.Copy} p in
+    ps.* <- 11;
+    print_int p.*;
+    print_string " ";
+    let pd = copy {Ptr.Deep.Copy} p in
+    pd.* <- 22;
+    print_int p.*;
+    print_string " ";
+    print_int pd.*;
+    print_endline "";
+
+    let p_local =
+      let implicit module P = Ptr.Deep.Copy in
+      copy p
+    in
+    p_local.* <- 33;
+    print_int p.*;
+    print_string " ";
+    print_int p_local.*;
+    print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mut freed_count : int
+      module Handle : sig
+        type t = { id : int }
+        implicit module Copy : Copy with type t = t
+      end
+      val main : unit
+    end
+    --- output ---
+    hello
+    42
+    1 99
+    20 777
+    5 55
+    20 7 107
+    3
+    11 11 22
+    11 33
+
+    == runtime_eval
+    module A : sig
+      val mut freed_count : int
+      module Handle : sig
+        type t = { id : int }
+        implicit module Copy : Copy with type t = t
+      end
+      val main : unit
+    end
+    --- output ---
+    hello
+    42
+    1 99
+    20 777
+    5 55
+    20 7 107
+    3
+    11 11 22
+    11 33
+    |}]
+;;
+
+let%expect_test "Phase 4a: structural tuples, records, polymorphic variants, \
+                 open rows, and local {C : Copy} in tuple"
+  =
+  both
+    {|
+let mut free_hits = 0
+
+module Tracked = struct
+  type t = { tag : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = free_hits <- Int.add free_hits 1
+    let copy (x : t) : t = { tag = Int.add x.tag 10 }
+  end
+end
+
+let dup_rec (r : {`a : array[int]; ..'r}) = copy r
+let drop_rec (r : {`a : Tracked.t; ..'r}) = free r
+let dup_var (v : [`A of array[int]; ..'r]) = copy v
+let copy_pair_with_local {C : Copy} (x : int * C.t) = copy x
+
+let main =
+  (* Structural record with mixed array + Owned + Shared *)
+  let sh = Shared.make 1 in
+  let r = {`a = [| 1; 2 |]; `b = Owned.make 5; `c = sh} in
+  let r2 = copy r in
+  r2.`a.[0] <- 99;
+  Owned.set r2.`b 50;
+  Shared.set r2.`c 9;
+  print_int r.`a.[0];
+  print_string " ";
+  print_int r2.`a.[0];
+  print_string " ";
+  print_int (Owned.get r.`b);
+  print_string " ";
+  print_int (Owned.get r2.`b);
+  print_string " ";
+  print_int (Shared.get r.`c);
+  print_endline "";
+
+  (* Closed polymorphic variant *)
+  let v1 : [`A of array[int] | `B of int] = `A [| 7; 8 |] in
+  let v2 = copy v1 in
+  (match v2 with
+   | `A arr -> arr.[0] <- 77
+   | `B _ -> ());
+  (match (v1, v2) with
+   | `A a1, `A a2 ->
+     print_int a1.[0];
+     print_string " ";
+     print_int a2.[0];
+     print_endline ""
+   | _, _ -> ());
+
+  (* Open row polymorphism at multiple distinct rows *)
+  let or1 = {`a = [| 1 |]; `x = [| 2 |]} in
+  let or1_c = dup_rec or1 in
+  or1_c.`a.[0] <- 10;
+  or1_c.`x.[0] <- 20;
+  print_int or1.`a.[0];
+  print_string " ";
+  print_int or1.`x.[0];
+  print_string " ";
+  print_int or1_c.`a.[0];
+  print_string " ";
+  print_int or1_c.`x.[0];
+  print_endline "";
+
+  let or2 = {`a = [| 3 |]} in
+  let or2_c = dup_rec or2 in
+  or2_c.`a.[0] <- 30;
+  print_int or2.`a.[0];
+  print_string " ";
+  print_int or2_c.`a.[0];
+  print_endline "";
+
+  (* Open row free tracking *)
+  drop_rec {`a = { Tracked.tag = 1 }; `b = { Tracked.tag = 2 }; `c = 99};
+  print_int free_hits;
+  print_endline "";
+
+  (* Open polymorphic variant *)
+  let ov1 : [`A of array[int] | `C of Tracked.t] = `C { Tracked.tag = 5 } in
+  let ov2 = dup_var ov1 in
+  (match ov2 with
+   | `C t -> print_int t.tag
+   | `A _ -> ());
+  print_endline "";
+
+  (* Local row-polymorphic let *)
+  let dup_local (r : {`k : array[int]; ..'r}) = copy r in
+  let lr = {`k = [| 4 |]; `v = "ok"} in
+  let lr2 = dup_local lr in
+  lr2.`k.[0] <- 44;
+  print_int lr.`k.[0];
+  print_string " ";
+  print_int lr2.`k.[0];
+  print_endline "";
+
+  (* Generic {C : Copy} nested inside synthesized tuple *)
+  match copy_pair_with_local (42, [| 8; 9 |]) with
+  | (n, arr_c) ->
+    print_int n;
+    print_string " ";
+    print_int arr_c.[1];
+    print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mut free_hits : int
+      module Tracked : sig
+        type t = { tag : int }
+        implicit module Copy : Copy with type t = t
+      end
+      val dup_rec : {`a : array[int]; ..'a} -> {`a : array[int]; ..'a} with ..'a : Copy
+      val drop_rec : {`a : Tracked.t; ..'a} -> unit with ..'a : Free
+      val dup_var : [`A of array[int]; ..'a] -> [`A of array[int]; ..'a] with ..'a : Copy
+      val copy_pair_with_local : {C : Copy} -> int * C.t -> int * C.t
+      val main : unit
+    end
+    --- output ---
+    1 99 5 50 9
+    7 77
+    1 2 10 20
+    3 30
+    2
+    15
+    4 44
+    42 9
+
+    == runtime_eval
+    module A : sig
+      val mut free_hits : int
+      module Tracked : sig
+        type t = { tag : int }
+        implicit module Copy : Copy with type t = t
+      end
+      val dup_rec : {`a : array[int]; ..'a} -> {`a : array[int]; ..'a} with ..'a : Copy
+      val drop_rec : {`a : Tracked.t; ..'a} -> unit with ..'a : Free
+      val dup_var : [`A of array[int]; ..'a] -> [`A of array[int]; ..'a] with ..'a : Copy
+      val copy_pair_with_local : {C : Copy} -> int * C.t -> int * C.t
+      val main : unit
+    end
+    --- output ---
+    1 99 5 50 9
+    7 77
+    1 2 10 20
+    3 30
+    2
+    15
+    4 44
+    42 9
+    |}]
+;;
+
+let%expect_test "Phase 4a: prelude Eq, Ord, Show, Eq-only container, and \
+                 signature-module companion"
+  =
+  both
+    {|
+module Eq_only = struct
+  type t = { v : int }
+
+  implicit module Eq : Eq with type t = t = struct
+    type nonrec t = t
+    let equal (a : t @ local) (b : t @ local) : bool = Int.equal a.v b.v
+  end
+end
+
+module My_proto = struct
+  module type Proto = sig
+    type t
+    val label : t -> string
+  end
+
+  implicit module Int_proto : Proto with type t = int = struct
+    type t = int
+    let label (n : int) = String.append "int:" (Int.to_string n)
+  end
+
+  let run {P : Proto} (x : P.t) = P.label x
+end
+
+let main =
+  print_endline (show ());
+  print_endline (show true);
+  print_endline (show 'z');
+  print_endline (show 42);
+  print_endline (show "hi");
+  print_endline (show (Some 7));
+  print_endline (show (None : option[int]));
+  print_endline (show [ 1; 2; 3 ]);
+  print_endline (show [| 4; 5 |]);
+  print_endline (show (Ok 1 : result[int, string]));
+  print_endline (show (Error "no" : result[int, string]));
+  print_endline (show (Box.make 9));
+  print_endline (show (1, "a"));
+  print_endline (show (1, true, 'x'));
+  print_string (show (equal [| 1; 2 |] [| 1; 2 |]));
+  print_string " ";
+  print_int (compare [| 1; 2 |] [| 1; 3 |]);
+  print_string " ";
+  print_int (compare (1, "a") (1, "b"));
+  print_string " ";
+  print_int (compare (1, 2, 3) (1, 2, 1));
+  print_string " ";
+  print_string (show (equal [ { Eq_only.v = 1 }; { Eq_only.v = 2 } ] [ { Eq_only.v = 1 }; { Eq_only.v = 2 } ]));
+  print_string " ";
+  print_string (show (equal [| { Eq_only.v = 3 } |] [| { Eq_only.v = 4 } |]));
+  print_endline "";
+  print_endline (My_proto.run 42)
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      module Eq_only : sig
+        type t = { v : int }
+        implicit module Eq : Eq with type t = t
+      end
+      module My_proto : sig
+        module type Proto = sig
+          type t
+          val label : t -> string
+        end
+        implicit module Int_proto : Proto with type t = int
+        val run : {P : Proto} -> P.t -> string
+      end
+      val main : unit
+    end
+    --- output ---
+    ()
+    true
+    'z'
+    42
+    "hi"
+    Some(7)
+    None
+    [1; 2; 3]
+    [|4; 5|]
+    Ok(1)
+    Error("no")
+    Box(9)
+    (1, "a")
+    (1, true, 'x')
+    true -1 -1 1 true false
+    int:42
+
+    == runtime_eval
+    module A : sig
+      module Eq_only : sig
+        type t = { v : int }
+        implicit module Eq : Eq with type t = t
+      end
+      module My_proto : sig
+        module type Proto = sig
+          type t
+          val label : t -> string
+        end
+        implicit module Int_proto : Proto with type t = int
+        val run : {P : Proto} -> P.t -> string
+      end
+      val main : unit
+    end
+    --- output ---
+    ()
+    true
+    'z'
+    42
+    "hi"
+    Some(7)
+    None
+    [1; 2; 3]
+    [|4; 5|]
+    Ok(1)
+    Error("no")
+    Box(9)
+    (1, "a")
+    (1, true, 'x')
+    true -1 -1 1 true false
+    int:42
+    |}]
+;;
+
+let%expect_test "Phase 4a: equirecursive structural variant deep copy and free" =
+  both
+    {|
+let mut leaf_frees = 0
+
+module Leaf = struct
+  type t = { arr : array[int] }
+  let copy_arr (a : array[int]) : array[int] = copy a
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = leaf_frees <- Int.add leaf_frees 1
+    let copy (l : t) : t = { arr = copy_arr l.arr }
+  end
+end
+
+type tree = [`Leaf of Leaf.t | `Node of array[tree]]
+
+let main =
+  let t1 : tree =
+    `Node
+      [| (`Leaf { Leaf.arr = [| 1; 2 |] } : tree)
+       ; (`Leaf { Leaf.arr = [| 3 |] } : tree)
+      |]
+  in
+  let t2 : tree = copy t1 in
+  (match t2 with
+   | `Node children ->
+     (match children.[0] with
+      | `Leaf leaf -> leaf.arr.[0] <- 99
+      | `Node _ -> ())
+   | `Leaf _ -> ());
+  (match (t1, t2) with
+   | `Node c1, `Node c2 ->
+     (match (c1.[0], c2.[0]) with
+      | `Leaf a, `Leaf b ->
+        print_int a.arr.[0];
+        print_string " ";
+        print_int b.arr.[0];
+        print_endline ""
+      | _, _ -> ())
+   | _, _ -> ());
+  free t2;
+  print_int leaf_frees;
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mut leaf_frees : int
+      module Leaf : sig
+        type t = { arr : array[int] }
+        val copy_arr : array[int] -> array[int]
+        implicit module Copy : Copy with type t = t
+      end
+      type tree = [`Leaf of Leaf.t | `Node of array[tree]]
+      val main : unit
+    end
+    --- output ---
+    1 99
+    2
+
+    == runtime_eval
+    module A : sig
+      val mut leaf_frees : int
+      module Leaf : sig
+        type t = { arr : array[int] }
+        val copy_arr : array[int] -> array[int]
+        implicit module Copy : Copy with type t = t
+      end
+      type tree = [`Leaf of Leaf.t | `Node of array[tree]]
+      val main : unit
+    end
+    --- output ---
+    1 99
+    2
+    |}]
+;;
+
+let%expect_test "Phase 4a: print-interface round-trip for with ..'r : \
+                 Copy/Free and sealed .stagi signature companion"
+  =
+  let a_src =
+    {|
+let dup_rec (r : {`a : array[int]; ..'r}) = copy r
+let drop_rec (r : {`a : Owned.t[int]; ..'r}) = free r
+let dup_explicit (r : {`a : int; ..'r} with ..'r : Copy) = copy r
+
+module type Proto = sig
+  type t
+  val tag : t -> string
+end
+
+implicit module Int_proto : Proto with type t = int = struct
+  type t = int
+  let tag (n : int) = String.append "p:" (Int.to_string n)
+end
+
+let run {P : Proto} (x : P.t) = P.tag x
+|}
+  in
+  match check_files [ "a.stag", a_src ] with
+  | Error errs -> List.iter errs ~f:print_string
+  | Ok driver ->
+    let interface =
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
+    in
+    print_endline "=== a.stagi ===";
+    print_string interface;
+    (match check_files [ "a.stag", a_src; "a.stagi", interface ] with
+     | Ok (_ : Driver.t) -> print_endline "=== sealed ok ==="
+     | Error errs -> List.iter errs ~f:print_string);
+    let b_src =
+      {|
+let main =
+  let r1 = {`a = [| 1; 2 |]; `b = Owned.make 10} in
+  let r2 = A.dup_rec r1 in
+  r2.`a.[0] <- 99;
+  print_int r1.`a.[0];
+  print_string " ";
+  print_int r2.`a.[0];
+  print_endline "";
+  A.drop_rec {`a = Owned.make 10; `b = [| 1 |]};
+  print_endline (A.run 42)
+|}
+    in
+    print_endline "=== b.stag ===";
+    File_check.check_files
+      ~run:true
+      [ "a.stag", a_src; "a.stagi", interface; "b.stag", b_src ];
+    [%expect
+      {|
+      === a.stagi ===
+      default @@ const
+      val dup_rec : {`a : array[int]; ..'a} @ (<= global gc writable) -> {`a : array[int]; ..'a} with ..'a : Copy
+      val drop_rec : {`a : Owned.t[int]; ..'a} @ (<= gc writable) -> unit @ _ with ..'a : Free
+      val dup_explicit : {`a : int; ..'a} @ (<= global gc writable) -> {`a : int; ..'a} with ..'a : Copy
+      module type Proto = sig
+        type t
+        val tag : t -> string
+      end
+      implicit module Int_proto : Proto with type t = int
+      val run : {P : Proto} -> P.t @ (<= global gc writable) -> string @@ nonportable
+      === sealed ok ===
+      === b.stag ===
+      module A : sig
+        val dup_rec : {`a : array[int]; ..'a} -> {`a : array[int]; ..'a} with ..'a : Copy
+        val drop_rec : {`a : Owned.t[int]; ..'a} -> unit with ..'a : Free
+        val dup_explicit : {`a : int; ..'a} -> {`a : int; ..'a} with ..'a : Copy
+        module type Proto = sig
+          type t
+          val tag : t -> string
+        end
+        implicit module Int_proto : Proto with type t = int
+        val run : {P : Proto} -> P.t -> string
+      end
+      module B : sig
+        val main : unit
+      end
+      --- output ---
+      1 99
+      p:42
+      |}]
+;;

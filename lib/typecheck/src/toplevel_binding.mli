@@ -72,6 +72,8 @@ type t = private
   ; bound_implicits :
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
+  ; bound_row_scheme : Type.ty option
+  ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
@@ -98,6 +100,7 @@ val create
   :  ?implicit_params:Syntax.Implicit_param.t list
   -> ?bound_implicits:
        Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list
+  -> ?bound_row_scheme:Type.ty
   -> ?whole_annot:bool
   -> ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t
@@ -136,6 +139,8 @@ val take_awaited_by : t -> Awaiting.t list
 val is_function : t -> bool
 val is_mut : t -> bool
 val has_implicit_params : t -> bool
+val has_row_implicits : t -> bool
+val set_row_implicits : t -> (int * Canonical_name.t list) list -> unit
 val is_specialization : t -> bool
 val args : t -> Syntax.Binding.t list
 

@@ -849,6 +849,12 @@ let finish_scc
           ; name_loc = member.name_loc
           }
         in
+        let rimps =
+          if Toplevel_binding.is_specialization member
+          then []
+          else Scheme.row_implicit_vars ty
+        in
+        Toplevel_binding.set_row_implicits member rimps;
         Toplevel_binding.set_state
           member
           (Done
@@ -871,7 +877,10 @@ let finish_scc
             "finish_scc: member not checked" (member : Toplevel_binding.t)])
     |> List.sort ~compare:(Comparable.lift Int.compare ~f:fst)
     |> List.filter_map ~f:(fun (_, (member, typed)) ->
-      if Toplevel_binding.has_implicit_params member then None else Some typed)
+      if Toplevel_binding.has_implicit_params member
+         || Toplevel_binding.has_row_implicits member
+      then None
+      else Some typed)
   in
   if not (List.is_empty finished_members)
   then (
