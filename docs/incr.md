@@ -434,7 +434,7 @@ Planned after the base library works end-to-end:
    scalars and pointers) addressable so `Box.at cell (.meta)` gives a 1-word
    interior `ptr[Node_meta.t]`, and makes coroutine frames addressable for
    `resume`.
-3. **First-class modules with `unsized` types** *(Milestone 3)* — `type k :
+3. **First-class modules with `unsized` types** *(Milestone 3, done)* — `type k :
    unsized` for `RUNNER` and `RUNNER_OPS`, inline unsized `val mut co` and
    `val fresh`, and `&R.co` / `&R.fresh` local pointers.
 4. **Modular implicits + prelude `Copy` / `Free`** *(Milestone 4)* —

@@ -792,9 +792,11 @@ One between a variable and modes bounds the axes the modes name
 its sides: `meet(t, c)` and `release(t)` on the left of `<=`,
 `static_if_const(t)` and `const_if_static(t)` on the right:
 
-A constraint may instead be a kind, `'a : pointer_free`, on a type variable
-(`..'r` for a row): the type is pointer-free at every instance, so its values
-cross modes (see modes.md, crossing).
+A constraint may instead be a kind on a type variable (`..'r` for a row):
+`'a : pointer_free` requires every instance to be pointer-free so its values
+cross modes (see modes.md, crossing), and `'a : unsized` permits instantiating
+`'a` with an `unsized` abstract type (behind `ptr`, `box`, `Stag.Type.t`, etc.,
+where written annotations otherwise default type variables to sized).
 
 ```
 constraint := side <= side                     (every axis, or the atoms' axes)
@@ -802,6 +804,7 @@ constraint := side <= side                     (every axis, or the atoms' axes)
             | left <= right                    (one axis)
             | meet(axis('m), axis('n), ...) <= axis('o)  (one axis)
             | 'a : pointer_free
+            | 'a : unsized
 side       := mode | 'm
 left       := axis('m) | meet(left, atom) | release(left)
 right      := axis('m) | static_if_const(right) | const_if_static(right)
@@ -854,7 +857,8 @@ external labs : int -> int = "labs"   (* a C function, see below *)
 
 ```ocaml
 module type ORD = sig
-  type t                              (* abstract *)
+  type t                              (* abstract, sized *)
+  type u : unsized                    (* abstract, unsized: behind ptr/box/package *)
   type box['a] = Box of 'a            (* must match the definition exactly *)
   val compare : t -> t -> int
   val mut count : int                 (* a mutable global, writable outside *)

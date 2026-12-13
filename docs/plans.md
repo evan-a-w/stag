@@ -1,230 +1,33 @@
 # Plans
 
-## Resume here: M2 mixed layout — 12/12/2026
+## Current status — 13/12/2026
 
-**Not ready to merge.** M1 landed in #131. `859414d3` passed Linux
-`@runtest` **before** round 2 review. The fixes and new tests are backed
-up on `origin/feat/mixed-layout` at **`777a147d` (WIP, not verified)**.
-This checkpoint includes in-progress provenance and JIT ownership edits.
-Last Core IR build saw a missing `~widen` argument; check for newer edits
-and rerun Core IR before LLVM. No PR yet. This includes
-the GC parity fixture, reserved identifier fix and revised sparse bitmaps.
-Linux runtime, runtime evaluator, Stag runtime parity and LLVM test targets
-passed at `64c5bc12` (283 s), including the previously failing JIT tests.
-At `9ea54d5d` the runtime tests passed with all 13,186 placement cases,
-five invalid-footprint checks and periodic scaling regressions. Re-run the
-targeted suite after the verifier and JIT changes, then the full suite.
-Check `git status -sb` in `~/.prigh/worktrees/stag/feat-mixed-layout`
-for subsequent edits; `main` contains these notes, not the fixes. Do not
-reset the worktree. The Mac run was stopped; continue on Linux. Use one
-build at a time.
+Completed and merged to `main`:
 
-### Round 2 findings and verification checklist
+- **M1 (#131):** First-class modules over sized values.
+- **M2 (#132, #134):** Go-style mixed layout (`repr C` unions reject conflicting
+  pointer/scalar slots; standalone quote shim shares the C descriptor pool;
+  `lib/runtime/gen/gen_abi.ml` centralises block ABI constants for all runtimes).
+- **Read-only `&x` on immutable locals (#133):** `&x`, `&x.f`, `&x.@o`, and
+  `x.@o` on immutable locals (`let`, parameters, pattern bindings, and concrete
+  local modules), producing `ptr[t @@ ...] @ local read_only`.
+- **M3 (#135, `cc552162`):** `unsized` first-class modules (`type t : unsized`,
+  `'a : unsized` generic code, single-block inline unsized `val`/`val mut`
+  package storage with unified `Ptr` slots, `&S.x` read-only/writable pointers,
+  repacking preserving aliasing/sharing, `Runtime_state.Block_meta` +
+  `Static_data.Word.Reloc` for `Persistent_lift`, explicit `local_lookup`
+  threading, LSP & VS Code support).
 
-Items stay open until the fixes pass tests and independent review. “Patched”
-means edited locally, not verified. Keep the reproducers when closing items.
-
-- [ ] **GC roots and bounds — patched.** C and Stag must both unregister
-  the latest matching base without reordering other registrations. Register
-  one base with masks `01`, then `10`, unregister once and collect: word 0
-  must survive. All-zero masks must not consume a registration. Check physical
-  slot bounds before scanning corrupted capacities in invariant checks,
-  including the header and capacity word. Ordinary tracing still trusts
-  intact blocks; a segment end alone cannot detect swallowing a neighbour.
-  Parity tests live under `stag_runtime/test` to avoid a bootstrap cycle.
-- [ ] **Layout extents — under revision.** Check arithmetic, padding, shifts
-  and repetitions **before** allocating dense bitmaps. `array i64 (2^60)`
-  used to wrap to zero bytes. A struct with `2^32−2` i64s then two pointers
-  can allocate 512 MiB before rejecting the second pointer. Conversely a
-  pointer-free C union of unit and `2^32−1` i64s should not be rejected by
-  the temporary scalar occupancy representation. Test nested shapes, zero
-  stride and bitmap carries at bits 63/64. The rerun now reports the
-  pointer-free union's expected 34,359,738,368 bytes instead of rejection.
-  Re-audit: delayed maps alone are insufficient. Repeated alternating
-  pointer/scalar shapes with a late mismatch can cause quadratic rescans;
-  equality, hashing, diagnostics and descriptor checks can still force dense
-  maps. Keep periodic structure and sparse coverage until encoding. Reject
-  only the overflowing candidate: `union [unit; array ptr Header.max_size_words]`
-  can fit via a niche even when the tagged alternative overflows. Compare
-  small layouts against independent naive placement and dense pointer maps
-  (`test_union_placement.ml`, 4,530 cases). Sparse occupancy now shares
-  the bitmap representation; review `Bitmap.difference`, periodic search
-  and equality/hash consistency.
-  Re-audit at `6836c80f`: a scalar pair against repeated `[i64; ptr]`
-  retries once per period, and a nine-byte scalar bypasses periodic search.
-  Nested repeats can hide inner periods. Building a frame by repeated union
-  produces a deep left spine and quadratic serialisation. Check scaling,
-  validate occupancy footprints and avoid first-32-pointer hash collisions.
-  `64c5bc12` adds periodic skips for word and byte offsets, nested repeat
-  comparisons, interval maps for disjoint appends and full-content hashing.
-  Follow-up review found three scaling cases: an opposing period longer
-  than a uniform occupied run loses the immediate contiguous skip; nested
-  repeats with varying padding hash their child twice per level; OR of
-  strides 2 and 3 expands despite a common period of 6. Preserve compressed
-  structure, reject unaligned pointer-bearing footprints and compare every
-  skipped offset with a naive first-fit oracle.
-  Two occupied words every four, then a three-word scalar: jumps by two
-  recorded only residues 0 and 2. `9ea54d5d` records entire rejected
-  intervals with expiry; tested at 100 and 1,000,000 repetitions.
-  Nested performance patch tested locally: two copies of `{(ptr,i64)[N];i64}`
-  against two scalar words should skip to word `2N` without walking the
-  inner repetitions. Check clipping of inner and outer periodic witnesses
-  with the additional 508 oracle cases, especially unequal expiry bounds.
-  Independent review found no skipped legal fits, but outer repetition
-  still scales linearly for `[(ptr,i64) × 4; ptr] × M` against two scalar
-  words (first relative fit `9M`). Lift an inner rejection into an enclosing
-  period only when its supporting mismatches remain within the clipped
-  range. Count witness reconstruction work, not only comparisons.
-  Hierarchical certificates passed the runtime tests, including 508 added
-  placements. Remaining scaling case: `(PS)²ⁿ` then `(SPSP)ⁿ`, candidate
-  `(PSPS)ⁿ` starting at word 1 (P pointer, S scalar). First fit is `4n+1`,
-  but period-2 and period-4 rejection windows need to compose.
-- [ ] **Descriptors and frames — partially patched.** LLVM truncated a stride
-  of `2^32+16` to 16 while indexing retained the original stride. Centralise
-  fixed/array selection and validation across `Block`, `Type_desc`, lowering,
-  verifier and emission. Check 56-bit byte headers, uint32 fixed word counts
-  and array strides, including empty masks. Check combined shadow-frame
-  extents before mutating `Builder`; turn overflow into a lowering diagnostic.
-  `test_builder.ml` now checks that the first root narrows the size limit
-  for the entire frame, including scalar suffixes, without partial mutation.
-  `Block.Repr` owns classification; test the 50,888-byte stride where
-  reserving the capacity word reduces the maximum by one element.
-  Both backends now use `Frame_layout.Builder`. Re-audit found that
-  `Exclave` cleared the region mark before snapshotting could fail. The
-  `Fn_region` state now retains ownership; check stack depth and budget on
-  tail replacement and snapshot failures. LLVM shares `Verify.check_statics`, but split JIT
-  objects omit transitive dependencies of external declarations. Validate
-  only defined initialisers, resolving references against all declarations.
-  Confirmed in `lib/llvm/test/runtime_codegen.t`: `decoded_forms` aborts
-  on undefined `Static 32`, `poly_comprehensive` on `Fn 121` with both
-  runtimes. The definition-only fix and split-object tests passed the LLVM
-  target at `64c5bc12`, including the eviction tests (`free`, `settled`).
-- [ ] **Array parity — patched.** `Array.make 4611686018427387904 ()`
-  diverged between native and evaluator. Shared logical maximum `2^62−1`;
-  also enforce the physical layout limit in Treewalk (try length `2^55`
-  with element `1`). Paged storage must not retain cleared defaults or dead
-  slots in copies. Check page transitions, stale addresses after growth,
-  pop/clear and reuse, and doubling at the limit.
-  Native and Treewalk literals now check capacity. Treewalk uses a stable
-  header cell for zero-stride addresses; verify across indices, growth and
-  copying. `test_shape.ml` covers first-added declaration precedence. Check
-  chained substitutions, open rows and polymorphic aliases separately.
-- [ ] **Core IR escapes — replacement pass awaiting verification.** Hand-built IR can smuggle
-  `Frame_addr` through pointer/integer casts, arithmetic, block arguments
-  or a store/reload before tail transfer. Check returns, indirect targets
-  and copies too, without rejecting ordinary loads. No source-level repro
-  established. The new byte-level analysis is intraprocedural; check CFG
-  joins, partial overwrites and false positives on dynamic copies and aliases.
-  **Bound verification work first:** a loop copying A→B then B→A+8 grows
-  a tainted prefix by eight bytes per round. Byte facts and full scans take
-  quadratic work. Use allocation-relative intervals, a CFG worklist and
-  widening on backedges. Preserve allocation identity through block parameters
-  and check offset bounds; an 8-byte store at +8 in an 8-byte slot is not local.
-  Calls can return a borrowed address (`identity`, `Int_div(bits,1)`) or
-  spill it via output arguments. Model return, capture and memory effects;
-  do not ban valid borrowed arguments such as `Quote_build_captured`.
-  Propagate stores after `Exn_setjmp` to exceptional successors. Define
-  whether comparison-derived bits count as provenance: `icmp` plus shifts
-  can reconstruct an address. These are verifier examples, not evidence
-  of a source-level safety failure. Test real lowered quotations and
-  aggregate calls as positive controls.
-  `Local_provenance` now runs after structural verification.
-  Separate parameter addresses from pointee contents. Track sparse half-open
-  ranges; strongly overwrite only unique in-bounds locations. Send handler
-  facts to the continuation after `Exn_setjmp`. Comparisons carry data
-  provenance, branch decisions do not. `Local_runtime_effect` classifies
-  runtime calls; summarise direct calls over the call graph. Test via
-  `test_provenance.ml`, `test_local_runtime_effect.ml` and real lowering
-  in `test_lowered_transfers.ml`.
-  Re-audit at `6836c80f`: argument-order replay of output writes misses
-  aliased arguments. Capture-vector payloads copied into retained quotation
-  storage must be distinguished from the borrowed vector. Check missing
-  indirect targets, ranges and dereference depths, verification before
-  JIT splitting, and costs of repeated whole-program analysis. Keep runtime
-  effect annotations and ABI signatures in a single typed description.
-  `Runtime_fn.parameters` now supplies both. Follow-up review of the
-  alias fix: joining a local and global destination must preserve possible
-  external writes. Keep disjoint read slices precise until recursive
-  widening, and distinguish copied capture bytes from unrelated fields.
-  Test the intended diagnostic rather than accepting any verifier error.
-  JIT now verifies the live program before splitting objects. Recheck
-  ownership on `free`, especially closures retaining earlier run objects.
-  An unresolved Stag apply signature may receive future implementations
-  under the borrowed aggregate ABI; unknown non-ABI calls need rejection.
-  JIT load now uses a `~load` callback and session-bound run handles.
-  Verify failed loading, wrong-session and double frees, permitted prior-program
-  references, forbidden direct references to earlier private run objects,
-  unload/re-add and declaration shape checks for external statics. Rechecking
-  all live bodies per addition can be quadratic; cached summaries must track
-  signature subscribers and invalidate on both add and free.
-  Mixed transfer tests cover self-assignment, projections,
-  recursive swaps and escaping curried closures under GC; also check the
-  intended indirect/tail transfer shapes, not just output.
-- [ ] **Code wire — v8 and fixtures patched.** v7 pointer counts
-  are not bitmap lengths. Reject old payloads and noncanonical bitmaps in
-  both readers and the writer. Check alignment, bounds, trailing versus
-  interior zero words, bit 64 and permuted first-use capture order. Collect
-  twice after dropping the handle: finalisation releases roots after marking.
-- [ ] **JIT lifetime — structured lifecycle tests patched.** Churn alone does not prove
-  eviction. Verify the producing run object's `fini` and `dlclose` before
-  collection, independently of debug wording. Check mixed global survival
-  until `fini` and release afterwards. Heap descriptors must outlive the
-  run object; only local frame/global descriptors may be run-local. Check
-  the producer's events on each runtime at O0/O2. Successful `dlclose`
-  does not imply physical unmapping.
-
-### Next verification
-
-The first targeted rerun failed: empty C wire diagnostics (even valid
-fixtures), a local-mode mismatch in the LLVM test callback, and changed
-Core IR counts (`arrays.stag` 270→284 / 268→282, array blocks 47→43).
-The wire build caught a mid-edit OCaml integer/C array argument mismatch.
-On rerun both readers agreed; promoted only the diagnostic line wrapping.
-The corpus count change did not recur; retain 270/268. Updated 47→43:
-each of two pushes combines the sign and capacity checks into one unsigned
-comparison and drops a redundant doubling-overflow branch. Recheck growth
-at the boundary against `Array_capacity.grow`.
-Two builds caught changing Treewalk interfaces mid-edit (`Array_capacity.grow`
-missing `~limit`, then `Array_buf.create` missing `~layout` and `~dummy`).
-Both applications are patched. The temporary `Pointer_map` module is gone.
-There is no `@lib/treewalk/test/runtest` directory. First build of `6836c80f`
-hit a reserved identifier (`let effect` in `local_runtime_effect.ml`).
-With the identifier fix, `@lib/core_ir/test/runtest` passed on Linux,
-including the lowered transfer tests. This is not a full-suite result and
-does not cover the follow-up findings on aliasing and runtime effects.
-Core IR and LLVM later passed together before the JIT ownership refactor.
-After that refactor, callers were migrated from `~run_owner` to `~load`.
-Rebuild after the provenance summary widening changes. Runtime and
-code-wire targets passed separately. JIT cram tests are under `lib/llvm/test`.
-The Mac run exposed an optional zero-time `other` bucket; a deterministic
-allocation in `test_timings.ml` awaits verification.
-
-```sh
-nix develop -c bash -c 'ulimit -v 8000000; timeout 1800 dune build -j 2 \
-  @stag_runtime/test/runtest @lib/common/test/runtest @lib/runtime/test/runtest \
-  @lib/code_wire/test/runtest @lib/runtime_eval/test/runtest \
-  @lib/core_ir/test/runtest @lib/llvm/test/runtest'
-```
-
-Then check formatting, re-audit fixes, run full Linux `@runtest` including
-both runtimes, and only then open the M2 PR.
-
-### After M2
-
-M1 (sized first-class modules) landed in #131 and M2 (Go-style mixed layout)
-landed in #132 (`cbee0ef8`). `repr C` unions reject conflicting pointer/scalar
-slots. The standalone quote shim shares the C descriptor pool implementation;
-`lib/runtime/gen/gen_abi.ml` defines the block ABI constants for all runtimes.
-`Persistent_lift` still lacks late relocation discovery through
-different interior aliases of an already persisted block.
+Remaining minor follow-ups to keep on the radar:
+- `Persistent_lift` still lacks late relocation discovery through different
+  interior aliases of an already persisted block.
+- `Type_expr_paths.map_mty_paths_scoped` is syntax-only, so an inline
+  `include S` (named module type `S`) inside a package signature cannot shadow
+  outer names statically without passing the environment into package
+  elaboration.
 
 Next milestones in order:
 
-- **M3 (`unsized` first-class modules):** existential package storage using one
-  byte offset per dynamically located field (not split bases), `type t : unsized`,
-  `'a : unsized` generic code, preserving mutable aliasing on repack, and
-  allowing a **read-only** local address for `&S.x` (e.g. `&R.fresh`). Test two
-  hidden payloads before integrating `DYN_CO` and nested `RUNNER_OPS`.
 - **M4 (Modular Implicits and prelude `Copy` / `Free`):** signature-indexed
   modular implicits with companion-module lookup, type-parameterised implicit
   modules, and prelude `FREE` / `COPY` (`COPY` includes `FREE`; GC-managed
@@ -966,9 +769,10 @@ together, shipping as two PRs (functors first):
 3. *(done, #131)* First-class modules over sized values: packing, `(val e)`,
    `let module`, the escape check, and the monomorphic-values rule. Treewalk,
    Runtime_eval, Core IR and LLVM, with differential tests.
-4. *(M3, next)* `unsized`, inline unsized values in packages with one byte
-   offset per dynamically located field (post-M2 mixed layout), and access
-   through local `ptr`s (`&S.x`, `read_only` for `val`, `writable` for `val mut`).
+4. *(done, #135)* `unsized`, inline unsized values in packages in a single block
+   (post-M2 mixed layout, unified `Ptr` slots with `Layout.address_offset` for
+   zero-sized payloads), `'a : unsized` generic code, and access through `ptr`s
+   (`&S.x`, `read_only` for `val`, `writable` for `val mut`).
 5. *(M4)* Modular implicits and prelude `FREE` / `COPY` (`free` / `copy`, see
    [modular_implicits.md](modular_implicits.md)), before coroutines so
    stateful coroutine frames get type-directed cloning and cleanup from the start.
