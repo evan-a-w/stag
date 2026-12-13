@@ -240,6 +240,11 @@ repository:
     patterns:
       - name: entity.name.type.parameter.weak.stag
         match: '''_{{ident_char}}+'
+      - match: '(''[A-Za-z]{{ident_char}}*)\s*(:)\s*(unsized|pointer_free){{not_ident}}'
+        captures:
+          '1': { name: entity.name.type.parameter.stag }
+          '2': { name: keyword.operator.colon.stag }
+          '3': { name: storage.modifier.$3.stag }
       - name: entity.name.type.parameter.stag
         match: '''[A-Za-z]{{ident_char}}*'
 
@@ -261,10 +266,23 @@ repository:
           '1': { name: storage.type.module.stag }
           '2': { name: storage.type.type.stag }
           '3': { name: entity.name.type.module.stag }
-      - match: '\b(type)\s+(?!{{keywords}}{{not_ident}})([a-z_]{{ident_char}}*)'
+      - match: '\b(type)\s+(?:(nonrec)\s+)?(?!{{keywords}}{{not_ident}})([a-z_]{{ident_char}}*)(\[[^\]]*\])\s*(:)\s*(unsized){{not_ident}}'
         captures:
           '1': { name: storage.type.type.stag }
-          '2': { name: entity.name.type.stag }
+          '2': { name: keyword.other.nonrec.stag }
+          '3': { name: entity.name.type.stag }
+          '4':
+            patterns:
+              - include: '$self'
+          '5': { name: keyword.operator.colon.stag }
+          '6': { name: storage.modifier.unsized.stag }
+      - match: '\b(type)\s+(?:(nonrec)\s+)?(?!{{keywords}}{{not_ident}})([a-z_]{{ident_char}}*)(?:\s*(:)\s*(unsized){{not_ident}})?'
+        captures:
+          '1': { name: storage.type.type.stag }
+          '2': { name: keyword.other.nonrec.stag }
+          '3': { name: entity.name.type.stag }
+          '4': { name: keyword.operator.colon.stag }
+          '5': { name: storage.modifier.unsized.stag }
       - match: '(?<=\()\s*(module)\s+(\.)?((?:[A-Z]{{ident_char}}*\.)*)([A-Z]{{ident_char}}*){{not_ident}}(?=\s*\)|\s+with{{not_ident}})'
         captures:
           '1': { name: storage.type.module.stag }

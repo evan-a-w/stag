@@ -145,7 +145,7 @@ let decode
              unexpected ~expected:"an indirect constructor's pointer" cursor
          in
          ctor.name, hum_name, values
-       | Record _ | Alias _ | Abstract ->
+       | Record _ | Alias _ | Abstract | Abstract_unsized ->
          unexpected ~expected:(Canonical_name.to_string_hum ty) cursor)
     | _ -> unexpected ~expected:(Canonical_name.to_string_hum ty) cursor
   in
@@ -410,6 +410,7 @@ let decode
                           Submode
                             { lower = arg 0 mode_term; upper = arg 1 mode_term }
                         | "Pointer_free", 1 -> Pointer_free (arg 0 layout_var)
+                        | "Unsized", 1 -> Unsized (arg 0 layout_var)
                         | _ -> raise Bad_arguments)
                   in
                   match Mode_expr.Constraint.check constraint_ with
@@ -600,6 +601,7 @@ let decode
           Record (arg 0 (fields (pair (name Lower) (type_expr ~at:`Member))))
         | "Alias", 1 -> Alias (arg 0 type_expr)
         | "Abstract", 0 -> Abstract
+        | "Abstract_unsized", 0 -> Abstract_unsized
         | "Splice", 1 -> Splice (Located.create ~loc (arg 0 expr))
         | _ -> raise Bad_arguments)
   and binder cursor : Binder.t =

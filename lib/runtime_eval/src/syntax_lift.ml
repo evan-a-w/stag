@@ -277,7 +277,7 @@ let rec emit_node ~state ~runtime_types ~ty ~layout ~dst (node : Node.t) =
                 ~dst:(Addr.add dst place.offset)
                 arg_node);
           Layout_mem.write_plan_tag plan ~dst
-        | Record _ | Alias _ | Abstract ->
+        | Record _ | Alias _ | Abstract | Abstract_unsized ->
           raise_s
             [%message
               "Syntax_lift: expected variant type"

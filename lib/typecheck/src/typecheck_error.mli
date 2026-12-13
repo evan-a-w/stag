@@ -341,9 +341,14 @@ module Kind : sig
     (** A mode variable in a declaration's type, whose arrows have fixed modes. *)
     | Pointer_free_in_declaration of Syntax.Mode_expr.Layout_var.t
     (** A [pointer_free] constraint in a declaration's type. *)
+    | Unsized_in_declaration of Syntax.Mode_expr.Layout_var.t
+    (** An [unsized] constraint in a declaration's type. *)
+    | Abstract_unsized_in_struct of string
+    (** [type t : unsized] written in a structure instead of a signature. *)
     | Unbound_constrained_variable of
         { var : Syntax.Mode_expr.Layout_var.t
         ; other_kind : bool (** The other kind of variable of its name is. *)
+        ; constraint_name : string
         } (** A [with] constraint on a variable its annotation does not bind. *)
     | Anonymous_mode_in_constraint
     (** [_] in a [with] constraint, which would relate nothing else. *)

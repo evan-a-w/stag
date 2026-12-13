@@ -35,7 +35,13 @@ val path : t -> Module_path.t
 (** The names of the path naming it from the root scope, as
     [Prelude_path.root_path]: the prelude's (and the builtin types') from the
     prelude's. A functor's instance is named by its application, its arguments
-    from the root: [F(.A).t]. *)
+    from the root: [F(.A).t]. Returns [None] for [Self]- or [Local]-scoped paths
+    that have no global path. *)
+val root_path_opt
+  :  t
+  -> [ `Prelude of string list | `Program of string list ] option
+
+(** As [root_path_opt], raising on [Self]- or [Local]-scoped paths. *)
 val root_path : t -> [ `Prelude of string list | `Program of string list ]
 
 (** Eg. [<constructor M.C>], with [name] as by [Prelude_path.to_string_hum] (its

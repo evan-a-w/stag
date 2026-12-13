@@ -174,6 +174,7 @@ and type_decl_kind v ctx (kind : Type_decl.Kind.t) : Type_decl.Kind.t =
   | Record fs -> Record (map_snd fs ~f:sub)
   | Alias t -> Alias (sub t)
   | Abstract -> Abstract
+  | Abstract_unsized -> Abstract_unsized
   | Splice e ->
     let child = Child.splice Type_kind ~loc:e.loc ~has_subs:false in
     Splice { e with txt = v.expr v (v.enter ctx child) child e.txt }
@@ -451,6 +452,7 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
         | Record fs -> Record (map_snd fs ~f:type_expr)
         | Alias t -> Alias (type_expr t)
         | Abstract -> Abstract
+        | Abstract_unsized -> Abstract_unsized
         | Splice e ->
           Splice
             { e with

@@ -609,9 +609,12 @@ pointer (see [Stores](#stores)): records have no mutable fields.
 `&x` is a `local` `ptr[t]` to the cell of a local `x : t` of the same stage:
 `writable` for a `let mut` local (reads and stores through it are of `x`), and
 `read_only` for an immutable local (`let`, parameter, pattern binding, or
-concrete `let module M = struct ... end` binding). `&` also takes the address of a field of one (`&x.f.g`), of a
-pointee or a field of it (`&p.*`, `&p.*.f`), and of an array element or a field
-of it (`&a.[i]`, `&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
+concrete `let module M = struct ... end` binding). `&S.x` also takes the
+address of an unpacked package's `val` (`read_only`, including unsized `val`s)
+or `val mut` slot, inheriting the package's locality and provenance. `&` also
+takes the address of a field of one (`&x.f.g`), of a pointee or a field of it
+(`&p.*`, `&p.*.f`), and of an array element or a field of it (`&a.[i]`,
+`&a.[i].f`); through a `box`, `&b.*.f` is a `box`. See
 [semantics.md](semantics.md#pointers) for which parts can be addressed. A
 toplevel or any other non-place expression has no address to take.
 

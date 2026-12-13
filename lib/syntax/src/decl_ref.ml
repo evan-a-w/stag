@@ -70,28 +70,33 @@ let path = function
   | Module path -> path
 ;;
 
-let root_path t =
+let root_path_opt t =
   let path = path t in
-  let names = List.map (unrooted path) ~f:segment_text in
-  (* Builtins are toplevels of the program's root module, no file's. *)
-  let builtin =
-    match t with
-    | Decl { name; _ } -> List.is_empty name.name.module_.segments
-    | Module _ -> false
-  in
-  match path.root, builtin with
-  | Prelude, _ | Program, true -> `Prelude names
-  | Program, false -> `Program names
-  | Self id, _ ->
+  if Module_path.mentions_self path
+     || Option.is_some (Module_path.max_local_rank path)
+  then None
+  else (
+    let names = List.map (unrooted path) ~f:segment_text in
+    (* Builtins are toplevels of the program's root module, no file's. *)
+    let builtin =
+      match t with
+      | Decl { name; _ } -> List.is_empty name.name.module_.segments
+      | Module _ -> false
+    in
+    match path.root, builtin with
+    | Prelude, _ | Program, true -> Some (`Prelude names)
+    | Program, false -> Some (`Program names)
+    | (Self _ | Local _), _ -> None)
+;;
+
+let root_path t =
+  match root_path_opt t with
+  | Some p -> p
+  | None ->
     raise_s
       [%message
-        "Decl_ref.root_path: unexpected Module_path.Root.Self" (id : int)]
-  | Local { id; name; _ }, _ ->
-    raise_s
-      [%message
-        "Decl_ref.root_path: unexpected Module_path.Root.Local"
-          (id : int)
-          (name : string)]
+        "Decl_ref.root_path: local or package path has no global path"
+          ~path:(path t : Module_path.t)]
 ;;
 
 let to_string_hum = function

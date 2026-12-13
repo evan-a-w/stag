@@ -74,6 +74,7 @@ and package_item =
   | PVal of
       { name : string
       ; mut_ : bool
+      ; unsized : bool
       ; ty : ty
       ; stage : Mode.Stage.t
       ; provenance : Mode.Provenance.t
@@ -292,6 +293,22 @@ module Var = struct
     List.Assoc.find (layouts t) viewpoint ~equal:[%equal: Module_path.t option]
   ;;
 
+  let sized_ty_key : unit Type_equal.Id.t =
+    Type_equal.Id.create ~name:"sized_ty" sexp_of_unit
+  ;;
+
+  let sized_row_key : unit Type_equal.Id.t =
+    Type_equal.Id.create ~name:"sized_row" sexp_of_unit
+  ;;
+
+  let is_sized_ty (t : (ty, Nothing.t) t) =
+    Option.is_some (Watcher.find t.watchers sized_ty_key)
+  ;;
+
+  let is_sized_row (t : (row, bound) t) =
+    Option.is_some (Watcher.find t.watchers sized_row_key)
+  ;;
+
   let rank_exn t =
     match t.state with
     | Unbound rank -> rank
@@ -400,6 +417,14 @@ let of_box ty =
 
 let offset_name = Builtin_type.name Offset
 let stag_type_name = Prelude_type.canonical_name Stag_type
+
+let is_always_sized_con (name : Canonical_name.t) =
+  Canonical_name.equal name box_name
+  || Canonical_name.equal name ptr_name
+  || Canonical_name.equal name stag_type_name
+  || Canonical_name.equal name raw_ptr_name
+  || Canonical_name.equal name offset_name
+;;
 
 let offset ?(modality = Mode_arg.Fixed Mode_arg.Const.top) whole part =
   TCon (offset_name, [ ATy whole; ATy part; AMode modality ])
@@ -837,6 +862,7 @@ and same_package_item comparison item1 item2 =
   | ( PVal
         { name = n1
         ; mut_ = m1
+        ; unsized = u1
         ; ty = t1
         ; stage = s1
         ; provenance = pr1
@@ -845,6 +871,7 @@ and same_package_item comparison item1 item2 =
     , PVal
         { name = n2
         ; mut_ = m2
+        ; unsized = u2
         ; ty = t2
         ; stage = s2
         ; provenance = pr2
@@ -852,6 +879,7 @@ and same_package_item comparison item1 item2 =
         } ) ->
     String.equal n1 n2
     && Bool.equal m1 m2
+    && Bool.equal u1 u2
     && Mode.Stage.equal s1 s2
     && Mode.Provenance.equal pr1 pr2
     && Mode.Access.equal a1 a2
@@ -1243,6 +1271,7 @@ let compare_ty ty1 ty2 =
     | ( PVal
           { name = n1
           ; mut_ = m1
+          ; unsized = u1
           ; ty = t1
           ; stage = s1
           ; provenance = pr1
@@ -1251,6 +1280,7 @@ let compare_ty ty1 ty2 =
       , PVal
           { name = n2
           ; mut_ = m2
+          ; unsized = u2
           ; ty = t2
           ; stage = s2
           ; provenance = pr2
@@ -1264,16 +1294,20 @@ let compare_ty ty1 ty2 =
         if c <> 0
         then c
         else (
-          let c = Mode.Stage.compare s1 s2 in
+          let c = Bool.compare u1 u2 in
           if c <> 0
           then c
           else (
-            let c = Mode.Provenance.compare pr1 pr2 in
+            let c = Mode.Stage.compare s1 s2 in
             if c <> 0
             then c
             else (
-              let c = Mode.Access.compare a1 a2 in
-              if c <> 0 then c else go_ty env t1 t2))))
+              let c = Mode.Provenance.compare pr1 pr2 in
+              if c <> 0
+              then c
+              else (
+                let c = Mode.Access.compare a1 a2 in
+                if c <> 0 then c else go_ty env t1 t2)))))
     | ( PException { name = n1; args = a1; modalities = m1 }
       , PException { name = n2; args = a2; modalities = m2 } ) ->
       let c = String.compare n1 n2 in
@@ -2980,10 +3014,11 @@ module Sexper = struct
         ; List (List.map params ~f:(arg t))
         ; package_type_kind t kind
         ]
-    | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
+    | PVal { name; mut_; unsized; ty = ty'; stage; provenance; access } ->
       List
         ([ Sexp.Atom "PVal"; Atom name ]
          @ (if mut_ then [ Sexp.Atom "mut" ] else [])
+         @ (if unsized then [ Sexp.Atom "unsized" ] else [])
          @ [ ty t ty'
            ; Mode.Stage.sexp_of_t stage
            ; Mode.Provenance.sexp_of_t provenance
@@ -3086,7 +3121,9 @@ let sexp_of_arg arg = Sexper.arg (Sexper.create ()) arg
 module Package_slot = struct
   type kind =
     | Val of ty
+    | Unsized_val of ty
     | Mut of ty
+    | Unsized_mut of ty
     | Exn
   [@@deriving sexp_of]
 
@@ -3122,9 +3159,15 @@ let package_slots ?target ?id (pkg : package_sig) =
     let substs = extend_substs substs sig_ current_target in
     List.fold sig_.items ~init:acc ~f:(fun acc item ->
       match item with
-      | PVal { name; mut_; ty; _ } ->
+      | PVal { name; mut_; unsized; ty; _ } ->
         let ty = apply_substs substs ty in
-        let kind = if mut_ then Package_slot.Mut ty else Val ty in
+        let kind : Package_slot.kind =
+          match mut_, unsized with
+          | false, false -> Val ty
+          | false, true -> Unsized_val ty
+          | true, false -> Mut ty
+          | true, true -> Unsized_mut ty
+        in
         { Package_slot.path = List.rev (name :: prefix); kind } :: acc
       | PException { name; _ } ->
         { Package_slot.path = List.rev (name :: prefix); kind = Exn } :: acc
@@ -3281,6 +3324,10 @@ module Printer = struct
            named. *)
     ; modes : Mode_printing.t option (* With [create ~modes:true]. *)
     ; pointer_free : string Queue.t (* Type variables annotated so. *)
+    ; unsized : bool
+        (* Whether to print [: unsized] on unsized-polymorphic vars. *)
+    ; unsized_vars : string Queue.t (* Generic vars without sized watcher. *)
+    ; decl_param_ids : Int.Hash_set.t (* Type/row param ids of [PType] decls. *)
     ; layout_names : string Int.Table.t
         (* The names of the variables whose layouts are these, by id. *)
     ; mode_names : string Int.Table.t
@@ -3312,6 +3359,7 @@ module Printer = struct
     ?(type_name = fun name -> Canonical_name.to_string_hum name)
     ?(modes = false)
     ?(signature = false)
+    ?(unsized = false)
     ?(name_mode_args = false)
     ?(declaration = false)
     ?(abbreviations = fun _ -> false)
@@ -3347,6 +3395,9 @@ module Printer = struct
              ~polar
              ())
     ; pointer_free = Queue.create ()
+    ; unsized
+    ; unsized_vars = Queue.create ()
+    ; decl_param_ids = Int.Hash_set.create ()
     ; layout_names = Int.Table.create ()
     ; mode_names = Int.Table.create ()
     ; name_mode_args
@@ -3418,19 +3469,32 @@ module Printer = struct
       name t (next_index t) ~weak:(has_unbound_var node))
   ;;
 
-  let bounded_var_name t (var : _ Var.t) ~prefix ~bounds =
+  let bounded_var_name t (var : _ Var.t) ~is_sized ~prefix ~bounds =
     let first_appearance = not (Hashtbl.mem t.names var.id) in
     let name = prefix ^ var_name t var in
     if first_appearance
     then (
+      let is_pf = ref false in
       List.iter (Var.layouts var) ~f:(fun (_, layout) ->
         Hashtbl.set
           t.layout_names
           ~key:(Mode.Layout.id layout)
           ~data:(var_name t var);
         if Option.is_some (Mode.Layout.bound layout)
-           && not (Queue.mem t.pointer_free name ~equal:String.equal)
-        then Queue.enqueue t.pointer_free name);
+        then (
+          is_pf := true;
+          if not (Queue.mem t.pointer_free name ~equal:String.equal)
+          then Queue.enqueue t.pointer_free name));
+      if t.unsized
+         && (not t.declaration)
+         && (not !is_pf)
+         && (not is_sized)
+         && (match var.state with
+             | Generic -> true
+             | Unbound _ | Link _ -> false)
+         && (not (Hash_set.mem t.decl_param_ids var.id))
+         && not (Queue.mem t.unsized_vars name ~equal:String.equal)
+      then Queue.enqueue t.unsized_vars name;
       if not (List.is_empty var.bounds)
       then Queue.enqueue t.bounded (Bounds (fun () -> bounds name));
       List.iter var.kept ~f:(fun kept ->
@@ -4376,7 +4440,13 @@ module Printer = struct
     | TRecord { row; _ } -> record_to_string t row
     | TVariant { row; _ } -> variant_to_string t row
     | TPackage pkg -> package_to_string ~polarity t pkg
-    | TVar var -> bounded_var_name t var ~prefix:"" ~bounds:(fun _ -> [])
+    | TVar var ->
+      bounded_var_name
+        t
+        var
+        ~is_sized:(Var.is_sized_ty var)
+        ~prefix:""
+        ~bounds:(fun _ -> [])
 
   and package_to_string ~polarity t (pkg : package_sig) =
     match pkg.name with
@@ -4408,57 +4478,77 @@ module Printer = struct
 
   and package_item_to_string ~polarity t = function
     | PType { name; params; kind } ->
-      let head =
-        match params with
-        | [] -> name
-        | params ->
-          List.map params ~f:(function
-            | ATy ty -> ty_to_string t ~prec:0 ty
-            | ARow row -> record_to_string t row
-            | AMode mode -> mode_arg_to_string t mode ^ " : mode")
-          |> String.concat ~sep:", "
-          |> sprintf "%s[%s]" name
+      let added_param_ids =
+        List.filter_map params ~f:(function
+          | ATy ty ->
+            (match canonical_ty ty with
+             | TVar v ->
+               Hash_set.add t.decl_param_ids v.id;
+               Some v.id
+             | _ -> None)
+          | ARow row ->
+            (match canonical_row row with
+             | RVar v ->
+               Hash_set.add t.decl_param_ids v.id;
+               Some v.id
+             | _ -> None)
+          | AMode _ -> None)
       in
-      (match kind with
-       | PAbstract -> sprintf "type %s" head
-       | PAlias ty -> sprintf "type %s = %s" head (ty_to_string t ~prec:0 ty)
-       | PVariant [] -> sprintf "type %s = |" head
-       | PVariant ctors ->
-         let ctors =
-           List.map ctors ~f:(fun (cname, args, modalities) ->
-             match args with
-             | [] -> cname
-             | args ->
-               List.map2_exn args modalities ~f:(fun arg modality ->
-                 let printed = ty_to_string t ~prec:0 arg in
-                 let printed =
-                   match canonical_ty arg with
-                   | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
-                   | _ -> printed
-                 in
-                 package_modality t params modality printed)
-               |> String.concat ~sep:" * "
-               |> sprintf "%s of %s" cname)
-           |> String.concat ~sep:" | "
-         in
-         sprintf "type %s = %s" head ctors
-       | PRecord fields ->
-         let fields =
-           List.map fields ~f:(fun (fname, fty, modality) ->
-             let printed =
-               match modality, canonical_ty fty with
-               | (Meet _ | Param _), TArrow _ ->
-                 "(" ^ ty_to_string t ~prec:0 fty ^ ")"
-               | _ -> ty_to_string t ~prec:0 fty
-             in
-             sprintf
-               "%s : %s"
-               fname
-               (package_modality t params modality printed))
-           |> String.concat ~sep:"; "
-         in
-         sprintf "type %s = { %s }" head fields)
-    | PVal { name; mut_; ty; stage; provenance; access } ->
+      Exn.protect
+        ~finally:(fun () ->
+          List.iter added_param_ids ~f:(Hash_set.remove t.decl_param_ids))
+        ~f:(fun () ->
+          let head =
+            match params with
+            | [] -> name
+            | params ->
+              List.map params ~f:(function
+                | ATy ty -> ty_to_string t ~prec:0 ty
+                | ARow row -> record_to_string t row
+                | AMode mode -> mode_arg_to_string t mode ^ " : mode")
+              |> String.concat ~sep:", "
+              |> sprintf "%s[%s]" name
+          in
+          match kind with
+          | PAbstract -> sprintf "type %s" head
+          | PAlias ty -> sprintf "type %s = %s" head (ty_to_string t ~prec:0 ty)
+          | PVariant [] -> sprintf "type %s = |" head
+          | PVariant ctors ->
+            let ctors =
+              List.map ctors ~f:(fun (cname, args, modalities) ->
+                match args with
+                | [] -> cname
+                | args ->
+                  List.map2_exn args modalities ~f:(fun arg modality ->
+                    let printed = ty_to_string t ~prec:0 arg in
+                    let printed =
+                      match canonical_ty arg with
+                      | TTuple _ | TArrow _ -> "(" ^ printed ^ ")"
+                      | _ -> printed
+                    in
+                    package_modality t params modality printed)
+                  |> String.concat ~sep:" * "
+                  |> sprintf "%s of %s" cname)
+              |> String.concat ~sep:" | "
+            in
+            sprintf "type %s = %s" head ctors
+          | PRecord fields ->
+            let fields =
+              List.map fields ~f:(fun (fname, fty, modality) ->
+                let printed =
+                  match modality, canonical_ty fty with
+                  | (Meet _ | Param _), TArrow _ ->
+                    "(" ^ ty_to_string t ~prec:0 fty ^ ")"
+                  | _ -> ty_to_string t ~prec:0 fty
+                in
+                sprintf
+                  "%s : %s"
+                  fname
+                  (package_modality t params modality printed))
+              |> String.concat ~sep:"; "
+            in
+            sprintf "type %s = { %s }" head fields)
+    | PVal { name; mut_; unsized = _; ty; stage; provenance; access } ->
       let kw = if mut_ then "val mut" else "val" in
       let val_pol = if mut_ then Variance.Invariant else polarity in
       let printed_ty = ty_to_string ~polarity:val_pol t ~prec:0 ty in
@@ -4610,8 +4700,12 @@ module Printer = struct
       (locks_suffix t bound.locks)
 
   and row_var_name t var =
-    bounded_var_name t var ~prefix:".." ~bounds:(fun name ->
-      List.map var.bounds ~f:(row_bound_to_string t name))
+    bounded_var_name
+      t
+      var
+      ~is_sized:(Var.is_sized_row var)
+      ~prefix:".."
+      ~bounds:(fun name -> List.map var.bounds ~f:(row_bound_to_string t name))
 
   (* A bound is printed with its lower variable, unless only the upper one keeps
      it, as a generic variable does for a variable it is not generalized with. A
@@ -4645,7 +4739,7 @@ module Printer = struct
            | Present | Absent -> false)
         | At_least _ | If_present _ | If_assigned _ -> false)
     in
-    bounded_var_name t var ~prefix:"" ~bounds:(fun name ->
+    bounded_var_name t var ~is_sized:true ~prefix:"" ~bounds:(fun name ->
       let uppers =
         List.map (others `Upper) ~f:(fun upper ->
           sprintf "%s <= %s" name (presence_var_name t upper))
@@ -4821,6 +4915,8 @@ module Printer = struct
       ; introduced = Hashtbl.copy t.introduced
       ; bounded = Queue.create ()
       ; pointer_free = Queue.create ()
+      ; unsized_vars = Queue.create ()
+      ; decl_param_ids = Hash_set.copy t.decl_param_ids
       ; kept = Hash_set.copy t.kept
       ; elided = Hash_set.copy t.elided
       ; counting = Some counts
@@ -4909,13 +5005,15 @@ module Printer = struct
   let weak t = t.weak || Option.exists t.modes ~f:Mode_printing.weak
 
   let where t =
-    let pointer_free =
+    let layout_constraints =
       List.map (Queue.to_list t.pointer_free) ~f:(fun name ->
         name ^ " : pointer_free")
+      @ List.map (Queue.to_list t.unsized_vars) ~f:(fun name ->
+        name ^ " : unsized")
     in
     let modes =
       match t.modes with
-      | None -> pointer_free
+      | None -> layout_constraints
       | Some modes ->
         (* A guard not of a variable printed is of one not in the type. *)
         let layout_name layout =
@@ -4924,7 +5022,7 @@ module Printer = struct
             (Mode.Layout.id layout)
             ~default:(fun () -> name t (next_index t) ~weak:true)
         in
-        pointer_free @ Mode_printing.constraints modes ~layout_name
+        layout_constraints @ Mode_printing.constraints modes ~layout_name
     in
     (match bounds t with
      | [] -> ""

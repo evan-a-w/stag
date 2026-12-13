@@ -154,9 +154,9 @@ let layout_of_ty_exn runtime_types ty =
   Or_error.ok_exn (layout_of_ty runtime_types ty)
 ;;
 
-let package_layout runtime_types (slot_kinds : Type.Package_slot.t list) =
+let package_fixed_shape runtime_types (slot_kinds : Type.Package_slot.t list) =
   let open Or_error.Let_syntax in
-  let%bind fields =
+  let%map fields =
     List.fold_result slot_kinds ~init:[] ~f:(fun acc { kind; path = _ } ->
       let%map shape =
         match kind with
@@ -166,16 +166,31 @@ let package_layout runtime_types (slot_kinds : Type.Package_slot.t list) =
            | Error error ->
              Error
                (error_of_runtime_type_error
-                  ~where:"Type_layout_util.package_layout: cannot compute shape"
+                  ~where:
+                    "Type_layout_util.package_fixed_shape: cannot compute shape"
                   ~ty
                   error))
-        | Mut _ -> Ok Shape.Ptr
+        | Unsized_val _ | Mut _ | Unsized_mut _ -> Ok Shape.Ptr
         | Exn -> Ok (Shape.Scalar { scalar = I64; valid = None })
       in
       shape :: acc)
     >>| List.rev
   in
-  Layout.of_shape (Shape.Struct { repr = Default; fields })
+  Shape.Struct { repr = Default; fields }
+;;
+
+let package_fixed_layout runtime_types slot_kinds =
+  let open Or_error.Let_syntax in
+  let%bind shape = package_fixed_shape runtime_types slot_kinds in
+  Layout.of_shape shape
+;;
+
+let package_concrete_layout ~fixed_shape ~trailing_shapes =
+  match trailing_shapes with
+  | [] -> Layout.of_shape fixed_shape
+  | _ :: _ ->
+    Layout.of_shape
+      (Shape.Struct { repr = C; fields = fixed_shape :: trailing_shapes })
 ;;
 
 let rec register_package_sig_types runtime_types (psig : Type.package_sig) =

@@ -5,6 +5,10 @@ module Word : sig
     | Int64 of int64
     | Fn_addr of Fn_id.t
     | Static_addr of Static_id.t
+    | Reloc of
+        { static_id : Static_id.t
+        ; offset : int
+        }
     | Null
     | Tag of int
   [@@deriving sexp_of, compare, equal]

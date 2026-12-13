@@ -48,9 +48,8 @@ let add_local_module t name lm =
 let find_local_module t name = Map.find t.local_modules name
 
 let find_local_module_by_path t (path : Module_path.t) : Local_module.t option =
-  let match_lm (lm : Local_module.t) =
+  let rec match_lm (lm : Local_module.t) =
     match Module_path.chop_prefix path ~prefix:lm.path with
-    | None -> None
     | Some segs ->
       let seg_names =
         List.fold_right segs ~init:(Some []) ~f:(fun seg acc ->
@@ -59,9 +58,23 @@ let find_local_module_by_path t (path : Module_path.t) : Local_module.t option =
           | _ -> None)
       in
       Option.bind seg_names ~f:(Local_module.find_submodule lm)
+    | None -> List.find_map (Map.data lm.submodules) ~f:match_lm
   in
   let candidates = Option.to_list t.local_struct @ Map.data t.local_modules in
   List.find_map candidates ~f:match_lm
+;;
+
+let rec local_module_handle (lm : Local_module.t)
+  : Type_env.Local_lookup.Module.t
+  =
+  { path = lm.path
+  ; real_scope = lm.real_scope
+  ; find_submodule =
+      (fun name ->
+        Local_module.find_submodule lm [ name ]
+        |> Option.map ~f:local_module_handle)
+  ; find_type = (fun name -> Local_module.find_type lm [ name ])
+  }
 ;;
 
 let path_names (path : Syntax.Decl_path.t) : string list option =
@@ -83,14 +96,24 @@ let local_lookup t : Type_env.Local_lookup.t =
             Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
               Local_module.find_type lm rest)
           | _ -> None)
-    ; find_module_path =
+    ; find_module =
         (fun path ->
-          match path_names path with
-          | Some (first :: rest) ->
-            Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
-              Local_module.find_submodule lm rest
-              |> Option.map ~f:(fun m -> m.path))
-          | _ -> None)
+          match path with
+          | Resolved_module mp ->
+            find_local_module_by_path t mp |> Option.map ~f:local_module_handle
+          | _ ->
+            (match path_names path with
+             | Some (first :: rest) ->
+               (match
+                  Option.bind t.local_struct ~f:(fun lm ->
+                    Local_module.find_submodule lm (first :: rest))
+                with
+                | Some m -> Some (local_module_handle m)
+                | None ->
+                  Option.bind (Map.find t.local_modules first) ~f:(fun lm ->
+                    Local_module.find_submodule lm rest
+                    |> Option.map ~f:local_module_handle))
+             | _ -> None))
     ; find_module_type =
         (fun path ->
           match path_names path with
@@ -115,10 +138,6 @@ let local_lookup t : Type_env.Local_lookup.t =
                         Program_env.find_compiled_module_type t.program cn)))
           | _ -> None)
     }
-;;
-
-let with_local_lookup t f =
-  Type_env.with_local_lookup t.program.type_env (local_lookup t) f
 ;;
 
 let entry
@@ -337,12 +356,12 @@ let subtypes ids t ~lower ~upper ~loc =
 ;;
 
 let elaborate_resolved t annot =
-  with_local_lookup t (fun () ->
-    Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
-      Type_env.elaborate
-        t.program.type_env
-        t.module_
-        t.annotation_vars
-        annot
-        ~splices:(splices t)))
+  Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
+    Type_env.elaborate
+      ~local_lookup:(local_lookup t)
+      t.program.type_env
+      t.module_
+      t.annotation_vars
+      annot
+      ~splices:(splices t))
 ;;

@@ -111,7 +111,7 @@ let compute ~con ~params (kind : Signature.Type_decl.Kind.t) =
     | Id | Meet _ -> ()
   in
   (match kind with
-   | Abstract ->
+   | Abstract | Abstract_unsized ->
      Array.fill variances ~pos:0 ~len:(Array.length variances) Invariant
    | Alias t -> ty Covariant t
    | Record fields ->

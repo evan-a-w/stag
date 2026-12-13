@@ -12,6 +12,9 @@ module Leaf : sig
   type t =
     | Value of Type.ty (** A pointer word holding a value of this type. *)
     | Array_buffer (** An array header's buffer pointer. *)
+    | Block_ptr
+    (** An interior or base pointer into a heap block (for example an inline
+        unsized package slot's self-interior pointer). *)
 end
 
 type t

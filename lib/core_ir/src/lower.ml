@@ -460,7 +460,7 @@ let lower_intrinsic_saturated
   let require_array_info () =
     match intrinsic_info with
     | Some (Compiled.Intrinsic_info.Array info) -> Ok info
-    | Some (Run _ | Erase _ | Static_buf _) | None ->
+    | Some (Run _ | Erase _ | Static_buf _ | Cell _) | None ->
       Or_error.error_s
         [%message
           "Core_ir.Lower: missing array info for intrinsic"
@@ -483,6 +483,32 @@ let lower_intrinsic_saturated
     let ref_blk = Builder.load b ~ptr:args.(0).addr ~offset:0 (Ptr Gc) in
     let ref_raw = Builder.as_raw b ref_blk in
     let path_box = Builder.load b ~ptr:ref_raw ~offset:8 (Ptr Gc) in
+    let is_null = Builder.icmp b Eq path_box (Builder.null_ptr b Gc) in
+    let err_bb, _ = Builder.new_block b () in
+    let ok_bb, _ = Builder.new_block b () in
+    Builder.terminate
+      b
+      (Branch
+         { cond = is_null
+         ; then_ = err_bb
+         ; then_args = []
+         ; else_ = ok_bb
+         ; else_args = []
+         });
+    Builder.switch_to b err_bb;
+    let loc_cstr = Prog_ctx.intern_cstr ctx.prog loc in
+    let msg_cstr =
+      Prog_ctx.intern_cstr
+        ctx.prog
+        "Stag.Type_ref.path: local or package type has no global path"
+    in
+    let loc_ptr = Builder.emit_val b (Ptr Raw) (Static_addr loc_cstr) in
+    let msg_ptr = Builder.emit_val b (Ptr Raw) (Static_addr msg_cstr) in
+    Builder.emit_void
+      b
+      (Runtime_call { fn = Runtime_error; args = [ loc_ptr; msg_ptr ] });
+    Builder.terminate b Unreachable;
+    Builder.switch_to b ok_bb;
     let box_raw = Builder.as_raw b path_box in
     let path_layout = Static_lift.type_ref_path_layout static_lift in
     Builder.copy_layout b path_layout ~src:box_raw ~dst;
@@ -510,7 +536,7 @@ let lower_intrinsic_saturated
              generation (the (runtime_codegen) stanza field, or stag compile \
              -runtime-codegen)"
             (if String.is_empty loc then "" else loc ^ ": "))
-     | Some _, (None | Some (Array _ | Erase _ | Static_buf _)) ->
+     | Some _, (None | Some (Array _ | Erase _ | Static_buf _ | Cell _)) ->
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
@@ -555,7 +581,7 @@ let lower_intrinsic_saturated
       match intrinsic_info with
       | Some (Compiled.Intrinsic_info.Erase { inner_ty; caller_viewpoint }) ->
         inner_ty, caller_viewpoint
-      | Some (Array _ | Run _ | Static_buf _) | None -> None, None
+      | Some (Array _ | Run _ | Static_buf _ | Cell _) | None -> None, None
     in
     let seal_table_sid, caller_vp_id =
       Prog_ctx.reserve_seal_table ctx.prog caller_vp
@@ -1840,8 +1866,10 @@ let lower_expr
             ~placement
             ~arg_slots
             ~dst)
-      | Ptr_make { value; value_slot; content_layout; placement }
-      | Box_make { value; value_slot; content_layout; placement } ->
+      | Ptr_make
+          { value; value_slot; content_layout; content_ty = _; placement }
+      | Box_make
+          { value; value_slot; content_layout; content_ty = _; placement } ->
         let%bind () = lower_into_slot value value_slot in
         if_live (fun () ->
           let blk = Fn_ctx.alloc_layout_block ctx ~placement content_layout in
@@ -2226,8 +2254,15 @@ let lower_expr
       | Let { slot; body; in_ } | Let_mut { slot; body; in_ } ->
         let%bind () = lower_into_slot body slot in
         lower_expr ctx in_ ~tail ~dst_layout ~dst
-      | Let_mut_cell { slot; value_slot; content_layout; placement; body; in_ }
-        ->
+      | Let_mut_cell
+          { slot
+          ; value_slot
+          ; content_layout
+          ; content_ty = _
+          ; placement
+          ; body
+          ; in_
+          } ->
         let%bind () = lower_into_slot body value_slot in
         if_live (fun () ->
           let blk = Fn_ctx.alloc_layout_block ctx ~placement content_layout in
@@ -2962,7 +2997,7 @@ let lower_expr
           (Runtime_call { fn = Reached_error; args = [ ptr ] });
         Builder.terminate b Unreachable;
         Ok ()
-      | Pack { placement; pkg_layout; slots } ->
+      | Pack { placement; pkg_layout; slots; meta = _ } ->
         let mut_global_data = Array.create ~len:(Array.length slots) None in
         let%bind () =
           Array.foldi slots ~init:(Ok ()) ~f:(fun i acc (_, slot_op) ->
@@ -2971,9 +3006,11 @@ let lower_expr
             then Ok ()
             else (
               match slot_op with
-              | Val { expr; slot } | Exn_tag_expr { expr; slot } ->
-                lower_into_slot expr slot
-              | Mut_local _ | Mut_capture _ | Exn_static _ -> Ok ()
+              | Val { expr; slot }
+              | Unsized_val_inline { expr; slot; _ }
+              | Exn_tag_expr { expr; slot } -> lower_into_slot expr slot
+              | Mut_local _ | Mut_local_inline _ | Mut_capture _ | Exn_static _
+                -> Ok ()
               | Mut_global { global; loc } ->
                 (match Hashtbl.find_exn ctx.prog.eval_global_map global with
                  | Boxed_mut { data_g; state_g; init_fn; force_fn; _ } ->
@@ -2990,6 +3027,7 @@ let lower_expr
                      [%message
                        "Core_ir.Lower: Pack Mut_global target is not boxed_mut"
                          (global : Compiled.Global_id.t)])
+              | Unsized_val_pkg_slot { pkg; pkg_slot; _ }
               | Mut_pkg_slot { pkg; pkg_slot; _ }
               | Exn_pkg_slot { pkg; pkg_slot; _ } ->
                 lower_into_slot pkg pkg_slot))
@@ -3009,6 +3047,14 @@ let lower_expr
                       , Layout.ptr_bitmap dst_place.layout )
                       :: acc
                     else acc
+                  | Unsized_val_inline { slot; trail_place; _ }
+                  | Mut_local_inline { slot; trail_place; _ } ->
+                    if Layout.has_ptrs trail_place.layout
+                    then
+                      ( Fn_ctx.slot_addr ctx slot
+                      , Layout.ptr_bitmap trail_place.layout )
+                      :: acc
+                    else acc
                   | Mut_local cell_slot ->
                     (Fn_ctx.slot_addr ctx cell_slot, Bitmap.single 0) :: acc
                   | Mut_capture cell_place ->
@@ -3026,6 +3072,7 @@ let lower_expr
                       Builder.emit_val b (Ptr Raw) (Global_addr data_g)
                     in
                     (g_p, Bitmap.single 0) :: acc
+                  | Unsized_val_pkg_slot { pkg_slot; place = src_place; _ }
                   | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
                     let src_pkg =
                       Builder.load
@@ -3059,6 +3106,21 @@ let lower_expr
                 dst_place.layout
                 ~src:(Fn_ctx.slot_addr ctx slot)
                 ~dst:slot_dst
+            | Unsized_val_inline { slot; trail_place; trail_addr_offset; _ }
+            | Mut_local_inline { slot; trail_place; trail_addr_offset } ->
+              if Layout.bytes trail_place.layout > 0
+              then
+                Builder.copy_layout
+                  b
+                  trail_place.layout
+                  ~src:(Fn_ctx.slot_addr ctx slot)
+                  ~dst:(Builder.ptr_add_const b Raw blk_raw trail_place.offset);
+              let inner_ptr =
+                if trail_addr_offset = 0
+                then blk
+                else Builder.ptr_add_const b Gc blk trail_addr_offset
+              in
+              Builder.store b ~ptr:slot_dst ~offset:0 ~value:inner_ptr (Ptr Gc)
             | Mut_local cell_slot ->
               let cell =
                 Builder.load
@@ -3087,6 +3149,7 @@ let lower_expr
               let g_p = Builder.emit_val b (Ptr Raw) (Global_addr data_g) in
               let cell = Builder.load b ~ptr:g_p ~offset:0 (Ptr Gc) in
               Builder.store b ~ptr:slot_dst ~offset:0 ~value:cell (Ptr Gc)
+            | Unsized_val_pkg_slot { pkg_slot; place = src_place; _ }
             | Mut_pkg_slot { pkg_slot; place = src_place; _ } ->
               let src_pkg =
                 Builder.load
@@ -3184,7 +3247,22 @@ let lower_expr
             ~src:(Fn_ctx.slot_addr ctx value_slot)
             ~dst:cell_raw;
           Ok ())
-      | Package_addr_mut { pkg; pkg_slot; place } ->
+      | Package_addr_inline { pkg; pkg_slot; offset } ->
+        let%bind () = lower_into_slot pkg pkg_slot in
+        if_live (fun () ->
+          let blk =
+            Builder.load
+              b
+              ~ptr:(Fn_ctx.slot_addr ctx pkg_slot)
+              ~offset:0
+              (Ptr Gc)
+          in
+          let ptr =
+            if offset = 0 then blk else Builder.ptr_add_const b Gc blk offset
+          in
+          Builder.store b ~ptr:dst ~offset:0 ~value:ptr (Ptr Gc);
+          Ok ())
+      | Package_addr_ptr { pkg; pkg_slot; place } ->
         let%bind () = lower_into_slot pkg pkg_slot in
         if_live (fun () ->
           let blk =
@@ -4035,13 +4113,18 @@ let collect_reachable_new
     | Pack { slots; _ } ->
       Array.iter slots ~f:(fun (_, slot_op) ->
         match slot_op with
-        | Val { expr; _ } | Exn_tag_expr { expr; _ } -> go expr
+        | Val { expr; _ }
+        | Unsized_val_inline { expr; _ }
+        | Exn_tag_expr { expr; _ } -> go expr
         | Mut_global { global; _ } -> mark_global global
-        | Mut_pkg_slot { pkg; _ } | Exn_pkg_slot { pkg; _ } -> go pkg
-        | Mut_local _ | Mut_capture _ | Exn_static _ -> ())
+        | Unsized_val_pkg_slot { pkg; _ }
+        | Mut_pkg_slot { pkg; _ }
+        | Exn_pkg_slot { pkg; _ } -> go pkg
+        | Mut_local _ | Mut_local_inline _ | Mut_capture _ | Exn_static _ -> ())
     | Package_get { pkg; _ }
     | Package_get_mut { pkg; _ }
-    | Package_addr_mut { pkg; _ } -> go pkg
+    | Package_addr_inline { pkg; _ }
+    | Package_addr_ptr { pkg; _ } -> go pkg
     | Package_set_mut { pkg; value; _ } ->
       go pkg;
       go value

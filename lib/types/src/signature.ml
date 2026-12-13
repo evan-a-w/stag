@@ -69,10 +69,11 @@ module Type_decl = struct
       | Record of Field.t list
       | Alias of Type.ty
       | Abstract
+      | Abstract_unsized
     [@@deriving sexp_of]
 
     let of_package_kind : Type.package_type_kind -> t = function
-      | PAbstract -> Abstract
+      | PAbstract -> Abstract_unsized
       | PAlias ty -> Alias ty
       | PVariant ctors ->
         Variant
@@ -85,7 +86,7 @@ module Type_decl = struct
     ;;
 
     let to_package_kind : t -> Type.package_type_kind = function
-      | Abstract -> PAbstract
+      | Abstract | Abstract_unsized -> PAbstract
       | Alias ty -> PAlias ty
       | Variant ctors ->
         PVariant
@@ -109,40 +110,42 @@ module Type_decl = struct
     let head = Type.Printer.declaration printer canonical_name t.params in
     let body =
       match t.kind with
-      | Abstract -> None
-      | Variant [] -> Some "|"
+      | Abstract -> `Abstract
+      | Abstract_unsized -> `Abstract_unsized
+      | Variant [] -> `Def "|"
       | Variant constructors ->
-        List.map constructors ~f:(fun { name; args; modalities } ->
-          match args with
-          | [] -> name
-          | args ->
-            constructor_args printer name args ~modalities ~params:t.params)
-        |> String.concat ~sep:" | "
-        |> Some
+        `Def
+          (List.map constructors ~f:(fun { name; args; modalities } ->
+             match args with
+             | [] -> name
+             | args ->
+               constructor_args printer name args ~modalities ~params:t.params)
+           |> String.concat ~sep:" | ")
       | Record fields ->
-        List.map fields ~f:(fun { name; ty = field; modality } ->
-          let printed =
-            match modality, Type.canonical_ty field with
-            | (Meet _ | Param _), TArrow _ -> "(" ^ ty field ^ ")"
-            | _ -> ty field
-          in
-          sprintf
-            "%s : %s"
-            name
-            (with_modality printer printed modality ~params:t.params))
-        |> String.concat ~sep:"; "
-        |> sprintf "{ %s }"
-        |> Some
+        `Def
+          (List.map fields ~f:(fun { name; ty = field; modality } ->
+             let printed =
+               match modality, Type.canonical_ty field with
+               | (Meet _ | Param _), TArrow _ -> "(" ^ ty field ^ ")"
+               | _ -> ty field
+             in
+             sprintf
+               "%s : %s"
+               name
+               (with_modality printer printed modality ~params:t.params))
+           |> String.concat ~sep:"; "
+           |> sprintf "{ %s }")
       | Alias body ->
-        Some
+        `Def
           (Type.Printer.recursive
              printer
              body
              ~name:(ty (TCon (canonical_name, t.params))))
     in
     match body with
-    | None -> sprintf "type %s" head
-    | Some body -> sprintf "type %s = %s" head body
+    | `Abstract -> sprintf "type %s" head
+    | `Abstract_unsized -> sprintf "type %s : unsized" head
+    | `Def body -> sprintf "type %s = %s" head body
   ;;
 end
 
@@ -815,6 +818,7 @@ and lines
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
         ~modes
         ~signature:(interface || in_module_type)
+        ~unsized:(not declaration)
         ~declaration
         ~abbreviations:effective_abbreviations
         ?crosses

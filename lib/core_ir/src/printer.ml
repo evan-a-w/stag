@@ -255,6 +255,8 @@ let program_to_string (p : Program.t) =
           | Static_data.Word.Int64 n -> sprintf "%Ld" n
           | Fn_addr f -> sprintf "fn_addr(%s)" (fn_ref ~program:p f)
           | Static_addr st -> static_id st
+          | Reloc { static_id = st; offset } ->
+            sprintf "%s+%d" (static_id st) offset
           | Null -> "null"
           | Tag n -> sprintf "tag(%d)" n)
         |> String.concat ~sep:", "
@@ -287,6 +289,8 @@ let program_to_string (p : Program.t) =
             | Static_data.Word.Int64 n -> sprintf "%Ld" n
             | Fn_addr f -> sprintf "fn_addr(%s)" (fn_ref ~program:p f)
             | Static_addr st -> sprintf "static_addr(%s)" (static_id st)
+            | Reloc { static_id = st; offset } ->
+              sprintf "reloc(%s+%d)" (static_id st) offset
             | Null -> "null"
             | Tag n -> sprintf "tag(%d)" n)
           |> String.concat ~sep:", "

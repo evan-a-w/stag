@@ -35,7 +35,7 @@ let arity = Nil 1
     {|
     type list['a] = Nil | Cons of ptr['a * list['a]]
     type option['a] = None | Some of 'a
-    val nil : list['a]
+    val nil : list['a] with 'a : unsized
     val one : list[int]
     val some : 'a -> option['a]
     val none : option['a]
@@ -44,7 +44,7 @@ let arity = Nil 1
       (Type_mismatch (TCon bool ()) (TCon int ())
        (Base_types_not_equal bool int)))
      @ t.stag:3:25-57)
-    val unbound : list['a]
+    val unbound : list['a] with 'a : unsized
     ((Constructor_arity_mismatch (constructor Cons) (expected 1) (got 0)) @
      t.stag:3:12-16)
     ((Constructor_arity_mismatch (constructor Nil) (expected 0) (got 1)) @
@@ -167,8 +167,8 @@ type list['a] = Nil | Cons of ptr['a * list['a]]
     val get_x : point -> int
     val boxed : 'a -> box['a]
     val unbox : box['a] -> 'a
-    val boxed_nil : box[list['a]]
-    val unboxed : list['a]
+    val boxed_nil : box[list['a]] with 'a : unsized
+    val unboxed : list['a] with 'a : unsized
     type list['a] = Nil | Cons of ptr['a * list['a]]
     |}]
 ;;
@@ -671,7 +671,7 @@ let in_splice = .<.~(.<Nil>.)>.
     val open : <list['a]>{y : 'a; ..'b}
     val record : <int>{y : int; ..'a}
     val pattern : <int>{l : list[int]; ..'a}
-    val in_splice : <list['a]>{..'b}
+    val in_splice : <list['a]>{..'b} with 'a : unsized
     |}]
 ;;
 
@@ -701,22 +701,22 @@ let spliced_value = .~(.<Nil>.)
     {|
     type list['a] = Nil | Cons of ptr['a * list['a]]
     type box['a] = { contents : 'a }
-    val nil : list['a]
+    val nil : list['a] with 'a : unsized
     val uses : list[int] * list[bool]
-    val pair : list['a] * ('b -> 'b)
-    val boxed : box[list['a]]
-    val contents : list['a]
-    val matched : list['a]
+    val pair : list['a] * ('b -> 'b) with 'a : unsized
+    val boxed : box[list['a]] with 'a : unsized
+    val contents : list['a] with 'a : unsized
+    val matched : list['a] with 'a : unsized
     val local : list[list['_a]]
     val local_fn : 'a -> 'a
-    val quoted : <list['a]>{..'b}
+    val quoted : <list['a]>{..'b} with 'a : unsized
     val weak_app : '_a -> '_a
     val weak_cons : list['_a -> '_a]
     val weak_let : list['_a]
     val weak_match : list['_a]
     val weak_arm : list['_a]
     val weak_field : list['_a]
-    val spliced_value : list['a]
+    val spliced_value : list['a] with 'a : unsized
     |}]
 ;;
 
@@ -754,9 +754,9 @@ let uses_f = .<f>.
   [%expect
     {|
     type list['a] = Nil | Cons of ptr['a * list['a]]
-    val nil : list['a]
+    val nil : list['a] with 'a : unsized
     val f : 'a -> 'a
-    val uses_nil : <list['a]>{..'b}
+    val uses_nil : <list['a]>{..'b} with 'a : unsized
     val uses_f : <'a -> 'a>{..'b}
     |}]
 ;;
@@ -778,7 +778,7 @@ let b = a; id Nil
   [%expect
     {|
     type list['a] = Nil | Cons of ptr['a * list['a]]
-    val nil : list['a]
+    val nil : list['a] with 'a : unsized
     val f : 'a -> 'b
     val g : 'a -> 'b
     type list['a] = Nil | Cons of ptr['a * list['a]]
@@ -890,15 +890,15 @@ let%expect_test "recursive local non-functions are not generalized" =
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:20-21)
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:20-21)
     ((Used_before_defined (name x) (shadows false)) @ t.stag:2:26-27)
-    val local : <list['a]>{..'b} * <list['c]>{..'d}
+    val local : <list['a]>{..'b} * <list['c]>{..'d} with 'a : unsized and 'c : unsized
     ((Not_embeddable (name x) (why Defining) (spliced)) @ t.stag:2:22-43)
     val local : <'a>{x : 'a; ..'b} * <'c>{x : 'c; ..'d}
-    val local : list['a] * list['b]
-    val local : list['a] * list['b]
-    val local : list['a] * list['b]
-    val local : list['a] * list['b]
-    val local : <list['a]>{y : 'b; ..'c} * <list['d]>{y : 'e; ..'f}
-    val local : <list['a]>{x : 'b; ..'c} * <list['d]>{x : 'e; ..'f}
+    val local : list['a] * list['b] with 'a : unsized and 'b : unsized
+    val local : list['a] * list['b] with 'a : unsized and 'b : unsized
+    val local : list['a] * list['b] with 'a : unsized and 'b : unsized
+    val local : list['a] * list['b] with 'a : unsized and 'b : unsized
+    val local : <list['a]>{y : 'b; ..'c} * <list['d]>{y : 'e; ..'f} with 'a : unsized and 'd : unsized
+    val local : <list['a]>{x : 'b; ..'c} * <list['d]>{x : 'e; ..'f} with 'a : unsized and 'd : unsized
     |}]
 ;;
 
@@ -916,12 +916,12 @@ let substitution = .<.~(.<x>.).{x = id Nil}>.
   [%expect
     {|
     type list['a] = Nil | Cons of ptr['a * list['a]]
-    val no_splice : <list['a]>{..'b}
-    val value_splice : <list['a]>{..'b}
+    val no_splice : <list['a]>{..'b} with 'a : unsized
+    val value_splice : <list['a]>{..'b} with 'a : unsized
     val app_splice : <list['_a]>{..'_b}
-    val nested_app_splice : <<list['a]>{..'b}>{..'c}
+    val nested_app_splice : <<list['a]>{..'b}>{..'c} with 'a : unsized
     val escaping_app_splice : <<list['_a]>{..'_b}>{..'_c}
-    val substitution : <list['a]>{..'b}
+    val substitution : <list['a]>{..'b} with 'a : unsized
     |}]
 ;;
 

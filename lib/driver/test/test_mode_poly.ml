@@ -825,7 +825,7 @@ let pair (p : ptr['a @@ 'm]) (q : ptr['a @@ 'n]) : ptr['a @@ meet('m, 'n)] * ptr
     {|
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
     val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
-    val at2 : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
+    val at2 : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'a : unsized and 'b : unsized and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
     val pair : ptr['a @@ 'm0] @ _ -> ptr['a @@ 'm1] @ _ -> ptr['a @@ 'm2] * ptr['a @@ 'm2] @ _ with 'm2 <= 'm0 and 'm2 <= 'm1 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2)
     |}];
   let errors source =

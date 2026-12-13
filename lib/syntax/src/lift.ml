@@ -205,6 +205,15 @@ module Make (B : Builder) = struct
            | Row name ->
              con (stag [ "Mode_expr"; "Layout_var" ] "Row") [ B.string name ])
         ]
+    | Unsized var ->
+      con
+        (stag [ "Mode_expr"; "Constraint" ] "Unsized")
+        [ (match var with
+           | Ty name ->
+             con (stag [ "Mode_expr"; "Layout_var" ] "Ty") [ B.string name ]
+           | Row name ->
+             con (stag [ "Mode_expr"; "Layout_var" ] "Row") [ B.string name ])
+        ]
   ;;
 
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =
@@ -323,6 +332,8 @@ module Make (B : Builder) = struct
           [ list (pair name type_expr) fields ]
       | Alias ty -> con (stag [ "Type_decl"; "Kind" ] "Alias") [ type_expr ty ]
       | Abstract -> con (stag [ "Type_decl"; "Kind" ] "Abstract") []
+      | Abstract_unsized ->
+        con (stag [ "Type_decl"; "Kind" ] "Abstract_unsized") []
       | Malformed kind -> type_decl_kind kind
       | Splice { txt = e; loc = _ } ->
         (match A.antiquote Type_kind e with

@@ -61,7 +61,9 @@ module Hum = struct
       let kind =
         match kind with
         | Val ty -> [%sexp Val (sexp_of_ty ty : Sexp.t)]
+        | Unsized_val ty -> [%sexp Unsized_val (sexp_of_ty ty : Sexp.t)]
         | Mut ty -> [%sexp Mut (sexp_of_ty ty : Sexp.t)]
+        | Unsized_mut ty -> [%sexp Unsized_mut (sexp_of_ty ty : Sexp.t)]
         | Exn -> Sexp.Atom "Exn"
       in
       [%sexp { path : string list; kind : Sexp.t }]
@@ -767,6 +769,12 @@ module Expr = struct
           ; content_ty : Hum.Ty.t
           ; value : 'e
           }
+      | Package_addr of
+          { pkg : 'e
+          ; index : int
+          ; slot_kinds : Hum.Package_slot.t list
+          ; content_ty : Hum.Ty.t
+          }
       | Package_addr_mut of
           { pkg : 'e
           ; index : int
@@ -1036,6 +1044,9 @@ module Expr = struct
           let%bindl_fun value = same value in
           M.return
             (Desc.Package_set_mut { pkg; index; slot_kinds; content_ty; value })
+        | Package_addr { pkg; index; slot_kinds; content_ty } ->
+          let%bindl_fun pkg = same pkg in
+          M.return (Desc.Package_addr { pkg; index; slot_kinds; content_ty })
         | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
           let%bindl_fun pkg = same pkg in
           M.return

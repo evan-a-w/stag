@@ -35,11 +35,27 @@ val error_of_runtime_type_error
 val layout_of_ty : Runtime_types.t -> Type.ty -> Layout.t Or_error.t
 val layout_of_ty_exn : Runtime_types.t -> Type.ty -> Layout.t
 
-(** Single-source-of-truth layout of a first-class module package block from its
-    flattened [Type.Package_slot.t] list. *)
-val package_layout
+(** Single-source-of-truth fixed-prefix shape and layout of a first-class module
+    package block from its flattened [Type.Package_slot.t] list. Callable at
+    unpack sites even when [Unsized_val] / [Unsized_mut] slots hold abstract
+    types. *)
+val package_fixed_shape
   :  Runtime_types.t
   -> Type.Package_slot.t list
+  -> Shape.t Or_error.t
+
+val package_fixed_layout
+  :  Runtime_types.t
+  -> Type.Package_slot.t list
+  -> Layout.t Or_error.t
+
+(** Single-block concrete layout of a packed first-class module: a [repr C]
+    outer struct with [fixed_shape] at [Field 0] (byte offset 0, matching
+    [package_fixed_layout] verbatim) followed by [trailing_shapes] at
+    [Field (1 + j)] for inline unsized payloads. *)
+val package_concrete_layout
+  :  fixed_shape:Shape.t
+  -> trailing_shapes:Shape.t list
   -> Layout.t Or_error.t
 
 (** Registers concrete [PType] declarations of a [package_sig] (recursing into

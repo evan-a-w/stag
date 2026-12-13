@@ -90,13 +90,21 @@ let require_sized_pattern t (scope : Scope.t) (typed : Typed.Pattern.t) =
   if not scope.check_modes
   then typed
   else (
-    (* Structural induction: pattern scrutinees are already sized; only [Deref]
-       unwraps a [box]/[ptr] into a newly-exposed pointee type, and [Array]
-       requires its element type to be sized. *)
-    let check_ty =
+    (* Structural induction: pattern scrutinees are already sized; [Deref]
+       unwraps a [box]/[ptr] into a newly-exposed pointee type, [Array] requires
+       its element type to be sized, and exception patterns unpack
+       existentially-wrapped payloads from [exn]. *)
+    let check_tys =
       match typed.desc with
-      | Deref inner -> Some inner.ty
-      | Array _ -> Some typed.ty
+      | Deref inner -> [ inner.ty, typed.loc ]
+      | Array _ -> [ typed.ty, typed.loc ]
+      | Construct (ctor, args) when Typed.Constructor_ref.is_exception ctor ->
+        List.map args ~f:(fun (arg : Typed.Pattern.t) -> arg.ty, arg.loc)
+      | Dynamic_exception { arg_tys; args; _ } ->
+        (match List.zip arg_tys args with
+         | Ok pairs ->
+           List.map pairs ~f:(fun (ty, (arg : Typed.Pattern.t)) -> ty, arg.loc)
+         | Unequal_lengths -> List.map arg_tys ~f:(fun ty -> ty, typed.loc))
       | Any
       | Var _
       | Lit _
@@ -105,22 +113,22 @@ let require_sized_pattern t (scope : Scope.t) (typed : Typed.Pattern.t) =
       | Record _
       | Poly_variant _
       | Poly_record _
-      | Dynamic_exception _
       | Or _
-      | Error _ -> None
+      | Error _ -> []
     in
-    match check_ty with
+    let first_error =
+      List.find_map check_tys ~f:(fun (ty, loc) ->
+        match Package_sig.require_sized_result t scope.program.type_env ty with
+        | Ok () -> None
+        | Error error -> Some (error, loc))
+    in
+    match first_error with
     | None -> typed
-    | Some ty ->
-      (match Package_sig.require_sized_result t scope.program.type_env ty with
-       | Ok () -> typed
-       | Error error ->
-         ignore
-           (Scope.report
-              scope
-              (Typecheck_error.unification_error ~loc:typed.loc error)
-            : Error_sink.Reported.t);
-         { typed with desc = Error [ typed ]; ty = Type.error }))
+    | Some (error, loc) ->
+      ignore
+        (Scope.report scope (Typecheck_error.unification_error ~loc error)
+         : Error_sink.Reported.t);
+      { typed with desc = Error [ typed ]; ty = Type.error })
 ;;
 
 (* As [Typecheck.expr_type], decoded code at the types it recorded. *)

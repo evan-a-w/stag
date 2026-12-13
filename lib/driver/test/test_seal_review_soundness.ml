@@ -134,10 +134,10 @@ include .~(let _ = shown in Nil)
 |};
   [%expect
     {|
-    val head : Stag.Type.t['a] -> Stag.Type_ref.t
+    val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
     val name : Stag.Type_expr.t -> string
     val kind : Stag.Type.Decl.t -> Stag.Type.Kind.t
-    val show : Stag.Type.t['a] -> string
+    val show : Stag.Type.t['a] -> string with 'a : unsized
     module O : sig
       module P : sig
         type q

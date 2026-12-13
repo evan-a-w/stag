@@ -569,7 +569,7 @@ let at_compile_time (program : t) ~viewpoint f ~loc ~error =
     { decl
     ; type_path =
         (fun ref_ ->
-          Decl_ref.root_path
+          Decl_ref.root_path_opt
             (match ref_ with
              | Decl decl ->
                Decl

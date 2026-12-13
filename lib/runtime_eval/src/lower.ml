@@ -228,13 +228,25 @@ module Local_uses = struct
   module Flags = struct
     type t =
       { mutable addressed : bool
+      ; mutable packed_mut : bool
       ; mutable non_addr : bool
       ; mutable captured_in_closure : bool
       }
 
     let create () =
-      { addressed = false; non_addr = false; captured_in_closure = false }
+      { addressed = false
+      ; packed_mut = false
+      ; non_addr = false
+      ; captured_in_closure = false
+      }
     ;;
+  end
+
+  module Use_kind = struct
+    type t =
+      | Addr
+      | Pack_mut
+      | Value
   end
 
   type t =
@@ -246,6 +258,12 @@ module Local_uses = struct
   let is_addressed t ident =
     match Hashtbl.find t.flags ident with
     | Some f -> f.addressed
+    | None -> false
+  ;;
+
+  let is_packed_mut t ident =
+    match Hashtbl.find t.flags ident with
+    | Some f -> f.packed_mut
     | None -> false
   ;;
 
@@ -322,20 +340,23 @@ module Local_uses = struct
       List.iter sub_captures ~f:(fun (_, target_ident) ->
         visit (resolve_subst subst_ident target_ident))
     in
-    let record_local_flag ident ~closure_depth ~is_addr =
+    let record_local_flag ident ~closure_depth ~(use : Use_kind.t) =
       let f = get_flags ident in
-      if is_addr then f.addressed <- true else f.non_addr <- true;
+      (match use with
+       | Addr -> f.addressed <- true
+       | Pack_mut -> f.packed_mut <- true
+       | Value -> f.non_addr <- true);
       match Hashtbl.find bind_depth ident with
       | Some d when closure_depth > d -> f.captured_in_closure <- true
       | Some _ | None -> ()
     in
-    let rec visit_ident ~bound ~subst_ident ~closure_depth ~is_addr raw_ident =
+    let rec visit_ident ~bound ~subst_ident ~closure_depth ~use raw_ident =
       if Set.mem bound raw_ident
-      then record_local_flag raw_ident ~closure_depth ~is_addr
+      then record_local_flag raw_ident ~closure_depth ~use
       else (
         let ident = resolve_subst subst_ident raw_ident in
         if Hashtbl.mem bind_depth ident
-        then record_local_flag ident ~closure_depth ~is_addr
+        then record_local_flag ident ~closure_depth ~use
         else (
           match Map.find env ident with
           | None
@@ -346,19 +367,22 @@ module Local_uses = struct
           | Some (Persistent_poly_value _) -> ()
           | Some (Known_fn { cell_slot = Some _; _ }) ->
             let f = get_flags ident in
-            if is_addr
-            then (
-              f.addressed <- true;
-              Hash_set.add addressed_captures ident;
-              record_capture ident)
-            else f.non_addr <- true
+            (match use with
+             | Addr ->
+               f.addressed <- true;
+               Hash_set.add addressed_captures ident;
+               record_capture ident
+             | Pack_mut | Value -> f.non_addr <- true)
           | Some (Local _ | Capture _ | Self_fn { has_captures = true; _ }) ->
             let f = get_flags ident in
-            if is_addr
-            then (
-              f.addressed <- true;
-              Hash_set.add addressed_captures ident)
-            else f.non_addr <- true;
+            (match use with
+             | Addr ->
+               f.addressed <- true;
+               Hash_set.add addressed_captures ident
+             | Pack_mut ->
+               f.packed_mut <- true;
+               Hash_set.add addressed_captures ident
+             | Value -> f.non_addr <- true);
             record_capture ident
           | Some (Generic_value gv) ->
             if not (Hash_set.mem visited_generics ident)
@@ -411,14 +435,14 @@ module Local_uses = struct
       | Addr place ->
         (match addr_root_local place with
          | Some id ->
-           visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:true id
+           visit_ident ~bound ~subst_ident ~closure_depth ~use:Addr id
          | None -> scan ~bound ~subst_ident ~closure_depth place)
       | Pack { slots; _ } ->
         List.iter slots ~f:(function
           | Typed.Expr.Pack_slot.Mut (Local id) ->
-            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:true id
+            visit_ident ~bound ~subst_ident ~closure_depth ~use:Pack_mut id
           | Exn (Local (Bound (Local id) | Persistent (Local id))) ->
-            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:false id
+            visit_ident ~bound ~subst_ident ~closure_depth ~use:Value id
           | Val sub
           | Mut (Package_slot { pkg = sub; _ })
           | Exn (Package_slot { pkg = sub; _ }) ->
@@ -444,7 +468,7 @@ module Local_uses = struct
         Typed.Expr.iter_own_refs expr ~f:(function
           | Free _ | Binder (Toplevel _) -> ()
           | Binder (Local ident) ->
-            visit_ident ~bound ~subst_ident ~closure_depth ~is_addr:false ident);
+            visit_ident ~bound ~subst_ident ~closure_depth ~use:Value ident);
         Typed.Expr.iter_children expr ~f:(fun child sub ->
           List.iter child.binds ~f:(fun id ->
             Hashtbl.set bind_depth ~key:id ~data:closure_depth);
@@ -1155,6 +1179,14 @@ let info_of_intrinsic
       (Some
          (Compiled.Intrinsic_info.Erase
             { inner_ty; caller_viewpoint = ctx.viewpoint }))
+  | Ptr_make | Box_make ->
+    let concrete =
+      Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) fn_ty
+      |> Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t)
+    in
+    (match concrete with
+     | Type.TArrow (arg, _, _) -> Ok (Some (Compiled.Intrinsic_info.Cell arg))
+     | _ -> Ok None)
   | Type_expr
   | Type_ref_name
   | Type_ref_path
@@ -1164,8 +1196,6 @@ let info_of_intrinsic
   | Value_ref_name
   | Raise
   | Exit
-  | Ptr_make
-  | Box_make
   | Assume_global
   | Transmute
   | Opaque_identity
@@ -1371,6 +1401,54 @@ let extend_owner
         lets = owner.lets @ [ { id; name = Typed.Ident.to_string ident; loc } ]
       }
   | Some _, None | None, _ -> None
+;;
+
+let rec is_packed_or_quoted ident (expr : Typed.Expr.t) =
+  match expr.desc with
+  | Quote { body; _ } ->
+    Typed.Expr.refers_to body ~f:(function
+      | Local id -> Typed.Ident.equal id ident
+      | Toplevel _ -> false)
+  | Pack { slots; _ } ->
+    List.exists slots ~f:(function
+      | Typed.Expr.Pack_slot.Mut (Local id) -> Typed.Ident.equal id ident
+      | Val _ | Mut (Toplevel _ | Package_slot _) | Exn _ -> false)
+    || List.exists (Typed.Expr.sub_exprs expr) ~f:(is_packed_or_quoted ident)
+  | _ -> List.exists (Typed.Expr.sub_exprs expr) ~f:(is_packed_or_quoted ident)
+;;
+
+(* True iff [ident] is ONLY ever packed once as an [Unsized_mut]
+   [Mut (Local ident)] in the unique tail [Pack] of a [Let]/[Let_mut] chain
+   [expr], and is never packed elsewhere or referenced in a quote. Callers also
+   check that [ident] is neither captured in a closure nor addressed via [&]. *)
+let is_single_tail_unsized_pack_mut ident (expr : Typed.Expr.t) =
+  let rec go (e : Typed.Expr.t) =
+    let e = Typed.Expr.unwrap e in
+    match e.desc with
+    | Let { body; in_; _ } | Let_mut { body; in_; _ } ->
+      (not (is_packed_or_quoted ident body)) && go in_
+    | Pack { slots; slot_kinds } ->
+      let mut_uses = ref 0 in
+      let ok = ref true in
+      (match List.zip slots slot_kinds with
+       | Unequal_lengths -> false
+       | Ok pairs ->
+         List.iter pairs ~f:(fun (slot, (sk : Type.Package_slot.t)) ->
+           match slot with
+           | Typed.Expr.Pack_slot.Mut (Local id) when Typed.Ident.equal id ident
+             ->
+             incr mut_uses;
+             (match sk.kind with
+              | Unsized_mut _ -> ()
+              | Val _ | Unsized_val _ | Mut _ | Exn -> ok := false)
+           | Val sub -> if is_packed_or_quoted ident sub then ok := false
+           | Mut (Package_slot { pkg; _ }) | Exn (Package_slot { pkg; _ }) ->
+             if is_packed_or_quoted ident pkg then ok := false
+           | Mut (Local _ | Toplevel _) | Exn (Static _ | Local _) -> ());
+         !ok && !mut_uses = 1)
+    | _ -> false
+  in
+  go expr
 ;;
 
 let build_capture_env
@@ -1963,7 +2041,7 @@ and compile_fn_body
               ~key:param
               ~data:(Binding.Local { slot; cell = Imm_cell cell_slot; ty })
           in
-          env, (cell_slot, value_slot, layout, slot) :: cells)
+          env, (cell_slot, value_slot, layout, ty, slot) :: cells)
         else (
           let env =
             Map.set
@@ -1989,11 +2067,12 @@ and compile_fn_body
     List.fold
       param_cells
       ~init:compiled_body
-      ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+      ~f:(fun in_ (cell_slot, value_slot, content_layout, content_ty, slot) ->
         Compiled.Expr.Let_mut_cell
           { slot = cell_slot
           ; value_slot
           ; content_layout
+          ; content_ty
           ; placement = Compiled.Placement.Region
           ; body = Compiled.Expr.Local slot
           ; in_
@@ -2848,18 +2927,20 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
   match expr.desc, block_kind t expr with
   | App (_, arg), Some `Pointer
   | App ({ desc = Var (Intrinsic Ptr_make, _); _ }, arg), _ ->
-    let%bind _, content_layout = layout_of_ty t ctx.subst arg.ty in
+    let%bind content_ty, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
     let placement = placement_of_made t ctx.subst expr.made.made in
-    Compiled.Expr.Ptr_make { value; value_slot; content_layout; placement }
+    Compiled.Expr.Ptr_make
+      { value; value_slot; content_layout; content_ty; placement }
   | App (_, arg), Some `Box
   | App ({ desc = Var (Intrinsic Box_make, _); _ }, arg), _ ->
-    let%bind _, content_layout = layout_of_ty t ctx.subst arg.ty in
+    let%bind content_ty, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
     let placement = placement_of_made t ctx.subst expr.made.made in
-    Compiled.Expr.Box_make { value; value_slot; content_layout; placement }
+    Compiled.Expr.Box_make
+      { value; value_slot; content_layout; content_ty; placement }
   | App ({ desc = Var (Intrinsic Assume_global, _); _ }, arg), _ ->
     lower_expr t ctx env arg ~tail
   | App (fn_expr, arg_expr), _ ->
@@ -3413,12 +3494,15 @@ and lower_var
     (match block_kind t expr with
      | Some `Pointer ->
        let placement = placement_of_made t ctx.subst expr.made.made in
+       let%bind intrinsic_info =
+         info_of_intrinsic t ctx Ptr_make expr.ty ~made:expr.made
+       in
        let%map param_layouts, result_layout =
          intrinsic_sig_layouts t ctx.subst Ptr_make expr.ty
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Ptr_make
-         ; intrinsic_info = None
+         ; intrinsic_info
          ; param_layouts
          ; result_layout
          ; placement
@@ -3426,12 +3510,15 @@ and lower_var
          }
      | Some `Box ->
        let placement = placement_of_made t ctx.subst expr.made.made in
+       let%bind intrinsic_info =
+         info_of_intrinsic t ctx Box_make expr.ty ~made:expr.made
+       in
        let%map param_layouts, result_layout =
          intrinsic_sig_layouts t ctx.subst Box_make expr.ty
        in
        Compiled.Expr.Intrinsic_val
          { intrinsic = Box_make
-         ; intrinsic_info = None
+         ; intrinsic_info
          ; param_layouts
          ; result_layout
          ; placement
@@ -3501,24 +3588,45 @@ and lower_var
       ; loc = expr.loc
       }
 
-and package_layout_of_slot_kinds
+and concretize_slot_kinds
   t
   (ctx : Frame_ctx.t)
   (slot_kinds : Type.Package_slot.t list)
   =
-  let concrete_slots =
-    List.map slot_kinds ~f:(fun ({ path; kind } : Type.Package_slot.t) ->
-      let kind : Type.Package_slot.kind =
-        match kind with
-        | Val ty ->
-          Val (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
-        | Mut ty ->
-          Mut (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
-        | Exn -> Exn
-      in
-      { Type.Package_slot.path; kind })
-  in
-  Type_layout_util.package_layout t.runtime_types concrete_slots
+  List.map slot_kinds ~f:(fun ({ path; kind } : Type.Package_slot.t) ->
+    let kind : Type.Package_slot.kind =
+      match kind with
+      | Val ty ->
+        Val (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
+      | Unsized_val ty ->
+        Unsized_val
+          (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
+      | Mut ty ->
+        Mut (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
+      | Unsized_mut ty ->
+        Unsized_mut
+          (Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) ty)
+      | Exn -> Exn
+    in
+    { Type.Package_slot.path; kind })
+
+and package_fixed_shape_of_slot_kinds
+  t
+  (ctx : Frame_ctx.t)
+  (slot_kinds : Type.Package_slot.t list)
+  =
+  Type_layout_util.package_fixed_shape
+    t.runtime_types
+    (concretize_slot_kinds t ctx slot_kinds)
+
+and package_fixed_layout_of_slot_kinds
+  t
+  (ctx : Frame_ctx.t)
+  (slot_kinds : Type.Package_slot.t list)
+  =
+  Type_layout_util.package_fixed_layout
+    t.runtime_types
+    (concretize_slot_kinds t ctx slot_kinds)
 
 and lower_pattern
   t
@@ -3775,7 +3883,9 @@ and lower_pattern
         Compiled.Pattern.Local r
       | Package_slot { pkg; index; slot_kinds } ->
         let%bind pkg_ref = lower_pkg_ref pkg in
-        let%map pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+        let%map pkg_layout =
+          package_fixed_layout_of_slot_kinds t ctx slot_kinds
+        in
         let place = Layout.place pkg_layout [ Field index ] in
         Compiled.Pattern.Package_slot { pkg = pkg_ref; place }
     in
@@ -4021,7 +4131,7 @@ and lower_match_cases
                 ~key:ident
                 ~data:(Binding.Local { slot; cell = Imm_cell cell_slot; ty })
             in
-            arm_env, (cell_slot, value_slot, slot.layout, slot) :: cells)
+            arm_env, (cell_slot, value_slot, slot.layout, ty, slot) :: cells)
           else (
             let arm_env =
               Map.set
@@ -4036,11 +4146,12 @@ and lower_match_cases
       List.fold
         pat_cells
         ~init:compiled_body
-        ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+        ~f:(fun in_ (cell_slot, value_slot, content_layout, content_ty, slot) ->
           Compiled.Expr.Let_mut_cell
             { slot = cell_slot
             ; value_slot
             ; content_layout
+            ; content_ty
             ; placement = Compiled.Placement.Region
             ; body = Compiled.Expr.Local slot
             ; in_
@@ -4518,6 +4629,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           { slot = cell_slot
           ; value_slot = slot
           ; content_layout = layout
+          ; content_ty = concrete_ty
           ; placement = Compiled.Placement.Region
           ; body
           ; in_
@@ -4646,6 +4758,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             { slot = cell_slot
             ; value_slot
             ; content_layout = Slot.ptr_layout
+            ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
             ; body = closure
             ; in_
@@ -4683,6 +4796,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
             { slot = cell_slot
             ; value_slot = slot
             ; content_layout = Slot.ptr_layout
+            ; content_ty = fn_ty
             ; placement = Compiled.Placement.Region
             ; body = closure
             ; in_
@@ -4699,8 +4813,15 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Let_mut { ident; body; in_; _ } ->
     let%bind concrete_ty, content_layout = layout_of_ty t ctx.subst body.ty in
     let%bind body = lower_expr t ctx env body ~tail:false in
-    if Local_uses.is_captured_in_closure ctx.local_uses ident
-       || Local_uses.is_addressed ctx.local_uses ident
+    let needs_cell =
+      if Local_uses.is_captured_in_closure ctx.local_uses ident
+         || Local_uses.is_addressed ctx.local_uses ident
+      then true
+      else if Local_uses.is_packed_mut ctx.local_uses ident
+      then not (is_single_tail_unsized_pack_mut ident in_)
+      else false
+    in
+    if needs_cell
     then (
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
       let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
@@ -4713,7 +4834,14 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       in
       let%map in_ = lower_expr t ctx env' in_ ~tail in
       Compiled.Expr.Let_mut_cell
-        { slot; value_slot; content_layout; placement; body; in_ })
+        { slot
+        ; value_slot
+        ; content_layout
+        ; content_ty = concrete_ty
+        ; placement
+        ; body
+        ; in_
+        })
     else (
       let slot = Frame_layout.Builder.alloc ctx.builder content_layout in
       let env' =
@@ -4726,8 +4854,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       Compiled.Expr.Let_mut { slot; body; in_ })
   | Addr place ->
     let%bind root, steps = place_path t ctx place in
-    let%bind _, root_layout = layout_of_ty t ctx.subst root.ty in
-    let offset = Layout.address_offset root_layout steps in
+    let%bind offset, root_layout_opt =
+      match steps with
+      | [] -> Ok (0, None)
+      | _ :: _ ->
+        let%map root_ty, root_layout = layout_of_ty t ctx.subst root.ty in
+        Layout.address_offset root_layout steps, Some (root_ty, root_layout)
+    in
     let%map base =
       match root.desc with
       | Var (((Bound (Local ident) | Persistent (Local ident)) as var_ref), _)
@@ -4749,6 +4882,11 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
              | Persistent_poly_value _
              | Captured_poly_fn _
              | Captured_poly_value _ ) ->
+           let%bind root_ty, root_layout =
+             match root_layout_opt with
+             | Some pair -> Ok pair
+             | None -> layout_of_ty t ctx.subst root.ty
+           in
            let%map value = lower_var t ctx env root ~tail:false var_ref in
            let cell_slot =
              Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
@@ -4760,6 +4898,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
              { slot = cell_slot
              ; value_slot
              ; content_layout = root_layout
+             ; content_ty = root_ty
              ; placement = Compiled.Placement.Heap
              ; body = value
              ; in_ = Compiled.Expr.Local cell_slot
@@ -4770,12 +4909,21 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                "Address of a variable not in a cell" (ident : Typed.Ident.t)])
       | Deref ptr -> lower_expr t ctx env ptr ~tail:false
       | Package_get_mut { pkg; index; slot_kinds; content_ty = _ } ->
-        let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+        let%bind pkg_layout =
+          package_fixed_layout_of_slot_kinds t ctx slot_kinds
+        in
         let place = Layout.place pkg_layout [ Field index ] in
         let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-        Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
+        Compiled.Expr.Package_addr_ptr { pkg = compiled_pkg; pkg_slot; place }
       | Index (arr_expr, idx_expr) ->
+        let%bind elem_layout =
+          match root_layout_opt with
+          | Some (_, layout) -> Ok layout
+          | None ->
+            let%map _, layout = layout_of_ty t ctx.subst root.ty in
+            layout
+        in
         let%bind _, arr_layout = layout_of_ty t ctx.subst arr_expr.ty in
         let arr_slot = Frame_layout.Builder.alloc ctx.builder arr_layout in
         let%bind arr = lower_expr t ctx env arr_expr ~tail:false in
@@ -4783,13 +4931,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         let idx_slot = Frame_layout.Builder.alloc ctx.builder idx_layout in
         let%map idx = lower_expr t ctx env idx_expr ~tail:false in
         Compiled.Expr.Element_addr
-          { arr
-          ; arr_slot
-          ; idx
-          ; idx_slot
-          ; elem_layout = root_layout
-          ; loc = expr.loc
-          }
+          { arr; arr_slot; idx; idx_slot; elem_layout; loc = expr.loc }
       | _ ->
         Or_error.error_s
           [%message "Address of an unsupported place" ~loc:(expr.loc : Loc.t)]
@@ -5252,11 +5394,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       match root.desc with
       | Deref ptr -> lower_expr t ctx env ptr ~tail:false
       | Package_get_mut { pkg; index; slot_kinds; content_ty = _ } ->
-        let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+        let%bind pkg_layout =
+          package_fixed_layout_of_slot_kinds t ctx slot_kinds
+        in
         let place = Layout.place pkg_layout [ Field index ] in
         let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-        Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
+        Compiled.Expr.Package_addr_ptr { pkg = compiled_pkg; pkg_slot; place }
       | _ ->
         Or_error.error_s
           [%message
@@ -5300,97 +5444,305 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       }
   | Quote { body; viewpoint } -> lower_quote t ctx env expr ~viewpoint body
   | Pack { slots; slot_kinds } ->
-    let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+    let concrete_slot_kinds = concretize_slot_kinds t ctx slot_kinds in
+    let%bind fixed_shape =
+      Type_layout_util.package_fixed_shape t.runtime_types concrete_slot_kinds
+    in
+    let%bind fixed_layout = Layout.of_shape fixed_shape in
     let placement = placement_of_made t ctx.subst expr.made.made in
-    let%map compiled_slots =
-      List.foldi slots ~init:(Ok []) ~f:(fun i acc slot ->
-        let%bind acc in
-        let dst_place = Layout.place pkg_layout [ Field i ] in
-        let%map compiled_slot =
-          match slot with
-          | Typed.Expr.Pack_slot.Val e ->
-            let slot =
-              Frame_layout.Builder.alloc ctx.builder dst_place.layout
-            in
-            let%map compiled = lower_expr t ctx env e ~tail:false in
-            Compiled.Expr.Val { expr = compiled; slot }
-          | Mut (Local ident) ->
-            (match find_binding t env ident with
-             | Some (Local { slot; cell = Mut_cell; _ }) ->
-               Ok (Compiled.Expr.Mut_local slot)
-             | Some (Capture { place; cell = Mut_cell; _ }) ->
-               Ok (Compiled.Expr.Mut_capture place)
-             | _ ->
-               Or_error.error_s
-                 [%message
-                   "Lower: Pack Mut (Local) not in a cell"
-                     (ident : Typed.Ident.t)])
-          | Mut (Toplevel tid) ->
-            (match Hashtbl.find t.toplevels tid with
-             | Some top ->
-               let%map global =
-                 specialize_toplevel_global
-                   t
-                   ~parent_subst:ctx.subst
-                   top
-                   ~instance_ty:None
-               in
-               Compiled.Expr.Mut_global { global; loc = expr.loc }
-             | None ->
-               Or_error.error_s
-                 [%message
-                   "Lower: Pack Mut (Toplevel) unknown toplevel"
-                     (tid : Typed.Toplevel_ident.t)])
-          | Mut
-              (Package_slot
-                { pkg; index; slot_kinds = src_kinds; content_ty = _ }) ->
-            let%bind src_pkg_layout =
-              package_layout_of_slot_kinds t ctx src_kinds
-            in
-            let src_place = Layout.place src_pkg_layout [ Field index ] in
-            let pkg_slot =
-              Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-            in
-            let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-            Compiled.Expr.Mut_pkg_slot
-              { pkg = compiled_pkg; pkg_slot; place = src_place }
-          | Exn (Static cn) -> Ok (Compiled.Expr.Exn_static cn)
-          | Exn (Local vr) ->
-            let tag_expr : Typed.Expr.t =
-              { desc = Var (vr, [])
-              ; ty = Type.exn_tag
-              ; loc = expr.loc
-              ; made = Typed.Expr.Made.none
-              }
-            in
-            let slot = Frame_layout.Builder.alloc ctx.builder Slot.i64_layout in
-            let%map compiled = lower_var t ctx env tag_expr ~tail:false vr in
-            Compiled.Expr.Exn_tag_expr { expr = compiled; slot }
-          | Exn (Package_slot { pkg; index; slot_kinds = src_kinds }) ->
-            let%bind src_pkg_layout =
-              package_layout_of_slot_kinds t ctx src_kinds
-            in
-            let src_place = Layout.place src_pkg_layout [ Field index ] in
-            let pkg_slot =
-              Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
-            in
-            let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-            Compiled.Expr.Exn_pkg_slot
-              { pkg = compiled_pkg; pkg_slot; place = src_place }
-        in
-        (dst_place, compiled_slot) :: acc)
+    let trailing_shapes_rev = ref [] in
+    let trailing_count = ref 0 in
+    let add_trailing shape =
+      let idx = !trailing_count in
+      incr trailing_count;
+      trailing_shapes_rev := shape :: !trailing_shapes_rev;
+      idx
+    in
+    let%bind pairs =
+      match List.zip slots concrete_slot_kinds with
+      | Ok pairs -> Ok pairs
+      | Unequal_lengths ->
+        Or_error.error_s
+          [%message
+            "Lower: Pack slots and slot_kinds have different lengths"
+              ~slots:(List.length slots : int)
+              ~slot_kinds:(List.length concrete_slot_kinds : int)]
+    in
+    let%bind planned_slots =
+      List.foldi
+        pairs
+        ~init:(Ok [])
+        ~f:(fun i acc (slot, (sk : Type.Package_slot.t)) ->
+          let%bind acc in
+          let dst_place = Layout.place fixed_layout [ Field i ] in
+          let%map plan =
+            match slot, sk.kind with
+            | Typed.Expr.Pack_slot.Val e, Type.Package_slot.Unsized_val _ ->
+              let unwrapped = Typed.Expr.unwrap e in
+              let repack_unsized =
+                match unwrapped.desc with
+                | Package_get { pkg; index = src_index; slot_kinds = src_kinds }
+                  ->
+                  (match List.nth src_kinds src_index with
+                   | Some { kind = Unsized_val _; _ } ->
+                     Some (pkg, src_index, src_kinds)
+                   | Some { kind = Val _ | Mut _ | Unsized_mut _ | Exn; _ }
+                   | None -> None)
+                | _ -> None
+              in
+              (match repack_unsized with
+               | Some (pkg, src_index, src_kinds) ->
+                 let%bind src_pkg_layout =
+                   package_fixed_layout_of_slot_kinds t ctx src_kinds
+                 in
+                 let src_place =
+                   Layout.place src_pkg_layout [ Field src_index ]
+                 in
+                 let pkg_slot =
+                   Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+                 in
+                 let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+                 let fallback_ty =
+                   Mono_type.Subst.concretize
+                     ctx.subst
+                     ~fresh_id:(fresh_id t)
+                     e.ty
+                 in
+                 `Fixed
+                   ( Compiled.Expr.Unsized_val_pkg_slot
+                       { pkg = compiled_pkg; pkg_slot; place = src_place }
+                   , Compiled.Expr.Meta_unsized_val_pkg_slot
+                       { ptr_place = dst_place
+                       ; pkg_slot
+                       ; src_index
+                       ; ty = fallback_ty
+                       } )
+               | None ->
+                 let concrete_ty =
+                   Mono_type.Subst.concretize
+                     ctx.subst
+                     ~fresh_id:(fresh_id t)
+                     e.ty
+                 in
+                 let%bind trail_shape = shape_of_concrete_ty t concrete_ty in
+                 let%bind trail_layout = Layout.of_shape trail_shape in
+                 let trail_idx = add_trailing trail_shape in
+                 let temp_slot =
+                   Frame_layout.Builder.alloc ctx.builder trail_layout
+                 in
+                 let%map compiled = lower_expr t ctx env e ~tail:false in
+                 `Trail_val
+                   (compiled, temp_slot, trail_idx, dst_place, concrete_ty))
+            | Typed.Expr.Pack_slot.Val e, _ ->
+              let temp_slot =
+                Frame_layout.Builder.alloc ctx.builder dst_place.layout
+              in
+              let%map compiled = lower_expr t ctx env e ~tail:false in
+              let concrete_ty =
+                Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) e.ty
+              in
+              let from_pkg_slot =
+                match compiled, (Typed.Expr.unwrap e).desc with
+                | ( Compiled.Expr.Package_get { pkg_slot; _ }
+                  , Typed.Expr.Desc.Package_get { index = src_index; _ } ) ->
+                  Some (pkg_slot, src_index)
+                | _ -> None
+              in
+              `Fixed
+                ( Compiled.Expr.Val { expr = compiled; slot = temp_slot }
+                , Compiled.Expr.Meta_val
+                    { place = dst_place; ty = concrete_ty; from_pkg_slot } )
+            | Mut (Local ident), Unsized_mut _ ->
+              (match find_binding t env ident with
+               | Some (Local { slot; cell = Value; ty }) ->
+                 let%map trail_shape = shape_of_concrete_ty t ty in
+                 let trail_idx = add_trailing trail_shape in
+                 `Trail_mut (slot, trail_idx, dst_place, ty)
+               | Some (Local { slot; cell = Mut_cell; ty }) ->
+                 Ok
+                   (`Fixed
+                     ( Compiled.Expr.Mut_local slot
+                     , Compiled.Expr.Meta_mut_ptr
+                         { ptr_place = dst_place; ty; from_pkg_slot = None } ))
+               | Some (Capture { place; cell = Mut_cell; ty }) ->
+                 Ok
+                   (`Fixed
+                     ( Compiled.Expr.Mut_capture place
+                     , Compiled.Expr.Meta_mut_ptr
+                         { ptr_place = dst_place; ty; from_pkg_slot = None } ))
+               | _ ->
+                 Or_error.error_s
+                   [%message
+                     "Lower: Pack Unsized_mut (Local) unexpected binding"
+                       (ident : Typed.Ident.t)])
+            | Mut (Local ident), _ ->
+              (match find_binding t env ident with
+               | Some (Local { slot; cell = Mut_cell; ty }) ->
+                 Ok
+                   (`Fixed
+                     ( Compiled.Expr.Mut_local slot
+                     , Compiled.Expr.Meta_mut_ptr
+                         { ptr_place = dst_place; ty; from_pkg_slot = None } ))
+               | Some (Capture { place; cell = Mut_cell; ty }) ->
+                 Ok
+                   (`Fixed
+                     ( Compiled.Expr.Mut_capture place
+                     , Compiled.Expr.Meta_mut_ptr
+                         { ptr_place = dst_place; ty; from_pkg_slot = None } ))
+               | _ ->
+                 Or_error.error_s
+                   [%message
+                     "Lower: Pack Mut (Local) not in a cell"
+                       (ident : Typed.Ident.t)])
+            | Mut (Toplevel tid), _ ->
+              (match Hashtbl.find t.toplevels tid with
+               | Some top ->
+                 let%map global =
+                   specialize_toplevel_global
+                     t
+                     ~parent_subst:ctx.subst
+                     top
+                     ~instance_ty:None
+                 in
+                 let top_ty =
+                   Mono_type.Subst.concretize
+                     ctx.subst
+                     ~fresh_id:(fresh_id t)
+                     top.scheme
+                 in
+                 `Fixed
+                   ( Compiled.Expr.Mut_global { global; loc = expr.loc }
+                   , Compiled.Expr.Meta_mut_ptr
+                       { ptr_place = dst_place
+                       ; ty = top_ty
+                       ; from_pkg_slot = None
+                       } )
+               | None ->
+                 Or_error.error_s
+                   [%message
+                     "Lower: Pack Mut (Toplevel) unknown toplevel"
+                       (tid : Typed.Toplevel_ident.t)])
+            | ( Mut
+                  (Package_slot
+                    { pkg
+                    ; index = src_index
+                    ; slot_kinds = src_kinds
+                    ; content_ty
+                    })
+              , _ ) ->
+              let%bind src_pkg_layout =
+                package_fixed_layout_of_slot_kinds t ctx src_kinds
+              in
+              let src_place = Layout.place src_pkg_layout [ Field src_index ] in
+              let pkg_slot =
+                Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+              in
+              let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+              let fallback_ty =
+                Mono_type.Subst.concretize
+                  ctx.subst
+                  ~fresh_id:(fresh_id t)
+                  content_ty
+              in
+              `Fixed
+                ( Compiled.Expr.Mut_pkg_slot
+                    { pkg = compiled_pkg; pkg_slot; place = src_place }
+                , Compiled.Expr.Meta_mut_ptr
+                    { ptr_place = dst_place
+                    ; ty = fallback_ty
+                    ; from_pkg_slot = Some (pkg_slot, src_index)
+                    } )
+            | Exn (Static cn), _ ->
+              Ok
+                (`Fixed
+                  ( Compiled.Expr.Exn_static cn
+                  , Compiled.Expr.Meta_exn { place = dst_place } ))
+            | Exn (Local vr), _ ->
+              let tag_expr : Typed.Expr.t =
+                { desc = Var (vr, [])
+                ; ty = Type.exn_tag
+                ; loc = expr.loc
+                ; made = Typed.Expr.Made.none
+                }
+              in
+              let slot =
+                Frame_layout.Builder.alloc ctx.builder Slot.i64_layout
+              in
+              let%map compiled = lower_var t ctx env tag_expr ~tail:false vr in
+              `Fixed
+                ( Compiled.Expr.Exn_tag_expr { expr = compiled; slot }
+                , Compiled.Expr.Meta_exn { place = dst_place } )
+            | Exn (Package_slot { pkg; index; slot_kinds = src_kinds }), _ ->
+              let%bind src_pkg_layout =
+                package_fixed_layout_of_slot_kinds t ctx src_kinds
+              in
+              let src_place = Layout.place src_pkg_layout [ Field index ] in
+              let pkg_slot =
+                Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout
+              in
+              let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+              `Fixed
+                ( Compiled.Expr.Exn_pkg_slot
+                    { pkg = compiled_pkg; pkg_slot; place = src_place }
+                , Compiled.Expr.Meta_exn { place = dst_place } )
+          in
+          (dst_place, plan) :: acc)
       >>| List.rev
     in
+    let trailing_shapes = List.rev !trailing_shapes_rev in
+    let%map pkg_layout =
+      Type_layout_util.package_concrete_layout ~fixed_shape ~trailing_shapes
+    in
+    let compiled_slots, meta_slots =
+      List.map planned_slots ~f:(fun (dst_place, plan) ->
+        match plan with
+        | `Fixed (slot_op, meta_slot) -> (dst_place, slot_op), meta_slot
+        | `Trail_val (compiled, temp_slot, trail_idx, ptr_place, concrete_ty) ->
+          let trail_place = Layout.place pkg_layout [ Field (1 + trail_idx) ] in
+          let trail_addr_offset =
+            Layout.address_offset pkg_layout [ Field (1 + trail_idx) ]
+          in
+          ( ( dst_place
+            , Compiled.Expr.Unsized_val_inline
+                { expr = compiled
+                ; slot = temp_slot
+                ; trail_place
+                ; trail_addr_offset
+                } )
+          , Compiled.Expr.Meta_unsized_val_inline
+              { ptr_place; trail_place; trail_addr_offset; ty = concrete_ty } )
+        | `Trail_mut (slot, trail_idx, ptr_place, concrete_ty) ->
+          let trail_place = Layout.place pkg_layout [ Field (1 + trail_idx) ] in
+          let trail_addr_offset =
+            Layout.address_offset pkg_layout [ Field (1 + trail_idx) ]
+          in
+          ( ( dst_place
+            , Compiled.Expr.Mut_local_inline
+                { slot; trail_place; trail_addr_offset } )
+          , Compiled.Expr.Meta_mut_inline
+              { ptr_place; trail_place; trail_addr_offset; ty = concrete_ty } ))
+      |> List.unzip
+    in
     Compiled.Expr.Pack
-      { placement; pkg_layout; slots = Array.of_list compiled_slots }
+      { placement
+      ; pkg_layout
+      ; slots = Array.of_list compiled_slots
+      ; meta = { layout = pkg_layout; slots = Array.of_list meta_slots }
+      }
   | Package_get { pkg; index; slot_kinds } ->
-    let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+    let%bind pkg_layout = package_fixed_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
-    let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-    Compiled.Expr.Package_get { pkg = compiled_pkg; pkg_slot; place }
+    let%bind compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+    (match List.nth slot_kinds index with
+     | Some { kind = Unsized_val _; _ } ->
+       let%map _, content_layout = layout_of_ty t ctx.subst expr.ty in
+       Compiled.Expr.Package_get_mut
+         { pkg = compiled_pkg; pkg_slot; place; content_layout }
+     | _ ->
+       Ok (Compiled.Expr.Package_get { pkg = compiled_pkg; pkg_slot; place }))
   | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
-    let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+    let%bind pkg_layout = package_fixed_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
     let%bind _, content_layout = layout_of_ty t ctx.subst content_ty in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
@@ -5398,7 +5750,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     Compiled.Expr.Package_get_mut
       { pkg = compiled_pkg; pkg_slot; place; content_layout }
   | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
-    let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+    let%bind pkg_layout = package_fixed_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
     let%bind _, content_layout = layout_of_ty t ctx.subst content_ty in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
@@ -5413,12 +5765,29 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       ; value = compiled_val
       ; value_slot
       }
+  | Package_addr { pkg; index; slot_kinds; content_ty = _ } ->
+    let%bind pkg_layout = package_fixed_layout_of_slot_kinds t ctx slot_kinds in
+    let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
+    let%bind compiled_pkg = lower_expr t ctx env pkg ~tail:false in
+    (match List.nth slot_kinds index with
+     | Some { kind = Val _; _ } ->
+       let offset = Layout.address_offset pkg_layout [ Field index ] in
+       Ok
+         (Compiled.Expr.Package_addr_inline
+            { pkg = compiled_pkg; pkg_slot; offset })
+     | Some { kind = Unsized_val _ | Mut _ | Unsized_mut _; _ } ->
+       let place = Layout.place pkg_layout [ Field index ] in
+       Ok
+         (Compiled.Expr.Package_addr_ptr { pkg = compiled_pkg; pkg_slot; place })
+     | Some { kind = Exn; _ } | None ->
+       Or_error.error_s
+         [%message "Lower: Package_addr on invalid slot" (index : int)])
   | Package_addr_mut { pkg; index; slot_kinds; content_ty = _ } ->
-    let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+    let%bind pkg_layout = package_fixed_layout_of_slot_kinds t ctx slot_kinds in
     let place = Layout.place pkg_layout [ Field index ] in
     let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
     let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
-    Compiled.Expr.Package_addr_mut { pkg = compiled_pkg; pkg_slot; place }
+    Compiled.Expr.Package_addr_ptr { pkg = compiled_pkg; pkg_slot; place }
   | Fresh_exn { name } -> Ok (Compiled.Expr.Fresh_exn { name })
   | Dynamic_exn_construct { source; modalities = _; args } ->
     let%bind compiled_source =
@@ -5436,7 +5805,9 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         let%map compiled = lower_var t ctx env tag_expr ~tail:false vr in
         Compiled.Expr.Tag_expr { expr = compiled; slot }
       | Package_slot { pkg; index; slot_kinds } ->
-        let%bind pkg_layout = package_layout_of_slot_kinds t ctx slot_kinds in
+        let%bind pkg_layout =
+          package_fixed_layout_of_slot_kinds t ctx slot_kinds
+        in
         let place = Layout.place pkg_layout [ Field index ] in
         let pkg_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
         let%map compiled_pkg = lower_expr t ctx env pkg ~tail:false in
@@ -5601,7 +5972,7 @@ let compile_expr
                     ~data:
                       (Binding.Local { slot; cell = Imm_cell cell_slot; ty })
                 in
-                env, (cell_slot, value_slot, slot.layout, slot) :: cells)
+                env, (cell_slot, value_slot, slot.layout, ty, slot) :: cells)
               else (
                 let env =
                   Map.set
@@ -5627,11 +5998,14 @@ let compile_expr
           List.fold
             bound_cells
             ~init:body
-            ~f:(fun in_ (cell_slot, value_slot, content_layout, slot) ->
+            ~f:
+              (fun
+                in_ (cell_slot, value_slot, content_layout, content_ty, slot) ->
               Compiled.Expr.Let_mut_cell
                 { slot = cell_slot
                 ; value_slot
                 ; content_layout
+                ; content_ty
                 ; placement = Compiled.Placement.Region
                 ; body = Compiled.Expr.Local slot
                 ; in_

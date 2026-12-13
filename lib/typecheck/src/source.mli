@@ -280,6 +280,13 @@ module Expr : sig
           ; content_ty : Type.ty
           ; value : t
           }
+      | Package_addr of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Type.Package_slot.t list
+          ; content_ty : Type.ty
+          ; ptr_ty : Type.ty
+          }
       | Package_addr_mut of
           { pkg : t
           ; index : int

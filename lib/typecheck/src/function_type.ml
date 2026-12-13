@@ -72,6 +72,13 @@ let create
   let arity = List.length args in
   let level_arities = List.map levels ~f:(fun (args, _) -> List.length args) in
   let args = args @ List.concat_map levels ~f:fst in
+  List.iter args ~f:(fun (_, (annot : Syntax.Annot.t)) ->
+    Option.iter
+      annot.ty
+      ~f:(Type_env.Annotation_vars.pre_register_unsized scope.annotation_vars));
+  Option.iter
+    annot
+    ~f:(Type_env.Annotation_vars.pre_register_unsized scope.annotation_vars);
   let annot_type = function
     | None -> Scope.fresh_ty t scope, None, None
     | Some annot ->
@@ -120,10 +127,13 @@ let create
     | (`Fresh | `Join), _ -> annot_type annot
   in
   let res_ty =
-    match annot with
-    | Some _ -> require_sized ~loc res_ty
-    | None -> res_ty
+    match annot, args with
+    | Some _, _ | None, _ :: _ -> require_sized ~loc res_ty
+    | None, [] -> res_ty
   in
+  (match Type_env.Annotation_vars.verify_unsized scope.annotation_vars with
+   | Ok () -> ()
+   | Error err -> ignore (Scope.report scope err : Error_sink.Reported.t));
   let export_c_ints = if c_export then Some (arg_c_ints, res_c_int) else None in
   let res_mode = moded res_mode in
   let partial_modes =

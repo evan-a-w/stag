@@ -2144,3 +2144,118 @@ let res_ds_env = tail_ds_mixed_env 9
      (triggered_gc true) (roots 0))
     |}]
 ;;
+
+let%expect_test "unsized modules: GC stress with interior pointers, zero-sized \
+                 unit payload, and stack_ packages"
+  =
+  let source =
+    {|
+module type CELL_U = sig
+  type t : unsized
+  val mut cur : t
+  val fresh : t
+  val step : ptr[t] @ local -> int
+  val peek : ptr[t] @ local read_only -> int
+end
+
+type mix = { n : int; s : string; b : box[int] }
+
+let churn n =
+  let go i acc =
+    match Int.le i 0 with
+    | true -> acc
+    | false ->
+      let s = String.append "gc-churn-" (Int.to_string i) in
+      go (Int.sub i 1) (Int.add acc (String.length s))
+  in
+  go n 0
+
+let run_heap (_ : unit) =
+  let p : (module CELL_U) =
+    (module struct
+      type t = mix
+      let mut cur = { n = 10; s = "heap"; b = Box.make 5 }
+      let fresh = { n = 20; s = "init"; b = Box.make 7 }
+      let step (r : ptr[t] @ local) =
+        let c = r.* in
+        r.* <- { n = Int.add c.n 1; s = c.s; b = Box.make (Int.add c.b.* 2) };
+        Int.add c.n (Int.add (String.length c.s) c.b.*)
+      let peek (r : ptr[t] @ local read_only) =
+        Int.add r.*.n (Int.add (String.length r.*.s) r.*.b.*)
+    end : CELL_U)
+  in
+  let module M = (val p) in
+  let pc = &M.cur in
+  let pf = &M.fresh in
+  let step = M.step in
+  let peek = M.peek in
+  let _ = churn 400 in
+  let a = step pc in
+  let _ = churn 400 in
+  let b = step pc in
+  let c = peek pf in
+  Int.add a (Int.add b c)
+
+let run_unit (_ : unit) =
+  let p : (module CELL_U) =
+    (module struct
+      type t = unit
+      let mut cur = ()
+      let fresh = ()
+      let step (_ : ptr[t] @ local) = 3
+      let peek (_ : ptr[t] @ local read_only) = 4
+    end : CELL_U)
+  in
+  let module M = (val p) in
+  let pc = &M.cur in
+  let pf = &M.fresh in
+  let step = M.step in
+  let peek = M.peek in
+  let _ = churn 400 in
+  Int.add (step pc) (peek pf)
+
+module type STACK_CELL_U = sig
+  type t : unsized
+  val mut cur : t
+  val tag : int
+  val step : ptr[t] @ local -> int
+end
+
+let run_stack (_ : unit) =
+  region_ (
+    let p =
+      stack_ (module struct
+        type t = mix
+        let mut cur = { n = 1; s = "ds"; b = Box.make 2 }
+        let tag = 10
+        let step (r : ptr[t] @ local) =
+          let c = r.* in
+          r.* <- { n = Int.add c.n 1; s = c.s; b = Box.make (Int.add c.b.* 1) };
+          Int.add c.n (Int.add (String.length c.s) c.b.*)
+      end : STACK_CELL_U)
+    in
+    let module M = (val p) in
+    let _ = churn 400 in
+    let a = M.step (&M.cur) in
+    let b = M.step (&M.cur) in
+    let p_tag = &M.tag in
+    Int.add a (Int.add b p_tag.*)
+  )
+
+let res_heap = run_heap ()
+let res_unit = run_unit ()
+let res_stack = run_stack ()
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "res_heap"; "res_unit"; "res_stack" ] source
+  in
+  print_s
+    [%message
+      "" (vals : (string * string) list) (triggered_gc : bool) (roots : int)];
+  [%expect
+    {|
+    ((vals ((res_heap 72) (res_unit 7) (res_stack 22))) (triggered_gc true)
+     (roots 0))
+    |}]
+;;

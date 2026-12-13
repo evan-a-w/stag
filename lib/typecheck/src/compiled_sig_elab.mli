@@ -11,6 +11,7 @@ val elaborate
   :  ?viewpoint:Module_scope.t
   -> ?report:(Typecheck_error.t -> Error_sink.Reported.t)
   -> ?enclosing:Type_env.Enclosing_vars.t
+  -> ?local_lookup:Type_env.Local_lookup.t
   -> Fresh.t
   -> Program_env.t
   -> Module_scope.t

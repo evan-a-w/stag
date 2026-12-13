@@ -113,7 +113,7 @@ let generated_concrete_types ~path items =
         List.concat_map params ~f:(fun (param, param_items) ->
           go ~module_path:(Module_path.child sub (Name param)) param_items)
         @ go ~module_path:sub inner
-      | Type { kind = Abstract; _ }
+      | Type { kind = Abstract | Abstract_unsized; _ }
       | Value _
       | Exception _
       | Module_alias _

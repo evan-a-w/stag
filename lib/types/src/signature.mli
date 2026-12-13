@@ -46,6 +46,7 @@ module Type_decl : sig
       (** Expanded: a recursive alias is a cyclic type, printed with the alias
           in place of the cycles reaching the whole body. *)
       | Abstract
+      | Abstract_unsized
     [@@deriving sexp_of]
 
     val of_package_kind : Type.package_type_kind -> t

@@ -29,13 +29,24 @@ let expect_decl_ref ~state ~intrinsic arg_addr =
         "Intrinsic_eval: expected decl ref handle" (intrinsic : Intrinsic.t)]
 ;;
 
-let alloc_box_or_ptr ~state ~resolve_box_placement ~arg_layout ~arg_addr ~dst =
+let alloc_box_or_ptr
+  ~state
+  ~resolve_box_placement
+  ~intrinsic_info
+  ~arg_layout
+  ~arg_addr
+  ~dst
+  =
   let rt = Runtime_state.rt state in
   let has_ds_ptr =
     Layout_mem.layout_has_data_stack rt arg_layout ~addr:arg_addr
   in
   let placement = resolve_box_placement ~has_ds_ptr in
   let blk = Runtime_state.alloc_block state ~placement arg_layout in
+  (match intrinsic_info with
+   | Some (Compiled.Intrinsic_info.Cell ty) ->
+     Runtime_state.register_cell state blk ty
+   | Some (Array _ | Run _ | Erase _ | Static_buf _) | None -> ());
   Memory.store_addr dst blk;
   Layout_mem.copy arg_layout ~src:arg_addr ~dst:blk
 ;;
@@ -44,7 +55,7 @@ let require_array_info ~intrinsic
   : Compiled.Intrinsic_info.t option -> Compiled.Array_info.t
   = function
   | Some (Array info) -> info
-  | Some (Run _ | Erase _ | Static_buf _) | None ->
+  | Some (Run _ | Erase _ | Static_buf _ | Cell _) | None ->
     raise_s
       [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
 ;;
@@ -89,14 +100,18 @@ let eval
     Ok ()
   | Type_ref_path ->
     let ref_ = expect_decl_ref ~state ~intrinsic args.(0).Arg.addr in
-    Syntax_lift.write_type_ref_path
-      ~state
-      ~runtime_types
-      ~dst
-      (match reflect with
+    (match
+       match reflect with
        | Some (reflect : Reflector.t) -> reflect.type_path ref_
-       | None -> Decl_ref.root_path ref_);
-    Ok ()
+       | None -> Decl_ref.root_path_opt ref_
+     with
+     | Some path ->
+       Syntax_lift.write_type_ref_path ~state ~runtime_types ~dst path;
+       Ok ()
+     | None ->
+       runtime_error
+         ~loc
+         "Stag.Type_ref.path: local or package type has no global path")
   | Raise ->
     let exn_addr = Memory.load_addr args.(0).Arg.addr in
     raise_stag_exn ~loc exn_addr;
@@ -116,7 +131,13 @@ let eval
            { Runtime_error.loc; kind = Exited (Int64.to_int_trunc code) })
   | Ptr_make | Box_make ->
     let { Arg.layout = arg_layout; addr = arg_addr } = args.(0) in
-    alloc_box_or_ptr ~state ~resolve_box_placement ~arg_layout ~arg_addr ~dst;
+    alloc_box_or_ptr
+      ~state
+      ~resolve_box_placement
+      ~intrinsic_info
+      ~arg_layout
+      ~arg_addr
+      ~dst;
     Ok ()
   | Assume_global | Transmute | Opaque_identity ->
     let { Arg.layout = arg_layout; addr = arg_addr } = args.(0) in
@@ -339,7 +360,7 @@ let eval
          match intrinsic_info with
          | Some (Erase { inner_ty; caller_viewpoint }) ->
            inner_ty, caller_viewpoint
-         | Some (Array _ | Run _ | Static_buf _) | None -> None, None
+         | Some (Array _ | Run _ | Static_buf _ | Cell _) | None -> None, None
        in
        (match
           Erase.code

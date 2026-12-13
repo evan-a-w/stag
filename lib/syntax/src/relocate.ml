@@ -260,7 +260,9 @@ and mode_constraint
     Mode_expr.Constraint.Submode { lower; upper }
   | Pointer_free var, Pointer_free var' when Mode_expr.Layout_var.equal var var'
     -> Some generated
-  | (Submode _ | Pointer_free _), _ -> None
+  | Unsized var, Unsized var' when Mode_expr.Layout_var.equal var var' ->
+    Some generated
+  | (Submode _ | Pointer_free _ | Unsized _), _ -> None
 
 and annot ({ ty; mode } : Annot.t) ({ ty = ty'; mode = mode' } : Annot.t) =
   let* ty = option type_expr ty ty' in
@@ -656,11 +658,18 @@ and type_decl
       let+ t = type_expr t t' in
       Type_decl.Kind.Alias t
     | Abstract, Abstract -> Some kind
+    | Abstract_unsized, Abstract_unsized -> Some kind
     | Splice e, Splice e' ->
       let+ txt = expr e.txt e'.txt in
       Type_decl.Kind.Splice { e' with txt }
-    | (Variant _ | Record _ | Alias _ | Abstract | Splice _ | Malformed _), _ ->
-      None
+    | ( ( Variant _
+        | Record _
+        | Alias _
+        | Abstract
+        | Abstract_unsized
+        | Splice _
+        | Malformed _ )
+      , _ ) -> None
   in
   { Type_decl.name = n; params; kind; nonrec_ }
 

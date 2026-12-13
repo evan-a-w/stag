@@ -50,8 +50,8 @@ let main = (M.x, M.y, N.y)
       type t
       val n : int
     end
-    val abstract : Stag.Type.t['a] -> bool
-    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+    val abstract : Stag.Type.t['a] -> bool with 'a : unsized
+    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
     module F (O : sig
       type t
       val n : int
@@ -107,8 +107,8 @@ let main = (M.a, M.b, M.c 5)
       type t
       val n : int
     end
-    val abstract : Stag.Type.t['a] -> bool
-    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+    val abstract : Stag.Type.t['a] -> bool with 'a : unsized
+    val gen : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
     module F (O : sig
       type t
       val n : int

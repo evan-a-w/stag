@@ -425,8 +425,11 @@ module Type_visibility : sig
   type t =
     | Transparent
     | Abstract
+    | Abstract_unsized
     | Hidden
   [@@deriving sexp_of, compare, equal]
+
+  val is_abstract : t -> bool
 end
 
 (** Visibility of the type [name] as seen from [t]: [Abstract] if a crossed seal

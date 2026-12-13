@@ -29,7 +29,9 @@ module Decoded : sig
   module Package_slot : sig
     type kind =
       | Val of Recorded.t
+      | Unsized_val of Recorded.t
       | Mut of Recorded.t
+      | Unsized_mut of Recorded.t
       | Exn
     [@@deriving sexp_of]
 
@@ -247,6 +249,12 @@ module Decoded : sig
           ; slot_kinds : Package_slot.t list
           ; content_ty : Recorded.t
           ; value : t
+          }
+      | Package_addr of
+          { pkg : t
+          ; index : int
+          ; slot_kinds : Package_slot.t list
+          ; content_ty : Recorded.t
           }
       | Package_addr_mut of
           { pkg : t

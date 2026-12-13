@@ -490,6 +490,7 @@ module Defs = struct
     | Record of (Name.t * type_expr) list
     | Alias of type_expr
     | Abstract
+    | Abstract_unsized
     | Splice of expr Located.t
     (** [type t = .~e], located at [.~e]: the definition
         [e : Stag.Type_decl.Kind.t] evaluates to at compile time, or an
@@ -867,6 +868,7 @@ module Type_decl = struct
       | Record of (Name.t * Type_expr.t) list
       | Alias of Type_expr.t
       | Abstract
+      | Abstract_unsized
       | Splice of expr Located.t
       | Malformed of t
 

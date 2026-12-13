@@ -163,6 +163,7 @@ let%expect_test "Round 3 #4: Mono_type.Key shares synthetic IDs across sibling \
     Type.PVal
       { name
       ; mut_ = false
+      ; unsized = false
       ; ty
       ; stage = Nonportable
       ; provenance = Gc

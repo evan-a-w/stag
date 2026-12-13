@@ -451,6 +451,7 @@ module Of_value = struct
                             ; upper = arg 1 (mode_term ~loc)
                             }
                         | "Pointer_free", 1 -> Pointer_free (arg 0 layout_var)
+                        | "Unsized", 1 -> Unsized (arg 0 layout_var)
                         | _ -> raise Bad_arguments)
                   in
                   match Mode_expr.Constraint.check constraint_ with
@@ -665,6 +666,7 @@ module Of_value = struct
                (fields (pair (name Lower ~loc) (type_expr ~at:Member ~loc))))
         | "Alias", 1 -> Alias (arg 0 (type_expr ~loc))
         | "Abstract", 0 -> Abstract
+        | "Abstract_unsized", 0 -> Abstract_unsized
         | "Splice", 1 -> Splice (Located.create ~loc (arg 0 (expr ~loc)))
         | _ -> raise Bad_arguments)
 

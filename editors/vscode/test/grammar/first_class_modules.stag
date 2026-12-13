@@ -99,3 +99,28 @@ type m = (module S with module N = M)
 (*                 ^^^^ keyword.control.with.stag
 (*                      ^^^^^^ storage.type.module.stag
 (*                             ^ entity.name.namespace.stag
+module type UNSIZED_SIG = sig
+  type t : unsized
+(*^^^^ storage.type.type.stag
+(*     ^ entity.name.type.stag
+(*       ^ keyword.operator.colon.stag
+(*         ^^^^^^^ storage.modifier.unsized.stag
+  type u['a] : unsized
+(*^^^^ storage.type.type.stag
+(*     ^ entity.name.type.stag
+(*             ^^^^^^^ storage.modifier.unsized.stag
+  type nonrec v : unsized
+(*^^^^ storage.type.type.stag
+(*     ^^^^^^ keyword.other.nonrec.stag
+(*            ^ entity.name.type.stag
+(*                ^^^^^^^ storage.modifier.unsized.stag
+  val x : t
+  val mut y : t
+end
+let id_ptr (p : ptr['a]) : ptr['a] @ 'm with 'a : unsized = p
+(*                                      ^^^^ keyword.control.with.stag
+(*                                           ^^ entity.name.type.parameter.stag
+(*                                              ^ keyword.operator.colon.stag
+(*                                                ^^^^^^^ storage.modifier.unsized.stag
+let idx_annot (a : array[unsized]) = (a.[0] : unsized)
+(*                                            ^^^^^^^ - storage.modifier.unsized.stag

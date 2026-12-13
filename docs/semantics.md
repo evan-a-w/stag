@@ -139,10 +139,15 @@ it are reads and stores of the place:
   closure capturing it), and a `read_only` pointer for an immutable local
   (`let`, parameter, pattern binding, or concrete `let module M = struct ... end`
   binding; its value must be `global` modulo crossing, and `&x` cannot be taken
-  in `x`'s own recursive definition). It is `local`, so cannot escape the variable's region (nor be
-  taken in an `exclave_`, whose region has ended), though it may leave a
-  closure or a `region_` inside it. A toplevel or a variable of another stage
-  (`.< &x >.` of an `x` outside the quote) has no address.
+  in `x`'s own recursive definition). It is `local`, so cannot escape the
+  variable's region (nor be taken in an `exclave_`, whose region has ended),
+  though it may leave a closure or a `region_` inside it. On an unpacked
+  package (`let module S = (val p)`), `&S.x` also works on both `val mut` slots
+  (at the slot's access mode) and immutable `val` slots (`read_only`, including
+  unsized `val`s; the package must be `global` modulo crossing unless the
+  underlying slot is `val mut`), inheriting the package's locality and
+  provenance. A toplevel or a variable of another stage (`.< &x >.` of an `x`
+  outside the quote) has no address.
 - Locality, access and provenance come from the base: `&p.*.f` of a
   `read_only` `p` can't be stored through, and of a `local` one is `local`.
   The pointer's cell modality is the base's composed with the fields' along

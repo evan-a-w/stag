@@ -243,7 +243,7 @@ let decode_string_list ~runtime_types ~src =
   let constructors =
     match decl.kind with
     | Variant ctors -> ctors
-    | Record _ | Alias _ | Abstract ->
+    | Record _ | Alias _ | Abstract | Abstract_unsized ->
       raise_s [%message "Prim_eval: prelude list is not a variant"]
   in
   let list_ty = Type.TCon (list_name, [ ATy Type.string ]) in
@@ -284,7 +284,7 @@ let decode_string_option ~runtime_types ~src =
   let constructors =
     match decl.kind with
     | Variant ctors -> ctors
-    | Record _ | Alias _ | Abstract ->
+    | Record _ | Alias _ | Abstract | Abstract_unsized ->
       raise_s [%message "Prim_eval: prelude option is not a variant"]
   in
   let opt_ty = Type.TCon (option_name, [ ATy Type.string ]) in

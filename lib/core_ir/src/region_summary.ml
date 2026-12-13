@@ -158,7 +158,7 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
     | Quote { splices; _ } ->
       Array.iter splices ~f:(fun (sub, _, _) ->
         go ~region_depth ~exited_fn_region sub)
-    | Pack { placement; pkg_layout; slots } ->
+    | Pack { placement; pkg_layout; slots; meta = _ } ->
       note_placement ~region_depth ~exited_fn_region placement;
       if region_depth = 0 && Layout.has_ptrs pkg_layout
       then
@@ -167,14 +167,21 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
         else direct_needs_region := true;
       Array.iter slots ~f:(fun (_, slot_op) ->
         match slot_op with
-        | Val { expr; _ } | Exn_tag_expr { expr; _ } ->
-          go ~region_depth ~exited_fn_region expr
-        | Mut_pkg_slot { pkg; _ } | Exn_pkg_slot { pkg; _ } ->
-          go ~region_depth ~exited_fn_region pkg
-        | Mut_local _ | Mut_capture _ | Mut_global _ | Exn_static _ -> ())
+        | Val { expr; _ }
+        | Unsized_val_inline { expr; _ }
+        | Exn_tag_expr { expr; _ } -> go ~region_depth ~exited_fn_region expr
+        | Unsized_val_pkg_slot { pkg; _ }
+        | Mut_pkg_slot { pkg; _ }
+        | Exn_pkg_slot { pkg; _ } -> go ~region_depth ~exited_fn_region pkg
+        | Mut_local _
+        | Mut_local_inline _
+        | Mut_capture _
+        | Mut_global _
+        | Exn_static _ -> ())
     | Package_get { pkg; _ }
     | Package_get_mut { pkg; _ }
-    | Package_addr_mut { pkg; _ } -> go ~region_depth ~exited_fn_region pkg
+    | Package_addr_inline { pkg; _ }
+    | Package_addr_ptr { pkg; _ } -> go ~region_depth ~exited_fn_region pkg
     | Package_set_mut { pkg; value; _ } ->
       go ~region_depth ~exited_fn_region pkg;
       go ~region_depth ~exited_fn_region value

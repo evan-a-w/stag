@@ -96,7 +96,8 @@ module Phase = struct
     | Compile_time of
         { reflect : Syntax.Decl_name.t -> Value.t Or_error.t
         ; type_path :
-            Decl_ref.t -> [ `Prelude of string list | `Program of string list ]
+            Decl_ref.t
+            -> [ `Prelude of string list | `Program of string list ] option
         }
     | Expect_test of { on_expect : string Located.t -> unit }
 
@@ -649,7 +650,7 @@ let may_contain_instantiable ~aliases ~memo (ty : Type.ty) : bool =
                          ctors
                          ~f:(fun (c : Signature.Constructor.t) ->
                            List.exists c.args ~f:check_member)
-                     | Abstract -> true))))
+                     | Abstract | Abstract_unsized -> true))))
       in
       if cacheable then Phys_memo.add memo ty res;
       res
@@ -1680,6 +1681,9 @@ and store_place t ~env ~level ~type_subst (expr : Typed.Expr.t)
     in
     (match pointer with
      | Ptr { cell; path } -> Eval_result.return { Store_place.cell; path }
+     | Box value ->
+       Eval_result.return
+         { Store_place.cell = Slot { Env.Slot.value = This value }; path = [] }
      | _ ->
        Eval_result.error_s
          [%message "Dereferenced a non-pointer" (pointer : Value.t)])
@@ -2316,6 +2320,25 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
            "Package_set_mut: expected a package"
              (pkg_val : Value.t)
              (index : int)])
+  | Package_addr { pkg; index; slot_kinds = _; content_ty = _ } ->
+    let%bindl.Local_result { global = pkg_val } =
+      eval t ~env ~level ~type_subst pkg
+    in
+    (match pkg_val with
+     | Value.Package slots when index < Array.length slots ->
+       (match slots.(index) with
+        | Val v ->
+          Eval_result.return
+            (Value.Ptr { cell = Slot { Env.Slot.value = This v }; path = [] })
+        | Mut slot ->
+          Eval_result.return (Value.Ptr { cell = Slot slot; path = [] })
+        | Exn _ ->
+          Eval_result.error_s
+            [%message "Package_addr: slot is an exception" (index : int)])
+     | _ ->
+       Eval_result.error_s
+         [%message
+           "Package_addr: expected a package" (pkg_val : Value.t) (index : int)])
   | Package_addr_mut { pkg; index; slot_kinds = _; content_ty = _ } ->
     let%bindl.Local_result { global = pkg_val } =
       eval t ~env ~level ~type_subst pkg
@@ -2627,11 +2650,16 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
         , [ Ref ref_ ] ) ->
         Eval_result.return (Value.String (Decl_ref.short_name ref_))
       | Type_ref_path, [ Ref ref_ ] ->
-        Eval_result.return
-          (Syntax_value.type_ref_path
-             (match t.phase with
-              | Compile_time { type_path; _ } -> type_path ref_
-              | Run_time | Expect_test _ -> Decl_ref.root_path ref_))
+        (match
+           match t.phase with
+           | Compile_time { type_path; _ } -> type_path ref_
+           | Run_time | Expect_test _ -> Decl_ref.root_path_opt ref_
+         with
+         | Some path -> Eval_result.return (Syntax_value.type_ref_path path)
+         | None ->
+           runtime_error
+             ~loc
+             "Stag.Type_ref.path: local or package type has no global path")
       | Raise, [ exn ] -> raise_exn ~loc exn
       | Exit, [ Int code ] ->
         if Phase.is_compile_time t.phase

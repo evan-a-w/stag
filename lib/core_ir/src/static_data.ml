@@ -5,6 +5,10 @@ module Word = struct
     | Int64 of int64
     | Fn_addr of Fn_id.t
     | Static_addr of Static_id.t
+    | Reloc of
+        { static_id : Static_id.t
+        ; offset : int
+        }
     | Null
     | Tag of int
   [@@deriving sexp_of, compare, equal]
@@ -13,7 +17,7 @@ module Word = struct
     match t with
     | Int64 _ | Null | Tag _ -> ()
     | Fn_addr fid -> f (Fn fid)
-    | Static_addr sid -> f (Static sid)
+    | Static_addr sid | Reloc { static_id = sid; offset = _ } -> f (Static sid)
   ;;
 end
 

@@ -639,7 +639,12 @@ let g (p : (module U_EXN)) = p
     val p : (module MODE_POLY_OK)
 
     === unsized abstract val rejected ===
-    ERROR: The value `x` of type `t` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    module type UNSIZED = sig
+      type t
+      val x : t
+    end
+    val f : (module UNSIZED) -> (module UNSIZED)
+
     === unsized abstract fn arg rejected ===
     ERROR: The value `f` of type `t -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
     === functor sig rejected ===
@@ -651,9 +656,24 @@ let g (p : (module U_EXN)) = p
     === coupled mode-poly val rejected ===
     ERROR: The value `f` in a first-class module package is mode-polymorphic without a unique most-general monomorphic mode; annotate its modes explicitly
     === unsized option/array/tuple/exception rejected ===
-    ERROR: The value `x` of type `option[t]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
-    ERROR: The value `x` of type `array[t]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
-    ERROR: The value `x` of type `t * int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    module type U_OPT = sig
+      type t
+      val x : option[t]
+    end
+    val g : (module U_OPT) -> (module U_OPT)
+
+    module type U_ARR = sig
+      type t
+      val x : array[t]
+    end
+    val g : (module U_ARR) -> (module U_ARR)
+
+    module type U_TUP = sig
+      type t
+      val x : t * int
+    end
+    val g : (module U_TUP) -> (module U_TUP)
+
     ERROR: The exception `E` of type `t` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
     |}]
 ;;
@@ -956,15 +976,36 @@ let f (p : (module S)) = p
   [%expect
     {|
     === nested TPackage smuggling outer abstract t ===
-    ERROR: The value `x` of type `#self0.t` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    ERROR: The value `x` of type `t` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
     === TCode smuggling abstract t ===
-    ERROR: The value `c` of type `<t>{}` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    module type S = sig
+      type t
+      val c : <t>{}
+    end
+    val f : (module S) -> (module S)
+
     === outer unpacked Local abstract t smuggled into new package ===
-    ERROR: The value `x` of type `D.t` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    module type OUTER = sig
+      type t
+      val v : box[t]
+    end
+    val f : (module OUTER) -> unit
+
     === parameterized recursive r[r[t]] smuggling abstract t ===
-    ERROR: The value `xs` of type `rec_list[rec_list[t]]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    type rec_list['a] = Nil | Cons of 'a * array[rec_list['a]]
+    module type S = sig
+      type t
+      val xs : rec_list[rec_list[t]]
+    end
+    val f : (module S) -> (module S)
+
     === parameterized recursive with second-occurrence unsized arg ===
-    ERROR: The value `x` of type `r[int]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    module type S = sig
+      type t
+      type r['a] = Empty | Node of int * array[r[t]]
+      val x : r[int]
+    end
+    val f : (module S) -> (module S)
     |}]
 ;;
 
@@ -1269,6 +1310,7 @@ let run _ =
        let kind_tag =
          match decl.kind with
          | Abstract -> "Abstract"
+         | Abstract_unsized -> "Abstract_unsized"
          | Alias _ -> "Alias"
          | Variant _ -> "Variant"
          | Record _ -> "Record"
@@ -1467,11 +1509,24 @@ module type S = sig
   val make : unit -> box[t]
 end
 let id (x : 'a) : 'a = x
-let id_box (b : box['a]) : box['a] = b
+let id_box (b : box['a]) : box['a] with 'a : unsized = b
 let ok (p : (module S)) =
   let module M = (val p) in
   let _ = id (M.make ()) in
   let _ = id_box (M.make ()) in
+  ()
+|};
+  print_endline "=== id_box without : unsized rejects box[M.t] ===";
+  check
+    {|
+module type S = sig
+  type t
+  val make : unit -> box[t]
+end
+let id_box_sized (b : box['a]) : box['a] = b
+let bad (p : (module S)) =
+  let module M = (val p) in
+  let _ = id_box_sized (M.make ()) in
   ()
 |};
   print_endline "=== unbox (M.make ()) rejected ===";
@@ -1596,9 +1651,11 @@ let bad (p : (module S)) =
       val make : unit -> box[t]
     end
     val id : 'a -> 'a
-    val id_box : box['a] -> box['a]
+    val id_box : box['a] -> box['a] with 'a : unsized
     val ok : (module S) -> unit
 
+    === id_box without : unsized rejects box[M.t] ===
+    ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     === unbox (M.make ()) rejected ===
     ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     === discard (M.make ()) rejected ===
@@ -1612,8 +1669,10 @@ let bad (p : (module S)) =
     === fun (x : M.t) -> () rejected ===
     ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     === sealed alias type s = U.t rejected on deref ===
+    ERROR: The type s does not match its declaration in the signature
     ERROR: The type `M.s` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     === sealed variant type s = T of U.t rejected on deref ===
+    ERROR: The type s does not match its declaration in the signature
     ERROR: The type `M.s` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     |}]
 ;;
@@ -1947,7 +2006,12 @@ let bad_addr_ptr_field (pkg : (module S)) =
     === &(M.b.*).`y on box of poly record with unsized abstract field ===
     ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     === &(M.b.*) on box of unsized abstract type ===
-    ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    module type S = sig
+      type t
+      val b : box[t]
+    end
+    val bad_addr_box : (module S) -> unit
+
     === &(M.p.*).y on ptr of record with unsized abstract field ===
     ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
     |}]
@@ -2056,5 +2120,1303 @@ let bad_nonconst (s : string) =
 
     === spliced local exn with @@ const rejects non-const argument ===
     ERROR: This is portable, because s is a parameter, which may differ between calls (at test.stag:3:2-9:5), then s is used (at test.stag:3:2-9:5), but must be at most const, because it is held by a field or argument with a modality (at test.stag:7:16-17), then its type turned out to be string, which has pointers, then s is used (at test.stag:7:16-17)
+    |}]
+;;
+
+let%expect_test "Milestone 3 Phase 1+2: type t : unsized in seals, sigs, \
+                 functors, with type"
+  =
+  print_endline "=== viewpoint-aware seal: sized inside, unsized outside ===";
+  check
+    {|
+module type HIDDEN = sig
+  type t : unsized
+  val make : unit -> box[t]
+end
+module M : HIDDEN = struct
+  type t = int * int
+  let make (_ : unit) =
+    let pair : t = (1, 2) in
+    Box.make pair
+end
+let ok_ptr (b : box[M.t]) = &(b.*)
+|};
+  print_endline "=== outside seal: reading M.t by value rejected ===";
+  check
+    {|
+module type HIDDEN = sig
+  type t : unsized
+  val make : unit -> box[t]
+end
+module M : HIDDEN = struct
+  type t = int
+  let make (_ : unit) = Box.make 1
+end
+let bad (_ : unit) = (M.make ()).*
+|};
+  print_endline "=== compound type u = M.t * int outside seal is unsized ===";
+  check
+    {|
+module type HIDDEN = sig
+  type t : unsized
+end
+module M : HIDDEN = struct
+  type t = int
+end
+type u = M.t * int
+let bad (b : box[u]) = b.*
+|};
+  print_endline "=== sig matching: unsized does NOT satisfy sized ===";
+  check
+    {|
+module type UNSIZED_T = sig
+  type t : unsized
+end
+module type SIZED_T = sig
+  type t
+end
+module F (X : UNSIZED_T) : SIZED_T = struct
+  type t = X.t
+end
+|};
+  print_endline "=== sig matching: sized satisfies unsized ===";
+  check
+    {|
+module type UNSIZED_T = sig
+  type t : unsized
+end
+module type SIZED_T = sig
+  type t
+end
+module F (X : SIZED_T) : UNSIZED_T = struct
+  type t = X.t
+end
+|};
+  print_endline "=== with type strengthens Abstract_unsized to sized ===";
+  check
+    {|
+module type UNSIZED_T = sig
+  type t : unsized
+  val b : box[t]
+end
+module M : UNSIZED_T with type t = int = struct
+  type t = int
+  let b = Box.make 42
+end
+let ok = M.b.*
+|};
+  print_endline "=== with type rejects unsized RHS for sized Abstract ===";
+  check
+    {|
+module type UNSIZED_T = sig
+  type t : unsized
+end
+module type SIZED_T = sig
+  type t
+end
+module F (X : UNSIZED_T) (Y : SIZED_T with type t = X.t) = struct
+end
+|};
+  print_endline "=== type t : unsized rejected in struct toplevel ===";
+  check {|
+type t : unsized
+|};
+  print_endline "=== type t : unsized rejected in local struct ===";
+  check
+    {|
+let f (_ : unit) =
+  let module L = struct
+    type t : unsized
+  end in
+  ()
+|};
+  [%expect
+    {|
+    === viewpoint-aware seal: sized inside, unsized outside ===
+    module type HIDDEN = sig
+      type t : unsized
+      val make : unit -> box[t]
+    end
+    module M : sig
+      type t : unsized
+      val make : unit -> box[t]
+    end
+    val ok_ptr : box[M.t] -> box[M.t]
+
+    === outside seal: reading M.t by value rejected ===
+    ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === compound type u = M.t * int outside seal is unsized ===
+    ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === sig matching: unsized does NOT satisfy sized ===
+    ERROR: The type t does not match its declaration in the signature
+    === sig matching: sized satisfies unsized ===
+    module type UNSIZED_T = sig
+      type t : unsized
+    end
+    module type SIZED_T = sig
+      type t
+    end
+    module F (X : sig
+      type t
+    end) : sig
+      type t : unsized
+    end
+
+    === with type strengthens Abstract_unsized to sized ===
+    module type UNSIZED_T = sig
+      type t : unsized
+      val b : box[t]
+    end
+    module M : sig
+      type t = int
+      val b : box[t]
+    end
+    val ok : M.t
+
+    === with type rejects unsized RHS for sized Abstract ===
+    ERROR: The type t is sized in the signature, so it can't be constrained to an unsized type
+    === type t : unsized rejected in struct toplevel ===
+    ERROR: The type t cannot be declared `: unsized` in a structure: `type t : unsized` is only allowed in signatures
+    === type t : unsized rejected in local struct ===
+    ERROR: The type t cannot be declared `: unsized` in a structure: `type t : unsized` is only allowed in signatures
+    |}]
+;;
+
+let%expect_test "Milestone 3 Phase 1+2: 'a : unsized constraints, generality, \
+                 prelude"
+  =
+  print_endline "=== 'a : unsized and ..'r : unsized in annotations ===";
+  check
+    {|
+let id_ptr (p : ptr['a]) : ptr['a] with 'a : unsized = p
+let id_row (p : ptr[{..'r}]) : ptr[{..'r}] with ..'r : unsized = p
+|};
+  print_endline "=== pointer_free + unsized conflict rejected (both orders) ===";
+  check
+    {|
+module type BAD1 = sig
+  val f : ptr['a] -> unit with 'a : pointer_free and 'a : unsized
+end
+|};
+  check
+    {|
+module type BAD2 = sig
+  val f : ptr['a] -> unit with 'a : unsized and 'a : pointer_free
+end
+|};
+  print_endline "=== unbound 'a : unsized rejected ===";
+  check
+    {|
+module type BAD_UNBOUND = sig
+  val f : int -> int with 'a : unsized
+end
+|};
+  print_endline "=== Layout_generality: unsized impl satisfies sized sig ===";
+  check
+    {|
+module type SIZED_SIG = sig
+  val f : ptr['a] -> ptr['a]
+end
+module M : SIZED_SIG = struct
+  let f (p : ptr['a]) : ptr['a] with 'a : unsized = p
+end
+|};
+  print_endline "=== Layout_generality: sized impl rejected by unsized sig ===";
+  check
+    {|
+module type UNSIZED_SIG = sig
+  val f : ptr['a] -> ptr['a] with 'a : unsized
+end
+module M : UNSIZED_SIG = struct
+  let f (p : ptr['a]) : ptr['a] = p
+end
+|};
+  print_endline "=== Stag.Type.expr and Ptr.at / Box.at accept unsized M.t ===";
+  check
+    {|
+module type HIDDEN = sig
+  type t : unsized
+  val p : ptr[t]
+  val b : box[t]
+end
+module M : HIDDEN = struct
+  type t = int
+  let p = Ptr.make 1
+  let b = Box.make 1
+end
+let reflect_t (_ : unit) = Stag.Type.expr (type M.t)
+let pass_ptr (o : offset[M.t, int]) = Ptr.at M.p o
+let pass_box (o : offset[M.t, int]) = Box.at M.b o
+|};
+  [%expect
+    {|
+    === 'a : unsized and ..'r : unsized in annotations ===
+    val id_ptr : ptr['a] -> ptr['a] with 'a : unsized
+    val id_row : ptr[{..'a}] -> ptr[{..'a}] with ..'a : unsized
+
+    === pointer_free + unsized conflict rejected (both orders) ===
+    ERROR: This mode is invalid: 'a cannot be both pointer_free and unsized
+    ERROR: This mode is invalid: 'a cannot be both pointer_free and unsized
+    === unbound 'a : unsized rejected ===
+    ERROR: The constrained variable 'a is not in the type
+    === Layout_generality: unsized impl satisfies sized sig ===
+    module type SIZED_SIG = sig
+      val f : ptr['a] -> ptr['a]
+    end
+    module M : sig
+      val f : ptr['a] -> ptr['a]
+    end
+
+    === Layout_generality: sized impl rejected by unsized sig ===
+    ERROR: The value f has type ptr['a] @ 'm0 -> ptr['a] @ exclave('m0), which is not as general as the type ptr['a] -> ptr['a] with 'a : unsized of the signature
+    === Stag.Type.expr and Ptr.at / Box.at accept unsized M.t ===
+    module type HIDDEN = sig
+      type t : unsized
+      val p : ptr[t]
+      val b : box[t]
+    end
+    module M : sig
+      type t : unsized
+      val p : ptr[t]
+      val b : box[t]
+    end
+    val reflect_t : unit -> Stag.Type_expr.t
+    val pass_ptr : offset[M.t, int] -> ptr[int]
+    val pass_box : offset[M.t, int] -> box[int]
+    |}]
+;;
+
+let%expect_test "Milestone 3 Phase 1+2: unsized package vals, &S.x, repacking" =
+  print_endline
+    "=== (module sig type t ... end) == (module sig type t : unsized ... end) \
+     ===";
+  check
+    {|
+module type PKG_IMPLICIT = sig
+  type t
+  val x : t
+  val show : ptr[t] @ read_only -> int
+end
+module type PKG_EXPLICIT = sig
+  type t : unsized
+  val x : t
+  val show : ptr[t] @ read_only -> int
+end
+let coerce (p : (module PKG_IMPLICIT)) : (module PKG_EXPLICIT) = p
+|};
+  print_endline
+    "=== nested TPackage allowed when outer declares type t : unsized ===";
+  check
+    {|
+module type NESTED_OK = sig
+  type t : unsized
+  val inner : (module sig val x : t end)
+end
+let id (p : (module NESTED_OK)) = p
+|};
+  print_endline
+    "=== &S.x on immutable val is read_only, works on unsized val ===";
+  check
+    {|
+module type UNSIZED_VAL = sig
+  type t : unsized
+  val x : t
+  val show : ptr[t] @ read_only -> int
+end
+let use_val (p : (module UNSIZED_VAL)) =
+  let module S = (val p) in
+  S.show (&S.x)
+|};
+  print_endline
+    "=== writing through &S.x on immutable val rejected (read_only) ===";
+  check
+    {|
+module type IMMUT_INT = sig
+  val x : int
+end
+let bad_write (p : (module IMMUT_INT)) =
+  let module S = (val p) in
+  let ptr_x = &S.x in
+  ptr_x.* <- 2
+|};
+  print_endline
+    "=== &S.x on val mut works on unsized val mut; S.x <- rejected ===";
+  check
+    {|
+module type UNSIZED_MUT = sig
+  type t : unsized
+  val mut x : t
+  val bump : ptr[t] -> unit
+end
+let ok_mut (p : (module UNSIZED_MUT)) =
+  let module S = (val p) in
+  S.bump (&S.x)
+|};
+  check
+    {|
+module type UNSIZED_MUT = sig
+  type t : unsized
+  val mut x : t
+  val make : unit -> box[t]
+end
+let bad_set (p : (module UNSIZED_MUT)) =
+  let module S = (val p) in
+  S.x <- (S.make ()).*
+|};
+  print_endline "=== &S.x.f on unsized record rejected ===";
+  check
+    {|
+module type UNSIZED_REC = sig
+  type t : unsized
+  type r = { a : t; b : int }
+  val x : r
+end
+let bad_field (p : (module UNSIZED_REC)) =
+  let module S = (val p) in
+  let _ = &S.x.b in
+  ()
+|};
+  print_endline "=== repacking unsized val -> val and val mut -> val mut ok ===";
+  check
+    {|
+module type UNSIZED_VAL = sig
+  type t : unsized
+  val x : t
+end
+module type UNSIZED_MUT = sig
+  type t : unsized
+  val mut x : t
+end
+let repack_val (p : (module UNSIZED_VAL)) : (module UNSIZED_VAL) =
+  let module S = (val p) in
+  (module S : UNSIZED_VAL)
+let repack_mut (p : (module UNSIZED_MUT)) : (module UNSIZED_MUT) =
+  let module S = (val p) in
+  (module S : UNSIZED_MUT)
+|};
+  print_endline "=== repacking unsized val mut -> immutable val rejected ===";
+  check
+    {|
+module type UNSIZED_VAL = sig
+  type t : unsized
+  val x : t
+end
+module type UNSIZED_MUT = sig
+  type t : unsized
+  val mut x : t
+end
+let bad_snapshot (p : (module UNSIZED_MUT)) : (module UNSIZED_VAL) =
+  let module S = (val p) in
+  (module S : UNSIZED_VAL)
+|};
+  print_endline "=== reading unsized S.x by value rejected ===";
+  check
+    {|
+module type UNSIZED_VAL = sig
+  type t : unsized
+  val x : t
+end
+let bad_read (p : (module UNSIZED_VAL)) =
+  let module S = (val p) in
+  let _ = S.x in
+  ()
+|};
+  [%expect
+    {|
+    === (module sig type t ... end) == (module sig type t : unsized ... end) ===
+    module type PKG_IMPLICIT = sig
+      type t
+      val x : t
+      val show : ptr[t] @ read_only -> int
+    end
+    module type PKG_EXPLICIT = sig
+      type t : unsized
+      val x : t
+      val show : ptr[t] @ read_only -> int
+    end
+    val coerce : (module PKG_IMPLICIT) -> (module PKG_EXPLICIT)
+
+    === nested TPackage allowed when outer declares type t : unsized ===
+    module type NESTED_OK = sig
+      type t : unsized
+      val inner : (module sig val x : t end)
+    end
+    val id : (module NESTED_OK) -> (module NESTED_OK)
+
+    === &S.x on immutable val is read_only, works on unsized val ===
+    module type UNSIZED_VAL = sig
+      type t : unsized
+      val x : t
+      val show : ptr[t] @ read_only -> int
+    end
+    val use_val : (module UNSIZED_VAL) -> int
+
+    === writing through &S.x on immutable val rejected (read_only) ===
+    ERROR: This is read_only, because it is the address of package field S.x (at test.stag:7:14-18), then it is the address of S.x (at test.stag:7:14-18), then ptr_x is used (at test.stag:8:2-7), then it is read from a pointer's cell, which may hold it (at test.stag:8:2-9), then it is dereferenced (at test.stag:8:2-9), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at test.stag:8:2-9)
+    === &S.x on val mut works on unsized val mut; S.x <- rejected ===
+    module type UNSIZED_MUT = sig
+      type t : unsized
+      val mut x : t
+      val bump : ptr[t] -> unit
+    end
+    val ok_mut : (module UNSIZED_MUT) -> unit
+
+    ERROR: The type `S.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    ERROR: The type `S.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === &S.x.f on unsized record rejected ===
+    ERROR: The type `S.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === repacking unsized val -> val and val mut -> val mut ok ===
+    module type UNSIZED_VAL = sig
+      type t : unsized
+      val x : t
+    end
+    module type UNSIZED_MUT = sig
+      type t : unsized
+      val mut x : t
+    end
+    val repack_val : (module UNSIZED_VAL) -> (module UNSIZED_VAL)
+    val repack_mut : (module UNSIZED_MUT) -> (module UNSIZED_MUT)
+
+    === repacking unsized val mut -> immutable val rejected ===
+    ERROR: The type `S.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === reading unsized S.x by value rejected ===
+    ERROR: The type `S.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    |}]
+;;
+
+let%expect_test "M3 audit: local/regional &M.x locality escape vs crossing vs \
+                 val mut"
+  =
+  print_endline
+    "=== &M.x on local package with non-crossing box[int] rejected ===";
+  check
+    {|
+module type BOX_VAL = sig
+  val x : box[int]
+end
+let bad_local_box (p : (module BOX_VAL) @ local) =
+  let module M = (val p) in
+  let q = &M.x in
+  q.*
+|};
+  print_endline "=== &M.x on local package with unsized val rejected ===";
+  check
+    {|
+module type UNSIZED_VAL = sig
+  type t : unsized
+  val x : t
+  val show : ptr[t] @ local read_only -> int
+end
+let bad_local_unsized (p : (module UNSIZED_VAL) @ local) =
+  let module M = (val p) in
+  M.show (&M.x)
+|};
+  print_endline
+    "=== &M.x on local package with crossing int allowed (ptr stays local) ===";
+  check
+    {|
+module type INT_VAL = sig
+  val x : int
+end
+let ok_local_int (p : (module INT_VAL) @ local) =
+  let module M = (val p) in
+  (&M.x).*
+|};
+  print_endline "=== &M.x on local package with crossing int cannot escape ===";
+  check
+    {|
+module type INT_VAL = sig
+  val x : int
+end
+let bad_escape_int (p : (module INT_VAL) @ local) : ptr[int] @ global read_only =
+  let module M = (val p) in
+  &M.x
+|};
+  print_endline "=== &M.x on local package with val mut allowed ===";
+  check
+    {|
+module type UNSIZED_MUT = sig
+  type t : unsized
+  val mut x : t
+  val show : ptr[t] @ local read_only -> int
+end
+let ok_local_mut (p : (module UNSIZED_MUT) @ local) =
+  let module M = (val p) in
+  M.show (&M.x)
+|};
+  [%expect
+    {|
+    === &M.x on local package with non-crossing box[int] rejected ===
+    ERROR: This is regional, because it is annotated local (at test.stag:5:42-47), then p is passed to the function (at test.stag:6:2-8:5), then p is used (at test.stag:6:22-23), then M.x is used (at test.stag:7:10-14), but must be at most global, because the address of immutable package field M.x yields a pointer whose cell is global (at test.stag:7:10-14)
+    === &M.x on local package with unsized val rejected ===
+    ERROR: This is regional, because it is annotated local (at test.stag:7:50-55), then p is passed to the function (at test.stag:8:2-9:15), then p is used (at test.stag:8:22-23), then M.x is used (at test.stag:9:9-15), but must be at most global, because the address of immutable package field M.x yields a pointer whose cell is global (at test.stag:9:9-15)
+    === &M.x on local package with crossing int allowed (ptr stays local) ===
+    module type INT_VAL = sig
+      val x : int
+    end
+    val ok_local_int : (module INT_VAL) @ local -> int
+
+    === &M.x on local package with crossing int cannot escape ===
+    ERROR: This is local, because it is annotated local (at test.stag:5:43-48), then p is passed to the function (at test.stag:6:2-7:6), then p is used (at test.stag:6:22-23), then M.x is used (at test.stag:7:2-6), then it is the address of package field M.x (at test.stag:7:2-6), then it is the address of M.x (at test.stag:7:2-6), then the function returns it (at test.stag:6:17-24), but must be at most global, because it is annotated global (at test.stag:5:63-79)
+    === &M.x on local package with val mut allowed ===
+    module type UNSIZED_MUT = sig
+      type t : unsized
+      val mut x : t
+      val show : ptr[t] @ local read_only -> int
+    end
+    val ok_local_mut : (module UNSIZED_MUT) @ local -> int
+    |}]
+;;
+
+let%expect_test "M3 audit: nested TPackage type aliases and abstract types" =
+  print_endline
+    "=== nested TPackage with type u = t and val f : u -> int rejected ===";
+  check
+    {|
+module type NESTED_ALIAS_ARROW = sig
+  type t
+  val inner : (module sig
+    type u = t
+    val f : u -> int
+  end)
+end
+let f (x : (module NESTED_ALIAS_ARROW)) = x
+|};
+  print_endline
+    "=== nested TPackage with own abstract u and val f : u -> int rejected ===";
+  check
+    {|
+module type NESTED_INNER_ABSTRACT_ARROW = sig
+  val inner : (module sig
+    type u
+    val f : u -> int
+  end)
+end
+let f (x : (module NESTED_INNER_ABSTRACT_ARROW)) = x
+|};
+  print_endline "=== nested TPackage with type u = t and val x : u allowed ===";
+  check
+    {|
+module type NESTED_ALIAS_VAL = sig
+  type t : unsized
+  val inner : (module sig
+    type u = t
+    val x : u
+  end)
+end
+let f (x : (module NESTED_ALIAS_VAL)) = x
+|};
+  [%expect
+    {|
+    === nested TPackage with type u = t and val f : u -> int rejected ===
+    ERROR: The value `f` of type `t -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === nested TPackage with own abstract u and val f : u -> int rejected ===
+    ERROR: The value `f` of type `u -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === nested TPackage with type u = t and val x : u allowed ===
+    module type NESTED_ALIAS_VAL = sig
+      type t : unsized
+      val inner : (module sig type u = t val x : t end)
+    end
+    val f : (module NESTED_ALIAS_VAL) -> (module NESTED_ALIAS_VAL)
+    |}]
+;;
+
+let%expect_test "M3 audit: sig matching, with module, and local module sealing \
+                 of unsized types"
+  =
+  print_endline
+    "=== match_compiled_sig rejects sig type t = U.t end against sig type t \
+     end ===";
+  check
+    {|
+module type SIZED_PARAM = sig
+  type t
+end
+module F (X : SIZED_PARAM) = struct
+  type r = X.t
+end
+module G (U : sig type t : unsized end) (M : sig type t = U.t end) = struct
+  module R = F (M)
+end
+|};
+  print_endline
+    "=== S with module X = M rejects M with type t : unsized (underlying int) \
+     ===";
+  check
+    {|
+module M : sig
+  type t : unsized
+end = struct
+  type t = int
+end
+module type OUTER_SIZED = sig
+  module X : sig
+    type t
+  end
+end
+module type BAD_WITH = OUTER_SIZED with module X = M
+|};
+  print_endline
+    "=== let module L : sig type t end = M rejects M with type t : unsized ===";
+  check
+    {|
+module M : sig
+  type t : unsized
+end = struct
+  type t = int
+end
+let bad_local (_ : unit) =
+  let module L : sig type t end = M in
+  ()
+|};
+  print_endline "=== concrete parameterized local module seal stays sized ===";
+  check
+    {|
+let ok_param_local (_ : unit) =
+  let module M : sig
+    type t['a]
+    val make : 'a -> t['a]
+    val get : t['a] -> 'a
+  end = struct
+    type t['a] = 'a
+    let make x = x
+    let get x = x
+  end in
+  let v : M.t[int] = M.make 42 in
+  M.get v
+|};
+  [%expect
+    {|
+    === match_compiled_sig rejects sig type t = U.t end against sig type t end ===
+    ERROR: The argument for the parameter X of F does not match its signature: The type t does not match its declaration in the signature
+    === S with module X = M rejects M with type t : unsized (underlying int) ===
+    ERROR: The type t does not match its declaration in the signature
+    === let module L : sig type t end = M rejects M with type t : unsized ===
+    ERROR: The type t does not match its declaration in the signature
+    === concrete parameterized local module seal stays sized ===
+    val ok_param_local : unit -> int
+    |}]
+;;
+
+let%expect_test "M3 audit: unsized exceptions, package exn inner arrow, and \
+                 polymorphic recursion"
+  =
+  print_endline "=== regular sig exception with unsized payload rejected ===";
+  check
+    {|
+module type EXN_SIG = sig
+  type t : unsized
+  exception E of t
+end
+|};
+  print_endline "=== toplevel exception with unsized payload rejected ===";
+  check
+    {|
+module U : sig
+  type t : unsized
+end = struct
+  type t = int
+end
+exception E of U.t
+|};
+  print_endline "=== local struct exception with unsized payload rejected ===";
+  check
+    {|
+module U : sig
+  type t : unsized
+end = struct
+  type t = int
+end
+let f (_ : unit) =
+  let module L = struct
+    exception E of U.t
+  end in
+  ()
+|};
+  print_endline "=== package exception E of box[t -> int] rejected ===";
+  check
+    {|
+module type PKG_EXN_ARROW = sig
+  type t
+  exception E of box[t -> int]
+end
+let f (x : (module PKG_EXN_ARROW)) = x
+|};
+  print_endline
+    "=== package polymorphic recursion reaching unsized arrow rejected ===";
+  check
+    {|
+module type PKG_POLY_REC_BAD = sig
+  type t
+  type bad['a] = Leaf of ('a -> int) | Node of box[bad[t]]
+  val x : box[bad[int]]
+end
+let f (x : (module PKG_POLY_REC_BAD)) = x
+|};
+  print_endline "=== package polymorphic recursion staying sized allowed ===";
+  check
+    {|
+module type PKG_POLY_REC_OK = sig
+  type t
+  type ok['a] = Leaf of ('a -> int) | Node of box[ok[box['a]]]
+  val x : box[ok[int]]
+end
+let f (x : (module PKG_POLY_REC_OK)) = x
+|};
+  [%expect
+    {|
+    === regular sig exception with unsized payload rejected ===
+    ERROR: The type `#self0.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === toplevel exception with unsized payload rejected ===
+    ERROR: The type `U.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === local struct exception with unsized payload rejected ===
+    ERROR: The type `U.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === package exception E of box[t -> int] rejected ===
+    ERROR: The exception `E` of type `box[t -> int]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === package polymorphic recursion reaching unsized arrow rejected ===
+    ERROR: The value `x` of type `box[bad[int]]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === package polymorphic recursion staying sized allowed ===
+    module type PKG_POLY_REC_OK = sig
+      type t
+      type ok['a] = Leaf of ('a -> int) | Node of box[ok[box['a]]]
+      val x : box[ok[int]]
+    end
+    val f : (module PKG_POLY_REC_OK) -> (module PKG_POLY_REC_OK)
+    |}]
+;;
+
+let%expect_test "M3 audit: repacking toplevel unsized val mut vs quoted \
+                 immutable toplevel unsized val"
+  =
+  print_endline
+    "=== packing toplevel unsized val mut into immutable val rejected ===";
+  check
+    {|
+module M : sig
+  type t : unsized
+  val mut x : t
+end = struct
+  type t = int
+  let mut x = 1
+end
+module type IMMUT_PKG = sig
+  type t : unsized
+  val x : t
+end
+let bad_pack (_ : unit) : (module IMMUT_PKG) = (module M : IMMUT_PKG)
+|};
+  print_endline
+    "=== quoted & spliced pack of immutable toplevel unsized val allowed ===";
+  check_with_splices
+    {|
+module M : sig
+  type t : unsized
+  val x : t
+end = struct
+  type t = int
+  let x = 1
+end
+module type IMMUT_PKG = sig
+  type t : unsized
+  val x : t
+end
+let p : (module IMMUT_PKG) = .~( .<(module M : IMMUT_PKG)>. )
+|};
+  [%expect
+    {|
+    === packing toplevel unsized val mut into immutable val rejected ===
+    ERROR: The type `M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === quoted & spliced pack of immutable toplevel unsized val allowed ===
+    module M : sig
+      type t : unsized
+      val x : t
+    end
+    module type IMMUT_PKG = sig
+      type t : unsized
+      val x : t
+    end
+    val p : (module IMMUT_PKG)
+    |}]
+;;
+
+let%expect_test "M3 audit: function_type rejects unsized-annotated var forced \
+                 sized"
+  =
+  print_endline "=== returning unsized 'a by value rejected ===";
+  check {|
+let bad_ret (p : ptr['a]) : 'a with 'a : unsized = p.*
+|};
+  print_endline "=== taking unsized 'a by value rejected ===";
+  check {|
+let bad_arg (x : 'a) : unit with 'a : unsized = ()
+|};
+  print_endline "=== ptr['a] -> ptr['a] with 'a : unsized allowed ===";
+  check {|
+let ok_ptr (p : ptr['a]) : ptr['a] with 'a : unsized = p
+|};
+  [%expect
+    {|
+    === returning unsized 'a by value rejected ===
+    ERROR: This mode is invalid: 'a is already constrained to be sized
+    === taking unsized 'a by value rejected ===
+    ERROR: This mode is invalid: 'a is already constrained to be sized
+    === ptr['a] -> ptr['a] with 'a : unsized allowed ===
+    val ok_ptr : ptr['a] -> ptr['a] with 'a : unsized
+    |}]
+;;
+
+let%expect_test "Round 2 audit: nested module type in package, forward sneaky \
+                 type, and with module = local unpacked package"
+  =
+  print_endline
+    "=== nested module type in package rejects unsized arrow value ===";
+  check
+    {|
+module type OUTER_BAD_FN = sig
+  module type INNER = sig
+    type u
+    val x : u
+    val f : u -> int
+  end
+end
+let use_outer (p : (module OUTER_BAD_FN)) = p
+|};
+  print_endline
+    "=== nested module type in package rejects unsized exception ===";
+  check
+    {|
+module type OUTER_BAD_EXN = sig
+  module type INNER = sig
+    type u
+    val x : u
+    exception E of u
+  end
+end
+let use_outer (p : (module OUTER_BAD_EXN)) = p
+|};
+  print_endline
+    "=== valid nested module type in package marks val unsized matching direct \
+     elaboration ===";
+  check
+    {|
+module type DIRECT_INNER = sig
+  type u
+  val x : u
+end
+module type OUTER_OK = sig
+  module type INNER = sig
+    type u
+    val x : u
+  end
+end
+let roundtrip (p : (module OUTER_OK)) : (module DIRECT_INNER) =
+  let module O = (val p) in
+  let q : (module O.INNER) =
+    (module struct
+      type u = int
+      let x = 42
+    end : O.INNER)
+  in
+  q
+module type WRAPPER = sig
+  val p : (module OUTER_OK)
+end
+let use_wrapper (w : (module WRAPPER)) = w
+|};
+  print_endline
+    "=== forward-referenced sneaky type inside box in package rejected ===";
+  check
+    {|
+module type S = sig
+  type t
+  val x : box[sneaky[t]]
+end
+type u = (module S)
+type sneaky['a] = Sneaky of ('a -> int)
+|};
+  print_endline
+    "=== with module = local unpacked package with unsized type rejected ===";
+  check
+    {|
+module type INNER_UNSIZED = sig
+  type t : unsized
+end
+module type OUTER_SIZED = sig
+  module X : sig
+    type t
+  end
+  val f : X.t -> int
+end
+let bad_with_mod (p : (module INNER_UNSIZED)) =
+  let module M = (val p) in
+  let g (_ : (module OUTER_SIZED with module X = M)) = () in
+  ()
+|};
+  [%expect
+    {|
+    === nested module type in package rejects unsized arrow value ===
+    ERROR: The value `f` of type `u -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === nested module type in package rejects unsized exception ===
+    ERROR: The exception `E` of type `u` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === valid nested module type in package marks val unsized matching direct elaboration ===
+    module type DIRECT_INNER = sig
+      type u
+      val x : u
+    end
+    module type OUTER_OK = sig
+      module type INNER = sig
+        type u
+        val x : u
+      end
+    end
+    val roundtrip : (module OUTER_OK) -> (module DIRECT_INNER)
+    module type WRAPPER = sig
+      val p : (module OUTER_OK)
+    end
+    val use_wrapper : (module WRAPPER) -> (module WRAPPER)
+
+    === forward-referenced sneaky type inside box in package rejected ===
+    ERROR: The value `x` of type `box[sneaky[t]]` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === with module = local unpacked package with unsized type rejected ===
+    ERROR: The type t does not match its declaration in the signature
+    |}]
+;;
+
+let%expect_test "Round 3 audit: recursive unsized package type, local \
+                 submodule alias in with module, and inline Include shadowing"
+  =
+  print_endline
+    "=== recursive type containing unsized package (val x : u) does not \
+     stack-overflow ===";
+  check {|
+type u = U of (module sig
+  type t : unsized
+  val x : u
+end)
+|};
+  print_endline
+    "=== recursive type containing unsized package (val x : box[u]) does not \
+     stack-overflow ===";
+  check {|
+type u = U of (module sig
+  type t : unsized
+  val x : box[u]
+end)
+|};
+  print_endline
+    "=== with module = local module aliasing unpacked package in submodule \
+     rejected ===";
+  check
+    {|
+module type INNER_UNSIZED = sig
+  type t : unsized
+end
+module type OUTER_SUB_SIZED = sig
+  module X : sig
+    module Sub : sig
+      type t
+    end
+  end
+  val f : X.Sub.t -> int
+end
+let bad_sub_alias (p : (module INNER_UNSIZED)) =
+  let module M = (val p) in
+  let module N = struct
+    module Sub = M
+  end in
+  let g (_ : (module OUTER_SUB_SIZED with module X = N)) = () in
+  ()
+|};
+  print_endline
+    "=== with module = chained local submodule alias to unpacked package \
+     rejected ===";
+  check
+    {|
+module type INNER_UNSIZED = sig
+  type t : unsized
+end
+module type OUTER_DEEP_SIZED = sig
+  module X : sig
+    module Mid : sig
+      module Leaf : sig
+        type t
+      end
+    end
+  end
+  val f : X.Mid.Leaf.t -> int
+end
+let bad_deep_alias (p : (module INNER_UNSIZED)) =
+  let module M = (val p) in
+  let module Inner = struct
+    module Leaf = M
+  end in
+  let module Outer = struct
+    module Mid = Inner
+  end in
+  let g (_ : (module OUTER_DEEP_SIZED with module X = Outer)) = () in
+  ()
+|};
+  print_endline
+    "=== inline Include (Sig ...) shadows outer type inside package signature \
+     ===";
+  check
+    {|
+module type OUTER_INCLUDE_SHADOW_BAD = sig
+  type t = int
+  val p : (module sig
+    include sig
+      type t
+    end
+    val f : t -> int
+  end)
+end
+|};
+  print_endline
+    "=== inline Include (Sig ...) shadows outer type inside valid package \
+     signature ===";
+  check
+    {|
+module type OUTER_INCLUDE_SHADOW_OK = sig
+  type t = int
+  val p : (module sig
+    include sig
+      type t
+    end
+    val x : box[t]
+  end)
+end
+|};
+  [%expect
+    {|
+    === recursive type containing unsized package (val x : u) does not stack-overflow ===
+    type u = U of (module sig type t val x : u end)
+
+    === recursive type containing unsized package (val x : box[u]) does not stack-overflow ===
+    type u = U of (module sig type t val x : box[u] end)
+
+    === with module = local module aliasing unpacked package in submodule rejected ===
+    ERROR: The type t does not match its declaration in the signature
+    === with module = chained local submodule alias to unpacked package rejected ===
+    ERROR: The type t does not match its declaration in the signature
+    === inline Include (Sig ...) shadows outer type inside package signature ===
+    ERROR: The value `f` of type `t -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === inline Include (Sig ...) shadows outer type inside valid package signature ===
+    module type OUTER_INCLUDE_SHADOW_OK = sig
+      type t = int
+      val p : (module sig type t val x : box[t] end)
+    end
+    |}]
+;;
+
+let%expect_test "Round 4 audit: static decl checking clears local_lookup and \
+                 resolve_segments uses entry.local"
+  =
+  print_endline
+    "=== forward-referenced static type cannot capture local module M ===";
+  check
+    {|
+module M : sig
+  type t
+end = struct
+  type t = string
+end
+
+let spoof (_ : unit) =
+  let module M = struct
+    type t = int
+  end in
+  let _ : (module sig
+    type u
+    val x : box[fwd]
+  end) -> unit = fun _ -> ()
+  in
+  ()
+
+type fwd = F of M.t
+
+let forged : fwd = F 42
+|};
+  print_endline
+    "=== local module with submodule alias to unpacked package aliased in \
+     package sig rejects unsized arrow ===";
+  check
+    {|
+module type INNER_UNSIZED = sig
+  type t : unsized
+end
+let bad_alias_in_sig (p : (module INNER_UNSIZED)) =
+  let module M = (val p) in
+  let module N = struct
+    module Sub = M
+  end in
+  let _ : (module sig
+    module A = N
+    val f : A.Sub.t -> int
+  end) -> unit = fun _ -> ()
+  in
+  ()
+|};
+  print_endline
+    "=== local module aliased in package sig reports unbound missing type ===";
+  check
+    {|
+module type INNER_UNSIZED = sig
+  type t : unsized
+end
+let bad_missing_type (p : (module INNER_UNSIZED)) =
+  let module M = (val p) in
+  let module N = struct
+    module Sub = M
+  end in
+  let _ : (module sig
+    module A = N
+    val f : A.Sub.nonexistent -> int
+  end) -> unit = fun _ -> ()
+  in
+  ()
+|};
+  [%expect
+    {|
+    === forward-referenced static type cannot capture local module M ===
+    ERROR: This expression has type int but an expression was expected of type M.t
+    === local module with submodule alias to unpacked package aliased in package sig rejects unsized arrow ===
+    ERROR: The value `f` of type `M.t -> int` in a first-class module package has an abstract unsized type; wrap it in `box[...]` or `ptr[...]`, or expose its definition with `with type ... = ...`
+    === local module aliased in package sig reports unbound missing type ===
+    ERROR: Unbound type A.Sub.nonexistent
+    |}]
+;;
+
+let%expect_test "Round 5 audit: compile_named and compile_seal never inherit \
+                 caller local_lookup"
+  =
+  print_endline
+    "=== static module type S forced inside shadowing local module M cannot \
+     capture local M ===";
+  check
+    {|
+module M : sig
+  type t
+end = struct
+  type t = string
+end
+
+let trigger (_ : unit) = spoof ()
+
+module type S = sig
+  val x : M.t
+end
+
+let spoof (_ : unit) =
+  let module M = struct
+    type t = int
+  end in
+  let _ : (module S) -> unit = fun _ -> () in
+  ()
+
+let forged : (module S) =
+  (module struct
+    let x = 42
+  end : S)
+|};
+  print_endline
+    "=== static sealed module forced inside shadowing local module M cannot \
+     capture local M ===";
+  check
+    {|
+module M : sig
+  type t
+  val v : t
+end = struct
+  type t = string
+  let v = "ok"
+end
+
+module F (X : sig end) : sig
+  type u = M.t
+  val x : M.t
+end = struct
+  type u = M.t
+  let x = M.v
+end
+
+module Arg = struct end
+
+let trigger (_ : unit) = spoof ()
+
+module Sealed = F (Arg)
+
+let spoof (_ : unit) =
+  let module M = struct
+    type t = int
+  end in
+  let _ : (module sig
+    module A = Sealed
+    val y : A.u
+  end) -> unit = fun _ -> ()
+  in
+  ()
+
+let forged : int = Sealed.x
+|};
+  print_endline
+    "=== static sealed module forced inside shadowing local module M resolves \
+     to top-level M.t ===";
+  check
+    {|
+module M : sig
+  type t
+  val v : t
+end = struct
+  type t = string
+  let v = "ok"
+end
+
+module F (X : sig end) : sig
+  type u = M.t
+  val x : M.t
+end = struct
+  type u = M.t
+  let x = M.v
+end
+
+module Arg = struct end
+
+let trigger (_ : unit) = spoof ()
+
+module Sealed = F (Arg)
+
+let spoof (_ : unit) =
+  let module M = struct
+    type t = int
+  end in
+  let _ : (module sig
+    module A = Sealed
+    val y : A.u
+  end) -> unit = fun _ -> ()
+  in
+  ()
+
+let ok : M.t = Sealed.x
+|};
+  [%expect
+    {|
+    === static module type S forced inside shadowing local module M cannot capture local M ===
+    ERROR: This expression has type int but an expression was expected of type M.t
+    === static sealed module forced inside shadowing local module M cannot capture local M ===
+    ERROR: This expression has type M.t but an expression was expected of type int
+    === static sealed module forced inside shadowing local module M resolves to top-level M.t ===
+    module M : sig
+      type t
+      val v : t
+    end
+    module F (X : sig end) : sig
+      type u = M.t
+      val x : M.t
+    end
+    module Arg : sig end
+    val trigger : unit -> unit
+    module Sealed = F(Arg)
+    val spoof : unit -> unit
+    val ok : M.t
     |}]
 ;;

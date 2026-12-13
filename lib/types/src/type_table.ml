@@ -43,6 +43,7 @@ module Package_sig = struct
     | Val of
         { name : string
         ; mut_ : bool
+        ; unsized : bool
         ; ty : int
         ; stage : Mode.Stage.t
         ; provenance : Mode.Provenance.t
@@ -380,8 +381,8 @@ module Builder = struct
                fname, ty t fty, fmod))
       in
       Type { name; params; kind }
-    | PVal { name; mut_; ty = ty'; stage; provenance; access } ->
-      Val { name; mut_; ty = ty t ty'; stage; provenance; access }
+    | PVal { name; mut_; unsized; ty = ty'; stage; provenance; access } ->
+      Val { name; mut_; unsized; ty = ty t ty'; stage; provenance; access }
     | PException { name; args; modalities } ->
       Exception { name; args = List.map args ~f:(ty t); modalities }
     | PModule { name; sig_ } -> Module { name; sig_ = package_sig t sig_ }
@@ -923,8 +924,8 @@ module Materialiser = struct
                fname, ty sub i ~rank, fmod))
       in
       PType { name; params; kind }
-    | Val { name; mut_; ty = i; stage; provenance; access } ->
-      PVal { name; mut_; ty = ty t i ~rank; stage; provenance; access }
+    | Val { name; mut_; unsized; ty = i; stage; provenance; access } ->
+      PVal { name; mut_; unsized; ty = ty t i ~rank; stage; provenance; access }
     | Exception { name; args; modalities } ->
       PException
         { name; args = List.map args ~f:(fun i -> ty t i ~rank); modalities }

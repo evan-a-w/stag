@@ -1,16 +1,24 @@
 open! Import
 open Syntax
 
-let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
-  let go ty = map_type_paths ty ~f in
-  let row row = map_row_paths row ~f in
+let rec map_type_paths_scoped ~bound_types ~bound_modules (ty : Type_expr.t) ~f
+  : Type_expr.t
+  =
+  let go ty = map_type_paths_scoped ~bound_types ~bound_modules ty ~f in
+  let row row = map_row_paths_scoped ~bound_types ~bound_modules row ~f in
+  let map_path (path : Decl_path.t Located.t) =
+    match path.txt with
+    | Path [ Name name ] when Set.mem bound_types name -> path
+    | Path (Name mod_ :: _) when Set.mem bound_modules mod_ -> path
+    | Path _ | Root _ | Resolved _ | Resolved_module _ -> f path
+  in
   { ty with
     txt =
       (match ty.txt with
        | (Var _ | Splice _) as desc -> desc
        | Con (path, args) ->
          Con
-           ( f path
+           ( map_path path
            , List.map args ~f:(fun (arg : Type_expr.arg) : Type_expr.arg ->
                match arg with
                | Ty { txt = Con ({ txt = Path names; _ }, []); _ }
@@ -38,82 +46,152 @@ let rec map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
        | Write_mode (ty, m) -> Write_mode (go ty, m)
        | Constrained (ty, c) -> Constrained (go ty, c)
        | Bounded (ty, bounds) ->
-         Bounded (go ty, List.map bounds ~f:(map_bound_paths ~f))
+         Bounded
+           ( go ty
+           , List.map
+               bounds
+               ~f:(map_bound_paths_scoped ~bound_types ~bound_modules ~f) )
        | Recursive (ty, var) -> Recursive (go ty, var)
        | Modality (ty, m) -> Modality (go ty, m)
-       | Package mty -> Package (map_mty_paths mty ~f))
+       | Package mty ->
+         Package (map_mty_paths_scoped ~bound_types ~bound_modules mty ~f))
   }
 
-and map_mty_paths (mty : Module_type.t) ~f : Module_type.t =
-  let go_mty m = map_mty_paths m ~f in
-  let go_ty t = map_type_paths t ~f in
-  let rec go_kind : Type_decl.Kind.t -> Type_decl.Kind.t = function
+and map_mty_paths_scoped ~bound_types ~bound_modules (mty : Module_type.t) ~f
+  : Module_type.t
+  =
+  let rec go_kind ~bound_types ~bound_modules
+    : Type_decl.Kind.t -> Type_decl.Kind.t
+    =
+    let go_ty t = map_type_paths_scoped ~bound_types ~bound_modules t ~f in
+    function
     | Variant ctors ->
       Variant (List.map ctors ~f:(fun (n, ts) -> n, List.map ts ~f:go_ty))
     | Record fields -> Record (List.map fields ~f:(fun (n, t) -> n, go_ty t))
     | Alias t -> Alias (go_ty t)
-    | (Abstract | Splice _) as k -> k
-    | Malformed k -> Malformed (go_kind k)
+    | (Abstract | Abstract_unsized | Splice _) as k -> k
+    | Malformed k -> Malformed (go_kind ~bound_types ~bound_modules k)
   in
-  let go_decl (d : Type_decl.t) : Type_decl.t =
-    { d with kind = go_kind d.kind }
+  let go_decl ~bound_types ~bound_modules (d : Type_decl.t) : Type_decl.t =
+    { d with kind = go_kind ~bound_types ~bound_modules d.kind }
+  in
+  let rec collect_included_bindings (bt, bm) (m : Module_type.t) =
+    match m.txt with
+    | Sig items ->
+      List.fold
+        items
+        ~init:(bt, bm)
+        ~f:(fun (bt, bm) (item : Module_type.Item.t) ->
+          match item.txt with
+          | Type d -> Set.add bt d.name.txt, bm
+          | Module (n, _) | Module_alias (n, _) -> bt, Set.add bm n.txt
+          | Include inner -> collect_included_bindings (bt, bm) inner
+          | Val _ | Exception _ | Module_type _ | Default_modality _ -> bt, bm)
+    | With (inner, _) -> collect_included_bindings (bt, bm) inner
+    | Path _ | Functor _ -> bt, bm
   in
   { mty with
     txt =
       (match mty.txt with
        | Path _ as desc -> desc
        | Sig items ->
-         Sig
-           (List.map items ~f:(fun (item : Module_type.Item.t) ->
-              { item with
-                txt =
-                  (match item.txt with
-                   | Module_type.Item.Type d ->
-                     Module_type.Item.Type (go_decl d)
-                   | Val { name; mut_; ty } ->
-                     Module_type.Item.Val { name; mut_; ty = go_ty ty }
-                   | Exception (n, ts) -> Exception (n, List.map ts ~f:go_ty)
-                   | Module (n, m) -> Module (n, go_mty m)
-                   | Module_type (n, m) -> Module_type (n, go_mty m)
-                   | Include m -> Include (go_mty m)
-                   | (Module_alias _ | Default_modality _) as d -> d)
-              }))
+         let _, _, rev_items =
+           List.fold
+             items
+             ~init:(bound_types, bound_modules, [])
+             ~f:(fun (bt, bm, acc) (item : Module_type.Item.t) ->
+               let go_ty t =
+                 map_type_paths_scoped ~bound_types:bt ~bound_modules:bm t ~f
+               in
+               let go_mty m =
+                 map_mty_paths_scoped ~bound_types:bt ~bound_modules:bm m ~f
+               in
+               let txt, bt, bm =
+                 match item.txt with
+                 | Module_type.Item.Type d ->
+                   let bt_body =
+                     if d.nonrec_ then bt else Set.add bt d.name.txt
+                   in
+                   let d = go_decl ~bound_types:bt_body ~bound_modules:bm d in
+                   Module_type.Item.Type d, Set.add bt d.name.txt, bm
+                 | Val { name; mut_; ty } ->
+                   Module_type.Item.Val { name; mut_; ty = go_ty ty }, bt, bm
+                 | Exception (n, ts) ->
+                   Exception (n, List.map ts ~f:go_ty), bt, bm
+                 | Module (n, m) -> Module (n, go_mty m), bt, Set.add bm n.txt
+                 | Module_alias (n, _) as d -> d, bt, Set.add bm n.txt
+                 | Module_type (n, m) -> Module_type (n, go_mty m), bt, bm
+                 | Include m ->
+                   let m = go_mty m in
+                   let bt, bm = collect_included_bindings (bt, bm) m in
+                   Include m, bt, bm
+                 | Default_modality _ as d -> d, bt, bm
+               in
+               bt, bm, { item with txt } :: acc)
+         in
+         Sig (List.rev rev_items)
        | With (inner, With_type (mods, decl)) ->
-         With (go_mty inner, With_type (mods, go_decl decl))
-       | With (inner, (With_module _ as c)) -> With (go_mty inner, c)
+         With
+           ( map_mty_paths_scoped ~bound_types ~bound_modules inner ~f
+           , With_type (mods, go_decl ~bound_types ~bound_modules decl) )
+       | With (inner, (With_module _ as c)) ->
+         With (map_mty_paths_scoped ~bound_types ~bound_modules inner ~f, c)
        | Functor ((name, param), res) ->
-         Functor ((name, go_mty param), go_mty res))
+         let param =
+           map_mty_paths_scoped ~bound_types ~bound_modules param ~f
+         in
+         let res =
+           map_mty_paths_scoped
+             ~bound_types
+             ~bound_modules:(Set.add bound_modules name.txt)
+             res
+             ~f
+         in
+         Functor ((name, param), res))
   }
 
-and map_bound_paths (bound : Type_expr.Bound.t) ~f : Type_expr.Bound.t =
+and map_bound_paths_scoped
+  ~bound_types
+  ~bound_modules
+  (bound : Type_expr.Bound.t)
+  ~f
+  : Type_expr.Bound.t
+  =
+  let go_ty t = map_type_paths_scoped ~bound_types ~bound_modules t ~f in
+  let go_row r = map_row_paths_scoped ~bound_types ~bound_modules r ~f in
   { bound with
     txt =
       (match bound.txt with
        | Row_bound { lower; upper; except; locks } ->
-         Row_bound
-           { lower = map_row_paths lower ~f
-           ; upper = map_row_paths upper ~f
-           ; except
-           ; locks
-           }
+         Row_bound { lower = go_row lower; upper = go_row upper; except; locks }
        | Presence_bound _ as desc -> desc
        | Equal { guard; left; right } ->
-         Equal
-           { guard
-           ; left = map_type_paths left ~f
-           ; right = map_type_paths right ~f
-           }
+         Equal { guard; left = go_ty left; right = go_ty right }
        | Assign { guard; name; ty; inner; outer; locks } ->
-         Assign { guard; name; ty = map_type_paths ty ~f; inner; outer; locks })
+         Assign { guard; name; ty = go_ty ty; inner; outer; locks })
   }
 
-and map_row_paths (row : Type_expr.row) ~f : Type_expr.row =
+and map_row_paths_scoped ~bound_types ~bound_modules (row : Type_expr.row) ~f
+  : Type_expr.row
+  =
   { row with
     txt =
       (match row.txt with
        | (Empty | Var _) as desc -> desc
        | Extend (name, ty, rest) ->
-         Extend (name, map_type_paths ty ~f, map_row_paths rest ~f)
-       | Absent (name, rest) -> Absent (name, map_row_paths rest ~f))
+         Extend
+           ( name
+           , map_type_paths_scoped ~bound_types ~bound_modules ty ~f
+           , map_row_paths_scoped ~bound_types ~bound_modules rest ~f )
+       | Absent (name, rest) ->
+         Absent (name, map_row_paths_scoped ~bound_types ~bound_modules rest ~f))
   }
+;;
+
+let map_type_paths (ty : Type_expr.t) ~f : Type_expr.t =
+  map_type_paths_scoped
+    ~bound_types:String.Set.empty
+    ~bound_modules:String.Set.empty
+    ty
+    ~f
 ;;

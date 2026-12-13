@@ -132,7 +132,7 @@ let local_escape (u : unit) = let mut x = { a = 1; b = 2 } in &x.@(.b)
   [%expect
     {|
     t.stag:5:47-56: This is read_only, because it is annotated read_only (at t.stag:5:34-43), then p is passed to the function (at t.stag:5:47-61), then p is used (at t.stag:5:47-48), then it is read from a pointer's cell, which may hold it (at t.stag:5:47-56), then it is dereferenced (at t.stag:5:47-56), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:5:47-56)
-    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is passed to a function (at t.stag:6:45-53), then p is passed to the function (at <prelude>:107:84-91), then p is used (at <prelude>:107:85-86), then the function returns it (at <prelude>:107:84-91), then the function returns it (at t.stag:6:44-59), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
+    t.stag:6:44-61: This is read_only, because it is annotated read_only (at t.stag:6:31-40), then p is passed to the function (at t.stag:6:44-66), then p is used (at t.stag:6:52-53), then it is passed to a function (at t.stag:6:45-53), then p is passed to the function (at <prelude>:107:119-126), then p is used (at <prelude>:107:120-121), then the function returns it (at <prelude>:107:119-126), then the function returns it (at t.stag:6:44-59), then it is read from a pointer's cell, which may hold it (at t.stag:6:44-61), then it is dereferenced (at t.stag:6:44-61), but must be at most writable, because it is stored to, so the pointer it is reached through is writable (at t.stag:6:44-61)
     t.stag:7:29-43: A box is immutable: only a pointer ([ptr]) can be stored to
     t.stag:8:30-70: This is local, because it is the address of x, which may be in its region (at t.stag:8:63-64), then it is the address of x (at t.stag:8:63-64), but must be at most regional, because the function returns it, ending its region (return it with [exclave_] instead) (at t.stag:8:30-70)
     |}];
@@ -209,7 +209,7 @@ let generic p o = Ptr.at p o
     val place : ptr[g] @ _ -> string @ 'm0 with nonportable gc <= 'm0
     val store : ptr[g] @ 'm0 -> string @ 'm1 -> unit @ _ with 'm0 <= writable and 'm1 <= global gc
     val annotated : offset[g, string @@ gc] @ _ -> ptr[g] @ 'm0 -> ptr[string] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val generic : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
+    val generic : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'a : unsized and 'b : unsized and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
     |}];
   check
     {|
@@ -247,8 +247,8 @@ let applied (p : ptr[g]) = passed Ptr.at p
     {|
     type g = { x : string @@ gc; s : string @@ static }
     type h = { g : g @@ portable; k : int }
-    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
-    val compose : offset['a, 'b @@ 'm0] -> offset['b, 'c @@ 'm1] -> offset['a, 'c @@ 'm2] with 'm2 <= 'm0 and 'm2 <= 'm1 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2)
+    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'a : unsized and 'b : unsized and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
+    val compose : offset['a, 'b @@ 'm0] -> offset['b, 'c @@ 'm1] -> offset['a, 'c @@ 'm2] with 'a : unsized and 'b : unsized and 'c : unsized and 'm2 <= 'm0 and 'm2 <= 'm1 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2)
     val both : ptr[g] @ 'm0 -> ptr[string] * ptr[string @@ static] @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     val composed : offset[h, string @@ portable gc]
     val through : ptr[h] @ 'm0 -> ptr[string @@ portable static] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
@@ -301,10 +301,10 @@ let compose_t (o : offset[u, t]) = Offset.compose o (.b)
     {|
     type t = { a : int; b : string }
     type u = { t : t }
-    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> offset['a, string @@ 'm4] @ _ -> unit @ _) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global and 'm2 <= writable
-    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
-    val at_b : ptr[t] @ 'm0 -> offset[t, 'a @@ 'm1] @ _ -> ptr['a @@ 'm3] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m1) <= stage('m3) and meet(provenance('m1), gc) <= provenance('m3) and 'm3 <= 'm1 and 'm3 <= gc
-    val compose : offset['a, 'b @@ 'm0] @ _ -> (offset['b, 'c @@ 'm2] -> offset['a, 'c @@ 'm3]) @ 'm1 with 'm3 <= 'm0 and 'm3 <= 'm2 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and nonportable gc <= 'm1
+    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> offset['a, string @@ 'm4] @ _ -> unit @ _) @ 'm1 with 'a : unsized and external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global and 'm2 <= writable
+    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'a : unsized and 'b : unsized and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
+    val at_b : ptr[t] @ 'm0 -> offset[t, 'a @@ 'm1] @ _ -> ptr['a @@ 'm3] @ 'm2 with 'a : unsized and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m1) <= stage('m3) and meet(provenance('m1), gc) <= provenance('m3) and 'm3 <= 'm1 and 'm3 <= gc
+    val compose : offset['a, 'b @@ 'm0] @ _ -> (offset['b, 'c @@ 'm2] -> offset['a, 'c @@ 'm3]) @ 'm1 with 'a : unsized and 'b : unsized and 'c : unsized and 'm3 <= 'm0 and 'm3 <= 'm2 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and nonportable gc <= 'm1
     val compose_t : offset[u, t] @ _ -> offset[u, string] @ _
     |}]
 ;;
@@ -324,10 +324,10 @@ let at p = Ptr.at p
   [%expect
     {|
     type t = { a : int; b : string }
-    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> offset['a, string @@ 'm4] @ _ -> unit @ _) @ 'm1 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global and 'm2 <= writable
-    val read : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> 'b @ 'm3 with access('m0) <= access('m3) and meet(stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m1), provenance('m2)) <= provenance('m3)
-    val twice : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> offset['b, 'c @@ 'm4] @ _ -> ptr['c @@ 'm6] @ 'm5) @ 'm2 with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm6 <= 'm1 and 'm6 <= 'm3 and 'm6 <= 'm4 and meet(stage('m1), stage('m3), stage('m4)) <= stage('m6) and meet(provenance('m1), provenance('m3), provenance('m4)) <= provenance('m6) and gc <= 'm2
-    val comp3 : offset['a, 'b @@ 'm0] @ _ -> offset['b, 'c @@ 'm1] @ _ -> offset['c, 'd @@ 'm2] @ _ -> offset['a, 'd @@ 'm3] @ _ with 'm3 <= 'm0 and 'm3 <= 'm1 and 'm3 <= 'm2 and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
-    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
+    val store : string @ 'm0 -> (ptr['a @@ 'm3] @ 'm2 -> offset['a, string @@ 'm4] @ _ -> unit @ _) @ 'm1 with 'a : unsized and external <= 'm0 and 'm0 <= 'm3 and 'm0 <= 'm4 and 'm0 <= 'm1 and 'm0 <= global and 'm2 <= writable
+    val read : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> 'b @ 'm3 with 'a : unsized and access('m0) <= access('m3) and meet(stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m1), provenance('m2)) <= provenance('m3)
+    val twice : ptr['a @@ 'm1] @ 'm0 -> (offset['a, 'b @@ 'm3] @ _ -> offset['b, 'c @@ 'm4] @ _ -> ptr['c @@ 'm6] @ 'm5) @ 'm2 with 'a : unsized and 'b : unsized and 'c : unsized and 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and 'm6 <= 'm1 and 'm6 <= 'm3 and 'm6 <= 'm4 and meet(stage('m1), stage('m3), stage('m4)) <= stage('m6) and meet(provenance('m1), provenance('m3), provenance('m4)) <= provenance('m6) and gc <= 'm2
+    val comp3 : offset['a, 'b @@ 'm0] @ _ -> offset['b, 'c @@ 'm1] @ _ -> offset['c, 'd @@ 'm2] @ _ -> offset['a, 'd @@ 'm3] @ _ with 'a : unsized and 'b : unsized and 'c : unsized and 'd : unsized and 'm3 <= 'm0 and 'm3 <= 'm1 and 'm3 <= 'm2 and meet(stage('m0), stage('m1), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m1), provenance('m2)) <= provenance('m3)
+    val at : ptr['a @@ 'm1] @ 'm0 -> offset['a, 'b @@ 'm2] @ _ -> ptr['b @@ 'm4] @ 'm3 with 'a : unsized and 'b : unsized and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm4 <= 'm1 and 'm4 <= 'm2 and meet(stage('m1), stage('m2)) <= stage('m4) and meet(provenance('m1), provenance('m2)) <= provenance('m4)
     |}]
 ;;

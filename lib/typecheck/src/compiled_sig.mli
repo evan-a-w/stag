@@ -257,6 +257,7 @@ val strengthen
     and the constrained type's canonical name. *)
 val apply_with_type
   :  ?reflected:Reflected_decl.t
+  -> ?rhs_is_sized:bool
   -> Fresh.t
   -> module_path:string list
   -> name:string

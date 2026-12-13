@@ -2255,3 +2255,74 @@ let main = print_int (caller 1)
      (("Region_summary: a function not summarised" needs_region (id 0))))
     |}]
 ;;
+
+let%expect_test "Core_ir.Verify and Local_provenance accept unsized heap and \
+                 stack_ packages"
+  =
+  let prog =
+    lower_and_verify_exn
+      {|
+module type WORKER = sig
+  type t : unsized
+  val mut state : t
+  val fresh : t
+  val step : ptr[t] @ local -> int
+  val peek : ptr[t] @ local read_only -> int
+end
+
+type payload = { n : int; label : string }
+
+let make_heap (k : int) : (module WORKER) =
+  (module struct
+    type t = payload
+    let mut state = { n = k; label = "heap" }
+    let fresh = { n = Int.add k 10; label = "fresh" }
+    let step (p : ptr[t] @ local) =
+      let v = p.*.n in
+      p.* <- { n = Int.add v 1; label = p.*.label };
+      v
+    let peek (p : ptr[t] @ local read_only) = p.*.n
+  end : WORKER)
+
+module type LOCAL_WORKER = sig
+  type t : unsized
+  val mut state : t
+  val tag : int
+  val step : ptr[t] @ local -> int
+end
+
+let run_local (k : int) : int =
+  region_ (
+    let p =
+      stack_ (module struct
+        type t = payload
+        let mut state = { n = k; label = "stack" }
+        let tag = Int.add k 5
+        let step (p : ptr[t] @ local) =
+          let v = p.*.n in
+          p.* <- { n = Int.add v 1; label = p.*.label };
+          v
+      end : LOCAL_WORKER)
+    in
+    let module W = (val p) in
+    let a = W.step (&W.state) in
+    let b = W.step (&W.state) in
+    let p_tag = &W.tag in
+    Int.add a (Int.add b p_tag.*)
+  )
+
+let%expect_test "check" =
+  let p = make_heap 3 in
+  let module W = (val p) in
+  let r1 = W.step (&W.state) in
+  let r2 = run_local 10 in
+  let _ = Int.add r1 r2 in
+  ()
+|}
+  in
+  printf
+    "verified: functions=%d globals=%d\n"
+    (Map.length prog.functions)
+    (Map.length prog.globals);
+  [%expect {| verified: functions=12 globals=0 |}]
+;;

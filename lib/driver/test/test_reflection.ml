@@ -114,8 +114,8 @@ include .~(let _ = (types, decls, abstract) in Nil)
     );
   [%expect
     {|
-    val head : Stag.Type.t['a] -> Stag.Type_ref.t
-    val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+    val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+    val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
     module M : sig
       type t = A | B of int * ptr[t]
     end
@@ -274,8 +274,8 @@ let failed =
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       type t = A of int
       val shown : unit
       val failed : option[Stag.Type.Decl.t]
@@ -355,17 +355,17 @@ let shown = print_endline (to_string (Node (Ptr.make (Node (Ptr.make Leaf, 1, Pt
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       val append : Stag.Expr.t -> Stag.Expr.t -> Stag.Expr.t
       val show_arg : string -> Stag.Type_expr.t -> Stag.Expr.t -> Stag.Expr.t
       val vars : int -> list['a] -> list[string]
       val show_args : string -> Stag.Expr.t -> list[Stag.Type_expr.t] -> list[string] -> Stag.Expr.t
       val pattern_var : string -> Stag.Pattern.t
       val arm : string -> Stag.Constructor_ref.t * list[Stag.Type_expr.t] -> Stag.Pattern.t * Stag.Expr.t
-      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
       type tree['a] = Leaf | Node of ptr[tree['a]] * int * ptr[tree['a]]
-      val to_string : tree['a] -> string
+      val to_string : tree['a] -> string with 'a : unsized
       val shown : unit
     end
     --- output ---
@@ -418,15 +418,15 @@ let shown =
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       val append : Stag.Expr.t -> Stag.Expr.t -> Stag.Expr.t
       val show_arg : string -> Stag.Type_expr.t -> Stag.Expr.t -> Stag.Expr.t
       val vars : int -> list['a] -> list[string]
       val show_args : string -> Stag.Expr.t -> list[Stag.Type_expr.t] -> list[string] -> Stag.Expr.t
       val pattern_var : string -> Stag.Pattern.t
       val arm : string -> Stag.Constructor_ref.t * list[Stag.Type_expr.t] -> Stag.Pattern.t * Stag.Expr.t
-      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
       type t = A | B of int * ptr[t]
       type r = { x : int }
       val t_type : Stag.Type.t[t]
@@ -588,8 +588,8 @@ let shown =
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       val some_ref : Stag.Constructor_ref.t
       val gen : list[Stag.Toplevel.t]
       module M : sig
@@ -627,15 +627,15 @@ let shown =
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       val append : Stag.Expr.t -> Stag.Expr.t -> Stag.Expr.t
       val show_arg : string -> Stag.Type_expr.t -> Stag.Expr.t -> Stag.Expr.t
       val vars : int -> list['a] -> list[string]
       val show_args : string -> Stag.Expr.t -> list[Stag.Type_expr.t] -> list[string] -> Stag.Expr.t
       val pattern_var : string -> Stag.Pattern.t
       val arm : string -> Stag.Constructor_ref.t * list[Stag.Type_expr.t] -> Stag.Pattern.t * Stag.Expr.t
-      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
       module M : sig
         type t = C of int
       end
@@ -673,15 +673,15 @@ let shown = print_endline (to_string (Types.B (1, Ptr.make Types.A)))
   [%expect
     {|
     module Show : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       val append : Stag.Expr.t -> Stag.Expr.t -> Stag.Expr.t
       val show_arg : string -> Stag.Type_expr.t -> Stag.Expr.t -> Stag.Expr.t
       val vars : int -> list['a] -> list[string]
       val show_args : string -> Stag.Expr.t -> list[Stag.Type_expr.t] -> list[string] -> Stag.Expr.t
       val pattern_var : string -> Stag.Pattern.t
       val arm : string -> Stag.Constructor_ref.t * list[Stag.Type_expr.t] -> Stag.Pattern.t * Stag.Expr.t
-      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t] with 'a : unsized
     end
     module Types : sig
       type t = A | B of int * ptr[t]
@@ -719,8 +719,8 @@ let shown = print_endline (Stag.Type_ref.name (head M.same))
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       type t = A
       val code : <Stag.Type.t[t]>{..'a}
       val spliced : Stag.Type_expr.t
@@ -786,8 +786,8 @@ include .~(let _ = d in Nil)
     );
   [%expect
     {|
-    val head : Stag.Type.t['a] -> Stag.Type_ref.t
-    val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+    val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+    val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
     type pv['a] = [`A of 'a | `B]
     val d : option[Stag.Type.Decl.t]
     -- evaluated at compile time
@@ -858,12 +858,12 @@ let shown =
   [%expect
     {|
     module A : sig
-      val head : Stag.Type.t['a] -> Stag.Type_ref.t
-      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t]
+      val head : Stag.Type.t['a] -> Stag.Type_ref.t with 'a : unsized
+      val decl : Stag.Type.t['a] -> option[Stag.Type.Decl.t] with 'a : unsized
       module M : sig
         type t = A
       end
-      val show : Stag.Type.t['a] -> unit
+      val show : Stag.Type.t['a] -> unit with 'a : unsized
       val shown : unit
     end
     --- output ---

@@ -130,6 +130,7 @@ module Constraint : sig
         ; upper : Term.t
         }
     | Pointer_free of Layout_var.t (** ['a : pointer_free]. *)
+    | Unsized of Layout_var.t (** ['a : unsized]. *)
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string

@@ -1690,3 +1690,112 @@ end
     Error: The argument for the parameter X of F does not match its signature: The value f has type int -> int -> int, which is not as general as the type int -> int -> int of the signature
     |}]
 ;;
+
+let%expect_test "stagi round trip for type t : unsized and with 'a : unsized" =
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    match Driver.check_files ~interpreter:Treewalk.interpreter files with
+    | Ok (_ : Driver.t) -> print_endline "OK"
+    | Error errors ->
+      List.iter errors ~f:(fun error ->
+        print_endline (Diagnostic.of_driver_error error).message)
+  in
+  print_endline "=== valid stagi with type t : unsized and 'a : unsized ===";
+  check
+    [ ( "a.stagi"
+      , {|
+type t : unsized
+val make : unit -> box[t]
+val id_ptr : ptr['a] -> ptr['a] with 'a : unsized
+|}
+      )
+    ; ( "a.stag"
+      , {|
+type t = int * int
+let make (_ : unit) = Box.make (1, 2)
+let id_ptr (p : ptr['a]) : ptr['a] with 'a : unsized = p
+|}
+      )
+    ; ( "b.stag"
+      , {|
+let ok (_ : unit) =
+  let b = A.make () in
+  let _ = &(b.*) in
+  ()
+|}
+      )
+    ];
+  print_endline "=== consumer dereferencing A.t from stagi rejected ===";
+  check
+    [ "a.stagi", {|
+type t : unsized
+val make : unit -> box[t]
+|}
+    ; "a.stag", {|
+type t = int * int
+let make (_ : unit) = Box.make (1, 2)
+|}
+    ; "b.stag", {|
+let bad (_ : unit) = (A.make ()).*
+|}
+    ];
+  print_endline "=== sized impl rejected against unsized stagi ===";
+  check
+    [ "a.stagi", {|
+val id_ptr : ptr['a] -> ptr['a] with 'a : unsized
+|}
+    ; "a.stag", {|
+let id_ptr (p : ptr['a]) : ptr['a] = p
+|}
+    ];
+  [%expect
+    {|
+    === valid stagi with type t : unsized and 'a : unsized ===
+    OK
+    === consumer dereferencing A.t from stagi rejected ===
+    The type `A.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    === sized impl rejected against unsized stagi ===
+    The value id_ptr has type ptr['a] @ 'm0 -> ptr['a] @ exclave('m0), which is not as general as the type ptr['a] -> ptr['a] with 'a : unsized of the signature
+    |}]
+;;
+
+let%expect_test "M3 audit: multi-unit Type_env.Slice propagates \
+                 has_unsized_seal"
+  =
+  let check files =
+    let files =
+      List.map files ~f:(fun (path, contents) -> { Source_file.path; contents })
+    in
+    match Driver.check_files ~interpreter:Treewalk.interpreter files with
+    | Ok (_ : Driver.t) -> print_endline "OK"
+    | Error errors ->
+      List.iter errors ~f:(fun err ->
+        print_endline (Diagnostic.of_driver_error err).message)
+  in
+  print_endline
+    "=== consumer without own seals rejects deref of A.M.b (no stagi, via \
+     Slice) ===";
+  check
+    [ ( "a.stag"
+      , {|
+module M : sig
+  type t : unsized
+  val b : box[t]
+end = struct
+  type t = int * int
+  let b = Box.make (1, 2)
+end
+|}
+      )
+    ; "b.stag", {|
+let bad (_ : unit) = A.M.b.*
+|}
+    ];
+  [%expect
+    {|
+    === consumer without own seals rejects deref of A.M.b (no stagi, via Slice) ===
+    The type `A.M.t` is unsized (contains an abstract type from an unpacked first-class module); wrap it in `box[...]` or `ptr[...]`
+    |}]
+;;

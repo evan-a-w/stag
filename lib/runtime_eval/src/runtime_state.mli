@@ -15,6 +15,81 @@ val rt : t -> Rt.t
 val root_table : t -> Root_table.t
 val exn_table : t -> Runtime_objects.Exn_table.t
 val partial_table : t -> Runtime_objects.Partial_table.t
+
+(** Concrete runtime metadata recorded for heap-allocated first-class module
+    packages so [Persistent_lift] can lift packages with inline unsized fields
+    or abstract-typed slots without re-computing layouts from abstract
+    signatures. *)
+module Package_info : sig
+  module Slot : sig
+    type t =
+      | Val of
+          { place : Layout.Place.t
+          ; ty : Type.ty
+          }
+      | Unsized_val_inline of
+          { ptr_place : Layout.Place.t
+          ; trail_place : Layout.Place.t
+          ; trail_addr_offset : int
+          ; ty : Type.ty
+          }
+      | Unsized_val_ptr of
+          { ptr_place : Layout.Place.t
+          ; ty : Type.ty
+          }
+      | Mut_ptr of
+          { ptr_place : Layout.Place.t
+          ; ty : Type.ty
+          }
+      | Mut_inline of
+          { ptr_place : Layout.Place.t
+          ; trail_place : Layout.Place.t
+          ; trail_addr_offset : int
+          ; ty : Type.ty
+          }
+      | Exn of { place : Layout.Place.t }
+    [@@deriving sexp_of]
+
+    val ty : t -> Type.ty option
+  end
+
+  type t =
+    { layout : Layout.t
+    ; slots : Slot.t array
+    }
+  [@@deriving sexp_of]
+end
+
+(** Concrete runtime metadata recorded for heap-allocated packages and cell/box
+    blocks so [Persistent_lift] can lift values with inline unsized fields or
+    abstract-typed pointers/boxes without re-computing layouts from abstract
+    types. *)
+module Block_meta : sig
+  type t =
+    | Package of Package_info.t
+    | Cell of Type.ty
+  [@@deriving sexp_of]
+end
+
+(** Records [Package_info.t] for a heap- or region-allocated package block. Heap
+    entries live in [block_meta] (pruned on GC); data-stack entries live in
+    [region_packages] (pruned on [region_exit]). *)
+val register_package : t -> Memory.Addr.t -> Package_info.t -> unit
+
+(** Records the concrete element type of a heap-allocated cell/box block
+    ([Box_make], [Ptr_make], [Let_mut_cell], boxed mutable global). Ignored for
+    non-heap blocks (data stack or immortal [empty_block]). *)
+val register_cell : t -> Memory.Addr.t -> Type.ty -> unit
+
+val find_block_meta : t -> Memory.Addr.t -> Block_meta.t option
+val find_package : t -> Memory.Addr.t -> Package_info.t option
+val find_cell_ty : t -> Memory.Addr.t -> Type.ty option
+
+(** Enters and exits a LIFO data-stack region, pruning region-scoped package
+    metadata whose blocks are no longer live on exit. *)
+val region_enter : t -> Rt.Region_mark.t
+
+val region_exit : t -> Rt.Region_mark.t -> unit
 val check_invariants : t -> unit Or_error.t
 val collect : t -> Rt.Gc_stats.t
 

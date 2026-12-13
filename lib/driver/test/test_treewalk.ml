@@ -355,7 +355,7 @@ let y = x
            ~level:0
            ~reflect:
              { decl = (fun _ -> raise_s [%message "abandoned"])
-             ; type_path = Stag_syntax.Decl_ref.root_path
+             ; type_path = Stag_syntax.Decl_ref.root_path_opt
              })
        : Interpreter.Value.t Or_error.t Or_error.t)];
   print_s
@@ -576,7 +576,7 @@ let run_places =
           ~level:0
           ~reflect:
             { decl = (fun _ -> Or_error.error_string "unexpected reflect")
-            ; type_path = Stag_syntax.Decl_ref.root_path
+            ; type_path = Stag_syntax.Decl_ref.root_path_opt
             }
         |> ok_exn
       in

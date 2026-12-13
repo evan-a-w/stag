@@ -6,6 +6,7 @@ module Env = struct
     { path : Module_path.t
     ; sig_ : Compiled_sig.t option Lazy.t
     ; real : Module_scope.t option
+    ; local : Type_env.Local_lookup.Module.t option
     ; views : Decl_name.View.t list
     }
 
@@ -28,9 +29,10 @@ module Env = struct
     ; self_module : string option
     ; self_modules : self_binding String.Map.t
     ; self_functors : Module_path.t String.Map.t
+    ; local_lookup : Type_env.Local_lookup.t
     }
 
-  let empty () =
+  let empty ?(local_lookup = Type_env.Local_lookup.empty) () =
     { types = String.Map.empty
     ; modules = String.Map.empty
     ; late_modules = String.Map.empty
@@ -41,6 +43,7 @@ module Env = struct
     ; self_module = None
     ; self_modules = String.Map.empty
     ; self_functors = String.Map.empty
+    ; local_lookup
     }
   ;;
 
@@ -111,7 +114,7 @@ let members_of_type (decl : Type_decl.t) : Namespace.Name.t list =
        Namespace.Constructor, name.txt)
    | Record fields ->
      List.map fields ~f:(fun ((name : Name.t), _) -> Namespace.Field, name.txt)
-   | Alias _ | Abstract | Splice _ | Malformed _ -> [])
+   | Alias _ | Abstract | Abstract_unsized | Splice _ | Malformed _ -> [])
 ;;
 
 (* The members an item of a signature declares, but modules. *)
@@ -159,18 +162,22 @@ let rec descend_real_module ~viewpoint target = function
 module Env_module = struct
   type t =
     | Real of Module_scope.t
+    | Local of Type_env.Local_lookup.Module.t
     | Path of Module_path.t
 
   let of_entry (entry : Env.mod_entry) : t Compiled_module.t =
-    match Env.sig_ entry, entry.real with
-    | Some sig_, real ->
-      Sig
-        { path = entry.path
-        ; sig_
-        ; describes = Option.map real ~f:(fun real -> Real real)
-        }
-    | None, Some real -> Other (Real real)
-    | None, None -> Other (Path entry.path)
+    match Env.sig_ entry, entry.real, entry.local with
+    | Some sig_, real, local ->
+      let describes =
+        match real, local with
+        | Some real, _ -> Some (Real real)
+        | None, Some local -> Some (Local local)
+        | None, None -> None
+      in
+      Sig { path = entry.path; sig_; describes }
+    | None, Some real, _ -> Other (Real real)
+    | None, None, Some local -> Other (Local local)
+    | None, None, None -> Other (Path entry.path)
   ;;
 
   let to_entry (entry : Env.mod_entry) : t Compiled_module.t -> Env.mod_entry
@@ -181,17 +188,34 @@ module Env_module = struct
       ; real =
           (match describes with
            | Some (Real real) -> Some real
-           | Some (Path _) | None -> None)
+           | Some (Local _ | Path _) | None -> None)
+      ; local =
+          (match describes with
+           | Some (Local local) -> Some local
+           | Some (Real _ | Path _) | None -> None)
       ; views = []
       }
     | Other (Real real) ->
       { path = Module_scope.path real
       ; sig_ = Lazy.from_val None
       ; real = Some real
+      ; local = None
+      ; views = entry.views
+      }
+    | Other (Local local) ->
+      { path = local.path
+      ; sig_ = Lazy.from_val None
+      ; real = local.real_scope
+      ; local = Some local
       ; views = entry.views
       }
     | Other (Path path) ->
-      { path; sig_ = Lazy.from_val None; real = None; views = entry.views }
+      { path
+      ; sig_ = Lazy.from_val None
+      ; real = None
+      ; local = None
+      ; views = entry.views
+      }
   ;;
 
   let entries (env : Env.t) =
@@ -207,8 +231,15 @@ module Env_module = struct
     with
     | Some entry -> Some (of_entry entry)
     | None ->
-      Option.map (Module_scope.at_path scope path) ~f:(fun real ->
-        Compiled_module.Other (Real real))
+      (match Module_scope.at_path scope path with
+       | Some real -> Some (Compiled_module.Other (Real real))
+       | None ->
+         Option.map
+           (env.local_lookup.find_module (Decl_path.Resolved_module path))
+           ~f:(fun local ->
+             match local.real_scope with
+             | Some real -> Compiled_module.Other (Real real)
+             | None -> Compiled_module.Other (Local local)))
   ;;
 
   let member ~viewpoint t name : t Compiled_module.t option =
@@ -217,6 +248,11 @@ module Env_module = struct
       Option.map
         (Module_scope.submodule_in_module ~viewpoint ~target name)
         ~f:(fun real -> Compiled_module.Other (Real real))
+    | Local local ->
+      Option.map (local.find_submodule name) ~f:(fun sub ->
+        match sub.real_scope with
+        | Some real -> Compiled_module.Other (Real real)
+        | None -> Compiled_module.Other (Local sub))
     | Path path -> Some (Other (Path (Module_path.child path (Name name))))
   ;;
 
@@ -266,6 +302,10 @@ let find_type_in_compiled_sig (sig_ : Compiled_sig.t) ~name =
    signature-declared module against a functor parameter signature or checking
    manifest types in [with module]). *)
 let type_decls_compatible
+  fresh
+  (program : Program_env.t)
+  ~viewpoint
+  ?a_name
   (a : Signature.Type_decl.t)
   (b : Signature.Type_decl.t)
   =
@@ -296,7 +336,11 @@ let type_decls_compatible
     in
     let same_ty t1 t2 = Type.same_ty_structurally ~same_var ~generic t1 t2 in
     match a.kind, b.kind with
-    | _, Abstract -> true
+    | _, Abstract_unsized -> true
+    | Abstract_unsized, (Abstract | Alias _ | Variant _ | Record _) -> false
+    | _, Abstract ->
+      Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+        Package_sig.is_type_decl_sized fresh program.type_env ?name:a_name a)
     | Abstract, (Alias _ | Variant _ | Record _) -> false
     | Alias t1, Alias t2 -> same_ty t1 t2
     | Variant c1, Variant c2 when List.length c1 = List.length c2 ->
@@ -484,7 +528,7 @@ let rec match_compiled_sig
               , Compiled_sig.Item.Type { decl = str_pdecl; _ } ) ->
               let pdecl =
                 match raw_pdecl.kind with
-                | Abstract -> raw_pdecl
+                | Abstract | Abstract_unsized -> raw_pdecl
                 | Alias _ | Variant _ | Record _ -> str_pdecl
               in
               (match
@@ -499,7 +543,13 @@ let rec match_compiled_sig
                    (Typecheck_error.Kind.Signature_missing
                       { kind = "type"; name = pdecl.name })
                | Some (adecl, defined_at) ->
-                 if type_decls_compatible adecl pdecl
+                 if type_decls_compatible
+                      fresh
+                      program
+                      ~viewpoint
+                      ~a_name:(Canonical_name.create arg_path adecl.name)
+                      adecl
+                      pdecl
                  then None
                  else
                    Some
@@ -747,7 +797,7 @@ let map_decl_paths (decl : Type_decl.t) ~f : Type_decl.t =
   let map = Type_expr_paths.map_type_paths ~f in
   let kind : Type_decl.Kind.t =
     match decl.kind with
-    | Abstract | Splice _ | Malformed _ -> decl.kind
+    | Abstract | Abstract_unsized | Splice _ | Malformed _ -> decl.kind
     | Alias ty -> Alias (map ty)
     | Variant constructors ->
       Variant
@@ -902,6 +952,7 @@ let rec elaborate_mty
             { path = param_self
             ; sig_ = Lazy.from_val (Some param_sig)
             ; real = None
+            ; local = None
             ; views = []
             }
         in
@@ -1108,9 +1159,7 @@ and elaborate_path
     (match in_env with
      | Some compiled -> instantiate compiled
      | None ->
-       (match
-          (Type_env.local_lookup program.type_env).find_module_type path
-        with
+       (match env.local_lookup.find_module_type path with
         | Some compiled -> instantiate compiled
         | None ->
           (match Module_scope.find_module_type scope path ~loc with
@@ -1177,11 +1226,15 @@ and resolve_module_entry
   : (Env.mod_entry, Error_sink.Reported.t) Result.t
   =
   let resolve_in_scope () =
-    match
-      (Type_env.local_lookup program.type_env).find_module_path target.txt
-    with
-    | Some path ->
-      Ok { Env.path; sig_ = Lazy.from_val None; real = None; views = [] }
+    match env.local_lookup.find_module target.txt with
+    | Some local ->
+      Ok
+        { Env.path = local.path
+        ; sig_ = Lazy.from_val None
+        ; real = local.real_scope
+        ; local = Some local
+        ; views = []
+        }
     | None ->
       (match
          Module_scope.find_module_ordered scope target.txt ~loc:target.loc
@@ -1191,6 +1244,7 @@ and resolve_module_entry
            { Env.path = Module_scope.path real_mod
            ; sig_ = Lazy.from_val None
            ; real = Some real_mod
+           ; local = None
            ; views
            }
        | Error error -> Error (report error))
@@ -1242,10 +1296,18 @@ and resolve_module_entry
          { Env.path
          ; sig_ = Lazy.from_val None
          ; real = Some real_mod
+         ; local = None
          ; views = []
          }
      | None ->
-       Ok { Env.path; sig_ = Lazy.from_val None; real = None; views = [] })
+       let local = env.local_lookup.find_module target.txt in
+       Ok
+         { Env.path
+         ; sig_ = Lazy.from_val None
+         ; real = Option.bind local ~f:(fun m -> m.real_scope)
+         ; local
+         ; views = []
+         })
   | Root _ | Resolved _ -> resolve_in_scope ()
 
 (* Resolves a functor application path [F(X1)(X2)...] where at least one of [F]
@@ -1306,7 +1368,7 @@ and resolve_functor_app_module
           | Ok (Other (Real m)) ->
             Option.map (compile_seal fresh program m) ~f:(fun s ->
               s.instantiated)
-          | Ok (Other (Path _)) | Error _ -> None
+          | Ok (Other (Local _ | Path _)) | Error _ -> None
         in
         (* [real] is the module whose signature [result_sig] is, if it has a
            real one: what tells a member its signature hides from one it lacks. *)
@@ -1322,6 +1384,7 @@ and resolve_functor_app_module
               { Env.path = applied_path
               ; sig_ = Lazy.from_val result_sig
               ; real
+              ; local = None
               ; views = []
               }
           | _ ->
@@ -1333,6 +1396,7 @@ and resolve_functor_app_module
                     { path = applied_path
                     ; sig_ = Lazy.from_val (Some sig_)
                     ; real
+                    ; local = None
                     ; views = []
                     }
                   in
@@ -1360,6 +1424,7 @@ and resolve_functor_app_module
                           (names_segments rest_names)
                     ; sig_ = Lazy.from_val None
                     ; real = None
+                    ; local = None
                     ; views = []
                     })
              | None ->
@@ -1373,6 +1438,7 @@ and resolve_functor_app_module
                    { path = applied_path
                    ; sig_ = Lazy.from_val result_sig
                    ; real = None
+                   ; local = None
                    ; views = []
                    }
                in
@@ -1685,6 +1751,7 @@ and resolve_functor_app_module
                                    { path = arg.path
                                    ; sig_ = Lazy.from_val (Some psig_subst)
                                    ; real = arg.real
+                                   ; local = arg.local
                                    ; views = arg.views
                                    })
                            in
@@ -1745,14 +1812,18 @@ and resolve_functor_app_module
                                               checked
                                           in
                                           let decl =
-                                            if Module_scope.Type_visibility
-                                               .equal
-                                                 (Module_scope.type_visibility
-                                                    viewpoint
-                                                    real_cn)
-                                                 Abstract
-                                            then { decl with kind = Abstract }
-                                            else decl
+                                            match
+                                              Module_scope.type_visibility
+                                                viewpoint
+                                                real_cn
+                                            with
+                                            | Abstract ->
+                                              { decl with kind = Abstract }
+                                            | Abstract_unsized ->
+                                              { decl with
+                                                kind = Abstract_unsized
+                                              }
+                                            | Transparent | Hidden -> decl
                                           in
                                           Some
                                             (Compiled_sig.Item.Type
@@ -1863,7 +1934,7 @@ and resolve_type_path
   in
   let fail err = raise (Unresolved_path (report err)) in
   let resolve_in_scope () =
-    match (Type_env.local_lookup program.type_env).find_type path.txt with
+    match env.local_lookup.find_type path.txt with
     | Some cn -> resolved cn
     | None ->
       (match
@@ -1957,6 +2028,24 @@ and resolve_type_path
              | Path.Segment.Apply _ -> true
              | Name _ | Struct_arg _ -> false)
          in
+         let type_in_entry (entry : Env.mod_entry) =
+           match Env.sig_ entry, entry.real, entry.local with
+           | Some sub_sig, _, _ -> type_in_sig entry sub_sig ty_name
+           | None, Some real_mod, _ ->
+             (match
+                Module_scope.type_in_module ~viewpoint ~target:real_mod ty_name
+              with
+              | Some (cn, _) -> resolved_with_views cn entry.views
+              | None -> unbound ())
+           | None, None, Some local ->
+             (match local.find_type ty_name with
+              | Some cn -> resolved_with_views cn entry.views
+              | None -> unbound ())
+           | None, None, None ->
+             resolved_with_views
+               (Canonical_name.create entry.path ty_name)
+               entry.views
+         in
          if has_apply
          then (
            match
@@ -1972,11 +2061,7 @@ and resolve_type_path
            with
            | `Not_sig_local -> resolve_in_scope ()
            | `Error witness -> raise (Unresolved_path witness)
-           | `Resolved entry ->
-             let cn = Canonical_name.create entry.path ty_name in
-             (match Env.sig_ entry with
-              | Some sub_sig -> type_in_sig entry sub_sig ty_name
-              | None -> resolved_with_views cn entry.views))
+           | `Resolved entry -> type_in_entry entry)
          else if first_in_env
          then (
            match
@@ -1991,22 +2076,7 @@ and resolve_type_path
                (Located.create ~loc:path.loc mod_path)
            with
            | Error witness -> raise (Unresolved_path witness)
-           | Ok entry ->
-             (match Env.sig_ entry, entry.real with
-              | Some sub_sig, _ -> type_in_sig entry sub_sig ty_name
-              | None, Some real_mod ->
-                (match
-                   Module_scope.type_in_module
-                     ~viewpoint
-                     ~target:real_mod
-                     ty_name
-                 with
-                 | Some (cn, _) -> resolved_with_views cn entry.views
-                 | None -> unbound ())
-              | None, None ->
-                resolved_with_views
-                  (Canonical_name.create entry.path ty_name)
-                  entry.views))
+           | Ok entry -> type_in_entry entry)
          else (
            let late_entry =
              if is_root
@@ -2078,9 +2148,17 @@ and apply_constraint
     let name = with_decl.name.txt in
     let apply_rhs ~params ~rhs ?reflected () =
       let module_path = List.map modules ~f:(fun m -> m.txt) in
+      let rhs_is_sized =
+        Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+          Package_sig.is_type_decl_sized
+            fresh
+            program.type_env
+            { Signature.Type_decl.name; params; kind = Alias rhs })
+      in
       match
         Compiled_sig.apply_with_type
           ?reflected
+          ~rhs_is_sized
           fresh
           ~module_path
           ~name
@@ -2172,6 +2250,7 @@ and apply_constraint
              let tmp_cn = Canonical_name.create tmp_self name in
              Type_env.declare_sig
                ~report
+               ~local_lookup:env.local_lookup
                program.type_env
                scope
                tmp_cn
@@ -2208,6 +2287,7 @@ and apply_constraint
          with
          | Ok (Sig { sig_; _ }) -> Some (`Sig sig_)
          | Ok (Other (Real real)) -> Some (`Real real)
+         | Ok (Other (Local local)) -> Some (`Local local)
          | Ok (Other (Path path)) -> Some (`Path path)
          | Error _ -> None
        in
@@ -2222,6 +2302,36 @@ and apply_constraint
        in
        let has_submodule ~prefix = Option.is_some (descend_target prefix) in
        let resolve_type ~prefix ~(decl : Signature.Type_decl.t) =
+         let sized_ok tcn tdecl =
+           match decl.kind with
+           | Abstract_unsized -> true
+           | Abstract | Alias _ | Variant _ | Record _ ->
+             Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+               Package_sig.is_type_decl_sized
+                 fresh
+                 program.type_env
+                 ~name:tcn
+                 tdecl)
+         in
+         let resolve_canonical tcn =
+           match Type_env.check_decl_if_safe program.type_env tcn with
+           | Some tdecl ->
+             if Compiled_sig.same_param_kinds decl.params tdecl.params
+                && sized_ok tcn tdecl
+             then `Found (con_with_abbr tcn decl.params)
+             else `Mismatch loc
+           | None ->
+             let unsized_mismatch =
+               match decl.kind with
+               | Abstract_unsized -> false
+               | Abstract | Alias _ | Variant _ | Record _ ->
+                 Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+                   Type_env.is_unsized_abstract program.type_env tcn)
+             in
+             if unsized_mismatch
+             then `Mismatch loc
+             else `Found (con_with_abbr tcn decl.params)
+         in
          match descend_target prefix with
          | None -> `Missing
          | Some (`Sig sub_sig) ->
@@ -2229,6 +2339,7 @@ and apply_constraint
             | None -> `Missing
             | Some (tcn, tdecl, tloc) ->
               if Compiled_sig.same_param_kinds decl.params tdecl.params
+                 && sized_ok tcn tdecl
               then `Found (con_with_abbr tcn decl.params)
               else `Mismatch tloc)
          | Some (`Real sub_mod) ->
@@ -2241,23 +2352,26 @@ and apply_constraint
                | Error _ -> `Mismatch tloc
                | Ok tdecl ->
                  if Compiled_sig.same_param_kinds decl.params tdecl.params
+                    && sized_ok tcn tdecl
                  then `Found (con_with_abbr tcn decl.params)
                  else `Mismatch tloc))
+         | Some (`Local sub_local) ->
+           (match sub_local.find_type decl.name with
+            | None -> `Missing
+            | Some tcn -> resolve_canonical tcn)
          | Some (`Path sub_path) ->
-           let tcn = Canonical_name.create sub_path decl.name in
-           `Found (con_with_abbr tcn decl.params)
+           resolve_canonical (Canonical_name.create sub_path decl.name)
        in
        let check_manifest ~prefix ~(decl : Signature.Type_decl.t) ~loc:_ =
          let strengthen tcn (tdecl : Signature.Type_decl.t) =
            let kind =
-             if Module_scope.Type_visibility.equal
-                  (Module_scope.type_visibility viewpoint tcn)
-                  Abstract
-             then Signature.Type_decl.Kind.Abstract
-             else tdecl.kind
+             match Module_scope.type_visibility viewpoint tcn with
+             | Abstract -> Signature.Type_decl.Kind.Abstract
+             | Abstract_unsized -> Signature.Type_decl.Kind.Abstract_unsized
+             | Transparent | Hidden -> tdecl.kind
            in
            match kind with
-           | Abstract ->
+           | Abstract | Abstract_unsized ->
              { tdecl with kind = Alias (Type.TCon (tcn, tdecl.params)) }
            | Alias _ | Variant _ | Record _ -> { tdecl with kind }
          in
@@ -2274,7 +2388,14 @@ and apply_constraint
                  : Error_sink.Reported.t)
             | Some (tcn, tdecl, defined_at) ->
               let tdecl = strengthen tcn tdecl in
-              if not (type_decls_compatible tdecl decl)
+              if not
+                   (type_decls_compatible
+                      fresh
+                      program
+                      ~viewpoint
+                      ~a_name:tcn
+                      tdecl
+                      decl)
               then
                 ignore
                   (report
@@ -2312,7 +2433,14 @@ and apply_constraint
                | Error _ -> ()
                | Ok tdecl ->
                  let tdecl = strengthen tcn tdecl in
-                 if not (type_decls_compatible tdecl decl)
+                 if not
+                      (type_decls_compatible
+                         fresh
+                         program
+                         ~viewpoint
+                         ~a_name:tcn
+                         tdecl
+                         decl)
                  then
                    ignore
                      (report
@@ -2320,6 +2448,36 @@ and apply_constraint
                            ~loc
                            (Signature_type_mismatch
                               { name = decl.name; defined_at }))
+                      : Error_sink.Reported.t)))
+         | Some (`Local sub_local) ->
+           (match sub_local.find_type decl.name with
+            | None ->
+              ignore
+                (report
+                   (Typecheck_error.create
+                      ~loc
+                      (Signature_missing { kind = "type"; name = decl.name }))
+                 : Error_sink.Reported.t)
+            | Some tcn ->
+              (match Type_env.check_decl_if_safe program.type_env tcn with
+               | None -> ()
+               | Some tdecl ->
+                 let tdecl = strengthen tcn tdecl in
+                 if not
+                      (type_decls_compatible
+                         fresh
+                         program
+                         ~viewpoint
+                         ~a_name:tcn
+                         tdecl
+                         decl)
+                 then
+                   ignore
+                     (report
+                        (Typecheck_error.create
+                           ~loc
+                           (Signature_type_mismatch
+                              { name = decl.name; defined_at = loc }))
                       : Error_sink.Reported.t)))
          | Some (`Path _) -> ()
        in
@@ -2508,13 +2666,19 @@ and elaborate_sig_items
         { path = Module_path.child self (Name name)
         ; sig_ = Lazy.from_val (Some sig_)
         ; real = None
+        ; local = None
         ; views = []
         }
     | Module_alias { name; target; views; _ } ->
       add_local_module
         e
         name
-        { path = target; sig_ = Lazy.from_val None; real = None; views }
+        { path = target
+        ; sig_ = Lazy.from_val None
+        ; real = None
+        ; local = None
+        ; views
+        }
     | Module_type { name; sig_; name_loc; _ } ->
       Env.add_module_type
         e
@@ -2551,6 +2715,7 @@ and elaborate_sig_items
            { path = Module_path.child self (Name name)
            ; sig_ = Lazy.from_val (Some sig_)
            ; real = None
+           ; local = None
            ; views = []
            }
     | `Compiled (Module_alias { name; target; views; _ }) ->
@@ -2558,7 +2723,12 @@ and elaborate_sig_items
       := add_local_module
            !pre_env
            name
-           { path = target; sig_ = Lazy.from_val None; real = None; views }
+           { path = target
+           ; sig_ = Lazy.from_val None
+           ; real = None
+           ; local = None
+           ; views
+           }
     | `Compiled (Module_type { name; sig_; name_loc; _ }) ->
       pre_env
       := Env.add_module_type
@@ -2584,6 +2754,9 @@ and elaborate_sig_items
         Hashtbl.set type_decl_valid ~key:decl.name.txt ~data:false
       in
       (match decl.kind with
+       | Abstract_unsized -> Type_env.note_unsized_type program.type_env
+       | _ -> ());
+      (match decl.kind with
        | Splice _ ->
          let w =
            report_here (Typecheck_error.create ~loc Splice_in_signature)
@@ -2593,6 +2766,7 @@ and elaborate_sig_items
        | _ ->
          (match
             Type_decl_check.error
+              ~allow_unsized:true
               ~type_name:(display_member_name decl.name.txt)
               decl
           with
@@ -2618,6 +2792,7 @@ and elaborate_sig_items
                then
                  Type_env.declare_sig
                    ~report:report_here
+                   ~local_lookup:!pre_env.local_lookup
                    program.type_env
                    scope
                    cn
@@ -2631,6 +2806,7 @@ and elaborate_sig_items
            { path = Module_path.child self (Name name.txt)
            ; sig_ = Lazy.from_val None
            ; real = None
+           ; local = None
            ; views = []
            }
     | `Module_alias (_, (name : Name.t), resolved) ->
@@ -2748,6 +2924,7 @@ and elaborate_sig_items
                      { path = sub_self
                      ; sig_ = Lazy.map sub_sig ~f:Option.some
                      ; real = None
+                     ; local = None
                      ; views = []
                      };
                 [ `Module (item, name, sub_sig) ]
@@ -2887,6 +3064,7 @@ and elaborate_sig_items
            { path = Module_path.child self (Name name.txt)
            ; sig_ = Lazy.from_val (Some sub_sig)
            ; real = None
+           ; local = None
            ; views = []
            };
       results.(idx)
@@ -2970,6 +3148,7 @@ and elaborate_sig_items
                in
                (match
                   Type_env.elaborate_viewed
+                    ~local_lookup:val_env.local_lookup
                     program.type_env
                     scope
                     vars
@@ -3108,28 +3287,39 @@ and elaborate_sig_items
           | resolved_args ->
             let elaborated =
               List.fold_result resolved_args ~init:[] ~f:(fun acc arg ->
-                match arg.txt with
-                | Modality (inner, mode) ->
-                  let%bind.Result modality =
-                    Type_decl_check.member_modality ~params:[] mode
-                  in
-                  let%map.Result ty =
-                    Type_env.elaborate_viewed_declared
-                      program.type_env
-                      scope
-                      inner
-                      ~viewpoint
-                  in
-                  (ty, modality) :: acc
-                | _ ->
-                  let%map.Result ty =
-                    Type_env.elaborate_viewed_declared
-                      program.type_env
-                      scope
-                      arg
-                      ~viewpoint
-                  in
-                  (ty, Member_modality.Id) :: acc)
+                let%bind.Result ty, modality =
+                  match arg.txt with
+                  | Modality (inner, mode) ->
+                    let%bind.Result modality =
+                      Type_decl_check.member_modality ~params:[] mode
+                    in
+                    let%map.Result ty =
+                      Type_env.elaborate_viewed_declared
+                        ~local_lookup:val_env.local_lookup
+                        program.type_env
+                        scope
+                        inner
+                        ~viewpoint
+                    in
+                    ty, modality
+                  | _ ->
+                    let%map.Result ty =
+                      Type_env.elaborate_viewed_declared
+                        ~local_lookup:val_env.local_lookup
+                        program.type_env
+                        scope
+                        arg
+                        ~viewpoint
+                    in
+                    ty, Member_modality.Id
+                in
+                match
+                  Type_env.with_viewpoint program.type_env viewpoint (fun () ->
+                    Package_sig.require_sized_result fresh program.type_env ty)
+                with
+                | Ok () -> Ok ((ty, modality) :: acc)
+                | Error err ->
+                  Error (Typecheck_error.unification_error ~loc:arg.loc err))
             in
             (match elaborated with
              | Error err -> drop_item (report_here err) item
@@ -3276,6 +3466,7 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                            { path = pself
                            ; sig_ = Lazy.from_val (Some p_self_sig)
                            ; real = None
+                           ; local = None
                            ; views = []
                            }
                          |> Env.add_legacy_remap ~legacy:ppath ~self:pself
@@ -3289,6 +3480,7 @@ and compile_seal fresh (program : Program_env.t) (sealed : Module_scope.t)
                            { path = ppath
                            ; sig_ = Lazy.from_val None
                            ; real = Some pscope
+                           ; local = None
                            ; views = []
                            }
                        in
@@ -3511,6 +3703,7 @@ let elaborate
   ?viewpoint
   ?report
   ?enclosing
+  ?(local_lookup = Type_env.Local_lookup.empty)
   fresh
   (program : Program_env.t)
   scope
@@ -3529,7 +3722,7 @@ let elaborate
     ~scope
     ~viewpoint
     ~self
-    ~env:(Env.empty ())
+    ~env:(Env.empty ~local_lookup ())
     ~report
     mty
 ;;

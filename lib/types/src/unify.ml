@@ -407,6 +407,7 @@ let clash ty1 ty2 =
     | PVal v1, PVal v2 ->
       (not (String.equal v1.name v2.name))
       || (not (Bool.equal v1.mut_ v2.mut_))
+      || (not (Bool.equal v1.unsized v2.unsized))
       || (not (Mode.Stage.equal v1.stage v2.stage))
       || (not (Mode.Provenance.equal v1.provenance v2.provenance))
       || (not (Mode.Access.equal v1.access v2.access))
@@ -782,6 +783,7 @@ and unify_package_sig
       | ( PVal
             { name = n1
             ; mut_ = m1
+            ; unsized = u1
             ; ty = t1
             ; stage = s1
             ; provenance = pr1
@@ -790,6 +792,7 @@ and unify_package_sig
         , PVal
             { name = n2
             ; mut_ = m2
+            ; unsized = u2
             ; ty = t2
             ; stage = s2
             ; provenance = pr2
@@ -797,6 +800,7 @@ and unify_package_sig
             } ) ->
         if String.equal n1 n2
            && Bool.equal m1 m2
+           && Bool.equal u1 u2
            && Mode.Stage.equal s1 s2
            && Mode.Provenance.equal pr1 pr2
            && Mode.Access.equal a1 a2

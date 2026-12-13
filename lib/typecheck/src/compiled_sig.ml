@@ -787,7 +787,7 @@ module Type_rewriter = struct
     =
     let kind_tys =
       match decl.kind with
-      | Abstract -> []
+      | Abstract | Abstract_unsized -> []
       | Alias body -> [ body ]
       | Variant ctors -> List.concat_map ctors ~f:(fun c -> c.args)
       | Record fields -> List.map fields ~f:(fun f -> f.ty)
@@ -807,6 +807,7 @@ module Type_rewriter = struct
       let kind' : Signature.Type_decl.Kind.t =
         match decl.kind, rest_tys with
         | Abstract, [] -> Abstract
+        | Abstract_unsized, [] -> Abstract_unsized
         | Alias _, [ body' ] -> Alias body'
         | Variant ctors, tys ->
           let rec rebuild tys = function
@@ -1158,7 +1159,17 @@ let expand_aliases_in_sig
     go_sig t)
 ;;
 
-let apply_with_type ?reflected fresh ~module_path ~name ~params ~rhs ~loc t =
+let apply_with_type
+  ?reflected
+  ?(rhs_is_sized = true)
+  fresh
+  ~module_path
+  ~name
+  ~params
+  ~rhs
+  ~loc
+  t
+  =
   let rec update path = function
     | Functor _ -> Error "A functor type is not a signature"
     | Sig ({ self; items; _ } as s) ->
@@ -1186,20 +1197,28 @@ let apply_with_type ?reflected fresh ~module_path ~name ~params ~rhs ~loc t =
              | Type { decl; reflected = _; loc = _; name_loc }
                when String.equal decl.name name ->
                (match decl.kind with
-                | Abstract when same_param_kinds decl.params params ->
+                | Abstract when not rhs_is_sized ->
+                  Error
+                    (sprintf
+                       "The type %s is sized in the signature, so it can't be \
+                        constrained to an unsized type"
+                       name)
+                | (Abstract | Abstract_unsized)
+                  when same_param_kinds decl.params params ->
                   let cn = Canonical_name.create self name in
                   found := Some cn;
                   let decl' =
                     { Signature.Type_decl.name; params; kind = Alias rhs }
                   in
                   Ok (Type { decl = decl'; reflected; loc; name_loc } :: acc)
-                | Abstract when List.length decl.params = List.length params ->
+                | (Abstract | Abstract_unsized)
+                  when List.length decl.params = List.length params ->
                   Error
                     (sprintf
                        "The parameters of type %s have different kinds in the \
                         signature"
                        name)
-                | Abstract ->
+                | Abstract | Abstract_unsized ->
                   Error
                     (sprintf
                        "The type %s has %d parameters in the signature, not %d"
@@ -1241,7 +1260,7 @@ let apply_with_module
         List.filter_map items ~f:(function
           | Type { decl; reflected = _; loc = dloc; name_loc } as item ->
             (match decl.kind with
-             | Abstract ->
+             | Abstract | Abstract_unsized ->
                (match resolve_type ~prefix ~decl with
                 | `Found rhs ->
                   let decl' = { decl with kind = Alias rhs } in
@@ -1322,7 +1341,9 @@ let strengthen fresh ~target ~submodule_target ~resolve_type t =
     | Sig ({ self; items; _ } as s) ->
       let items =
         List.map items ~f:(function
-          | Type ({ decl = { kind = Abstract; _ } as decl; _ } as td) ->
+          | Type
+              ({ decl = { kind = Abstract | Abstract_unsized; _ } as decl; _ }
+               as td) ->
             let target_cn = Canonical_name.create target_path decl.name in
             let rhs = resolve_type target_cn decl.params in
             let decl' = { decl with kind = Alias rhs } in
@@ -1367,6 +1388,7 @@ and map_item_types f = function
     let kind : Signature.Type_decl.Kind.t =
       match decl.kind with
       | Abstract -> Abstract
+      | Abstract_unsized -> Abstract_unsized
       | Alias ty -> Alias (f ty)
       | Variant ctors ->
         Variant

@@ -320,14 +320,16 @@ module Pretty = struct
           }]
     | Prim_val { prim; placement } ->
       [%sexp Prim_val { prim : Prim.t; placement : Compiled.Placement.t }]
-    | Ptr_make { value; value_slot = _; content_layout; placement } ->
+    | Ptr_make
+        { value; value_slot = _; content_layout; content_ty = _; placement } ->
       [%sexp
         Ptr_make
           { placement : Compiled.Placement.t
           ; content : Sexp.t = layout_size content_layout
           ; value : Sexp.t = expr value
           }]
-    | Box_make { value; value_slot = _; content_layout; placement } ->
+    | Box_make
+        { value; value_slot = _; content_layout; content_ty = _; placement } ->
       [%sexp
         Box_make
           { placement : Compiled.Placement.t
@@ -526,7 +528,14 @@ module Pretty = struct
           ; in_ : Sexp.t = expr in_
           }]
     | Let_mut_cell
-        { slot = s; value_slot = _; content_layout; placement; body; in_ } ->
+        { slot = s
+        ; value_slot = _
+        ; content_layout
+        ; content_ty = _
+        ; placement
+        ; body
+        ; in_
+        } ->
       [%sexp
         Let_mut_cell
           { slot : Sexp.t = slot s
@@ -584,7 +593,7 @@ module Pretty = struct
     | Type_val ty -> [%sexp Type_val (ty : Syntax.Type_expr.t)]
     | Expect s -> [%sexp Expect (s.txt : string)]
     | Error _ -> Atom "Error"
-    | Pack { placement; pkg_layout; slots } ->
+    | Pack { placement; pkg_layout; slots; meta = _ } ->
       [%sexp
         Pack
           { placement : Compiled.Placement.t
@@ -596,7 +605,31 @@ module Pretty = struct
                   | Compiled.Expr.Val { expr = e; slot = sl } ->
                     [%sexp
                       Val { slot : Sexp.t = slot sl; expr : Sexp.t = expr e }]
+                  | Unsized_val_inline
+                      { expr = e; slot = sl; trail_place; trail_addr_offset } ->
+                    [%sexp
+                      Unsized_val_inline
+                        { slot : Sexp.t = slot sl
+                        ; trail_place : Sexp.t = place trail_place
+                        ; trail_addr_offset : int
+                        ; expr : Sexp.t = expr e
+                        }]
+                  | Unsized_val_pkg_slot { pkg; pkg_slot; place = sp } ->
+                    [%sexp
+                      Unsized_val_pkg_slot
+                        { pkg_slot : Sexp.t = slot pkg_slot
+                        ; place : Sexp.t = place sp
+                        ; pkg : Sexp.t = expr pkg
+                        }]
                   | Mut_local sl -> [%sexp Mut_local (slot sl : Sexp.t)]
+                  | Mut_local_inline
+                      { slot = sl; trail_place; trail_addr_offset } ->
+                    [%sexp
+                      Mut_local_inline
+                        { slot : Sexp.t = slot sl
+                        ; trail_place : Sexp.t = place trail_place
+                        ; trail_addr_offset : int
+                        }]
                   | Mut_capture cp -> [%sexp Mut_capture (place cp : Sexp.t)]
                   | Mut_global { global; loc = _ } ->
                     [%sexp Mut_global (global : Compiled.Global_id.t)]
@@ -648,9 +681,16 @@ module Pretty = struct
           ; pkg : Sexp.t = expr pkg
           ; value : Sexp.t = expr value
           }]
-    | Package_addr_mut { pkg; pkg_slot; place = p } ->
+    | Package_addr_inline { pkg; pkg_slot; offset } ->
       [%sexp
-        Package_addr_mut
+        Package_addr_inline
+          { pkg_slot : Sexp.t = slot pkg_slot
+          ; offset : int
+          ; pkg : Sexp.t = expr pkg
+          }]
+    | Package_addr_ptr { pkg; pkg_slot; place = p } ->
+      [%sexp
+        Package_addr_ptr
           { pkg_slot : Sexp.t = slot pkg_slot
           ; place : Sexp.t = place p
           ; pkg : Sexp.t = expr pkg
@@ -3457,5 +3497,240 @@ let region_clear (s : string) : int =
     (globals
      (((id 0) (name region_clear) (layout ((bytes 8) (ptrdata 8)))
        (ty "string -> int") (kind (Function 0)))))
+    |}]
+;;
+
+let%expect_test "unsized package lowering: inline val/mut, zero-sized offset \
+                 0, repack forwarding, and Package_addr"
+  =
+  let lower, find_top, _ =
+    check_and_lower
+      {|
+module type PAIR_UNSIZED = sig
+  type t : unsized
+  val mut state : t
+  val fresh : t
+  val tag : int
+  val read : ptr[t] @ read_only -> int
+end
+
+module type SUB_UNSIZED = sig
+  type t : unsized
+  val fresh : t
+  val read : ptr[t] @ read_only -> int
+end
+
+type rec_s = { a : int; b : string }
+
+let make_pair n : (module PAIR_UNSIZED) =
+  (module struct
+    type t = rec_s
+    let mut state = { a = n; b = "st" }
+    let fresh = { a = Int.add n 1; b = "fr" }
+    let tag = n
+    let read (p : ptr[t] @ read_only) = p.*.a
+  end : PAIR_UNSIZED)
+
+let make_unit (_ : unit) : (module SUB_UNSIZED) =
+  (module struct
+    type t = unit
+    let fresh = ()
+    let read (_ : ptr[t] @ read_only) = 7
+  end : SUB_UNSIZED)
+
+let repack_sub (p : (module PAIR_UNSIZED)) : (module SUB_UNSIZED) =
+  let module M = (val p) in
+  (module M : SUB_UNSIZED)
+
+let use_addrs (p : (module PAIR_UNSIZED)) =
+  let module M = (val p) in
+  let ps = &M.state in
+  let pf = &M.fresh in
+  let pt = &M.tag in
+  Int.add (M.read ps) (Int.add (M.read pf) pt.*)
+|}
+  in
+  List.iter
+    [ "make_pair"; "make_unit"; "repack_sub"; "use_addrs" ]
+    ~f:(fun name ->
+      ignore
+        (Lower.specialize_toplevel lower ~ident:(find_top name) ()
+         |> Or_error.ok_exn
+         : Compiled.Global_id.t));
+  print_lower lower;
+  [%expect
+    {|
+    (fns
+     (((id 0) (name make_pair) (params ((slot @8+8 pd0)))
+       (frame ((bytes 104) (ptr_bitmap (0 3 5 10 12))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 8))) (result_ty "(module PAIR_UNSIZED)")
+       (body
+        (Let_mut
+         ((slot (slot @16+16 pd16))
+          (body
+           (Record ((place @0+8 pd0) (Local (slot @8+8 pd0)))
+            ((place @8+8 pd8) (Lit (String st)))))
+          (in_
+           (Let
+            ((slot (slot @32+16 pd16))
+             (body
+              (Record
+               ((place @0+8 pd0)
+                (Prim_op
+                 ((op Int_add) (arg_slots ((slot @48+8 pd0) (slot @56+8 pd0)))
+                  (args ((Local (slot @8+8 pd0)) (Lit (Int 1)))))))
+               ((place @8+8 pd8) (Lit (String fr)))))
+             (in_
+              (Let
+               ((slot (slot @64+8 pd0)) (body (Local (slot @8+8 pd0)))
+                (in_
+                 (Pack
+                  ((placement Heap) (pkg_layout ((bytes 64) (ptrdata 64)))
+                   (slots
+                    (((place @0+8 pd8)
+                      (Mut_local_inline
+                       ((slot (slot @16+16 pd16))
+                        (trail_place (place @32+16 pd16)) (trail_addr_offset 32))))
+                     ((place @8+8 pd8)
+                      (Unsized_val_inline
+                       ((slot (slot @72+16 pd16))
+                        (trail_place (place @48+16 pd16)) (trail_addr_offset 48)
+                        (expr (Local (slot @32+16 pd16))))))
+                     ((place @16+8 pd0)
+                      (Val
+                       ((slot (slot @88+8 pd0)) (expr (Local (slot @64+8 pd0))))))
+                     ((place @24+8 pd8)
+                      (Val
+                       ((slot (slot @96+8 pd8))
+                        (expr
+                         (Make_closure
+                          ((fn 1) (placement Heap) (env ((bytes 0) (ptrdata 0)))
+                           (captures ()))))))))))))))))))))))
+      ((id 1) (name read) (params ((slot @8+8 pd8)))
+       (frame ((bytes 40) (ptr_bitmap (0 1 3 4)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
+       (body
+        (Field
+         ((expr
+           (Deref
+            ((content ((bytes 16) (ptrdata 16))) (ptr (Local (slot @8+8 pd8))))))
+          (place (place @0+8 pd0))))))
+      ((id 2) (name make_unit) (params ((slot @0+0 pd0)))
+       (frame ((bytes 16) (ptr_bitmap (0 1)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 8)))
+       (result_ty "(module SUB_UNSIZED)")
+       (body
+        (Let
+         ((slot (slot @0+0 pd0)) (body (Lit Unit))
+          (in_
+           (Pack
+            ((placement Heap) (pkg_layout ((bytes 16) (ptrdata 16)))
+             (slots
+              (((place @0+8 pd8)
+                (Unsized_val_inline
+                 ((slot (slot @0+0 pd0)) (trail_place (place @16+0 pd0))
+                  (trail_addr_offset 0) (expr (Local (slot @0+0 pd0))))))
+               ((place @8+8 pd8)
+                (Val
+                 ((slot (slot @8+8 pd8))
+                  (expr
+                   (Make_closure
+                    ((fn 3) (placement Heap) (env ((bytes 0) (ptrdata 0)))
+                     (captures ()))))))))))))))))
+      ((id 3) (name read) (params ((slot @8+8 pd8)))
+       (frame ((bytes 16) (ptr_bitmap (0 1)))) (env ((bytes 0) (ptrdata 0)))
+       (partials ()) (result ((bytes 8) (ptrdata 0))) (result_ty int)
+       (body (Lit (Int 7))))
+      ((id 4) (name repack_sub) (params ((slot @8+8 pd8)))
+       (frame ((bytes 48) (ptr_bitmap (0 1 2 3 4 5))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 8))) (result_ty "(module SUB_UNSIZED)")
+       (body
+        (Let
+         ((slot (slot @16+8 pd8)) (body (Local (slot @8+8 pd8)))
+          (in_
+           (Pack
+            ((placement Heap) (pkg_layout ((bytes 16) (ptrdata 16)))
+             (slots
+              (((place @0+8 pd8)
+                (Unsized_val_pkg_slot
+                 ((pkg_slot (slot @24+8 pd8)) (place (place @8+8 pd8))
+                  (pkg (Local (slot @16+8 pd8))))))
+               ((place @8+8 pd8)
+                (Val
+                 ((slot (slot @32+8 pd8))
+                  (expr
+                   (Package_get
+                    ((pkg_slot (slot @40+8 pd8)) (place (place @24+8 pd8))
+                     (pkg (Local (slot @16+8 pd8))))))))))))))))))
+      ((id 5) (name use_addrs) (params ((slot @8+8 pd8)))
+       (frame
+        ((bytes 160) (ptr_bitmap (0 1 2 3 4 5 6 7 8 10 11 12 15 16 17 19))))
+       (env ((bytes 0) (ptrdata 0))) (partials ())
+       (result ((bytes 8) (ptrdata 0))) (result_ty int)
+       (body
+        (Let
+         ((slot (slot @16+8 pd8)) (body (Local (slot @8+8 pd8)))
+          (in_
+           (Let
+            ((slot (slot @24+8 pd8))
+             (body
+              (Package_addr_ptr
+               ((pkg_slot (slot @32+8 pd8)) (place (place @0+8 pd8))
+                (pkg (Local (slot @16+8 pd8))))))
+             (in_
+              (Let
+               ((slot (slot @40+8 pd8))
+                (body
+                 (Package_addr_ptr
+                  ((pkg_slot (slot @48+8 pd8)) (place (place @8+8 pd8))
+                   (pkg (Local (slot @16+8 pd8))))))
+                (in_
+                 (Let
+                  ((slot (slot @56+8 pd8))
+                   (body
+                    (Package_addr_inline
+                     ((pkg_slot (slot @64+8 pd8)) (offset 16)
+                      (pkg (Local (slot @16+8 pd8))))))
+                   (in_
+                    (Prim_op
+                     ((op Int_add)
+                      (arg_slots ((slot @72+8 pd0) (slot @104+8 pd0)))
+                      (args
+                       ((Call_indirect
+                         ((fn_slot (slot @88+8 pd8))
+                          (fn
+                           (Package_get
+                            ((pkg_slot (slot @80+8 pd8))
+                             (place (place @24+8 pd8))
+                             (pkg (Local (slot @16+8 pd8))))))
+                          (arg_slot (slot @96+8 pd8))
+                          (arg (Local (slot @24+8 pd8))) (tail false)))
+                        (Prim_op
+                         ((op Int_add)
+                          (arg_slots ((slot @112+8 pd0) (slot @144+8 pd0)))
+                          (args
+                           ((Call_indirect
+                             ((fn_slot (slot @128+8 pd8))
+                              (fn
+                               (Package_get
+                                ((pkg_slot (slot @120+8 pd8))
+                                 (place (place @24+8 pd8))
+                                 (pkg (Local (slot @16+8 pd8))))))
+                              (arg_slot (slot @136+8 pd8))
+                              (arg (Local (slot @40+8 pd8))) (tail false)))
+                            (Deref
+                             ((content ((bytes 8) (ptrdata 0)))
+                              (ptr (Local (slot @56+8 pd8)))))))))))))))))))))))))))))
+    (globals
+     (((id 0) (name make_pair) (layout ((bytes 8) (ptrdata 8)))
+       (ty "int -> (module PAIR_UNSIZED)") (kind (Function 0)))
+      ((id 1) (name make_unit) (layout ((bytes 8) (ptrdata 8)))
+       (ty "unit -> (module SUB_UNSIZED)") (kind (Function 2)))
+      ((id 2) (name repack_sub) (layout ((bytes 8) (ptrdata 8)))
+       (ty "(module PAIR_UNSIZED) -> (module SUB_UNSIZED)") (kind (Function 4)))
+      ((id 3) (name use_addrs) (layout ((bytes 8) (ptrdata 8)))
+       (ty "(module PAIR_UNSIZED) -> int") (kind (Function 5)))))
     |}]
 ;;
