@@ -238,7 +238,7 @@ Next milestones in order:
 - **M5 (Coroutines + `DYN_CO` + `size_of`):** concrete coroutine frames with
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
   conditional `FREE` and `COPY` implicit functors for `'k`, and `RUNNER_OPS`
-  using `copy` and `free`. The local `docs/incr.md` design is not yet tracked.
+  using `copy` and `free` (see [incr.md](incr.md)).
 
 ## Roadmap
 
