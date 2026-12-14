@@ -118,4 +118,4 @@ the arguments' join prints bare:
   $ stag print-interface crossing.stag
   default @@ const
   val a : ptr[int] @ read_only -> int -> int
-  val e : ptr[int] @ 'm0 -> int @ _ -> int @ _ with external <= 'm0
+  val e : ptr[int] @ _[>= external] -> int @ _ -> int @ _

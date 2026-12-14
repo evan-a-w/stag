@@ -55,8 +55,33 @@ module Bound : sig
   val to_string : t -> string
 end
 
+(** A bound written inline on a mode variable: ['m[<= global, >= portable]],
+    [_[>= portable]], ['out[>= gc, >= stage('f, 'xs)]]. *)
+module Var_bound : sig
+  module Target : sig
+    type t =
+      | Atoms of Atom.t list (** Non-empty, distinct axes. *)
+      | Var of Var_name.t (** [Named] only in valid syntax. *)
+      | Axis of Axis.t * Var_name.t list
+      (** Non-empty; 2+ only on [At_least]. *)
+    [@@deriving sexp_of, compare, equal]
+
+    val to_string : t -> string
+  end
+
+  type t =
+    | At_most of Target.t
+    | At_least of Target.t
+  [@@deriving sexp_of, compare, equal]
+
+  val to_string : t -> string
+end
+
 type desc =
   | Var of Var_name.t (** [@ 'm], standing for every axis. *)
+  | Var_bounded of Var_name.t * Var_bound.t list
+  (** [@ 'm[<= global, >= portable]]: constrains the variable itself (non-empty
+      bounds). *)
   | Atoms of Atom.t list (** Non-empty, at most one of each axis. *)
   | Var_at of Atom.t * Var_name.t
   (** [@ local 'm]: a locality, and a variable for the other axes. *)
@@ -81,6 +106,9 @@ val to_string : ?bracketed:bool -> t -> string
 (** Why an [Exclave] or [Bounded] mode isn't one here. *)
 val inline_not_here : string
 
+(** Why a [Var_bounded] mode isn't allowed inside a [with] constraint. *)
+val var_bounded_in_constraint : string
+
 (** Why [meet('m, 'n)] isn't a mode here. *)
 val meet_vars_not_mode_argument : string
 
@@ -95,6 +123,9 @@ module Term : sig
     | Mode of mode
     (** On every axis: ['m], or atoms bounding the other side on theirs. *)
     | Axis of Axis.t * mode (** A variable on one axis: [stage('m)]. *)
+    | Axis_join of Axis.t * mode list
+    (** A join of two or more variables on one axis: [stage('f, 'xs)], on the
+        left. *)
     | Meet of t * Atom.t (** [meet(t, gc)], on the left. *)
     | Meet_terms of t * t
     (** [meet('m, 'n)] or [meet(stage('m), stage('n))], on the left. A meet of

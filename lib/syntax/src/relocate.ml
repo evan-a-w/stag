@@ -216,7 +216,7 @@ and mode_desc (g : Mode_expr.desc) (w : Mode_expr.desc) : Mode_expr.desc option 
     let* base = option mode_expr base base' in
     let+ bounds = same (List.equal Mode_expr.Bound.equal) bounds bounds' in
     Mode_expr.Bounded (base, bounds)
-  | (Var _ | Atoms _ | Var_at _ | Meet_vars _), _ ->
+  | (Var _ | Var_bounded _ | Atoms _ | Var_at _ | Meet_vars _), _ ->
     same Mode_expr.equal_desc g w
   | (Exclave _ | Bounded _), _ -> None
 
@@ -229,6 +229,10 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     let* axis = same Mode_expr.Axis.equal axis axis' in
     let+ m = mode_expr m m' in
     Mode_expr.Term.Axis (axis, m)
+  | Axis_join (axis, ms), Axis_join (axis', ms') ->
+    let* axis = same Mode_expr.Axis.equal axis axis' in
+    let+ ms = list mode_expr ms ms' in
+    Mode_expr.Term.Axis_join (axis, ms)
   | Meet (t, atom), Meet (t', atom') ->
     let* atom = same Mode_expr.Atom.equal atom atom' in
     let+ t = mode_term t t' in
@@ -248,6 +252,7 @@ and mode_term (term : Mode_expr.Term.t) (term' : Mode_expr.Term.t) =
     Mode_expr.Term.Const_if_static t
   | ( ( Mode _
       | Axis _
+      | Axis_join _
       | Meet _
       | Meet_terms _
       | Release _

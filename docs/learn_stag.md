@@ -1126,7 +1126,7 @@ let get_x (r : r) = r.x
 (* val get_x : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1) *)
 
 let embed (x @ portable) = .< x >.
-(* val embed : 'a @ 'm0 -> <'a @ 'm2>{..'b} @ 'm1 with portable <= 'm0 and access('m0) <= access('m2) and 'm0 <= global portable gc and gc <= 'm1 *)
+(* val embed : 'a @ 'm0 -> <'a @ 'm1>{..'b} @ 'm2 with portable <= 'm0 and access('m0) <= access('m1) and 'm0 <= global portable gc and gc <= 'm2 *)
 (* What is lifted into code is copied as static data, so must be in the GC heap: [gc]. *)
 
 let mk (x : ptr[int] @ local) = exclave_ stack_ (Ptr.make 1)

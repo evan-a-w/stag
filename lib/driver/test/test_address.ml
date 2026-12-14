@@ -156,7 +156,7 @@ let infer p = &p.*.b
     val poly : ptr[{`x : int; `y : bool}] @ 'm0 -> ptr[bool] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val boxed : box[r] @ 'm0 -> box[inner] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val through : ptr[ptr[r]] @ 'm0 -> ptr[string] @ 'm1 with access('m0) <= access('m1) and nonportable gc <= 'm1
-    val infer : ptr[r @@ 'm1] @ 'm0 -> ptr[inner @@ 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2)
+    val infer : ptr[r @@ 'm0] @ 'm1 -> ptr[inner @@ 'm0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}]
 ;;
 
@@ -290,7 +290,7 @@ let fixed (p : ptr[g @@ nonportable external]) = &p.*.x
   [%expect
     {|
     type g = { x : string @@ gc; y : string }
-    val var : ptr[g @@ 'm1] @ 'm0 -> ptr[string @@ 'm3] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and stage('m1) <= stage('m3) and meet(provenance('m1), gc) <= provenance('m3) and 'm3 <= 'm1 and 'm3 <= gc
+    val var : ptr[g @@ 'm0] @ 'm1 -> ptr[string @@ 'm2] @ 'm3 with stage('m0) <= stage('m2) and meet(provenance('m0), gc) <= provenance('m2) and 'm1 <= 'm3 and release(locality('m1)) <= locality('m3) and 'm2 <= 'm0 and 'm2 <= gc
     val fixed : ptr[g @@ external] @ 'm0 -> ptr[string] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     |}]
 ;;
@@ -480,8 +480,8 @@ let pack_addressed_local_module (u : unit) =
     val poly_local : unit @ _ -> int @ _
     val external_local : string @ 'm0 -> string @ 'm1 with external <= 'm0 and 'm0 <= 'm1 and 'm0 <= global
     val local_ptr_free : unit @ _ -> int @ _
-    val same_stage_splice : unit @ _ -> <int @ 'm1>{..'a} @ 'm0 with nonportable <= 'm1 and gc <= 'm0
-    val sealed_modalities : string @ 'm0 -> (ptr[int] @ 'm2 -> string * int * int @ 'm3) @ 'm1 with external <= 'm0 and 'm0 <= 'm1 and 'm0 <= global and read_only <= 'm2 and 'm2 <= global gc and nonportable external <= 'm3
+    val same_stage_splice : unit @ _ -> <int @ 'm0>{..'a} @ 'm1 with nonportable <= 'm0 and gc <= 'm1
+    val sealed_modalities : string @ 'm0 -> (ptr[int] @ 'm1 -> string * int * int @ 'm2) @ 'm3 with external <= 'm0 and 'm0 <= 'm3 and 'm0 <= global and read_only <= 'm1 and 'm1 <= global gc and nonportable external <= 'm2
     val pack_addressed_local_module : unit @ _ -> (module sig val x : int end) @ 'm0 with nonportable <= 'm0
     |}];
   check

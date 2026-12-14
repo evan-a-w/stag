@@ -18,7 +18,7 @@ let modality ({ txt; loc } : Syntax.Mode_expr.t) =
     ; provenance = const.provenance
     ; access = const.access
     }
-  | Var _ | Var_at _ | Meet_vars _ ->
+  | Var _ | Var_bounded _ | Var_at _ | Meet_vars _ ->
     invalid "a signature item's modality can't be a variable"
   | Exclave _ | Bounded _ -> invalid Syntax.Mode_expr.inline_not_here
 ;;

@@ -55,3 +55,14 @@ val pack : (module Ord with type t = int)
 (*                     ^^^^ keyword.control.with.stag
 (*                          ^^^^ storage.type.type.stag
 (*                               ^ entity.name.type.stag
+val bounded : 'a @ 'm[<= global, >= portable] -> 'b @ _[>= gc, >= stage('m)] with stage('m, 'n) <= stage('o)
+(* <--- keyword.other.val.stag
+(*                 ^^ entity.name.type.parameter.stag
+(*                   ^ punctuation.section.brackets.begin.stag
+(*                    ^^ keyword.operator.comparison.stag
+(*                               ^^ keyword.operator.comparison.stag
+(*                                                    ^ variable.language.wildcard.stag
+(*                                                     ^ punctuation.section.brackets.begin.stag
+(*                                                      ^^ keyword.operator.comparison.stag
+(*                                                                      ^^ entity.name.type.parameter.stag
+(*                                                                                              ^^ keyword.operator.comparison.stag

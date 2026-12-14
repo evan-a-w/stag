@@ -44,6 +44,13 @@ let of_syntax (written : Syntax.Mode_expr.t) ~default =
   let rec go ({ txt; loc } : Syntax.Mode_expr.t) =
     match txt with
     | Var name -> Ok (Some name, identity)
+    | Var_bounded _ ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode
+              "inline mode variable bounds like `'m[<= global]` cannot appear \
+               inside `exclave(...)` or `(...)`"))
     | Var_at (locality, name) ->
       let locality = Mode_atoms.locality locality in
       Ok

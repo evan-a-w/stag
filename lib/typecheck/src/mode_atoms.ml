@@ -4,6 +4,13 @@ module Point = struct
   type t = T : 'a Mode.Axis.t * 'a -> t
 end
 
+let axis : Syntax.Mode_expr.Axis.t -> Mode.Axis.Any.t = function
+  | Stage -> T Stage
+  | Provenance -> T Provenance
+  | Locality -> T Locality
+  | Access -> T Access
+;;
+
 let point : Syntax.Mode_expr.Atom.t -> Point.t = function
   | Const -> T (Stage, Const)
   | Portable -> T (Stage, Portable)

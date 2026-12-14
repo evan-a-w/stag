@@ -184,7 +184,7 @@ let field (n : int) =
 |};
   [%expect
     {|
-    val f : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
+    val f : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
     val field : int @ _ -> int @ _
     |}];
   check
@@ -225,9 +225,9 @@ let wrapped (k : int) =
 |};
   [%expect
     {|
-    val pair : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
-    val direct : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
-    val wrapped : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
+    val pair : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
+    val direct : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
+    val wrapped : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
     t.stag:3:18-30 Pointer in pair: region
     t.stag:3:32-42 Pointer in pair: heap
     t.stag:6:20-32 Pointer in direct: region
@@ -257,7 +257,7 @@ let inside (k : string) = let p = (k, ext "a") in (fun u -> match p with (a, _) 
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val captured : string @ 'm0 -> ('a @ _ -> string @ 'm2) @ 'm1 with 'm0 <= 'm2 and 'm0 <= 'm1 and 'm0 <= global and external <= 'm1
+    val captured : string @ 'm0 -> ('a @ _ -> string @ 'm1) @ 'm2 with 'm0 <= 'm1 and 'm0 <= 'm2 and 'm0 <= global and external <= 'm2
     val inside : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global
     |}];
   check
@@ -268,7 +268,7 @@ let f (n : int) =
   g () [@nontail]
 |};
   [%expect
-    {| val f : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0 |}]
+    {| val f : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1 |}]
 ;;
 
 let%expect_test "stage: a quote embeds only the component it uses" =
@@ -317,8 +317,8 @@ let g (n : int) =
 |};
   [%expect
     {|
-    val f : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
-    val g : int @ _ -> ptr[int @@ 'm1] @ 'm0 with portable <= 'm1 and nonportable gc <= 'm0
+    val f : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
+    val g : int @ _ -> ptr[int @@ 'm0] @ 'm1 with portable <= 'm0 and nonportable gc <= 'm1
     t.stag:3:19-31 Pointer in f: region
     t.stag:3:34-44 Pointer in f: heap
     t.stag:6:11-21 Pointer in g: region

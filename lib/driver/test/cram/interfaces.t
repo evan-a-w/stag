@@ -121,8 +121,8 @@ it as the .stagi then matches.
   exception Bad of string
   val mut count : int @@ static
   val area : shape @ _ -> int @ _
-  val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ ('m2 <= regional >= portable) -> 'a @ 'm0) @ _ -> 'c @ 'm2 -> 'b @ 'm1 with 'm0 <= regional
-  val borrow : 'a @ 'm0 -> 'a @ ('m0 >= portable) with local <= 'm0
+  val compose : ('a @ 'm0[<= regional] -> 'b @ 'm1) @ _ -> ('c @ ('m2 <= regional >= portable) -> 'a @ 'm0) @ _ -> 'c @ 'm2 -> 'b @ 'm1
+  val borrow : 'a @ 'm0 -> 'a @ ('m0 >= local)
   val code : <int @ _>{..'a}
   module Inner : sig
     type t = shape

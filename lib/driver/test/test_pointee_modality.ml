@@ -101,9 +101,9 @@ let weak_ext = Ptr.make (ext "a")
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val from_init : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with external <= 'm1 and nonportable gc <= 'm0
-    val from_store : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with external <= 'm1 and nonportable gc <= 'm0
-    val from_read : 'a @ _ -> ptr[string @@ 'm1] @ 'm0 with 'm1 <= gc and nonportable gc <= 'm0
+    val from_init : 'a @ _ -> ptr[string @@ 'm0] @ 'm1 with external <= 'm0 and nonportable gc <= 'm1
+    val from_store : 'a @ _ -> ptr[string @@ 'm0] @ 'm1 with external <= 'm0 and nonportable gc <= 'm1
+    val from_read : 'a @ _ -> ptr[string @@ 'm0] @ 'm1 with 'm0 <= gc and nonportable gc <= 'm1
     val unconstrained : 'a @ _ -> ptr[string @@ _] @ 'm0 with nonportable gc <= 'm0
     val weak : ptr[string]
     val weak_ext : ptr[string @@ external]
@@ -148,7 +148,7 @@ let rename_any (p : ptr[r @@ 'm]) s = p.*.name <- s
     val renumber : 'a @ _ -> unit @ _
     val plain : ptr[r]
     val renumber_plain : 'a @ _ -> unit @ _
-    val rename_any : ptr[r @@ 'm1] @ 'm0 -> string @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global
+    val rename_any : ptr[r @@ 'm0] @ 'm1 -> string @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global
     |}];
   provenance
     (ext
@@ -220,9 +220,9 @@ let use u =
   [%expect
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
-    val get : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-    val set : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable
-    val swap : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm1] @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= writable
+    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
+    val set : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable
+    val swap : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= writable
     val ints : ptr[int]
     val strings : ptr[string @@ external]
     val plain : ptr[string]
@@ -280,8 +280,8 @@ let id_cell (p : ptr['a @@ 'm]) = p
     type alias['a] = ptr['a @@ external]
     type poly['a, 'b] = ptr['a]
     val via_alias : alias[int]
-    val get : ptr['a @@ 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-    val id_cell : ptr['a @@ 'm1] @ 'm0 -> ptr['a @@ 'm1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2)
+    val get : ptr['a @@ 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
+    val id_cell : ptr['a @@ 'm0] @ 'm1 -> ptr['a @@ 'm0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}]
 ;;
 

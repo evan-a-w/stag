@@ -1298,6 +1298,32 @@ module Vars = struct
     in
     match txt with
     | Var name -> var_side name None
+    | Var_bounded (name, bounds) ->
+      (match t with
+       | Params _ ->
+         error
+           ~loc
+           (Invalid_mode
+              "a declaration's mode cannot have inline bounds: write the mode \
+               parameter alone")
+       | Annotation vars ->
+         let%bind.Result var = Annotation_vars.mode vars name ~loc in
+         let reason =
+           Mode.Reason.create
+             ~loc
+             (sprintf
+                "it is annotated %s"
+                (Syntax.Mode_expr.to_string { txt; loc }))
+         in
+         let%map.Result () =
+           Mode_var_bounds.apply
+             var
+             bounds
+             ~resolve:(Annotation_vars.related vars)
+             ~reason
+             ~loc
+         in
+         Arrow_modes.Side.Var var)
     | Var_at (atom, name) -> var_side name (Some (Mode_atoms.locality atom))
     | Meet_vars _ ->
       error ~loc (Invalid_mode Syntax.Mode_expr.meet_vars_not_mode_argument)
@@ -1346,6 +1372,34 @@ module Vars = struct
     | Annotation vars, Var name ->
       Result.map (Annotation_vars.mode vars name ~loc) ~f:(fun var ->
         Mode_arg.Var var)
+    | Annotation vars, Var_bounded (name, bounds) ->
+      (match name with
+       | Anonymous when Mode_var_bounds.has_locality_or_access bounds ->
+         error ~loc Locality_in_mode_argument
+       | Anonymous | Named _ ->
+         let%bind.Result var = Annotation_vars.mode vars name ~loc in
+         let reason =
+           Mode.Reason.create
+             ~loc
+             (sprintf
+                "it is annotated %s"
+                (Syntax.Mode_expr.to_string { txt; loc }))
+         in
+         let%map.Result () =
+           Mode_var_bounds.apply
+             var
+             bounds
+             ~resolve:(Annotation_vars.related vars)
+             ~reason
+             ~loc
+         in
+         Mode_arg.Var var)
+    | Params _, Var_bounded _ ->
+      error
+        ~loc
+        (Invalid_mode
+           "a declaration's mode argument cannot have inline bounds: write the \
+            mode parameter alone")
     | Params params, Var name ->
       (match%bind.Result declared_param params name ~loc with
        | _, AMode mode -> Ok mode
@@ -1399,6 +1453,8 @@ module Vars = struct
 
   let rec term_loc : Syntax.Mode_expr.Term.t -> Loc.t = function
     | Mode mode | Axis (_, mode) -> mode.loc
+    | Axis_join (_, mode :: _) -> mode.loc
+    | Axis_join (_, []) -> Loc.none
     | Meet (t, _)
     | Meet_terms (t, _)
     | Release t
@@ -1409,8 +1465,14 @@ module Vars = struct
   let rec term_var
     : Syntax.Mode_expr.Term.t -> Syntax.Mode_expr.Var_name.t option
     = function
-    | Mode { txt = Var name | Var_at (_, name); _ }
-    | Axis (_, { txt = Var name | Var_at (_, name); _ }) -> Some name
+    | Mode { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ }
+    | Axis (_, { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ })
+      -> Some name
+    | Axis_join (_, modes) ->
+      List.find_map modes ~f:(function
+        | { txt = Var name | Var_bounded (name, _) | Var_at (_, name); _ } ->
+          Some name
+        | { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ } -> None)
     | Mode { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }
     | Axis (_, { txt = Atoms _ | Meet_vars _ | Exclave _ | Bounded _; _ }) ->
       None
@@ -1421,29 +1483,54 @@ module Vars = struct
     | Const_if_static t -> term_var t
   ;;
 
-  (* A term of one variable as [m(var)] on the right of [<=], or, on the left,
-     as the morphism whose left adjoint it applies. *)
+  (* A term as [(var, m)] list: [m(var)] on the right of [<=], or, on the left,
+     as the morphism whose left adjoint it applies. [Axis_join] yields one pair
+     per variable in the join. *)
   let rec term vars (expr : Syntax.Mode_expr.Term.t) ~loc =
     let open Result.Let_syntax in
-    let axis : Syntax.Mode_expr.Axis.t -> Mode.Axis.Any.t = function
-      | Stage -> T Stage
-      | Provenance -> T Provenance
-      | Locality -> T Locality
-      | Access -> T Access
-    in
     (* [m1] applied after [m2]'s left adjoint, on the left; [m1] of [m2], on the
        right: [Morphism.compose m2 m1] and [compose m1 m2]. *)
     let under t m ~left =
-      let%map var, inner = term vars t ~loc in
-      ( var
-      , if left
-        then Mode.Morphism.compose inner m
-        else Mode.Morphism.compose m inner )
+      let%map items = term vars t ~loc in
+      List.map items ~f:(fun (var, inner) ->
+        ( var
+        , if left
+          then Mode.Morphism.compose inner m
+          else Mode.Morphism.compose m inner ))
     in
     match expr with
     | Axis (on, { txt = Var name; loc }) ->
       let%map var = Annotation_vars.related vars name ~loc in
-      var, Mode.Morphism.identity (axis on)
+      [ var, Mode.Morphism.identity (Mode_atoms.axis on) ]
+    | Axis_join (on, modes) ->
+      let%map rev =
+        List.fold_result modes ~init:[] ~f:(fun acc mode ->
+          match mode.txt with
+          | Var name ->
+            let%map var = Annotation_vars.related vars name ~loc:mode.loc in
+            (var, Mode.Morphism.identity (Mode_atoms.axis on)) :: acc
+          | Var_bounded _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint))
+          | Var_at _ | Meet_vars _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.var_at_in_constraint))
+          | Exclave _ | Bounded _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode Syntax.Mode_expr.inline_not_here))
+          | Atoms _ ->
+            Error
+              (Typecheck_error.create
+                 ~loc:mode.loc
+                 (Invalid_mode "a constraint on one axis relates mode variables")))
+      in
+      List.rev rev
     | Meet (t, atom) ->
       let (T (on, point)) = Mode_atoms.point atom in
       let module C = (val Mode.Axis.chain on) in
@@ -1451,6 +1538,11 @@ module Vars = struct
     | Release t -> under t Mode.Morphism.release ~left:true
     | Static_if_const t -> under t Mode.Morphism.const_is_static ~left:false
     | Const_if_static t -> under t Mode.Morphism.runtime_is_gc ~left:false
+    | Axis (_, { txt = Var_bounded _; _ }) ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint))
     | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error
         (Typecheck_error.create
@@ -1680,6 +1772,8 @@ module Vars = struct
       (match lower.txt, upper.txt with
        | (Exclave _ | Bounded _), _ | _, (Exclave _ | Bounded _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.inline_not_here)
+       | Var_bounded _, _ | _, Var_bounded _ ->
+         error ~loc (Invalid_mode Syntax.Mode_expr.var_bounded_in_constraint)
        | (Var_at _ | Meet_vars _), _ | _, (Var_at _ | Meet_vars _) ->
          error ~loc (Invalid_mode Syntax.Mode_expr.var_at_in_constraint)
        | Atoms _, Atoms _ ->
@@ -1749,10 +1843,16 @@ module Vars = struct
         |> Result.map_error ~f:(fun message ->
           Typecheck_error.create ~loc (Invalid_mode message))
       in
-      let%bind.Result lower, left = term vars lower ~loc in
-      let%bind.Result upper, right = term vars upper ~loc in
+      let%bind.Result lowers = term vars lower ~loc in
+      let%bind.Result uppers = term vars upper ~loc in
       checked
-        (Mode.Var.relate lower (Mode.Morphism.compose left right) upper reason)
+        (List.fold_result lowers ~init:() ~f:(fun () (lower, left) ->
+           List.fold_result uppers ~init:() ~f:(fun () (upper, right) ->
+             Mode.Var.relate
+               lower
+               (Mode.Morphism.compose left right)
+               upper
+               reason)))
   ;;
 end
 

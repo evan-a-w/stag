@@ -140,9 +140,31 @@ and mode_expr t : Mode_expr.t =
      then Mode_expr.Var (Named (pick t [ "m"; "n" ]))
      else Atoms (mode_atoms t))
 
-(* A mode after [@], which may also be [exclave(m)] or bounds. *)
+and var_bound t : Mode_expr.Var_bound.t =
+  let named () = Mode_expr.Var_name.Named (pick t [ "m"; "n"; "p" ]) in
+  let axis () = pick t Mode_expr.Axis.[ Stage; Provenance; Locality; Access ] in
+  if bool t
+  then (
+    let target : Mode_expr.Var_bound.Target.t =
+      match int t 3 with
+      | 0 -> Atoms (mode_atoms t)
+      | 1 -> Var (named ())
+      | _ -> Axis (axis (), [ named () ])
+    in
+    At_most target)
+  else (
+    let target : Mode_expr.Var_bound.Target.t =
+      match int t 3 with
+      | 0 -> Atoms (mode_atoms t)
+      | 1 -> Var (named ())
+      | _ -> Axis (axis (), list t ~min:1 ~max:3 (fun _ -> named ()))
+    in
+    At_least target)
+
+(* A mode after [@], which may also be [exclave(m)], bounds, or inline var
+   bounds. *)
 and side_mode t : Mode_expr.t =
-  match int t 6 with
+  match int t 7 with
   | 0 -> loc (Mode_expr.Exclave (side_mode t))
   | 1 ->
     let bound t : Mode_expr.Bound.t =
@@ -151,6 +173,11 @@ and side_mode t : Mode_expr.t =
     loc
       (Mode_expr.Bounded
          (Option.some_if (bool t) (side_mode t), list t ~min:1 ~max:2 bound))
+  | 2 ->
+    let name : Mode_expr.Var_name.t =
+      if bool t then Named (pick t [ "m"; "n" ]) else Anonymous
+    in
+    loc (Mode_expr.Var_bounded (name, list t ~min:1 ~max:2 var_bound))
   | _ -> mode_expr t
 
 and moded t : Type_expr.t =
@@ -174,13 +201,16 @@ and annot_type t : Type_expr.t =
     let var () = loc (Mode_expr.Var (Named (pick t [ "m"; "n" ]))) in
     let submode () : Mode_expr.Term.t * Mode_expr.Term.t =
       let on axis : Mode_expr.Term.t = Axis (axis, var ()) in
-      match int t 6 with
+      match int t 7 with
       | 0 -> Mode (var ()), Mode (mode_expr t)
       | 1 -> Mode (mode_expr t), Mode (var ())
       | 2 -> Mode (var ()), Mode (var ())
       | 3 ->
         let axis = pick t [ Mode_expr.Axis.Stage; Locality; Provenance ] in
         on axis, on axis
+      | 4 ->
+        let axis = pick t [ Mode_expr.Axis.Stage; Locality; Provenance ] in
+        Axis_join (axis, list t ~min:2 ~max:3 (fun _ -> var ())), on axis
       | _ ->
         (* Functions nested up to three deep, each of a term on its axis. *)
         let rec left (axis : Mode_expr.Axis.t) depth : Mode_expr.Term.t =

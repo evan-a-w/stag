@@ -21,6 +21,8 @@ let member_modality
   | Meet_vars _ ->
     error (Invalid_mode "a modality of a declaration is not a `meet(...)`")
   | Exclave _ | Bounded _ -> error (Invalid_mode Mode_expr.inline_not_here)
+  | Var_bounded _ ->
+    error (Invalid_mode "a modality of a declaration cannot have inline bounds")
   | Var Anonymous -> error (Mode_variable_in_declaration Anonymous)
   | Var (Named name) ->
     (match
@@ -109,6 +111,11 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
     match txt with
     | Atoms _ -> None
     | Var name | Var_at (_, name) -> check_mode_var ~loc name
+    | Var_bounded _ ->
+      Some
+        (Typecheck_error.create
+           ~loc
+           (Invalid_mode "a type declaration's mode cannot have inline bounds"))
     | Meet_vars (a, b) ->
       Option.first_some (check_mode_var ~loc a) (check_mode_var ~loc b)
     | Exclave inner -> check_mode inner
@@ -138,6 +145,7 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
   let rec check_term (term : Mode_expr.Term.t) =
     match term with
     | Mode mode | Axis (_, mode) -> check_mode mode
+    | Axis_join (_, modes) -> List.find_map modes ~f:check_mode
     | Meet (t, _) | Release t | Static_if_const t | Const_if_static t ->
       check_term t
     | Meet_terms (a, b) -> Option.first_some (check_term a) (check_term b)

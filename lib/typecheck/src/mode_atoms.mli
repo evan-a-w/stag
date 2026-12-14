@@ -4,6 +4,7 @@ module Point : sig
   type t = T : 'a Mode.Axis.t * 'a -> t
 end
 
+val axis : Syntax.Mode_expr.Axis.t -> Mode.Axis.Any.t
 val point : Syntax.Mode_expr.Atom.t -> Point.t
 
 (** Why the atoms can't be written together: [const] with a runtime provenance. *)

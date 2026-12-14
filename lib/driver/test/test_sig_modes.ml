@@ -50,7 +50,7 @@ end
 |};
   [%expect
     {|
-    The value fixed has type string @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and provenance('m0) <= provenance('m1) and 'm0 <= global and 'm1 <= global, which is not as general as the type string @ 'm0 -> string @ 'm0 of the signature
+    The value fixed has type string @ 'm0[<= global] -> string @ _[<= global, >= stage('m0), >= provenance('m0)], which is not as general as the type string @ 'm0 -> string @ 'm0 of the signature
     The value related has type string @ 'm0 -> string @ 'm0 with release(locality('m0)) <= locality('m0), which is not as general as the type string @ 'm0 -> string @ 'm1 of the signature
     |}]
 ;;
@@ -78,7 +78,7 @@ let f (r : M.N.r) = M.N.field r
     {|
     module type S = sig
       type r = { s : string @@ gc }
-      val field : r @ 'm0 -> string @ 'm1 with stage('m0) <= stage('m1) and meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
+      val field : r @ 'm0 -> string @ 'm1[>= stage('m0)] with meet(provenance('m0), gc) <= provenance('m1) and release(locality('m0)) <= locality('m1)
     end
     module M : sig
       module N : sig
@@ -101,7 +101,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm2 -> ptr[int] @ global 'm3) @ global 'm1 with 'm0 <= 'm1 and meet(stage('m0), stage('m2)) <= stage('m3) and meet(provenance('m0), provenance('m2)) <= provenance('m3) and meet(access('m0), access('m2)) <= access('m3) and gc <= 'm1 of the signature |}];
+    {| The value leak has type 'a @ 'm0 -> 'b @ _ -> 'a @ exclave('m0), which is not as general as the type ptr[int] @ global 'm0 -> (int @ global 'm1 -> ptr[int] @ global 'm2) @ global 'm3 with 'm0 <= 'm3 and meet(stage('m0), stage('m1)) <= stage('m2) and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(access('m0), access('m1)) <= access('m2) and gc <= 'm3 of the signature |}];
   show
     {|
 module M : sig
@@ -112,9 +112,7 @@ end = struct
 end
 |};
   [%expect
-    {|
-    The value leak has type (unit @ _ -> 'a @ 'm1) * 'b @ 'm0 -> 'a @ 'm2 with stage('m0) <= stage('m2) and 'm1 <= 'm2, which is not as general as the type (unit -> ptr[int] @ 'm0) * (unit -> int @ 'm1) @ local -> ptr[int] @ 'm2 with nonportable <= 'm2 and meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) of the signature
-    |}]
+    {| The value leak has type (unit @ _ -> 'a @ 'm0) * 'b @ 'm1 -> 'a @ _[>= 'm0, >= stage('m1)], which is not as general as the type (unit -> ptr[int] @ 'm0) * (unit -> int @ 'm1) @ local -> ptr[int] @ 'm2[>= nonportable] with meet(provenance('m0), provenance('m1)) <= provenance('m2) and meet(locality('m0), locality('m1)) <= locality('m2) and meet(access('m0), access('m1)) <= access('m2) of the signature |}]
 ;;
 
 let%expect_test "C5: meet coupling sig var to weak outer variable is rejected" =
@@ -135,7 +133,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value check has type ptr[r @@ _] @ _ -> string @ (>= nonportable gc), which is not as general as the type ptr[r @@ 'm0] -> string of the signature (a mode variable is constrained by an outer binding: it is annotated meet(provenance('a), provenance('b)) <= provenance('c) (at t.stag:4:23-60)) |}]
+    {| The value check has type ptr[r @@ _] @ _ -> string @ _[>= nonportable gc], which is not as general as the type ptr[r @@ 'm0] -> string of the signature (a mode variable is constrained by an outer binding: it is annotated meet(provenance('a), provenance('b)) <= provenance('c) (at t.stag:4:23-60)) |}]
 ;;
 
 let%expect_test "S2: type declaration mode parameter constraints added by impl \
@@ -165,7 +163,7 @@ end = struct
 end
 |};
   [%expect
-    {| The value stash has type ptr[int] @ (<= global) -> unit @ _, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
+    {| The value stash has type ptr[int] @ _[<= global] -> unit @ _, which is not as general as the type ptr[int] @ global 'm0 -> unit of the signature (a mode variable is constrained by an outer binding: p is passed to the function (at t.stag:6:41-55), then p is used (at t.stag:6:54-55), then it is held (at t.stag:6:54-55), then it is assigned to M.cell (at t.stag:6:41-55)) |}]
 ;;
 
 let%expect_test "curried mode propagation through -> @(mode) and parenthesized \
@@ -651,12 +649,12 @@ end
   [%expect
     {|
     module type S = sig
-      val arg : string @ 'm0 -> string @ ('m0 >= portable) with 'm0 <= global
+      val arg : string @ 'm0[<= global] -> string @ ('m0 >= portable)
       val res : string @ 'm0 -> string @ ('m0 >= gc)
       val callback : (string @ exclave('m0) -> unit) -> string @ 'm0 -> unit
-      val alone : unit -> string @ (>= nonportable external read_only)
+      val alone : unit -> string @ _[>= nonportable external read_only]
       val exclave_arg : string @ 'm0 -> string @ ('m0 <= regional)
-      val both_ways : ptr[string -> string @ 'm0] -> string @ 'm1 with 'm0 <= 'm1 and 'm0 <= global and stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and access('m1) <= access('m0)
+      val both_ways : ptr[string -> string @ 'm0[<= global]] -> string @ 'm1[>= 'm0] with stage('m1) <= stage('m0) and provenance('m1) <= provenance('m0) and access('m1) <= access('m0)
     end
     |}];
   show "let f (x : string @ ('m >= gc)) = x";
@@ -873,7 +871,7 @@ let use (y : string @ local) = exclave_ partial (Some y)
     end
     val partial : option[string] @ '_m0 -> option[int * string] @ '_m1 with local portable <= '_m0 and '_m0 <= '_m1
     val use : string @ 'm0 -> option[int * string] @ 'm1 with local <= 'm0 and 'm0 <= 'm1
-    The value both has type option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ exclave('m0), which is not as general as the type option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) of the signature
+    The value both has type option['a] @ 'm0 -> option['b] @ 'm0 -> option['a * 'b] @ exclave('m0), which is not as general as the type option['a] @ 'm0 -> option['b] @ 'm1 -> option['a * 'b] @ 'm2[>= 'm0, >= 'm1] with release(locality('m0, 'm1)) <= locality('m2) of the signature
     This is local, because it is annotated local (at t.stag:29:22-27), then y is passed to the function (at t.stag:29:31-56), then y is used (at t.stag:29:54-55), then it is held (at t.stag:29:54-55), then it is passed to a function (at t.stag:29:40-56), but must be at most global, because partial is a toplevel (at t.stag:28:14-29), then the function returns it (at t.stag:28:14-29), then it is a partial application, written without a mode, holding the arguments before it (at t.stag:3:32-80)
     |}]
 ;;

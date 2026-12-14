@@ -443,10 +443,117 @@ let rec mode_expr t : Mode_expr.t =
       fail (loc t) "a mode has at most one mode variable"
     | _ -> ()
   in
+  let var_bounds t : Mode_expr.Var_bound.t list =
+    let open_loc = loc t in
+    advance t;
+    if is t Rbracket
+    then
+      fail
+        (loc t)
+        "inline mode bounds `[...]` must contain at least one bound, as in \
+         `'m[<= global]` or `'m[>= portable]`";
+    let named_var t : Mode_expr.Var_name.t =
+      match peek t with
+      | Underscore ->
+        fail
+          (loc t)
+          "cannot use `_` as an inline mode bound target: name the mode \
+           variable, like `'m`"
+      | _ -> Named (tyvar t).txt
+    in
+    let parse_one t : Mode_expr.Var_bound.t =
+      let dir =
+        match peek t, peek_at t 1 with
+        | Less, Equal ->
+          advance t;
+          advance t;
+          `At_most
+        | Greater, Equal ->
+          advance t;
+          advance t;
+          `At_least
+        | _ -> expected t "`<=` or `>=`"
+      in
+      let target : Mode_expr.Var_bound.Target.t =
+        match peek t, peek_at t 1 with
+        | Lident name, Lparen
+          when Option.is_some (Mode_expr.Axis.of_string name) ->
+          let axis = Option.value_exn (Mode_expr.Axis.of_string name) in
+          advance t;
+          let lparen_loc = loc t in
+          advance t;
+          if is t Rparen then expected t "a mode variable like `'m`";
+          let first = named_var t in
+          let rec more acc =
+            if is t Comma
+            then (
+              advance t;
+              more (named_var t :: acc))
+            else List.rev acc
+          in
+          let vars = first :: more [] in
+          close t Rparen ~opener:Lparen ~open_loc:lparen_loc;
+          (match dir, vars with
+           | `At_most, _ :: _ :: _ ->
+             fail
+               lparen_loc
+               (sprintf
+                  "a projected join `%s(...)` can only be used with `>=`, not \
+                   `<=`"
+                  (Mode_expr.Axis.to_string axis))
+           | _ -> Axis (axis, vars))
+        | (Tyvar _ | Weak_tyvar _), _ -> Var (named_var t)
+        | Underscore, _ ->
+          fail
+            (loc t)
+            "cannot use `_` as an inline mode bound target: name the mode \
+             variable, like `<= 'm`"
+        | (Lident _ | External), _ ->
+          let atoms = mode_atoms t in
+          if List.is_empty atoms
+          then
+            expected
+              t
+              "a mode like `global`, a mode variable like `'m`, or an axis \
+               like `stage('m)`";
+          Atoms atoms
+        | _ ->
+          expected
+            t
+            "a mode like `global`, a mode variable like `'m`, or an axis like \
+             `stage('m)`"
+      in
+      match dir with
+      | `At_most -> At_most target
+      | `At_least -> At_least target
+    in
+    let rec loop acc =
+      let bound = parse_one t in
+      let acc = bound :: acc in
+      if is t Comma
+      then (
+        advance t;
+        loop acc)
+      else if Option.is_some (bound_start t)
+      then
+        fail
+          (loc t)
+          "inline mode bounds are separated by `,`, as in `'m[<= global, >= \
+           portable]`"
+      else (
+        close t Rbracket ~opener:Lbracket ~open_loc;
+        List.rev acc)
+    in
+    loop []
+  in
   match peek t with
   | Underscore | Tyvar _ | Weak_tyvar _ ->
     let var = var t in
-    let mode = since t start (Mode_expr.Var var) in
+    let mode =
+      if is t Lbracket && not (any_attribute_ahead t)
+      then since t start (Mode_expr.Var_bounded (var, var_bounds t))
+      else since t start (Mode_expr.Var var)
+    in
     no_atom_after t ~var;
     mode
   | Lident "meet" when Token.equal (peek_at t 1) Lparen ->
@@ -483,6 +590,13 @@ let rec mode_expr t : Mode_expr.t =
       | [ atom ] when Mode_expr.Axis.equal (Mode_expr.Atom.axis atom) Locality
         ->
         let var = var t in
+        if is t Lbracket && not (any_attribute_ahead t)
+        then
+          fail
+            (loc t)
+            "inline mode bounds `[...]` cannot be attached to a \
+             locality-qualified mode variable like `local 'm[...]`: write \
+             `'m[...]` on a bare mode variable or use a `with` clause";
         let mode = since t start (Mode_expr.Var_at (atom, var)) in
         no_atom_after t ~locality:atom ~var;
         mode
@@ -544,7 +658,19 @@ let rec constraint_term t : Mode_expr.Term.t =
     in
     (match name, Mode_expr.Axis.of_string name with
      | _, Some axis ->
-       call ~f:(fun () -> Mode_expr.Term.Axis (axis, mode_expr t))
+       call ~f:(fun () ->
+         let first = mode_expr t in
+         if is t Comma
+         then (
+           let rec more acc =
+             if is t Comma
+             then (
+               advance t;
+               more (mode_expr t :: acc))
+             else List.rev acc
+           in
+           Mode_expr.Term.Axis_join (axis, first :: more []))
+         else Mode_expr.Term.Axis (axis, first))
      | "meet", None ->
        call ~f:(fun () ->
          let term = constraint_term t in
@@ -802,6 +928,10 @@ and type_arg t : Type_expr.arg =
   | External -> Mode (mode_expr t)
   (* Types have no wildcard: an anonymous mode. *)
   | Underscore -> Mode (mode_expr t)
+  | (Tyvar _ | Weak_tyvar _)
+    when Token.equal (peek_at t 1) Lbracket
+         && not (Token.equal (peek_at t 2) At || Token.equal (peek_at t 2) At_at)
+    -> Mode (mode_expr t)
   | _ ->
     let ty = type_expr t in
     if is t At_at

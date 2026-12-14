@@ -398,14 +398,22 @@ let hover t text_document position =
       ())
 ;;
 
-let definition t text_document position =
+let location_at t text_document position ~lookup =
   at_position t text_document position ~f:(fun _ index ~file ~offset ->
-    let%map.Option loc = Index.definition index ~file ~offset in
+    let%map.Option loc = lookup index ~file ~offset in
     `Location
       [ Types.Location.create
           ~uri:(uri_of_path t (Loc.file_name loc))
           ~range:(Text.range_of_loc (text_of_file t (Loc.file_name loc)) loc)
       ])
+;;
+
+let definition t text_document position =
+  location_at t text_document position ~lookup:Index.definition
+;;
+
+let declaration t text_document position =
+  location_at t text_document position ~lookup:Index.declaration
 ;;
 
 let document_symbols (document : Document.t) =
@@ -437,6 +445,7 @@ let capabilities ~encoding =
            ()))
     ~hoverProvider:(`Bool true)
     ~definitionProvider:(`Bool true)
+    ~declarationProvider:(`Bool true)
     ~documentFormattingProvider:(`Bool true)
     ~documentSymbolProvider:(`Bool true)
     ~semanticTokensProvider:
@@ -507,6 +516,8 @@ let handle_request t (jsonrpc : Jsonrpc.Request.t) =
         Ok (hover t params.textDocument params.position)
       | Running, TextDocumentDefinition params ->
         Ok (definition t params.textDocument params.position)
+      | Running, TextDocumentDeclaration params ->
+        Ok (declaration t params.textDocument params.position)
       | Running, DocumentSymbol params ->
         Ok
           (Option.bind

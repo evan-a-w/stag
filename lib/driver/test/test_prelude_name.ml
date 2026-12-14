@@ -117,6 +117,8 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Mode_expr.Constraint.t: variant type
     prelude.Stag.Mode_expr.Layout_var.t: variant type
     prelude.Stag.Mode_expr.Term.t: variant type
+    prelude.Stag.Mode_expr.Var_bound.t: variant type
+    prelude.Stag.Mode_expr.Var_bound.Target.t: variant type
     prelude.Stag.Mode_expr.Var_name.t: variant type
     prelude.Stag.Offset_step.t: variant type
     prelude.Stag.Path.t: variant type

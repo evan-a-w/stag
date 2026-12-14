@@ -331,7 +331,7 @@ let compose f g x = f (g x)
     val twice : ((string @ local -> int) -> int) @ _ -> int @ _
     val read : box[string] @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     type co['m0 : mode] = { v : string @@ 'm0 }
-    val unwrap : co['m1] @ 'm0 -> string @ 'm2 with release(locality('m0)) <= locality('m2) and 'm1 <= 'm2
+    val unwrap : co['m0] @ 'm1 -> string @ 'm2 with 'm0 <= 'm2 and release(locality('m1)) <= locality('m2)
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
     val compose : ('a @ 'm0 -> 'b @ 'm1) @ _ -> ('c @ 'm2 -> 'a @ 'm3) @ _ -> 'c @ 'm4 -> 'b @ 'm5 with 'm1 <= 'm5 and portable <= 'm2 and 'm3 <= 'm0 and 'm3 <= regional and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2)
     |}]
@@ -447,8 +447,8 @@ let f2 b x = match b with | true -> x | false -> (fun (s @ local) -> String.leng
 |};
   [%expect
     {|
-    val f : bool @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1
-    val f2 : bool @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1
+    val f : bool @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
+    val f2 : bool @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
     |}]
 ;;
 
@@ -495,7 +495,7 @@ let%expect_test "arms join in every order, known or not" =
   in
   same_in_every_order ~prefix:"" ~arms:[ local_arm; "x"; "y" ] ~make:match_of;
   [%expect
-    {| val f : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 -> (string @ 'm7 -> int @ 'm8) @ 'm6 with 'm0 <= 'm6 and release(locality('m0)) <= locality('m6) and 'm2 <= 'm8 and 'm3 <= 'm6 and release(locality('m3)) <= locality('m6) and 'm5 <= 'm8 and 'm7 <= 'm1 and 'm7 <= 'm4 |}];
+    {| val f : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 -> (string @ 'm6 -> int @ 'm7) @ 'm8 with 'm1 <= 'm7 and 'm2 <= 'm8 and release(locality('m2)) <= locality('m8) and 'm4 <= 'm7 and 'm5 <= 'm8 and release(locality('m5)) <= locality('m8) and 'm6 <= 'm0 and 'm6 <= 'm3 |}];
   same_in_every_order
     ~prefix:""
     ~arms:[ local_arm; global_arm; "x" ]
@@ -503,7 +503,7 @@ let%expect_test "arms join in every order, known or not" =
       match_of arms ^ "let g = f 0 (fun (s : string) -> 1) ()\n");
   [%expect
     {|
-    val f : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> 'a @ _ -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1 and 'm4 <= global
+    val f : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> 'a @ _ -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0 and 'm3 <= global
     val g : string @ '_m0 -> int @ '_m1 with '_m0 <= global
     |}];
   same_in_every_order
@@ -512,7 +512,7 @@ let%expect_test "arms join in every order, known or not" =
     ~make:(fun arms ->
       sprintf "let l x = [ %s ]\n" (String.concat ~sep:"; " arms));
   [%expect
-    {| val l : (string @ 'm1 -> int @ 'm2) @ 'm0 -> list[string @ 'm4 -> int @ 'm5] @ 'm3 with 'm0 <= 'm3 and 'm0 <= global and 'm2 <= 'm5 and 'm4 <= 'm1 and 'm4 <= global and gc <= 'm3 |}]
+    {| val l : (string @ 'm0 -> int @ 'm1) @ 'm2 -> list[string @ 'm3 -> int @ 'm4] @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and 'm2 <= global and 'm3 <= 'm0 and 'm3 <= global and gc <= 'm5 |}]
 ;;
 
 let%expect_test "a join's type known before, after, or inside a let" =
@@ -529,9 +529,9 @@ let use_inside (s @ local) = inside 0 (fun (t @ local) -> 1) s
 |};
   [%expect
     {|
-    val before : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1
-    val after : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1
-    val inside : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm2 <= 'm5 and 'm4 <= 'm1
+    val before : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
+    val after : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
+    val inside : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
     val use_before : string @ 'm0 -> int @ _ with local <= 'm0
     val use_after : string @ 'm0 -> int @ _ with local <= 'm0
     val use_inside : string @ 'm0 -> int @ _ with local <= 'm0
@@ -596,7 +596,7 @@ let%expect_test "every order of a list's elements, known or not" =
     ~make:(fun arms ->
       sprintf "let l x y = [ %s ]\n" (String.concat ~sep:"; " arms));
   [%expect
-    {| val l : (string @ 'm1 -> int @ 'm2) @ 'm0 -> ((string @ 'm5 -> int @ 'm6) @ 'm4 -> list[string @ 'm8 -> int @ 'm9] @ 'm7) @ 'm3 with 'm0 <= 'm7 and 'm0 <= 'm3 and 'm0 <= global and 'm2 <= 'm9 and 'm4 <= 'm7 and 'm4 <= global and 'm6 <= 'm9 and 'm8 <= 'm1 and 'm8 <= 'm5 and 'm8 <= global and gc <= 'm7 and gc <= 'm3 |}]
+    {| val l : (string @ 'm0 -> int @ 'm1) @ 'm2 -> ((string @ 'm3 -> int @ 'm4) @ 'm5 -> list[string @ 'm6 -> int @ 'm7] @ 'm8) @ 'm9 with 'm1 <= 'm7 and 'm2 <= 'm8 and 'm2 <= 'm9 and 'm2 <= global and 'm4 <= 'm7 and 'm5 <= 'm8 and 'm5 <= global and 'm6 <= 'm0 and 'm6 <= 'm3 and 'm6 <= global and gc <= 'm8 and gc <= 'm9 |}]
 ;;
 
 let%expect_test "a use's arms in either order" =
@@ -622,9 +622,9 @@ let%expect_test "a use's arms in either order" =
   [%expect
     {|
     val take_local : (string @ local -> int) @ _ -> int @ _
-    val f : int @ _ -> (string @ 'm1 -> int @ 'm2) @ 'm0 -> (string @ 'm4 -> int @ 'm5) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and local nonportable gc <= 'm1 and 'm2 <= 'm5 and 'm2 <= global gc writable and 'm4 <= 'm1
+    val f : int @ _ -> (string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5 with local nonportable gc <= 'm0 and 'm1 <= 'm4 and 'm1 <= global gc writable and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0
     val take_local : (string @ local -> int) @ _ -> int @ _
-    val f : int @ _ -> (string @ local -> int) @ 'm0 -> (string @ 'm2 -> int @ 'm3) @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm2 <= gc and nonportable gc <= 'm3
+    val f : int @ _ -> (string @ local -> int) @ 'm0 -> (string @ 'm1 -> int @ 'm2) @ 'm3 with 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) and 'm1 <= gc and nonportable gc <= 'm2
     |}]
 ;;
 
@@ -642,9 +642,9 @@ let j3 (n : int) x (a : sl) (b : sg) = match n with | 0 -> x | 1 -> a | _ -> b
     {|
     type sl = (string @ local -> int) * box[sl]
     type sg = (string -> int) * box[sg]
-    val j1 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc writable and nonportable gc <= 'm4
-    val j2 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm3 -> int @ 'm4) * box[((string @ 'm3 -> int @ 'm4) * box['a] as 'a)] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and 'm3 <= global gc writable and nonportable gc <= 'm4
-    val j3 : int @ _ -> (string @ 'm1 -> int @ 'm2) * box[((string @ 'm1 -> int @ 'm2) * box['a] as 'a)] @ 'm0 -> sl @ 'm3 -> sg @ 'm4 -> (string @ 'm6 -> int @ 'm7) * box[((string @ 'm6 -> int @ 'm7) * box['b] as 'b)] @ 'm5 with 'm0 <= 'm5 and release(locality('m0)) <= locality('m5) and 'm2 <= 'm7 and 'm3 <= 'm5 and release(locality('m3)) <= locality('m5) and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and 'm6 <= 'm1 and 'm6 <= global gc writable and nonportable gc <= 'm7
+    val j1 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm2 -> int @ 'm3) * box[((string @ 'm2 -> int @ 'm3) * box['a] as 'a)] @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm2 <= global gc writable and nonportable gc <= 'm3
+    val j2 : int @ _ -> sl @ 'm0 -> sg @ 'm1 -> (string @ 'm2 -> int @ 'm3) * box[((string @ 'm2 -> int @ 'm3) * box['a] as 'a)] @ 'm4 with 'm0 <= 'm4 and release(locality('m0)) <= locality('m4) and 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm2 <= global gc writable and nonportable gc <= 'm3
+    val j3 : int @ _ -> (string @ 'm0 -> int @ 'm1) * box[((string @ 'm0 -> int @ 'm1) * box['a] as 'a)] @ 'm2 -> sl @ 'm3 -> sg @ 'm4 -> (string @ 'm5 -> int @ 'm6) * box[((string @ 'm5 -> int @ 'm6) * box['b] as 'b)] @ 'm7 with 'm1 <= 'm6 and 'm2 <= 'm7 and release(locality('m2)) <= locality('m7) and 'm3 <= 'm7 and release(locality('m3)) <= locality('m7) and 'm4 <= 'm7 and release(locality('m4)) <= locality('m7) and 'm5 <= 'm0 and 'm5 <= global gc writable and nonportable gc <= 'm6
     |}]
 ;;
 
@@ -664,7 +664,7 @@ let%expect_test "a join reached through a code context's presence" =
 let f c = let id y = y in .<Int.add (.~c) (id 1)>.
 |};
   [%expect
-    {| val f : <int @ _>{..'a} @ 'm0 -> <int @ 'm2>{..'b} @ 'm1 where ..'a <= {..'b} with 'm0 <= 'm1 and 'm0 <= global and portable <= 'm2 and gc <= 'm1 |}]
+    {| val f : <int @ _>{..'a} @ 'm0 -> <int @ 'm1>{..'b} @ 'm2 where ..'a <= {..'b} with 'm0 <= 'm2 and 'm0 <= global and portable <= 'm1 and gc <= 'm2 |}]
 ;;
 
 let%expect_test "many joins take time comparable to unification" =
@@ -767,9 +767,9 @@ let%expect_test "a quote's use of a toplevel being checked is by variance" =
     val ident : string @ 'm0 -> int @ _ with local <= 'm0
     val c : unit @ _ -> <int @ 'm0>{..'a} @ _ with portable <= 'm0
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <((string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4) @ _>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5) @ _>{..'a} @ 'm6 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0 and gc <= 'm6
     val ident : 'a @ 'm0 -> 'a @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val c : int @ _ -> <((string @ 'm2 -> int @ 'm3) @ 'm1 -> (string @ 'm5 -> int @ 'm6) @ 'm4) @ _>{..'a} @ 'm0 with 'm1 <= 'm4 and release(locality('m1)) <= locality('m4) and 'm3 <= 'm6 and 'm5 <= 'm2 and gc <= 'm0
+    val c : int @ _ -> <((string @ 'm0 -> int @ 'm1) @ 'm2 -> (string @ 'm3 -> int @ 'm4) @ 'm5) @ _>{..'a} @ 'm6 with 'm1 <= 'm4 and 'm2 <= 'm5 and release(locality('m2)) <= locality('m5) and 'm3 <= 'm0 and gc <= 'm6
     |}]
 ;;
 

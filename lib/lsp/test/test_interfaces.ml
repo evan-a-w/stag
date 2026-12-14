@@ -271,3 +271,418 @@ let%expect_test "curried arrow in .stagi is classified as Function" =
         ]
         |}])
 ;;
+
+let%expect_test "textDocument/declaration jumps to .stagi and falls back to \
+                 .stag"
+  =
+  let files =
+    [ "stag-project", ""
+    ; "lib/stag", "(library (name lib))"
+    ; ( "lib/shapes.stagi"
+      , {|type point = { x : int; y : int }
+type shape = Circle of int | Rect of point
+exception Bad of string
+module type S = sig
+  type t
+  val get : t -> int
+end
+module Sub : sig
+  val value : int
+end
+val area : shape -> int
+|}
+      )
+    ; ( "lib/shapes.stag"
+      , {|type point = { x : int; y : int }
+type shape = Circle of int | Rect of point
+exception Bad of string
+module type S = sig
+  type t
+  val get : t -> int
+end
+module Sub = struct
+  let value = 42
+  let hidden = 0
+end
+let helper (n : int) = Int.add n Sub.hidden
+let area (s : shape) =
+  match s with
+  | Circle r -> helper (Int.mul r r)
+  | Rect p -> Int.mul p.x p.y
+|}
+      )
+    ; "lib/plain.stag", "type t = int\nlet id (x : t) = x\n"
+    ; "app/stag", "(executable (name app) (libraries lib))"
+    ; ( "app/main.stag"
+      , {|let p : Lib.Shapes.point = { x = 2; y = 3 }
+let s = Lib.Shapes.Rect p
+let a = Lib.Shapes.area s
+let v = Lib.Shapes.Sub.value
+let bad (_ : unit) = raise (Lib.Shapes.Bad "oops")
+module Impl : Lib.Shapes.S = struct
+  type t = int
+  let get x = x
+end
+let plain_val : Lib.Plain.t = Lib.Plain.id a
+|}
+      )
+    ]
+  in
+  let print_def_decl client file positions =
+    List.iter positions ~f:(fun (line, character) ->
+      printf "def  ";
+      Client.print_definition client file ~line ~character;
+      printf "decl ";
+      Client.print_declaration client file ~line ~character)
+  in
+  Client.with_server ~files (fun client ->
+    Client.did_open client "app/main.stag";
+    Client.did_open client "lib/shapes.stag";
+    Client.did_open client "lib/shapes.stagi";
+    [%expect {| |}];
+    print_endline "-- call sites in app/main.stag --";
+    print_def_decl
+      client
+      "app/main.stag"
+      [ 0, 20 (* Lib.Shapes.point *)
+      ; 0, 29 (* record field x *)
+      ; 1, 20 (* variant ctor Lib.Shapes.Rect *)
+      ; 1, 24 (* toplevel var p in app/main.stag, no .stagi *)
+      ; 2, 20 (* val Lib.Shapes.area *)
+      ; 3, 24 (* nested module val Lib.Shapes.Sub.value *)
+      ; 4, 40 (* exception Lib.Shapes.Bad *)
+      ; 5, 25 (* module type Lib.Shapes.S *)
+      ; 9, 26 (* Lib.Plain.t, no .stagi *)
+      ; 9, 41 (* Lib.Plain.id, no .stagi *)
+      ];
+    [%expect
+      {|
+      -- call sites in app/main.stag --
+      def  0:20 -> lib/shapes.stag 0:5-0:10
+      decl 0:20 -> lib/shapes.stagi 0:5-0:10
+      def  0:29 -> lib/shapes.stag 0:15-0:16
+      decl 0:29 -> lib/shapes.stagi 0:15-0:16
+      def  1:20 -> lib/shapes.stag 1:29-1:33
+      decl 1:20 -> lib/shapes.stagi 1:29-1:33
+      def  1:24 -> app/main.stag 0:4-0:5
+      decl 1:24 -> app/main.stag 0:4-0:5
+      def  2:20 -> lib/shapes.stag 12:4-12:8
+      decl 2:20 -> lib/shapes.stagi 10:4-10:8
+      def  3:24 -> lib/shapes.stag 8:6-8:11
+      decl 3:24 -> lib/shapes.stagi 8:6-8:11
+      def  4:40 -> lib/shapes.stag 2:10-2:13
+      decl 4:40 -> lib/shapes.stagi 2:10-2:13
+      def  5:25 -> lib/shapes.stag 3:12-3:13
+      decl 5:25 -> lib/shapes.stagi 3:12-3:13
+      def  9:26 -> lib/plain.stag 0:5-0:6
+      decl 9:26 -> lib/plain.stag 0:5-0:6
+      def  9:41 -> lib/plain.stag 1:4-1:6
+      decl 9:41 -> lib/plain.stag 1:4-1:6
+      |}];
+    print_endline "-- binders and internals in lib/shapes.stag --";
+    print_def_decl
+      client
+      "lib/shapes.stag"
+      [ 0, 6 (* type point binder *)
+      ; 0, 15 (* field x binder *)
+      ; 1, 14 (* ctor Circle binder *)
+      ; 2, 11 (* exception Bad binder *)
+      ; 3, 12 (* module type S binder *)
+      ; 7, 8 (* module Sub binder *)
+      ; 8, 7 (* let value binder *)
+      ; 9, 7 (* unexported let hidden binder *)
+      ; 11, 5 (* unexported let helper binder *)
+      ; 11, 31 (* local param n *)
+      ; 11, 39 (* unexported Sub.hidden call *)
+      ; 12, 5 (* exported let area binder *)
+      ; 14, 16 (* unexported helper call *)
+      ; 15, 22 (* local pattern var p *)
+      ; 15, 24 (* field p.x *)
+      ];
+    [%expect
+      {|
+      -- binders and internals in lib/shapes.stag --
+      def  0:6 -> lib/shapes.stag 0:5-0:10
+      decl 0:6 -> lib/shapes.stagi 0:5-0:10
+      def  0:15 -> lib/shapes.stag 0:15-0:16
+      decl 0:15 -> lib/shapes.stagi 0:15-0:16
+      def  1:14 -> lib/shapes.stag 1:13-1:19
+      decl 1:14 -> lib/shapes.stagi 1:13-1:19
+      def  2:11 -> lib/shapes.stag 2:10-2:13
+      decl 2:11 -> lib/shapes.stagi 2:10-2:13
+      def  3:12 -> lib/shapes.stag 3:12-3:13
+      decl 3:12 -> lib/shapes.stagi 3:12-3:13
+      def  7:8 -> lib/shapes.stag 7:7-7:10
+      decl 7:8 -> lib/shapes.stagi 7:7-7:10
+      def  8:7 -> lib/shapes.stag 8:6-8:11
+      decl 8:7 -> lib/shapes.stagi 8:6-8:11
+      def  9:7 -> lib/shapes.stag 9:6-9:12
+      decl 9:7 -> lib/shapes.stag 9:6-9:12
+      def  11:5 -> lib/shapes.stag 11:4-11:10
+      decl 11:5 -> lib/shapes.stag 11:4-11:10
+      def  11:31 -> lib/shapes.stag 11:12-11:13
+      decl 11:31 -> lib/shapes.stag 11:12-11:13
+      def  11:39 -> lib/shapes.stag 9:6-9:12
+      decl 11:39 -> lib/shapes.stag 9:6-9:12
+      def  12:5 -> lib/shapes.stag 12:4-12:8
+      decl 12:5 -> lib/shapes.stagi 10:4-10:8
+      def  14:16 -> lib/shapes.stag 11:4-11:10
+      decl 14:16 -> lib/shapes.stag 11:4-11:10
+      def  15:22 -> lib/shapes.stag 15:9-15:10
+      decl 15:22 -> lib/shapes.stag 15:9-15:10
+      def  15:24 -> lib/shapes.stag 0:15-0:16
+      decl 15:24 -> lib/shapes.stagi 0:15-0:16
+      |}];
+    print_endline "-- declarations in lib/shapes.stagi --";
+    print_def_decl
+      client
+      "lib/shapes.stagi"
+      [ 0, 15 (* field x in .stagi *)
+      ; 1, 14 (* ctor Circle in .stagi *)
+      ; 2, 11 (* exception Bad in .stagi *)
+      ; 3, 12 (* module type S in .stagi *)
+      ; 7, 8 (* module Sub in .stagi *)
+      ; 10, 5 (* val area in .stagi *)
+      ];
+    [%expect
+      {|
+      -- declarations in lib/shapes.stagi --
+      def  0:15 -> lib/shapes.stag 0:15-0:16
+      decl 0:15 -> lib/shapes.stagi 0:15-0:16
+      def  1:14 -> lib/shapes.stag 1:13-1:19
+      decl 1:14 -> lib/shapes.stagi 1:13-1:19
+      def  2:11 -> lib/shapes.stag 2:10-2:13
+      decl 2:11 -> lib/shapes.stagi 2:10-2:13
+      def  3:12 -> lib/shapes.stagi 3:12-3:13
+      decl 3:12 -> lib/shapes.stagi 3:12-3:13
+      def  7:8 -> lib/shapes.stag 7:7-7:10
+      decl 7:8 -> lib/shapes.stagi 7:7-7:10
+      def  10:5 -> lib/shapes.stag 12:4-12:8
+      decl 10:5 -> lib/shapes.stagi 10:4-10:8
+      |}])
+;;
+
+let%expect_test "textDocument/declaration: library .stagi, module vs library \
+                 precedence, and inline sig"
+  =
+  let print_def_decl client file positions =
+    List.iter positions ~f:(fun (line, character) ->
+      printf "def  ";
+      Client.print_definition client file ~line ~character;
+      printf "decl ";
+      Client.print_declaration client file ~line ~character)
+  in
+  print_endline "-- library .stagi only --";
+  Client.with_server
+    ~files:
+      [ "stag-project", ""
+      ; "lib/stag", "(library (name lib))"
+      ; "lib/counter.stag", "let make (n : int) = n\n"
+      ; "lib/lib.stagi", "module Counter : sig\n  val make : int -> int\nend\n"
+      ; "app/stag", "(executable (name app) (libraries lib))"
+      ; "app/main.stag", "let c = Lib.Counter.make 1\n"
+      ]
+    (fun client ->
+      Client.did_open client "app/main.stag";
+      Client.did_open client "lib/lib.stagi";
+      print_def_decl client "app/main.stag" [ 0, 21 ];
+      print_def_decl client "lib/lib.stagi" [ 0, 8; 1, 7 ]);
+  [%expect
+    {|
+    -- library .stagi only --
+    def  0:21 -> lib/counter.stag 0:4-0:8
+    decl 0:21 -> lib/lib.stagi 1:6-1:10
+    def  0:8 -> lib/counter.stag 0:0-0:0
+    decl 0:8 -> lib/lib.stagi 0:7-0:14
+    def  1:7 -> lib/counter.stag 0:4-0:8
+    decl 1:7 -> lib/lib.stagi 1:6-1:10
+    |}];
+  print_endline
+    "-- both module .stagi and library .stagi (module .stagi wins) --";
+  Client.with_server
+    ~files:
+      [ "stag-project", ""
+      ; "lib/stag", "(library (name lib))"
+      ; "lib/counter.stag", "let make (n : int) = n\n"
+      ; "lib/counter.stagi", "val make : int -> int\n"
+      ; "lib/lib.stagi", "module Counter : sig\n  val make : int -> int\nend\n"
+      ; "app/stag", "(executable (name app) (libraries lib))"
+      ; "app/main.stag", "let c = Lib.Counter.make 1\n"
+      ]
+    (fun client ->
+      Client.did_open client "app/main.stag";
+      Client.did_open client "lib/counter.stag";
+      print_def_decl client "app/main.stag" [ 0, 21 ];
+      print_def_decl client "lib/counter.stag" [ 0, 5 ]);
+  [%expect
+    {|
+    -- both module .stagi and library .stagi (module .stagi wins) --
+    def  0:21 -> lib/counter.stag 0:4-0:8
+    decl 0:21 -> lib/counter.stagi 0:4-0:8
+    def  0:5 -> lib/counter.stag 0:4-0:8
+    decl 0:5 -> lib/counter.stagi 0:4-0:8
+    |}];
+  print_endline "-- inline module sealing signature in .stag --";
+  Client.with_server
+    ~files:
+      [ ( "a.stag"
+        , {|module M : sig
+  val x : int
+end = struct
+  let x = 1
+end
+let y = M.x
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      print_def_decl client "a.stag" [ 3, 6; 5, 10 ]);
+  [%expect
+    {|
+    -- inline module sealing signature in .stag --
+    def  3:6 -> a.stag 3:6-3:7
+    decl 3:6 -> a.stag 1:6-1:7
+    def  5:10 -> a.stag 3:6-3:7
+    decl 5:10 -> a.stag 1:6-1:7
+    |}]
+;;
+
+let%expect_test "server advertises declarationProvider capability" =
+  let sent = Queue.create () in
+  let server =
+    Server.create ~limits:Server.default_limits ~send:(Queue.enqueue sent) ()
+  in
+  Server.handle
+    server
+    (Request
+       (Jsonrpc.Request.create
+          ~id:(`Int 1)
+          ~method_:"initialize"
+          ~params:
+            (Jsonrpc.Structured.t_of_yojson
+               (`Assoc [ "capabilities", `Assoc [] ]))
+          ()));
+  Queue.iter sent ~f:(function
+    | Response { result = Ok json; _ } ->
+      let init = Lsp_types.InitializeResult.t_of_yojson json in
+      let has_decl =
+        match init.capabilities.declarationProvider with
+        | Some (`Bool true) -> true
+        | _ -> false
+      in
+      print_s [%message (has_decl : bool)]
+    | _ -> ());
+  [%expect {| (has_decl true) |}]
+;;
+
+let%expect_test "textDocument/declaration does not conflate implicit params or \
+                 module types with sibling modules"
+  =
+  let print_def_decl client file positions =
+    List.iter positions ~f:(fun (line, character) ->
+      printf "def  ";
+      Client.print_definition client file ~line ~character;
+      printf "decl ";
+      Client.print_declaration client file ~line ~character)
+  in
+  print_endline "-- implicit module parameter vs top-level module M --";
+  Client.with_server
+    ~files:
+      [ "stag-project", ""
+      ; "app/stag", "(executable (name app))"
+      ; "app/m.stagi", "type t\n"
+      ; "app/m.stag", "type t = int\n"
+      ; ( "app/use.stag"
+        , {|module type S = sig
+  type t
+end
+module M : sig
+  type t
+end = struct
+  type t = int
+end
+let f {M : S} (x : M.t) = x
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "app/use.stag";
+      print_def_decl client "app/use.stag" [ 8, 21 (* M.t in let f {M : S} *) ]);
+  [%expect
+    {|
+    -- implicit module parameter vs top-level module M --
+    def  8:21 no definition
+    decl 8:21 no declaration
+    |}];
+  print_endline "-- module type S vs sibling module S --";
+  Client.with_server
+    ~files:
+      [ ( "a.stag"
+        , {|module type S = sig
+  type t
+  val x : int
+  module Inner : sig
+    val y : int
+  end
+end
+module S : sig
+  type t
+  val x : string
+  module Inner : sig
+    val y : string
+  end
+end = struct
+  type t = int
+  let x = "hi"
+  module Inner = struct
+    let y = "inner"
+  end
+end
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      print_def_decl
+        client
+        "a.stag"
+        [ 1, 7 (* type t inside module type S *)
+        ; 2, 6 (* val x inside module type S *)
+        ; 3, 10 (* module Inner inside module type S *)
+        ; 4, 8 (* val y inside module type S.Inner *)
+        ; 9, 6 (* val x inside module S *)
+        ; 10, 10 (* module Inner inside module S *)
+        ; 11, 8 (* val y inside module S.Inner *)
+        ; 14, 7 (* type t impl inside module S *)
+        ; 15, 6 (* let x impl inside module S *)
+        ; 16, 10 (* module Inner impl inside module S *)
+        ; 17, 8 (* let y impl inside module S.Inner *)
+        ]);
+  [%expect
+    {|
+    -- module type S vs sibling module S --
+    def  1:7 no definition
+    decl 1:7 no declaration
+    def  2:6 no definition
+    decl 2:6 no declaration
+    def  3:10 no definition
+    decl 3:10 no declaration
+    def  4:8 no definition
+    decl 4:8 no declaration
+    def  9:6 -> a.stag 15:6-15:7
+    decl 9:6 -> a.stag 9:6-9:7
+    def  10:10 -> a.stag 16:9-16:14
+    decl 10:10 -> a.stag 10:9-10:14
+    def  11:8 -> a.stag 17:8-17:9
+    decl 11:8 -> a.stag 11:8-11:9
+    def  14:7 -> a.stag 14:7-14:8
+    decl 14:7 -> a.stag 8:7-8:8
+    def  15:6 -> a.stag 15:6-15:7
+    decl 15:6 -> a.stag 9:6-9:7
+    def  16:10 -> a.stag 16:9-16:14
+    decl 16:10 -> a.stag 10:9-10:14
+    def  17:8 -> a.stag 17:8-17:9
+    decl 17:8 -> a.stag 11:8-11:9
+    |}]
+;;

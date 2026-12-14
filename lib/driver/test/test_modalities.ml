@@ -24,7 +24,7 @@ let g (r @ local) = Ptr.make r.g
   [%expect
     {|
     type r = { g : ptr[int] @@ global; l : ptr[int] }
-    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm2] @ 'm1 with local <= 'm0 and 'm0 <= 'm2 and 'm0 <= writable and portable <= 'm2 and nonportable gc <= 'm1
+    val g : r @ 'm0 -> ptr[ptr[int] @@ 'm1] @ 'm2 with local <= 'm0 and 'm0 <= 'm1 and 'm0 <= writable and portable <= 'm1 and nonportable gc <= 'm2
     |}];
   check
     {|
@@ -109,7 +109,7 @@ let a (x @ local) = match x with A s -> let s2 @ gc = s in Ptr.make s2 | B _ -> 
     {|
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     type t = A of string @@ portable gc global | B of string
-    val a : t @ 'm0 -> ptr[string @@ 'm2] @ 'm1 with local <= 'm0 and gc <= 'm2 and nonportable gc <= 'm1
+    val a : t @ 'm0 -> ptr[string @@ 'm1] @ 'm2 with local <= 'm0 and gc <= 'm1 and nonportable gc <= 'm2
     |}]
 ;;
 
@@ -269,13 +269,13 @@ let static_tagged : tagged[static] = { tag = 1; payload = "a" }
     {|
     type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
     type tagged['m0 : mode] = { tag : int; payload : string @@ 'm0 }
-    val get : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2
-    val set : cell['a, 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and portable <= 'm1 and 'm2 <= 'm1 and 'm2 <= global writable
+    val get : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 with 'm0 <= 'm2 and access('m1) <= access('m2)
+    val set : cell['a, 'm0] @ 'm1 -> 'a @ 'm2 -> unit @ _ with portable <= 'm0 and 'm1 <= writable and 'm2 <= 'm0 and 'm2 <= global writable
     val ext_cell : cell[string, external]
     val portable_cell : cell[string, portable]
     val gc_cell : cell[string, gc]
     val tag : tagged[_] @ _ -> int @ _
-    val payload : tagged['m1] @ 'm0 -> string @ 'm2 with release(locality('m0)) <= locality('m2) and 'm1 <= 'm2
+    val payload : tagged['m0] @ 'm1 -> string @ 'm2 with 'm0 <= 'm2 and release(locality('m1)) <= locality('m2)
     val static_tagged : tagged[static]
     |}]
 ;;
@@ -445,7 +445,7 @@ let infer (t : two['p]) = { t with b = 1 }
     val ext : string @ 'm0 -> string @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and external <= 'm1
     type two['m0 : mode] = { a : string @@ 'm0; b : int }
     val launder : two[external] @ 'm0 -> two[static] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
-    val infer : two['m1] @ 'm0 -> two['m1] @ 'm2 with 'm0 <= 'm2 and release(locality('m0)) <= locality('m2)
+    val infer : two['m0] @ 'm1 -> two['m0] @ 'm2 with 'm1 <= 'm2 and release(locality('m1)) <= locality('m2)
     |}]
 ;;
 
@@ -507,7 +507,7 @@ let f x b = let c = match 0 with | 0 -> b | _ -> {v = x} in b.v
   [%expect
     {|
     type box['m0 : mode] = { v : string @@ 'm0 }
-    val f : string @ 'm0 -> box['m2] @ 'm1 -> string @ 'm3 with stage('m0) <= stage('m3) and stage('m1) <= stage('m3) and release(locality('m1)) <= locality('m3) and 'm2 <= 'm3
+    val f : string @ 'm0 -> box['m1] @ 'm2 -> string @ 'm3 with stage('m0) <= stage('m3) and 'm1 <= 'm3 and stage('m2) <= stage('m3) and release(locality('m2)) <= locality('m3)
     |}];
   check
     {|
@@ -520,9 +520,9 @@ let use (x @ local) = let r @ global = f x gb in r
   [%expect
     {|
     type box['m0 : mode] = { v : string @@ 'm0 }
-    val f : string @ 'm0 -> box['m2] @ 'm1 -> string @ 'm3 with stage('m0) <= stage('m3) and stage('m1) <= stage('m3) and release(locality('m1)) <= locality('m3) and 'm2 <= 'm3
+    val f : string @ 'm0 -> box['m1] @ 'm2 -> string @ 'm3 with stage('m0) <= stage('m3) and 'm1 <= 'm3 and stage('m2) <= stage('m3) and release(locality('m2)) <= locality('m3)
     val gb : box[gc]
-    val f_copy : string @ 'm0 -> box['m2] @ 'm1 -> string @ 'm3 with stage('m0) <= stage('m3) and stage('m1) <= stage('m3) and release(locality('m1)) <= locality('m3) and 'm2 <= 'm3
+    val f_copy : string @ 'm0 -> box['m1] @ 'm2 -> string @ 'm3 with stage('m0) <= stage('m3) and 'm1 <= 'm3 and stage('m2) <= stage('m3) and release(locality('m2)) <= locality('m3)
     val use : string @ 'm0 -> string @ 'm1 with local <= 'm0 and nonportable gc <= 'm1
     |}]
 ;;
@@ -652,7 +652,7 @@ let u : 'a @ 'm0 -> box['m3] @ 'm2 -> 'a @ 'm4
     val diverge : unit @ 'm0 -> 'a @ _ with portable <= 'm0
     val s : 'a @ 'm0 -> box[_] @ _ -> 'a @ 'm1 with locality('m0) <= locality('m1)
     val t : 'a @ 'm0 -> box['m1] @ _ -> 'a @ 'm2 with 'm0 <= 'm1 and locality('m0) <= locality('m2)
-    val u : 'a @ 'm0 -> box['m2] @ 'm1 -> 'a @ 'm3 with 'm0 <= 'm2 and 'm1 <= 'm2 and 'm2 <= 'm3
+    val u : 'a @ 'm0 -> box['m1] @ 'm2 -> 'a @ 'm3 with 'm0 <= 'm1 and 'm1 <= 'm3 and 'm2 <= 'm1
     |}]
 ;;
 
@@ -715,7 +715,7 @@ let f (x : string @ 'p) (b : box['p]) = { v = x }
   [%expect
     {|
     type box['m0 : mode] = { v : string @@ 'm0 }
-    val f : string @ 'm0 -> box['m0] @ _ -> box['m2] @ 'm1 with 'm0 <= 'm2 and 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and portable <= 'm2
+    val f : string @ 'm0 -> box['m0] @ _ -> box['m1] @ 'm2 with 'm0 <= 'm1 and 'm0 <= 'm2 and release(locality('m0)) <= locality('m2) and portable <= 'm1
     |}]
 ;;
 

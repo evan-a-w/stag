@@ -269,9 +269,15 @@ let%expect_test "the prelude's signature" =
         module Bound : sig
           type t = At_most of list[Atom.t] | At_least of list[Atom.t]
         end
-        type t = Var of Var_name.t | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t | Exclave of ptr[t] | Bounded of ptr[option[t] * list[Bound.t]]
+        module Var_bound : sig
+          module Target : sig
+            type t = Atoms of list[Atom.t] | Var of Var_name.t | Axis of Axis.t * list[Var_name.t]
+          end
+          type t = At_most of Target.t | At_least of Target.t
+        end
+        type t = Var of Var_name.t | Var_bounded of Var_name.t * list[Var_bound.t] | Atoms of list[Atom.t] | Var_at of Atom.t * Var_name.t | Meet_vars of Var_name.t * Var_name.t | Exclave of ptr[t] | Bounded of ptr[option[t] * list[Bound.t]]
         module Term : sig
-          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
+          type t = Mode of Mode_expr.t | Axis of Axis.t * Mode_expr.t | Axis_join of Axis.t * list[Mode_expr.t] | Meet of ptr[t * Atom.t] | Meet_terms of ptr[t * t] | Release of ptr[t] | Static_if_const of ptr[t] | Const_if_static of ptr[t]
         end
         module Layout_var : sig
           type t = Ty of string | Row of string
@@ -946,7 +952,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 190)
+    ((constructors 197)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
@@ -959,7 +965,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Implicit_module_rhs.Implicit_struct
        prelude.Stag.Mode_expr.Bounded prelude.Stag.Mode_expr.Exclave
        prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Var_at
-       prelude.Stag.Mode_expr.Atom.External
+       prelude.Stag.Mode_expr.Var_bounded prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
        prelude.Stag.Mode_expr.Atom.Writable prelude.Stag.Mode_expr.Axis.Access
@@ -970,11 +976,16 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Constraint.Row_implicit
        prelude.Stag.Mode_expr.Constraint.Unsized
        prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
-       prelude.Stag.Mode_expr.Term.Axis
+       prelude.Stag.Mode_expr.Term.Axis prelude.Stag.Mode_expr.Term.Axis_join
        prelude.Stag.Mode_expr.Term.Const_if_static
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const
+       prelude.Stag.Mode_expr.Var_bound.At_least
+       prelude.Stag.Mode_expr.Var_bound.At_most
+       prelude.Stag.Mode_expr.Var_bound.Target.Atoms
+       prelude.Stag.Mode_expr.Var_bound.Target.Axis
+       prelude.Stag.Mode_expr.Var_bound.Target.Var
        prelude.Stag.Mode_expr.Var_name.Anonymous prelude.Stag.Module_arg.Arg_path
        prelude.Stag.Module_arg.Arg_struct prelude.Stag.Module_expr.Apply
        prelude.Stag.Module_expr.Constrained prelude.Stag.Module_expr.Path
@@ -2277,5 +2288,79 @@ let bad_with_type = [
     Malformed syntax: expected a signature annotation for Implicit_struct, got {`implicit_params = Nil; `mty = None; `name = "Bad_struct"; `rhs = Stag.Implicit_module_rhs.Implicit_struct Nil; `type_params = Nil}, within element 0 > Stag.Toplevel.Implicit_module
     Malformed syntax: expected at least one parameter, got Stag.Expr.Fun (Ptr.make (Nil, Nil, Stag.Expr.Lit (Stag.Lit.Int 1)))
     Malformed syntax: expected a type alias declaration in With_type, got Stag.Module_type.Constraint.With_type (Nil, {`kind = Stag.Type_decl.Kind.Abstract; `name = "t"; `params = Nil}), within element 0 > Stag.Toplevel.Implicit_module > field `mty > Stag.Module_type.With argument 1
+    |}]
+;;
+
+let%expect_test "inline mode bounds and projected joins round trip through \
+                 values"
+  =
+  let decls =
+    eval_values
+      {|
+let decls = .< struct
+  let f (x : 'a @ 'm[<= global, >= portable]) : 'b @ _[>= gc, >= stage('m)] = x
+  let g (x : 'a @ 'f) (y : 'b @ 'xs) : 'c @ 'out[>= gc, >= stage('f, 'xs)] = x
+  let h (x : 'a @ 'f -> 'b @ 'xs -> 'c @ 'out with stage('f, 'xs) <= stage('out) and release(locality('f, 'xs)) <= locality('out)) = x
+end >.
+|}
+      "Gen.decls"
+  in
+  (match Syntax_value.Program.of_value decls ~loc:Loc.none with
+   | Ok program -> print_string (Printer.program program)
+   | Error error -> print_error error);
+  [%expect
+    {|
+    let f (x : 'a @ 'm[<= global, >= portable]) : 'b @ _[>= gc, >= stage('m)] = x
+    let g (x : 'a @ 'f) (y : 'b @ 'xs) : 'c @ 'out[>= gc, >= stage('f, 'xs)] = x
+
+    let h
+        (x : 'a @ 'f -> 'b @ 'xs -> 'c @ 'out
+           with stage('f, 'xs) <= stage('out)
+           and release(locality('f, 'xs)) <= locality('out)) =
+      x
+    |}]
+;;
+
+let%expect_test "inline mode bounds and projected joins validation errors" =
+  let values =
+    eval_values
+      {|
+let mk_val mode = [
+  Stag.Toplevel.Let
+    ("f", [], [], {`ty = Some (Stag.Type_expr.Arrow (Ptr.make (
+       Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", []), mode)),
+       Stag.Type_expr.Con (Stag.Path.Name "int", [])))); `mode = None},
+     Stag.Expr.Fun (Ptr.make ([], [("x", {`ty = None; `mode = None})], Stag.Expr.Var (Stag.Path.Name "x", {`ty = None; `mode = None}))))
+]
+let empty_bounds = mk_val (Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", []))
+let anon_var_target = mk_val (Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", [Stag.Mode_expr.Var_bound.At_most (Stag.Mode_expr.Var_bound.Target.Var Stag.Mode_expr.Var_name.Anonymous)]))
+let empty_axis_vars = mk_val (Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", [Stag.Mode_expr.Var_bound.At_least (Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, []))]))
+let anon_axis_target = mk_val (Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", [Stag.Mode_expr.Var_bound.At_least (Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, [Stag.Mode_expr.Var_name.Anonymous]))]))
+let at_most_multi_axis = mk_val (Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", [Stag.Mode_expr.Var_bound.At_most (Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, [Stag.Mode_expr.Var_name.Named "a"; Stag.Mode_expr.Var_name.Named "b"]))]))
+let short_axis_join = [
+  Stag.Toplevel.Let
+    ("f", [], [], {`ty = Some (Stag.Type_expr.Constrained (Ptr.make (
+       Stag.Type_expr.Con (Stag.Path.Name "int", []),
+       [Stag.Mode_expr.Constraint.Submode (Ptr.make (
+          Stag.Mode_expr.Term.Axis_join (Stag.Mode_expr.Axis.Stage, [Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")]),
+          Stag.Mode_expr.Term.Axis (Stag.Mode_expr.Axis.Stage, Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "n"))))]))); `mode = None},
+     Stag.Expr.int 1)
+]
+|}
+  in
+  print_program (values "Gen.empty_bounds");
+  print_program (values "Gen.anon_var_target");
+  print_program (values "Gen.empty_axis_vars");
+  print_program (values "Gen.anon_axis_target");
+  print_program (values "Gen.at_most_multi_axis");
+  print_program (values "Gen.short_axis_join");
+  [%expect
+    {|
+    Malformed syntax: expected at least one inline mode bound, got Stag.Mode_expr.Var_bounded (Stag.Mode_expr.Var_name.Named "m", Nil), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1
+    Malformed syntax: expected a named mode variable, got Stag.Mode_expr.Var_name.Anonymous, within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0 > Stag.Mode_expr.Var_bound.At_most > Stag.Mode_expr.Var_bound.Target.Var
+    Malformed syntax: expected at least one named mode variable, got Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, Nil), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0 > Stag.Mode_expr.Var_bound.At_least
+    Malformed syntax: expected a named mode variable, got Stag.Mode_expr.Var_name.Anonymous, within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0 > Stag.Mode_expr.Var_bound.At_least > Stag.Mode_expr.Var_bound.Target.Axis argument 1 > element 0
+    Malformed syntax: expected a single variable for <= axis bound, got Stag.Mode_expr.Var_bound.At_most (Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, Cons (Box.make (Stag.Mode_expr.Var_name.Named "a", Cons (Box.make (Stag.Mode_expr.Var_name.Named "b", Nil)))))), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0
+    Malformed syntax: expected at least two mode variables in Axis_join, got Stag.Mode_expr.Term.Axis_join (Stag.Mode_expr.Axis.Stage, Cons (Box.make (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m"), Nil))), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Constrained argument 1 > element 0 > Stag.Mode_expr.Constraint.Submode argument 0
     |}]
 ;;

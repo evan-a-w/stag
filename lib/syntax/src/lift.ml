@@ -157,6 +157,14 @@ module Make (B : Builder) = struct
     | Anonymous -> con (stag [ "Mode_expr"; "Var_name" ] "Anonymous") []
   ;;
 
+  let mode_axis (axis : Mode_expr.Axis.t) =
+    con
+      (stag
+         [ "Mode_expr"; "Axis" ]
+         (Sexp.to_string (Mode_expr.Axis.sexp_of_t axis)))
+      []
+  ;;
+
   let mode_bound : Mode_expr.Bound.t -> _ = function
     | At_most atoms ->
       con (stag [ "Mode_expr"; "Bound" ] "At_most") [ list mode_atom atoms ]
@@ -164,9 +172,37 @@ module Make (B : Builder) = struct
       con (stag [ "Mode_expr"; "Bound" ] "At_least") [ list mode_atom atoms ]
   ;;
 
+  let mode_var_bound_target : Mode_expr.Var_bound.Target.t -> _ = function
+    | Atoms atoms ->
+      con
+        (stag [ "Mode_expr"; "Var_bound"; "Target" ] "Atoms")
+        [ list mode_atom atoms ]
+    | Var var ->
+      con (stag [ "Mode_expr"; "Var_bound"; "Target" ] "Var") [ mode_var var ]
+    | Axis (axis, vars) ->
+      con
+        (stag [ "Mode_expr"; "Var_bound"; "Target" ] "Axis")
+        [ mode_axis axis; list mode_var vars ]
+  ;;
+
+  let mode_var_bound : Mode_expr.Var_bound.t -> _ = function
+    | At_most target ->
+      con
+        (stag [ "Mode_expr"; "Var_bound" ] "At_most")
+        [ mode_var_bound_target target ]
+    | At_least target ->
+      con
+        (stag [ "Mode_expr"; "Var_bound" ] "At_least")
+        [ mode_var_bound_target target ]
+  ;;
+
   let rec mode_expr ({ txt; loc = _ } : Mode_expr.t) =
     match txt with
     | Var var -> con (stag [ "Mode_expr" ] "Var") [ mode_var var ]
+    | Var_bounded (var, bounds) ->
+      con
+        (stag [ "Mode_expr" ] "Var_bounded")
+        [ mode_var var; list mode_var_bound bounds ]
     | Atoms atoms -> con (stag [ "Mode_expr" ] "Atoms") [ list mode_atom atoms ]
     | Var_at (locality, var) ->
       con (stag [ "Mode_expr" ] "Var_at") [ mode_atom locality; mode_var var ]
@@ -179,19 +215,13 @@ module Make (B : Builder) = struct
         [ option mode_expr base; list mode_bound bounds ]
   ;;
 
-  let mode_axis (axis : Mode_expr.Axis.t) =
-    con
-      (stag
-         [ "Mode_expr"; "Axis" ]
-         (Sexp.to_string (Mode_expr.Axis.sexp_of_t axis)))
-      []
-  ;;
-
   let rec mode_term (term : Mode_expr.Term.t) =
     let con = con_in [ "Mode_expr"; "Term" ] in
     match term with
     | Mode m -> con "Mode" [ mode_expr m ]
     | Axis (axis, m) -> con "Axis" [ mode_axis axis; mode_expr m ]
+    | Axis_join (axis, ms) ->
+      con "Axis_join" [ mode_axis axis; list mode_expr ms ]
     | Meet (t, atom) -> con "Meet" [ mode_term t; mode_atom atom ]
     | Meet_terms (a, b) -> con "Meet_terms" [ mode_term a; mode_term b ]
     | Release t -> con "Release" [ mode_term t ]

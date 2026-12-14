@@ -102,6 +102,14 @@ module Stag = struct
       let t = name [ "Stag"; "Mode_expr"; "Term" ] "t"
     end
 
+    module Var_bound = struct
+      let t = name [ "Stag"; "Mode_expr"; "Var_bound" ] "t"
+
+      module Target = struct
+        let t = name [ "Stag"; "Mode_expr"; "Var_bound"; "Target" ] "t"
+      end
+    end
+
     module Var_name = struct
       let t = name [ "Stag"; "Mode_expr"; "Var_name" ] "t"
     end

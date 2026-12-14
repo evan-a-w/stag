@@ -451,7 +451,7 @@ repository:
 
   type-application:
     name: entity.name.type.stag
-    match: '\b[a-z_]{{ident_char}}*(?=\[)'
+    match: '\b(?:[a-z]{{ident_char}}*|_{{ident_char}}+)(?=\[)'
 
   field:
     match: '(\.)(?!(?:{{keywords}}|let%(?:expect_test|bench)|(?:module|include|end)%inline){{not_ident}})([a-z_]{{ident_char}}*)'

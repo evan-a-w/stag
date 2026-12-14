@@ -526,6 +526,19 @@ module Of_value = struct
         match constructor, Args.count args with
         | "Mode", 1 -> Mode (arg 0 (mode_expr ~loc))
         | "Axis", 2 -> Axis (arg 0 mode_axis, arg 1 (mode_expr ~loc))
+        | "Axis_join", 2 ->
+          let axis = arg 0 mode_axis in
+          let modes = arg 1 (list (mode_expr ~loc)) in
+          if List.length modes < 2
+             || not
+                  (List.for_all modes ~f:(function
+                    | { txt = Var _; _ } -> true
+                    | _ -> false))
+          then
+            unexpected
+              ~expected:"at least two mode variables in Axis_join"
+              value
+          else Axis_join (axis, modes)
         | "Meet", 2 -> Meet (arg 0 (mode_term ~loc), arg 1 mode_atom)
         | "Meet_terms", 2 ->
           Meet_terms (arg 0 (mode_term ~loc), arg 1 (mode_term ~loc))
@@ -566,6 +579,12 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Var", 1 -> Var (arg 0 mode_var)
+           | "Var_bounded", 2 ->
+             let var = arg 0 mode_var in
+             let bounds = arg 1 (list mode_var_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one inline mode bound" value
+             else Var_bounded (var, bounds)
            | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
            | "Var_at", 2 ->
              let locality =
@@ -601,6 +620,44 @@ module Of_value = struct
         match constructor, Args.count args with
         | "At_most", 1 -> At_most (arg 0 mode_atoms)
         | "At_least", 1 -> At_least (arg 0 mode_atoms)
+        | _ -> raise Bad_arguments)
+
+  and named_mode_var value : Mode_expr.Var_name.t =
+    match mode_var value with
+    | Named _ as name -> name
+    | Anonymous -> unexpected ~expected:"a named mode variable" value
+
+  and mode_var_bound_target value : Mode_expr.Var_bound.Target.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.Target.t
+      value
+      ~f:(fun constructor args : Mode_expr.Var_bound.Target.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "Atoms", 1 -> Atoms (arg 0 mode_atoms)
+        | "Var", 1 -> Var (arg 0 named_mode_var)
+        | "Axis", 2 ->
+          let axis = arg 0 mode_axis in
+          let vars = arg 1 (list named_mode_var) in
+          if List.is_empty vars
+          then unexpected ~expected:"at least one named mode variable" value
+          else Axis (axis, vars)
+        | _ -> raise Bad_arguments)
+
+  and mode_var_bound value : Mode_expr.Var_bound.t =
+    variant
+      Prelude_name.Stag.Mode_expr.Var_bound.t
+      value
+      ~f:(fun constructor args : Mode_expr.Var_bound.t ->
+        let arg i read = Args.read args i read in
+        match constructor, Args.count args with
+        | "At_most", 1 ->
+          let target = arg 0 mode_var_bound_target in
+          (match target with
+           | Axis (_, _ :: _ :: _) ->
+             unexpected ~expected:"a single variable for <= axis bound" value
+           | _ -> At_most target)
+        | "At_least", 1 -> At_least (arg 0 mode_var_bound_target)
         | _ -> raise Bad_arguments)
 
   and row ~(labels : Ident_kind.t) value ~loc : Type_expr.row =

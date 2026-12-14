@@ -327,6 +327,30 @@ let annotate
            mode
            (var name ~loc)
            (reason ~loc (why (Syntax.Mode_expr.Var_name.to_string name))))
+    | Var_bounded (name, bounds) ->
+      let v = var name ~loc in
+      let reason =
+        reason ~loc (why (Syntax.Mode_expr.to_string { txt; loc }))
+      in
+      Ctx.add
+        ctx
+        ~loc
+        ((if exact
+          then Mode.Var.equate
+          else Mode.Var.submode ?crossing:None ?locality:None)
+           mode
+           v
+           reason);
+      (match
+         Mode_var_bounds.apply
+           v
+           bounds
+           ~resolve:(fun target ~loc -> Ok (var target ~loc))
+           ~reason
+           ~loc
+       with
+       | Ok () -> ()
+       | Error err -> ctx.report err)
     | Var_at (locality, name) ->
       fix_atom locality;
       let annotated = var name ~loc in
@@ -693,8 +717,8 @@ module Binding = struct
             | Global | Regional | Local -> Some (T Locality)
             | Static | Gc | External -> Some (T Provenance)
             | Writable | Read_only -> Some (T Access))
-        | Var _ | Var_at _ | Meet_vars _ | Exclave _ | Bounded _ ->
-          [ T Stage; T Locality; T Provenance; T Access ]
+        | Var _ | Var_bounded _ | Var_at _ | Meet_vars _ | Exclave _ | Bounded _
+          -> [ T Stage; T Locality; T Provenance; T Access ]
       in
       List.iter Mode.Axis.Any.all ~f:(fun (T axis as any) ->
         if not (List.mem named any ~equal:Mode.Axis.Any.equal)

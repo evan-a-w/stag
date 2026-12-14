@@ -977,7 +977,7 @@
     },
     "type-application": {
       "name": "entity.name.type.stag",
-      "match": "\\b[a-z_][A-Za-z0-9_']*(?=\\[)"
+      "match": "\\b(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)(?=\\[)"
     },
     "field": {
       "match": "(\\.)(?!(?:(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)|let%(?:expect_test|bench)|(?:module|include|end)%inline)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)",

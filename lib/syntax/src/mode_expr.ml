@@ -84,8 +84,39 @@ module Bound = struct
   ;;
 end
 
+module Var_bound = struct
+  module Target = struct
+    type t =
+      | Atoms of Atom.t list
+      | Var of Var_name.t
+      | Axis of Axis.t * Var_name.t list
+    [@@deriving sexp_of, compare, equal]
+
+    let to_string = function
+      | Atoms atoms -> atoms_to_string atoms
+      | Var name -> Var_name.to_string name
+      | Axis (axis, vars) ->
+        sprintf
+          "%s(%s)"
+          (Axis.to_string axis)
+          (String.concat ~sep:", " (List.map vars ~f:Var_name.to_string))
+    ;;
+  end
+
+  type t =
+    | At_most of Target.t
+    | At_least of Target.t
+  [@@deriving sexp_of, compare, equal]
+
+  let to_string = function
+    | At_most target -> "<= " ^ Target.to_string target
+    | At_least target -> ">= " ^ Target.to_string target
+  ;;
+end
+
 type desc =
   | Var of Var_name.t
+  | Var_bounded of Var_name.t * Var_bound.t list
   | Atoms of Atom.t list
   | Var_at of Atom.t * Var_name.t
   | Meet_vars of Var_name.t * Var_name.t
@@ -98,6 +129,11 @@ and t = desc Located.t [@@deriving sexp_of, compare, equal]
 let rec to_string ?(bracketed = false) (t : t) =
   match t.txt with
   | Var name -> Var_name.to_string name
+  | Var_bounded (name, bounds) ->
+    sprintf
+      "%s[%s]"
+      (Var_name.to_string name)
+      (String.concat ~sep:", " (List.map bounds ~f:Var_bound.to_string))
   | Atoms atoms -> atoms_to_string atoms
   | Var_at (locality, name) ->
     Atom.to_string locality ^ " " ^ Var_name.to_string name
@@ -119,6 +155,11 @@ let inline_not_here =
    function type's argument or result, as in `t @ 'm -> u @ exclave('m)`"
 ;;
 
+let var_bounded_in_constraint =
+  "inline mode variable bounds like `'m[<= global]` are written on a type or \
+   binding, not inside a `with` constraint"
+;;
+
 let meet_vars_not_mode_argument =
   "`meet('m, 'n)` is only a mode argument, as in `ptr[t @@ meet('m, 'n)]`"
 ;;
@@ -137,6 +178,7 @@ module Term = struct
   type t =
     | Mode of mode
     | Axis of Axis.t * mode
+    | Axis_join of Axis.t * mode list
     | Meet of t * Atom.t
     | Meet_terms of t * t
     | Release of t
@@ -154,6 +196,11 @@ module Term = struct
     | Mode mode -> mode_string mode
     | Axis (axis, mode) ->
       sprintf "%s(%s)" (Axis.to_string axis) (mode_string mode)
+    | Axis_join (axis, modes) ->
+      sprintf
+        "%s(%s)"
+        (Axis.to_string axis)
+        (String.concat ~sep:", " (List.map modes ~f:mode_string))
     | Meet (t, atom) ->
       sprintf "meet(%s, %s)" (to_string t) (Atom.to_string atom)
     | Meet_terms _ as t ->
@@ -212,6 +259,8 @@ module Term = struct
     match t with
     | Mode { txt = Exclave _ | Bounded _; _ }
     | Axis (_, { txt = Exclave _ | Bounded _; _ }) -> Error inline_not_here
+    | Mode { txt = Var_bounded _; _ } | Axis (_, { txt = Var_bounded _; _ }) ->
+      Error var_bounded_in_constraint
     | Mode { txt = Var_at _ | Meet_vars _; _ }
     | Axis (_, { txt = Var_at _ | Meet_vars _; _ }) ->
       Error var_at_in_constraint
@@ -227,6 +276,40 @@ module Term = struct
             `portable` names its axis"
            (Axis.to_string axis)
            (Axis.to_string axis))
+    | Axis_join (axis, modes) ->
+      let%bind () =
+        match side with
+        | `Left -> Ok ()
+        | `Right ->
+          Error
+            (sprintf
+               "a projected join `%s(...)` is only on the left of `<=`"
+               (Axis.to_string axis))
+      in
+      if List.length modes < 2
+      then
+        Error
+          (sprintf
+             "a projected join `%s(...)` takes at least two mode variables, as \
+              in `%s('m, 'n)`"
+             (Axis.to_string axis)
+             (Axis.to_string axis))
+      else (
+        let%map () =
+          List.fold_result modes ~init:() ~f:(fun () mode ->
+            match mode.txt with
+            | Var _ -> Ok ()
+            | Exclave _ | Bounded _ -> Error inline_not_here
+            | Var_bounded _ -> Error var_bounded_in_constraint
+            | Var_at _ | Meet_vars _ -> Error var_at_in_constraint
+            | Atoms _ ->
+              Error
+                (sprintf
+                   "`%s(...)` takes mode variables, as in `%s('m, 'n)`"
+                   (Axis.to_string axis)
+                   (Axis.to_string axis)))
+        in
+        axis)
     | Meet (t, atom) ->
       let%bind () = on ~sides:`Left ~name:"meet" in
       let%map () =
@@ -303,6 +386,8 @@ module Constraint = struct
     match lower, upper with
     | Mode { txt = Exclave _ | Bounded _; _ }, _
     | _, Mode { txt = Exclave _ | Bounded _; _ } -> Error inline_not_here
+    | Mode { txt = Var_bounded _; _ }, _ | _, Mode { txt = Var_bounded _; _ } ->
+      Error var_bounded_in_constraint
     | Mode { txt = Var_at _ | Meet_vars _; _ }, _
     | _, Mode { txt = Var_at _ | Meet_vars _; _ } -> Error var_at_in_constraint
     | Mode { txt = Atoms _; _ }, Mode { txt = Atoms _; _ } ->
@@ -319,6 +404,7 @@ module Constraint = struct
       (match Term.axis term ~side, mode.txt with
        | Error message, _ -> Error message
        | Ok _, (Exclave _ | Bounded _) -> Error inline_not_here
+       | Ok _, Var_bounded _ -> Error var_bounded_in_constraint
        | Ok _, (Var_at _ | Meet_vars _) -> Error var_at_in_constraint
        | Ok axis, Var _ ->
          Error

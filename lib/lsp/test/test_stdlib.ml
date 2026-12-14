@@ -79,14 +79,18 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client prelude "Intrinsic.raise" ~offset:10 ~f:Client.print_hover;
     at client list "Int.succ" ~offset:4 ~f:Client.print_hover;
     at client list "Int.succ" ~offset:4 ~f:Client.print_definition;
+    at client list "Int.succ" ~offset:4 ~f:Client.print_declaration;
     at client list "let length" ~offset:4 ~f:Client.print_hover;
+    at client list "let length" ~offset:4 ~f:Client.print_declaration;
     [%expect
       {|
       55:12 55:12-55:27 ```stag raise : exn -> 'a ```
       55:22 55:12-55:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
+      15:36 -> stag/stdlib/core/int.stagi 21:4-21:8
       11:4 11:4-11:10 ```stag Core.List.length : list['a] -> int ```
+      11:4 -> stag/stdlib/core/list.stagi 3:4-3:10
       |}])
 ;;
 
@@ -125,10 +129,10 @@ let%expect_test "errors in the prelude's sources are located in them" =
         21:4-21:8 error: The value succ of the signature is not defined by the module
       diagnostics stag/stdlib/core/list.stag (version 3):
         15:32-15:40 error: Unbound value Int.succ
-        79:20-79:28 error: Unbound value Int.succ
-        105:32-105:40 error: Unbound value Int.succ
-        122:12-122:20 error: Unbound value Int.succ
-        158:14-158:22 error: Unbound value Int.succ
+        82:24-82:32 error: Unbound value Int.succ
+        113:34-113:42 error: Unbound value Int.succ
+        130:14-130:22 error: Unbound value Int.succ
+        175:14-175:22 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp.stag:
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
@@ -230,7 +234,9 @@ let%expect_test "programs in a checkout: prims are the prelude's, definitions \
            0:8-0:12 error: Unbound module Prim
          |}];
       let b =
-        "let y = Core.List.length (Core.List.singleton 1)\nlet z = Some 1\n"
+        "let y = Core.List.length (Core.List.singleton 1)\n\
+         let z = Some 1\n\
+         let f (x : Core.Sexp.t) = x\n"
       in
       Client.did_change client "stag/tests/a.stag" ~version:2 b;
       Client.did_change client "elsewhere/b.stag" ~version:2 b;
@@ -242,17 +248,30 @@ let%expect_test "programs in a checkout: prims are the prelude's, definitions \
       let definitions file =
         let line, character = position b "length" in
         Client.print_definition client file ~line ~character;
+        Client.print_declaration client file ~line ~character;
         let line, character = position b "Some" in
-        Client.print_definition client file ~line ~character
+        Client.print_definition client file ~line ~character;
+        Client.print_declaration client file ~line ~character;
+        let line, character = position b "Sexp.t" ~offset:5 in
+        Client.print_definition client file ~line ~character;
+        Client.print_declaration client file ~line ~character
       in
       definitions "stag/tests/a.stag";
       definitions "elsewhere/b.stag";
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
         1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        2:21 -> stag/stdlib/core/sexp.stag 3:5-3:6
+        2:21 -> stag/stdlib/core/sexp.stagi 1:5-1:6
         0:18 no definition
+        0:18 no declaration
         1:8 no definition
+        1:8 no declaration
+        2:21 no definition
+        2:21 no declaration
         |}])
 ;;
 
@@ -277,8 +296,10 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
   let definitions client =
     let line, character = position b "length" in
     Client.print_definition client "elsewhere/b.stag" ~line ~character;
+    Client.print_declaration client "elsewhere/b.stag" ~line ~character;
     let line, character = position b "Some" in
-    Client.print_definition client "elsewhere/b.stag" ~line ~character
+    Client.print_definition client "elsewhere/b.stag" ~line ~character;
+    Client.print_declaration client "elsewhere/b.stag" ~line ~character
   in
   Client.with_server
     ~files:(checkout @ [ "elsewhere/b.stag", b ])
@@ -290,6 +311,8 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}];
       let list = "stag/stdlib/core/list.stag" in
@@ -300,6 +323,8 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 no definition
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}];
       Client.did_change client list ~version:3 (contents list);
@@ -308,6 +333,30 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        |}];
+      let list_i = "stag/stdlib/core/list.stagi" in
+      Client.did_open client list_i;
+      Client.did_change client list_i ~version:2 ("\n" ^ contents list_i);
+      [%expect {| |}];
+      definitions client;
+      [%expect
+        {|
+        0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        |}];
+      Client.did_change client list_i ~version:3 (contents list_i);
+      [%expect {| |}];
+      definitions client;
+      [%expect
+        {|
+        0:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
         |}]);
   Client.with_server
@@ -326,7 +375,45 @@ let%expect_test "programs outside a checkout: definitions are in the server's \
       [%expect
         {|
         0:18 no definition
+        0:18 -> stag/stdlib/core/list.stagi 3:4-3:10
         1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        1:8 -> stag/stdlib/prelude/prelude.stag 14:25-14:29
+        |}]);
+  let sexp_program =
+    "let f (x : Core.Sexp.t) = x\n\
+     let y = Core.List.length Nil\n\
+     let z = Some 1\n"
+  in
+  Client.with_server
+    ~files:
+      (List.map checkout ~f:(fun (file, contents) ->
+         ( file
+         , if String.equal file "stag/stdlib/core/sexp.stag"
+              || String.equal file "stag/stdlib/prelude/prelude.stag"
+           then "\n" ^ contents
+           else contents ))
+       @ [ "elsewhere/b.stag", sexp_program ])
+    ~executable:"stag/bin/stag"
+    (fun client ->
+      Client.did_open client "elsewhere/b.stag";
+      [%expect {| |}];
+      let line, character = position sexp_program "Sexp.t" ~offset:5 in
+      Client.print_definition client "elsewhere/b.stag" ~line ~character;
+      Client.print_declaration client "elsewhere/b.stag" ~line ~character;
+      let line, character = position sexp_program "length" in
+      Client.print_definition client "elsewhere/b.stag" ~line ~character;
+      Client.print_declaration client "elsewhere/b.stag" ~line ~character;
+      let line, character = position sexp_program "Some" in
+      Client.print_definition client "elsewhere/b.stag" ~line ~character;
+      Client.print_declaration client "elsewhere/b.stag" ~line ~character;
+      [%expect
+        {|
+        0:21 no definition
+        0:21 -> stag/stdlib/core/sexp.stagi 1:5-1:6
+        1:18 -> stag/stdlib/core/list.stag 11:4-11:10
+        1:18 -> stag/stdlib/core/list.stagi 3:4-3:10
+        2:8 no definition
+        2:8 no declaration
         |}])
 ;;
 
@@ -508,7 +595,7 @@ let%expect_test "two checkouts" =
          |}];
       let line, character = position program "length_plus_one" in
       Client.print_definition client "other/tests/a.stag" ~line ~character;
-      [%expect {| 0:18 -> other/stdlib/core/list.stag 386:4-386:19 |}])
+      [%expect {| 0:18 -> other/stdlib/core/list.stag 421:4-421:19 |}])
 ;;
 
 let%expect_test "definitions of the prelude's types, constructors and fields" =

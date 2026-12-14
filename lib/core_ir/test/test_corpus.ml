@@ -91,20 +91,20 @@ let%expect_test "whole-corpus lowering and verification: tests/*.stag" =
     {|
     (tests/*.stag
      (results
-      ((arrays.stag "Ok (270 fns)") (basics.stag "Ok (61 fns)")
+      ((arrays.stag "Ok (267 fns)") (basics.stag "Ok (61 fns)")
        (code_run.stag
         "ERROR: code_run.stag:63:15-45: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)")
-       (core_basics.stag "Ok (446 fns)") (core_derive_copy.stag "Ok (333 fns)")
-       (core_derive_sexp.stag "Ok (4090 fns)") (core_exn.stag "Ok (781 fns)")
-       (core_list.stag "Ok (1177 fns)") (core_lru.stag "Ok (608 fns)")
-       (core_map.stag "Ok (997 fns)") (core_option.stag "Ok (461 fns)")
-       (core_sexp.stag "Ok (860 fns)") (core_sexp_conv.stag "Ok (2323 fns)")
-       (core_shadowing.stag "Ok (430 fns)") (core_string.stag "Ok (550 fns)")
+       (core_basics.stag "Ok (445 fns)") (core_derive_copy.stag "Ok (333 fns)")
+       (core_derive_sexp.stag "Ok (4091 fns)") (core_exn.stag "Ok (784 fns)")
+       (core_list.stag "Ok (1193 fns)") (core_lru.stag "Ok (604 fns)")
+       (core_map.stag "Ok (1001 fns)") (core_option.stag "Ok (463 fns)")
+       (core_sexp.stag "Ok (867 fns)") (core_sexp_conv.stag "Ok (2321 fns)")
+       (core_shadowing.stag "Ok (427 fns)") (core_string.stag "Ok (552 fns)")
        (evaluation.stag "Ok (135 fns)") (functor_instances.stag "Ok (61 fns)")
        (functor_interfaces.stag "Ok (17 fns)")
        (functor_signatures.stag "Ok (23 fns)")
-       (functor_splices.stag "Ok (1186 fns)") (functors.stag "Ok (119 fns)")
-       (interfaces.stag "Ok (14 fns)") (list_literals.stag "Ok (204 fns)")
+       (functor_splices.stag "Ok (1185 fns)") (functors.stag "Ok (119 fns)")
+       (interfaces.stag "Ok (14 fns)") (list_literals.stag "Ok (201 fns)")
        (places.stag "Ok (75 fns)") (sealing.stag "Ok (59 fns)")
        (splice_scope.stag
         "ERROR: splice_scope.stag:22:12-36: Stag.Code.run can't be compiled without run-time code generation (the (runtime_codegen) stanza field, or stag compile -runtime-codegen)"))))
@@ -182,7 +182,7 @@ let%expect_test "expect tests of quote-containing files lower and verify" =
     {|
     (expect_tests_only
      (results
-      ((tests/arrays.stag 268) (tests/core_sexp_conv.stag 1402)
+      ((tests/arrays.stag 265) (tests/core_sexp_conv.stag 1401)
        (bench/programs/power.stag 7))))
     |}]
 ;;

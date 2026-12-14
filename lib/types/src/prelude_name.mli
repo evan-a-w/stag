@@ -99,6 +99,14 @@ module Stag : sig
       val t : Canonical_name.t
     end
 
+    module Var_bound : sig
+      val t : Canonical_name.t
+
+      module Target : sig
+        val t : Canonical_name.t
+      end
+    end
+
     module Var_name : sig
       val t : Canonical_name.t
     end

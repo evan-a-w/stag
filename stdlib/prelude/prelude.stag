@@ -842,10 +842,24 @@ module Stag = struct
       type t = At_most of list[Atom.t] | At_least of list[Atom.t]
     end
 
+    (* A bound written inline on a mode variable: ['m[<= global, >= portable]],
+       [_[>= portable]], ['out[>= gc, >= stage('f, 'xs)]]. *)
+    module Var_bound = struct
+      module Target = struct
+        type t =
+          | Atoms of list[Atom.t]
+          | Var of Var_name.t
+          | Axis of Axis.t * list[Var_name.t]
+      end
+
+      type t = At_most of Target.t | At_least of Target.t
+    end
+
     (* [Exclave m] is [exclave(m)], [Bounded] is [(m <= global >= gc)], its
-       mode optional. *)
+       mode optional. [Var_bounded] is ['m[<= global, >= portable]]. *)
     type t =
       | Var of Var_name.t
+      | Var_bounded of Var_name.t * list[Var_bound.t]
       | Atoms of list[Atom.t]
       | Var_at of Atom.t * Var_name.t
       | Meet_vars of Var_name.t * Var_name.t
@@ -853,13 +867,14 @@ module Stag = struct
       | Bounded of ptr[option[t] * list[Bound.t]]
 
     (* A side of a constraint [lower <= upper]: a mode, on every axis, or a
-       variable on one axis, [Axis], under functions: [meet] and [release] on
-       the left of [<=], [static_if_const] and [const_if_static] on the
-       right. *)
+       variable on one axis, [Axis], or a projected join [Axis_join], under
+       functions: [meet] and [release] on the left of [<=], [static_if_const]
+       and [const_if_static] on the right. *)
     module Term = struct
       type t =
         | Mode of Mode_expr.t
         | Axis of Axis.t * Mode_expr.t
+        | Axis_join of Axis.t * list[Mode_expr.t]
         | Meet of ptr[t * Atom.t]
         | Meet_terms of ptr[t * t]
         | Release of ptr[t]

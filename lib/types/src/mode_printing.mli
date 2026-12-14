@@ -42,6 +42,7 @@ val count
   -> side:[ `Arg | `Res | `Res_at | `Mode_arg ]
   -> reads_access:bool
   -> polarity:Variance.t
+  -> bindable:bool
   -> unit
 
 (** Records an unprinted arrow [curry] that reads back as [regional] in a
@@ -77,13 +78,23 @@ val elided : t -> Mode.Var.t -> bool
 (** After counting a rendering: groups the variables counted so far. *)
 val settle : t -> unit
 
-(** How to print the variable of an arrow side or mode argument: its name, [_]
-    if it is written once or [elided], or, if related to nothing and fixed on
-    every axis it has, its points, which a written constant reads back as, or
-    written inline ([create]). *)
+(** Pure query: if the variable's class is printed as fixed atoms, returns them
+    without assigning names or consuming inline bounds. *)
+val atoms : t -> Mode.Var.t -> (Mode.Axis.Any.t * int) list option
+
+(** Pure query: whether [side] would return [`Anonymous] for this variable,
+    without assigning names or consuming inline bounds. *)
+val is_anonymous : t -> Mode.Var.t -> bool
+
+(** How to print the variable of an arrow side or mode argument: its name (with
+    inline bounds on its first [bindable] site when [inline] is enabled), [_] if
+    it is written once or [elided], or, if related to nothing and fixed on every
+    axis it has, its points, which a written constant reads back as, or written
+    inline ([create]). *)
 val side
   :  t
   -> Mode.Var.t
+  -> bindable:bool
   -> [ `Name of string
      | `Anonymous
      | `Atoms of (Mode.Axis.Any.t * int) list

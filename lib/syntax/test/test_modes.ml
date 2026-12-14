@@ -800,3 +800,172 @@ let%expect_test "exclave and default stay identifiers" =
     ((Let f () ((exclave ())) () (Exclave (Var exclave ()))))
     |}]
 ;;
+
+let%expect_test "inline mode variable bounds and projected joins" =
+  List.iter
+    [ "'a @ 'm[<= global] -> 'a @ 'm"
+    ; "'a @ 'm[>= portable] -> 'a @ 'm"
+    ; "'a @ 'm[<= global, >= portable] -> 'a @ 'm"
+    ; "'a @ _[>= portable] -> 'b @ _[<= global]"
+    ; "'a @ 'f -> list['b] @ 'xs -> list['c] @ 'out[>= gc, >= stage('f, 'xs)]"
+    ; "'a @ 'm -> 'a @ 'n[<= 'm, >= stage('m)]"
+    ; "t['a, 'm[<= global]] -> ptr[int @@ _[>= gc]] -> t['a, _[>= portable]]"
+    ; "int -> @('m[<= global]) int -> int"
+    ; "int -> @(_[>= gc]) int -> int"
+    ]
+    ~f:ty;
+  [%expect
+    {|
+    (Arrow (Moded (Var a) (Var_bounded (Named m) ((At_most (Atoms (Global))))))
+     (Moded (Var a) (Var (Named m))))
+    (Arrow
+     (Moded (Var a) (Var_bounded (Named m) ((At_least (Atoms (Portable))))))
+     (Moded (Var a) (Var (Named m))))
+    (Arrow
+     (Moded (Var a)
+      (Var_bounded (Named m)
+       ((At_most (Atoms (Global))) (At_least (Atoms (Portable))))))
+     (Moded (Var a) (Var (Named m))))
+    (Arrow
+     (Moded (Var a) (Var_bounded Anonymous ((At_least (Atoms (Portable))))))
+     (Moded (Var b) (Var_bounded Anonymous ((At_most (Atoms (Global)))))))
+    (Arrow (Moded (Var a) (Var (Named f)))
+     (Arrow (Moded (Con list ((Ty (Var b)))) (Var (Named xs)))
+      (Moded (Con list ((Ty (Var c))))
+       (Var_bounded (Named out)
+        ((At_least (Atoms (Gc))) (At_least (Axis Stage ((Named f) (Named xs)))))))))
+    (Arrow (Moded (Var a) (Var (Named m)))
+     (Moded (Var a)
+      (Var_bounded (Named n)
+       ((At_most (Var (Named m))) (At_least (Axis Stage ((Named m))))))))
+    (Arrow
+     (Con t
+      ((Ty (Var a)) (Mode (Var_bounded (Named m) ((At_most (Atoms (Global))))))))
+     (Arrow
+      (Con ptr
+       ((Ty
+         (Modality (Con int ())
+          (Var_bounded Anonymous ((At_least (Atoms (Gc)))))))))
+      (Con t
+       ((Ty (Var a))
+        (Mode (Var_bounded Anonymous ((At_least (Atoms (Portable))))))))))
+    (Curried_arrow (Con int ())
+     (Var_bounded (Named m) ((At_most (Atoms (Global)))))
+     (Arrow (Con int ()) (Con int ())))
+    (Curried_arrow (Con int ()) (Var_bounded Anonymous ((At_least (Atoms (Gc)))))
+     (Arrow (Con int ()) (Con int ())))
+    |}];
+  List.iter
+    [ "module type S = sig val f : 'a @ 'f -> 'b @ 'xs -> 'c @ 'out with \
+       stage('f, 'xs) <= stage('out) end"
+    ; "module type S = sig val f : 'a @ 'f -> 'b @ 'xs -> 'c @ 'out with \
+       release(locality('f, 'xs)) <= locality('out) end"
+    ; "module type S = sig val f : 'a @ 'f -> 'b @ 'xs -> 'c @ 'out with \
+       meet(stage('f, 'xs), portable) <= stage('out) end"
+    ]
+    ~f:prog;
+  [%expect
+    {|
+    ((Module_type S
+      (Sig
+       ((Val (name f)
+         (ty
+          (Constrained
+           (Arrow (Moded (Var a) (Var (Named f)))
+            (Arrow (Moded (Var b) (Var (Named xs)))
+             (Moded (Var c) (Var (Named out)))))
+           ((Submode (lower (Axis_join Stage ((Var (Named f)) (Var (Named xs)))))
+             (upper (Axis Stage (Var (Named out)))))))))))))
+    ((Module_type S
+      (Sig
+       ((Val (name f)
+         (ty
+          (Constrained
+           (Arrow (Moded (Var a) (Var (Named f)))
+            (Arrow (Moded (Var b) (Var (Named xs)))
+             (Moded (Var c) (Var (Named out)))))
+           ((Submode
+             (lower
+              (Release (Axis_join Locality ((Var (Named f)) (Var (Named xs))))))
+             (upper (Axis Locality (Var (Named out)))))))))))))
+    ((Module_type S
+      (Sig
+       ((Val (name f)
+         (ty
+          (Constrained
+           (Arrow (Moded (Var a) (Var (Named f)))
+            (Arrow (Moded (Var b) (Var (Named xs)))
+             (Moded (Var c) (Var (Named out)))))
+           ((Submode
+             (lower
+              (Meet (Axis_join Stage ((Var (Named f)) (Var (Named xs))))
+               Portable))
+             (upper (Axis Stage (Var (Named out)))))))))))))
+    |}];
+  prog "let f (x @ 'm[<= global]) = (x @ _[>= portable])";
+  prog "let g (x @ 'm) = f (x @ 'm) [@nontail]";
+  prog "let h (x : 'a @ 'm[<= global]) : 'a @ 'm = x [@@warning \"-all\"]";
+  print
+    {|
+module type S = sig
+  val f : 'a @ 'm[<= global, >= portable] -> 'a @ 'm
+  val map : ('a @ ('m0 <= regional >= portable) -> 'b @ ('m1 <= global)) @ _ -> list['a] @ 'm0 -> list['b] @ 'm1[>= gc, >= stage('m0)]
+  val join : 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2 with stage('m0, 'm1) <= stage('m2) and release(locality('m0, 'm1)) <= locality('m2)
+end
+|};
+  [%expect
+    {|
+    ((Let f ()
+      ((x ((mode (Var_bounded (Named m) ((At_most (Atoms (Global))))))))) ()
+      (Var x ((mode (Var_bounded Anonymous ((At_least (Atoms (Portable))))))))))
+    ((Let g () ((x ((mode (Var (Named m)))))) ()
+      (Nontail (App (Var f ()) (Var x ((mode (Var (Named m)))))))))
+    ((Attributed
+      (Let h ()
+       ((x
+         ((ty (Var a))
+          (mode (Var_bounded (Named m) ((At_most (Atoms (Global)))))))))
+       ((ty (Var a)) (mode (Var (Named m)))) (Var x ()))
+      ((name warning) (payload (-all)))))
+    module type S = sig
+      val f : 'a @ 'm[<= global, >= portable] -> 'a @ 'm
+      val map :
+        ('a @ ('m0 <= regional >= portable) -> 'b @ ('m1 <= global)) @ _ ->
+        list['a] @ 'm0 ->
+        list['b] @ 'm1[>= gc, >= stage('m0)]
+      val join :
+        'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
+          with stage('m0, 'm1) <= stage('m2)
+          and release(locality('m0, 'm1)) <= locality('m2)
+    end
+    |}];
+  List.iter
+    [ "'a @ 'm[] -> int"
+    ; "'a @ 'm[<= global >= portable] -> int"
+    ; "'a @ 'm[<= _] -> int"
+    ; "'a @ 'm[>= stage(_)] -> int"
+    ; "'a @ 'm[<= stage('a, 'b)] -> int"
+    ; "'a @ local 'm[<= global] -> int"
+    ]
+    ~f:ty;
+  List.iter
+    [ "module type S = sig val f : 'a @ 'm -> int with 'm[<= global] <= 'n end"
+    ; "module type S = sig val f : 'a @ 'm -> int with stage('m[<= global]) <= \
+       stage('n) end"
+    ; "module type S = sig val f : 'a @ 'm -> 'b @ 'n -> 'c @ 'o with \
+       stage('o) <= stage('m, 'n) end"
+    ]
+    ~f:prog;
+  [%expect
+    {|
+    t.stag:1:8-9: inline mode bounds `[...]` must contain at least one bound, as in `'m[<= global]` or `'m[>= portable]`
+    t.stag:1:18-19: inline mode bounds are separated by `,`, as in `'m[<= global, >= portable]`
+    t.stag:1:11-12: cannot use `_` as an inline mode bound target: name the mode variable, like `<= 'm`
+    t.stag:1:17-18: cannot use `_` as an inline mode bound target: name the mode variable, like `'m`
+    t.stag:1:16-17: a projected join `stage(...)` can only be used with `>=`, not `<=`
+    t.stag:1:13-14: inline mode bounds `[...]` cannot be attached to a locality-qualified mode variable like `local 'm[...]`: write `'m[...]` on a bare mode variable or use a `with` clause
+    t.stag:1:48-67: inline mode variable bounds like `'m[<= global]` are written on a type or binding, not inside a `with` constraint
+    t.stag:1:48-81: inline mode variable bounds like `'m[<= global]` are written on a type or binding, not inside a `with` constraint
+    t.stag:1:63-89: a projected join `stage(...)` is only on the left of `<=`
+    |}]
+;;

@@ -2680,7 +2680,19 @@ f 0
       let l x = Located.create ~loc:Loc.none x in
       let m_var = l (Syntax.Mode_expr.Var (Named "m")) in
       let n_var = l (Syntax.Mode_expr.Var (Named "n")) in
+      let o_var = l (Syntax.Mode_expr.Var (Named "o")) in
       let m_var_at = l (Syntax.Mode_expr.Var_at (Local, Named "m")) in
+      let m_var_bounded =
+        l
+          (Syntax.Mode_expr.Var_bounded
+             ( Named "o"
+             , [ At_most (Atoms [ Global ])
+               ; At_least (Atoms [ Portable; Gc ])
+               ; At_least (Var (Named "m"))
+               ; At_least (Axis (Stage, [ Named "m"; Named "n" ]))
+               ; At_most (Axis (Locality, [ Named "m" ]))
+               ] ))
+      in
       let constraints : Syntax.Mode_expr.Constraint.t list =
         [ Submode
             { lower = Axis (Provenance, m_var)
@@ -2689,6 +2701,10 @@ f 0
         ; Submode
             { lower = Axis (Stage, m_var)
             ; upper = Const_if_static (Axis (Provenance, n_var))
+            }
+        ; Submode
+            { lower = Axis_join (Stage, [ m_var; n_var ])
+            ; upper = Axis (Stage, o_var)
             }
         ; Submode
             { lower = Release (Meet (Axis (Locality, m_var), Global))
@@ -2704,7 +2720,14 @@ f 0
       let te =
         l
           (Syntax.Type_expr.Constrained
-             (l (Syntax.Type_expr.Var "a" : Syntax.Type_expr.desc), constraints))
+             ( l
+                 (Syntax.Type_expr.Arrow
+                    ( l
+                        (Syntax.Type_expr.Moded
+                           ( l (Syntax.Type_expr.Var "a" : Syntax.Type_expr.desc)
+                           , m_var_bounded ))
+                    , l (Syntax.Type_expr.Var "a" : Syntax.Type_expr.desc) ))
+             , constraints ))
       in
       l
         (Syntax.Expr.annotated

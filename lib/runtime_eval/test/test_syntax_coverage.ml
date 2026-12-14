@@ -82,13 +82,15 @@ let modes
   (c : int @ nonportable external local)
   (d : int @ local 'm)
   (e : int @ meet('m, 'n))
+  (f : int @ 'm[<= global, >= portable, <= 'n, >= stage('a, 'b)])
   = ()
 let row_constrained (r : {..'r} with ..'r : pointer_free) = r
 let constrained (x : 'a with 'm <= portable and 'a : pointer_free) =
   (x : int with provenance('m) <= static_if_const(stage('n))
            and stage('m) <= const_if_static(provenance('n))
            and release(meet(locality('m), global)) <= locality('n)
-           and meet(access('m), access('n)) <= access('o))
+           and meet(access('m), access('n)) <= access('o)
+           and stage('m, 'n) <= stage('o))
 |}
   ; {|
 let row_imp (r : {..'r} with ..'r : Copy) = r
