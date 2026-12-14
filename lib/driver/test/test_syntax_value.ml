@@ -28,6 +28,33 @@ let%expect_test "the prelude's signature" =
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
+    module type Free = sig
+      type t
+      val free : t @ local -> unit
+    end
+    module type Copy = sig
+      type t
+      val free : t @ local -> unit
+      val copy : t -> t
+    end
+    val free : {F : Free} -> F.t @ local -> unit
+    val copy : {C : Copy} -> C.t -> C.t
+    module type Eq = sig
+      type t
+      val equal : t @ local -> @(local) t @ local -> bool
+    end
+    module type Ord = sig
+      type t
+      val equal : t @ local -> @(local) t @ local -> bool
+      val compare : t @ local -> @(local) t @ local -> int
+    end
+    module type Show = sig
+      type t
+      val show : t @ local -> string
+    end
+    val equal : {E : Eq} -> E.t @ local -> E.t @ local -> bool
+    val compare : {O : Ord} -> O.t @ local -> O.t @ local -> int
+    val show : {S : Show} -> S.t @ local -> string
     exception Division_by_zero
     exception Invalid_argument of string
     exception Failure of string
@@ -94,6 +121,32 @@ let%expect_test "the prelude's signature" =
     module Ptr : sig
       val make : 'a -> ptr['a]
       val at : ptr['a] -> offset['a, 'b] -> ptr['b] with 'a : unsized and 'b : unsized
+      module Shallow : sig
+        implicit module Copy ['a, 'm0 : mode] : Copy with type t = ptr['a]
+      end
+      module Deep : sig
+        implicit module Free {E : Free} : Free with type t = ptr[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = ptr[E.t]
+      end
+    end
+    module Shared : sig
+      type t['a] = { ptr : ptr['a] }
+      val make : 'a -> t['a]
+      val of_ptr : ptr['a] -> t['a]
+      val to_ptr : t['a] -> ptr['a]
+      val get : t['a] @ local -> 'a
+      val set : t['a] @ local -> 'a -> unit
+      implicit module Copy ['a] : Copy with type t = t['a]
+    end
+    module Owned : sig
+      type t['a] = { ptr : ptr['a] }
+      val make : 'a -> t['a]
+      val of_ptr : ptr['a] -> t['a]
+      val to_ptr : t['a] -> ptr['a]
+      val get : t['a] @ local -> 'a
+      val set : t['a] @ local -> 'a -> unit
+      implicit module Free {E : Free} : Free with type t = t[E.t]
+      implicit module Copy {E : Copy} : Copy with type t = t[E.t]
     end
     module Offset : sig
       val compose : offset['a, 'b] -> offset['b, 'c] -> offset['a, 'c] with 'a : unsized and 'b : unsized and 'c : unsized
@@ -101,6 +154,13 @@ let%expect_test "the prelude's signature" =
     module Box : sig
       val make : 'a -> box['a]
       val at : box['a] -> offset['a, 'b] -> box['b] with 'a : unsized and 'b : unsized
+      module Deep : sig
+        implicit module Free {E : Free} : Free with type t = box[E.t]
+        implicit module Copy {E : Copy} : Copy with type t = box[E.t]
+      end
+      implicit module Eq {E : Eq} : Eq with type t = box[E.t]
+      implicit module Ord {O : Ord} : Ord with type t = box[O.t]
+      implicit module Show {S : Show} : Show with type t = box[S.t]
     end
     module Array : sig
       val length : array['a] @ local external read_only -> int
@@ -118,7 +178,43 @@ let%expect_test "the prelude's signature" =
       val iter : ('a -> 'b) -> array['a] @ local -> unit
       val map : ('a -> 'b) -> array['a] @ local -> array['b]
       val fold_left : ('a -> 'b -> 'a) -> 'a -> array['b] @ local -> 'a
+      implicit module Free {E : Free} : Free with type t = array[E.t]
+      implicit module Copy {E : Copy} : Copy with type t = array[E.t]
+      implicit module Eq {E : Eq} : Eq with type t = array[E.t]
+      implicit module Ord {O : Ord} : Ord with type t = array[O.t]
+      implicit module Show {S : Show} : Show with type t = array[S.t]
     end
+    implicit module Unit_ord : Ord with type t = unit
+    implicit module Unit_show : Show with type t = unit
+    implicit module Bool_ord : Ord with type t = bool
+    implicit module Bool_show : Show with type t = bool
+    implicit module Char_ord : Ord with type t = char
+    implicit module Char_show : Show with type t = char
+    implicit module Int_ord : Ord with type t = int
+    implicit module Int_show : Show with type t = int
+    implicit module String_ord : Ord with type t = string
+    implicit module String_show : Show with type t = string
+    implicit module Option_free {E : Free} : Free with type t = option[E.t]
+    implicit module Option_copy {E : Copy} : Copy with type t = option[E.t]
+    implicit module Option_eq {E : Eq} : Eq with type t = option[E.t]
+    implicit module Option_ord {O : Ord} : Ord with type t = option[O.t]
+    implicit module Option_show {S : Show} : Show with type t = option[S.t]
+    implicit module List_free {E : Free} : Free with type t = list[E.t]
+    implicit module List_copy {E : Copy} : Copy with type t = list[E.t]
+    implicit module List_eq {E : Eq} : Eq with type t = list[E.t]
+    implicit module List_ord {O : Ord} : Ord with type t = list[O.t]
+    implicit module List_show {S : Show} : Show with type t = list[S.t]
+    implicit module Result_free {A : Free} {E : Free} : Free with type t = result[A.t, E.t]
+    implicit module Result_copy {A : Copy} {E : Copy} : Copy with type t = result[A.t, E.t]
+    implicit module Result_eq {A : Eq} {E : Eq} : Eq with type t = result[A.t, E.t]
+    implicit module Result_ord {A : Ord} {E : Ord} : Ord with type t = result[A.t, E.t]
+    implicit module Result_show {A : Show} {E : Show} : Show with type t = result[A.t, E.t]
+    implicit module Pair_eq {A : Eq} {B : Eq} : Eq with type t = A.t * B.t
+    implicit module Pair_ord {A : Ord} {B : Ord} : Ord with type t = A.t * B.t
+    implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t
+    implicit module Triple_eq {A : Eq} {B : Eq} {C : Eq} : Eq with type t = A.t * B.t * C.t
+    implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t * B.t * C.t
+    implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t
     module Stag : sig
       val map : ('a -> 'b) -> list['a] -> list['b]
       val append : list['a] -> list['a] -> list['a]
@@ -181,11 +277,11 @@ let%expect_test "the prelude's signature" =
           type t = Ty of string | Row of string
         end
         module Constraint : sig
-          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of Layout_var.t | Unsized of Layout_var.t
+          type t = Submode of ptr[Term.t * Term.t] | Pointer_free of Layout_var.t | Unsized of Layout_var.t | Row_implicit of string * string
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
+        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t]
         module Row : sig
           type t = Empty | Extend of ptr[string * Type_expr.t * t] | Absent of ptr[string * t] | Var of string
         end
@@ -212,6 +308,27 @@ let%expect_test "the prelude's signature" =
       module Binding : sig
         type t = string * Annot.t
       end
+      module Implicit_param : sig
+        type t = string * Module_type.t
+      end
+      module Module_type : sig
+        module Constraint : sig
+          type t = With_type of list[string] * Type_decl.t | With_module of string * Path.t[Module_ref.t]
+        end
+        module Item : sig
+          type t = Type of Type_decl.t | Val of {`mut_ : bool; `name : string; `ty : Type_expr.t} | Exception of string * list[Type_expr.t] | Module of string * Module_type.t | Module_alias of string * Path.t[Module_ref.t] | Implicit_module of {`fallback : bool; `implicit_params : list[Implicit_param.t]; `mty : Module_type.t; `name : string; `type_params : list[Type_decl.Param.t]} | Module_type of string * Module_type.t | Include of Module_type.t | Default_modality of Mode_expr.t
+        end
+        type t = Path of string | Sig of list[Item.t] | With of ptr[t * Constraint.t] | Functor of ptr[string * t * t]
+      end
+      module Module_expr : sig
+        type t = Struct of list[Toplevel.t] | Path of Path.t[Module_ref.t] | Apply of ptr[t * t] | Unpack of ptr[Expr.t * option[Module_type.t]] | Constrained of ptr[t * Module_type.t]
+      end
+      module Module_arg : sig
+        type t = Arg_path of Path.t[Module_ref.t] | Arg_struct of list[Toplevel.t]
+      end
+      module Implicit_module_rhs : sig
+        type t = Implicit_struct of list[Toplevel.t] | Implicit_alias of Path.t[Module_ref.t] | Implicit_apply of {`args : list[Module_arg.t]; `functor_ : Path.t[Module_ref.t]}
+      end
       module Attribute : sig
         type t = {`name : string; `payload : option[string]}
       end
@@ -228,7 +345,7 @@ let%expect_test "the prelude's signature" =
         type t = Field of Path.t[Field_ref.t] | Poly_field of string
       end
       module Expr : sig
-        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Let of ptr[string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Sealed of Sealed_expr.t
+        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Implicit_app of ptr[t * Path.t[Module_ref.t]] | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Let_module of ptr[{`body : t; `implicit_ : bool; `mod_expr : Module_expr.t; `mty : option[Module_type.t]; `name : string}] | Sealed of Sealed_expr.t
         val var : string -> t
         val construct : string -> list[t] -> t
         val int : int -> t
@@ -241,7 +358,7 @@ let%expect_test "the prelude's signature" =
         val let_ : string -> list[string] -> t -> t -> t
       end
       module Toplevel : sig
-        type t = Let of string * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * Path.t[Module_ref.t] | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
+        type t = Let of string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Module_type.t] * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Module_alias of string * Path.t[Module_ref.t] | Implicit_module of {`implicit_params : list[string * Module_type.t]; `mty : option[Module_type.t]; `name : string; `rhs : Implicit_module_rhs.t; `type_params : list[Type_decl.Param.t]} | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
         val let_ : string -> list[string] -> Expr.t -> t
       end
       module Program : sig
@@ -288,6 +405,18 @@ let%expect_test "the prelude's signature" =
         val is_print : char -> bool
         val lowercase : char -> char
         val uppercase : char -> char
+      end
+      module Copy : sig
+        val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      end
+      module Copy_free_derive : sig
+        module Instance : sig
+          type t = Free | Copy
+        end
+        val derive : Instance.t -> Stag.Type.t['a] -> list[Stag.Toplevel.t]
+      end
+      module Free : sig
+        val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
       end
       module Int : sig
         val add : int -> int -> int
@@ -384,6 +513,8 @@ let%expect_test "the prelude's signature" =
         val remove : t['a, 'b, 'm0] -> 'a -> unit
         val clear : t['a, 'b, 'm0] -> unit
         val to_list : t['a, 'b, 'm0] -> list['a * 'b]
+        implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
+        implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]
       end
       module Map : sig
         type t['a, 'b, 'm0 : mode] = Empty | Node of box[node['a, 'b, 'm0]]
@@ -406,6 +537,8 @@ let%expect_test "the prelude's signature" =
         val cardinal : t['a, 'b, 'm0] -> int
         val to_list : t['a, 'b, 'm0] -> list['a * 'b]
         val of_list : ('a -> 'a -> int) -> list['a * 'b] -> t['a, 'b, 'm0]
+        implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
+        implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]
       end
       module Option : sig
         val some : 'a -> option['a]
@@ -508,6 +641,35 @@ let%expect_test "the prelude's signature" =
         val option_of_sexp_exn : (t -> result['a, Of_sexp_error.t]) -> t -> option['a]
         val result_of_sexp_exn : (t -> result['a, Of_sexp_error.t]) -> (t -> result['b, Of_sexp_error.t]) -> t -> result['a, 'b]
         val t_of_sexp_exn : t -> t
+        val sexp_of_array : ('a -> t) -> array['a] -> t
+        val array_of_sexp : (t -> result['a, Of_sexp_error.t]) -> t -> result[array['a], Of_sexp_error.t]
+        val array_of_sexp_exn : (t -> result['a, Of_sexp_error.t]) -> t -> array['a]
+        type sexp = t
+        module type Sexp = sig
+          type t
+          val to_sexp : t -> sexp
+          val of_sexp_exn : sexp -> t
+          val of_sexp : sexp -> result[t, Of_sexp_error.t]
+        end
+        val encode : {S : Sexp} -> S.t -> sexp
+        val decode_exn : {S : Sexp} -> sexp -> S.t
+        val decode : {S : Sexp} -> sexp -> result[S.t, Of_sexp_error.t]
+        implicit module Unit_sexp : Sexp with type t = unit
+        implicit module Bool_sexp : Sexp with type t = bool
+        implicit module Char_sexp : Sexp with type t = char
+        implicit module Int_sexp : Sexp with type t = int
+        implicit module String_sexp : Sexp with type t = string
+        implicit module T_sexp : Sexp with type t = sexp
+        implicit module Of_sexp_error_sexp : Sexp with type t = Of_sexp_error.t
+        implicit module Parse_error_sexp : Sexp with type t = Parse_error.t
+        implicit module Option_sexp {E : Sexp} : Sexp with type t = option[E.t]
+        implicit module List_sexp {E : Sexp} : Sexp with type t = list[E.t]
+        implicit module Result_sexp {A : Sexp} {E : Sexp} : Sexp with type t = result[A.t, E.t]
+        implicit module Array_sexp {E : Sexp} : Sexp with type t = array[E.t]
+        implicit module Box_sexp {E : Sexp} : Sexp with type t = box[E.t]
+        implicit module Ptr_sexp {E : Sexp} : Sexp with type t = ptr[E.t]
+        implicit module Pair_sexp {A : Sexp} {B : Sexp} : Sexp with type t = A.t * B.t
+        implicit module Triple_sexp {A : Sexp} {B : Sexp} {C : Sexp} : Sexp with type t = A.t * B.t * C.t
         val derive : Stag.Type.t['a] -> list[Stag.Toplevel.t]
         val sexp_of : Stag.Type.t['a] -> Stag.Expr.t
         val of_sexp : Stag.Type.t['a] -> Stag.Expr.t
@@ -733,7 +895,8 @@ let%expect_test "constructors are made as the typechecker resolves them" =
       | Module_alias _
       | Module_type _
       | Module_functor _
-      | Functor _ -> [])
+      | Functor _
+      | Implicit_module _ -> [])
   in
   let source =
     List.mapi
@@ -783,13 +946,17 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 160)
+    ((constructors 190)
      (reflected
       (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
-       prelude.Stag.Expr.Forget prelude.Stag.Expr.Index
-       prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_nonrec
+       prelude.Stag.Expr.Forget prelude.Stag.Expr.Implicit_app
+       prelude.Stag.Expr.Index prelude.Stag.Expr.Index_set
+       prelude.Stag.Expr.Let_module prelude.Stag.Expr.Let_nonrec
        prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+       prelude.Stag.Implicit_module_rhs.Implicit_alias
+       prelude.Stag.Implicit_module_rhs.Implicit_apply
+       prelude.Stag.Implicit_module_rhs.Implicit_struct
        prelude.Stag.Mode_expr.Bounded prelude.Stag.Mode_expr.Exclave
        prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Var_at
        prelude.Stag.Mode_expr.Atom.External
@@ -800,6 +967,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Axis.Provenance prelude.Stag.Mode_expr.Axis.Stage
        prelude.Stag.Mode_expr.Bound.At_least prelude.Stag.Mode_expr.Bound.At_most
        prelude.Stag.Mode_expr.Constraint.Pointer_free
+       prelude.Stag.Mode_expr.Constraint.Row_implicit
        prelude.Stag.Mode_expr.Constraint.Unsized
        prelude.Stag.Mode_expr.Layout_var.Row prelude.Stag.Mode_expr.Layout_var.Ty
        prelude.Stag.Mode_expr.Term.Axis
@@ -807,19 +975,34 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Mode_expr.Term.Meet prelude.Stag.Mode_expr.Term.Meet_terms
        prelude.Stag.Mode_expr.Term.Release
        prelude.Stag.Mode_expr.Term.Static_if_const
-       prelude.Stag.Mode_expr.Var_name.Anonymous prelude.Stag.Pattern.Array
-       prelude.Stag.Pattern.Deref prelude.Stag.Pattern.Or
-       prelude.Stag.Toplevel.Attribute prelude.Stag.Toplevel.Attributed
-       prelude.Stag.Toplevel.External prelude.Stag.Toplevel.Let_nonrec
+       prelude.Stag.Mode_expr.Var_name.Anonymous prelude.Stag.Module_arg.Arg_path
+       prelude.Stag.Module_arg.Arg_struct prelude.Stag.Module_expr.Apply
+       prelude.Stag.Module_expr.Constrained prelude.Stag.Module_expr.Path
+       prelude.Stag.Module_expr.Struct prelude.Stag.Module_expr.Unpack
+       prelude.Stag.Module_type.Functor prelude.Stag.Module_type.Path
+       prelude.Stag.Module_type.Sig prelude.Stag.Module_type.With
+       prelude.Stag.Module_type.Constraint.With_module
+       prelude.Stag.Module_type.Constraint.With_type
+       prelude.Stag.Module_type.Item.Default_modality
+       prelude.Stag.Module_type.Item.Exception
+       prelude.Stag.Module_type.Item.Implicit_module
+       prelude.Stag.Module_type.Item.Include prelude.Stag.Module_type.Item.Module
+       prelude.Stag.Module_type.Item.Module_alias
+       prelude.Stag.Module_type.Item.Module_type
+       prelude.Stag.Module_type.Item.Type prelude.Stag.Module_type.Item.Val
+       prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
+       prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
+       prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
+       prelude.Stag.Toplevel.Implicit_module prelude.Stag.Toplevel.Let_nonrec
        prelude.Stag.Toplevel.Module_alias prelude.Stag.Toplevel.Type_nonrec
        prelude.Stag.Type.Kind.Alias prelude.Stag.Type.Kind.Record
        prelude.Stag.Type.Kind.Variant
        prelude.Stag.Type_decl.Kind.Abstract_unsized
-       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Maybe_mut
-       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Recursive
-       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
-       prelude.Stag.Type_expr.Row.Absent prelude.Stag.Type_ref.Path.Prelude
-       prelude.Stag.Type_ref.Path.Program))
+       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Implicit_arrow
+       prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
+       prelude.Stag.Type_expr.Recursive prelude.Stag.Type_expr.Write_mode
+       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Row.Absent
+       prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
 ;;
@@ -834,7 +1017,7 @@ let%expect_test "values" =
   show {|type t['a] = A | B of 'a * t['a]|};
   [%expect
     {|
-    Cons (Box.make (Stag.Toplevel.Let ("f", Cons (Box.make (("x", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), {`mode = None; `ty = None}, Stag.Expr.Poly_variant (Ptr.make ("A", Some (Stag.Expr.Var (Stag.Path.Name "x", {`mode = None; `ty = None}))))), Nil))
+    Cons (Box.make (Stag.Toplevel.Let ("f", Nil, Cons (Box.make (("x", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), {`mode = None; `ty = None}, Stag.Expr.Poly_variant (Ptr.make ("A", Some (Stag.Expr.Var (Stag.Path.Name "x", {`mode = None; `ty = None}))))), Nil))
     Cons (Box.make (Stag.Toplevel.Type {`kind = Stag.Type_decl.Kind.Variant (Cons (Box.make (("A", Nil), Cons (Box.make (("B", Cons (Box.make (Stag.Type_expr.Var "a", Cons (Box.make (Stag.Type_expr.Con (Stag.Path.Name "t", Cons (Box.make (Stag.Type_expr.Arg.Ty (Stag.Type_expr.Var "a"), Nil))), Nil))))), Nil))))); `name = "t"; `params = Cons (Box.make (Stag.Type_decl.Param.Ty "a", Nil))}, Nil))
     |}]
 ;;
@@ -975,7 +1158,7 @@ let%expect_test "declarations computed by a stag program" =
     {|
     ((Type
       ((name t) (params ()) (kind (Variant ((Red ()) (Green ()) (Blue ()))))))
-     (Let to_string ((x ())) ()
+     (Let to_string () ((x ())) ()
       (Match (Var x ())
        (((Construct Red ()) (Lit (String Red)))
         ((Construct Green ()) (Lit (String Green)))
@@ -1039,11 +1222,11 @@ let%expect_test "generated syntax the parser does not make" =
         (Variant
          ((C ((Tuple ((Con int ()) (Con ptr ((Ty (Con t ()))))))))
           (D ((Con int ()))))))))
-     (Let one_tuple () ()
+     (Let one_tuple () () ()
       (Construct C
        ((Tuple
          ((Lit (Int 1)) (App (Var Ptr.make ()) (Construct D ((Lit (Int 2))))))))))
-     (Let first () ()
+     (Let first () () ()
       (Match (Var one_tuple ())
        (((Construct C ((Tuple ((Var a) (Var b))))) (Var a ()))))))
     type t = C of (int * ptr[t]) | D of int
@@ -1097,7 +1280,7 @@ let%expect_test "malformed values" =
     {|
     Malformed syntax: expected a capitalized identifier, got "light blue", within element 0 > Stag.Toplevel.Type > field `kind > Stag.Type_decl.Kind.Variant > element 1 > component 0
     Malformed syntax: expected a lowercase identifier or _, got "match", within element 0 > Stag.Toplevel.Let argument 0
-    Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "M..y", within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 0 > Stag.Path.Name
+    Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got "M..y", within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 0 > Stag.Path.Name
     |}];
   (* A value of another type, eg. one with constructors of the same names. *)
   let values =
@@ -1105,7 +1288,7 @@ let%expect_test "malformed values" =
       ~file:"other.stag"
       {|
 module Mine = struct type option['a] = None | Some of 'a end
-let decls = Cons (Box.make ( (Stag.Toplevel.Let ("x", Nil, Stag.Annot.none, Stag.Expr.Lit (Stag.Lit.Int 1)), Nil)))
+let decls = Cons (Box.make ( (Stag.Toplevel.Let ("x", Nil, Nil, Stag.Annot.none, Stag.Expr.Lit (Stag.Lit.Int 1)), Nil)))
 let other = Mine.Some 1
 |}
   in
@@ -1118,7 +1301,7 @@ let other = Mine.Some 1
     | value -> value
   in
   print_program (replace_none (values "Other.decls"));
-  [%expect {| ((Let x () () (Lit (Int 1)))) |}];
+  [%expect {| ((Let x () () () (Lit (Int 1)))) |}];
   print_program (Int 1L);
   [%expect {| Malformed syntax: expected list, got 1 |}]
 ;;
@@ -1204,7 +1387,7 @@ let%expect_test "malformed values made otherwise" =
            Construct (ref, [ Box (Treewalk.Value.Tuple [ name; rest; rest ]) ])
          | _ -> assert false));
   [%expect
-    {| Malformed syntax: expected a list cell's pair, got (("x", {`mode = None; `ty = None}), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil))), within Stag.Expr.Let argument 1 |}];
+    {| Malformed syntax: expected a list cell's pair, got (("x", {`mode = None; `ty = None}), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil)), Cons (Box.make (("y", {`mode = None; `ty = Some (Stag.Type_expr.Con (Stag.Path.Name "int", Nil))}), Nil))), within Stag.Expr.Let argument 2 |}];
   (* A list ending in something else. *)
   print_expr
     (edit (expr "(a, b, c)") ~name:Prelude_name.nil ~f:(fun _ _ -> Unit));
@@ -1244,13 +1427,18 @@ let%expect_test "names" =
       , of_expr (fun name ->
           expr
             (Let
-               (Syntax.Binder.Name (at name), [], Syntax.Annot.none, unit, unit)))
-      )
+               ( Syntax.Binder.Name (at name)
+               , []
+               , []
+               , Syntax.Annot.none
+               , unit
+               , unit ))) )
     ; ( "param"
       , of_expr (fun name ->
           expr
             (Let
                ( Syntax.Binder.Name (at "f")
+               , []
                , [ Syntax.Binder.Name (at name), Syntax.Annot.none ]
                , Syntax.Annot.none
                , unit
@@ -1364,7 +1552,7 @@ let%expect_test "names" =
     {|
     pattern: Malformed syntax: expected a lowercase identifier, got "x y", within Stag.Expr.Match argument 1 > element 0 > component 0 > Stag.Pattern.Var
     let: Malformed syntax: expected a lowercase identifier or _, got "x y", within Stag.Expr.Let argument 0
-    param: Malformed syntax: expected a lowercase identifier or _, got "x y", within Stag.Expr.Let argument 1 > element 0 > component 0
+    param: Malformed syntax: expected a lowercase identifier or _, got "x y", within Stag.Expr.Let argument 2 > element 0 > component 0
     module: Malformed syntax: expected a capitalized identifier, got "x y", within Stag.Toplevel.Module argument 0
     type: Malformed syntax: expected a lowercase identifier, got "x y", within Stag.Toplevel.Type > field `name
     label: Malformed syntax: expected a label, got "x y", within Stag.Expr.Poly_variant argument 0
@@ -1488,6 +1676,7 @@ let%expect_test "modes and modalities only where the parser puts them" =
         (Syntax.Toplevel.Let
            ( at "v"
            , []
+           , []
            , Syntax.Annot.none
            , at
                (Syntax.Expr.Var
@@ -1522,8 +1711,8 @@ let%expect_test "modes and modalities only where the parser puts them" =
   program (var { ty = Some (arrow int (moded int)); mode = Some local });
   [%expect
     {|
-    Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty
-    Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty
+    Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 1 > field `ty
+    Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 1 > field `ty
     let v = (x : (int -> int @ local) @ local)
     |}];
   program (type_decl (Record [ at "x", global (arrow (moded int) int) ]));
@@ -1565,9 +1754,9 @@ let%expect_test "modes and modalities only where the parser puts them" =
     {|
     let v = (x : int @ 'm with 'm <= local)
 
-    Malformed syntax: expected a well-formed mode constraint (a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= portable`), got Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Constrained argument 1 > element 0
-    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Arrow argument 1
-    Malformed syntax: expected at least one mode constraint, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Nil)), within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 1 > field `ty
+    Malformed syntax: expected a well-formed mode constraint (a mode constraint relates a mode variable, as in `'m <= 'n` or `'m <= portable`), got Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Constrained argument 1 > element 0
+    Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 1 > field `ty > Stag.Type_expr.Arrow argument 1
+    Malformed syntax: expected at least one mode constraint, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Nil)), within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 1 > field `ty
     Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil))))
     Malformed syntax: expected a type without mode constraints: they are only on an annotation's type, got Stag.Type_expr.Constrained (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Cons (Box.make (Stag.Mode_expr.Constraint.Submode (Ptr.make (Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m")), Stag.Mode_expr.Term.Mode (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))))), Nil)))), within element 0 > Stag.Toplevel.Type > field `kind > Stag.Type_decl.Kind.Alias
     |}]
@@ -1584,7 +1773,7 @@ let decls =
   Cons (Box.make ( (Stag.Toplevel.Type {`name = "void"; `params = Nil; `kind = Stag.Type_decl.Kind.Variant Nil},
   Cons (Box.make ( (Stag.Toplevel.Type {`name = "pair"; `params = Nil;
      `kind = Stag.Type_decl.Kind.Variant (Cons (Box.make ( (("P", Cons (Box.make ( (Stag.Type_expr.Tuple (Cons (Box.make ( (int, Cons (Box.make ( (int, Nil))))))), Nil)))), Nil))))},
-  Cons (Box.make ( (Stag.Toplevel.Let ("absurd", Cons (Box.make ( (("v", Stag.Annot.ty (Stag.Type_expr.con "void" Nil)), Nil))), Stag.Annot.ty int,
+  Cons (Box.make ( (Stag.Toplevel.Let ("absurd", Nil, Cons (Box.make ( (("v", Stag.Annot.ty (Stag.Type_expr.con "void" Nil)), Nil))), Stag.Annot.ty int,
      Stag.Expr.Match (Ptr.make ( (Stag.Expr.var "v", Nil)))),
   Cons (Box.make ( (Stag.Toplevel.let_ "p" Nil
      (Stag.Expr.construct "P" (Cons (Box.make ( (Stag.Expr.Tuple (Cons (Box.make ( (Stag.Expr.int 1, Cons (Box.make ( (Stag.Expr.int 2, Nil))))))), Nil))))),
@@ -1605,13 +1794,13 @@ let decls =
      (Type
       ((name pair) (params ())
        (kind (Variant ((P ((Tuple ((Con int ()) (Con int ()))))))))))
-     (Let absurd ((v ((ty (Con void ()))))) ((ty (Con int ())))
+     (Let absurd () ((v ((ty (Con void ()))))) ((ty (Con int ())))
       (Match (Var v ()) ()))
-     (Let p () () (Construct P ((Tuple ((Lit (Int 1)) (Lit (Int 2)))))))
-     (Let first ((p ())) ()
+     (Let p () () () (Construct P ((Tuple ((Lit (Int 1)) (Lit (Int 2)))))))
+     (Let first () ((p ())) ()
       (Match (Var p ()) (((Construct P ((Var q))) (Var q ())))))
-     (Let extended () () (Poly_extend () (Poly_record ((x (Lit (Int 1)))))))
-     (Let updated () () (Poly_update (Var extended ()) ())))
+     (Let extended () () () (Poly_extend () (Poly_record ((x (Lit (Int 1)))))))
+     (Let updated () () () (Poly_update (Var extended ()) ())))
     |}];
   Source_helpers.run_program
     ~prelude:false
@@ -1648,6 +1837,7 @@ let decls =
            (Syntax.Toplevel.Let
               ( Located.create ~loc:Loc.none "bad"
               , []
+              , []
               , Syntax.Annot.none
               , Located.create
                   ~loc:Loc.none
@@ -1676,7 +1866,7 @@ let decls = Cons (Box.make ( (Stag.Toplevel.let_ "minus_one" Nil (Stag.Expr.int 
     Syntax_value.Program.of_value (values "Gen.decls") ~loc:Loc.none |> ok_exn
   in
   print_s [%sexp (program : Syntax.Program.t)];
-  [%expect {| ((Let minus_one () () (Lit (Int -1)))) |}];
+  [%expect {| ((Let minus_one () () () (Lit (Int -1)))) |}];
   Source_helpers.run_program
     ~prelude:false
     (program @ parse {|let printed = print_int minus_one; print_endline ""|});
@@ -1772,10 +1962,10 @@ let decls =
   print_s [%sexp (program : Syntax.Program.t)];
   [%expect
     {|
-    ((Let add ((x ()) (y ())) ()
+    ((Let add () ((x ()) (y ())) ()
       (App (App (Var Int.add ()) (Var x ())) (Var y ())))
-     (Let seven () ()
-      (Let double ((n ())) () (App (App (Var add ()) (Var n ())) (Var n ()))
+     (Let seven () () ()
+      (Let double () ((n ())) () (App (App (Var add ()) (Var n ())) (Var n ()))
        (Match (Tuple ((Lit (Int 3)) (Lit (Int 1))))
         (((Tuple ((Var a) (Var b)))
           (App (App (Var add ()) (App (Var double ()) (Var a ()))) (Var b ()))))))))
@@ -1829,28 +2019,28 @@ end >.
       ((name t) (params ())
        (kind
         (Variant ((A ((Modality (Con int ()) (Atoms (Global))) (Con int ()))))))))
-     (Let f
+     (Let f ()
       ((x ((mode (Atoms (Local)))))
        (y ((ty (Con int ())) (mode (Var (Named m))))))
       ((ty (Con int ())) (mode (Atoms (Global Portable))))
       (Exclave (Stack (Tuple ((Var x ()) (Var y ()))))))
-     (Let g
+     (Let g ()
       ((h
         ((ty
           (Arrow (Moded (Con int ()) (Atoms (Local)))
            (Moded (Con int ()) (Var (Named m))))))))
       () (Nontail (App (Var h ()) (Lit (Int 1)))))
-     (Let annotated () ()
+     (Let annotated () () ()
       (Var f
        ((ty
          (Arrow (Moded (Con int ()) (Atoms (Local)))
           (Arrow (Con int ()) (Tuple ((Con int ()) (Con int ())))))))))
-     (Let var () () (Var g ((mode (Atoms (Local))))))
-     (Let app () ()
+     (Let var () () () (Var g ((mode (Atoms (Local))))))
+     (Let app () () ()
       (Annotated (App (Var g ()) (Lit (Int 1)))
        ((ty (Con int ())) (mode (Atoms (Local))))))
      (Let_mut counter ((ty (Con int ())) (mode (Atoms (Static)))) (Lit (Int 0)))
-     (Let h
+     (Let h ()
       ((x
         ((ty
           (Constrained (Con int ())
@@ -1932,5 +2122,160 @@ let%expect_test "nontail is rejected in Stag.Expr.Attributed" =
     Malformed syntax: expected an attribute other than `nontail` (use Stag.Expr.Nontail), got {`name = "nontail"; `payload = None}, within Stag.Expr.Attributed argument 1
     Malformed syntax: expected an attribute other than `nontail` (use Stag.Expr.Nontail), got {`name = "nontail"; `payload = Some "x"}, within Stag.Expr.Attributed argument 1
     f 1 [@warning "-unused-arm"]
+    |}]
+;;
+
+let%expect_test "modular implicit AST constructs round trip through values" =
+  let decls =
+    eval_values
+      {|
+let int_ty = Stag.Type_expr.con "int" []
+let copy_sig = Stag.Module_type.Path "Copy"
+let copy_int =
+  Stag.Module_type.With
+    (Ptr.make
+       (copy_sig,
+        Stag.Module_type.Constraint.With_type
+          ([], {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Alias int_ty})))
+let decls = [
+  Stag.Toplevel.Implicit_module {
+    `name = "My_int";
+    `type_params = [];
+    `implicit_params = [];
+    `mty = Some copy_int;
+    `rhs = Stag.Implicit_module_rhs.Implicit_struct [
+      Stag.Toplevel.Type_nonrec {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Alias int_ty};
+      Stag.Toplevel.let_ "free" ["_"] (Stag.Expr.Lit Stag.Lit.Unit);
+      Stag.Toplevel.let_ "copy" ["x"] (Stag.Expr.var "x");
+    ];
+  };
+  Stag.Toplevel.Implicit_module {
+    `name = "My_alias";
+    `type_params = [];
+    `implicit_params = [("E", copy_sig)];
+    `mty = None;
+    `rhs = Stag.Implicit_module_rhs.Implicit_alias (Stag.Path.Name "My_int");
+  };
+  Stag.Toplevel.Let
+    ("use_imp",
+     [("C", copy_sig)],
+     [("x", Stag.Annot.ty (Stag.Type_expr.con "C.t" []))],
+     Stag.Annot.none,
+     Stag.Expr.Let_module
+       (Ptr.make {
+         `name = "Local_c";
+         `mty = Some copy_int;
+         `mod_expr = Stag.Module_expr.Path (Stag.Path.Name "My_int");
+         `body =
+           Stag.Expr.Implicit_app
+             (Ptr.make (Stag.Expr.var "copy", Stag.Path.Name "Local_c"));
+         `implicit_ = true;
+       }));
+  Stag.Toplevel.Let_nonrec
+    ("fn_ty",
+     [],
+     [("g", Stag.Annot.ty
+              (Stag.Type_expr.Implicit_arrow
+                 (Ptr.make ("C", copy_sig, Stag.Type_expr.con "C.t" []))))],
+     Stag.Annot.none,
+     Stag.Expr.Fun (Ptr.make ([("C", copy_sig)], [], Stag.Expr.var "g")));
+  Stag.Toplevel.Let
+    ("row_imp",
+     [],
+     [("r", Stag.Annot.ty
+              (Stag.Type_expr.Constrained
+                 (Ptr.make
+                    (Stag.Type_expr.Record (Stag.Type_expr.Row.Var "r"),
+                     [Stag.Mode_expr.Constraint.Row_implicit ("r", "Copy")]))))],
+     Stag.Annot.none,
+     Stag.Expr.var "r");
+]
+|}
+      "Gen.decls"
+  in
+  (match Syntax_value.Program.of_value decls ~loc:Loc.none with
+   | Ok program ->
+     print_string (Printer.program program);
+     Round_trip.program program
+   | Error error -> print_error error);
+  [%expect
+    {|
+    implicit module My_int : Copy with type t = int = struct
+      type nonrec t = int
+
+      let free _ = ()
+      let copy x = x
+    end
+
+    implicit module My_alias {E : Copy} = My_int
+
+    let use_imp {C : Copy} (x : C.t) =
+      let implicit module Local_c : Copy with type t = int = My_int in
+      copy {Local_c}
+
+    let nonrec fn_ty (g : {C : Copy} -> C.t) = fun {C : Copy} -> g
+    let row_imp (r : {..'r} with ..'r : Copy) = r
+    |}]
+;;
+
+let%expect_test "modular implicit AST validation errors" =
+  let values =
+    eval_values
+      {|
+let bad_im_name = [
+  Stag.Toplevel.Implicit_module {
+    `name = "lower";
+    `type_params = [];
+    `implicit_params = [];
+    `mty = None;
+    `rhs = Stag.Implicit_module_rhs.Implicit_alias (Stag.Path.Name "M");
+  };
+]
+let bad_im_apply = [
+  Stag.Toplevel.Implicit_module {
+    `name = "Bad";
+    `type_params = [];
+    `implicit_params = [];
+    `mty = None;
+    `rhs = Stag.Implicit_module_rhs.Implicit_apply {`functor_ = Stag.Path.Name "F"; `args = []};
+  };
+]
+let bad_im_struct_no_mty = [
+  Stag.Toplevel.Implicit_module {
+    `name = "Bad_struct";
+    `type_params = [];
+    `implicit_params = [];
+    `mty = None;
+    `rhs = Stag.Implicit_module_rhs.Implicit_struct [];
+  };
+]
+let bad_fun_empty = Stag.Expr.Fun (Ptr.make ([], [], Stag.Expr.int 1))
+let bad_with_type = [
+  Stag.Toplevel.Implicit_module {
+    `name = "Bad_with";
+    `type_params = [];
+    `implicit_params = [];
+    `mty = Some (Stag.Module_type.With
+                   (Ptr.make
+                      (Stag.Module_type.Path "S",
+                       Stag.Module_type.Constraint.With_type
+                         ([], {`name = "t"; `params = []; `kind = Stag.Type_decl.Kind.Abstract}))));
+    `rhs = Stag.Implicit_module_rhs.Implicit_alias (Stag.Path.Name "M");
+  };
+]
+|}
+  in
+  print_program (values "Gen.bad_im_name");
+  print_program (values "Gen.bad_im_apply");
+  print_program (values "Gen.bad_im_struct_no_mty");
+  print_expr (values "Gen.bad_fun_empty");
+  print_program (values "Gen.bad_with_type");
+  [%expect
+    {|
+    Malformed syntax: expected a capitalized identifier, got "lower", within element 0 > Stag.Toplevel.Implicit_module > field `name
+    Malformed syntax: expected at least one functor argument in Implicit_apply, got Stag.Implicit_module_rhs.Implicit_apply {`args = Nil; `functor_ = Stag.Path.Name "F"}, within element 0 > Stag.Toplevel.Implicit_module > field `rhs > Stag.Implicit_module_rhs.Implicit_apply
+    Malformed syntax: expected a signature annotation for Implicit_struct, got {`implicit_params = Nil; `mty = None; `name = "Bad_struct"; `rhs = Stag.Implicit_module_rhs.Implicit_struct Nil; `type_params = Nil}, within element 0 > Stag.Toplevel.Implicit_module
+    Malformed syntax: expected at least one parameter, got Stag.Expr.Fun (Ptr.make (Nil, Nil, Stag.Expr.Lit (Stag.Lit.Int 1)))
+    Malformed syntax: expected a type alias declaration in With_type, got Stag.Module_type.Constraint.With_type (Nil, {`kind = Stag.Type_decl.Kind.Abstract; `name = "t"; `params = Nil}), within element 0 > Stag.Toplevel.Implicit_module > field `mty > Stag.Module_type.With argument 1
     |}]
 ;;

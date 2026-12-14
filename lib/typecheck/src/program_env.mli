@@ -39,6 +39,92 @@ module Compiled_seal : sig
     -> unit
 end
 
+module Implicit_spec_key : sig
+  type t =
+    { template : Canonical_name.t
+    ; args : Module_path.t list
+    ; row_keys : Type_key.row list
+    ; row_args : (int * string * Canonical_name.t * Module_path.t) list
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Synth_key : sig
+  module Slot : sig
+    type t =
+      | Static of Module_path.t
+      | Apply_implicit of Module_path.t * t list
+      | Synth of bool * Type_key.t * plan
+      | Self of int
+
+    and plan =
+      | Trivial
+      | Box_free of t
+      | Box_copy of t
+      | Tuple of t option list
+      | Record of (string * t option) list
+      | Variant of (string * t option) list
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  type t =
+    { is_copy : bool
+    ; target : Type_key.t
+    ; plan : Slot.plan
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Emission_dep : sig
+  type t =
+    | Specialization of Canonical_name.t
+    | Instance of Module_scope.t
+end
+
+module Synth_entry : sig
+  type t =
+    { path : Module_path.t
+    ; scope : Module_scope.t
+    ; emission_deps : Emission_dep.t list
+    }
+end
+
+module Synth_builder : sig
+  type t =
+    { ty : Type.ty
+    ; arg : Typed.Ident.t
+    ; build :
+        resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> Typed.Expr.t
+    }
+end
+
+module Functor_body_implicit_key : sig
+  type t =
+    { body_module : Module_path.t
+    ; binding_name : string
+    ; loc : Loc.t
+    ; site : int list
+    ; slot : Implicit_evidence.Slot.t
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
+module Functor_body_implicit_val : sig
+  type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
+
+  type t =
+    | Same of resolved
+    | Varies
+  [@@deriving sexp_of]
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -47,6 +133,8 @@ type t = private
   ; interpreter : Interpreter.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   (** With the allocations of each. *)
+  ; implicit_templates : Typed.Toplevel.t Queue.t
+  (** Checked implicit-parameterised and row-implicit toplevel templates. *)
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
   (** The types of the toplevels and binders of components not yet finished.
@@ -105,6 +193,21 @@ type t = private
   (** Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
+  ; implicit_store : Implicit_entry.Store.t
+  ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
+  ; pending_specializations : Toplevel_binding.t Queue.t
+  ; synth_modules : Synth_entry.t Synth_key.Table.t
+  ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; mutable next_synth_id : int
+  ; mutable specialize_depth : int
+  ; registered_implicit_modules : Module_path.Hash_set.t
+  ; registering_implicit_modules : Module_path.Hash_set.t
+  ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; functor_body_implicits :
+      Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
+  ; emission_owners : Canonical_name.t option Stack.t
+  ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -301,6 +404,9 @@ val at_compile_time
     as used ([Imports.record_use]), reporting their errors. *)
 val set_import : t -> (Module_path.t -> bool) -> unit
 
+(** Triggers lazy import of the prelude unit owning [path], if any. *)
+val import_module : t -> Module_path.t -> unit
+
 (** Adds a unit of the prelude, as checked in a [t] of its own: its toplevels,
     finished, its declarations, its components, and its errors, and tells
     [interpreter] of its types and components. *)
@@ -311,6 +417,7 @@ val add_unit
   -> shared:bool
   -> toplevels:(Canonical_name.t * Toplevel_binding.t) list
   -> types:Type_env.Slice.t
+  -> implicits:Implicit_entry.Slice.t
   -> type_decls:(Canonical_name.t * Signature.Type_decl.t) list
   -> sccs:(Typed.Scc.t * Typed.Allocation.t list) list
   -> mutable_idents:Typed.Ident.t list
@@ -420,3 +527,65 @@ val record_seal_module_types
 (** If any named module type referenced by the seal or parameter signature of
     [path] failed to compile, returns its error witness. *)
 val failed_seal_witness : t -> Module_path.t -> Error_sink.Reported.t option
+
+(** Registers the callback invoked by [Implicit_env] to lazily register all
+    [implicit module] declarations in a module on demand. *)
+val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
+
+(** Ensures all [implicit module] declarations directly in [scope] are
+    registered in [t.implicit_store]. *)
+val ensure_module_implicits : t -> Module_scope.t -> unit
+
+(** Registers a memoised specialised toplevel [tl] under [key] and in
+    [t.toplevels] + [t.pending_specializations]. *)
+val add_implicit_specialization
+  :  t
+  -> Implicit_spec_key.t
+  -> Toplevel_binding.t
+  -> unit
+
+(** Allocates a fresh numeric id for a compiler-synthesised [Free]/[Copy] module
+    name. *)
+val fresh_synth_id : t -> int
+
+(** Registers a compiler-synthesised toplevel and its builder in [t.toplevels]
+    and [t.synth_builders]. *)
+val add_synth_toplevel : t -> Toplevel_binding.t -> Synth_builder.t -> unit
+
+(** Runs [f] with incremented [specialize_depth] (restored on exit). *)
+val with_specialize_depth : t -> f:(int -> 'a) -> 'a
+
+(** Records a functor body's resolution of an implicit parameter at [key]. *)
+val record_functor_body_implicit
+  :  t
+  -> Functor_body_implicit_key.t
+  -> Functor_body_implicit_val.resolved
+  -> unit
+
+(** Looks up a functor body's unique resolution for [key], if consistent. *)
+val find_functor_body_implicit
+  :  t
+  -> Functor_body_implicit_key.t
+  -> Functor_body_implicit_val.resolved option
+
+(** Runs [f] with [owner] as the active emission owner ([Some cn] while checking
+    a specialization or synthesized toplevel, [None] while checking a regular
+    module declaration). *)
+val with_emission_owner : t -> Canonical_name.t option -> f:(unit -> 'a) -> 'a
+
+(** Records [dep] directly on [owner]'s emission dependency list. *)
+val add_emission_dep : t -> owner:Canonical_name.t -> Emission_dep.t -> unit
+
+(** Records [dep] on the active emission owner, or on [viewpoint] when no
+    specialization/synth owner is active. *)
+val demand_emission_dep
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Emission_dep.t
+  -> unit
+
+(** Runs [f] and returns its result along with all [Emission_dep.t] values
+    demanded during [f], in demand order. *)
+val collect_emission_deps : t -> f:(unit -> 'a) -> 'a * Emission_dep.t list
+
+val find_emission_deps : t -> Canonical_name.t -> Emission_dep.t Queue.t option

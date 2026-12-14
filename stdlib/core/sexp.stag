@@ -262,27 +262,160 @@ let result_of_sexp_exn ok_of_sexp error_of_sexp t =
 
 let t_of_sexp_exn (t : t) = t
 
+let sexp_of_array sexp_of_elt a = List (List.map sexp_of_elt (Array.to_list a))
+
+let array_of_sexp elt_of_sexp t =
+  let loop ts acc =
+    match ts with
+    | [] -> Ok (Array.of_list (List.rev acc))
+    | Cons * (x, rest) ->
+      match elt_of_sexp x with
+      | Ok y -> loop rest (Cons (Box.make ((y, acc))))
+      | Error e -> Error e
+  in
+  match t with
+  | List ts -> loop ts []
+  | Atom _ -> Internal.of_sexp_error "array_of_sexp: list needed" t
+
+let array_of_sexp_exn elt_of_sexp t = of_sexp_exn (array_of_sexp elt_of_sexp) t
+
+type sexp = t
+
+module type Sexp = sig
+  type t
+  val to_sexp : t -> sexp
+  val of_sexp_exn : sexp -> t
+  val of_sexp : sexp -> result[t, Of_sexp_error.t]
+end
+
+let encode {S : Sexp} (x : S.t) : sexp = S.to_sexp x
+let decode_exn {S : Sexp} (s : sexp) : S.t = S.of_sexp_exn s
+let decode {S : Sexp} (s : sexp) : result[S.t, Of_sexp_error.t] = S.of_sexp s
+
+implicit module Unit_sexp : Sexp with type t = unit = struct
+  type nonrec t = unit
+  let to_sexp (x : unit) : sexp = sexp_of_unit x
+  let of_sexp_exn (s : sexp) : unit = unit_of_sexp_exn s
+  let of_sexp (s : sexp) : result[unit, Of_sexp_error.t] = unit_of_sexp s
+end
+
+implicit module Bool_sexp : Sexp with type t = bool = struct
+  type nonrec t = bool
+  let to_sexp (x : bool) : sexp = sexp_of_bool x
+  let of_sexp_exn (s : sexp) : bool = bool_of_sexp_exn s
+  let of_sexp (s : sexp) : result[bool, Of_sexp_error.t] = bool_of_sexp s
+end
+
+implicit module Char_sexp : Sexp with type t = char = struct
+  type nonrec t = char
+  let to_sexp (x : char) : sexp = sexp_of_char x
+  let of_sexp_exn (s : sexp) : char = char_of_sexp_exn s
+  let of_sexp (s : sexp) : result[char, Of_sexp_error.t] = char_of_sexp s
+end
+
+implicit module Int_sexp : Sexp with type t = int = struct
+  type nonrec t = int
+  let to_sexp (x : int) : sexp = sexp_of_int x
+  let of_sexp_exn (s : sexp) : int = int_of_sexp_exn s
+  let of_sexp (s : sexp) : result[int, Of_sexp_error.t] = int_of_sexp s
+end
+
+implicit module String_sexp : Sexp with type t = string = struct
+  type nonrec t = string
+  let to_sexp (x : string) : sexp = sexp_of_string x
+  let of_sexp_exn (s : sexp) : string = string_of_sexp_exn s
+  let of_sexp (s : sexp) : result[string, Of_sexp_error.t] = string_of_sexp s
+end
+
+implicit module T_sexp : Sexp with type t = sexp = struct
+  type nonrec t = sexp
+  let to_sexp (x : sexp) : sexp = x
+  let of_sexp_exn (s : sexp) : sexp = s
+  let of_sexp (s : sexp) : result[sexp, Of_sexp_error.t] = Ok s
+end
+
+implicit module Of_sexp_error_sexp : Sexp with type t = Of_sexp_error.t = struct
+  type nonrec t = Of_sexp_error.t
+  let to_sexp (x : Of_sexp_error.t) : sexp = Of_sexp_error.sexp_of_t x
+  let of_sexp_exn (s : sexp) : Of_sexp_error.t = Of_sexp_error.t_of_sexp_exn s
+  let of_sexp (s : sexp) : result[Of_sexp_error.t, Of_sexp_error.t] = Of_sexp_error.t_of_sexp s
+end
+
+implicit module Parse_error_sexp : Sexp with type t = Parse_error.t = struct
+  type nonrec t = Parse_error.t
+  let to_sexp (x : Parse_error.t) : sexp = Parse_error.sexp_of_t x
+  let of_sexp_exn (s : sexp) : Parse_error.t = Parse_error.t_of_sexp_exn s
+  let of_sexp (s : sexp) : result[Parse_error.t, Of_sexp_error.t] = Parse_error.t_of_sexp s
+end
+
+implicit module Option_sexp {E : Sexp} : Sexp with type t = option[E.t] = struct
+  type nonrec t = option[E.t]
+  let to_sexp (x : t) : sexp = sexp_of_option E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = option_of_sexp_exn E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = option_of_sexp E.of_sexp s
+end
+
+implicit module List_sexp {E : Sexp} : Sexp with type t = list[E.t] = struct
+  type nonrec t = list[E.t]
+  let to_sexp (x : t) : sexp = sexp_of_list E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = list_of_sexp_exn E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = list_of_sexp E.of_sexp s
+end
+
+implicit module Result_sexp {A : Sexp} {E : Sexp} : Sexp with type t = result[A.t, E.t] = struct
+  type nonrec t = result[A.t, E.t]
+  let to_sexp (x : t) : sexp = sexp_of_result A.to_sexp E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = result_of_sexp_exn A.of_sexp E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = result_of_sexp A.of_sexp E.of_sexp s
+end
+
+implicit module Array_sexp {E : Sexp} : Sexp with type t = array[E.t] = struct
+  type nonrec t = array[E.t]
+  let to_sexp (x : t) : sexp = sexp_of_array E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = array_of_sexp_exn E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = array_of_sexp E.of_sexp s
+end
+
+implicit module Box_sexp {E : Sexp} : Sexp with type t = box[E.t] = struct
+  type nonrec t = box[E.t]
+  let to_sexp (x : t) : sexp = sexp_of_box E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = box_of_sexp_exn E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = box_of_sexp E.of_sexp s
+end
+
+implicit module Ptr_sexp {E : Sexp} : Sexp with type t = ptr[E.t] = struct
+  type nonrec t = ptr[E.t]
+  let to_sexp (x : t) : sexp = sexp_of_ptr E.to_sexp x
+  let of_sexp_exn (s : sexp) : t = ptr_of_sexp_exn E.of_sexp s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = ptr_of_sexp E.of_sexp s
+end
+
+implicit module Pair_sexp {A : Sexp} {B : Sexp} : Sexp with type t = A.t * B.t = struct
+  type nonrec t = A.t * B.t
+  let to_sexp (x : t) : sexp = sexp_of_pair A.to_sexp B.to_sexp x
+  let nonrec of_sexp_exn (s : sexp) : t = of_sexp_exn (pair_of_sexp A.of_sexp B.of_sexp) s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = pair_of_sexp A.of_sexp B.of_sexp s
+end
+
+implicit module Triple_sexp {A : Sexp} {B : Sexp} {C : Sexp} : Sexp with type t = A.t * B.t * C.t = struct
+  type nonrec t = A.t * B.t * C.t
+  let to_sexp (x : t) : sexp = sexp_of_triple A.to_sexp B.to_sexp C.to_sexp x
+  let nonrec of_sexp_exn (s : sexp) : t = of_sexp_exn (triple_of_sexp A.of_sexp B.of_sexp C.of_sexp) s
+  let of_sexp (s : sexp) : result[t, Of_sexp_error.t] = triple_of_sexp A.of_sexp B.of_sexp C.of_sexp s
+end
+
 (* As ppx_sexp_conv's [[@@deriving sexp]]: [include .~(derive (type t))]
    generates [sexp_of_t], [t_of_sexp_exn] (raising [Of_sexp_error]) and
-   [t_of_sexp] (returning a [result]) for the declared type [t], each taking
-   the conversions of [t]'s type parameters first ([sexp_of_t _of_a v],
-   [t_of_sexp_exn _of_a sexp], [_of_a] returning a [result] for both
-   [of_sexp]s). Another type [u] is converted by [sexp_of_u] and
-   [u_of_sexp_exn] (or [u_of_sexp] as an argument), named by its root path
-   ([.A.M.sexp_of_u]), so wherever the code is spliced; [t] itself bare, as
-   generated beside the splice. See syntax.md. *)
+   [t_of_sexp] (returning a [result]) for the declared type [t]. Type
+   parameters become implicit [Sexp] parameters. Transparent aliases reuse
+   their target's instance rather than introducing a competing one. *)
 let derive ty = Sexp_derive.derive ty
 
 (* As ppx_sexp_conv's [[%sexp_of: t]]: the syntax of [t]'s conversion to a
-   sexp, for any type [t], eg. [sexp_of (type list[int * 'a])] is
-   [.Core.Sexp.sexp_of_list (fun v -> match v with (v0, v1) -> ...)]. Types
-   are converted as in [derive]'s code, each by its conversion named by its
-   root path, anonymous tuples and polymorphic variants matched in place, and
-   a type variable ['a] by [_of_a], where the syntax is spliced. *)
+   sexp, with an implicit [Sexp] parameter for each free type variable. *)
 let sexp_of ty = Sexp_derive.expr "sexp_of" Sexp_derive.Dir.To_sexp ty
 
-(* [[%of_sexp: t]], returning a [result], as [t_of_sexp] (and taking each
-   [_of_a] returning a [result]). Errors are of [of_sexp]. *)
+(* [[%of_sexp: t]], returning a [result], as [t_of_sexp]. *)
 let of_sexp ty = Sexp_derive.expr "of_sexp" Sexp_derive.Dir.Of_sexp ty
 
 (* [of_sexp], raising [Of_sexp_error], as [t_of_sexp_exn]. *)

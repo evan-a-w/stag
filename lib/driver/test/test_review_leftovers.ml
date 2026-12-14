@@ -151,7 +151,7 @@ end
           t.stag:3:36-41)))))
      @ t.stag:3:36-41)
     ((Mode_error
-      ("Mode mismatch" (var m96) (axis access) (lower Read_only) (upper Writable)
+      ("Mode mismatch" (var m97) (axis access) (lower Read_only) (upper Writable)
        (lower_because
         (("the signature gives H.Z.G(H.A).q mode read_only" t.stag:4:63-72)
          ("H.Z.G(H.A).q is used" t.stag:8:12-15)

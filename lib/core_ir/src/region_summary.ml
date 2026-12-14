@@ -43,23 +43,25 @@ let scan_expr ?(has_env_ptrs = false) (expr : Compiled.Expr.t) =
     | Expect _
     | Error _ -> ()
     | Self_closure ->
-      if region_depth = 0 && has_env_ptrs
-      then
-        if exited_fn_region
-        then direct_caller_region := true
-        else direct_needs_region := true
-    | Make_closure { placement; captures; _ } ->
+      if has_env_ptrs
+      then (
+        direct_caller_region := true;
+        direct_needs_region := true)
+    | Make_closure { placement; captures; env_layout; _ } ->
       note_placement ~region_depth ~exited_fn_region placement;
-      if region_depth = 0
-         && has_env_ptrs
-         && Array.exists captures ~f:(fun cap ->
-           match cap.src with
-           | Self_closure -> true
-           | Local _ | Outer_capture _ -> false)
-      then
-        if exited_fn_region
-        then direct_caller_region := true
-        else direct_needs_region := true
+      let may_detach =
+        (not (Array.is_empty captures))
+        && (Layout.has_ptrs env_layout
+            || (has_env_ptrs
+                && Array.exists captures ~f:(fun cap ->
+                  match cap.src with
+                  | Self_closure -> true
+                  | Local _ | Outer_capture _ -> false)))
+      in
+      if may_detach
+      then (
+        direct_caller_region := true;
+        direct_needs_region := true)
     | Call_direct { fn; args; tail; _ } ->
       Array.iter args ~f:(go ~region_depth ~exited_fn_region);
       if region_depth = 0

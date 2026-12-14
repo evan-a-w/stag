@@ -49,7 +49,7 @@ let%expect_test "malformed externals" =
     t.stag:1:27-33: expected `=`, found `"labs"`
     t.stag:1:29-33: expected the external's C symbol, a string, found `labs`
     ((External (name labs) (ty (Arrow (Con int ()) (Con int ()))) (symbol labs))
-     (Let x () () (Lit (Int 1))))
+     (Let x () () () (Lit (Int 1))))
     t.stag:1:4-12: expected a name to bind, found `external`
     |}]
 ;;

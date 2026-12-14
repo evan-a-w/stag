@@ -15,6 +15,38 @@ type list['a] = Nil | Cons of box['a * list['a]]
 type option['a] = None | Some of 'a
 type result['a, 'e] = Ok of 'a | Error of 'e
 
+module type Free = sig
+  type t
+  val free : t @ local -> unit
+end
+
+module type Copy = sig
+  include Free
+  val copy : t -> t
+end
+
+let free {F : Free} (x : F.t @ local) : unit = F.free x
+let copy {C : Copy} (x : C.t) : C.t = C.copy x
+
+module type Eq = sig
+  type t
+  val equal : t @ local -> t @ local -> bool
+end
+
+module type Ord = sig
+  include Eq
+  val compare : t @ local -> t @ local -> int
+end
+
+module type Show = sig
+  type t
+  val show : t @ local -> string
+end
+
+let equal {E : Eq} (a : E.t @ local) (b : E.t @ local) : bool = E.equal a b
+let compare {O : Ord} (a : O.t @ local) (b : O.t @ local) : int = O.compare a b
+let show {S : Show} (x : S.t @ local) : string = S.show x
+
 (* Raised by prims on errors in their arguments, and by the system. *)
 exception Division_by_zero
 exception Invalid_argument of string
@@ -105,6 +137,64 @@ end
 module Ptr = struct
   let make = Intrinsic.ptr_make
   let at (p : ptr['s @@ 'm]) (o : offset['s, 'a @@ 'n]) : ptr['a @@ meet('m, 'n)] with 's : unsized and 'a : unsized = &p.*.@o
+
+  module Shallow = struct
+    implicit module Copy ['a, 'm : mode] : Copy with type t = ptr['a @@ 'm] = struct
+      type t = ptr['a @@ 'm]
+      let free (_ : ptr['a @@ 'm] @ local) : unit = ()
+      let copy (p : ptr['a @@ 'm]) : ptr['a @@ 'm] = p
+    end
+  end
+
+  module Deep = struct
+    implicit module Free {E : Free} : Free with type t = ptr[E.t] = struct
+      type t = ptr[E.t]
+      let free (p : ptr[E.t] @ local) : unit = E.free p.*
+    end
+
+    implicit module Copy {E : Copy} : Copy with type t = ptr[E.t] = struct
+      type t = ptr[E.t]
+      let free (p : ptr[E.t] @ local) : unit = E.free p.*
+      let copy (p : ptr[E.t]) : ptr[E.t] = make (E.copy p.*)
+    end
+  end
+end
+
+module Shared = struct
+  type t['a] = { ptr : ptr['a] }
+
+  let make (x : 'a) : t['a] = { ptr = Ptr.make x }
+  let of_ptr (p : ptr['a]) : t['a] = { ptr = p }
+  let to_ptr (s : t['a]) : ptr['a] = s.ptr
+  let get (s : t['a] @ local) : 'a = s.ptr.*
+  let set (s : t['a] @ local) (x : 'a) : unit = s.ptr.* <- x
+
+  implicit module Copy ['a] : Copy with type t = t['a] = struct
+    type nonrec t = t['a]
+    let free (_ : t @ local) : unit = ()
+    let copy (s : t) : t = s
+  end
+end
+
+module Owned = struct
+  type t['a] = { ptr : ptr['a] }
+
+  let make (x : 'a) : t['a] = { ptr = Ptr.make x }
+  let of_ptr (p : ptr['a]) : t['a] = { ptr = p }
+  let to_ptr (o : t['a]) : ptr['a] = o.ptr
+  let get (o : t['a] @ local) : 'a = o.ptr.*
+  let set (o : t['a] @ local) (x : 'a) : unit = o.ptr.* <- x
+
+  implicit module Free {E : Free} : Free with type t = t[E.t] = struct
+    type nonrec t = t[E.t]
+    let free (o : t @ local) : unit = E.free o.ptr.*
+  end
+
+  implicit module Copy {E : Copy} : Copy with type t = t[E.t] = struct
+    type nonrec t = t[E.t]
+    let free (o : t @ local) : unit = E.free o.ptr.*
+    let copy (o : t) : t = { ptr = Ptr.make (E.copy o.ptr.*) }
+  end
 end
 
 module Offset = struct
@@ -114,6 +204,36 @@ end
 module Box = struct
   let make = Intrinsic.box_make
   let at (b : box['s]) (o : offset['s, 'a @@ 'm]) : box['a] with 's : unsized and 'a : unsized = &b.*.@o
+
+  module Deep = struct
+    implicit module Free {E : Free} : Free with type t = box[E.t] = struct
+      type t = box[E.t]
+      let free (b : box[E.t] @ local) : unit = E.free b.*
+    end
+
+    implicit module Copy {E : Copy} : Copy with type t = box[E.t] = struct
+      type t = box[E.t]
+      let free (b : box[E.t] @ local) : unit = E.free b.*
+      let copy (b : box[E.t]) : box[E.t] = make (E.copy b.*)
+    end
+  end
+
+  implicit module Eq {E : Eq} : Eq with type t = box[E.t] = struct
+    type t = box[E.t]
+    let equal (a : box[E.t] @ local) (b : box[E.t] @ local) : bool = E.equal a.* b.*
+  end
+
+  implicit module Ord {O : Ord} : Ord with type t = box[O.t] = struct
+    type t = box[O.t]
+    let equal (a : box[O.t] @ local) (b : box[O.t] @ local) : bool = O.equal a.* b.*
+    let compare (a : box[O.t] @ local) (b : box[O.t] @ local) : int = O.compare a.* b.*
+  end
+
+  implicit module Show {S : Show} : Show with type t = box[S.t] = struct
+    type t = box[S.t]
+    let show (b : box[S.t] @ local) : string =
+      Prim.String.append "Box(" (Prim.String.append (S.show b.*) ")")
+  end
 end
 
 module Array = struct
@@ -192,6 +312,409 @@ module Array = struct
       | false -> acc
     in
     loop 0 acc [@nontail]
+
+  implicit module Free {E : Free} : Free with type t = array[E.t] = struct
+    type t = array[E.t]
+    let free (a : array[E.t] @ local) : unit = iter E.free a
+  end
+
+  implicit module Copy {E : Copy} : Copy with type t = array[E.t] = struct
+    type t = array[E.t]
+    let free (a : array[E.t] @ local) : unit = iter E.free a
+    let copy (a : array[E.t]) : array[E.t] = map E.copy a
+  end
+
+  implicit module Eq {E : Eq} : Eq with type t = array[E.t] = struct
+    type t = array[E.t]
+    let equal (a : array[E.t] @ local) (b : array[E.t] @ local) : bool =
+      let na = length a in
+      let nb = length b in
+      match Prim.Int.equal na nb with
+      | false -> false
+      | true ->
+        let loop i =
+          match Prim.Int.lt i na with
+          | false -> true
+          | true ->
+            (match E.equal a.[i] b.[i] with
+             | false -> false
+             | true -> loop (Prim.Int.add i 1))
+        in
+        loop 0 [@nontail]
+  end
+
+  implicit module Ord {O : Ord} : Ord with type t = array[O.t] = struct
+    type t = array[O.t]
+    let equal (a : array[O.t] @ local) (b : array[O.t] @ local) : bool =
+      let na = length a in
+      let nb = length b in
+      match Prim.Int.equal na nb with
+      | false -> false
+      | true ->
+        let loop i =
+          match Prim.Int.lt i na with
+          | false -> true
+          | true ->
+            (match O.equal a.[i] b.[i] with
+             | false -> false
+             | true -> loop (Prim.Int.add i 1))
+        in
+        loop 0 [@nontail]
+    let compare (a : array[O.t] @ local) (b : array[O.t] @ local) : int =
+      let na = length a in
+      let nb = length b in
+      let n = match Prim.Int.lt na nb with true -> na | false -> nb in
+      let loop i =
+        match Prim.Int.lt i n with
+        | false -> Prim.Int.compare na nb
+        | true ->
+          let c = O.compare a.[i] b.[i] in
+          (match Prim.Int.equal c 0 with
+           | true -> loop (Prim.Int.add i 1)
+           | false -> c)
+      in
+      loop 0 [@nontail]
+  end
+
+  implicit module Show {S : Show} : Show with type t = array[S.t] = struct
+    type t = array[S.t]
+    let show (a : array[S.t] @ local) : string =
+      let n = length a in
+      let loop i acc =
+        match Prim.Int.lt i 0 with
+        | true -> acc
+        | false -> loop (Prim.Int.sub i 1) (Cons (Box.make (S.show a.[i], acc)))
+      in
+      let parts = loop (Prim.Int.sub n 1) [] [@nontail] in
+      Prim.String.append "[|" (Prim.String.append (Prim.String.concat "; " parts) "|]")
+  end
+end
+
+implicit module Unit_ord : Ord with type t = unit = struct
+  type t = unit
+  let equal (_ : unit @ local) (_ : unit @ local) : bool = true
+  let compare (_ : unit @ local) (_ : unit @ local) : int = 0
+end
+
+implicit module Unit_show : Show with type t = unit = struct
+  type t = unit
+  let show (_ : unit @ local) : string = "()"
+end
+
+implicit module Bool_ord : Ord with type t = bool = struct
+  type t = bool
+  let equal (a : bool @ local) (b : bool @ local) : bool = Prim.Bool.equal a b
+  let compare (a : bool @ local) (b : bool @ local) : int =
+    match (a, b) with
+    | false, false -> 0
+    | true, true -> 0
+    | false, true -> -1
+    | true, false -> 1
+end
+
+implicit module Bool_show : Show with type t = bool = struct
+  type t = bool
+  let show (b : bool @ local) : string =
+    match b with
+    | true -> "true"
+    | false -> "false"
+end
+
+implicit module Char_ord : Ord with type t = char = struct
+  type t = char
+  let equal (a : char @ local) (b : char @ local) : bool = Prim.Char.equal a b
+  let compare (a : char @ local) (b : char @ local) : int =
+    Prim.Int.compare (Prim.Char.code a) (Prim.Char.code b)
+end
+
+implicit module Char_show : Show with type t = char = struct
+  type t = char
+  let show (c : char @ local) : string =
+    Prim.String.append "'" (Prim.String.append (Prim.Char.to_string c) "'")
+end
+
+implicit module Int_ord : Ord with type t = int = struct
+  type t = int
+  let equal (a : int @ local) (b : int @ local) : bool = Prim.Int.equal a b
+  let compare (a : int @ local) (b : int @ local) : int = Prim.Int.compare a b
+end
+
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (n : int @ local) : string = Prim.Int.to_string n
+end
+
+implicit module String_ord : Ord with type t = string = struct
+  type t = string
+  let equal (a : string @ local) (b : string @ local) : bool = Prim.String.equal a b
+  let compare (a : string @ local) (b : string @ local) : int = Prim.String.compare a b
+end
+
+implicit module String_show : Show with type t = string = struct
+  type t = string
+  let show (s : string @ local) : string =
+    Prim.String.append "\"" (Prim.String.append s "\"")
+end
+
+implicit module Option_free {E : Free} : Free with type t = option[E.t] = struct
+  type t = option[E.t]
+  let free (o : option[E.t] @ local) : unit =
+    match o with
+    | None -> ()
+    | Some x -> E.free x
+end
+
+implicit module Option_copy {E : Copy} : Copy with type t = option[E.t] = struct
+  type t = option[E.t]
+  let free (o : option[E.t] @ local) : unit =
+    match o with
+    | None -> ()
+    | Some x -> E.free x
+  let copy (o : option[E.t]) : option[E.t] =
+    match o with
+    | None -> None
+    | Some x -> Some (E.copy x)
+end
+
+implicit module Option_eq {E : Eq} : Eq with type t = option[E.t] = struct
+  type t = option[E.t]
+  let equal (a : option[E.t] @ local) (b : option[E.t] @ local) : bool =
+    match (a, b) with
+    | None, None -> true
+    | Some x, Some y -> E.equal x y
+    | _, _ -> false
+end
+
+implicit module Option_ord {O : Ord} : Ord with type t = option[O.t] = struct
+  type t = option[O.t]
+  let equal (a : option[O.t] @ local) (b : option[O.t] @ local) : bool =
+    match (a, b) with
+    | None, None -> true
+    | Some x, Some y -> O.equal x y
+    | _, _ -> false
+  let compare (a : option[O.t] @ local) (b : option[O.t] @ local) : int =
+    match (a, b) with
+    | None, None -> 0
+    | None, Some _ -> -1
+    | Some _, None -> 1
+    | Some x, Some y -> O.compare x y
+end
+
+implicit module Option_show {S : Show} : Show with type t = option[S.t] = struct
+  type t = option[S.t]
+  let show (o : option[S.t] @ local) : string =
+    match o with
+    | None -> "None"
+    | Some x -> Prim.String.append "Some(" (Prim.String.append (S.show x) ")")
+end
+
+implicit module List_free {E : Free} : Free with type t = list[E.t] = struct
+  type t = list[E.t]
+  let free (l : list[E.t] @ local) : unit =
+    match l with
+    | Nil -> ()
+    | Cons *(x, xs) -> E.free x; free xs
+end
+
+implicit module List_copy {E : Copy} : Copy with type t = list[E.t] = struct
+  type t = list[E.t]
+  let free (l : list[E.t] @ local) : unit =
+    match l with
+    | Nil -> ()
+    | Cons *(x, xs) -> E.free x; free xs
+  let copy (l : list[E.t]) : list[E.t] =
+    match l with
+    | Nil -> Nil
+    | Cons *(x, xs) -> Cons (Box.make (E.copy x, copy xs))
+end
+
+implicit module List_eq {E : Eq} : Eq with type t = list[E.t] = struct
+  type t = list[E.t]
+  let equal (a : list[E.t] @ local) (b : list[E.t] @ local) : bool =
+    match (a, b) with
+    | Nil, Nil -> true
+    | Cons *(x, xs), Cons *(y, ys) ->
+      (match E.equal x y with
+       | false -> false
+       | true -> equal xs ys)
+    | _, _ -> false
+end
+
+implicit module List_ord {O : Ord} : Ord with type t = list[O.t] = struct
+  type t = list[O.t]
+  let equal (a : list[O.t] @ local) (b : list[O.t] @ local) : bool =
+    match (a, b) with
+    | Nil, Nil -> true
+    | Cons *(x, xs), Cons *(y, ys) ->
+      (match O.equal x y with
+       | false -> false
+       | true -> equal xs ys)
+    | _, _ -> false
+  let compare (a : list[O.t] @ local) (b : list[O.t] @ local) : int =
+    match (a, b) with
+    | Nil, Nil -> 0
+    | Nil, Cons _ -> -1
+    | Cons _, Nil -> 1
+    | Cons *(x, xs), Cons *(y, ys) ->
+      let c = O.compare x y in
+      (match Prim.Int.equal c 0 with
+       | true -> compare xs ys
+       | false -> c)
+end
+
+implicit module List_show {S : Show} : Show with type t = list[S.t] = struct
+  type t = list[S.t]
+  let show (l : list[S.t] @ local) : string =
+    let map_show xs =
+      match xs with
+      | Nil -> Nil
+      | Cons *(x, rest) -> Cons (Box.make (S.show x, map_show rest))
+    in
+    Prim.String.append "[" (Prim.String.append (Prim.String.concat "; " (map_show l)) "]")
+end
+
+implicit module Result_free {A : Free} {E : Free} : Free with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let free (r : result[A.t, E.t] @ local) : unit =
+    match r with
+    | Ok x -> A.free x
+    | Error e -> E.free e
+end
+
+implicit module Result_copy {A : Copy} {E : Copy} : Copy with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let free (r : result[A.t, E.t] @ local) : unit =
+    match r with
+    | Ok x -> A.free x
+    | Error e -> E.free e
+  let copy (r : result[A.t, E.t]) : result[A.t, E.t] =
+    match r with
+    | Ok x -> Ok (A.copy x)
+    | Error e -> Error (E.copy e)
+end
+
+implicit module Result_eq {A : Eq} {E : Eq} : Eq with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let equal (a : result[A.t, E.t] @ local) (b : result[A.t, E.t] @ local) : bool =
+    match (a, b) with
+    | Ok x, Ok y -> A.equal x y
+    | Error x, Error y -> E.equal x y
+    | _, _ -> false
+end
+
+implicit module Result_ord {A : Ord} {E : Ord} : Ord with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let equal (a : result[A.t, E.t] @ local) (b : result[A.t, E.t] @ local) : bool =
+    match (a, b) with
+    | Ok x, Ok y -> A.equal x y
+    | Error x, Error y -> E.equal x y
+    | _, _ -> false
+  let compare (a : result[A.t, E.t] @ local) (b : result[A.t, E.t] @ local) : int =
+    match (a, b) with
+    | Ok x, Ok y -> A.compare x y
+    | Ok _, Error _ -> -1
+    | Error _, Ok _ -> 1
+    | Error x, Error y -> E.compare x y
+end
+
+implicit module Result_show {A : Show} {E : Show} : Show with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let show (r : result[A.t, E.t] @ local) : string =
+    match r with
+    | Ok x -> Prim.String.append "Ok(" (Prim.String.append (A.show x) ")")
+    | Error e -> Prim.String.append "Error(" (Prim.String.append (E.show e) ")")
+end
+
+implicit module Pair_eq {A : Eq} {B : Eq} : Eq with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  let equal (a : (A.t * B.t) @ local) (b : (A.t * B.t) @ local) : bool =
+    match (a, b) with
+    | (a1, a2), (b1, b2) ->
+      (match A.equal a1 b1 with
+       | false -> false
+       | true -> B.equal a2 b2)
+end
+
+implicit module Pair_ord {A : Ord} {B : Ord} : Ord with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  let equal (a : (A.t * B.t) @ local) (b : (A.t * B.t) @ local) : bool =
+    match (a, b) with
+    | (a1, a2), (b1, b2) ->
+      (match A.equal a1 b1 with
+       | false -> false
+       | true -> B.equal a2 b2)
+  let compare (a : (A.t * B.t) @ local) (b : (A.t * B.t) @ local) : int =
+    match (a, b) with
+    | (a1, a2), (b1, b2) ->
+      let c = A.compare a1 b1 in
+      (match Prim.Int.equal c 0 with
+       | true -> B.compare a2 b2
+       | false -> c)
+end
+
+implicit module Pair_show {A : Show} {B : Show} : Show with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  let show (p : (A.t * B.t) @ local) : string =
+    match p with
+    | (a, b) ->
+      Prim.String.append
+        "("
+        (Prim.String.append
+           (A.show a)
+           (Prim.String.append ", " (Prim.String.append (B.show b) ")")))
+end
+
+implicit module Triple_eq {A : Eq} {B : Eq} {C : Eq} : Eq with type t = A.t * B.t * C.t = struct
+  type t = A.t * B.t * C.t
+  let equal (a : (A.t * B.t * C.t) @ local) (b : (A.t * B.t * C.t) @ local) : bool =
+    match (a, b) with
+    | (a1, a2, a3), (b1, b2, b3) ->
+      (match A.equal a1 b1 with
+       | false -> false
+       | true ->
+         (match B.equal a2 b2 with
+          | false -> false
+          | true -> C.equal a3 b3))
+end
+
+implicit module Triple_ord {A : Ord} {B : Ord} {C : Ord} : Ord with type t = A.t * B.t * C.t = struct
+  type t = A.t * B.t * C.t
+  let equal (a : (A.t * B.t * C.t) @ local) (b : (A.t * B.t * C.t) @ local) : bool =
+    match (a, b) with
+    | (a1, a2, a3), (b1, b2, b3) ->
+      (match A.equal a1 b1 with
+       | false -> false
+       | true ->
+         (match B.equal a2 b2 with
+          | false -> false
+          | true -> C.equal a3 b3))
+  let compare (a : (A.t * B.t * C.t) @ local) (b : (A.t * B.t * C.t) @ local) : int =
+    match (a, b) with
+    | (a1, a2, a3), (b1, b2, b3) ->
+      let c1 = A.compare a1 b1 in
+      (match Prim.Int.equal c1 0 with
+       | false -> c1
+       | true ->
+         let c2 = B.compare a2 b2 in
+         (match Prim.Int.equal c2 0 with
+          | false -> c2
+          | true -> C.compare a3 b3))
+end
+
+implicit module Triple_show {A : Show} {B : Show} {C : Show} : Show with type t = A.t * B.t * C.t = struct
+  type t = A.t * B.t * C.t
+  let show (p : (A.t * B.t * C.t) @ local) : string =
+    match p with
+    | (a, b, c) ->
+      Prim.String.append
+        "("
+        (Prim.String.append
+           (A.show a)
+           (Prim.String.append
+              ", "
+              (Prim.String.append
+                 (B.show b)
+                 (Prim.String.append ", " (Prim.String.append (C.show c) ")")))))
 end
 
 module Stag = struct
@@ -349,12 +872,13 @@ module Stag = struct
       type t = Ty of string | Row of string
     end
 
-    (* Of a [with] clause: [lower <= upper], ['a : pointer_free], or ['a : unsized]. *)
+    (* Of a [with] clause: [lower <= upper], ['a : pointer_free], ['a : unsized], or [..'r : S]. *)
     module Constraint = struct
       type t =
         | Submode of ptr[Term.t * Term.t]
         | Pointer_free of Layout_var.t
         | Unsized of Layout_var.t
+        | Row_implicit of string * string
     end
   end
 
@@ -363,6 +887,7 @@ module Stag = struct
       | Var of string
       | Con of Path.t[Type_ref.t] * list[Arg.t]
       | Arrow of ptr[t * t]
+      | Implicit_arrow of ptr[string * Module_type.t * t]
       | Tuple of list[t]
       | Code of ptr[{`inner : t; `context : Row.t}]
       | Record of Row.t
@@ -453,6 +978,66 @@ module Stag = struct
     type t = string * Annot.t
   end
 
+  (* [{M : S}]. *)
+  module Implicit_param = struct
+    type t = string * Module_type.t
+  end
+
+  module Module_type = struct
+    (* [with type M.t['a] = ty] or [with module M = P]. *)
+    module Constraint = struct
+      type t =
+        | With_type of list[string] * Type_decl.t
+        | With_module of string * Path.t[Module_ref.t]
+    end
+
+    module Item = struct
+      type t =
+        | Type of Type_decl.t
+        | Val of {`name : string; `mut_ : bool; `ty : Type_expr.t}
+        | Exception of string * list[Type_expr.t]
+        | Module of string * Module_type.t
+        | Module_alias of string * Path.t[Module_ref.t]
+        | Implicit_module of {`name : string;
+                              `type_params : list[Type_decl.Param.t];
+                              `implicit_params : list[Implicit_param.t];
+                              `mty : Module_type.t;
+                              `fallback : bool}
+        | Module_type of string * Module_type.t
+        | Include of Module_type.t
+        | Default_modality of Mode_expr.t
+    end
+
+    type t =
+      | Path of string
+      | Sig of list[Item.t]
+      | With of ptr[t * Constraint.t]
+      | Functor of ptr[string * t * t]
+  end
+
+  module Module_expr = struct
+    type t =
+      | Struct of list[Toplevel.t]
+      | Path of Path.t[Module_ref.t]
+      | Apply of ptr[t * t]
+      | Unpack of ptr[Expr.t * option[Module_type.t]]
+      | Constrained of ptr[t * Module_type.t]
+  end
+
+  module Module_arg = struct
+    type t =
+      | Arg_path of Path.t[Module_ref.t]
+      | Arg_struct of list[Toplevel.t]
+  end
+
+  module Implicit_module_rhs = struct
+    type t =
+      | Implicit_struct of list[Toplevel.t]
+      | Implicit_alias of Path.t[Module_ref.t]
+      | Implicit_apply of {`functor_ : Path.t[Module_ref.t];
+                           `args : list[Module_arg.t]}
+  end
+
   (* [[@name "payload"]], [[@@name "payload"]] or [[@@@name "payload"]]. *)
   module Attribute = struct
     type t = {`name : string; `payload : option[string]}
@@ -505,14 +1090,15 @@ module Stag = struct
       | Lit of Lit.t
       | Var of Path.t[Value_ref.t] * Annot.t
       | App of ptr[t * t]
-      | Let of ptr[string * list[Binding.t] * Annot.t * t * t]
+      | Implicit_app of ptr[t * Path.t[Module_ref.t]]
+      | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * Annot.t * t * t]
       (* [let nonrec x = e in body]: [x] is not bound in [e]. *)
-      | Let_nonrec of ptr[string * list[Binding.t] * Annot.t * t * t]
+      | Let_nonrec of ptr[string * list[Implicit_param.t] * list[Binding.t] * Annot.t * t * t]
       | Seq of ptr[t * t]
       | Let_mut of ptr[string * Annot.t * t * t]
       | Assign of ptr[Path.t[Value_ref.t] * t]
       | Store of ptr[t * t]
-      | Fun of ptr[list[Binding.t] * t]
+      | Fun of ptr[list[Implicit_param.t] * list[Binding.t] * t]
       | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}]
       | Quote of ptr[t]
       | Tuple of list[t]
@@ -551,6 +1137,12 @@ module Stag = struct
       | Offset of list[Offset_step.t]
       (* [e.@o], [e] a place. *)
       | At_offset of ptr[t * t]
+      (* [let module M (: S)? = me in e] or [let implicit module M (: S)? = me in e]. *)
+      | Let_module of ptr[{`name : string;
+                           `mty : option[Module_type.t];
+                           `mod_expr : Module_expr.t;
+                           `body : t;
+                           `implicit_ : bool}]
       (* An expression from a sealed viewpoint, opaque to inspection. *)
       | Sealed of Sealed_expr.t
 
@@ -562,7 +1154,7 @@ module Stag = struct
     (* [fun_ ["x"; "y"] body] is [fun x y -> body]. *)
     let fun_ params body =
       let param name = (name, Annot.none) in
-      Fun (Ptr.make (map param params, body))
+      Fun (Ptr.make ([], map param params, body))
 
     let match_ e arms = Match (Ptr.make (e, arms))
 
@@ -589,13 +1181,13 @@ module Stag = struct
     (* [let_ name params equal body] is [let name params = equal in body]. *)
     let let_ name params equal body =
       let param name = (name, Annot.none) in
-      Let (Ptr.make (name, map param params, Annot.none, equal, body))
+      Let (Ptr.make (name, [], map param params, Annot.none, equal, body))
   end
 
   module Toplevel = struct
     type t =
-      | Let of string * list[Binding.t] * Annot.t * Expr.t
-      | Let_nonrec of string * list[Binding.t] * Annot.t * Expr.t
+      | Let of string * list[Implicit_param.t] * list[Binding.t] * Annot.t * Expr.t
+      | Let_nonrec of string * list[Implicit_param.t] * list[Binding.t] * Annot.t * Expr.t
       | Let_mut of string * Annot.t * Expr.t
       | Type of Type_decl.t
       | Type_nonrec of Type_decl.t
@@ -604,6 +1196,11 @@ module Stag = struct
       | Module of string * list[t]
       (* [module N = M.Sub]: the name, and the path. *)
       | Module_alias of string * Path.t[Module_ref.t]
+      | Implicit_module of {`name : string;
+                            `type_params : list[Type_decl.Param.t];
+                            `implicit_params : list[Implicit_param.t];
+                            `mty : option[Module_type.t];
+                            `rhs : Implicit_module_rhs.t}
       | Module_splice of string * Expr.t
       | Include of Expr.t
       | Expect_test of {`name : string; `body : Expr.t}
@@ -618,7 +1215,7 @@ module Stag = struct
     (* [let_ name params body] is [let name params = body]. *)
     let let_ name params body =
       let param name = (name, Annot.none) in
-      Let (name, map param params, Annot.none, body)
+      Let (name, [], map param params, Annot.none, body)
   end
 
   module Program = struct

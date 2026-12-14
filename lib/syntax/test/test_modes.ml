@@ -39,10 +39,10 @@ let%expect_test "mode expressions" =
   prog "let x @ = 1";
   [%expect
     {|
-    ((Let x () ((mode (Atoms (Local)))) (Lit (Int 1))))
-    ((Let x () ((mode (Var (Named m)))) (Lit (Int 1))))
-    ((Let x () ((mode (Atoms (Local Portable Gc)))) (Lit (Int 1))))
-    ((Let x () ((ty (Con int ())) (mode (Atoms (Const)))) (Lit (Int 1))))
+    ((Let x () () ((mode (Atoms (Local)))) (Lit (Int 1))))
+    ((Let x () () ((mode (Var (Named m)))) (Lit (Int 1))))
+    ((Let x () () ((mode (Atoms (Local Portable Gc)))) (Lit (Int 1))))
+    ((Let x () () ((ty (Con int ())) (mode (Atoms (Const)))) (Lit (Int 1))))
     t.stag:1:14-19: `local` and `local` are both locality modes
     t.stag:1:17-23: `regional` and `global` are both locality modes
     t.stag:1:8-13: unknown mode `bogus`, expected one of `const`, `portable`, `nonportable`, `static`, `gc`, `external`, `global`, `regional`, `local`, `writable`, `read_only`
@@ -59,11 +59,11 @@ let%expect_test "annotated parameters, results and variables" =
   prog "let f (x @ local, y) = x";
   [%expect
     {|
-    ((Let f
+    ((Let f ()
       ((x ((mode (Atoms (Local)))))
        (y ((ty (Con int ())) (mode (Var (Named m))))))
       ((ty (Con int ())) (mode (Atoms (Global)))) (Var x ())))
-    (Fun ((x ((mode (Atoms (Local)))))) (Var x ()))
+    (Fun () ((x ((mode (Atoms (Local)))))) (Var x ()))
     (Var x ((ty (Con int ())) (mode (Atoms (Local)))))
     (Var x ((mode (Atoms (Local)))))
     ((Let_mut x ((mode (Atoms (Local)))) (Lit (Int 1))))
@@ -134,9 +134,9 @@ let%expect_test "stack_, exclave_ and [@nontail]" =
     {|
     (Stack (Tuple ((Lit (Int 1)) (Lit (Int 2)))))
     (Exclave (App (Var f ()) (Var x ())))
-    (Let x () () (Stack (Record ((a (Lit (Int 1))))))
+    (Let x () () () (Stack (Record ((a (Lit (Int 1))))))
      (Exclave (Tuple ((Var x ()) (Var x ())))))
-    (Stack (Let x () () (Lit (Int 1)) (Var x ())))
+    (Stack (Let x () () () (Lit (Int 1)) (Var x ())))
     (App (App (Var f ()) (Stack (Var x ()))) (Var y ()))
     (Nontail (App (Var f ()) (Var x ())))
     (Tuple
@@ -152,7 +152,7 @@ let%expect_test "stack_, exclave_ and [@nontail]" =
     t.stag:1:3-13: `[@nontail]` is only written after an application, as in `f x [@nontail]`
     (Nontail (App (Var g ()) (Construct Some ((App (Var f ()) (Var x ()))))))
     (Region
-     (Let x () () (Stack (Construct Some ((Lit (Int 1)))))
+     (Let x () () () (Stack (Construct Some ((Lit (Int 1)))))
       (App (Var f ()) (Var x ()))))
     (Tuple
      ((Region (App (Var f ()) (Var x ())))
@@ -257,7 +257,7 @@ let%expect_test "mode constraints" =
   expr "match (x : int @ 'm with 'm <= portable) with y -> y";
   [%expect
     {|
-    ((Let compose ()
+    ((Let compose () ()
       ((ty
         (Constrained
          (Arrow (Arrow (Moded (Var b) (Var (Named n))) (Var c))
@@ -265,7 +265,7 @@ let%expect_test "mode constraints" =
            (Arrow (Var a) (Var c))))
          ((Submode (lower (Mode (Var (Named m)))) (upper (Mode (Var (Named n)))))))))
       (Var f ())))
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained
          (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
@@ -273,7 +273,7 @@ let%expect_test "mode constraints" =
           (Submode (lower (Mode (Var (Named n))))
            (upper (Mode (Atoms (Portable)))))))))
       (Var f ())))
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained (Arrow (Moded (Var a) (Var (Named m))) (Var a))
          ((Submode (lower (Mode (Atoms (Portable))))
@@ -287,7 +287,7 @@ let%expect_test "mode constraints" =
         ((Submode (lower (Mode (Var (Named m))))
           (upper (Mode (Atoms (Portable))))))))
       (mode (Var (Named m)))))
-    (Fun
+    (Fun ()
      ((x
        ((ty
          (Constrained (Con int ())
@@ -295,7 +295,7 @@ let%expect_test "mode constraints" =
             (upper (Mode (Var (Named n))))))))
         (mode (Var (Named m))))))
      (Var x ()))
-    ((Let f
+    ((Let f ()
       ((x
         ((ty
           (Constrained (Con int ())
@@ -355,14 +355,14 @@ let f : 'a @ 'm -> 'a @ 'n with stage('m) <= stage('n) and 'n <= portable = f
 |};
   [%expect
     {|
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained
          (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
          ((Submode (lower (Axis Stage (Var (Named m))))
            (upper (Axis Stage (Var (Named n)))))))))
       (Var f ())))
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained
          (Arrow (Moded (Var a) (Var (Named m))) (Moded (Var a) (Var (Named n))))
@@ -402,7 +402,7 @@ let f : 'a @ 'm -> 'a @ 'n with stage('n) <= const_if_static(provenance('m)) = f
 
     let f : 'a @ 'm -> 'a @ 'n with provenance('n) <= static_if_const(stage('m)) = f
     let f : 'a @ 'm -> 'a @ 'n with stage('n) <= const_if_static(provenance('m)) = f
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained (Con int ())
          ((Submode (lower (Meet (Axis Stage (Var (Named m))) Portable))
@@ -447,7 +447,7 @@ let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o with meet(stage('m), stage('n),
     let f : 'a @ 'm -> 'a @ 'n -> 'a @ 'k -> 'a @ 'o
           with meet(stage('m), stage('n), stage('k), stage('o)) <= stage('o) =
       f
-    ((Let f ()
+    ((Let f () ()
       ((ty
         (Constrained (Con int ())
          ((Submode
@@ -554,7 +554,7 @@ let%expect_test "a locality with a mode variable" =
      (Moded (Arrow (Moded (Var a) (Var_at Local (Named m))) (Con int ()))
       (Var_at Regional (Named n))))
     (Arrow (Moded (Var a) (Var_at Global Anonymous)) (Var a))
-    ((Let f ((x ((mode (Var_at Local (Named m))))))
+    ((Let f () ((x ((mode (Var_at Local (Named m))))))
       ((ty (Con int ())) (mode (Var_at Global (Named n)))) (Var x ())))
     ((Type
       ((name t) (params ((Mode p)))
@@ -795,7 +795,8 @@ let%expect_test "exclave and default stay identifiers" =
   prog "let f exclave = exclave_ exclave";
   [%expect
     {|
-    ((Let exclave () () (Lit (Int 1))) (Let default () () (Var exclave ())))
-    ((Let f ((exclave ())) () (Exclave (Var exclave ()))))
+    ((Let exclave () () () (Lit (Int 1)))
+     (Let default () () () (Var exclave ())))
+    ((Let f () ((exclave ())) () (Exclave (Var exclave ()))))
     |}]
 ;;

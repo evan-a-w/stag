@@ -16,7 +16,8 @@ let rec module_items (items : Signature.Item.t list) = function
       | Module_alias _
       | Module_type _
       | Module_functor _
-      | Functor _ -> None)
+      | Functor _
+      | Implicit_module _ -> None)
 ;;
 
 let resolutions (items : Signature.Item.t list) ~name =
@@ -44,13 +45,16 @@ let resolutions (items : Signature.Item.t list) ~name =
         :: constructors
       else constructors
     | Exception exn when String.equal exn.name name -> [ "exception" ]
+    | Module_type { name = mt_name; _ } when String.equal mt_name name ->
+      [ "module type" ]
     | Value _
     | Exception _
     | Module _
     | Module_alias _
     | Module_type _
     | Module_functor _
-    | Functor _ -> [])
+    | Functor _
+    | Implicit_module _ -> [])
 ;;
 
 let%expect_test "every name of [Prelude_name] names a declaration of the \
@@ -87,6 +91,8 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.None: constructor of type option
     prelude.Some: constructor of type option
     prelude.box: abstract type
+    prelude.Copy: module type
+    prelude.Free: module type
     prelude.list: variant type
     prelude.offset: abstract type
     prelude.option: variant type
@@ -96,8 +102,14 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Constructor_ref.t: abstract type
     prelude.Stag.Expr.t: variant type
     prelude.Stag.Field_ref.t: abstract type
+    prelude.Stag.Implicit_module_rhs.t: variant type
     prelude.Stag.Lit.t: variant type
+    prelude.Stag.Module_arg.t: variant type
+    prelude.Stag.Module_expr.t: variant type
     prelude.Stag.Module_ref.t: abstract type
+    prelude.Stag.Module_type.t: variant type
+    prelude.Stag.Module_type.Constraint.t: variant type
+    prelude.Stag.Module_type.Item.t: variant type
     prelude.Stag.Mode_expr.t: variant type
     prelude.Stag.Mode_expr.Atom.t: variant type
     prelude.Stag.Mode_expr.Axis.t: variant type

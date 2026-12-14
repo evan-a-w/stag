@@ -743,7 +743,13 @@ module Subst = struct
            ignore (memo_chain linked_tys chain idx : int);
            fill idx (Variant (build_row row));
            idx)
-      | TVar _ | TCon _ | TArrow _ | TTuple _ | TCode _ | TPackage _ ->
+      | TVar _
+      | TCon _
+      | TArrow _
+      | TTuple _
+      | TCode _
+      | TPackage _
+      | TImplicit _ ->
         (match chain with
          | [] -> add (build_ty_struct ty)
          | _ :: _ ->
@@ -807,6 +813,7 @@ module Subst = struct
         in
         pkg_depth := depth;
         Package { slots; types }
+      | TImplicit { body; _ } -> build_ty_struct (Type.canonical_ty body)
       | TRecord _ | TVariant _ -> assert false
     and build_row row = linked_row row ~chain:[]
     and linked_row (row : Type.row) ~chain =
@@ -979,6 +986,7 @@ module Subst = struct
         in
         pkg_depth := depth;
         Key.Package { slots; types }
+      | TImplicit { body; _ } -> go_ty ~ty_links ~row_links ~nodes body
     and go_row ~ty_links ~row_links:outer_row_links ~nodes (row : Type.row) =
       let rec collect seen ~spine ~field_row_links acc (row : Type.row) =
         match row with

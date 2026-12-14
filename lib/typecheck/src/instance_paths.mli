@@ -17,6 +17,9 @@ val unsubstitute : Level.t list -> Module_path.t -> Module_path.t
 (** [name], as [unsubstitute] gives paths. *)
 val unsubstitute_name : Level.t list -> Canonical_name.t -> Canonical_name.t
 
+(** The inverse of [unsubstitute], given [levels] innermost first. *)
+val resubstitute : Level.t list -> Module_path.t -> Module_path.t
+
 (** The inverse of [unsubstitute_name], given [levels] innermost first. *)
 val resubstitute_name : Level.t list -> Canonical_name.t -> Canonical_name.t
 

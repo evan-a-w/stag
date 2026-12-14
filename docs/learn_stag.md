@@ -2,16 +2,19 @@
 
 stag is a staged ML: OCaml-like syntax, by-value records and variants,
 explicit pointers, typed quotes (`.< e >.`) and splices (`.~e`) that run code
-at compile time, and OxCaml-style modes tracking *when* (stage), *where from*
-(provenance) and *how long* (locality) a value lives. It is implemented in
-OCaml. It compiles to LLVM IR that `clang` turns into native binaries (see
-[semantics.md](semantics.md); `stag run` interprets over the real runtime).
+at compile time (or at run time with `Stag.Code.run`), first-class and
+`unsized` modules, modular implicits, and OxCaml-style modes tracking *when*
+(stage), *where from* (provenance), *how long* (locality), and *whether
+writable* (access) a value is. It is implemented in OCaml. It compiles to LLVM
+IR that `clang` turns into native binaries (see [semantics.md](semantics.md);
+`stag run` interprets over the real runtime).
 
 ```sh
-stag check FILE.stag     # typecheck, print the signature
-stag check -modes FILE.stag  # ... with every mode and mode constraint
-stag run FILE.stag       # typecheck and evaluate
-stag test FILE.stag      # run let%expect_test tests (-promote to accept)
+stag check FILE.stag           # typecheck, print the signature
+stag check -modes FILE.stag    # ... with every mode and mode constraint
+stag print-interface FILE.stag # print an inferred .stagi interface
+stag run FILE.stag             # typecheck and evaluate
+stag test FILE.stag            # run let%expect_test tests (-promote to accept)
 stag fmt -inplace FILE.stag
 ```
 
@@ -267,6 +270,78 @@ let x = 1
 let f u = x <- 2                   (* Error: x is not mutable *)
 ```
 
+## Places, `&x` and offsets
+
+`&` takes a local pointer to a place: a `let mut` local (giving a `writable`
+pointer), an immutable local (giving a `read_only` pointer), or a field or
+dereference of one. `offset[s, a]` is a first-class typed byte offset into a
+record (`(.field)`), composed with `Offset.compose` and projected with `x.@o`
+or `&x.@o`.
+
+```stag
+type point = {x : int; y : int}
+type seg = {a : point; b : point}
+
+let bump_x _ =
+  let mut p = {x = 1; y = 2} in
+  let px = &p.x in
+  px.* <- 10;
+  p.x
+let bumped = bump_x ()              (* val bumped : int = 10 *)
+
+(* Immutable locals can be addressed too: the pointer is read_only. *)
+let peek _ =
+  let p = {x = 3; y = 4} in
+  let r = &p in
+  r.*.y
+let peeked = peek ()                (* val peeked : int = 4 *)
+
+(* First-class field offsets: write `(.f)` or `(.a.b)`, or compose them, and
+   project through values or pointers. *)
+let off_by : offset[seg, int] = Offset.compose (.b) (.y)
+let read_by (s : seg) = s.@off_by
+let seg_y = read_by {a = {x = 1; y = 2}; b = {x = 3; y = 9}}
+(* val seg_y : int = 9 *)
+
+let set_by _ =
+  let mut s = {a = {x = 1; y = 2}; b = {x = 3; y = 4}} in
+  let p = &s.@off_by in
+  p.* <- 99;
+  s.b.y
+let updated_y = set_by ()           (* val updated_y : int = 99 *)
+```
+
+```stag-error
+let bad _ =
+  let x = 1 in
+  let p = &x in
+  p.* <- 2
+(* Error: This is read_only *)
+```
+
+## Arrays
+
+`array[t]` is a growable mutable array: `[|a; b; c|]` is a literal, `a.[i]`
+reads, `a.[i] <- v` writes, `Array.push` appends, `Array.length` gives the
+length, and `[|a; b|]` / `[|a; ..|]` match in patterns.
+
+```stag
+let xs = [|10; 20; 30|]             (* val xs : array[int] *)
+let len = Array.length xs           (* val len : int = 3 *)
+let after =
+  xs.[1] <- 25;
+  Array.push xs 40;
+  (xs.[1], Array.length xs)
+(* val after : int * int = (25, 4) *)
+
+let doubled = Array.map (Int.mul 2) [|1; 2; 3|]
+let first_or_zero a =
+  match a with
+  | [| |] -> 0
+  | [| x; .. |] -> x
+let f0 = first_or_zero doubled      (* val f0 : int = 2 *)
+```
+
 ## Lists, options and results
 
 ```stag
@@ -319,10 +394,38 @@ let%expect_test "addition" =
 let%bench "fact" = Int.mul 2 3
 ```
 
-Each file is a module (`foo_bar.stag` is `Foo_bar`), files may refer to each
-other in any order, and there are no interface files yet. Projects are built by
-`stag-build`, from a `stag-project` file at the root and one `stag` stanza
-file per directory, dune-style (see [README.md](../README.md#stag-build)):
+Each file is a module (`foo_bar.stag` is `Foo_bar`), and files may refer to
+each other in any order. A `foo.stagi` beside `foo.stag` is its interface,
+sealing the file's module (hiding internal values and making types abstract;
+`stag print-interface FILE.stag` prints an inferred interface). Signatures can
+also seal submodules directly (`module M : S = struct ... end`), constrain
+types (`S with type t = int`), `include` other modules or signatures, and
+`open` a module's members into scope.
+
+```stag
+module type Counter = sig
+  type t
+  val make : int -> t
+  val inc : t -> int
+end
+
+module Counter : Counter = struct
+  type t = ptr[int]
+  let make n = Ptr.make n
+  let inc c =
+    let next = Int.add c.* 1 in
+    c.* <- next;
+    next
+end
+
+let c = Counter.make 0
+let first_two = (Counter.inc c, Counter.inc c)
+(* val first_two : int * int = (1, 2) *)
+```
+
+Projects are built by `stag-build`, from a `stag-project` file at the root and
+one `stag` stanza file per directory, dune-style (see
+[README.md](../README.md#stag-build)):
 
 ```stag-project
 -- math/stag
@@ -420,6 +523,149 @@ module S = Sets.Make (Int_ord)
 let e : Sets.Make(Int_ord).t = S.empty     (* S.t is abstract *)
 ```
 
+### First-class modules and `unsized` types
+
+A module matching a signature `S` can be packed into a first-class value of
+type `(module S)` (with `(module M : S)` or `(module struct ... end : S)`) and
+unpacked back into a local module with `let module M = (val pkg : S) in ...`.
+Abstract types declared `type t : unsized` allow packing implementations of
+different byte sizes behind the same package signature: values of an `unsized`
+type live behind pointers (`&M.state`, `ptr[t]`, `box[t]`), and generic
+functions can opt into them with `'a : unsized`.
+
+```stag
+module type Source = sig
+  type t : unsized
+  val mut state : t
+  val step : ptr[t] @ local -> int
+end
+
+let make_counter start : (module Source) =
+  (module struct
+    type t = int
+    let mut state = start
+    let step (p : ptr[int] @ local) =
+      let v = p.* in
+      p.* <- Int.add v 1;
+      v
+  end : Source)
+
+let make_fib _ : (module Source) =
+  (module struct
+    type t = int * int
+    let mut state = (0, 1)
+    let step (p : ptr[int * int] @ local) =
+      match p.* with
+      | (a, b) -> p.* <- (b, Int.add a b); a
+  end : Source)
+
+let next (s : (module Source)) =
+  let module S = (val s : Source) in
+  S.step (&S.state) [@nontail]
+
+let results =
+  let a = make_counter 10 in
+  let b = make_fib () in
+  (next a, next a, next b, next b, next b)
+(* val results : int * int * int * int * int = (10, 11, 0, 1, 1) *)
+```
+
+### Modular implicits, `Free` and `Copy`
+
+Modular implicits provide zero-cost, monomorphised ad-hoc polymorphism using
+ordinary module signatures. Declare instances with `implicit module` (ground,
+alias, type-parameterised `['a]`, or implicit functors `{E : S}`), require them
+with `{M : S}`, override explicitly with `{M}`, or bind locally with
+`let implicit module`. `[@@implicit.fallback]` marks a lower-priority default.
+
+```stag
+module type Printable = sig
+  type t
+  val render : t -> string
+end
+
+implicit module Int_printable : Printable with type t = int = struct
+  type t = int
+  let render n = Int.to_string n
+end
+
+implicit module Pair_printable {A : Printable} {B : Printable}
+  : Printable with type t = A.t * B.t = struct
+  type t = A.t * B.t
+  let render p =
+    match p with
+    | (a, b) ->
+      Core.String.concat "" ["("; A.render a; ", "; B.render b; ")"]
+end
+
+let render {P : Printable} (x : P.t) : string = P.render x
+
+let rendered = render (1, 2)        (* val rendered : string = "(1, 2)" *)
+
+(* Local override inside an expression. *)
+let hex_like =
+  let implicit module Custom : Printable with type t = int = struct
+    type t = int
+    let render n = String.append "#" (Int.to_string n)
+  end in
+  render (3, 4)
+(* val hex_like : string = "(#3, #4)" *)
+```
+
+The prelude defines `Free` (`val free : t @ local -> unit`), `Copy`
+(`include Free; val copy : t -> t`), and generic `free` and `copy`.
+Deeply immutable (`Access`-crossing) values get zero-cost `Free` and `Copy`
+automatically; tuples, structural records, closed polymorphic variants, and
+`box[t]` get compiler-synthesised `Free` and `Copy`; `option`, `list`,
+`result`, `Array`, `Core.Map`, and `Core.Lru` provide instances; and
+`Core.Copy.derive` / `Core.Free.derive` generate instances for nominal types.
+Raw `ptr[t]` intentionally has no default `Copy`/`Free`: choose `Shared.t`
+(aliased handle), `Owned.t` (deeply owned cell), or opt in with
+`{Ptr.Deep.Copy}` / `{Ptr.Shallow.Copy}`.
+
+```stag
+(* Deep copy of mutable containers and structural combinations. *)
+let a = [|1; 2; 3|]
+let b = copy a
+let isolated =
+  b.[0] <- 99;
+  (a.[0], b.[0])                    (* val isolated : int * int = (1, 99) *)
+
+(* Owned.t deep-copies; Shared.t shares the handle. *)
+let pair = (Owned.make 10, Shared.make 20)
+let pair2 = copy pair
+let ownership =
+  match pair2 with
+  | (o, s) ->
+    Owned.set o 11;
+    Shared.set s 22;
+    (Owned.get (match pair with (o0, _) -> o0),
+     Shared.get (match pair with (_, s0) -> s0))
+(* val ownership : int * int = (10, 22) *)
+
+(* Deriving Copy/Free and Sexp via modular implicits. *)
+type bag = {items : array[int]; tag : string}
+include .~(Core.Copy.derive (type bag))
+include .~(Core.Sexp.derive (type bag))
+
+let orig = {items = [|1; 2|]; tag = "a"}
+let cloned = copy orig
+let bag_ok =
+  cloned.items.[0] <- 7;
+  (orig.items.[0], cloned.items.[0], Core.Sexp.to_string (Core.Sexp.encode orig))
+(* val bag_ok : int * int * string = (1, 7, "((items(1 2))(tag a))") *)
+
+(* Row-polymorphic functions propagate row-level Copy/Free constraints. *)
+let dup_record (r : {`id : int; ..'r} with ..'r : Copy) = (r, copy r)
+```
+
+```stag-error
+(* Raw pointers require an explicit ownership choice. *)
+let p = Ptr.make 1
+let bad = copy p
+(* Error: No implicit `Copy` for ptr[int] *)
+```
+
 ## Staging
 
 ```stag
@@ -457,6 +703,11 @@ let c = cube 3                      (* val c : int = 27 *)
 include%inline .~[Stag.Toplevel.let_ "square" ["y"] (Stag.Code.erase (power 2 .< y >.))]
   let square y = Int.mul y (Int.mul y 1)
 end%inline
+
+(* Closed code can also be compiled and run at run time with Stag.Code.run
+   (compiled binaries opt in with `stag compile -runtime-codegen`). *)
+let run_cube = Stag.Code.run .< fun x -> .~(power 3 .< x >.) >.
+let twenty_seven = run_cube 3       (* val twenty_seven : int = 27 *)
 ```
 
 A name in scope inside a quote always means that variable. The quote embeds its
@@ -551,7 +802,7 @@ let answer = Answer.answer          (* val answer : int = 42 *)
 
 ## Modes
 
-Every value has a mode, a point on three independent axes, each ordered from
+Every value has a mode, a point on four independent axes, each ordered from
 most to least restrictive about the value (`a <= b`: an `a` may be used where
 a `b` is expected):
 
@@ -563,11 +814,27 @@ a `b` is expected):
 - **locality** `global <= regional <= local`: as OxCaml. `local` values live in
   the current function's region (a stack) and can't escape it; `regional` is
   local to an enclosing region.
+- **access** `writable <= read_only`: whether a value may be mutated through.
+  `read_only` is deep: anything reached through a `read_only` pointer, array,
+  record, or box is `read_only` too. Deeply immutable types (reaching no `ptr`
+  or `array`) cross the access axis automatically.
 
 Modes are inferred: nothing above needed one. They only show up when something
 doesn't fit, or when asked for. A ```` ```stag modes ```` block of this
 document prints signatures with modes; by default only modes other than the
 defaults are printed.
+
+```stag
+(* `read_only` lets a function promise not to mutate a pointer or array. *)
+let sum_pair (p : ptr[int * int] @ local read_only) =
+  match p.* with (a, b) -> Int.add a b
+let ro_sum = sum_pair (Ptr.make (4, 5))   (* val ro_sum : int = 9 *)
+```
+
+```stag-error
+let try_write (p : ptr[int] @ read_only) = p.* <- 1
+(* Error: This is read_only *)
+```
 
 ```stag
 (* stack_ allocates locally: the closure lives in sum3's region. *)

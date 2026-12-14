@@ -67,6 +67,11 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
     let* m = mode_expr m m' in
     let+ b = type_expr b b' in
     Type_expr.Curried_arrow (a, m, b)
+  | Implicit_arrow (n, s, b), Implicit_arrow (n', s', b') ->
+    let* n = name n n' in
+    let* s = module_type s s' in
+    let+ b = type_expr b b' in
+    Type_expr.Implicit_arrow (n, s, b)
   | Tuple ts, Tuple ts' ->
     let+ ts = list type_expr ts ts' in
     Type_expr.Tuple ts
@@ -128,6 +133,7 @@ and type_desc (g : Type_expr.desc) (w : Type_expr.desc) : Type_expr.desc option 
       | Con _
       | Arrow _
       | Curried_arrow _
+      | Implicit_arrow _
       | Tuple _
       | Code _
       | Record _
@@ -262,7 +268,12 @@ and mode_constraint
     -> Some generated
   | Unsized var, Unsized var' when Mode_expr.Layout_var.equal var var' ->
     Some generated
-  | (Submode _ | Pointer_free _ | Unsized _), _ -> None
+  | ( Row_implicit { row; sig_path }
+    , Row_implicit { row = row'; sig_path = sig_path' } )
+    when String.equal row row' ->
+    let+ sig_path = decl_path sig_path sig_path' in
+    Mode_expr.Constraint.Row_implicit { row; sig_path }
+  | (Submode _ | Pointer_free _ | Unsized _ | Row_implicit _), _ -> None
 
 and annot ({ ty; mode } : Annot.t) ({ ty = ty'; mode = mode' } : Annot.t) =
   let* ty = option type_expr ty ty' in
@@ -389,20 +400,27 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* f = expr f f' in
     let+ x = expr x x' in
     Expr.App (f, x)
-  | Let (n, bs, t, e, in_), Let (n', bs', t', e', in_') ->
+  | Implicit_app (f, m), Implicit_app (f', m') ->
+    let* f = expr f f' in
+    let+ m = decl_path m m' in
+    Expr.Implicit_app (f, m)
+  | Let (n, ips, bs, t, e, in_), Let (n', ips', bs', t', e', in_') ->
     let* n = binder n n' in
+    let* ips = list functor_param ips ips' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let* e = expr e e' in
     let+ in_ = expr in_ in_' in
-    Expr.Let (n, bs, t, e, in_)
-  | Let_nonrec (n, bs, t, e, in_), Let_nonrec (n', bs', t', e', in_') ->
+    Expr.Let (n, ips, bs, t, e, in_)
+  | Let_nonrec (n, ips, bs, t, e, in_), Let_nonrec (n', ips', bs', t', e', in_')
+    ->
     let* n = binder n n' in
+    let* ips = list functor_param ips ips' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let* e = expr e e' in
     let+ in_ = expr in_ in_' in
-    Expr.Let_nonrec (n, bs, t, e, in_)
+    Expr.Let_nonrec (n, ips, bs, t, e, in_)
   | Seq (a, b), Seq (a', b') ->
     let* a = expr a a' in
     let+ b = expr b b' in
@@ -421,10 +439,11 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* target = expr target target' in
     let+ value = expr value value' in
     Expr.Store (target, value)
-  | Fun (bs, e), Fun (bs', e') ->
+  | Fun (ips, bs, e), Fun (ips', bs', e') ->
+    let* ips = list functor_param ips ips' in
     let* bs = list binding bs bs' in
     let+ e = expr e e' in
-    Expr.Fun (bs, e)
+    Expr.Fun (ips, bs, e)
   | Splice { expr = e; subs }, Splice { expr = e'; subs = subs' } ->
     let* e = expr e e' in
     let+ subs = option (list (pair name (option expr))) subs subs' in
@@ -552,13 +571,20 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
     let* me = module_expr me me' in
     let+ mty = option module_type mty mty' in
     Expr.Pack (me, mty)
-  | ( Let_module { name = n; mty; mod_expr = me; body }
-    , Let_module { name = n'; mty = mty'; mod_expr = me'; body = body' } ) ->
+  | ( Let_module { name = n; mty; mod_expr = me; body; implicit_ }
+    , Let_module
+        { name = n'
+        ; mty = mty'
+        ; mod_expr = me'
+        ; body = body'
+        ; implicit_ = implicit_'
+        } )
+    when Bool.equal implicit_ implicit_' ->
     let* n = name n n' in
     let* mty = option module_type mty mty' in
     let* me = module_expr me me' in
     let+ body = expr body body' in
-    Expr.Let_module { name = n; mty; mod_expr = me; body }
+    Expr.Let_module { name = n; mty; mod_expr = me; body; implicit_ }
   | ( In_viewpoint { viewpoint; sealed_ty; expr = e }
     , In_viewpoint { viewpoint = vp'; sealed_ty = ty'; expr = e' } )
     when Module_path.equal viewpoint vp'
@@ -569,6 +595,7 @@ and expr_desc (g : Expr.desc) (w : Expr.desc) : Expr.desc option =
   | ( ( Lit _
       | Var _
       | App _
+      | Implicit_app _
       | Let _
       | Let_nonrec _
       | Let_mut _
@@ -734,6 +761,22 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
     let* n = name n n' in
     let+ p = decl_path p p' in
     Module_type.Item.Module_alias (n, p)
+  | ( Implicit_module
+        { name = n; type_params = tps; implicit_params = ips; mty; fallback }
+    , Implicit_module
+        { name = n'
+        ; type_params = tps'
+        ; implicit_params = ips'
+        ; mty = mty'
+        ; fallback = fallback'
+        } ) ->
+    let* fallback = same Bool.equal fallback fallback' in
+    let* n = name n n' in
+    let* tps = list (located (same Type_decl.Param.equal)) tps tps' in
+    let* ips = list functor_param ips ips' in
+    let+ mty = module_type mty mty' in
+    Module_type.Item.Implicit_module
+      { name = n; type_params = tps; implicit_params = ips; mty; fallback }
   | Module_type (n, s), Module_type (n', s') ->
     let* n = name n n' in
     let+ s = module_type s s' in
@@ -749,6 +792,7 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
       | Exception _
       | Module _
       | Module_alias _
+      | Implicit_module _
       | Module_type _
       | Include _
       | Default_modality _ )
@@ -758,18 +802,20 @@ and toplevel g w = located toplevel_desc g w
 
 and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
   match g, w with
-  | Let (n, bs, t, e), Let (n', bs', t', e') ->
+  | Let (n, ips, bs, t, e), Let (n', ips', bs', t', e') ->
     let* n = name n n' in
+    let* ips = list functor_param ips ips' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let+ e = expr e e' in
-    Toplevel.Let (n, bs, t, e)
-  | Let_nonrec (n, bs, t, e), Let_nonrec (n', bs', t', e') ->
+    Toplevel.Let (n, ips, bs, t, e)
+  | Let_nonrec (n, ips, bs, t, e), Let_nonrec (n', ips', bs', t', e') ->
     let* n = name n n' in
+    let* ips = list functor_param ips ips' in
     let* bs = list binding bs bs' in
     let* t = annot t t' in
     let+ e = expr e e' in
-    Toplevel.Let_nonrec (n, bs, t, e)
+    Toplevel.Let_nonrec (n, ips, bs, t, e)
   | Let_mut (n, t, e), Let_mut (n', t', e') ->
     let* n = name n n' in
     let* t = annot t t' in
@@ -842,6 +888,49 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
         args'
     in
     Toplevel.Module_apply { name = n; mty; functor_; args }
+  | ( Implicit_module
+        { name = n; type_params = tps; implicit_params = ips; mty; rhs }
+    , Implicit_module
+        { name = n'
+        ; type_params = tps'
+        ; implicit_params = ips'
+        ; mty = mty'
+        ; rhs = rhs'
+        } ) ->
+    let* n = name n n' in
+    let* tps = list (located (same Type_decl.Param.equal)) tps tps' in
+    let* ips = list functor_param ips ips' in
+    let* mty = option module_type mty mty' in
+    let+ rhs =
+      match rhs, rhs' with
+      | Implicit_struct ts, Implicit_struct ts' ->
+        let+ ts = toplevels ts ts' in
+        Implicit_module_rhs.Implicit_struct ts
+      | Implicit_alias p, Implicit_alias p' ->
+        let+ p = decl_path p p' in
+        Implicit_module_rhs.Implicit_alias p
+      | ( Implicit_apply { functor_; args }
+        , Implicit_apply { functor_ = functor'; args = args' } ) ->
+        let* functor_ = decl_path functor_ functor' in
+        let+ args =
+          list
+            (fun (arg : Module_arg.t) (arg' : Module_arg.t) ->
+              match arg, arg' with
+              | Arg_path p, Arg_path p' ->
+                let+ p = decl_path p p' in
+                Module_arg.Arg_path p
+              | Arg_struct ts, Arg_struct ts' ->
+                let+ ts = located toplevels ts ts' in
+                Module_arg.Arg_struct ts
+              | (Arg_path _ | Arg_struct _), _ -> None)
+            args
+            args'
+        in
+        Implicit_module_rhs.Implicit_apply { functor_; args }
+      | (Implicit_struct _ | Implicit_alias _ | Implicit_apply _), _ -> None
+    in
+    Toplevel.Implicit_module
+      { name = n; type_params = tps; implicit_params = ips; mty; rhs }
   | Module_splice (n, e, x), Module_splice (n', e', x') ->
     let* n = name n n' in
     let* e = expr e e' in
@@ -890,6 +979,7 @@ and toplevel_desc (g : Toplevel.desc) (w : Toplevel.desc) =
       | Module_type _
       | Functor _
       | Module_apply _
+      | Implicit_module _
       | Module_splice _
       | Include _
       | Expect_test _

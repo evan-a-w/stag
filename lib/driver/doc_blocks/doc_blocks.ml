@@ -152,8 +152,9 @@ let claims code = List.concat_map (comments code) ~f:claim
 
 let signature_items signature =
   let starts_item line =
-    List.exists [ "val "; "type "; "exception "; "module "; "end" ] ~f:(fun p ->
-      String.is_prefix (String.lstrip line) ~prefix:p)
+    List.exists
+      [ "val "; "type "; "exception "; "module "; "implicit "; "end" ]
+      ~f:(fun p -> String.is_prefix (String.lstrip line) ~prefix:p)
   in
   List.fold (String.split_lines signature) ~init:[] ~f:(fun acc line ->
     match acc with

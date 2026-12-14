@@ -130,6 +130,14 @@ module Error_key = struct
           { name : string
           ; defined_at : Loc.t
           }
+      | Signature_not_implicit of
+          { name : string
+          ; defined_at : Loc.t
+          }
+      | Signature_implicit_mismatch of
+          { name : string
+          ; reason : string
+          }
       | Signature_module_alias_mismatch of
           { name : string
           ; expected : Syntax.Decl_path.t
@@ -348,11 +356,31 @@ module Error_key = struct
       | Package_functor_sig
       | Package_polymorphic_value of string
       | Package_mode_polymorphic_value of string
+      | Package_implicit_value of string
+      | Package_implicit_module of string
       | Package_unsized_value of string * string * string
       | Package_type_unknown
       | Not_a_package of string
       | Unpack_type_unknown
       | Local_module_unsupported of string
+      | Misplaced_implicit_arrow
+      | Row_implicit_in_declaration of string
+      | Implicit_functor_sig
+      | Implicit_module_missing_sig of string
+      | Implicit_module_no_named_sig of string
+      | Implicit_module_unsupported_param of string * string
+      | Implicit_non_decreasing of string * string * string
+      | No_implicit_found of string * string * bool * string list
+      | Ambiguous_implicit of string * string * string list
+      | Implicit_resolution_depth_exceeded of string * string * int
+      | Implicit_specialize_depth_exceeded of Canonical_name.t * int
+      | Too_many_implicit_args of int * int
+      | Not_an_implicit_function
+      | Implicit_arg_mismatch of string * string * string
+      | Implicit_local_unpacked_package of string
+      | Implicit_type_param_in_nominal_type of string * string
+      | Implicit_type_param_not_generalized of string * string
+      | Higher_rank_implicit
       | Already_reported
       | Alias_unresolvable of Module_path.t
       | Internal_error of string
@@ -413,6 +441,10 @@ module Error_key = struct
         Signature_module_type_mismatch { name; defined_at }
       | Signature_not_mutable { name; defined_at } ->
         Signature_not_mutable { name; defined_at }
+      | Signature_not_implicit { name; defined_at } ->
+        Signature_not_implicit { name; defined_at }
+      | Signature_implicit_mismatch { name; reason } ->
+        Signature_implicit_mismatch { name; reason }
       | Signature_module_alias_mismatch { name; expected } ->
         Signature_module_alias_mismatch { name; expected }
       | Module_alias_cycle s -> Module_alias_cycle s
@@ -561,12 +593,44 @@ module Error_key = struct
       | Package_polymorphic_value { name } -> Package_polymorphic_value name
       | Package_mode_polymorphic_value { name } ->
         Package_mode_polymorphic_value name
+      | Package_implicit_value { name } -> Package_implicit_value name
+      | Package_implicit_module { name } -> Package_implicit_module name
       | Package_unsized_value { kind; name; ty } ->
         Package_unsized_value (kind, name, ty)
       | Package_type_unknown -> Package_type_unknown
       | Not_a_package { got } -> Not_a_package got
       | Unpack_type_unknown -> Unpack_type_unknown
       | Local_module_unsupported what -> Local_module_unsupported what
+      | Misplaced_implicit_arrow -> Misplaced_implicit_arrow
+      | Row_implicit_in_declaration row -> Row_implicit_in_declaration row
+      | Implicit_functor_sig -> Implicit_functor_sig
+      | Implicit_module_missing_sig name -> Implicit_module_missing_sig name
+      | Implicit_module_no_named_sig { name } ->
+        Implicit_module_no_named_sig name
+      | Implicit_module_unsupported_param { name; param } ->
+        Implicit_module_unsupported_param (name, param)
+      | Implicit_non_decreasing { name; param; reason } ->
+        Implicit_non_decreasing (name, param, reason)
+      | No_implicit_found { sig_name; target_types; unconstrained_var; trace }
+        -> No_implicit_found (sig_name, target_types, unconstrained_var, trace)
+      | Ambiguous_implicit { sig_name; target_types; candidates } ->
+        Ambiguous_implicit (sig_name, target_types, candidates)
+      | Implicit_resolution_depth_exceeded { sig_name; target_types; limit } ->
+        Implicit_resolution_depth_exceeded (sig_name, target_types, limit)
+      | Implicit_specialize_depth_exceeded { name; limit } ->
+        Implicit_specialize_depth_exceeded (name, limit)
+      | Too_many_implicit_args { expected; got } ->
+        Too_many_implicit_args (expected, got)
+      | Not_an_implicit_function -> Not_an_implicit_function
+      | Implicit_arg_mismatch { param; arg; reason } ->
+        Implicit_arg_mismatch (param, arg, reason)
+      | Implicit_local_unpacked_package name ->
+        Implicit_local_unpacked_package name
+      | Implicit_type_param_in_nominal_type { type_name; param } ->
+        Implicit_type_param_in_nominal_type (type_name, param)
+      | Implicit_type_param_not_generalized { name; param } ->
+        Implicit_type_param_not_generalized (name, param)
+      | Higher_rank_implicit -> Higher_rank_implicit
       | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
       | Internal_error e -> Internal_error (Error.to_string_mach e)

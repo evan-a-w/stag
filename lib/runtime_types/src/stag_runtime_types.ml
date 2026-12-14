@@ -566,7 +566,7 @@ and expand t context (ty : Type.ty) : (Shape.t, Error.t) Result.t =
       match builtin ~name ~args with
       | Some shape -> shape
       | None -> declared t context ~name ~args)
-  | TArrow _ | TCode _ | TPackage _ -> Ok Ptr
+  | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> Ok Ptr
   | TTuple tys -> struct_ t context tys
   | TRecord { id; row } ->
     let row = substitute_row context row in

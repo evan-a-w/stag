@@ -34,9 +34,9 @@ type nonrec u = | A | B
 
     type nonrec t['a] = list[t['a]]
     type nonrec u = A | B
-    ((Let_nonrec f ((x ())) ()
-      (Let_nonrec x () () (App (App (Var Int.add ()) (Var x ())) (Lit (Int 1)))
-       (Var x ())))
+    ((Let_nonrec f () ((x ())) ()
+      (Let_nonrec x () () ()
+       (App (App (Var Int.add ()) (Var x ())) (Lit (Int 1))) (Var x ())))
      (Type
       ((name t) (params ((Ty a)))
        (kind (Alias (Con list ((Ty (Con t ((Ty (Var a))))))))) (nonrec_)))
@@ -224,7 +224,7 @@ let lifted = Stag.Code.erase .< fun (s : string) -> let nonrec s = String.length
     (lifted
      (Stag.Expr.Fun
       (Ptr
-       (Tuple
+       (Tuple (Nil)
         (Cons
          (Tuple (String s)
           ((mode (None))
@@ -233,7 +233,7 @@ let lifted = Stag.Code.erase .< fun (s : string) -> let nonrec s = String.length
          (Nil))
         (Stag.Expr.Let
          (Ptr
-          (Tuple (String s_1) (Nil) ((mode (None)) (ty (None)))
+          (Tuple (String s_1) (Nil) (Nil) ((mode (None)) (ty (None)))
            (Stag.Expr.App
             (Ptr
              (Tuple

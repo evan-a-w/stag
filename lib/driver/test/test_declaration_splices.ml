@@ -108,7 +108,7 @@ include .~(Cons (Box.make (
   (Stag.Toplevel.Expect_test
      { `name = "generated"
      ; `body =
-         Stag.Expr.Let (Ptr.make ( ("u", Nil, Stag.Annot.none,
+         Stag.Expr.Let (Ptr.make ( ("u", Nil, Nil, Stag.Annot.none,
            Stag.Expr.App (Ptr.make ( (Stag.Expr.var "print_endline", Stag.Expr.string "hi"))),
            Stag.Expr.Expect "wrong"))) },
    Nil))))
@@ -140,7 +140,7 @@ let%expect_test "written" = print_endline "w"; [%expect "wrong"]
       (Stag.Toplevel.Expect_test
          { `name = "generated"
          ; `body =
-             Stag.Expr.Let (Ptr.make ( ("u", Nil, Stag.Annot.none,
+             Stag.Expr.Let (Ptr.make ( ("u", Nil, Nil, Stag.Annot.none,
                Stag.Expr.App (Ptr.make ( (Stag.Expr.var "print_endline", Stag.Expr.string "hi"))),
                Stag.Expr.Expect "wrong"))) },
        Nil))))
@@ -157,7 +157,8 @@ let pair = Cons (Box.make ( (Stag.Expr.int 1, Cons (Box.make ( (Stag.Expr.int 2,
 include .~(value "some" (Stag.Expr.construct "Some" pair))
 include .~(value "swap"
   (Stag.Expr.Fun (Ptr.make (
-    ( Cons (Box.make ( (("o", Stag.Annot.none), Nil)))
+    ( Nil
+    , Cons (Box.make ( (("o", Stag.Annot.none), Nil)))
     , Stag.Expr.Match (Ptr.make (
         ( Stag.Expr.var "o"
         , Cons (Box.make (

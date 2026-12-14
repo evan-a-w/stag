@@ -120,7 +120,7 @@ module M = struct
   type f = {x : t[int]}
   let wrap x = T x
   let use (x : t[int]) y = y
-  let code c = .<use free .~c>.
+  let code c = .<use free_var .~c>.
 end
 |};
   [%expect
@@ -131,7 +131,7 @@ end
       type f = { x : t[int] }
       val wrap : 'a -> t['a]
       val use : t[int] -> 'a -> 'a
-      val code : <'a>{..'b} -> <'a>{free : mut?'c t[int]; ..'d} where ..'b <= {free : mut?'c t[int]; ..'d}
+      val code : <'a>{..'b} -> <'a>{free_var : mut?'c t[int]; ..'d} where ..'b <= {free_var : mut?'c t[int]; ..'d}
     end
     |}]
 ;;

@@ -10,9 +10,9 @@ let%expect_test "a free variable of code spliced at toplevel, in a file" =
     {|
 let n = Int.to_string 3
 let code = forget n in .<(n, x)>.
-let implicit x = .~code
+let implicit_splice x = .~code
 let main =
-  match implicit true with
+  match implicit_splice true with
   | (a, b) -> print_endline a; print_endline (match b with true -> "true" | false -> "false")
 |};
   [%expect
@@ -20,7 +20,7 @@ let main =
     module A : sig
       val n : string
       val code : <'a * 'b>{n : 'a; x : 'b; ..'c}
-      val implicit : 'a -> string * 'a
+      val implicit_splice : 'a -> string * 'a
       val main : unit
     end
     --- output ---

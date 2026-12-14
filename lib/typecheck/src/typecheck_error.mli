@@ -141,6 +141,14 @@ module Kind : sig
         { name : string
         ; defined_at : Loc.t
         }
+    | Signature_not_implicit of
+        { name : string
+        ; defined_at : Loc.t
+        }
+    | Signature_implicit_mismatch of
+        { name : string
+        ; reason : string
+        }
     | Signature_module_alias_mismatch of
         { name : string
         ; expected : Syntax.Decl_path.t
@@ -148,6 +156,8 @@ module Kind : sig
     | Package_functor_sig
     | Package_polymorphic_value of { name : string }
     | Package_mode_polymorphic_value of { name : string }
+    | Package_implicit_value of { name : string }
+    | Package_implicit_module of { name : string }
     | Package_unsized_value of
         { kind : string
         ; name : string
@@ -157,6 +167,60 @@ module Kind : sig
     | Not_a_package of { got : string }
     | Unpack_type_unknown
     | Local_module_unsupported of string
+    | Misplaced_implicit_arrow
+    | Row_implicit_in_declaration of string
+    | Implicit_functor_sig
+    | Implicit_module_missing_sig of string
+    | Implicit_module_no_named_sig of { name : string }
+    | Implicit_module_unsupported_param of
+        { name : string
+        ; param : string
+        }
+    | Implicit_non_decreasing of
+        { name : string
+        ; param : string
+        ; reason : string
+        }
+    | No_implicit_found of
+        { sig_name : string
+        ; target_types : string
+        ; unconstrained_var : bool
+        ; trace : string list
+        }
+    | Ambiguous_implicit of
+        { sig_name : string
+        ; target_types : string
+        ; candidates : string list
+        }
+    | Implicit_resolution_depth_exceeded of
+        { sig_name : string
+        ; target_types : string
+        ; limit : int
+        }
+    | Implicit_specialize_depth_exceeded of
+        { name : Canonical_name.t
+        ; limit : int
+        }
+    | Too_many_implicit_args of
+        { expected : int
+        ; got : int
+        }
+    | Not_an_implicit_function
+    | Implicit_arg_mismatch of
+        { param : string
+        ; arg : string
+        ; reason : string
+        }
+    | Implicit_local_unpacked_package of string
+    | Implicit_type_param_in_nominal_type of
+        { type_name : string
+        ; param : string
+        }
+    | Implicit_type_param_not_generalized of
+        { name : string
+        ; param : string
+        }
+    | Higher_rank_implicit
     | Module_alias_cycle of string
     | Functor_as_module of string
     | Functor_instantiated_infinitely of Canonical_name.t

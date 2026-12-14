@@ -208,6 +208,13 @@ module Ident = struct
       raise_s [%message "Typed.Ident.set_mode: its mode is set" (t : t)]
     | None -> raise_s [%message "Typed.Ident.set_mode: it has no info" (t : t)]
   ;;
+
+  let map_info t ~owner ~f =
+    check_owner t ~owner ~what:"map_info";
+    match t.info with
+    | Some info -> t.info <- Some (f info)
+    | None -> ()
+  ;;
 end
 
 module Toplevel_ident = struct
@@ -466,6 +473,38 @@ module Pattern = struct
     | Or (p, q) -> is_irrefutable p || is_irrefutable q
     | Poly_record { fields; rest = _ } ->
       List.for_all fields ~f:(fun (_, pattern) -> is_irrefutable pattern)
+  ;;
+
+  let rec map_types t ~owner ~f =
+    let map_ident ident =
+      Ident.map_info ident ~owner ~f:(fun info -> { info with ty = f info.ty })
+    in
+    let sub p = map_types p ~owner ~f in
+    let desc : t Desc.t =
+      match t.desc with
+      | Any | Lit _ | Poly_variant (_, None) -> t.desc
+      | Var ident ->
+        map_ident ident;
+        Var ident
+      | Tuple ps -> Tuple (List.map ps ~f:sub)
+      | Array { items; open_ } -> Array { items = List.map items ~f:sub; open_ }
+      | Construct (c, ps) -> Construct (c, List.map ps ~f:sub)
+      | Dynamic_exception ({ args; arg_tys; _ } as de) ->
+        Dynamic_exception
+          { de with args = List.map args ~f:sub; arg_tys = List.map arg_tys ~f }
+      | Record fields -> Record (List.map fields ~f:(fun (k, p) -> k, sub p))
+      | Poly_record { fields; rest } ->
+        (match rest with
+         | Bind ident -> map_ident ident
+         | Closed | Open -> ());
+        Poly_record
+          { fields = List.map fields ~f:(fun (k, p) -> k, sub p); rest }
+      | Deref p -> Deref (sub p)
+      | Poly_variant (tag, Some p) -> Poly_variant (tag, Some (sub p))
+      | Or (p, q) -> Or (sub p, sub q)
+      | Error ps -> Error (List.map ps ~f:sub)
+    in
+    { t with desc; ty = f t.ty }
   ;;
 end
 
@@ -1076,6 +1115,177 @@ module Expr = struct
 
   let map_children = Traverse_identity.map_children
 
+  let map_slot_kinds ~f (slot_kinds : Type.Package_slot.t list) =
+    List.map slot_kinds ~f:(fun (s : Type.Package_slot.t) ->
+      let kind : Type.Package_slot.kind =
+        match s.kind with
+        | Val ty -> Val (f ty)
+        | Mut ty -> Mut (f ty)
+        | Unsized_val ty -> Unsized_val (f ty)
+        | Unsized_mut ty -> Unsized_mut (f ty)
+        | Exn -> Exn
+      in
+      { s with kind })
+  ;;
+
+  let rec map_types t ~owner ~f =
+    let map_ident ident =
+      Ident.map_info ident ~owner ~f:(fun info -> { info with ty = f info.ty })
+    in
+    let sub e = map_types e ~owner ~f in
+    let desc : t Desc.t =
+      match t.desc with
+      | Lit _
+      | Var _
+      | Offset_base
+      | Expect _
+      | External _
+      | Type _
+      | Fresh_exn _
+      | Poly_variant (_, None) -> t.desc
+      | App (e1, e2) -> App (sub e1, sub e2)
+      | Let let_ ->
+        map_ident let_.ident;
+        List.iter let_.args ~f:map_ident;
+        Let { let_ with body = sub let_.body; in_ = sub let_.in_ }
+      | Let_mut let_ ->
+        map_ident let_.ident;
+        Let_mut { let_ with body = sub let_.body; in_ = sub let_.in_ }
+      | Seq (e1, e2) -> Seq (sub e1, sub e2)
+      | Assign (vr, views, e) -> Assign (vr, views, sub e)
+      | Store (e1, e2) -> Store (sub e1, sub e2)
+      | Fun fun_ ->
+        Nonempty_list.iter fun_.args ~f:map_ident;
+        Fun { fun_ with body = sub fun_.body }
+      | Annotated (e, annot) -> Annotated (sub e, annot)
+      | Marked (m, e) -> Marked (m, sub e)
+      | Settled_splice settled ->
+        (match Settled_splice.get settled with
+         | `Settled e -> Settled_splice (Settled_splice.of_settled (sub e))
+         | `Unsettled code ->
+           Settled_splice (Settled_splice.create ~code:(sub code)))
+      | Splice { code; subs } ->
+        let subs =
+          match subs with
+          | Explicit subs ->
+            Subs.Explicit (List.map subs ~f:(fun (k, e) -> k, sub e))
+          | Implicit _ -> subs
+        in
+        Splice { code = sub code; subs }
+      | Toplevel_splice { code; expansion } ->
+        Toplevel_splice { code = sub code; expansion = sub expansion }
+      | Quote { body; viewpoint } -> Quote { body = sub body; viewpoint }
+      | In_viewpoint { viewpoint; sealed_ty; expr } ->
+        In_viewpoint
+          { viewpoint; sealed_ty = Option.map sealed_ty ~f; expr = sub expr }
+      | Tuple es -> Tuple (List.map es ~f:sub)
+      | Array es -> Array (List.map es ~f:sub)
+      | Index (e1, e2) -> Index (sub e1, sub e2)
+      | Index_set (e1, e2, e3) -> Index_set (sub e1, sub e2, sub e3)
+      | Deref e -> Deref (sub e)
+      | Addr e -> Addr (sub e)
+      | Offset e -> Offset (sub e)
+      | At_offset (e1, e2) -> At_offset (sub e1, sub e2)
+      | Construct (c, es) -> Construct (c, List.map es ~f:sub)
+      | Record { record; fields } ->
+        Record { record; fields = List.map fields ~f:(fun (k, e) -> k, sub e) }
+      | Field (e, fld) -> Field (sub e, fld)
+      | Record_update { record; expr; fields } ->
+        Record_update
+          { record
+          ; expr = sub expr
+          ; fields = List.map fields ~f:(fun (k, e) -> k, sub e)
+          }
+      | Match { scrutinee; cases; exception_cases } ->
+        let map_cases =
+          List.map ~f:(fun (p, e) -> Pattern.map_types p ~owner ~f, sub e)
+        in
+        Match
+          { scrutinee = sub scrutinee
+          ; cases = map_cases cases
+          ; exception_cases = map_cases exception_cases
+          }
+      | Poly_record fields ->
+        Poly_record (List.map fields ~f:(fun (k, e) -> k, sub e))
+      | Poly_field (e, lbl) -> Poly_field (sub e, lbl)
+      | Poly_extend (fields, e) ->
+        Poly_extend (List.map fields ~f:(fun (k, e) -> k, sub e), sub e)
+      | Poly_restrict (e, lbl) -> Poly_restrict (sub e, lbl)
+      | Poly_update (e, fields) ->
+        Poly_update (sub e, List.map fields ~f:(fun (k, e) -> k, sub e))
+      | Poly_variant (tag, Some e) -> Poly_variant (tag, Some (sub e))
+      | Pack { slots; slot_kinds } ->
+        let slots =
+          List.map slots ~f:(function
+            | Pack_slot.Val e -> Pack_slot.Val (sub e)
+            | Mut (Package_slot s) ->
+              Mut
+                (Package_slot
+                   { s with
+                     pkg = sub s.pkg
+                   ; slot_kinds = map_slot_kinds ~f s.slot_kinds
+                   })
+            | Mut ((Local _ | Toplevel _) as target) -> Mut target
+            | Exn (Package_slot s) ->
+              Exn
+                (Package_slot
+                   { s with
+                     pkg = sub s.pkg
+                   ; slot_kinds = map_slot_kinds ~f s.slot_kinds
+                   })
+            | Exn ((Static _ | Local _) as src) -> Exn src)
+        in
+        Pack { slots; slot_kinds = map_slot_kinds ~f slot_kinds }
+      | Package_get { pkg; index; slot_kinds } ->
+        Package_get
+          { pkg = sub pkg; index; slot_kinds = map_slot_kinds ~f slot_kinds }
+      | Package_get_mut { pkg; index; slot_kinds; content_ty } ->
+        Package_get_mut
+          { pkg = sub pkg
+          ; index
+          ; slot_kinds = map_slot_kinds ~f slot_kinds
+          ; content_ty = f content_ty
+          }
+      | Package_set_mut { pkg; index; slot_kinds; content_ty; value } ->
+        Package_set_mut
+          { pkg = sub pkg
+          ; index
+          ; slot_kinds = map_slot_kinds ~f slot_kinds
+          ; content_ty = f content_ty
+          ; value = sub value
+          }
+      | Package_addr { pkg; index; slot_kinds; content_ty } ->
+        Package_addr
+          { pkg = sub pkg
+          ; index
+          ; slot_kinds = map_slot_kinds ~f slot_kinds
+          ; content_ty = f content_ty
+          }
+      | Package_addr_mut { pkg; index; slot_kinds; content_ty } ->
+        Package_addr_mut
+          { pkg = sub pkg
+          ; index
+          ; slot_kinds = map_slot_kinds ~f slot_kinds
+          ; content_ty = f content_ty
+          }
+      | Dynamic_exn_construct { source; modalities; args } ->
+        let source =
+          match source with
+          | Exn_source.Package_slot s ->
+            Exn_source.Package_slot
+              { s with
+                pkg = sub s.pkg
+              ; slot_kinds = map_slot_kinds ~f s.slot_kinds
+              }
+          | (Static _ | Local _) as src -> src
+        in
+        Dynamic_exn_construct
+          { source; modalities; args = List.map args ~f:sub }
+      | Error es -> Error (List.map es ~f:sub)
+    in
+    { t with desc; ty = f t.ty }
+  ;;
+
   let iter_children t ~(f @ local) =
     match t.desc with
     | Settled_splice settled ->
@@ -1290,6 +1500,7 @@ module Program = struct
 
   type t =
     { sccs : Scc.t list
+    ; implicit_templates : Toplevel.t list
     ; items : Item.t list
     ; expect_tests : Expect_test.t list
     ; benches : Bench.t list
@@ -1300,6 +1511,7 @@ module Program = struct
 
   let exprs
     { sccs
+    ; implicit_templates
     ; items = _
     ; expect_tests
     ; benches
@@ -1309,6 +1521,7 @@ module Program = struct
     =
     List.concat_map sccs ~f:(fun (scc : Scc.t) ->
       List.map scc.members ~f:(fun (member : Toplevel.t) -> member.body))
+    @ List.map implicit_templates ~f:(fun (member : Toplevel.t) -> member.body)
     @ List.map expect_tests ~f:(fun (test : Expect_test.t) -> test.body)
     @ List.concat_map benches ~f:(fun (bench : Bench.t) ->
       bench.body

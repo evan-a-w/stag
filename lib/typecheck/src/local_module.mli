@@ -66,11 +66,17 @@ type t =
   ; exceptions : Exn_binding.t String.Map.t
   ; submodules : t String.Map.t
   ; module_types : Compiled_sig.t String.Map.t
+  ; implicit_modules : Compiled_sig.Implicit_module.t list
   ; real_scope : Module_scope.t option
   ; viewpoint : Module_scope.t option
+  ; from_package : bool
   }
 
 val empty : path:Module_path.t -> ?local_id:int -> unit -> t
+
+(** Whether [t] originated from unpacking a first-class module [(val ...)] or
+    contains any [Package_slot] bindings. *)
+val is_unpacked_package : t -> bool
 
 (** Builds a local module from an unpacked first-class module package of
     signature [psig], registering all of its declared types in [type_env] under
@@ -90,6 +96,31 @@ val of_package_sig
 (** Wraps a static [Module_scope.t] as a local module alias (for
     [let module M = StaticMod]). *)
 val of_static_module : viewpoint:Module_scope.t -> Module_scope.t -> t
+
+(** Wraps a type-parameterised static [implicit module M ['a, ...] : S] as a
+    local module, instantiating its [['a, ...]] type parameters to fresh
+    [Unbound] variables at [rank] so [M.t] resolves polymorphically without
+    exposing rigid declaration-time parameter types. *)
+val of_static_with_type_params
+  :  Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> rank:Type.Rank.t
+  -> Implicit_entry.t
+  -> Module_scope.t
+  -> t
+
+(** Builds an abstract local module for an implicit parameter [{M : S}] during
+    generic body checking of an implicit function. *)
+val of_compiled_param
+  :  ?find_outer_local:(Module_path.t -> t option)
+  -> Program_env.t
+  -> enclosing:Module_scope.t
+  -> level:Env.Level.t
+  -> modes:Mode_rules.Ctx.t
+  -> loc:Loc.t
+  -> Compiled_sig.t
+  -> t
 
 val find_submodule : t -> string list -> t option
 val find_type : t -> string list -> Canonical_name.t option
@@ -121,6 +152,11 @@ val find_module_type
 module Match_callbacks : sig
   type t =
     { match_static : Module_scope.t -> Compiled_sig.t -> loc:Loc.t -> unit
+    ; match_implicits :
+        Module_path.t
+        -> Compiled_sig.Implicit_module.t list
+        -> Compiled_sig.t
+        -> unit
     ; equivalent_module_types : Compiled_sig.t -> Compiled_sig.t -> bool
     ; check_val_type :
         name:string

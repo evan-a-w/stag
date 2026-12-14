@@ -1635,13 +1635,13 @@ enum {
   TY_PTR_EXPR,      /* PTR(Expr) (s=0, p=1) */
   TY_PROD_EXPR2,    /* PRODUCT(Expr, Expr) (s=48, p=4) */
   TY_PTR_EXPR2,     /* PTR(TY_PROD_EXPR2) */
-  TY_PROD_LET,      /* PRODUCT(string, list[Binding], Annot, Expr, Expr) (s=56, p=7) */
+  TY_PROD_LET,      /* PRODUCT(string, list[Implicit_param], list[Binding], Annot, Expr, Expr) (s=56, p=8) */
   TY_PTR_LET,       /* PTR(TY_PROD_LET) */
   TY_PROD_LETMUT,   /* PRODUCT(string, Annot, Expr, Expr) (s=56, p=6) */
   TY_PTR_LETMUT,    /* PTR(TY_PROD_LETMUT) */
   TY_PROD_ASSIGN,   /* PRODUCT(Path, Expr) (s=32, p=3) */
   TY_PTR_ASSIGN,    /* PTR(TY_PROD_ASSIGN) */
-  TY_PROD_FUN,      /* PRODUCT(list[Binding], Expr) (s=24, p=3) */
+  TY_PROD_FUN,      /* PRODUCT(list[Implicit_param], list[Binding], Expr) (s=24, p=4) */
   TY_PTR_FUN,       /* PTR(TY_PROD_FUN) */
   TY_SUB_PAIR,      /* PRODUCT(string, option[Expr]) (s=32, p=3) */
   TY_LIST_SUB,      /* list[SUB_PAIR] (s=0, p=1) */
@@ -1800,10 +1800,10 @@ static void build_test_layout_desc(qbuf_t *b) {
   qbuf_u32(b, 32U);
   ldesc_bitmap1(b, 0xDULL);
 
-  /* TY_EXPR: 42 cases (40B: u64 tag@0, ptrs@16,32, bm=0x14) */
+  /* TY_EXPR: 44 cases (40B: u64 tag@0, ptrs@16,32, bm=0x14) */
   qbuf_u8(b, STAG_LIFT_TY_VARIANT);
-  qbuf_u32(b, 42U);
-  for (uint32_t c = 0; c < 42U; c++) {
+  qbuf_u32(b, 44U);
+  for (uint32_t c = 0; c < 44U; c++) {
     switch (c) {
       case STAG_LIFT_EXPR_LIT:
         ldesc_case_hdr_z2(b, 16U, 32U, STAG_LIFT_DISC_U64, 0U, c, 1U);
@@ -1924,18 +1924,19 @@ static void build_test_layout_desc(qbuf_t *b) {
   qbuf_u32(b, 80U);
   ldesc_bitmap1(b, 0x14ULL | (0x14ULL << 5));
 
-  /* TY_PROD_LET: (string@0, list[Binding]@8, Annot@16 [w2,w3(p)], Expr@32 [w4..w8, p@6,8], Expr@72 [w9..w13, p@11,13]) -> 112B */
+  /* TY_PROD_LET: (string@0, list[Implicit_param]@8, list[Binding]@16, Annot@24 [w3,w4(p)], Expr@40 [w5..w9, p@7,9], Expr@80 [w10..w14, p@12,14]) -> 120B */
   qbuf_u8(b, STAG_LIFT_TY_PRODUCT);
-  qbuf_u32(b, 5U);
+  qbuf_u32(b, 6U);
   ldesc_field(b, 0U, TY_STRING);
   ldesc_field(b, 8U, TY_LIST_BINDING);
-  ldesc_field(b, 16U, TY_ANNOT);
-  ldesc_field(b, 32U, TY_EXPR);
-  ldesc_field(b, 72U, TY_EXPR);
+  ldesc_field(b, 16U, TY_LIST_BINDING);
+  ldesc_field(b, 24U, TY_ANNOT);
+  ldesc_field(b, 40U, TY_EXPR);
+  ldesc_field(b, 80U, TY_EXPR);
   qbuf_u8(b, STAG_LIFT_TY_PTR);
   qbuf_u32(b, TY_PROD_LET);
-  qbuf_u32(b, 112U);
-  ldesc_bitmap1(b, 0x1ULL | 0x2ULL | (0x2ULL << 2) | (0x14ULL << 4) | (0x14ULL << 9));
+  qbuf_u32(b, 120U);
+  ldesc_bitmap1(b, 0x1ULL | 0x2ULL | 0x4ULL | (0x2ULL << 3) | (0x14ULL << 5) | (0x14ULL << 10));
 
   /* TY_PROD_LETMUT: (string@0, Annot@8, Expr@24, Expr@64) -> 104B */
   qbuf_u8(b, STAG_LIFT_TY_PRODUCT);
@@ -1959,15 +1960,16 @@ static void build_test_layout_desc(qbuf_t *b) {
   qbuf_u32(b, 56U);
   ldesc_bitmap1(b, 0x2ULL | (0x14ULL << 2));
 
-  /* TY_PROD_FUN: (list[Binding]@0, Expr@8) -> 48B */
+  /* TY_PROD_FUN: (list[Implicit_param]@0, list[Binding]@8, Expr@16) -> 56B */
   qbuf_u8(b, STAG_LIFT_TY_PRODUCT);
-  qbuf_u32(b, 2U);
+  qbuf_u32(b, 3U);
   ldesc_field(b, 0U, TY_LIST_BINDING);
-  ldesc_field(b, 8U, TY_EXPR);
+  ldesc_field(b, 8U, TY_LIST_BINDING);
+  ldesc_field(b, 16U, TY_EXPR);
   qbuf_u8(b, STAG_LIFT_TY_PTR);
   qbuf_u32(b, TY_PROD_FUN);
-  qbuf_u32(b, 48U);
-  ldesc_bitmap1(b, 0x1ULL | (0x14ULL << 1));
+  qbuf_u32(b, 56U);
+  ldesc_bitmap1(b, 0x1ULL | 0x2ULL | (0x14ULL << 2));
 
   /* TY_SUB_PAIR (56B: string@0, opt[Expr]@8 [bm 0x28<<1]), TY_LIST_SUB, TY_CONS_SUB (64B), TY_BOX_SUB, TY_OPT_LIST_SUB (16B: u8@0, ptr@8), TY_PROD_SPLICE (56B), TY_PTR_SPLICE */
   qbuf_u8(b, STAG_LIFT_TY_PRODUCT);
@@ -2276,28 +2278,29 @@ static void test_quote_build_and_erase(void) {
     CHECK(read_u64_at(expr) == STAG_LIFT_EXPR_LET);
     char *let1 = (char *)read_ptr_at(expr + 16);
     CHECK(stag_str_eq(read_ptr_at(let1 + 0), "x"));
-    CHECK(read_ptr_at(let1 + 8) == NULL); /* Nil args */
-    CHECK(read_u64_at(let1 + 16) == 0ULL && stag_str_eq(read_ptr_at(let1 + 24), "none")); /* Annot.none */
-    CHECK(read_u64_at(let1 + 32) == STAG_LIFT_EXPR_LIT);
-    CHECK(read_i64_at(let1 + 32 + 24) == 10);
+    CHECK(read_ptr_at(let1 + 8) == NULL); /* Nil implicit_params */
+    CHECK(read_ptr_at(let1 + 16) == NULL); /* Nil args */
+    CHECK(read_u64_at(let1 + 24) == 0ULL && stag_str_eq(read_ptr_at(let1 + 32), "none")); /* Annot.none */
+    CHECK(read_u64_at(let1 + 40) == STAG_LIFT_EXPR_LIT);
+    CHECK(read_i64_at(let1 + 40 + 24) == 10);
 
     /* Inner Let 2 ("x_1" = 20) */
-    CHECK(read_u64_at(let1 + 72) == STAG_LIFT_EXPR_LET);
-    char *let2 = (char *)read_ptr_at(let1 + 72 + 16);
+    CHECK(read_u64_at(let1 + 80) == STAG_LIFT_EXPR_LET);
+    char *let2 = (char *)read_ptr_at(let1 + 80 + 16);
     CHECK(stag_str_eq(read_ptr_at(let2 + 0), "x_1")); /* capture-avoiding rename! */
-    CHECK(read_i64_at(let2 + 32 + 24) == 20);
+    CHECK(read_i64_at(let2 + 40 + 24) == 20);
 
     /* Inner Let 3 ("r" = Ref(ref_prim)) */
-    CHECK(read_u64_at(let2 + 72) == STAG_LIFT_EXPR_LET);
-    char *let3 = (char *)read_ptr_at(let2 + 72 + 16);
+    CHECK(read_u64_at(let2 + 80) == STAG_LIFT_EXPR_LET);
+    char *let3 = (char *)read_ptr_at(let2 + 80 + 16);
     CHECK(stag_str_eq(read_ptr_at(let3 + 0), "r"));
-    CHECK(read_u64_at(let3 + 32) == STAG_LIFT_EXPR_VAR);
-    CHECK((uint8_t)(let3 + 32)[8] == STAG_LIFT_PATH_REF);
-    CHECK(read_ptr_at(let3 + 32 + 16) == ref_prim);
+    CHECK(read_u64_at(let3 + 40) == STAG_LIFT_EXPR_VAR);
+    CHECK((uint8_t)(let3 + 40)[8] == STAG_LIFT_PATH_REF);
+    CHECK(read_ptr_at(let3 + 40 + 16) == ref_prim);
 
     /* Body: Tuple [Var Name "x"; Var Ref(ref_top); Var Name "r"] */
-    CHECK(read_u64_at(let3 + 72) == STAG_LIFT_EXPR_TUPLE);
-    char *c0 = (char *)read_ptr_at(let3 + 72 + 16); CHECK(c0 != NULL);
+    CHECK(read_u64_at(let3 + 80) == STAG_LIFT_EXPR_TUPLE);
+    char *c0 = (char *)read_ptr_at(let3 + 80 + 16); CHECK(c0 != NULL);
     CHECK(read_u64_at(c0) == STAG_LIFT_EXPR_VAR);
     CHECK((uint8_t)c0[8] == STAG_LIFT_PATH_NAME);
     CHECK(stag_str_eq(read_ptr_at(c0 + 16), "x"));
@@ -2355,14 +2358,15 @@ static void test_quote_build_and_erase(void) {
     stag_rt_code_erase(rt, roots[1], ldesc.data, ldesc.len, layout_static_ptrs,
                        "t.stag:4", expr, NULL, -1, 0U);
 
-    /* Expected: Fun [("a_1", none)] -> Tuple [Var "a_1"; Quote(Var "a"); Var Ref(g); Var "z"] */
+    /* Expected: Fun [] [("a_1", none)] -> Tuple [Var "a_1"; Quote(Var "a"); Var Ref(g); Var "z"] */
     CHECK(read_u64_at(expr) == STAG_LIFT_EXPR_FUN);
     char *fun_blk = (char *)read_ptr_at(expr + 16);
-    char *arg0 = (char *)read_ptr_at(fun_blk + 0);
+    CHECK(read_ptr_at(fun_blk + 0) == NULL); /* Nil implicit_params */
+    char *arg0 = (char *)read_ptr_at(fun_blk + 8);
     CHECK(stag_str_eq(read_ptr_at(arg0 + 0), "a_1"));
 
-    CHECK(read_u64_at(fun_blk + 8) == STAG_LIFT_EXPR_TUPLE);
-    char *e0 = (char *)read_ptr_at(fun_blk + 8 + 16);
+    CHECK(read_u64_at(fun_blk + 16) == STAG_LIFT_EXPR_TUPLE);
+    char *e0 = (char *)read_ptr_at(fun_blk + 16 + 16);
     CHECK(stag_str_eq(read_ptr_at(e0 + 16), "a_1")); /* Bound local was renamed! */
 
     char *e1 = (char *)read_ptr_at(e0 + 40);
@@ -2426,8 +2430,8 @@ static void test_quote_build_and_erase(void) {
                        "t.stag:6", expr, NULL, -1, 0U);
     CHECK(read_u64_at(expr) == STAG_LIFT_EXPR_FUN);
     char *fun_blk = (char *)read_ptr_at(expr + 16);
-    CHECK(read_u64_at(fun_blk + 8) == STAG_LIFT_EXPR_SPLICE);
-    char *sp_blk = (char *)read_ptr_at(fun_blk + 8 + 16);
+    CHECK(read_u64_at(fun_blk + 16) == STAG_LIFT_EXPR_SPLICE);
+    char *sp_blk = (char *)read_ptr_at(fun_blk + 16 + 16);
     CHECK((uint8_t)sp_blk[40] == STAG_LIFT_OPTION_NONE);
 
     /* Renamed: Fun [x/19] -> Fun [x/20] -> Tuple [Var x/19; Splice(Lit 0, Implicit [("g", Toplevel ref_g), ("x", Local x/20)])] */
@@ -2454,8 +2458,8 @@ static void test_quote_build_and_erase(void) {
     stag_rt_code_erase(rt, roots[0], ldesc.data, ldesc.len, layout_static_ptrs,
                        "t.stag:7", expr, NULL, -1, 0U);
     char *f1 = (char *)read_ptr_at(expr + 16);
-    char *f2 = (char *)read_ptr_at(f1 + 8 + 16);
-    char *t0 = (char *)read_ptr_at(f2 + 8 + 16);
+    char *f2 = (char *)read_ptr_at(f1 + 16 + 16);
+    char *t0 = (char *)read_ptr_at(f2 + 16 + 16);
     char *t1 = (char *)read_ptr_at(t0 + 40);
     CHECK(read_u64_at(t1) == STAG_LIFT_EXPR_SPLICE);
     char *sp = (char *)read_ptr_at(t1 + 16);

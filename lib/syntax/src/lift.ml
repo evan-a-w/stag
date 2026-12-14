@@ -7,6 +7,7 @@ let prelude name = Canonical_name.prelude [] name
 
 let indirect_constructors =
   [ stag [ "Type_expr" ] "Arrow", 2
+  ; stag [ "Type_expr" ] "Implicit_arrow", 3
   ; stag [ "Type_expr" ] "Code", 1
   ; stag [ "Type_expr" ] "Mut", 1
   ; stag [ "Type_expr" ] "Immut", 1
@@ -20,6 +21,11 @@ let indirect_constructors =
   ; stag [ "Type_expr" ] "Modality", 2
   ; stag [ "Type_expr"; "Row" ] "Extend", 3
   ; stag [ "Type_expr"; "Row" ] "Absent", 2
+  ; stag [ "Module_type" ] "With", 2
+  ; stag [ "Module_type" ] "Functor", 3
+  ; stag [ "Module_expr" ] "Apply", 2
+  ; stag [ "Module_expr" ] "Unpack", 2
+  ; stag [ "Module_expr" ] "Constrained", 2
   ; stag [ "Mode_expr"; "Term" ] "Meet", 2
   ; stag [ "Mode_expr"; "Term" ] "Meet_terms", 2
   ; stag [ "Mode_expr"; "Term" ] "Release", 1
@@ -31,13 +37,14 @@ let indirect_constructors =
   ; stag [ "Pattern" ] "Exception", 1
   ; stag [ "Pattern" ] "Or", 2
   ; stag [ "Expr" ] "App", 2
-  ; stag [ "Expr" ] "Let", 5
-  ; stag [ "Expr" ] "Let_nonrec", 5
+  ; stag [ "Expr" ] "Implicit_app", 2
+  ; stag [ "Expr" ] "Let", 6
+  ; stag [ "Expr" ] "Let_nonrec", 6
   ; stag [ "Expr" ] "Seq", 2
   ; stag [ "Expr" ] "Let_mut", 4
   ; stag [ "Expr" ] "Assign", 2
   ; stag [ "Expr" ] "Store", 2
-  ; stag [ "Expr" ] "Fun", 2
+  ; stag [ "Expr" ] "Fun", 3
   ; stag [ "Expr" ] "Splice", 1
   ; stag [ "Expr" ] "Quote", 1
   ; stag [ "Expr" ] "Deref", 1
@@ -60,6 +67,7 @@ let indirect_constructors =
   ; stag [ "Expr" ] "Annotated", 2
   ; stag [ "Expr" ] "Forget", 2
   ; stag [ "Expr" ] "Attributed", 2
+  ; stag [ "Expr" ] "Let_module", 1
   ; stag [ "Toplevel" ] "Attributed", 2
   ; stag [ "Mode_expr" ] "Exclave", 1
   ; stag [ "Mode_expr" ] "Bounded", 2
@@ -191,6 +199,13 @@ module Make (B : Builder) = struct
     | Const_if_static t -> con "Const_if_static" [ mode_term t ]
   ;;
 
+  let module_type_path : Decl_path.t -> B.t = function
+    | Path p -> B.string (Path.to_string p)
+    | Root p -> B.string ("." ^ Path.to_string p)
+    | Resolved _ | Resolved_module _ ->
+      raise_s [%message "Lift: a module type's path is not resolved"]
+  ;;
+
   let mode_constraint : Mode_expr.Constraint.t -> _ = function
     | Submode { lower; upper } ->
       con
@@ -214,6 +229,10 @@ module Make (B : Builder) = struct
            | Row name ->
              con (stag [ "Mode_expr"; "Layout_var" ] "Row") [ B.string name ])
         ]
+    | Row_implicit { row; sig_path } ->
+      con
+        (stag [ "Mode_expr"; "Constraint" ] "Row_implicit")
+        [ B.string row; module_type_path sig_path.txt ]
   ;;
 
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =
@@ -289,6 +308,8 @@ module Make (B : Builder) = struct
       | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
       | Bounded _ | Curried_arrow _ ->
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Implicit_arrow (param, mty, res) ->
+        con "Implicit_arrow" [ name param; module_type mty; type_expr res ]
       | Package _ ->
         raise_s
           [%message
@@ -351,6 +372,93 @@ module Make (B : Builder) = struct
     and annot ({ ty; mode } : Annot.t) =
       B.record [ "ty", option type_expr ty; "mode", option mode_expr mode ]
 
+    and implicit_param ((param_name, mty) : Implicit_param.t) =
+      pair name module_type (param_name, mty)
+
+    and module_type ({ txt; loc = _ } : Module_type.t) =
+      let con = con_in [ "Module_type" ] in
+      match txt with
+      | Path p -> con "Path" [ module_type_path p ]
+      | Sig items -> con "Sig" [ list sig_item items ]
+      | With (mty, c) -> con "With" [ module_type mty; module_constraint c ]
+      | Functor ((param_name, param_mty), res) ->
+        con
+          "Functor"
+          [ name param_name; module_type param_mty; module_type res ]
+
+    and module_constraint : Module_type.Constraint.t -> B.t = function
+      | With_type (modules, decl) ->
+        con_in
+          [ "Module_type"; "Constraint" ]
+          "With_type"
+          [ list name modules; type_decl decl ]
+      | With_module (mod_name, target) ->
+        con_in
+          [ "Module_type"; "Constraint" ]
+          "With_module"
+          [ name mod_name; module_path target ]
+
+    and sig_item ({ txt; loc = _ } : Module_type.Item.t) =
+      let con = con_in [ "Module_type"; "Item" ] in
+      match txt with
+      | Type decl -> con "Type" [ type_decl decl ]
+      | Val { name = val_name; mut_; ty } ->
+        con
+          "Val"
+          [ B.record
+              [ "name", name val_name; "mut_", B.bool mut_; "ty", type_expr ty ]
+          ]
+      | Exception (exn_name, args) ->
+        con "Exception" [ name exn_name; list type_expr args ]
+      | Module (mod_name, mty) ->
+        con "Module" [ name mod_name; module_type mty ]
+      | Module_alias (alias_name, target) ->
+        con "Module_alias" [ name alias_name; module_path target ]
+      | Implicit_module
+          { name = im_name; type_params; implicit_params; mty; fallback } ->
+        con
+          "Implicit_module"
+          [ B.record
+              [ "name", name im_name
+              ; "type_params", list type_param type_params
+              ; "implicit_params", list implicit_param implicit_params
+              ; "mty", module_type mty
+              ; "fallback", B.bool fallback
+              ]
+          ]
+      | Module_type (mty_name, mty) ->
+        con "Module_type" [ name mty_name; module_type mty ]
+      | Include mty -> con "Include" [ module_type mty ]
+      | Default_modality m -> con "Default_modality" [ mode_expr m ]
+
+    and module_expr ({ txt; loc = _ } : Module_expr.t) =
+      let con = con_in [ "Module_expr" ] in
+      match txt with
+      | Struct items -> con "Struct" [ program items ]
+      | Path p -> con "Path" [ module_path p ]
+      | Apply (f, arg) -> con "Apply" [ module_expr f; module_expr arg ]
+      | Unpack (e, mty) -> con "Unpack" [ expr e; option module_type mty ]
+      | Constrained (me, mty) ->
+        con "Constrained" [ module_expr me; module_type mty ]
+
+    and module_arg : Module_arg.t -> B.t = function
+      | Arg_path p -> con_in [ "Module_arg" ] "Arg_path" [ module_path p ]
+      | Arg_struct items ->
+        con_in [ "Module_arg" ] "Arg_struct" [ program items.txt ]
+
+    and implicit_module_rhs : Implicit_module_rhs.t -> B.t = function
+      | Implicit_struct items ->
+        con_in [ "Implicit_module_rhs" ] "Implicit_struct" [ program items ]
+      | Implicit_alias target ->
+        con_in [ "Implicit_module_rhs" ] "Implicit_alias" [ module_path target ]
+      | Implicit_apply { functor_; args } ->
+        con_in
+          [ "Implicit_module_rhs" ]
+          "Implicit_apply"
+          [ B.record
+              [ "functor_", module_path functor_; "args", list module_arg args ]
+          ]
+
     and expr ({ txt; loc = _ } : Expr.t) =
       let con = con_in [ "Expr" ] in
       let fields = list (pair name expr) in
@@ -358,21 +466,36 @@ module Make (B : Builder) = struct
       | Lit l -> con "Lit" [ lit l ]
       | Var (p, a) -> con "Var" [ decl_path_txt Value p; annot a ]
       | App (f, x) -> con "App" [ expr f; expr x ]
-      | Let (var, bindings, a, equal, body) ->
+      | Implicit_app (f, mod_path) ->
+        con "Implicit_app" [ expr f; module_path mod_path ]
+      | Let (var, ips, bindings, a, equal, body) ->
         con
           "Let"
-          [ binder var; list binding bindings; annot a; expr equal; expr body ]
-      | Let_nonrec (var, bindings, a, equal, body) ->
+          [ binder var
+          ; list implicit_param ips
+          ; list binding bindings
+          ; annot a
+          ; expr equal
+          ; expr body
+          ]
+      | Let_nonrec (var, ips, bindings, a, equal, body) ->
         con
           "Let_nonrec"
-          [ binder var; list binding bindings; annot a; expr equal; expr body ]
+          [ binder var
+          ; list implicit_param ips
+          ; list binding bindings
+          ; annot a
+          ; expr equal
+          ; expr body
+          ]
       | Seq (first, second) -> con "Seq" [ expr first; expr second ]
       | Let_mut (var, a, equal, body) ->
         con "Let_mut" [ binder var; annot a; expr equal; expr body ]
       | Assign (p, value) ->
         con "Assign" [ decl_path_txt Value p.txt; expr value ]
       | Store (target, value) -> con "Store" [ expr target; expr value ]
-      | Fun (params, body) -> con "Fun" [ list binding params; expr body ]
+      | Fun (ips, params, body) ->
+        con "Fun" [ list implicit_param ips; list binding params; expr body ]
       | Splice { expr = spliced; subs } ->
         (match A.antiquote Expr spliced with
          | Some lifted -> lifted
@@ -422,10 +545,21 @@ module Make (B : Builder) = struct
       | Attributed (e, a) -> con "Attributed" [ expr e; attribute a ]
       | Annotated (e, a) -> con "Annotated" [ expr e; annot a ]
       | Forget (names, e) -> con "Forget" [ list name names; expr e ]
-      | Pack _ | Let_module _ ->
+      | Pack _ ->
         raise_s
           [%message
             "Lift: first-class modules are not supported in struct quotes"]
+      | Let_module { name = mod_name; mty; mod_expr; body; implicit_ } ->
+        con
+          "Let_module"
+          [ B.record
+              [ "name", name mod_name
+              ; "mty", option module_type mty
+              ; "mod_expr", module_expr mod_expr
+              ; "body", expr body
+              ; "implicit_", B.bool implicit_
+              ]
+          ]
       | In_viewpoint sealed -> con "Sealed" [ B.sealed_expr sealed ]
       | Antiquote i ->
         raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]
@@ -434,10 +568,24 @@ module Make (B : Builder) = struct
     and toplevel ({ txt; loc = _ } : Toplevel.t) =
       let con = con_in [ "Toplevel" ] in
       match txt with
-      | Let (var, bindings, a, body) ->
-        con "Let" [ name var; list binding bindings; annot a; expr body ]
-      | Let_nonrec (var, bindings, a, body) ->
-        con "Let_nonrec" [ name var; list binding bindings; annot a; expr body ]
+      | Let (var, ips, bindings, a, body) ->
+        con
+          "Let"
+          [ name var
+          ; list implicit_param ips
+          ; list binding bindings
+          ; annot a
+          ; expr body
+          ]
+      | Let_nonrec (var, ips, bindings, a, body) ->
+        con
+          "Let_nonrec"
+          [ name var
+          ; list implicit_param ips
+          ; list binding bindings
+          ; annot a
+          ; expr body
+          ]
       | Let_mut (var, a, body) -> con "Let_mut" [ name var; annot a; expr body ]
       | Type decl ->
         con (if decl.nonrec_ then "Type_nonrec" else "Type") [ type_decl decl ]
@@ -460,6 +608,18 @@ module Make (B : Builder) = struct
         raise_s [%message "Lift: signatures are not supported in struct quotes"]
       | Functor _ | Module_apply _ ->
         raise_s [%message "Lift: functors are not supported in struct quotes"]
+      | Implicit_module
+          { name = im_name; type_params; implicit_params; mty; rhs } ->
+        con
+          "Implicit_module"
+          [ B.record
+              [ "name", name im_name
+              ; "type_params", list type_param type_params
+              ; "implicit_params", list implicit_param implicit_params
+              ; "mty", option module_type mty
+              ; "rhs", implicit_module_rhs rhs
+              ]
+          ]
       | Module_splice (module_name, e, _) ->
         (match A.antiquote Item e with
          | Some items -> con "Module" [ name module_name; items ]

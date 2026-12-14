@@ -98,8 +98,8 @@ let check_semantic_tokens ~context ~client ~file ~contents failures =
 
 let rec expected_toplevel_names (toplevel : Stag_syntax.Syntax.Toplevel.t) =
   match toplevel.txt with
-  | Let (name, _, _, _)
-  | Let_nonrec (name, _, _, _)
+  | Let (name, _, _, _, _)
+  | Let_nonrec (name, _, _, _, _)
   | Let_mut (name, _, _)
   | External { name; _ }
   | Type { name; _ }
@@ -111,6 +111,7 @@ let rec expected_toplevel_names (toplevel : Stag_syntax.Syntax.Toplevel.t) =
   | Module_type (name, _)
   | Functor { name; _ }
   | Module_apply { name; _ }
+  | Implicit_module { name; _ }
   | Module_splice (name, _, _)
   | Expect_test { name; _ }
   | Bench { name; _ } -> [ name.txt ]
@@ -499,14 +500,14 @@ let%expect_test "LSP handles every code block in docs/learn_stag.md" =
   Queue.iter failures ~f:(fun f -> printf "FAILURE: %s\n" f);
   [%expect
     {|
-    blocks: 28 program, 1 project, 23 error
-    files: 54
-    symbols: 271
-    tokens: 3252
-    hovers: 1152
-    definitions: 834
+    blocks: 35 program, 1 project, 26 error
+    files: 64
+    symbols: 322
+    tokens: 4083
+    hovers: 1490
+    definitions: 1087
     warnings: 2
-    expected errors: 26
+    expected errors: 29
     failures: 0
     |}]
 ;;

@@ -51,6 +51,9 @@ Core.Lru.t abstract.
   > done
   stdlib/core/bool.stag: seals
   stdlib/core/char.stag: seals
+  stdlib/core/copy.stag: seals
+  stdlib/core/copy_free_derive.stag: seals
+  stdlib/core/free.stag: seals
   stdlib/core/int.stag: seals
   stdlib/core/list.stag: seals
   stdlib/core/lru.stag: seals

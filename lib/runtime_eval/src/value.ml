@@ -99,7 +99,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src : Sexp.t =
       let expanded = expand_ty runtime_types ty in
       match expanded with
       | TVar _ -> Atom "()"
-      | TArrow _ -> Atom "<fun>"
+      | TArrow _ | TImplicit _ -> Atom "<fun>"
       | TPackage _ -> Atom "<module>"
       | TCode _ ->
         let addr = Memory.load_addr src in
@@ -503,7 +503,7 @@ let to_string_hum_mem ~max_length ~state ~runtime_types ~ty ~layout ~src =
   and print_value ty layout src =
     match expand_ty runtime_types ty with
     | TVar _ -> add "()"
-    | TArrow _ -> add "<fun>"
+    | TArrow _ | TImplicit _ -> add "<fun>"
     | TPackage _ -> add "<module>"
     | TCode _ -> add "<code>"
     | TTuple tys ->
@@ -792,7 +792,10 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
     in
     match expand_ty runtime_types a.ty, expand_ty runtime_types b.ty with
     | TVar _, TVar _ -> true
-    | TArrow _, TArrow _ | TCode _, TCode _ | TPackage _, TPackage _ ->
+    | TArrow _, TArrow _
+    | TCode _, TCode _
+    | TPackage _, TPackage _
+    | TImplicit _, TImplicit _ ->
       Nativeint.equal (Place.pointer a) (Place.pointer b)
     | TTuple a_tys, TTuple b_tys ->
       fields a_tys b_tys ~path:(fun i -> [ Field i ])
@@ -939,6 +942,7 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
         | TArrow _
         | TCode _
         | TPackage _
+        | TImplicit _
         | TTuple _
         | TRecord _
         | TVariant _

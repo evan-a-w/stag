@@ -75,10 +75,23 @@ module Dropped = struct
   let declares t name = Option.is_some (witness_of t name)
 end
 
+module Sig_origin = struct
+  type t =
+    | Named of
+        { name : Canonical_name.t
+        ; with_types : Type.Implicit_with_type.t list
+        }
+    | Include_bundle of (Canonical_name.t * Type.Implicit_with_type.t list) list
+  [@@deriving sexp_of]
+end
+
 type t =
   | Sig of
       { self : Module_path.t
       ; items : item list
+      ; named_sigs : Canonical_name.Set.t
+      ; direct_sigs : Canonical_name.Set.t
+      ; sig_origin : Sig_origin.t option
       ; dropped : Dropped.t
       ; witness : Error_sink.Reported.t option
       }
@@ -93,6 +106,16 @@ and param =
   ; self : int
   ; sig_ : t
   ; loc : Loc.t
+  }
+
+and implicit_module =
+  { name : string
+  ; type_params : (string * Type.arg) list
+  ; fallback : bool
+  ; implicit_params : param list
+  ; sig_ : t
+  ; loc : Loc.t
+  ; name_loc : Loc.t
   }
 
 and item =
@@ -112,6 +135,7 @@ and item =
       ; loc : Loc.t
       ; name_loc : Loc.t
       }
+  | Implicit_module of implicit_module
 [@@deriving sexp_of]
 
 module Param = struct
@@ -120,6 +144,19 @@ module Param = struct
     ; self : int
     ; sig_ : t
     ; loc : Loc.t
+    }
+  [@@deriving sexp_of]
+end
+
+module Implicit_module = struct
+  type nonrec t = implicit_module =
+    { name : string
+    ; type_params : (string * Type.arg) list
+    ; fallback : bool
+    ; implicit_params : param list
+    ; sig_ : t
+    ; loc : Loc.t
+    ; name_loc : Loc.t
     }
   [@@deriving sexp_of]
 end
@@ -142,6 +179,7 @@ module Item = struct
         ; loc : Loc.t
         ; name_loc : Loc.t
         }
+    | Implicit_module of implicit_module
   [@@deriving sexp_of]
 end
 
@@ -153,6 +191,32 @@ let with_witness t witness =
   match t with
   | Sig s -> Sig { s with witness }
   | Functor f -> Functor { f with witness }
+;;
+
+let named_sigs = function
+  | Sig { named_sigs; _ } -> named_sigs
+  | Functor _ -> Canonical_name.Set.empty
+;;
+
+let direct_sigs = function
+  | Sig { direct_sigs; _ } -> direct_sigs
+  | Functor _ -> Canonical_name.Set.empty
+;;
+
+let sig_origin = function
+  | Sig { sig_origin; _ } -> sig_origin
+  | Functor _ -> None
+;;
+
+let with_named_sig cn = function
+  | Sig s ->
+    Sig
+      { s with
+        named_sigs = Set.add s.named_sigs cn
+      ; direct_sigs = Canonical_name.Set.singleton cn
+      ; sig_origin = Some (Named { name = cn; with_types = [] })
+      }
+  | Functor _ as f -> f
 ;;
 
 let dropped = function
@@ -171,8 +235,15 @@ let rec has_values = function
     List.exists items ~f:(function
       | Val _ -> true
       | Module { sig_ = Sig _ as sub; _ } -> has_values sub
-      | Type _ | Exception _ | Module _ | Module_alias _ | Module_type _ ->
-        false)
+      | Implicit_module
+          { type_params = []; implicit_params = []; sig_ = Sig _ as sub; _ } ->
+        has_values sub
+      | Type _
+      | Exception _
+      | Module _
+      | Module_alias _
+      | Module_type _
+      | Implicit_module _ -> false)
 ;;
 
 let find_item t ~f =
@@ -202,7 +273,25 @@ let find_exception t name =
 let find_module t name =
   find_item t ~f:(function
     | Module { name = n; sig_; _ } when String.equal n name -> Some sig_
+    | Implicit_module
+        { name = n; type_params = []; implicit_params = []; sig_; _ }
+      when String.equal n name -> Some sig_
     | _ -> None)
+;;
+
+let find_implicit_module t name =
+  find_item t ~f:(function
+    | Implicit_module im when String.equal im.name name -> Some im
+    | _ -> None)
+;;
+
+let implicit_modules = function
+  | Functor _ -> []
+  | Sig { items; _ } ->
+    List.filter_map items ~f:(function
+      | Implicit_module im -> Some im
+      | Type _ | Val _ | Exception _ | Module _ | Module_alias _ | Module_type _
+        -> None)
 ;;
 
 let find_module_type_with_loc t name =
@@ -315,7 +404,13 @@ module Type_rewriter = struct
     ; unexpand_abbrev : Canonical_name.t -> bool
     }
 
-  let rewrite_args t (roots : Type.arg list) : Type.arg list =
+  let rewrite_args
+    ?(drop_changed_abbrev = false)
+    ?(on_rewritten_link = fun ~old_id:_ ~new_id:_ -> ())
+    t
+    (roots : Type.arg list)
+    : Type.arg list
+    =
     let seen_ty = Int.Hash_set.create () in
     let seen_row = Int.Hash_set.create () in
     let seen_pres = Int.Hash_set.create () in
@@ -353,6 +448,18 @@ module Type_rewriter = struct
           Hash_set.add seen_node id;
           scan_row ~in_bound row)
       | TPackage psig -> scan_package_sig ~in_bound psig
+      | TImplicit { param; body } ->
+        Option.iter param.sig_name ~f:(fun cn ->
+          if t.path_hits cn.module_ then hit ~in_bound);
+        Set.iter param.named_sigs ~f:(fun cn ->
+          if t.path_hits cn.module_ then hit ~in_bound);
+        List.iter param.with_types ~f:(fun w ->
+          List.iter w.params ~f:(scan_arg ~in_bound);
+          scan_ty ~in_bound w.rhs);
+        List.iter param.sig_types ~f:(fun (_, st) ->
+          Option.iter st ~f:(scan_ty ~in_bound));
+        Option.iter param.inline_sig ~f:(scan_package_sig ~in_bound);
+        scan_ty ~in_bound body
     and scan_package_sig ~in_bound (psig : Type.package_sig) =
       if t.path_hits psig.self then hit ~in_bound;
       Option.iter psig.name ~f:(fun n ->
@@ -499,7 +606,13 @@ module Type_rewriter = struct
                   ty)
                 else (
                   Type.Var.set_state knot_var (Link target');
+                  let abbr' =
+                    if drop_changed_abbrev && not (phys_equal target' target)
+                    then None
+                    else abbr'
+                  in
                   Type.Var.set_abbreviation knot_var abbr';
+                  on_rewritten_link ~old_id:id ~new_id:knot_var.id;
                   knot)))
         | TVar { state = Unbound _ | Generic; _ } -> ty
         | TCon (name, args) ->
@@ -534,6 +647,55 @@ module Type_rewriter = struct
         | TPackage psig ->
           let psig' = go_package_sig psig in
           if phys_equal psig' psig then ty else TPackage psig'
+        | TImplicit { param; body } ->
+          let sig_name' = Option.map param.sig_name ~f:rewrite_cn in
+          let named_sigs' =
+            Set.map (module Canonical_name) param.named_sigs ~f:rewrite_cn
+          in
+          let with_types' =
+            List.map param.with_types ~f:(fun w ->
+              let params' = List.map w.params ~f:go_arg in
+              let rhs' = go_ty w.rhs in
+              if List.for_all2_exn w.params params' ~f:phys_equal
+                 && phys_equal rhs' w.rhs
+              then w
+              else { w with params = params'; rhs = rhs' })
+          in
+          let sig_types' =
+            List.map param.sig_types ~f:(fun ((n, st) as entry) ->
+              match st with
+              | None -> entry
+              | Some st ->
+                let st' = go_ty st in
+                if phys_equal st' st then entry else n, Some st')
+          in
+          let inline_sig' =
+            match param.inline_sig with
+            | None -> None
+            | Some psig ->
+              let psig' = go_package_sig psig in
+              if phys_equal psig' psig then param.inline_sig else Some psig'
+          in
+          let body' = go_ty body in
+          if Option.equal Canonical_name.equal sig_name' param.sig_name
+             && Canonical_name.Set.equal named_sigs' param.named_sigs
+             && List.for_all2_exn param.with_types with_types' ~f:phys_equal
+             && List.for_all2_exn param.sig_types sig_types' ~f:phys_equal
+             && phys_equal inline_sig' param.inline_sig
+             && phys_equal body' body
+          then ty
+          else
+            TImplicit
+              { param =
+                  { param with
+                    sig_name = sig_name'
+                  ; named_sigs = named_sigs'
+                  ; with_types = with_types'
+                  ; sig_types = sig_types'
+                  ; inline_sig = inline_sig'
+                  }
+              ; body = body'
+              }
       and go_package_sig (psig : Type.package_sig) : Type.package_sig =
         let self' = t.rewrite_path psig.self in
         let name' = Option.map psig.name ~f:rewrite_cn in
@@ -770,8 +932,8 @@ module Type_rewriter = struct
       results)
   ;;
 
-  let rewrite_ty t ty =
-    match rewrite_args t [ ATy ty ] with
+  let rewrite_ty ?drop_changed_abbrev ?on_rewritten_link t ty =
+    match rewrite_args ?drop_changed_abbrev ?on_rewritten_link t [ ATy ty ] with
     | [ ATy ty' ] -> ty'
     | _ -> assert false
   ;;
@@ -877,7 +1039,14 @@ let substitute_paths_type_decl fresh substitution decl =
     Type_rewriter.rewrite_type_decl rewriter decl)
 ;;
 
-let rewrite_ty_cons fresh ~needs_rewrite ~rewrite_con ty =
+let rewrite_ty_cons
+  ?(drop_changed_abbrev = false)
+  ?on_rewritten_link
+  fresh
+  ~needs_rewrite
+  ~rewrite_con
+  ty
+  =
   let rewriter : Type_rewriter.t =
     { fresh
     ; path_hits = (fun _ -> false)
@@ -887,7 +1056,7 @@ let rewrite_ty_cons fresh ~needs_rewrite ~rewrite_con ty =
     ; unexpand_abbrev = Fn.const false
     }
   in
-  Type_rewriter.rewrite_ty rewriter ty
+  Type_rewriter.rewrite_ty ~drop_changed_abbrev ?on_rewritten_link rewriter ty
 ;;
 
 let unexpand_abbreviations fresh should_unexpand ty =
@@ -928,12 +1097,48 @@ let substitute_root fresh ~self ~target t =
         (Reflected_decl.map_paths
            ~f:(Module_path.substitute_root ~self ~target))
   in
+  let rewrite_cn_root (cn : Canonical_name.t) =
+    let m' = Module_path.substitute_root cn.module_ ~self ~target in
+    if Module_path.equal m' cn.module_
+    then cn
+    else Canonical_name.create m' cn.name
+  in
+  let rewrite_with_type (w : Type.Implicit_with_type.t) =
+    { w with rhs = Type_rewriter.rewrite_ty rewriter w.rhs }
+  in
+  let rewrite_origin = function
+    | None -> None
+    | Some (Sig_origin.Named { name; with_types }) ->
+      Some
+        (Sig_origin.Named
+           { name = rewrite_cn_root name
+           ; with_types = List.map with_types ~f:rewrite_with_type
+           })
+    | Some (Include_bundle includes) ->
+      Some
+        (Include_bundle
+           (List.map includes ~f:(fun (cn, wts) ->
+              rewrite_cn_root cn, List.map wts ~f:rewrite_with_type)))
+  in
   let rec go_sig = function
-    | Sig { self = sig_self; items; dropped; witness } ->
+    | Sig
+        { self = sig_self
+        ; items
+        ; named_sigs
+        ; direct_sigs
+        ; sig_origin
+        ; dropped
+        ; witness
+        } ->
       let sig_self' = Module_path.substitute_root sig_self ~self ~target in
       Sig
         { self = sig_self'
         ; items = List.map items ~f:go_item
+        ; named_sigs =
+            Set.map (module Canonical_name) named_sigs ~f:rewrite_cn_root
+        ; direct_sigs =
+            Set.map (module Canonical_name) direct_sigs ~f:rewrite_cn_root
+        ; sig_origin = rewrite_origin sig_origin
         ; dropped
         ; witness
         }
@@ -976,6 +1181,19 @@ let substitute_root fresh ~self ~target t =
       (* Nested [Module_type] keeps its own distinct [Self id'] while rewriting
          any free references to the outer [Self self]. *)
       Module_type { mt with sig_ = go_sig sig_ }
+    | Implicit_module ({ implicit_params; sig_; _ } as im) ->
+      let shadowed, implicit_params' =
+        List.fold_map implicit_params ~init:false ~f:(fun shadowed param ->
+          if shadowed
+          then true, param
+          else (
+            let sig_' = go_sig param.sig_ in
+            let shadowed' = Int.equal param.self self in
+            shadowed', { param with sig_ = sig_' }))
+      in
+      let sig_' = if shadowed then sig_ else go_sig sig_ in
+      Implicit_module
+        { im with implicit_params = implicit_params'; sig_ = sig_' }
   in
   go_sig t
 ;;
@@ -1000,11 +1218,47 @@ let substitute_paths fresh substitution t =
           (Reflected_decl.map_paths ~f:(fun p ->
              Module_path.substitute p substitution))
     in
+    let rewrite_cn_paths (cn : Canonical_name.t) =
+      let m' = Module_path.substitute cn.module_ substitution in
+      if Module_path.equal m' cn.module_
+      then cn
+      else Canonical_name.create m' cn.name
+    in
+    let rewrite_with_type (w : Type.Implicit_with_type.t) =
+      { w with rhs = Type_rewriter.rewrite_ty rewriter w.rhs }
+    in
+    let rewrite_origin = function
+      | None -> None
+      | Some (Sig_origin.Named { name; with_types }) ->
+        Some
+          (Sig_origin.Named
+             { name = rewrite_cn_paths name
+             ; with_types = List.map with_types ~f:rewrite_with_type
+             })
+      | Some (Include_bundle includes) ->
+        Some
+          (Include_bundle
+             (List.map includes ~f:(fun (cn, wts) ->
+                rewrite_cn_paths cn, List.map wts ~f:rewrite_with_type)))
+    in
     let rec go_sig = function
-      | Sig { self = sig_self; items; dropped; witness } ->
+      | Sig
+          { self = sig_self
+          ; items
+          ; named_sigs
+          ; direct_sigs
+          ; sig_origin
+          ; dropped
+          ; witness
+          } ->
         Sig
           { self = Module_path.substitute sig_self substitution
           ; items = List.map items ~f:go_item
+          ; named_sigs =
+              Set.map (module Canonical_name) named_sigs ~f:rewrite_cn_paths
+          ; direct_sigs =
+              Set.map (module Canonical_name) direct_sigs ~f:rewrite_cn_paths
+          ; sig_origin = rewrite_origin sig_origin
           ; dropped
           ; witness
           }
@@ -1041,6 +1295,14 @@ let substitute_paths fresh substitution t =
           }
       | Module_type ({ sig_; _ } as mt) ->
         Module_type { mt with sig_ = go_sig sig_ }
+      | Implicit_module ({ implicit_params; sig_; _ } as im) ->
+        Implicit_module
+          { im with
+            implicit_params =
+              List.map implicit_params ~f:(fun p ->
+                { p with sig_ = go_sig p.sig_ })
+          ; sig_ = go_sig sig_
+          }
     in
     go_sig t)
 ;;
@@ -1060,6 +1322,9 @@ let rec descend fresh t (segments : Module_path.segment list) =
        let%bind.Option sub =
          List.find_map items ~f:(function
            | Module { name = n; sig_; _ } when String.equal n name -> Some sig_
+           | Implicit_module
+               { name = n; type_params = []; implicit_params = []; sig_; _ }
+             when String.equal n name -> Some sig_
            | _ -> None)
        in
        descend fresh sub rest
@@ -1120,10 +1385,34 @@ let expand_aliases_in_sig
       ; unexpand_abbrev = Fn.const false
       }
     in
+    let rewrite_with_type (w : Type.Implicit_with_type.t) =
+      { w with rhs = Type_rewriter.rewrite_ty rewriter w.rhs }
+    in
+    let rewrite_origin = function
+      | None -> None
+      | Some (Sig_origin.Named { name; with_types }) ->
+        Some
+          (Sig_origin.Named
+             { name; with_types = List.map with_types ~f:rewrite_with_type })
+      | Some (Include_bundle includes) ->
+        Some
+          (Include_bundle
+             (List.map includes ~f:(fun (cn, wts) ->
+                cn, List.map wts ~f:rewrite_with_type)))
+    in
     let rec go_sig = function
-      | Sig { self; items; dropped; witness } ->
+      | Sig
+          { self; items; named_sigs; direct_sigs; sig_origin; dropped; witness }
+        ->
         Sig
-          { self; items = List.map items ~f:(go_item ~self); dropped; witness }
+          { self
+          ; items = List.map items ~f:(go_item ~self)
+          ; named_sigs
+          ; direct_sigs
+          ; sig_origin = rewrite_origin sig_origin
+          ; dropped
+          ; witness
+          }
       | Functor { params; result; witness } ->
         Functor
           { params =
@@ -1155,6 +1444,14 @@ let expand_aliases_in_sig
       | Module_alias _ as item -> item
       | Module_type ({ sig_; _ } as mt) ->
         Module_type { mt with sig_ = go_sig sig_ }
+      | Implicit_module ({ implicit_params; sig_; _ } as im) ->
+        Implicit_module
+          { im with
+            implicit_params =
+              List.map implicit_params ~f:(fun p ->
+                { p with sig_ = go_sig p.sig_ })
+          ; sig_ = go_sig sig_
+          }
     in
     go_sig t)
 ;;
@@ -1238,6 +1535,18 @@ let apply_with_type
           | Some cn -> Ok (Sig { s with items = List.rev items }, cn)))
   in
   let%map.Result updated, cn = update module_path t in
+  let updated =
+    let wt : Type.Implicit_with_type.t = { module_path; name; params; rhs } in
+    match updated with
+    | Sig ({ sig_origin = Some (Named { name = sname; with_types }); _ } as s)
+      ->
+      Sig
+        { s with
+          sig_origin =
+            Some (Named { name = sname; with_types = with_types @ [ wt ] })
+        }
+    | Sig _ | Functor _ -> updated
+  in
   expand_aliases_in_sig fresh [ cn, params, rhs ] updated, cn
 ;;
 
@@ -1295,8 +1604,12 @@ let apply_with_module
             else
               Some
                 (Module { m with sig_ = strengthen ~prefix:sub_prefix sub_sig })
-          | (Val _ | Exception _ | Module _ | Module_alias _ | Module_type _) as
-            item -> Some item)
+          | ( Val _
+            | Exception _
+            | Module _
+            | Module_alias _
+            | Module_type _
+            | Implicit_module _ ) as item -> Some item)
       in
       Sig { s with items }
   in
@@ -1364,7 +1677,8 @@ let strengthen fresh ~target ~submodule_target ~resolve_type t =
             | Exception _
             | Module _
             | Module_alias _
-            | Module_type _ ) as item -> item)
+            | Module_type _
+            | Implicit_module _ ) as item -> item)
       in
       Sig { s with items }
   in
@@ -1373,8 +1687,20 @@ let strengthen fresh ~target ~submodule_target ~resolve_type t =
 ;;
 
 let rec map_types f = function
-  | Sig ({ items; _ } as s) ->
-    Sig { s with items = List.map items ~f:(map_item_types f) }
+  | Sig ({ items; sig_origin; _ } as s) ->
+    let map_wt (w : Type.Implicit_with_type.t) = { w with rhs = f w.rhs } in
+    let sig_origin =
+      match sig_origin with
+      | None -> None
+      | Some (Sig_origin.Named { name; with_types }) ->
+        Some
+          (Sig_origin.Named { name; with_types = List.map with_types ~f:map_wt })
+      | Some (Include_bundle includes) ->
+        Some
+          (Include_bundle
+             (List.map includes ~f:(fun (cn, wts) -> cn, List.map wts ~f:map_wt)))
+    in
+    Sig { s with items = List.map items ~f:(map_item_types f); sig_origin }
   | Functor ({ params; result; _ } as fn) ->
     Functor
       { fn with
@@ -1403,12 +1729,27 @@ and map_item_types f = function
   | Module ({ sig_; _ } as m) -> Module { m with sig_ = map_types f sig_ }
   | Module_type ({ sig_; _ } as mt) ->
     Module_type { mt with sig_ = map_types f sig_ }
+  | Implicit_module ({ implicit_params; sig_; _ } as im) ->
+    Implicit_module
+      { im with
+        implicit_params =
+          List.map implicit_params ~f:(fun p ->
+            { p with sig_ = map_types f p.sig_ })
+      ; sig_ = map_types f sig_
+      }
   | Module_alias _ as item -> item
 ;;
 
 let rec to_signature_module_type : t -> Signature.Module_type.t = function
-  | Sig { self; items; dropped = _; witness = _ } ->
-    Sig { self; items = List.map items ~f:item_to_signature }
+  | Sig
+      { self
+      ; items
+      ; named_sigs = _
+      ; direct_sigs = _
+      ; sig_origin = _
+      ; dropped = _
+      ; witness = _
+      } -> Sig { self; items = List.map items ~f:item_to_signature }
   | Functor { params; result; witness = _ } ->
     Functor
       { params =
@@ -1416,6 +1757,14 @@ let rec to_signature_module_type : t -> Signature.Module_type.t = function
             name, Module_path.self self [], to_signature_module_type sig_)
       ; result = to_signature_module_type result
       }
+
+and to_implicit_module_type (t : t) : Signature.Implicit_module_type.t =
+  match t with
+  | Sig { sig_origin = Some (Named { name; with_types }); _ } ->
+    Named { name; with_types }
+  | Sig { sig_origin = Some (Include_bundle includes); _ } ->
+    Include_bundle includes
+  | Sig _ | Functor _ -> Anonymous (to_signature_module_type t)
 
 and item_to_signature : Item.t -> Signature.Item.t = function
   | Type { decl; reflected = _; loc = _; name_loc = _ } -> Type decl
@@ -1433,7 +1782,16 @@ and item_to_signature : Item.t -> Signature.Item.t = function
   | Exception { ctor; loc = _; name_loc = _ } -> Exception ctor
   | Module
       { name
-      ; sig_ = Sig { self; items; dropped = _; witness = _ }
+      ; sig_ =
+          Sig
+            { self
+            ; items
+            ; named_sigs = _
+            ; direct_sigs = _
+            ; sig_origin = _
+            ; dropped = _
+            ; witness = _
+            }
       ; loc = _
       ; name_loc = _
       } ->
@@ -1459,4 +1817,22 @@ and item_to_signature : Item.t -> Signature.Item.t = function
     Module_alias { name; target }
   | Module_type { name; sig_; loc = _; name_loc = _ } ->
     Module_type { name; body = to_signature_module_type sig_ }
+  | Implicit_module
+      { name
+      ; type_params
+      ; implicit_params
+      ; sig_
+      ; fallback
+      ; loc = _
+      ; name_loc = _
+      } ->
+    Implicit_module
+      { name
+      ; fallback
+      ; type_params = List.map type_params ~f:snd
+      ; implicit_params =
+          List.map implicit_params ~f:(fun { name; self; sig_; loc = _ } ->
+            name, Module_path.self self [], to_implicit_module_type sig_)
+      ; body = to_implicit_module_type sig_
+      }
 ;;

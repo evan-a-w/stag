@@ -333,6 +333,7 @@ let modality_suggestion ~stage ~provenance ~access =
    types printed in the error. *)
 let check_value_type
   ~report
+  ?(equiv_sig = fun _ _ -> false)
   t
   (program : Program_env.t)
   ~viewpoint
@@ -360,6 +361,54 @@ let check_value_type
     expand_ty t program ~viewpoint ~known compiled_val.scheme
   in
   let expected = Scheme.instantiate t ~rank:scope.rank expanded_scheme in
+  let find_named_sig (cn : Canonical_name.t) =
+    match Program_env.find_compiled_module_type program cn with
+    | Some compiled -> Some compiled
+    | None ->
+      let%bind.Option owner =
+        Module_scope.find_module_at_path viewpoint cn.module_
+      in
+      List.find_map
+        (Module_scope.declarations owner)
+        ~f:(fun (declaration : Syntax.Toplevel.t) ->
+          let declaration, _ = Syntax.Toplevel.unattributed declaration in
+          match declaration.txt with
+          | Syntax.Toplevel.Module_type (name', mty)
+            when String.equal name'.txt cn.name ->
+            Some
+              (Compiled_sig_elab.compile_named
+                 t
+                 program
+                 ~name:cn
+                 ~name_loc:name'.loc
+                 ~scope:(Module_scope.module_type_scope owner cn.name)
+                 mty)
+          | _ -> None)
+  in
+  (* Align equivalent named module type aliases on leading [TImplicit] binders
+     (e.g. [module type S2 = S1]) before structural unification. *)
+  let rec align_implicit (got_ty : Type.ty) (exp_ty : Type.ty) : Type.ty =
+    match Type.canonical_ty got_ty, Type.canonical_ty exp_ty with
+    | TImplicit { param = gp; body = gb }, TImplicit { param = ep; body = eb }
+      ->
+      let gp' =
+        match gp.sig_name, ep.sig_name with
+        | Some gcn, Some ecn
+          when (not (Canonical_name.equal gcn ecn))
+               && not (Set.is_empty (Set.inter gp.named_sigs ep.named_sigs)) ->
+          (match find_named_sig gcn, find_named_sig ecn with
+           | Some gsig, Some esig when equiv_sig gsig esig ->
+             { gp with sig_name = ep.sig_name; named_sigs = ep.named_sigs }
+           | _ -> gp)
+        | _ -> gp
+      in
+      let gb' = align_implicit gb eb in
+      if phys_equal gp' gp && phys_equal gb' gb
+      then got_ty
+      else TImplicit { param = gp'; body = gb' }
+    | _ -> got_ty
+  in
+  let got = align_implicit got expected in
   let expected_printed ~print = print (display expanded_scheme) in
   let bounds = Seal_bounds.take t ~rank:scope.rank [ expected ] in
   let modes_general =
@@ -436,6 +485,7 @@ let check_value_type
 let match_value
   ?(shown = [])
   ?(known = Compiled_modules.empty)
+  ?(equiv_sig = fun _ _ -> false)
   ?(report =
     fun program error ->
       ignore (Program_env.report program error : Error_sink.Reported.t))
@@ -593,6 +643,7 @@ let match_value
   in
   check_value_type
     ~report
+    ~equiv_sig
     t
     program
     ~viewpoint
@@ -620,8 +671,8 @@ module Seen = struct
     | Members module_ ->
       (match
          declaration_loc module_ ~f:(function
-           | Syntax.Toplevel.Let (name', _, _, _)
-           | Let_nonrec (name', _, _, _)
+           | Syntax.Toplevel.Let (name', _, _, _, _)
+           | Let_nonrec (name', _, _, _, _)
            | Let_mut (name', _, _)
            | External { name = name'; _ } -> String.equal name'.txt name
            | _ -> false)
@@ -705,6 +756,8 @@ module Seen = struct
       in
       if Option.is_some (Compiled_sig.find_module compiled name)
          || Option.is_some (Compiled_sig.find_module_alias compiled name)
+         || List.exists (Compiled_sig.implicit_modules compiled) ~f:(fun im ->
+           String.equal im.name name)
       then Some ()
       else None
   ;;
@@ -883,6 +936,9 @@ let rec equivalent_module_types
                 with
                 | Some pa, Some pb -> Module_path.equal pa pb
                 | _ -> false)
+          | Implicit_module ima, Implicit_module imb ->
+            String.equal ima.name imb.name
+            && equivalent_implicit_modules t program ~viewpoint ~rank ima imb
           | _ -> false))
     | ( Functor { params = params_a; result = res_a; _ }
       , Functor { params = params_b; result = res_b; _ } ) ->
@@ -938,6 +994,135 @@ let rec equivalent_module_types
         in
         check_params params_a params_b res_a res_b)
     | Sig _, Functor _ | Functor _, Sig _ -> false
+
+and instantiate_shared_type_params
+  t
+  (program : Program_env.t)
+  ~viewpoint
+  (params_a : (string * Type.arg) list)
+  (params_b : (string * Type.arg) list)
+  =
+  if List.length params_a <> List.length params_b
+     || not
+          (Compiled_sig.same_param_kinds
+             (List.map params_a ~f:snd)
+             (List.map params_b ~f:snd))
+  then None
+  else if List.is_empty params_a
+  then Some (Fn.id, Fn.id)
+  else (
+    let tp_self = Module_path.self (Program_env.fresh_self_id program) [] in
+    let map_a = Int.Table.create () in
+    let map_b = Int.Table.create () in
+    let mode_a = Int.Table.create () in
+    let mode_b = Int.Table.create () in
+    List.iter2_exn params_a params_b ~f:(fun (pname, pa) (_, pb) ->
+      match pa, pb with
+      | Type.ATy (TVar va), Type.ATy (TVar vb) ->
+        let cn = Canonical_name.create tp_self pname in
+        Type_env.declare_compiled
+          program.type_env
+          viewpoint
+          cn
+          { Signature.Type_decl.name = pname; params = []; kind = Abstract };
+        let rigid = Type.TCon (cn, []) in
+        Hashtbl.set map_a ~key:va.id ~data:rigid;
+        Hashtbl.set map_b ~key:vb.id ~data:rigid
+      | Type.AMode (Mode_arg.Var va), Type.AMode (Mode_arg.Var vb) ->
+        let shared = Mode.Var.create_generic program.modes in
+        Hashtbl.set mode_a ~key:(Mode.Var.id va) ~data:shared;
+        Hashtbl.set mode_b ~key:(Mode.Var.id vb) ~data:shared
+      | _ -> ());
+    let make_subst tbl mode_tbl =
+      let mapper : Type.Mapper.t =
+        { ty =
+            (fun v ->
+              Hashtbl.find tbl v.id |> Option.value ~default:(Type.TVar v))
+        ; row = (fun v -> Type.RVar v)
+        ; presence = (fun v -> Type.PVar v)
+        ; keeps =
+            (fun (type a b) (v : (a, b) Type.Var.t) ->
+              not (Hashtbl.mem tbl v.id))
+        ; id = (fun () -> Fresh.id t)
+        ; mode =
+            (fun v ->
+              Hashtbl.find mode_tbl (Mode.Var.id v) |> Option.value ~default:v)
+        }
+      in
+      fun (sig_ : Compiled_sig.t) ->
+        Compiled_sig.map_types (Type.map_ty mapper) sig_
+    in
+    Some (make_subst map_a mode_a, make_subst map_b mode_b))
+
+and equivalent_implicit_modules
+  t
+  (program : Program_env.t)
+  ~viewpoint
+  ~rank
+  (ima : Compiled_sig.Implicit_module.t)
+  (imb : Compiled_sig.Implicit_module.t)
+  =
+  Bool.equal ima.fallback imb.fallback
+  &&
+  match
+    instantiate_shared_type_params
+      t
+      program
+      ~viewpoint
+      ima.type_params
+      imb.type_params
+  with
+  | None -> false
+  | Some (subst_a, subst_b) ->
+    let pa =
+      List.map ima.implicit_params ~f:(fun p ->
+        { p with sig_ = subst_a p.sig_ })
+    in
+    let pb =
+      List.map imb.implicit_params ~f:(fun p ->
+        { p with sig_ = subst_b p.sig_ })
+    in
+    let ra = subst_a ima.sig_ in
+    let rb = subst_b imb.sig_ in
+    if List.length pa <> List.length pb
+    then false
+    else (
+      let rec check_params pa pb ra rb =
+        match pa, pb with
+        | [], [] ->
+          Canonical_name.Set.equal
+            (Compiled_sig.named_sigs ra)
+            (Compiled_sig.named_sigs rb)
+          && equivalent_module_types t program ~viewpoint ~rank ra rb
+        | ( (p1 : Compiled_sig.Param.t) :: rest1
+          , (p2 : Compiled_sig.Param.t) :: rest2 ) ->
+          equivalent_module_types t program ~viewpoint ~rank p1.sig_ p2.sig_
+          &&
+          let shared_id = Program_env.fresh_self_id program in
+          let shared_path = Module_path.self shared_id [] in
+          let sub_p id ps =
+            List.map ps ~f:(fun (p : Compiled_sig.Param.t) ->
+              { p with
+                sig_ =
+                  Compiled_sig.substitute_root
+                    t
+                    ~self:id
+                    ~target:shared_path
+                    p.sig_
+              })
+          in
+          let rest1 = sub_p p1.self rest1 in
+          let rest2 = sub_p p2.self rest2 in
+          let ra =
+            Compiled_sig.substitute_root t ~self:p1.self ~target:shared_path ra
+          in
+          let rb =
+            Compiled_sig.substitute_root t ~self:p2.self ~target:shared_path rb
+          in
+          check_params rest1 rest2 ra rb
+        | _ -> false
+      in
+      check_params pa pb ra rb)
 ;;
 
 (* [t], describing the module at its [self], as describing the module at
@@ -1009,6 +1194,7 @@ let match_compiled_value
       ~name:got_shown_name
       ~loc:compiled_val.loc;
     check_value_type
+      ~equiv_sig:(equivalent_module_types t program ~viewpoint ~rank:scope.rank)
       ~report
       t
       program
@@ -1512,6 +1698,130 @@ and match_compiled_sigs
                       name
                       (target : Module_path.t)
                       (unresolved : Compiled_module.Unresolved.t)]))
+        | Implicit_module exp_im ->
+          (match
+             find ~f:(function
+               | Compiled_sig.Item.Implicit_module act_im
+                 when String.equal act_im.name exp_im.name ->
+                 Some (`Implicit act_im)
+               | Module { name = n; loc = mloc; _ }
+                 when String.equal n exp_im.name -> Some (`Plain mloc)
+               | _ -> None)
+           with
+           | None ->
+             missing ~kind:"implicit module" ~loc:exp_im.name_loc exp_im.name
+           | Some (`Plain defined_at) ->
+             mismatch
+               ~loc:exp_im.loc
+               (Signature_not_implicit { name = exp_im.name; defined_at })
+           | Some (`Implicit act_im) ->
+             (match
+                instantiate_shared_type_params
+                  t
+                  program
+                  ~viewpoint
+                  exp_im.type_params
+                  act_im.type_params
+              with
+              | None ->
+                mismatch
+                  ~loc:exp_im.loc
+                  (Signature_implicit_mismatch
+                     { name = exp_im.name
+                     ; reason = "type parameters do not match"
+                     })
+              | Some (subst_exp, subst_act) ->
+                let exp_ps =
+                  List.map exp_im.implicit_params ~f:(fun p ->
+                    { p with sig_ = subst_exp p.sig_ })
+                in
+                let act_ps =
+                  List.map act_im.implicit_params ~f:(fun p ->
+                    { p with sig_ = subst_act p.sig_ })
+                in
+                let exp_res = subst_exp exp_im.sig_ in
+                let act_res = subst_act act_im.sig_ in
+                if List.length exp_ps <> List.length act_ps
+                then
+                  mismatch
+                    ~loc:exp_im.loc
+                    (Signature_implicit_mismatch
+                       { name = exp_im.name
+                       ; reason =
+                           sprintf
+                             "expected %d implicit parameters, got %d"
+                             (List.length exp_ps)
+                             (List.length act_ps)
+                       })
+                else (
+                  let rec check_ps ep ap er ar =
+                    match ep, ap with
+                    | [], [] ->
+                      match_compiled_sigs
+                        ~report
+                        ~known
+                        callbacks
+                        t
+                        program
+                        ~viewpoint
+                        ~shown
+                        ~got_path:
+                          (Module_path.child got_path (Name exp_im.name))
+                        ~got:ar
+                        er
+                    | ( (p1 : Compiled_sig.Param.t) :: r1
+                      , (p2 : Compiled_sig.Param.t) :: r2 ) ->
+                      if not
+                           (equivalent_module_types
+                              t
+                              program
+                              ~viewpoint
+                              ~rank:(rank ())
+                              p1.sig_
+                              p2.sig_)
+                      then
+                        mismatch
+                          ~loc:exp_im.loc
+                          (Signature_implicit_mismatch
+                             { name = exp_im.name
+                             ; reason =
+                                 sprintf
+                                   "implicit parameter `%s` signature does not \
+                                    match"
+                                   p1.name
+                             })
+                      else (
+                        let shared_id = Program_env.fresh_self_id program in
+                        let shared_path = Module_path.self shared_id [] in
+                        let sub_p id ps =
+                          List.map ps ~f:(fun (p : Compiled_sig.Param.t) ->
+                            { p with
+                              sig_ =
+                                Compiled_sig.substitute_root
+                                  t
+                                  ~self:id
+                                  ~target:shared_path
+                                  p.sig_
+                            })
+                        in
+                        let er =
+                          Compiled_sig.substitute_root
+                            t
+                            ~self:p1.self
+                            ~target:shared_path
+                            er
+                        in
+                        let ar =
+                          Compiled_sig.substitute_root
+                            t
+                            ~self:p2.self
+                            ~target:shared_path
+                            ar
+                        in
+                        check_ps (sub_p p1.self r1) (sub_p p2.self r2) er ar)
+                    | _ -> ()
+                  in
+                  check_ps exp_ps act_ps exp_res act_res)))
         | Module_type { name; sig_ = expected_sig; loc; name_loc } ->
           (match
              find ~f:(function
@@ -2009,6 +2319,7 @@ and match_sig_with_mismatched
              match_value
                ~shown
                ~known
+               ~equiv_sig:(equivalent_module_types t program ~viewpoint ~rank:0)
                ~report
                callbacks
                t
@@ -2120,6 +2431,153 @@ and match_sig_with_mismatched
                         ~viewpoint -> match_ aliased
             | Ok _ -> match_ sub
             | Error _ -> ()))
+      | Implicit_module exp_im ->
+        (match Seen.module_ t program view exp_im.name with
+         | None ->
+           missing ~kind:"implicit module" ~loc:exp_im.name_loc exp_im.name
+         | Some () ->
+           let sub = Module_scope.enter target exp_im.name in
+           if not (Module_scope.is_implicit_module sub)
+           then
+             mismatch
+               ~loc:exp_im.loc
+               (Signature_not_implicit
+                  { name = exp_im.name; defined_at = Module_scope.loc sub })
+           else (
+             let sub_path = Module_scope.path sub in
+             let entry_opt =
+               Implicit_env.find_entry t program ~viewpoint sub_path
+             in
+             match entry_opt with
+             | None ->
+               mismatch
+                 ~loc:exp_im.loc
+                 (Signature_implicit_mismatch
+                    { name = exp_im.name
+                    ; reason = "not exported as an implicit module"
+                    })
+             | Some entry ->
+               (match
+                  instantiate_shared_type_params
+                    t
+                    program
+                    ~viewpoint
+                    exp_im.type_params
+                    entry.type_params
+                with
+                | None ->
+                  mismatch
+                    ~loc:exp_im.loc
+                    (Signature_implicit_mismatch
+                       { name = exp_im.name
+                       ; reason = "type parameters do not match"
+                       })
+                | Some (subst_exp, subst_act) ->
+                  let exp_ps =
+                    List.map exp_im.implicit_params ~f:(fun p ->
+                      { p with sig_ = subst_exp p.sig_ })
+                  in
+                  let act_ps =
+                    List.map entry.implicit_params ~f:(fun p ->
+                      { p with sig_ = subst_act p.sig_ })
+                  in
+                  let exp_res = subst_exp exp_im.sig_ in
+                  let act_res = subst_act entry.sig_ in
+                  if List.length exp_ps <> List.length act_ps
+                  then
+                    mismatch
+                      ~loc:exp_im.loc
+                      (Signature_implicit_mismatch
+                         { name = exp_im.name
+                         ; reason =
+                             sprintf
+                               "expected %d implicit parameters, got %d"
+                               (List.length exp_ps)
+                               (List.length act_ps)
+                         })
+                  else if List.is_empty exp_im.type_params
+                          && List.is_empty exp_ps
+                  then
+                    match_sig_with_mismatched
+                      ~report
+                      ~known
+                      ~shown
+                      ~mismatched_types
+                      callbacks
+                      t
+                      program
+                      ~viewpoint
+                      ~path:None
+                      sub
+                      exp_res
+                  else (
+                    let rec check_ps ep ap er ar =
+                      match ep, ap with
+                      | [], [] ->
+                        match_compiled_sigs
+                          ~report
+                          ~known
+                          callbacks
+                          t
+                          program
+                          ~viewpoint
+                          ~shown
+                          ~got_path:sub_path
+                          ~got:ar
+                          er
+                      | ( (p1 : Compiled_sig.Param.t) :: r1
+                        , (p2 : Compiled_sig.Param.t) :: r2 ) ->
+                        if not
+                             (equivalent_module_types
+                                t
+                                program
+                                ~viewpoint
+                                ~rank:(rank ())
+                                p1.sig_
+                                p2.sig_)
+                        then
+                          mismatch
+                            ~loc:exp_im.loc
+                            (Signature_implicit_mismatch
+                               { name = exp_im.name
+                               ; reason =
+                                   sprintf
+                                     "implicit parameter `%s` signature does \
+                                      not match"
+                                     p1.name
+                               })
+                        else (
+                          let shared_id = Program_env.fresh_self_id program in
+                          let shared_path = Module_path.self shared_id [] in
+                          let sub_p id ps =
+                            List.map ps ~f:(fun (p : Compiled_sig.Param.t) ->
+                              { p with
+                                sig_ =
+                                  Compiled_sig.substitute_root
+                                    t
+                                    ~self:id
+                                    ~target:shared_path
+                                    p.sig_
+                              })
+                          in
+                          let er =
+                            Compiled_sig.substitute_root
+                              t
+                              ~self:p1.self
+                              ~target:shared_path
+                              er
+                          in
+                          let ar =
+                            Compiled_sig.substitute_root
+                              t
+                              ~self:p2.self
+                              ~target:shared_path
+                              ar
+                          in
+                          check_ps (sub_p p1.self r1) (sub_p p2.self r2) er ar)
+                      | _ -> ()
+                    in
+                    check_ps exp_ps act_ps exp_res act_res))))
       | Module_type { name = mty_name; sig_ = expected_sig; loc; name_loc } ->
         (match Seen.module_type t program view mty_name with
          | None ->
@@ -2182,6 +2640,41 @@ and match_sig_with_mismatched
                    { name = alias_name
                    ; expected = Resolved_module (Shown.path shown expected_path)
                    }))))
+;;
+
+let match_implicits
+  ~report
+  callbacks
+  t
+  program
+  ~viewpoint
+  got_path
+  actual
+  expected
+  =
+  let got =
+    Compiled_sig.Sig
+      { self = got_path
+      ; items =
+          List.map actual ~f:(fun im -> Compiled_sig.Item.Implicit_module im)
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
+      ; dropped = Intact
+      ; witness = None
+      }
+  in
+  match_compiled_sigs
+    ~report
+    ~known:Compiled_modules.empty
+    callbacks
+    t
+    program
+    ~viewpoint
+    ~shown:[]
+    ~got_path
+    ~got
+    expected
 ;;
 
 let match_sig

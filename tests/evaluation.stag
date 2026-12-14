@@ -160,7 +160,7 @@ end
 
 module Hygiene = struct
   (* An implicit splice is provided by the innermost binder. *)
-  let implicit =
+  let implicit_splice =
     .~(let c = .< x >. in .< let x = 1 in (.~c, let x = 2 in .~c) >.)
 
   (* From proofs.md: [x] is the outer [y], not the code's. *)
@@ -172,7 +172,7 @@ module Hygiene = struct
        .< ((let x = 1 in .~c), let x = 2 in .~c) >.)
 
   let%expect_test "hygiene" =
-    print_pair implicit;
+    print_pair implicit_splice;
     print_endline "";
     print_pair explicit;
     print_endline "";

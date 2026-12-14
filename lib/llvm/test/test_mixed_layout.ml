@@ -843,7 +843,7 @@ let main =
    | _ -> print_string "bad-erase-rec");
   print_string " ";
   (match Stag.Code.erase .< fun (p : ptr[mixed]) -> p.*.@(.b) >. with
-   | Stag.Expr.Fun *(_, Stag.Expr.Deref *(Stag.Expr.Addr *(Stag.Expr.At_offset _))) ->
+   | Stag.Expr.Fun *(_, _, Stag.Expr.Deref *(Stag.Expr.Addr *(Stag.Expr.At_offset _))) ->
      print_string "ok-off"
    | _ -> print_string "bad-erase-off");
   print_endline ""

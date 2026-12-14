@@ -55,6 +55,13 @@ end
 type t =
   { ident : Typed.Toplevel_ident.t
   ; module_ : Module_scope.t
+  ; implicit_params : Syntax.Implicit_param.t list
+  ; bound_implicits :
+      (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
+        option
+  ; bound_row_scheme : Module_path.t Row_argument.t option
+  ; mutable row_implicits : (int * Canonical_name.t list) list
+  ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
   ; mode : Syntax.Mode_expr.t option
   ; declared : bool
@@ -84,6 +91,10 @@ let has_quoted_splice expr =
 ;;
 
 let create
+  ?(implicit_params = [])
+  ?bound_implicits
+  ?bound_row_scheme
+  ?(whole_annot = false)
   ~ident
   ~module_
   ~kind
@@ -95,9 +106,15 @@ let create
   ~expr
   ~export
   ~generated
+  ()
   =
   { ident
   ; module_
+  ; implicit_params
+  ; bound_implicits
+  ; bound_row_scheme
+  ; row_implicits = []
+  ; whole_annot
   ; kind
   ; annot
   ; mode
@@ -145,6 +162,14 @@ let is_mut t =
   match t.kind with
   | Mut -> true
   | Value | Function _ | External _ -> false
+;;
+
+let has_implicit_params t = not (List.is_empty t.implicit_params)
+let has_row_implicits t = not (List.is_empty t.row_implicits)
+let set_row_implicits t rimps = t.row_implicits <- rimps
+
+let is_specialization t =
+  Option.is_some t.bound_implicits || Option.is_some t.bound_row_scheme
 ;;
 
 let args t =

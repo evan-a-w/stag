@@ -63,6 +63,14 @@ type t =
   | Record of row
   | Variant of row
   | Package of package_sig
+  | Implicit of
+      { sig_name : Canonical_name.t option
+      ; named_sigs : Canonical_name.t list
+      ; with_types : (string list * string * arg list * t) list
+      ; sig_types : (string * t option) list
+      ; inline_sig : package_sig option
+      ; body : t
+      }
   | Var of int
   | Cycle of int
   | Struct_cycle of int
@@ -456,6 +464,30 @@ and ty (ctx : Ctx.t) (t : Type.ty) : t =
       Hash_set.remove ctx.active_structs id;
       result)
   | TPackage pkg -> Package (package_sig ctx pkg)
+  | TImplicit { param; body } ->
+    let sig_name =
+      Option.map param.sig_name ~f:(Ctx.normalize_canonical_name ctx)
+    in
+    let named_sigs =
+      Set.to_list param.named_sigs
+      |> List.map ~f:(Ctx.normalize_canonical_name ctx)
+    in
+    let with_types =
+      List.map param.with_types ~f:(fun w ->
+        w.module_path, w.name, List.map w.params ~f:(arg ctx), ty ctx w.rhs)
+    in
+    let sig_types =
+      List.map param.sig_types ~f:(fun (n, st) -> n, Option.map st ~f:(ty ctx))
+    in
+    let prev = Hashtbl.find ctx.self_ids param.self in
+    let normalized = Hashtbl.length ctx.self_ids in
+    Hashtbl.set ctx.self_ids ~key:param.self ~data:normalized;
+    let inline_sig = Option.map param.inline_sig ~f:(package_sig ctx) in
+    let body = ty ctx body in
+    (match prev with
+     | Some prev -> Hashtbl.set ctx.self_ids ~key:param.self ~data:prev
+     | None -> Hashtbl.remove ctx.self_ids param.self);
+    Implicit { sig_name; named_sigs; with_types; sig_types; inline_sig; body }
 
 and package_sig (ctx : Ctx.t) (pkg : Type.package_sig) : package_sig =
   let prev_self =
@@ -653,6 +685,7 @@ and kept ctx : Type.kept -> Kept_key.t = function
 ;;
 
 let of_ty t = ty (Ctx.create ()) t
+let of_row r = row (Ctx.create ()) r
 
 module Moded = struct
   module T = struct

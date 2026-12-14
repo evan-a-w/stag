@@ -67,12 +67,108 @@ module Sinks = struct
     }
 end
 
+module Implicit_spec_key = struct
+  module T = struct
+    type t =
+      { template : Canonical_name.t
+      ; args : Module_path.t list
+      ; row_keys : Type_key.row list
+      ; row_args : (int * string * Canonical_name.t * Module_path.t) list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Synth_key = struct
+  module Slot = struct
+    type t =
+      | Static of Module_path.t
+      | Apply_implicit of Module_path.t * t list
+      | Synth of bool * Type_key.t * plan
+      | Self of int
+
+    and plan =
+      | Trivial
+      | Box_free of t
+      | Box_copy of t
+      | Tuple of t option list
+      | Record of (string * t option) list
+      | Variant of (string * t option) list
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  module T = struct
+    type t =
+      { is_copy : bool
+      ; target : Type_key.t
+      ; plan : Slot.plan
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Emission_dep = struct
+  type t =
+    | Specialization of Canonical_name.t
+    | Instance of Module_scope.t
+end
+
+module Synth_entry = struct
+  type t =
+    { path : Module_path.t
+    ; scope : Module_scope.t
+    ; emission_deps : Emission_dep.t list
+    }
+end
+
+module Synth_builder = struct
+  type t =
+    { ty : Type.ty
+    ; arg : Typed.Ident.t
+    ; build :
+        resolve_toplevel:(Toplevel_binding.t -> Typed.Toplevel_ident.t)
+        -> Typed.Expr.t
+    }
+end
+
+module Functor_body_implicit_key = struct
+  module T = struct
+    type t =
+      { body_module : Module_path.t
+      ; binding_name : string
+      ; loc : Loc.t
+      ; site : int list
+      ; slot : Implicit_evidence.Slot.t
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+module Functor_body_implicit_val = struct
+  type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
+
+  type t =
+    | Same of resolved
+    | Varies
+  [@@deriving sexp_of]
+end
+
 type t =
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
   ; stamps : Stamp_counter.t
   ; interpreter : Interpreter.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
+  ; implicit_templates : Typed.Toplevel.t Queue.t
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
   ; sinks : Sinks.t
@@ -108,7 +204,22 @@ type t =
       (* Of the seals being elaborated, the errors of their elaboration. *)
   ; seal_module_types : Canonical_name.t list Module_path.Table.t
   ; module_types_used : Canonical_name.t Queue.t Stack.t
-  (* Of the signatures being elaborated, the named module types they use. *)
+      (* Of the signatures being elaborated, the named module types they use. *)
+  ; implicit_store : Implicit_entry.Store.t
+  ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
+  ; pending_specializations : Toplevel_binding.t Queue.t
+  ; synth_modules : Synth_entry.t Synth_key.Table.t
+  ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
+  ; mutable next_synth_id : int
+  ; mutable specialize_depth : int
+  ; registered_implicit_modules : Module_path.Hash_set.t
+  ; registering_implicit_modules : Module_path.Hash_set.t
+  ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; functor_body_implicits :
+      Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
+  ; emission_owners : Canonical_name.t option Stack.t
+  ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
   }
 
 let allocation_id t =
@@ -629,6 +740,7 @@ let create
       ; stamps
       ; interpreter
       ; sccs = Queue.create ()
+      ; implicit_templates = Queue.create ()
       ; declaration_splices = Queue.create ()
       ; allocations = Queue.create ()
       ; allocation_ids = first_allocation_id
@@ -667,6 +779,20 @@ let create
       ; compiling_seals = Module_path.Table.create ()
       ; seal_module_types = Module_path.Table.create ()
       ; module_types_used = Stack.create ()
+      ; implicit_store = Implicit_entry.Store.create ()
+      ; implicit_specializations = Implicit_spec_key.Table.create ()
+      ; pending_specializations = Queue.create ()
+      ; synth_modules = Synth_key.Table.create ()
+      ; synth_builders = Typed.Toplevel_ident.Table.create ()
+      ; next_synth_id = 0
+      ; specialize_depth = 0
+      ; registered_implicit_modules = Module_path.Hash_set.create ()
+      ; registering_implicit_modules = Module_path.Hash_set.create ()
+      ; ensure_module_implicits = (fun _ -> ())
+      ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
+      ; emission_deps = Canonical_name.Table.create ()
+      ; emission_owners = Stack.create ()
+      ; collecting_emission_deps = Stack.create ()
       }
   in
   Lazy.force t
@@ -692,6 +818,8 @@ let set_import t import =
     if Imports.has_attributed_errors t.imports then report_used t decl)
 ;;
 
+let import_module t path = ignore (Imports.import t.imports path : bool)
+
 let add_unit
   t
   ~name
@@ -699,12 +827,14 @@ let add_unit
   ~shared
   ~toplevels
   ~types
+  ~implicits
   ~type_decls
   ~sccs
   ~mutable_idents
   ~uses
   =
   Type_env.add_slice t.type_env types;
+  Implicit_entry.Store.add_slice t.implicit_store implicits;
   List.iter type_decls ~f:(fun (name, decl) ->
     Interpreter.add_type_decl t.interpreter ~name ~decl);
   List.iter toplevels ~f:(fun (name, (toplevel : Toplevel_binding.t)) ->
@@ -791,10 +921,18 @@ let set_compiled_module_type t name sig_ =
 
 let is_compiling_module_type t name = Hash_set.mem t.compiling_module_types name
 
+(* A declaration cache miss can occur inside an implicit probe. Its result,
+   diagnostics and generalisation survive that probe together. Only declaration
+   builders may run here: they must depend on declaration scopes, never on a
+   goal or its speculative substitution. In particular, matching an entry,
+   including instantiating it for a use, belongs outside this boundary. *)
+let build_declaration = Mode.Private.Undo.permanent
+
 let with_compiling_module_type t name ~f =
   Hash_set.add t.compiling_module_types name;
-  Exn.protect ~f ~finally:(fun () ->
-    Hash_set.remove t.compiling_module_types name)
+  Exn.protect
+    ~f:(fun () -> build_declaration f)
+    ~finally:(fun () -> Hash_set.remove t.compiling_module_types name)
 ;;
 
 let find_compiled_seal t path = Hashtbl.find t.compiled_seals path
@@ -808,7 +946,9 @@ let compiling_seal_errors t path = Hashtbl.find t.compiling_seals path
 
 let with_compiling_seal t path ~errors ~f =
   Hashtbl.add_exn t.compiling_seals ~key:path ~data:errors;
-  Exn.protect ~f ~finally:(fun () -> Hashtbl.remove t.compiling_seals path)
+  Exn.protect
+    ~f:(fun () -> build_declaration f)
+    ~finally:(fun () -> Hashtbl.remove t.compiling_seals path)
 ;;
 
 let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
@@ -920,6 +1060,7 @@ let declare_compiled_val t module_ ~in_prelude (v : Compiled_sig.Val.t) =
         ~expr:placeholder_expr
         ~export:None
         ~generated:None
+        ()
     in
     Toplevel_binding.set_state
       toplevel
@@ -968,3 +1109,95 @@ let failed_seal_witness t path =
       (Hashtbl.find t.compiled_module_types name)
       ~f:Compiled_sig.witness)
 ;;
+
+let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
+
+let ensure_module_implicits t scope =
+  build_declaration (fun () -> t.ensure_module_implicits scope)
+;;
+
+let add_implicit_specialization t key (tl : Toplevel_binding.t) =
+  Hashtbl.set t.implicit_specializations ~key ~data:tl;
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl);
+  Queue.enqueue t.pending_specializations tl
+;;
+
+let fresh_synth_id t =
+  let id = t.next_synth_id in
+  t.next_synth_id <- id + 1;
+  id
+;;
+
+let add_synth_toplevel t (tl : Toplevel_binding.t) (builder : Synth_builder.t) =
+  Hashtbl.set
+    t.toplevels
+    ~key:(Typed.Toplevel_ident.name tl.ident)
+    ~data:(Lazy.from_val tl);
+  Hashtbl.set t.synth_builders ~key:tl.ident ~data:builder
+;;
+
+let with_specialize_depth t ~f =
+  let next = t.specialize_depth + 1 in
+  t.specialize_depth <- next;
+  Exn.protect
+    ~f:(fun () -> f next)
+    ~finally:(fun () -> t.specialize_depth <- next - 1)
+;;
+
+let record_functor_body_implicit t key resolved =
+  Hashtbl.update t.functor_body_implicits key ~f:(function
+    | None -> Functor_body_implicit_val.Same resolved
+    | Some (Same prev) ->
+      if Functor_body_implicit_val.equal_resolved prev resolved
+      then Same prev
+      else Varies
+    | Some Varies -> Varies)
+;;
+
+let find_functor_body_implicit t key =
+  match Hashtbl.find t.functor_body_implicits key with
+  | Some (Same r) -> Some r
+  | Some Varies | None -> None
+;;
+
+let with_emission_owner t owner ~f =
+  Stack.push t.emission_owners owner;
+  Exn.protect ~f ~finally:(fun () ->
+    ignore (Stack.pop_exn t.emission_owners : Canonical_name.t option))
+;;
+
+let add_emission_dep t ~owner (dep : Emission_dep.t) =
+  match dep with
+  | Specialization cn when Canonical_name.equal cn owner -> ()
+  | Specialization _ | Instance _ ->
+    Queue.enqueue
+      (Hashtbl.find_or_add t.emission_deps owner ~default:Queue.create)
+      dep
+;;
+
+let demand_emission_dep t ~viewpoint (dep : Emission_dep.t) =
+  Stack.iter t.collecting_emission_deps ~f:(fun q -> Queue.enqueue q dep);
+  match Stack.top t.emission_owners with
+  | Some (Some owner) -> add_emission_dep t ~owner dep
+  | None | Some None ->
+    (match dep with
+     | Specialization cn -> Module_scope.use_specialization viewpoint cn
+     | Instance inst ->
+       if not (Module_scope.is_within viewpoint ~outer:inst)
+       then Module_scope.use_instance viewpoint inst)
+;;
+
+let collect_emission_deps t ~f =
+  let q = Queue.create () in
+  Stack.push t.collecting_emission_deps q;
+  let result =
+    Exn.protect ~f ~finally:(fun () ->
+      ignore (Stack.pop_exn t.collecting_emission_deps : Emission_dep.t Queue.t))
+  in
+  result, Queue.to_list q
+;;
+
+let find_emission_deps t name = Hashtbl.find t.emission_deps name

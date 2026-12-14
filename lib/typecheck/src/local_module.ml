@@ -63,8 +63,10 @@ type t =
   ; exceptions : Exn_binding.t String.Map.t
   ; submodules : t String.Map.t
   ; module_types : Compiled_sig.t String.Map.t
+  ; implicit_modules : Compiled_sig.Implicit_module.t list
   ; real_scope : Module_scope.t option
   ; viewpoint : Module_scope.t option
+  ; from_package : bool
   }
 
 let empty ~path ?local_id () =
@@ -77,9 +79,22 @@ let empty ~path ?local_id () =
   ; exceptions = String.Map.empty
   ; submodules = String.Map.empty
   ; module_types = String.Map.empty
+  ; implicit_modules = []
   ; real_scope = None
   ; viewpoint = None
+  ; from_package = false
   }
+;;
+
+let rec is_unpacked_package (t : t) : bool =
+  t.from_package
+  || Map.exists t.values ~f:(function
+    | Value_binding.Package_slot _ -> true
+    | Local _ | Toplevel _ -> false)
+  || Map.exists t.exceptions ~f:(function
+    | Exn_binding.Package_slot _ -> true
+    | Static _ | Local _ -> false)
+  || Map.exists t.submodules ~f:is_unpacked_package
 ;;
 
 let of_static_module ~viewpoint (mod_scope : Module_scope.t) =
@@ -87,6 +102,54 @@ let of_static_module ~viewpoint (mod_scope : Module_scope.t) =
     real_scope = Some mod_scope
   ; viewpoint = Some viewpoint
   }
+;;
+
+let of_static_with_type_params
+  fresh
+  (program : Program_env.t)
+  ~viewpoint
+  ~rank
+  (entry : Implicit_entry.t)
+  (mod_scope : Module_scope.t)
+  =
+  let base = of_static_module ~viewpoint mod_scope in
+  if List.is_empty entry.type_params
+  then base
+  else (
+    let params = List.map entry.type_params ~f:snd in
+    let fresh_args =
+      List.map params ~f:(function
+        | Type.ATy _ -> Type.ATy (Type.TVar (Fresh.var fresh ~rank))
+        | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
+        | Type.AMode _ ->
+          Type.AMode (Mode_arg.Var (Mode.Var.create program.modes ~rank)))
+    in
+    let inst_ty ty =
+      Compiled_sig.substitute_params fresh ~params ~args:fresh_args ty
+    in
+    let inst_sig = Compiled_sig.map_types inst_ty entry.sig_ in
+    let local_id = Fresh.id fresh in
+    let alias_mod_path =
+      Module_path.local ~id:local_id ~name:entry.name ~rank []
+    in
+    match inst_sig with
+    | Functor _ -> base
+    | Sig { items; _ } ->
+      let types =
+        List.fold items ~init:base.types ~f:(fun acc item ->
+          match item with
+          | Compiled_sig.Item.Type
+              { decl = { name; params; kind = Alias rhs }; _ } ->
+            let cn = Canonical_name.create alias_mod_path name in
+            Type_env.declare_local_type
+              program.type_env
+              viewpoint
+              cn
+              { Signature.Type_decl.name; params; kind = Alias rhs };
+            Map.set acc ~key:name ~data:cn
+          | _ -> acc)
+      in
+      { base with types })
 ;;
 
 module Slot_key = struct
@@ -184,10 +247,13 @@ let of_package_sig
   let rec build ~prefix ~substs ~cur_target (sig_ : Type.package_sig) : t =
     let substs = extend_substs substs sig_ cur_target in
     let base =
-      empty
-        ~path:cur_target
-        ?local_id:(if List.is_empty prefix then Some local_id else None)
-        ()
+      { (empty
+           ~path:cur_target
+           ?local_id:(if List.is_empty prefix then Some local_id else None)
+           ())
+        with
+        from_package = true
+      }
     in
     let result =
       List.fold sig_.items ~init:base ~f:(fun acc item ->
@@ -322,6 +388,145 @@ let of_package_sig
   build ~prefix:[] ~substs:[] ~cur_target:target psig
 ;;
 
+let of_compiled_param
+  ?find_outer_local
+  (program : Program_env.t)
+  ~enclosing
+  ~level
+  ~modes
+  ~loc
+  (compiled : Compiled_sig.t)
+  : t
+  =
+  let built : t Module_path.Table.t = Module_path.Table.create () in
+  let rec build (csig : Compiled_sig.t) : t =
+    match csig with
+    | Functor _ -> empty ~path:(Module_path.program []) ()
+    | Sig { self; items; _ } ->
+      let result =
+        List.fold items ~init:(empty ~path:self ()) ~f:(fun acc item ->
+          match item with
+          | Compiled_sig.Item.Type { decl; _ } ->
+            let cn = Canonical_name.create self decl.name in
+            Type_env.declare_local_type
+              ~unsized_abstract:
+                (match decl.kind with
+                 | Abstract_unsized -> true
+                 | _ -> false)
+              program.type_env
+              enclosing
+              cn
+              decl;
+            let constructors =
+              match decl.kind with
+              | Variant ctors ->
+                List.foldi ctors ~init:acc.constructors ~f:(fun i m ctor ->
+                  Map.set m ~key:ctor.name ~data:(cn, i))
+              | _ -> acc.constructors
+            in
+            let fields =
+              match decl.kind with
+              | Record flds ->
+                List.foldi flds ~init:acc.fields ~f:(fun i m fld ->
+                  Map.set m ~key:fld.name ~data:(cn, i))
+              | _ -> acc.fields
+            in
+            { acc with
+              types = Map.set acc.types ~key:decl.name ~data:cn
+            ; constructors
+            ; fields
+            }
+          | Val v ->
+            let ident = Program_env.fresh_ident program v.name in
+            let mode =
+              Binding.of_mode
+                (Mode_rules.annotated_sig
+                   modes
+                   ~stage:v.stage
+                   ~provenance:v.provenance
+                   ~access:v.access
+                   ~loc)
+            in
+            let entry : Env.Entry.t =
+              { scheme = v.scheme
+              ; level
+              ; quote_id = None
+              ; mode
+              ; held = Option.some_if v.mut_ mode
+              ; shape = None
+              ; locks = []
+              ; binder = Local ident
+              ; defining = false
+              ; sealed = true
+              }
+            in
+            { acc with
+              values =
+                Map.set
+                  acc.values
+                  ~key:v.name
+                  ~data:
+                    (Value_binding.Local
+                       { entry; mut_ = v.mut_; sealed_modality = None })
+            }
+          | Exception { ctor; _ } ->
+            let tag_ident = Program_env.fresh_ident program ctor.name in
+            let mode =
+              Binding.of_mode
+                (Mode_rules.annotated_sig
+                   modes
+                   ~stage:Portable
+                   ~provenance:Static
+                   ~access:Read_only
+                   ~loc)
+            in
+            let tag_entry : Env.Entry.t =
+              { scheme = Type.exn_tag
+              ; level
+              ; quote_id = None
+              ; mode
+              ; held = None
+              ; shape = None
+              ; locks = []
+              ; binder = Local tag_ident
+              ; defining = false
+              ; sealed = true
+              }
+            in
+            { acc with
+              exceptions =
+                Map.set
+                  acc.exceptions
+                  ~key:ctor.name
+                  ~data:(Exn_binding.Local { tag_entry; ctor })
+            }
+          | Module { name = mname; sig_ = sub_sig; _ } ->
+            let sub = build sub_sig in
+            { acc with
+              submodules = Map.set acc.submodules ~key:mname ~data:sub
+            }
+          | Module_alias { name = mname; target; _ } ->
+            let sub =
+              resolve_built_module ?find_outer_local built ~enclosing target
+            in
+            let alias_path = Module_path.child self (Name mname) in
+            Hashtbl.set built ~key:alias_path ~data:sub;
+            { acc with
+              submodules = Map.set acc.submodules ~key:mname ~data:sub
+            }
+          | Module_type { name = mtname; sig_ = mt_sig; _ } ->
+            { acc with
+              module_types = Map.set acc.module_types ~key:mtname ~data:mt_sig
+            }
+          | Implicit_module im ->
+            { acc with implicit_modules = acc.implicit_modules @ [ im ] })
+      in
+      Hashtbl.set built ~key:self ~data:result;
+      result
+  in
+  build compiled
+;;
+
 let split_member_path (path : string list) =
   match List.rev path with
   | [] -> None
@@ -341,10 +546,6 @@ let find_type (m : t) (path : string list) : Canonical_name.t option =
      | _ -> None)
 ;;
 
-let static_member_path (name : string) : Syntax.Decl_path.t =
-  Syntax.Decl_path.Path [ Syntax.Path.Segment.Name name ]
-;;
-
 let find_value (program : Program_env.t) (m : t) (path : string list)
   : Value_binding.t option
   =
@@ -355,50 +556,17 @@ let find_value (program : Program_env.t) (m : t) (path : string list)
   | None ->
     (match sub.real_scope, sub.viewpoint with
      | Some static_mod, Some viewpoint ->
-       let full_path = Module_scope.path static_mod in
-       (match
-          Module_scope.find_seen
-            viewpoint
-            Value
-            (Syntax.Decl_path.of_canonical
-               (Canonical_name.create full_path name))
-            ~loc:Loc.none
-            ~unbound:(fun p -> Typecheck_error.Kind.Not_in_scope p)
-        with
-        | Ok (cn, seals) ->
-          (match Program_env.find_toplevel program cn with
-           | Some toplevel ->
-             Some
-               (Value_binding.Toplevel
-                  { toplevel
-                  ; seals
-                  ; sealed_ty = None
-                  ; mut_ = Toplevel_binding.is_mut toplevel
-                  ; sealed_modality = None
-                  })
-           | None -> None)
-        | Error _ ->
-          (* Fall back to looking up directly in [static_mod] *)
-          (match
-             Module_scope.find_seen
-               static_mod
-               Value
-               (static_member_path name)
-               ~loc:Loc.none
-               ~unbound:(fun p -> Typecheck_error.Kind.Not_in_scope p)
-           with
-           | Ok (cn, seals) ->
-             Option.map
-               (Program_env.find_toplevel program cn)
-               ~f:(fun toplevel ->
-                 Value_binding.Toplevel
-                   { toplevel
-                   ; seals
-                   ; sealed_ty = None
-                   ; mut_ = Toplevel_binding.is_mut toplevel
-                   ; sealed_modality = None
-                   })
-           | Error _ -> None))
+       let%bind.Option cn, seals =
+         Module_scope.value_in_module ~viewpoint ~target:static_mod name
+       in
+       Option.map (Program_env.find_toplevel program cn) ~f:(fun toplevel ->
+         Value_binding.Toplevel
+           { toplevel
+           ; seals
+           ; sealed_ty = None
+           ; mut_ = Toplevel_binding.is_mut toplevel
+           ; sealed_modality = None
+           })
      | _ -> None)
 ;;
 
@@ -476,32 +644,31 @@ let find_module_type
   | Some mt -> Some mt
   | None ->
     (match sub.real_scope, sub.viewpoint with
-     | Some static_mod, Some _viewpoint ->
-       (match
-          Module_scope.find_module_type
-            static_mod
-            (static_member_path name)
-            ~loc:Loc.none
-        with
-        | Ok (canon_name, name_loc, def_mty, def_scope) ->
-          Some
-            (match Program_env.find_compiled_module_type program canon_name with
-             | Some cached -> cached
-             | None ->
-               Compiled_sig_elab.compile_named
-                 fresh
-                 program
-                 ~name:canon_name
-                 ~name_loc
-                 ~scope:def_scope
-                 def_mty)
-        | Error _ -> None)
+     | Some static_mod, Some viewpoint ->
+       let%map.Option canon_name, name_loc, def_mty, def_scope =
+         Module_scope.module_type_in_module ~viewpoint ~target:static_mod name
+       in
+       (match Program_env.find_compiled_module_type program canon_name with
+        | Some cached -> cached
+        | None ->
+          Compiled_sig_elab.compile_named
+            fresh
+            program
+            ~name:canon_name
+            ~name_loc
+            ~scope:def_scope
+            def_mty)
      | _ -> None)
 ;;
 
 module Match_callbacks = struct
   type t =
     { match_static : Module_scope.t -> Compiled_sig.t -> loc:Loc.t -> unit
+    ; match_implicits :
+        Module_path.t
+        -> Compiled_sig.Implicit_module.t list
+        -> Compiled_sig.t
+        -> unit
     ; equivalent_module_types : Compiled_sig.t -> Compiled_sig.t -> bool
     ; check_val_type :
         name:string
@@ -1103,7 +1270,7 @@ let seal
           ?local_id:(if is_top then Some local_id else None)
           ()
       , type_map )
-    | Sig { self; items; dropped = _; witness = _ } ->
+    | Sig ({ self; items; _ } as signature) ->
       let self_modules, self_subst, seal_subst =
         match self with
         | { root = Self sid; segments = [] } ->
@@ -1116,11 +1283,39 @@ let seal
         List.fold seal_subst ~init:ty ~f:(fun ty (sid, tgt) ->
           Compiled_sig.substitute_root_ty fresh ~self:sid ~target:tgt ty)
       in
+      let implicit_modules =
+        let items =
+          List.filter items ~f:(function
+            | Compiled_sig.Item.Implicit_module _ -> true
+            | _ -> false)
+        in
+        if List.is_empty items
+        then []
+        else (
+          let project subst =
+            List.fold
+              subst
+              ~init:(Compiled_sig.Sig { signature with items })
+              ~f:(fun s (sid, target) ->
+                Compiled_sig.substitute_root fresh ~self:sid ~target s)
+          in
+          if not is_static
+          then
+            cb.match_implicits
+              src.path
+              src.implicit_modules
+              (project self_subst);
+          Compiled_sig.implicit_modules (project seal_subst))
+      in
       let base =
-        empty
-          ~path:cur_target
-          ?local_id:(if is_top then Some local_id else None)
-          ()
+        { (empty
+             ~path:cur_target
+             ?local_id:(if is_top then Some local_id else None)
+             ())
+          with
+          implicit_modules
+        ; from_package = src.from_package
+        }
       in
       let result, type_map =
         List.fold items ~init:(base, type_map) ~f:(fun (acc, type_map) item ->
@@ -1447,7 +1642,33 @@ let seal
             ( { acc with
                 module_types = Map.set acc.module_types ~key:mtname ~data:mt_sig
               }
-            , type_map ))
+            , type_map )
+          | Implicit_module im ->
+            if List.is_empty im.implicit_params
+            then (
+              match find_submodule src [ im.name ] with
+              | None -> acc, type_map
+              | Some sub_src ->
+                let sealed_sub, type_map =
+                  if List.is_empty im.type_params
+                  then
+                    build_sealed
+                      ~is_top:false
+                      ~type_map
+                      ~self_modules
+                      ~self_subst
+                      ~seal_subst
+                      ~cur_target:(Module_path.child cur_target (Name im.name))
+                      ~src:sub_src
+                      im.sig_
+                  else sub_src, type_map
+                in
+                ( { acc with
+                    submodules =
+                      Map.set acc.submodules ~key:im.name ~data:sealed_sub
+                  }
+                , type_map ))
+            else acc, type_map)
       in
       Hashtbl.set built ~key:cur_target ~data:result;
       result, type_map

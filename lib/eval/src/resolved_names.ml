@@ -173,6 +173,15 @@ module Ty_shape = struct
            Hashtbl.set rec_ids ~key:id ~data:idx;
            TVariant (go_row row))
       | TPackage psig -> TPackage (go_package_sig psig)
+      | TImplicit { param; body } ->
+        Option.iter param.sig_name ~f:record_name;
+        Set.iter param.named_sigs ~f:record_name;
+        List.iter param.with_types ~f:(fun w -> ignore (go_ty w.rhs : t));
+        List.iter param.sig_types ~f:(fun (_, st) ->
+          Option.iter st ~f:(fun st -> ignore (go_ty st : t)));
+        Option.iter param.inline_sig ~f:(fun psig ->
+          ignore (go_package_sig psig : package_sig));
+        go_ty body
     and go_package_sig ({ self; items; name = _ } : Type.package_sig) =
       let self =
         Option.map (Module_path.self_id self) ~f:(fun id -> index self_ids id)

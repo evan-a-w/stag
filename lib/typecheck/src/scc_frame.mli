@@ -25,12 +25,16 @@ type t = private
   ; mutable reopened : Local_uses.Generalized.t list
   (** The locals of a toplevel's code whose schemes were reopened (see
       [Uses.code_checked]), generalized with its component, if it is. *)
+  ; mutable implicit_mode_vars : (string * Mode.Var.t) list
+  (** Per-SCC mode variables instantiated for enclosing
+      [implicit module M ['m : mode]] parameters. *)
   }
 
 val create : int -> t Kind.t -> t
 val add_pending : t -> Toplevel_binding.t -> unit
 val add_quoting : t -> Quoted_use.t -> unit
 val add_reopened : t -> Local_uses.Generalized.t -> unit
+val add_implicit_mode_vars : t -> (string * Mode.Var.t) list -> unit
 
 (** The type of the uses the code of [t], a member of a component being
     inferred, makes of its member [sibling]: one of its own, the same for each

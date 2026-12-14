@@ -14,6 +14,8 @@ let nil = name [] "Nil"
 let none = name [] "None"
 let some = name [] "Some"
 let box = name [] "box"
+let copy = name [] "Copy"
+let free = name [] "Free"
 let list = name [] "list"
 let offset = name [] "offset"
 let option = name [] "option"
@@ -41,12 +43,36 @@ module Stag = struct
     let t = name [ "Stag"; "Field_ref" ] "t"
   end
 
+  module Implicit_module_rhs = struct
+    let t = name [ "Stag"; "Implicit_module_rhs" ] "t"
+  end
+
   module Lit = struct
     let t = name [ "Stag"; "Lit" ] "t"
   end
 
+  module Module_arg = struct
+    let t = name [ "Stag"; "Module_arg" ] "t"
+  end
+
+  module Module_expr = struct
+    let t = name [ "Stag"; "Module_expr" ] "t"
+  end
+
   module Module_ref = struct
     let t = name [ "Stag"; "Module_ref" ] "t"
+  end
+
+  module Module_type = struct
+    let t = name [ "Stag"; "Module_type" ] "t"
+
+    module Constraint = struct
+      let t = name [ "Stag"; "Module_type"; "Constraint" ] "t"
+    end
+
+    module Item = struct
+      let t = name [ "Stag"; "Module_type"; "Item" ] "t"
+    end
   end
 
   module Mode_expr = struct

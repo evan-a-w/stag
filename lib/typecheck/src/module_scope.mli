@@ -803,3 +803,110 @@ val type_in_module
 (** Whether [target] has a submodule [name] as seen from [viewpoint], returning
     it if so. *)
 val submodule_in_module : viewpoint:t -> target:t -> string -> t option
+
+(** Finds a value member [name] of module [target] as seen from [viewpoint],
+    following module aliases and views without walking up [target]'s enclosing
+    scopes or re-resolving relative module paths. *)
+val value_in_module
+  :  viewpoint:t
+  -> target:t
+  -> string
+  -> (Canonical_name.t * Seal.t list) option
+
+(** Finds a module type member [name] of module [target] as seen from
+    [viewpoint], without walking up [target]'s enclosing scopes. *)
+val module_type_in_module
+  :  viewpoint:t
+  -> target:t
+  -> string
+  -> (Canonical_name.t * Loc.t * Syntax.Module_type.t * t) option
+
+(** Information about an [implicit module] declaration or compiled signature
+    item. *)
+module Implicit_module_info : sig
+  type scope := t
+
+  type t =
+    { type_params : Syntax.Type_decl.Param.t Located.t list
+    ; fallback : bool
+    ; implicit_params : Syntax.Implicit_param.t list
+    ; mty : Syntax.Module_type.t option
+    ; rhs : Syntax.Implicit_module_rhs.t option
+    ; compiled_item : Compiled_sig.Implicit_module.t option
+    ; decl_scope : scope
+    }
+end
+
+(** Whether [t] was declared as an [implicit module]. *)
+val is_implicit_module : t -> bool
+
+(** The [implicit module] metadata of [t], if it was declared as one. *)
+val implicit_module_info : t -> Implicit_module_info.t option
+
+(** [t] with module aliases followed transitively (cycle-safe), keeping [t]'s
+    viewer. *)
+val follow_aliases : t -> t
+
+(** The enclosing module scope of [t], if any (walks up through program root to
+    prelude root and builtins). *)
+val enclosing : t -> t option
+
+(** Resolves a canonical [Module_path.t] (program or prelude) to its
+    [Module_scope.t] as seen from [viewpoint]. *)
+val find_module_at_path : t -> Module_path.t -> t option
+
+(** The [implicit module] children declared directly in [t], in declaration
+    order. *)
+val implicit_modules : t -> (string * t) list
+
+(** If [t] is an [implicit module] with [{P : S}] parameters (or an
+    instantiation of one), returns each parameter's name and scope in
+    declaration order. *)
+val implicit_module_param_scopes : t -> (string * t) list
+
+(** Paths of enclosing [implicit module]s (including [t] itself) that declare
+    type parameters [['a, ...]], innermost first. *)
+val enclosing_implicit_type_param_owners : t -> Module_path.t list
+
+val use_specialization : t -> Canonical_name.t -> unit
+val use_instance : t -> t -> unit
+val is_emittable_instance : t -> bool
+val enclosing_implicit_instance : t -> t option
+
+(** Runtime declarations interleaved with implicit applications at their use
+    sites. [first_emitted] deduplicates these and explicit applications. *)
+val emission_order
+  :  t
+  -> [ `Declaration of Syntax.Toplevel.t
+     | `Instance of t
+     | `Specialization of Canonical_name.t
+     ]
+       list
+
+(** Instantiates a parameterised [implicit module] with concrete static argument
+    modules (memoised by [(functor_path, arg_paths)], reusing
+    [Module_path.Segment.Apply]). *)
+val instantiate_implicit : within:t -> loc:Loc.t -> t -> t list -> t
+
+(** Resubstitutes a functor-body path into the functor instance [t] is in (the
+    inverse of [body_relative_path]). *)
+val resubstitute_path : t -> Module_path.t -> Module_path.t
+
+(** An application refers to the functor declaration, not its result: only the
+    enclosing module is instantiated. *)
+val resubstitute_functor_path : t -> Module_path.t -> Module_path.t
+
+(** Creates a synthetic child module under the check's root (invisible to user
+    signatures and lexical declarations) holding compiler-synthesised types and
+    values (e.g. [Free]/[Copy] instances). *)
+val create_synth_module
+  :  within:t
+  -> name:string
+  -> types:string list
+  -> values:string list
+  -> t
+
+(** Returns [target] viewed from [viewer]'s program (so [module_at] and
+    [type_visibility] can see modules of [viewer]'s program while lexical lookup
+    stays in [target]). *)
+val with_viewer_of : viewer:t -> t -> t

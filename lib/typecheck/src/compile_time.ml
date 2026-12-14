@@ -50,17 +50,22 @@ let expansion_status splice generated =
           generated
           ~column:toplevel.loc.start.#col
           ~path:(fun namespace ~modules ~locals path ->
-            Module_scope.path_from_splice
-              splice
-              generated
-              (match namespace with
-               | Type -> Type
-               | Constructor -> Constructor
-               | Field -> Field
-               | Value -> Value)
-              ~modules
-              ~locals
-              path) )
+            match namespace with
+            | Module -> None
+            | Type | Constructor | Field | Value | Module_type ->
+              Module_scope.path_from_splice
+                splice
+                generated
+                (match namespace with
+                 | Type -> Type
+                 | Constructor -> Constructor
+                 | Field -> Field
+                 | Value -> Value
+                 | Module_type -> Module_type
+                 | Module -> assert false)
+                ~modules
+                ~locals
+                path) )
   | _ -> None
 ;;
 
@@ -83,65 +88,79 @@ let run_at_compile_time
   ~check_expr
   t
   (program : Program_env.t)
-  scope
+  (scope : Scope.t)
   ~expr
   ~ty
   ~loc
   ~ensure_body
   ~error
   =
-  let code_syntax = Some expr in
-  let mark = Program_env.mark program in
-  let expr =
-    Code_scope.checking_code t scope (fun () ->
-      check_expr
-        t
-        scope
-        ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
-        ~expr:(Source.Expr.Syntax expr)
-        ~ty)
-  in
-  Scc_frame.hand_over scope.Scope.scc;
-  Var_layout.check_waiting (Type_env.layouts program.type_env);
-  match Program_env.reported_since program ~since:mark with
-  | Some reported ->
-    Program_env.record_splice_failure
-      program
-      ~viewpoint:scope.module_
-      ~loc
-      ~code:code_syntax
-      reported;
-    Error (Typecheck_error.already_reported reported)
-  | None ->
+  Type_env.without_active_implicit_modes program.type_env ~f:(fun () ->
+    let code_syntax = Some expr in
     let%bind.Result () =
       ensure_body_splice_ok scope ~loc ~code_syntax ~ensure_body
     in
-    Type_env.ensure_expr_types program.type_env expr;
-    let res =
-      Program_env.at_compile_time
-        ~viewpoint:scope.module_
-        ~loc
-        program
-        (fun ~reflect ->
-          Interpreter.run
-            program.interpreter
-            ~viewpoint:(Module_scope.path scope.module_)
-            expr
-            ~level:(-1)
-            ~reflect)
-        ~error
+    let scope, expr =
+      if Module_scope.in_instance scope.module_
+         || Module_scope.in_functor_body scope.module_
+      then (
+        let expr, index = Implicit_specialize.index_sites expr in
+        ( { scope with
+            functor_body_binding = "$splice"
+          ; functor_body_sites = Some index
+          ; functor_body_site = None
+          }
+        , expr ))
+      else scope, expr
     in
-    if Result.is_error res
-    then
+    let mark = Program_env.mark program in
+    let expr =
+      Code_scope.checking_code t scope (fun () ->
+        check_expr
+          t
+          scope
+          ~at:(Mode_rules.Expected.fresh (Scope.modes scope))
+          ~expr:(Source.Expr.Syntax expr)
+          ~ty)
+    in
+    Scc_frame.hand_over scope.Scope.scc;
+    Var_layout.check_waiting (Type_env.layouts program.type_env);
+    match Program_env.reported_since program ~since:mark with
+    | Some reported ->
       Program_env.record_splice_failure
         program
         ~viewpoint:scope.module_
         ~loc
         ~code:code_syntax
-        (Error_sink.Reported.assume Splice_error);
-    let%map.Result value = res in
-    Queue.enqueue program.declaration_splices expr;
-    value
+        reported;
+      Error (Typecheck_error.already_reported reported)
+    | None ->
+      Type_env.ensure_expr_types program.type_env expr;
+      let res =
+        Program_env.at_compile_time
+          ~viewpoint:scope.module_
+          ~loc
+          program
+          (fun ~reflect ->
+            Interpreter.run
+              program.interpreter
+              ~viewpoint:(Module_scope.path scope.module_)
+              expr
+              ~level:(-1)
+              ~reflect)
+          ~error
+      in
+      if Result.is_error res
+      then
+        Program_env.record_splice_failure
+          program
+          ~viewpoint:scope.module_
+          ~loc
+          ~code:code_syntax
+          (Error_sink.Reported.assume Splice_error);
+      let%map.Result value = res in
+      Queue.enqueue program.declaration_splices expr;
+      value)
 ;;
 
 let compile_time_scope t program module_ =

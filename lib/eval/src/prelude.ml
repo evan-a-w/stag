@@ -80,6 +80,9 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       type_expr ~shadowed a;
       type_expr ~shadowed b
+    | Implicit_arrow (name, mty, b) ->
+      module_type ~shadowed mty;
+      type_expr ~shadowed:(Set.add shadowed name.txt) b
     | Tuple tys -> List.iter tys ~f:(type_expr ~shadowed)
     | Code { inner; context } ->
       type_expr ~shadowed inner;
@@ -91,9 +94,14 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
     | Maybe_present (_, ty)
     | Moded (ty, _)
     | Write_mode (ty, _)
-    | Constrained (ty, _)
     | Recursive (ty, _)
     | Modality (ty, _) -> type_expr ~shadowed ty
+    | Constrained (ty, cs) ->
+      type_expr ~shadowed ty;
+      List.iter cs ~f:(function
+        | Syntax.Mode_expr.Constraint.Row_implicit { sig_path; _ } ->
+          add_path ~shadowed ~is_module:false sig_path.txt
+        | Submode _ | Pointer_free _ | Unsized _ -> ())
     | Bounded (ty, bounds) ->
       type_expr ~shadowed ty;
       List.iter bounds ~f:(fun (bound : Syntax.Type_expr.Bound.t) ->
@@ -152,6 +160,17 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
              | Module_alias (name, target) ->
                add_path ~shadowed ~is_module:true target.txt;
                Set.add shadowed name.txt
+             | Implicit_module { name; implicit_params; mty; _ } ->
+               let inner_shadowed =
+                 List.fold
+                   implicit_params
+                   ~init:shadowed
+                   ~f:(fun s (p, p_mty) ->
+                     module_type ~shadowed:s p_mty;
+                     Set.add s p.txt)
+               in
+               module_type ~shadowed:inner_shadowed mty;
+               Set.add shadowed name.txt
              | Module_type (_, mty) ->
                module_type ~shadowed mty;
                shadowed
@@ -204,6 +223,27 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
              in
              Option.iter result ~f:(module_type ~shadowed:body_shadowed);
              walk_toplevels ~shadowed:body_shadowed body;
+             Set.add shadowed name.txt
+           | Implicit_module
+               { name; type_params = _; implicit_params; mty; rhs } ->
+             let body_shadowed =
+               List.fold implicit_params ~init:shadowed ~f:(fun s (p, p_mty) ->
+                 module_type ~shadowed:s p_mty;
+                 Set.add s p.txt)
+             in
+             Option.iter mty ~f:(module_type ~shadowed:body_shadowed);
+             (match rhs with
+              | Implicit_struct body ->
+                walk_toplevels ~shadowed:body_shadowed body
+              | Implicit_alias target ->
+                add_path ~shadowed:body_shadowed ~is_module:true target.txt
+              | Implicit_apply { functor_; args } ->
+                add_path ~shadowed:body_shadowed ~is_module:true functor_.txt;
+                List.iter args ~f:(function
+                  | Syntax.Module_arg.Arg_path p ->
+                    add_path ~shadowed:body_shadowed ~is_module:true p.txt
+                  | Arg_struct body ->
+                    walk_toplevels ~shadowed:body_shadowed body.txt));
              Set.add shadowed name.txt
            | Module_type (_, mty) ->
              module_type ~shadowed mty;

@@ -33,6 +33,16 @@ let rec map_type_paths_scoped ~bound_types ~bound_modules (ty : Type_expr.t) ~f
                | Mode _ -> arg) )
        | Arrow (a, b) -> Arrow (go a, go b)
        | Curried_arrow (a, m, b) -> Curried_arrow (go a, m, go b)
+       | Implicit_arrow (name, mty, b) ->
+         let mty = map_mty_paths_scoped ~bound_types ~bound_modules mty ~f in
+         let b =
+           map_type_paths_scoped
+             ~bound_types
+             ~bound_modules:(Set.add bound_modules name.txt)
+             b
+             ~f
+         in
+         Implicit_arrow (name, mty, b)
        | Tuple tys -> Tuple (List.map tys ~f:go)
        | Code { inner; context } ->
          Code { inner = go inner; context = row context }
@@ -84,7 +94,9 @@ and map_mty_paths_scoped ~bound_types ~bound_modules (mty : Module_type.t) ~f
         ~f:(fun (bt, bm) (item : Module_type.Item.t) ->
           match item.txt with
           | Type d -> Set.add bt d.name.txt, bm
-          | Module (n, _) | Module_alias (n, _) -> bt, Set.add bm n.txt
+          | Module (n, _)
+          | Module_alias (n, _)
+          | Implicit_module { name = n; _ } -> bt, Set.add bm n.txt
           | Include inner -> collect_included_bindings (bt, bm) inner
           | Val _ | Exception _ | Module_type _ | Default_modality _ -> bt, bm)
     | With (inner, _) -> collect_included_bindings (bt, bm) inner
@@ -120,6 +132,39 @@ and map_mty_paths_scoped ~bound_types ~bound_modules (mty : Module_type.t) ~f
                    Exception (n, List.map ts ~f:go_ty), bt, bm
                  | Module (n, m) -> Module (n, go_mty m), bt, Set.add bm n.txt
                  | Module_alias (n, _) as d -> d, bt, Set.add bm n.txt
+                 | Implicit_module
+                     { name = n; type_params; implicit_params; mty; fallback }
+                   ->
+                   let bm_inner, rev_ips =
+                     List.fold
+                       implicit_params
+                       ~init:(bm, [])
+                       ~f:(fun (bm_cur, acc) (p, p_mty) ->
+                         let p_mty =
+                           map_mty_paths_scoped
+                             ~bound_types:bt
+                             ~bound_modules:bm_cur
+                             p_mty
+                             ~f
+                         in
+                         Set.add bm_cur p.txt, (p, p_mty) :: acc)
+                   in
+                   let mty =
+                     map_mty_paths_scoped
+                       ~bound_types:bt
+                       ~bound_modules:bm_inner
+                       mty
+                       ~f
+                   in
+                   ( Implicit_module
+                       { name = n
+                       ; type_params
+                       ; implicit_params = List.rev rev_ips
+                       ; mty
+                       ; fallback
+                       }
+                   , bt
+                   , Set.add bm n.txt )
                  | Module_type (n, m) -> Module_type (n, go_mty m), bt, bm
                  | Include m ->
                    let m = go_mty m in

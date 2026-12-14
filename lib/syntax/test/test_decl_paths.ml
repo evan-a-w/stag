@@ -138,3 +138,33 @@ let l = [ a ]
     (a (namespace Value) (modules ()) (locals ()))
     |}]
 ;;
+
+let%expect_test "module and module type paths are visited" =
+  show
+    {|
+module type S = Base with module M = Target
+module A : S = Target
+module B : S = struct let x = y end
+module F (P : S) : R = struct let z = P.v end
+module App : R = F (Target)
+let f _ = let module L : S = Target in L.v
+|};
+  [%expect
+    {|
+    (Base (namespace Module_type) (modules ()) (locals ()))
+    (Target (namespace Module) (modules ()) (locals ()))
+    (S (namespace Module_type) (modules ()) (locals ()))
+    (Target (namespace Module) (modules ()) (locals ()))
+    (S (namespace Module_type) (modules ()) (locals ()))
+    (y (namespace Value) (modules (B)) (locals ()))
+    (S (namespace Module_type) (modules ()) (locals ()))
+    (R (namespace Module_type) (modules ()) (locals ()))
+    (P.v (namespace Value) (modules (F)) (locals ()))
+    (R (namespace Module_type) (modules ()) (locals ()))
+    (F (namespace Module) (modules ()) (locals ()))
+    (Target (namespace Module) (modules ()) (locals ()))
+    (S (namespace Module_type) (modules ()) (locals ()))
+    (Target (namespace Module) (modules ()) (locals ()))
+    (L.v (namespace Value) (modules ()) (locals ()))
+    |}]
+;;

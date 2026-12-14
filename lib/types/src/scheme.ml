@@ -99,7 +99,14 @@ let enqueue_kept ~pending ~seen_kept kept =
   then Queue.enqueue pending (Pending.Kept kept)
 ;;
 
-let instantiator ?at fresh ~rank ~(pending : Pending.t Queue.t) ~seen_kept
+let instantiator
+  ?at
+  ?(row_overrides = Int.Map.empty)
+  ?recorded_rows
+  fresh
+  ~rank
+  ~(pending : Pending.t Queue.t)
+  ~seen_kept
   : Type.Mapper.t
   =
   let tys = Int.Table.create () in
@@ -134,13 +141,25 @@ let instantiator ?at fresh ~rank ~(pending : Pending.t Queue.t) ~seen_kept
           ~bounds:(fun _ _ -> ()))
   ; row =
       (fun var ->
-        inst
-          rows
-          var
-          ~create:(fun () -> Fresh.var fresh ~rank)
-          ~wrap:(fun var -> Type.RVar var)
-          ~bounds:(fun var var' ->
-            Queue.enqueue pending (Row_bounds (var, var'))))
+        match var.state with
+        | Generic ->
+          (match Map.find row_overrides var.id with
+           | Some concrete_row -> concrete_row
+           | None ->
+             inst
+               rows
+               var
+               ~create:(fun () -> Fresh.var fresh ~rank)
+               ~wrap:(fun var -> Type.RVar var)
+               ~bounds:(fun var var' ->
+                 (match recorded_rows with
+                  | Some q ->
+                    let rimps = Type.Var.row_implicits var in
+                    if not (List.is_empty rimps)
+                    then Queue.enqueue q (var.id, rimps, var')
+                  | None -> ());
+                 Queue.enqueue pending (Row_bounds (var, var'))))
+        | Unbound _ | Link _ -> Type.RVar var)
   ; presence =
       (fun var ->
         inst
@@ -237,6 +256,53 @@ let instantiate ?at fresh ~rank =
     let ty = Type.map_ty mapper ty in
     add_instance_bounds fresh mapper pending;
     ty
+;;
+
+let instantiate_with_rows ?at ?(row_overrides = Int.Map.empty) fresh ~rank ty =
+  let pending = Queue.create () in
+  let recorded_rows = Queue.create () in
+  let mapper =
+    instantiator
+      ?at
+      ~row_overrides
+      ~recorded_rows
+      fresh
+      ~rank
+      ~pending
+      ~seen_kept:(Int.Hash_set.create ())
+  in
+  let ty = Type.map_ty mapper ty in
+  add_instance_bounds fresh mapper pending;
+  ty, Queue.to_list recorded_rows
+;;
+
+let row_implicit_vars ty =
+  let seen = Int.Hash_set.create () in
+  let acc = Queue.create () in
+  let rec iter : Nothing.t Type.Iter.t =
+    { ty = (fun ~guarded:_ _ -> Ok ())
+    ; row =
+        (fun ~guarded:_ var ->
+          match var.state with
+          | Generic ->
+            if Hash_set.strict_add seen var.id |> Hash_set.Ok_or_duplicate.is_ok
+            then (
+              let rimps = Type.Var.row_implicits var in
+              if not (List.is_empty rimps) then Queue.enqueue acc (var.id, rimps);
+              List.fold_result
+                var.bounds
+                ~init:()
+                ~f:(fun () (bound : Type.bound) -> iter_bound iter bound))
+            else Ok ()
+          | Unbound _ | Link _ -> Ok ())
+    ; presence = (fun ~guarded:_ _ -> Ok ())
+    ; mode = (fun _ -> Ok ())
+    }
+  in
+  (match Type.iter_ty iter ty with
+   | Ok () -> ()
+   | Error _ -> .);
+  Queue.to_list acc
 ;;
 
 let instantiate_args ?at fresh ~rank args =
@@ -987,6 +1053,25 @@ let iter_used_vars
       if Hash_set.strict_add nodes id |> Hash_set.Ok_or_duplicate.is_ok
       then iter_row ~bound_ty ~bound_row ~bound_mode row
     | TPackage pkg -> iter_package_sig ~bound_ty ~bound_row ~bound_mode pkg
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w ->
+        let bound_ty, bound_row, bound_mode =
+          List.fold
+            w.params
+            ~init:(bound_ty, bound_row, bound_mode)
+            ~f:(fun (bt, br, bm) -> function
+            | ATy (TVar v) -> Set.add bt v.id, br, bm
+            | ARow (RVar v) -> bt, Set.add br v.id, bm
+            | AMode (Var v) -> bt, br, Set.add bm (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> bt, br, bm)
+        in
+        iter_ty ~bound_ty ~bound_row ~bound_mode w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) ->
+        Option.iter st ~f:(iter_ty ~bound_ty ~bound_row ~bound_mode));
+      Option.iter
+        param.inline_sig
+        ~f:(iter_package_sig ~bound_ty ~bound_row ~bound_mode);
+      iter_ty ~bound_ty ~bound_row ~bound_mode body
   and iter_package_sig ~bound_ty ~bound_row ~bound_mode (pkg : Type.package_sig)
     =
     List.iter pkg.items ~f:(function
@@ -1187,7 +1272,8 @@ let drop_trivial_equalities
     | TCode _
     | TRecord _
     | TVariant _
-    | TPackage _ -> None
+    | TPackage _
+    | TImplicit _ -> None
   in
   let candidates : Type.presence_bound -> _ = function
     | If_present (ty1, ty2) -> List.filter_opt [ free ty1; free ty2 ]
@@ -1312,7 +1398,8 @@ let drop_witnessed_row_bounds
           | TCode _
           | TRecord _
           | TVariant _
-          | TPackage _ -> ()
+          | TPackage _
+          | TImplicit _ -> ()
         in
         side ty1 ty2;
         side ty2 ty1
@@ -1987,6 +2074,20 @@ let general_modes ~rank tys =
         Hash_set.add visited id;
         row_sides row)
     | TPackage pkg -> package_sides pkg
+    | TImplicit { param; body } ->
+      List.concat_map param.with_types ~f:(fun w ->
+        let bound_modes =
+          List.filter_map w.params ~f:(function
+            | AMode (Var v) -> Some (Mode.Var.id v)
+            | ATy _ | ARow _ | AMode (Fixed _) -> None)
+          |> Int.Set.of_list
+        in
+        List.filter (sides w.rhs) ~f:(fun v ->
+          not (Set.mem bound_modes (Mode.Var.id v))))
+      @ List.concat_map param.sig_types ~f:(fun (_, st) ->
+        Option.value_map st ~default:[] ~f:sides)
+      @ Option.value_map param.inline_sig ~default:[] ~f:package_sides
+      @ sides body
     | TVar _ -> []
   and package_sides (pkg : Type.package_sig) =
     List.concat_map pkg.items ~f:(function

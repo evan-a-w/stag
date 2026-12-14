@@ -805,7 +805,7 @@ let%expect_test "code refers to toplevels by symbol, so they aren't substituted"
 module M = struct
   let n = Int.to_string 5
 end
-let implicit = .~.<M.n>.
+let implicit_splice = .~.<M.n>.
 let local_does_not_provide n = cond n () (); .~.<M.n>.
 |});
   check_program
@@ -841,7 +841,7 @@ end
     module M : sig
       val n : string
     end
-    val implicit : string
+    val implicit_splice : string
     val local_does_not_provide : bool -> string
     (Unused_substitution M.n)
     (Not_in_scope M.n)

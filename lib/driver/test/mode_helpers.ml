@@ -179,7 +179,7 @@ module Positions = struct
         if Set.mem seen id
         then raise_s [%message "cyclic"]
         else row_ row ~seen:(Set.add seen id)
-      | TVar _ | TPackage _ -> ()
+      | TVar _ | TPackage _ | TImplicit _ -> ()
     and row_ (row : Type.row) ~seen =
       match Type.canonical_row row with
       | REmpty | RVar _ -> ()
@@ -592,7 +592,7 @@ let defined_by source ~name =
   let stop =
     List.filter_map (parse_exn source) ~f:(fun { txt; loc } ->
       match txt with
-      | (Let (name', _, _, _) | Let_mut (name', _, _))
+      | (Let (name', _, _, _, _) | Let_mut (name', _, _))
         when String.equal name'.txt name -> Some loc.stop.#offset
       | _ -> None)
     |> List.last_exn

@@ -69,6 +69,17 @@ val match_module
   -> Compiled_sig.t
   -> unit
 
+val match_implicits
+  :  report:(Program_env.t -> Typecheck_error.t -> unit)
+  -> Callbacks.t
+  -> Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> Module_path.t
+  -> Compiled_sig.Implicit_module.t list
+  -> Compiled_sig.t
+  -> unit
+
 (** Semantic equivalence of compiled module types. *)
 val equivalent_module_types
   :  Fresh.t

@@ -437,8 +437,8 @@ Planned after the base library works end-to-end:
 3. **First-class modules with `unsized` types** *(Milestone 3, done)* — `type k :
    unsized` for `RUNNER` and `RUNNER_OPS`, inline unsized `val mut co` and
    `val fresh`, and `&R.co` / `&R.fresh` local pointers.
-4. **Modular implicits + prelude `Copy` / `Free`** *(Milestone 4)* —
-   signature-indexed modular implicits and prelude `FREE` / `COPY` (`free` /
+4. **Modular implicits + prelude `Copy` / `Free`** *(Milestone 4, done)* —
+   signature-indexed modular implicits and prelude `Free` / `Copy` (`free` /
    `copy`, see [modular_implicits.md](modular_implicits.md)) so
    `RUNNER_OPS.snapshot` / `reset` / `restore` / checkpoint eviction can
    deep-copy or CoW-snapshot and release non-GC/refcounted frame state while

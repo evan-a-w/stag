@@ -55,6 +55,20 @@ let declare
       ~match_:(Some (module_, name.txt))
       ~check:(fun () -> check_signature fresh program module_ ~name)
   in
+  List.iter attrs ~f:(fun (attr : Syntax.Attribute.t) ->
+    match attr.name.txt, toplevel.txt with
+    | "implicit.fallback", Implicit_module _ -> ()
+    | "implicit.fallback", _ ->
+      ignore
+        (Program_env.report
+           program
+           (wrap_error
+              (Typecheck_error.create
+                 ~loc:attr.name.loc
+                 (Invalid_constraint
+                    "`[@@implicit.fallback]` requires an implicit module")))
+         : Error_sink.Reported.t)
+    | _ -> ());
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
       if String.equal attr.name.txt "export"
@@ -81,8 +95,8 @@ let declare
                       })))
            : Error_sink.Reported.t);
       None
-    | (_, sym) :: rest, (Let (_, _ :: _, _, _) | Let_nonrec (_, _ :: _, _, _))
-      ->
+    | ( (_, sym) :: rest
+      , (Let (_, _, _ :: _, _, _) | Let_nonrec (_, _, _ :: _, _, _)) ) ->
       List.iter rest ~f:(fun (attr_loc, extra) ->
         ignore
           (Program_env.report
@@ -141,6 +155,8 @@ let declare
   in
   let add_toplevel
     ?(nonrec_ = false)
+    ?(implicit_params = [])
+    ?(whole_annot = false)
     ?(export = None)
     (kind : Toplevel_binding.Kind.t)
     (name : Syntax.Name.t)
@@ -164,6 +180,8 @@ let declare
               (Typed.Toplevel_ident.to_ident ident)
           | Value | Function _ | External _ -> ());
          Toplevel_binding.create
+           ~implicit_params
+           ~whole_annot
            ~ident
            ~module_:scope
            ~kind
@@ -174,7 +192,8 @@ let declare
            ~name_loc
            ~expr
            ~export
-           ~generated)
+           ~generated
+           ())
     in
     if not in_prelude then ignore (force toplevel : Toplevel_binding.t);
     Hashtbl.add_exn program.toplevels ~key:name ~data:toplevel
@@ -213,8 +232,33 @@ let declare
        args
        ~malformed:true
        ~wrap_error
-   | Let (name, args, annot, expr), _ | Let_nonrec (name, args, annot, expr), _
-     ->
+   | Let (name, implicit_params, args, annot, expr), _
+   | Let_nonrec (name, implicit_params, args, annot, expr), _ ->
+     let implicit_params, args, expr, whole_annot =
+       match implicit_params, args, expr.txt with
+       | [], [], Fun ((_ :: _ as iparams), fargs, body) ->
+         iparams, fargs, body, true
+       | _ -> implicit_params, args, expr, false
+     in
+     let export =
+       match export, implicit_params with
+       | Some sym, _ :: _ ->
+         ignore
+           (Program_env.report
+              program
+              (wrap_error
+                 (Typecheck_error.create
+                    ~loc:sym.loc
+                    (Invalid_export
+                       { symbol = sym.txt
+                       ; reason =
+                           "functions with implicit module parameters cannot \
+                            be exported"
+                       })))
+            : Error_sink.Reported.t);
+         None
+       | _ -> export
+     in
      let kind : Toplevel_binding.Kind.t =
        match Nonempty_list.of_list args with
        | None -> Value
@@ -225,7 +269,15 @@ let declare
        | Let_nonrec _ -> true
        | _ -> false
      in
-     add_toplevel ~nonrec_ ~export kind name annot expr
+     add_toplevel
+       ~nonrec_
+       ~implicit_params
+       ~whole_annot
+       ~export
+       kind
+       name
+       annot
+       expr
    | Let_mut (name, annot, expr), _ -> add_toplevel Mut name annot expr
    | External { name; ty; symbol }, _ ->
      (match Hashtbl.find program.exports symbol.txt with
@@ -251,11 +303,17 @@ let declare
        name
        Syntax.Annot.none
        (Located.create ~loc:toplevel.loc (Syntax.Expr.Lit Unit))
+   | Implicit_module { name; type_params = _ :: _; _ }, _ ->
+     let sub = Module_scope.enter module_ name.txt in
+     ignore
+       (Compiled_sig_elab.ensure_implicit_type_params program sub
+        : Type_env.Implicit_param.t list)
    | ( ( Module _
        | Module_splice _
        | Module_alias _
        | Sealed_module _
        | Module_apply _
+       | Implicit_module { type_params = []; _ }
        | Functor _
        | Module_type _
        | Include _
@@ -324,6 +382,53 @@ let declare
                ~scope:(Module_scope.module_type_scope module_ name.txt)
                mty
              : Compiled_sig.t)))
+    | Implicit_module { name; type_params = _; implicit_params; mty; rhs } ->
+      (match rhs with
+       | Implicit_alias _ ->
+         let check =
+           Seal_check.submodule (Module_scope.path module_) name.txt
+         in
+         alias check ~check:(fun () ->
+           match Module_scope.resolve_alias module_ name.txt with
+           | Error error ->
+             ignore (Program_env.report program error : Error_sink.Reported.t)
+           | Ok _ -> ())
+       | Implicit_struct _ | Implicit_apply _ -> ());
+      if not (List.is_empty implicit_params)
+      then (
+        let im_path =
+          Module_path.child (Module_scope.path module_) (Name name.txt)
+        in
+        seal
+          (Seal_check.submodule (Module_scope.path module_) name.txt)
+          ~match_:(Option.some_if (Option.is_some mty) (module_, name.txt))
+          ~check:(fun () ->
+            let sub = Module_scope.enter module_ name.txt in
+            let report error =
+              Program_env.report program (Module_scope.within module_ error)
+            in
+            let seals =
+              List.filter_map
+                (List.map implicit_params ~f:(fun (param, _) ->
+                   Module_scope.enter sub param.txt)
+                 @ if Option.is_some mty then [ sub ] else [])
+                ~f:(Compiled_sig_elab.report_seal_errors fresh program ~report)
+            in
+            let used =
+              List.concat_map
+                seals
+                ~f:(fun (seal : Program_env.Compiled_seal.t) ->
+                  seal.module_types)
+              |> List.stable_dedup ~compare:Canonical_name.compare
+            in
+            Program_env.record_seal_module_types program im_path used;
+            List.iter implicit_params ~f:(fun (param, _) ->
+              Program_env.record_seal_module_types
+                program
+                (Module_path.child im_path (Name param.txt))
+                used)))
+      else if Option.is_some mty
+      then sealed name
     | Type _
     | Exception _
     | Malformed_exception _

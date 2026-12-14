@@ -236,24 +236,24 @@ let x = .~(match B with A -> .<0>.)
 
 let%expect_test "substitutions at toplevel splices" =
   run
-    ~bodies:[ "implicit"; "explicit"; "explicit_toplevel" ]
+    ~bodies:[ "implicit_splice"; "explicit"; "explicit_toplevel" ]
     {|
 let n = Int.to_string 3
 let code = forget n in .<(n, x)>.
-let implicit x = .~code
+let implicit_splice x = .~code
 let explicit = .~code.{n = true; x = 1}
 let explicit_toplevel = .~code.{n; x = n}
-let applied = implicit false
+let applied = implicit_splice false
 |};
   [%expect
     {|
     val n : string
     val code : <'a * 'b>{n : 'a; x : 'b; ..'c}
-    val implicit : 'a -> string * 'a
+    val implicit_splice : 'a -> string * 'a
     val explicit : bool * int
     val explicit_toplevel : string * string
     val applied : string * bool
-    (implicit/6
+    (implicit_splice/6
      (Toplevel_splice
       (code
        (Var (Bound (Toplevel code/5)) :
@@ -297,7 +297,7 @@ let applied = implicit false
     -- evaluated
     (n (String 3))
     (code (Code (Tuple ((Var (Free n) : 'a) (Var (Free x) : 'b)) : "'a * 'b")))
-    (implicit <fun>)
+    (implicit_splice <fun>)
     (explicit (Tuple true 1))
     (explicit_toplevel (Tuple (String 3) (String 3)))
     (applied (Tuple (String 3) false))

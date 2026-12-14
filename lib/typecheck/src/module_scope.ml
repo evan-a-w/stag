@@ -65,15 +65,26 @@ type module_ =
   ; loc : Loc.t
   ; enclosing : t option
   ; splice : splice option (* Of a spliced module. *)
-  ; alias : alias option
+  ; mutable alias : alias option
   ; mutable seal : seal option
   ; module_types : (Loc.t * Module_type.t * t) String.Table.t
   ; program : program
   ; warnings : Warning.Settings.t (* At its start. *)
   ; mutable functor_ : functor_ option
+  ; mutable implicit_module : implicit_module_info option
   ; mutable instance : instance option
   ; mutable declared : declared option
   ; mutable compiled_seal : Compiled_sig.t option
+  }
+
+and implicit_module_info =
+  { type_params : Type_decl.Param.t Located.t list
+  ; fallback : bool
+  ; implicit_params : Implicit_param.t list
+  ; mty : Module_type.t option
+  ; rhs : Implicit_module_rhs.t option
+  ; compiled_item : Compiled_sig.Implicit_module.t option
+  ; decl_scope : t
   }
 
 (* What a sealed module's signature is. *)
@@ -199,6 +210,11 @@ and program =
       (* Even from an instance, whose errors are muted. *)
   ; outside : t option (* The root's enclosing scope. *)
   ; instances : module_ Queue.t (* Made, in order. *)
+  ; implicit_uses :
+      (Position.t
+      * [ `Instance of module_ | `Specialization of Canonical_name.t ])
+        Queue.t
+        Module_path.Table.t
   ; applications : application Queue.t (* Not yet checked. *)
   ; unvisited : module_ Queue.t
       (* Hidden modules made since [iter_declarations] last visited them. *)
@@ -322,29 +338,56 @@ module Layer = struct
   type t = program
 end
 
+let rec is_outer_program ~(viewer : program) (target : program) =
+  let outside =
+    match viewer.top with
+    | Some top
+      when (not (phys_equal top.program viewer)) && not top.program.shared ->
+      top.program.outside
+    | _ -> viewer.outside
+  in
+  match outside with
+  | None -> false
+  | Some outside ->
+    let out_prog = outside.module_.program in
+    phys_equal out_prog target
+    || (Option.is_some out_prog.top
+        && Option.equal phys_equal out_prog.top target.top)
+    || is_outer_program ~viewer:out_prog target
+;;
+
 let viewer_of (t : t) =
   match t.layer with
-  | Some layer when t.module_.program.shared -> layer
+  | Some layer
+    when t.module_.program.shared
+         || is_outer_program ~viewer:layer t.module_.program -> layer
   | Some _ | None -> t.module_.program
 ;;
 
 let layer_of (viewer : program) (module_ : module_) =
   Option.some_if
-    (module_.program.shared
-     && (not viewer.shared)
-     && Option.equal phys_equal viewer.top module_.program.top)
+    ((module_.program.shared
+      && (not viewer.shared)
+      && Option.equal phys_equal viewer.top module_.program.top)
+     || ((not viewer.shared) && is_outer_program ~viewer module_.program))
     viewer
 ;;
 
 let with_viewer ~(viewer : program) (t : t) =
-  let t =
+  let replaced_layer =
     match t.layer with
-    | Some _ -> t
-    | None -> { t with layer = layer_of viewer t.module_ }
+    | None -> true
+    | Some existing -> is_outer_program ~viewer existing
   in
-  match t.hooks with
-  | Some _ -> t
-  | None -> { t with hooks = viewer.compiled }
+  let t =
+    if replaced_layer then { t with layer = layer_of viewer t.module_ } else t
+  in
+  if replaced_layer || Option.is_none t.hooks
+  then (
+    match viewer.compiled with
+    | Some _ as hooks -> { t with hooks }
+    | None -> t)
+  else t
 ;;
 
 let at_end ?viewer module_ =
@@ -433,6 +476,7 @@ let create_layer ?compiled (t : t) ~declare ~owns ~made ~import : Layer.t =
   ; owns = Some owns
   ; populated = Module_path.Hash_set.create ()
   ; instances = Queue.create ()
+  ; implicit_uses = Module_path.Table.create ()
   ; applications
   ; unvisited = Queue.create ()
   }
@@ -499,6 +543,7 @@ let create ?alias ~path ~loc ~enclosing ~splice ~program ~warnings () =
   ; program
   ; warnings
   ; functor_ = None
+  ; implicit_module = None
   ; instance = None
   ; declared = None
   ; compiled_seal = None
@@ -527,6 +572,7 @@ let create_root
     ; report_always
     ; outside = enclosing
     ; instances = Queue.create ()
+    ; implicit_uses = Module_path.Table.create ()
     ; applications = Queue.create ()
     ; unvisited = Queue.create ()
     ; top = None
@@ -552,16 +598,17 @@ let create_root
   at_end module_
 ;;
 
-let rec declarations_of entries =
+let rec written_declarations entries ~f =
   Queue.to_list entries
   |> List.concat_map ~f:(function
-    | Written { toplevel; _ } -> [ toplevel ]
+    | Written { toplevel; scope; _ } -> [ f scope toplevel ]
     | Included splice ->
       (match splice.into with
-       | Into_include entries -> declarations_of entries
+       | Into_include entries -> written_declarations entries ~f
        | Into_module _ | Into_type _ -> []))
 ;;
 
+let declarations_of entries = written_declarations entries ~f:(fun _ t -> t)
 let declarations t = declarations_of t.module_.entries
 
 (* The members [toplevel] adds to the module it is in. *)
@@ -571,8 +618,8 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
   in
   match toplevel.txt with
   | Attributed (toplevel, _) -> members toplevel
-  | Let (name, _, _, _)
-  | Let_nonrec (name, _, _, _)
+  | Let (name, _, _, _, _)
+  | Let_nonrec (name, _, _, _, _)
   | Let_mut (name, _, _)
   | External { name; _ } -> [ member Value name ]
   | Type { name; params = _; kind; nonrec_ = _ } ->
@@ -607,6 +654,22 @@ let rec members (toplevel : Toplevel.t) : (Member.t * Name.t) list =
         in
         Some ((Member_kind.Module, arg_name.txt), arg_name))
   | Module_type (name, _) -> [ member Module_type name ]
+  | Implicit_module { name; rhs; _ } ->
+    ((Module, name.txt), name)
+    ::
+    (match rhs with
+     | Implicit_apply { args; _ } ->
+       List.filter_mapi args ~f:(fun i (arg : Module_arg.t) ->
+         match arg with
+         | Arg_path _ -> None
+         | Arg_struct _ ->
+           let arg_name =
+             { name with
+               txt = Module_path.Segment.to_string (Struct_arg (name.txt, i))
+             }
+           in
+           Some ((Member_kind.Module, arg_name.txt), arg_name))
+     | Implicit_struct _ | Implicit_alias _ -> [])
   | Expect_test _ | Bench _ | Include _ | Attribute _ -> []
 ;;
 
@@ -653,6 +716,28 @@ let rec unique_among ~path taken toplevels ~report =
       | Include _
       | Attributed _
       | Attribute _ -> Some ()
+      | Implicit_module { name; type_params; _ } ->
+        let seen = String.Hash_set.create () in
+        let dup =
+          List.find_map
+            type_params
+            ~f:(fun (param : Type_decl.Param.t Located.t) ->
+              let pname = Type_decl.Param.name param.txt in
+              if Hash_set.strict_add seen pname
+                 |> Hash_set.Ok_or_duplicate.is_duplicate
+              then
+                Some
+                  (Typecheck_error.create
+                     ~loc:param.loc
+                     (Duplicate_type_parameter
+                        { type_name = name.txt; param = pname }))
+              else None)
+        in
+        (match dup with
+         | Some err ->
+           report err;
+           None
+         | None -> Some ())
     in
     let%bind.Option () = params_unique in
     let added = Member.Hash_set.create () in
@@ -702,6 +787,7 @@ let rec unique_among ~path taken toplevels ~report =
         | Module_splice _
         | Functor _
         | Module_apply _
+        | Implicit_module _
         | Expect_test _
         | Bench _
         | Include _
@@ -801,6 +887,67 @@ let rec unique_among ~path taken toplevels ~report =
                              })
                    }
              }
+           | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+             let implicit_params =
+               List.filter implicit_params ~f:(fun ((param : Name.t), _) ->
+                 match
+                   List.find implicit_params ~f:(fun ((other : Name.t), _) ->
+                     String.equal other.txt param.txt)
+                 with
+                 | Some (first, _) when not (phys_equal first param) ->
+                   ignore
+                     (error
+                        ~loc:param.loc
+                        (Member_kind.duplicate
+                           Module
+                           (member_string
+                              (Module_path.child path (Name name.txt))
+                              param.txt))
+                      : unit option);
+                   false
+                 | Some _ | None -> true)
+             in
+             let rhs : Implicit_module_rhs.t =
+               match rhs with
+               | Implicit_struct body ->
+                 Implicit_struct
+                   (unique_among
+                      ~path:(Module_path.child path (Name name.txt))
+                      (Member.Hash_set.of_list
+                         (List.map
+                            implicit_params
+                            ~f:(fun ((param : Name.t), _) ->
+                              Member_kind.Module, param.txt)))
+                      body
+                      ~report)
+               | Implicit_alias _ as rhs -> rhs
+               | Implicit_apply { functor_; args } ->
+                 Implicit_apply
+                   { functor_
+                   ; args =
+                       List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+                         match arg with
+                         | Arg_path _ -> arg
+                         | Arg_struct toplevels ->
+                           Arg_struct
+                             { toplevels with
+                               txt =
+                                 unique_among
+                                   ~path:
+                                     (Module_path.child
+                                        path
+                                        (Struct_arg (name.txt, i)))
+                                   (Member.Hash_set.create ())
+                                   toplevels.txt
+                                   ~report
+                             })
+                   }
+             in
+             { toplevel with
+               txt =
+                 Toplevel.Implicit_module
+                   { name; type_params; implicit_params; mty; rhs }
+             }
            | Let _
            | Let_nonrec _
            | Let_mut _
@@ -889,12 +1036,20 @@ let applied (path : Decl_path.t) args : Decl_path.t =
 (* Adds [toplevels] to [module_], in place of the include [parent] if given: all
    of them and their modules, then declares them, then runs the checks their
    declarations return, which may name any of them. *)
-let rec register module_ toplevels ~parent ~generated_by =
+let rec register
+  ?(before_checks = Fn.id)
+  module_
+  toplevels
+  ~parent
+  ~generated_by
+  =
   let declarations = Queue.create () in
   register_into ~declarations module_ toplevels ~parent ~generated_by;
-  Queue.to_list declarations
-  |> List.map ~f:(fun declare -> declare ())
-  |> List.iter ~f:(fun check -> check ())
+  let checks =
+    Queue.to_list declarations |> List.map ~f:(fun declare -> declare ())
+  in
+  before_checks ();
+  List.iter checks ~f:(fun check -> check ())
 
 and register_into ~declarations module_ toplevels ~parent ~generated_by =
   let prefix, into, warnings =
@@ -952,6 +1107,7 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
        | Module_splice _
        | Functor _
        | Module_apply _
+       | Implicit_module _
        | Attributed _ ->
          Queue.enqueue
            into
@@ -1079,6 +1235,107 @@ and register_into ~declarations module_ toplevels ~parent ~generated_by =
             in
             Hashtbl.add_exn module_.definitions ~key:decl.name.txt ~data:splice;
             Queue.enqueue module_.includes splice
+          | Implicit_module { name; type_params; implicit_params; mty; rhs } ->
+            let seen_params = String.Hash_set.create () in
+            let implicit_params =
+              List.filter implicit_params ~f:(fun ((param : Name.t), _) ->
+                Hash_set.strict_add seen_params param.txt
+                |> Hash_set.Ok_or_duplicate.is_ok)
+            in
+            let info : implicit_module_info =
+              { type_params
+              ; fallback =
+                  List.exists attributes ~f:(fun a ->
+                    String.equal a.name.txt "implicit.fallback")
+              ; implicit_params
+              ; mty
+              ; rhs = Some rhs
+              ; compiled_item = None
+              ; decl_scope = unrecursive scope name
+              }
+            in
+            let register_params sub =
+              if not (List.is_empty implicit_params)
+              then (
+                register_into
+                  ~declarations
+                  sub
+                  (List.map implicit_params ~f:param_toplevel)
+                  ~parent:None
+                  ~generated_by;
+                List.iter implicit_params ~f:(fun (param, _) ->
+                  (Hashtbl.find_exn sub.modules (Name param.txt)).declared
+                  <- Some { kind = Param; populated = false }))
+            in
+            let sub = submodule scope name ~splice:None in
+            sub.implicit_module <- Some info;
+            sub.seal
+            <- Option.map mty ~f:(fun mty ->
+                 Written_seal (mty, unrecursive scope name));
+            register_params sub;
+            (match rhs with
+             | Implicit_struct body ->
+               register_into ~declarations sub body ~parent:None ~generated_by
+             | Implicit_alias target ->
+               let from =
+                 if List.is_empty implicit_params
+                 then scope
+                 else
+                   { (at_end ~viewer:scope.module_.program sub) with
+                     hidden = Some (Module, name.txt)
+                   }
+               in
+               sub.alias
+               <- Some
+                    { target
+                    ; from
+                    ; state = Unresolved
+                    ; viewed = false
+                    ; implied = Unknown
+                    ; through = []
+                    ; through_views = []
+                    ; through_params = Module_path.Set.empty
+                    }
+             | Implicit_apply { functor_ = target; args } ->
+               let args =
+                 List.mapi args ~f:(fun i (arg : Module_arg.t) ->
+                   match arg with
+                   | Arg_path path -> path.txt
+                   | Arg_struct toplevels ->
+                     let arg_mod =
+                       submodule
+                         scope
+                         name
+                         ~segment:(Struct_arg (name.txt, i))
+                         ~splice:None
+                     in
+                     register_into
+                       ~declarations
+                       arg_mod
+                       toplevels.txt
+                       ~parent:None
+                       ~generated_by;
+                     Decl_path.Resolved_module arg_mod.path)
+               in
+               let from =
+                 if List.is_empty implicit_params
+                 then scope
+                 else
+                   { (at_end ~viewer:scope.module_.program sub) with
+                     hidden = Some (Module, name.txt)
+                   }
+               in
+               sub.alias
+               <- Some
+                    { target = { target with txt = applied target.txt args }
+                    ; from
+                    ; state = Unresolved
+                    ; viewed = false
+                    ; implied = Unknown
+                    ; through = []
+                    ; through_views = []
+                    ; through_params = Module_path.Set.empty
+                    })
           | Let _
           | Let_nonrec _
           | Let_mut _
@@ -1325,16 +1582,22 @@ let force (splice : splice) : Forced.t =
         | Into_include _ ->
           let toplevels = unique in_module toplevels ~report in
           register
+            ~before_checks:(fun () -> splice.state <- Done toplevels)
             in_module
             toplevels
             ~parent:(Some splice)
             ~generated_by:(Some splice);
-          done_ toplevels
+          Forced
         | Into_module name ->
           let module_ = Hashtbl.find_exn in_module.modules (Name name) in
           let toplevels = unique module_ toplevels ~report in
-          register module_ toplevels ~parent:None ~generated_by:(Some splice);
-          done_ toplevels))
+          register
+            ~before_checks:(fun () -> splice.state <- Done toplevels)
+            module_
+            toplevels
+            ~parent:None
+            ~generated_by:(Some splice);
+          Forced))
 ;;
 
 let failed (splice : splice) =
@@ -1674,6 +1937,37 @@ let rec register_compiled_sig
               ( name_loc
               , empty_mty
               , { scope with hidden = Some (Member Module_type, name) } ));
+        hooks.declare_item scope item
+      | Implicit_module
+          ({ name; type_params; implicit_params; sig_; loc; name_loc = _ } as im)
+        ->
+        let sub =
+          match Hashtbl.find module_.modules (Name name) with
+          | Some existing -> existing
+          | None ->
+            add_member Module name;
+            submodule scope (Located.create ~loc name) ~splice:None
+        in
+        if Option.is_none sub.implicit_module
+        then (
+          let empty_mty loc = Located.create ~loc (Module_type.Sig []) in
+          let syn_params =
+            List.map implicit_params ~f:(fun (p : Compiled_sig.Param.t) ->
+              Located.create ~loc:p.loc p.name, empty_mty p.loc)
+          in
+          sub.implicit_module
+          <- Some
+               { type_params = []
+               ; implicit_params = syn_params
+               ; mty = None
+               ; rhs = None
+               ; compiled_item = Some im
+               ; fallback = im.fallback
+               ; decl_scope = scope
+               });
+        if List.is_empty type_params && List.is_empty implicit_params
+        then register_compiled_sig ~viewer ~hooks ~declare_structural sub sig_
+        else sub.compiled_seal <- Some sig_;
         hooks.declare_item scope item)
 ;;
 
@@ -1965,13 +2259,14 @@ let final ?viewer (module_ : module_) =
 (* The root module [path] is in: the program's, or the prelude's around it. *)
 let rec root_of t path =
   let root =
-    Option.value_or_thunk t.module_.program.top ~default:(fun () ->
+    Option.value_or_thunk (viewer_of t).top ~default:(fun () ->
       (root t).module_)
   in
   (* The program's root and the builtins' have the empty program path, the
      prelude's the empty prelude path. *)
   match
-    Option.bind root.program.outside ~f:(fun outside -> root_of outside path)
+    Option.bind root.program.outside ~f:(fun outside ->
+      root_of { outside with layer = None } path)
   with
   | Some (outer : module_)
     when not (Module_path.equal outer.path (Module_path.program [])) ->
@@ -1980,10 +2275,24 @@ let rec root_of t path =
     Option.some_if (Module_path.is_prefix path ~prefix:root.path) root
 ;;
 
+let has_implicit_params (m : module_) =
+  match m.implicit_module with
+  | Some { implicit_params = _ :: _; _ } -> true
+  | Some { implicit_params = []; _ } | None -> false
+;;
+
+let module_functor_params (m : module_) =
+  match m.functor_, m.implicit_module with
+  | Some { params; _ }, _ -> Some params
+  | None, Some { implicit_params = _ :: _ as params; _ } -> Some params
+  | None, (Some { implicit_params = []; _ } | None) -> None
+;;
+
 (* Whether code of [module_] is checked with some functor's parameters abstract,
    not run: a functor's, or an instance's of such code. *)
 let rec is_generic (module_ : module_) =
   Option.is_some module_.functor_
+  || has_implicit_params module_
   || (match module_.instance with
       | Some { args; _ } -> List.exists args ~f:is_generic
       | None -> false)
@@ -2177,8 +2486,42 @@ let instantiate
   ~application
   ~checks
   =
-  let { params; result; body; compiled = _ } =
-    Option.value_exn functor_.functor_
+  let params, result, body_kind, compiled_functor =
+    match functor_.functor_, functor_.implicit_module with
+    | Some { params; result; body; compiled }, _ ->
+      params, result, `Struct body, compiled
+    | ( None
+      , Some
+          { implicit_params = _ :: _ as params
+          ; mty = result
+          ; rhs
+          ; compiled_item
+          ; _
+          } ) ->
+      let body_kind =
+        match rhs with
+        | Some (Implicit_struct body) -> `Struct body
+        | Some (Implicit_alias target) -> `Alias target
+        | Some (Implicit_apply { functor_ = target; args = fargs }) ->
+          `Apply (target, fargs)
+        | None -> `Compiled_only
+      in
+      let compiled =
+        Option.map
+          compiled_item
+          ~f:(fun (im : Compiled_sig.Implicit_module.t) ->
+            Compiled_sig.Functor
+              { params = im.implicit_params
+              ; result = im.sig_
+              ; witness = Compiled_sig.witness im.sig_
+              })
+      in
+      params, result, body_kind, compiled
+    | None, (Some { implicit_params = []; _ } | None) ->
+      raise_s
+        [%message
+          "Module_scope.instantiate: not a functor or implicit functor"
+            ~path:(functor_.path : Module_path.t)]
   in
   let declared = Option.value_exn functor_.enclosing in
   let container = declared.module_ in
@@ -2266,9 +2609,6 @@ let instantiate
       ; hooks = None
       }
     in
-    let compiled_functor =
-      Option.bind functor_.functor_ ~f:(fun f -> f.compiled)
-    in
     let arg_paths = List.map args ~f:(fun arg -> arg.path) in
     List.iteri
       (List.zip_exn params args)
@@ -2334,8 +2674,54 @@ let instantiate
          instance
          instantiated
      | _ ->
-       let body = if Option.is_some too_deep then [] else body in
-       register instance body ~parent:None ~generated_by:None);
+       if Option.is_none too_deep
+       then (
+         match body_kind with
+         | `Struct body ->
+           register instance body ~parent:None ~generated_by:None
+         | `Alias target ->
+           let from = at_end ~viewer:program instance in
+           instance.alias
+           <- Some
+                { target
+                ; from
+                ; state = Unresolved
+                ; viewed = false
+                ; implied = Unknown
+                ; through = []
+                ; through_views = []
+                ; through_params = Module_path.Set.empty
+                }
+         | `Apply (target, fargs) ->
+           let from = at_end ~viewer:program instance in
+           let resolved_args =
+             List.mapi fargs ~f:(fun i (arg : Module_arg.t) ->
+               match arg with
+               | Arg_path path -> path.txt
+               | Arg_struct toplevels ->
+                 let arg_mod =
+                   submodule
+                     from
+                     (Located.create ~loc:functor_.loc (last_name functor_))
+                     ~segment:(Struct_arg (last_name functor_, i))
+                     ~splice:None
+                 in
+                 register arg_mod toplevels.txt ~parent:None ~generated_by:None;
+                 Decl_path.Resolved_module arg_mod.path)
+           in
+           instance.alias
+           <- Some
+                { target =
+                    { target with txt = applied target.txt resolved_args }
+                ; from
+                ; state = Unresolved
+                ; viewed = false
+                ; implied = Unknown
+                ; through = []
+                ; through_views = []
+                ; through_params = Module_path.Set.empty
+                }
+         | `Compiled_only -> ()));
     instance
 ;;
 
@@ -2359,12 +2745,12 @@ let functor_view (module_ : module_) =
   match module_.alias, param_names, module_.functor_ with
   | Some _, Some param_names, None ->
     let rec target (module_ : module_) =
-      match module_.functor_, module_.alias with
-      | Some _, _ -> Some module_
-      | None, Some _ ->
+      match module_.functor_, has_implicit_params module_, module_.alias with
+      | Some _, _, _ | None, true, _ -> Some module_
+      | None, false, Some _ ->
         let next = followed module_ in
         if phys_equal next module_ then None else target next
-      | None, None -> None
+      | None, false, None -> None
     in
     Option.map (target module_) ~f:(fun target -> target, param_names)
   | _ -> None
@@ -2480,6 +2866,9 @@ let view_instance
                   Compiled_sig.Sig
                     { self = path
                     ; items = []
+                    ; named_sigs = Canonical_name.Set.empty
+                    ; direct_sigs = Canonical_name.Set.empty
+                    ; sig_origin = None
                     ; dropped = All witness
                     ; witness = Some witness
                     })));
@@ -2506,27 +2895,98 @@ let rec instance_arg ?viewer (module_ : module_) =
   else module_
 ;;
 
+let record_use scope use =
+  Queue.enqueue
+    (Hashtbl.find_or_add
+       (viewer_of scope).implicit_uses
+       scope.module_.path
+       ~default:Queue.create)
+    (scope.position, use)
+;;
+
+let use_specialization scope name = record_use scope (`Specialization name)
+
+let use_instance scope (inst : t) =
+  if Option.is_some inst.module_.instance
+  then record_use scope (`Instance inst.module_)
+;;
+
+let is_emittable_instance (t : t) : bool =
+  match t.module_.instance with
+  | Some { iterated = true; cut = false; _ } -> not (is_generic t.module_)
+  | Some _ | None -> false
+;;
+
+let enclosing_implicit_instance (t : t) : t option =
+  let rec walk (m : module_) =
+    match m.instance with
+    | Some { functor_; _ } when has_implicit_params functor_ ->
+      Some (at_end_from t m)
+    | _ ->
+      (match m.enclosing with
+       | Some enc -> walk enc.module_
+       | None -> None)
+  in
+  walk t.module_
+;;
+
 (* [functor_], a functor or a view of one, applied to [args]. *)
-let apply ?within ?loc ?arg_params functor_ args ~application =
+let apply
+  ?(record_implicit_use = true)
+  ?within
+  ?loc
+  ?arg_params
+  functor_
+  args
+  ~application
+  =
   let checks =
     Option.for_all within ~f:(fun (t : t) ->
       checks_application t.module_ ~functor_ ~args)
   in
   let viewer = Option.map within ~f:viewer_of in
   let args = List.map args ~f:(instance_arg ?viewer) in
-  match functor_.functor_ with
-  | Some _ ->
-    instantiate ?within ?loc ?arg_params functor_ args ~application ~checks
-  | None ->
+  match functor_.functor_, has_implicit_params functor_ with
+  | Some _, _ | None, true ->
+    let inst =
+      instantiate ?within ?loc ?arg_params functor_ args ~application ~checks
+    in
+    if record_implicit_use && has_implicit_params functor_
+    then Option.iter within ~f:(fun scope -> record_use scope (`Instance inst));
+    inst
+  | None, false ->
     view_instance ?within ?loc ?arg_params functor_ args ~application ~checks
 ;;
 
-(* The parameters' count of [functor_], a functor or a view of one. *)
+(* The parameters' count of [functor_], a functor, implicit functor, or a view
+   of one. *)
 let arity (functor_ : module_) =
-  match functor_.functor_, functor_view functor_ with
-  | Some { params; _ }, _ -> Some (List.length params)
+  match module_functor_params functor_, functor_view functor_ with
+  | Some params, _ -> Some (List.length params)
   | None, Some (_, param_names) -> Some (List.length param_names)
   | None, None -> None
+;;
+
+(* Canonical paths can name members produced by a module splice or include. Use
+   the same ordered lookup and blocking rules as for written paths. *)
+let generated_submodule ~viewer (module_ : module_) name =
+  let from_includes () =
+    match lookup (at_end ~viewer module_) (Module, name) with
+    | Ok Visible ->
+      (match find_sub ~viewer module_ (Name name) with
+       | Some sub -> `Found sub
+       | None -> `Absent)
+    | Ok (Absent { blocked = Some _ }) -> `Blocked
+    | Ok (Hidden _ | Absent { blocked = None }) | Error _ -> `Absent
+  in
+  match module_.splice with
+  | None -> from_includes ()
+  | Some { state = Forcing; _ } -> `Blocked
+  | Some splice ->
+    (match force splice with
+     | Forced -> from_includes ()
+     | Failed _ -> `Absent
+     | Uses_unfinished -> `Blocked)
 ;;
 
 let rec module_at ?viewer t (path : Module_path.t) =
@@ -2542,7 +3002,13 @@ let rec module_at ?viewer t (path : Module_path.t) =
         | Some module_, _ ->
           populate_declared ~viewer module_;
           Continue module_
-        | None, (Name _ | Struct_arg _) -> Stop None
+        | None, Name name ->
+          (match generated_submodule ~viewer module_ name with
+           | `Found module_ ->
+             populate_declared ~viewer module_;
+             Continue module_
+           | `Blocked | `Absent -> Stop None)
+        | None, Struct_arg _ -> Stop None
         | None, Apply (base, args) ->
           (* Named by a signature's substituted path: applied to modules already
              checked. *)
@@ -2597,19 +3063,40 @@ module Level = struct
     { path : Module_path.t
     ; scope : module_
     ; described : module_
-    ; sig_ :
-        Compiled_sig.t option (* [None] for an alias of a module outside. *)
+    ; sig_ : Compiled_sig.t Lazy.t option
+    (* [None] for an alias of a module outside. *)
     }
 end
+
+let has_module_items = function
+  | Compiled_sig.Functor _ -> false
+  | Sig { items; _ } ->
+    List.exists items ~f:(function
+      | Compiled_sig.Item.Module _ | Implicit_module _ | Module_alias _ -> true
+      | Type _ | Val _ | Exception _ | Module_type _ -> false)
+;;
+
+let rec path_visible_from t (path : Module_path.t) =
+  Option.is_some (root_of t path)
+  && List.for_all path.segments ~f:(segment_visible_from t)
+
+and segment_visible_from t = function
+  | Module_path.Segment.Name _ | Struct_arg _ -> true
+  | Apply (base, args) ->
+    segment_visible_from t base && List.for_all args ~f:(path_visible_from t)
+;;
 
 (* The modules [sig_], the compiled signature of [sealed] or one of its modules
    at [path], describes, each with the signature describing it: [sig_]'s module
    [module_], its submodules, the instances of its functors, made by its
-   implementation or applications, and their parameters. *)
+   implementation or applications, and their parameters. Alias expansion for
+   instantiated functor results is deferred lazily to the selected level so
+   unrelated functor instances do not trigger cross-seal alias cycles. *)
 let rec levels
   ~viewer
   ~(hooks : compiled_hooks)
   ~(sealed : module_)
+  ?(expand_viewpoints = [])
   ~path
   (module_ : module_)
   (sig_ : Compiled_sig.t)
@@ -2622,56 +3109,96 @@ let rec levels
       module_)
     else followed ~viewer module_
   in
-  { path; scope; described = scope; sig_ = Some sig_ }
+  let expand_sig sig_ =
+    List.fold expand_viewpoints ~init:sig_ ~f:(fun s viewpoint ->
+      hooks.expand_aliases ~viewpoint s)
+  in
+  { path; scope; described = scope; sig_ = Some (lazy (expand_sig sig_)) }
   ::
   (match sig_ with
    | Functor _ -> []
    | Sig { items; _ } ->
      List.concat_map items ~f:(fun (item : Compiled_sig.Item.t) ->
        match item with
-       | Module { name; sig_ = Sig _ as sub_sig; _ } ->
+       | Module { name; sig_ = Sig _ as sub_sig; _ }
+       | Implicit_module
+           { name; implicit_params = []; sig_ = Sig _ as sub_sig; _ } ->
          (match Hashtbl.find scope.modules (Name name) with
           | Some sub ->
             levels
               ~viewer
               ~hooks
               ~sealed
+              ~expand_viewpoints
               ~path:(Module_path.child path (Name name))
               sub
               sub_sig
           | None -> [])
-       | Module { name; sig_ = Functor { params; result; _ }; _ } ->
+       | Module { name; sig_ = Functor { params; result; _ }; _ }
+       | Implicit_module
+           { name; implicit_params = _ :: _ as params; sig_ = result; _ } ->
          let instance_levels ~path (instance : module_) args =
+           let viewer_scope = at_end ~viewer sealed in
            if List.length args <> List.length params
+              || not (List.for_all args ~f:(path_visible_from viewer_scope))
            then []
-           else
-             levels
-               ~viewer
-               ~hooks
-               ~sealed
-               ~path
-               instance
-               (instantiate_functor_result
-                  hooks
-                  ~viewpoint:
-                    { (Option.value
-                         instance.enclosing
-                         ~default:(at_end ~viewer sealed))
-                      with
-                      hooks = Some hooks
-                    }
-                  params
-                  result
-                  ~args
-                  ~target:instance.path)
+           else (
+             let vp =
+               { (Option.value_map
+                    instance.enclosing
+                    ~default:(at_end ~viewer sealed)
+                    ~f:(with_viewer ~viewer))
+                 with
+                 hooks = Some hooks
+               }
+             in
+             let expand_viewpoints = expand_viewpoints @ [ vp ] in
+             if not (has_module_items result)
+             then (
+               let inst_scope =
+                 if is_view ~viewer instance
+                 then (
+                   !populate ~viewer instance;
+                   instance)
+                 else followed ~viewer instance
+               in
+               [ { Level.path
+                 ; scope = inst_scope
+                 ; described = inst_scope
+                 ; sig_ =
+                     Some
+                       (lazy
+                         (let inst =
+                            hooks.instantiate
+                              params
+                              result
+                              ~args
+                              ~target:instance.path
+                          in
+                          List.fold
+                            expand_viewpoints
+                            ~init:inst
+                            ~f:(fun s viewpoint ->
+                              hooks.expand_aliases ~viewpoint s)))
+                 }
+               ])
+             else
+               levels
+                 ~viewer
+                 ~hooks
+                 ~sealed
+                 ~expand_viewpoints
+                 ~path
+                 instance
+                 (hooks.instantiate params result ~args ~target:instance.path))
          in
          let own_levels =
            match Hashtbl.find scope.modules (Name name) with
            | Some sub ->
              let sub = final ~viewer sub in
              let sub_path = Module_path.child path (Name name) in
-             (match sub.functor_ with
-              | Some { params = impl_params; _ }
+             (match module_functor_params sub with
+              | Some impl_params
                 when List.length impl_params = List.length params ->
                 let arg_paths =
                   List.map impl_params ~f:(fun (param, _) ->
@@ -2686,6 +3213,7 @@ let rec levels
                         ~viewer
                         ~hooks
                         ~sealed
+                        ~expand_viewpoints
                         ~path:(Module_path.child sub_path (Name impl_param.txt))
                         param_mod
                         (hooks.instantiate
@@ -2706,7 +3234,9 @@ let rec levels
              ~f:(fun levels' (key, instance) ->
                let of_functor =
                  match (key : Module_path.segment) with
-                 | Apply (Name base, _) -> String.equal base name
+                 | Apply (Name base, _) ->
+                   String.equal base name
+                   && segment_visible_from (at_end ~viewer sealed) key
                  | Apply ((Apply _ | Struct_arg _), _) | Name _ | Struct_arg _
                    -> false
                in
@@ -2740,7 +3270,7 @@ let rec levels
                }
              ]
            | None -> [])
-       | Type _ | Val _ | Exception _ | Module_type _ -> []))
+       | Type _ | Val _ | Exception _ | Module_type _ | Implicit_module _ -> []))
 ;;
 
 let is_struct_arg_module (arg : module_) =
@@ -2876,7 +3406,7 @@ let sealed_views ?(direct = false) ?(through = []) t (module_ : module_) name =
           Option.map level.sig_ ~f:(fun sig_ ->
             { Seal.module_ = at_end_from t level.scope
             ; sealed = sealed_scope
-            ; sig_
+            ; sig_ = Lazy.force sig_
             ; self = level.path
             ; name
             }))
@@ -2928,7 +3458,10 @@ let exposes (seal : Seal.t) (kind : Member_kind.t) =
     List.exists items ~f:(fun (item : Compiled_sig.Item.t) ->
       match kind, item with
       | Member Value, Val { name = name'; _ }
-      | Module, (Module { name = name'; _ } | Module_alias { name = name'; _ })
+      | ( Module
+        , ( Module { name = name'; _ }
+          | Module_alias { name = name'; _ }
+          | Implicit_module { name = name'; _ } ) )
       | Member Module_type, Module_type { name = name'; _ } ->
         String.equal name' name
       | Member Type, Type { decl; _ } -> String.equal decl.name name
@@ -3032,8 +3565,8 @@ module Crossed = struct
         | Some enc, Some (_, Name name) ->
           (match enc.module_.instance with
            | Some { functor_; arg_params; _ } ->
-             (match functor_.functor_ with
-              | Some { params; _ } ->
+             (match module_functor_params functor_ with
+              | Some params ->
                 (match
                    List.findi params ~f:(fun _ ((p : Name.t), _) ->
                      String.equal p.txt name)
@@ -3256,7 +3789,21 @@ and populate_view ?viewer module_ alias =
           if structural && not (Hashtbl.mem module_.members (kind, name))
           then Hashtbl.set module_.members ~key:(kind, name) ~data:None
         in
-        let view_of ~name ~loc ~seal ~(target : Module_path.t) =
+        let blocked = ref false in
+        let has_module name =
+          Hashtbl.mem target.modules (Name name)
+          ||
+          match generated_submodule ~viewer target name with
+          | `Found _ -> true
+          | `Absent -> false
+          | `Blocked ->
+            (* Retry structural population after the splice completes. The
+               declaring viewer still declares each type only once. *)
+            blocked := true;
+            false
+        in
+        let view_of ?implicit_item ~name ~loc ~seal ~(target : Module_path.t) ()
+          =
           let sub =
             match Hashtbl.find module_.modules (Name name) with
             | Some sub -> Some sub
@@ -3284,6 +3831,20 @@ and populate_view ?viewer module_ alias =
             | None -> None
           in
           Option.iter sub ~f:(fun (sub : module_) ->
+            (match implicit_item with
+             | Some (im : Compiled_sig.Implicit_module.t)
+               when structural && Option.is_none sub.implicit_module ->
+               sub.implicit_module
+               <- Some
+                    { type_params = []
+                    ; implicit_params = []
+                    ; mty = None
+                    ; rhs = None
+                    ; compiled_item = Some im
+                    ; fallback = im.fallback
+                    ; decl_scope = scope
+                    }
+             | Some _ | None -> ());
             Option.iter sub.alias ~f:(fun sub_alias ->
               if is_view ~viewer sub then populate_view ~viewer sub sub_alias))
         in
@@ -3332,8 +3893,7 @@ and populate_view ?viewer module_ alias =
                         ; reflected = None
                         }))
               | Module { name; sig_; loc; name_loc = _ }
-                when first Module name && Hashtbl.mem target.modules (Name name)
-                ->
+                when first Module name && has_module name ->
                 (* Within an implied view, its signature's modules are views as
                    it is. *)
                 view_of
@@ -3341,14 +3901,46 @@ and populate_view ?viewer module_ alias =
                   ~loc
                   ~seal:(Option.some_if (Option.is_some module_.seal) sig_)
                   ~target:(child target (Name name))
+                  ()
+              | Implicit_module
+                  ({ name; implicit_params = []; sig_; loc; _ } as im)
+                when first Module name && has_module name ->
+                view_of
+                  ~implicit_item:im
+                  ~name
+                  ~loc
+                  ~seal:(Option.some_if (Option.is_some module_.seal) sig_)
+                  ~target:(child target (Name name))
+                  ();
+                declare item
+              | Implicit_module
+                  ({ name
+                   ; implicit_params = _ :: _ as params
+                   ; sig_ = result
+                   ; loc
+                   ; _
+                   } as im)
+                when first Module name && has_module name ->
+                let functor_sig =
+                  Compiled_sig.Functor { params; result; witness = None }
+                in
+                view_of
+                  ~implicit_item:im
+                  ~name
+                  ~loc
+                  ~seal:
+                    (Option.some_if (Option.is_some module_.seal) functor_sig)
+                  ~target:(child target (Name name))
+                  ();
+                declare item
               | Module_alias
                   { name; target = path; views = _; loc; name_loc = _ }
                 when first Module name ->
                 if Module_path.is_prefix path ~prefix:module_.path
                 then
                   (* An alias of a module of the signature: of the view's. *)
-                  view_of ~name ~loc ~seal:None ~target:path
-                else if Hashtbl.mem target.modules (Name name)
+                  view_of ~name ~loc ~seal:None ~target:path ()
+                else if has_module name
                 then
                   (* An alias of an external module: through [target]'s member,
                      so any seal on [target] still applies. *)
@@ -3357,12 +3949,15 @@ and populate_view ?viewer module_ alias =
                     ~loc
                     ~seal:None
                     ~target:(child target (Name name))
+                    ()
               | Type _
               | Module _
               | Module_alias _
               | Val _
               | Exception _
-              | Module_type _ -> ()))))
+              | Module_type _
+              | Implicit_module _ -> ()));
+        if !blocked then alias.viewed <- false))
 
 (* Whether the generated root path [path] goes through a [struct] argument's
    hidden module, [M#1]. *)
@@ -3636,9 +4231,12 @@ module Generated = struct
        with
        | None -> Absent
        | Some toplevel ->
+         let toplevel, _ = Toplevel.unattributed toplevel in
          (match rest, toplevel.txt with
           | [], _ -> Found (member_string path name)
-          | _ :: _, Module (_, toplevels) ->
+          | _ :: _, Module (_, toplevels)
+          | _ :: _, Sealed_module (_, _, Struct toplevels)
+          | _ :: _, Implicit_module { rhs = Implicit_struct toplevels; _ } ->
             (match
                find
                  toplevels
@@ -3649,7 +4247,9 @@ module Generated = struct
              | Found name -> Found name
              | Through_alias -> Through_alias
              | Absent | Unbound -> Unbound)
-          | _ :: _, Module_alias _ -> Through_alias
+          | _ :: _, Module_alias _
+          | _ :: _, Implicit_module { rhs = Implicit_alias _; _ } ->
+            Through_alias
           | _ :: _, _ -> Unbound))
   ;;
 
@@ -3918,7 +4518,9 @@ let param_manifest t (module_ : module_) type_name =
             if phys_equal (final level.described) target
             then (
               let%bind.Option sig_ = level.sig_ in
-              let%bind.Option decl = Compiled_sig.find_type sig_ type_name in
+              let%bind.Option decl =
+                Compiled_sig.find_type (Lazy.force sig_) type_name
+              in
               let%map.Option decl = manifest decl in
               at_end_from t level.scope, decl)
             else None))))
@@ -4394,11 +4996,27 @@ let type_in_real_module scope (m : module_) name =
         | [], None ->
           (match lookup_from ~viewpoint:scope m (Member Type, name) with
            | Ok Visible ->
-             List.find_map (declarations_of m.entries) ~f:(fun toplevel ->
-               let toplevel, _ = Toplevel.unattributed toplevel in
-               match toplevel.txt with
-               | Type d when String.equal d.name.txt name -> Some toplevel.loc
-               | _ -> None)
+             (match
+                List.find_map (declarations_of m.entries) ~f:(fun toplevel ->
+                  let toplevel, _ = Toplevel.unattributed toplevel in
+                  match toplevel.txt with
+                  | Type d when String.equal d.name.txt name ->
+                    Some toplevel.loc
+                  | _ -> None)
+              with
+              | Some _ as found -> found
+              | None ->
+                (match
+                   Option.bind m.compiled_seal ~f:(fun csig ->
+                     Option.map
+                       (Compiled_sig.find_type csig name)
+                       ~f:(fun (decl : Compiled_sig.Type_decl.t) -> decl.loc))
+                 with
+                 | Some _ as found -> found
+                 | None ->
+                   Option.some_if
+                     (Hashtbl.mem m.members (Member Type, name))
+                     m.loc))
            | Ok (Hidden _ | Absent _) | Error _ -> None)))
   in
   from_module ~seen:Module_path.Set.empty m
@@ -4706,10 +5324,11 @@ let iter ?(within_instance = fun _ ~f -> f ()) t ~f ~instances_only =
       instance.iterated <- true;
       within_instance module_.path ~f:(fun () ->
         List.iter
-          (Option.value_exn instance.functor_.functor_).params
+          (Option.value_exn (module_functor_params instance.functor_))
           ~f:(fun ((param : Name.t), _) ->
             iter_view (Hashtbl.find_exn instance.params param.txt));
-        iter_module module_)
+        iter_module module_;
+        iter_view module_)
     | Some _ | None -> ()
   and iter_module module_ =
     populate_declared ~viewer:(viewer_of t) module_;
@@ -4754,6 +5373,38 @@ let iter ?(within_instance = fun _ ~f -> f ()) t ~f ~instances_only =
                  iter_module module_))
          | Module_alias (name, _, _) ->
            iter_view (Hashtbl.find_exn scope.module_.modules (Name name.txt))
+         | Implicit_module { name; implicit_params; rhs; _ } ->
+           let sub = Hashtbl.find_exn scope.module_.modules (Name name.txt) in
+           (match rhs with
+            | Implicit_struct _ -> iter_module sub
+            | Implicit_alias _ ->
+              List.iter implicit_params ~f:(fun (param, _) ->
+                Option.iter
+                  (Hashtbl.find sub.modules (Name param.txt))
+                  ~f:iter_module);
+              iter_view sub
+            | Implicit_apply { args; _ } ->
+              List.iter implicit_params ~f:(fun (param, _) ->
+                Option.iter
+                  (Hashtbl.find sub.modules (Name param.txt))
+                  ~f:iter_module);
+              List.iteri args ~f:(fun i (arg : Module_arg.t) ->
+                match arg with
+                | Arg_path _ -> ()
+                | Arg_struct _ ->
+                  iter_module
+                    (Hashtbl.find_exn
+                       scope.module_.modules
+                       (Struct_arg (name.txt, i))));
+              Option.iter sub.alias ~f:(fun alias ->
+                match alias_target ~viewer sub alias with
+                | Error _ -> ()
+                | Ok instance ->
+                  iter_instance (final ~viewer instance);
+                  if is_view ~viewer sub
+                  then (
+                    populate_view ~viewer sub alias;
+                    iter_module sub)))
          | Let _
          | Let_nonrec _
          | Let_mut _
@@ -4884,13 +5535,25 @@ let resolve_in_expansion
   | Root _ -> from_splice path
   | Path segments ->
     let body modules =
-      List.fold modules ~init:toplevels ~f:(fun toplevels name ->
-        List.find_map_exn toplevels ~f:(fun (toplevel : Toplevel.t) ->
-          match toplevel.txt with
-          | Module (name', toplevels)
-          | Sealed_module (name', _, Struct toplevels)
-            when String.equal name'.txt name -> Some toplevels
-          | _ -> None))
+      List.fold_until
+        modules
+        ~init:toplevels
+        ~f:(fun toplevels name ->
+          match
+            List.find_map toplevels ~f:(fun (toplevel : Toplevel.t) ->
+              let toplevel, _ = Toplevel.unattributed toplevel in
+              match toplevel.txt with
+              | Module (name', toplevels)
+              | Sealed_module (name', _, Struct toplevels)
+              | Functor { name = name'; body = toplevels; _ }
+              | Implicit_module
+                  { name = name'; rhs = Implicit_struct toplevels; _ }
+                when String.equal name'.txt name -> Some toplevels
+              | _ -> None)
+          with
+          | Some toplevels -> Continue toplevels
+          | None -> Stop None)
+        ~finish:Option.some
     in
     let rec within depth =
       if depth < 0
@@ -4899,11 +5562,11 @@ let resolve_in_expansion
         let modules = List.take modules depth in
         match
           Option.value_map
-            (Path.names segments)
+            (Option.both (Path.names segments) (body modules))
             ~default:Generated.Found.Absent
-            ~f:(fun names ->
+            ~f:(fun (names, items) ->
               Generated.find
-                (body modules)
+                items
                 ~path:
                   (Module_path.append generated.path (names_segments modules))
                 namespace
@@ -5197,9 +5860,10 @@ let seal_info (t : t) : Seal_info.t option =
        (match param_declared, module_.functor_, module_.instance with
         | false, None, None when is_instance_param module_ ->
           let instance = (Option.value_exn module_.enclosing).module_ in
-          let { params; _ } =
+          let params =
             Option.value_exn
-              (Option.value_exn instance.instance).functor_.functor_
+              (module_functor_params
+                 (Option.value_exn instance.instance).functor_)
           in
           let name = last_name module_ in
           let before =
@@ -5231,7 +5895,12 @@ let seal_info (t : t) : Seal_info.t option =
               hidden = Some (Member_kind.Module, last_name functor_)
             }
           in
-          let { params; _ } = Option.value_exn functor_.functor_ in
+          let params =
+            match functor_.functor_, functor_.implicit_module with
+            | Some { params; _ }, _ -> params
+            | None, Some { implicit_params; _ } -> implicit_params
+            | None, None -> assert false
+          in
           let name = last_name module_ in
           let before =
             List.take_while params ~f:(fun ((param : Name.t), _) ->
@@ -5252,8 +5921,19 @@ let seal_info (t : t) : Seal_info.t option =
                 ~f:(fun pm -> param.txt, at_end_from t pm))
           in
           Some (Seal_info.Functor_result { mty; scope; params })
+        | false, None, None
+          when Option.exists module_.implicit_module ~f:(fun im ->
+                 not (List.is_empty im.implicit_params)) ->
+          let im = Option.value_exn module_.implicit_module in
+          let params =
+            List.filter_map im.implicit_params ~f:(fun ((param : Name.t), _) ->
+              Option.map
+                (Hashtbl.find module_.modules (Name param.txt))
+                ~f:(fun pm -> param.txt, at_end_from t pm))
+          in
+          Some (Seal_info.Functor_result { mty; scope; params })
         | false, None, Some { functor_; args; _ } ->
-          let { params; _ } = Option.value_exn functor_.functor_ in
+          let params = Option.value_exn (module_functor_params functor_) in
           let params =
             List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
               param.txt, at_end_from t arg)
@@ -5436,7 +6116,7 @@ let instance_origin t (canonical : Canonical_name.t) =
     |> List.find_map ~f:(fun ((module_ : module_), rest) ->
       Option.map module_.instance ~f:(fun instance -> module_, instance, rest))
   in
-  let { params; _ } = Option.value_exn functor_.functor_ in
+  let params = Option.value_exn (module_functor_params functor_) in
   let substitution =
     List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
       child functor_ (Name param.txt), arg.path)
@@ -5492,6 +6172,7 @@ let has_cut_argument t =
 let in_functor_body t =
   let rec go (module_ : module_) =
     Option.is_some module_.functor_
+    || has_implicit_params module_
     || (match module_.instance with
         | Some { args; _ } -> List.exists args ~f:go
         | None -> false)
@@ -5509,9 +6190,10 @@ let param_of t =
     | None -> None
     | Some enclosing ->
       (match
-         enclosing.module_.functor_, Module_path.split_last module_.path
+         ( module_functor_params enclosing.module_
+         , Module_path.split_last module_.path )
        with
-       | Some { params; _ }, Some (_, Name name)
+       | Some params, Some (_, Name name)
          when List.exists params ~f:(fun ((param : Name.t), _) ->
                 String.equal param.txt name) -> Some module_.path
        | _ -> go enclosing.module_)
@@ -5646,8 +6328,8 @@ let instance_levels (module_ : module_) =
     (match module_.instance with
      | Some { functor_; args; _ } ->
        let params =
-         match functor_.functor_ with
-         | Some { params; _ } ->
+         match module_functor_params functor_ with
+         | Some params ->
            List.map2_exn params args ~f:(fun ((param : Name.t), _) arg ->
              param.txt, arg.path)
          | None -> []
@@ -5700,8 +6382,8 @@ let body_scope (t : t) =
       module_at t (Instance_paths.unsubstitute levels t.module_.path)
     in
     let position : Position.t =
-      match t.position, t.module_.instance, body.functor_ with
-      | At (i :: rest), Some _, Some { params; _ } ->
+      match t.position, t.module_.instance, module_functor_params body with
+      | At (i :: rest), Some _, Some params ->
         At ((i + List.length params) :: rest)
       | (At _ | End), _, _ -> t.position
     in
@@ -5793,16 +6475,21 @@ let find_type_ordered t path ~loc ~unbound =
 
 let functor_definition (t : t) =
   let m = followed t.module_ in
-  match m.functor_, m.enclosing with
-  | Some { params; result; _ }, Some enclosing ->
+  match m.functor_, m.implicit_module, m.enclosing with
+  | Some { params; result; _ }, _, Some enclosing ->
     Some (enclosing, params, result)
+  | None, Some { implicit_params = _ :: _ as params; mty; _ }, Some enclosing ->
+    Some (enclosing, params, mty)
   | _ -> None
 ;;
 
 let type_in_module ~viewpoint ~target name =
+  let viewer = viewer_of viewpoint in
+  Option.iter target.module_.alias ~f:(fun alias ->
+    if module_is_view ~viewer target.module_
+    then populate_view ~viewer target.module_ alias);
   let%map.Option loc = type_in_real_module viewpoint target.module_ name in
   (* A view's types are its own, not its target's. *)
-  let viewer = viewer_of viewpoint in
   let rec named_by seen (module_ : module_) =
     if module_is_view ~viewer module_
     then module_
@@ -5820,4 +6507,294 @@ let submodule_in_module ~viewpoint ~target name =
   match find_module viewpoint (Resolved_module sub_path) ~loc:Loc.none with
   | Ok m -> Some (at_end_from viewpoint m)
   | Error _ -> None
+;;
+
+let member_in_module ~viewpoint ~target namespace name ~unbound =
+  let viewer = viewer_of viewpoint in
+  let crossed = Crossed.create () in
+  let search_mod =
+    match target.module_.alias with
+    | None -> target.module_
+    | Some alias ->
+      if module_is_view ~viewer target.module_
+      then (
+        populate_view ~viewer target.module_ alias;
+        Crossed.add
+          crossed
+          target.module_
+          ~rest:[ Path.Segment.Name name ]
+          ~through:alias.through;
+        target.module_)
+      else (
+        match alias_target ~viewer target.module_ alias with
+        | Ok real ->
+          Crossed.add
+            crossed
+            target.module_
+            ~rest:[ Path.Segment.Name name ]
+            ~through:alias.through;
+          real
+        | Error _ -> target.module_)
+  in
+  crossed.from <- Some search_mod;
+  let path =
+    Decl_path.Resolved
+      (Decl_name.of_canonical (Canonical_name.create target.module_.path name))
+  in
+  match
+    find_member
+      ~viewpoint
+      ~crossed
+      search_mod
+      namespace
+      (Path.Segment.Name name)
+      []
+      ~path
+      ~written:[]
+      ~loc:Loc.none
+      ~unbound
+      ~blocked:None
+      ~hint:Fn.id
+  with
+  | Error _ -> None
+  | Ok cn ->
+    (match
+       sealed_hiding ~through:(Crossed.modules crossed) viewpoint cn namespace
+     with
+     | Some _ -> None
+     | None -> Some (cn, crossed))
+;;
+
+let value_in_module ~viewpoint ~target name =
+  let%map.Option cn, crossed =
+    member_in_module ~viewpoint ~target Value name ~unbound:(fun p ->
+      Typecheck_error.Kind.Not_in_scope p)
+  in
+  cn, path_seals viewpoint cn ~crossed
+;;
+
+let module_type_in_module ~viewpoint ~target name =
+  let%bind.Option cn, _crossed =
+    member_in_module ~viewpoint ~target Module_type name ~unbound:(fun p ->
+      Typecheck_error.Kind.Unbound_module_type p)
+  in
+  let%bind.Option module_ = module_at viewpoint cn.module_ in
+  let%map.Option name_loc, mty, scope =
+    Hashtbl.find module_.module_types cn.name
+  in
+  cn, name_loc, mty, scope
+;;
+
+module Implicit_module_info = struct
+  type nonrec t = implicit_module_info =
+    { type_params : Type_decl.Param.t Located.t list
+    ; fallback : bool
+    ; implicit_params : Implicit_param.t list
+    ; mty : Module_type.t option
+    ; rhs : Implicit_module_rhs.t option
+    ; compiled_item : Compiled_sig.Implicit_module.t option
+    ; decl_scope : t
+    }
+end
+
+let is_implicit_module (t : t) = Option.is_some t.module_.implicit_module
+let implicit_module_info (t : t) = t.module_.implicit_module
+
+let follow_aliases (t : t) : t =
+  let viewer = viewer_of t in
+  at_end_from t (final ~viewer t.module_)
+;;
+
+let enclosing (t : t) =
+  Option.map t.module_.enclosing ~f:(with_viewer ~viewer:(viewer_of t))
+;;
+
+let find_module_at_path (viewpoint : t) (target : Module_path.t) =
+  match target.root, target.segments with
+  | (Self _ | Local _), _ -> None
+  | (Program | Prelude), _ ->
+    (match
+       find_module
+         ~functor_ok:true
+         viewpoint
+         (Resolved_module target)
+         ~loc:Loc.none
+     with
+     | Ok m -> Some (at_end_from viewpoint m)
+     | Error _ -> None)
+;;
+
+let implicit_modules (t : t) =
+  let viewer = viewer_of t in
+  populate_declared ~viewer t.module_;
+  (match t.module_.splice with
+   | None | Some { state = Forcing; _ } -> ()
+   | Some splice -> ignore (force splice : Forced.t));
+  let result = Queue.create () in
+  let seen = String.Hash_set.create () in
+  let add_if_implicit name =
+    if Hash_set.strict_add seen name |> Hash_set.Ok_or_duplicate.is_ok
+    then
+      Option.iter (Hashtbl.find t.module_.modules (Name name)) ~f:(fun m ->
+        if Option.is_some m.implicit_module
+        then Queue.enqueue result (name, at_end_from t m))
+  in
+  let rec walk_entries entries =
+    Queue.iter entries ~f:(function
+      | Written { toplevel; _ } ->
+        (match (fst (Toplevel.unattributed toplevel)).txt with
+         | Implicit_module { name; _ } -> add_if_implicit name.txt
+         | _ -> ())
+      | Included splice ->
+        (match splice.state with
+         | Forcing | Failed _ -> ()
+         | Pending ->
+           (match force splice, splice.into with
+            | Forced, Into_include entries -> walk_entries entries
+            | _ -> ())
+         | Done _ ->
+           (match splice.into with
+            | Into_include entries -> walk_entries entries
+            | _ -> ())))
+  in
+  walk_entries t.module_.entries;
+  (* Also pick up any implicit modules populated from a compiled signature. *)
+  Hashtbl.iteri t.module_.modules ~f:(fun ~key ~data:m ->
+    match key with
+    | Name name when Option.is_some m.implicit_module -> add_if_implicit name
+    | _ -> ());
+  Queue.to_list result
+;;
+
+let implicit_module_param_scopes (t : t) =
+  let m = t.module_ in
+  match m.implicit_module, m.instance with
+  | Some { implicit_params = _ :: _ as params; _ }, None ->
+    List.filter_map params ~f:(fun ((param : Name.t), _) ->
+      Option.map (Hashtbl.find m.modules (Name param.txt)) ~f:(fun pm ->
+        param.txt, at_end_from t pm))
+  | _, Some { functor_; params = param_tbl; _ }
+    when has_implicit_params functor_ ->
+    let params = Option.value ~default:[] (module_functor_params functor_) in
+    List.filter_map params ~f:(fun ((param : Name.t), _) ->
+      Option.map (Hashtbl.find param_tbl param.txt) ~f:(fun pm ->
+        param.txt, at_end_from t pm))
+  | _ -> []
+;;
+
+let enclosing_implicit_type_param_owners (t : t) =
+  let rec walk acc (m : module_) =
+    let acc =
+      match m.implicit_module with
+      | Some { type_params = _ :: _; _ } -> m.path :: acc
+      | _ ->
+        (match m.instance with
+         | Some { functor_; _ } ->
+           (match functor_.implicit_module with
+            | Some { type_params = _ :: _; _ } -> functor_.path :: acc
+            | _ -> acc)
+         | None -> acc)
+    in
+    match m.enclosing with
+    | Some enc -> walk acc enc.module_
+    | None -> List.rev acc
+  in
+  walk [] t.module_
+;;
+
+let emission_order t =
+  let declarations =
+    written_declarations t.module_.entries ~f:(fun scope decl ->
+      scope.position, `Declaration decl)
+  in
+  match Hashtbl.find (viewer_of t).implicit_uses t.module_.path with
+  | None -> List.map declarations ~f:snd
+  | Some uses ->
+    (* Checking can visit declarations out of order. At a single position
+       materialisation visits arguments before their application. *)
+    let compare (a, _) (b, _) = Position.compare a b in
+    let uses =
+      Queue.to_list uses
+      |> List.filter_map ~f:(function
+        | position, `Specialization name -> Some (position, `Specialization name)
+        | position, `Instance inst ->
+          (match inst.instance with
+           | Some { iterated = true; cut = false; _ } when not (is_generic inst)
+             -> Some (position, `Instance (at_end_from t inst))
+           | _ -> None))
+      |> List.stable_sort ~compare
+    in
+    List.merge uses declarations ~compare |> List.map ~f:snd
+;;
+
+let instantiate_implicit ~within ~loc (functor_ : t) (args : t list) : t =
+  let viewer = viewer_of within in
+  let fmod = final ~viewer functor_.module_ in
+  let arg_mods = List.map args ~f:(fun a -> a.module_) in
+  let inst =
+    apply
+      ~record_implicit_use:false
+      ~within
+      ~loc
+      fmod
+      arg_mods
+      ~application:None
+  in
+  let resolved =
+    match inst.alias with
+    | None -> inst
+    | Some alias ->
+      if module_is_view ~viewer inst
+      then (
+        populate_view ~viewer inst alias;
+        inst)
+      else (
+        match alias_target ~viewer inst alias with
+        | Ok target -> target
+        | Error _ -> inst)
+  in
+  at_end_from within resolved
+;;
+
+let resubstitute_path t path =
+  Instance_paths.resubstitute (instance_levels t.module_) path
+;;
+
+let resubstitute_functor_path t path =
+  match Module_path.split_last path with
+  | None -> path
+  | Some (owner, functor_) ->
+    Module_path.child (resubstitute_path t owner) functor_
+;;
+
+let create_synth_module ~within ~name ~types ~values : t =
+  let viewer = viewer_of within in
+  let root =
+    match viewer.top with
+    | Some top -> top
+    | None -> within.module_
+  in
+  let seg = Module_path.Segment.Name name in
+  let path = Module_path.child root.path seg in
+  let synth =
+    create
+      ~path
+      ~loc:Loc.none
+      ~enclosing:(Some (at_end ~viewer root))
+      ~splice:None
+      ~program:viewer
+      ~warnings:Warning.Settings.off
+      ()
+  in
+  List.iter types ~f:(fun tname ->
+    Hashtbl.set synth.members ~key:(Member Type, tname) ~data:None);
+  List.iter values ~f:(fun vname ->
+    Hashtbl.set synth.members ~key:(Member Value, vname) ~data:None);
+  let maker = if root.program.shared then Some viewer else None in
+  add_made ~maker root seg synth;
+  at_end_from within synth
+;;
+
+let with_viewer_of ~viewer (target : t) : t =
+  with_viewer ~viewer:(viewer_of viewer) target
 ;;

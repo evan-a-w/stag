@@ -678,6 +678,7 @@ let expected_prelude_constructors =
       , [ "Lit"
         ; "Var"
         ; "App"
+        ; "Implicit_app"
         ; "Let"
         ; "Let_nonrec"
         ; "Seq"
@@ -716,6 +717,7 @@ let expected_prelude_constructors =
         ; "Addr"
         ; "Offset"
         ; "At_offset"
+        ; "Let_module"
         ; "Sealed"
         ] )
     ]

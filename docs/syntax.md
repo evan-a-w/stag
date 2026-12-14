@@ -1047,7 +1047,7 @@ end = struct ... end
   are only known per application, directly, through a toplevel that may use one
   when run, or via `Stag.Code.run` at compile time.
 - A functor is not a module: it can only be applied (`module A = F` and `F.x`
-  are errors). Functors are not values (first-class modules are step 3).
+  are errors). Functors are not first-class values.
 - In a signature, `module F (X : S) : T` (or `module F : functor (X : S) -> T`)
   requires a functor of as many parameters, matched as OCaml does: each of
   its parameters must accept every module `S` describes (contravariance:
@@ -1062,6 +1062,79 @@ end = struct ... end
   abstract types of `M` to `P`'s and checks that manifest types of `M` match
   `P`'s. `print-interface` and `.stagi` files write functors
   this way, and a generative instance as a plain module (no path names it).
+
+### First-class modules
+
+A module matching a signature `S` can be packed into a runtime value of package
+type `(module S)` (with optional `with type` constraints) and unpacked back into
+a local module:
+
+```ocaml
+type pkg = (module S with type t = int)
+
+let p : (module S) = (module M : S)
+let q : (module S) = (module struct type t = int; let v = 1 end : S)
+
+let use (p : (module S)) =
+  let module M = (val p : S) in
+  M.v
+```
+
+- `let module M (: S)? = me in e` binds a local module (a path, functor
+  application, `struct ... end`, `(val e : S)`, or `(me : S)`). Any fresh
+  abstract or nominal type introduced by `M` cannot escape `e`.
+- A signature `S` may declare abstract unsized types (`type t : unsized`),
+  abstract value slots (`val x : t`, `val mut y : t`), and functions whose
+  arguments/results stay behind pointers/boxes or take `'a : unsized`
+  parameters; unpacked package values support `&M.x` (`read_only`) and `&M.y`
+  (`writable` / slot's access mode).
+
+### Modular implicits
+
+Signature-indexed modular implicits pass modules matching a signature
+automatically at compile time, monomorphised with zero dictionary-passing
+overhead (see [modular_implicits.md](modular_implicits.md)):
+
+```ocaml
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show n = Int.to_string n
+end
+
+implicit module My_show = Int_show
+implicit module List_show {E : Show} : Show with type t = list[E.t] = struct ... end
+implicit module Handle_copy ['a] : Copy with type t = Handle.t['a] = struct ... end
+
+let show {S : Show} (x : S.t) : string = S.show x
+let f = fun {S : Show} (x : S.t) -> S.show x
+let explicit = show {Int_show} 42
+
+let local_override x =
+  let implicit module Custom : Show with type t = int = struct ... end in
+  show x
+```
+
+- **Declaration forms:** `implicit module Name ['a, 'm : mode] {P : S} : T = struct ... end`
+  (signature annotation required for `struct`), `implicit module Name ... (: T)? = Path`,
+  and `implicit module Name ... (: T)? = Functor (Arg, ...)`. In signatures and
+  `.stagi` files: `implicit module Name ['a] {P : S} : T`.
+- **Fallback priority:** `[@@implicit.fallback]` on an `implicit module`
+  declaration or signature item marks a lower-priority default searched after
+  all ordinary lexical and companion candidates, before compiler synthesis.
+  `(let implicit module M : S = struct ... end in e) [@implicit.fallback]`
+  conditionally introduces `M` only when the enclosing scope has no matching
+  implicit.
+- **Function types and row constraints:** `{M : S} -> t` is an implicit arrow
+  (top-level of a value/function type only). Open structural rows support
+  row-level implicit constraints `..'r : Copy` and `..'r : Free` in `with`
+  clauses.
+- **Prelude `Free` / `Copy`:** `Free` (`val free : t @ local -> unit`),
+  `Copy` (`include Free`; `val copy : t -> t`), `free`, `copy`, automatic
+  `Access`-crossing and structural synthesis (tuples, structural records,
+  closed polymorphic variants, recursive `box`), prelude `option`/`list`/
+  `result`/`Array`/`Box.Deep`/`Shared`/`Owned`/`Ptr.Deep`/`Ptr.Shallow`
+  instances, `Core.Sexp` / `Core.Lru` / `Core.Map` implicits, and
+  `Core.Copy.derive` / `Core.Free.derive`.
 
 ### Interface files
 

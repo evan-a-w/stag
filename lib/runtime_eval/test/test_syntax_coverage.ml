@@ -90,6 +90,41 @@ let constrained (x : 'a with 'm <= portable and 'a : pointer_free) =
            and release(meet(locality('m), global)) <= locality('n)
            and meet(access('m), access('n)) <= access('o))
 |}
+  ; {|
+let row_imp (r : {..'r} with ..'r : Copy) = r
+let imp_ty (f : {M : Show} -> M.t -> string) = f
+let tf {M : Show with type A.t['a] = 'a with module Sub = N} x = M.show x
+let nonrec tg {M : sig
+  default @@ const
+  type t
+  val x : int
+  val mut y : int
+  exception E of int
+  module Sub : S
+  module A = M
+  module F (X : S) : T
+  implicit module I ['a] {E : S} : S with type t = 'a
+  module type T = S
+  include S
+end} x = x
+let imp_exprs =
+  let f {M : Show} x = M.show x in
+  let nonrec g {M : Show} x = M.show x in
+  let h = fun {M : Show} x -> M.show x in
+  let a = f {Int_show} 1 in
+  let module L1 = struct let x = 1 end in
+  let module L2 : S = M in
+  let module L3 = F (M) in
+  let module L4 = (val p : S) in
+  let module L5 = (M : S) in
+  let implicit module L6 : S = struct let x = 1 end in
+  (g 1, h 1, a, L1.x, L2.x, L3.x, L4.x, L5.x, L6.x)
+implicit module Im1 ['a] {E : S} : S with type t = 'a = struct
+  type t = 'a
+end
+implicit module Im2 = M
+implicit module Im3 = F (M) (struct let x = 1 end)
+|}
   ]
 ;;
 
@@ -110,6 +145,7 @@ let resolved : Syntax.Program.t =
   [ at
       (Syntax.Toplevel.Let
          ( at "resolved"
+         , []
          , []
          , Syntax.Annot.none
          , expr
@@ -263,6 +299,7 @@ let%expect_test "every syntax constructor round trips in every runtime" =
     [%message (unused : Canonical_name.Set.t) (unknown : Canonical_name.Set.t)];
   [%expect
     {|
+    ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))
     ((treewalk (Ok true)) (runtime_eval (Ok true)))

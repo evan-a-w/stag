@@ -120,6 +120,33 @@ val register_compiled_types
   -> Compiled_sig.t
   -> unit
 
+(** Elaborates [{param_name : mty}] in an [Implicit_arrow] type expression or
+    implicit function parameter into a structural [Type.Implicit_sig.t], the
+    underlying [Compiled_sig.t], and a [Type_env.Local_lookup.Module.t] binding
+    [param_name] for the codomain. Suitable for
+    [Type_env.set_implicit_sig_elaborate]. *)
+val elaborate_implicit_sig
+  :  Fresh.t
+  -> Program_env.t
+  -> module_:Module_scope.t
+  -> viewpoint:Module_scope.t
+  -> enclosing:Type_env.Enclosing_vars.t option
+  -> local_lookup:Type_env.Local_lookup.t
+  -> param_name:string
+  -> Syntax.Module_type.t
+  -> loc:Loc.t
+  -> ( Type.Implicit_sig.t * Compiled_sig.t * Type_env.Local_lookup.Module.t
+       , Typecheck_error.t )
+       Result.t
+
+(** Ensures the rigid abstract type parameters [['a, ...]] of an
+    [implicit module] declaration are registered on [program.type_env] before
+    its signature or body is elaborated. Returns the [(name, cn, ty)] list. *)
+val ensure_implicit_type_params
+  :  Program_env.t
+  -> Module_scope.t
+  -> Type_env.Implicit_param.t list
+
 (** Hooks for [Module_scope.create_root] and [Module_scope.create_layer] to
     populate functor parameters and compiled functors directly from
     [Compiled_sig.t] without synthesising stub syntax. *)

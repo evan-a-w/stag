@@ -8,6 +8,24 @@ open! Import
     [instantiate fresh ~rank] is applied to share their instances. *)
 val instantiate : ?at:Loc.t -> Fresh.t -> rank:Type.Rank.t -> Type.ty -> Type.ty
 
+(** Like [instantiate], additionally substituting any [Generic] row variable
+    whose id is in [row_overrides] with the given concrete [Type.row], and
+    returning [(generic_id, row_implicits, instantiated_var)] for every
+    non-overridden [Generic] row variable carrying [Row_implicit] watchers. *)
+val instantiate_with_rows
+  :  ?at:Loc.t
+  -> ?row_overrides:Type.row Int.Map.t
+  -> Fresh.t
+  -> rank:Type.Rank.t
+  -> Type.ty
+  -> Type.ty
+     * (int * Canonical_name.t list * (Type.row, Type.bound) Type.Var.t) list
+
+(** Returns [(generic_id, row_implicits)] for every [Generic] row variable
+    reachable from [ty] that carries non-empty [Type.Var.row_implicits], in
+    deterministic encounter order. *)
+val row_implicit_vars : Type.ty -> (int * Canonical_name.t list) list
+
 (** Like [instantiate], sharing one instantiation across all [args] (type, row
     and mode arguments). *)
 val instantiate_args

@@ -785,14 +785,19 @@ and sealed_immutable ~(path : Syntax.Decl_path.t) (scope : Scope.t) ~loc =
        | Ok (Toplevel { seals; _ }) -> Some seals
        | Ok (Prim _ | Intrinsic _ | Unbound) | Error _ -> None)
     | Resolved decl ->
-      Module_scope.resolved_seen
-        scope.module_
-        decl
-        Value
-        ~loc
-        ~unbound:(fun path -> Not_in_scope path)
-      |> Result.ok
-      |> Option.map ~f:snd
+      if Option.exists
+           (Program_env.find_toplevel scope.program decl.name)
+           ~f:Toplevel_binding.is_specialization
+      then Some []
+      else
+        Module_scope.resolved_seen
+          scope.module_
+          decl
+          Value
+          ~loc
+          ~unbound:(fun path -> Not_in_scope path)
+        |> Result.ok
+        |> Option.map ~f:snd
   in
   match seals with
   | None -> true

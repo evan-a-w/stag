@@ -84,6 +84,7 @@ module Bound = struct
       (Expr.Let
          ( Binder.Name (Located.create ~loc t.name)
          , []
+         , []
          , { ty = Some (type_ t.antiquote.kind ~loc); mode = None }
          , t.antiquote.expr
          , in_ ))
@@ -106,6 +107,9 @@ let validate toplevels =
           | Error ->
             has_error := true;
             e
+          | Pack _ ->
+            raise
+              (Error (e.loc, "A struct quote can't hold first-class modules yet"))
           | _ -> Traverse.expr v () e)
     ; type_expr =
         (fun v () (ty : Type_expr.t) ->
@@ -120,6 +124,10 @@ let validate toplevels =
                  ( mode.loc
                  , "A curried arrow mode (`-> @(...)`) is only allowed in a \
                     signature, not in a struct quote" ))
+          | Package _ ->
+            raise
+              (Error
+                 (ty.loc, "A struct quote can't hold first-class modules yet"))
           | _ -> Traverse.type_expr v () ty)
     ; toplevel =
         (fun v () (toplevel : Toplevel.t) ->

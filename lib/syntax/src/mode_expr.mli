@@ -131,6 +131,10 @@ module Constraint : sig
         }
     | Pointer_free of Layout_var.t (** ['a : pointer_free]. *)
     | Unsized of Layout_var.t (** ['a : unsized]. *)
+    | Row_implicit of
+        { row : string
+        ; sig_path : Decl_path.t Located.t
+        } (** [..'r : Copy], [..'r : Mod.Copy], [..'r : .Mod.Copy]. *)
   [@@deriving sexp_of, compare, equal]
 
   val to_string : t -> string

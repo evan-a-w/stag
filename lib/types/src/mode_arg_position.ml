@@ -59,6 +59,12 @@ let iter ~con start ~f =
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first_visit id Invariant then row r
     | TPackage pkg -> package_sig variance pkg
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> ty Invariant w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) ->
+        Option.iter st ~f:(ty Invariant));
+      Option.iter param.inline_sig ~f:(package_sig Invariant);
+      ty variance body
   and package_sig variance (pkg : Type.package_sig) =
     List.iter pkg.items ~f:(function
       | PType { kind = PAbstract; _ } -> ()

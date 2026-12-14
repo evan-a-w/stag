@@ -1043,6 +1043,7 @@ let callable_block_header prog b ~payload_words ~payload_bitmap ~owner_words =
 ;;
 
 let alloc_checked_for_ds_ptrs
+  ?(on_region_fallback = fun () -> ())
   (b : Builder.t)
   ~(placement : Compiled.Placement.t)
   ~hdr
@@ -1099,6 +1100,7 @@ let alloc_checked_for_ds_ptrs
       in
       emit_checks checks;
       Builder.switch_to b region_bb;
+      on_region_fallback ();
       let reg_blk =
         Builder.emit_val b (Ptr Gc) (Region_alloc { header = hdr })
       in
@@ -1462,7 +1464,14 @@ let materialize_self_closure (ctx : Fn_ctx.t) ~placement ~dst =
       then [ Fn_ctx.env_addr ctx, env_bm ]
       else []
     in
-    let blk = alloc_checked_for_ds_ptrs b ~placement ~hdr ~ptr_bitmaps in
+    let blk =
+      alloc_checked_for_ds_ptrs
+        b
+        ~placement
+        ~hdr
+        ~ptr_bitmaps
+        ~on_region_fallback:(fun () -> Fn_ctx.detach_regions ctx)
+    in
     Builder.store b ~ptr:dst ~offset:0 ~value:blk (Ptr Gc);
     let blk_raw = Builder.as_raw b blk in
     store_owner b info ~blk_raw ~size_words:(1 + env_words);
@@ -1626,7 +1635,44 @@ let lower_expr
                ~payload_bitmap:env_bm
                ~owner_words:(owner_words info)
            in
-           let blk = Fn_ctx.alloc_with_header ctx ~placement hdr in
+           let ptr_bitmaps =
+             if Layout.has_ptrs env_layout
+             then
+               Array.fold captures ~init:[] ~f:(fun acc cap ->
+                 match cap.src with
+                 | Local slot ->
+                   let bm = Layout.ptr_bitmap cap.dst.layout in
+                   if Bitmap.is_empty bm
+                   then acc
+                   else (Fn_ctx.slot_addr ctx slot, bm) :: acc
+                 | Outer_capture place ->
+                   let bm = Layout.ptr_bitmap cap.dst.layout in
+                   if Bitmap.is_empty bm
+                   then acc
+                   else
+                     ( Builder.ptr_add_const
+                         b
+                         Raw
+                         (Fn_ctx.env_addr ctx)
+                         place.offset
+                     , bm )
+                     :: acc
+                 | Self_closure ->
+                   if Layout.has_ptrs ctx.env_layout
+                   then
+                     (Fn_ctx.env_addr ctx, Layout.ptr_bitmap ctx.env_layout)
+                     :: acc
+                   else acc)
+             else []
+           in
+           let blk =
+             alloc_checked_for_ds_ptrs
+               ~on_region_fallback:(fun () -> Fn_ctx.detach_regions ctx)
+               b
+               ~placement
+               ~hdr
+               ~ptr_bitmaps
+           in
            Builder.store b ~ptr:dst ~offset:0 ~value:blk (Ptr Gc);
            let blk_raw = Builder.as_raw b blk in
            store_owner b info ~blk_raw ~size_words:(1 + env_words);

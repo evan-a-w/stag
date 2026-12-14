@@ -54,6 +54,9 @@ let%expect_test "signatures" =
       val cardinal : t['a, 'b, _] @ _ -> int @ _
       val to_list : t['a, 'b, 'm1] @ 'm0 -> list['a * 'b] @ 'm2 with stage('m0) <= stage('m2) and release(locality('m0)) <= locality('m2) and access('m0) <= access('m2) and 'm1 <= 'm2 and gc <= 'm2
       val of_list : ('a @ 'm1 -> ('a @ 'm2 -> int @ _) @ _) @ 'm0 -> (list['a * 'b] @ 'm4 -> t['a, 'b, 'm6] @ 'm5) @ 'm3 with stage('m0) <= stage('m5) and 'm0 <= 'm3 and 'm0 <= global and portable <= 'm1 and portable <= 'm2 and stage('m4) <= stage('m1) and provenance('m4) <= provenance('m1) and meet(locality('m4), regional) <= locality('m1) and access('m4) <= access('m1) and stage('m4) <= stage('m2) and provenance('m4) <= provenance('m2) and meet(locality('m4), regional) <= locality('m2) and access('m4) <= access('m2) and 'm4 <= 'm6 and 'm4 <= 'm5 and release(locality('m4)) <= locality('m5) and portable <= 'm6 and gc <= 'm5 and gc <= 'm3
+      val free_bindings : ('a @ 'm1 -> 'b @ _) @ 'm0 -> (('c @ 'm4 -> 'd @ _) @ 'm3 -> (t['a, 'c, 'm7] @ 'm6 -> unit @ _) @ 'm5) @ 'm2 with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and portable <= 'm1 and 'm3 <= 'm5 and 'm3 <= global and portable <= 'm4 and meet(locality('m6), regional) <= locality('m1) and access('m6) <= access('m1) and meet(locality('m6), regional) <= locality('m4) and access('m6) <= access('m4) and 'm7 <= 'm1 and 'm7 <= 'm4 and gc <= 'm5 and gc <= 'm2
+      implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
+      implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]
     end
     module Lru : sig
       type link['a, 'b, 'm0 : mode] = Nil | Entry of ptr[entry['a, 'b, 'm0] @@ 'm0]
@@ -73,6 +76,9 @@ let%expect_test "signatures" =
       val remove : t['a, 'b, 'm1] @ 'm0 -> 'a @ 'm2 -> unit @ _ with 'm0 <= writable and gc <= 'm1 and 'm2 <= 'm1
       val clear : t['a, 'b, _] @ 'm0 -> unit @ _ with 'b : unsized and 'm0 <= writable
       val to_list : t['a, 'b, 'm1] @ 'm0 -> list['a * 'b] @ 'm2 with access('m0) <= access('m2) and 'm1 <= 'm2 and gc <= 'm2
+      val free_bindings : ('a @ 'm1 -> 'b @ _) @ 'm0 -> (('c @ 'm4 -> 'd @ _) @ 'm3 -> (t['a, 'c, 'm7] @ 'm6 -> unit @ _) @ 'm5) @ 'm2 with 'm0 <= 'm5 and 'm0 <= 'm2 and 'm0 <= global and portable <= 'm1 and 'm3 <= 'm5 and 'm3 <= global and portable <= 'm4 and access('m6) <= access('m1) and access('m6) <= access('m4) and 'm7 <= 'm1 and 'm7 <= 'm4 and gc <= 'm5 and gc <= 'm2
+      implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
+      implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]
     end
     |}]
 ;;
@@ -448,14 +454,14 @@ let%expect_test "an LRU cache in a region" =
   library_placements [ "Lru.create"; "Lru.add" ];
   [%expect
     {|
-    t.stag:317:2-327:5 Partial_application in Lru.create: heap, caller's region if res is local
-    t.stag:323:14-32 Pointer in Lru.create: heap
-    t.stag:324:14-26 Pointer in Lru.create: heap
-    t.stag:325:13-25 Pointer in Lru.create: heap
-    t.stag:326:13-23 Pointer in Lru.create: heap
-    t.stag:379:2-390:17 Partial_application in Lru.add: heap, caller's region if res is local
-    t.stag:379:2-390:17 Partial_application in Lru.add: heap, caller's region if res.res is local
-    t.stag:384:15-68 Pointer in Lru.add: heap
+    t.stag:354:2-364:5 Partial_application in Lru.create: heap, caller's region if res is local
+    t.stag:360:14-32 Pointer in Lru.create: heap
+    t.stag:361:14-26 Pointer in Lru.create: heap
+    t.stag:362:13-25 Pointer in Lru.create: heap
+    t.stag:363:13-23 Pointer in Lru.create: heap
+    t.stag:416:2-427:17 Partial_application in Lru.add: heap, caller's region if res is local
+    t.stag:416:2-427:17 Partial_application in Lru.add: heap, caller's region if res.res is local
+    t.stag:421:15-68 Pointer in Lru.add: heap
     |}];
   check
     {|

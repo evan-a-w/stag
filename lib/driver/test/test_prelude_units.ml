@@ -636,7 +636,7 @@ let%expect_test "ids beyond a unit's or a program's block" =
           sprintf "let f%d x = Core.List.map (fun y -> (x, y)) [ x ]\n" i)));
   [%expect
     {|
-    ("The prelude unit prelude takes more mode variables than it can be given"
+    ("The prelude unit prelude takes more type variables than it can be given"
      (limit 2000))
     ("The program takes more type variables than it can be given" (limit 100000))
     |}]
@@ -1223,25 +1223,25 @@ let%expect_test "a program's expansions of the prelude's module types are its \
   [%expect
     {|
     val x : int
-    (instances 3)
+    (instances 0)
     module X : sig
       module M : sig
         val x : int
       end
     end
-    (instances 3)
+    (instances 0)
     module Y : sig
       module M : sig
         val x : int
       end
     end
-    (instances 3)
+    (instances 0)
     module Z : sig
       module M : sig
         val x : int
       end
     end
-    (instances 3)
+    (instances 0)
     |}]
 ;;
 
@@ -1349,28 +1349,28 @@ let b = B.Box 1 |}];
   [%expect
     {|
     val x : int
-    (instances 3)
+    (instances 0)
     module A1 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A1)
     val b : Core.Functors.Box(A1).t
-    (instances 3)
+    (instances 0)
     module A2 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A2)
     val b : Core.Functors.Box(A2).t
-    (instances 3)
+    (instances 0)
     module A3 : sig
       type t = int
       val compare : int -> int -> int
     end
     module B = Core.Functors.Box(A3)
     val b : Core.Functors.Box(A3).t
-    (instances 3)
+    (instances 0)
     |}]
 ;;
 

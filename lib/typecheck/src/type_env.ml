@@ -76,6 +76,30 @@ module Local_lookup = struct
 end
 
 module Decl = struct
+  module Prepared = struct
+    type t =
+      { kind : Signature.Type_decl.Kind.t
+      ; reflected : Reflected_decl.Kind.t option
+      }
+  end
+
+  module State = struct
+    type t =
+      | Unchecked
+      | Prepared of Prepared.t
+      | Checking_prepare of { reentered : bool }
+      | Checking_own_layout of Prepared.t
+      | Checking_seal_layout of
+          { decl : Signature.Type_decl.t
+          ; reflected : Reflected_decl.t option
+          }
+      | Checked of
+          { decl : Signature.Type_decl.t
+          ; reflected : Reflected_decl.t option
+          }
+      | Failed of Error_sink.Reported.t
+  end
+
   type t =
     { mutable decl : Type_decl.t (* Its definition once computed, if spliced. *)
     ; name : Canonical_name.t
@@ -88,18 +112,22 @@ module Decl = struct
     ; mutable used_while_defined : bool
     ; mutable pending_layouts : Pending_layouts.t option
     (** Asked for while its splice computes its definition, until it is known. *)
-    ; mutable prepared :
-        (Signature.Type_decl.Kind.t * Reflected_decl.Kind.t option) option
     ; mutable value_parameters : Int.Set.t option
-    ; mutable checked : Signature.Type_decl.t option
-    ; mutable checking : bool
-    ; mutable failed : Error_sink.Reported.t option
-    (** Checking it reported an error. *)
-    ; mutable reflected : Reflected_decl.t option
-    (** Once checked, unless abstract. *)
+    ; mutable state : State.t
     }
 
   let params t = force t.params
+
+  let failed_witness t =
+    match t.state with
+    | Failed reported -> Some reported
+    | Unchecked
+    | Prepared _
+    | Checking_prepare _
+    | Checking_own_layout _
+    | Checking_seal_layout _
+    | Checked _ -> None
+  ;;
 
   let param_map t ~params =
     List.zip_exn
@@ -257,6 +285,28 @@ module Enclosing_vars = struct
     }
 end
 
+module Implicit_param = struct
+  type t =
+    | Ty of string * Canonical_name.t * Type.ty
+    | Mode of string * Mode.Var.t
+end
+
+module Active_implicit_modes = struct
+  type t = { by_id : Mode.Var.t Int.Map.t }
+
+  let empty = { by_id = Int.Map.empty }
+
+  let of_alist alist =
+    List.fold alist ~init:empty ~f:(fun acc (mv, fresh_v) ->
+      let by_id =
+        if Map.mem acc.by_id (Mode.Var.id mv)
+        then acc.by_id
+        else Map.set acc.by_id ~key:(Mode.Var.id mv) ~data:fresh_v
+      in
+      { by_id })
+  ;;
+end
+
 type t =
   { fresh : Fresh.t
   ; evaluate_splice :
@@ -323,6 +373,19 @@ type t =
       -> Syntax.Module_type.t
       -> loc:Loc.t
       -> (Type.package_sig, Typecheck_error.t) Result.t
+  ; mutable implicit_sig_elaborate :
+      module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> local_lookup:Local_lookup.t
+      -> param_name:string
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
+           , Typecheck_error.t )
+           Result.t
+  ; implicit_type_params : Implicit_param.t list Module_path.Table.t
+  ; active_implicit_modes : Active_implicit_modes.t Stack.t
   (** Adds what declares the name, if it is of a unit of the prelude not added
       yet: whether it added anything. *)
   }
@@ -377,7 +440,65 @@ let create_tables
              ~loc
              (Internal_error
                 (Error.of_string "Type_env.package_elaborate not initialized"))))
+  ; implicit_sig_elaborate =
+      (fun ~module_:_
+        ~viewpoint:_
+        ~enclosing:_
+        ~local_lookup:_
+        ~param_name:_
+        _
+        ~loc ->
+        Error
+          (Typecheck_error.create
+             ~loc
+             (Internal_error
+                (Error.of_string
+                   "Type_env.implicit_sig_elaborate not initialized"))))
+  ; implicit_type_params = Module_path.Table.create ()
+  ; active_implicit_modes = Stack.create ()
   }
+;;
+
+let current_active_implicit_modes t =
+  Stack.top t.active_implicit_modes
+  |> Option.value ~default:Active_implicit_modes.empty
+;;
+
+let with_active_implicit_modes t alist ~f =
+  if List.is_empty alist && Stack.is_empty t.active_implicit_modes
+  then f ()
+  else (
+    Stack.push t.active_implicit_modes (Active_implicit_modes.of_alist alist);
+    Exn.protect ~f ~finally:(fun () ->
+      ignore (Stack.pop_exn t.active_implicit_modes : Active_implicit_modes.t)))
+;;
+
+let without_active_implicit_modes t ~f =
+  if Stack.is_empty t.active_implicit_modes
+  then f ()
+  else (
+    Stack.push t.active_implicit_modes Active_implicit_modes.empty;
+    Exn.protect ~f ~finally:(fun () ->
+      ignore (Stack.pop_exn t.active_implicit_modes : Active_implicit_modes.t)))
+;;
+
+let subst_active_implicit_modes t ty =
+  let active = current_active_implicit_modes t in
+  if Map.is_empty active.by_id
+  then ty
+  else (
+    let mapper : Type.Mapper.t =
+      { ty = (fun v -> Type.TVar v)
+      ; row = (fun v -> Type.RVar v)
+      ; presence = (fun v -> Type.PVar v)
+      ; keeps = (fun _ -> true)
+      ; id = (fun () -> Fresh.id t.fresh)
+      ; mode =
+          (fun mv ->
+            Map.find active.by_id (Mode.Var.id mv) |> Option.value ~default:mv)
+      }
+    in
+    Type.map_ty mapper ty)
 ;;
 
 let builtins =
@@ -450,6 +571,7 @@ let rec has_splice (expr : Type_expr.t) =
       | Mode _ -> false)
   | Arrow (ty1, ty2) | Curried_arrow (ty1, _, ty2) ->
     has_splice ty1 || has_splice ty2
+  | Implicit_arrow (_, mty, ty) -> mty_has_splice mty || has_splice ty
   | Tuple tys -> List.exists tys ~f:has_splice
   | Code { inner; context } -> has_splice inner || row_has_splice context
   | Record row | Variant row -> row_has_splice row
@@ -484,6 +606,9 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
       | Exception (_, tys) -> List.exists tys ~f:has_splice
       | Module (_, sub) | Module_type (_, sub) | Include sub ->
         mty_has_splice sub
+      | Implicit_module { implicit_params; mty; _ } ->
+        List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
+        || mty_has_splice mty
       | Module_alias _ | Default_modality _ -> false)
   | With (inner, With_type (_, decl)) ->
     mty_has_splice inner || kind_has_splice decl.kind
@@ -653,6 +778,17 @@ let find_type ?(local_lookup = Local_lookup.empty) t module_ path ~loc =
       (Typecheck_error.create ~loc (Unbound_type (Decl_path.of_canonical name)))
 ;;
 
+let find_implicit_mode_param t module_ name =
+  List.find_map
+    (Module_scope.enclosing_implicit_type_param_owners module_)
+    ~f:(fun owner ->
+      Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
+        List.find_map params ~f:(function
+          | Implicit_param.Mode (pname, mv) when String.equal pname name ->
+            Some mv
+          | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
+;;
+
 type env = t
 
 module Annotation_vars = struct
@@ -670,6 +806,7 @@ module Annotation_vars = struct
 
   type t =
     { env : env
+    ; module_ : Module_scope.t
     ; fresh : Fresh.t
     ; layouts : Var_layout.t
     ; rank : Type.Rank.t
@@ -692,8 +829,9 @@ module Annotation_vars = struct
         and its base's. *)
     }
 
-  let create ?(signature = false) (env : env) ~rank =
+  let create ?(signature = false) (env : env) ~module_ ~rank =
     { env
+    ; module_
     ; fresh = env.fresh
     ; inline = Queue.create ()
     ; partials = Queue.create ()
@@ -719,7 +857,7 @@ module Annotation_vars = struct
       | Syntax.Mode_expr.Constraint.Unsized (Ty name) ->
         Hash_set.add t.unsized_tys name
       | Unsized (Row name) -> Hash_set.add t.unsized_rows name
-      | Pointer_free _ | Submode _ -> ())
+      | Pointer_free _ | Submode _ | Row_implicit _ -> ())
   ;;
 
   let rec pre_register_unsized t (expr : Syntax.Type_expr.t) =
@@ -739,6 +877,7 @@ module Annotation_vars = struct
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       pre_register_unsized t a;
       pre_register_unsized t b
+    | Implicit_arrow (_, _, b) -> pre_register_unsized t b
     | Tuple xs -> List.iter xs ~f:(pre_register_unsized t)
     | Con (_, args) ->
       List.iter args ~f:(function
@@ -848,7 +987,14 @@ module Annotation_vars = struct
         ~in_:t.modes
         ~others:
           [ Hashtbl.mem t.tys; Hashtbl.mem t.rows; Hashtbl.mem t.presences ]
-        ~default:(fun () -> fresh_mode t)
+        ~default:(fun () ->
+          match find_implicit_mode_param t.env t.module_ name with
+          | Some canonical_mv ->
+            Map.find
+              (current_active_implicit_modes t.env).by_id
+              (Mode.Var.id canonical_mv)
+            |> Option.value_or_thunk ~default:(fun () -> fresh_mode t)
+          | None -> fresh_mode t)
   ;;
 
   let presence t name ~loc =
@@ -1350,7 +1496,12 @@ module Vars = struct
 
   (* [lower <= upper]: between variables, on every axis or the one named, or
      bounding a variable by the atoms, on their axes. *)
-  let rec mode_constraint t (constraint_ : Syntax.Mode_expr.Constraint.t) ~loc
+  let rec mode_constraint
+    ~module_
+    ~(local_lookup : Local_lookup.t)
+    t
+    (constraint_ : Syntax.Mode_expr.Constraint.t)
+    ~loc
     : (unit, Typecheck_error.t) Result.t
     =
     let reason =
@@ -1455,6 +1606,49 @@ module Vars = struct
                 Hashtbl.set vars.checked_unsized_rows ~key:name ~data:loc;
                 Ok ())))
     | _, Submode { lower; upper } -> submode t ~lower ~upper ~loc
+    | Params _, Row_implicit { row; sig_path = _ } ->
+      error ~loc (Row_implicit_in_declaration row)
+    | Annotation vars, Row_implicit { row; sig_path } ->
+      (match Hashtbl.find vars.rows row with
+       | None ->
+         error
+           ~loc
+           (Unbound_constrained_variable
+              { var = Row row
+              ; other_kind = Hashtbl.mem vars.tys row
+              ; constraint_name = "implicit constraint"
+              })
+       | Some row_ty ->
+         let%bind.Result sig_cn =
+           match local_lookup.find_module_type sig_path.txt with
+           | Some csig ->
+             (match Compiled_sig.sig_origin csig with
+              | Some (Named { name; _ }) -> Ok name
+              | Some (Include_bundle _) | None ->
+                (match Set.min_elt (Compiled_sig.named_sigs csig) with
+                 | Some cn -> Ok cn
+                 | None ->
+                   Error
+                     (Typecheck_error.create
+                        ~loc:sig_path.loc
+                        (Unbound_module_type sig_path.txt))))
+           | None ->
+             let%map.Result cn, _, _, _ =
+               Module_scope.find_module_type
+                 module_
+                 sig_path.txt
+                 ~loc:sig_path.loc
+             in
+             cn
+         in
+         let rec attach_tail (r : Type.row) =
+           match Type.canonical_row r with
+           | RVar v -> Type.Var.add_row_implicit v sig_cn
+           | RExtend (_, _, _, _, _, rest) -> attach_tail rest
+           | REmpty -> ()
+         in
+         attach_tail row_ty;
+         Ok ())
 
   and submode t ~lower ~upper ~loc =
     let constraint_ : Syntax.Mode_expr.Constraint.t =
@@ -1748,7 +1942,9 @@ let seen_alias t (decl : Decl.t) ~viewpoint ~args =
   with
   | Some { params; kind = Alias body; _ }
     when List.length params = List.length args ->
-    Some (Compiled_sig.substitute_params t.fresh ~params ~args body)
+    Some
+      (Compiled_sig.substitute_params t.fresh ~params ~args body
+       |> subst_active_implicit_modes t)
   | Some _ | None -> None
 ;;
 
@@ -1771,10 +1967,88 @@ let seen_as_alias (decl : Decl.t) ~viewpoint =
       | Malformed _ ) ) -> false
 ;;
 
+let extend_local_lookup
+  (base : Local_lookup.t)
+  ~name
+  ~(mod_handle : Local_lookup.Module.t)
+  : Local_lookup.t
+  =
+  let path_names (path : Syntax.Decl_path.t) =
+    match path with
+    | Path segments -> Syntax.Path.names segments
+    | Root _ | Resolved _ | Resolved_module _ -> None
+  in
+  let rec descend_mod (m : Local_lookup.Module.t) = function
+    | [] -> Some m
+    | seg :: rest ->
+      Option.bind (m.find_submodule seg) ~f:(fun sub -> descend_mod sub rest)
+  in
+  let find_in_mod (m : Local_lookup.Module.t) = function
+    | [] -> None
+    | [ tname ] -> m.find_type tname
+    | segs ->
+      let rev = List.rev segs in
+      let tname = List.hd_exn rev in
+      let mods = List.rev (List.tl_exn rev) in
+      Option.bind (descend_mod m mods) ~f:(fun sub -> sub.find_type tname)
+  in
+  { find_type =
+      (fun path ->
+        match path_names path with
+        | Some (first :: (_ :: _ as rest)) when String.equal first name ->
+          find_in_mod mod_handle rest
+        | _ -> base.find_type path)
+  ; find_module =
+      (fun path ->
+        match path with
+        | Resolved_module mp when Module_path.equal mp mod_handle.path ->
+          Some mod_handle
+        | _ ->
+          (match path_names path with
+           | Some (first :: rest) when String.equal first name ->
+             descend_mod mod_handle rest
+           | _ -> base.find_module path))
+  ; find_module_type = base.find_module_type
+  }
+;;
+
+let find_implicit_type_param t module_ name =
+  List.find_map
+    (Module_scope.enclosing_implicit_type_param_owners module_)
+    ~f:(fun owner ->
+      Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
+        List.find_map params ~f:(function
+          | Implicit_param.Ty (pname, _cn, ty) when String.equal pname name ->
+            Some ty
+          | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
+;;
+
+let decl_param_map t (decl : Decl.t) ~params =
+  let base = Decl.param_map decl ~params in
+  let active = current_active_implicit_modes t in
+  List.fold
+    (Module_scope.enclosing_implicit_type_param_owners decl.module_)
+    ~init:base
+    ~f:(fun acc owner ->
+      match Hashtbl.find t.implicit_type_params owner with
+      | None -> acc
+      | Some iparams ->
+        List.fold iparams ~init:acc ~f:(fun acc -> function
+          | Implicit_param.Ty _ -> acc
+          | Implicit_param.Mode (pname, mv) ->
+            let mv =
+              Map.find active.by_id (Mode.Var.id mv) |> Option.value ~default:mv
+            in
+            if Map.mem acc pname
+            then acc
+            else Map.set acc ~key:pname ~data:(Type.AMode (Mode_arg.Var mv))))
+;;
+
 (* Each elaborates to the type and the syntax with each type it names by its
    canonical name ([Resolved]), so that it names the same types wherever it is. *)
 let rec elaborate'
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   ?(curried = Arrow_modes.default_const)
   ?(captured = [])
   t
@@ -1787,6 +2061,9 @@ let rec elaborate'
   =
   let elaborate =
     elaborate' ~local_lookup t module_ vars ~splices ~expansions
+  in
+  let elaborate_top =
+    elaborate' ~local_lookup ~allow_implicit t module_ vars ~splices ~expansions
   in
   let elaborate_row ?allow_mut row =
     elaborate_row
@@ -1803,8 +2080,21 @@ let rec elaborate'
   let%map.Result ty, txt =
     match expr.txt with
     | Var name ->
-      let%map.Result ty = Vars.ty vars name ~loc in
-      ty, expr.txt
+      let shadowed_by_param =
+        match vars with
+        | Vars.Params params -> Map.mem params name
+        | Vars.Annotation _ -> false
+      in
+      if shadowed_by_param
+      then (
+        let%map.Result ty = Vars.ty vars name ~loc in
+        ty, expr.txt)
+      else (
+        match find_implicit_type_param t module_ name with
+        | Some rigid_ty -> Ok (rigid_ty, expr.txt)
+        | None ->
+          let%map.Result ty = Vars.ty vars name ~loc in
+          ty, expr.txt)
     | Con (path, args) ->
       elaborate_con
         ~local_lookup
@@ -2036,7 +2326,7 @@ let rec elaborate'
       in
       ty, Type_expr.Recursive (syntax, var)
     | Bounded (ty, bounds) ->
-      let%bind.Result ty, syntax = elaborate ty in
+      let%bind.Result ty, syntax = elaborate_top ty in
       let%map.Result bounds =
         map_result
           bounds
@@ -2044,27 +2334,61 @@ let rec elaborate'
       in
       ty, Type_expr.Bounded (syntax, bounds)
     | Moded (ty, mode) ->
-      let%map.Result ty, syntax = elaborate ty in
+      let%map.Result ty, syntax = elaborate_top ty in
       ty, Type_expr.Moded (syntax, mode)
     | Constrained (ty, constraints) ->
       (match vars with
        | Annotation av ->
          Annotation_vars.register_unsized_constraints av constraints
        | Params _ -> ());
-      let%bind.Result ty, syntax = elaborate ty in
+      let%bind.Result ty, syntax = elaborate_top ty in
       let%map.Result () =
         List.fold_result constraints ~init:() ~f:(fun () constraint_ ->
           Vars.mode_constraint
+            ~module_
+            ~local_lookup
             vars
             constraint_
             ~loc:
               (match constraint_ with
                | Submode { lower; upper } ->
                  Loc.merge (Vars.term_loc lower) (Vars.term_loc upper)
-               | Pointer_free _ | Unsized _ -> loc))
+               | Pointer_free _ | Unsized _ | Row_implicit _ -> loc))
       in
       ty, Type_expr.Constrained (syntax, constraints)
     | Modality _ -> Error (Typecheck_error.create ~loc Misplaced_modality)
+    | Implicit_arrow (param_name, mty, body) ->
+      if not allow_implicit
+      then Error (Typecheck_error.create ~loc Misplaced_implicit_arrow)
+      else (
+        let viewpoint = Option.value t.viewpoint ~default:module_ in
+        let enclosing = enclosing_of_vars ~local_lookup t vars in
+        let%bind.Result implicit_sig, _compiled, mod_handle =
+          t.implicit_sig_elaborate
+            ~module_
+            ~viewpoint
+            ~enclosing:(Some enclosing)
+            ~local_lookup
+            ~param_name:param_name.txt
+            mty
+            ~loc:mty.loc
+        in
+        let local_lookup' =
+          extend_local_lookup local_lookup ~name:param_name.txt ~mod_handle
+        in
+        let%map.Result body_ty, body_syntax =
+          elaborate'
+            ~local_lookup:local_lookup'
+            ~allow_implicit:true
+            t
+            module_
+            vars
+            ~splices
+            ~expansions
+            body
+        in
+        ( Type.TImplicit { param = implicit_sig; body = body_ty }
+        , Type_expr.Implicit_arrow (param_name, mty, body_syntax) ))
     | Package mty ->
       let viewpoint = Option.value t.viewpoint ~default:module_ in
       let enclosing = enclosing_of_vars ~local_lookup t vars in
@@ -2095,7 +2419,11 @@ and enclosing_of_vars ~local_lookup t (vars : Vars.t) : Enclosing_vars.t =
             then Annotation av
             else (
               let overlaid =
-                Annotation_vars.create ~signature:av.signature t ~rank:av.rank
+                Annotation_vars.create
+                  ~signature:av.signature
+                  t
+                  ~module_:av.module_
+                  ~rank:av.rank
               in
               Hashtbl.iteri av.tys ~f:(fun ~key ~data ->
                 Hashtbl.set overlaid.tys ~key ~data);
@@ -2430,7 +2758,7 @@ and elaborate_con
     find_type ~local_lookup t module_ path ~loc:path_loc
   in
   let%bind.Result () =
-    match decl.failed with
+    match Decl.failed_witness decl with
     | Some reported -> Error (Typecheck_error.already_reported reported)
     | None -> Ok ()
   in
@@ -2502,6 +2830,7 @@ and elaborate_con
       else (
         let target =
           Compiled_sig.substitute_params t.fresh ~params ~args body
+          |> subst_active_implicit_modes t
         in
         Ok (Fresh.abbreviation t.fresh { name = decl.name; args } ~target))
     | Some { kind = Variant _ | Record _ | Abstract | Abstract_unsized; _ } ->
@@ -2563,10 +2892,10 @@ and definition (decl : Decl.t) ~loc =
       Module_scope.force_definition decl.module_ decl.decl.name.txt ~loc
       |> Result.map_error ~f:(fun error ->
         Option.iter (Typecheck_error.reported error) ~f:(fun reported ->
-          decl.failed <- Some reported);
+          decl.state <- Failed reported);
         error)
     in
-    (match decl.failed with
+    (match Decl.failed_witness decl with
      | Some reported -> Error (Typecheck_error.already_reported reported)
      | None -> Ok decl.decl.kind)
   | Variant _ | Record _ | Alias _ | Abstract | Abstract_unsized | Malformed _
@@ -2583,7 +2912,7 @@ and expand t (decl : Decl.t) ~args ~expansions body =
       ~local_lookup:decl.local_lookup
       t
       decl.module_
-      (Params (Decl.param_map decl ~params:args))
+      (Params (decl_param_map t decl ~params:args))
       ~splices:true
       ~expansions
       body
@@ -2615,6 +2944,7 @@ and expand t (decl : Decl.t) ~args ~expansions body =
 
 let elaborate
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   t
   module_
   (vars : Annotation_vars.t)
@@ -2624,6 +2954,7 @@ let elaborate
   let elaborated =
     elaborate'
       ~local_lookup
+      ~allow_implicit
       t
       module_
       (Annotation vars)
@@ -2671,14 +3002,15 @@ let elaborate
 ;;
 
 let elaborate_declared t module_ expr =
-  elaborate'
-    t
-    module_
-    (Params String.Map.empty)
-    ~splices:true
-    ~expansions:(Canonical_name.Table.create ())
-    expr
-  |> Result.map ~f:fst
+  without_active_implicit_modes t ~f:(fun () ->
+    elaborate'
+      t
+      module_
+      (Params String.Map.empty)
+      ~splices:true
+      ~expansions:(Canonical_name.Table.create ())
+      expr
+    |> Result.map ~f:fst)
 ;;
 
 let declare_members t module_ (decl : Type_decl.t) ~name =
@@ -2733,20 +3065,16 @@ let declare
       ; wrap_error
       ; used_while_defined = false
       ; pending_layouts = None
-      ; prepared = None
       ; value_parameters = None
-      ; checked = None
-      ; checking = false
-      ; failed =
+      ; state =
           (match decl.kind with
-           | Malformed _ -> Some (Error_sink.Reported.assume Syntax_error)
+           | Malformed _ -> Failed (Error_sink.Reported.assume Syntax_error)
            | Variant _
            | Record _
            | Alias _
            | Abstract
            | Abstract_unsized
-           | Splice _ -> None)
-      ; reflected = None
+           | Splice _ -> Unchecked)
       };
   declare_members t module_ decl ~name
 ;;
@@ -2787,22 +3115,19 @@ let declare_sig
       ; wrap_error
       ; used_while_defined = false
       ; pending_layouts = None
-      ; prepared = None
       ; value_parameters = None
-      ; checked = None
-      ; checking = false
-      ; failed =
+      ; state =
           (match failed, decl.kind with
-           | (Some _ as w), _ -> w
-           | None, Malformed _ -> Some (Error_sink.Reported.assume Syntax_error)
+           | Some w, _ -> Failed w
+           | None, Malformed _ ->
+             Failed (Error_sink.Reported.assume Syntax_error)
            | ( None
              , ( Variant _
                | Record _
                | Alias _
                | Abstract
                | Abstract_unsized
-               | Splice _ ) ) -> None)
-      ; reflected = None
+               | Splice _ ) ) -> Unchecked)
       };
   match decl.kind with
   | Abstract_unsized ->
@@ -2813,7 +3138,9 @@ let declare_sig
 ;;
 
 let declare_compiled t module_ name (compiled : Signature.Type_decl.t) =
-  assert (Module_path.mentions_self name.Canonical_name.module_);
+  assert (
+    Module_path.mentions_self name.Canonical_name.module_
+    || Module_path.is_local name.Canonical_name.module_);
   let params_syntax =
     List.mapi compiled.params ~f:(fun i arg ->
       let pname = sprintf "'p%d" i in
@@ -2846,12 +3173,8 @@ let declare_compiled t module_ name (compiled : Signature.Type_decl.t) =
       ; wrap_error = Fn.id
       ; used_while_defined = false
       ; pending_layouts = None
-      ; prepared = Some (compiled.kind, None)
       ; value_parameters = None
-      ; checked = Some compiled
-      ; checking = false
-      ; failed = None
-      ; reflected = None
+      ; state = Checked { decl = compiled; reflected = None }
       };
   match compiled.kind with
   | Abstract_unsized ->
@@ -2912,12 +3235,8 @@ let declare_compiled_type
         ; wrap_error = Fn.id
         ; used_while_defined = false
         ; pending_layouts = None
-        ; prepared = Some (compiled.kind, reflected_kind)
         ; value_parameters = None
-        ; checked = None
-        ; checking = false
-        ; failed = None
-        ; reflected = None
+        ; state = Prepared { kind = compiled.kind; reflected = reflected_kind }
         };
     (match compiled.kind with
      | Abstract_unsized ->
@@ -2993,9 +3312,11 @@ let has_unsized_types t =
 
 let checked_decl t (name : Canonical_name.t) =
   match Hashtbl.find t.types name with
-  | Some { checked = Some checked; _ } -> Some checked
+  | Some { state = Checked { decl = checked; _ }; _ } -> Some checked
+  | Some { state = Checking_seal_layout { decl = checked; _ }; _ } ->
+    Some checked
   | Some { compiled = Some compiled; _ } -> Some compiled
-  | Some { checked = None; compiled = None; _ } | None -> None
+  | Some { compiled = None; _ } | None -> None
 ;;
 
 let is_abstract_from_viewpoint t (name : Canonical_name.t) =
@@ -3098,7 +3419,7 @@ let sized_params t (root : Canonical_name.t) : Int.Set.t option =
                      else (
                        Hash_set.add seen_nodes id;
                        walk_row ~seen_links ~seen_nodes acc row)
-                   | TPackage _ -> acc
+                   | TPackage _ | TImplicit _ -> acc
                    | TCon (other, other_args) ->
                      if Type.is_always_sized_con other
                         || List.is_empty other_args
@@ -3259,12 +3580,8 @@ let declare_local_type
       ; wrap_error = Fn.id
       ; used_while_defined = false
       ; pending_layouts = None
-      ; prepared = Some (compiled.kind, None)
       ; value_parameters = None
-      ; checked = Some compiled
-      ; checking = false
-      ; failed = None
-      ; reflected = None
+      ; state = Checked { decl = compiled; reflected = None }
       };
   if unsized_abstract
      ||
@@ -3351,7 +3668,15 @@ let declare_local_exception
 let has_type t name = mem t t.types name
 
 let reflected t name =
-  Option.bind (find t t.types name) ~f:(fun decl -> decl.reflected)
+  Option.bind (find t t.types name) ~f:(fun decl ->
+    match decl.state with
+    | Checked { reflected; _ } -> reflected
+    | Unchecked
+    | Prepared _
+    | Checking_prepare _
+    | Checking_own_layout _
+    | Checking_seal_layout _
+    | Failed _ -> None)
 ;;
 
 let set_seal_lookup t f = t.seal_lookup <- f
@@ -3363,6 +3688,41 @@ let set_attach_sized t ~ty ~row ~require_sized =
 ;;
 
 let set_package_elaborate t f = t.package_elaborate <- f
+let set_implicit_sig_elaborate t f = t.implicit_sig_elaborate <- f
+
+let elaborate_implicit_param
+  ?(local_lookup = Local_lookup.empty)
+  t
+  module_
+  (vars : Annotation_vars.t)
+  ~param_name
+  mty
+  ~loc
+  =
+  let viewpoint = Option.value t.viewpoint ~default:module_ in
+  let enclosing = enclosing_of_vars ~local_lookup t (Vars.Annotation vars) in
+  t.implicit_sig_elaborate
+    ~module_
+    ~viewpoint
+    ~enclosing:(Some enclosing)
+    ~local_lookup
+    ~param_name
+    mty
+    ~loc
+;;
+
+let set_implicit_type_params t path params =
+  Hashtbl.set t.implicit_type_params ~key:path ~data:params
+;;
+
+let find_implicit_type_params t path = Hashtbl.find t.implicit_type_params path
+
+let enclosing_implicit_type_params t module_ =
+  List.concat_map
+    (Module_scope.enclosing_implicit_type_param_owners module_)
+    ~f:(fun owner ->
+      Hashtbl.find t.implicit_type_params owner |> Option.value ~default:[])
+;;
 
 let elaborate_with_enclosing
   _t
@@ -3379,8 +3739,8 @@ let elaborate_with_enclosing
 let set_definition t name (kind : Type_decl.Kind.t) ~wrap_error ~loc =
   let decl = find_exn t t.types name in
   let error kind =
-    decl.failed
-    <- Some (t.report (decl.wrap_error (Typecheck_error.create ~loc kind)))
+    decl.state
+    <- Failed (t.report (decl.wrap_error (Typecheck_error.create ~loc kind)))
   in
   match kind with
   | Alias _ when decl.used_while_defined ->
@@ -3418,6 +3778,49 @@ let declare_exception
 
 let has_exception t name = mem t t.exceptions name
 
+let check_no_rigid_param t ~module_ ~type_name ~loc ty =
+  let rigid_params = enclosing_implicit_type_params t module_ in
+  if List.is_empty rigid_params
+  then Ok ()
+  else (
+    let rigid_tys = Canonical_name.Table.create () in
+    let rigid_modes = Int.Table.create () in
+    List.iter rigid_params ~f:(function
+      | Implicit_param.Ty (pname, rcn, _) ->
+        Hashtbl.set rigid_tys ~key:rcn ~data:pname
+      | Implicit_param.Mode (pname, rmv) ->
+        Hashtbl.set rigid_modes ~key:(Mode.Var.id rmv) ~data:pname);
+    let fail param =
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Implicit_type_param_in_nominal_type { type_name; param }))
+    in
+    let%bind.Result () =
+      if Hashtbl.is_empty rigid_tys
+      then Ok ()
+      else
+        Type.iter_cons_ty ty ~f:(fun cn ->
+          match Hashtbl.find rigid_tys cn with
+          | Some param -> fail param
+          | None -> Ok ())
+    in
+    if Hashtbl.is_empty rigid_modes
+    then Ok ()
+    else
+      Type.iter_ty
+        { ty = (fun ~guarded:_ _ -> Ok ())
+        ; row = (fun ~guarded:_ _ -> Ok ())
+        ; presence = (fun ~guarded:_ _ -> Ok ())
+        ; mode =
+            (fun mv ->
+              match Hashtbl.find rigid_modes (Mode.Var.id mv) with
+              | Some param -> fail param
+              | None -> Ok ())
+        }
+        ty)
+;;
+
 (* Its arguments have no type variables, which nothing would bind. Errors are
    reported as [check]'s are. *)
 let check_exception t name =
@@ -3430,45 +3833,54 @@ let check_exception t name =
     @@ fun () ->
     Undo.permanent
     @@ fun () ->
-    Result.map_error ~f:(fun error ->
-      let reported = report_failed t ~wrap_error:decl.wrap_error error in
-      decl.failed <- Some reported;
-      Typecheck_error.already_reported reported)
-    @@
-    let%map.Result args =
-      viewed t ~viewpoint:decl.module_ (fun () ->
-        map_result decl.args ~f:(fun arg ->
-          let%bind.Result ty =
-            elaborate'
-              t
-              decl.module_
-              (Params String.Map.empty)
-              ~splices:true
-              ~expansions:(Canonical_name.Table.create ())
-              arg
-            |> Result.map ~f:fst
-          in
-          let%map.Result () =
-            t.require_sized ty
-            |> Result.map_error
-                 ~f:(Typecheck_error.unification_error ~loc:arg.loc)
-          in
-          ty))
-    in
-    let { Typed.Constructor_ref.type_name; index; name = _ } =
-      Typed.Constructor_ref.exception_ name
-    in
-    let checked =
-      { Constructor.name
-      ; type_name
-      ; index
-      ; args
-      ; result = Type.exn
-      ; modalities = List.map args ~f:(fun _ -> Member_modality.Id)
-      }
-    in
-    decl.checked <- Some checked;
-    checked
+    without_active_implicit_modes t ~f:(fun () ->
+      Result.map_error ~f:(fun error ->
+        let reported = report_failed t ~wrap_error:decl.wrap_error error in
+        decl.failed <- Some reported;
+        Typecheck_error.already_reported reported)
+      @@
+      let%map.Result args =
+        viewed t ~viewpoint:decl.module_ (fun () ->
+          map_result decl.args ~f:(fun arg ->
+            let%bind.Result ty =
+              elaborate'
+                t
+                decl.module_
+                (Params String.Map.empty)
+                ~splices:true
+                ~expansions:(Canonical_name.Table.create ())
+                arg
+              |> Result.map ~f:fst
+            in
+            let%bind.Result () =
+              check_no_rigid_param
+                t
+                ~module_:decl.module_
+                ~type_name:name.name
+                ~loc:arg.loc
+                ty
+            in
+            let%map.Result () =
+              t.require_sized ty
+              |> Result.map_error
+                   ~f:(Typecheck_error.unification_error ~loc:arg.loc)
+            in
+            ty))
+      in
+      let { Typed.Constructor_ref.type_name; index; name = _ } =
+        Typed.Constructor_ref.exception_ name
+      in
+      let checked =
+        { Constructor.name
+        ; type_name
+        ; index
+        ; args
+        ; result = Type.exn
+        ; modalities = List.map args ~f:(fun _ -> Member_modality.Id)
+        }
+      in
+      decl.checked <- Some checked;
+      checked)
 ;;
 
 let con t ~viewpoint name args =
@@ -3484,14 +3896,26 @@ let con t ~viewpoint name args =
     if is_abstract ()
     then unexpanded
     else (
-      let target = Compiled_sig.substitute_params t.fresh ~params ~args body in
+      let target =
+        Compiled_sig.substitute_params t.fresh ~params ~args body
+        |> subst_active_implicit_modes t
+      in
       Fresh.abbreviation t.fresh { name; args } ~target)
-  | Some { checked = Some { params; kind = Alias body; _ }; _ }
+  | Some
+      { state =
+          ( Checked { decl = { params; kind = Alias body; _ }; _ }
+          | Checking_seal_layout { decl = { params; kind = Alias body; _ }; _ }
+            )
+      ; _
+      }
     when Module_path.is_local name.module_ ->
     if is_abstract ()
     then unexpanded
     else (
-      let target = Compiled_sig.substitute_params t.fresh ~params ~args body in
+      let target =
+        Compiled_sig.substitute_params t.fresh ~params ~args body
+        |> subst_active_implicit_modes t
+      in
       Fresh.abbreviation t.fresh { name; args } ~target)
   | Some { compiled = Some _; _ } -> unexpanded
   | Some ({ decl = { kind = Alias body; _ }; _ } as decl)
@@ -3510,80 +3934,112 @@ let con t ~viewpoint name args =
 ;;
 
 let prepare_kind t (decl : Decl.t) =
-  let expansions = Canonical_name.Table.create () in
-  let elaborate =
-    elaborate'
-      ~local_lookup:decl.local_lookup
-      t
-      decl.module_
-      (Params (Decl.param_map decl ~params:(Decl.params decl)))
-      ~splices:true
-      ~expansions
-  in
-  (* A member's type, with its modality. *)
-  let member (ty : Type_expr.t) =
-    match ty.txt with
-    | Modality (inner, mode) ->
-      let%bind.Result modality =
-        Type_decl_check.member_modality ~params:decl.decl.params mode
+  without_active_implicit_modes t ~f:(fun () ->
+    let expansions = Canonical_name.Table.create () in
+    let elaborate =
+      elaborate'
+        ~local_lookup:decl.local_lookup
+        t
+        decl.module_
+        (Params (decl_param_map t decl ~params:(Decl.params decl)))
+        ~splices:true
+        ~expansions
+    in
+    (* A member's type, with its modality. *)
+    let member (ty : Type_expr.t) =
+      match ty.txt with
+      | Modality (inner, mode) ->
+        let%bind.Result modality =
+          Type_decl_check.member_modality ~params:decl.decl.params mode
+        in
+        let%map.Result elaborated, syntax = elaborate inner in
+        ( elaborated
+        , { ty with txt = Type_expr.Modality (syntax, mode) }
+        , modality )
+      | _ ->
+        let%map.Result elaborated, syntax = elaborate ty in
+        elaborated, syntax, Member_modality.Id
+    in
+    let check_no_rigid_param ~loc ty =
+      check_no_rigid_param
+        t
+        ~module_:decl.module_
+        ~type_name:decl.name.name
+        ~loc
+        ty
+    in
+    let canonical_name name = Canonical_name.create decl.name.module_ name in
+    match decl.decl.kind with
+    | Alias body ->
+      let%map.Result body, syntax =
+        expand t decl ~args:(Decl.params decl) ~expansions body
       in
-      let%map.Result elaborated, syntax = elaborate inner in
-      elaborated, { ty with txt = Type_expr.Modality (syntax, mode) }, modality
-    | _ ->
-      let%map.Result elaborated, syntax = elaborate ty in
-      elaborated, syntax, Member_modality.Id
-  in
-  let canonical_name name = Canonical_name.create decl.name.module_ name in
-  match decl.decl.kind with
-  | Alias body ->
-    let%map.Result body, syntax =
-      expand t decl ~args:(Decl.params decl) ~expansions body
-    in
-    Signature.Type_decl.Kind.Alias body, Some (Reflected_decl.Kind.Alias syntax)
-  | Abstract -> Ok (Signature.Type_decl.Kind.Abstract, None)
-  | Abstract_unsized -> Ok (Signature.Type_decl.Kind.Abstract_unsized, None)
-  | Splice _ ->
-    raise_s
-      [%message
-        "Type_env.define: definition not computed"
-          (decl.name : Canonical_name.t)]
-  | Malformed _ ->
-    raise_s
-      [%message "Type_env.define: malformed" (decl.name : Canonical_name.t)]
-  | Variant constructors ->
-    let%map.Result constructors =
-      map_result constructors ~f:(fun ((name : Name.t), args) ->
-        let%map.Result args = map_result args ~f:member in
-        let args, syntax, modalities = List.unzip3 args in
-        ( { Signature.Constructor.name = name.txt; args; modalities }
-        , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
-    in
-    let constructors, reflected = List.unzip constructors in
-    ( Signature.Type_decl.Kind.Variant constructors
-    , Some (Reflected_decl.Kind.Variant reflected) )
-  | Record fields ->
-    let%map.Result fields =
-      map_result fields ~f:(fun ((name : Name.t), ty) ->
-        let%map.Result ty, syntax, modality = member ty in
-        ( { Signature.Field.name = name.txt; ty; modality }
-        , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
-    in
-    let fields, reflected = List.unzip fields in
-    ( Signature.Type_decl.Kind.Record fields
-    , Some (Reflected_decl.Kind.Record reflected) )
+      ( Signature.Type_decl.Kind.Alias body
+      , Some (Reflected_decl.Kind.Alias syntax) )
+    | Abstract -> Ok (Signature.Type_decl.Kind.Abstract, None)
+    | Abstract_unsized -> Ok (Signature.Type_decl.Kind.Abstract_unsized, None)
+    | Splice _ ->
+      raise_s
+        [%message
+          "Type_env.define: definition not computed"
+            (decl.name : Canonical_name.t)]
+    | Malformed _ ->
+      raise_s
+        [%message "Type_env.define: malformed" (decl.name : Canonical_name.t)]
+    | Variant constructors ->
+      let%map.Result constructors =
+        map_result constructors ~f:(fun ((name : Name.t), args) ->
+          let%bind.Result args = map_result args ~f:member in
+          let args, syntax, modalities = List.unzip3 args in
+          let%map.Result () =
+            List.fold_result args ~init:() ~f:(fun () ty ->
+              check_no_rigid_param ~loc:name.loc ty)
+          in
+          ( { Signature.Constructor.name = name.txt; args; modalities }
+          , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
+      in
+      let constructors, reflected = List.unzip constructors in
+      ( Signature.Type_decl.Kind.Variant constructors
+      , Some (Reflected_decl.Kind.Variant reflected) )
+    | Record fields ->
+      let%map.Result fields =
+        map_result fields ~f:(fun ((name : Name.t), ty) ->
+          let%bind.Result ty, syntax, modality = member ty in
+          let%map.Result () = check_no_rigid_param ~loc:name.loc ty in
+          ( { Signature.Field.name = name.txt; ty; modality }
+          , (Syntax.Decl_name.of_canonical (canonical_name name.txt), syntax) ))
+      in
+      let fields, reflected = List.unzip fields in
+      ( Signature.Type_decl.Kind.Record fields
+      , Some (Reflected_decl.Kind.Record reflected) ))
 ;;
 
 (* What is cached of a declaration is computed by [Undo.permanent]: it is the
    declaration's, whatever attempt first needed it. *)
-let prepare t (decl : Decl.t) =
-  match decl.prepared with
-  | Some prepared -> Ok prepared
-  | None ->
+let prepare t (decl : Decl.t) : (Decl.Prepared.t, Typecheck_error.t) Result.t =
+  match decl.state with
+  | Prepared prepared | Checking_own_layout prepared -> Ok prepared
+  | Checking_seal_layout { decl = checked; reflected }
+  | Checked { decl = checked; reflected } ->
+    Ok
+      { kind = checked.kind
+      ; reflected = Option.map reflected ~f:(fun r -> r.kind)
+      }
+  | Failed reported -> Error (Typecheck_error.already_reported reported)
+  | Unchecked | Checking_prepare _ ->
     Undo.permanent (fun () ->
-      let%map.Result prepared =
+      let%map.Result kind, reflected =
         viewed t ~viewpoint:decl.module_ (fun () -> prepare_kind t decl)
       in
-      decl.prepared <- Some prepared;
+      let prepared = { Decl.Prepared.kind; reflected } in
+      (match decl.state with
+       | Unchecked -> decl.state <- Prepared prepared
+       | Checking_prepare _ -> decl.state <- Checking_own_layout prepared
+       | Prepared _
+       | Checking_own_layout _
+       | Checking_seal_layout _
+       | Checked _
+       | Failed _ -> ());
       prepared)
 ;;
 
@@ -3725,7 +4181,7 @@ let value_parameters ?viewpoint t (root : Decl.t) =
          let%bind.Result kind, inner_viewpoint =
            match seen with
            | `Own ->
-             let%map.Result kind, _ = prepare t decl in
+             let%map.Result { kind; _ } = prepare t decl in
              Some kind, decl.module_
            | `Viewed (viewpoint, _) ->
              Ok (viewed_kind t decl ~viewpoint, viewpoint)
@@ -3763,7 +4219,7 @@ let value_parameters ?viewpoint t (root : Decl.t) =
                 ~con:(fun name ->
                   match find t t.types name with
                   | None -> Ok None
-                  | Some { failed = Some _; _ } -> Ok None
+                  | Some { state = Failed _; _ } -> Ok None
                   | Some target ->
                     visit target ~viewpoint:(Some inner_viewpoint))
                 ~var:(fun id ->
@@ -3834,7 +4290,7 @@ let variances ?viewpoint t name =
                 | Splice _ -> Error `Splice
                 | _ ->
                   Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
-                  |> Result.map ~f:fst)
+                  |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) -> kind))
            in
            (match kind with
             | Error `Splice ->
@@ -3871,24 +4327,19 @@ let variances ?viewpoint t name =
 ;;
 
 let define t (decl : Decl.t) =
-  let%bind.Result kind, reflected = prepare t decl in
+  let%bind.Result { kind; reflected } = prepare t decl in
   let%bind.Result (_ : Int.Set.t option) = value_parameters t decl in
-  (* As the seals around it describe it, as when the program is checked against
-     them. *)
-  let%map.Result (_ : Int.Set.t option) =
-    value_parameters t decl ~viewpoint:(Module_scope.root decl.module_)
-  in
   let canonical_name name = Canonical_name.create decl.name.module_ name in
-  decl.reflected
-  <- Option.map reflected ~f:(fun kind ->
-       { Reflected_decl.params = decl.decl.params; kind });
+  let reflected =
+    Option.map reflected ~f:(fun kind ->
+      { Reflected_decl.params = decl.decl.params; kind })
+  in
   let checked =
     { Signature.Type_decl.name = decl.decl.name.txt
     ; params = Decl.params decl
     ; kind
     }
   in
-  decl.checked <- Some checked;
   if not (Module_path.mentions_self decl.name.module_)
   then (
     if not (Set.mem builtin_names decl.name)
@@ -3929,6 +4380,13 @@ let define t (decl : Decl.t) =
             ; ty
             ; modality
             }));
+  decl.state <- Checking_seal_layout { decl = checked; reflected };
+  (* As the seals around it describe it, as when the program is checked against
+     them. *)
+  let%map.Result (_ : Int.Set.t option) =
+    value_parameters t decl ~viewpoint:(Module_scope.root decl.module_)
+  in
+  decl.state <- Checked { decl = checked; reflected };
   checked
 ;;
 
@@ -4045,7 +4503,7 @@ let pointer_free' ~viewpoint ?generated t ~check root =
     | _ ->
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
-       | TVar _ | TArrow _ | TCode _ | TPackage _ -> false
+       | TVar _ | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> false
        | TCon (name, args) ->
          (match Builtin_type.find name with
           | Some builtin -> builtin_pointer_free builtin
@@ -4057,7 +4515,13 @@ let pointer_free' ~viewpoint ?generated t ~check root =
                then false
                else (
                  match decl with
-                 | { decl = { kind = Splice _; _ }; checked = None; _ }
+                 | { decl = { kind = Splice _; _ }
+                   ; state = Unchecked | Prepared _
+                   ; _
+                   }
+                   when Option.is_none (Module_scope.sig_manifest vp decl.name)
+                   -> pending params decl args
+                 | { state = Checking_prepare _ | Checking_own_layout _; _ }
                    when Option.is_none (Module_scope.sig_manifest vp decl.name)
                    -> pending params decl args
                  | _ -> nominal name (List.map args ~f:(arg params)))
@@ -4204,14 +4668,25 @@ let pointer_free' ~viewpoint ?generated t ~check root =
           | None ->
             (* A type computed by a splice isn't forced: that may need what is
                being checked. *)
-            (match decl with
-             | { checked = Some checked; _ } ->
+            (match decl.state with
+             | Checked { decl = checked; _ } ->
                Some (checked.params, checked.kind)
-             | { decl = { kind = Splice _; _ }; _ } -> None
-             | _ ->
-               Result.ok (check name)
-               |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
-                 checked.params, checked.kind))
+             | Checking_seal_layout { decl = checked; _ } ->
+               reached_pending := true;
+               Some (checked.params, checked.kind)
+             | Checking_prepare _ | Checking_own_layout _ | Failed _ -> None
+             | Unchecked | Prepared _ ->
+               (match decl.decl.kind with
+                | Splice _ -> None
+                | Variant _
+                | Record _
+                | Alias _
+                | Abstract
+                | Abstract_unsized
+                | Malformed _ ->
+                  Result.ok (check name)
+                  |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
+                    checked.params, checked.kind)))
         in
         match kind with
         | None -> false
@@ -4306,17 +4781,101 @@ let decide_pending t (decl : Decl.t) ~check =
 
 let rec check t name =
   let decl = find_exn t t.types name in
-  match decl.checked, decl.failed with
-  | Some checked, _ -> Ok checked
-  | None, Some reported -> Error (Typecheck_error.already_reported reported)
-  | None, None ->
+  let fail_decl error =
+    (* Reported here, as the code that first used the declaration may be
+       abandoned, and later uses are [Already_reported]. *)
+    let reported =
+      report_failed
+        ?report:decl.report_override
+        t
+        ~wrap_error:decl.wrap_error
+        error
+    in
+    decl.state <- Failed reported;
+    Typecheck_error.already_reported reported
+  in
+  match decl.state with
+  | Checked { decl; _ } | Checking_seal_layout { decl; _ } -> Ok decl
+  | Failed reported -> Error (Typecheck_error.already_reported reported)
+  | Checking_prepare { reentered = false } ->
+    (* Re-entered during [prepare_kind] (e.g. reflection from a declaration
+       splice that this type depends on): run one bounded [prepare_kind] pass so
+       [Module_scope] reports any declaration-splice cycle at the real site,
+       never calling [define] twice and never recursing further. *)
+    (match decl.decl.kind with
+     | Splice _ when Module_scope.defining decl.module_ decl.decl.name.txt ->
+       Module_scope.force_definition
+         decl.module_
+         decl.decl.name.txt
+         ~loc:decl.decl.name.loc
+       |> Result.map_error ~f:decl.wrap_error
+       |> Result.bind ~f:(fun () ->
+         Error
+           (Typecheck_error.create
+              ~loc:decl.decl.name.loc
+              (Cyclic_type_alias decl.name)))
+     | Splice _
+     | Variant _
+     | Record _
+     | Alias _
+     | Abstract
+     | Abstract_unsized
+     | Malformed _ ->
+       Undo.permanent (fun () ->
+         decl.state <- Checking_prepare { reentered = true };
+         Exn.protect
+           ~finally:(fun () ->
+             match decl.state with
+             | Checking_prepare { reentered = true } ->
+               decl.state <- Checking_prepare { reentered = false }
+             | Checking_prepare { reentered = false }
+             | Unchecked
+             | Prepared _
+             | Checking_own_layout _
+             | Checking_seal_layout _
+             | Checked _
+             | Failed _ -> ())
+           ~f:(fun () ->
+             match
+               viewed t ~viewpoint:decl.module_ (fun () -> prepare_kind t decl)
+             with
+             | Error error -> Error (fail_decl error)
+             | Ok _ ->
+               Error
+                 (fail_decl
+                    (Typecheck_error.create
+                       ~loc:decl.decl.name.loc
+                       (Cyclic_type_alias decl.name))))))
+  | Checking_prepare { reentered = true } | Checking_own_layout _ ->
+    Error
+      (Typecheck_error.create
+         ~loc:decl.decl.name.loc
+         (Cyclic_type_alias decl.name))
+  | (Unchecked | Prepared _) as prev_state ->
+    let next_state : Decl.State.t =
+      match prev_state with
+      | Prepared prepared -> Checking_own_layout prepared
+      | Unchecked
+      | Checking_prepare _
+      | Checking_own_layout _
+      | Checking_seal_layout _
+      | Checked _
+      | Failed _ -> Checking_prepare { reentered = false }
+    in
     let run () =
       Undo.permanent
       @@ fun () ->
-      let was_checking = decl.checking in
-      decl.checking <- true;
+      decl.state <- next_state;
       Exn.protect
-        ~finally:(fun () -> decl.checking <- was_checking)
+        ~finally:(fun () ->
+          match decl.state with
+          | Checking_prepare _ -> decl.state <- prev_state
+          | Checking_own_layout prepared -> decl.state <- Prepared prepared
+          | Checking_seal_layout _
+          | Checked _
+          | Failed _
+          | Unchecked
+          | Prepared _ -> ())
         ~f:(fun () ->
           (match decl.decl.kind with
            | Splice _ ->
@@ -4332,25 +4891,19 @@ let rec check t name =
            | Abstract_unsized
            | Malformed _ -> Ok ())
           |> Result.bind ~f:(fun () ->
-            match decl.failed with
-            | Some reported -> Error (Typecheck_error.already_reported reported)
-            | None -> Ok ())
-          |> Result.bind ~f:(fun () -> define t decl)
+            match decl.state with
+            | Checked { decl = checked; _ }
+            | Checking_seal_layout { decl = checked; _ } -> Ok checked
+            | Failed reported ->
+              Error (Typecheck_error.already_reported reported)
+            | Unchecked
+            | Prepared _
+            | Checking_prepare _
+            | Checking_own_layout _ -> define t decl)
           |> Result.map ~f:(fun checked ->
             decide_pending t decl ~check:(check t);
             checked)
-          |> Result.map_error ~f:(fun error ->
-            (* Reported here, as the code that first used the declaration may be
-               abandoned, and later uses are [Already_reported]. *)
-            let reported =
-              report_failed
-                ?report:decl.report_override
-                t
-                ~wrap_error:decl.wrap_error
-                error
-            in
-            decl.failed <- Some reported;
-            Typecheck_error.already_reported reported))
+          |> Result.map_error ~f:fail_decl)
     in
     if Module_path.mentions_self name.module_
     then run ()
@@ -4406,17 +4959,17 @@ let declare_local_syntax_type
 let decl_reaches_splice t root =
   let seen = Canonical_name.Hash_set.create () in
   let rec visit_decl (decl : Decl.t) =
-    if Option.is_some decl.checked || Option.is_some decl.failed
-    then false
-    else if decl.checking
-    then true
-    else if not
-              (Hash_set.strict_add seen decl.name
-               |> Hash_set.Ok_or_duplicate.is_ok)
-    then false
-    else
-      kind_has_splice decl.decl.kind
-      || kind_reaches_splice decl.module_ decl.decl.kind
+    match decl.state with
+    | Checked _ | Failed _ -> false
+    | Checking_prepare _ | Checking_own_layout _ | Checking_seal_layout _ ->
+      true
+    | Unchecked | Prepared _ ->
+      if not
+           (Hash_set.strict_add seen decl.name |> Hash_set.Ok_or_duplicate.is_ok)
+      then false
+      else
+        kind_has_splice decl.decl.kind
+        || kind_reaches_splice decl.module_ decl.decl.kind
   and kind_reaches_splice module_ = function
     | Splice _ -> true
     | Abstract | Abstract_unsized -> false
@@ -4434,6 +4987,9 @@ let decl_reaches_splice t root =
     | Var _ -> false
     | Arrow (a, b) | Curried_arrow (a, _, b) ->
       expr_reaches_splice module_ ~by_value:false a
+      || expr_reaches_splice module_ ~by_value:false b
+    | Implicit_arrow (_, mty, b) ->
+      mty_reaches_splice module_ mty
       || expr_reaches_splice module_ ~by_value:false b
     | Code { inner; context } ->
       expr_reaches_splice module_ ~by_value:false inner
@@ -4513,6 +5069,10 @@ let decl_reaches_splice t root =
           List.exists tys ~f:(expr_reaches_splice module_ ~by_value:true)
         | Module (_, sub) | Module_type (_, sub) | Include sub ->
           mty_reaches_splice module_ sub
+        | Implicit_module { implicit_params; mty; _ } ->
+          List.exists implicit_params ~f:(fun (_, p) ->
+            mty_reaches_splice module_ p)
+          || mty_reaches_splice module_ mty
         | Module_alias _ -> true
         | Default_modality _ -> false)
     | With (inner, With_type (_, decl)) ->
@@ -4545,6 +5105,11 @@ let ensure_with t ~visited =
     | TRecord { id; row } | TVariant { id; row } ->
       if visit id then walk_row row
     | TPackage psig -> walk_package_sig psig
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> walk_ty w.rhs);
+      List.iter param.sig_types ~f:(fun (_, st) -> Option.iter st ~f:walk_ty);
+      Option.iter param.inline_sig ~f:walk_package_sig;
+      walk_ty body
   and walk_package_sig (psig : Type.package_sig) =
     List.iter psig.items ~f:(function
       | Type.PVal { ty; _ } -> walk_ty ty
@@ -4579,10 +5144,14 @@ let ensure_with t ~visited =
       | None -> ()
       | Some decl ->
         let checked =
-          match decl.checked with
-          | Some checked -> Some checked
-          | None ->
-            if decl.checking || decl_reaches_splice t decl
+          match decl.state with
+          | Checked { decl; _ } -> Some decl
+          | Checking_prepare _
+          | Checking_own_layout _
+          | Checking_seal_layout _
+          | Failed _ -> None
+          | Unchecked | Prepared _ ->
+            if decl_reaches_splice t decl
             then None
             else Result.ok (check t name)
         in
@@ -4591,7 +5160,8 @@ let ensure_with t ~visited =
            Hash_set.add t.ensured_types name;
            walk_kind checked.kind
          | None ->
-           if Option.is_some decl.failed then Hash_set.add t.ensured_types name))
+           if Option.is_some (Decl.failed_witness decl)
+           then Hash_set.add t.ensured_types name))
   and walk_kind (kind : Signature.Type_decl.Kind.t) =
     match kind with
     | Abstract | Abstract_unsized -> ()
@@ -4614,15 +5184,14 @@ let check_decl_if_safe t (name : Canonical_name.t) =
   match find t t.types name with
   | None -> None
   | Some decl ->
-    (match decl.checked, decl.compiled with
-     | Some checked, _ -> Some checked
-     | None, Some compiled -> Some compiled
-     | None, None ->
-       if decl.checking
-          || Option.is_some decl.failed
-          || decl_reaches_splice t decl
-       then None
-       else Result.ok (check t name))
+    (match decl.state with
+     | Checked { decl; _ } | Checking_seal_layout { decl; _ } -> Some decl
+     | Checking_prepare _ | Checking_own_layout _ | Failed _ -> None
+     | Unchecked | Prepared _ ->
+       (match decl.compiled with
+        | Some compiled -> Some compiled
+        | None ->
+          if decl_reaches_splice t decl then None else Result.ok (check t name)))
 ;;
 
 let ensure_types t ty =
@@ -4853,7 +5422,12 @@ let expand_aliases_for_viewpoint
     then (
       match find t t.types name with
       | Some { compiled = Some { kind = Alias _; _ }; _ }
-      | Some { checked = Some { kind = Alias _; _ }; _ } -> true
+      | Some
+          { state =
+              ( Checked { decl = { kind = Alias _; _ }; _ }
+              | Checking_seal_layout { decl = { kind = Alias _; _ }; _ } )
+          ; _
+          } -> true
       | _ -> false)
     else if Option.is_none (Module_scope.at_path viewpoint name.module_)
     then false
@@ -4904,7 +5478,13 @@ let expand_aliases_for_viewpoint
                      Compiled_sig.substitute_params fresh ~params ~args body
                    in
                    Some (expand_ty ~expanding:(Set.add expanding name') target)
-                 | Some { checked = Some { params; kind = Alias body; _ }; _ }
+                 | Some
+                     { state =
+                         ( Checked { decl = { params; kind = Alias body; _ }; _ }
+                         | Checking_seal_layout
+                             { decl = { params; kind = Alias body; _ }; _ } )
+                     ; _
+                     }
                    when Module_path.is_local name'.module_
                         && List.length params = List.length args ->
                    let target =
@@ -5011,6 +5591,21 @@ let elaborate_viewed_declared
       ~expansions:(Canonical_name.Table.create ())
       expr)
   |> Result.map ~f:fst
+;;
+
+let enclosing_with_params t ~(outer : Enclosing_vars.t option) ~params
+  : Enclosing_vars.t
+  =
+  { elaborate =
+      (fun mod_ ~viewpoint ~params:inner expr ->
+        let merged =
+          Map.merge_skewed params inner ~combine:(fun ~key:_ _ v -> v)
+        in
+        match outer with
+        | Some outer -> outer.elaborate mod_ ~viewpoint ~params:merged expr
+        | None ->
+          elaborate_viewed_declared t mod_ ~params:merged ~viewpoint expr)
+  }
 ;;
 
 (* An exception's arguments are those of the outermost signature declaring it,
@@ -5230,7 +5825,15 @@ and reflect_canonical t (decl : Decl_name.t) ~viewpoint =
       let decl = find_exn t t.types name in
       match seen_manifest decl ~viewpoint with
       | Some seen -> Ok seen.reflected
-      | None -> Ok decl.reflected)
+      | None ->
+        (match decl.state with
+         | Checked { reflected; _ } | Checking_seal_layout { reflected; _ } ->
+           Ok reflected
+         | Unchecked
+         | Prepared _
+         | Checking_prepare _
+         | Checking_own_layout _
+         | Failed _ -> Ok None))
 ;;
 
 let modality (modality : Member_modality.t) ~(of_ : Type.ty) : Modality.t =
@@ -5261,7 +5864,14 @@ let layout_of ?viewpoint ?generated t ty : Var_layout.Layout_of.t =
   layout_of_at ~viewpoint ?generated t ty
 ;;
 
-let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
+let reaches_no_cell'
+  ~viewpoint
+  ?generated
+  ~unbound_var
+  ?(allow_closures = true)
+  t
+  ty
+  =
   Option.iter viewpoint ~f:(record_viewpoint t);
   let vp_path = Option.map viewpoint ~f:Module_scope.path in
   (* A conjunction over what is reachable, keyed by what is known of the
@@ -5269,7 +5879,9 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
   let cache =
     if unbound_var then t.link_no_cell_optimistic else t.link_no_cell_strict
   in
-  let can_cache = Option.is_none generated && Mode.Private.Undo.cacheable () in
+  let can_cache =
+    allow_closures && Option.is_none generated && Mode.Private.Undo.cacheable ()
+  in
   let seen = Reach_key.Hash_set.create () in
   let uncacheable = ref false in
   let once key f =
@@ -5321,7 +5933,7 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
     | TVar { id; state = Generic; _ } when Map.mem params id ->
       Map.find_exn params id
     | TVar _ -> unbound_var
-    | TArrow _ | TCode _ -> true
+    | TArrow _ | TCode _ | TImplicit _ -> allow_closures
     | TCon (name, args) ->
       (match Builtin_type.find name with
        | Some { cells = None_reached; _ } -> true
@@ -5374,16 +5986,30 @@ let reaches_no_cell' ~viewpoint ?generated ~unbound_var t ty =
             Option.map (viewed_kind t decl ~viewpoint:vp) ~f:(fun kind ->
               Decl.params decl, kind)
           | None ->
-            (match decl with
-             | { checked = Some checked; _ } ->
+            (match decl.state with
+             | Checked { decl = checked; _ } ->
                Some (checked.params, checked.kind)
-             | { decl = { kind = Splice _; _ }; _ } ->
+             | Checking_seal_layout { decl = checked; _ } ->
+               uncacheable := true;
+               Some (checked.params, checked.kind)
+             | Checking_prepare _ | Checking_own_layout _ ->
                uncacheable := true;
                None
-             | _ ->
-               Result.ok (check t name)
-               |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
-                 checked.params, checked.kind))
+             | Failed _ -> None
+             | Unchecked | Prepared _ ->
+               (match decl.decl.kind with
+                | Splice _ ->
+                  uncacheable := true;
+                  None
+                | Variant _
+                | Record _
+                | Alias _
+                | Abstract
+                | Abstract_unsized
+                | Malformed _ ->
+                  Result.ok (check t name)
+                  |> Option.map ~f:(fun (checked : Signature.Type_decl.t) ->
+                    checked.params, checked.kind)))
         in
         match kind with
         | Some (decl_params, kind) ->
@@ -5425,6 +6051,20 @@ let crosses_access ?viewpoint ?generated t ty =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
   match layout_of_at ~viewpoint ?generated t ty with
   | Pointer_free | Has_pointers -> reaches_no_cell_at ~viewpoint ?generated t ty
+  | Depends _ -> false
+;;
+
+let crosses_copy_trivial ?viewpoint ?generated t ty =
+  let viewpoint = Option.first_some viewpoint t.viewpoint in
+  match layout_of_at ~viewpoint ?generated t ty with
+  | Pointer_free | Has_pointers ->
+    reaches_no_cell'
+      ~viewpoint
+      ?generated
+      ~unbound_var:false
+      ~allow_closures:false
+      t
+      ty
   | Depends _ -> false
 ;;
 
@@ -5511,6 +6151,7 @@ let create
 
 let elaborate_viewed
   ?(local_lookup = Local_lookup.empty)
+  ?(allow_implicit = false)
   t
   module_
   vars
@@ -5518,7 +6159,7 @@ let elaborate_viewed
   ~viewpoint
   =
   viewed t ~viewpoint (fun () ->
-    elaborate ~local_lookup t module_ vars expr ~splices:false)
+    elaborate ~local_lookup ~allow_implicit t module_ vars expr ~splices:false)
 ;;
 
 let params t name = Option.map (find t t.types name) ~f:Decl.params

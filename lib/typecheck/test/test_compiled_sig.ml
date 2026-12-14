@@ -179,6 +179,9 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
     Sig
       { self = self1
       ; items = [ mk_abs "u"; mk_val "from_outer" t0; mk_val "from_inner" t1 ]
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
       ; dropped = Intact
       ; witness = None
       }
@@ -192,6 +195,9 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
                 Sig
                   { self = self2
                   ; items = [ mk_abs "p"; mk_val "outer_in_param" t0 ]
+                  ; named_sigs = Canonical_name.Set.empty
+                  ; direct_sigs = Canonical_name.Set.empty
+                  ; sig_origin = None
                   ; dropped = Intact
                   ; witness = None
                   }
@@ -202,6 +208,9 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
           Sig
             { self = self3
             ; items = [ mk_val "pair" (TTuple [ t0; t2 ]) ]
+            ; named_sigs = Canonical_name.Set.empty
+            ; direct_sigs = Canonical_name.Set.empty
+            ; sig_origin = None
             ; dropped = Intact
             ; witness = None
             }
@@ -226,6 +235,9 @@ let%expect_test "substitute_root preserves nested Module_type and inner \
               ; name_loc = Loc.none
               }
           ]
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
       ; dropped = Intact
       ; witness = None
       }
@@ -288,6 +300,9 @@ let%expect_test "apply_with_type preserves abbreviation for printing while \
               ; mode_loc = Loc.none
               }
           ]
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
       ; dropped = Intact
       ; witness = None
       }
@@ -371,6 +386,9 @@ let%expect_test "apply_with_module strengthens abstract types and checks \
                             ; name_loc = Loc.none
                             }
                         ]
+                    ; named_sigs = Canonical_name.Set.empty
+                    ; direct_sigs = Canonical_name.Set.empty
+                    ; sig_origin = None
                     ; dropped = Intact
                     ; witness = None
                     }
@@ -389,6 +407,9 @@ let%expect_test "apply_with_module strengthens abstract types and checks \
               ; mode_loc = Loc.none
               }
           ]
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
       ; dropped = Intact
       ; witness = None
       }

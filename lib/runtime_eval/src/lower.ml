@@ -119,7 +119,6 @@ module Binding = struct
     | Known_fn of
         { fn_id : Compiled.Fn_id.t
         ; arity : int
-        ; placement : Compiled.Placement.t
         ; ty : Type.ty
         ; cell_slot : Slot.t option
         }
@@ -127,13 +126,13 @@ module Binding = struct
         { fn_id : Compiled.Fn_id.t
         ; arity : int
         ; has_captures : bool
-        ; placement : Compiled.Placement.t
         ; ty : Type.ty
         }
     | Generic_value of
         { body : Typed.Expr.t
         ; scheme : Type.ty
         ; owner : Typed.Allocation.Owner.t option
+        ; def_region_id : int
         ; mutable evaluating : bool
         }
     | Generic_fn of
@@ -145,6 +144,7 @@ module Binding = struct
         ; scheme : Type.ty
         ; owner : Typed.Allocation.Owner.t option
         ; scope_id : int
+        ; def_region_id : int
         }
     | Persistent_value of
         { persistent_ident : Typed.Ident.t
@@ -492,6 +492,8 @@ module Frame_ctx = struct
     ; subst : Mono_type.Subst.t
     ; owner : Typed.Allocation.Owner.t option
     ; scope_id : int
+    ; region_id : int
+    ; cross_region_inline : bool
     ; instance : Type_instance.t
     ; level : int
     ; viewpoint : Module_path.t option
@@ -531,6 +533,7 @@ end
 module Tx = struct
   type t =
     { prev_next_scope_id : int
+    ; prev_next_region_id : int
     ; prev_next_synthetic_stamp : int
     ; added : Added.t
     }
@@ -561,6 +564,7 @@ type t =
   ; mutable next_fn_id : int
   ; mutable next_global_id : int
   ; mutable next_scope_id : int
+  ; mutable next_region_id : int
   ; mutable next_synthetic_stamp : int
   ; mutable next_program_static_buf : int
   ; mutable active_tx : Tx.t option
@@ -591,6 +595,7 @@ let create () =
   ; next_fn_id = 0
   ; next_global_id = 0
   ; next_scope_id = 1
+  ; next_region_id = 1
   ; next_synthetic_stamp = -1
   ; next_program_static_buf = 0
   ; active_tx = None
@@ -731,6 +736,7 @@ let remove_added t (added : Added.t) : Freed.t =
 let rollback t (tx : Tx.t) =
   let (_ : Freed.t) = remove_added t tx.added in
   t.next_scope_id <- tx.prev_next_scope_id;
+  t.next_region_id <- tx.prev_next_region_id;
   t.next_synthetic_stamp <- tx.prev_next_synthetic_stamp;
   t.active_tx <- None
 ;;
@@ -741,6 +747,7 @@ let with_transaction t ~f =
   | None ->
     let tx : Tx.t =
       { prev_next_scope_id = t.next_scope_id
+      ; prev_next_region_id = t.next_region_id
       ; prev_next_synthetic_stamp = t.next_synthetic_stamp
       ; added = Added.create ()
       }
@@ -835,6 +842,12 @@ let alloc_global_id t =
 let alloc_scope_id t =
   let id = t.next_scope_id in
   t.next_scope_id <- id + 1;
+  id
+;;
+
+let alloc_region_id t =
+  let id = t.next_region_id in
+  t.next_region_id <- id + 1;
   id
 ;;
 
@@ -999,6 +1012,21 @@ let placement_of_made t subst (made : Typed.Allocation.Id.t option)
   match made with
   | None -> Heap
   | Some id -> placement_of_site t subst id
+;;
+
+(* A placement analysed at a definition site is only valid while lowering inside
+   that same lexical region. When a polymorphic value is inlined into a
+   different function or inner [region_], its [Region] / [Caller_region]
+   placements must not target the use-site region. *)
+let placement_of_made_in_ctx
+  t
+  (ctx : Frame_ctx.t)
+  (made : Typed.Allocation.Id.t option)
+  : Compiled.Placement.t
+  =
+  if ctx.cross_region_inline
+  then Compiled.Placement.Heap
+  else placement_of_made t ctx.subst made
 ;;
 
 let partials_placements t subst ~arity (partials : Typed.Allocation.Id.t list) =
@@ -1606,9 +1634,8 @@ let build_capture_env
         | Persistent_poly_value _
         | Captured_poly_fn _
         | Captured_poly_value _ ) as binding -> Some binding
-      | Self_fn { fn_id; arity; has_captures = false; placement; ty } ->
-        Some
-          (Binding.Known_fn { fn_id; arity; placement; ty; cell_slot = None })
+      | Self_fn { fn_id; arity; has_captures = false; ty } ->
+        Some (Binding.Known_fn { fn_id; arity; ty; cell_slot = None })
       | Local _ | Capture _ | Self_fn { has_captures = true; _ } -> None)
   in
   let child_env =
@@ -1947,6 +1974,8 @@ and specialize_toplevel_global_unowned
           ; subst = child_subst
           ; owner = Some owner
           ; scope_id = alloc_scope_id t
+          ; region_id = alloc_region_id t
+          ; cross_region_inline = false
           ; instance = Type_instance.of_mono_key ~parent:Root mono_key
           ; level = 0
           ; viewpoint = Some top.viewpoint
@@ -2056,6 +2085,8 @@ and compile_fn_body
     ; subst
     ; owner
     ; scope_id = alloc_scope_id t
+    ; region_id = alloc_region_id t
+    ; cross_region_inline = false
     ; instance
     ; level
     ; viewpoint
@@ -2131,6 +2162,7 @@ and specialize_poly_fn
   ~viewpoint
   ~level
   ~scope_id
+  ~same_region
   ~parent_subst
   ~instance_ty
   ~observed
@@ -2157,7 +2189,11 @@ and specialize_poly_fn
   let mono_key =
     instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
   in
-  let placement = placement_of_made t child_subst made in
+  let placement =
+    if Array.is_empty captures || not same_region
+    then Compiled.Placement.Heap
+    else placement_of_made t child_subst made
+  in
   let arity = List.length params in
   match Hashtbl.find t.fn_memo mono_key with
   | Some (fn_id, _) -> Ok (fn_id, arity, env_layout, captures, placement)
@@ -2168,9 +2204,7 @@ and specialize_poly_fn
     let fn_ty =
       Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
     in
-    let child_env =
-      make_child_env ~fn_id ~arity ~has_captures ~placement ~fn_ty
-    in
+    let child_env = make_child_env ~fn_id ~arity ~has_captures ~fn_ty in
     let%map () =
       compile_fn_body
         t
@@ -2203,6 +2237,7 @@ and specialize_generic_fn
   ~scheme
   ~owner
   ~scope_id
+  ~def_region_id
   ~instance_ty
   =
   let uses = Local_uses.analyze ~env ~params ~self:(Some ident) body in
@@ -2226,6 +2261,8 @@ and specialize_generic_fn
     ~viewpoint:ctx.viewpoint
     ~level:ctx.level
     ~scope_id
+    ~same_region:
+      ((not ctx.cross_region_inline) && Int.equal ctx.region_id def_region_id)
     ~parent_subst:ctx.subst
     ~instance_ty
     ~observed:(observes_modes t ident ~body ~env ~captures:[])
@@ -2233,12 +2270,11 @@ and specialize_generic_fn
     ~env_layout
     ~env_fields
     ~captures
-    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~placement ~fn_ty ->
+    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~fn_ty ->
       Map.set
         base_env
         ~key:ident
-        ~data:
-          (Binding.Self_fn { fn_id; arity; has_captures; placement; ty = fn_ty }))
+        ~data:(Binding.Self_fn { fn_id; arity; has_captures; ty = fn_ty }))
 
 and specialize_captured_poly_fn
   t
@@ -2286,6 +2322,7 @@ and specialize_captured_poly_fn
     ~viewpoint:(Option.first_some viewpoint ctx.viewpoint)
     ~level:ctx.level
     ~scope_id
+    ~same_region:false
     ~parent_subst
     ~instance_ty:exact_instance
     ~observed:(observes_modes t memo_ident ~body ~env:sub_env ~captures:[])
@@ -2293,10 +2330,10 @@ and specialize_captured_poly_fn
     ~env_layout
     ~env_fields
     ~captures
-    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~placement ~fn_ty ->
+    ~make_child_env:(fun ~fn_id ~arity ~has_captures ~fn_ty ->
       let child_env = bind_sub_captures ~env:base_env sub_captures in
       let self_binding =
-        Binding.Self_fn { fn_id; arity; has_captures; placement; ty = fn_ty }
+        Binding.Self_fn { fn_id; arity; has_captures; ty = fn_ty }
       in
       bind_self ~memo_ident ~self self_binding child_env)
 
@@ -2628,6 +2665,7 @@ and specialize_persistent_poly_fn
     ~viewpoint:(Option.first_some viewpoint ctx.viewpoint)
     ~level
     ~scope_id
+    ~same_region:false
     ~parent_subst
     ~instance_ty:exact_instance
     ~observed:
@@ -2636,9 +2674,7 @@ and specialize_persistent_poly_fn
     ~env_layout:Slot.unit_layout
     ~env_fields:[||]
     ~captures:[||]
-    ~make_child_env:
-      (fun
-        ~fn_id:_ ~arity:_ ~has_captures:_ ~placement:_ ~fn_ty:_ ->
+    ~make_child_env:(fun ~fn_id:_ ~arity:_ ~has_captures:_ ~fn_ty:_ ->
       let child_env =
         bind_persistent_captures t ~captures ~env:Typed.Ident.Map.empty
       in
@@ -2720,6 +2756,8 @@ and specialize_persistent_poly_value
       ; subst = child_subst
       ; owner
       ; scope_id = alloc_scope_id t
+      ; region_id = alloc_region_id t
+      ; cross_region_inline = true
       ; instance = Type_instance.of_mono_key ~parent:Root mono_key
       ; level
       ; viewpoint = Option.first_some viewpoint ctx.viewpoint
@@ -2864,6 +2902,7 @@ and inline_poly_value
   ~parent_subst
   ~instance_ty
   ~value_env
+  ~cross_region
   ~is_evaluating
   ~set_evaluating
   =
@@ -2913,6 +2952,7 @@ and inline_poly_value
           ; owner
           ; viewpoint
           ; scope_id = inline_scope_id
+          ; cross_region_inline = cross_region
           ; instance
           ; local_uses
           }
@@ -2930,7 +2970,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
     let%bind content_ty, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Compiled.Expr.Ptr_make
       { value; value_slot; content_layout; content_ty; placement }
   | App (_, arg), Some `Box
@@ -2938,7 +2978,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
     let%bind content_ty, content_layout = layout_of_ty t ctx.subst arg.ty in
     let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
     let%map value = lower_expr t ctx env arg ~tail:false in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Compiled.Expr.Box_make
       { value; value_slot; content_layout; content_ty; placement }
   | App ({ desc = Var (Intrinsic Assume_global, _); _ }, arg), _ ->
@@ -2962,7 +3002,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
        else if given < arity
        then (
          let%map args, arg_slots = lower_args t ctx env args in
-         let placement = placement_of_made t ctx.subst expr.made.made in
+         let placement = placement_of_made_in_ctx t ctx expr.made.made in
          Compiled.Expr.Prim_partial { prim; args; arg_slots; placement; loc })
        else (
          let first = List.take args arity in
@@ -3024,7 +3064,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let%bind intrinsic_info =
             info_of_intrinsic t ctx intrinsic head.ty ~made:expr.made
           in
-          let placement = placement_of_made t ctx.subst expr.made.made in
+          let placement = placement_of_made_in_ctx t ctx expr.made.made in
           if given = arity
           then (
             let%map args, arg_slots = lower_args t ctx env args in
@@ -3096,7 +3136,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
         | Some { kind = Value | Mut; _ } | None -> fallback_indirect ())
      | Var ((Bound (Local ident) | Persistent (Local ident)), _) ->
        (match find_binding t env ident with
-        | Some (Known_fn { fn_id; arity; placement; _ }) ->
+        | Some (Known_fn { fn_id; arity; _ }) ->
           lower_call_known_fn
             t
             ctx
@@ -3107,14 +3147,14 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               Ok
                 (Compiled.Expr.Make_closure
                    { fn = fn_id
-                   ; placement
+                   ; placement = Compiled.Placement.Heap
                    ; env_layout = Slot.unit_layout
                    ; captures = [||]
                    }))
             ~args
             ~tail
             ~loc
-        | Some (Self_fn { fn_id; arity; has_captures = false; placement; _ }) ->
+        | Some (Self_fn { fn_id; arity; has_captures = false; _ }) ->
           lower_call_known_fn
             t
             ctx
@@ -3125,7 +3165,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               Ok
                 (Compiled.Expr.Make_closure
                    { fn = fn_id
-                   ; placement
+                   ; placement = Compiled.Placement.Heap
                    ; env_layout = Slot.unit_layout
                    ; captures = [||]
                    }))
@@ -3142,6 +3182,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ; scheme
               ; owner
               ; scope_id
+              ; def_region_id
               }) ->
           let%bind fn_id, arity, env_layout, captures, placement =
             specialize_generic_fn
@@ -3156,6 +3197,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
               ~scheme
               ~owner
               ~scope_id
+              ~def_region_id
               ~instance_ty:head.ty
           in
           lower_call_poly_fn
@@ -3303,12 +3345,12 @@ and lower_var
        let%map content_layout = layout_of_concrete_ty t ty in
        let ptr_slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
        Compiled.Expr.Deref { ptr = Capture place; ptr_slot; content_layout }
-     | Some (Known_fn { fn_id; placement; _ })
-     | Some (Self_fn { fn_id; has_captures = false; placement; _ }) ->
+     | Some (Known_fn { fn_id; _ })
+     | Some (Self_fn { fn_id; has_captures = false; _ }) ->
        Ok
          (Compiled.Expr.Make_closure
             { fn = fn_id
-            ; placement
+            ; placement = Compiled.Placement.Heap
             ; env_layout = Slot.unit_layout
             ; captures = [||]
             })
@@ -3326,6 +3368,9 @@ and lower_var
          ~parent_subst:ctx.subst
          ~instance_ty:expr.ty
          ~value_env:env
+         ~cross_region:
+           (ctx.cross_region_inline
+            || not (Int.equal ctx.region_id gv.def_region_id))
          ~is_evaluating:(fun () -> gv.evaluating)
          ~set_evaluating:(fun v -> gv.evaluating <- v)
      | Some
@@ -3338,6 +3383,7 @@ and lower_var
            ; scheme
            ; owner
            ; scope_id
+           ; def_region_id
            }) ->
        let%map fn_id, _arity, env_layout, captures, placement =
          specialize_generic_fn
@@ -3352,6 +3398,7 @@ and lower_var
            ~scheme
            ~owner
            ~scope_id
+           ~def_region_id
            ~instance_ty:expr.ty
        in
        Compiled.Expr.Make_closure
@@ -3485,6 +3532,7 @@ and lower_var
          ~parent_subst
          ~instance_ty:exact_instance
          ~value_env:pv_env
+         ~cross_region:true
          ~is_evaluating:(fun () -> pv.evaluating)
          ~set_evaluating:(fun v -> pv.evaluating <- v)
      | None ->
@@ -3493,7 +3541,7 @@ and lower_var
   | Bound (Toplevel ident) | Persistent (Toplevel ident) | By_symbol ident ->
     (match block_kind t expr with
      | Some `Pointer ->
-       let placement = placement_of_made t ctx.subst expr.made.made in
+       let placement = placement_of_made_in_ctx t ctx expr.made.made in
        let%bind intrinsic_info =
          info_of_intrinsic t ctx Ptr_make expr.ty ~made:expr.made
        in
@@ -3509,7 +3557,7 @@ and lower_var
          ; loc = expr.loc
          }
      | Some `Box ->
-       let placement = placement_of_made t ctx.subst expr.made.made in
+       let placement = placement_of_made_in_ctx t ctx expr.made.made in
        let%bind intrinsic_info =
          info_of_intrinsic t ctx Box_make expr.ty ~made:expr.made
        in
@@ -3536,7 +3584,7 @@ and lower_var
           let%map param_layouts, result_layout =
             intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
           in
-          let placement = placement_of_made t ctx.subst expr.made.made in
+          let placement = placement_of_made_in_ctx t ctx expr.made.made in
           Compiled.Expr.Intrinsic_val
             { intrinsic
             ; intrinsic_info
@@ -3566,7 +3614,7 @@ and lower_var
                    (ident : Typed.Toplevel_ident.t)])))
   | Free name -> Ok (Compiled.Expr.Free_var { name; loc = expr.loc })
   | Prim prim ->
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Ok (Compiled.Expr.Prim_val { prim; placement })
   | Intrinsic intrinsic ->
     let%bind () =
@@ -3578,7 +3626,7 @@ and lower_var
     let%map param_layouts, result_layout =
       intrinsic_sig_layouts t ctx.subst intrinsic expr.ty
     in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Compiled.Expr.Intrinsic_val
       { intrinsic
       ; intrinsic_info
@@ -4530,7 +4578,7 @@ and lower_quote t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~viewpoint body 
         walk ~depth:(depth + delta) sub)
   in
   let%map () = walk ~depth:1 body in
-  let placement = placement_of_made t ctx.subst expr.made.made in
+  let placement = placement_of_made_in_ctx t ctx expr.made.made in
   let types : Instance_types.t =
     { instantiate = Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t)
     }
@@ -4564,13 +4612,15 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Marked (Region, inner) ->
     Frame_layout.Builder.align_to_word ctx.builder;
     let first_word = Frame_layout.Builder.word_count ctx.builder in
-    let%map body = lower_expr t ctx env inner ~tail:false in
+    let inner_ctx = { ctx with region_id = alloc_region_id t } in
+    let%map body = lower_expr t inner_ctx env inner ~tail:false in
     Frame_layout.Builder.align_to_word ctx.builder;
     let after_word = Frame_layout.Builder.word_count ctx.builder in
     Compiled.Expr.Region
       { body; clear_words = first_word, after_word - first_word }
   | Marked (Exclave, inner) ->
-    let%map inner = lower_expr t ctx env inner ~tail in
+    let inner_ctx = { ctx with region_id = alloc_region_id t } in
+    let%map inner = lower_expr t inner_ctx env inner ~tail in
     Compiled.Expr.Exclave inner
   | Seq (first, second) ->
     let%bind _, first_layout = layout_of_ty t ctx.subst first.ty in
@@ -4603,7 +4653,12 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~key:ident
           ~data:
             (Binding.Generic_value
-               { body; scheme; owner = let_owner; evaluating = false })
+               { body
+               ; scheme
+               ; owner = let_owner
+               ; def_region_id = ctx.region_id
+               ; evaluating = false
+               })
       in
       lower_expr t ctx env' in_ ~tail)
     else (
@@ -4677,6 +4732,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
                ; scheme
                ; owner = let_owner
                ; scope_id = ctx.scope_id
+               ; def_region_id = ctx.region_id
                })
       in
       lower_expr t ctx env' in_ ~tail)
@@ -4690,9 +4746,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
           ~addressed_set:(Local_uses.addressed_captures uses)
           (Local_uses.captured_idents uses)
       in
-      let placement = placement_of_made t ctx.subst expr.made.made in
       let fn_id = alloc_fn_id t in
       let has_captures = not (Array.is_empty captures) in
+      let placement =
+        if has_captures
+        then placement_of_made_in_ctx t ctx expr.made.made
+        else Compiled.Placement.Heap
+      in
       let fn_ty =
         Mono_type.Subst.concretize ctx.subst ~fresh_id:(fresh_id t) scheme
       in
@@ -4700,9 +4760,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         Map.set
           child_env
           ~key:ident
-          ~data:
-            (Binding.Self_fn
-               { fn_id; arity; has_captures; placement; ty = fn_ty })
+          ~data:(Binding.Self_fn { fn_id; arity; has_captures; ty = fn_ty })
       in
       let%bind () =
         compile_fn_body
@@ -4738,18 +4796,13 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               ~key:ident
               ~data:
                 (Binding.Known_fn
-                   { fn_id
-                   ; arity
-                   ; placement
-                   ; ty = fn_ty
-                   ; cell_slot = Some cell_slot
-                   })
+                   { fn_id; arity; ty = fn_ty; cell_slot = Some cell_slot })
           in
           let%map in_ = lower_expr t ctx env' in_ ~tail in
           let closure =
             Compiled.Expr.Make_closure
               { fn = fn_id
-              ; placement
+              ; placement = Compiled.Placement.Heap
               ; env_layout = Slot.unit_layout
               ; captures = [||]
               }
@@ -4769,8 +4822,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
               env
               ~key:ident
               ~data:
-                (Binding.Known_fn
-                   { fn_id; arity; placement; ty = fn_ty; cell_slot = None })
+                (Binding.Known_fn { fn_id; arity; ty = fn_ty; cell_slot = None })
           in
           lower_expr t ctx env' in_ ~tail)
       else (
@@ -4825,7 +4877,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     then (
       let slot = Frame_layout.Builder.alloc ctx.builder Slot.ptr_layout in
       let value_slot = Frame_layout.Builder.alloc ctx.builder content_layout in
-      let placement = placement_of_made t ctx.subst expr.made.made in
+      let placement = placement_of_made_in_ctx t ctx expr.made.made in
       let env' =
         Map.set
           env
@@ -5023,7 +5075,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
         ~addressed_set:(Local_uses.addressed_captures uses)
         (Local_uses.captured_idents uses)
     in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     let fn_id = alloc_fn_id t in
     let%map () =
       compile_fn_body
@@ -5059,7 +5111,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let%bind elem_ty = array_elem_ty t ctx.subst expr.ty in
     let%bind _, elem_layout = layout_of_ty t ctx.subst elem_ty in
     let%map items, item_slots = lower_args t ctx env exprs in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     Compiled.Expr.Array
       { elem_layout; items; item_slots; placement; loc = expr.loc }
   | Index (arr_expr, idx_expr) ->
@@ -5449,7 +5501,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       Type_layout_util.package_fixed_shape t.runtime_types concrete_slot_kinds
     in
     let%bind fixed_layout = Layout.of_shape fixed_shape in
-    let placement = placement_of_made t ctx.subst expr.made.made in
+    let placement = placement_of_made_in_ctx t ctx expr.made.made in
     let trailing_shapes_rev = ref [] in
     let trailing_count = ref 0 in
     let add_trailing shape =
@@ -5987,6 +6039,8 @@ let compile_expr
           ; subst = Mono_type.Subst.empty_global
           ; owner = None
           ; scope_id = alloc_scope_id t
+          ; region_id = alloc_region_id t
+          ; cross_region_inline = false
           ; instance = Root
           ; level
           ; viewpoint
@@ -6043,6 +6097,7 @@ let globals t =
 ;;
 
 let exported_toplevels t = Queue.to_list t.exported_toplevels
+let mem_toplevel t ident = Hashtbl.mem t.toplevels ident
 let collect t = Observes_modes.Memo.clean t.observes_memo
 
 let table_sizes t =

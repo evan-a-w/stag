@@ -6,6 +6,10 @@ open! Import
     the same presence are only unified if it is [Present], as an entry's type
     doesn't matter when it is [Absent]. *)
 
+(** Runs [f] under an undo transaction: if [f] returns [Error _] or raises, all
+    type/row/presence/mode mutations performed by [f] are rolled back. *)
+val atomically : (unit -> ('a, 'e) Result.t) -> ('a, 'e) Result.t
+
 val unify_ty
   :  Fresh.t
   -> ty1:Type.ty

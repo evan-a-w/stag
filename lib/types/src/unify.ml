@@ -1,5 +1,7 @@
 open! Import
 
+let atomically = Mode.Private.Undo.atomically
+
 (* Canonicalizes the bounds of [var], dropping the ones that are met: bounds by
    known presences have been propagated, and ones by [var] itself or repeated
    arise from unifying bounded variables. *)
@@ -391,13 +393,21 @@ let clash ty1 ty2 =
            p1.items
            p2.items
            ~f:(package_item_clash ~depth:(depth - 1))
+    | TImplicit { param = p1; body = b1 }, TImplicit { param = p2; body = b2 }
+      ->
+      (not (Option.equal Canonical_name.equal p1.sig_name p2.sig_name))
+      || (not (Canonical_name.Set.equal p1.named_sigs p2.named_sigs))
+      || List.length p1.with_types <> List.length p2.with_types
+      || List.length p1.sig_types <> List.length p2.sig_types
+      || clash ~depth:(depth - 1) b1 b2
     | ( ( TCon _
         | TArrow _
         | TTuple _
         | TCode _
         | TRecord _
         | TVariant _
-        | TPackage _ )
+        | TPackage _
+        | TImplicit _ )
       , _ ) -> true
   and package_item_clash ~depth item1 item2 =
     match item1, item2 with
@@ -699,6 +709,15 @@ and unify_structure state ~ty1 ~ty2 =
       ~val_ty:(fun state ~mut_:_ t1 t2 -> unify_ty' state ~ty1:t1 ~ty2:t2)
       p1
       p2
+  | TImplicit { param = p1; body = b1 }, TImplicit { param = p2; body = b2 } ->
+    unify_implicit
+      state
+      ~outer:(ty1, ty2)
+      ~body_ty:(fun state t1 t2 -> unify_ty' state ~ty1:t1 ~ty2:t2)
+      p1
+      b1
+      p2
+      b2
   | TVar var1, TVar var2 when phys_equal var1 var2 -> Ok ()
   | TVar ({ state = Unbound _; _ } as var), ty
   | ty, TVar ({ state = Unbound _; _ } as var) ->
@@ -732,6 +751,131 @@ and unify_structure state ~ty1 ~ty2 =
   | TVar { state = Generic; _ }, _ | _, TVar { state = Generic; _ } ->
     Error (Type_mismatch (ty1, ty2, Structural_mismatch))
   | _ -> Error (Type_mismatch (ty1, ty2, Structural_mismatch))
+
+and unify_implicit
+  state
+  ~outer:(outer1, outer2)
+  ~body_ty
+  (p1 : Type.implicit_sig)
+  b1
+  (p2 : Type.implicit_sig)
+  b2
+  : (unit, Unification_error.t) Result.t
+  =
+  let mismatch () =
+    Error
+      (Unification_error.Type_mismatch (outer1, outer2, Structural_mismatch))
+  in
+  if (not (Option.equal Canonical_name.equal p1.sig_name p2.sig_name))
+     || (not (Canonical_name.Set.equal p1.named_sigs p2.named_sigs))
+     || List.length p1.with_types <> List.length p2.with_types
+     || List.length p1.sig_types <> List.length p2.sig_types
+  then mismatch ()
+  else (
+    let%bind.Result () =
+      iter2_result p1.with_types p2.with_types ~f:(fun w1 w2 ->
+        if (not (List.equal String.equal w1.module_path w2.module_path))
+           || (not (String.equal w1.name w2.name))
+           || List.length w1.params <> List.length w2.params
+        then mismatch ()
+        else if List.is_empty w1.params
+        then unify_ty' state ~ty1:w1.rhs ~ty2:w2.rhs
+        else (
+          let%bind.Result state', rhs1, rhs2 =
+            let map_ty = Int.Table.create () in
+            let map_row = Int.Table.create () in
+            let map_mode = Int.Table.create () in
+            let rigid = ref state.rigid_vars in
+            let%map.Result () =
+              iter2_result w1.params w2.params ~f:(fun a1 a2 ->
+                match a1, a2 with
+                | ATy (TVar v1), ATy (TVar v2) ->
+                  let shared = Fresh.id state.fresh in
+                  let shared_var = Type.Var.create shared Generic in
+                  rigid := Set.add !rigid shared;
+                  Hashtbl.set map_ty ~key:v1.id ~data:(Type.TVar shared_var);
+                  Hashtbl.set map_ty ~key:v2.id ~data:(Type.TVar shared_var);
+                  Ok ()
+                | ARow (RVar v1), ARow (RVar v2) ->
+                  let shared = Fresh.id state.fresh in
+                  let shared_var = Type.Var.create shared Generic in
+                  rigid := Set.add !rigid shared;
+                  Hashtbl.set map_row ~key:v1.id ~data:(Type.RVar shared_var);
+                  Hashtbl.set map_row ~key:v2.id ~data:(Type.RVar shared_var);
+                  Ok ()
+                | AMode (Var m1), AMode (Var m2) ->
+                  let shared =
+                    Mode.Var.create (Fresh.modes state.fresh) ~rank:0
+                  in
+                  Hashtbl.set map_mode ~key:(Mode.Var.id m1) ~data:shared;
+                  Hashtbl.set map_mode ~key:(Mode.Var.id m2) ~data:shared;
+                  Ok ()
+                | _ -> mismatch ())
+            in
+            let mapper : Type.Mapper.t =
+              { ty =
+                  (fun v ->
+                    Hashtbl.find map_ty v.id
+                    |> Option.value ~default:(Type.TVar v))
+              ; row =
+                  (fun v ->
+                    Hashtbl.find map_row v.id
+                    |> Option.value ~default:(Type.RVar v))
+              ; presence = (fun v -> Type.PVar v)
+              ; keeps =
+                  (fun (type a b) (v : (a, b) Type.Var.t) ->
+                    (not (Hashtbl.mem map_ty v.id))
+                    && not (Hashtbl.mem map_row v.id))
+              ; id = (fun () -> Fresh.id state.fresh)
+              ; mode =
+                  (fun m ->
+                    Hashtbl.find map_mode (Mode.Var.id m)
+                    |> Option.value ~default:m)
+              }
+            in
+            ( { state with rigid_vars = !rigid }
+            , Type.map_ty mapper w1.rhs
+            , Type.map_ty mapper w2.rhs )
+          in
+          unify_ty' state' ~ty1:rhs1 ~ty2:rhs2))
+    in
+    let%bind.Result () =
+      iter2_result p1.sig_types p2.sig_types ~f:(fun (n1, t1) (n2, t2) ->
+        if not (String.equal n1 n2)
+        then mismatch ()
+        else (
+          match t1, t2 with
+          | None, None -> Ok ()
+          | Some ty1, Some ty2 -> unify_ty' state ~ty1 ~ty2
+          | Some _, None | None, Some _ -> mismatch ()))
+    in
+    let id () = Fresh.id state.State.fresh in
+    let shared_id = Fresh.id state.fresh in
+    let target = Module_path.self shared_id [] in
+    let state' =
+      { state with active_self = Set.add state.active_self shared_id }
+    in
+    let%bind.Result () =
+      match p1.inline_sig, p2.inline_sig with
+      | None, None -> Ok ()
+      | Some s1, Some s2 ->
+        let s1' =
+          Type.substitute_package_sig_self ~self:p1.self ~target ~id s1
+        in
+        let s2' =
+          Type.substitute_package_sig_self ~self:p2.self ~target ~id s2
+        in
+        unify_package_sig
+          state'
+          ~outer:(outer1, outer2)
+          ~val_ty:(fun state ~mut_:_ t1 t2 -> unify_ty' state ~ty1:t1 ~ty2:t2)
+          s1'
+          s2'
+      | Some _, None | None, Some _ -> mismatch ()
+    in
+    let b1' = Type.substitute_package_self ~self:p1.self ~target ~id b1 in
+    let b2' = Type.substitute_package_self ~self:p2.self ~target ~id b2 in
+    body_ty state' b1' b2')
 
 and unify_package_sig
   state
@@ -1466,6 +1610,8 @@ let fresh_modes_copy fresh ~rank top =
            })
     | TPackage pkg ->
       Option.map (copy_package_sig pkg) ~f:(fun pkg -> Type.TPackage pkg)
+    | TImplicit { param; body } ->
+      Option.map (copy body) ~f:(fun body -> Type.TImplicit { param; body })
   and copy_package_sig (pkg : Type.package_sig) =
     let copied = List.map pkg.items ~f:copy_package_item in
     if List.for_all copied ~f:Option.is_none
@@ -1688,6 +1834,16 @@ and sub_structure state sub ~join ~expected:side ~lower ~upper =
         else sub_ty' state sub ~join ~expected:side ~lower:t1 ~upper:t2)
       p1
       p2
+  | TImplicit { param = p1; body = b1 }, TImplicit { param = p2; body = b2 } ->
+    unify_implicit
+      state
+      ~outer:(expected, actual)
+      ~body_ty:(fun state t1 t2 ->
+        sub_ty' state sub ~join ~expected:side ~lower:t1 ~upper:t2)
+      p1
+      b1
+      p2
+      b2
   | _ -> unify_ty ~lower ~upper
 
 (* [lower <= upper], kept on both until either is bound to a structure, then

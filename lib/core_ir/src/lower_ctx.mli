@@ -352,6 +352,7 @@ module Fn_ctx : sig
     -> Vreg.t
 
   val exit_fn_region : t -> unit
+  val detach_regions : t -> unit
   val clear_dead_region_ptrs : t -> unit
   val raise_exn_unit : t -> exn_id:int -> unit
   val raise_exn_string : t -> exn_id:int -> msg:string -> unit

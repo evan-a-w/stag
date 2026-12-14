@@ -109,12 +109,14 @@ function inputs() {
     ".x f .M.x r.x M.x (e).x [a].x {}.x \"s\".x x'.x _.x 1.x (.x) [.x] {.x}",
     ">.x ..x .<.x>. .~.x .{.x} (* *).x (* *) .x x(* *).x \n.x \t.x .é .1 .`a",
     "p.*.x a*.x p.*.@o &p.*.@o [|1; 2|].x a.[0].x a.[%expect] a.[%%generated]",
-    "[%%generated val x : option[int] ] [%%generatedx] [@nontail] [@@export \"f\"] [@@@warning \"-a\"]",
+    "[%%generated val x : option[int] ] [%%generatedx] [@nontail] [@@export \"f\"] [@@@warning \"-a\"] [@implicit.fallback] [@@implicit.fallback]",
     "[@a.b] [@a .b] [@let.x] x <- 1 'm <= global >= gc 'p => a = b",
     "<int @ ('m <= global >= gc)>{x : mut?'a int <- local; -y; ..'r}",
     "[-`A; ..'r] a - b -1 --1 ? 'a val mut x : int let nonrec f = 1",
     "module type S = sig val x : int end functor (X : S) -> S external f : int = \"f\"",
     "stack_ exclave_ region_ global_ forget ...x >..x a*).x (*.*).x",
+    "implicit module M ['a] {E : Copy} : .Core.Copy = struct end implicit.x",
+    "copy {My_copy} {.Mod.My_copy} x val f : {S : Show} -> S.t -> string with ..'r : Core.Copy",
   ];
   edgeCases.forEach((text, i) =>
     result.push({ name: `edge case ${i}: ${JSON.stringify(text)}`, text }),

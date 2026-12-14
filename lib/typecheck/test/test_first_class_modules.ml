@@ -2028,16 +2028,17 @@ let%expect_test "Round 3 #3: spliced Dynamic_exn_construct preserves argument \
     let rec map_expr (e : S.Expr.t) : S.Expr.t =
       let txt : S.Expr.desc =
         match e.txt with
-        | Let (b, args, annot, body, in_) ->
-          Let (b, args, annot, map_expr body, map_expr in_)
+        | Let (b, ips, args, annot, body, in_) ->
+          Let (b, ips, args, annot, map_expr body, map_expr in_)
         | Splice { expr; subs } -> Splice { expr = map_expr expr; subs }
         | Quote body -> Quote (map_expr body)
-        | Let_module { name; mty; mod_expr; body } ->
+        | Let_module { name; mty; mod_expr; body; implicit_ } ->
           Let_module
             { name
             ; mty
             ; mod_expr = map_mod_expr mod_expr
             ; body = map_expr body
+            ; implicit_
             }
         | other -> other
       in
@@ -2052,7 +2053,8 @@ let%expect_test "Round 3 #3: spliced Dynamic_exn_construct preserves argument \
     and map_top (item : S.Toplevel.t) : S.Toplevel.t =
       let txt : S.Toplevel.desc =
         match item.txt with
-        | Let (b, args, annot, body) -> Let (b, args, annot, map_expr body)
+        | Let (b, ips, args, annot, body) ->
+          Let (b, ips, args, annot, map_expr body)
         | Exception (name, args) ->
           let args =
             List.map args ~f:(fun (arg : S.Type_expr.t) ->

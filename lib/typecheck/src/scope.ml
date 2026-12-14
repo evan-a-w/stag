@@ -7,18 +7,75 @@ module Param = struct
     }
 end
 
+module Pending_implicit = struct
+  type t =
+    { min_unbound_rank : unit -> Type.Rank.t option
+    ; settle : escaping_ids:Int.Hash_set.t option -> unit
+    }
+end
+
+module Local_implicit_fun = struct
+  type t =
+    { stamp : int
+    ; name : string
+    ; level : Env.Level.t
+    ; nonrec_ : bool
+    ; implicit_params : Syntax.Implicit_param.t list
+    ; args : (Source.Binder.t * Syntax.Annot.t) list
+    ; annot : Syntax.Type_expr.t option
+    ; mode_annot : Syntax.Mode_expr.t option
+    ; whole_annot : bool
+    ; body : Source.Expr.t
+    ; loc : Loc.t
+    ; scheme : Type.ty
+    ; def_locals : Env.t
+    ; def_local_modules : Local_module.t String.Map.t
+    ; def_local_modules_by_path : Local_module.t Module_path.Map.t
+    ; def_local_implicits : Implicit_resolve.Local_implicit.t list list
+    ; def_row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
+    ; def_local_implicit_funs : t String.Map.t
+    ; def_module : Module_scope.t
+    ; def_functor_body_binding : string
+    ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
+    }
+end
+
+module Local_spec_key = struct
+  module T = struct
+    type t =
+      { id : int
+      ; args : Implicit_resolve.Resolved.Key.t list
+      ; row_keys : Type_key.row list
+      ; row_args :
+          (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t)
+            list
+      }
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
 type t =
   { program : Program_env.t
   ; level : Env.Level.t
   ; rank : Type.Rank.t
   ; locals : Env.t
   ; local_modules : Local_module.t String.Map.t
+  ; local_modules_by_path : Local_module.t Module_path.Map.t
+  ; local_implicits : Implicit_resolve.Local_implicit.t list list
+  ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
+  ; local_implicit_funs : Local_implicit_fun.t String.Map.t
+  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
   ; quote : quote option
   ; module_ : Module_scope.t
   ; scc : Scc_frame.t
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool
+  ; in_generic_implicit_body : bool
+  ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; locks : Env.Lock.t list
@@ -27,6 +84,10 @@ type t =
   ; owner : Allocation_sites.Frame.t option
   ; uses : Local_uses.t
   ; pending_splices : Pending_splices.t
+  ; pending_implicits : Pending_implicit.t Queue.t
+  ; functor_body_binding : string
+  ; functor_body_sites : (Syntax.Expr.t -> int list option) option
+  ; functor_body_site : int list option
   ; expansion : bool
   ; warnings : Warning.Settings.t
   ; check_modes : bool
@@ -41,27 +102,93 @@ and quote =
 
 let quote_id t = Option.map t.quote ~f:(fun quote -> quote.id)
 
-let add_local_module t name lm =
-  { t with local_modules = Map.set t.local_modules ~key:name ~data:lm }
+let rec register_local_module_by_path map (lm : Local_module.t) =
+  let map = Map.set map ~key:lm.path ~data:lm in
+  Map.fold lm.submodules ~init:map ~f:(fun ~key:_ ~data:sub acc ->
+    register_local_module_by_path acc sub)
+;;
+
+let add_local_module t name (lm : Local_module.t) =
+  { t with
+    local_modules = Map.set t.local_modules ~key:name ~data:lm
+  ; local_modules_by_path =
+      register_local_module_by_path t.local_modules_by_path lm
+  }
 ;;
 
 let find_local_module t name = Map.find t.local_modules name
 
-let find_local_module_by_path t (path : Module_path.t) : Local_module.t option =
-  let rec match_lm (lm : Local_module.t) =
-    match Module_path.chop_prefix path ~prefix:lm.path with
-    | Some segs ->
-      let seg_names =
-        List.fold_right segs ~init:(Some []) ~f:(fun seg acc ->
-          match seg, acc with
-          | Module_path.Segment.Name s, Some rest -> Some (s :: rest)
-          | _ -> None)
-      in
-      Option.bind seg_names ~f:(Local_module.find_submodule lm)
-    | None -> List.find_map (Map.data lm.submodules) ~f:match_lm
+let push_local_implicits t entries =
+  if List.is_empty entries
+  then t
+  else { t with local_implicits = entries :: t.local_implicits }
+;;
+
+let find_local_implicit_by_name t name =
+  List.find_map t.local_implicits ~f:(fun level ->
+    List.find level ~f:(fun (l : Implicit_resolve.Local_implicit.t) ->
+      String.equal l.name name))
+;;
+
+let add_local_implicit_fun t (lif : Local_implicit_fun.t) =
+  { t with
+    local_implicit_funs = Map.set t.local_implicit_funs ~key:lif.name ~data:lif
+  }
+;;
+
+let find_local_implicit_fun t name =
+  match Map.find t.local_implicit_funs name with
+  | None -> None
+  | Some lif ->
+    (match Env.lookup t.locals name ~level:t.level with
+     | Forgotten -> None
+     | Bound entry ->
+       let ident = Typed.Binder.ident entry.binder in
+       if entry.level >= lif.level && ident.stamp > lif.stamp
+       then None
+       else Some lif
+     | Unbound -> Some lif)
+;;
+
+let add_pending_implicit t p = Queue.enqueue t.pending_implicits p
+
+let settle_pending ?bubble_to ?escaping_tys t =
+  let escaping_ids =
+    Option.map escaping_tys ~f:(fun tys -> Scheme.reachable_ids ~rank:0 tys)
   in
-  let candidates = Option.to_list t.local_struct @ Map.data t.local_modules in
-  List.find_map candidates ~f:match_lm
+  let rec loop () =
+    Pending_splices.settle t.pending_splices;
+    match Queue.dequeue t.pending_implicits with
+    | None -> ()
+    | Some p ->
+      (match bubble_to, p.min_unbound_rank () with
+       | Some outer, Some r when r <= outer.rank ->
+         Queue.enqueue outer.pending_implicits p
+       | _ -> p.settle ~escaping_ids);
+      loop ()
+  in
+  loop ()
+;;
+
+let find_local_module_by_path t (path : Module_path.t) : Local_module.t option =
+  match Map.find t.local_modules_by_path path with
+  | Some _ as found -> found
+  | None ->
+    let rec match_lm (lm : Local_module.t) =
+      match Module_path.chop_prefix path ~prefix:lm.path with
+      | Some segs ->
+        let seg_names =
+          List.fold_right segs ~init:(Some []) ~f:(fun seg acc ->
+            match seg, acc with
+            | Module_path.Segment.Name s, Some rest -> Some (s :: rest)
+            | _ -> None)
+        in
+        Option.bind seg_names ~f:(Local_module.find_submodule lm)
+      | None -> List.find_map (Map.data lm.submodules) ~f:match_lm
+    in
+    (match Option.bind t.local_struct ~f:match_lm with
+     | Some _ as found -> found
+     | None -> List.find_map (Map.data t.local_modules_by_path) ~f:match_lm)
 ;;
 
 let rec local_module_handle (lm : Local_module.t)
@@ -84,7 +211,9 @@ let path_names (path : Syntax.Decl_path.t) : string list option =
 ;;
 
 let local_lookup t : Type_env.Local_lookup.t =
-  if Map.is_empty t.local_modules && Option.is_none t.local_struct
+  if Map.is_empty t.local_modules
+     && Map.is_empty t.local_modules_by_path
+     && Option.is_none t.local_struct
   then Type_env.Local_lookup.empty
   else
     { find_type =
@@ -355,10 +484,11 @@ let subtypes ids t ~lower ~upper ~loc =
       false)
 ;;
 
-let elaborate_resolved t annot =
+let elaborate_resolved ?(allow_implicit = false) t annot =
   Type_env.with_viewpoint t.program.type_env t.module_ (fun () ->
     Type_env.elaborate
       ~local_lookup:(local_lookup t)
+      ~allow_implicit
       t.program.type_env
       t.module_
       t.annotation_vars

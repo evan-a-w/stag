@@ -12,8 +12,8 @@ let create splice (toplevel : Syntax.Toplevel.t) =
     match toplevel.txt with
     | Attributed (toplevel, _) -> declaration toplevel
     | Attribute attribute -> sprintf "[@@@%s]" attribute.name.txt
-    | Let (name, _, _, _) -> "let " ^ name.txt
-    | Let_nonrec (name, _, _, _) -> "let nonrec " ^ name.txt
+    | Let (name, _, _, _, _) -> "let " ^ name.txt
+    | Let_nonrec (name, _, _, _, _) -> "let nonrec " ^ name.txt
     | Let_mut (name, _, _) -> "let mut " ^ name.txt
     | Type decl ->
       (if decl.nonrec_ then "type nonrec " else "type ") ^ decl.name.txt
@@ -26,6 +26,7 @@ let create splice (toplevel : Syntax.Toplevel.t) =
     | Module_splice (name, _, _)
     | Functor { name; _ }
     | Module_apply { name; _ } -> "module " ^ name.txt
+    | Implicit_module { name; _ } -> "implicit module " ^ name.txt
     | Module_type (name, _) -> "module type " ^ name.txt
     | Include _ -> "include"
     | Expect_test { name; _ } -> sprintf "let%%expect_test %S" name.txt

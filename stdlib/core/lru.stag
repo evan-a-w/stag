@@ -133,3 +133,45 @@ let to_list t =
       Cons (Box.make ((cell.*.key, cell.*.value), from cell.*.next))
   in
   from t.first.*
+
+let free_bindings free_key free_value cache =
+  let walk link =
+    match link with
+    | Nil -> ()
+    | Entry cell ->
+      free_key cell.*.key;
+      free_value cell.*.value;
+      walk cell.*.next
+  in
+  walk cache.first.*
+
+implicit module Free
+  {K : Free}
+  {V : Free}
+  : Free with type t = t[K.t, V.t, gc] = struct
+  type nonrec t = t[K.t, V.t, gc]
+
+  let free (cache : t @ local) : unit =
+    free_bindings K.free V.free cache
+end
+
+implicit module Copy
+  {K : Copy}
+  {V : Copy}
+  : Copy with type t = t[K.t, V.t, gc] = struct
+  type nonrec t = t[K.t, V.t, gc]
+
+  let free (cache : t @ local) : unit =
+    free_bindings K.free V.free cache
+
+  let copy (cache : t) : t =
+    let out = create cache.capacity cache.compare in
+    let walk link =
+      match link with
+      | Nil -> out
+      | Entry cell ->
+        add out (K.copy cell.*.key) (V.copy cell.*.value);
+        walk cell.*.prev
+    in
+    walk cache.last.*
+end

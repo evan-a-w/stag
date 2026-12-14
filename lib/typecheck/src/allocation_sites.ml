@@ -112,6 +112,12 @@ let sides start =
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first (-id - 1) then row r ~steps
     | TPackage psig -> package_sig psig
+    | TImplicit { param; body } ->
+      List.iter param.with_types ~f:(fun w -> ty w.rhs ~steps:None);
+      List.iter param.sig_types ~f:(fun (_, st) ->
+        Option.iter st ~f:(fun t -> ty t ~steps:None));
+      Option.iter param.inline_sig ~f:package_sig;
+      ty body ~steps:None
   and package_sig (psig : Type.package_sig) =
     List.iter psig.items ~f:(function
       | Type.PVal { ty = t; _ } -> ty t ~steps:None

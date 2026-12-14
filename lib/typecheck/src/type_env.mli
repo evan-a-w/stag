@@ -196,6 +196,14 @@ module Enclosing_vars : sig
   type t
 end
 
+(** Wraps an optional outer [Enclosing_vars.t] with additional rigid type
+    parameters [params] (shadowing any same-named outer variables). *)
+val enclosing_with_params
+  :  t
+  -> outer:Enclosing_vars.t option
+  -> params:Type.arg String.Map.t
+  -> Enclosing_vars.t
+
 (** Sets how [t] attaches the default sizedness watcher to newly created type
     and row variables in annotations, and checks sizedness of exception payload
     types. *)
@@ -218,6 +226,63 @@ val set_package_elaborate
       -> loc:Loc.t
       -> (Type.package_sig, Typecheck_error.t) Result.t)
   -> unit
+
+(** Registers the callback used by [Type_env] to elaborate [{M : S}] in
+    [Implicit_arrow] type expressions and implicit function parameters into a
+    [Type.Implicit_sig.t], its [Compiled_sig.t], and a [Local_lookup.Module.t]
+    binding [M] in the codomain. *)
+val set_implicit_sig_elaborate
+  :  t
+  -> (module_:Module_scope.t
+      -> viewpoint:Module_scope.t
+      -> enclosing:Enclosing_vars.t option
+      -> local_lookup:Local_lookup.t
+      -> param_name:string
+      -> Syntax.Module_type.t
+      -> loc:Loc.t
+      -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
+           , Typecheck_error.t )
+           Result.t)
+  -> unit
+
+module Implicit_param : sig
+  type t =
+    | Ty of string * Canonical_name.t * Type.ty
+    | Mode of string * Mode.Var.t
+end
+
+(** Records rigid type/mode parameters [['a, 'm : mode, ...]] in scope inside
+    the [implicit module] at [path] while its signature and body are checked. *)
+val set_implicit_type_params
+  :  t
+  -> Module_path.t
+  -> Implicit_param.t list
+  -> unit
+
+val find_implicit_type_params
+  :  t
+  -> Module_path.t
+  -> Implicit_param.t list option
+
+(** All rigid type/mode parameters of enclosing [implicit module]s in scope at
+    [module_], innermost first. *)
+val enclosing_implicit_type_params
+  :  t
+  -> Module_scope.t
+  -> Implicit_param.t list
+
+(** Instantiates enclosing [Implicit_param.Mode] placeholders with per-SCC mode
+    variables while checking a toplevel body, without mutating the shared
+    module-level generic placeholder. *)
+val with_active_implicit_modes
+  :  t
+  -> (Mode.Var.t * Mode.Var.t) list
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** Suspends active implicit mode substitution while elaborating persistent type
+    declarations or module signatures. *)
+val without_active_implicit_modes : t -> f:(unit -> 'a) -> 'a
 
 (** Elaborates a type expression using [params] (bound locally, shadowing
     [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.
@@ -379,7 +444,12 @@ module Annotation_vars : sig
   (** Variables are created at [rank] on first use. With [signature], for a
       signature's [val], arrows' [curry] is the default, as in declarations: not
       a variable each use would instantiate. *)
-  val create : ?signature:bool -> env -> rank:Type.Rank.t -> t
+  val create
+    :  ?signature:bool
+    -> env
+    -> module_:Module_scope.t
+    -> rank:Type.Rank.t
+    -> t
 
   (** The mode a mode variable stands for, an error if the name is also a type
       or row variable. *)
@@ -425,12 +495,28 @@ end
     in quotes and compile-time code. *)
 val elaborate
   :  ?local_lookup:Local_lookup.t
+  -> ?allow_implicit:bool
   -> t
   -> Module_scope.t
   -> Annotation_vars.t
   -> Syntax.Type_expr.t
   -> splices:bool
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t
+
+(** Elaborates a function implicit parameter [{param_name : mty}] sharing
+    [Annotation_vars.t] with subsequent implicit parameters, value parameters,
+    and return annotations. *)
+val elaborate_implicit_param
+  :  ?local_lookup:Local_lookup.t
+  -> t
+  -> Module_scope.t
+  -> Annotation_vars.t
+  -> param_name:string
+  -> Syntax.Module_type.t
+  -> loc:Loc.t
+  -> ( Type.Implicit_sig.t * Compiled_sig.t * Local_lookup.Module.t
+       , Typecheck_error.t )
+       Result.t
 
 (** Evaluates (or retrieves the cached result of) the type splice [.~expr] at
     [loc] in [module_]. *)
@@ -556,6 +642,16 @@ val crosses_access
   -> Type.ty
   -> bool
 
+(** Whether every value of [ty] crosses the access axis AND reaches no closures
+    ([TArrow]), code values ([TCode]), or implicit functions ([TImplicit]), so
+    [Copy] can be synthesised trivially as an identity function. *)
+val crosses_copy_trivial
+  :  ?viewpoint:Module_scope.t
+  -> ?generated:(Canonical_name.t -> bool)
+  -> t
+  -> Type.ty
+  -> bool
+
 (** The variances of the parameters of [name] (as seen from [viewpoint], if
     given). *)
 val variances
@@ -612,6 +708,7 @@ val expand_aliases_for_viewpoint
     [viewpoint]: abstract types of sealed modules it is outside of are opaque. *)
 val elaborate_viewed
   :  ?local_lookup:Local_lookup.t
+  -> ?allow_implicit:bool
   -> t
   -> Module_scope.t
   -> Annotation_vars.t

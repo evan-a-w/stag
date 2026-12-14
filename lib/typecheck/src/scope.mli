@@ -7,18 +7,71 @@ module Param : sig
     }
 end
 
+module Pending_implicit : sig
+  type t =
+    { min_unbound_rank : unit -> Type.Rank.t option
+    ; settle : escaping_ids:Int.Hash_set.t option -> unit
+    }
+end
+
+module Local_implicit_fun : sig
+  type t =
+    { stamp : int
+    ; name : string
+    ; level : Env.Level.t
+    ; nonrec_ : bool
+    ; implicit_params : Syntax.Implicit_param.t list
+    ; args : (Source.Binder.t * Syntax.Annot.t) list
+    ; annot : Syntax.Type_expr.t option
+    ; mode_annot : Syntax.Mode_expr.t option
+    ; whole_annot : bool
+    ; body : Source.Expr.t
+    ; loc : Loc.t
+    ; scheme : Type.ty
+    ; def_locals : Env.t
+    ; def_local_modules : Local_module.t String.Map.t
+    ; def_local_modules_by_path : Local_module.t Module_path.Map.t
+    ; def_local_implicits : Implicit_resolve.Local_implicit.t list list
+    ; def_row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
+    ; def_local_implicit_funs : t String.Map.t
+    ; def_module : Module_scope.t
+    ; def_functor_body_binding : string
+    ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
+    }
+end
+
+module Local_spec_key : sig
+  type t =
+    { id : int
+    ; args : Implicit_resolve.Resolved.Key.t list
+    ; row_keys : Type_key.row list
+    ; row_args :
+        (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t) list
+    }
+  [@@deriving compare, equal, hash, sexp_of]
+
+  include Hashable.S_plain with type t := t
+end
+
 type t =
   { program : Program_env.t
   ; level : Env.Level.t
   ; rank : Type.Rank.t
   ; locals : Env.t
   ; local_modules : Local_module.t String.Map.t
+  ; local_modules_by_path : Local_module.t Module_path.Map.t
+  ; local_implicits : Implicit_resolve.Local_implicit.t list list
+  ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
+  ; local_implicit_funs : Local_implicit_fun.t String.Map.t
+  ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
   ; quote : quote option
   ; module_ : Module_scope.t
   ; scc : Scc_frame.t
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool
+  ; in_generic_implicit_body : bool
+  ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; locks : Env.Lock.t list (** Innermost first. *)
@@ -36,6 +89,10 @@ type t =
   ; pending_splices : Pending_splices.t
   (** Of the innermost binding group being checked: the definition of a [let] or
       a toplevel, or code outside any. *)
+  ; pending_implicits : Pending_implicit.t Queue.t
+  ; functor_body_binding : string
+  ; functor_body_sites : (Syntax.Expr.t -> int list option) option
+  ; functor_body_site : int list option
   ; expansion : bool (** See [Reporter.expansion]. *)
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
@@ -58,6 +115,23 @@ val quote_id : t -> int option
 val add_local_module : t -> string -> Local_module.t -> t
 val find_local_module : t -> string -> Local_module.t option
 val find_local_module_by_path : t -> Module_path.t -> Local_module.t option
+val push_local_implicits : t -> Implicit_resolve.Local_implicit.t list -> t
+
+val find_local_implicit_by_name
+  :  t
+  -> string
+  -> Implicit_resolve.Local_implicit.t option
+
+val add_local_implicit_fun : t -> Local_implicit_fun.t -> t
+val find_local_implicit_fun : t -> string -> Local_implicit_fun.t option
+val add_pending_implicit : t -> Pending_implicit.t -> unit
+
+(** Settles pending splices and deferred implicit obligations until quiescent.
+    When [bubble_to] is given (inside a nested [let]), obligations whose target
+    types mention an unbound variable of rank [<= bubble_to.rank] are bubbled up
+    to [bubble_to.pending_implicits] rather than settled prematurely. *)
+val settle_pending : ?bubble_to:t -> ?escaping_tys:Type.ty list -> t -> unit
+
 val local_lookup : t -> Type_env.Local_lookup.t
 
 (** The entry of [ident], whose mode becomes the binder's unless [defining]: the
@@ -144,6 +218,7 @@ val subtypes
   -> bool
 
 val elaborate_resolved
-  :  t
+  :  ?allow_implicit:bool
+  -> t
   -> Syntax.Type_expr.t
   -> (Type.ty * Syntax.Type_expr.t, Typecheck_error.t) Result.t

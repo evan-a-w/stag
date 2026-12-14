@@ -121,12 +121,39 @@ val pack_syntax_type
 
 val let_module_type
   :  Callbacks.t
+  -> fallback:bool
   -> Fresh.t
   -> Scope.t
   -> at:Mode_rules.Expected.t
   -> loc:Loc.t
+  -> implicit_:bool
   -> name:Syntax.Name.t
   -> mty:Syntax.Module_type.t option
   -> mod_expr:Syntax.Module_expr.t
   -> check_body:(Scope.t -> at:Mode_rules.Expected.t -> Typed.Expr.t)
   -> Typed.Expr.t
+
+(** Checks a [struct ... end] locally inside [scope], binding its items as local
+    lets and passing the resulting [Local_module.t] to [k]. Used to materialise
+    an implicit functor applied to a local struct argument. *)
+val check_local_struct
+  :  Callbacks.t
+  -> Fresh.t
+  -> Scope.t
+  -> at:Mode_rules.Expected.t
+  -> name:string
+  -> Syntax.Toplevel.t list
+  -> k:(Scope.t -> Local_module.t -> Typed.Expr.t)
+  -> Typed.Expr.t
+
+(** Checks whether [source] satisfies [compiled_sig], reporting any mismatches
+    through [Scope.report] and returning whether it succeeded. *)
+val check_local_matches_sig
+  :  Callbacks.t
+  -> Fresh.t
+  -> Scope.t
+  -> loc:Loc.t
+  -> name:string
+  -> source:Local_module.t
+  -> Compiled_sig.t
+  -> bool

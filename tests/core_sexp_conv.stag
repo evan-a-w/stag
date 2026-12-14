@@ -40,26 +40,39 @@ let conversions name ty = [
 ]
 
 include%inline .~(conversions "int" (type int))
-  let sexp_of_int = Core.Sexp.sexp_of_int
-  let int_of_sexp = Core.Sexp.int_of_sexp
-  let int_of_sexp_raising = Core.Sexp.int_of_sexp_exn
+  let sexp_of_int = fun (v : int) -> Core.Sexp.encode v
+
+  let int_of_sexp =
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[int, Core.Sexp.Of_sexp_error.t])
+
+  let int_of_sexp_raising =
+    fun (sexp : Core.Sexp.t) -> (Core.Sexp.decode_exn sexp : int)
 end%inline
 
 include%inline .~(conversions "ints" (type list[option[int]]))
-  let sexp_of_ints =
-    Core.Sexp.sexp_of_list (Core.Sexp.sexp_of_option Core.Sexp.sexp_of_int)
+  let sexp_of_ints = fun (v : list[option[int]]) -> Core.Sexp.encode v
 
   let ints_of_sexp =
-    Core.Sexp.list_of_sexp (Core.Sexp.option_of_sexp Core.Sexp.int_of_sexp)
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[list[option[int]],
+                                      Core.Sexp.Of_sexp_error.t])
 
   let ints_of_sexp_raising =
-    Core.Sexp.list_of_sexp_exn (Core.Sexp.option_of_sexp Core.Sexp.int_of_sexp)
+    fun (sexp : Core.Sexp.t) -> (Core.Sexp.decode_exn sexp : list[option[int]])
 end%inline
 
 include%inline .~(conversions "points" (type list[Geometry.point]))
-  let sexp_of_points = Core.Sexp.sexp_of_list Geometry.sexp_of_point
-  let points_of_sexp = Core.Sexp.list_of_sexp Geometry.point_of_sexp
-  let points_of_sexp_raising = Core.Sexp.list_of_sexp_exn Geometry.point_of_sexp
+  let sexp_of_points = fun (v : list[Geometry.point]) -> Core.Sexp.encode v
+
+  let points_of_sexp =
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[list[Geometry.point],
+                                      Core.Sexp.Of_sexp_error.t])
+
+  let points_of_sexp_raising =
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode_exn sexp : list[Geometry.point])
 end%inline
 
 let%expect_test "named types are converted by their conversions" =
@@ -93,15 +106,26 @@ let%expect_test "errors" =
     |}]
 
 include%inline .~(conversions "sx" (type Core.Sexp.t))
-  let sexp_of_sx = Core.Sexp.sexp_of_t
-  let sx_of_sexp = Core.Sexp.t_of_sexp
-  let sx_of_sexp_raising = Core.Sexp.t_of_sexp_exn
+  let sexp_of_sx = fun (v : Core.Sexp.t) -> Core.Sexp.encode v
+
+  let sx_of_sexp =
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[Core.Sexp.t, Core.Sexp.Of_sexp_error.t])
+
+  let sx_of_sexp_raising =
+    fun (sexp : Core.Sexp.t) -> (Core.Sexp.decode_exn sexp : Core.Sexp.t)
 end%inline
 
 include%inline .~(conversions "sexps" (type list[Core.Sexp.t]))
-  let sexp_of_sexps = Core.Sexp.sexp_of_list Core.Sexp.sexp_of_t
-  let sexps_of_sexp = Core.Sexp.list_of_sexp Core.Sexp.t_of_sexp
-  let sexps_of_sexp_raising = Core.Sexp.list_of_sexp_exn Core.Sexp.t_of_sexp
+  let sexp_of_sexps = fun (v : list[Core.Sexp.t]) -> Core.Sexp.encode v
+
+  let sexps_of_sexp =
+    fun (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[list[Core.Sexp.t],
+                                      Core.Sexp.Of_sexp_error.t])
+
+  let sexps_of_sexp_raising =
+    fun (sexp : Core.Sexp.t) -> (Core.Sexp.decode_exn sexp : list[Core.Sexp.t])
 end%inline
 
 let%expect_test "Sexp.t is converted as itself" =
@@ -118,161 +142,411 @@ let%expect_test "Sexp.t is converted as itself" =
 
 include%inline .~(conversions "pair" (type (int * (string * bool))))
   let sexp_of_pair =
-    fun v ->
-      match v with
-      | v0, (v1_0, v1_1) ->
-        Core.Sexp.List [
-          Core.Sexp.sexp_of_int v0;
-          Core.Sexp.List [
-            Core.Sexp.sexp_of_string v1_0;
-            Core.Sexp.sexp_of_bool v1_1;
-          ];
-        ]
+    fun (v : int * (string * bool)) ->
+      (let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+         string * bool =
+         struct
+           type nonrec t = string * bool
+
+           let to_sexp (v : t) : Core.Sexp.t =
+             match v with
+             | v0, v1 ->
+               Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+           let of_sexp_exn (sexp : Core.Sexp.t) : t =
+             match sexp with
+             | Core.Sexp.List [v0; v1] ->
+               (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+             | _ -> Core.Sexp.Deriving.tuple_error "sexp_of" 2 sexp
+
+           let of_sexp (sexp : Core.Sexp.t) =
+             Core.Sexp.Deriving.catch of_sexp_exn sexp
+         end
+       in
+       (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+          int * (string * bool) =
+          struct
+            type nonrec t = int * (string * bool)
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "sexp_of" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.encode v)
+         [@implicit.fallback])
+        [@implicit.fallback]
 
   let pair_of_sexp =
-    Core.Sexp.Deriving.catch
-      (fun sexp ->
-         match sexp with
-         | Core.Sexp.List [v0; v1] ->
-           (Core.Sexp.int_of_sexp_exn v0,
-            match v1 with
-            | Core.Sexp.List [v1_0; v1_1] ->
-              (Core.Sexp.string_of_sexp_exn v1_0,
-               Core.Sexp.bool_of_sexp_exn v1_1)
-            | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 v1)
-         | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp)
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          string * bool =
+          struct
+            type nonrec t = string * bool
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+           int * (string * bool) =
+           struct
+             type nonrec t = int * (string * bool)
+
+             let to_sexp (v : t) : Core.Sexp.t =
+               match v with
+               | v0, v1 ->
+                 Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+             let of_sexp_exn (sexp : Core.Sexp.t) : t =
+               match sexp with
+               | Core.Sexp.List [v0; v1] ->
+                 (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+               | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp
+
+             let of_sexp (sexp : Core.Sexp.t) =
+               Core.Sexp.Deriving.catch of_sexp_exn sexp
+           end
+         in
+         Core.Sexp.decode sexp)
+          [@implicit.fallback])
+         [@implicit.fallback] : result[int * (string * bool),
+                                       Core.Sexp.Of_sexp_error.t])
 
   let pair_of_sexp_raising =
-    fun sexp ->
-      match sexp with
-      | Core.Sexp.List [v0; v1] ->
-        (Core.Sexp.int_of_sexp_exn v0,
-         match v1 with
-         | Core.Sexp.List [v1_0; v1_1] ->
-           (Core.Sexp.string_of_sexp_exn v1_0, Core.Sexp.bool_of_sexp_exn v1_1)
-         | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 v1)
-      | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          string * bool =
+          struct
+            type nonrec t = string * bool
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+           int * (string * bool) =
+           struct
+             type nonrec t = int * (string * bool)
+
+             let to_sexp (v : t) : Core.Sexp.t =
+               match v with
+               | v0, v1 ->
+                 Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+             let of_sexp_exn (sexp : Core.Sexp.t) : t =
+               match sexp with
+               | Core.Sexp.List [v0; v1] ->
+                 (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+               | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+
+             let of_sexp (sexp : Core.Sexp.t) =
+               Core.Sexp.Deriving.catch of_sexp_exn sexp
+           end
+         in
+         Core.Sexp.decode_exn sexp)
+          [@implicit.fallback])
+         [@implicit.fallback] : int * (string * bool))
 end%inline
 
 include%inline .~(conversions
                     "tag"
                     (type [`A | `B of int | `C of int * string]))
   let sexp_of_tag =
-    let sexp_of : [`A of unit | `B of int | `C of int * string] -> Core.Sexp.t =
-      fun v ->
-        match v with
-        | `A -> Core.Sexp.Atom "A"
-        | `B v0 -> Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.sexp_of_int v0]
-        | `C (v0_0, v0_1) ->
-          Core.Sexp.List [
-            Core.Sexp.Atom "C";
-            Core.Sexp.List [
-              Core.Sexp.sexp_of_int v0_0;
-              Core.Sexp.sexp_of_string v0_1;
-            ];
-          ]
-    in
-    sexp_of
+    fun (v : [`A of unit | `B of int | `C of int * string]) ->
+      (let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+         int * string =
+         struct
+           type nonrec t = int * string
+
+           let to_sexp (v : t) : Core.Sexp.t =
+             match v with
+             | v0, v1 ->
+               Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+           let of_sexp_exn (sexp : Core.Sexp.t) : t =
+             match sexp with
+             | Core.Sexp.List [v0; v1] ->
+               (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+             | _ -> Core.Sexp.Deriving.tuple_error "sexp_of" 2 sexp
+
+           let of_sexp (sexp : Core.Sexp.t) =
+             Core.Sexp.Deriving.catch of_sexp_exn sexp
+         end
+       in
+       (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+          [`A of unit | `B of int | `C of int * string] =
+          struct
+            type nonrec t = [`A of unit | `B of int | `C of int * string]
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | `A -> Core.Sexp.Atom "A"
+              | `B v0 ->
+                Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+              | `C v0 ->
+                Core.Sexp.List [Core.Sexp.Atom "C"; Core.Sexp.encode v0]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.Atom "A" -> `A
+              | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
+                `B (Core.Sexp.decode_exn v0)
+              | Core.Sexp.List [Core.Sexp.Atom "C"; v0] ->
+                `C (Core.Sexp.decode_exn v0)
+              | _ ->
+                Core.Sexp.Deriving.poly_variant_error
+                  "sexp_of"
+                  ["A"]
+                  ["B"; "C"]
+                  sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.encode v)
+         [@implicit.fallback])
+        [@implicit.fallback]
 
   let tag_of_sexp =
-    let of_sexp : Core.Sexp.t ->
-        result[[`A of unit | `B of int | `C of int * string],
-               Core.Sexp.Of_sexp_error.t] =
-      Core.Sexp.Deriving.catch
-        (fun sexp ->
-           match sexp with
-           | Core.Sexp.Atom "A" -> `A
-           | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
-             `B (Core.Sexp.int_of_sexp_exn v0)
-           | Core.Sexp.List [Core.Sexp.Atom "C"; v0] ->
-             `C
-               (match v0 with
-                | Core.Sexp.List [v0_0; v0_1] ->
-                  (Core.Sexp.int_of_sexp_exn v0_0,
-                   Core.Sexp.string_of_sexp_exn v0_1)
-                | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 v0)
-           | _ ->
-             Core.Sexp.Deriving.poly_variant_error
-               "of_sexp"
-               ["A"]
-               ["B"; "C"]
-               sexp)
-    in
-    of_sexp
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          int * string =
+          struct
+            type nonrec t = int * string
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+           [`A of unit | `B of int | `C of int * string] =
+           struct
+             type nonrec t = [`A of unit | `B of int | `C of int * string]
+
+             let to_sexp (v : t) : Core.Sexp.t =
+               match v with
+               | `A -> Core.Sexp.Atom "A"
+               | `B v0 ->
+                 Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+               | `C v0 ->
+                 Core.Sexp.List [Core.Sexp.Atom "C"; Core.Sexp.encode v0]
+
+             let of_sexp_exn (sexp : Core.Sexp.t) : t =
+               match sexp with
+               | Core.Sexp.Atom "A" -> `A
+               | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
+                 `B (Core.Sexp.decode_exn v0)
+               | Core.Sexp.List [Core.Sexp.Atom "C"; v0] ->
+                 `C (Core.Sexp.decode_exn v0)
+               | _ ->
+                 Core.Sexp.Deriving.poly_variant_error
+                   "of_sexp"
+                   ["A"]
+                   ["B"; "C"]
+                   sexp
+
+             let of_sexp (sexp : Core.Sexp.t) =
+               Core.Sexp.Deriving.catch of_sexp_exn sexp
+           end
+         in
+         Core.Sexp.decode sexp)
+          [@implicit.fallback])
+         [@implicit.fallback] : result[[`A of unit |
+                                        `B of int |
+                                        `C of int * string],
+                                       Core.Sexp.Of_sexp_error.t])
 
   let tag_of_sexp_raising =
-    let of_sexp_raising : Core.Sexp.t ->
-        [`A of unit | `B of int | `C of int * string] =
-      fun sexp ->
-        match sexp with
-        | Core.Sexp.Atom "A" -> `A
-        | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
-          `B (Core.Sexp.int_of_sexp_exn v0)
-        | Core.Sexp.List [Core.Sexp.Atom "C"; v0] ->
-          `C
-            (match v0 with
-             | Core.Sexp.List [v0_0; v0_1] ->
-               (Core.Sexp.int_of_sexp_exn v0_0,
-                Core.Sexp.string_of_sexp_exn v0_1)
-             | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 v0)
-        | _ ->
-          Core.Sexp.Deriving.poly_variant_error
-            "of_sexp_raising"
-            ["A"]
-            ["B"; "C"]
-            sexp
-    in
-    of_sexp_raising
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          int * string =
+          struct
+            type nonrec t = int * string
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+           [`A of unit | `B of int | `C of int * string] =
+           struct
+             type nonrec t = [`A of unit | `B of int | `C of int * string]
+
+             let to_sexp (v : t) : Core.Sexp.t =
+               match v with
+               | `A -> Core.Sexp.Atom "A"
+               | `B v0 ->
+                 Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+               | `C v0 ->
+                 Core.Sexp.List [Core.Sexp.Atom "C"; Core.Sexp.encode v0]
+
+             let of_sexp_exn (sexp : Core.Sexp.t) : t =
+               match sexp with
+               | Core.Sexp.Atom "A" -> `A
+               | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
+                 `B (Core.Sexp.decode_exn v0)
+               | Core.Sexp.List [Core.Sexp.Atom "C"; v0] ->
+                 `C (Core.Sexp.decode_exn v0)
+               | _ ->
+                 Core.Sexp.Deriving.poly_variant_error
+                   "of_sexp_raising"
+                   ["A"]
+                   ["B"; "C"]
+                   sexp
+
+             let of_sexp (sexp : Core.Sexp.t) =
+               Core.Sexp.Deriving.catch of_sexp_exn sexp
+           end
+         in
+         Core.Sexp.decode_exn sexp)
+          [@implicit.fallback])
+         [@implicit.fallback] : [`A of unit | `B of int | `C of int * string])
 end%inline
 
 include%inline .~(conversions "tags" (type list[[`A | `B of int]]))
   let sexp_of_tags =
-    let sexp_of : list[[`A of unit | `B of int]] -> Core.Sexp.t =
-      Core.Sexp.sexp_of_list
-        (fun v ->
-           match v with
-           | `A -> Core.Sexp.Atom "A"
-           | `B v0 ->
-             Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.sexp_of_int v0])
-    in
-    sexp_of
+    fun (v : list[[`A of unit | `B of int]]) ->
+      (let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+         [`A of unit | `B of int] =
+         struct
+           type nonrec t = [`A of unit | `B of int]
+
+           let to_sexp (v : t) : Core.Sexp.t =
+             match v with
+             | `A -> Core.Sexp.Atom "A"
+             | `B v0 -> Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+
+           let of_sexp_exn (sexp : Core.Sexp.t) : t =
+             match sexp with
+             | Core.Sexp.Atom "A" -> `A
+             | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
+               `B (Core.Sexp.decode_exn v0)
+             | _ ->
+               Core.Sexp.Deriving.poly_variant_error "sexp_of" ["A"] ["B"] sexp
+
+           let of_sexp (sexp : Core.Sexp.t) =
+             Core.Sexp.Deriving.catch of_sexp_exn sexp
+         end
+       in
+       Core.Sexp.encode v)
+        [@implicit.fallback]
 
   let tags_of_sexp =
-    let of_sexp : Core.Sexp.t ->
-        result[list[[`A of unit | `B of int]], Core.Sexp.Of_sexp_error.t] =
-      Core.Sexp.list_of_sexp
-        (Core.Sexp.Deriving.catch
-           (fun sexp ->
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          [`A of unit | `B of int] =
+          struct
+            type nonrec t = [`A of unit | `B of int]
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | `A -> Core.Sexp.Atom "A"
+              | `B v0 ->
+                Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
               match sexp with
               | Core.Sexp.Atom "A" -> `A
               | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
-                `B (Core.Sexp.int_of_sexp_exn v0)
+                `B (Core.Sexp.decode_exn v0)
               | _ ->
-                Core.Sexp.Deriving.poly_variant_error
-                  "of_sexp"
-                  ["A"]
-                  ["B"]
-                  sexp))
-    in
-    of_sexp
+                Core.Sexp.Deriving.poly_variant_error "of_sexp" ["A"] ["B"] sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.decode sexp)
+         [@implicit.fallback] : result[list[[`A of unit | `B of int]],
+                                       Core.Sexp.Of_sexp_error.t])
 
   let tags_of_sexp_raising =
-    let of_sexp_raising : Core.Sexp.t -> list[[`A of unit | `B of int]] =
-      Core.Sexp.list_of_sexp_exn
-        (Core.Sexp.Deriving.catch
-           (fun sexp ->
+    fun (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          [`A of unit | `B of int] =
+          struct
+            type nonrec t = [`A of unit | `B of int]
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | `A -> Core.Sexp.Atom "A"
+              | `B v0 ->
+                Core.Sexp.List [Core.Sexp.Atom "B"; Core.Sexp.encode v0]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
               match sexp with
               | Core.Sexp.Atom "A" -> `A
               | Core.Sexp.List [Core.Sexp.Atom "B"; v0] ->
-                `B (Core.Sexp.int_of_sexp_exn v0)
+                `B (Core.Sexp.decode_exn v0)
               | _ ->
                 Core.Sexp.Deriving.poly_variant_error
                   "of_sexp_raising"
                   ["A"]
                   ["B"]
-                  sexp))
-    in
-    of_sexp_raising
+                  sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.decode_exn sexp)
+         [@implicit.fallback] : list[[`A of unit | `B of int]])
 end%inline
 
 let%expect_test "tuples and polymorphic variants are converted in place" =
@@ -297,78 +571,141 @@ let%expect_test "tuples and polymorphic variants are converted in place" =
     Error of_sexp_raising: polymorphic variant tag takes an argument: B
     |}]
 
-let%expect_test "tuple and variant errors are of the generator" =
+let%expect_test "tuple and variant errors come from the selected converter" =
   parse sexp_of_pair pair_of_sexp "(1 2 3)";
   parse sexp_of_tag tag_of_sexp "D";
   parse sexp_of_tag tag_of_sexp "(A 1)";
   parse_raising sexp_of_tag tag_of_sexp_raising "(B)";
   [%expect {|
-    Error of_sexp: tuple of size 2 expected: (1 2 3)
+    Error pair_of_sexp: list of two elements needed: (1 2 3)
     Error of_sexp: no matching variant found: D
     Error of_sexp: polymorphic variant does not take arguments: (A 1)
     Error of_sexp_raising: polymorphic variant tag "B" has incorrect number of arguments: (B)
     |}]
 
-(* A type variable ['a] is converted by [_of_a], where the code is spliced,
-   as in a struct quote's function taking it. *)
+(* A type variable ['a] becomes an implicit [{P_a : Core.Sexp.Sexp}] parameter. *)
 include%inline .~.< struct
-  let sexp_of_tagged _of_a = .~(Core.Sexp.sexp_of (type (string * 'a)))
-  let tagged_of_sexp _of_a = .~(Core.Sexp.of_sexp (type (string * 'a)))
+  let sexp_of_tagged = .~(Core.Sexp.sexp_of (type (string * 'a)))
+  let tagged_of_sexp = .~(Core.Sexp.of_sexp (type (string * 'a)))
 
-  let tagged_of_sexp_raising _of_a =
+  let tagged_of_sexp_raising =
     .~(Core.Sexp.of_sexp_raising (type (string * 'a)))
 
-  let sexp_of_var _of_a = .~(Core.Sexp.sexp_of (type 'a))
-  let var_of_sexp _of_a = .~(Core.Sexp.of_sexp (type 'a))
-  let var_of_sexp_raising _of_a = .~(Core.Sexp.of_sexp_raising (type 'a))
+  let sexp_of_var = .~(Core.Sexp.sexp_of (type 'a))
+  let var_of_sexp = .~(Core.Sexp.of_sexp (type 'a))
+  let var_of_sexp_raising = .~(Core.Sexp.of_sexp_raising (type 'a))
 end >.
-  let sexp_of_tagged _of_a =
-    fun v ->
-      match v with
-      | v0, v1 -> Core.Sexp.List [Core.Sexp.sexp_of_string v0; _of_a v1]
+  let sexp_of_tagged =
+    fun {P_a : Core.Sexp.Sexp} (v : string * P_a.t) ->
+      (let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+         string * P_a.t =
+         struct
+           type nonrec t = string * P_a.t
 
-  let tagged_of_sexp _of_a =
-    Core.Sexp.Deriving.catch
-      (fun sexp ->
-         match sexp with
-         | Core.Sexp.List [v0; v1] ->
-           (Core.Sexp.string_of_sexp_exn v0, Core.Sexp.of_sexp_exn _of_a v1)
-         | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp)
+           let to_sexp (v : t) : Core.Sexp.t =
+             match v with
+             | v0, v1 ->
+               Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
 
-  let tagged_of_sexp_raising _of_a =
-    fun sexp ->
-      match sexp with
-      | Core.Sexp.List [v0; v1] ->
-        (Core.Sexp.string_of_sexp_exn v0, Core.Sexp.of_sexp_exn _of_a v1)
-      | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+           let of_sexp_exn (sexp : Core.Sexp.t) : t =
+             match sexp with
+             | Core.Sexp.List [v0; v1] ->
+               (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+             | _ -> Core.Sexp.Deriving.tuple_error "sexp_of" 2 sexp
 
-  let sexp_of_var _of_a = _of_a
-  let var_of_sexp _of_a = _of_a
-  let var_of_sexp_raising _of_a = Core.Sexp.of_sexp_exn _of_a
+           let of_sexp (sexp : Core.Sexp.t) =
+             Core.Sexp.Deriving.catch of_sexp_exn sexp
+         end
+       in
+       Core.Sexp.encode v)
+        [@implicit.fallback]
+
+  let tagged_of_sexp =
+    fun {P_a : Core.Sexp.Sexp} (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          string * P_a.t =
+          struct
+            type nonrec t = string * P_a.t
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.decode sexp)
+         [@implicit.fallback] : result[string * P_a.t,
+                                       Core.Sexp.Of_sexp_error.t])
+
+  let tagged_of_sexp_raising =
+    fun {P_a : Core.Sexp.Sexp} (sexp : Core.Sexp.t) ->
+      ((let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          string * P_a.t =
+          struct
+            type nonrec t = string * P_a.t
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | v0, v1 ->
+                Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.List [v0; v1] ->
+                (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+              | _ -> Core.Sexp.Deriving.tuple_error "of_sexp_raising" 2 sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        Core.Sexp.decode_exn sexp)
+         [@implicit.fallback] : string * P_a.t)
+
+  let sexp_of_var = fun {P_a : Core.Sexp.Sexp} (v : P_a.t) -> Core.Sexp.encode v
+
+  let var_of_sexp =
+    fun {P_a : Core.Sexp.Sexp} (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode sexp : result[P_a.t, Core.Sexp.Of_sexp_error.t])
+
+  let var_of_sexp_raising =
+    fun {P_a : Core.Sexp.Sexp} (sexp : Core.Sexp.t) ->
+      (Core.Sexp.decode_exn sexp : P_a.t)
 end%inline
 
 let%expect_test "type variables" =
-  print_sexp (sexp_of_tagged Core.Sexp.sexp_of_int ("a", 1));
+  print_sexp (sexp_of_tagged ("a", 1));
   parse
-    (sexp_of_tagged Core.Sexp.sexp_of_int)
-    (tagged_of_sexp Core.Sexp.int_of_sexp)
+    (fun (x : string * int) -> sexp_of_tagged x)
+    (fun s ->
+       (tagged_of_sexp s : result[string * int, Core.Sexp.Of_sexp_error.t]))
     "(a 1)";
   parse
-    (sexp_of_tagged Core.Sexp.sexp_of_int)
-    (tagged_of_sexp Core.Sexp.int_of_sexp)
+    (fun (x : string * int) -> sexp_of_tagged x)
+    (fun s ->
+       (tagged_of_sexp s : result[string * int, Core.Sexp.Of_sexp_error.t]))
     "(a b)";
   parse_raising
-    (sexp_of_tagged Core.Sexp.sexp_of_int)
-    (tagged_of_sexp_raising Core.Sexp.int_of_sexp)
+    (fun (x : string * int) -> sexp_of_tagged x)
+    (fun s -> (tagged_of_sexp_raising s : string * int))
     "(a 2)";
-  print_sexp (sexp_of_var Core.Sexp.sexp_of_int 3);
+  print_sexp (sexp_of_var 3);
   parse
-    (sexp_of_var Core.Sexp.sexp_of_int)
-    (var_of_sexp Core.Sexp.int_of_sexp)
+    (fun (x : int) -> sexp_of_var x)
+    (fun s -> (var_of_sexp s : result[int, Core.Sexp.Of_sexp_error.t]))
     "a";
   parse_raising
-    (sexp_of_var Core.Sexp.sexp_of_int)
-    (var_of_sexp_raising Core.Sexp.int_of_sexp)
+    (fun (x : int) -> sexp_of_var x)
+    (fun s -> (var_of_sexp_raising s : int))
     "4";
   [%expect {|
     (a 1)
@@ -387,19 +724,55 @@ include%inline .~.< struct
   let shown = .~(Core.Sexp.sexp_of (type list[int * [`X | `Y]])) pairs
 end >.
   let shown =
-    (let sexp_of : list[int * [`X of unit | `Y of unit]] -> Core.Sexp.t =
-       Core.Sexp.sexp_of_list
-         (fun v ->
-            match v with
-            | v0, v1 ->
-              Core.Sexp.List [
-                Core.Sexp.sexp_of_int v0;
-                (match v1 with
-                 | `X -> Core.Sexp.Atom "X"
-                 | `Y -> Core.Sexp.Atom "Y");
-              ])
-     in
-     sexp_of)
+    (fun (v : list[int * [`X of unit | `Y of unit]]) ->
+       (let implicit module Sexp_anon_0 : Core.Sexp.Sexp with type t =
+          [`X of unit | `Y of unit] =
+          struct
+            type nonrec t = [`X of unit | `Y of unit]
+
+            let to_sexp (v : t) : Core.Sexp.t =
+              match v with
+              | `X -> Core.Sexp.Atom "X"
+              | `Y -> Core.Sexp.Atom "Y"
+
+            let of_sexp_exn (sexp : Core.Sexp.t) : t =
+              match sexp with
+              | Core.Sexp.Atom "X" -> `X
+              | Core.Sexp.Atom "Y" -> `Y
+              | _ ->
+                Core.Sexp.Deriving.poly_variant_error
+                  "sexp_of"
+                  ["X"; "Y"]
+                  []
+                  sexp
+
+            let of_sexp (sexp : Core.Sexp.t) =
+              Core.Sexp.Deriving.catch of_sexp_exn sexp
+          end
+        in
+        (let implicit module Sexp_anon_1 : Core.Sexp.Sexp with type t =
+           int * [`X of unit | `Y of unit] =
+           struct
+             type nonrec t = int * [`X of unit | `Y of unit]
+
+             let to_sexp (v : t) : Core.Sexp.t =
+               match v with
+               | v0, v1 ->
+                 Core.Sexp.List [Core.Sexp.encode v0; Core.Sexp.encode v1]
+
+             let of_sexp_exn (sexp : Core.Sexp.t) : t =
+               match sexp with
+               | Core.Sexp.List [v0; v1] ->
+                 (Core.Sexp.decode_exn v0, Core.Sexp.decode_exn v1)
+               | _ -> Core.Sexp.Deriving.tuple_error "sexp_of" 2 sexp
+
+             let of_sexp (sexp : Core.Sexp.t) =
+               Core.Sexp.Deriving.catch of_sexp_exn sexp
+           end
+         in
+         Core.Sexp.encode v)
+          [@implicit.fallback])
+         [@implicit.fallback])
       pairs
 end%inline
 
@@ -415,11 +788,14 @@ module Shadowing = struct
   let sexp_of_int (i : int) = "shadowed"
 
   include%inline .~(conversions "ints" (type list[int]))
-    let sexp_of_ints = .Core.Sexp.sexp_of_list .Core.Sexp.sexp_of_int
-    let ints_of_sexp = .Core.Sexp.list_of_sexp .Core.Sexp.int_of_sexp
+    let sexp_of_ints = fun (v : list[int]) -> .Core.Sexp.encode v
+
+    let ints_of_sexp =
+      fun (sexp : .Core.Sexp.t) ->
+        (.Core.Sexp.decode sexp : result[list[int], .Core.Sexp.Of_sexp_error.t])
 
     let ints_of_sexp_raising =
-      .Core.Sexp.list_of_sexp_exn .Core.Sexp.int_of_sexp
+      fun (sexp : .Core.Sexp.t) -> (.Core.Sexp.decode_exn sexp : list[int])
   end%inline
 
   let direct = .~(.Core.Sexp.sexp_of (type list[int])) [3; 4]
@@ -444,7 +820,8 @@ let direct_of_sexp sexp =
 let direct_of_sexp_raising sexp =
   .~(Core.Sexp.of_sexp_raising (type (string * Geometry.point))) sexp
 
-let sexp_of_pairs _of_a v = .~(Core.Sexp.sexp_of (type list[string * 'a])) v
+let sexp_of_pairs {P_a : Core.Sexp.Sexp} (v : list[string * P_a.t]) =
+  .~(Core.Sexp.sexp_of (type list[string * P_a.t])) v
 
 let%expect_test "spliced as expressions" =
   print_sexp direct;
@@ -460,7 +837,7 @@ let%expect_test "spliced as expressions" =
     .~(Core.Sexp.sexp_of (type (string * Geometry.point)))
     direct_of_sexp_raising
     "(a ((x 1) (y 2)))";
-  print_sexp (sexp_of_pairs Core.Sexp.sexp_of_bool [("a", true)]);
+  print_sexp (sexp_of_pairs [("a", true)]);
   [%expect {|
     ((1 ((x 2) (y 3))))
     ((B 1))
@@ -472,15 +849,22 @@ let%expect_test "spliced as expressions" =
 (* A conversion using itself, by a splice in its own body. *)
 type tree = Leaf of int | Node of list[tree]
 
-let sexp_of_tree t =
-  match t with
-  | Leaf n -> .~(Core.Sexp.sexp_of (type (string * int))) ("Leaf", n)
-  | Node ts ->
-    Core.Sexp.List [
-      Core.Sexp.Atom "Node";
-      .~(Core.Sexp.sexp_of (type list[tree])) ts;
-    ]
+implicit module Sexp_tree : Core.Sexp.Sexp with type t = tree = struct
+  type nonrec t = tree
+
+  let to_sexp t =
+    match t with
+    | Leaf n -> .~(Core.Sexp.sexp_of (type (string * int))) ("Leaf", n)
+    | Node ts ->
+      Core.Sexp.List [
+        Core.Sexp.Atom "Node";
+        .~(Core.Sexp.sexp_of (type list[tree])) ts;
+      ]
+
+  let of_sexp_exn s = raise (Failure "unused")
+  let of_sexp s = Core.Sexp.Deriving.catch of_sexp_exn s
+end
 
 let%expect_test "recursive" =
-  print_sexp (sexp_of_tree (Node [Leaf 1; Node [Leaf 2]; Node []]));
+  print_sexp (Core.Sexp.encode (Node [Leaf 1; Node [Leaf 2]; Node []]));
   [%expect {| (Node ((Leaf 1) (Node ((Leaf 2))) (Node ()))) |}]

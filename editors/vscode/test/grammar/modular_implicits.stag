@@ -1,0 +1,132 @@
+(* SYNTAX TEST "source.stag" "modular implicits"
+module type Copy = sig
+  type t
+  val copy : t @ local -> t
+end
+
+implicit module Int_copy : Copy with type t = int = struct
+(* <-------- keyword.other.implicit.stag
+(*       ^^^^^^ storage.type.module.stag
+(*              ^^^^^^^^ entity.name.namespace.stag
+  type t = int
+  let copy x = x
+end
+
+implicit module Array_copy ['a] {E : Copy with type t = 'a} : Copy with type t = array['a] = struct
+(* <-------- keyword.other.implicit.stag
+(*       ^^^^^^ storage.type.module.stag
+(*              ^^^^^^^^^^ entity.name.namespace.stag
+(*                          ^^ entity.name.type.parameter.stag
+(*                              ^ punctuation.section.braces.begin.stag
+(*                               ^ entity.name.namespace.stag
+(*                                 ^ keyword.operator.colon.stag
+(*                                   ^^^^ entity.name.type.module.stag
+(*                                        ^^^^ keyword.control.with.stag
+  type t = array['a]
+  let copy a = a
+end
+
+implicit module Shallow_ptr = Ptr.Shallow_copy
+(* <-------- keyword.other.implicit.stag
+(*       ^^^^^^ storage.type.module.stag
+(*              ^^^^^^^^^^^ entity.name.namespace.stag
+
+let copy {C : Core.Copy} (x : C.t @ local) : C.t = C.copy x
+(*       ^ punctuation.section.braces.begin.stag
+(*        ^ entity.name.namespace.stag
+(*          ^ keyword.operator.colon.stag
+(*            ^^^^ entity.name.namespace.stag
+(*                ^ punctuation.accessor.stag
+(*                 ^^^^ entity.name.type.module.stag
+
+let copy_root {C : .Core.Copy} (x : C.t) = C.copy x
+(*                 ^ punctuation.accessor.root.stag
+(*                  ^^^^ entity.name.namespace.stag
+(*                       ^^^^ entity.name.type.module.stag
+
+let use x =
+  let implicit module P = Ptr.Shallow_copy in
+(*^^^ keyword.other.let.stag
+(*    ^^^^^^^^ keyword.other.implicit.stag
+(*             ^^^^^^ storage.type.module.stag
+(*                    ^ entity.name.namespace.stag
+  let a = copy {My_custom_copy} x in
+(*             ^ punctuation.section.braces.begin.stag
+(*              ^^^^^^^^^^^^^^ entity.name.namespace.stag
+(*                            ^ punctuation.section.braces.end.stag
+  let b = copy {Mod.My_copy} x in
+(*              ^^^ entity.name.namespace.stag
+(*                 ^ punctuation.accessor.stag
+(*                  ^^^^^^^ entity.name.namespace.stag
+  let c = copy {.Mod.My_copy} x in
+(*              ^ punctuation.accessor.root.stag
+(*               ^^^ entity.name.namespace.stag
+(*                   ^^^^^^^ entity.name.namespace.stag
+  let c2 = copy {F(A)} x in
+(*              ^ punctuation.section.braces.begin.stag
+(*               ^ entity.name.namespace.stag
+(*                ^ punctuation.section.parens.begin.stag
+(*                 ^ entity.name.namespace.stag
+(*                  ^ punctuation.section.parens.end.stag
+(*                   ^ punctuation.section.braces.end.stag
+  let c3 = copy {.Mod.F(.Mod.A).Sub} x in
+(*              ^ punctuation.section.braces.begin.stag
+(*               ^ punctuation.accessor.root.stag
+(*                ^^^ entity.name.namespace.stag
+(*                   ^ punctuation.accessor.stag
+(*                    ^ entity.name.namespace.stag
+(*                     ^ punctuation.section.parens.begin.stag
+(*                      ^ punctuation.accessor.root.stag
+(*                       ^^^ entity.name.namespace.stag
+(*                          ^ punctuation.accessor.stag
+(*                           ^ entity.name.namespace.stag
+(*                            ^ punctuation.section.parens.end.stag
+(*                             ^ punctuation.accessor.stag
+(*                              ^^^ entity.name.namespace.stag
+(*                                 ^ punctuation.section.braces.end.stag
+  let d = f { M.x = 1 } in
+(*            ^ entity.name.namespace.stag
+(*              ^ variable.other.stag
+  let e = f { Empty with x = 1 } in
+(*            ^^^^^ variable.other.enummember.stag
+(*                  ^^^^ keyword.control.with.stag
+  (a, b, c, d, e)
+
+let row_copy (r : {`a : int; ..'r} with ..'r : Core.Copy and ..'r : .Core.Free) = r
+(*                                      ^^ keyword.operator.row.stag
+(*                                        ^^ entity.name.type.parameter.stag
+(*                                           ^ keyword.operator.colon.stag
+(*                                             ^^^^ entity.name.namespace.stag
+(*                                                 ^ punctuation.accessor.stag
+(*                                                  ^^^^ entity.name.type.module.stag
+(*                                                           ^^ keyword.operator.row.stag
+(*                                                             ^^ entity.name.type.parameter.stag
+(*                                                                ^ keyword.operator.colon.stag
+(*                                                                  ^ punctuation.accessor.root.stag
+(*                                                                   ^^^^ entity.name.namespace.stag
+(*                                                                       ^ punctuation.accessor.stag
+(*                                                                        ^^^^ entity.name.type.module.stag
+
+let root_after_kw = implicit.x
+(*                  ^^^^^^^^ keyword.other.implicit.stag
+(*                          ^ punctuation.accessor.root.stag
+
+implicit module Fallback_copy : Copy with type t = int = struct
+  type t = int
+  let copy x = x
+end [@@implicit.fallback]
+(*  ^ punctuation.section.attribute.begin.stag
+(*   ^^ punctuation.definition.attribute.stag
+(*     ^^^^^^^^ entity.name.attribute.stag
+(*             ^ punctuation.accessor.root.stag
+(*              ^^^^^^^^ entity.name.attribute.stag
+(*                      ^ punctuation.section.attribute.end.stag
+
+let local_fallback x =
+  (let implicit module F : Copy with type t = int = Int_copy in copy x) [@implicit.fallback]
+(*                                                                      ^ punctuation.section.attribute.begin.stag
+(*                                                                       ^ punctuation.definition.attribute.stag
+(*                                                                        ^^^^^^^^ entity.name.attribute.stag
+(*                                                                                ^ punctuation.accessor.root.stag
+(*                                                                                 ^^^^^^^^ entity.name.attribute.stag
+(*                                                                                         ^ punctuation.section.attribute.end.stag

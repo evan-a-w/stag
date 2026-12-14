@@ -79,7 +79,7 @@ let%expect_test "printing a struct quote's value" =
 let names = .< struct let x = .~(Stag.Expr.int 1) end >.
 let shown =
   match names with
-  | Cons * (Stag.Toplevel.Let (name, _, _, _), Nil) -> print_endline name
+  | Cons * (Stag.Toplevel.Let (name, _, _, _, _), Nil) -> print_endline name
   | _ -> print_endline "?"
 |};
   [%expect
@@ -104,7 +104,7 @@ end >.
 
 let shown =
   match quoted with
-  | Cons * (Stag.Toplevel.Let (_, _, _, Stag.Expr.Quote *( _)), Cons * (Stag.Toplevel.Let (_, _, _, Stag.Expr.Struct_quote _), Nil)) ->
+  | Cons * (Stag.Toplevel.Let (_, _, _, _, Stag.Expr.Quote *( _)), Cons * (Stag.Toplevel.Let (_, _, _, _, Stag.Expr.Struct_quote _), Nil)) ->
     print_endline "quoted"
   | _ -> print_endline "?"
 |};
@@ -328,7 +328,7 @@ let%expect_test "a generated declaration with a type splice and a ref" =
 let helper = 1
 let t = Stag.Type_expr.con "int" Nil
 let ann = Stag.Type_expr.Splice (Ptr.make ( (Stag.Expr.var "t")))
-include .~(Cons (Box.make ( (Stag.Toplevel.Let ("x", Nil, Stag.Annot.ty ann, Stag.Code.erase .< helper >.), Nil))))
+include .~(Cons (Box.make ( (Stag.Toplevel.Let ("x", Nil, Nil, Stag.Annot.ty ann, Stag.Code.erase .< helper >.), Nil))))
 let shown = print_endline (Int.to_string x)
 |};
   [%expect

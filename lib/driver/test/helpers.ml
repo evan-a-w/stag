@@ -35,7 +35,13 @@ let typed name ty = name, { Annot.ty = Some ty; mode = None }
 
 let expr_let (name', binds, annot, equal, in_) =
   expr
-    (Let (binder name', bindings binds, { ty = annot; mode = None }, equal, in_))
+    (Let
+       ( binder name'
+       , []
+       , bindings binds
+       , { ty = annot; mode = None }
+       , equal
+       , in_ ))
 ;;
 
 let let_ name params equal in_ = expr_let (name, args params, None, equal, in_)
@@ -59,7 +65,8 @@ let tag ?arg tag = expr (Poly_variant (name tag, arg))
 let toplevel desc : Toplevel.t = none desc
 
 let top_let (name', binds, annot, e) =
-  toplevel (Let (name name', bindings binds, { ty = annot; mode = None }, e))
+  toplevel
+    (Let (name name', [], bindings binds, { ty = annot; mode = None }, e))
 ;;
 
 let top ?annot name params e = top_let (name, args params, annot, e)
