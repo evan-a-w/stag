@@ -99,10 +99,17 @@ module Frame = struct
     ; inner_regions : Region_entry.t list ref
     }
 
-  let detach_frame_regions t =
+  let has_open_inner_region t =
+    List.exists !(t.inner_regions) ~f:(fun (r : Region_entry.t) -> not r.exited)
+  ;;
+
+  let detach_inner_regions t =
     List.iter !(t.inner_regions) ~f:(fun (r : Region_entry.t) ->
-      r.exited <- true);
-    t.inner_regions := [];
+      r.exited <- true)
+  ;;
+
+  let detach_frame_regions t =
+    detach_inner_regions t;
     if Fn_region.is_open t.fn_region then t.fn_region := Fn_region.Dormant
   ;;
 
@@ -117,8 +124,7 @@ module Frame = struct
   ;;
 
   let ensure_region_open rt t =
-    if List.is_empty !(t.inner_regions)
-    then Fn_region.ensure_open rt t.fn_region
+    if not (has_open_inner_region t) then Fn_region.ensure_open rt t.fn_region
   ;;
 
   (* Resolves [placement] into an actual [Heap] or [Region] placement for
@@ -136,19 +142,21 @@ module Frame = struct
     match placement with
     | Region ->
       ensure_region_open data_stack t;
-      if List.is_empty !(t.inner_regions) && not (Fn_region.is_open t.fn_region)
+      if (not (has_open_inner_region t)) && not (Fn_region.is_open t.fn_region)
       then if t.caller_has_region || has_ds_ptr then Region else Heap
       else Region
     | Caller_region ->
       if t.caller_has_region
-         && List.is_empty !(t.inner_regions)
+         && (not (has_open_inner_region t))
          && not (Fn_region.is_open t.fn_region)
       then Region
       else if has_ds_ptr
       then (
         if t.caller_has_region
         then detach_frame_regions t
-        else ensure_region_open data_stack t;
+        else (
+          detach_inner_regions t;
+          ensure_region_open data_stack t);
         Region)
       else Heap
     | Heap ->
@@ -157,7 +165,9 @@ module Frame = struct
       else (
         if t.caller_has_region
         then detach_frame_regions t
-        else ensure_region_open data_stack t;
+        else (
+          detach_inner_regions t;
+          ensure_region_open data_stack t);
         Region)
   ;;
 
@@ -324,9 +334,9 @@ type t =
   ; budget : Budget.t
   ; c_functions : C_call.t
   ; stamps : Stamp_counter.t
-  ; known_toplevels : Typed.Toplevel_ident.Hash_set.t
   ; default_global_ids : Compiled.Global_id.t Typed.Toplevel_ident.Table.t
   ; global_slots : Global_entry.t Compiled.Global_id.Table.t
+  ; immortal_closures : Nativeint.t Compiled.Fn_id.Table.t
   ; mutable persistent_roots : Root_table.Id.t list
   ; mutable check_code :
       (Run_code.t -> ty:Type.ty option -> level:int -> Typed.Expr.t Or_error.t)
@@ -356,9 +366,9 @@ let create_with_config ?gc_config ~stamps () =
   ; budget = Budget.create Limits.unlimited
   ; c_functions = C_call.create ()
   ; stamps
-  ; known_toplevels = Typed.Toplevel_ident.Hash_set.create ()
   ; default_global_ids = Typed.Toplevel_ident.Table.create ()
   ; global_slots = Compiled.Global_id.Table.create ()
+  ; immortal_closures = Compiled.Fn_id.Table.create ()
   ; persistent_roots = []
   ; check_code = None
   ; pending_exn
@@ -417,8 +427,6 @@ let add_scc t (scc : Typed.Scc.t) ~allocations =
              "Runtime_eval.add_scc: toplevel already evaluated"
                (ident : Typed.Toplevel_ident.t)]
        | Some { state = Unevaluated | Failed _; _ } | None -> ()));
-  List.iter scc.members ~f:(fun { ident; _ } ->
-    Hash_set.add t.known_toplevels ident);
   Lower.add_scc t.lower scc ~allocations;
   Hashtbl.clear t.expr_unit_cache
 ;;
@@ -1099,41 +1107,56 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
       (Eval_failed
          (Error.create_s [%message "Free variable of code evaluated" name]))
   | Make_closure { fn; placement; env_layout; captures } ->
-    let rt = Runtime_state.rt t.state in
-    let has_ds_ptr = captures_have_data_stack t frame captures in
-    let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
-    let blk =
-      Runtime_state.alloc_closure_block t.state ~placement ~fn_id:fn ~env_layout
-    in
-    Memory.store_addr dst blk;
-    let dst_env = Runtime_objects.closure_env blk in
-    for i = 0 to Array.length captures - 1 do
-      let cap = captures.(i) in
-      let dst_c = Addr.add dst_env cap.dst.offset in
-      match cap.src with
-      | Local slot ->
-        Layout_mem.copy
-          cap.dst.layout
-          ~src:(slot_addr frame.frame slot)
-          ~dst:dst_c
-      | Outer_capture place ->
-        Layout_mem.copy
-          cap.dst.layout
-          ~src:(Addr.add frame.env place.offset)
-          ~dst:dst_c
-      | Self_closure ->
-        let cur_fn = Option.value_exn frame.fn in
-        let env_owner = Memory.load_addr frame.frame in
-        materialize_self_closure
-          t
-          frame
-          ~fn:cur_fn
+    if Array.is_empty captures && Option.is_none (Lower.fn_owner t.lower fn)
+    then (
+      let blk =
+        Type_layout_util.addr_of_nativeint
+          (Hashtbl.find_or_add t.immortal_closures fn ~default:(fun () ->
+             Type_layout_util.addr_to_nativeint
+               (Runtime_state.alloc_immortal_closure_block t.state ~fn_id:fn)))
+      in
+      Memory.store_addr dst blk;
+      Done)
+    else (
+      let rt = Runtime_state.rt t.state in
+      let has_ds_ptr = captures_have_data_stack t frame captures in
+      let placement = Frame.resolve_placement rt frame ~placement ~has_ds_ptr in
+      let blk =
+        Runtime_state.alloc_closure_block
+          t.state
           ~placement
-          ~env_owner
-          ~env:frame.env
-          ~dst:dst_c
-    done;
-    Done
+          ~fn_id:fn
+          ~env_layout
+      in
+      Memory.store_addr dst blk;
+      let dst_env = Runtime_objects.closure_env blk in
+      for i = 0 to Array.length captures - 1 do
+        let cap = captures.(i) in
+        let dst_c = Addr.add dst_env cap.dst.offset in
+        match cap.src with
+        | Local slot ->
+          Layout_mem.copy
+            cap.dst.layout
+            ~src:(slot_addr frame.frame slot)
+            ~dst:dst_c
+        | Outer_capture place ->
+          Layout_mem.copy
+            cap.dst.layout
+            ~src:(Addr.add frame.env place.offset)
+            ~dst:dst_c
+        | Self_closure ->
+          let cur_fn = Option.value_exn frame.fn in
+          let env_owner = Memory.load_addr frame.frame in
+          materialize_self_closure
+            t
+            frame
+            ~fn:cur_fn
+            ~placement
+            ~env_owner
+            ~env:frame.env
+            ~dst:dst_c
+      done;
+      Done)
   | Call_direct { fn; args; arg_slots; tail = call_tail; loc } ->
     eval_args_into_slots t frame args arg_slots;
     let callee = Lower.fn t.lower fn in
@@ -1613,15 +1636,14 @@ let rec eval_expr t (frame : Frame.t) (expr : Compiled.Expr.t) ~tail ~dst
     frame.inner_regions := entry :: !(frame.inner_regions);
     Exn.protect
       ~finally:(fun () ->
+        (match !(frame.inner_regions) with
+         | top :: rest when phys_equal top entry -> frame.inner_regions := rest
+         | others ->
+           frame.inner_regions
+           := List.filter others ~f:(fun r -> not (phys_equal r entry)));
         if not entry.exited
         then (
           entry.exited <- true;
-          (match !(frame.inner_regions) with
-           | top :: rest when phys_equal top entry ->
-             frame.inner_regions := rest
-           | others ->
-             frame.inner_regions
-             := List.filter others ~f:(fun r -> not (phys_equal r entry)));
           Runtime_state.region_exit t.state entry.mark);
         if count > 0
         then
@@ -3052,7 +3074,7 @@ let eval_toplevel t ~ident =
 
 let find t ~ident =
   match Typed.Toplevel_ident.of_ident ident with
-  | Some toplevel when Hash_set.mem t.known_toplevels toplevel ->
+  | Some toplevel when Lower.mem_toplevel t.lower toplevel ->
     let%bind gid = default_global_id t ~ident:toplevel in
     let entry = global_entry t gid in
     (match entry.state with

@@ -2228,6 +2228,111 @@ let iter_scoped_paths_row row ~f =
   iter_scoped_paths ~f (stack_ Iter_start.Row row) [@nontail]
 ;;
 
+let iter_cons_ty ty ~f =
+  let visited = stack_ { Visited.unremembered = 64; table = Null } in
+  let rec iter_ty ty =
+    match ty with
+    | TVar ({ state = Link target; _ } as var) ->
+      if Visited.enter_link visited ~id:var.id ~guarded:true
+      then iter_ty target
+      else Ok ()
+    | TVar _ -> Ok ()
+    | TCon (cn, args) ->
+      (match f cn with
+       | Error _ as err -> err
+       | Ok () -> iter_args args)
+    | TArrow (ty1, ty2, _) ->
+      (match iter_ty ty1 with
+       | Ok () -> iter_ty ty2
+       | Error _ as err -> err)
+    | TTuple tys -> iter_tys tys
+    | TCode { inner; context; mode = _ } ->
+      (match iter_ty inner with
+       | Ok () -> iter_row context
+       | Error _ as err -> err)
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Visited.enter_node visited id then iter_row row else Ok ()
+    | TPackage pkg ->
+      iter_package_sig_result
+        ~on_path:(fun _ -> Ok ())
+        ~on_ty:(fun () ty -> iter_ty ty)
+        ~extend_params:(fun () _ -> ())
+        ()
+        pkg [@nontail]
+    | TImplicit { param; body } ->
+      let rec check_with_types = function
+        | [] -> Ok ()
+        | w :: rest ->
+          (match iter_args w.params with
+           | Error _ as err -> err
+           | Ok () ->
+             (match iter_ty w.rhs with
+              | Ok () -> check_with_types rest
+              | Error _ as err -> err))
+      in
+      let rec check_sig_types = function
+        | [] -> Ok ()
+        | (_, None) :: rest -> check_sig_types rest
+        | (_, Some t) :: rest ->
+          (match iter_ty t with
+           | Ok () -> check_sig_types rest
+           | Error _ as err -> err)
+      in
+      (match check_with_types param.with_types with
+       | Error _ as err -> err
+       | Ok () ->
+         (match check_sig_types param.sig_types with
+          | Error _ as err -> err
+          | Ok () ->
+            (match param.inline_sig with
+             | None -> iter_ty body
+             | Some pkg ->
+               (match
+                  iter_package_sig_result
+                    ~on_path:(fun _ -> Ok ())
+                    ~on_ty:(fun () ty -> iter_ty ty)
+                    ~extend_params:(fun () _ -> ())
+                    ()
+                    pkg
+                with
+                | Ok () -> iter_ty body
+                | Error _ as err -> err))))
+  and iter_args = function
+    | [] -> Ok ()
+    | ATy ty :: rest ->
+      (match iter_ty ty with
+       | Ok () -> iter_args rest
+       | Error _ as err -> err)
+    | ARow row :: rest ->
+      (match iter_row row with
+       | Ok () -> iter_args rest
+       | Error _ as err -> err)
+    | AMode _ :: rest -> iter_args rest
+  and iter_tys = function
+    | [] -> Ok ()
+    | ty :: rest ->
+      (match iter_ty ty with
+       | Ok () -> iter_tys rest
+       | Error _ as err -> err)
+  and iter_row row =
+    match row with
+    | REmpty -> Ok ()
+    | RExtend (_, presence, _, _, ty, rest) ->
+      (match canonical_presence presence with
+       | Absent -> iter_row rest
+       | Present | PVar _ ->
+         (match iter_ty ty with
+          | Ok () -> iter_row rest
+          | Error _ as err -> err))
+    | RVar ({ state = Link target; _ } as var) ->
+      if Visited.enter_link visited ~id:var.id ~guarded:true
+      then iter_row target
+      else Ok ()
+    | RVar _ -> Ok ()
+  in
+  iter_ty ty [@nontail]
+;;
+
 let has_weak_variable ty =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
   let rec has_ty ty =

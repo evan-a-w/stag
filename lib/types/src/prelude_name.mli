@@ -40,12 +40,36 @@ module Stag : sig
     val t : Canonical_name.t
   end
 
+  module Implicit_module_rhs : sig
+    val t : Canonical_name.t
+  end
+
   module Lit : sig
+    val t : Canonical_name.t
+  end
+
+  module Module_arg : sig
+    val t : Canonical_name.t
+  end
+
+  module Module_expr : sig
     val t : Canonical_name.t
   end
 
   module Module_ref : sig
     val t : Canonical_name.t
+  end
+
+  module Module_type : sig
+    val t : Canonical_name.t
+
+    module Constraint : sig
+      val t : Canonical_name.t
+    end
+
+    module Item : sig
+      val t : Canonical_name.t
+    end
   end
 
   module Mode_expr : sig

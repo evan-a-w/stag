@@ -1,8 +1,16 @@
 open! Import
 
+val instantiate_types
+  :  Fresh.t
+  -> rank:Type.Rank.t
+  -> (string * Type.arg) list
+  -> Compiled_sig.Param.t list
+  -> Compiled_sig.t
+  -> Compiled_sig.Param.t list * Compiled_sig.t
+
 (** Deferred modular implicit resolution engine.
 
-    Solves implicit module obligations [{M : S}] with strict 4-level precedence:
+    Solves implicit module obligations [{M : S}] in precedence order:
     1. Enclosing [{X : S}] parameters and [let implicit module] bindings
        (innermost scope first).
     2. Lexical [implicit module] declarations (current module, enclosing
@@ -10,7 +18,8 @@ open! Import
     3. Companion [implicit module]s on the nominal head types' defining modules
        and the target signature's defining module (deduplicated by canonical
        path, respecting [.stagi] seals and lazy prelude imports).
-    4. Structured fallback hook for compiler-synthesised [Free]/[Copy] instances
+    4. Explicit fallback declarations, lexical levels then companions.
+    5. Structured fallback hook for compiler-synthesised [Free]/[Copy] instances
        ([Access]-crossing, [box[t]], structural tuples/records/ variants, and
        open rows).
 
@@ -34,7 +43,6 @@ module Local_implicit : sig
     | Static_alias of
         { name : string
         ; path : Module_path.t
-        ; scope : Module_scope.t
         }
 
   type t =
@@ -66,6 +74,10 @@ module Synthesized : sig
 
   and plan =
     | Trivial
+    | Box_free of
+        { elem_ty : Type.ty
+        ; elem_resolved : resolved
+        }
     | Box_copy of
         { elem_ty : Type.ty
         ; elem_resolved : resolved
@@ -81,7 +93,6 @@ module Synthesized : sig
         }
     | Open_row of
         { is_variant : bool
-        ; struct_id : int
         ; tail_var : (Type.row, Type.bound) Type.Var.t
         }
     | Recursive_self of int
@@ -125,13 +136,10 @@ module Resolved : sig
   val contains_local : t -> bool
   val contains_open_row : t -> bool
   val to_string_hum : t -> string
-
-  (** Converts to a [Program_env.Functor_body_implicit_val.resolved] when
-      representable for functor-body coherence replay. *)
-  val to_functor_body_val
-    :  t
-    -> Program_env.Functor_body_implicit_val.resolved option
+  val synth_sub_resolved : Synthesized.plan -> t list
 end
+
+type solution = Resolved.t * Implicit_evidence.t
 
 module Obligation : sig
   type t =
@@ -144,8 +152,17 @@ module Obligation : sig
 end
 
 module Fallback : sig
+  module Sub : sig
+    type t =
+      { label : string option
+      ; where : string
+      ; ob : Obligation.t
+      }
+  end
+
   type outcome =
-    [ `Synthesized of Synthesized.t
+    [ `Synthesized of
+      Synthesized.t * Implicit_evidence.shape * Implicit_evidence.t list
     | `Refused of string
     | `Not_applicable
     ]
@@ -153,7 +170,12 @@ module Fallback : sig
   type t =
     depth:int
     -> resolve:
-         (depth:int -> Obligation.t -> (Resolved.t, Typecheck_error.t) Result.t)
+         (depth:int
+          -> shape:Implicit_evidence.shape
+          -> Sub.t list
+          -> ( solution list
+               , [ `Failed of string * Typecheck_error.t | `Invalid ] )
+               Result.t)
     -> Fresh.t
     -> Program_env.t
     -> viewpoint:Module_scope.t
@@ -183,6 +205,31 @@ val resolve
   -> Obligation.t
   -> (Resolved.t, Typecheck_error.t) Result.t
 
+(** The second component contains only structural choices. It may be retained
+    across rollback, whereas the resolved value may not. *)
+val resolve_with_evidence
+  :  Context.t
+  -> Obligation.t
+  -> (solution, Typecheck_error.t) Result.t
+
+(** Rebind the proof in an instance. Recheck each head, child and synthesis
+    decision atomically, without searching for replacement candidates. *)
+val replay
+  :  Context.t
+  -> Obligation.t
+  -> Implicit_evidence.t
+  -> Resolved.t option
+
+(** Structural replay for a functor specialisation: preserves [Static],
+    [Target_companion] and [Sig_companion] sub-proofs (maintaining functor
+    coherence) while re-matching or re-searching only [Binder] sub-trees and
+    newly closed open-row tail labels. *)
+val replay_specialized
+  :  Context.t
+  -> Obligation.t
+  -> Implicit_evidence.t
+  -> (Resolved.t, Typecheck_error.t) Result.t
+
 (** Resolves an explicit parameterised [implicit module] argument (e.g.
     [copy {Ptr.Deep.Copy} p]): matches [entry] against [obligation] and
     recursively solves [entry.implicit_params] under [ctx]. *)
@@ -191,11 +238,11 @@ val resolve_explicit_implicit_entry
   -> Context.t
   -> entry:Implicit_entry.t
   -> Obligation.t
-  -> (Resolved.t, Typecheck_error.t) Result.t
+  -> (solution, Typecheck_error.t) Result.t
 
-(** Minimum rank of any free [Unbound] type/row/presence variable in [targets],
-    used to decide whether a deferred obligation in a nested [let] must bubble
-    to the enclosing scope before settling. *)
+(** Minimum rank of any free unbound type, row, presence or mode variable in
+    [targets], used to decide whether a deferred obligation in a nested [let]
+    must bubble to the enclosing scope before settling. *)
 val min_unbound_rank : (string * Type.ty) list -> Type.Rank.t option
 
 (** Extracts [(name, target_ty)] pairs for the 0-parameter type members of a

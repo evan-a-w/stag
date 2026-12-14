@@ -1445,10 +1445,17 @@ let attribute t ~(position : Attribute.Position.t) : Attribute.t Located.t =
    | Floating ->
      expect t At_at;
      expect t At);
-  let first = lident t ~what:"an attribute's name, like `warning`" in
+  let first =
+    match peek t with
+    | Implicit ->
+      let start = loc t in
+      advance t;
+      since t start "implicit"
+    | _ -> lident t ~what:"an attribute's name, like `warning`"
+  in
   let rec dotted (name : Name.t) =
     match peek t, peek_at t 1 with
-    | Dot, Lident next ->
+    | (Dot | Root), Lident next ->
       advance t;
       advance t;
       dotted (since t name.loc (name.txt ^ "." ^ next))
@@ -3132,11 +3139,20 @@ and sig_item t : Module_type.Item.t =
     let implicit_params = implicit_params t in
     expect t Colon;
     let mty = module_type t in
+    let fallback =
+      if item_attribute_ahead t
+      then (
+        let attr = attribute t ~position:Item in
+        if String.equal attr.txt.name.txt "implicit.fallback"
+        then true
+        else fail attr.loc "Expected `[@@implicit.fallback]`")
+      else false
+    in
     since
       t
       start
       (Module_type.Item.Implicit_module
-         { name; type_params; implicit_params; mty })
+         { name; type_params; implicit_params; mty; fallback })
   | Include ->
     advance t;
     since t start (Module_type.Item.Include (module_type t))

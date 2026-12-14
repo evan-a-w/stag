@@ -16,7 +16,6 @@ module Local_implicit = struct
     | Static_alias of
         { name : string
         ; path : Module_path.t
-        ; scope : Module_scope.t
         }
 
   type t =
@@ -48,6 +47,10 @@ module Synthesized = struct
 
   and plan =
     | Trivial
+    | Box_free of
+        { elem_ty : Type.ty
+        ; elem_resolved : resolved
+        }
     | Box_copy of
         { elem_ty : Type.ty
         ; elem_resolved : resolved
@@ -63,7 +66,6 @@ module Synthesized = struct
         }
     | Open_row of
         { is_variant : bool
-        ; struct_id : int
         ; tail_var : (Type.row, Type.bound) Type.Var.t
         }
     | Recursive_self of int
@@ -99,11 +101,21 @@ module Resolved = struct
 
   module Key = struct
     module T = struct
-      type t =
+      type plan_key =
+        | Trivial
+        | Box_free of t
+        | Box_copy of t
+        | Tuple of t option list
+        | Record of (string * t option) list
+        | Variant of (string * t option) list
+        | Open_row of bool
+        | Recursive_self of int
+
+      and t =
         | Static of Module_path.t
         | Apply_implicit of Module_path.t * t list
         | Local of Module_path.t
-        | Synthesized of Synth_kind.t * Type_key.t * t list
+        | Synthesized of Synth_kind.t * Type_key.t * plan_key
       [@@deriving compare, equal, hash, sexp_of]
     end
 
@@ -111,24 +123,40 @@ module Resolved = struct
     include Hashable.Make_plain (T)
   end
 
-  let rec synth_sub_resolved (plan : Synthesized.plan) : t list =
+  let synth_sub_resolved (plan : Synthesized.plan) : t list =
     match plan with
     | Trivial | Open_row _ | Recursive_self _ -> []
-    | Box_copy { elem_resolved; _ } -> [ elem_resolved ]
+    | Box_free { elem_resolved; _ } | Box_copy { elem_resolved; _ } ->
+      [ elem_resolved ]
     | Tuple { elems } -> List.filter_map elems ~f:snd
     | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
     | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
+  ;;
 
-  and key = function
+  let rec key = function
     | Static path -> Key.Static path
     | Apply_implicit { functor_path; args } ->
       Key.Apply_implicit (functor_path, List.map args ~f:key)
     | Local { lm; _ } -> Key.Local lm.path
     | Synthesized { kind; target_ty; plan; _ } ->
-      Key.Synthesized
-        ( kind
-        , Type_key.of_ty target_ty
-        , List.map (synth_sub_resolved plan) ~f:key )
+      Key.Synthesized (kind, Type_key.of_ty target_ty, plan_key plan)
+
+  and plan_key (plan : Synthesized.plan) : Key.plan_key =
+    let keyed_entries entries =
+      List.map entries ~f:(fun (label, _, r_opt) ->
+        label, Option.map r_opt ~f:key)
+      |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+    in
+    match plan with
+    | Trivial -> Trivial
+    | Box_free { elem_resolved; _ } -> Box_free (key elem_resolved)
+    | Box_copy { elem_resolved; _ } -> Box_copy (key elem_resolved)
+    | Tuple { elems } ->
+      Tuple (List.map elems ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
+    | Record { fields; _ } -> Record (keyed_entries fields)
+    | Variant { tags; _ } -> Variant (keyed_entries tags)
+    | Open_row { is_variant; _ } -> Open_row is_variant
+    | Recursive_self id -> Recursive_self id
   ;;
 
   let rec contains_local = function
@@ -162,20 +190,11 @@ module Resolved = struct
       in
       head ^ args
   ;;
-
-  let rec to_functor_body_val = function
-    | Static path -> Some (Program_env.Functor_body_implicit_val.Static path)
-    | Local { name; _ } ->
-      Some (Program_env.Functor_body_implicit_val.Local_name name)
-    | Apply_implicit { functor_path; args } ->
-      let%map.Option args =
-        List.map args ~f:to_functor_body_val |> Option.all
-      in
-      Program_env.Functor_body_implicit_val.Apply_implicit
-        { functor_path; args }
-    | Synthesized _ -> None
-  ;;
 end
+
+module Evidence = Implicit_evidence
+
+type solution = Resolved.t * Evidence.t
 
 module Obligation = struct
   type t =
@@ -188,8 +207,16 @@ module Obligation = struct
 end
 
 module Fallback = struct
+  module Sub = struct
+    type t =
+      { label : string option
+      ; where : string
+      ; ob : Obligation.t
+      }
+  end
+
   type outcome =
-    [ `Synthesized of Synthesized.t
+    [ `Synthesized of Synthesized.t * Evidence.shape * Evidence.t list
     | `Refused of string
     | `Not_applicable
     ]
@@ -197,7 +224,12 @@ module Fallback = struct
   type t =
     depth:int
     -> resolve:
-         (depth:int -> Obligation.t -> (Resolved.t, Typecheck_error.t) Result.t)
+         (depth:int
+          -> shape:Evidence.shape
+          -> Sub.t list
+          -> ( solution list
+               , [ `Failed of string * Typecheck_error.t | `Invalid ] )
+               Result.t)
     -> Fresh.t
     -> Program_env.t
     -> viewpoint:Module_scope.t
@@ -251,68 +283,39 @@ let is_error_ty (ty : Type.ty) =
   | _ -> false
 ;;
 
-(* Collects free [Unbound] type, row, and presence variables reachable from
-   [tys], cycle-safely. *)
 module Protected_vars = struct
   type t =
     { tys : (Type.ty, Nothing.t) Type.Var.t list
     ; rows : (Type.row, Type.bound) Type.Var.t list
     ; presences : (Type.presence, Type.presence_bound) Type.Var.t list
+    ; modes : Mode.Var.t list
     }
 
   let collect (tys : Type.ty list) : t =
-    let seen_ty_vars = Int.Hash_set.create () in
-    let seen_row_vars = Int.Hash_set.create () in
-    let seen_pres_vars = Int.Hash_set.create () in
-    let seen_nodes = Int.Hash_set.create () in
-    let ty_vars = ref [] in
-    let row_vars = ref [] in
-    let pres_vars = ref [] in
-    let rec walk_ty (ty : Type.ty) =
-      match Type.canonical_ty ty with
-      | TVar ({ id; state = Unbound _; _ } as v) ->
-        if Hash_set.strict_add seen_ty_vars id |> Hash_set.Ok_or_duplicate.is_ok
-        then ty_vars := v :: !ty_vars
-      | TVar _ -> ()
-      | TCon (_, args) ->
-        List.iter args ~f:(function
-          | Type.ATy a -> walk_ty a
-          | ARow r -> walk_row r
-          | AMode _ -> ())
-      | TArrow (a, b, _) ->
-        walk_ty a;
-        walk_ty b
-      | TTuple ts -> List.iter ts ~f:walk_ty
-      | TCode { inner; context; _ } ->
-        walk_ty inner;
-        walk_row context
-      | TRecord { id; row } | TVariant { id; row } ->
-        if Hash_set.strict_add seen_nodes id |> Hash_set.Ok_or_duplicate.is_ok
-        then walk_row row
-      | TPackage _ | TImplicit _ -> ()
-    and walk_row (row : Type.row) =
-      match Type.canonical_row row with
-      | REmpty -> ()
-      | RVar ({ id; state = Unbound _; _ } as v) ->
-        if Hash_set.strict_add seen_row_vars id
-           |> Hash_set.Ok_or_duplicate.is_ok
-        then row_vars := v :: !row_vars
-      | RVar _ -> ()
-      | RExtend (_, pres, _, _, entry_ty, rest) ->
-        walk_pres pres;
-        walk_ty entry_ty;
-        walk_row rest
-    and walk_pres (p : Type.presence) =
-      match Type.canonical_presence p with
-      | Present | Absent -> ()
-      | PVar ({ id; state = Unbound _; _ } as v) ->
-        if Hash_set.strict_add seen_pres_vars id
-           |> Hash_set.Ok_or_duplicate.is_ok
-        then pres_vars := v :: !pres_vars
-      | PVar _ -> ()
+    let ty = Int.Table.create () in
+    let row = Int.Table.create () in
+    let presence = Int.Table.create () in
+    let modes = Int.Table.create () in
+    let add table ~guarded:_ (v : (_, _) Type.Var.t) =
+      (match v.state with
+       | Unbound _ -> Hashtbl.set table ~key:v.id ~data:v
+       | _ -> ());
+      Ok ()
     in
-    List.iter tys ~f:walk_ty;
-    { tys = !ty_vars; rows = !row_vars; presences = !pres_vars }
+    let mode v =
+      if Option.is_some (Mode.Var.rank v)
+      then Hashtbl.set modes ~key:(Mode.Var.id v) ~data:v;
+      Ok ()
+    in
+    let iter : string Type.Iter.t =
+      { ty = add ty; row = add row; presence = add presence; mode }
+    in
+    Type.iter_ty iter (TTuple tys) |> Result.ok_or_failwith;
+    { tys = Hashtbl.data ty
+    ; rows = Hashtbl.data row
+    ; presences = Hashtbl.data presence
+    ; modes = Hashtbl.data modes
+    }
   ;;
 
   (* Verifies that every protected goal variable is STILL canonical-Unbound and
@@ -363,8 +366,12 @@ let min_unbound_rank (targets : (string * Type.ty) list) : Type.Rank.t option =
     List.fold pv.rows ~init:acc ~f:(fun acc v ->
       min_rank acc (Type.Var.rank_exn v))
   in
-  List.fold pv.presences ~init:acc ~f:(fun acc v ->
-    min_rank acc (Type.Var.rank_exn v))
+  let acc =
+    List.fold pv.presences ~init:acc ~f:(fun acc v ->
+      min_rank acc (Type.Var.rank_exn v))
+  in
+  List.fold pv.modes ~init:acc ~f:(fun acc v ->
+    Option.fold (Mode.Var.rank v) ~init:acc ~f:min_rank)
 ;;
 
 let sig_target_types ~mod_path (sig_ : Compiled_sig.t) : (string * Type.ty) list
@@ -441,41 +448,83 @@ let companion_modules_of_ty (ty : Type.ty) : Module_path.t list =
 module Candidate = struct
   type kind =
     | Static_entry of Implicit_entry.t
-    | Local_entry of Local_implicit.t
+    | Local_entry of Local_implicit.t * Evidence.source
+
+  let source = function
+    | Static_entry e -> Evidence.Static e.path
+    | Local_entry (_, source) -> source
+  ;;
+
+  let binder ~level slot (l : Local_implicit.t) =
+    let alias =
+      match l.source with
+      | Static_alias { path; _ } -> Some path
+      | Param _ | Local_struct _ -> None
+    in
+    Local_entry (l, Binder { level; slot; loc = l.loc; alias })
+  ;;
+
+  let companion
+    ~(owner : [ `Target of string * int | `Sig of int * string ])
+    (lm : Local_module.t)
+    (e : Implicit_entry.t)
+    =
+    match Local_module.find_submodule lm [ e.name ] with
+    | None -> Static_entry e
+    | Some sub_lm ->
+      let source : Evidence.source =
+        match owner with
+        | `Target (target, alias_depth) ->
+          Target_companion { target; alias_depth; member = e.name }
+        | `Sig (sig_index, sig_name) ->
+          Sig_companion { sig_index; sig_name; member = e.name }
+      in
+      Local_entry
+        ( { name = e.name
+          ; source = Local_struct { name = e.name; lm = sub_lm }
+          ; sig_ = e.sig_
+          ; named_sigs = e.named_sigs
+          ; direct_sigs = e.direct_sigs
+          ; type_params = e.type_params
+          ; implicit_params = e.implicit_params
+          ; loc = e.loc
+          }
+        , source )
+  ;;
 
   let display_name = function
     | Static_entry e -> Module_path.to_string_hum ~kind:`Module e.path
-    | Local_entry l -> l.name
+    | Local_entry (l, _) -> l.name
   ;;
 
   let named_sigs = function
     | Static_entry e -> e.named_sigs
-    | Local_entry l -> l.named_sigs
+    | Local_entry (l, _) -> l.named_sigs
   ;;
 
   let direct_sigs = function
     | Static_entry e -> e.direct_sigs
-    | Local_entry l -> l.direct_sigs
+    | Local_entry (l, _) -> l.direct_sigs
   ;;
 
   let type_params = function
     | Static_entry e -> e.type_params
-    | Local_entry l -> l.type_params
+    | Local_entry (l, _) -> l.type_params
   ;;
 
   let implicit_params = function
     | Static_entry e -> e.implicit_params
-    | Local_entry l -> l.implicit_params
+    | Local_entry (l, _) -> l.implicit_params
   ;;
 
   let sig_ = function
     | Static_entry e -> e.sig_
-    | Local_entry l -> l.sig_
+    | Local_entry (l, _) -> l.sig_
   ;;
 
   let mod_path = function
     | Static_entry e -> e.path
-    | Local_entry l ->
+    | Local_entry (l, _) ->
       (match l.source with
        | Param { self; _ } -> Module_path.self self []
        | Local_struct { lm; _ } -> lm.path
@@ -487,13 +536,15 @@ module Candidate = struct
     | Static_entry e, [] -> Static e.path
     | Static_entry e, _ :: _ ->
       Apply_implicit { functor_path = e.path; args = sub_args }
-    | Local_entry { source = Static_alias { path; _ }; _ }, [] -> Static path
-    | Local_entry { source = Static_alias { path; _ }; _ }, _ :: _ ->
+    | Local_entry ({ source = Static_alias { path; _ }; _ }, _), [] ->
+      Static path
+    | Local_entry ({ source = Static_alias { path; _ }; _ }, _), _ :: _ ->
       Apply_implicit { functor_path = path; args = sub_args }
     | ( Local_entry
-          { name; source = Param { lm; _ } | Local_struct { lm; _ }; sig_; _ }
+          ( { name; source = Param { lm; _ } | Local_struct { lm; _ }; sig_; _ }
+          , _ )
       , [] ) -> Local { name; lm; sig_ }
-    | Local_entry { name; _ }, _ :: _ ->
+    | Local_entry ({ name; _ }, _), _ :: _ ->
       raise_s
         [%message
           "Implicit_resolve: local struct cannot have implicit parameters"
@@ -525,7 +576,7 @@ let matches_obligation_direct (ob : Obligation.t) (cand : Candidate.kind) =
 ;;
 
 type match_outcome =
-  | Matched of Resolved.t
+  | Matched of solution
   | Head_mismatch
   | Head_matched_sub_failed of string
 
@@ -564,38 +615,48 @@ let format_sub_failure ~cand_name (err : Typecheck_error.t) =
       limit
       sig_name
       t
+  | Already_reported _ -> sprintf "via %s, type error" cand_name
   | _ -> sprintf "via %s, %s" cand_name (Typecheck_error.message err)
 ;;
 
-(* Instantiates [type_params] and [implicit_params] of [cand] to fresh [Unbound]
-   variables at [ctx.rank], returning the instantiated result signature and the
-   list of sub-obligations for [implicit_params]. *)
+let instantiate_types
+  fresh
+  ~rank
+  tparams
+  (iparams : Compiled_sig.Param.t list)
+  sig_
+  =
+  if List.is_empty tparams
+  then iparams, sig_
+  else (
+    let params = List.map tparams ~f:snd in
+    let fresh_args =
+      List.map params ~f:(function
+        | Type.ATy _ -> Type.ATy (Type.TVar (Fresh.var fresh ~rank))
+        | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
+        | Type.AMode _ ->
+          Type.AMode (Mode_arg.Var (Mode.Var.create (Fresh.modes fresh) ~rank)))
+    in
+    let subst_ty ty =
+      Compiled_sig.substitute_params fresh ~params ~args:fresh_args ty
+    in
+    ( List.map iparams ~f:(fun p ->
+        { p with sig_ = Compiled_sig.map_types subst_ty p.sig_ })
+    , Compiled_sig.map_types subst_ty sig_ ))
+;;
+
 let instantiate_candidate (ctx : Context.t) ~loc (cand : Candidate.kind)
   : Compiled_sig.t * Obligation.t list
   =
   let fresh = ctx.fresh in
   let rank = ctx.rank in
-  let tparams = Candidate.type_params cand in
-  let iparams = Candidate.implicit_params cand in
-  let sig_ = Candidate.sig_ cand in
   let iparams, sig_ =
-    if List.is_empty tparams
-    then iparams, sig_
-    else (
-      let params = List.map tparams ~f:snd in
-      let fresh_args =
-        List.map params ~f:(function
-          | Type.ATy _ -> Type.ATy (Type.TVar (Fresh.var fresh ~rank))
-          | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
-          | Type.AMode _ ->
-            Type.AMode (Mode_arg.Var (Mode.Var.create ctx.program.modes ~rank)))
-      in
-      let subst_ty ty =
-        Compiled_sig.substitute_params fresh ~params ~args:fresh_args ty
-      in
-      ( List.map iparams ~f:(fun p ->
-          { p with sig_ = Compiled_sig.map_types subst_ty p.sig_ })
-      , Compiled_sig.map_types subst_ty sig_ ))
+    instantiate_types
+      fresh
+      ~rank
+      (Candidate.type_params cand)
+      (Candidate.implicit_params cand)
+      (Candidate.sig_ cand)
   in
   let rec inst_iparams
     (remaining : Compiled_sig.Param.t list)
@@ -664,8 +725,27 @@ let instantiate_candidate (ctx : Context.t) ~loc (cand : Candidate.kind)
   inst_iparams iparams sig_ []
 ;;
 
-let rec match_candidate
-  ~(depth : int)
+module Mode_node_key = struct
+  module T = struct
+    type t =
+      { var_id : int
+      ; axis : int
+      }
+    [@@deriving compare, sexp_of]
+  end
+
+  include T
+  include Comparable.Make_plain (T)
+
+  let of_node (node : Mode.Var.Node.t) =
+    { var_id = Mode.Var.Node.var_id node
+    ; axis = Mode.Axis.Any.index (Mode.Var.Node.axis node)
+    }
+  ;;
+end
+
+let match_candidate
+  ~solve
   (ctx : Context.t)
   (ob : Obligation.t)
   (cand : Candidate.kind)
@@ -698,6 +778,59 @@ let rec match_candidate
     let protected =
       Protected_vars.collect (protected_goal_tys @ pre_inst_cand_tys)
     in
+    (* Candidate outer-scope mode variables must not be constrained by a call
+       site, whereas goal inference mode variables (e.g. Core.Lru.t[..., 'm0],
+       Core.Map.t[..., 'm0], ptr[t @@ 'm0]) may be constrained by a uniquely
+       matching candidate, just like passing a value to a monomorphic function.
+       Speculative probes still roll back all mode constraints under
+       [Unify.atomically]. *)
+    let cand_modes =
+      match (Protected_vars.collect pre_inst_cand_tys).modes with
+      | [] -> None
+      | modes ->
+        let rank =
+          List.fold modes ~init:ctx.rank ~f:(fun rank v ->
+            Option.fold (Mode.Var.rank v) ~init:rank ~f:Int.min)
+        in
+        let cand_ids = List.map modes ~f:Mode.Var.id |> Int.Set.of_list in
+        let other_goal_modes =
+          (Protected_vars.collect (List.map ob.targets ~f:snd)).modes
+          |> List.filter ~f:(fun v -> not (Set.mem cand_ids (Mode.Var.id v)))
+        in
+        let var_nodes v =
+          [ Mode.Var.node v Stage
+          ; Mode.Var.node v Provenance
+          ; Mode.Var.node v Locality
+          ; Mode.Var.node v Access
+          ]
+        in
+        let cand_nodes = List.concat_map modes ~f:var_nodes in
+        let goal_nodes = List.concat_map other_goal_modes ~f:var_nodes in
+        let connected_before =
+          Mode.Var.Node.connected ~targets:cand_nodes goal_nodes ~node:Fn.id
+          |> List.map ~f:Mode_node_key.of_node
+          |> Mode_node_key.Set.of_list
+        in
+        Some
+          ( Mode.Var.Generality.take modes ~rank
+          , cand_nodes
+          , goal_nodes
+          , connected_before )
+    in
+    let preserved () =
+      Protected_vars.preserved protected
+      && Option.for_all
+           cand_modes
+           ~f:(fun (modes, cand_nodes, goal_nodes, connected_before) ->
+             Result.is_ok (Mode.Var.Generality.check modes)
+             && List.for_all
+                  (Mode.Var.Node.connected
+                     ~targets:cand_nodes
+                     goal_nodes
+                     ~node:Fn.id)
+                  ~f:(fun node ->
+                    Set.mem connected_before (Mode_node_key.of_node node)))
+    in
     let unify_heads () =
       List.fold_result ob.targets ~init:() ~f:(fun () (tname, goal_ty) ->
         match List.Assoc.find cand_targets tname ~equal:String.equal with
@@ -710,75 +843,349 @@ let rec match_candidate
     match unify_heads () with
     | Error () -> Head_mismatch
     | Ok () ->
-      if not (Protected_vars.preserved protected)
+      if not (preserved ())
       then Head_mismatch
       else (
-        let cand_name = Candidate.display_name cand in
-        let rec solve_subs acc = function
-          | [] -> Matched (Candidate.make_resolved cand (List.rev acc))
-          | sub_ob :: rest ->
-            (match resolve_at ~depth:(depth + 1) ctx sub_ob with
-             | Ok r -> solve_subs (r :: acc) rest
-             | Error err ->
-               Head_matched_sub_failed (format_sub_failure ~cand_name err))
+        match solve sub_obligations with
+        | Error msg -> Head_matched_sub_failed msg
+        (* A bare output of a child can be a protected input of this head. *)
+        | Ok _ when (not (List.is_empty sub_obligations)) && not (preserved ())
+          -> Head_mismatch
+        | Ok solutions ->
+          let args, proofs = List.unzip solutions in
+          Matched
+            ( Candidate.make_resolved cand args
+            , Evidence.Candidate (Candidate.source cand, proofs) )))
+;;
+
+let obligation_sigs (ob : Obligation.t) =
+  match ob.sig_name with
+  | Some cn -> [ cn ]
+  | None -> Set.to_list ob.named_sigs
+;;
+
+let companion_entries (ob : Obligation.t) =
+  let targets =
+    List.concat_map ob.targets ~f:(fun (target, ty) ->
+      List.mapi (companion_modules_of_ty ty) ~f:(fun alias_depth mod_path ->
+        `Target (target, alias_depth), mod_path))
+  in
+  let sigs =
+    List.mapi (obligation_sigs ob) ~f:(fun sig_index (cn : Canonical_name.t) ->
+      `Sig (sig_index, cn.name), cn.module_)
+  in
+  targets @ sigs
+;;
+
+let lookup_source
+  (ctx : Context.t)
+  (ob : Obligation.t)
+  ~instance
+  ~applied
+  source
+  =
+  let viewpoint = ctx.viewpoint in
+  let path p =
+    if not instance
+    then p
+    else if applied
+    then Module_scope.resubstitute_functor_path viewpoint p
+    else Module_scope.resubstitute_path viewpoint p
+  in
+  match (source : Evidence.source) with
+  | Static p ->
+    let%map.Option entry =
+      Implicit_env.find_entry ctx.fresh ctx.program ~viewpoint (path p)
+    in
+    Candidate.Static_entry entry
+  | Binder { level; slot; loc; alias } ->
+    let%bind.Option entries = List.nth ctx.local_implicits level in
+    let%bind.Option entry = List.nth entries slot in
+    let cand = Candidate.binder ~level slot entry in
+    Option.some_if
+      (Evidence.equal_source
+         (Candidate.source cand)
+         (Binder { level; slot; loc; alias = Option.map alias ~f:path }))
+      cand
+  | Target_companion { target; alias_depth; member } ->
+    let%bind.Option ty =
+      List.Assoc.find ob.targets target ~equal:String.equal
+    in
+    let%bind.Option p = List.nth (companion_modules_of_ty ty) alias_depth in
+    let%bind.Option lm = ctx.find_local_module_by_path p in
+    let%bind.Option im =
+      List.find lm.implicit_modules ~f:(fun im -> String.equal im.name member)
+    in
+    let e = Implicit_entry.of_compiled_item ~parent:lm.path im in
+    let cand =
+      Candidate.companion ~owner:(`Target (target, alias_depth)) lm e
+    in
+    Option.some_if (Evidence.equal_source (Candidate.source cand) source) cand
+  | Sig_companion { sig_index; sig_name; member } ->
+    let%bind.Option cn = List.nth (obligation_sigs ob) sig_index in
+    if not (String.equal cn.name sig_name)
+    then None
+    else (
+      let%bind.Option lm = ctx.find_local_module_by_path cn.module_ in
+      let%bind.Option im =
+        List.find lm.implicit_modules ~f:(fun im -> String.equal im.name member)
+      in
+      let e = Implicit_entry.of_compiled_item ~parent:lm.path im in
+      let cand = Candidate.companion ~owner:(`Sig (sig_index, cn.name)) lm e in
+      Option.some_if (Evidence.equal_source (Candidate.source cand) source) cand)
+;;
+
+(* Recheck only the chosen derivation. No unification variables, transient
+   module objects or generated synthesis identities escape a speculative pass.
+   Under [~specialize:true], non-parameter-dependent [Static] and companion
+   sub-proofs are still replayed directly for functor coherence, while [Binder]
+   sub-trees and newly closed open-row tail labels are re-matched or searched. *)
+let rec replay_at ~specialize ~instance ~depth (ctx : Context.t) ob proof
+  : (solution, [ `Invalid | `Error of Typecheck_error.t ]) Result.t
+  =
+  let replay_children ~depth subs children =
+    let rec loop acc subs children =
+      match subs, children with
+      | [], [] -> Ok (List.rev acc)
+      | sub :: subs, child :: children ->
+        let%bind.Result arg =
+          replay_at ~specialize ~instance ~depth ctx sub child
         in
-        solve_subs [] sub_obligations))
+        loop (arg :: acc) subs children
+      | _ -> Error `Invalid
+    in
+    loop [] subs children
+  in
+  let replay_candidate cand args =
+    let sub_error = ref None in
+    let solve subs =
+      match replay_children ~depth:(depth + 1) subs args with
+      | Ok solutions -> Ok solutions
+      | Error `Invalid -> Error "inconsistent candidate evidence"
+      | Error (`Error err) ->
+        sub_error := Some err;
+        Error "sub-obligation failed"
+    in
+    match match_candidate ~solve ctx ob cand with
+    | Matched (value, new_proof) -> Ok (value, new_proof)
+    | Head_mismatch | Head_matched_sub_failed _ ->
+      (match !sub_error with
+       | Some err -> Error (`Error err)
+       | None -> Error `Invalid)
+  in
+  if depth > max_depth
+  then Error `Invalid
+  else (
+    match (proof : Evidence.t) with
+    | Candidate (Binder { level; slot; loc; alias = _ }, args) when specialize
+      ->
+      let same_binder =
+        let%bind.Option entries = List.nth ctx.local_implicits level in
+        let%bind.Option entry = List.nth entries slot in
+        let cand = Candidate.binder ~level slot entry in
+        match Candidate.source cand with
+        | Binder { level = l; slot = s; loc = loc'; _ }
+          when Int.equal l level && Int.equal s slot && Loc.equal loc loc' ->
+          Some cand
+        | _ -> None
+      in
+      let matched =
+        Option.bind same_binder ~f:(fun cand ->
+          match
+            Unify.atomically (fun () ->
+              match replay_candidate cand args with
+              | Ok sol -> Ok sol
+              | Error err -> Error err)
+          with
+          | Ok sol -> Some (Ok sol)
+          | Error (`Error err) -> Some (Error (`Error err))
+          | Error `Invalid -> None)
+      in
+      (match matched with
+       | Some res -> res
+       | None ->
+         resolve_at ~depth ctx ob |> Result.map_error ~f:(fun err -> `Error err))
+    | Candidate (source, args) ->
+      (match
+         lookup_source
+           ctx
+           ob
+           ~instance
+           ~applied:(not (List.is_empty args))
+           source
+       with
+       | None -> Error `Invalid
+       | Some cand -> replay_candidate cand args)
+    | Synthesis (sig_name, shape, children) ->
+      let sub_error = ref None in
+      let resolve ~depth ~shape:actual (subs : Fallback.Sub.t list) =
+        let open_row_labels =
+          if not specialize
+          then None
+          else (
+            match (shape : Evidence.shape), (actual : Evidence.shape) with
+            | Record (body_labels, true), Record (_, _)
+            | Variant (body_labels, true), Variant (_, _) ->
+              (match List.zip body_labels children with
+               | Ok pairs ->
+                 (match String.Map.of_alist pairs with
+                  | `Ok map -> Some map
+                  | `Duplicate_key _ -> None)
+               | Unequal_lengths -> None)
+            | _ -> None)
+        in
+        match open_row_labels with
+        | Some body_map ->
+          List.fold_result subs ~init:[] ~f:(fun acc (sub : Fallback.Sub.t) ->
+            let res =
+              match Option.bind sub.label ~f:(Map.find body_map) with
+              | Some child_proof ->
+                replay_at ~specialize ~instance ~depth ctx sub.ob child_proof
+              | None ->
+                resolve_at ~depth ctx sub.ob
+                |> Result.map_error ~f:(fun err -> `Error err)
+            in
+            match res with
+            | Ok sol -> Ok (sol :: acc)
+            | Error `Invalid -> Error `Invalid
+            | Error (`Error err) ->
+              sub_error := Some err;
+              Error (`Failed (sub.where, err)))
+          |> Result.map ~f:List.rev
+        | None ->
+          let rec loop acc subs children =
+            match subs, children with
+            | [], [] -> Ok (List.rev acc)
+            | (sub : Fallback.Sub.t) :: subs, child :: children ->
+              (match
+                 replay_at ~specialize ~instance ~depth ctx sub.ob child
+               with
+               | Ok arg -> loop (arg :: acc) subs children
+               | Error `Invalid -> Error `Invalid
+               | Error (`Error err) ->
+                 sub_error := Some err;
+                 Error (`Failed (sub.where, err)))
+            | _ -> Error `Invalid
+          in
+          loop [] subs children
+      in
+      (match
+         ctx.fallback
+           ~depth
+           ~resolve
+           ctx.fresh
+           ctx.program
+           ~viewpoint:ctx.viewpoint
+           ob
+       with
+       | `Synthesized (s, actual, args) ->
+         let is_specialized_open_row =
+           specialize
+           &&
+           match (shape : Evidence.shape), (actual : Evidence.shape) with
+           | Record (_, true), Record (_, _) | Variant (_, true), Variant (_, _)
+             -> true
+           | _ -> false
+         in
+         if Canonical_name.equal sig_name s.sig_name
+            && (is_specialized_open_row
+                || (Evidence.equal_shape shape actual
+                    && List.length children = List.length args))
+         then
+           Ok
+             ( Resolved.Synthesized s
+             , Evidence.Synthesis (s.sig_name, actual, args) )
+         else Error `Invalid
+       | `Refused _ ->
+         (match !sub_error with
+          | Some err -> Error (`Error err)
+          | None -> Error `Invalid)
+       | `Not_applicable -> Error `Invalid))
+
+and replay_atomic ~instance ~depth ctx ob proof =
+  Unify.atomically (fun () ->
+    replay_at ~specialize:false ~instance ~depth ctx ob proof)
+  |> Result.ok
+
+and search_candidate ~depth ctx ob cand =
+  let solve subs =
+    let cand_name = Candidate.display_name cand in
+    List.fold_result subs ~init:[] ~f:(fun acc sub ->
+      match resolve_at ~depth:(depth + 1) ctx sub with
+      | Ok solution -> Ok (solution :: acc)
+      | Error err -> Error (format_sub_failure ~cand_name err))
+    |> Result.map ~f:List.rev
+  in
+  match_candidate ~solve ctx ob cand
 
 and try_level
   ~(depth : int)
   (ctx : Context.t)
   (ob : Obligation.t)
   (candidates : Candidate.kind list)
-  : [ `Found of Resolved.t
+  : [ `Found of solution
     | `No_match of string list
     | `Error of Typecheck_error.t
     ]
   =
-  if List.is_empty candidates
-  then `No_match []
-  else (
+  match candidates with
+  | [] -> `No_match []
+  | [ cand ] ->
+    (match
+       Unify.atomically (fun () ->
+         match search_candidate ~depth ctx ob cand with
+         | Matched s -> Ok s
+         | Head_mismatch -> Error []
+         | Head_matched_sub_failed msg -> Error [ msg ])
+     with
+     | Ok solution -> `Found solution
+     | Error ts -> `No_match ts)
+  | _ ->
     let matches = ref [] in
     let sub_failures = ref [] in
     List.iter candidates ~f:(fun cand ->
-      let outcome =
-        match
-          Unify.atomically (fun () ->
-            Error (match_candidate ~depth ctx ob cand))
-        with
-        | Ok _ -> assert false
-        | Error outcome -> outcome
+      let probe () =
+        match search_candidate ~depth ctx ob cand with
+        | Matched (_, proof) -> Error (`Match proof)
+        | Head_mismatch -> Error `Mismatch
+        | Head_matched_sub_failed msg -> Error (`Failure msg)
       in
-      match outcome with
-      | Matched _ -> matches := cand :: !matches
-      | Head_mismatch -> ()
-      | Head_matched_sub_failed msg -> sub_failures := msg :: !sub_failures);
+      match Unify.atomically probe with
+      | Ok _ -> assert false
+      | Error (`Match proof) -> matches := (cand, proof) :: !matches
+      | Error `Mismatch -> ()
+      | Error (`Failure msg) -> sub_failures := msg :: !sub_failures);
     let winners =
       match List.rev !matches with
       | _ :: _ :: _ as all ->
-        let direct = List.filter all ~f:(matches_obligation_direct ob) in
+        let direct =
+          List.filter all ~f:(fun (cand, _) ->
+            matches_obligation_direct ob cand)
+        in
         if List.is_empty direct then all else direct
       | other -> other
     in
-    match winners with
-    | [] -> `No_match (List.rev !sub_failures)
-    | [ winner ] ->
-      (* Commit the unique winning candidate's unifications. *)
-      (match match_candidate ~depth ctx ob winner with
-       | Matched resolved -> `Found resolved
-       | Head_mismatch | Head_matched_sub_failed _ ->
-         `No_match (List.rev !sub_failures))
-    | _ :: _ :: _ as winners ->
-      `Error
-        (Typecheck_error.create
-           ~loc:ob.loc
-           (Ambiguous_implicit
-              { sig_name = display_sig_name ob
-              ; target_types = display_targets ob.targets
-              ; candidates = List.map winners ~f:Candidate.display_name
-              })))
+    (match winners with
+     | [] -> `No_match (List.rev !sub_failures)
+     | [ (_, proof) ] ->
+       (* Commit the unique winning candidate's unifications. *)
+       (match replay_atomic ~instance:false ~depth ctx ob proof with
+        | Some resolved -> `Found resolved
+        | None -> `No_match (List.rev !sub_failures))
+     | _ :: _ :: _ as winners ->
+       `Error
+         (Typecheck_error.create
+            ~loc:ob.loc
+            (Ambiguous_implicit
+               { sig_name = display_sig_name ob
+               ; target_types = display_targets ob.targets
+               ; candidates =
+                   List.map winners ~f:(fun (cand, _) ->
+                     Candidate.display_name cand)
+               })))
 
 and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
-  : (Resolved.t, Typecheck_error.t) Result.t
+  : (solution, Typecheck_error.t) Result.t
   =
   if List.exists ob.targets ~f:(fun (_, ty) -> is_error_ty ty)
   then
@@ -799,20 +1206,18 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
     let add_traces ts = traces := !traces @ ts in
     (* Level 1: enclosing [{X : S}] params and let implicit modules (innermost
        scope first). *)
-    let rec try_local_scopes = function
+    let rec try_local_scopes level = function
       | [] -> None
       | scope_entries :: outer ->
-        let cands =
-          List.map scope_entries ~f:(fun l -> Candidate.Local_entry l)
-        in
+        let cands = List.mapi scope_entries ~f:(Candidate.binder ~level) in
         (match try_level ~depth ctx ob cands with
          | `Found r -> Some (Ok r)
          | `Error err -> Some (Error err)
          | `No_match ts ->
            add_traces ts;
-           try_local_scopes outer)
+           try_local_scopes (level + 1) outer)
     in
-    match try_local_scopes ctx.local_implicits with
+    match try_local_scopes 0 ctx.local_implicits with
     | Some result -> result
     | None ->
       (* Level 2: lexical module implicits (current module -> enclosing ->
@@ -841,6 +1246,14 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
              add_traces ts;
              try_lexical outer)
       in
+      let lexical_levels, fallback_levels =
+        List.unzip
+          (List.map
+             lexical_levels
+             ~f:
+               (List.partition_tf ~f:(fun (e : Implicit_entry.t) ->
+                  not e.fallback)))
+      in
       (match try_lexical lexical_levels with
        | Some result -> result
        | None ->
@@ -851,32 +1264,12 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
            let seen = Module_path.Hash_set.create () in
            let seen_mods = Module_path.Hash_set.create () in
            let acc = ref [] in
-           let add_entry (e : Implicit_entry.t) =
+           let add_entry (e : Implicit_entry.t) ~candidate =
              if Hash_set.strict_add seen e.path
                 |> Hash_set.Ok_or_duplicate.is_ok
-             then acc := Candidate.Static_entry e :: !acc
+             then acc := (e.fallback, candidate e) :: !acc
            in
-           let add_local_entry (lm : Local_module.t) (e : Implicit_entry.t) =
-             if Hash_set.strict_add seen e.path
-                |> Hash_set.Ok_or_duplicate.is_ok
-             then (
-               match Local_module.find_submodule lm [ e.name ] with
-               | Some sub_lm ->
-                 acc
-                 := Candidate.Local_entry
-                      { name = e.name
-                      ; source = Local_struct { name = e.name; lm = sub_lm }
-                      ; sig_ = e.sig_
-                      ; named_sigs = e.named_sigs
-                      ; direct_sigs = e.direct_sigs
-                      ; type_params = e.type_params
-                      ; implicit_params = e.implicit_params
-                      ; loc = e.loc
-                      }
-                    :: !acc
-               | None -> acc := Candidate.Static_entry e :: !acc)
-           in
-           let search_companion_module mod_path =
+           let search_companion_module owner mod_path =
              if Hash_set.strict_add seen_mods mod_path
                 |> Hash_set.Ok_or_duplicate.is_ok
              then
@@ -885,11 +1278,15 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                  Option.iter
                    (ctx.find_local_module_by_path mod_path)
                    ~f:(fun lm ->
-                     List.iter lm.implicit_modules ~f:(fun e ->
+                     List.iter lm.implicit_modules ~f:(fun im ->
+                       let e =
+                         Implicit_entry.of_compiled_item ~parent:lm.path im
+                       in
                        match sig_name with
                        | Some cn when not (Implicit_entry.matches_sig e cn) ->
                          ()
-                       | _ -> add_local_entry lm e))
+                       | _ ->
+                         add_entry e ~candidate:(Candidate.companion ~owner lm)))
                else (
                  let entries =
                    Implicit_env.companion_implicits
@@ -899,23 +1296,29 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                      ~viewpoint:ctx.viewpoint
                      mod_path
                  in
-                 List.iter entries ~f:add_entry)
+                 List.iter
+                   entries
+                   ~f:(add_entry ~candidate:(fun e -> Candidate.Static_entry e)))
            in
-           List.iter ob.targets ~f:(fun (_, goal_ty) ->
-             List.iter
-               (companion_modules_of_ty goal_ty)
-               ~f:search_companion_module);
-           let sig_companions =
-             match ob.sig_name with
-             | Some cn -> [ cn.module_ ]
-             | None ->
-               Set.to_list ob.named_sigs
-               |> List.map ~f:(fun (cn : Canonical_name.t) -> cn.module_)
-           in
-           List.iter sig_companions ~f:search_companion_module;
+           List.iter (companion_entries ob) ~f:(fun (owner, mod_path) ->
+             search_companion_module owner mod_path);
            List.rev !acc
          in
-         (match try_level ~depth ctx ob companion_cands with
+         let ordinary, defaults =
+           List.partition_map companion_cands ~f:(fun (fallback, candidate) ->
+             if fallback then Second candidate else First candidate)
+         in
+         let resolve_with_defaults () =
+           match try_level ~depth ctx ob ordinary with
+           | (`Found _ | `Error _) as result -> result
+           | `No_match ts ->
+             add_traces ts;
+             (match try_lexical fallback_levels with
+              | Some (Ok evidence) -> `Found evidence
+              | Some (Error err) -> `Error err
+              | None -> try_level ~depth ctx ob defaults)
+         in
+         (match resolve_with_defaults () with
           | `Found r -> Ok r
           | `Error err -> Error err
           | `No_match ts ->
@@ -924,13 +1327,24 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
             (match
                ctx.fallback
                  ~depth
-                 ~resolve:(fun ~depth sub_ob -> resolve_at ~depth ctx sub_ob)
+                 ~resolve:(fun ~depth ~shape:_ subs ->
+                   List.fold_result
+                     subs
+                     ~init:[]
+                     ~f:(fun acc (sub : Fallback.Sub.t) ->
+                       match resolve_at ~depth ctx sub.ob with
+                       | Ok s -> Ok (s :: acc)
+                       | Error e -> Error (`Failed (sub.where, e)))
+                   |> Result.map ~f:List.rev)
                  ctx.fresh
                  ctx.program
                  ~viewpoint:ctx.viewpoint
                  ob
              with
-             | `Synthesized synth -> Ok (Resolved.Synthesized synth)
+             | `Synthesized (synth, shape, children) ->
+               Ok
+                 ( Resolved.Synthesized synth
+                 , Evidence.Synthesis (synth.sig_name, shape, children) )
              | `Refused msg ->
                add_traces [ msg ];
                Error
@@ -962,18 +1376,49 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                        }))))))
 ;;
 
-let resolve ?(depth = 0) ctx ob = resolve_at ~depth ctx ob
+let replay ctx ob proof =
+  Option.map (replay_atomic ~instance:true ~depth:0 ctx ob proof) ~f:fst
+;;
+
+let replay_specialized ctx ob proof =
+  match
+    Unify.atomically (fun () ->
+      replay_at ~specialize:true ~instance:true ~depth:0 ctx ob proof)
+  with
+  | Ok (resolved, _) -> Ok resolved
+  | Error (`Error err) -> Error err
+  | Error `Invalid ->
+    Error
+      (Typecheck_error.create
+         ~loc:ob.loc
+         (Implicit_arg_mismatch
+            { param = ob.param_name
+            ; arg = "functor body implicit"
+            ; reason =
+                "recorded resolution does not match the instance obligation"
+            }))
+;;
+
+let resolve_with_evidence ctx ob =
+  Unify.atomically (fun () -> resolve_at ~depth:0 ctx ob)
+;;
+
+let resolve ?(depth = 0) ctx ob =
+  Unify.atomically (fun () -> resolve_at ~depth ctx ob) |> Result.map ~f:fst
+;;
 
 let resolve_explicit_implicit_entry
   ?(depth = 0)
   (ctx : Context.t)
   ~(entry : Implicit_entry.t)
   (ob : Obligation.t)
-  : (Resolved.t, Typecheck_error.t) Result.t
+  : (solution, Typecheck_error.t) Result.t
   =
   let cand = Candidate.Static_entry entry in
-  match match_candidate ~depth ctx ob cand with
-  | Matched resolved -> Ok resolved
+  Unify.atomically
+  @@ fun () ->
+  match search_candidate ~depth ctx ob cand with
+  | Matched solution -> Ok solution
   | Head_matched_sub_failed msg ->
     Error
       (Typecheck_error.create

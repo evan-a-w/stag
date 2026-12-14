@@ -30,9 +30,13 @@ module Local_implicit_fun : sig
     ; scheme : Type.ty
     ; def_locals : Env.t
     ; def_local_modules : Local_module.t String.Map.t
+    ; def_local_modules_by_path : Local_module.t Module_path.Map.t
     ; def_local_implicits : Implicit_resolve.Local_implicit.t list list
+    ; def_row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
     ; def_local_implicit_funs : t String.Map.t
     ; def_module : Module_scope.t
+    ; def_functor_body_binding : string
+    ; def_functor_body_sites : (Syntax.Expr.t -> int list option) option
     }
 end
 
@@ -41,6 +45,8 @@ module Local_spec_key : sig
     { id : int
     ; args : Implicit_resolve.Resolved.Key.t list
     ; row_keys : Type_key.row list
+    ; row_args :
+        (int * string * Canonical_name.t * Implicit_resolve.Resolved.Key.t) list
     }
   [@@deriving compare, equal, hash, sexp_of]
 
@@ -53,7 +59,9 @@ type t =
   ; rank : Type.Rank.t
   ; locals : Env.t
   ; local_modules : Local_module.t String.Map.t
+  ; local_modules_by_path : Local_module.t Module_path.Map.t
   ; local_implicits : Implicit_resolve.Local_implicit.t list list
+  ; row_args : (Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
@@ -63,6 +71,7 @@ type t =
   ; annotation_vars : Type_env.Annotation_vars.t
   ; in_expect_test : bool
   ; in_generic_implicit_body : bool
+  ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
   ; locks : Env.Lock.t list (** Innermost first. *)
@@ -81,6 +90,9 @@ type t =
   (** Of the innermost binding group being checked: the definition of a [let] or
       a toplevel, or code outside any. *)
   ; pending_implicits : Pending_implicit.t Queue.t
+  ; functor_body_binding : string
+  ; functor_body_sites : (Syntax.Expr.t -> int list option) option
+  ; functor_body_site : int list option
   ; expansion : bool (** See [Reporter.expansion]. *)
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]

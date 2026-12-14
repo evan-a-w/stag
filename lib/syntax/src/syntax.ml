@@ -116,6 +116,11 @@ module Attribute = struct
     let ats = Position.ats position in
     let written = sprintf "`[%s%s]`" ats name.txt in
     match name.txt, position, payload with
+    | "implicit.fallback", (Expr | Item), None -> Ok ()
+    | "implicit.fallback", Floating, _ ->
+      Error (name.loc, "`implicit.fallback` belongs on an implicit module")
+    | "implicit.fallback", _, Some payload ->
+      Error (payload.loc, "`implicit.fallback` takes no payload")
     | "nontail", Expr, None -> Ok ()
     | "nontail", Expr, Some payload ->
       Error (payload.loc, "`[@nontail]` takes no payload")
@@ -585,6 +590,7 @@ module Defs = struct
         ; type_params : type_decl_param Located.t list
         ; implicit_params : implicit_param list
         ; mty : module_type
+        ; fallback : bool
         } (** [implicit module M ['a] {E : S} : T] *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Include of module_type
@@ -937,6 +943,7 @@ module Module_type = struct
           ; type_params : Type_decl.Param.t Located.t list
           ; implicit_params : implicit_param list
           ; mty : module_type
+          ; fallback : bool
           }
       | Module_type of Name.t * module_type
       | Include of module_type

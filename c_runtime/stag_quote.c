@@ -4105,17 +4105,18 @@ static lift_node_t *lift_prod4(lift_node_t *a, lift_node_t *b,
   return n;
 }
 
-static lift_node_t *lift_prod5(lift_node_t *a, lift_node_t *b,
+static lift_node_t *lift_prod6(lift_node_t *a, lift_node_t *b,
                                lift_node_t *c, lift_node_t *d,
-                               lift_node_t *e) {
+                               lift_node_t *e, lift_node_t *f) {
   lift_node_t *n = lift_alloc(LIFT_NODE_PRODUCT);
-  n->u.prod.count = 5U;
-  n->u.prod.elems = (lift_node_t **)xmalloc(5U * sizeof(lift_node_t *));
+  n->u.prod.count = 6U;
+  n->u.prod.elems = (lift_node_t **)xmalloc(6U * sizeof(lift_node_t *));
   n->u.prod.elems[0] = a;
   n->u.prod.elems[1] = b;
   n->u.prod.elems[2] = c;
   n->u.prod.elems[3] = d;
   n->u.prod.elems[4] = e;
+  n->u.prod.elems[5] = f;
   return n;
 }
 
@@ -5793,7 +5794,8 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
 
       return lift_var1(
           STAG_LIFT_EXPR_LET,
-          lift_ptr(lift_prod5(name_node, args_list,
+          lift_ptr(lift_prod6(name_node, lift_list_from_array(NULL, 0U),
+                              args_list,
                               erase_annot_node(ctx, e->u.let_.result_annot),
                               body, in_)));
     }
@@ -5818,7 +5820,8 @@ static lift_node_t *erase_expr(erase_ctx_t *ctx, const stag_ast_t *e) {
       erase_unbind(ctx, mark);
 
       return lift_var1(STAG_LIFT_EXPR_FUN,
-                       lift_ptr(lift_prod2(args_list, body)));
+                       lift_ptr(lift_prod3(lift_list_from_array(NULL, 0U),
+                                           args_list, body)));
     }
 
     case STAG_EXPR_SPLICE: {

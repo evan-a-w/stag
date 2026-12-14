@@ -616,6 +616,14 @@ val iter_scoped_paths_row
   -> f:(Module_path.t -> (unit, 'e) Result.t)
   -> (unit, 'e) Result.t
 
+(** Visits every [TCon] [Canonical_name.t] reachable in [ty] (including inside
+    [TPackage] and [TImplicit] signatures, skipping [Absent] row entries),
+    stopping at the first error. *)
+val iter_cons_ty
+  :  ty
+  -> f:(Canonical_name.t -> (unit, 'e) Result.t)
+  -> (unit, 'e) Result.t
+
 (** Rewrites constructors in [ty], preserving sharing and cycles through
     [TVar]/[RVar] [Link]s and [TRecord]/[TVariant] nodes. Subgraphs that reach
     no constructor satisfying [needs_rewrite] are returned [phys_equal], as is

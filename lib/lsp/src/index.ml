@@ -264,6 +264,16 @@ module Syntax_at = struct
       List.iter (Syntax.Sealed_body.toplevels body) ~f:(local_struct_item t)
     | Module_alias (name, mty, _) ->
       Queue.enqueue t.local_modules (name, named_mty_target t mty)
+    | Implicit_module { name; type_params = _; implicit_params = _; mty; rhs }
+      ->
+      Queue.enqueue t.local_modules (name, named_mty_target t mty);
+      (match rhs with
+       | Implicit_struct items -> List.iter items ~f:(local_struct_item t)
+       | Implicit_alias _ -> ()
+       | Implicit_apply { args; _ } ->
+         List.iter args ~f:(function
+           | Arg_path _ -> ()
+           | Arg_struct items -> List.iter items.txt ~f:(local_struct_item t)))
     | Type _
     | Exception _
     | Malformed_exception _
@@ -271,7 +281,6 @@ module Syntax_at = struct
     | Module_type _
     | Functor _
     | Module_apply _
-    | Implicit_module _
     | Module_splice _
     | Include _
     | Expect_test _
@@ -312,7 +321,74 @@ let is_arrow ty =
   | _ -> false
 ;;
 
+let register_implicit_self_paths table (ty : Type.ty) =
+  let seen = Int.Hash_set.create () in
+  let rec go_ty (ty : Type.ty) =
+    match ty with
+    | TVar { state = Link target; id; _ } ->
+      if Hash_set.strict_add seen id |> Hash_set.Ok_or_duplicate.is_ok
+      then go_ty target
+    | TVar _ -> ()
+    | TImplicit { param; body } ->
+      Hashtbl.set
+        table
+        ~key:param.self
+        ~data:(Module_path.program [ Name param.param ]);
+      List.iter param.with_types ~f:(fun wt ->
+        List.iter wt.params ~f:go_arg;
+        go_ty wt.rhs);
+      List.iter param.sig_types ~f:(fun (_, ty_opt) ->
+        Option.iter ty_opt ~f:go_ty);
+      Option.iter param.inline_sig ~f:go_package_sig;
+      go_ty body
+    | TArrow (arg, res, _) ->
+      go_ty arg;
+      go_ty res
+    | TTuple tys -> List.iter tys ~f:go_ty
+    | TCon (_, args) -> List.iter args ~f:go_arg
+    | TCode { inner; context; mode = _ } ->
+      go_ty inner;
+      go_row context
+    | TRecord { id; row } | TVariant { id; row } ->
+      if Hash_set.strict_add seen id |> Hash_set.Ok_or_duplicate.is_ok
+      then go_row row
+    | TPackage psig -> go_package_sig psig
+  and go_arg = function
+    | Type.ATy ty -> go_ty ty
+    | ARow row -> go_row row
+    | AMode _ -> ()
+  and go_row (row : Type.row) =
+    match row with
+    | REmpty -> ()
+    | RExtend (_, presence, _, _, field_ty, rest) ->
+      (match Type.canonical_presence presence with
+       | Absent -> ()
+       | Present | PVar _ -> go_ty field_ty);
+      go_row rest
+    | RVar { state = Link target; id; _ } ->
+      if Hash_set.strict_add seen id |> Hash_set.Ok_or_duplicate.is_ok
+      then go_row target
+    | RVar _ -> ()
+  and go_package_sig (psig : Type.package_sig) =
+    List.iter psig.items ~f:(function
+      | Type.PType { kind; params; name = _ } ->
+        List.iter params ~f:go_arg;
+        (match kind with
+         | PAbstract -> ()
+         | PAlias ty -> go_ty ty
+         | PVariant ctors ->
+           List.iter ctors ~f:(fun (_, args, _) -> List.iter args ~f:go_ty)
+         | PRecord fields -> List.iter fields ~f:(fun (_, ty, _) -> go_ty ty))
+      | PVal { ty; _ } -> go_ty ty
+      | PException { args; _ } -> List.iter args ~f:go_ty
+      | PModule { sig_; _ } | PModule_type { sig_; _ } -> go_package_sig sig_
+      | PModule_alias _ -> ())
+  in
+  go_ty ty
+;;
+
 let add_binder t (name : Syntax.Name.t) ~label ~ty ~ident =
+  register_implicit_self_paths t.self_paths ty;
   Option.iter ident ~f:(fun ident ->
     (* An or-pattern binds an ident on each side: the first is its definition. *)
     ignore
@@ -689,10 +765,18 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
           ~data:name.loc
       | Module (name, mty) ->
         sig_value_decls t ~prefix:(Module_path.child prefix (Name name.txt)) mty
+      | Implicit_module
+          { name; type_params = _; implicit_params; mty; fallback = _ } ->
+        let prefix = Module_path.child prefix (Name name.txt) in
+        List.iter implicit_params ~f:(fun (param, param_mty) ->
+          sig_value_decls
+            t
+            ~prefix:(Module_path.child prefix (Name param.txt))
+            param_mty);
+        sig_value_decls t ~prefix mty
       | Type _
       | Exception _
       | Module_alias _
-      | Implicit_module _
       | Module_type _
       | Include _
       | Default_modality _ -> ())
@@ -783,11 +867,30 @@ let rec declarations
         ~values
         ~prefix
         (up_to_date_expansion ~up_to_date toplevel)
-    | Expect_test _
-    | Bench _
-    | Module_alias _
-    | Module_type _
-    | Implicit_module _ -> ()
+    | Implicit_module { name; type_params = _; implicit_params; mty = _; rhs }
+      ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      List.iter implicit_params ~f:(fun (param, param_mty) ->
+        sig_value_decls
+          t
+          ~prefix:(Module_path.child sub_prefix (Name param.txt))
+          param_mty);
+      (match rhs with
+       | Implicit_struct toplevels ->
+         declarations t ~up_to_date ~values ~prefix:sub_prefix toplevels
+       | Implicit_alias _ -> ()
+       | Implicit_apply { args; _ } ->
+         List.iteri args ~f:(fun i arg ->
+           match arg with
+           | Arg_path _ -> ()
+           | Arg_struct toplevels ->
+             declarations
+               t
+               ~up_to_date
+               ~values
+               ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+               toplevels.txt))
+    | Expect_test _ | Bench _ | Module_alias _ | Module_type _ -> ()
   in
   List.iter toplevels ~f:item
 ;;
@@ -814,10 +917,25 @@ let find_sig_val (items : Signature.t) name =
     | Implicit_module _ -> None)
 ;;
 
+let implicit_mty_items : Signature.Implicit_module_type.t -> Signature.t option
+  = function
+  | Anonymous (Sig { items; _ }) -> Some items
+  | Anonymous (Functor _) | Named _ | Include_bundle _ -> None
+;;
+
+let implicit_mty_target
+  : Signature.Implicit_module_type.t -> Sig_target.t option
+  = function
+  | Anonymous mty -> Some (Sig_target.Module_type mty)
+  | Named _ | Include_bundle _ -> None
+;;
+
 let find_sig_module (items : Signature.t) name =
   List.find_map items ~f:(function
     | Signature.Item.Module { name = n; items; _ } when String.equal n name ->
       Some items
+    | Implicit_module { name = n; implicit_params = []; body; _ }
+      when String.equal n name -> implicit_mty_items body
     | Module _
     | Functor _
     | Module_functor _
@@ -837,6 +955,36 @@ let find_sig_module_or_functor (items : Signature.t) name =
       Some (Sig_target.Functor (params, items))
     | Module_functor { name = n; params; result } when String.equal n name ->
       Some (Sig_target.Module_type (Functor { params; result }))
+    | Implicit_module { name = n; implicit_params; body; _ }
+      when String.equal n name ->
+      (match implicit_params with
+       | [] -> implicit_mty_target body
+       | _ :: _ ->
+         Option.map (implicit_mty_items body) ~f:(fun items ->
+           let params =
+             List.filter_map implicit_params ~f:(fun (p, _, pm) ->
+               Option.map (implicit_mty_items pm) ~f:(fun pitems -> p, pitems))
+           in
+           Sig_target.Functor (params, items)))
+    | Module _
+    | Functor _
+    | Module_functor _
+    | Implicit_module _
+    | Module_alias _
+    | Module_type _
+    | Value _
+    | Type _
+    | Exception _ -> None)
+;;
+
+let find_sig_implicit_module (items : Signature.t) name =
+  List.find_map items ~f:(function
+    | Signature.Item.Implicit_module { name = n; implicit_params; body; _ }
+      when String.equal n name ->
+      Some
+        ( List.map implicit_params ~f:(fun (param, _, param_mty) ->
+            param, param_mty)
+        , body )
     | Module _
     | Functor _
     | Module_functor _
@@ -986,12 +1134,35 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
         ~target:sub_target
         ~prefix:(Module_path.child prefix (Name name.txt))
         mty
-    | Type _
-    | Exception _
-    | Module_alias _
-    | Implicit_module _
-    | Include _
-    | Default_modality _ -> ())
+    | Implicit_module
+        { name; type_params = _; implicit_params; mty; fallback = _ } ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      let implicit_sig =
+        Option.bind sig_items ~f:(fun items ->
+          find_sig_implicit_module items name.txt)
+      in
+      let sig_params = Option.map implicit_sig ~f:fst in
+      let sig_body = Option.map implicit_sig ~f:snd in
+      List.iter implicit_params ~f:(fun (param, param_mty) ->
+        let param_target =
+          Option.bind sig_params ~f:(fun params ->
+            List.Assoc.find params param.txt ~equal:String.equal
+            |> Option.bind ~f:implicit_mty_target)
+        in
+        sig_mty
+          t
+          ~has_implementation
+          ~target:param_target
+          ~prefix:(Module_path.child sub_prefix (Name param.txt))
+          param_mty);
+      sig_mty
+        t
+        ~has_implementation
+        ~target:(Option.bind sig_body ~f:implicit_mty_target)
+        ~prefix:sub_prefix
+        mty
+    | Type _ | Exception _ | Module_alias _ | Include _ | Default_modality _ ->
+      ())
 ;;
 
 let rec sig_vals
@@ -1094,6 +1265,52 @@ let rec sig_vals
             ~sig_items:None
             ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
             toplevels.txt)
+    | Implicit_module { name; type_params = _; implicit_params; mty; rhs } ->
+      let sub_prefix = Module_path.child prefix (Name name.txt) in
+      let implicit_sig =
+        Option.bind sig_items ~f:(fun items ->
+          find_sig_implicit_module items name.txt)
+      in
+      let sig_params = Option.map implicit_sig ~f:fst in
+      let sig_body = Option.map implicit_sig ~f:snd in
+      List.iter implicit_params ~f:(fun (param, param_mty) ->
+        let param_target =
+          Option.bind sig_params ~f:(fun params ->
+            List.Assoc.find params param.txt ~equal:String.equal
+            |> Option.bind ~f:implicit_mty_target)
+        in
+        sig_mty
+          t
+          ~has_implementation:true
+          ~target:param_target
+          ~prefix:(Module_path.child sub_prefix (Name param.txt))
+          param_mty);
+      Option.iter
+        mty
+        ~f:
+          (sig_mty
+             t
+             ~has_implementation:true
+             ~target:(Option.bind sig_body ~f:implicit_mty_target)
+             ~prefix:sub_prefix);
+      (match rhs with
+       | Implicit_struct body ->
+         sig_vals
+           t
+           ~sig_items:(Option.bind sig_body ~f:implicit_mty_items)
+           ~prefix:sub_prefix
+           body
+       | Implicit_alias _ -> ()
+       | Implicit_apply { args; _ } ->
+         List.iteri args ~f:(fun i arg ->
+           match arg with
+           | Arg_path _ -> ()
+           | Arg_struct toplevels ->
+             sig_vals
+               t
+               ~sig_items:None
+               ~prefix:(Module_path.child prefix (Struct_arg (name.txt, i)))
+               toplevels.txt))
     | Let _
     | Let_nonrec _
     | Let_mut _
@@ -1102,12 +1319,7 @@ let rec sig_vals
     | External _
     | Malformed_exception _
     | Module_alias (_, None, _)
-    | Implicit_module _
-    | Module_splice _
-    | Include _
-    | Expect_test _
-    | Bench _
-    | Attribute _ -> ())
+    | Module_splice _ | Include _ | Expect_test _ | Bench _ | Attribute _ -> ())
 ;;
 
 let enter_module (prefix : Module_path.t) name =
@@ -1178,8 +1390,19 @@ let collect_self_paths ~of_prelude (signature : Signature.t) =
         walk_mty
           ~prefix:(Module_path.child prefix (Name name))
           (Functor { params; result })
-      | Value _ | Type _ | Exception _ | Module_alias _ | Implicit_module _ ->
-        ())
+      | Implicit_module { name; implicit_params; body; _ } ->
+        let prefix = Module_path.child prefix (Name name) in
+        List.iter implicit_params ~f:(fun (param, param_self, param_mty) ->
+          let param_prefix = Module_path.child prefix (Name param) in
+          add_self param_self ~prefix:param_prefix;
+          walk_implicit_mty ~prefix:param_prefix param_mty);
+        walk_implicit_mty ~prefix body
+      | Value { scheme; _ } -> register_implicit_self_paths table scheme
+      | Type _ | Exception _ | Module_alias _ -> ())
+  and walk_implicit_mty ~prefix (imty : Signature.Implicit_module_type.t) =
+    match imty with
+    | Anonymous mty -> walk_mty ~prefix mty
+    | Named _ | Include_bundle _ -> ()
   and walk_mty ~prefix (mty : Signature.Module_type.t) =
     match mty with
     | Sig { self; items } ->
@@ -1423,36 +1646,37 @@ let create
       ~f:index_occurrence);
   List.iter interfaces ~f:(fun (_, mty) ->
     List.iter (Syntax_names.of_module_type mty) ~f:index_occurrence);
-  List.iter program.sccs ~f:(fun scc ->
-    List.iter
-      scc.members
-      ~f:(fun { ident; kind; scheme; body; name_loc; partials = _ } ->
-        let canonical = Typed.Toplevel_ident.name ident in
-        if at_splice t body.loc
-        then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
-        if not (has_apply canonical.module_)
-        then (
-          if not (at_splice t body.loc)
-          then
-            Option.iter
-              (Hashtbl.find values canonical)
-              ~f:(fun (name, bindings) ->
-                if Span.equal (Span.of_loc name.loc) (Span.of_loc name_loc)
-                then (
-                  add_binder
-                    t
-                    name
-                    ~label:(Toplevel (Typed.Toplevel_ident.name ident))
-                    ~ty:scheme
-                    ~ident:None;
-                  local_binders
-                    t
-                    program
-                    (List.map bindings ~f:fst)
-                    (match kind with
-                     | Function args -> Nonempty_list.to_list args
-                     | Value | Mut -> [])));
-          expr t ~syntax ~program body)));
+  let index_toplevel
+    ({ ident; kind; scheme; body; name_loc; partials = _ } : Typed.Toplevel.t)
+    =
+    register_implicit_self_paths t.self_paths scheme;
+    let canonical = Typed.Toplevel_ident.name ident in
+    if at_splice t body.loc
+    then Hashtbl.add t.values ~key:canonical ~data:body.loc |> ignore;
+    if not (has_apply canonical.module_)
+    then (
+      if not (at_splice t body.loc)
+      then
+        Option.iter (Hashtbl.find values canonical) ~f:(fun (name, bindings) ->
+          if Span.equal (Span.of_loc name.loc) (Span.of_loc name_loc)
+          then (
+            add_binder
+              t
+              name
+              ~label:(Toplevel (Typed.Toplevel_ident.name ident))
+              ~ty:scheme
+              ~ident:None;
+            local_binders
+              t
+              program
+              (List.map bindings ~f:fst)
+              (match kind with
+               | Function args -> Nonempty_list.to_list args
+               | Value | Mut -> [])));
+      expr t ~syntax ~program body)
+  in
+  List.iter program.sccs ~f:(fun scc -> List.iter scc.members ~f:index_toplevel);
+  List.iter program.implicit_templates ~f:index_toplevel;
   List.iter files ~f:(fun (prefix, toplevel) ->
     sig_vals
       t

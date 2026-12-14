@@ -1415,7 +1415,7 @@ let check_expr (e : Stag.Expr.t) : bool =
   match e with
   | Stag.Expr.Fun cell ->
     (match cell.* with
-     | (bindings, body) ->
+     | (_, bindings, body) ->
        (match check_bindings bindings with
         | true -> true
         | false -> check_expr body))

@@ -3,6 +3,9 @@ open! Import
 type sub_val_lookup =
   Implicit_resolve.Resolved.t -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
 
+type self_val_lookup =
+  int -> Type.ty -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
+
 let local_const : Mode.Const.t =
   { Arrow_modes.default_const with locality = Local }
 ;;
@@ -131,8 +134,23 @@ let collect_row (row : Type.row)
   Queue.to_list acc, tail
 ;;
 
-let create_fallback () : Implicit_resolve.Fallback.t =
-  let active = Hash_set.Poly.create () in
+module Active_key = struct
+  module T = struct
+    type t = Implicit_resolve.Synth_kind.t * int
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+end
+
+let create_fallback
+  ?(row_args = Int.Map.empty)
+  ?(close_non_escaping_variant = Fn.const false)
+  ()
+  : Implicit_resolve.Fallback.t
+  =
+  let active = Active_key.Table.create () in
   fun ~depth
     ~resolve
     _fresh
@@ -140,13 +158,22 @@ let create_fallback () : Implicit_resolve.Fallback.t =
     ~viewpoint
     ob
     : Implicit_resolve.Fallback.outcome ->
-    let mk_synth kind target_ty plan : Implicit_resolve.Fallback.outcome =
+    let mk_synth
+      ?(shape = Implicit_evidence.Leaf)
+      ?(children = [])
+      kind
+      target_ty
+      plan
+      : Implicit_resolve.Fallback.outcome
+      =
       `Synthesized
-        { Implicit_resolve.Synthesized.sig_name = sig_name_of_kind kind
-        ; kind
-        ; target_ty
-        ; plan
-        }
+        ( { Implicit_resolve.Synthesized.sig_name = sig_name_of_kind kind
+          ; kind
+          ; target_ty
+          ; plan
+          }
+        , shape
+        , children )
     in
     match target_synth_kind ob with
     | None -> `Not_applicable
@@ -171,12 +198,50 @@ let create_fallback () : Implicit_resolve.Fallback.t =
            ; loc
            }
          in
-         let resolve_elem ~where (elem_ty : Type.ty) =
-           match resolve ~depth:(depth + 1) (sub_ob ~loc:ob.loc elem_ty) with
-           | Ok (Implicit_resolve.Resolved.Synthesized { plan = Trivial; _ }) ->
-             Ok None
-           | Ok r -> Ok (Some r)
-           | Error err -> Error (format_sub_err ~where err)
+         (* Capture the complete derivation before erasing trivial operations or
+            collapsing an open row to its tail constraint. *)
+         let derive ?(fields = false) shape items ~build =
+           let supplied =
+             List.map items ~f:(fun (label, where, ty) ->
+               match
+                 if fields
+                 then Row_argument.find row_args ~signature:sig_name ty
+                 else None
+               with
+               | Some value -> First value
+               | None ->
+                 Second
+                   { Implicit_resolve.Fallback.Sub.label
+                   ; where
+                   ; ob = sub_ob ~loc:ob.loc ty
+                   })
+           in
+           let subs =
+             List.filter_map supplied ~f:(function
+               | First _ -> None
+               | Second sub -> Some sub)
+           in
+           match resolve ~depth:(depth + 1) ~shape subs with
+           | Error (`Failed (where, err)) ->
+             `Refused (format_sub_err ~where err)
+           | Error `Invalid -> `Refused "inconsistent synthesis evidence"
+           | Ok solutions ->
+             let selected, children = List.unzip solutions in
+             let values =
+               List.folding_map
+                 supplied
+                 ~init:selected
+                 ~f:(fun remaining -> function
+                 | First value -> remaining, value
+                 | Second _ -> List.tl_exn remaining, List.hd_exn remaining)
+             in
+             let ops =
+               List.map values ~f:(function
+                 | Implicit_resolve.Resolved.Synthesized { plan = Trivial; _ }
+                   -> None
+                 | r -> Some r)
+             in
+             mk_synth ~shape ~children kind target_ty (build ops)
          in
          (match canon with
           | TArrow _ | TCode _ | TImplicit _ ->
@@ -203,104 +268,87 @@ let create_fallback () : Implicit_resolve.Fallback.t =
             `Refused hint
           | TCon (cn, [ ATy elem_ty ])
             when Canonical_name.equal cn Prelude_name.box ->
-            (match kind with
-             | Free -> mk_synth kind target_ty Trivial
-             | Copy ->
-               (match resolve_elem ~where:"`box` contents" elem_ty with
-                | Ok None -> mk_synth kind target_ty Trivial
-                | Ok (Some elem_resolved) ->
-                  mk_synth kind target_ty (Box_copy { elem_ty; elem_resolved })
-                | Error msg -> `Refused msg))
+            derive
+              Box
+              [ None, "`box` contents", elem_ty ]
+              ~build:(function
+                | [ None ] -> Trivial
+                | [ Some elem_resolved ] ->
+                  (match kind with
+                   | Free -> Box_free { elem_ty; elem_resolved }
+                   | Copy -> Box_copy { elem_ty; elem_resolved })
+                | _ -> assert false)
           | TTuple elem_tys ->
-            let rec loop i acc = function
-              | [] ->
-                let elems = List.rev acc in
-                if List.for_all elems ~f:(fun (_, r) -> Option.is_none r)
-                then mk_synth kind target_ty Trivial
-                else mk_synth kind target_ty (Tuple { elems })
-              | elem_ty :: rest ->
-                let where = sprintf "tuple element %d" (i + 1) in
-                (match resolve_elem ~where elem_ty with
-                 | Ok r_opt -> loop (i + 1) ((elem_ty, r_opt) :: acc) rest
-                 | Error msg -> `Refused msg)
+            derive
+              Tuple
+              (List.mapi elem_tys ~f:(fun i ty ->
+                 None, sprintf "tuple element %d" (i + 1), ty))
+              ~build:(fun ops ->
+                if List.for_all ops ~f:Option.is_none
+                then Trivial
+                else Tuple { elems = List.zip_exn elem_tys ops })
+          | (TRecord { id; row } | TVariant { id; row }) as ty ->
+            let is_variant =
+              match ty with
+              | TVariant _ -> true
+              | _ -> false
             in
-            loop 0 [] elem_tys
-          | TRecord { id; row } ->
             let key = kind, id in
-            if Hash_set.mem active key
-            then mk_synth kind target_ty (Recursive_self id)
-            else (
-              Hash_set.add active key;
-              Exn.protect
-                ~finally:(fun () -> Hash_set.remove active key)
-                ~f:(fun () ->
-                  let entries, tail = collect_row row in
-                  let rec loop acc = function
-                    | [] -> Ok (List.rev acc)
-                    | (label, field_ty) :: rest ->
-                      let where = sprintf "record field `%s`" label in
-                      (match resolve_elem ~where field_ty with
-                       | Ok r_opt -> loop ((label, field_ty, r_opt) :: acc) rest
-                       | Error msg -> Error msg)
-                  in
-                  match loop [] entries with
-                  | Error msg -> `Refused msg
-                  | Ok fields ->
-                    (match tail with
-                     | `Closed ->
-                       if List.for_all fields ~f:(fun (_, _, r) ->
-                            Option.is_none r)
-                       then mk_synth kind target_ty Trivial
-                       else
-                         mk_synth
-                           kind
-                           target_ty
-                           (Record { struct_id = id; fields })
-                     | `Open tail_var ->
-                       Type.Var.add_row_implicit tail_var sig_name;
-                       mk_synth
-                         kind
-                         target_ty
-                         (Open_row
-                            { is_variant = false; struct_id = id; tail_var }))))
-          | TVariant { id; row } ->
-            let key = kind, id in
-            if Hash_set.mem active key
-            then mk_synth kind target_ty (Recursive_self id)
-            else (
-              Hash_set.add active key;
-              Exn.protect
-                ~finally:(fun () -> Hash_set.remove active key)
-                ~f:(fun () ->
-                  let entries, tail = collect_row row in
-                  let rec loop acc = function
-                    | [] -> Ok (List.rev acc)
-                    | (tag, payload_ty) :: rest ->
-                      let where = sprintf "variant tag `%s`" tag in
-                      (match resolve_elem ~where payload_ty with
-                       | Ok r_opt -> loop ((tag, payload_ty, r_opt) :: acc) rest
-                       | Error msg -> Error msg)
-                  in
-                  match loop [] entries with
-                  | Error msg -> `Refused msg
-                  | Ok tags ->
-                    (match tail with
-                     | `Closed ->
-                       if List.for_all tags ~f:(fun (_, _, r) ->
-                            Option.is_none r)
-                       then mk_synth kind target_ty Trivial
-                       else
-                         mk_synth
-                           kind
-                           target_ty
-                           (Variant { struct_id = id; tags })
-                     | `Open tail_var ->
-                       Type.Var.add_row_implicit tail_var sig_name;
-                       mk_synth
-                         kind
-                         target_ty
-                         (Open_row
-                            { is_variant = true; struct_id = id; tail_var }))))
+            (match Hashtbl.find active key with
+             | Some ancestor ->
+               mk_synth
+                 ~shape:(Recursive_self (depth - ancestor))
+                 kind
+                 target_ty
+                 (Recursive_self id)
+             | None ->
+               Hashtbl.add_exn active ~key ~data:depth;
+               Exn.protect
+                 ~finally:(fun () -> Hashtbl.remove active key)
+                 ~f:(fun () ->
+                   let entries, tail = collect_row row in
+                   let tail =
+                     match tail with
+                     | `Open tail_var
+                       when is_variant && close_non_escaping_variant tail_var ->
+                       `Closed
+                     | other -> other
+                   in
+                   let labels = List.map entries ~f:fst in
+                   let is_open =
+                     match tail with
+                     | `Open _ -> true
+                     | `Closed -> false
+                   in
+                   let shape : Implicit_evidence.shape =
+                     if is_variant
+                     then Variant (labels, is_open)
+                     else Record (labels, is_open)
+                   in
+                   let desc =
+                     if is_variant then "variant tag" else "record field"
+                   in
+                   derive
+                     ~fields:true
+                     shape
+                     (List.map entries ~f:(fun (label, ty) ->
+                        Some label, sprintf "%s `%s`" desc label, ty))
+                     ~build:(fun ops ->
+                       match tail with
+                       | `Closed ->
+                         if List.for_all ops ~f:Option.is_none
+                         then Trivial
+                         else (
+                           let fields =
+                             List.map2_exn entries ops ~f:(fun (l, t) r ->
+                               l, t, r)
+                           in
+                           if is_variant
+                           then Variant { struct_id = id; tags = fields }
+                           else Record { struct_id = id; fields })
+                       | `Open tail_var ->
+                         Type.Var.add_row_implicit tail_var sig_name;
+                         Open_row { is_variant; tail_var })))
           | TCon _ | TPackage _ | TVar _ ->
             if is_trivial ~viewpoint program.type_env ~kind target_ty
             then mk_synth kind target_ty Trivial
@@ -343,11 +391,10 @@ let seq_unit ~loc (exprs : Typed.Expr.t list) : Typed.Expr.t =
 ;;
 
 let build_body
-  ?(on_toplevel_ref = ignore)
   (program : Program_env.t)
   ~loc
   ~level
-  ~self_refs
+  ~(lookup_self : self_val_lookup)
   ~(lookup_sub : sub_val_lookup)
   ~(kind : [ `Free | `Copy ])
   ~(arg_ident : Typed.Ident.t)
@@ -365,22 +412,7 @@ let build_body
     let fn_ref, fn_ty =
       match r with
       | Synthesized { plan = Recursive_self id; target_ty = r_ty; _ } ->
-        (match Hashtbl.find self_refs id with
-         | Some (free_ref, copy_ref_opt) ->
-           let var_ref, fn_ty =
-             match sub_kind with
-             | `Free -> free_ref, free_ty r_ty
-             | `Copy -> Option.value_exn copy_ref_opt, copy_ty r_ty
-           in
-           (match var_ref with
-            | Typed.Var_ref.Bound (Toplevel ident) -> on_toplevel_ref ident
-            | _ -> ());
-           var_ref, fn_ty
-         | None ->
-           raise_s
-             [%message
-               "Implicit_synth.build_body: missing Recursive_self entry"
-                 (id : int)])
+        lookup_self id r_ty sub_kind
       | _ -> lookup_sub r sub_kind
     in
     let res_ty =
@@ -398,7 +430,12 @@ let build_body
   match synth.plan, kind with
   | Trivial, `Free -> mk_expr ~loc Type.unit (Lit Unit)
   | Trivial, `Copy -> arg_var
-  | Box_copy _, `Free -> mk_expr ~loc Type.unit (Lit Unit)
+  | ( (Box_free { elem_ty; elem_resolved } | Box_copy { elem_ty; elem_resolved })
+    , `Free ) ->
+    let deref = mk_expr ~loc elem_ty (Deref arg_var) in
+    call_sub elem_resolved `Free deref
+  | Box_free _, `Copy ->
+    raise_s [%message "Implicit_synth.build_body: Box_free cannot emit copy"]
   | Box_copy { elem_ty; elem_resolved }, `Copy ->
     let deref = mk_expr ~loc elem_ty (Deref arg_var) in
     let copied = call_sub elem_resolved `Copy deref in
@@ -559,22 +596,13 @@ let build_body
       target_ty
       (Match { scrutinee = arg_var; cases; exception_cases = [] })
   | Recursive_self id, _ ->
-    (match Hashtbl.find self_refs id with
-     | Some (free_ref, copy_ref_opt) ->
-       let fn_ref, fn_ty, res_ty =
-         match kind with
-         | `Free -> free_ref, free_ty target_ty, Type.unit
-         | `Copy -> Option.value_exn copy_ref_opt, copy_ty target_ty, target_ty
-       in
-       mk_expr
-         ~loc
-         res_ty
-         (App (mk_expr ~loc fn_ty (Var (fn_ref, [])), arg_var))
-     | None ->
-       raise_s
-         [%message
-           "Implicit_synth.build_body: unexpected top-level Recursive_self"
-             (id : int)])
+    let fn_ref, fn_ty = lookup_self id target_ty kind in
+    let res_ty =
+      match kind with
+      | `Free -> Type.unit
+      | `Copy -> target_ty
+    in
+    mk_expr ~loc res_ty (App (mk_expr ~loc fn_ty (Var (fn_ref, [])), arg_var))
   | Open_row _, _ ->
     raise_s
       [%message
@@ -596,16 +624,7 @@ let find_static_val_toplevel
     Program_env.toplevel program cn
 ;;
 
-let sub_resolved_of_plan (plan : Implicit_resolve.Synthesized.plan)
-  : Implicit_resolve.Resolved.t list
-  =
-  match plan with
-  | Trivial | Open_row _ | Recursive_self _ -> []
-  | Box_copy { elem_resolved; _ } -> [ elem_resolved ]
-  | Tuple { elems } -> List.filter_map elems ~f:snd
-  | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
-  | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
-;;
+let sub_resolved_of_plan = Implicit_resolve.Resolved.synth_sub_resolved
 
 let rec has_rec (r : Implicit_resolve.Resolved.t) =
   match r with
@@ -614,6 +633,58 @@ let rec has_rec (r : Implicit_resolve.Resolved.t) =
     List.exists (sub_resolved_of_plan plan) ~f:has_rec
   | Apply_implicit { args; _ } -> List.exists args ~f:has_rec
   | Static _ | Local _ -> false
+;;
+
+let rec synth_key_of_plan ~ancestors (plan : Implicit_resolve.Synthesized.plan)
+  : Program_env.Synth_key.Slot.plan
+  =
+  let keyed_entries ~ancestors entries =
+    List.map entries ~f:(fun (label, _, r_opt) ->
+      label, Option.map r_opt ~f:(synth_key_of_resolved ~ancestors))
+    |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+  in
+  match plan with
+  | Trivial -> Trivial
+  | Box_free { elem_resolved; _ } ->
+    Box_free (synth_key_of_resolved ~ancestors elem_resolved)
+  | Box_copy { elem_resolved; _ } ->
+    Box_copy (synth_key_of_resolved ~ancestors elem_resolved)
+  | Tuple { elems } ->
+    Tuple
+      (List.map elems ~f:(fun (_, r_opt) ->
+         Option.map r_opt ~f:(synth_key_of_resolved ~ancestors)))
+  | Record { struct_id; fields } ->
+    Record (keyed_entries ~ancestors:(struct_id :: ancestors) fields)
+  | Variant { struct_id; tags } ->
+    Variant (keyed_entries ~ancestors:(struct_id :: ancestors) tags)
+  | Open_row _ | Recursive_self _ ->
+    raise_s [%message "Implicit_synth: unexpected plan in static synth_key"]
+
+and synth_key_of_resolved ~ancestors (r : Implicit_resolve.Resolved.t)
+  : Program_env.Synth_key.Slot.t
+  =
+  match r with
+  | Static path -> Static path
+  | Apply_implicit { functor_path; args } ->
+    Apply_implicit
+      (functor_path, List.map args ~f:(synth_key_of_resolved ~ancestors))
+  | Synthesized { plan = Recursive_self id; _ } ->
+    let depth =
+      List.findi ancestors ~f:(fun _ aid -> Int.equal aid id)
+      |> Option.value_map ~default:(-1) ~f:fst
+    in
+    Self depth
+  | Synthesized { kind; target_ty; plan; _ } ->
+    let is_copy =
+      match kind with
+      | Copy -> true
+      | Free -> false
+    in
+    Synth (is_copy, Type_key.of_ty target_ty, synth_key_of_plan ~ancestors plan)
+  | Local { name; _ } ->
+    raise_s
+      [%message
+        "Implicit_synth: unexpected Local in static synth_key" (name : string)]
 ;;
 
 let rec materialize_static_in
@@ -631,191 +702,206 @@ let rec materialize_static_in
     | Copy -> true
     | Free -> false
   in
-  let non_self_subs =
-    sub_resolved_of_plan synth.plan
-    |> List.filter ~f:(function
-      | Implicit_resolve.Resolved.Synthesized { plan = Recursive_self _; _ } ->
-        false
-      | _ -> true)
+  let cache_key_opt =
+    if Hashtbl.is_empty self_refs
+    then
+      Some
+        { Program_env.Synth_key.is_copy
+        ; target = Type_key.of_ty synth.target_ty
+        ; plan = synth_key_of_plan ~ancestors:[] synth.plan
+        }
+    else None
   in
-  let rec materialize_child (r : Implicit_resolve.Resolved.t) =
-    match r with
-    | Synthesized { plan = Recursive_self id; _ } ->
-      (match Hashtbl.find self_mods id with
-       | Some res -> Ok res
-       | None ->
-         raise_s
-           [%message
-             "Implicit_synth.materialize_static: unbound Recursive_self"
-               (id : int)])
-    | Synthesized child_synth ->
-      materialize_static_in
-        program
-        ~viewpoint
-        ~loc
-        ~self_refs
-        ~self_mods
-        ~materialize_sub
-        child_synth
-    | Apply_implicit { functor_path; args } when List.exists args ~f:has_rec ->
-      Program_env.import_module program functor_path;
-      let%bind.Result arg_mods =
-        List.map args ~f:(fun arg ->
-          let%map.Result _, m = materialize_child arg in
-          m)
-        |> Result.all
+  match Option.bind cache_key_opt ~f:(Hashtbl.find program.synth_modules) with
+  | Some { path; scope; emission_deps } ->
+    List.iter
+      emission_deps
+      ~f:(Program_env.demand_emission_dep program ~viewpoint);
+    Ok (path, scope)
+  | None ->
+    let with_cache_deps f =
+      match cache_key_opt with
+      | None -> f ()
+      | Some key ->
+        let res, emission_deps = Program_env.collect_emission_deps program ~f in
+        (match res with
+         | Ok (path, scope) ->
+           Hashtbl.set
+             program.synth_modules
+             ~key
+             ~data:{ Program_env.Synth_entry.path; scope; emission_deps }
+         | Error _ -> ());
+        res
+    in
+    with_cache_deps (fun () ->
+      let non_self_subs =
+        sub_resolved_of_plan synth.plan
+        |> List.filter ~f:(function
+          | Implicit_resolve.Resolved.Synthesized { plan = Recursive_self _; _ }
+            -> false
+          | _ -> true)
       in
-      (match Module_scope.find_module_at_path viewpoint functor_path with
-       | None ->
-         Error
-           (Typecheck_error.create
-              ~loc
-              (Unbound_module (Syntax.Decl_path.Resolved_module functor_path)))
-       | Some functor_scope ->
-         let inst =
-           Module_scope.instantiate_implicit
-             ~within:viewpoint
-             ~loc
-             functor_scope
-             arg_mods
-         in
-         Ok (Module_scope.path inst, inst))
-    | _ -> materialize_sub r
-  in
-  (* For cyclic structural types, we reserve the synthetic module's idents
-     before materialising sub-plans that may reference [Recursive_self]. *)
-  let struct_id_opt =
-    match synth.plan with
-    | Record { struct_id; _ } | Variant { struct_id; _ } -> Some struct_id
-    | _ -> None
-  in
-  let has_recursive_ref =
-    List.exists (sub_resolved_of_plan synth.plan) ~f:has_rec
-  in
-  if not has_recursive_ref
-  then (
-    let%bind.Result sub_mat_list =
-      List.map non_self_subs ~f:(fun r ->
-        let%map.Result path, scope = materialize_child r in
-        r, (path, scope))
-      |> Result.all
-    in
-    let sub_paths = List.map sub_mat_list ~f:(fun (_, (p, _)) -> p) in
-    let key : Program_env.Synth_key.t =
-      { is_copy; target = Type_key.of_ty synth.target_ty; sub_paths }
-    in
-    match
-      if Hashtbl.is_empty self_refs
-      then Hashtbl.find program.synth_modules key
-      else None
-    with
-    | Some existing -> Ok existing
-    | None ->
-      let sub_by_key = Implicit_resolve.Resolved.Key.Table.create () in
-      List.iter sub_mat_list ~f:(fun (r, ps) ->
-        Hashtbl.set sub_by_key ~key:(Implicit_resolve.Resolved.key r) ~data:ps);
-      let res =
-        create_synth_module_and_toplevels
-          program
-          ~viewpoint
-          ~loc
-          ~self_refs
-          ~sub_by_key
-          ~is_copy
-          synth
+      let rec materialize_child (r : Implicit_resolve.Resolved.t) =
+        match r with
+        | Synthesized { plan = Recursive_self id; _ } ->
+          (match Hashtbl.find self_mods id with
+           | Some res -> Ok res
+           | None ->
+             raise_s
+               [%message
+                 "Implicit_synth.materialize_static: unbound Recursive_self"
+                   (id : int)])
+        | Synthesized child_synth ->
+          materialize_static_in
+            program
+            ~viewpoint
+            ~loc
+            ~self_refs
+            ~self_mods
+            ~materialize_sub
+            child_synth
+        | Apply_implicit { functor_path; args } when List.exists args ~f:has_rec
+          ->
+          Program_env.import_module program functor_path;
+          let%bind.Result arg_mods =
+            List.map args ~f:(fun arg ->
+              let%map.Result _, m = materialize_child arg in
+              m)
+            |> Result.all
+          in
+          (match Module_scope.find_module_at_path viewpoint functor_path with
+           | None ->
+             Error
+               (Typecheck_error.create
+                  ~loc
+                  (Unbound_module
+                     (Syntax.Decl_path.Resolved_module functor_path)))
+           | Some functor_scope ->
+             let inst =
+               Module_scope.instantiate_implicit
+                 ~within:viewpoint
+                 ~loc
+                 functor_scope
+                 arg_mods
+             in
+             Program_env.demand_emission_dep program ~viewpoint (Instance inst);
+             Ok (Module_scope.path inst, inst))
+        | _ -> materialize_sub r
       in
-      if Hashtbl.is_empty self_refs
-      then Hashtbl.set program.synth_modules ~key ~data:res;
-      Ok res)
-  else (
-    (* Cyclic structural type: allocate the module and its toplevel idents first
-       so [Recursive_self] inside children resolves directly to them. *)
-    let synth_id = Program_env.fresh_synth_id program in
-    let mod_name =
-      sprintf "$synth_%s_%d" (if is_copy then "copy" else "free") synth_id
-    in
-    let values = if is_copy then [ "free"; "copy" ] else [ "free" ] in
-    let synth_scope =
-      Module_scope.create_synth_module
-        ~within:viewpoint
-        ~name:mod_name
-        ~types:[ "t" ]
-        ~values
-    in
-    Type_env.declare_compiled_type
-      program.type_env
-      synth_scope
-      ~loc
-      { Signature.Type_decl.name = "t"
-      ; params = []
-      ; kind = Alias synth.target_ty
-      };
-    let synth_path = Module_scope.path synth_scope in
-    let free_cn = Canonical_name.create synth_path "free" in
-    let free_ident = Program_env.fresh_toplevel_ident program free_cn in
-    let copy_ident_opt =
-      if is_copy
+      (* For cyclic structural types, we reserve the synthetic module's idents
+         before materialising sub-plans that may reference [Recursive_self]. *)
+      let struct_id_opt =
+        match synth.plan with
+        | Record { struct_id; _ } | Variant { struct_id; _ } -> Some struct_id
+        | _ -> None
+      in
+      let has_recursive_ref =
+        List.exists (sub_resolved_of_plan synth.plan) ~f:has_rec
+      in
+      if not has_recursive_ref
       then (
-        let copy_cn = Canonical_name.create synth_path "copy" in
-        Some (Program_env.fresh_toplevel_ident program copy_cn))
-      else None
-    in
-    Option.iter struct_id_opt ~f:(fun sid ->
-      Hashtbl.set self_mods ~key:sid ~data:(synth_path, synth_scope);
-      Hashtbl.set
-        self_refs
-        ~key:sid
-        ~data:
-          ( Typed.Var_ref.Bound (Toplevel free_ident)
-          , Option.map copy_ident_opt ~f:(fun id ->
-              Typed.Var_ref.Bound (Toplevel id)) ));
-    let%map.Result sub_mat_list =
-      Exn.protect
-        ~finally:(fun () ->
-          Option.iter struct_id_opt ~f:(fun sid ->
-            Hashtbl.remove self_refs sid;
-            Hashtbl.remove self_mods sid))
-        ~f:(fun () ->
+        let%map.Result sub_mat_list =
           List.map non_self_subs ~f:(fun r ->
             let%map.Result path, scope = materialize_child r in
             r, (path, scope))
-          |> Result.all)
-    in
-    let sub_by_key = Implicit_resolve.Resolved.Key.Table.create () in
-    List.iter sub_mat_list ~f:(fun (r, ps) ->
-      Hashtbl.set sub_by_key ~key:(Implicit_resolve.Resolved.key r) ~data:ps);
-    Option.iter struct_id_opt ~f:(fun sid ->
-      Hashtbl.set
-        self_refs
-        ~key:sid
-        ~data:
-          ( Typed.Var_ref.Bound (Toplevel free_ident)
-          , Option.map copy_ident_opt ~f:(fun id ->
-              Typed.Var_ref.Bound (Toplevel id)) ));
-    Exn.protect
-      ~finally:(fun () ->
-        Option.iter struct_id_opt ~f:(Hashtbl.remove self_refs))
-      ~f:(fun () ->
-        populate_synth_module
-          program
-          ~type_already_declared:true
-          ~viewpoint
+          |> Result.all
+        in
+        let sub_by_key = Implicit_resolve.Resolved.Key.Table.create () in
+        List.iter sub_mat_list ~f:(fun (r, ps) ->
+          Hashtbl.set sub_by_key ~key:(Implicit_resolve.Resolved.key r) ~data:ps);
+        let res =
+          create_synth_module_and_toplevels
+            program
+            ~viewpoint
+            ~loc
+            ~self_refs
+            ~sub_by_key
+            ~is_copy
+            synth
+        in
+        res)
+      else (
+        (* Cyclic structural type: allocate the module and its toplevel idents
+           first so [Recursive_self] inside children resolves directly to them. *)
+        let synth_id = Program_env.fresh_synth_id program in
+        let mod_name =
+          sprintf "$synth_%s_%d" (if is_copy then "copy" else "free") synth_id
+        in
+        let values = if is_copy then [ "free"; "copy" ] else [ "free" ] in
+        let synth_scope =
+          Module_scope.create_synth_module
+            ~within:viewpoint
+            ~name:mod_name
+            ~types:[ "t" ]
+            ~values
+        in
+        Type_env.declare_compiled_type
+          program.type_env
+          synth_scope
           ~loc
-          ~self_refs
-          ~sub_by_key
-          ~synth_scope
-          ~free_ident
-          ~copy_ident_opt
-          synth);
-    let res = synth_path, synth_scope in
-    if Hashtbl.is_empty self_refs
-    then (
-      let sub_paths = List.map sub_mat_list ~f:(fun (_, (p, _)) -> p) in
-      let key : Program_env.Synth_key.t =
-        { is_copy; target = Type_key.of_ty synth.target_ty; sub_paths }
-      in
-      Hashtbl.set program.synth_modules ~key ~data:res);
-    res)
+          { Signature.Type_decl.name = "t"
+          ; params = []
+          ; kind = Alias synth.target_ty
+          };
+        let synth_path = Module_scope.path synth_scope in
+        let free_cn = Canonical_name.create synth_path "free" in
+        let free_ident = Program_env.fresh_toplevel_ident program free_cn in
+        let copy_ident_opt =
+          if is_copy
+          then (
+            let copy_cn = Canonical_name.create synth_path "copy" in
+            Some (Program_env.fresh_toplevel_ident program copy_cn))
+          else None
+        in
+        Option.iter struct_id_opt ~f:(fun sid ->
+          Hashtbl.set self_mods ~key:sid ~data:(synth_path, synth_scope);
+          Hashtbl.set
+            self_refs
+            ~key:sid
+            ~data:
+              ( Typed.Var_ref.Bound (Toplevel free_ident)
+              , Option.map copy_ident_opt ~f:(fun id ->
+                  Typed.Var_ref.Bound (Toplevel id)) ));
+        let%map.Result sub_mat_list =
+          Exn.protect
+            ~finally:(fun () ->
+              Option.iter struct_id_opt ~f:(fun sid ->
+                Hashtbl.remove self_refs sid;
+                Hashtbl.remove self_mods sid))
+            ~f:(fun () ->
+              List.map non_self_subs ~f:(fun r ->
+                let%map.Result path, scope = materialize_child r in
+                r, (path, scope))
+              |> Result.all)
+        in
+        let sub_by_key = Implicit_resolve.Resolved.Key.Table.create () in
+        List.iter sub_mat_list ~f:(fun (r, ps) ->
+          Hashtbl.set sub_by_key ~key:(Implicit_resolve.Resolved.key r) ~data:ps);
+        Option.iter struct_id_opt ~f:(fun sid ->
+          Hashtbl.set
+            self_refs
+            ~key:sid
+            ~data:
+              ( Typed.Var_ref.Bound (Toplevel free_ident)
+              , Option.map copy_ident_opt ~f:(fun id ->
+                  Typed.Var_ref.Bound (Toplevel id)) ));
+        Exn.protect
+          ~finally:(fun () ->
+            Option.iter struct_id_opt ~f:(Hashtbl.remove self_refs))
+          ~f:(fun () ->
+            populate_synth_module
+              program
+              ~type_already_declared:true
+              ~viewpoint
+              ~loc
+              ~self_refs
+              ~sub_by_key
+              ~synth_scope
+              ~free_ident
+              ~copy_ident_opt
+              synth);
+        let res = synth_path, synth_scope in
+        res))
 
 and create_synth_module_and_toplevels
   (program : Program_env.t)
@@ -953,20 +1039,36 @@ and populate_synth_module
       ; build =
           (fun ~resolve_toplevel ->
             let lookup_sub = make_lookup ~resolve_toplevel in
-            let on_toplevel_ref ident =
-              Option.iter
-                (Program_env.find_toplevel
-                   program
-                   (Typed.Toplevel_ident.name ident))
-                ~f:(fun tl ->
-                  ignore (resolve_toplevel tl : Typed.Toplevel_ident.t))
+            let lookup_self : self_val_lookup =
+              fun id r_ty sub_kind ->
+              match Hashtbl.find self_refs_snapshot id with
+              | Some (free_ref, copy_ref_opt) ->
+                let var_ref, fn_ty =
+                  match sub_kind with
+                  | `Free -> free_ref, free_ty r_ty
+                  | `Copy -> Option.value_exn copy_ref_opt, copy_ty r_ty
+                in
+                (match var_ref with
+                 | Typed.Var_ref.Bound (Toplevel ident) ->
+                   Option.iter
+                     (Program_env.find_toplevel
+                        program
+                        (Typed.Toplevel_ident.name ident))
+                     ~f:(fun tl ->
+                       ignore (resolve_toplevel tl : Typed.Toplevel_ident.t))
+                 | _ -> ());
+                var_ref, fn_ty
+              | None ->
+                raise_s
+                  [%message
+                    "Implicit_synth.build_body: missing Recursive_self entry"
+                      (id : int)]
             in
             build_body
-              ~on_toplevel_ref
               program
               ~loc
               ~level:0
-              ~self_refs:self_refs_snapshot
+              ~lookup_self
               ~lookup_sub
               ~kind:fn_kind
               ~arg_ident

@@ -33,16 +33,20 @@ let toplevel_scope
   ; rank
   ; locals = Env.create ()
   ; local_modules = String.Map.empty
+  ; local_modules_by_path = Module_path.Map.empty
   ; local_implicits = []
+  ; row_args = Int.Map.empty
   ; local_implicit_funs = String.Map.empty
   ; local_spec_memo = Scope.Local_spec_key.Table.create ()
   ; local_struct = None
   ; quote = None
   ; module_
   ; scc
-  ; annotation_vars = Type_env.Annotation_vars.create program.type_env ~rank
+  ; annotation_vars =
+      Type_env.Annotation_vars.create program.type_env ~module_ ~rank
   ; in_expect_test
   ; in_generic_implicit_body = false
+  ; in_functor_specialization = false
   ; generated
   ; syntax_splice = None
   ; locks = []
@@ -52,6 +56,9 @@ let toplevel_scope
   ; uses = Uses.of_code program scc
   ; pending_splices = Pending_splices.create ()
   ; pending_implicits = Queue.create ()
+  ; functor_body_binding = ""
+  ; functor_body_sites = None
+  ; functor_body_site = None
   ; expansion = false
   ; warnings = Module_scope.warnings module_
   ; check_modes

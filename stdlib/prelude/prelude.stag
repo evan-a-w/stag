@@ -139,10 +139,10 @@ module Ptr = struct
   let at (p : ptr['s @@ 'm]) (o : offset['s, 'a @@ 'n]) : ptr['a @@ meet('m, 'n)] with 's : unsized and 'a : unsized = &p.*.@o
 
   module Shallow = struct
-    implicit module Copy ['a] : Copy with type t = ptr['a] = struct
-      type t = ptr['a]
-      let free (_ : ptr['a] @ local) : unit = ()
-      let copy (p : ptr['a]) : ptr['a] = p
+    implicit module Copy ['a, 'm : mode] : Copy with type t = ptr['a @@ 'm] = struct
+      type t = ptr['a @@ 'm]
+      let free (_ : ptr['a @@ 'm] @ local) : unit = ()
+      let copy (p : ptr['a @@ 'm]) : ptr['a @@ 'm] = p
     end
   end
 
@@ -205,15 +205,15 @@ module Box = struct
   let make = Intrinsic.box_make
   let at (b : box['s]) (o : offset['s, 'a @@ 'm]) : box['a] with 's : unsized and 'a : unsized = &b.*.@o
 
-  implicit module Free ['a] : Free with type t = box['a] = struct
-    type t = box['a]
-    let free (_ : box['a] @ local) : unit = ()
-  end
-
   module Deep = struct
+    implicit module Free {E : Free} : Free with type t = box[E.t] = struct
+      type t = box[E.t]
+      let free (b : box[E.t] @ local) : unit = E.free b.*
+    end
+
     implicit module Copy {E : Copy} : Copy with type t = box[E.t] = struct
       type t = box[E.t]
-      let free (_ : box[E.t] @ local) : unit = ()
+      let free (b : box[E.t] @ local) : unit = E.free b.*
       let copy (b : box[E.t]) : box[E.t] = make (E.copy b.*)
     end
   end
@@ -456,6 +456,26 @@ implicit module String_show : Show with type t = string = struct
     Prim.String.append "\"" (Prim.String.append s "\"")
 end
 
+implicit module Option_free {E : Free} : Free with type t = option[E.t] = struct
+  type t = option[E.t]
+  let free (o : option[E.t] @ local) : unit =
+    match o with
+    | None -> ()
+    | Some x -> E.free x
+end
+
+implicit module Option_copy {E : Copy} : Copy with type t = option[E.t] = struct
+  type t = option[E.t]
+  let free (o : option[E.t] @ local) : unit =
+    match o with
+    | None -> ()
+    | Some x -> E.free x
+  let copy (o : option[E.t]) : option[E.t] =
+    match o with
+    | None -> None
+    | Some x -> Some (E.copy x)
+end
+
 implicit module Option_eq {E : Eq} : Eq with type t = option[E.t] = struct
   type t = option[E.t]
   let equal (a : option[E.t] @ local) (b : option[E.t] @ local) : bool =
@@ -486,6 +506,26 @@ implicit module Option_show {S : Show} : Show with type t = option[S.t] = struct
     match o with
     | None -> "None"
     | Some x -> Prim.String.append "Some(" (Prim.String.append (S.show x) ")")
+end
+
+implicit module List_free {E : Free} : Free with type t = list[E.t] = struct
+  type t = list[E.t]
+  let free (l : list[E.t] @ local) : unit =
+    match l with
+    | Nil -> ()
+    | Cons *(x, xs) -> E.free x; free xs
+end
+
+implicit module List_copy {E : Copy} : Copy with type t = list[E.t] = struct
+  type t = list[E.t]
+  let free (l : list[E.t] @ local) : unit =
+    match l with
+    | Nil -> ()
+    | Cons *(x, xs) -> E.free x; free xs
+  let copy (l : list[E.t]) : list[E.t] =
+    match l with
+    | Nil -> Nil
+    | Cons *(x, xs) -> Cons (Box.make (E.copy x, copy xs))
 end
 
 implicit module List_eq {E : Eq} : Eq with type t = list[E.t] = struct
@@ -531,6 +571,26 @@ implicit module List_show {S : Show} : Show with type t = list[S.t] = struct
       | Cons *(x, rest) -> Cons (Box.make (S.show x, map_show rest))
     in
     Prim.String.append "[" (Prim.String.append (Prim.String.concat "; " (map_show l)) "]")
+end
+
+implicit module Result_free {A : Free} {E : Free} : Free with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let free (r : result[A.t, E.t] @ local) : unit =
+    match r with
+    | Ok x -> A.free x
+    | Error e -> E.free e
+end
+
+implicit module Result_copy {A : Copy} {E : Copy} : Copy with type t = result[A.t, E.t] = struct
+  type t = result[A.t, E.t]
+  let free (r : result[A.t, E.t] @ local) : unit =
+    match r with
+    | Ok x -> A.free x
+    | Error e -> E.free e
+  let copy (r : result[A.t, E.t]) : result[A.t, E.t] =
+    match r with
+    | Ok x -> Ok (A.copy x)
+    | Error e -> Error (E.copy e)
 end
 
 implicit module Result_eq {A : Eq} {E : Eq} : Eq with type t = result[A.t, E.t] = struct
@@ -812,12 +872,13 @@ module Stag = struct
       type t = Ty of string | Row of string
     end
 
-    (* Of a [with] clause: [lower <= upper], ['a : pointer_free], or ['a : unsized]. *)
+    (* Of a [with] clause: [lower <= upper], ['a : pointer_free], ['a : unsized], or [..'r : S]. *)
     module Constraint = struct
       type t =
         | Submode of ptr[Term.t * Term.t]
         | Pointer_free of Layout_var.t
         | Unsized of Layout_var.t
+        | Row_implicit of string * string
     end
   end
 
@@ -826,6 +887,7 @@ module Stag = struct
       | Var of string
       | Con of Path.t[Type_ref.t] * list[Arg.t]
       | Arrow of ptr[t * t]
+      | Implicit_arrow of ptr[string * Module_type.t * t]
       | Tuple of list[t]
       | Code of ptr[{`inner : t; `context : Row.t}]
       | Record of Row.t
@@ -916,6 +978,66 @@ module Stag = struct
     type t = string * Annot.t
   end
 
+  (* [{M : S}]. *)
+  module Implicit_param = struct
+    type t = string * Module_type.t
+  end
+
+  module Module_type = struct
+    (* [with type M.t['a] = ty] or [with module M = P]. *)
+    module Constraint = struct
+      type t =
+        | With_type of list[string] * Type_decl.t
+        | With_module of string * Path.t[Module_ref.t]
+    end
+
+    module Item = struct
+      type t =
+        | Type of Type_decl.t
+        | Val of {`name : string; `mut_ : bool; `ty : Type_expr.t}
+        | Exception of string * list[Type_expr.t]
+        | Module of string * Module_type.t
+        | Module_alias of string * Path.t[Module_ref.t]
+        | Implicit_module of {`name : string;
+                              `type_params : list[Type_decl.Param.t];
+                              `implicit_params : list[Implicit_param.t];
+                              `mty : Module_type.t;
+                              `fallback : bool}
+        | Module_type of string * Module_type.t
+        | Include of Module_type.t
+        | Default_modality of Mode_expr.t
+    end
+
+    type t =
+      | Path of string
+      | Sig of list[Item.t]
+      | With of ptr[t * Constraint.t]
+      | Functor of ptr[string * t * t]
+  end
+
+  module Module_expr = struct
+    type t =
+      | Struct of list[Toplevel.t]
+      | Path of Path.t[Module_ref.t]
+      | Apply of ptr[t * t]
+      | Unpack of ptr[Expr.t * option[Module_type.t]]
+      | Constrained of ptr[t * Module_type.t]
+  end
+
+  module Module_arg = struct
+    type t =
+      | Arg_path of Path.t[Module_ref.t]
+      | Arg_struct of list[Toplevel.t]
+  end
+
+  module Implicit_module_rhs = struct
+    type t =
+      | Implicit_struct of list[Toplevel.t]
+      | Implicit_alias of Path.t[Module_ref.t]
+      | Implicit_apply of {`functor_ : Path.t[Module_ref.t];
+                           `args : list[Module_arg.t]}
+  end
+
   (* [[@name "payload"]], [[@@name "payload"]] or [[@@@name "payload"]]. *)
   module Attribute = struct
     type t = {`name : string; `payload : option[string]}
@@ -968,14 +1090,15 @@ module Stag = struct
       | Lit of Lit.t
       | Var of Path.t[Value_ref.t] * Annot.t
       | App of ptr[t * t]
-      | Let of ptr[string * list[Binding.t] * Annot.t * t * t]
+      | Implicit_app of ptr[t * Path.t[Module_ref.t]]
+      | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * Annot.t * t * t]
       (* [let nonrec x = e in body]: [x] is not bound in [e]. *)
-      | Let_nonrec of ptr[string * list[Binding.t] * Annot.t * t * t]
+      | Let_nonrec of ptr[string * list[Implicit_param.t] * list[Binding.t] * Annot.t * t * t]
       | Seq of ptr[t * t]
       | Let_mut of ptr[string * Annot.t * t * t]
       | Assign of ptr[Path.t[Value_ref.t] * t]
       | Store of ptr[t * t]
-      | Fun of ptr[list[Binding.t] * t]
+      | Fun of ptr[list[Implicit_param.t] * list[Binding.t] * t]
       | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}]
       | Quote of ptr[t]
       | Tuple of list[t]
@@ -1014,6 +1137,12 @@ module Stag = struct
       | Offset of list[Offset_step.t]
       (* [e.@o], [e] a place. *)
       | At_offset of ptr[t * t]
+      (* [let module M (: S)? = me in e] or [let implicit module M (: S)? = me in e]. *)
+      | Let_module of ptr[{`name : string;
+                           `mty : option[Module_type.t];
+                           `mod_expr : Module_expr.t;
+                           `body : t;
+                           `implicit_ : bool}]
       (* An expression from a sealed viewpoint, opaque to inspection. *)
       | Sealed of Sealed_expr.t
 
@@ -1025,7 +1154,7 @@ module Stag = struct
     (* [fun_ ["x"; "y"] body] is [fun x y -> body]. *)
     let fun_ params body =
       let param name = (name, Annot.none) in
-      Fun (Ptr.make (map param params, body))
+      Fun (Ptr.make ([], map param params, body))
 
     let match_ e arms = Match (Ptr.make (e, arms))
 
@@ -1052,13 +1181,13 @@ module Stag = struct
     (* [let_ name params equal body] is [let name params = equal in body]. *)
     let let_ name params equal body =
       let param name = (name, Annot.none) in
-      Let (Ptr.make (name, map param params, Annot.none, equal, body))
+      Let (Ptr.make (name, [], map param params, Annot.none, equal, body))
   end
 
   module Toplevel = struct
     type t =
-      | Let of string * list[Binding.t] * Annot.t * Expr.t
-      | Let_nonrec of string * list[Binding.t] * Annot.t * Expr.t
+      | Let of string * list[Implicit_param.t] * list[Binding.t] * Annot.t * Expr.t
+      | Let_nonrec of string * list[Implicit_param.t] * list[Binding.t] * Annot.t * Expr.t
       | Let_mut of string * Annot.t * Expr.t
       | Type of Type_decl.t
       | Type_nonrec of Type_decl.t
@@ -1067,6 +1196,11 @@ module Stag = struct
       | Module of string * list[t]
       (* [module N = M.Sub]: the name, and the path. *)
       | Module_alias of string * Path.t[Module_ref.t]
+      | Implicit_module of {`name : string;
+                            `type_params : list[Type_decl.Param.t];
+                            `implicit_params : list[Implicit_param.t];
+                            `mty : option[Module_type.t];
+                            `rhs : Implicit_module_rhs.t}
       | Module_splice of string * Expr.t
       | Include of Expr.t
       | Expect_test of {`name : string; `body : Expr.t}
@@ -1081,7 +1215,7 @@ module Stag = struct
     (* [let_ name params body] is [let name params = body]. *)
     let let_ name params body =
       let param name = (name, Annot.none) in
-      Let (name, map param params, Annot.none, body)
+      Let (name, [], map param params, Annot.none, body)
   end
 
   module Program = struct

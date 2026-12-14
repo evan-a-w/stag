@@ -2259,3 +2259,115 @@ let res_stack = run_stack ()
      (roots 0))
     |}]
 ;;
+
+let%expect_test "deferred closures and polymorphic values materialized across \
+                 regions do not dangle"
+  =
+  let source =
+    {|
+let apply2 fn = fn 1 2
+
+let call_with fn x =
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  fn x
+
+(* 1. Captureless Known_fn materialized inside a nested function tail call. *)
+let known_fn_nested (x : int) : string =
+  let g (v : int) : string = String.append "known-" (Int.to_string v) in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+(* 2. Captureless Self_fn passing itself to a tail call. *)
+let self_fn_tail (x : int) : string =
+  let g (v : int) : string =
+    match Int.equal v 0 with
+    | true -> "self-ok"
+    | false -> call_with g 0
+  in
+  let e = g x in
+  e
+
+(* 3. Captureless Known_fn stored into outer @ local mutable inside region_. *)
+let known_fn_inner_region (x : int) : string =
+  let g (v : int) : string = String.append "g1-" (Int.to_string v) in
+  let g2 (v : int) : string = String.append "g2-" (Int.to_string v) in
+  let mut k @ local = g in
+  region_ (
+    k <- g2
+  );
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  k x [@nontail]
+
+(* 4. Generic_fn (heap capture AND @ local data-stack capture) materialized
+      inside a nested function tail call. *)
+let generic_fn_heap_cap (x : int) (msg : string) : string =
+  let g (v : 'a) : string = msg in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+let generic_fn_local_cap (x : int) : string =
+  let local_box @ local = Box.make 42 in
+  let g (v : 'a) : string =
+    String.append "local-" (Int.to_string local_box.*)
+  in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+(* 5. Generic_value (polymorphic fun binding) inlined inside a nested tail call. *)
+let generic_value_nested (x : int) : string =
+  let g = fun (v : 'a) -> "gval-ok" in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+(* 6. Capturing Generic_fn with @ local capture stored into outer @ local mut
+      inside an inner region_. *)
+let generic_fn_local_inner_region (x : int) : string =
+  let local_box @ local = Box.make x in
+  let g1 (v : 'a) : string = String.append "r1-" (Int.to_string local_box.*) in
+  let g2 (v : 'a) : string = String.append "r2-" (Int.to_string local_box.*) in
+  let mut k @ local = g1 in
+  region_ (
+    k <- g2
+  );
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  k x [@nontail]
+
+let churn n =
+  let go i acc =
+    match Int.le i 0 with
+    | true -> acc
+    | false ->
+      let s = String.append "churn-" (Int.to_string i) in
+      go (Int.sub i 1) (Int.add acc (String.length s))
+  in
+  go n 0
+
+let r1 =
+  let _ = churn 200 in
+  known_fn_nested 7
+let r2 = self_fn_tail 1
+let r3 = known_fn_inner_region 9
+let r4 = generic_fn_heap_cap 42 "heap-cap"
+let r5 = generic_fn_local_cap 42
+let r6 = generic_value_nested 42
+let r7 = generic_fn_local_inner_region 11
+|}
+  in
+  let vals, triggered_gc, roots =
+    run_diff_gc_stress ~tops:[ "r1"; "r2"; "r3"; "r4"; "r5"; "r6"; "r7" ] source
+  in
+  print_s
+    [%message
+      "" (vals : (string * string) list) (triggered_gc : bool) (roots : int)];
+  [%expect
+    {|
+    ((vals
+      ((r1 "\"known-7\"") (r2 "\"self-ok\"") (r3 "\"g2-9\"") (r4 "\"heap-cap\"")
+       (r5 "\"local-42\"") (r6 "\"gval-ok\"") (r7 "\"r2-11\"")))
+     (triggered_gc true) (roots 0))
+    |}]
+;;

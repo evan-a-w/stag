@@ -59,7 +59,7 @@ type t =
   ; bound_implicits :
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
-  ; bound_row_scheme : Type.ty option
+  ; bound_row_scheme : Module_path.t Row_argument.t option
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option

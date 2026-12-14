@@ -149,7 +149,9 @@ and implicit_params v ctx ps = map_snd ps ~f:(module_type v ctx)
 and module_type v ctx (mty : Module_type.t) : Module_type.t =
   let txt : Module_type.desc =
     match mty.txt with
-    | Path _ as p -> p
+    | Path p ->
+      let p = v.decl_path ctx Module_type { txt = p; loc = mty.loc } in
+      Path p.txt
     | Sig items -> Sig (map items ~f:(sig_item v ctx))
     | With (inner, c) ->
       let inner = module_type v ctx inner in
@@ -157,7 +159,8 @@ and module_type v ctx (mty : Module_type.t) : Module_type.t =
         match c with
         | With_type (mods, decl) ->
           With_type (mods, { decl with kind = type_decl_kind v ctx decl.kind })
-        | With_module _ as c -> c
+        | With_module (lhs, path) ->
+          With_module (lhs, v.decl_path ctx Module path)
       in
       With (inner, c)
     | Functor ((name, param_mty), res_mty) ->
@@ -174,14 +177,17 @@ and sig_item v ctx (item : Module_type.Item.t) : Module_type.Item.t =
     | Val { name; mut_; ty } -> Val { name; mut_; ty = sub ty }
     | Exception (name, ts) -> Exception (name, map ts ~f:sub)
     | Module (name, mty) -> Module (name, module_type v ctx mty)
-    | Module_alias _ as alias -> alias
-    | Implicit_module { name; type_params; implicit_params = ips; mty } ->
+    | Module_alias (name, target) ->
+      Module_alias (name, v.decl_path ctx Module target)
+    | Implicit_module
+        { name; type_params; implicit_params = ips; mty; fallback } ->
       let ips = implicit_params v ctx ips in
       Implicit_module
         { name
         ; type_params
         ; implicit_params = ips
         ; mty = module_type v ctx mty
+        ; fallback
         }
     | Module_type (name, mty) -> Module_type (name, module_type v ctx mty)
     | Include mty -> Include (module_type v ctx mty)
@@ -426,7 +432,7 @@ and module_expr ?module_name v ctx (me : Module_expr.t) : Module_expr.t =
         | None -> Child.same
       in
       Struct (members v ctx ts child)
-    | Path _ as p -> p
+    | Path p -> Path (v.decl_path ctx Module p)
     | Apply (f, arg) ->
       let f = module_expr v ctx f in
       Apply (f, module_expr v ctx arg)
@@ -500,18 +506,23 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
     | Module (n, ts) ->
       Module
         (n, members v ctx ts { Child.same with members = Some (Module n.txt) })
-    | Module_alias _ as alias -> alias
+    | Module_alias (n, mty, target) ->
+      let mty = Option.map mty ~f:(module_type v ctx) in
+      Module_alias (n, mty, v.decl_path ctx Module target)
     | Sealed_module (n, s, Interface_stub) ->
-      Sealed_module (n, s, Interface_stub)
+      Sealed_module (n, module_type v ctx s, Interface_stub)
     | Sealed_module (n, s, Struct ts) ->
+      let s = module_type v ctx s in
       Sealed_module
         ( n
         , s
         , Struct
             (members v ctx ts { Child.same with members = Some (Module n.txt) })
         )
-    | Module_type _ as t -> t
+    | Module_type (n, s) -> Module_type (n, module_type v ctx s)
     | Functor { name; params; result; body } ->
+      let params = map_snd params ~f:(module_type v ctx) in
+      let result = Option.map result ~f:(module_type v ctx) in
       Functor
         { name
         ; params
@@ -524,24 +535,24 @@ and toplevel (v : _ Visitor_type.t) ctx (t : Toplevel.t) : Toplevel.t =
               { Child.same with members = Some (Module name.txt) }
         }
     | Module_apply { name; mty; functor_; args } ->
-      Module_apply
-        { name
-        ; mty
-        ; functor_
-        ; args =
-            List.map args ~f:(function
-              | Arg_path _ as arg -> arg
-              | Arg_struct ts ->
-                Module_arg.Arg_struct
-                  { ts with
-                    txt =
-                      members
-                        v
-                        ctx
-                        ts.txt
-                        { Child.same with members = Some (Module name.txt) }
-                  })
-        }
+      let mty = Option.map mty ~f:(module_type v ctx) in
+      let functor_ = v.decl_path ctx Module functor_ in
+      let args =
+        List.map args ~f:(function
+          | Module_arg.Arg_path p ->
+            Module_arg.Arg_path (v.decl_path ctx Module p)
+          | Arg_struct ts ->
+            Module_arg.Arg_struct
+              { ts with
+                txt =
+                  members
+                    v
+                    ctx
+                    ts.txt
+                    { Child.same with members = Some (Module name.txt) }
+              })
+      in
+      Module_apply { name; mty; functor_; args }
     | Implicit_module { name; type_params; implicit_params = ips; mty; rhs } ->
       let ips = implicit_params v ctx ips in
       let mty = Option.map mty ~f:(module_type v ctx) in

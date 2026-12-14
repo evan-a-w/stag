@@ -779,6 +779,18 @@ module Fn_ctx = struct
       Builder.switch_to t.b done_bb
   ;;
 
+  let detach_regions t =
+    let zero = Builder.const_i64 t.b 0L in
+    List.iter !(t.inner_regions) ~f:(fun slot ->
+      let addr = Builder.emit_val t.b (Ptr Raw) (Scalar_slot_addr slot) in
+      Builder.store t.b ~ptr:addr ~offset:0 ~value:zero I64);
+    if Option.is_some t.current_eval_fn
+    then
+      Option.iter t.fn_region_slot ~f:(fun slot ->
+        let addr = Builder.emit_val t.b (Ptr Raw) (Scalar_slot_addr slot) in
+        Builder.store t.b ~ptr:addr ~offset:0 ~value:zero I64)
+  ;;
+
   let clear_dead_region_ptrs t =
     Builder.emit_void t.b Clear_all_dead_region_ptrs
   ;;

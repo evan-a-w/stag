@@ -19,3 +19,5 @@ val filter : ('a @ 'm1 -> ('b @ 'm2 -> bool @ _) @ _) @ 'm0 -> t['a, 'b, 'm4] @ 
 val cardinal : t['a, 'b, _] @ _ -> int @ _
 val to_list : t['a, 'b, 'm1] @ 'm0 -> list['a * 'b] @ 'm2 with stage('m0) <= stage('m2) and release(locality('m0)) <= locality('m2) and access('m0) <= access('m2) and 'm1 <= 'm2 and gc <= 'm2
 val of_list : ('a @ ('m1 <= regional >= portable) -> ('a @ ('m1 <= regional >= portable) -> int @ _) @ _) @ 'm0 -> @('m0 >= gc) list['a * 'b] @ 'm1 -> t['a, 'b, 'm3] @ 'm2 with stage('m0) <= stage('m2) and 'm0 <= global and 'm1 <= 'm3 and 'm1 <= 'm2 and release(locality('m1)) <= locality('m2) and portable <= 'm3 and gc <= 'm2
+implicit module Free {K : Free} {V : Free} : Free with type t = t[K.t, V.t, gc]
+implicit module Copy {K : Copy} {V : Copy} : Copy with type t = t[K.t, V.t, gc]

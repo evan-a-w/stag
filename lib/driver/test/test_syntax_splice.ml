@@ -189,9 +189,9 @@ let f v = .~(Core.Sexp.sexp_of (type list['a])) v
     File "a.stag", line 2, characters 10-47:
     2 | let f v = .~(Core.Sexp.sexp_of (type list['a])) v
                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: In the expression this splice gave: Unbound value _of_a
+    Error: In the expression this splice gave: No implicit `Core.Sexp.Sexp` found for '_a: type variable is unconstrained (add an implicit parameter `{M : Core.Sexp.Sexp ...}`, a type annotation, or an explicit argument `{M}`)
     Note: The splice gave the expression:
-      .Core.Sexp.sexp_of_list _of_a
+      fun {P_a : .Core.Sexp.Sexp} (v : .list[P_a.t]) -> .Core.Sexp.encode v
     |}]
 ;;
 
@@ -206,7 +206,7 @@ let%expect_test "t" =
   .~(Stag.Expr.Expect "")
 let%expect_test "nested" =
   print_endline "hi";
-  .~(Stag.Expr.Let (Ptr.make ( ("u", [], Stag.Annot.none, Stag.Expr.Lit Stag.Lit.Unit, Stag.Expr.Expect ""))))
+  .~(Stag.Expr.Let (Ptr.make ( ("u", [], [], Stag.Annot.none, Stag.Expr.Lit Stag.Lit.Unit, Stag.Expr.Expect ""))))
 |};
   [%expect
     {|
@@ -216,9 +216,9 @@ let%expect_test "nested" =
     Error: In the expression this splice gave: A splice of syntax can't give an [%expect]: its expected output is generated, so it could not be corrected
     Note: The splice gave the expression:
       [%expect]
-    File "a.stag", line 7, characters 2-110:
-    7 |   .~(Stag.Expr.Let (Ptr.make ( ("u", [], Stag.Annot.none, Stag.Expr.Lit Stag.Lit.Unit, Stag.Expr.Expect ""))))
-          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "a.stag", line 7, characters 2-114:
+    7 |   .~(Stag.Expr.Let (Ptr.make ( ("u", [], [], Stag.Annot.none, Stag.Expr.Lit Stag.Lit.Unit, Stag.Expr.Expect ""))))
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: In the expression this splice gave: A splice of syntax can't give an [%expect]: its expected output is generated, so it could not be corrected
     Note: The splice gave the expression:
       let u = () in
@@ -237,7 +237,7 @@ let g : string -> Core.Sexp.t = .~(Core.Sexp.sexp_of (type int))
                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
     Error: In the expression this splice gave: This expression has type int but an expression was expected of type string
     Note: The splice gave the expression:
-      .Core.Sexp.sexp_of_int
+      fun (v : .int) -> .Core.Sexp.encode v
     |}]
 ;;
 
@@ -395,7 +395,7 @@ let raising = .~(Core.Sexp.of_sexp_raising (type [`A]))
     {|
     module A : sig
       val of_sexp : Core.Sexp.t -> result[option[[`A | `B of int]], Core.Sexp.Of_sexp_error.t]
-      val sexp_of : list[[`A | `B of int] * int] -> Core.Sexp.t
+      val sexp_of : list[[`A | `B of int] * int] -> Core.Sexp.sexp
       val raising : Core.Sexp.t -> [`A]
     end
     |}]
@@ -412,6 +412,7 @@ let counted =
        , Stag.Expr.int 1
        , Stag.Expr.Let (Ptr.make (
            ( "_"
+           , Nil
            , Nil
            , Stag.Annot.none
            , Stag.Expr.Assign (Ptr.make (

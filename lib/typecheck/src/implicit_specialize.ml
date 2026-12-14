@@ -43,6 +43,7 @@ let rec materialize_static_module
            functor_scope
            arg_mods
        in
+       Program_env.demand_emission_dep program ~viewpoint (Instance inst);
        Ok (Module_scope.path inst, inst))
   | Local { name; _ } ->
     raise_s
@@ -58,23 +59,6 @@ let rec materialize_static_module
       synth
 ;;
 
-let find_implicit_entry_for_path
-  (program : Program_env.t)
-  ~viewpoint
-  (path : Module_path.t)
-  =
-  match Implicit_entry.Store.find program.implicit_store path with
-  | Some _ as found -> found
-  | None ->
-    (match Module_path.split_last path with
-     | Some (parent, _) ->
-       Option.iter
-         (Module_scope.find_module_at_path viewpoint parent)
-         ~f:(Program_env.ensure_module_implicits program);
-       Implicit_entry.Store.find program.implicit_store path
-     | None -> None)
-;;
-
 let local_module_of_static
   fresh
   (program : Program_env.t)
@@ -87,7 +71,7 @@ let local_module_of_static
   match Module_scope.find_module_at_path viewpoint mod_path with
   | None -> Local_module.empty ~path:mod_path ()
   | Some mod_scope ->
-    (match find_implicit_entry_for_path program ~viewpoint mod_path with
+    (match Implicit_env.find_entry fresh program ~viewpoint mod_path with
      | Some entry when not (List.is_empty entry.type_params) ->
        Local_module.of_static_with_type_params
          fresh
@@ -115,12 +99,38 @@ let specialize_toplevel_static
     |> Result.all
   in
   let arg_paths = List.map arg_path_and_scopes ~f:fst in
+  let%bind.Result bound_row_scheme, row_args, row_scopes =
+    match bound_row_scheme with
+    | None -> Ok (None, [], [])
+    | Some (scheme : _ Row_argument.t) ->
+      let%map.Result fields_and_scopes =
+        List.map scheme.fields ~f:(fun field ->
+          let%map.Result path, scope =
+            materialize_static_module program ~viewpoint ~loc field.value
+          in
+          { field with value = path }, scope)
+        |> Result.all
+      in
+      let fields, scopes = List.unzip fields_and_scopes in
+      let row_args =
+        Row_argument.canonical_fields fields
+        |> List.map ~f:(fun f -> f.slot_index, f.label, f.signature, f.value)
+      in
+      Some { scheme with fields }, row_args, scopes
+  in
   let tl_cn = Typed.Toplevel_ident.name template.ident in
   let key : Program_env.Implicit_spec_key.t =
-    { template = tl_cn; args = arg_paths; row_keys }
+    { template = tl_cn; args = arg_paths; row_keys; row_args }
+  in
+  let use (tl : Toplevel_binding.t) =
+    Program_env.demand_emission_dep
+      program
+      ~viewpoint
+      (Specialization (Typed.Toplevel_ident.name tl.ident));
+    Ok tl
   in
   match Hashtbl.find program.implicit_specializations key with
-  | Some existing -> Ok existing
+  | Some existing -> use existing
   | None ->
     if program.specialize_depth >= max_specialize_depth
     then
@@ -172,34 +182,166 @@ let specialize_toplevel_static
           ()
       in
       Program_env.add_implicit_specialization program key spec_tl;
-      Ok spec_tl)
+      List.iter
+        (List.map arg_path_and_scopes ~f:snd @ row_scopes)
+        ~f:(fun arg_scope ->
+          Option.iter
+            (Module_scope.enclosing_implicit_instance arg_scope)
+            ~f:(fun inst ->
+              Program_env.add_emission_dep
+                program
+                ~owner:spec_cn
+                (Instance inst)));
+      use spec_tl)
 ;;
 
-let rec replay_functor_body_implicit
-  ~viewpoint
-  ~find_local
-  (v : Program_env.Functor_body_implicit_val.resolved)
-  : Implicit_resolve.Resolved.t option
+(* Enumerate syntax once, independently of bidirectional checking, retries and
+   settlement order. Physical identity is local to this index only. *)
+let index_sites ?(parent = []) root =
+  let sites = Loc.Table.create () in
+  let next = ref 0 in
+  let visitor =
+    Traverse.Visitor.default ~into_expansions:true ~enter:(fun () _ -> ())
+  in
+  let visitor =
+    { visitor with
+      expr =
+        (fun self () child expr ->
+          (* Index the rebuilt tree: even shared syntax has one node per
+             occurrence in the tree that will actually be checked. *)
+          let expr = visitor.expr self () child expr in
+          Hashtbl.add_multi sites ~key:expr.loc ~data:(expr, !next :: parent);
+          Int.incr next;
+          expr)
+    }
+  in
+  let root = Traverse.Root.expr visitor () root in
+  ( root
+  , fun (expr : Syntax.Expr.t) ->
+      let%bind.Option nodes = Hashtbl.find sites expr.loc in
+      List.Assoc.find nodes expr ~equal:phys_equal )
+;;
+
+let replay_functor_body_implicit
+  ?(specialized = false)
+  (ctx : Implicit_resolve.Context.t)
+  (ob : Implicit_resolve.Obligation.t)
+  evidence
   =
-  match v with
-  | Static path ->
-    Some
-      (Implicit_resolve.Resolved.Static
-         (Module_scope.resubstitute_path viewpoint path))
-  | Apply_implicit { functor_path; args } ->
-    let%map.Option args =
-      List.map args ~f:(replay_functor_body_implicit ~viewpoint ~find_local)
-      |> Option.all
+  match evidence with
+  | None ->
+    Error
+      (Typecheck_error.create
+         ~loc:ob.loc
+         (Implicit_arg_mismatch
+            { param = ob.param_name
+            ; arg = "functor body implicit"
+            ; reason = "missing or inconsistent replay evidence"
+            }))
+  | Some proof when specialized ->
+    Implicit_resolve.replay_specialized ctx ob proof
+  | Some proof ->
+    (match Implicit_resolve.replay ctx ob proof with
+     | Some r -> Ok r
+     | None ->
+       Error
+         (Typecheck_error.create
+            ~loc:ob.loc
+            (Implicit_arg_mismatch
+               { param = ob.param_name
+               ; arg = "functor body implicit"
+               ; reason =
+                   "recorded resolution does not match the instance obligation"
+               })))
+;;
+
+let at_site (scope : Scope.t) ~loc ~slot ~search ~replay =
+  if Option.is_none scope.functor_body_sites
+  then Result.map (search ()) ~f:fst
+  else (
+    let key =
+      Option.map scope.functor_body_site ~f:(fun site ->
+        { Program_env.Functor_body_implicit_key.body_module =
+            Module_scope.body_relative_module scope.module_
+        ; binding_name = scope.functor_body_binding
+        ; loc
+        ; site
+        ; slot
+        })
     in
-    Implicit_resolve.Resolved.Apply_implicit
-      { functor_path = Module_scope.resubstitute_path viewpoint functor_path
-      ; args
-      }
-  | Local_name name ->
-    let%bind.Option (l : Implicit_resolve.Local_implicit.t) = find_local name in
-    (match l.source with
-     | Param { lm; _ } | Local_struct { lm; _ } ->
-       Some
-         (Implicit_resolve.Resolved.Local { name = l.name; lm; sig_ = l.sig_ })
-     | Static_alias { path; _ } -> Some (Implicit_resolve.Resolved.Static path))
+    if Module_scope.in_instance scope.module_
+    then (
+      let decision =
+        Option.bind
+          key
+          ~f:(Program_env.find_functor_body_implicit scope.program)
+      in
+      if scope.in_functor_specialization
+      then (
+        match decision with
+        | Some d -> replay ~specialized:true (Some d)
+        | None -> Result.map (search ()) ~f:fst)
+      else replay ~specialized:false decision)
+    else (
+      let%map.Result value, decision = search () in
+      Option.iter key ~f:(fun key ->
+        Program_env.record_functor_body_implicit scope.program key decision);
+      value))
+;;
+
+let resolve_at_site ?entry scope ~slot ~loc ctx ob =
+  at_site
+    scope
+    ~slot
+    ~loc
+    ~search:(fun () ->
+      let%map.Result value, proof =
+        match entry with
+        | None -> Implicit_resolve.resolve_with_evidence ctx ob
+        | Some entry ->
+          Implicit_resolve.resolve_explicit_implicit_entry ctx ~entry ob
+      in
+      value, Implicit_evidence.Decision.Selected proof)
+    ~replay:(fun ~specialized decision ->
+      let proof =
+        match decision with
+        | Some (Selected proof) -> Some proof
+        | Some (Introduce _) | None -> None
+      in
+      replay_functor_body_implicit ~specialized ctx ob proof)
+;;
+
+let should_introduce scope ctx (ob : Implicit_resolve.Obligation.t) ~sig_name =
+  let probe () =
+    at_site
+      scope
+      ~slot:Conditional_binding
+      ~loc:ob.loc
+      ~search:(fun () ->
+        match Implicit_resolve.resolve_with_evidence ctx ob with
+        | Ok (_, proof) -> Ok (false, Implicit_evidence.Decision.Selected proof)
+        | Error { kind = No_implicit_found _; _ } ->
+          Ok (true, Introduce sig_name)
+        | Error err -> Error err)
+      ~replay:(fun ~specialized decision ->
+        match decision with
+        | Some (Introduce cn)
+          when Canonical_name.equal
+                 (Canonical_name.create
+                    (Module_scope.resubstitute_path scope.module_ cn.module_)
+                    cn.name)
+                 sig_name -> Ok true
+        | _ ->
+          let proof =
+            match decision with
+            | Some (Selected proof) -> Some proof
+            | _ -> None
+          in
+          Result.map
+            (replay_functor_body_implicit ~specialized ctx ob proof)
+            ~f:(fun _ -> false))
+  in
+  match Unify.atomically (fun () -> Error (probe ())) with
+  | Ok _ -> assert false
+  | Error result -> result
 ;;

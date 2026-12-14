@@ -36,6 +36,28 @@ let module_implicits ?sig_name fresh (program : Program_env.t) ~viewpoint target
   filter_sig ?sig_name entries
 ;;
 
+let implicit_param_entries ?sig_name fresh (program : Program_env.t) current =
+  let entries =
+    List.filter_map
+      (Module_scope.implicit_module_param_scopes current)
+      ~f:(fun (pname, pmod) ->
+        let%map.Option { instantiated; _ } =
+          Compiled_sig_elab.compile_seal fresh program pmod
+        in
+        { Implicit_entry.path = Module_scope.path pmod
+        ; fallback = false
+        ; name = pname
+        ; type_params = []
+        ; implicit_params = []
+        ; sig_ = instantiated
+        ; named_sigs = Compiled_sig.named_sigs instantiated
+        ; direct_sigs = Compiled_sig.direct_sigs instantiated
+        ; loc = Module_scope.loc pmod
+        })
+  in
+  filter_sig ?sig_name entries
+;;
+
 let lexical_implicits ?sig_name fresh (program : Program_env.t) scope =
   let seen_paths = Module_path.Hash_set.create () in
   let rec walk acc current =
@@ -43,6 +65,12 @@ let lexical_implicits ?sig_name fresh (program : Program_env.t) scope =
     let acc =
       if Hash_set.strict_add seen_paths path |> Hash_set.Ok_or_duplicate.is_ok
       then (
+        let param_entries =
+          implicit_param_entries ?sig_name fresh program current
+        in
+        let acc =
+          if List.is_empty param_entries then acc else param_entries :: acc
+        in
         let entries =
           module_implicits ?sig_name fresh program ~viewpoint:scope current
         in
@@ -67,4 +95,35 @@ let companion_implicits
   match Module_scope.find_module_at_path viewpoint type_module with
   | Some target -> module_implicits ?sig_name fresh program ~viewpoint target
   | None -> []
+;;
+
+let find_entry fresh program ~viewpoint path =
+  let matches (entry : Implicit_entry.t) = Module_path.equal entry.path path in
+  let rec params scope =
+    match List.find (implicit_param_entries fresh program scope) ~f:matches with
+    | Some _ as entry -> entry
+    | None -> Option.bind (Module_scope.enclosing scope) ~f:params
+  in
+  match params viewpoint with
+  | Some _ as entry -> entry
+  | None ->
+    let%bind.Option parent, _ = Module_path.split_last path in
+    List.find (companion_implicits fresh program ~viewpoint parent) ~f:matches
+;;
+
+let alias_target fresh program ~viewpoint target =
+  let path = Module_scope.path target in
+  match find_entry fresh program ~viewpoint path with
+  | Some entry -> Some (entry.sig_, entry.type_params, entry.implicit_params)
+  | None ->
+    let%map.Option sig_ =
+      match Module_scope.outer_view viewpoint target with
+      | Some seal ->
+        Compiled_sig_elab.seal_compiled ~viewpoint fresh program seal
+      | None ->
+        Option.map
+          (Compiled_sig_elab.compile_seal fresh program target)
+          ~f:(fun s -> s.instantiated)
+    in
+    sig_, [], []
 ;;

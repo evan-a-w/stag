@@ -55,6 +55,20 @@ let declare
       ~match_:(Some (module_, name.txt))
       ~check:(fun () -> check_signature fresh program module_ ~name)
   in
+  List.iter attrs ~f:(fun (attr : Syntax.Attribute.t) ->
+    match attr.name.txt, toplevel.txt with
+    | "implicit.fallback", Implicit_module _ -> ()
+    | "implicit.fallback", _ ->
+      ignore
+        (Program_env.report
+           program
+           (wrap_error
+              (Typecheck_error.create
+                 ~loc:attr.name.loc
+                 (Invalid_constraint
+                    "`[@@implicit.fallback]` requires an implicit module")))
+         : Error_sink.Reported.t)
+    | _ -> ());
   let export_attrs =
     List.filter_map attrs ~f:(fun (attr : Syntax.Attribute.t) ->
       if String.equal attr.name.txt "export"
@@ -293,7 +307,7 @@ let declare
      let sub = Module_scope.enter module_ name.txt in
      ignore
        (Compiled_sig_elab.ensure_implicit_type_params program sub
-        : (string * Canonical_name.t * Type.ty) list)
+        : Type_env.Implicit_param.t list)
    | ( ( Module _
        | Module_splice _
        | Module_alias _

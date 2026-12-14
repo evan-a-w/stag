@@ -19,6 +19,7 @@ val add_type_decl
   -> unit
 
 val add_scc : t -> Typed.Scc.t -> allocations:Typed.Allocation.t list -> unit
+val mem_toplevel : t -> Typed.Toplevel_ident.t -> bool
 
 val add_persistent
   :  t

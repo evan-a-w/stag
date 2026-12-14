@@ -133,7 +133,8 @@ and map_mty_paths_scoped ~bound_types ~bound_modules (mty : Module_type.t) ~f
                  | Module (n, m) -> Module (n, go_mty m), bt, Set.add bm n.txt
                  | Module_alias (n, _) as d -> d, bt, Set.add bm n.txt
                  | Implicit_module
-                     { name = n; type_params; implicit_params; mty } ->
+                     { name = n; type_params; implicit_params; mty; fallback }
+                   ->
                    let bm_inner, rev_ips =
                      List.fold
                        implicit_params
@@ -160,6 +161,7 @@ and map_mty_paths_scoped ~bound_types ~bound_modules (mty : Module_type.t) ~f
                        ; type_params
                        ; implicit_params = List.rev rev_ips
                        ; mty
+                       ; fallback
                        }
                    , bt
                    , Set.add bm n.txt )

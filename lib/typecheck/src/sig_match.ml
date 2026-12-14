@@ -756,6 +756,8 @@ module Seen = struct
       in
       if Option.is_some (Compiled_sig.find_module compiled name)
          || Option.is_some (Compiled_sig.find_module_alias compiled name)
+         || List.exists (Compiled_sig.implicit_modules compiled) ~f:(fun im ->
+           String.equal im.name name)
       then Some ()
       else None
   ;;
@@ -1012,6 +1014,8 @@ and instantiate_shared_type_params
     let tp_self = Module_path.self (Program_env.fresh_self_id program) [] in
     let map_a = Int.Table.create () in
     let map_b = Int.Table.create () in
+    let mode_a = Int.Table.create () in
+    let mode_b = Int.Table.create () in
     List.iter2_exn params_a params_b ~f:(fun (pname, pa) (_, pb) ->
       match pa, pb with
       | Type.ATy (TVar va), Type.ATy (TVar vb) ->
@@ -1024,8 +1028,12 @@ and instantiate_shared_type_params
         let rigid = Type.TCon (cn, []) in
         Hashtbl.set map_a ~key:va.id ~data:rigid;
         Hashtbl.set map_b ~key:vb.id ~data:rigid
+      | Type.AMode (Mode_arg.Var va), Type.AMode (Mode_arg.Var vb) ->
+        let shared = Mode.Var.create_generic program.modes in
+        Hashtbl.set mode_a ~key:(Mode.Var.id va) ~data:shared;
+        Hashtbl.set mode_b ~key:(Mode.Var.id vb) ~data:shared
       | _ -> ());
-    let make_subst tbl =
+    let make_subst tbl mode_tbl =
       let mapper : Type.Mapper.t =
         { ty =
             (fun v ->
@@ -1036,13 +1044,15 @@ and instantiate_shared_type_params
             (fun (type a b) (v : (a, b) Type.Var.t) ->
               not (Hashtbl.mem tbl v.id))
         ; id = (fun () -> Fresh.id t)
-        ; mode = Fn.id
+        ; mode =
+            (fun v ->
+              Hashtbl.find mode_tbl (Mode.Var.id v) |> Option.value ~default:v)
         }
       in
       fun (sig_ : Compiled_sig.t) ->
         Compiled_sig.map_types (Type.map_ty mapper) sig_
     in
-    Some (make_subst map_a, make_subst map_b))
+    Some (make_subst map_a mode_a, make_subst map_b mode_b))
 
 and equivalent_implicit_modules
   t
@@ -1052,6 +1062,8 @@ and equivalent_implicit_modules
   (ima : Compiled_sig.Implicit_module.t)
   (imb : Compiled_sig.Implicit_module.t)
   =
+  Bool.equal ima.fallback imb.fallback
+  &&
   match
     instantiate_shared_type_params
       t
@@ -2434,36 +2446,16 @@ and match_sig_with_mismatched
            else (
              let sub_path = Module_scope.path sub in
              let entry_opt =
-               match
-                 Implicit_entry.Store.find program.implicit_store sub_path
-               with
-               | Some _ as e -> e
-               | None ->
-                 Option.bind
-                   (Module_scope.implicit_module_info sub)
-                   ~f:(fun info ->
-                     Option.map info.compiled_item ~f:(fun ci ->
-                       Implicit_entry.of_compiled_item
-                         ~parent:(Module_scope.path target)
-                         ci))
+               Implicit_env.find_entry t program ~viewpoint sub_path
              in
              match entry_opt with
              | None ->
-               if List.is_empty exp_im.type_params
-                  && List.is_empty exp_im.implicit_params
-               then
-                 match_sig_with_mismatched
-                   ~report
-                   ~known
-                   ~shown
-                   ~mismatched_types
-                   callbacks
-                   t
-                   program
-                   ~viewpoint
-                   ~path:None
-                   sub
-                   exp_im.sig_
+               mismatch
+                 ~loc:exp_im.loc
+                 (Signature_implicit_mismatch
+                    { name = exp_im.name
+                    ; reason = "not exported as an implicit module"
+                    })
              | Some entry ->
                (match
                   instantiate_shared_type_params
@@ -2648,6 +2640,41 @@ and match_sig_with_mismatched
                    { name = alias_name
                    ; expected = Resolved_module (Shown.path shown expected_path)
                    }))))
+;;
+
+let match_implicits
+  ~report
+  callbacks
+  t
+  program
+  ~viewpoint
+  got_path
+  actual
+  expected
+  =
+  let got =
+    Compiled_sig.Sig
+      { self = got_path
+      ; items =
+          List.map actual ~f:(fun im -> Compiled_sig.Item.Implicit_module im)
+      ; named_sigs = Canonical_name.Set.empty
+      ; direct_sigs = Canonical_name.Set.empty
+      ; sig_origin = None
+      ; dropped = Intact
+      ; witness = None
+      }
+  in
+  match_compiled_sigs
+    ~report
+    ~known:Compiled_modules.empty
+    callbacks
+    t
+    program
+    ~viewpoint
+    ~shown:[]
+    ~got_path
+    ~got
+    expected
 ;;
 
 let match_sig

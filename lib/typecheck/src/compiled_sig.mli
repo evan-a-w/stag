@@ -109,6 +109,7 @@ and param =
 and implicit_module =
   { name : string
   ; type_params : (string * Type.arg) list
+  ; fallback : bool
   ; implicit_params : param list
   ; sig_ : t
   ; loc : Loc.t
@@ -149,6 +150,7 @@ module Implicit_module : sig
   type nonrec t = implicit_module =
     { name : string
     ; type_params : (string * Type.arg) list
+    ; fallback : bool
     ; implicit_params : param list
     ; sig_ : t
     ; loc : Loc.t
@@ -267,6 +269,7 @@ val substitute_paths_type_decl
     row/presence bounds while preserving [Var_layout] watchers and cycles). *)
 val rewrite_ty_cons
   :  ?drop_changed_abbrev:bool
+  -> ?on_rewritten_link:(old_id:int -> new_id:int -> unit)
   -> Fresh.t
   -> needs_rewrite:(Canonical_name.t -> bool)
   -> rewrite_con:
@@ -343,4 +346,5 @@ val apply_with_module
   -> t * (Canonical_name.t * Signature.Type_decl.t) list
 
 val to_signature_module_type : t -> Signature.Module_type.t
+val item_to_signature : Item.t -> Signature.Item.t
 val to_implicit_module_type : t -> Signature.Implicit_module_type.t

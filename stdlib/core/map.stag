@@ -276,3 +276,40 @@ let of_list compare l =
     | Cons *((k, v), rest) -> exclave_ loop (add compare t k v) rest
   in
   loop Empty l
+
+let free_bindings free_key free_value m =
+  iter (fun k v -> free_key k; free_value v) m
+
+implicit module Free
+  {K : Free}
+  {V : Free}
+  : Free with type t = t[K.t, V.t, gc] = struct
+  type nonrec t = t[K.t, V.t, gc]
+
+  let free (m : t @ local) : unit =
+    free_bindings K.free V.free m
+end
+
+implicit module Copy
+  {K : Copy}
+  {V : Copy}
+  : Copy with type t = t[K.t, V.t, gc] = struct
+  type nonrec t = t[K.t, V.t, gc]
+
+  let free (m : t @ local) : unit =
+    free_bindings K.free V.free m
+
+  let copy (m : t) : t =
+    match m with
+    | Empty -> Empty
+    | Node *{left = l; key = k; value = v; right = r; height = h} ->
+      Node
+        (Box.make
+           {
+             left = copy l;
+             key = K.copy k;
+             value = V.copy v;
+             right = copy r;
+             height = h;
+           })
+end

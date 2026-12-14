@@ -582,6 +582,7 @@ and sig_item t : Module_type.Item.t =
                loc (Type_decl.Param.Ty (pick t [ "a"; "b" ])))
          ; implicit_params = implicit_params t
          ; mty = simple_module_type t
+         ; fallback = bool t
          }
      | _ ->
        let ty = loc (Type_expr.Arrow (side t, side t)) in

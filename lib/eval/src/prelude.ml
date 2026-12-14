@@ -160,8 +160,7 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
              | Module_alias (name, target) ->
                add_path ~shadowed ~is_module:true target.txt;
                Set.add shadowed name.txt
-             | Implicit_module { name; type_params = _; implicit_params; mty }
-               ->
+             | Implicit_module { name; implicit_params; mty; _ } ->
                let inner_shadowed =
                  List.fold
                    implicit_params

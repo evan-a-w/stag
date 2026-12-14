@@ -65,21 +65,7 @@ let rec compiled_items_direct fresh ~path (compiled : Compiled_sig.t)
         Some (Module_alias { name; target })
       | Module_type { name; sig_; loc = _; name_loc = _ } ->
         Some (compiled_module_type_item ~name sig_)
-      | Implicit_module
-          { name; type_params; implicit_params; sig_; loc = _; name_loc = _ } ->
-        Some
-          (Implicit_module
-             { name
-             ; type_params = List.map type_params ~f:snd
-             ; implicit_params =
-                 List.map
-                   implicit_params
-                   ~f:(fun { name; self; sig_; loc = _ } ->
-                     ( name
-                     , Module_path.self self []
-                     , Compiled_sig.to_implicit_module_type sig_ ))
-             ; body = Compiled_sig.to_implicit_module_type sig_
-             }))
+      | Implicit_module _ as item -> Some (Compiled_sig.item_to_signature item))
 
 and compiled_functor_item fresh ~name ~functor_path ~params ~result
   : Signature.Item.t
@@ -188,21 +174,7 @@ let rec sealed_signature
         Some (Module_alias { name; target })
       | Module_type { name; sig_; loc = _; name_loc = _ } ->
         Some (compiled_module_type_item ~name sig_)
-      | Implicit_module
-          { name; type_params; implicit_params; sig_; loc = _; name_loc = _ } ->
-        Some
-          (Implicit_module
-             { name
-             ; type_params = List.map type_params ~f:snd
-             ; implicit_params =
-                 List.map
-                   implicit_params
-                   ~f:(fun { name; self; sig_; loc = _ } ->
-                     ( name
-                     , Module_path.self self []
-                     , Compiled_sig.to_implicit_module_type sig_ ))
-             ; body = Compiled_sig.to_implicit_module_type sig_
-             })
+      | Implicit_module _ as item -> Some (Compiled_sig.item_to_signature item)
       | Module { sig_ = Functor _; _ } when not functors -> None
       | Module
           { name

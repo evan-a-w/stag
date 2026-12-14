@@ -1500,6 +1500,7 @@ module Program = struct
 
   type t =
     { sccs : Scc.t list
+    ; implicit_templates : Toplevel.t list
     ; items : Item.t list
     ; expect_tests : Expect_test.t list
     ; benches : Bench.t list
@@ -1510,6 +1511,7 @@ module Program = struct
 
   let exprs
     { sccs
+    ; implicit_templates
     ; items = _
     ; expect_tests
     ; benches
@@ -1519,6 +1521,7 @@ module Program = struct
     =
     List.concat_map sccs ~f:(fun (scc : Scc.t) ->
       List.map scc.members ~f:(fun (member : Toplevel.t) -> member.body))
+    @ List.map implicit_templates ~f:(fun (member : Toplevel.t) -> member.body)
     @ List.map expect_tests ~f:(fun (test : Expect_test.t) -> test.body)
     @ List.concat_map benches ~f:(fun (bench : Bench.t) ->
       bench.body

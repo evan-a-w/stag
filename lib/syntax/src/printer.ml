@@ -1498,7 +1498,7 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
     text ("module " ^ name.txt ^ " : ") ^^ module_type roots ~indent mty
   | Module_alias (name, target) ->
     text ("module " ^ name.txt ^ " = ") ^^ decl_path roots target
-  | Implicit_module { name; type_params; implicit_params; mty } ->
+  | Implicit_module { name; type_params; implicit_params; mty; fallback } ->
     (match implicit_params with
      | [] ->
        text ("implicit module " ^ name.txt)
@@ -1517,6 +1517,7 @@ and sig_item roots ~indent (item : Module_type.Item.t) =
                 ^^ line
                 ^^ text ": "
                 ^^ module_type roots ~indent mty)))
+    ^^ text (if fallback then " [@@implicit.fallback]" else "")
   | Module_type (name, mty) ->
     text ("module type " ^ name.txt ^ " = ") ^^ module_type roots ~indent mty
   | Include mty -> text "include " ^^ module_type roots ~indent mty

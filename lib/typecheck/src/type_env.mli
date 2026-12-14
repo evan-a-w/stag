@@ -245,25 +245,44 @@ val set_implicit_sig_elaborate
            Result.t)
   -> unit
 
-(** Records rigid abstract type parameters [['a, ...]] in scope inside the
-    [implicit module] at [path] while its signature and body are checked. *)
+module Implicit_param : sig
+  type t =
+    | Ty of string * Canonical_name.t * Type.ty
+    | Mode of string * Mode.Var.t
+end
+
+(** Records rigid type/mode parameters [['a, 'm : mode, ...]] in scope inside
+    the [implicit module] at [path] while its signature and body are checked. *)
 val set_implicit_type_params
   :  t
   -> Module_path.t
-  -> (string * Canonical_name.t * Type.ty) list
+  -> Implicit_param.t list
   -> unit
 
 val find_implicit_type_params
   :  t
   -> Module_path.t
-  -> (string * Canonical_name.t * Type.ty) list option
+  -> Implicit_param.t list option
 
-(** All rigid type parameters [(name, cn, ty)] of enclosing [implicit module]s
-    in scope at [module_], innermost first. *)
+(** All rigid type/mode parameters of enclosing [implicit module]s in scope at
+    [module_], innermost first. *)
 val enclosing_implicit_type_params
   :  t
   -> Module_scope.t
-  -> (string * Canonical_name.t * Type.ty) list
+  -> Implicit_param.t list
+
+(** Instantiates enclosing [Implicit_param.Mode] placeholders with per-SCC mode
+    variables while checking a toplevel body, without mutating the shared
+    module-level generic placeholder. *)
+val with_active_implicit_modes
+  :  t
+  -> (Mode.Var.t * Mode.Var.t) list
+  -> f:(unit -> 'a)
+  -> 'a
+
+(** Suspends active implicit mode substitution while elaborating persistent type
+    declarations or module signatures. *)
+val without_active_implicit_modes : t -> f:(unit -> 'a) -> 'a
 
 (** Elaborates a type expression using [params] (bound locally, shadowing
     [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.
@@ -425,7 +444,12 @@ module Annotation_vars : sig
   (** Variables are created at [rank] on first use. With [signature], for a
       signature's [val], arrows' [curry] is the default, as in declarations: not
       a variable each use would instantiate. *)
-  val create : ?signature:bool -> env -> rank:Type.Rank.t -> t
+  val create
+    :  ?signature:bool
+    -> env
+    -> module_:Module_scope.t
+    -> rank:Type.Rank.t
+    -> t
 
   (** The mode a mode variable stands for, an error if the name is also a type
       or row variable. *)

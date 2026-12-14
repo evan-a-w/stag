@@ -25,4 +25,5 @@ val finish_scc
   -> quoting:Quoted_use.t list
   -> siblings:Quoted_use.t list
   -> reopened:Local_uses.Generalized.t list
+  -> implicit_mode_vars:(string * Mode.Var.t) list
   -> unit

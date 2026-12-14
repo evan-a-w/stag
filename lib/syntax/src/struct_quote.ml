@@ -107,12 +107,9 @@ let validate toplevels =
           | Error ->
             has_error := true;
             e
-          | Implicit_app _
-          | Let (_, _ :: _, _, _, _, _)
-          | Let_nonrec (_, _ :: _, _, _, _, _)
-          | Fun (_ :: _, _, _) ->
+          | Pack _ ->
             raise
-              (Error (e.loc, "A struct quote can't hold modular implicits yet"))
+              (Error (e.loc, "A struct quote can't hold first-class modules yet"))
           | _ -> Traverse.expr v () e)
     ; type_expr =
         (fun v () (ty : Type_expr.t) ->
@@ -127,17 +124,10 @@ let validate toplevels =
                  ( mode.loc
                  , "A curried arrow mode (`-> @(...)`) is only allowed in a \
                     signature, not in a struct quote" ))
-          | Implicit_arrow _ ->
-            raise
-              (Error (ty.loc, "A struct quote can't hold modular implicits yet"))
-          | Constrained (_, cs)
-            when List.exists cs ~f:(function
-                   | Mode_expr.Constraint.Row_implicit _ -> true
-                   | Submode _ | Pointer_free _ | Unsized _ -> false) ->
+          | Package _ ->
             raise
               (Error
-                 ( ty.loc
-                 , "A struct quote can't hold row implicit constraints yet" ))
+                 (ty.loc, "A struct quote can't hold first-class modules yet"))
           | _ -> Traverse.type_expr v () ty)
     ; toplevel =
         (fun v () (toplevel : Toplevel.t) ->
@@ -157,13 +147,6 @@ let validate toplevels =
           | Functor _ | Module_apply _ ->
             raise
               (Error (toplevel.loc, "A struct quote can't hold a functor yet"))
-          | Implicit_module _
-          | Let (_, _ :: _, _, _, _)
-          | Let_nonrec (_, _ :: _, _, _, _) ->
-            raise
-              (Error
-                 ( toplevel.loc
-                 , "A struct quote can't hold modular implicits yet" ))
           | Attributed ({ txt = Include (e, _); _ }, _)
             when Option.is_some (Antiquote.index e) ->
             raise

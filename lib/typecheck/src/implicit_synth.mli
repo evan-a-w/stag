@@ -11,7 +11,11 @@ open! Import
 
 (** Creates a fresh [Implicit_resolve.Fallback.t] with per-resolution cycle
     tracking for equirecursive structural types. *)
-val create_fallback : unit -> Implicit_resolve.Fallback.t
+val create_fallback
+  :  ?row_args:(Canonical_name.t * Implicit_resolve.Resolved.t) Int.Map.t
+  -> ?close_non_escaping_variant:((Type.row, Type.bound) Type.Var.t -> bool)
+  -> unit
+  -> Implicit_resolve.Fallback.t
 
 (** The type of [free] for [target_ty]: [target_ty @ local -> unit]. *)
 val free_ty : Type.ty -> Type.ty
@@ -26,6 +30,9 @@ val is_trivial
   -> kind:Implicit_resolve.Synth_kind.t
   -> Type.ty
   -> bool
+
+(** Whether [r] transitively mentions a [Recursive_self] placeholder. *)
+val has_rec : Implicit_resolve.Resolved.t -> bool
 
 (** Materialises a static (local-free, open-row-free) synthesised [Free]/[Copy]
     plan into a memoised synthetic [Module_scope.t] with standard [Typed]
@@ -45,14 +52,18 @@ val materialize_static
 type sub_val_lookup =
   Implicit_resolve.Resolved.t -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
 
+(** Lookup callback for resolving a [Recursive_self] reference by structural
+    type id into a [Typed.Var_ref.t] and its function type. *)
+type self_val_lookup =
+  int -> Type.ty -> [ `Free | `Copy ] -> Typed.Var_ref.t * Type.ty
+
 (** Builds the [Typed.Expr.t] body of a synthesised [free] or [copy] function
     for [synth] taking parameter [arg_ident : synth.target_ty]. *)
 val build_body
-  :  ?on_toplevel_ref:(Typed.Toplevel_ident.t -> unit)
-  -> Program_env.t
+  :  Program_env.t
   -> loc:Loc.t
   -> level:int
-  -> self_refs:(int, Typed.Var_ref.t * Typed.Var_ref.t option) Hashtbl.t
+  -> lookup_self:self_val_lookup
   -> lookup_sub:sub_val_lookup
   -> kind:[ `Free | `Copy ]
   -> arg_ident:Typed.Ident.t

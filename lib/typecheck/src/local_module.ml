@@ -63,9 +63,10 @@ type t =
   ; exceptions : Exn_binding.t String.Map.t
   ; submodules : t String.Map.t
   ; module_types : Compiled_sig.t String.Map.t
-  ; implicit_modules : Implicit_entry.t list
+  ; implicit_modules : Compiled_sig.Implicit_module.t list
   ; real_scope : Module_scope.t option
   ; viewpoint : Module_scope.t option
+  ; from_package : bool
   }
 
 let empty ~path ?local_id () =
@@ -81,7 +82,19 @@ let empty ~path ?local_id () =
   ; implicit_modules = []
   ; real_scope = None
   ; viewpoint = None
+  ; from_package = false
   }
+;;
+
+let rec is_unpacked_package (t : t) : bool =
+  t.from_package
+  || Map.exists t.values ~f:(function
+    | Value_binding.Package_slot _ -> true
+    | Local _ | Toplevel _ -> false)
+  || Map.exists t.exceptions ~f:(function
+    | Exn_binding.Package_slot _ -> true
+    | Static _ | Local _ -> false)
+  || Map.exists t.submodules ~f:is_unpacked_package
 ;;
 
 let of_static_module ~viewpoint (mod_scope : Module_scope.t) =
@@ -234,10 +247,13 @@ let of_package_sig
   let rec build ~prefix ~substs ~cur_target (sig_ : Type.package_sig) : t =
     let substs = extend_substs substs sig_ cur_target in
     let base =
-      empty
-        ~path:cur_target
-        ?local_id:(if List.is_empty prefix then Some local_id else None)
-        ()
+      { (empty
+           ~path:cur_target
+           ?local_id:(if List.is_empty prefix then Some local_id else None)
+           ())
+        with
+        from_package = true
+      }
     in
     let result =
       List.fold sig_.items ~init:base ~f:(fun acc item ->
@@ -503,8 +519,7 @@ let of_compiled_param
               module_types = Map.set acc.module_types ~key:mtname ~data:mt_sig
             }
           | Implicit_module im ->
-            let entry = Implicit_entry.of_compiled_item ~parent:self im in
-            { acc with implicit_modules = acc.implicit_modules @ [ entry ] })
+            { acc with implicit_modules = acc.implicit_modules @ [ im ] })
       in
       Hashtbl.set built ~key:self ~data:result;
       result
@@ -649,6 +664,11 @@ let find_module_type
 module Match_callbacks = struct
   type t =
     { match_static : Module_scope.t -> Compiled_sig.t -> loc:Loc.t -> unit
+    ; match_implicits :
+        Module_path.t
+        -> Compiled_sig.Implicit_module.t list
+        -> Compiled_sig.t
+        -> unit
     ; equivalent_module_types : Compiled_sig.t -> Compiled_sig.t -> bool
     ; check_val_type :
         name:string
@@ -1250,7 +1270,7 @@ let seal
           ?local_id:(if is_top then Some local_id else None)
           ()
       , type_map )
-    | Sig { self; items; dropped = _; witness = _ } ->
+    | Sig ({ self; items; _ } as signature) ->
       let self_modules, self_subst, seal_subst =
         match self with
         | { root = Self sid; segments = [] } ->
@@ -1263,11 +1283,39 @@ let seal
         List.fold seal_subst ~init:ty ~f:(fun ty (sid, tgt) ->
           Compiled_sig.substitute_root_ty fresh ~self:sid ~target:tgt ty)
       in
+      let implicit_modules =
+        let items =
+          List.filter items ~f:(function
+            | Compiled_sig.Item.Implicit_module _ -> true
+            | _ -> false)
+        in
+        if List.is_empty items
+        then []
+        else (
+          let project subst =
+            List.fold
+              subst
+              ~init:(Compiled_sig.Sig { signature with items })
+              ~f:(fun s (sid, target) ->
+                Compiled_sig.substitute_root fresh ~self:sid ~target s)
+          in
+          if not is_static
+          then
+            cb.match_implicits
+              src.path
+              src.implicit_modules
+              (project self_subst);
+          Compiled_sig.implicit_modules (project seal_subst))
+      in
       let base =
-        empty
-          ~path:cur_target
-          ?local_id:(if is_top then Some local_id else None)
-          ()
+        { (empty
+             ~path:cur_target
+             ?local_id:(if is_top then Some local_id else None)
+             ())
+          with
+          implicit_modules
+        ; from_package = src.from_package
+        }
       in
       let result, type_map =
         List.fold items ~init:(base, type_map) ~f:(fun (acc, type_map) item ->
@@ -1596,9 +1644,31 @@ let seal
               }
             , type_map )
           | Implicit_module im ->
-            let entry = Implicit_entry.of_compiled_item ~parent:cur_target im in
-            ( { acc with implicit_modules = acc.implicit_modules @ [ entry ] }
-            , type_map ))
+            if List.is_empty im.implicit_params
+            then (
+              match find_submodule src [ im.name ] with
+              | None -> acc, type_map
+              | Some sub_src ->
+                let sealed_sub, type_map =
+                  if List.is_empty im.type_params
+                  then
+                    build_sealed
+                      ~is_top:false
+                      ~type_map
+                      ~self_modules
+                      ~self_subst
+                      ~seal_subst
+                      ~cur_target:(Module_path.child cur_target (Name im.name))
+                      ~src:sub_src
+                      im.sig_
+                  else sub_src, type_map
+                in
+                ( { acc with
+                    submodules =
+                      Map.set acc.submodules ~key:im.name ~data:sealed_sub
+                  }
+                , type_map ))
+            else acc, type_map)
       in
       Hashtbl.set built ~key:cur_target ~data:result;
       result, type_map

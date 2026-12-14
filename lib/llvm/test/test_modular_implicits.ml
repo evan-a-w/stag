@@ -555,3 +555,103 @@ let _ =
     [|7; 8|]
     |}]
 ;;
+
+let%expect_test "Phase 4b native: Core.Sexp, Core.Lru, Core.Map, \
+                 Core.Copy.derive, Core.Free.derive"
+  =
+  (* [diff_source] checks a root, not a file. Derived types belong to a program
+     module; the root is reserved for builtin types. *)
+  diff_source
+    {|
+module Example = struct
+let mut freed = 0
+
+module Res = struct
+  type t = { tag : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = freed <- Int.add freed 1
+    let copy (x : t) : t = { tag = Int.add x.tag 10 }
+  end
+end
+
+type tree['a] = Leaf | Node of box[tree['a]] * 'a * box[tree['a]]
+include .~(Core.Sexp.derive (type tree['a]))
+include .~(Core.Copy.derive (type tree['a]))
+
+type bag['a] = { items : array['a]; sh : Shared.t[int] }
+include .~(Core.Copy.derive (type bag['a]))
+
+type drop_only = { r : Res.t }
+include .~(Core.Free.derive (type drop_only))
+
+let main =
+  (* Core.Sexp implicits *)
+  let t = Node (Box.make Leaf, 42, Box.make (Node (Box.make Leaf, 7, Box.make Leaf))) in
+  let s = Core.Sexp.encode t in
+  print_endline (Core.Sexp.to_string s);
+  let t2 : tree[int] = Core.Sexp.decode_exn s in
+  print_endline (Core.Sexp.to_string (Core.Sexp.encode t2));
+
+  (* Core.Copy.derive on bag[Res.t] *)
+  let b1 = { items = [| { Res.tag = 1 }; { Res.tag = 2 } |]; sh = Shared.make 9 } in
+  let b2 = copy b1 in
+  Shared.set b2.sh 99;
+  print_int b1.items.[0].Res.tag;
+  print_string " ";
+  print_int b2.items.[0].Res.tag;
+  print_string " ";
+  print_int (Shared.get b1.sh);
+  print_endline "";
+  free b2;
+  print_int freed;
+  print_endline "";
+
+  (* Core.Copy.derive on recursive tree[array[int]] *)
+  let ta = Node (Box.make Leaf, [| 5 |], Box.make Leaf) in
+  let tb = copy ta in
+  (match tb with Node (_, a, _) -> a.[0] <- 55 | Leaf -> ());
+  (match ta, tb with
+   | Node (_, a1, _), Node (_, a2, _) ->
+     print_int a1.[0];
+     print_string " ";
+     print_int a2.[0];
+     print_endline ""
+   | _ -> ());
+
+  (* Core.Lru & Core.Map deep copy & free *)
+  let lru = Core.Lru.create 2 Int.compare in
+  Core.Lru.add lru 1 [| 10 |];
+  let lru2 = copy lru in
+  (match Core.Lru.find lru2 1 with Some a -> a.[0] <- 88 | None -> ());
+  (match Core.Lru.find lru 1, Core.Lru.find lru2 1 with
+   | Some a1, Some a2 ->
+     print_int a1.[0];
+     print_string " ";
+     print_int a2.[0];
+     print_endline ""
+   | _ -> ());
+
+  let m = Core.Map.add Int.compare Core.Map.empty 1 { Res.tag = 3 } in
+  let m2 = copy m in
+  (match Core.Map.find Int.compare m2 1 with Some r -> print_int r.Res.tag | None -> ());
+  print_endline "";
+  free m2;
+  free { r = { Res.tag = 4 } };
+  print_int freed;
+  print_endline ""
+end
+|};
+  [%expect
+    {|
+    (Node Leaf 42(Node Leaf 7 Leaf))
+    (Node Leaf 42(Node Leaf 7 Leaf))
+    1 11 99
+    2
+    5 55
+    10 88
+    13
+    4
+    |}]
+;;

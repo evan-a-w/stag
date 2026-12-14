@@ -553,7 +553,7 @@ round-trip through both runtime codegen (Stag.Code.run) and Stag.Code.erase:
   >      | f, x -> String.concat "" ["App("; show_expr f; ","; show_expr x; ")"])
   >   | Stag.Expr.Fun p ->
   >     (match p.* with
-  >      | _, body -> String.concat "" ["Fun("; show_expr body; ")"])
+  >      | _, _, body -> String.concat "" ["Fun("; show_expr body; ")"])
   >   | Stag.Expr.Let_mut p ->
   >     (match p.* with
   >      | x, _, _, in_ -> String.concat "" ["Let_mut("; x; ","; show_expr in_; ")"])
@@ -789,14 +789,14 @@ side by side and nested, when spliced together, erased and run:
   >      | f, x -> String.concat "" ["("; show_expr f; " "; show_expr x; ")"])
   >   | Stag.Expr.Let p ->
   >     (match p.* with
-  >      | x, _, _, e, in_ ->
+  >      | x, _, _, _, e, in_ ->
   >        String.concat "" ["(let "; x; " = "; show_expr e; " in "; show_expr in_; ")"])
   >   | Stag.Expr.Fun p ->
   >     (match p.* with
-  >      | Cons b, body ->
+  >      | _, Cons b, body ->
   >        (match b.* with
   >         | (y, _), _ -> String.concat "" ["(fun "; y; " -> "; show_expr body; ")"])
-  >      | Nil, body -> show_expr body)
+  >      | _, Nil, body -> show_expr body)
   >   | _ -> "_"
   > let mk (n @ portable) = .< let x = n in fun (y : int) -> Int.add (Int.mul x 10) y >.
   > let a = mk 1

@@ -500,14 +500,14 @@ let%expect_test "LSP handles every code block in docs/learn_stag.md" =
   Queue.iter failures ~f:(fun f -> printf "FAILURE: %s\n" f);
   [%expect
     {|
-    blocks: 28 program, 1 project, 23 error
-    files: 54
-    symbols: 271
-    tokens: 3252
-    hovers: 1152
-    definitions: 834
+    blocks: 35 program, 1 project, 26 error
+    files: 64
+    symbols: 322
+    tokens: 4083
+    hovers: 1490
+    definitions: 1087
     warnings: 2
-    expected errors: 26
+    expected errors: 29
     failures: 0
     |}]
 ;;

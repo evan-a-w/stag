@@ -117,7 +117,7 @@ let spliced = match .~code 1 with (a, b) -> Int.add a (b.*)
     (erased
      (Stag.Expr.Fun
       (Ptr
-       (Tuple
+       (Tuple (Nil)
         (Cons
          (Tuple (String x)
           ((mode

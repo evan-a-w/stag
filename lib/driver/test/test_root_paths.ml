@@ -212,7 +212,7 @@ include .~(value "bad" (Stag.Expr.var ".a.b"))
     File "a.stag", line 3, characters 0-46:
     3 | include .~(value "bad" (Stag.Expr.var ".a.b"))
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    Error: This declaration splice generated malformed declarations: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got ".a.b", within element 0 > Stag.Toplevel.Let argument 3 > Stag.Expr.Var argument 0 > Stag.Path.Name
+    Error: This declaration splice generated malformed declarations: Malformed syntax: expected a path, optionally from the root ([.M.x]), of capitalized identifiers ending in a lowercase identifier, got ".a.b", within element 0 > Stag.Toplevel.Let argument 4 > Stag.Expr.Var argument 0 > Stag.Path.Name
     |}]
 ;;
 

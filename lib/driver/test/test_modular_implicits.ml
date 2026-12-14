@@ -25,6 +25,70 @@ let check_files files =
         (Diagnostic.of_driver_error error)))
 ;;
 
+let%expect_test "fallback attributes require implicit module bindings" =
+  List.iter
+    [ "let x = 1 [@implicit.fallback]"
+    ; "let x = 1 [@@implicit.fallback]"
+    ; "[@@@implicit.fallback]"
+    ; "let x = 1 [@implicit.fallback \"payload\"]"
+    ]
+    ~f:(fun source ->
+      match check_files [ "a.stag", source ] with
+      | Ok _ -> print_endline "unexpected success"
+      | Error errors -> List.iter errors ~f:print_endline);
+  [%expect
+    {|
+    File "a.stag", line 1, characters 12-29:
+    1 | let x = 1 [@implicit.fallback]
+                    ^^^^^^^^^^^^^^^^^
+    Error: `[@implicit.fallback]` requires an annotated let implicit module
+
+    File "a.stag", line 1, characters 13-30:
+    1 | let x = 1 [@@implicit.fallback]
+                     ^^^^^^^^^^^^^^^^^
+    Error: `[@@implicit.fallback]` requires an implicit module
+
+    File "a.stag", line 1, characters 4-21:
+    1 | [@@@implicit.fallback]
+            ^^^^^^^^^^^^^^^^^
+    Error: `implicit.fallback` belongs on an implicit module
+
+    File "a.stag", line 1, characters 30-39:
+    1 | let x = 1 [@implicit.fallback "payload"]
+                                      ^^^^^^^^^
+    Error: `implicit.fallback` takes no payload
+    |}]
+;;
+
+let%expect_test "a local fallback does not hide ambiguity" =
+  File_check.check
+    {|
+module type Tag = sig type t val tag : t -> string end
+implicit module A : Tag with type t = int = struct
+  type t = int
+  let tag (_ : t) = "A"
+end
+implicit module B : Tag with type t = int = struct
+  type t = int
+  let tag (_ : t) = "B"
+end
+let f (_ : unit) =
+  (let implicit module C : Tag with type t = int = struct
+     type t = int
+     let tag (_ : t) = "C"
+   end in ()) [@implicit.fallback]
+|};
+  [%expect
+    {|
+    File "a.stag", lines 12-15, characters 2-34:
+    12 |   (let implicit module C : Tag with type t = int = struct
+    13 |      type t = int
+    14 |      let tag (_ : t) = "C"
+    15 |    end in ()) [@implicit.fallback]
+    Error: Ambiguous implicit `A.Tag` for int: matching candidates A.A, A.B (pass an explicit argument `{M}` to disambiguate)
+    |}]
+;;
+
 let%expect_test "end-to-end execution: ground, implicit functors, overrides, \
                  default, multi-param"
   =
@@ -377,6 +441,108 @@ let main =
     [secret:1,secret:2]
     p=5 | [p=1,p=2,p=3] | p=7p=7 | p=9p=9p=9
     |}]
+;;
+
+let%expect_test "fallback priority through an imported interface and a seal" =
+  let source =
+    {|
+module type Show = sig type t val show : t -> string end
+implicit module Default : Show with type t = int = struct
+  type t = int
+  let show (_ : t) = "default"
+end [@@implicit.fallback]
+implicit module Override : Show with type t = int = struct
+  type t = int
+  let show (_ : t) = "override"
+end
+|}
+  in
+  match check_files [ "a.stag", source ] with
+  | Error errors -> List.iter errors ~f:print_string
+  | Ok driver ->
+    let interface =
+      Option.value_exn
+        (Stag_driver.Interface_file.print (Driver.checked driver) ~path:[ "A" ])
+    in
+    print_string interface;
+    let consumer =
+      {|
+let show {M : A.Show} (x : M.t) = M.show x
+let main = print_endline (show 0)
+|}
+    in
+    File_check.check_files
+      ~run:true
+      [ "a.stag", source; "a.stagi", interface; "b.stag", consumer ];
+    let reversed =
+      {|
+module type Show = sig type t val show : t -> string end
+implicit module Default : Show with type t = int
+implicit module Override : Show with type t = int [@@implicit.fallback]
+|}
+    in
+    File_check.check_files
+      ~run:true
+      [ "a.stag", source; "a.stagi", reversed; "b.stag", consumer ];
+    File_check.check
+      ~run:true
+      ("module A : sig "
+       ^ reversed
+       ^ " end = struct "
+       ^ source
+       ^ " end\n"
+       ^ consumer);
+    [%expect
+      {|
+      module type Show = sig
+        type t
+        val show : t -> string
+      end
+      implicit module Default : Show with type t = int [@@implicit.fallback]
+      implicit module Override : Show with type t = int
+      module A : sig
+        module type Show = sig
+          type t
+          val show : t -> string
+        end
+        implicit module Default : Show with type t = int [@@implicit.fallback]
+        implicit module Override : Show with type t = int
+      end
+      module B : sig
+        val show : {M : A.Show} -> M.t -> string
+        val main : unit
+      end
+      --- output ---
+      override
+      module A : sig
+        module type Show = sig
+          type t
+          val show : t -> string
+        end
+        implicit module Default : Show with type t = int
+        implicit module Override : Show with type t = int [@@implicit.fallback]
+      end
+      module B : sig
+        val show : {M : A.Show} -> M.t -> string
+        val main : unit
+      end
+      --- output ---
+      default
+      module A : sig
+        module A : sig
+          module type Show = sig
+            type t
+            val show : t -> string
+          end
+          implicit module Default : Show with type t = int
+          implicit module Override : Show with type t = int [@@implicit.fallback]
+        end
+        val show : {M : A.Show} -> M.t -> string
+        val main : unit
+      end
+      --- output ---
+      default
+      |}]
 ;;
 
 let%expect_test "print-interface round-tripping and cross-file consumption" =
@@ -1607,4 +1773,446 @@ let main =
       1 99
       p:42
       |}]
+;;
+
+let%expect_test "Phase 4b: Core.Sexp implicits (encode, decode, decode_exn, \
+                 and Core.Sexp.derive)"
+  =
+  both
+    {|
+type color = Red | Green | Blue
+include .~(Core.Sexp.derive (type color))
+
+type node['a] = Leaf | Branch of box[node['a]] * 'a * box[node['a]]
+include .~(Core.Sexp.derive (type node['a]))
+
+let show_sexp (s : Core.Sexp.t) = print_endline (Core.Sexp.to_string s)
+
+let main =
+  show_sexp (Core.Sexp.encode ());
+  show_sexp (Core.Sexp.encode true);
+  show_sexp (Core.Sexp.encode 'z');
+  show_sexp (Core.Sexp.encode 42);
+  show_sexp (Core.Sexp.encode "hi");
+  show_sexp (Core.Sexp.encode (Core.Sexp.List [Core.Sexp.Atom "raw"]));
+  show_sexp (Core.Sexp.encode (Some [1; 2]));
+  show_sexp (Core.Sexp.encode [| 10; 20 |]);
+  show_sexp (Core.Sexp.encode (Ok (Box.make Green) : result[box[color], string]));
+  show_sexp (Core.Sexp.encode (1, ("a", false)));
+  show_sexp (Core.Sexp.encode (1, 'b', "c"));
+
+  let arr_s = Core.Sexp.encode [| 3; 4; 5 |] in
+  let arr_d : array[int] = Core.Sexp.decode_exn arr_s in
+  print_int arr_d.[0];
+  print_string " ";
+  print_int arr_d.[2];
+  print_endline "";
+
+  let t = Branch (Box.make Leaf, Red, Box.make (Branch (Box.make Leaf, Blue, Box.make Leaf))) in
+  let ts = Core.Sexp.encode t in
+  show_sexp ts;
+  let r : result[node[color], Core.Sexp.Of_sexp_error.t] = Core.Sexp.decode ts in
+  (match r with
+   | Ok t2 -> show_sexp (Core.Sexp.encode t2)
+   | Error e -> print_endline (Core.Sexp.Of_sexp_error.to_string e))
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      type color = Red | Green | Blue
+      implicit module Sexp_color : Core.Sexp.Sexp with type t = color
+      val sexp_of_color : color -> Core.Sexp.sexp
+      val color_of_sexp_exn : Core.Sexp.sexp -> color
+      val color_of_sexp : Core.Sexp.sexp -> result[color, Core.Sexp.Of_sexp_error.t]
+      type node['a] = Leaf | Branch of box[node['a]] * 'a * box[node['a]]
+      implicit module Sexp_node {P_a : Core.Sexp.Sexp} : Core.Sexp.Sexp with type t = node[P_a.t]
+      val sexp_of_node : {P_a : Core.Sexp.Sexp} -> node[P_a.t] -> Core.Sexp.sexp
+      val node_of_sexp_exn : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> node[P_a.t]
+      val node_of_sexp : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> result[node[P_a.t], Core.Sexp.Of_sexp_error.t]
+      val show_sexp : Core.Sexp.t -> unit
+      val main : unit
+    end
+    --- output ---
+    ()
+    true
+    z
+    42
+    hi
+    (raw)
+    ((1 2))
+    (10 20)
+    (Ok Green)
+    (1(a false))
+    (1 b c)
+    3 5
+    (Branch Leaf Red(Branch Leaf Blue Leaf))
+    (Branch Leaf Red(Branch Leaf Blue Leaf))
+
+    == runtime_eval
+    module A : sig
+      type color = Red | Green | Blue
+      implicit module Sexp_color : Core.Sexp.Sexp with type t = color
+      val sexp_of_color : color -> Core.Sexp.sexp
+      val color_of_sexp_exn : Core.Sexp.sexp -> color
+      val color_of_sexp : Core.Sexp.sexp -> result[color, Core.Sexp.Of_sexp_error.t]
+      type node['a] = Leaf | Branch of box[node['a]] * 'a * box[node['a]]
+      implicit module Sexp_node {P_a : Core.Sexp.Sexp} : Core.Sexp.Sexp with type t = node[P_a.t]
+      val sexp_of_node : {P_a : Core.Sexp.Sexp} -> node[P_a.t] -> Core.Sexp.sexp
+      val node_of_sexp_exn : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> node[P_a.t]
+      val node_of_sexp : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> result[node[P_a.t], Core.Sexp.Of_sexp_error.t]
+      val show_sexp : Core.Sexp.t -> unit
+      val main : unit
+    end
+    --- output ---
+    ()
+    true
+    z
+    42
+    hi
+    (raw)
+    ((1 2))
+    (10 20)
+    (Ok Green)
+    (1(a false))
+    (1 b c)
+    3 5
+    (Branch Leaf Red(Branch Leaf Blue Leaf))
+    (Branch Leaf Red(Branch Leaf Blue Leaf))
+    |}]
+;;
+
+let%expect_test "Phase 4b: cold array companion loaded under an Lru probe \
+                 survives rollback and re-instantiation"
+  =
+  both
+    {|
+let main =
+  let cache : Core.Lru.t[int, array[int], gc] = Core.Lru.create 1 Int.compare in
+  Core.Lru.add cache 1 [| 10 |];
+  let first = copy cache in
+  let second = copy cache in
+  (match Core.Lru.find first 1, Core.Lru.find second 1 with
+   | Some a, Some b -> a.[0] <- 99; print_endline (Int.to_string b.[0])
+   | _ -> print_endline "missing");
+  let strings = copy [| "ok" |] in
+  print_endline strings.[0]
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    10
+    ok
+
+    == runtime_eval
+    module A : sig
+      val main : unit
+    end
+    --- output ---
+    10
+    ok
+    |}]
+;;
+
+let%expect_test "Phase 4b: Core.Lru and Core.Map companion Copy and Free" =
+  both
+    {|
+let mut freed = 0
+
+module Res = struct
+  type t = { id : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = freed <- Int.add freed 1
+    let copy (x : t) : t = { id = Int.add x.id 100 }
+  end
+end
+
+module Handle = struct
+  type t = { id : int }
+  let compare (a : t) (b : t) = Int.compare a.id b.id
+  implicit module Free : Free with type t = t = struct
+    type nonrec t = t
+    let free (x : t @ local) : unit = freed <- Int.add freed x.id
+  end
+end
+
+let main =
+  (* Core.Lru deep copy preserves order/capacity and does not alias *)
+  let c1 = Core.Lru.create 2 Int.compare in
+  Core.Lru.add c1 1 [| 10 |];
+  Core.Lru.add c1 2 [| 20 |];
+  let c2 = copy c1 in
+  Core.Lru.add c2 3 [| 30 |];
+  (match Core.Lru.find c2 2 with
+   | Some a -> a.[0] <- 99
+   | None -> ());
+  let get_arr c k =
+    match Core.Lru.find c k with
+    | Some a -> a.[0]
+    | None -> -1
+  in
+  print_int (get_arr c1 1);
+  print_string " ";
+  print_int (get_arr c1 2);
+  print_string " ";
+  print_int (get_arr c2 1);
+  print_string " ";
+  print_int (get_arr c2 2);
+  print_string " ";
+  print_int (get_arr c2 3);
+  print_endline "";
+
+  let lru_res = Core.Lru.create 4 Int.compare in
+  Core.Lru.add lru_res 1 { Res.id = 1 };
+  Core.Lru.add lru_res 2 { Res.id = 2 };
+  let lru_res2 = copy lru_res in
+  (match Core.Lru.find lru_res2 1 with
+   | Some r -> print_int r.Res.id
+   | None -> print_int -1);
+  print_endline "";
+  free lru_res2;
+  print_int freed;
+  print_endline "";
+
+  (* Core.Map deep copy and free *)
+  let m1 = Core.Map.add Int.compare Core.Map.empty 1 { Res.id = 5 } in
+  let m2 = Core.Map.add Int.compare m1 2 { Res.id = 6 } in
+  let m_copy = copy m2 in
+  (match Core.Map.find Int.compare m2 1, Core.Map.find Int.compare m_copy 1, Core.Map.find Int.compare m_copy 2 with
+   | Some a, Some b, Some c ->
+     print_int a.Res.id;
+     print_string " ";
+     print_int b.Res.id;
+     print_string " ";
+     print_int c.Res.id;
+     print_endline ""
+   | _ -> ());
+  free m_copy;
+  print_int freed;
+  print_endline "";
+
+  let cache = Core.Lru.create 1 Handle.compare in
+  Core.Lru.add cache { Handle.id = 10 } { Handle.id = 20 };
+  free cache;
+  print_int freed;
+  print_endline "";
+  free (Core.Map.singleton { Handle.id = 100 } { Handle.id = 200 });
+  print_int freed;
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mut freed : int
+      module Res : sig
+        type t = { id : int }
+        implicit module Copy : Copy with type t = t
+      end
+      module Handle : sig
+        type t = { id : int }
+        val compare : t -> t -> int
+        implicit module Free : Free with type t = t
+      end
+      val main : unit
+    end
+    --- output ---
+    10 20 -1 99 30
+    101
+    2
+    5 105 106
+    4
+    34
+    334
+
+    == runtime_eval
+    module A : sig
+      val mut freed : int
+      module Res : sig
+        type t = { id : int }
+        implicit module Copy : Copy with type t = t
+      end
+      module Handle : sig
+        type t = { id : int }
+        val compare : t -> t -> int
+        implicit module Free : Free with type t = t
+      end
+      val main : unit
+    end
+    --- output ---
+    10 20 -1 99 30
+    101
+    2
+    5 105 106
+    4
+    34
+    334
+    |}]
+;;
+
+let%expect_test "Phase 4b: Core.Copy.derive and Core.Free.derive" =
+  both
+    {|
+let mut freed = 0
+
+module Res = struct
+  type t = { tag : int }
+
+  implicit module Copy : Copy with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = freed <- Int.add freed 1
+    let copy (x : t) : t = { tag = Int.add x.tag 10 }
+  end
+end
+
+module Free_only = struct
+  type t = { k : int }
+
+  implicit module Free : Free with type t = t = struct
+    type nonrec t = t
+    let free (_ : t @ local) : unit = freed <- Int.add freed 100
+  end
+end
+
+type state = {
+  buf : array[int];
+  own : Owned.t[Res.t];
+  sh : Shared.t[int];
+}
+include .~(Core.Copy.derive (type state))
+
+type holder['a] = Empty | Full of 'a * box[holder['a]]
+include .~(Core.Copy.derive (type holder['a]))
+
+type pv_box = [`None | `Some of array[int]]
+include .~(Core.Copy.derive (type pv_box))
+
+type resource_bundle['a] = { first : Free_only.t; extra : 'a }
+include .~(Core.Free.derive (type resource_bundle['a]))
+
+let main =
+  (* Derived record with array, Owned, Shared *)
+  let s1 = { buf = [| 1; 2 |]; own = Owned.make { Res.tag = 7 }; sh = Shared.make 5 } in
+  let s2 = copy s1 in
+  s2.buf.[0] <- 99;
+  Shared.set s2.sh 55;
+  print_int s1.buf.[0];
+  print_string " ";
+  print_int s2.buf.[0];
+  print_string " ";
+  print_int (Owned.get s1.own).Res.tag;
+  print_string " ";
+  print_int (Owned.get s2.own).Res.tag;
+  print_string " ";
+  print_int (Shared.get s1.sh);
+  print_endline "";
+  free s2;
+  print_int freed;
+  print_endline "";
+
+  (* Derived recursive parameterised variant *)
+  let h1 = Full ([| 3; 4 |], Box.make (Full ([| 5 |], Box.make Empty))) in
+  let h2 = copy h1 in
+  (match h2 with
+   | Full (a, next) ->
+     a.[0] <- 33;
+     (match next.* with
+      | Full (b, _) -> b.[0] <- 55
+      | Empty -> ())
+   | Empty -> ());
+  (match h1, h2 with
+   | Full (a1, n1), Full (a2, n2) ->
+     (match n1.*, n2.* with
+      | Full (b1, _), Full (b2, _) ->
+        print_int a1.[0];
+        print_string " ";
+        print_int a2.[0];
+        print_string " ";
+        print_int b1.[0];
+        print_string " ";
+        print_int b2.[0];
+        print_endline ""
+      | _ -> ())
+   | _ -> ());
+
+  (* Derived polymorphic variant alias *)
+  let p1 : pv_box = `Some [| 8 |] in
+  let p2 = copy p1 in
+  (match p2 with `Some a -> a.[0] <- 88 | `None -> ());
+  (match p1, p2 with
+   | `Some a1, `Some a2 ->
+     print_int a1.[0];
+     print_string " ";
+     print_int a2.[0];
+     print_endline ""
+   | _ -> ());
+
+  (* Derived Free-only parameterised record *)
+  let b : resource_bundle[Res.t] = { first = { Free_only.k = 1 }; extra = { Res.tag = 2 } } in
+  free b;
+  print_int freed;
+  print_endline ""
+|};
+  [%expect
+    {|
+    == treewalk
+    module A : sig
+      val mut freed : int
+      module Res : sig
+        type t = { tag : int }
+        implicit module Copy : Copy with type t = t
+      end
+      module Free_only : sig
+        type t = { k : int }
+        implicit module Free : Free with type t = t
+      end
+      type state = { buf : array[int]; own : Owned.t[Res.t]; sh : Shared.t[int] }
+      implicit module Copy_state : Copy with type t = state
+      type holder['a] = Empty | Full of 'a * box[holder['a]]
+      implicit module Copy_holder {P_a : Copy} : Copy with type t = holder[P_a.t]
+      type pv_box = [`None | `Some of array[int]]
+      type resource_bundle['a] = { first : Free_only.t; extra : 'a }
+      implicit module Free_resource_bundle {P_a : Free} : Free with type t = resource_bundle[P_a.t]
+      val main : unit
+    end
+    --- output ---
+    1 99 7 17 55
+    1
+    3 33 5 55
+    8 88
+    102
+
+    == runtime_eval
+    module A : sig
+      val mut freed : int
+      module Res : sig
+        type t = { tag : int }
+        implicit module Copy : Copy with type t = t
+      end
+      module Free_only : sig
+        type t = { k : int }
+        implicit module Free : Free with type t = t
+      end
+      type state = { buf : array[int]; own : Owned.t[Res.t]; sh : Shared.t[int] }
+      implicit module Copy_state : Copy with type t = state
+      type holder['a] = Empty | Full of 'a * box[holder['a]]
+      implicit module Copy_holder {P_a : Copy} : Copy with type t = holder[P_a.t]
+      type pv_box = [`None | `Some of array[int]]
+      type resource_bundle['a] = { first : Free_only.t; extra : 'a }
+      implicit module Free_resource_bundle {P_a : Free} : Free with type t = resource_bundle[P_a.t]
+      val main : unit
+    end
+    --- output ---
+    1 99 7 17 55
+    1
+    3 33 5 55
+    8 88
+    102
+    |}]
 ;;

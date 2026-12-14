@@ -224,7 +224,7 @@ let lifted = Stag.Code.erase .< fun (s : string) -> let nonrec s = String.length
     (lifted
      (Stag.Expr.Fun
       (Ptr
-       (Tuple
+       (Tuple (Nil)
         (Cons
          (Tuple (String s)
           ((mode (None))
@@ -233,7 +233,7 @@ let lifted = Stag.Code.erase .< fun (s : string) -> let nonrec s = String.length
          (Nil))
         (Stag.Expr.Let
          (Ptr
-          (Tuple (String s_1) (Nil) ((mode (None)) (ty (None)))
+          (Tuple (String s_1) (Nil) (Nil) ((mode (None)) (ty (None)))
            (Stag.Expr.App
             (Ptr
              (Tuple

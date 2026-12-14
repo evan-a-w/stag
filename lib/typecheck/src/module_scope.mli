@@ -828,6 +828,7 @@ module Implicit_module_info : sig
 
   type t =
     { type_params : Syntax.Type_decl.Param.t Located.t list
+    ; fallback : bool
     ; implicit_params : Syntax.Implicit_param.t list
     ; mty : Syntax.Module_type.t option
     ; rhs : Syntax.Implicit_module_rhs.t option
@@ -842,6 +843,10 @@ val is_implicit_module : t -> bool
 (** The [implicit module] metadata of [t], if it was declared as one. *)
 val implicit_module_info : t -> Implicit_module_info.t option
 
+(** [t] with module aliases followed transitively (cycle-safe), keeping [t]'s
+    viewer. *)
+val follow_aliases : t -> t
+
 (** The enclosing module scope of [t], if any (walks up through program root to
     prelude root and builtins). *)
 val enclosing : t -> t option
@@ -854,9 +859,29 @@ val find_module_at_path : t -> Module_path.t -> t option
     order. *)
 val implicit_modules : t -> (string * t) list
 
+(** If [t] is an [implicit module] with [{P : S}] parameters (or an
+    instantiation of one), returns each parameter's name and scope in
+    declaration order. *)
+val implicit_module_param_scopes : t -> (string * t) list
+
 (** Paths of enclosing [implicit module]s (including [t] itself) that declare
     type parameters [['a, ...]], innermost first. *)
 val enclosing_implicit_type_param_owners : t -> Module_path.t list
+
+val use_specialization : t -> Canonical_name.t -> unit
+val use_instance : t -> t -> unit
+val is_emittable_instance : t -> bool
+val enclosing_implicit_instance : t -> t option
+
+(** Runtime declarations interleaved with implicit applications at their use
+    sites. [first_emitted] deduplicates these and explicit applications. *)
+val emission_order
+  :  t
+  -> [ `Declaration of Syntax.Toplevel.t
+     | `Instance of t
+     | `Specialization of Canonical_name.t
+     ]
+       list
 
 (** Instantiates a parameterised [implicit module] with concrete static argument
     modules (memoised by [(functor_path, arg_paths)], reusing
@@ -866,6 +891,10 @@ val instantiate_implicit : within:t -> loc:Loc.t -> t -> t list -> t
 (** Resubstitutes a functor-body path into the functor instance [t] is in (the
     inverse of [body_relative_path]). *)
 val resubstitute_path : t -> Module_path.t -> Module_path.t
+
+(** An application refers to the functor declaration, not its result: only the
+    enclosing module is instantiated. *)
+val resubstitute_functor_path : t -> Module_path.t -> Module_path.t
 
 (** Creates a synthetic child module under the check's root (invisible to user
     signatures and lexical declarations) holding compiler-synthesised types and

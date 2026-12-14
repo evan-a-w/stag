@@ -6,6 +6,7 @@ open! Import
 type t =
   { path : Module_path.t
   (** Canonical path of the implicit module (e.g. [Int_copy], [Array.Copy]). *)
+  ; fallback : bool
   ; name : string
   ; type_params : (string * Type.arg) list
   (** [Generic] type parameters from [['a, ...]], shared with [implicit_params]
@@ -31,7 +32,6 @@ val of_compiled_item
   -> t
 
 val to_signature_item : t -> Signature.Item.t
-val is_ground : t -> bool
 val matches_sig : t -> Canonical_name.t -> bool
 val matches_sig_direct : t -> Canonical_name.t -> bool
 

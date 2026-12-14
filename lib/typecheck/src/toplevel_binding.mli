@@ -72,7 +72,7 @@ type t = private
   ; bound_implicits :
       (Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list)
         option
-  ; bound_row_scheme : Type.ty option
+  ; bound_row_scheme : Module_path.t Row_argument.t option
   ; mutable row_implicits : (int * Canonical_name.t list) list
   ; whole_annot : bool
   ; annot : Syntax.Type_expr.t option
@@ -100,7 +100,7 @@ val create
   :  ?implicit_params:Syntax.Implicit_param.t list
   -> ?bound_implicits:
        Syntax.Implicit_param.t list * (Module_path.t * Module_scope.t) list
-  -> ?bound_row_scheme:Type.ty
+  -> ?bound_row_scheme:Module_path.t Row_argument.t
   -> ?whole_annot:bool
   -> ident:Typed.Toplevel_ident.t
   -> module_:Module_scope.t

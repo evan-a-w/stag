@@ -46,47 +46,38 @@ let print_symbols client file =
 
 let%expect_test "semantic tokens and document symbols for modular implicits" =
   let source =
-    {|module type Copy = sig
+    {|module type Clone = sig
   type t
   val copy : t -> t
 end
 
-implicit module Int_copy : Copy with type t = int = struct
+implicit module Int_copy : Clone with type t = int = struct
   type t = int
   let copy x = x
 end
 
-implicit module Shallow = Ptr.Shallow_copy
+implicit module Shallow = Int_copy
 
-let zero {M : Monoid} = M.zero
+let clone {M : Clone} (x : M.t) = M.copy x
 
-let use (r : {`a : int; ..'r} with ..'r : Core.Copy) =
+let use (r : {`a : int; ..'r} with ..'r : Copy) =
   let implicit module P = Int_copy in
-  copy {P} r
+  clone {P} r.`a
 |}
   in
   Client.with_server
     ~files:[ "a.stag", source ]
     (fun client ->
       Client.did_open client "a.stag";
-      [%expect
-        {|
-        diagnostics a.stag (version 1):
-          5:0-8:3 error: Modular implicits are not implemented in the typechecker yet
-          10:0-10:42 error: Modular implicits are not implemented in the typechecker yet
-          12:0-12:30 error: Modular implicits are not implemented in the typechecker yet
-          12:24-12:25 error: Unbound module M
-          14:13-14:51 error: Modular implicits are not implemented in the typechecker yet
-          15:26-15:34 error: Unbound module Int_copy
-        |}];
+      [%expect {| |}];
       Client.print_semantic_tokens client "a.stag";
       [%expect
         {|
         0:0+6 Keyword "module"
         0:7+4 Keyword "type"
-        0:12+4 Interface (declaration) "Copy"
-        0:17+1 Operator "="
-        0:19+3 Keyword "sig"
+        0:12+5 Interface (declaration) "Clone"
+        0:18+1 Operator "="
+        0:20+3 Keyword "sig"
         1:2+4 Keyword "type"
         1:7+1 Type (declaration) "t"
         2:2+3 Keyword "val"
@@ -98,14 +89,14 @@ let use (r : {`a : int; ..'r} with ..'r : Core.Copy) =
         5:0+8 Keyword "implicit"
         5:9+6 Keyword "module"
         5:16+8 Namespace (declaration) "Int_copy"
-        5:27+4 Interface "Copy"
-        5:32+4 Keyword "with"
-        5:37+4 Keyword "type"
-        5:42+1 Type (declaration) "t"
-        5:44+1 Operator "="
-        5:46+3 Type "int"
-        5:50+1 Operator "="
-        5:52+6 Keyword "struct"
+        5:27+5 Interface "Clone"
+        5:33+4 Keyword "with"
+        5:38+4 Keyword "type"
+        5:43+1 Type (declaration) "t"
+        5:45+1 Operator "="
+        5:47+3 Type "int"
+        5:51+1 Operator "="
+        5:53+6 Keyword "struct"
         6:2+4 Keyword "type"
         6:7+1 Type (declaration) "t"
         6:9+1 Operator "="
@@ -120,15 +111,18 @@ let use (r : {`a : int; ..'r} with ..'r : Core.Copy) =
         10:9+6 Keyword "module"
         10:16+7 Namespace (declaration) "Shallow"
         10:24+1 Operator "="
-        10:26+3 Namespace "Ptr"
-        10:30+12 Namespace "Shallow_copy"
+        10:26+8 Namespace "Int_copy"
         12:0+3 Keyword "let"
-        12:4+4 Function (declaration) "zero"
-        12:10+1 Namespace (declaration) "M"
-        12:14+6 Interface "Monoid"
-        12:22+1 Operator "="
-        12:24+1 Namespace "M"
-        12:26+4 Variable "zero"
+        12:4+5 Function (declaration) "clone"
+        12:11+1 Namespace (declaration) "M"
+        12:15+5 Interface "Clone"
+        12:23+1 Parameter (declaration) "x"
+        12:27+1 Namespace "M"
+        12:29+1 Type "t"
+        12:32+1 Operator "="
+        12:34+1 Namespace "M"
+        12:36+4 Function "copy"
+        12:41+1 Variable "x"
         14:0+3 Keyword "let"
         14:4+3 Function (declaration) "use"
         14:9+1 Parameter (declaration) "r"
@@ -139,9 +133,8 @@ let use (r : {`a : int; ..'r} with ..'r : Core.Copy) =
         14:30+4 Keyword "with"
         14:35+2 Operator ".."
         14:37+2 Type_parameter "'r"
-        14:42+4 Namespace "Core"
-        14:47+4 Interface "Copy"
-        14:53+1 Operator "="
+        14:42+4 Interface "Copy"
+        14:48+1 Operator "="
         15:2+3 Keyword "let"
         15:6+8 Keyword "implicit"
         15:15+6 Keyword "module"
@@ -149,17 +142,18 @@ let use (r : {`a : int; ..'r} with ..'r : Core.Copy) =
         15:24+1 Operator "="
         15:26+8 Namespace "Int_copy"
         15:35+2 Keyword "in"
-        16:2+4 Variable "copy"
-        16:8+1 Namespace "P"
-        16:11+1 Variable "r"
+        16:2+5 Function "clone"
+        16:9+1 Namespace "P"
+        16:12+1 Variable "r"
+        16:14+2 Property "`a"
         |}];
       print_symbols client "a.stag";
       [%expect
         {|
-        (Copy Interface ((t Class) (copy Function)))
+        (Clone Interface ((t Class) (copy Function)))
         (Int_copy "Module(implicit)" ((t Class) (copy Function)))
         (Shallow "Module(implicit)")
-        (zero Function)
+        (clone Function)
         (use Function)
         |}])
 ;;
@@ -249,5 +243,152 @@ val clone_row : {`a : int; ..'r} -> {`a : int; ..'r} with ..'r : Core.Copy
         (Array_copy "Module(implicit)")
         (copy Function)
         (clone_row Function)
+        |}])
+;;
+
+let print_at client file positions =
+  List.iter positions ~f:(fun (line, character) ->
+    Client.print_hover client file ~line ~character;
+    Client.print_definition client file ~line ~character)
+;;
+
+let%expect_test "hover and definitions inside implicit modules and implicit \
+                 functors"
+  =
+  let source =
+    {|module type Clone = sig
+  type t
+  val copy : t -> t
+end
+
+implicit module Int_copy : Clone with type t = int = struct
+  type t = int
+  let copy x = x
+end
+
+implicit module Pair_copy ['a] {E : sig
+  include Clone with type t = 'a
+  val tag : t -> int
+end} : sig
+  include Clone with type t = 'a * 'a
+  val tag : t -> int
+end = struct
+  type t = 'a * 'a
+  let copy p = match p with a, b -> (E.copy a, E.copy b)
+  let tag p = match p with a, _ -> E.tag a
+end
+
+let r = Int_copy.copy 42
+|}
+  in
+  Client.with_server
+    ~files:[ "a.stag", source ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      [%expect {| |}];
+      print_at
+        client
+        "a.stag"
+        [ 7, 6 (* let copy in Int_copy *)
+        ; 7, 11 (* param x in Int_copy.copy *)
+        ; 12, 6 (* val tag in implicit param E sig *)
+        ; 15, 6 (* val tag in Pair_copy result sig *)
+        ; 18, 6 (* let copy in Pair_copy *)
+        ; 18, 39 (* E.copy in Pair_copy *)
+        ; 19, 6 (* let tag in Pair_copy *)
+        ; 19, 37 (* E.tag in Pair_copy *)
+        ; 22, 17 (* Int_copy.copy use *)
+        ];
+      [%expect
+        {|
+        7:6 7:6-7:10 ```stag A.Int_copy.copy : 'a -> 'a ```
+        7:6 -> a.stag 7:6-7:10
+        7:11 7:11-7:12 ```stag x : 'a ```
+        7:11 -> a.stag 7:11-7:12
+        12:6 12:6-12:9 ```stag A.Pair_copy.E.tag : 'a -> int ```
+        12:6 -> a.stag 12:6-12:9
+        15:6 15:6-15:9 ```stag A.Pair_copy.tag : 'a * 'a -> int ```
+        15:6 -> a.stag 19:6-19:9
+        18:6 18:6-18:10 ```stag A.Pair_copy.copy : 'a * 'b -> 'a * 'b ```
+        18:6 -> a.stag 18:6-18:10
+        18:39 18:37-18:43 ```stag A.Pair_copy.E.copy : 'a -> 'a ```
+        18:39 no definition
+        19:6 19:6-19:9 ```stag A.Pair_copy.tag : 'a * 'b -> int ```
+        19:6 -> a.stag 19:6-19:9
+        19:37 19:35-19:40 ```stag A.Pair_copy.E.tag : 'a -> int ```
+        19:37 -> a.stag 12:6-12:9
+        22:17 22:8-22:21 ```stag A.Int_copy.copy : int -> int ```
+        22:17 -> a.stag 7:6-7:10
+        |}])
+;;
+
+let%expect_test "hover and definitions for implicit modules in interfaces \
+                 (.stagi)"
+  =
+  Client.with_server
+    ~files:
+      [ "stag-project", ""
+      ; "lib/stag", "(library (name lib))"
+      ; ( "lib/cloner.stag"
+        , {|module type Clone = sig
+  type t
+  val copy : t -> t
+end
+
+implicit module Int_copy : sig
+  include Clone with type t = int
+  val extra : t -> int
+end = struct
+  type t = int
+  let copy x = x
+  let extra x = x
+end
+|}
+        )
+      ; ( "lib/cloner.stagi"
+        , {|module type Clone = sig
+  type t
+  val copy : t -> t
+end
+
+implicit module Int_copy : sig
+  include Clone with type t = int
+  val extra : t -> int
+end
+|}
+        )
+      ; "app/stag", "(executable (name app) (libraries lib))"
+      ; ( "app/main.stag"
+        , {|let a = Lib.Cloner.Int_copy.copy 1
+let b = Lib.Cloner.Int_copy.extra 2
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "lib/cloner.stagi";
+      [%expect {| |}];
+      print_at
+        client
+        "lib/cloner.stagi"
+        [ 7, 6 (* val extra in .stagi implicit module *) ];
+      [%expect
+        {|
+        7:6 7:6-7:11 ```stag Lib.Cloner.Int_copy.extra : int -> int ```
+        7:6 -> lib/cloner.stag 11:6-11:11
+        |}];
+      Client.did_open client "app/main.stag";
+      [%expect {| |}];
+      print_at
+        client
+        "app/main.stag"
+        [ 0, 29 (* Lib.Cloner.Int_copy.copy *)
+        ; 1, 30 (* Lib.Cloner.Int_copy.extra *)
+        ];
+      [%expect
+        {|
+        0:29 0:8-0:32 ```stag Lib.Cloner.Int_copy.copy : int -> int ```
+        0:29 -> lib/cloner.stag 10:6-10:10
+        1:30 1:8-1:33 ```stag Lib.Cloner.Int_copy.extra : int -> int ```
+        1:30 -> lib/cloner.stag 11:6-11:11
         |}])
 ;;

@@ -65,6 +65,35 @@ val box_of_sexp_exn : ('a @ ('m1 <= regional >= portable) -> result['b, Of_sexp_
 val option_of_sexp_exn : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ 'm2) @ 'm0 -> @('m0 >= gc) t @ 'm1 -> option['a] @ ('m2 >= nonportable gc) with 'm0 <= global and 'm2 <= global gc and 'm1 <= global gc
 val result_of_sexp_exn : (t @ ('m1 >= portable) -> result['a, Of_sexp_error.t] @ ('m2 <= global gc)) @ 'm0 -> @('m0 >= gc) (t @ ('m1 >= portable) -> result['b, Of_sexp_error.t] @ ('m2 <= global gc)) @ ('m3 <= global) -> @('m3) t @ 'm1 -> result['a, 'b] @ 'm2 with 'm0 <= 'm3 and 'm0 <= global and gc <= 'm3 and 'm1 <= global gc and nonportable gc <= 'm2
 val t_of_sexp_exn : t @ 'm0 -> t @ exclave('m0)
+val sexp_of_array : ('a -> t) -> array['a] -> t
+val array_of_sexp : (t -> result['a, Of_sexp_error.t]) -> t -> result[array['a], Of_sexp_error.t]
+val array_of_sexp_exn : (t -> result['a, Of_sexp_error.t]) -> t -> array['a]
+type sexp = t
+module type Sexp = sig
+  type t
+  val to_sexp : t -> sexp
+  val of_sexp_exn : sexp -> t
+  val of_sexp : sexp -> result[t, Of_sexp_error.t]
+end
+val encode : ({S : Sexp} -> S.t -> sexp) @@ nonportable gc
+val decode_exn : ({S : Sexp} -> sexp -> S.t) @@ nonportable gc
+val decode : ({S : Sexp} -> sexp -> result[S.t, Of_sexp_error.t]) @@ nonportable gc
+implicit module Unit_sexp : Sexp with type t = unit
+implicit module Bool_sexp : Sexp with type t = bool
+implicit module Char_sexp : Sexp with type t = char
+implicit module Int_sexp : Sexp with type t = int
+implicit module String_sexp : Sexp with type t = string
+implicit module T_sexp : Sexp with type t = sexp
+implicit module Of_sexp_error_sexp : Sexp with type t = Of_sexp_error.t
+implicit module Parse_error_sexp : Sexp with type t = Parse_error.t
+implicit module Option_sexp {E : Sexp} : Sexp with type t = option[E.t]
+implicit module List_sexp {E : Sexp} : Sexp with type t = list[E.t]
+implicit module Result_sexp {A : Sexp} {E : Sexp} : Sexp with type t = result[A.t, E.t]
+implicit module Array_sexp {E : Sexp} : Sexp with type t = array[E.t]
+implicit module Box_sexp {E : Sexp} : Sexp with type t = box[E.t]
+implicit module Ptr_sexp {E : Sexp} : Sexp with type t = ptr[E.t]
+implicit module Pair_sexp {A : Sexp} {B : Sexp} : Sexp with type t = A.t * B.t
+implicit module Triple_sexp {A : Sexp} {B : Sexp} {C : Sexp} : Sexp with type t = A.t * B.t * C.t
 val derive : Stag.Type.t['a] @ (<= global gc writable) -> list[Stag.Toplevel.t]
 val sexp_of : Stag.Type.t['a] @ (<= global gc writable) -> Stag.Expr.t
 val of_sexp : Stag.Type.t['a] @ (<= global gc writable) -> Stag.Expr.t

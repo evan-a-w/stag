@@ -42,6 +42,9 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
       opened stag/stdlib/prelude/prelude.stag
       opened stag/stdlib/core/bool.stag
       opened stag/stdlib/core/char.stag
+      opened stag/stdlib/core/copy.stag
+      opened stag/stdlib/core/copy_free_derive.stag
+      opened stag/stdlib/core/free.stag
       opened stag/stdlib/core/int.stag
       opened stag/stdlib/core/list.stag
       opened stag/stdlib/core/lru.stag
@@ -55,6 +58,9 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
       opened stag/stdlib/core/string.stag
       opened stag/stdlib/core/bool.stagi
       opened stag/stdlib/core/char.stagi
+      opened stag/stdlib/core/copy.stagi
+      opened stag/stdlib/core/copy_free_derive.stagi
+      opened stag/stdlib/core/free.stagi
       opened stag/stdlib/core/int.stagi
       opened stag/stdlib/core/list.stagi
       opened stag/stdlib/core/lru.stagi
@@ -76,8 +82,8 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client list "let length" ~offset:4 ~f:Client.print_hover;
     [%expect
       {|
-      23:12 23:12-23:27 ```stag raise : exn -> 'a ```
-      23:22 23:12-23:27 ```stag raise : exn -> 'a ```
+      55:12 55:12-55:27 ```stag raise : exn -> 'a ```
+      55:22 55:12-55:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       11:4 11:4-11:10 ```stag Core.List.length : list['a] -> int ```
@@ -126,6 +132,8 @@ let%expect_test "errors in the prelude's sources are located in them" =
       diagnostics stag/stdlib/core/sexp.stag:
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
+      diagnostics stag/stdlib/core/sexp_derive.stag:
+        390:55-390:63 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_parser.stag:
         46:31-46:39 error: Unbound value Int.succ
         85:18-85:26 error: Unbound value Int.succ
@@ -193,6 +201,7 @@ let%expect_test "errors in the prelude's sources are located in them" =
       diagnostics stag/stdlib/core/int.stagi: none
       diagnostics stag/stdlib/core/list.stag (version 3): none
       diagnostics stag/stdlib/core/sexp.stag: none
+      diagnostics stag/stdlib/core/sexp_derive.stag: none
       diagnostics stag/stdlib/core/sexp_parser.stag: none
       diagnostics stag/stdlib/core/sexp_printer.stag: none
       diagnostics stag/stdlib/core/string.stag: none
@@ -738,6 +747,12 @@ let%expect_test "stag, stag-build and the server agree on the prelude a \
         stag/stdlib/core/bool.stagi
         stag/stdlib/core/char.stag
         stag/stdlib/core/char.stagi
+        stag/stdlib/core/copy.stag
+        stag/stdlib/core/copy.stagi
+        stag/stdlib/core/copy_free_derive.stag
+        stag/stdlib/core/copy_free_derive.stagi
+        stag/stdlib/core/free.stag
+        stag/stdlib/core/free.stagi
         stag/stdlib/core/int.stag
         stag/stdlib/core/int.stagi
         stag/stdlib/core/list.stag
@@ -910,8 +925,8 @@ let%expect_test "stdlib .stagi files support hover, definition, symbols, \
       diagnostics stag/stdlib/core/result.stag:
         7:26-7:35 error: This expression has type bool but an expression was expected of type string
       diagnostics stag/stdlib/core/sexp.stag:
-        399:51-399:69 error: This expression has type bool but an expression was expected of type string
-        400:52-400:70 error: This expression has type bool but an expression was expected of type string
+        532:51-532:69 error: This expression has type bool but an expression was expected of type string
+        533:52-533:70 error: This expression has type bool but an expression was expected of type string
       diagnostics stag/stdlib/core/sexp_parser.stag:
         33:30-33:58 error: This expression has type bool but an expression was expected of type string
         121:26-121:54 error: This expression has type bool but an expression was expected of type string

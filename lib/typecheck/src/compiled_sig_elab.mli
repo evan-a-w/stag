@@ -145,7 +145,7 @@ val elaborate_implicit_sig
 val ensure_implicit_type_params
   :  Program_env.t
   -> Module_scope.t
-  -> (string * Canonical_name.t * Type.ty) list
+  -> Type_env.Implicit_param.t list
 
 (** Hooks for [Module_scope.create_root] and [Module_scope.create_layer] to
     populate functor parameters and compiled functors directly from

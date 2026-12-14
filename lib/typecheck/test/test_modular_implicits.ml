@@ -1639,6 +1639,7 @@ let bad_code_copy (c : <int>{}) = copy c
 let bad_ptr_copy (p : ptr[int]) = copy p
 let bad_ptr_free (p : ptr[int]) = free p
 let bad_box_ptr_copy (b : box[ptr[int]]) = copy b
+let bad_box_ptr_free (b : box[ptr[int]]) = free b
 |};
   [%expect
     {|
@@ -1647,6 +1648,7 @@ let bad_box_ptr_copy (b : box[ptr[int]]) = copy b
     ERROR: No implicit `Copy` for ptr[int]: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`)
     ERROR: No implicit `Free` for ptr[int]: raw `ptr[...]` has no automatic `Free` (use `Shared.t`, `Owned.t`, or `{Ptr.Deep.Free}`)
     ERROR: No implicit `Copy` for box[ptr[int]]: in `box` contents: raw `ptr[...]` has no automatic `Copy` (use `Shared.t`, `Owned.t`, `{Ptr.Shallow.Copy}`, or `{Ptr.Deep.Copy}`)
+    ERROR: No implicit `Free` for box[ptr[int]]: in `box` contents: raw `ptr[...]` has no automatic `Free` (use `Shared.t`, `Owned.t`, or `{Ptr.Deep.Free}`)
     |}]
 ;;
 
@@ -1729,4 +1731,101 @@ let ok_sealed = Sealed_proto.run 42
 let bad_hidden = Sealed_proto.run true
 |};
   [%expect {| ERROR: No implicit `Sealed_proto.P` found for bool |}]
+;;
+
+let%expect_test "toplevel implicit alias preserves type_params and \
+                 implicit_params"
+  =
+  check
+    {|
+module type Show = sig type t val show : t -> string end
+type wrap['a] = Wrap of 'a
+module Defs = struct
+  implicit module Int_show : Show with type t = int = struct
+    type t = int
+    let show (x : int) = Int.to_string x
+  end
+  implicit module List_show {E : Show} : Show with type t = list[E.t] = struct
+    type t = list[E.t]
+    let show (_ : list[E.t]) = "list"
+  end
+  implicit module Wrap_show ['a] : Show with type t = wrap['a] = struct
+    type t = wrap['a]
+    let show (_ : wrap['a]) = "wrap"
+  end
+end
+implicit module Int_alias = Defs.Int_show
+implicit module List_alias = Defs.List_show
+implicit module Wrap_alias = Defs.Wrap_show
+let show {S : Show} (x : S.t) = S.show x
+let r1 = show [1; 2]
+let r2 = show (Wrap true)
+|};
+  [%expect
+    {|
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    type wrap['a] = Wrap of 'a
+    module Defs : sig
+      implicit module Int_show : Show with type t = int
+      implicit module List_show {E : Show} : Show with type t = list[E.t]
+      implicit module Wrap_show ['a] : Show with type t = wrap['a]
+    end
+    implicit module Int_alias : Show with type t = int
+    implicit module List_alias {E : Show} : Show with type t = list[E.t]
+    implicit module Wrap_alias ['a] : Show with type t = wrap['a]
+    val show : {S : Show} -> S.t -> string
+    val r1 : string
+    val r2 : string
+    |}]
+;;
+
+let%expect_test "local implicit alias of unpacked package rejected" =
+  check
+    {|
+module type Show = sig type t val show : t -> string end
+let bad1 (p : (module Show with type t = int)) =
+  let module U = (val p) in
+  let implicit module M : Show with type t = int = U in
+  ()
+let bad2 (p : (module Show with type t = int)) =
+  let module U = (val p) in
+  let module V = U in
+  let implicit module M : Show with type t = int = V in
+  ()
+|};
+  [%expect
+    {|
+    ERROR: Local implicit module `M` cannot unpack a first-class module `(val ...)`; implicit modules must be static
+    ERROR: Local implicit module `M` cannot unpack a first-class module `(val ...)`; implicit modules must be static
+    |}]
+;;
+
+let%expect_test "recursive local implicit function terminates cleanly" =
+  check
+    {|
+module type Show = sig type t val show : t -> string end
+implicit module Int_show : Show with type t = int = struct
+  type t = int
+  let show (x : int) = Int.to_string x
+end
+let run n =
+  let f {S : Show} (x : S.t) (k : int) : string =
+    match Int.le k 0 with
+    | true -> S.show x
+    | false -> f x (Int.sub k 1)
+  in
+  f 42 n
+|};
+  [%expect
+    {|
+    module type Show = sig
+      type t
+      val show : t -> string
+    end
+    implicit module Int_show : Show with type t = int
+    val run : int -> string
+    |}]
 ;;

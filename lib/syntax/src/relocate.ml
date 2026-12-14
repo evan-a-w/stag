@@ -761,16 +761,22 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
     let* n = name n n' in
     let+ p = decl_path p p' in
     Module_type.Item.Module_alias (n, p)
-  | ( Implicit_module { name = n; type_params = tps; implicit_params = ips; mty }
+  | ( Implicit_module
+        { name = n; type_params = tps; implicit_params = ips; mty; fallback }
     , Implicit_module
-        { name = n'; type_params = tps'; implicit_params = ips'; mty = mty' } )
-    ->
+        { name = n'
+        ; type_params = tps'
+        ; implicit_params = ips'
+        ; mty = mty'
+        ; fallback = fallback'
+        } ) ->
+    let* fallback = same Bool.equal fallback fallback' in
     let* n = name n n' in
     let* tps = list (located (same Type_decl.Param.equal)) tps tps' in
     let* ips = list functor_param ips ips' in
     let+ mty = module_type mty mty' in
     Module_type.Item.Implicit_module
-      { name = n; type_params = tps; implicit_params = ips; mty }
+      { name = n; type_params = tps; implicit_params = ips; mty; fallback }
   | Module_type (n, s), Module_type (n', s') ->
     let* n = name n n' in
     let+ s = module_type s s' in

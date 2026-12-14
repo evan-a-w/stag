@@ -100,6 +100,7 @@ module Item : sig
         ; type_params : Type.arg list
         ; implicit_params : (string * Module_path.t * implicit_module_type) list
         ; body : implicit_module_type
+        ; fallback : bool
         }
 
   and implicit_module_type =

@@ -1,6 +1,6 @@
 # Plans
 
-## Current status — 13/12/2026
+## Current status — 14/12/2026
 
 Completed and merged to `main`:
 
@@ -17,6 +17,20 @@ Completed and merged to `main`:
   repacking preserving aliasing/sharing, `Runtime_state.Block_meta` +
   `Static_data.Word.Reloc` for `Persistent_lift`, explicit `local_lookup`
   threading, LSP & VS Code support).
+- **M4 (Modular Implicits and prelude `Copy` / `Free`):** signature-indexed
+  modular implicits with lexical, companion-module (head type and target
+  signature), and type-parameterised `implicit module` lookup; `let implicit
+  module` local bindings and `[@@implicit.fallback]` / `[@implicit.fallback]`;
+  monomorphisation across Treewalk, Runtime_eval, Core_ir/LLVM, and
+  `Stag.Code.run`; prelude `Free` / `Copy` (`Copy` includes `Free`;
+  `val free : t @ local -> unit`, `val copy : t -> t`), `Access`-crossing
+  and structural synthesis (tuples, structural records, closed polymorphic
+  variants, and recursive `Box_free` / `Box_copy`), prelude `Option`/`List`/
+  `Result`/`Array` instances, `Box.Deep`, `Shared.t`, `Owned.t`, `Ptr.Deep`,
+  `Ptr.Shallow.Copy ['a, 'm : mode]`, `Core.Sexp` / `Core.Lru` / `Core.Map`
+  implicits, AST reflection in `Stag.*`, and modular-implicit derivers
+  (`Core.Sexp.derive`, `Core.Copy.derive`, `Core.Free.derive`); see
+  [modular_implicits.md](modular_implicits.md).
 
 Remaining minor follow-ups to keep on the radar:
 - `Persistent_lift` still lacks late relocation discovery through different
@@ -25,18 +39,21 @@ Remaining minor follow-ups to keep on the radar:
   `include S` (named module type `S`) inside a package signature cannot shadow
   outer names statically without passing the environment into package
   elaboration.
+- **Reflection hygiene in derivers:** `stdlib/core/copy_free_derive.stag` and
+  `stdlib/core/sexp_derive.stag` still emit string root paths (such as `".copy"`,
+  `".free"`, `".Copy"`, `".Free"`, `".Core.Sexp.Sexp"`, `".Core.Sexp.encode"`,
+  `".Core.Sexp.decode"`, `".Core.Sexp.decode_exn"`) rather than typed refs,
+  because AST reflection does not yet provide `Stag.Module_type_ref` or
+  implicit-polymorphic `Value_ref` reflection (`Stag.Code.erase` cannot quote a
+  function with unresolved implicit parameters). Adding `Module_type_ref` and
+  implicit-polymorphic `Value_ref` reflection will let derivers construct those
+  references hygienically without string paths.
 
 Next milestones in order:
 
-- **M4 (Modular Implicits and prelude `Copy` / `Free`):** signature-indexed
-  modular implicits with companion-module lookup, type-parameterised implicit
-  modules, and prelude `FREE` / `COPY` (`COPY` includes `FREE`; GC-managed
-  types have a no-op `free`, while manual/external/CoW-refcounted resources
-  free cleanly by convention) while keeping default value copying as plain
-  bit-copying; see [modular_implicits.md](modular_implicits.md).
-- **M5 (Coroutines + `DYN_CO` + `size_of`):** concrete coroutine frames with
+- **M5 (Coroutines + `Dyn_co` + `size_of`):** concrete coroutine frames with
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
-  conditional `FREE` and `COPY` implicit functors for `'k`, and `RUNNER_OPS`
+  conditional `Free` and `Copy` implicit functors for `'k`, and `Runner_ops`
   using `copy` and `free` (see [incr.md](incr.md)).
 - **Macros (`%apply`, `default %apply`, and signature splices):** first-class
   compile-time AST transformers on declarations, signature items, and
@@ -773,9 +790,19 @@ together, shipping as two PRs (functors first):
    (post-M2 mixed layout, unified `Ptr` slots with `Layout.address_offset` for
    zero-sized payloads), `'a : unsized` generic code, and access through `ptr`s
    (`&S.x`, `read_only` for `val`, `writable` for `val mut`).
-5. *(M4)* Modular implicits and prelude `FREE` / `COPY` (`free` / `copy`, see
+5. *(M4)* Modular implicits and prelude `Free` / `Copy` (`free` / `copy`, see
    [modular_implicits.md](modular_implicits.md)), before coroutines so
    stateful coroutine frames get type-directed cloning and cleanup from the start.
+   - Structural Sexp defaults use conditional local `[@implicit.fallback]`
+     bindings (and non-implicit helper modules for structural aliases so
+     multiple aliases to the same structural type in one module do not collide).
+     The checker shares matching evidence, but the untyped expansion still prints
+     a candidate for every occurrence. To shrink these expansions, consider
+     a typed generator hook invoked on missing obligations; do not compare
+     reflected type names.
+   - Derivers still emit string root paths (e.g. `".copy"`, `".Core.Sexp.Sexp"`)
+     until `Stag.Module_type_ref` and implicit-polymorphic `Value_ref`
+     reflection exist (tracked above under remaining follow-ups).
 6. *(M5)* `DYN_CO`, alongside section 3 (coroutines).
 
 Doesn't replace: section 1 (a prerequisite), `Unsafe.transmute`

@@ -66,12 +66,17 @@ type t =
   ; exceptions : Exn_binding.t String.Map.t
   ; submodules : t String.Map.t
   ; module_types : Compiled_sig.t String.Map.t
-  ; implicit_modules : Implicit_entry.t list
+  ; implicit_modules : Compiled_sig.Implicit_module.t list
   ; real_scope : Module_scope.t option
   ; viewpoint : Module_scope.t option
+  ; from_package : bool
   }
 
 val empty : path:Module_path.t -> ?local_id:int -> unit -> t
+
+(** Whether [t] originated from unpacking a first-class module [(val ...)] or
+    contains any [Package_slot] bindings. *)
+val is_unpacked_package : t -> bool
 
 (** Builds a local module from an unpacked first-class module package of
     signature [psig], registering all of its declared types in [type_env] under
@@ -147,6 +152,11 @@ val find_module_type
 module Match_callbacks : sig
   type t =
     { match_static : Module_scope.t -> Compiled_sig.t -> loc:Loc.t -> unit
+    ; match_implicits :
+        Module_path.t
+        -> Compiled_sig.Implicit_module.t list
+        -> Compiled_sig.t
+        -> unit
     ; equivalent_module_types : Compiled_sig.t -> Compiled_sig.t -> bool
     ; check_val_type :
         name:string

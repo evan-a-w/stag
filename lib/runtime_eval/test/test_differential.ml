@@ -287,6 +287,39 @@ let run_file_diff ?rt_interpreter ~dir filename =
         `Ok (List.length rt_tests, tops_compared))
 ;;
 
+let%expect_test "direct calls to synthesised Copy initialise its global once" =
+  let file = "pair.stag" in
+  let contents = {|
+    let a = copy (1, 2)
+    let b = copy (3, 4)
+  |} in
+  let check interpreter =
+    match
+      Driver.check_files ~interpreter [ { Source_file.path = file; contents } ]
+    with
+    | Ok driver -> driver
+    | Error errors -> raise_s [%sexp (errors : Driver.Error.t list)]
+  in
+  let tw_driver = check Treewalk.interpreter in
+  let rt_driver = check Runtime_eval.interpreter in
+  let rt = Runtime_eval.of_interpreter (Driver.interpreter rt_driver) in
+  Exn.protect
+    ~finally:(fun () -> Runtime_eval.destroy rt)
+    ~f:(fun () ->
+      Or_error.ok_exn (Driver.eval tw_driver);
+      Or_error.ok_exn (Driver.eval rt_driver);
+      let checked = non_prelude_toplevels rt_driver in
+      let order = Driver.eval_order rt_driver in
+      let scheduled_once =
+        List.count checked ~f:(fun top ->
+          List.count order ~f:(Typed.Toplevel_ident.equal top.ident) = 1)
+      in
+      let compared = compare_toplevels ~file ~tw_driver ~rt_driver in
+      let checked = List.length checked in
+      print_s [%message (checked : int) (scheduled_once : int) (compared : int)]);
+  [%expect {| ((checked 3) (scheduled_once 3) (compared 3)) |}]
+;;
+
 let%expect_test "differential corpus: all tests/*.stag" =
   let files = sorted_stag_files tests_dir in
   let summaries =
@@ -304,21 +337,21 @@ let%expect_test "differential corpus: all tests/*.stag" =
         (summaries : (string * (int * int) Or_error.t) list)];
   [%expect
     {|
-    ("tests/*.stag differential" (files 25)
+    ("tests/*.stag differential" (files 26)
      (summaries
       ((arrays.stag (Ok (9 7))) (basics.stag (Ok (12 8)))
        (code_run.stag (Ok (14 17))) (core_basics.stag (Ok (6 4)))
-       (core_derive_sexp.stag (Ok (27 109))) (core_exn.stag (Ok (4 5)))
-       (core_list.stag (Ok (18 9))) (core_lru.stag (Ok (8 13)))
-       (core_map.stag (Ok (10 27))) (core_option.stag (Ok (8 8)))
-       (core_sexp.stag (Ok (15 8))) (core_sexp_conv.stag (Ok (10 50)))
-       (core_shadowing.stag (Ok (2 3))) (core_string.stag (Ok (10 7)))
-       (evaluation.stag (Ok (9 35))) (functor_instances.stag (Ok (2 22)))
-       (functor_interfaces.stag (Ok (1 6))) (functor_signatures.stag (Ok (1 6)))
-       (functor_splices.stag (Ok (5 75))) (functors.stag (Ok (9 46)))
-       (interfaces.stag (Ok (1 6))) (list_literals.stag (Ok (4 3)))
-       (places.stag (Ok (23 9))) (sealing.stag (Ok (4 15)))
-       (splice_scope.stag (Ok (8 44))))))
+       (core_derive_copy.stag (Ok (5 21))) (core_derive_sexp.stag (Ok (31 269)))
+       (core_exn.stag (Ok (4 5))) (core_list.stag (Ok (18 9)))
+       (core_lru.stag (Ok (8 13))) (core_map.stag (Ok (10 27)))
+       (core_option.stag (Ok (8 8))) (core_sexp.stag (Ok (15 8)))
+       (core_sexp_conv.stag (Ok (10 55))) (core_shadowing.stag (Ok (2 3)))
+       (core_string.stag (Ok (10 7))) (evaluation.stag (Ok (9 35)))
+       (functor_instances.stag (Ok (2 22))) (functor_interfaces.stag (Ok (1 6)))
+       (functor_signatures.stag (Ok (1 6))) (functor_splices.stag (Ok (5 122)))
+       (functors.stag (Ok (9 46))) (interfaces.stag (Ok (1 6)))
+       (list_literals.stag (Ok (4 3))) (places.stag (Ok (23 9)))
+       (sealing.stag (Ok (4 15))) (splice_scope.stag (Ok (8 44))))))
     |}]
 ;;
 

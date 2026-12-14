@@ -111,6 +111,7 @@ and param =
 and implicit_module =
   { name : string
   ; type_params : (string * Type.arg) list
+  ; fallback : bool
   ; implicit_params : param list
   ; sig_ : t
   ; loc : Loc.t
@@ -151,6 +152,7 @@ module Implicit_module = struct
   type nonrec t = implicit_module =
     { name : string
     ; type_params : (string * Type.arg) list
+    ; fallback : bool
     ; implicit_params : param list
     ; sig_ : t
     ; loc : Loc.t
@@ -402,7 +404,11 @@ module Type_rewriter = struct
     ; unexpand_abbrev : Canonical_name.t -> bool
     }
 
-  let rewrite_args ?(drop_changed_abbrev = false) t (roots : Type.arg list)
+  let rewrite_args
+    ?(drop_changed_abbrev = false)
+    ?(on_rewritten_link = fun ~old_id:_ ~new_id:_ -> ())
+    t
+    (roots : Type.arg list)
     : Type.arg list
     =
     let seen_ty = Int.Hash_set.create () in
@@ -606,6 +612,7 @@ module Type_rewriter = struct
                     else abbr'
                   in
                   Type.Var.set_abbreviation knot_var abbr';
+                  on_rewritten_link ~old_id:id ~new_id:knot_var.id;
                   knot)))
         | TVar { state = Unbound _ | Generic; _ } -> ty
         | TCon (name, args) ->
@@ -925,8 +932,8 @@ module Type_rewriter = struct
       results)
   ;;
 
-  let rewrite_ty ?drop_changed_abbrev t ty =
-    match rewrite_args ?drop_changed_abbrev t [ ATy ty ] with
+  let rewrite_ty ?drop_changed_abbrev ?on_rewritten_link t ty =
+    match rewrite_args ?drop_changed_abbrev ?on_rewritten_link t [ ATy ty ] with
     | [ ATy ty' ] -> ty'
     | _ -> assert false
   ;;
@@ -1034,6 +1041,7 @@ let substitute_paths_type_decl fresh substitution decl =
 
 let rewrite_ty_cons
   ?(drop_changed_abbrev = false)
+  ?on_rewritten_link
   fresh
   ~needs_rewrite
   ~rewrite_con
@@ -1048,7 +1056,7 @@ let rewrite_ty_cons
     ; unexpand_abbrev = Fn.const false
     }
   in
-  Type_rewriter.rewrite_ty ~drop_changed_abbrev rewriter ty
+  Type_rewriter.rewrite_ty ~drop_changed_abbrev ?on_rewritten_link rewriter ty
 ;;
 
 let unexpand_abbreviations fresh should_unexpand ty =
@@ -1810,9 +1818,17 @@ and item_to_signature : Item.t -> Signature.Item.t = function
   | Module_type { name; sig_; loc = _; name_loc = _ } ->
     Module_type { name; body = to_signature_module_type sig_ }
   | Implicit_module
-      { name; type_params; implicit_params; sig_; loc = _; name_loc = _ } ->
+      { name
+      ; type_params
+      ; implicit_params
+      ; sig_
+      ; fallback
+      ; loc = _
+      ; name_loc = _
+      } ->
     Implicit_module
       { name
+      ; fallback
       ; type_params = List.map type_params ~f:snd
       ; implicit_params =
           List.map implicit_params ~f:(fun { name; self; sig_; loc = _ } ->

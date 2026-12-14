@@ -34,7 +34,7 @@ val local_module_of_static
     direct and mutual recursion. *)
 val specialize_toplevel_static
   :  ?row_keys:Type_key.row list
-  -> ?bound_row_scheme:Type.ty
+  -> ?bound_row_scheme:Implicit_resolve.Resolved.t Row_argument.t
   -> Program_env.t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
@@ -42,11 +42,32 @@ val specialize_toplevel_static
   -> Implicit_resolve.Resolved.t list
   -> (Toplevel_binding.t, Typecheck_error.t) Result.t
 
-(** Replays a recorded functor-body implicit resolution inside a functor
-    instance by resubstituting static paths through [viewpoint]'s instance
-    levels. *)
+(** Postorder occurrence within this tree, consed onto the site of the splice
+    that produced it. Physical identity is used only within the rebuilt tree. *)
+val index_sites
+  :  ?parent:int list
+  -> Syntax.Expr.t
+  -> Syntax.Expr.t * (Syntax.Expr.t -> int list option)
+
 val replay_functor_body_implicit
-  :  viewpoint:Module_scope.t
-  -> find_local:(string -> Implicit_resolve.Local_implicit.t option)
-  -> Program_env.Functor_body_implicit_val.resolved
-  -> Implicit_resolve.Resolved.t option
+  :  ?specialized:bool
+  -> Implicit_resolve.Context.t
+  -> Implicit_resolve.Obligation.t
+  -> Implicit_evidence.t option
+  -> (Implicit_resolve.Resolved.t, Typecheck_error.t) Result.t
+
+val resolve_at_site
+  :  ?entry:Implicit_entry.t
+  -> Scope.t
+  -> slot:Implicit_evidence.Slot.t
+  -> loc:Loc.t
+  -> Implicit_resolve.Context.t
+  -> Implicit_resolve.Obligation.t
+  -> (Implicit_resolve.Resolved.t, Typecheck_error.t) Result.t
+
+val should_introduce
+  :  Scope.t
+  -> Implicit_resolve.Context.t
+  -> Implicit_resolve.Obligation.t
+  -> sig_name:Canonical_name.t
+  -> (bool, Typecheck_error.t) Result.t

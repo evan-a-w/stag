@@ -851,6 +851,9 @@ module Program : sig
 
   type t =
     { sccs : Scc.t list (** Each component after the ones it refers to. *)
+    ; implicit_templates : Toplevel.t list
+    (** Checked implicit-parameterised and row-implicit toplevel templates
+        (specialised at call sites rather than emitted in [sccs]). *)
     ; items : Item.t list
     (** The toplevel bindings and modules of the program, in program order, with
         what a splice or include generated in its place: the order toplevels are

@@ -37,3 +37,18 @@ val companion_implicits
   -> viewpoint:Module_scope.t
   -> Module_path.t
   -> Implicit_entry.t list
+
+val find_entry
+  :  Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> Module_path.t
+  -> Implicit_entry.t option
+
+val alias_target
+  :  Fresh.t
+  -> Program_env.t
+  -> viewpoint:Module_scope.t
+  -> Module_scope.t
+  -> (Compiled_sig.t * (string * Type.arg) list * Compiled_sig.Param.t list)
+       option

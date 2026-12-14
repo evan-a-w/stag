@@ -173,11 +173,12 @@ let%expect_test "native differential parity: all tests/*.stag" =
      (results
       ((arrays.stag (Matched (9 501))) (basics.stag (Matched (12 223)))
        (code_run.stag (Matched (14 251))) (core_basics.stag (Matched (6 2314)))
-       (core_derive_sexp.stag (Matched (27 3976)))
+       (core_derive_copy.stag (Matched (5 43)))
+       (core_derive_sexp.stag (Matched (31 4186)))
        (core_exn.stag (Matched (4 1088))) (core_list.stag (Matched (18 1112)))
        (core_lru.stag (Matched (8 273))) (core_map.stag (Matched (10 544)))
        (core_option.stag (Matched (8 423))) (core_sexp.stag (Matched (15 4519)))
-       (core_sexp_conv.stag (Matched (10 1003)))
+       (core_sexp_conv.stag (Matched (10 1011)))
        (core_shadowing.stag (Matched (2 14)))
        (core_string.stag (Matched (10 524))) (evaluation.stag (Matched (9 174)))
        (functor_instances.stag (Matched (2 13)))
@@ -487,7 +488,7 @@ let show_expr e =
          (String.append (show_expr f) (String.append "," (String.append (show_expr x) ")"))))
   | Stag.Expr.Let ptr ->
     (match ptr.* with
-     | (name, bs, a, body, in_) ->
+     | (name, _, bs, a, body, in_) ->
        String.append "Let("
          (String.append name
             (String.append "["
@@ -499,7 +500,7 @@ let show_expr e =
                               (String.append ";" (String.append (show_expr in_) ")"))))))))))
   | Stag.Expr.Fun ptr ->
     (match ptr.* with
-     | (bs, body) ->
+     | (_, bs, body) ->
        String.append "Fun(["
          (String.append (join_list "," show_binding bs)
             (String.append "]," (String.append (show_expr body) ")"))))
@@ -1267,10 +1268,10 @@ let count_expr_nodes e =
      | (f, x) -> Int.add 1 (Int.add (count_expr_nodes f) (count_expr_nodes x)))
   | Stag.Expr.Let ptr ->
     (match ptr.* with
-     | (_, _, _, body, in_) -> Int.add 1 (Int.add (count_expr_nodes body) (count_expr_nodes in_)))
+     | (_, _, _, _, body, in_) -> Int.add 1 (Int.add (count_expr_nodes body) (count_expr_nodes in_)))
   | Stag.Expr.Fun ptr ->
     (match ptr.* with
-     | (_, body) -> Int.add 1 (count_expr_nodes body))
+     | (_, _, body) -> Int.add 1 (count_expr_nodes body))
   | _ -> 1
 
 let stress rounds acc =
@@ -4764,6 +4765,109 @@ let%expect_test "readonly_addr_local" =
         \n14 34 58 66 91\
         \n35 1:glob 8:nest 16 10 123 35 6 10->15\
         \n77:poly:88 1:mode 15:4 15:5 42 123 42 3 22 30 42 67 15:15\
+        \n")
+       (stderr ""))))
+    |}]
+;;
+
+let%expect_test "native parity: deferred closures and polymorphic values \
+                 materialized across regions"
+  =
+  let source =
+    {|
+let apply2 fn = fn 1 2
+
+let call_with fn x =
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  fn x
+
+let known_fn_nested (x : int) : string =
+  let g (v : int) : string = String.append "known-" (Int.to_string v) in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+let self_fn_tail (x : int) : string =
+  let g (v : int) : string =
+    match Int.equal v 0 with
+    | true -> "self-ok"
+    | false -> call_with g 0
+  in
+  let e = g x in
+  e
+
+let known_fn_inner_region (x : int) : string =
+  let g (v : int) : string = String.append "g1-" (Int.to_string v) in
+  let g2 (v : int) : string = String.append "g2-" (Int.to_string v) in
+  let mut k @ local = g in
+  region_ (
+    k <- g2
+  );
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  k x [@nontail]
+
+let generic_fn_heap_cap (x : int) (msg : string) : string =
+  let g (v : 'a) : string = msg in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+let generic_fn_local_cap (x : int) : string =
+  let local_box @ local = Box.make 42 in
+  let g (v : 'a) : string =
+    String.append "local-" (Int.to_string local_box.*)
+  in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+let generic_value_nested (x : int) : string =
+  let g = fun (v : 'a) -> "gval-ok" in
+  let h (y : int) : string = call_with g y in
+  let e = h x in
+  e
+
+let generic_fn_local_inner_region (x : int) : string =
+  let local_box @ local = Box.make x in
+  let g1 (v : 'a) : string = String.append "r1-" (Int.to_string local_box.*) in
+  let g2 (v : 'a) : string = String.append "r2-" (Int.to_string local_box.*) in
+  let mut k @ local = g1 in
+  region_ (
+    k <- g2
+  );
+  let _ = apply2 (fun a b -> "dummy") [@nontail] in
+  k x [@nontail]
+
+let main =
+  print_endline (known_fn_nested 7);
+  print_endline (self_fn_tail 1);
+  print_endline (known_fn_inner_region 9);
+  print_endline (generic_fn_heap_cap 42 "heap-cap");
+  print_endline (generic_fn_local_cap 42);
+  print_endline (generic_value_nested 42);
+  print_endline (generic_fn_local_inner_region 11)
+|}
+  in
+  let tw_out, tw_err = run_treewalk_source source in
+  let native = compile_and_run_both_sources source in
+  let tw_err = Option.is_some tw_err in
+  let exact_stdout_match = String.equal tw_out native.stdout in
+  print_s
+    [%message
+      (tw_err : bool) (exact_stdout_match : bool) (native : Run_result.t)];
+  [%expect
+    {|
+    ((tw_err false) (exact_stdout_match true)
+     (native
+      ((exit_code 0)
+       (stdout
+         "known-7\
+        \nself-ok\
+        \ng2-9\
+        \nheap-cap\
+        \nlocal-42\
+        \ngval-ok\
+        \nr2-11\
         \n")
        (stderr ""))))
     |}]

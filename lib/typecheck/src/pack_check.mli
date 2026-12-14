@@ -121,6 +121,7 @@ val pack_syntax_type
 
 val let_module_type
   :  Callbacks.t
+  -> fallback:bool
   -> Fresh.t
   -> Scope.t
   -> at:Mode_rules.Expected.t

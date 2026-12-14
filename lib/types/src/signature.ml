@@ -183,6 +183,7 @@ module Item = struct
         ; type_params : Type.arg list
         ; implicit_params : (string * Module_path.t * implicit_module_type) list
         ; body : implicit_module_type
+        ; fallback : bool
         }
 
   and implicit_module_type =
@@ -1061,7 +1062,7 @@ and lines
         (": sig" :: indented (result_scope :: enclosing) items) @ [ "end" ]
     in
     List.fold (params @ [ result ]) ~init:[ "module " ^ name ] ~f:append_chunk
-  | Implicit_module { name; type_params; implicit_params; body } ->
+  | Implicit_module { name; type_params; implicit_params; body; fallback } ->
     let printer =
       Type.Printer.create
         ~type_name:(Scope.relative_name ~of_prelude enclosing)
@@ -1127,7 +1128,8 @@ and lines
           ~param:(Some param_name)
           ~f:(fun () -> render_params (param_lines :: acc) rest)
     in
-    render_params [] implicit_params
+    let lines = render_params [] implicit_params in
+    if fallback then append_chunk lines [ "[@@implicit.fallback]" ] else lines
   | Module { name; implementation = _; items = [] } ->
     [ sprintf "module %s : sig end" name ]
   | Module { name; implementation; items } ->

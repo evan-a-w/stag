@@ -144,7 +144,12 @@ let collect ?(walk_expansion = Fn.const true) f =
       name ~declaration:true Module module_name;
       decl_path ~add ~kind:Module ~loc:target.loc target.txt
     | Implicit_module
-        { name = module_name; type_params = _; implicit_params; mty } ->
+        { name = module_name
+        ; type_params = _
+        ; implicit_params
+        ; mty
+        ; fallback = _
+        } ->
       name ~declaration:true Module module_name;
       walk_implicit_params ~quoted implicit_params;
       walk_module_type ~quoted mty

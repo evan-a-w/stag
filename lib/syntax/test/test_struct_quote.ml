@@ -77,7 +77,11 @@ let%expect_test "expansion" =
           .Cons
             (.Box.make
                (.Stag.Toplevel.Let
-                  ("x", [], {`ty = .Some antiquote_1; `mode = .None}, antiquote_2),
+                  ("x",
+                   [],
+                   [],
+                   {`ty = .Some antiquote_1; `mode = .None},
+                   antiquote_2),
                 antiquote_3))))
     |}];
   expand {|.< struct let q = .< .~x >. module M = .~items end >.|};
@@ -87,6 +91,7 @@ let%expect_test "expansion" =
     [
       .Stag.Toplevel.Let
         ("q",
+         [],
          [],
          {`ty = .None; `mode = .None},
          .Stag.Expr.Quote
@@ -201,8 +206,8 @@ let%expect_test "antiquote binding hygiene" =
     let antiquote__0 : .Stag.Expr.t = x in
     let antiquote__1 : .Stag.Expr.t = antiquote_0 in
     [
-      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
-      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+      .Stag.Toplevel.Let ("a", [], [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], [], {`ty = .None; `mode = .None}, antiquote__1);
     ]
     |}];
   (* A string literal containing "antiquote_0" does not collide. *)
@@ -212,8 +217,8 @@ let%expect_test "antiquote binding hygiene" =
     let antiquote_0 : .Stag.Expr.t = "antiquote_0" in
     let antiquote_1 : .Stag.Expr.t = y in
     [
-      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote_0);
-      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote_1);
+      .Stag.Toplevel.Let ("a", [], [], {`ty = .None; `mode = .None}, antiquote_0);
+      .Stag.Toplevel.Let ("b", [], [], {`ty = .None; `mode = .None}, antiquote_1);
     ]
     |}];
   (* Shorthand splice substitution and [forget] count as value references. *)
@@ -223,8 +228,8 @@ let%expect_test "antiquote binding hygiene" =
     let antiquote__0 : .Stag.Expr.t = x in
     let antiquote__1 : .Stag.Expr.t = f .< .~c.{antiquote_0} >. in
     [
-      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
-      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+      .Stag.Toplevel.Let ("a", [], [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], [], {`ty = .None; `mode = .None}, antiquote__1);
     ]
     |}];
   expand {|.< struct let a = .~x let b = .~(forget antiquote_0 in y) end >.|};
@@ -233,8 +238,8 @@ let%expect_test "antiquote binding hygiene" =
     let antiquote__0 : .Stag.Expr.t = x in
     let antiquote__1 : .Stag.Expr.t = forget antiquote_0 in y in
     [
-      .Stag.Toplevel.Let ("a", [], {`ty = .None; `mode = .None}, antiquote__0);
-      .Stag.Toplevel.Let ("b", [], {`ty = .None; `mode = .None}, antiquote__1);
+      .Stag.Toplevel.Let ("a", [], [], {`ty = .None; `mode = .None}, antiquote__0);
+      .Stag.Toplevel.Let ("b", [], [], {`ty = .None; `mode = .None}, antiquote__1);
     ]
     |}]
 ;;

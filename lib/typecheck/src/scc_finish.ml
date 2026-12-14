@@ -478,6 +478,7 @@ let finish_scc
   ~quoting
   ~siblings
   ~reopened
+  ~implicit_mode_vars
   =
   let siblings_failed =
     List.fold
@@ -708,16 +709,25 @@ let finish_scc
   (* Rewrite any rigid type parameters [['a, ...]] from an enclosing
      [implicit module M ['a, ...]] to fresh [Unbound] variables at
      [Scc_frame.toplevel_rank] so they generalize into ordinary HM polymorphic
-     variables across the member's scheme and typed AST. *)
-  let rigid_param_entries =
+     variables across the member's scheme and typed AST. Mode parameters
+     [['m : mode]] were already instantiated per-SCC at
+     [Scc_frame.toplevel_rank] before checking, so their accumulated mode
+     constraints stay intact for [Scheme.generalize] and signature matching. *)
+  let rigid_ty_entries =
     List.concat_map members ~f:(fun member ->
       if member.declared
       then []
       else
-        Type_env.enclosing_implicit_type_params program.type_env member.module_)
+        List.filter_map
+          (Type_env.enclosing_implicit_type_params
+             program.type_env
+             member.module_)
+          ~f:(function
+          | Type_env.Implicit_param.Ty (pname, cn, _ty) -> Some (pname, cn)
+          | Mode _ -> None))
   in
   let tys, member_bodies =
-    if List.is_empty rigid_param_entries
+    if List.is_empty rigid_ty_entries
     then
       ( tys
       , List.map members ~f:(fun member ->
@@ -731,7 +741,7 @@ let finish_scc
     else (
       let cn_to_var = Canonical_name.Table.create () in
       let used_rigid = Canonical_name.Hash_set.create () in
-      List.iter rigid_param_entries ~f:(fun (pname, cn, _ty) ->
+      List.iter rigid_ty_entries ~f:(fun (pname, cn) ->
         if not (Hashtbl.mem cn_to_var cn)
         then (
           let v = Type.TVar (Fresh.var t ~rank:Scc_frame.toplevel_rank) in
@@ -784,6 +794,44 @@ let finish_scc
                  : Error_sink.Reported.t)));
       tys, bodies)
   in
+  if (not generalize) && not (List.is_empty implicit_mode_vars)
+  then (
+    let mode_var_names = Int.Table.create () in
+    List.iter implicit_mode_vars ~f:(fun (pname, v) ->
+      Hashtbl.set mode_var_names ~key:(Mode.Var.id v) ~data:pname);
+    let reported_params = String.Hash_set.create () in
+    let iter : Nothing.t Type.Iter.t =
+      { ty = (fun ~guarded:_ _ -> Ok ())
+      ; row = (fun ~guarded:_ _ -> Ok ())
+      ; presence = (fun ~guarded:_ _ -> Ok ())
+      ; mode =
+          (fun mv ->
+            Option.iter
+              (Hashtbl.find mode_var_names (Mode.Var.id mv))
+              ~f:(fun pname ->
+                if Hash_set.strict_add reported_params pname
+                   |> Hash_set.Ok_or_duplicate.is_ok
+                then
+                  List.iter members ~f:(fun member ->
+                    ignore
+                      (Program_env.report
+                         program
+                         (Module_scope.within
+                            member.module_
+                            (Typecheck_error.create
+                               ~loc:(Toplevel_binding.error_loc member)
+                               (Implicit_type_param_not_generalized
+                                  { name = Toplevel_binding.shown_name member
+                                  ; param = pname
+                                  })))
+                       : Error_sink.Reported.t)));
+            Ok ())
+      }
+    in
+    List.iter tys ~f:(fun ty ->
+      match Type.iter_ty iter ty with
+      | Ok () -> ()
+      | Error _ -> .));
   let awaiting =
     if generalize
     then (
@@ -879,7 +927,9 @@ let finish_scc
     |> List.filter_map ~f:(fun (_, (member, typed)) ->
       if Toplevel_binding.has_implicit_params member
          || Toplevel_binding.has_row_implicits member
-      then None
+      then (
+        Queue.enqueue program.implicit_templates typed;
+        None)
       else Some typed)
   in
   if not (List.is_empty finished_members)

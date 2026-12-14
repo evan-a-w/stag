@@ -79,7 +79,7 @@ and of_sig_item text (item : Syntax.Module_type.Item.t) =
     ]
   | Module_alias (name, _) ->
     [ symbol ~kind:Module ~loc ~name_loc:name.loc name.txt ]
-  | Implicit_module { name; type_params = _; implicit_params = _; mty } ->
+  | Implicit_module { name; mty; _ } ->
     [ symbol
         ~children:(of_module_type text mty)
         ~detail:"implicit"

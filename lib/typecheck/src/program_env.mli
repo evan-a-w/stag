@@ -44,6 +44,7 @@ module Implicit_spec_key : sig
     { template : Canonical_name.t
     ; args : Module_path.t list
     ; row_keys : Type_key.row list
+    ; row_args : (int * string * Canonical_name.t * Module_path.t) list
     }
   [@@deriving compare, equal, hash, sexp_of]
 
@@ -51,14 +52,45 @@ module Implicit_spec_key : sig
 end
 
 module Synth_key : sig
+  module Slot : sig
+    type t =
+      | Static of Module_path.t
+      | Apply_implicit of Module_path.t * t list
+      | Synth of bool * Type_key.t * plan
+      | Self of int
+
+    and plan =
+      | Trivial
+      | Box_free of t
+      | Box_copy of t
+      | Tuple of t option list
+      | Record of (string * t option) list
+      | Variant of (string * t option) list
+    [@@deriving compare, equal, hash, sexp_of]
+  end
+
   type t =
     { is_copy : bool
     ; target : Type_key.t
-    ; sub_paths : Module_path.t list
+    ; plan : Slot.plan
     }
   [@@deriving compare, equal, hash, sexp_of]
 
   include Hashable.S_plain with type t := t
+end
+
+module Emission_dep : sig
+  type t =
+    | Specialization of Canonical_name.t
+    | Instance of Module_scope.t
+end
+
+module Synth_entry : sig
+  type t =
+    { path : Module_path.t
+    ; scope : Module_scope.t
+    ; emission_deps : Emission_dep.t list
+    }
 end
 
 module Synth_builder : sig
@@ -74,8 +106,10 @@ end
 module Functor_body_implicit_key : sig
   type t =
     { body_module : Module_path.t
+    ; binding_name : string
     ; loc : Loc.t
-    ; param_index : int
+    ; site : int list
+    ; slot : Implicit_evidence.Slot.t
     }
   [@@deriving compare, equal, hash, sexp_of]
 
@@ -83,14 +117,7 @@ module Functor_body_implicit_key : sig
 end
 
 module Functor_body_implicit_val : sig
-  type resolved =
-    | Static of Module_path.t
-    | Apply_implicit of
-        { functor_path : Module_path.t
-        ; args : resolved list
-        }
-    | Local_name of string
-  [@@deriving equal, sexp_of]
+  type resolved = Implicit_evidence.Decision.t [@@deriving equal, sexp_of]
 
   type t =
     | Same of resolved
@@ -106,6 +133,8 @@ type t = private
   ; interpreter : Interpreter.t
   ; sccs : (Typed.Scc.t * Typed.Allocation.t list) Queue.t
   (** With the allocations of each. *)
+  ; implicit_templates : Typed.Toplevel.t Queue.t
+  (** Checked implicit-parameterised and row-implicit toplevel templates. *)
   ; declaration_splices : Typed.Expr.t Queue.t
   ; unfinished : Type.ty Stack.t
   (** The types of the toplevels and binders of components not yet finished.
@@ -167,7 +196,7 @@ type t = private
   ; implicit_store : Implicit_entry.Store.t
   ; implicit_specializations : Toplevel_binding.t Implicit_spec_key.Table.t
   ; pending_specializations : Toplevel_binding.t Queue.t
-  ; synth_modules : (Module_path.t * Module_scope.t) Synth_key.Table.t
+  ; synth_modules : Synth_entry.t Synth_key.Table.t
   ; synth_builders : Synth_builder.t Typed.Toplevel_ident.Table.t
   ; mutable next_synth_id : int
   ; mutable specialize_depth : int
@@ -176,6 +205,9 @@ type t = private
   ; mutable ensure_module_implicits : Module_scope.t -> unit
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
+  ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
+  ; emission_owners : Canonical_name.t option Stack.t
+  ; collecting_emission_deps : Emission_dep.t Queue.t Stack.t
   }
 
 (** [type_env] is given the [t] it is in, not to be forced before it is made. *)
@@ -535,3 +567,25 @@ val find_functor_body_implicit
   :  t
   -> Functor_body_implicit_key.t
   -> Functor_body_implicit_val.resolved option
+
+(** Runs [f] with [owner] as the active emission owner ([Some cn] while checking
+    a specialization or synthesized toplevel, [None] while checking a regular
+    module declaration). *)
+val with_emission_owner : t -> Canonical_name.t option -> f:(unit -> 'a) -> 'a
+
+(** Records [dep] directly on [owner]'s emission dependency list. *)
+val add_emission_dep : t -> owner:Canonical_name.t -> Emission_dep.t -> unit
+
+(** Records [dep] on the active emission owner, or on [viewpoint] when no
+    specialization/synth owner is active. *)
+val demand_emission_dep
+  :  t
+  -> viewpoint:Module_scope.t
+  -> Emission_dep.t
+  -> unit
+
+(** Runs [f] and returns its result along with all [Emission_dep.t] values
+    demanded during [f], in demand order. *)
+val collect_emission_deps : t -> f:(unit -> 'a) -> 'a * Emission_dep.t list
+
+val find_emission_deps : t -> Canonical_name.t -> Emission_dep.t Queue.t option

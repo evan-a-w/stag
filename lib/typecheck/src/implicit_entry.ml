@@ -2,6 +2,7 @@ open! Import
 
 type t =
   { path : Module_path.t
+  ; fallback : bool
   ; name : string
   ; type_params : (string * Type.arg) list
   ; implicit_params : Compiled_sig.Param.t list
@@ -14,6 +15,7 @@ type t =
 
 let of_compiled_item ~parent (im : Compiled_sig.Implicit_module.t) : t =
   { path = Module_path.child parent (Name im.name)
+  ; fallback = im.fallback
   ; name = im.name
   ; type_params = im.type_params
   ; implicit_params = im.implicit_params
@@ -27,6 +29,7 @@ let of_compiled_item ~parent (im : Compiled_sig.Implicit_module.t) : t =
 let to_signature_item (t : t) : Signature.Item.t =
   Implicit_module
     { name = t.name
+    ; fallback = t.fallback
     ; type_params = List.map t.type_params ~f:snd
     ; implicit_params =
         List.map t.implicit_params ~f:(fun { name; self; sig_; loc = _ } ->
@@ -37,7 +40,6 @@ let to_signature_item (t : t) : Signature.Item.t =
     }
 ;;
 
-let is_ground t = List.is_empty t.type_params && List.is_empty t.implicit_params
 let matches_sig t sig_name = Set.mem t.named_sigs sig_name
 let matches_sig_direct t sig_name = Set.mem t.direct_sigs sig_name
 

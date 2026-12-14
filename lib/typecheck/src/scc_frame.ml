@@ -16,6 +16,7 @@ type t =
   ; mutable own_siblings : Quoted_use.t list
   ; mutable siblings : Quoted_use.t list
   ; mutable reopened : Local_uses.Generalized.t list
+  ; mutable implicit_mode_vars : (string * Mode.Var.t) list
   }
 
 let create id kind =
@@ -28,6 +29,7 @@ let create id kind =
   ; own_siblings = []
   ; siblings = []
   ; reopened = []
+  ; implicit_mode_vars = []
   }
 ;;
 
@@ -42,6 +44,10 @@ let use_rank t =
 let add_pending t toplevel = t.pending <- toplevel :: t.pending
 let add_quoting t use = t.quoting <- use :: t.quoting
 let add_reopened t generalized = t.reopened <- generalized :: t.reopened
+
+let add_implicit_mode_vars t vars =
+  t.implicit_mode_vars <- vars @ t.implicit_mode_vars
+;;
 
 let sibling_use t (sibling : Toplevel_binding.t) ~create =
   match
@@ -62,7 +68,8 @@ let clear t =
   t.quoting <- [];
   t.own_siblings <- [];
   t.siblings <- [];
-  t.reopened <- []
+  t.reopened <- [];
+  t.implicit_mode_vars <- []
 ;;
 
 let depends_on t ~lowlink = t.lowlink <- Int.min t.lowlink lowlink
@@ -76,6 +83,7 @@ let absorb t ~child =
     t.quoting <- child.quoting @ t.quoting;
     t.siblings <- siblings child @ t.siblings;
     t.reopened <- child.reopened @ t.reopened;
+    t.implicit_mode_vars <- child.implicit_mode_vars @ t.implicit_mode_vars;
     clear child)
 ;;
 
