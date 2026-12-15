@@ -28,6 +28,7 @@ let iter ~con start ~f =
     | TVar { id; state = Link target; _ } ->
       if first_visit id variance then ty variance target
     | TVar _ -> ()
+    | TCon (_, []) -> ()
     | TCon (name, args) ->
       let declared = con name in
       List.iteri args ~f:(fun i arg ->

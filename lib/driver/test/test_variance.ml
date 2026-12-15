@@ -918,3 +918,243 @@ let k (x : string @ 'm) (g : string @ local 'm -> int @ global 'm) = g x
     The mode variable 'q is not allowed in a declaration unless it is a parameter declared ['q : mode]: its arrows have fixed modes
     |}]
 ;;
+
+let%expect_test "15-node mutually recursive parameterized clique" =
+  let n = 15 in
+  let clique_decls =
+    List.init n ~f:(fun i ->
+      let next k = (i + k) % n in
+      let base =
+        sprintf
+          "type t%d['a, 'b, 'c] = L%d | N1_%d of box[t%d['a, 'b, 'c]] | N2_%d \
+           of box[t%d['a, 'b, 'c]] | N3_%d of box[t%d['a, 'b, 'c]]"
+          i
+          i
+          i
+          (next 1)
+          i
+          (next 2)
+          i
+          (next 3)
+      in
+      if i = n - 1
+      then base ^ " | Co of 'a | Contra of ('b -> int) | Inv of ptr['c]"
+      else base)
+    |> String.concat ~sep:"\n"
+  in
+  (* Covariant ['a] and contravariant ['b] accept widening across the clique. *)
+  check
+    (clique_decls
+     ^ {|
+let co_ok_0 (x : t0[string @ local -> int, string -> int, string -> int])
+  : t0[string -> int, string -> int, string -> int] = x
+let co_ok_7 (x : t7[string @ local -> int, string -> int, string -> int])
+  : t7[string -> int, string -> int, string -> int] = x
+let con_ok_0 (x : t0[string -> int, string -> int, string -> int])
+  : t0[string -> int, string @ local -> int, string -> int] = x
+let con_ok_14 (x : t14[string -> int, string -> int, string -> int])
+  : t14[string -> int, string @ local -> int, string -> int] = x
+|}
+    );
+  [%expect
+    {|
+    type t0['a, 'b, 'c] = L0 | N1_0 of box[t1['a, 'b, 'c]] | N2_0 of box[t2['a, 'b, 'c]] | N3_0 of box[t3['a, 'b, 'c]]
+    type t1['a, 'b, 'c] = L1 | N1_1 of box[t2['a, 'b, 'c]] | N2_1 of box[t3['a, 'b, 'c]] | N3_1 of box[t4['a, 'b, 'c]]
+    type t2['a, 'b, 'c] = L2 | N1_2 of box[t3['a, 'b, 'c]] | N2_2 of box[t4['a, 'b, 'c]] | N3_2 of box[t5['a, 'b, 'c]]
+    type t3['a, 'b, 'c] = L3 | N1_3 of box[t4['a, 'b, 'c]] | N2_3 of box[t5['a, 'b, 'c]] | N3_3 of box[t6['a, 'b, 'c]]
+    type t4['a, 'b, 'c] = L4 | N1_4 of box[t5['a, 'b, 'c]] | N2_4 of box[t6['a, 'b, 'c]] | N3_4 of box[t7['a, 'b, 'c]]
+    type t5['a, 'b, 'c] = L5 | N1_5 of box[t6['a, 'b, 'c]] | N2_5 of box[t7['a, 'b, 'c]] | N3_5 of box[t8['a, 'b, 'c]]
+    type t6['a, 'b, 'c] = L6 | N1_6 of box[t7['a, 'b, 'c]] | N2_6 of box[t8['a, 'b, 'c]] | N3_6 of box[t9['a, 'b, 'c]]
+    type t7['a, 'b, 'c] = L7 | N1_7 of box[t8['a, 'b, 'c]] | N2_7 of box[t9['a, 'b, 'c]] | N3_7 of box[t10['a, 'b, 'c]]
+    type t8['a, 'b, 'c] = L8 | N1_8 of box[t9['a, 'b, 'c]] | N2_8 of box[t10['a, 'b, 'c]] | N3_8 of box[t11['a, 'b, 'c]]
+    type t9['a, 'b, 'c] = L9 | N1_9 of box[t10['a, 'b, 'c]] | N2_9 of box[t11['a, 'b, 'c]] | N3_9 of box[t12['a, 'b, 'c]]
+    type t10['a, 'b, 'c] = L10 | N1_10 of box[t11['a, 'b, 'c]] | N2_10 of box[t12['a, 'b, 'c]] | N3_10 of box[t13['a, 'b, 'c]]
+    type t11['a, 'b, 'c] = L11 | N1_11 of box[t12['a, 'b, 'c]] | N2_11 of box[t13['a, 'b, 'c]] | N3_11 of box[t14['a, 'b, 'c]]
+    type t12['a, 'b, 'c] = L12 | N1_12 of box[t13['a, 'b, 'c]] | N2_12 of box[t14['a, 'b, 'c]] | N3_12 of box[t0['a, 'b, 'c]]
+    type t13['a, 'b, 'c] = L13 | N1_13 of box[t14['a, 'b, 'c]] | N2_13 of box[t0['a, 'b, 'c]] | N3_13 of box[t1['a, 'b, 'c]]
+    type t14['a, 'b, 'c] = L14 | N1_14 of box[t0['a, 'b, 'c]] | N2_14 of box[t1['a, 'b, 'c]] | N3_14 of box[t2['a, 'b, 'c]] | Co of 'a | Contra of ('b -> int) | Inv of ptr['c]
+    val co_ok_0 : t0[string @ local -> int, string -> int, string -> int] @ 'm0 -> t0[string -> int, string -> int, string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val co_ok_7 : t7[string @ local -> int, string -> int, string -> int] @ 'm0 -> t7[string -> int, string -> int, string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val con_ok_0 : t0[string -> int, string -> int, string -> int] @ 'm0 -> t0[string -> int, string @ local -> int, string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val con_ok_14 : t14[string -> int, string -> int, string -> int] @ 'm0 -> t14[string -> int, string @ local -> int, string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    |}];
+  (* Reversed directions and invariant ['c] fail. *)
+  List.iter
+    ~f:(fun decl ->
+      check (clique_decls ^ "\n" ^ decl ^ "\n");
+      print_endline "")
+    [ "let co_bad (x : t0[string -> int, string -> int, string -> int]) : \
+       t0[string @ local -> int, string -> int, string -> int] = x"
+    ; "let con_bad (x : t7[string -> int, string @ local -> int, string -> \
+       int]) : t7[string -> int, string -> int, string -> int] = x"
+    ; "let inv_bad1 (x : t0[string -> int, string -> int, string @ local -> \
+       int]) : t0[string -> int, string -> int, string -> int] = x"
+    ; "let inv_bad2 (x : t14[string -> int, string -> int, string -> int]) : \
+       t14[string -> int, string -> int, string @ local -> int] = x"
+    ];
+  [%expect
+    {|
+    This expression has type string -> int but an expression was expected of type string @ local -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:79-84), but must be at most global, because its type is written without a mode (at t.stag:16:19-25)
+
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:44-49), but must be at most global, because its type is written without a mode (at t.stag:16:94-100)
+
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:60-65), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:16:110-116)
+
+    This expression has type string -> int but an expression was expected of type string @ local -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:113-118), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:16:52-58)
+    |}];
+  (* Even vs odd contravariant cycles: even stays covariant/contravariant, odd
+     collapses to invariant. *)
+  check
+    {|
+type even0['x] = E0 of (box[even1['x]] -> int)
+type even1['x] = E1 of (box[even0['x]] -> int) | Eval of 'x
+let e1_co (x : even1[string @ local -> int]) : even1[string -> int] = x
+let e0_contra (x : even0[string -> int]) : even0[string @ local -> int] = x
+|};
+  [%expect
+    {|
+    type even0['a] = E0 of (box[even1['a]] -> int)
+    type even1['a] = E1 of (box[even0['a]] -> int) | Eval of 'a
+    val e1_co : even1[string @ local -> int] @ 'm0 -> even1[string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val e0_contra : even0[string -> int] @ 'm0 -> even0[string @ local -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    |}];
+  check
+    {|
+type odd0['x] = O0 of (box[odd1['x]] -> int)
+type odd1['x] = O1 of (box[odd2['x]] -> int)
+type odd2['x] = O2 of (box[odd0['x]] -> int) | Oval of 'x
+let o2_co_bad (x : odd2[string @ local -> int]) : odd2[string -> int] = x
+|};
+  [%expect
+    {|
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:5:33-38), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:5:55-61)
+    |}]
+;;
+
+let%expect_test "mutually recursive variances across sealed and unsealed \
+                 viewpoints"
+  =
+  (* Inside [M], [c] is transparent and covariant, so mutually recursive [a] and
+     [b] are covariant. Outside [M], [c] is abstract (invariant), so [a] and [b]
+     are invariant even though their variances inside [M] were already cached. *)
+  let m_def =
+    {|
+module M : sig
+  type c['x]
+  type a['x] = A of box[b['x]] | A_val of 'x
+  type b['x] = B of box[a['x]] | B_c of c['x]
+  val inside_a : a[string @ local -> int] -> a[string -> int]
+  val inside_b : b[string @ local -> int] -> b[string -> int]
+end = struct
+  type c['x] = C of 'x
+  type a['x] = A of box[b['x]] | A_val of 'x
+  type b['x] = B of box[a['x]] | B_c of c['x]
+  let inside_a (x : a[string @ local -> int]) : a[string -> int] = x
+  let inside_b (x : b[string @ local -> int]) : b[string -> int] = x
+end
+|}
+  in
+  check m_def;
+  [%expect
+    {|
+    module M : sig
+      type c['a]
+      type a['a] = A of box[b['a]] | A_val of 'a
+      type b['a] = B of box[a['a]] | B_c of c['a]
+      val inside_a : a[string @ local -> int] -> a[string -> int]
+      val inside_b : b[string @ local -> int] -> b[string -> int]
+    end
+    |}];
+  check
+    (m_def
+     ^ {|
+let outside_a (x : M.a[string @ local -> int]) : M.a[string -> int] = x
+|}
+    );
+  [%expect
+    {|
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:32-37), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:16:53-59)
+    |}];
+  check
+    (m_def
+     ^ {|
+let outside_b (x : M.b[string @ local -> int]) : M.b[string -> int] = x
+|}
+    );
+  [%expect
+    {|
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:16:32-37), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:16:53-59)
+    |}]
+;;
+
+let%expect_test "mutually recursive SCC reaching an unresolved type splice is \
+                 not prematurely cached"
+  =
+  (* Inside [s]'s splice expression, [s] is still [Splice _], so querying
+     variances on the SCC [{a, b}] sees an unresolved splice. Neither [a] nor
+     [b] may be cached as invariant: once [s] resolves to [S of 'x], both [a]
+     and [b] must be covariant. *)
+  check
+    {|
+type s['x] = .~(
+  let _ = (fun (x : a[string @ local -> int]) -> (x : a[string @ local -> int])) in
+  Stag.Type_decl.Kind.Variant (Cons (Box.make (("S", Cons (Box.make (Stag.Type_expr.Var "x", Nil))), Nil))))
+type a['x] = A of box[b['x]] | A_leaf of 'x
+type b['x] = B of box[a['x]] | B_s of box[s['x]]
+let after_a (x : a[string @ local -> int]) : a[string -> int] = x
+let after_b (x : b[string @ local -> int]) : b[string -> int] = x
+|};
+  [%expect
+    {|
+    type s['a] = S of 'a
+    type a['a] = A of box[b['a]] | A_leaf of 'a
+    type b['a] = B of box[a['a]] | B_s of box[s['a]]
+    val after_a : a[string @ local -> int] @ 'm0 -> a[string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val after_b : b[string @ local -> int] @ 'm0 -> b[string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    |}];
+  (* Confirm [s] really is unresolved inside its splice: widening [a] there must
+     fail because [s]'s variance is unknown yet. *)
+  check
+    {|
+type s['x] = .~(
+  let _ = (fun (x : a[string @ local -> int]) -> (x : a[string -> int])) in
+  Stag.Type_decl.Kind.Variant (Cons (Box.make (("S", Cons (Box.make (Stag.Type_expr.Var "x", Nil))), Nil))))
+type a['x] = A of box[b['x]] | A_leaf of 'x
+type b['x] = B of box[a['x]] | B_s of box[s['x]]
+|};
+  [%expect
+    {|
+    This expression has type string @ local -> int but an expression was expected of type string -> int
+    Their modes differ: This is local, because it is annotated local (at t.stag:3:31-36), then the function types are unified, but must be at most global, because its type is written without a mode (at t.stag:3:56-62)
+    |}]
+;;
+
+let%expect_test "mutually recursive SCC reaching an in-progress inline type \
+                 splice is not prematurely cached"
+  =
+  check
+    {|
+type s['x] = S of .~(
+  let _ = (fun (x : a[string @ local -> int]) -> (x : a[string @ local -> int])) in
+  Stag.Type_expr.Var "x")
+type a['x] = A of box[b['x]] | A_leaf of 'x
+type b['x] = B of box[a['x]] | B_s of box[s['x]]
+let after_a (x : a[string @ local -> int]) : a[string -> int] = x
+let after_b (x : b[string @ local -> int]) : b[string -> int] = x
+|};
+  [%expect
+    {|
+    type s['a] = S of 'a
+    type a['a] = A of box[b['a]] | A_leaf of 'a
+    type b['a] = B of box[a['a]] | B_s of box[s['a]]
+    val after_a : a[string @ local -> int] @ 'm0 -> a[string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    val after_b : b[string @ local -> int] @ 'm0 -> b[string -> int] @ 'm1 with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1)
+    |}]
+;;

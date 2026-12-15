@@ -4380,84 +4380,204 @@ let decl_is_opaque ~viewpoint ?generated (decl : Decl.t) =
   | Hidden -> not (Option.exists generated ~f:(fun g -> g decl.name))
 ;;
 
-(* A recursive group is solved by iterating from [Bivariant] until nothing
-   changes. Only the outermost declaration's result is cached, as the others'
-   depend on assumptions about it. A definition its splice is still computing
-   isn't known: what depends on it takes it to be invariant, and isn't cached. *)
+module Variance_node = struct
+  type t =
+    { name : Canonical_name.t
+    ; key : Viewed_key.t
+    ; params : Type.arg list
+    ; kind : Signature.Type_decl.Kind.t
+    ; index : int
+    ; mutable lowlink : int
+    ; mutable on_stack : bool
+    ; mutable has_self_edge : bool
+    ; mutable complete : bool
+    }
+end
+
+(* A recursive group is solved by Tarjan SCC decomposition followed by a
+   simultaneous least fixpoint per SCC, starting from [Bivariant]. Every
+   declaration in an SCC that does not depend on an unresolved splice is cached
+   once its SCC converges; a declaration whose splice is still computing isn't
+   known, so what depends on it takes it to be invariant and isn't cached. *)
+let immediate_variances ~viewpoint t name =
+  match Builtin_type.find name with
+  | Some builtin -> `Known (Some builtin.variances)
+  | None ->
+    (match find t t.types name with
+     | None -> `Known None
+     | Some decl ->
+       let params = Decl.params decl in
+       if List.is_empty params
+       then `Known (Some [])
+       else (
+         let vp = effective_viewpoint ~viewpoint decl in
+         if decl_is_opaque ~viewpoint:vp decl
+         then `Known (Some (List.map params ~f:(fun _ -> Variance.Invariant)))
+         else (
+           let key =
+             { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
+           in
+           match Hashtbl.find t.variances key with
+           | Some variances -> `Known (Some variances)
+           | None -> `Compute (decl, params, vp, key))))
+;;
+
 let variances ?viewpoint t name =
   let viewpoint = Option.first_some viewpoint t.viewpoint in
-  let assumed = Canonical_name.Table.create () in
-  let complete = ref true in
-  let rec lookup name =
-    match Builtin_type.find name with
-    | Some builtin -> Some builtin.variances
-    | None -> Option.bind (find t t.types name) ~f:of_decl
-  and of_decl (decl : Decl.t) =
-    if List.is_empty (Decl.params decl)
-    then Some []
-    else (
-      let vp = effective_viewpoint ~viewpoint decl in
-      if decl_is_opaque ~viewpoint:vp decl
-      then Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-      else (
-        let key =
-          { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
-        in
-        match Hashtbl.find t.variances key with
-        | Some variances -> Some variances
+  match immediate_variances ~viewpoint t name with
+  | `Known result -> result
+  | `Compute (root_decl, root_params, root_vp, root_key) ->
+    let next_index = ref 0 in
+    let stack = Stack.create () in
+    let nodes = Canonical_name.Table.create () in
+    let solved : Variance.t list option Canonical_name.Table.t =
+      Canonical_name.Table.create ()
+    in
+    let incomplete = Canonical_name.Hash_set.create () in
+    let decl_kind (decl : Decl.t) ~vp =
+      Undo.permanent (fun () ->
+        match Module_scope.sig_manifest vp decl.name with
+        | Some _ ->
+          (match viewed_kind t decl ~viewpoint:vp with
+           | Some kind -> Ok kind
+           | None -> Error `Failed)
         | None ->
-          (match Hashtbl.find assumed decl.name with
-           | Some variances -> Some variances
-           | None ->
-             Undo.permanent
-             @@ fun () ->
-             let kind =
-               match Module_scope.sig_manifest vp decl.name with
-               | Some _ ->
-                 (match viewed_kind t decl ~viewpoint:vp with
-                  | Some kind -> Ok kind
-                  | None -> Error `Failed)
-               | None ->
-                 (match decl.decl.kind with
-                  | Splice _ -> Error `Splice
-                  | _ ->
-                    Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
-                    |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) ->
-                      kind))
+          (match decl.decl.kind, decl.state with
+           | Splice _, _ | _, Checking_prepare _ -> Error `Incomplete
+           | _, _ ->
+             Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
+             |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) -> kind)))
+    in
+    let solve_scc (scc : Variance_node.t list) =
+      let scc_complete = List.for_all scc ~f:(fun node -> node.complete) in
+      let record (node : Variance_node.t) variances =
+        Hashtbl.set solved ~key:node.name ~data:(Some variances);
+        if scc_complete
+        then Hashtbl.set t.variances ~key:node.key ~data:variances
+        else Hash_set.add incomplete node.name
+      in
+      match scc with
+      | [ node ] when not node.has_self_edge ->
+        let con dep = Hashtbl.find solved dep |> Option.join in
+        let variances =
+          Param_variance.compute ~con ~params:node.params node.kind
+        in
+        record node variances
+      | _ ->
+        let current = Canonical_name.Table.create () in
+        List.iter scc ~f:(fun node ->
+          Hashtbl.set
+            current
+            ~key:node.name
+            ~data:(List.map node.params ~f:(fun _ -> Variance.Bivariant)));
+        let con dep =
+          match Hashtbl.find current dep with
+          | Some variances -> Some variances
+          | None -> Hashtbl.find solved dep |> Option.join
+        in
+        let rec iterate () =
+          let changed = ref false in
+          List.iter scc ~f:(fun node ->
+            let prev = Hashtbl.find_exn current node.name in
+            let next =
+              Param_variance.compute ~con ~params:node.params node.kind
+            in
+            if not ([%equal: Variance.t list] prev next)
+            then (
+              Hashtbl.set current ~key:node.name ~data:next;
+              changed := true));
+          if !changed then iterate ()
+        in
+        iterate ();
+        List.iter scc ~f:(fun node ->
+          record node (Hashtbl.find_exn current node.name))
+    in
+    let rec visit target : [ `On_stack of Variance_node.t | `Done ] =
+      match immediate_variances ~viewpoint t target with
+      | `Known result ->
+        Hashtbl.set solved ~key:target ~data:result;
+        `Done
+      | `Compute (decl, params, vp, key) -> visit_decl target decl params vp key
+    and visit_decl target decl params vp key =
+      match decl_kind decl ~vp with
+      | Error `Incomplete ->
+        Hashtbl.set solved ~key:target ~data:None;
+        Hash_set.add incomplete target;
+        `Done
+      | Error `Failed ->
+        Hashtbl.set
+          solved
+          ~key:target
+          ~data:(Some (List.map params ~f:(fun _ -> Variance.Invariant)));
+        Hash_set.add incomplete target;
+        `Done
+      | Ok kind ->
+        (match Hashtbl.find t.variances key with
+         | Some variances ->
+           Hashtbl.set solved ~key:target ~data:(Some variances);
+           `Done
+         | None ->
+           let index = !next_index in
+           incr next_index;
+           let node : Variance_node.t =
+             { name = target
+             ; key
+             ; params
+             ; kind
+             ; index
+             ; lowlink = index
+             ; on_stack = true
+             ; has_self_edge = false
+             ; complete = true
+             }
+           in
+           Hashtbl.set nodes ~key:target ~data:node;
+           Stack.push stack node;
+           let seen_edges = Canonical_name.Hash_set.create () in
+           ignore
+             (Param_variance.compute
+                ~params:node.params
+                ~con:(fun dep ->
+                  if Canonical_name.equal dep target
+                  then node.has_self_edge <- true
+                  else if not (Hash_set.mem seen_edges dep)
+                  then (
+                    Hash_set.add seen_edges dep;
+                    match Hashtbl.find solved dep with
+                    | Some _ ->
+                      if Hash_set.mem incomplete dep then node.complete <- false
+                    | None ->
+                      (match Hashtbl.find nodes dep with
+                       | Some dep_node ->
+                         assert dep_node.on_stack;
+                         node.lowlink <- Int.min node.lowlink dep_node.index
+                       | None ->
+                         (match visit dep with
+                          | `On_stack dep_node ->
+                            node.lowlink
+                            <- Int.min node.lowlink dep_node.lowlink
+                          | `Done ->
+                            if Hash_set.mem incomplete dep
+                            then node.complete <- false)));
+                  None)
+                node.kind
+              : Variance.t list);
+           if node.lowlink = node.index
+           then (
+             let rec pop acc =
+               let top = Stack.pop_exn stack in
+               top.on_stack <- false;
+               let acc = top :: acc in
+               if Canonical_name.equal top.name target then acc else pop acc
              in
-             (match kind with
-              | Error `Splice ->
-                complete := false;
-                None
-              | Error `Failed ->
-                Some
-                  (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-              | Ok kind ->
-                let outermost = Hashtbl.is_empty assumed in
-                if outermost then complete := true;
-                let rec solve assumption =
-                  Hashtbl.set assumed ~key:decl.name ~data:assumption;
-                  let variances =
-                    Param_variance.compute
-                      ~con:lookup
-                      ~params:(Decl.params decl)
-                      kind
-                  in
-                  if [%equal: Variance.t list] variances assumption
-                  then variances
-                  else solve variances
-                in
-                let variances =
-                  solve
-                    (List.map (Decl.params decl) ~f:(fun _ ->
-                       Variance.Bivariant))
-                in
-                Hashtbl.remove assumed decl.name;
-                if outermost && !complete
-                then Hashtbl.set t.variances ~key ~data:variances;
-                Some variances))))
-  in
-  lookup name
+             solve_scc (pop []);
+             `Done)
+           else `On_stack node)
+    in
+    ignore
+      (visit_decl name root_decl root_params root_vp root_key
+       : [ `On_stack of Variance_node.t | `Done ]);
+    Hashtbl.find solved name |> Option.join
 ;;
 
 let define t (decl : Decl.t) =

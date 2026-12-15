@@ -268,7 +268,7 @@ let%expect_test "each unit is checked once across checks" =
   print_s
     [%message
       (first : int) ~next_five:(next : int) ~five_unshared:(unshared : int)];
-  [%expect {| ((first 18) (next_five 0) (five_unshared 90)) |}]
+  [%expect {| ((first 19) (next_five 0) (five_unshared 95)) |}]
 ;;
 
 let%expect_test "empty prelude does not crash shared ephemeron table" =

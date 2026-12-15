@@ -105,6 +105,7 @@ let no_splices splice : (_, Module_scope.Force_error.t) Result.t =
 let unit_of_path (path : Module_path.t) =
   match path.segments with
   | Name "Core" :: segment :: _ -> "Core." ^ Module_path.Segment.name segment
+  | Name "Stag" :: _ -> "Stag"
   | _ -> "prelude"
 ;;
 
@@ -120,6 +121,15 @@ let unit_of_declaration module_ (toplevel : Syntax.Toplevel.t) =
       | Functor { name; _ }
       | Implicit_module { name; _ }
       | Module_type (name, _) ) ) -> "Core." ^ name.txt
+  | ( { Module_path.root = Prelude; segments = [] }
+    , ( Module (name, _)
+      | Sealed_module (name, _, _)
+      | Module_alias (name, _, _)
+      | Module_apply { name; _ }
+      | Functor { name; _ }
+      | Implicit_module { name; _ }
+      | Module_type (name, _) ) )
+    when String.equal name.txt "Stag" -> "Stag"
   | path, _ -> unit_of_path path
 ;;
 

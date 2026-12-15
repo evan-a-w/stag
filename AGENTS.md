@@ -86,7 +86,7 @@ directories (eg. `nix develop -c dune build @lib/typecheck/test/runtest
 `dune build @runtest` at the root. For fast edit-test iteration on a single
 expect-test file inside a large test library (such as `lib/driver/test` or
 `lib/runtime_eval/test`), build the runner binary and invoke just that
-partition directly (eg. `nix develop -c dune build -j 8 lib/driver/test/.test_driver.inline-tests/inline_test_runner.exe && _build/default/lib/driver/test/.test_driver.inline-tests/inline_test_runner.exe inline-test-runner test_driver -partition test_foo.ml`, or with `-only-test <file>:<line>`). Run the full suite only once the feature
+partition directly from that test directory (eg. `nix develop -c dune build -j 8 lib/driver/test/.test_driver.inline-tests/inline-test-runner.exe && (cd lib/driver/test && ../../../_build/default/lib/driver/test/.test_driver.inline-tests/inline-test-runner.exe inline-test-runner test_driver -partition test_foo.ml)`, or with `-only-test <file>:<line>`). Run the full suite only once the feature
 is finished, before reporting it done or opening a PR.
 
 When making PRs, don't add any detail - just use the smiley emoji.
