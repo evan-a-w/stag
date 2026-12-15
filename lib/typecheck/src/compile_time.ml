@@ -117,6 +117,7 @@ let run_at_compile_time
           ~expr:(Source.Expr.Syntax expr)
           ~ty)
     in
+    Scc_finish.finish_code_frames t program scope.Scope.scc;
     Scc_frame.hand_over scope.Scope.scc;
     Var_layout.check_waiting (Type_env.layouts program.type_env);
     match Program_env.reported_since program ~since:mark with

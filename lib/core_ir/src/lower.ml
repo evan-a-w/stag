@@ -958,6 +958,9 @@ let lower_intrinsic_saturated
     Or_error.error_string
       "Unsafe.Raw_ptr.static_buf must be called directly with a compile-time \
        constant non-negative integer size"
+  | Coroutine_resume ->
+    Or_error.error_string
+      "coroutines are not supported by native compilation yet"
 ;;
 
 let add_calling_conv_params b layout =

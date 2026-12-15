@@ -62,6 +62,17 @@ and ty =
       { param : implicit_sig
       ; body : ty
       }
+  | TCoroutine of
+      { arg : ty
+      ; yield : ty
+      ; ret : ty
+      ; frame : ty
+      ; modes : Coroutine_modes.t
+      }
+  | TFrame of
+      { id : Frame_id.t
+      ; args : ty list
+      }
 
 and implicit_with_type =
   { module_path : string list
@@ -202,6 +213,7 @@ and type_mismatch_reason =
   | Structural_mismatch
   | Modes of Mode.Error.t
   | Unknown_variances of Canonical_name.t * Mode.Error.t
+  | Distinct_coroutine_frames of Frame_id.t * Frame_id.t
 
 and row_mismatch_reason =
   | Missing_label of string
@@ -395,6 +407,7 @@ let bool = TCon (Builtin_type.name Bool, [])
 let string = TCon (Builtin_type.name String, [])
 let char = TCon (Builtin_type.name Char, [])
 let unit = TCon (Builtin_type.name Unit, [])
+let never = TCon (Prelude_name.never, [])
 let exn_name = Builtin_type.name Exn
 let exn = TCon (exn_name, [])
 let exn_tag = TCon (Builtin_type.name Exn_tag, [])
@@ -429,7 +442,49 @@ let[@zero_alloc] rec canonical_ty ty =
   | TRecord _
   | TVariant _
   | TPackage _
+  | TImplicit _
+  | TCoroutine _
+  | TFrame _ -> ty
+;;
+
+(* [ty], a [TCoroutine] or [TFrame], with its types mapped by [f] (and a
+   coroutine's modes by [modes]): [ty] itself if none changes. *)
+let map_coroutine_children ?(modes = Fn.id) ?(frame_id = Fn.id) ty ~f =
+  match ty with
+  | TCoroutine c ->
+    let arg = f c.arg in
+    let yield = f c.yield in
+    let ret = f c.ret in
+    let frame = f c.frame in
+    let modes = modes c.modes in
+    if phys_equal arg c.arg
+       && phys_equal yield c.yield
+       && phys_equal ret c.ret
+       && phys_equal frame c.frame
+       && phys_equal modes c.modes
+    then ty
+    else TCoroutine { arg; yield; ret; frame; modes }
+  | TFrame { id; args } ->
+    let id' = frame_id id in
+    let args' = List.map args ~f in
+    if phys_equal id' id && List.for_all2_exn args args' ~f:phys_equal
+    then ty
+    else TFrame { id = id'; args = args' }
+  | TVar _
+  | TCon _
+  | TArrow _
+  | TTuple _
+  | TCode _
+  | TRecord _
+  | TVariant _
+  | TPackage _
   | TImplicit _ -> ty
+;;
+
+let is_never ty =
+  match canonical_ty ty with
+  | TCon (name, []) -> Canonical_name.equal name Prelude_name.never
+  | _ -> false
 ;;
 
 let[@zero_alloc] rec canonical_row row =
@@ -590,8 +645,14 @@ module Frontier = struct
         | ARow _ | AMode _ -> raise Not_only_variables)
     | TTuple tys ->
       List.fold tys ~init:into ~f:(fun into ty -> collect ty ~into)
-    | TArrow _ | TCode _ | TRecord _ | TVariant _ | TPackage _ | TImplicit _ ->
-      raise Not_only_variables
+    | TArrow _
+    | TCode _
+    | TRecord _
+    | TVariant _
+    | TPackage _
+    | TImplicit _
+    | TCoroutine _
+    | TFrame _ -> raise Not_only_variables
 
   and add (var : (ty, Nothing.t) var) ~into =
     if List.exists into ~f:(fun (var' : _ Var.t) -> var'.id = var.id)
@@ -871,6 +932,18 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
      | TPackage p1, TPackage p2 -> same_package_sig comparison p1 p2
      | TImplicit { param = p1; body = b1 }, TImplicit { param = p2; body = b2 }
        -> same_implicit_sig_and_body comparison p1 b1 p2 b2
+     | TCoroutine c1, TCoroutine c2 ->
+       Coroutine_modes.same
+         ~same_var:(Comparison.same_mode_var comparison)
+         c1.modes
+         c2.modes
+       && same_ty' comparison c1.arg c2.arg
+       && same_ty' comparison c1.yield c2.yield
+       && same_ty' comparison c1.ret c2.ret
+       && same_ty' comparison c1.frame c2.frame
+     | TFrame f1, TFrame f2 ->
+       Frame_id.equal f1.id f2.id
+       && List.equal (same_ty' comparison) f1.args f2.args
      | ( ( TVar _
          | TCon _
          | TArrow _
@@ -879,7 +952,9 @@ let rec same_ty' (comparison : Comparison.t) ty1 ty2 =
          | TRecord _
          | TVariant _
          | TPackage _
-         | TImplicit _ )
+         | TImplicit _
+         | TCoroutine _
+         | TFrame _ )
        , _ ) -> false)
 
 and same_implicit_with_type (comparison : Comparison.t) w1 w2 =
@@ -1160,6 +1235,19 @@ let compare_arrow_modes ~mode_maps (a : Arrow_modes.t) (b : Arrow_modes.t) =
     if c <> 0 then c else compare_mode_side ~mode_maps a.curry b.curry)
 ;;
 
+let compare_coroutine_modes
+  ~mode_maps
+  (a : Coroutine_modes.t)
+  (b : Coroutine_modes.t)
+  =
+  let c = compare_mode_side ~mode_maps a.arg b.arg in
+  if c <> 0
+  then c
+  else (
+    let c = compare_mode_side ~mode_maps a.yield b.yield in
+    if c <> 0 then c else compare_mode_side ~mode_maps a.ret b.ret)
+;;
+
 let compare_entry_modes ~mode_maps (a : Entry_modes.t) (b : Entry_modes.t) =
   let c = compare_mode_side ~mode_maps a.read b.read in
   if c <> 0 then c else compare_mode_side ~mode_maps a.write b.write
@@ -1268,6 +1356,8 @@ let compare_ty ty1 ty2 =
     | TVariant _ -> 6
     | TPackage _ -> 7
     | TImplicit _ -> 8
+    | TCoroutine _ -> 9
+    | TFrame _ -> 10
   in
   let rec go_ty (env : Compare_env.t) ty1 ty2 =
     if phys_equal ty1 ty2
@@ -1308,6 +1398,20 @@ let compare_ty ty1 ty2 =
         | TPackage p1, TPackage p2 -> go_package_sig env p1 p2
         | ( TImplicit { param = p1; body = b1 }
           , TImplicit { param = p2; body = b2 } ) -> go_implicit env p1 b1 p2 b2
+        | TCoroutine c1, TCoroutine c2 ->
+          let c =
+            compare_coroutine_modes ~mode_maps:env.mode_maps c1.modes c2.modes
+          in
+          if c <> 0
+          then c
+          else
+            List.compare
+              (go_ty env)
+              [ c1.arg; c1.yield; c1.ret; c1.frame ]
+              [ c2.arg; c2.yield; c2.ret; c2.frame ]
+        | TFrame f1, TFrame f2 ->
+          let c = Frame_id.compare f1.id f2.id in
+          if c <> 0 then c else List.compare (go_ty env) f1.args f2.args
         | ( ( TVar _
             | TCon _
             | TArrow _
@@ -1316,7 +1420,9 @@ let compare_ty ty1 ty2 =
             | TRecord _
             | TVariant _
             | TPackage _
-            | TImplicit _ )
+            | TImplicit _
+            | TCoroutine _
+            | TFrame _ )
           , _ ) -> Int.compare (ty_tag left) (ty_tag right)))
   and go_implicit_with_type env w1 w2 =
     let c = List.compare String.compare w1.module_path w2.module_path in
@@ -1962,6 +2068,13 @@ let iterate
           | Ok () -> iter_ty ~guarded ~bound ty2
           | Error _ as error -> error))
     | TTuple tys -> iter_tys ~guarded ~bound tys
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      (match
+         Coroutine_modes.iter_result modes ~f:(fun var -> call_mode ~bound var)
+       with
+       | Error _ as error -> error
+       | Ok () -> iter_tys ~guarded ~bound [ arg; yield; ret; frame ])
+    | TFrame { id = _; args } -> iter_tys ~guarded ~bound args
     | TCode { inner; context; mode } ->
       (match
          Arrow_modes.iter_side mode ~f:(fun var -> call_mode ~bound var)
@@ -2093,6 +2206,27 @@ let iter_row f row =
   iterate f ~held:(fun var -> f.mode var) (stack_ Iter_start.Row row) [@nontail]
 ;;
 
+let ty_vars ty =
+  let seen = Int.Hash_set.create () in
+  let vars = Queue.create () in
+  let (_ : (unit, Nothing.t) Result.t) =
+    iter_ty
+      { ty =
+          (fun ~guarded:_ (var : (ty, Nothing.t) Var.t) ->
+            if not (Hash_set.mem seen var.id)
+            then (
+              Hash_set.add seen var.id;
+              Queue.enqueue vars var);
+            Ok ())
+      ; row = (fun ~guarded:_ _ -> Ok ())
+      ; presence = (fun ~guarded:_ _ -> Ok ())
+      ; mode = (fun _ -> Ok ())
+      }
+      ty
+  in
+  Queue.to_list vars
+;;
+
 let iter_scoped_paths ~f (local_ (start : Iter_start.t)) =
   let visited = stack_ { Visited.unremembered = 64; table = Null } in
   let rec iter_ty ty =
@@ -2114,6 +2248,9 @@ let iter_scoped_paths ~f (local_ (start : Iter_start.t)) =
        | Ok () -> iter_ty ty2
        | Error _ as err -> err)
     | TTuple tys -> iter_tys tys
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      iter_tys [ arg; yield; ret; frame ]
+    | TFrame { id = _; args } -> iter_tys args
     | TCode { inner; context; mode = _ } ->
       (match iter_ty inner with
        | Ok () -> iter_row context
@@ -2246,6 +2383,9 @@ let iter_cons_ty ty ~f =
        | Ok () -> iter_ty ty2
        | Error _ as err -> err)
     | TTuple tys -> iter_tys tys
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      iter_tys [ arg; yield; ret; frame ]
+    | TFrame { id = _; args } -> iter_tys args
     | TCode { inner; context; mode = _ } ->
       (match iter_ty inner with
        | Ok () -> iter_row context
@@ -2344,6 +2484,9 @@ let has_weak_variable ty =
     | TCon (_, args) -> List.exists args ~f:has_arg
     | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
     | TTuple tys -> List.exists tys ~f:has_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.exists [ arg; yield; ret; frame ] ~f:has_ty
+    | TFrame { id = _; args } -> List.exists args ~f:has_ty
     | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
@@ -2385,6 +2528,9 @@ let contains_error ty =
       Canonical_name.equal name error_name || List.exists args ~f:has_arg
     | TArrow (ty1, ty2, _) -> has_ty ty1 || has_ty ty2
     | TTuple tys -> List.exists tys ~f:has_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.exists [ arg; yield; ret; frame ] ~f:has_ty
+    | TFrame { id = _; args } -> List.exists args ~f:has_ty
     | TCode { inner; context; mode = _ } -> has_ty inner || has_row context
     | TRecord { id; row } | TVariant { id; row } ->
       Visited.enter_node visited id && has_row row
@@ -2543,6 +2689,16 @@ module Changes = struct
       both (changes, Int.max_value) (both (ty t ~bound ty1) (ty t ~bound ty2))
     | TTuple tys ->
       List.fold tys ~init:none ~f:(fun acc ty' -> both acc (ty t ~bound ty'))
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      let changes =
+        Coroutine_modes.exists modes ~f:(fun var -> mode_changes t ~bound var)
+      in
+      List.fold
+        [ arg; yield; ret; frame ]
+        ~init:(changes, Int.max_value)
+        ~f:(fun acc ty' -> both acc (ty t ~bound ty'))
+    | TFrame { id = _; args } ->
+      List.fold args ~init:none ~f:(fun acc ty' -> both acc (ty t ~bound ty'))
     | TCode { inner; context; mode } ->
       let changes =
         Arrow_modes.exists_side mode ~f:(fun var -> mode_changes t ~bound var)
@@ -2761,6 +2917,11 @@ let mapper ?rename ?(fix = fun _ -> None) (f : Mapper.t) =
     | TTuple tys ->
       let tys' = List.map tys ~f:(map_ty ~bound) in
       if List.for_all2_exn tys tys' ~f:phys_equal then ty else TTuple tys'
+    | TCoroutine _ | TFrame _ ->
+      map_coroutine_children ty ~f:(map_ty ~bound) ~modes:(fun modes ->
+        Coroutine_modes.fix
+          (Coroutine_modes.map modes ~f:(map_mode ~bound))
+          ~fix:(fix_for ~bound))
     | TCode { inner; context; mode } ->
       let inner' = map_ty ~bound inner in
       let context' = map_row ~bound context in
@@ -2924,7 +3085,14 @@ let rename_cons ty ~rename ~con ~id =
     ty
 ;;
 
-let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
+let rewrite
+  ty
+  ~id:fresh_id
+  ~needs_rewrite
+  ~rewrite_con
+  ~needs_frame_rewrite
+  ~rewrite_frame
+  =
   let scan_ty_seen = Int.Hash_set.create () in
   let scan_row_seen = Int.Hash_set.create () in
   let scan_node_seen = Int.Hash_set.create () in
@@ -2940,6 +3108,10 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
     | TCon (name, args) -> needs_rewrite name || List.exists args ~f:scan_arg
     | TArrow (a, r, _) -> scan_ty a || scan_ty r
     | TTuple ts -> List.exists ts ~f:scan_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.exists [ arg; yield; ret; frame ] ~f:scan_ty
+    | TFrame { id; args } ->
+      needs_frame_rewrite id || List.exists args ~f:scan_ty
     | TCode { inner; context; mode = _ } -> scan_ty inner || scan_row context
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.mem scan_node_seen id
@@ -3045,6 +3217,11 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
         in
         let ts' = map_dedup [] ts in
         if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
+      | TFrame { id; args } when needs_frame_rewrite id ->
+        any_change := true;
+        rewrite_frame id (List.map args ~f:(go_ty ~expanding))
+      | TCoroutine _ | TFrame _ ->
+        map_coroutine_children ty ~f:(go_ty ~expanding)
       | TCode { inner; context; mode } ->
         let inner' = go_ty ~expanding inner in
         let context' = go_row ~expanding context in
@@ -3182,6 +3359,26 @@ let rewrite_cons ty ~id:fresh_id ~needs_rewrite ~rewrite_con =
     if !any_change then result else ty)
 ;;
 
+let rewrite_cons ty ~id ~needs_rewrite ~rewrite_con =
+  rewrite
+    ty
+    ~id
+    ~needs_rewrite
+    ~rewrite_con
+    ~needs_frame_rewrite:(fun _ -> false)
+    ~rewrite_frame:(fun id args -> TFrame { id; args })
+;;
+
+let rewrite_frames ty ~id ~needs_rewrite ~rewrite_frame =
+  rewrite
+    ty
+    ~id
+    ~needs_rewrite:(fun _ -> false)
+    ~rewrite_con:(fun ~expanding:_ _ _ -> `Unchanged)
+    ~needs_frame_rewrite:needs_rewrite
+    ~rewrite_frame
+;;
+
 let substitute_self_impl ~self ~target ~id:fresh_id =
   let subst_path path = Module_path.substitute_root path ~self ~target in
   let shadows_self (pkg : package_sig) =
@@ -3236,6 +3433,16 @@ let substitute_self_impl ~self ~target ~id:fresh_id =
       let a' = go_ty a in
       let r' = if phys_equal r a then a' else go_ty r in
       if phys_equal a' a && phys_equal r' r then ty else TArrow (a', r', m)
+    | TCoroutine _ | TFrame _ ->
+      map_coroutine_children
+        ty
+        ~f:go_ty
+        ~frame_id:
+          (Frame_id.map_value ~f:(fun (value : Canonical_name.t) ->
+             let module_' = subst_path value.module_ in
+             if Module_path.equal module_' value.module_
+             then value
+             else Canonical_name.create module_' value.name))
     | TTuple ts ->
       let ts' = List.map ts ~f:go_ty in
       if List.for_all2_exn ts ts' ~f:phys_equal then ty else TTuple ts'
@@ -3544,6 +3751,21 @@ module Sexper = struct
       Sexp.List
         ([ Sexp.Atom "TArrow"; ty t ty1; ty t ty2 ] @ sexp_of_modes modes)
     | TTuple tys -> List [ Atom "TTuple"; List (List.map tys ~f:(ty t)) ]
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      List
+        (Sexp.
+           [ Atom "TCoroutine"
+           ; List [ Atom "arg"; ty t arg ]
+           ; List [ Atom "yield"; ty t yield ]
+           ; List [ Atom "ret"; ty t ret ]
+           ; List [ Atom "frame"; ty t frame ]
+           ]
+         @ sexp_of_side "arg_mode" modes.arg
+         @ sexp_of_side "yield_mode" modes.yield
+         @ sexp_of_side "ret_mode" modes.ret)
+    | TFrame { id; args } ->
+      List
+        [ Atom "TFrame"; Frame_id.sexp_of_t id; List (List.map args ~f:(ty t)) ]
     | TCode { inner; context; mode } ->
       List
         (Sexp.
@@ -3905,6 +4127,16 @@ let side_variances ?(opaque = fun _ -> None) ~con start =
       ty contravariant arg;
       ty variance res
     | TTuple tys -> List.iter tys ~f:(ty variance)
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      let contravariant = Variance.compose ~outer:variance Contravariant in
+      side contravariant modes.arg;
+      side variance modes.yield;
+      side variance modes.ret;
+      ty contravariant arg;
+      ty variance yield;
+      ty variance ret;
+      ty Invariant frame
+    | TFrame { id = _; args } -> List.iter args ~f:(ty Invariant)
     | TCode { inner; context; mode } ->
       side variance mode;
       ty Invariant inner;
@@ -5210,6 +5442,49 @@ module Printer = struct
                 t
                 ~prec:2)
          |> String.concat ~sep:" * ")
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      (* Coroutines' modes never cross: [Unify] relates them exactly. *)
+      let crossing = Crossing_position.Exact in
+      let moded ~polarity ~position ty side =
+        let mode = mode_side ~polarity ~crossing t side ~ty ~position in
+        let prec = if String.is_empty mode then 0 else 1 in
+        ty_to_string ~polarity ~crossing t ~prec ty ^ mode
+      in
+      let arg_polarity = Variance.compose ~outer:polarity Contravariant in
+      let arg_str =
+        ty_to_string ~polarity:arg_polarity ~crossing t ~prec:1 arg
+        ^ mode_side
+            ~polarity:arg_polarity
+            ~crossing
+            t
+            modes.arg
+            ~ty:arg
+            ~position:`Arg
+      in
+      let yield_str = moded ~polarity ~position:`Res yield modes.yield in
+      let frame_str =
+        ty_to_string ~polarity:Invariant ~crossing t ~prec:0 frame
+      in
+      let unboxed_closure =
+        is_never ret
+        && Arrow_modes.same_side modes.ret Coroutine_modes.unboxed_closure_ret
+      in
+      if unboxed_closure
+      then sprintf "(%s => %s)[%s]" arg_str yield_str frame_str
+      else
+        sprintf
+          "(%s =[%s]=> %s)[%s]"
+          arg_str
+          yield_str
+          (moded ~polarity ~position:`Res ret modes.ret)
+          frame_str
+    (* A literal's frame has no name: written [_] in an interface, which seals
+       it ([Type_env]'s frame wildcards). *)
+    | TFrame _ when t.signature -> "_"
+    | TFrame { id = Literal { loc; id = _ }; args = _ } ->
+      sprintf "<coroutine at %s>" (Loc.to_string loc)
+    | TFrame { id = Sealed { value; index }; args = _ } ->
+      sprintf "<frame %d of %s>" index (Canonical_name.to_string value)
     | TCode { inner; context; mode } ->
       let prec =
         if mode_side_present ~crossing t mode ~ty:inner ~position:`Code
@@ -6013,6 +6288,15 @@ module Snapshot = struct
     | TCon (name, args) -> TCon (name, List.map args ~f:(arg t))
     | TArrow (a, b, modes) -> TArrow (ty t a, ty t b, modes)
     | TTuple tys -> TTuple (List.map tys ~f:(ty t))
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      TCoroutine
+        { arg = ty t arg
+        ; yield = ty t yield
+        ; ret = ty t ret
+        ; frame = ty t frame
+        ; modes
+        }
+    | TFrame { id; args } -> TFrame { id; args = List.map args ~f:(ty t) }
     | TCode { inner; context; mode } ->
       TCode { inner = ty t inner; context = row t context; mode }
     | TRecord { id; row = r } -> TRecord { id; row = row t r }

@@ -51,6 +51,14 @@ module Pending_layouts = struct
     }
 end
 
+module Implicit_instance = struct
+  type t =
+    { owner : Module_path.t
+    ; tys : Type.ty Canonical_name.Map.t
+    ; modes : Mode.Var.t Int.Map.t
+    }
+end
+
 module Local_lookup = struct
   module Result = struct
     type 'a t =
@@ -72,12 +80,14 @@ module Local_lookup = struct
     { find_type : Syntax.Decl_path.t -> Canonical_name.t Result.t
     ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t Result.t
     ; find_module : Syntax.Decl_path.t -> Module.t Result.t
+    ; implicit_instance : Implicit_instance.t option
     }
 
   let empty =
     { find_type = (fun _ -> Not_found)
     ; find_module_type = (fun _ -> Not_found)
     ; find_module = (fun _ -> Not_found)
+    ; implicit_instance = None
     }
   ;;
 end
@@ -805,15 +815,28 @@ let find_type ?(local_lookup = Local_lookup.empty) t module_ path ~loc =
       (Typecheck_error.create ~loc (Unbound_type (Decl_path.of_canonical name)))
 ;;
 
-let find_implicit_mode_param t module_ name =
-  List.find_map
-    (Module_scope.enclosing_implicit_type_param_owners module_)
-    ~f:(fun owner ->
-      Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
-        List.find_map params ~f:(function
-          | Implicit_param.Mode (pname, mv) when String.equal pname name ->
-            Some mv
-          | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
+(* The implicit modules whose parameters are in scope, innermost first: the one
+   [instance] is of, around [module_]'s. *)
+let implicit_param_owners ?(instance : Implicit_instance.t option) module_ =
+  Option.to_list (Option.map instance ~f:(fun i -> i.owner))
+  @ Module_scope.enclosing_implicit_type_param_owners module_
+;;
+
+let find_implicit_mode_param
+  ?(instance : Implicit_instance.t option)
+  t
+  module_
+  name
+  =
+  List.find_map (implicit_param_owners ?instance module_) ~f:(fun owner ->
+    Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
+      List.find_map params ~f:(function
+        | Implicit_param.Mode (pname, mv) when String.equal pname name ->
+          Some
+            (Option.bind instance ~f:(fun i ->
+               Map.find i.modes (Mode.Var.id mv))
+             |> Option.value ~default:mv)
+        | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
 ;;
 
 type env = t
@@ -854,11 +877,14 @@ module Annotation_vars = struct
     (** Each side written [exclave(m)] or with bounds, not yet constrained, as
         that depends on where the side is in the type it is of: its variable,
         and its base's. *)
+    ; frame_wildcards : (Type.ty, Nothing.t) Type.Var.t Queue.t
+    ; implicit_instance : Implicit_instance.t option
     }
 
-  let create ?(signature = false) (env : env) ~module_ ~rank =
+  let create ?(signature = false) ?implicit_instance (env : env) ~module_ ~rank =
     { env
     ; module_
+    ; implicit_instance
     ; fresh = env.fresh
     ; inline = Queue.create ()
     ; partials = Queue.create ()
@@ -876,8 +902,18 @@ module Annotation_vars = struct
     ; pointer_free_rows = String.Hash_set.create ()
     ; signature
     ; relation = Submode
+    ; frame_wildcards = Queue.create ()
     }
   ;;
+
+  let frame_wildcard t =
+    let var = Fresh.var t.fresh ~rank:t.rank in
+    t.env.attach_sized_ty var;
+    Queue.enqueue t.frame_wildcards var;
+    Type.TVar var
+  ;;
+
+  let frame_wildcards t = Queue.to_list t.frame_wildcards
 
   let register_unsized_constraints t constraints =
     List.iter constraints ~f:(function
@@ -1028,7 +1064,13 @@ module Annotation_vars = struct
         ~others:
           [ Hashtbl.mem t.tys; Hashtbl.mem t.rows; Hashtbl.mem t.presences ]
         ~default:(fun () ->
-          match find_implicit_mode_param t.env t.module_ name with
+          match
+            find_implicit_mode_param
+              ?instance:t.implicit_instance
+              t.env
+              t.module_
+              name
+          with
           | Some canonical_mv ->
             Map.find
               (current_active_implicit_modes t.env).by_id
@@ -1055,7 +1097,8 @@ module Annotation_vars = struct
 
   let param t (param : Syntax.Type_decl.Param.t) ~loc =
     match param with
-    | Ty name -> ty t name ~loc |> Result.map ~f:(fun ty -> Param_var.Ty ty)
+    | Ty name | Unsized_ty name ->
+      ty t name ~loc |> Result.map ~f:(fun ty -> Param_var.Ty ty)
     | Row name ->
       row t name ~loc |> Result.map ~f:(fun row -> Param_var.Row row)
     | Mode name ->
@@ -1096,8 +1139,11 @@ let resolve_arg (param : Type_decl.Param.t) (arg : Type_expr.arg)
   | Mode _, Ty { txt = Con ({ txt = Path path; _ }, []); loc } ->
     Option.map (atom_of_path path) ~f:(fun atom ->
       Type_expr.Mode (Located.create ~loc (Mode_expr.Atoms [ atom ])))
-  | Mode _, Mode _ | Ty _, (Ty _ | Row _) | Row _, Row _ -> Some arg
-  | Mode _, (Ty _ | Row _) | Ty _, Mode _ | Row _, (Ty _ | Mode _) -> None
+  | Mode _, Mode _ | (Ty _ | Unsized_ty _), (Ty _ | Row _) | Row _, Row _ ->
+    Some arg
+  | Mode _, (Ty _ | Row _)
+  | (Ty _ | Unsized_ty _), Mode _
+  | Row _, (Ty _ | Mode _) -> None
 ;;
 
 let arg_loc : Type_expr.arg -> Loc.t = function
@@ -1269,6 +1315,14 @@ module Vars = struct
   (* An arrow side written without a mode: the default. *)
   let unwritten t ~default ~loc =
     fixed t default ~reason:"its type is written without a mode" ~loc
+  ;;
+
+  (* A coroutine's frame written [_] or not at all: a declaration has no
+     variables to give it. *)
+  let frame_wildcard t ~loc : (Type.ty, Typecheck_error.t) Result.t =
+    match t with
+    | Params _ -> error ~loc Frame_wildcard_in_declaration
+    | Annotation vars -> Ok (Annotation_vars.frame_wildcard vars)
   ;;
 
   (* A curried arrow's result written without a mode, with its arrow's [curry]:
@@ -2162,18 +2216,24 @@ let extend_local_lookup
         match path_names path with
         | Some (first :: _ :: _) when String.equal first name -> Shadowed
         | _ -> base.find_module_type path)
+  ; implicit_instance = base.implicit_instance
   }
 ;;
 
-let find_implicit_type_param t module_ name =
-  List.find_map
-    (Module_scope.enclosing_implicit_type_param_owners module_)
-    ~f:(fun owner ->
-      Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
-        List.find_map params ~f:(function
-          | Implicit_param.Ty (pname, _cn, ty) when String.equal pname name ->
-            Some ty
-          | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
+let find_implicit_type_param
+  ?(instance : Implicit_instance.t option)
+  t
+  module_
+  name
+  =
+  List.find_map (implicit_param_owners ?instance module_) ~f:(fun owner ->
+    Option.bind (Hashtbl.find t.implicit_type_params owner) ~f:(fun params ->
+      List.find_map params ~f:(function
+        | Implicit_param.Ty (pname, cn, ty) when String.equal pname name ->
+          Some
+            (Option.bind instance ~f:(fun i -> Map.find i.tys cn)
+             |> Option.value ~default:ty)
+        | Implicit_param.Ty _ | Implicit_param.Mode _ -> None)))
 ;;
 
 let decl_param_map t (decl : Decl.t) ~params =
@@ -2230,6 +2290,25 @@ let rec elaborate'
       row
   in
   let loc = expr.loc in
+  let side (ty : Type_expr.t) ~default ~elaborate =
+    match ty.txt with
+    | Moded (inner, mode) ->
+      let%bind.Result elaborated, syntax = elaborate inner in
+      let%map.Result side = Vars.mode_side vars mode ~default in
+      elaborated, side, { ty with txt = Type_expr.Moded (syntax, mode) }
+    | _ ->
+      let%map.Result elaborated, syntax = elaborate ty in
+      elaborated, Vars.unwritten vars ~default ~loc:ty.loc, syntax
+  in
+  let frame (written : Type_expr.Frame.t option) =
+    match written with
+    | Some (Type ty) ->
+      let%map.Result ty, syntax = elaborate ty in
+      ty, Some (Type_expr.Frame.Type syntax)
+    | None | Some Wildcard ->
+      let%map.Result ty = Vars.frame_wildcard vars ~loc in
+      ty, written
+  in
   let%map.Result ty, txt =
     match expr.txt with
     | Var name ->
@@ -2243,7 +2322,13 @@ let rec elaborate'
         let%map.Result ty = Vars.ty vars name ~loc in
         ty, expr.txt)
       else (
-        match find_implicit_type_param t module_ name with
+        match
+          find_implicit_type_param
+            ?instance:local_lookup.implicit_instance
+            t
+            module_
+            name
+        with
         | Some rigid_ty -> Ok (rigid_ty, expr.txt)
         | None ->
           let%map.Result ty = Vars.ty vars name ~loc in
@@ -2260,16 +2345,6 @@ let rec elaborate'
         args
         ~loc
     | Arrow (ty1, ty2) ->
-      let side (ty : Type_expr.t) ~default ~elaborate =
-        match ty.txt with
-        | Moded (inner, mode) ->
-          let%bind.Result elaborated, syntax = elaborate inner in
-          let%map.Result side = Vars.mode_side vars mode ~default in
-          elaborated, side, { ty with txt = Type_expr.Moded (syntax, mode) }
-        | _ ->
-          let%map.Result elaborated, syntax = elaborate ty in
-          elaborated, Vars.unwritten vars ~default ~loc:ty.loc, syntax
-      in
       let default = Arrow_modes.default_const in
       let%bind.Result ty1, side1, syntax1 = side ty1 ~default ~elaborate in
       (* A curried arrow's partial applications hold the arguments so far on its
@@ -2559,18 +2634,53 @@ let rec elaborate'
           ~loc
       in
       Type.TPackage psig, Type_expr.Package mty
-    | Coroutine _ ->
-      Error
-        (Typecheck_error.create
-           ~loc
-           (Unsupported
-              "coroutine types are not yet supported in the typechecker"))
-    | Unboxed_arrow _ ->
-      Error
-        (Typecheck_error.create
-           ~loc
-           (Unsupported
-              "unboxed arrow types are not yet supported in the typechecker"))
+    | Coroutine { arg; yield; ret; frame = written_frame } ->
+      let default = Arrow_modes.default_const in
+      let%bind.Result arg, arg_mode, arg_syntax =
+        side arg ~default ~elaborate
+      in
+      let%bind.Result yield, yield_mode, yield_syntax =
+        side yield ~default ~elaborate
+      in
+      let%bind.Result ret, ret_mode, ret_syntax =
+        side ret ~default ~elaborate
+      in
+      let%bind.Result () = result_floor yield_mode ~loc:yield_syntax.loc in
+      let%bind.Result () = result_floor ret_mode ~loc:ret_syntax.loc in
+      let%map.Result frame, frame_syntax = frame written_frame in
+      ( Type.TCoroutine
+          { arg
+          ; yield
+          ; ret
+          ; frame
+          ; modes = { arg = arg_mode; yield = yield_mode; ret = ret_mode }
+          }
+      , Type_expr.Coroutine
+          { arg = arg_syntax
+          ; yield = yield_syntax
+          ; ret = ret_syntax
+          ; frame = frame_syntax
+          } )
+    | Unboxed_arrow { arg; ret; frame = written_frame } ->
+      let default = Arrow_modes.default_const in
+      let%bind.Result arg, arg_mode, arg_syntax =
+        side arg ~default ~elaborate
+      in
+      let%bind.Result yield, yield_mode, yield_syntax =
+        side ret ~default ~elaborate
+      in
+      let%bind.Result () = result_floor yield_mode ~loc:yield_syntax.loc in
+      let%map.Result frame, frame_syntax = frame written_frame in
+      ( Type.TCoroutine
+          { arg
+          ; yield
+          ; ret = Type.never
+          ; frame
+          ; modes =
+              Coroutine_modes.unboxed_closure ~arg:arg_mode ~yield:yield_mode
+          }
+      , Type_expr.Unboxed_arrow
+          { arg = arg_syntax; ret = yield_syntax; frame = frame_syntax } )
   in
   ty, { expr with txt }
 
@@ -2959,7 +3069,7 @@ and elaborate_con
         in
         Type.ATy ty, Type_expr.Ty syntax
       (* [{...}] parses as a row, but is a record type for a type parameter. *)
-      | Ty _, Some (Row row) ->
+      | (Ty _ | Unsized_ty _), Some (Row row) ->
         let%map.Result row, syntax =
           elaborate_row
             ~local_lookup
@@ -3215,7 +3325,8 @@ let declare
     lazy
       (List.map decl.params ~f:(fun param ->
          match param.txt with
-         | Ty _ -> Type.ATy (TVar (Type.Var.create (Fresh.id t.fresh) Generic))
+         | Ty _ | Unsized_ty _ ->
+           Type.ATy (TVar (Type.Var.create (Fresh.id t.fresh) Generic))
          | Row _ -> ARow (RVar (Type.Var.create (Fresh.id t.fresh) Generic))
          | Mode _ -> AMode (Var (Mode.Var.create_generic (Fresh.modes t.fresh)))))
   in
@@ -3270,7 +3381,8 @@ let declare_sig
     lazy
       (List.map decl.params ~f:(fun param ->
          match param.txt with
-         | Ty _ -> Type.ATy (TVar (Type.Var.create (Fresh.id t.fresh) Generic))
+         | Ty _ | Unsized_ty _ ->
+           Type.ATy (TVar (Type.Var.create (Fresh.id t.fresh) Generic))
          | Row _ -> ARow (RVar (Type.Var.create (Fresh.id t.fresh) Generic))
          | Mode _ -> AMode (Var (Mode.Var.create_generic (Fresh.modes t.fresh)))))
   in
@@ -3593,7 +3705,12 @@ let sized_params t (root : Canonical_name.t) : Int.Set.t option =
                      else (
                        Hash_set.add seen_nodes id;
                        walk_row ~seen_links ~seen_nodes acc row)
-                   | TPackage _ | TImplicit _ -> acc
+                   | TPackage _ | TImplicit _ | TFrame _ -> acc
+                   | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+                     List.fold
+                       [ arg; yield; ret; frame ]
+                       ~init:acc
+                       ~f:(walk_ty ~seen_links ~seen_nodes)
                    | TCon (other, other_args) ->
                      if Type.is_always_sized_con other
                         || List.is_empty other_args
@@ -4803,7 +4920,13 @@ let pointer_free' ~viewpoint ?generated t ~check root =
     | _ ->
       (match Type.canonical_ty ty with
        | TVar ({ state = Unbound _; _ } as var) -> unknown_var var
-       | TVar _ | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> false
+       | TVar _
+       | TArrow _
+       | TCode _
+       | TPackage _
+       | TImplicit _
+       | TCoroutine _
+       | TFrame _ -> false
        | TCon (name, args) ->
          (match Builtin_type.find name with
           | Some builtin -> builtin_pointer_free builtin
@@ -5416,6 +5539,9 @@ let ensure_with t ~visited =
       walk_ty arg;
       walk_ty res
     | TTuple tys -> List.iter tys ~f:walk_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.iter [ arg; yield; ret; frame ] ~f:walk_ty
+    | TFrame { id = _; args } -> List.iter args ~f:walk_ty
     | TCode { inner; context } ->
       walk_ty inner;
       walk_row context
@@ -6272,6 +6398,8 @@ let reaches_no_cell'
       Map.find_exn params id
     | TVar _ -> unbound_var
     | TArrow _ | TCode _ | TImplicit _ -> allow_closures
+    (* A frame has its run state, assigned as it runs. *)
+    | TCoroutine _ | TFrame _ -> false
     | TCon (name, args) ->
       (match Builtin_type.find name with
        | Some { cells = None_reached; _ } -> true

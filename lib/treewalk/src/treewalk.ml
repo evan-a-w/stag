@@ -147,6 +147,9 @@ type t =
   ; c_functions : C_call.t
   ; mutable next_fresh_exn_id : int64
   ; fresh_exn_names : Canonical_name.t Int64.Table.t
+  ; coroutine_plans :
+      (Typed.Expr.t * Suspension_plan.t) list Coroutine_id.Table.t
+  (** By literal: each instance of one is a tree of its own. *)
   }
 
 let captures ~ident ~args ~body =
@@ -207,6 +210,7 @@ let create ~stamps () =
   ; c_functions = C_call.create ()
   ; next_fresh_exn_id = Int64.shift_left 1L 62
   ; fresh_exn_names = Int64.Table.create ()
+  ; coroutine_plans = Coroutine_id.Table.create ()
   }
 ;;
 
@@ -514,7 +518,12 @@ let may_contain_instantiable ~aliases ~memo (ty : Type.ty) : bool =
           (match Map.find env_ty id with
            | Some bound -> Lazy.force bound
            | None -> true)
-        | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> true
+        | TArrow _
+        | TCode _
+        | TPackage _
+        | TImplicit _
+        | TCoroutine _
+        | TFrame _ -> true
         | TTuple ts ->
           List.exists
             ts
@@ -929,6 +938,7 @@ let instantiate_value
     | Value.Construct (_, []) -> v
     | Value.Function _
     | Value.Code _
+    | Value.Coroutine _
     | Value.Tuple _
     | Value.Record _
     | Value.Poly_record _
@@ -991,6 +1001,28 @@ let instantiate_value
                 if phys_equal type_subst code.type_subst
                 then v
                 else Value.Code { code with type_subst }
+              | Value.Coroutine co ->
+                let type_subst =
+                  if phys_equal co.type_subst Type_subst.empty
+                  then matched
+                  else
+                    Type_subst.match_scheme
+                      ~aliases
+                      ~fresh_id:t.fresh_type_id
+                      ~parent:co.type_subst
+                      ~caller
+                      ~observed:true
+                      ~scheme
+                      ~instance
+                in
+                if phys_equal type_subst co.type_subst
+                then v
+                else
+                  Value.Coroutine
+                    { co with
+                      type_subst
+                    ; env = Env.mark_captures_for_instantiation co.env
+                    }
               | Value.Tuple vs ->
                 let peeled =
                   Option.map
@@ -1209,7 +1241,11 @@ let instantiate_var t ~env ~ident ~caller ~instance (v : Value.t) : Value.t =
      | Some ({ root = Program; _ } as vp) ->
        Value.Intrinsic { r with viewpoint = Some vp }
      | Some { root = Prelude | Self _ | Local _; _ } | None -> v)
-  | Value.Code _ | Value.Tuple _ | Value.Record _ | Value.Poly_record _
+  | Value.Code _
+  | Value.Coroutine _
+  | Value.Tuple _
+  | Value.Record _
+  | Value.Poly_record _
   | Value.Construct (_, _ :: _)
   | Value.Dynamic_exn _ | Value.Poly_variant _ | Value.Box _ | Value.Package _
     ->
@@ -1863,6 +1899,45 @@ and step_value t ~env ~level ~type_subst (expr : Typed.Expr.t)
   : Value.t Eval_result.t @ local
   = exclave_
   match expr.desc with
+  | Coroutine { id; arg; body; unboxed_closure; _ } ->
+    let plan =
+      coroutine_plan t ~env ~id ~level expr ~arg ~body ~unboxed_closure
+    in
+    let captures =
+      Typed.Ident.Hash_set.of_list (Suspension_plan.captures plan)
+    in
+    (match Env.of_captures env ~fallback:t.env ~captures with
+     | Ok env ->
+       Eval_result.return
+         (Value.Coroutine
+            { plan
+            ; env
+            ; level
+            ; type_subst
+            ; viewpoint = t.viewpoint
+            ; state = Start
+            })
+     | Error error -> Eval_result.error error)
+  | Coroutine_frame { op; frame; captures; live } ->
+    let%bindl.Local_result { global = frame } =
+      eval t ~env ~level ~type_subst frame
+    in
+    Eval_result.of_or_error
+      (coroutine_frame_op
+         t
+         ~env
+         ~level
+         ~type_subst
+         ~loc:expr.loc
+         op
+         frame
+         ~captures
+         ~live)
+  | Yield _ | Yield_from _ ->
+    Eval_result.error_s
+      [%message
+        "A yield outside its coroutine's suspension plan"
+          ~loc:(expr.loc : Loc.t)]
   | Lit lit -> Eval_result.return (Value.of_lit lit)
   | Expect expected ->
     (match t.phase with
@@ -2471,6 +2546,297 @@ and bind_let t ~env ~level ~type_subst ~ident ~args ~body
   in
   { global = Env.set env ~ident ~value }
 
+and coroutine_plan
+  t
+  ~env
+  ~id
+  ~level
+  (expr : Typed.Expr.t)
+  ~arg
+  ~body
+  ~unboxed_closure
+  =
+  let plans = Hashtbl.find t.coroutine_plans id |> Option.value ~default:[] in
+  match List.find plans ~f:(fun (e, _) -> phys_equal e expr) with
+  | Some (_, plan) -> plan
+  | None ->
+    let plan =
+      Suspension_plan.create
+        ~id
+        ~arg
+        ~body
+        ~unboxed_closure
+        ~stamps:t.stamps
+        ~level
+    in
+    (* Its inlined copies of yielding functions have binders of their own. *)
+    List.iter
+      (Suspension_plan.exprs plan)
+      ~f:(Scope.index_generic_lets (Env.scope env));
+    Hashtbl.set t.coroutine_plans ~key:id ~data:((expr, plan) :: plans);
+    plan
+
+(* Runs the frame at [cell]/[path] to its next suspension or its end, keeping it
+   there [Running] meanwhile. *)
+and resume_coroutine t ~loc ~cell ~path arg : Value.t Or_error.t =
+  let open Or_error.Let_syntax in
+  let%bind frame = Value.load ~cell ~path in
+  match frame with
+  | Coroutine { state = Done; _ } ->
+    Error
+      (Runtime_error.to_error
+         (Runtime_error.raise_exn
+            ~loc
+            (Construct (prelude_exception "Coroutine_done", []))))
+  | Coroutine { state = Running; _ } ->
+    Error
+      (Runtime_error.to_error
+         (Runtime_error.raise_exn
+            ~loc
+            (Construct (prelude_exception "Coroutine_running", []))))
+  | Coroutine ({ state = (Start | Suspended _) as state; _ } as co) ->
+    let env = Env.extend co.env in
+    let block =
+      match state with
+      | Start -> Suspension_plan.start co.plan
+      | Suspended { resume; live } ->
+        List.iter live ~f:(fun (ident, slot) -> Env.bind env ~ident slot);
+        resume
+      | Done | Running -> assert false
+    in
+    let%bind () =
+      Value.store ~cell ~path ~value:(Coroutine { co with state = Running })
+    in
+    let finish state =
+      Value.store ~cell ~path ~value:(Coroutine { co with state })
+    in
+    let caller_viewpoint = t.viewpoint in
+    t.viewpoint <- co.viewpoint;
+    let ran =
+      Exn.protect
+        ~f:(fun () -> run_blocks t co ~loc ~env ~block ~args:[ arg ])
+        ~finally:(fun () -> t.viewpoint <- caller_viewpoint)
+    in
+    (match ran with
+     | Ok (`Suspend (value, resume, env)) ->
+       let%bind live =
+         (Suspension_plan.suspension co.plan ~resume).live
+         |> List.map ~f:(fun ident ->
+           match Env.find_slot env ~fallback:t.env ident with
+           | This slot -> Ok (ident, slot)
+           | Null ->
+             Or_error.error_s
+               [%message
+                 "A local live across a suspension is unbound"
+                   (ident : Typed.Ident.t)])
+         |> Or_error.all
+       in
+       let%map () = finish (Suspended { resume; live }) in
+       step_value_of ~yield:true value
+     | Ok (`Return value) ->
+       let%map () = finish Done in
+       step_value_of ~yield:false value
+     | Error error ->
+       let%bind () = finish Done in
+       Error error)
+  | _ -> Or_error.error_s [%message "Resumed a non-coroutine" (frame : Value.t)]
+
+(* Applies [f] to [arg], to the end. *)
+and call_value t f arg ~arg_ty ~type_subst ~loc : Value.t Or_error.t =
+  match apply t f arg ~arg_ty ~type_subst ~loc with
+  | Value value -> Ok value
+  | Failed error -> Error error
+  | Eval { env; level; type_subst; expr } ->
+    Eval_result.to_or_error (run t ~env ~level ~type_subst expr) [@nontail]
+
+(* [Copy] or [Free] of a frame: each value it holds goes through its instance,
+   if it has one, and a copy holds the results in slots of its own. *)
+and coroutine_frame_op
+  t
+  ~env
+  ~level
+  ~type_subst
+  ~loc
+  (op : Typed.Frame_op.t)
+  frame
+  ~captures
+  ~live
+  : Value.t Or_error.t
+  =
+  let open Or_error.Let_syntax in
+  let through (instance : Typed.Expr.t option) value =
+    match instance with
+    | None -> Ok value
+    | Some instance ->
+      let%bind f =
+        Eval_result.to_or_error (eval t ~env ~level ~type_subst instance)
+      in
+      let arg_ty =
+        match Type.canonical_ty instance.ty with
+        | TArrow (arg_ty, _, _) -> arg_ty
+        | ty ->
+          raise_s
+            [%message "A frame's instance is not a function" (ty : Type.ty)]
+      in
+      call_value t f value ~arg_ty ~type_subst ~loc
+  in
+  let zip what idents instances =
+    match List.zip idents instances with
+    | Ok pairs -> Ok pairs
+    | Unequal_lengths ->
+      Or_error.error_s
+        [%message "A frame's instances do not fit its plan" (what : string)]
+  in
+  match frame with
+  | Value.Coroutine { state = Running; _ } ->
+    Error
+      (Runtime_error.to_error
+         (Runtime_error.raise_exn
+            ~loc
+            (Construct (prelude_exception "Coroutine_running", []))))
+  | Coroutine co ->
+    let%bind captured =
+      zip "captures" (Suspension_plan.captures co.plan) captures
+    in
+    let%bind captured =
+      List.map captured ~f:(fun (ident, instance) ->
+        let%bind value = Env.lookup co.env ~fallback:t.env ~ident in
+        let%map value = through instance value in
+        ident, value)
+      |> Or_error.all
+    in
+    let%bind (state : Value.coroutine_state) =
+      match co.state with
+      | (Start | Done | Running) as state -> Ok state
+      | Suspended { resume; live = slots } ->
+        let suspension = Suspension_plan.suspension co.plan ~resume in
+        let%bind slots =
+          zip "live" slots (List.nth_exn live suspension.index)
+        in
+        let%map live =
+          List.map slots ~f:(fun ((ident, (slot : _ Env.Slot.t)), instance) ->
+            match slot.value with
+            | Null ->
+              Or_error.error_s
+                [%message
+                  "A frame's live local is unset" (ident : Typed.Ident.t)]
+            | This value ->
+              let%map value = through instance value in
+              ident, { Env.Slot.value = This value })
+          |> Or_error.all
+        in
+        Value.Suspended { resume; live }
+    in
+    (match op with
+     | Free -> Ok Value.Unit
+     | Copy ->
+       let env = Env.create ~scope:(Env.scope co.env) in
+       List.iter captured ~f:(fun (ident, value) -> Env.set env ~ident ~value);
+       Ok (Value.Coroutine { co with env; state }))
+  | _ ->
+    Or_error.error_s [%message "Copied or freed a non-frame" (frame : Value.t)]
+
+and step_value_of ~yield value : Value.t =
+  Construct
+    ( { Typed.Constructor_ref.type_name = Prelude_name.step
+      ; name = (if yield then Prelude_name.yield else Prelude_name.return_)
+      ; index = (if yield then 0 else 1)
+      ; views = []
+      }
+    , [ value ] )
+
+(* Each block entered binds in an env of its own, so a loop's next iteration
+   does not overwrite the slots closures of the last one captured. *)
+and run_blocks t (co : Value.coroutine) ~loc ~env ~block ~args =
+  let open Or_error.Let_syntax in
+  let level = co.level in
+  let type_subst = co.type_subst in
+  let eval_in env e =
+    Eval_result.to_or_error (eval t ~env ~level ~type_subst e) [@nontail]
+  in
+  let bind env ident value =
+    Env.declare env ~ident;
+    Env.set env ~ident ~value
+  in
+  let match_in env (pattern : Typed.Pattern.t) value =
+    List.iter (Typed.Pattern.idents pattern) ~f:(fun ident ->
+      Env.declare env ~ident);
+    Eval_result.to_or_error
+      (match_pattern ~lookup_pkg:(lookup_pkg_var t env) env pattern value)
+    [@nontail]
+  in
+  let base = env in
+  let rec enter env block_id args =
+    let block = Suspension_plan.block co.plan block_id in
+    let%bind () = Budget.tail_step t.budget ~loc in
+    (* Flattened onto the resume's env, so that a loop's envs do not chain. *)
+    let env = Env.flatten env ~onto:base in
+    List.iter2_exn block.params args ~f:(bind env);
+    match run_block env block with
+    | Ok (`Jump (env, target, args)) -> enter env target args
+    | Ok (`Done result) -> Ok result
+    | Error error ->
+      (match Runtime_error.raised error with
+       | None -> Error error
+       | Some exn ->
+         (match handle env block.handlers exn ~unhandled:error with
+          | Ok (env, target) -> enter env target []
+          | Error error -> Error error))
+  and run_block env (block : Suspension_plan.Block.t) =
+    let%bind () =
+      List.fold_result
+        block.stmts
+        ~init:()
+        ~f:(fun () (stmt : Suspension_plan.Stmt.t) ->
+          match stmt with
+          | Let { ident; value } | Let_mut { ident; value } ->
+            let%map value = eval_in env value in
+            bind env ident value
+          | Drop value ->
+            let%map (_ : Value.t) = eval_in env value in
+            ())
+    in
+    match block.terminator with
+    | Return value ->
+      let%map value = eval_in env value in
+      `Done (`Return value)
+    | Suspend { value; resume; loc = _ } ->
+      let%map value = eval_in env value in
+      `Done (`Suspend (value, resume, env))
+    | Jump { target; args } ->
+      let%map args = List.map args ~f:(eval_in env) |> Or_error.all in
+      `Jump (env, target, args)
+    | Match { scrutinee; cases } ->
+      let%bind value = eval_in env scrutinee in
+      let rec go = function
+        | [] ->
+          Error
+            (Runtime_error.to_error
+               (Runtime_error.create
+                  ~loc:scrutinee.loc
+                  ("Match failure: no case matches the value "
+                   ^ Value.to_string_for_message value)))
+        | (pattern, target) :: cases ->
+          let arm_env = Env.extend env in
+          let%bind matched = match_in arm_env pattern value in
+          if matched then Ok (`Jump (arm_env, target, [])) else go cases
+      in
+      go cases
+  and handle env handlers exn ~unhandled =
+    match (handlers : Suspension_plan.Handler.t list) with
+    | [] -> Error unhandled
+    | { cases } :: outer ->
+      let rec go = function
+        | [] -> handle env outer exn ~unhandled
+        | (pattern, target) :: cases ->
+          let arm_env = Env.extend env in
+          let%bind matched = match_in arm_env pattern exn in
+          if matched then Ok (arm_env, target) else go cases
+      in
+      go cases
+  in
+  enter env block args
+
 and closure t ~env ~level ~type_subst ~viewpoint ~ident ~args ~body
   : Value.t Eval_result.t @ local
   = exclave_
@@ -2722,6 +3088,8 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
           Eval_result.error
             (Runtime_error.to_error
                { Runtime_error.loc; kind = Exited (Int64.to_int_trunc code) })
+      | Coroutine_resume, [ Ptr { cell; path }; arg ] ->
+        Eval_result.of_or_error (resume_coroutine t ~loc ~cell ~path arg)
       | Ptr_make, [ value ] -> Eval_result.return (Value.ptr value)
       | Box_make, [ value ] -> Eval_result.return (Value.Box value)
       | (Assume_global | Opaque_identity), [ value ] -> Eval_result.return value

@@ -206,7 +206,17 @@ let ty_sized_core
            ~seen_nodes
            ~seen_cons
            context
-    | TPackage _ | TImplicit _ -> true
+    | TPackage _ | TImplicit _ | TFrame _ -> true
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.for_all
+        [ arg; yield; ret; frame ]
+        ~f:
+          (ty_sized
+             ~abstract_types
+             ~local_decls
+             ~seen_links
+             ~seen_nodes
+             ~seen_cons)
     | TArrow (arg, res, _) ->
       ty_sized
         ~abstract_types
@@ -646,7 +656,18 @@ and require_sized_core
       ~seen_nodes
       ~seen_cons
       context
-  | TPackage _ | TImplicit _ -> Ok ()
+  | TPackage _ | TImplicit _ | TFrame _ -> Ok ()
+  | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+    List.fold_result [ arg; yield; ret; frame ] ~init:() ~f:(fun () elem ->
+      require_sized_core
+        fresh
+        type_env
+        ~abstract_types
+        ~local_decls
+        ~seen_links
+        ~seen_nodes
+        ~seen_cons
+        elem)
   | TArrow (arg, res, _) ->
     let%bind.Result () =
       require_sized_core
@@ -1025,6 +1046,19 @@ let validate_and_mark_unsized fresh type_env (psig : Type.package_sig) ~loc
       | TTuple tys ->
         List.fold_result tys ~init:() ~f:(fun () t ->
           walk_ty ~abstract_types ~local_decls ~seen_cons t)
+      (* Its frame may be unsized: so is the coroutine, which is the frame. *)
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        let%bind.Result () =
+          List.fold_result [ arg; yield; ret ] ~init:() ~f:(fun () ty ->
+            if is_sized ~abstract_types ~local_decls ty
+            then Ok ()
+            else unsized_error ~cur_self ~kind ~name ~item_loc root_ty)
+        in
+        List.fold_result [ arg; yield; ret; frame ] ~init:() ~f:(fun () ty ->
+          walk_ty ~abstract_types ~local_decls ~seen_cons ty)
+      | TFrame { id = _; args } ->
+        List.fold_result args ~init:() ~f:(fun () ty ->
+          walk_ty ~abstract_types ~local_decls ~seen_cons ty)
       | TCode { inner; context; mode = _ } ->
         let%bind.Result () =
           walk_ty ~abstract_types ~local_decls ~seen_cons inner

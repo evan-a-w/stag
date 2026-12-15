@@ -10,3 +10,13 @@ val compute
   -> params:Type.arg list
   -> Signature.Type_decl.Kind.t
   -> Variance.t list
+
+(** The variance of each of [frames] in [ty], where a coroutine's frame counts
+    at the variance of the coroutine itself rather than invariantly: whether
+    [ty] gives out a coroutine with that frame (covariant), takes one in
+    (contravariant), or both (invariant). *)
+val of_frames
+  :  con:Variance.of_con
+  -> (Type.ty, Nothing.t) Type.Var.t list
+  -> Type.ty
+  -> Variance.t list

@@ -345,7 +345,8 @@ let iter_ptr_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
         go ~ty ~layout:place.layout ~src:(Addr.add src place.offset)
       in
       match ty with
-      | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> f ~ty ~layout src
+      | TCode _ | TArrow _ | TPackage _ | TImplicit _ | TCoroutine _ | TFrame _
+        -> f ~ty ~layout src
       | TTuple elem_tys ->
         List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
           let%bind () = acc in
@@ -428,7 +429,13 @@ let ty_may_contain_exn_tag rt_types ty =
   let resolver = Runtime_types.resolver rt_types in
   let rec go ~active_cons ~active_nodes ty =
     match Type_layout_util.expand_ty rt_types ty with
-    | TVar _ | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> false
+    | TVar _
+    | TCode _
+    | TArrow _
+    | TPackage _
+    | TImplicit _
+    | TCoroutine _
+    | TFrame _ -> false
     | TTuple elem_tys -> List.exists elem_tys ~f:(go ~active_cons ~active_nodes)
     | TRecord { id; row } | TVariant { id; row } ->
       if Set.mem active_nodes id
@@ -499,7 +506,13 @@ let iter_exn_tag_leaves rt_types ~ty ~layout ~src ~f : unit Or_error.t =
         go ~ty ~layout:place.layout ~src:(Addr.add src place.offset)
       in
       match ty with
-      | TVar _ | TCode _ | TArrow _ | TPackage _ | TImplicit _ -> Ok ()
+      | TVar _
+      | TCode _
+      | TArrow _
+      | TPackage _
+      | TImplicit _
+      | TCoroutine _
+      | TFrame _ -> Ok ()
       | TTuple elem_tys ->
         List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc ty ->
           let%bind () = acc in
@@ -750,7 +763,7 @@ let collect_reachable_fns
       else (
         let ty = Type_layout_util.expand_ty rt_types ty in
         match ty with
-        | TVar _ | TCode _ | TImplicit _ -> Ok ()
+        | TVar _ | TCode _ | TImplicit _ | TCoroutine _ | TFrame _ -> Ok ()
         | TPackage psig ->
           let addr = Memory.load_addr src in
           if Addr.is_non_pointer addr || not (visit_addr ~ty addr)
@@ -1119,7 +1132,7 @@ let is_pure_static_graph ~eval_lower ~state ~rt_types ~ty ~layout ~src =
       let ty = Type_layout_util.expand_ty rt_types ty in
       match ty with
       | TVar _ | TImplicit _ -> true
-      | TCode _ -> false
+      | TCode _ | TCoroutine _ | TFrame _ -> false
       | TPackage psig ->
         let addr = Memory.load_addr src in
         if Addr.is_non_pointer addr
@@ -2089,7 +2102,8 @@ let lower_persistent_global
               relocs.(byte_off / 8) <- Some (Static_data.Word.Static_addr sid))
           in
           match ty with
-          | TArrow _ | TPackage _ | TImplicit _ -> emit_static_leaf ()
+          | TArrow _ | TPackage _ | TImplicit _ | TCoroutine _ | TFrame _ ->
+            emit_static_leaf ()
           | TTuple elem_tys ->
             List.foldi elem_tys ~init:(Ok ()) ~f:(fun i acc elem_ty ->
               let%bind () = acc in

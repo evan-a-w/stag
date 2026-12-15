@@ -361,6 +361,8 @@ module Ty_entry = struct
       | Absent
       | Presence_var
       | Package
+      | Coroutine
+      | Frame
     [@@deriving sexp_of, equal, compare, hash, enumerate]
   end
 

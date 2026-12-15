@@ -1067,6 +1067,9 @@ let print_parts ty =
       go_ty ty1;
       go_ty ty2
     | TTuple tys -> List.iter tys ~f:go_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.iter [ arg; yield; ret; frame ] ~f:go_ty
+    | TFrame { id = _; args } -> List.iter args ~f:go_ty
     | TCode { inner; context } ->
       go_ty inner;
       go_row context

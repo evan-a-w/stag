@@ -2,6 +2,7 @@ open! Import
 
 val instantiate_types
   :  Fresh.t
+  -> type_env:Type_env.t
   -> rank:Type.Rank.t
   -> (string * Type.arg) list
   -> Compiled_sig.Param.t list
@@ -96,6 +97,10 @@ module Synthesized : sig
         ; tail_var : (Type.row, Type.bound) Type.Var.t
         }
     | Recursive_self of int
+    | Coroutine_frame of
+        { layout : Coroutine_frame_info.Layout.t
+        ; held : (Type.ty * resolved option) list
+        } (** A coroutine frame, by what it holds. *)
 
   and resolved =
     | Static of Module_path.t

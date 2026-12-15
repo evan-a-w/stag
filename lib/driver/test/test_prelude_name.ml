@@ -97,6 +97,9 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.step: variant type
     prelude.Yield: constructor of type step
     prelude.box: abstract type
+    prelude.call: value : {F : Fn_mut} -> ptr[F.t] @ local -> F.arg -> F.ret
+    prelude.resume: value : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
+    prelude.call_read_only: value : {F : Fn} -> ptr[F.t] @ local read_only -> F.arg -> F.ret
     prelude.Copy: module type
     prelude.Free: module type
     prelude.list: variant type

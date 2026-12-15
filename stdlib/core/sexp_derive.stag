@@ -655,7 +655,7 @@ let declared ty =
 let type_param_names (decl : Stag.Type.Decl.t) =
   let param p =
     match p with
-    | Stag.Type_decl.Param.Ty a -> a
+    | Stag.Type_decl.Param.Ty a | Stag.Type_decl.Param.Unsized_ty a -> a
     | Stag.Type_decl.Param.Row _ ->
       raise (derive_failure "row parameters are not supported")
     | Stag.Type_decl.Param.Mode _ ->

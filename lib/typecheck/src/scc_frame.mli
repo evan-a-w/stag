@@ -28,6 +28,9 @@ type t = private
   ; mutable implicit_mode_vars : (string * Mode.Var.t) list
   (** Per-SCC mode variables instantiated for enclosing
       [implicit module M ['m : mode]] parameters. *)
+  ; mutable frame_checks : Frame_recursion.Pending.t list
+  (** The coroutine literals of its code, latest first, finished with its
+      component. *)
   }
 
 val create : int -> t Kind.t -> t
@@ -35,6 +38,12 @@ val add_pending : t -> Toplevel_binding.t -> unit
 val add_quoting : t -> Quoted_use.t -> unit
 val add_reopened : t -> Local_uses.Generalized.t -> unit
 val add_implicit_mode_vars : t -> (string * Mode.Var.t) list -> unit
+val add_frame_check : t -> Frame_recursion.Pending.t -> unit
+val frame_checks : t -> Frame_recursion.Pending.t list
+
+(** Its frame checks, which it no longer has: of code within no toplevel, which
+    its checker finishes itself. *)
+val take_frame_checks : t -> Frame_recursion.Pending.t list
 
 (** The type of the uses the code of [t], a member of a component being
     inferred, makes of its member [sibling]: one of its own, the same for each
@@ -68,5 +77,6 @@ val absorb : t -> child:t -> unit
 
 (** The code of [t] other than a toplevel's is checked and run: it is part of
     the component of the toplevel it was within, if any. Code within none is
-    checked only where no toplevel is being checked, so leaves none unfinished. *)
+    checked only where no toplevel is being checked, so leaves none unfinished
+    (its frame checks taken by [take_frame_checks]). *)
 val hand_over : t -> unit

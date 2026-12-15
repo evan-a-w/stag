@@ -772,8 +772,24 @@ module Expr = struct
           Package_slot { pkg = sub pkg; index; slot_kinds }
       in
       Dynamic_exn_construct { source; modalities; args = subs args }
+    | Coroutine { id = _; arg; arg_annot; ret_annot; unboxed_closure; body } ->
+      Coroutine
+        { arg = Pattern.Generated arg
+        ; arg_annot
+        ; ret_annot
+        ; body = sub body
+        ; unboxed_closure
+        }
+    | Yield inner -> Yield (sub inner)
+    | Yield_from { child; child_is_ptr = _; arg; resume = _; yield_ty = _ } ->
+      Yield_from (sub child, sub arg)
     | Expect expected -> Expect expected
     | Type ty -> Type ty
+    | Coroutine_frame { op; _ } ->
+      raise_s
+        [%message
+          "Source.generated_view: a frame's synthesised operation is not code"
+            (op : Typed.Frame_op.t)]
     | External { symbol; signature = _; at_compile_time = _ } ->
       raise_s
         [%message

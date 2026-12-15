@@ -327,6 +327,7 @@ let is_bracketed e =
 let type_param (param : Type_decl.Param.t Located.t) =
   match param.txt with
   | Ty name -> tyvar name
+  | Unsized_ty name -> tyvar name ^^ text " : unsized"
   | Row name -> text ("{..'" ^ name ^ "}")
   | Mode name -> tyvar name ^^ text " : mode"
 ;;

@@ -278,6 +278,8 @@ module Make (B : Builder) = struct
   let type_param ({ txt; loc = _ } : Type_decl.Param.t Located.t) =
     match txt with
     | Ty var -> con (stag [ "Type_decl"; "Param" ] "Ty") [ B.string var ]
+    | Unsized_ty var ->
+      con (stag [ "Type_decl"; "Param" ] "Unsized_ty") [ B.string var ]
     | Row var -> con (stag [ "Type_decl"; "Param" ] "Row") [ B.string var ]
     | Mode var -> con (stag [ "Type_decl"; "Param" ] "Mode") [ B.string var ]
   ;;

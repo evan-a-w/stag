@@ -1377,6 +1377,10 @@ and eval t ctx env (expr : Typed.Expr.t) ~tail : Value.t =
   | Package_addr_mut _
   | Fresh_exn _
   | Dynamic_exn_construct _
+  | Coroutine _
+  | Yield _
+  | Yield_from _
+  | Coroutine_frame _
   | Error _ ->
     unsupported
       !"%{Sexp}"

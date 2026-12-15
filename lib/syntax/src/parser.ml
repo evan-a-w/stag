@@ -2773,9 +2773,13 @@ let type_param t : Type_decl.Param.t Located.t =
        advance t;
        advance t;
        since t start (Type_decl.Param.Mode var.txt)
+     | Colon, Lident "unsized" ->
+       advance t;
+       advance t;
+       since t start (Type_decl.Param.Unsized_ty var.txt)
      | Colon, _ ->
        advance t;
-       expected t "`mode`, the only kind a parameter is declared with"
+       expected t "`mode` or `unsized`"
      | _ -> located ~loc:var.loc (Type_decl.Param.Ty var.txt))
   | Lbrace ->
     advance t;

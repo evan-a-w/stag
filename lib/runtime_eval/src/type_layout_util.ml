@@ -134,6 +134,7 @@ let error_of_runtime_type_error ~where ~ty (error : Runtime_types.Error.t) =
   | Row_expected _
   | Recursive _
   | Error_type
+  | Coroutine_frame
   | Too_deep _
   | Too_large _
   | Layout _ -> Error.create_s detail

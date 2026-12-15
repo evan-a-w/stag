@@ -84,6 +84,7 @@ module Expected : sig
     }
 
   val of_mode : Mode.Var.t -> t
+  val mode : t -> Mode.Var.t
   val fresh : Ctx.t -> t
   val quoted : Ctx.t -> t * Mode.Var.t
   val is_tail : t -> bool
@@ -126,6 +127,7 @@ end = struct
     { mode; region = Nontail; stack = None; applied = false; shape = None }
   ;;
 
+  let mode t = t.mode
   let fresh ctx = of_mode (Ctx.fresh ctx)
 
   let quoted ctx =
@@ -1257,6 +1259,171 @@ let store ctx expected ~loc ~target ~value =
   target, value
 ;;
 
+module Coroutine = struct
+  let frame ctx expected ~loc f =
+    let frame = Ctx.fresh ctx in
+    let result = f frame in
+    joins
+      ctx
+      expected
+      frame
+      ~loc
+      ~why:"the coroutine's frame holds what it captures";
+    result
+  ;;
+
+  let body ctx ~res_mode ~ty f =
+    Function.body' ctx ~res_mode ~ty ~what:"the coroutine" ~region:Nontail f
+  ;;
+
+  (* As a function's result: a value handed out at a suspension, which ends the
+     resume's region. *)
+  let yielded ctx (expected : Expected.t) ~yield_mode ~ty ~loc f =
+    runs ctx expected Portable ~loc ~why:"it suspends the coroutine";
+    let inner = Expected.fresh ctx in
+    let (value : Typed.Expr.t) = f inner in
+    let loc = value.loc in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.at_least
+         yield_mode
+         Stage
+         Portable
+         (reason ~loc "it is yielded, when the coroutine is resumed"));
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.at_most
+        ~crossing
+        inner.mode
+        Locality
+        Regional
+        (reason ~loc "it is yielded, ending the resume's region"));
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.submode
+        ~crossing
+        ~locality:Mode.Locality_map.release
+        inner.mode
+        yield_mode
+        (reason ~loc "the coroutine yields it"));
+    value
+  ;;
+
+  (* As a parameter: given by whoever resumes the coroutine, differing between
+     resumes. *)
+  let given ctx expected ~mode ~ty ~loc ~why =
+    let value =
+      stage_at_least
+        ctx
+        Portable
+        ~loc
+        ~why:(sprintf "%s, which may differ between resumes" why)
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.submode
+         ~locality:Mode.Locality_map.borrow
+         mode
+         value
+         (reason ~loc why));
+    joins ctx expected value ~ty ~loc ~why
+  ;;
+
+  let resumed ctx expected ~arg_mode ~ty ~loc =
+    given
+      ctx
+      expected
+      ~mode:arg_mode
+      ~ty
+      ~loc
+      ~why:"it is what the coroutine is resumed with"
+  ;;
+
+  let param ctx ~arg_mode ~loc =
+    let mode =
+      stage_at_least
+        ctx
+        Portable
+        ~loc
+        ~why:"it is a coroutine's parameter, which may differ between resumes"
+    in
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.submode
+         ~locality:Mode.Locality_map.borrow
+         arg_mode
+         mode
+         (reason ~loc "the first resume passes it"));
+    mode
+  ;;
+
+  let child ctx expected ~loc f =
+    runs ctx expected Portable ~loc ~why:"it runs a coroutine";
+    evaluate ctx expected ~loc ~why:"it is run by [yield_from]" f
+  ;;
+
+  let through_pointer ctx pointer_mode ~loc =
+    writable
+      ctx
+      pointer_mode
+      ~loc
+      ~why:"[yield_from] resumes the coroutine it points to, changing it"
+  ;;
+
+  let forwards ctx ~child_arg ~child_yield ~arg_mode ~yield_mode ~loc =
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.submode
+         arg_mode
+         child_arg
+         (reason ~loc "[yield_from] resumes the child with it"));
+    Ctx.add
+      ctx
+      ~loc
+      (Mode.Var.submode
+         child_yield
+         yield_mode
+         (reason ~loc "[yield_from] yields what the child yields"))
+  ;;
+
+  let live_across ctx ~mode ~ty ~name ~suspension =
+    Ctx.add_crossing ~ty ctx ~loc:suspension (fun crossing ->
+      Mode.Var.at_most
+        ~crossing
+        mode
+        Locality
+        Global
+        (reason
+           ~loc:suspension
+           (sprintf "%s is live across this suspension of the coroutine" name)))
+  ;;
+
+  let child_arg ctx expected ~arg_mode ~ty ~loc f =
+    let value, mode =
+      evaluate ctx expected ~loc ~why:"[yield_from] passes it to the child" f
+    in
+    Ctx.add_crossing ~ty ctx ~loc (fun crossing ->
+      Mode.Var.submode
+        ~crossing
+        mode
+        arg_mode
+        (reason ~loc "it is the first argument of the coroutine run"));
+    value
+  ;;
+
+  let returned ctx expected ~ret_mode ~ty ~loc =
+    given
+      ctx
+      expected
+      ~mode:ret_mode
+      ~ty
+      ~loc
+      ~why:"it is what the coroutine run by [yield_from] returns"
+  ;;
+end
+
 let array_literal ctx expected ~loc ~elem_ty ~items =
   let res = Ctx.fresh ctx in
   let made_reason = reason ~loc "the array is made" in
@@ -2076,6 +2243,28 @@ let array_get ctx =
     }
   ; { arg = local_side; res = Var elem; curry = Arrow_modes.default_curry }
   ]
+;;
+
+let coroutine_resume ctx ~(modes : Coroutine_modes.t) =
+  let frame = array_mutated_arg ctx in
+  let partial = array_partial ctx ~held:[ frame ] in
+  let step = Ctx.fresh ctx in
+  let why = Mode.Reason.create "a step holds what the coroutine gives out" in
+  List.iter [ modes.yield; modes.ret ] ~f:(fun side ->
+    Mode.Var.submode
+      (Arrow_modes.Side.to_var ctx.Ctx.modes ~rank:ctx.rank side)
+      step
+      why
+    |> Result.iter_error ~f:(fun error ->
+      raise_s [%message "coroutine_resume" (error : Mode.Error.t)]));
+  ( { Arrow_modes.arg = Var frame
+    ; res = Var partial
+    ; curry = Arrow_modes.default_curry
+    }
+  , { Arrow_modes.arg = modes.arg
+    ; res = Var step
+    ; curry = Arrow_modes.default_curry
+    } )
 ;;
 
 let array_set ctx =

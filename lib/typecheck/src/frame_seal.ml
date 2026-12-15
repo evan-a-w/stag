@@ -1,0 +1,285 @@
+open! Import
+
+let seal_val fresh type_env ~viewpoint ~value ~wildcards ty =
+  let variances =
+    Param_variance.of_frames
+      ~con:(Type_env.variances ~viewpoint type_env)
+      wildcards
+      ty
+  in
+  let sealed =
+    List.filter_mapi
+      (List.zip_exn wildcards variances)
+      ~f:(fun index -> function
+      | var, (Variance.Covariant | Invariant) -> Some (index, var)
+      | _, (Contravariant | Bivariant) -> None)
+  in
+  if not (List.is_empty sealed)
+  then (
+    let sealed_ids =
+      Int.Set.of_list
+        (List.map sealed ~f:(fun (_, (var : (Type.ty, Nothing.t) Type.Var.t)) ->
+           var.id))
+    in
+    let args =
+      List.filter_map (Type.ty_vars ty) ~f:(fun var ->
+        Option.some_if (not (Set.mem sealed_ids var.id)) (Type.TVar var))
+    in
+    List.iter sealed ~f:(fun (index, var) ->
+      let frame = Type.TFrame { id = Sealed { value; index }; args } in
+      match Unify.unify_ty fresh ~ty1:(TVar var) ~ty2:frame with
+      | Ok () -> ()
+      | Error error ->
+        raise_s
+          [%message
+            "Frame_seal: a fresh frame variable is any frame"
+              (error : Unification_error.t)]))
+;;
+
+module Abstract_types = struct
+  type t =
+    { witnesses : Sealed_frames.Witness.t option Canonical_name.Table.t
+    ; reported : Canonical_name.Hash_set.t
+    }
+
+  let create () =
+    { witnesses = Canonical_name.Table.create ()
+    ; reported = Canonical_name.Hash_set.create ()
+    }
+  ;;
+
+  let add t name = Hashtbl.set t.witnesses ~key:name ~data:None
+
+  let infer t name witness =
+    Hashtbl.set t.witnesses ~key:name ~data:(Some witness)
+  ;;
+
+  let reported t name = Hash_set.add t.reported name
+
+  let undetermined t =
+    Hashtbl.filter_mapi t.witnesses ~f:(fun ~key ~data ->
+      match data with
+      | None when not (Hash_set.mem t.reported key) -> Some ()
+      | None | Some _ -> None)
+    |> Hashtbl.keys
+  ;;
+end
+
+module Opened = struct
+  module Frame = struct
+    type t =
+      { id : Frame_id.t
+      ; index : int
+      ; args : Type.ty list
+      ; var : Type.ty
+      }
+  end
+
+  module Abstract = struct
+    type t =
+      { name : Canonical_name.t
+      ; args : Type.ty list
+      ; var : Type.ty
+      }
+  end
+
+  type t =
+    { ty : Type.ty
+    ; frames : Frame.t list
+    ; abstracts : Abstract.t list (** In order of occurrence. *)
+    }
+
+  let ty t = t.ty
+end
+
+let ty_args (args : Type.arg list) =
+  Option.all
+    (List.map args ~f:(function
+      | ATy ty -> Some ty
+      | ARow _ | AMode _ -> None))
+;;
+
+let open_abstract_types fresh ~rank ~abstract_types ty =
+  let abstracts = Queue.create () in
+  let ty =
+    Type.rewrite_cons
+      ty
+      ~id:(fun () -> Fresh.id fresh)
+      ~needs_rewrite:(Hashtbl.mem abstract_types.Abstract_types.witnesses)
+      ~rewrite_con:(fun ~expanding:_ name args ->
+        match Hashtbl.find abstract_types.witnesses name, ty_args args with
+        | Some (Some witness), Some args ->
+          `Replace (Sealed_frames.Witness.instantiate witness fresh args)
+        | Some None, Some args ->
+          let var = Type.TVar (Fresh.var fresh ~rank) in
+          Queue.enqueue abstracts { Opened.Abstract.name; args; var };
+          `Replace var
+        | None, _ | Some _, None -> `Unchanged)
+  in
+  ty, Queue.to_list abstracts
+;;
+
+let open_ fresh ~rank ~value ~abstract_types ty =
+  let ty, abstracts = open_abstract_types fresh ~rank ~abstract_types ty in
+  let frames = Frame_id.Table.create () in
+  let needs_rewrite : Frame_id.t -> bool = function
+    | Sealed { value = value'; index = _ } -> Canonical_name.equal value value'
+    | Literal _ -> false
+  in
+  let ty =
+    Type.rewrite_frames
+      ty
+      ~id:(fun () -> Fresh.id fresh)
+      ~needs_rewrite
+      ~rewrite_frame:(fun id args ->
+        (* Every occurrence of one sealed frame of a [val] has the same
+           arguments: the [val]'s type variables. *)
+        let frame : Opened.Frame.t =
+          Hashtbl.find_or_add frames id ~default:(fun () ->
+            let index =
+              match id with
+              | Sealed { index; value = _ } -> index
+              | Literal _ -> raise_s [%message "Frame_seal.open_: a literal"]
+            in
+            { Opened.Frame.id
+            ; index
+            ; args
+            ; var = Type.TVar (Fresh.var fresh ~rank)
+            })
+        in
+        frame.var)
+  in
+  { Opened.ty
+  ; frames =
+      Hashtbl.data frames
+      |> List.sort ~compare:(fun (a : Opened.Frame.t) b ->
+        Int.compare a.index b.index)
+  ; abstracts
+  }
+;;
+
+(* [definition] over [params] (distinct unbound variables): [None] if it reaches
+   any other variable. *)
+let witness fresh ~params definition =
+  let ids =
+    Int.Set.of_list (List.map params ~f:(fun (v : _ Type.Var.t) -> v.id))
+  in
+  let closed =
+    Type.iter_ty
+      { ty =
+          (fun ~guarded:_ var -> if Set.mem ids var.id then Ok () else Error ())
+      ; row = (fun ~guarded:_ _ -> Error ())
+      ; presence = (fun ~guarded:_ _ -> Error ())
+      ; mode = (fun _ -> Ok ())
+      }
+      definition
+  in
+  match closed with
+  | Error () -> None
+  | Ok () ->
+    let params' =
+      List.map params ~f:(fun (_ : _ Type.Var.t) ->
+        Type.Var.create (Fresh.id fresh) Generic)
+    in
+    Some
+      { Sealed_frames.Witness.params = params'
+      ; definition =
+          Sealed_frames.Witness.instantiate
+            { params; definition }
+            fresh
+            (List.map params' ~f:(fun var -> Type.TVar var))
+      }
+;;
+
+let distinct_vars args =
+  let vars =
+    List.filter_map args ~f:(fun arg ->
+      match Type.canonical_ty arg with
+      | TVar ({ state = Unbound _; _ } as var) -> Some var
+      | _ -> None)
+  in
+  Option.some_if
+    (List.length vars = List.length args
+     && not
+          (List.contains_dup vars ~compare:(fun (a : _ Type.Var.t) b ->
+             Int.compare a.id b.id)))
+    vars
+;;
+
+(* The implementation gives the sealed frame itself, as a module seen through
+   its own signature does. *)
+let is_itself (frame : Opened.Frame.t) ~params =
+  match Type.canonical_ty frame.var with
+  | TFrame { id; args } ->
+    Frame_id.equal id frame.id
+    &&
+      (match
+         List.for_all2 args params ~f:(fun arg (param : _ Type.Var.t) ->
+           match Type.canonical_ty arg with
+           | TVar var -> var.id = param.id
+           | _ -> false)
+       with
+      | Ok same -> same
+      | Unequal_lengths -> false)
+  | _ -> false
+;;
+
+module Found = struct
+  type t =
+    { frames : (Frame_id.t * Sealed_frames.Witness.t) list
+    ; abstract_types : (Canonical_name.t * Sealed_frames.Witness.t) list
+    }
+end
+
+module Not_found = struct
+  type t =
+    | Frame of int
+    | Abstract_type of Canonical_name.t
+end
+
+let frame_witnesses fresh (opened : Opened.t) =
+  List.fold_result opened.frames ~init:[] ~f:(fun acc frame ->
+    match distinct_vars frame.args with
+    | None -> Error (Not_found.Frame frame.index)
+    | Some params when is_itself frame ~params -> Ok acc
+    | Some params ->
+      (match witness fresh ~params (Type.canonical_ty frame.var) with
+       | None -> Error (Not_found.Frame frame.index)
+       | Some witness -> Ok ((frame.id, witness) :: acc)))
+  |> Result.map ~f:List.rev
+;;
+
+(* The first occurrence of each abstract type defines it; every other must be
+   that definition at its arguments. *)
+let abstract_type_witnesses fresh (opened : Opened.t) =
+  List.fold_result
+    opened.abstracts
+    ~init:Canonical_name.Map.empty
+    ~f:(fun found ({ name; args; var } : Opened.Abstract.t) ->
+      let not_found = Not_found.Abstract_type name in
+      match Map.find found name with
+      | Some witness ->
+        Unify.unify_ty
+          fresh
+          ~ty1:var
+          ~ty2:(Sealed_frames.Witness.instantiate witness fresh args)
+        |> Result.map ~f:(fun () -> found)
+        |> Result.map_error ~f:(fun (_ : Unification_error.t) -> not_found)
+      | None ->
+        let%bind.Result params =
+          Result.of_option (distinct_vars args) ~error:not_found
+        in
+        let%map.Result witness =
+          Result.of_option
+            (witness fresh ~params (Type.canonical_ty var))
+            ~error:not_found
+        in
+        Map.set found ~key:name ~data:witness)
+  |> Result.map ~f:Map.to_alist
+;;
+
+let witnesses fresh opened =
+  let%bind.Result frames = frame_witnesses fresh opened in
+  let%map.Result abstract_types = abstract_type_witnesses fresh opened in
+  { Found.frames; abstract_types }
+;;

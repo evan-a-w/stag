@@ -14,3 +14,6 @@ module Module_path = Stag_types.Module_path
 module Mode = Stag_mode
 module Type_table = Stag_types.Type_table
 module Canonical_name = Stag_types.Canonical_name
+module Coroutine_id = Stag_types.Coroutine_id
+module Frame_id = Stag_types.Frame_id
+module Coroutine_modes = Stag_types.Coroutine_modes

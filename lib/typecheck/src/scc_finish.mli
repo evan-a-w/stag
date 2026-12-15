@@ -26,4 +26,9 @@ val finish_scc
   -> siblings:Quoted_use.t list
   -> reopened:Local_uses.Generalized.t list
   -> implicit_mode_vars:(string * Mode.Var.t) list
+  -> frame_checks:Frame_recursion.Pending.t list
   -> unit
+
+(** Of code within no toplevel, about to be handed over: completes and checks
+    the frames of its coroutine literals, as no component will. *)
+val finish_code_frames : Fresh.t -> Program_env.t -> Scc_frame.t -> unit

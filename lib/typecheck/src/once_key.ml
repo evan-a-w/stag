@@ -9,7 +9,7 @@ module Error_key = struct
     [@@deriving compare, equal, hash, sexp_of]
 
     let of_param : Syntax.Type_decl.Param.t -> t = function
-      | Ty s -> Ty s
+      | Ty s | Unsized_ty s -> Ty s
       | Row s -> Row s
       | Mode s -> Mode s
     ;;
@@ -207,6 +207,10 @@ module Error_key = struct
           { type_name : string
           ; param : string
           }
+      | Unsized_type_parameter of
+          { type_name : string
+          ; param : string
+          }
       | Duplicate_constructor of Canonical_name.t
       | Duplicate_field of Canonical_name.t
       | Repeated_field of string
@@ -276,6 +280,36 @@ module Error_key = struct
       | Not_recursive of string
       | Contradictory_bound
       | Misplaced_modality
+      | Frame_wildcard_in_declaration
+      | Sealed_frame_not_determined of
+          { name : string
+          ; index : int
+          }
+      | Abstract_type_not_inferred of
+          { type_name : string
+          ; value : string
+          }
+      | Yield_outside_coroutine of Typecheck_error.Yield_kind.t
+      | Yield_across_function of
+          { what : Typecheck_error.Yield_kind.t
+          ; function_loc : Loc.t
+          }
+      | Yield_in_unboxed_closure of Typecheck_error.Yield_kind.t
+      | Yield_from_not_coroutine of Type_key.t
+      | Coroutine_parameter_not_exhaustive of string
+      | Recursive_frame of
+          { name : string
+          ; ty : Type_key.t
+          }
+      | Not_callable of Type_key.t
+      | Callable_not_mutable of
+          { name : string
+          ; ty : Type_key.t
+          }
+      | Yielding_function_misuse of
+          { name : string
+          ; misuse : Typecheck_error.Yielding_misuse.t
+          }
       | Locality_in_mode_argument
       | Relative_locality_modality
       | Mode_variable_in_declaration of Syntax.Mode_expr.Var_name.t
@@ -485,6 +519,8 @@ module Error_key = struct
       | Duplicate_type s -> Duplicate_type s
       | Duplicate_type_parameter { type_name; param } ->
         Duplicate_type_parameter { type_name; param }
+      | Unsized_type_parameter { type_name; param } ->
+        Unsized_type_parameter { type_name; param }
       | Duplicate_constructor s -> Duplicate_constructor s
       | Duplicate_field s -> Duplicate_field s
       | Repeated_field s -> Repeated_field s
@@ -545,6 +581,26 @@ module Error_key = struct
       | Not_recursive name -> Not_recursive name
       | Contradictory_bound -> Contradictory_bound
       | Misplaced_modality -> Misplaced_modality
+      | Frame_wildcard_in_declaration -> Frame_wildcard_in_declaration
+      | Sealed_frame_not_determined { name; index } ->
+        Sealed_frame_not_determined { name; index }
+      | Abstract_type_not_inferred { type_name; value } ->
+        Abstract_type_not_inferred { type_name; value }
+      | Yield_outside_coroutine what -> Yield_outside_coroutine what
+      | Yield_across_function { what; function_loc } ->
+        Yield_across_function { what; function_loc }
+      | Yield_in_unboxed_closure what -> Yield_in_unboxed_closure what
+      | Yield_from_not_coroutine ty ->
+        Yield_from_not_coroutine (Type_key.of_ty ty)
+      | Coroutine_parameter_not_exhaustive s ->
+        Coroutine_parameter_not_exhaustive s
+      | Recursive_frame { name; ty } ->
+        Recursive_frame { name; ty = Type_key.of_ty ty }
+      | Not_callable ty -> Not_callable (Type_key.of_ty ty)
+      | Callable_not_mutable { name; ty } ->
+        Callable_not_mutable { name; ty = Type_key.of_ty ty }
+      | Yielding_function_misuse { name; misuse } ->
+        Yielding_function_misuse { name; misuse }
       | Locality_in_mode_argument -> Locality_in_mode_argument
       | Relative_locality_modality -> Relative_locality_modality
       | Mode_variable_in_declaration s -> Mode_variable_in_declaration s

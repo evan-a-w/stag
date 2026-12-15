@@ -164,6 +164,22 @@ let intrinsic_type t (scope : Scope.t) (intrinsic : Intrinsic.t) ~loc =
             ~modality:(Mode_rules.meet_cells modes first second ~loc)
             s
             b))
+  | Coroutine_resume ->
+    let arg = fresh_sized_ty () in
+    let yield = fresh_sized_ty () in
+    let ret = fresh_sized_ty () in
+    let modes = Coroutine_modes.fresh (Fresh.modes t) ~rank:scope.rank in
+    let ptr_modes, call_modes =
+      Mode_rules.coroutine_resume (Scope.modes scope) ~modes
+    in
+    Type.TArrow
+      ( Type.ptr
+          (TCoroutine { arg; yield; ret; frame = Scope.fresh_ty t scope; modes })
+      , Type.TArrow
+          ( arg
+          , Type.TCon (Prelude_name.step, [ ATy yield; ATy ret ])
+          , call_modes )
+      , ptr_modes )
   | Assume_global ->
     (* Only its locality is assumed. *)
     let ty = fresh_sized_ty () in

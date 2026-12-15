@@ -311,6 +311,8 @@ module Defs = struct
 
   and type_decl_param =
     | Ty of string
+    | Unsized_ty of string
+    (** ['a : unsized], of an implicit module: it may stand for an unsized type. *)
     | Row of string
     | Mode of string (** ['p : mode] *)
 
@@ -766,18 +768,21 @@ module Type_decl = struct
   module Param = struct
     type t = type_decl_param =
       | Ty of string
+      | Unsized_ty of string
       | Row of string
       | Mode of string
 
     let sexp_of_t = sexp_of_type_decl_param
     let compare = compare_type_decl_param
     let equal = equal_type_decl_param
-    let name (Ty name | Row name | Mode name) = name
+    let name (Ty name | Unsized_ty name | Row name | Mode name) = name
 
     let same_kind a b =
       match a, b with
-      | Ty _, Ty _ | Row _, Row _ | Mode _, Mode _ -> true
-      | (Ty _ | Row _ | Mode _), _ -> false
+      | (Ty _ | Unsized_ty _), (Ty _ | Unsized_ty _)
+      | Row _, Row _
+      | Mode _, Mode _ -> true
+      | (Ty _ | Unsized_ty _ | Row _ | Mode _), _ -> false
     ;;
   end
 

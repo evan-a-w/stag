@@ -61,6 +61,89 @@ exception Coroutine_running
 
 let raise = Intrinsic.raise
 
+(* Runs a coroutine frame to its next yield or its end. *)
+let resume_frame (c : ptr[('a =['y]=> 'r)['k]] @ local) (a : 'a) : step['y, 'r] with 'k : unsized =
+  Intrinsic.coroutine_resume c a
+
+(* Calls [fun p =>> e]: a resume, which only ever yields. *)
+let call_unboxed_closure (c : ptr[('a =['b]=> never)['k]] @ local) (a : 'a) : 'b with 'k : unsized =
+  match Intrinsic.coroutine_resume c a with
+  | Yield b -> b
+
+(* A resumable computation: [resume] runs it to its next yield or its end. Its
+   [t] may be unsized, as it is only resumed through a pointer: a combinator
+   holding coroutines by value takes their types as sized type parameters. *)
+module type Coroutine = sig
+  type t : unsized
+  type arg
+  type yield
+  type ret
+  val resume : ptr[t] @ local -> arg -> step[yield, ret]
+end
+
+implicit module Coroutine_frame ['a, 'y, 'r, 'k : unsized] : Coroutine with type t = ('a =['y]=> 'r)['k] with type arg = 'a with type yield = 'y with type ret = 'r = struct
+  type t = ('a =['y]=> 'r)['k]
+  type arg = 'a
+  type yield = 'y
+  type ret = 'r
+  let resume (c : ptr[t] @ local) (a : arg) : step[yield, ret] = resume_frame c a
+end
+
+let resume {C : Coroutine} (c : ptr[C.t] @ local) (a : C.arg) : step[C.yield, C.ret] = C.resume c a
+
+(* A callable that only reads itself: [f x] of a read-only [f]. *)
+module type Fn = sig
+  type t : unsized
+  type arg
+  type ret
+  val call : ptr[t] @ local read_only -> arg -> ret
+end
+
+(* A callable that may change itself as it is called: [f x] of a mutable [f]. *)
+module type Fn_mut = sig
+  type t : unsized
+  type arg
+  type ret
+  val call : ptr[t] @ local -> arg -> ret
+end
+
+let call {F : Fn_mut} (f : ptr[F.t] @ local) (a : F.arg) : F.ret = F.call f a
+
+let call_read_only {F : Fn} (f : ptr[F.t] @ local read_only) (a : F.arg) : F.ret =
+  F.call f a
+
+implicit module Arrow_fn ['a, 'b] : Fn with type t = 'a -> 'b with type arg = 'a with type ret = 'b = struct
+  type t = 'a -> 'b
+  type arg = 'a
+  type ret = 'b
+  let call (f : ptr[t] @ local read_only) (a : arg) : ret = f.* a
+end
+
+(* [fun p =>> e]: each call is a resume, which only ever yields. *)
+implicit module Unboxed_closure_fn_mut ['a, 'b, 'k : unsized] : Fn_mut with type t = ('a =['b]=> never)['k] with type arg = 'a with type ret = 'b = struct
+  type t = ('a =['b]=> never)['k]
+  type arg = 'a
+  type ret = 'b
+  let call (c : ptr[t] @ local) (a : arg) : ret = call_unboxed_closure c a
+end
+
+implicit module Fn_mut_of_fn {F : Fn} : Fn_mut with type t = F.t with type arg = F.arg with type ret = F.ret = struct
+  type t = F.t
+  type arg = F.arg
+  type ret = F.ret
+  let call (f : ptr[t] @ local) (a : arg) : ret = F.call f a
+end [@@implicit.fallback]
+
+(* A coroutine, a frame or a user one: each call is a resume. A fallback, so
+   that an unboxed closure's call is [Unboxed_closure_fn_mut]'s. *)
+implicit module Fn_mut_of_coroutine {C : Coroutine} : Fn_mut with type t = C.t with type arg = C.arg with type ret = step[C.yield, C.ret] = struct
+  type t = C.t
+  type arg = C.arg
+  type ret = step[C.yield, C.ret]
+  let call (c : ptr[t] @ local) (a : arg) : ret = C.resume c a
+end [@@implicit.fallback]
+
+
 (* Ends the program with [code], after flushing its output. *)
 let exit = Intrinsic.exit
 
@@ -1030,7 +1113,7 @@ module Stag = struct
 
   module Type_decl = struct
     module Param = struct
-      type t = Ty of string | Row of string | Mode of string
+      type t = Ty of string | Unsized_ty of string | Row of string | Mode of string
     end
 
     module Kind = struct

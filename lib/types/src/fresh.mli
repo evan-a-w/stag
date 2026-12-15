@@ -29,6 +29,9 @@ val conservative : unit -> t
 
 val id : t -> Type.Id.t
 
+(** A fresh coroutine literal's identity, at [loc]. *)
+val coroutine_id : t -> loc:Loc.t -> Coroutine_id.t
+
 (** What [id] gives next, without taking it. *)
 val next_id : t -> Type.Id.t
 

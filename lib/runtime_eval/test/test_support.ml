@@ -1000,6 +1000,7 @@ let%expect_test "Quote_eval: Value, is_cell, Fn GC-rooting, Generic_fn, \
            ; result_annot = None
            ; mode = None
            ; generalized = false
+           ; yielding = false
            ; body = mk_expr (Var (Free "a", [])) Type.int
            ; in_ = mk_expr (Var (Bound (Local inner_param), [])) Type.int
            })
@@ -1297,6 +1298,7 @@ let caller (u : unit) =
          ; result_annot = None
          ; mode = None
          ; generalized = true
+         ; yielding = false
          ; body =
              mk
                (App

@@ -425,6 +425,18 @@ let expr_or_error
       let%bind e = go names e in
       let%bind fs = fields fs ~key:field_path in
       node (Record_update (e, fs))
+    | Coroutine { id = _; arg; arg_annot; ret_annot; unboxed_closure; body } ->
+      let names = Names.bind names (Typed.Pattern.idents arg) in
+      let%bind arg = pattern names arg in
+      let%bind body = go names body in
+      node (Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure })
+    | Yield value ->
+      let%bind value = go names value in
+      node (Yield value)
+    | Yield_from { child; child_is_ptr = _; arg; resume = _; yield_ty = _ } ->
+      let%bind child = go names child in
+      let%bind arg = go names arg in
+      node (Yield_from (child, arg))
     | Match { scrutinee; cases; exception_cases } ->
       let%bind scrutinee = go names scrutinee in
       let case ~exception_ (p, body) =
@@ -478,6 +490,10 @@ let expr_or_error
         [%message "A first-class module operation cannot be erased to syntax"]
     | External { symbol; signature = _; at_compile_time = _ } ->
       Or_error.error_s [%message "An external is not code" (symbol : string)]
+    | Coroutine_frame { op; _ } ->
+      Or_error.error_s
+        [%message
+          "A frame's synthesised operation is not code" (op : Typed.Frame_op.t)]
     | Type ty -> node (Type ty)
     | Error (_ : Typed.Expr.t list) -> raise Reached
   in

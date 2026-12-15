@@ -69,6 +69,10 @@ module Synthesized = struct
         ; tail_var : (Type.row, Type.bound) Type.Var.t
         }
     | Recursive_self of int
+    | Coroutine_frame of
+        { layout : Coroutine_frame_info.Layout.t
+        ; held : (Type.ty * resolved option) list
+        } (** A coroutine frame, by what it holds. *)
 
   and resolved =
     | Static of Module_path.t
@@ -110,6 +114,7 @@ module Resolved = struct
         | Variant of (string * t option) list
         | Open_row of bool
         | Recursive_self of int
+        | Coroutine_frame of t option list
 
       and t =
         | Static of Module_path.t
@@ -128,7 +133,8 @@ module Resolved = struct
     | Trivial | Open_row _ | Recursive_self _ -> []
     | Box_free { elem_resolved; _ } | Box_copy { elem_resolved; _ } ->
       [ elem_resolved ]
-    | Tuple { elems } -> List.filter_map elems ~f:snd
+    | Tuple { elems } | Coroutine_frame { held = elems; _ } ->
+      List.filter_map elems ~f:snd
     | Record { fields; _ } -> List.filter_map fields ~f:(fun (_, _, r) -> r)
     | Variant { tags; _ } -> List.filter_map tags ~f:(fun (_, _, r) -> r)
   ;;
@@ -156,6 +162,9 @@ module Resolved = struct
     | Record { fields; _ } -> Record (keyed_entries fields)
     | Variant { tags; _ } -> Variant (keyed_entries tags)
     | Open_row { is_variant; _ } -> Open_row is_variant
+    | Coroutine_frame { held; _ } ->
+      Coroutine_frame
+        (List.map held ~f:(fun (_, r_opt) -> Option.map r_opt ~f:key))
     | Recursive_self id -> Recursive_self id
   ;;
 
@@ -457,7 +466,9 @@ let companion_modules_of_ty (ty : Type.ty) : Module_path.t list =
     | TRecord _
     | TVariant _
     | TPackage _
-    | TImplicit _ -> ()
+    | TImplicit _
+    | TCoroutine _
+    | TFrame _ -> ()
   in
   walk ty;
   List.rev !acc
@@ -597,6 +608,9 @@ type match_outcome =
   | Matched of solution
   | Head_mismatch
   | Head_matched_sub_failed of string
+  | Output_mismatch of string
+  (** Its inputs are the goal's, so it is the instance, but a target it
+      determines is not: no other instance may be chosen instead. *)
 
 let format_sub_failure ~cand_name (err : Typecheck_error.t) =
   match err.kind with
@@ -639,6 +653,7 @@ let format_sub_failure ~cand_name (err : Typecheck_error.t) =
 
 let instantiate_types
   fresh
+  ~type_env
   ~rank
   tparams
   (iparams : Compiled_sig.Param.t list)
@@ -649,11 +664,12 @@ let instantiate_types
   else (
     let params = List.map tparams ~f:snd in
     let fresh_args =
-      List.map params ~f:(function
-        | Type.ATy _ -> Type.ATy (Type.TVar (Fresh.var fresh ~rank))
-        | Type.ARow _ -> Type.ARow (Type.RVar (Fresh.var fresh ~rank))
-        | Type.AMode _ ->
-          Type.AMode (Mode_arg.Var (Mode.Var.create (Fresh.modes fresh) ~rank)))
+      Local_module.fresh_type_args
+        fresh
+        ~type_env
+        ~modes:(Fresh.modes fresh)
+        ~rank
+        params
     in
     let subst_ty ty =
       Compiled_sig.substitute_params fresh ~params ~args:fresh_args ty
@@ -671,6 +687,7 @@ let instantiate_candidate (ctx : Context.t) ~loc (cand : Candidate.kind)
   let iparams, sig_ =
     instantiate_types
       fresh
+      ~type_env:ctx.program.type_env
       ~rank
       (Candidate.type_params cand)
       (Candidate.implicit_params cand)
@@ -696,7 +713,11 @@ let instantiate_candidate (ctx : Context.t) ~loc (cand : Candidate.kind)
               let cn = Canonical_name.create param_path name in
               (match kind with
                | Abstract | Abstract_unsized ->
-                 let v = Type.TVar (Fresh.var fresh ~rank) in
+                 let var = Fresh.var fresh ~rank in
+                 (match kind with
+                  | Abstract -> Package_sig.attach_sized_ty var
+                  | _ -> ());
+                 let v = Type.TVar var in
                  Hashtbl.set cn_to_var ~key:cn ~data:v;
                  Some (name, v)
                | Alias rhs ->
@@ -762,6 +783,61 @@ module Mode_node_key = struct
   ;;
 end
 
+module Target_var = struct
+  module T = struct
+    type t =
+      | Ty of int
+      | Row of int
+      | Presence of int
+      | Mode of int
+    [@@deriving compare, sexp_of]
+  end
+
+  include T
+  include Comparable.Make_plain (T)
+
+  (* Of every kind and state: a candidate's are generic. *)
+  let of_ty ty =
+    let vars = Queue.create () in
+    let add key ~guarded:_ (v : (_, _) Type.Var.t) =
+      Queue.enqueue vars (key v.id);
+      Ok ()
+    in
+    let iter : Nothing.t Type.Iter.t =
+      { ty = add (fun id -> Ty id)
+      ; row = add (fun id -> Row id)
+      ; presence = add (fun id -> Presence id)
+      ; mode =
+          (fun v ->
+            Queue.enqueue vars (Mode (Mode.Var.id v));
+            Ok ())
+      }
+    in
+    (match Type.iter_ty iter ty with
+     | Ok () -> ()
+     | Error _ -> .);
+    Set.of_list (Queue.to_list vars)
+  ;;
+end
+
+(* The first is an input; each later one whose variables of every kind are those
+   of the targets before it is an output. *)
+let determined_targets cand =
+  let targets =
+    sig_target_types ~mod_path:(Candidate.mod_path cand) (Candidate.sig_ cand)
+  in
+  List.foldi
+    targets
+    ~init:(Target_var.Set.empty, String.Set.empty)
+    ~f:(fun i (earlier, determined) (name, ty) ->
+      let vars = Target_var.of_ty ty in
+      ( Set.union earlier vars
+      , if i > 0 && Set.is_subset vars ~of_:earlier
+        then Set.add determined name
+        else determined ))
+  |> snd
+;;
+
 let match_candidate
   ~solve
   (ctx : Context.t)
@@ -786,12 +862,19 @@ let match_candidate
       (not (List.is_empty ob.targets))
       && List.for_all ob.targets ~f:(fun (_, g) -> is_bare_unbound_var g)
     in
+    (* A target the candidate determines from the targets before it in its
+       signature (its type's variables are theirs, as [ret] of [t] in [Fn_mut])
+       is an output: matching it improves the goal's variables, as a functional
+       dependency would, rather than requiring them to stay. *)
+    let determined = determined_targets cand in
     let protected_goal_tys =
       if all_bare_vars
       then List.map ob.targets ~f:snd
       else
-        List.filter_map ob.targets ~f:(fun (_, g) ->
-          if is_bare_unbound_var g then None else Some g)
+        List.filter_map ob.targets ~f:(fun (name, g) ->
+          if is_bare_unbound_var g || Set.mem determined name
+          then None
+          else Some g)
     in
     let protected =
       Protected_vars.collect (protected_goal_tys @ pre_inst_cand_tys)
@@ -849,8 +932,8 @@ let match_candidate
                   ~f:(fun node ->
                     Set.mem connected_before (Mode_node_key.of_node node)))
     in
-    let unify_heads () =
-      List.fold_result ob.targets ~init:() ~f:(fun () (tname, goal_ty) ->
+    let unify_heads targets =
+      List.fold_result targets ~init:() ~f:(fun () (tname, goal_ty) ->
         match List.Assoc.find cand_targets tname ~equal:String.equal with
         | None -> Error ()
         | Some cand_ty ->
@@ -858,23 +941,48 @@ let match_candidate
            | Ok () -> Ok ()
            | Error _ -> Error ()))
     in
-    match unify_heads () with
+    let outputs, inputs =
+      List.partition_tf ob.targets ~f:(fun (name, _) -> Set.mem determined name)
+    in
+    let selects =
+      (not (List.is_empty outputs))
+      && (not (List.is_empty inputs))
+      && List.for_all inputs ~f:(fun (_, g) -> not (is_bare_unbound_var g))
+    in
+    let output_mismatch () =
+      let cand_name = Candidate.display_name cand in
+      Output_mismatch
+        (sprintf
+           "%s is the instance, which determines %s"
+           cand_name
+           (List.filter_map outputs ~f:(fun (name, _) ->
+              List.Assoc.find cand_targets name ~equal:String.equal
+              |> Option.map ~f:(fun ty -> name, ty))
+            |> display_targets))
+    in
+    match unify_heads inputs with
     | Error () -> Head_mismatch
+    | Ok () when selects && not (preserved ()) -> Head_mismatch
     | Ok () ->
-      if not (preserved ())
-      then Head_mismatch
-      else (
-        match solve sub_obligations with
-        | Error `Cycle -> Head_mismatch
-        | Error (`Sub_failed msg) -> Head_matched_sub_failed msg
-        (* A bare output of a child can be a protected input of this head. *)
-        | Ok _ when (not (List.is_empty sub_obligations)) && not (preserved ())
-          -> Head_mismatch
-        | Ok solutions ->
-          let args, proofs = List.unzip solutions in
-          Matched
-            ( Candidate.make_resolved cand args
-            , Evidence.Candidate (Candidate.source cand, proofs) )))
+      (match unify_heads outputs with
+       | Error () when selects -> output_mismatch ()
+       | Error () -> Head_mismatch
+       | Ok () ->
+         if not (preserved ())
+         then Head_mismatch
+         else (
+           match solve sub_obligations with
+           | Error `Cycle -> Head_mismatch
+           | Error (`Sub_failed msg) -> Head_matched_sub_failed msg
+           (* A bare output of a child can be a protected input of this head. *)
+           | Ok _
+             when (not (List.is_empty sub_obligations)) && not (preserved ()) ->
+             Head_mismatch
+           | Ok solutions ->
+             let args, proofs = List.unzip solutions in
+             Matched
+               ( Candidate.make_resolved cand args
+               , Evidence.Candidate (Candidate.source cand, proofs) ))))
 ;;
 
 let obligation_sigs (ob : Obligation.t) =
@@ -987,7 +1095,7 @@ let rec replay_at ~specialize ~instance ~depth (ctx : Context.t) ob proof
     in
     match match_candidate ~solve ctx ob cand with
     | Matched (value, new_proof) -> Ok (value, new_proof)
-    | Head_mismatch | Head_matched_sub_failed _ ->
+    | Head_mismatch | Head_matched_sub_failed _ | Output_mismatch _ ->
       (match !sub_error with
        | Some err -> Error (`Error err)
        | None -> Error `Invalid)
@@ -1142,6 +1250,16 @@ and search_candidate ~depth ~active ctx ob cand =
   in
   match_candidate ~solve ctx ob cand
 
+and output_mismatch_error (ob : Obligation.t) msg =
+  Typecheck_error.create
+    ~loc:ob.loc
+    (No_implicit_found
+       { sig_name = display_sig_name ob
+       ; target_types = display_targets ob.targets
+       ; unconstrained_var = false
+       ; trace = [ msg ]
+       })
+
 and try_level
   ~(depth : int)
   ~(active : Active_goal.t list)
@@ -1150,6 +1268,7 @@ and try_level
   (candidates : Candidate.kind list)
   : [ `Found of solution
     | `No_match of string list
+    | `Output_mismatch of string
     | `Error of Typecheck_error.t
     ]
   =
@@ -1160,26 +1279,32 @@ and try_level
        Unify.atomically (fun () ->
          match search_candidate ~depth ~active ctx ob cand with
          | Matched s -> Ok s
-         | Head_mismatch -> Error []
-         | Head_matched_sub_failed msg -> Error [ msg ])
+         | Head_mismatch -> Error (`No_match [])
+         | Head_matched_sub_failed msg -> Error (`No_match [ msg ])
+         | Output_mismatch msg -> Error (`Output_mismatch msg))
      with
      | Ok solution -> `Found solution
-     | Error ts -> `No_match ts)
+     | Error (`No_match ts) -> `No_match ts
+     | Error (`Output_mismatch msg) -> `Output_mismatch msg)
   | _ ->
     let matches = ref [] in
     let sub_failures = ref [] in
+    let output_mismatches = ref [] in
     List.iter candidates ~f:(fun cand ->
       let probe () =
         match search_candidate ~depth ~active ctx ob cand with
         | Matched (_, proof) -> Error (`Match proof)
         | Head_mismatch -> Error `Mismatch
         | Head_matched_sub_failed msg -> Error (`Failure msg)
+        | Output_mismatch msg -> Error (`Output_mismatch msg)
       in
       match Unify.atomically probe with
       | Ok _ -> assert false
       | Error (`Match proof) -> matches := (cand, proof) :: !matches
       | Error `Mismatch -> ()
-      | Error (`Failure msg) -> sub_failures := msg :: !sub_failures);
+      | Error (`Failure msg) -> sub_failures := msg :: !sub_failures
+      | Error (`Output_mismatch msg) ->
+        output_mismatches := msg :: !output_mismatches);
     let winners =
       match List.rev !matches with
       | _ :: _ :: _ as all ->
@@ -1190,24 +1315,27 @@ and try_level
         if List.is_empty direct then all else direct
       | other -> other
     in
-    (match winners with
-     | [] -> `No_match (List.rev !sub_failures)
-     | [ (_, proof) ] ->
-       (* Commit the unique winning candidate's unifications. *)
-       (match replay_atomic ~instance:false ~depth ctx ob proof with
-        | Some resolved -> `Found resolved
-        | None -> `No_match (List.rev !sub_failures))
-     | _ :: _ :: _ as winners ->
-       `Error
-         (Typecheck_error.create
-            ~loc:ob.loc
-            (Ambiguous_implicit
-               { sig_name = display_sig_name ob
-               ; target_types = display_targets ob.targets
-               ; candidates =
-                   List.map winners ~f:(fun (cand, _) ->
-                     Candidate.display_name cand)
-               })))
+    (match winners, !output_mismatches with
+     | [], msg :: _ -> `Output_mismatch msg
+     | winners, _ ->
+       (match winners with
+        | [] -> `No_match (List.rev !sub_failures)
+        | [ (_, proof) ] ->
+          (* Commit the unique winning candidate's unifications. *)
+          (match replay_atomic ~instance:false ~depth ctx ob proof with
+           | Some resolved -> `Found resolved
+           | None -> `No_match (List.rev !sub_failures))
+        | _ :: _ :: _ as winners ->
+          `Error
+            (Typecheck_error.create
+               ~loc:ob.loc
+               (Ambiguous_implicit
+                  { sig_name = display_sig_name ob
+                  ; target_types = display_targets ob.targets
+                  ; candidates =
+                      List.map winners ~f:(fun (cand, _) ->
+                        Candidate.display_name cand)
+                  }))))
 
 and resolve_at
   ~(depth : int)
@@ -1234,6 +1362,14 @@ and resolve_at
     let active = Active_goal.of_obligation ob :: active in
     let traces = ref [] in
     let add_traces ts = traces := !traces @ ts in
+    (* An ordinary instance that is the goal's but for a target it determines:
+       no fallback may be chosen instead. *)
+    let output_mismatch = ref None in
+    let no_match_or_selected = function
+      | `No_match ts -> add_traces ts
+      | `Output_mismatch msg ->
+        if Option.is_none !output_mismatch then output_mismatch := Some msg
+    in
     (* Level 1: enclosing [{X : S}] params and let implicit modules (innermost
        scope first). *)
     let rec try_local_scopes level = function
@@ -1243,8 +1379,8 @@ and resolve_at
         (match try_level ~depth ~active ctx ob cands with
          | `Found r -> Some (Ok r)
          | `Error err -> Some (Error err)
-         | `No_match ts ->
-           add_traces ts;
+         | (`No_match _ | `Output_mismatch _) as no_match ->
+           no_match_or_selected no_match;
            try_local_scopes (level + 1) outer)
     in
     match try_local_scopes 0 ctx.local_implicits with
@@ -1272,8 +1408,8 @@ and resolve_at
           (match try_level ~depth ~active ctx ob cands with
            | `Found r -> Some (Ok r)
            | `Error err -> Some (Error err)
-           | `No_match ts ->
-             add_traces ts;
+           | (`No_match _ | `Output_mismatch _) as no_match ->
+             no_match_or_selected no_match;
              try_lexical outer)
       in
       let lexical_levels, fallback_levels =
@@ -1341,12 +1477,19 @@ and resolve_at
          let resolve_with_defaults () =
            match try_level ~depth ~active ctx ob ordinary with
            | (`Found _ | `Error _) as result -> result
-           | `No_match ts ->
-             add_traces ts;
-             (match try_lexical fallback_levels with
-              | Some (Ok evidence) -> `Found evidence
-              | Some (Error err) -> `Error err
-              | None -> try_level ~depth ~active ctx ob defaults)
+           | (`No_match _ | `Output_mismatch _) as no_match ->
+             no_match_or_selected no_match;
+             (match !output_mismatch with
+              | Some msg -> `Error (output_mismatch_error ob msg)
+              | None ->
+                (match try_lexical fallback_levels with
+                 | Some (Ok evidence) -> `Found evidence
+                 | Some (Error err) -> `Error err
+                 | None ->
+                   (match try_level ~depth ~active ctx ob defaults with
+                    | `Output_mismatch msg ->
+                      `Error (output_mismatch_error ob msg)
+                    | (`Found _ | `Error _ | `No_match _) as result -> result)))
          in
          (match resolve_with_defaults () with
           | `Found r -> Ok r
@@ -1458,7 +1601,7 @@ let resolve_explicit_implicit_entry
     search_candidate ~depth ~active:[ Active_goal.of_obligation ob ] ctx ob cand
   with
   | Matched solution -> Ok solution
-  | Head_matched_sub_failed msg ->
+  | Head_matched_sub_failed msg | Output_mismatch msg ->
     Error
       (Typecheck_error.create
          ~loc:ob.loc

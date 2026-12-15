@@ -65,6 +65,9 @@ module Expected : sig
 
   (** [e [@nontail]]. *)
   val nontail : t -> t
+
+  (** What the value is at most. *)
+  val mode : t -> Mode.Var.t
 end
 
 (** A mode on an arrow: of an argument, a result or a partial application. *)
@@ -365,6 +368,98 @@ module Function : sig
     -> Typed.Expr.t
 end
 
+(** Coroutine literals, [yield] and [yield_from]. *)
+module Coroutine : sig
+  (** A coroutine literal's frame, of the mode given to [f], as its closure
+      lock: the value is the frame, unboxed, so it is at least as local and
+      nonportable as what it captures. *)
+  val frame : Ctx.t -> Expected.t -> loc:Loc.t -> (Mode.Var.t -> 'a) -> 'a
+
+  (** A literal's parameter, bound by the first resume's argument of mode
+      [arg_mode]. *)
+  val param : Ctx.t -> arg_mode:Mode.Var.t -> loc:Loc.t -> Mode.Var.t
+
+  (** The body, of type [ty], returned at [res_mode] (for [=>>], yielded at the
+      yield mode). Not a tail position: the coroutine wraps its value. *)
+  val body
+    :  Ctx.t
+    -> res_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> (Expected.t -> Typed.Expr.t)
+    -> Typed.Expr.t
+
+  (** [yield e]: [e] is handed out at [yield_mode], ending the resume's region. *)
+  val yielded
+    :  Ctx.t
+    -> Expected.t
+    -> yield_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> (Expected.t -> Typed.Expr.t)
+    -> Typed.Expr.t
+
+  (** The value of [yield e]: the next resume's argument, of mode [arg_mode]. *)
+  val resumed
+    :  Ctx.t
+    -> Expected.t
+    -> arg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> unit
+
+  (** The coroutine (or pointer to it) [yield_from] runs: its mode. *)
+  val child
+    :  Ctx.t
+    -> Expected.t
+    -> loc:Loc.t
+    -> (Expected.t -> 'a)
+    -> 'a * Mode.Var.t
+
+  (** The child is resumed through a pointer of [Mode.Var.t]. *)
+  val through_pointer : Ctx.t -> Mode.Var.t -> loc:Loc.t -> unit
+
+  (** The child's first argument, passed at [arg_mode]. *)
+  val child_arg
+    :  Ctx.t
+    -> Expected.t
+    -> arg_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> (Expected.t -> Typed.Expr.t)
+    -> Typed.Expr.t
+
+  (** The enclosing coroutine (of [arg_mode] and [yield_mode]) resumes the child
+      with what it is resumed with, and yields what the child yields. *)
+  val forwards
+    :  Ctx.t
+    -> child_arg:Mode.Var.t
+    -> child_yield:Mode.Var.t
+    -> arg_mode:Mode.Var.t
+    -> yield_mode:Mode.Var.t
+    -> loc:Loc.t
+    -> unit
+
+  (** A value of mode [mode], [name], is live across the suspension at
+      [suspension]: kept in the frame between two resumes, each a region of its
+      own, so it may not be local to either. *)
+  val live_across
+    :  Ctx.t
+    -> mode:Mode.Var.t
+    -> ty:Type.ty
+    -> name:string
+    -> suspension:Loc.t
+    -> unit
+
+  (** The value of [yield_from]: the child's return value, of [ret_mode]. *)
+  val returned
+    :  Ctx.t
+    -> Expected.t
+    -> ret_mode:Mode.Var.t
+    -> ty:Type.ty
+    -> loc:Loc.t
+    -> unit
+end
+
 (** [region_ e]: [e] is in a region of its own, which it may not return what is
     local to (but may with [exclave_]), as a function's body. *)
 val region
@@ -660,6 +755,15 @@ val array_pop : Ctx.t -> Arrow_modes.t
 val array_clear : Ctx.t -> Arrow_modes.t
 val array_copy : Ctx.t -> Arrow_modes.t
 val array_get : Ctx.t -> Arrow_modes.t list
+
+(** Of [Coroutine.resume]'s two arrows, for a coroutine of [modes]: the frame is
+    written through a pointer of any locality, and a step holds what is yielded
+    or returned at its mode. *)
+val coroutine_resume
+  :  Ctx.t
+  -> modes:Coroutine_modes.t
+  -> Arrow_modes.t * Arrow_modes.t
+
 val array_set : Ctx.t -> Arrow_modes.t list
 val array_push : Ctx.t -> Arrow_modes.t list
 val array_make : Ctx.t -> Arrow_modes.t list

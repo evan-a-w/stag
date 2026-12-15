@@ -508,6 +508,13 @@ module Pattern = struct
   ;;
 end
 
+module Frame_op = struct
+  type t =
+    | Copy
+    | Free
+  [@@deriving sexp_of]
+end
+
 module Marker = struct
   type t =
     | Stack
@@ -717,6 +724,7 @@ module Expr = struct
           ; result_annot : Syntax.Type_expr.t option [@sexp.option]
           ; mode : Syntax.Mode_expr.t option [@sexp.option]
           ; generalized : bool
+          ; yielding : bool [@sexp.bool]
           ; body : 'e
           ; in_ : 'e
           }
@@ -826,6 +834,28 @@ module Expr = struct
           ; modalities : Member_modality.t list
           ; args : 'e list
           }
+      | Coroutine of
+          { id : Coroutine_id.t
+          ; arg : Pattern.t
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option [@sexp.option]
+          ; unboxed_closure : bool [@sexp.bool]
+          ; body : 'e
+          }
+      | Yield of 'e
+      | Coroutine_frame of
+          { op : Frame_op.t
+          ; frame : 'e
+          ; captures : 'e option list
+          ; live : 'e option list list
+          }
+      | Yield_from of
+          { child : 'e
+          ; child_is_ptr : bool [@sexp.bool]
+          ; arg : 'e
+          ; resume : 'e
+          ; yield_ty : Type.ty
+          }
       | Expect of string Located.t
       | External of
           { symbol : string
@@ -855,10 +885,13 @@ module Expr = struct
       ; partials : Allocation.Id.t list
       ; owns : Allocation.Id.t option
       ; static_buf : Allocation.Id.t option [@sexp.option]
+      ; at : Mode.Var.t option [@sexp.option]
       }
     [@@deriving sexp_of]
 
-    let none = { made = None; partials = []; owns = None; static_buf = None }
+    let none =
+      { made = None; partials = []; owns = None; static_buf = None; at = None }
+    ;;
   end
 
   type t =
@@ -957,6 +990,33 @@ module Expr = struct
             f (Child.binding (Nonempty_list.to_list fun_.args)) fun_.body
           in
           M.return (Desc.Fun { fun_ with body })
+        | Coroutine coroutine ->
+          let%bindl_fun body =
+            f (Child.binding (Pattern.idents coroutine.arg)) coroutine.body
+          in
+          M.return (Desc.Coroutine { coroutine with body })
+        | Yield e ->
+          let%bindl_fun e = same e in
+          M.return (Desc.Yield e)
+        | Coroutine_frame { op; frame; captures; live } ->
+          let%bindl_fun frame = same frame in
+          let instance = function
+            | None -> M.return None
+            | Some e ->
+              let%bindl_fun e = same e in
+              M.return (Some e)
+          in
+          let%bindl_fun captures = all captures ~f:instance in
+          let%bindl_fun live =
+            all live ~f:(fun slots -> all slots ~f:instance)
+          in
+          M.return (Desc.Coroutine_frame { op; frame; captures; live })
+        | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+          let%bindl_fun child = same child in
+          let%bindl_fun arg = same arg in
+          let%bindl_fun resume = same resume in
+          M.return
+            (Desc.Yield_from { child; child_is_ptr; arg; resume; yield_ty })
         | Annotated (e, annot) ->
           let%bindl_fun e = same e in
           M.return (Desc.Annotated (e, annot))
@@ -1157,6 +1217,29 @@ module Expr = struct
       | Fun fun_ ->
         Nonempty_list.iter fun_.args ~f:map_ident;
         Fun { fun_ with body = sub fun_.body }
+      | Coroutine coroutine ->
+        Coroutine
+          { coroutine with
+            arg = Pattern.map_types coroutine.arg ~owner ~f
+          ; body = sub coroutine.body
+          }
+      | Yield e -> Yield (sub e)
+      | Coroutine_frame { op; frame; captures; live } ->
+        let instance = Option.map ~f:sub in
+        Coroutine_frame
+          { op
+          ; frame = sub frame
+          ; captures = List.map captures ~f:instance
+          ; live = List.map live ~f:(List.map ~f:instance)
+          }
+      | Yield_from { child; child_is_ptr; arg; resume; yield_ty } ->
+        Yield_from
+          { child = sub child
+          ; child_is_ptr
+          ; arg = sub arg
+          ; resume = sub resume
+          ; yield_ty = f yield_ty
+          }
       | Annotated (e, annot) -> Annotated (sub e, annot)
       | Marked (m, e) -> Marked (m, sub e)
       | Settled_splice settled ->
@@ -1328,6 +1411,7 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ }
       when List.exists (cases @ exception_cases) ~f:(fun (pattern, _) ->
              Pattern.has_error pattern) -> true
+    | Coroutine { arg; _ } when Pattern.has_error arg -> true
     | _ -> List.exists (sub_exprs t) ~f:has_error
   ;;
 
@@ -1410,6 +1494,7 @@ module Expr = struct
     | Match { cases; exception_cases; scrutinee = _ } ->
       case_patterns cases;
       case_patterns exception_cases [@nontail]
+    | Coroutine { arg; _ } -> pattern arg [@nontail]
     | _ -> ()
   ;;
 

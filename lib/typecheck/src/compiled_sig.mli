@@ -303,14 +303,24 @@ val strengthen
   -> t
   -> t
 
+module Rhs_size : sig
+  (** Of the right-hand side of a [with type]. *)
+  type t =
+    | Sized
+    | Unsized
+    | Inferred
+    (** A type not known yet, which the caller makes sized if the constrained
+        type is. *)
+end
+
 (** Applies [with type <module_path>.<name> = <rhs>] to [t]: replaces the
     abstract type declaration with an [Alias] and rewrites all references to
     that type across [t] to expand to [rhs] while preserving [Type.abbreviation]
-    so printing still shows the type's own name. Returns the updated signature
-    and the constrained type's canonical name. *)
+    so printing still shows the type's own name. Returns the updated signature,
+    the constrained type's canonical name, and whether that type is sized. *)
 val apply_with_type
   :  ?reflected:Reflected_decl.t
-  -> ?rhs_is_sized:bool
+  -> rhs_size:Rhs_size.t
   -> Fresh.t
   -> module_path:string list
   -> name:string
@@ -318,7 +328,7 @@ val apply_with_type
   -> rhs:Type.ty
   -> loc:Loc.t
   -> t
-  -> (t * Canonical_name.t, string) Result.t
+  -> (t * Canonical_name.t * [ `Sized | `Unsized ], string) Result.t
 
 (** Applies [with module <name> = ...] to [t], strengthening abstract types in
     submodule [name] (recursively) using [resolve_type] and checking manifest

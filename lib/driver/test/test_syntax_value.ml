@@ -65,6 +65,35 @@ let%expect_test "the prelude's signature" =
     exception Coroutine_done
     exception Coroutine_running
     val raise : exn -> 'a
+    val resume_frame : ptr[('a =['b]=> 'd)['c]] @ local -> 'a -> step['b, 'd] with 'c : unsized
+    val call_unboxed_closure : ptr[('a =['b]=> never)['c]] @ local -> 'a -> 'b with 'c : unsized
+    module type Coroutine = sig
+      type t : unsized
+      type arg
+      type yield
+      type ret
+      val resume : ptr[t] @ local -> @(local) arg -> step[yield, ret]
+    end
+    implicit module Coroutine_frame ['a, 'b, 'c, 'd] : Coroutine with type t = ('a =['b]=> 'c)['d] with type arg = 'a with type yield = 'b with type ret = 'c
+    val resume : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
+    module type Fn = sig
+      type t : unsized
+      type arg
+      type ret
+      val call : ptr[t] @ local read_only -> @(local writable) arg -> ret
+    end
+    module type Fn_mut = sig
+      type t : unsized
+      type arg
+      type ret
+      val call : ptr[t] @ local -> @(local) arg -> ret
+    end
+    val call : {F : Fn_mut} -> ptr[F.t] @ local -> F.arg -> F.ret
+    val call_read_only : {F : Fn} -> ptr[F.t] @ local read_only -> F.arg -> F.ret
+    implicit module Arrow_fn ['a, 'b] : Fn with type t = 'a -> 'b with type arg = 'a with type ret = 'b
+    implicit module Unboxed_closure_fn_mut ['a, 'b, 'c] : Fn_mut with type t = ('a =['b]=> never)['c] with type arg = 'a with type ret = 'b
+    implicit module Fn_mut_of_fn {F : Fn} : Fn_mut with type t = F.t with type arg = F.arg with type ret = F.ret [@@implicit.fallback]
+    implicit module Fn_mut_of_coroutine {C : Coroutine} : Fn_mut with type t = C.t with type arg = C.arg with type ret = step[C.yield, C.ret] [@@implicit.fallback]
     val exit : int -> 'a
     module Sys : sig
       val opaque_identity : 'a -> 'a
@@ -314,7 +343,7 @@ let%expect_test "the prelude's signature" =
       end
       module Type_decl : sig
         module Param : sig
-          type t = Ty of string | Row of string | Mode of string
+          type t = Ty of string | Unsized_ty of string | Row of string | Mode of string
         end
         module Kind : sig
           type t = Variant of list[string * list[Type_expr.t]] | Record of list[string * Type_expr.t] | Alias of Type_expr.t | Abstract | Abstract_unsized | Splice of Expr.t
@@ -983,7 +1012,7 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 231)
+    ((constructors 232)
      (reflected
       (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
        prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
@@ -1053,13 +1082,14 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Type.Kind.Alias prelude.Stag.Type.Kind.Record
        prelude.Stag.Type.Kind.Variant
        prelude.Stag.Type_decl.Kind.Abstract_unsized
-       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Bounded
-       prelude.Stag.Type_expr.Coroutine prelude.Stag.Type_expr.Curried_arrow
-       prelude.Stag.Type_expr.Implicit_arrow prelude.Stag.Type_expr.Maybe_mut
-       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Package
-       prelude.Stag.Type_expr.Recursive prelude.Stag.Type_expr.Unboxed_arrow
-       prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
-       prelude.Stag.Type_expr.Bound.Assign prelude.Stag.Type_expr.Bound.Equal
+       prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_decl.Param.Unsized_ty
+       prelude.Stag.Type_expr.Bounded prelude.Stag.Type_expr.Coroutine
+       prelude.Stag.Type_expr.Curried_arrow prelude.Stag.Type_expr.Implicit_arrow
+       prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
+       prelude.Stag.Type_expr.Package prelude.Stag.Type_expr.Recursive
+       prelude.Stag.Type_expr.Unboxed_arrow prelude.Stag.Type_expr.Write_mode
+       prelude.Stag.Type_expr.Arg.Mode prelude.Stag.Type_expr.Bound.Assign
+       prelude.Stag.Type_expr.Bound.Equal
        prelude.Stag.Type_expr.Bound.Presence_bound
        prelude.Stag.Type_expr.Bound.Row_bound
        prelude.Stag.Type_expr.Bound_lock.Closure

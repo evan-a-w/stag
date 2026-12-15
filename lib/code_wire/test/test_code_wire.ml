@@ -374,6 +374,8 @@ let table_round_trips table =
       | Con _
       | Arrow _
       | Tuple _
+      | Coroutine _
+      | Frame _
       | Code _
       | Record _
       | Variant _

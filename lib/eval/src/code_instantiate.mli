@@ -21,6 +21,11 @@ val instantiate
   -> entry:(string -> (Typed.Var_ref.t * Syntax.Decl_name.View.t list) option)
   -> Typed.Expr.t Or_error.t
 
+(** A copy of [expr] with fresh binders for those it binds, each with its
+    original's info: the locals it does not bind are kept. Raises if a binder
+    has no info. *)
+val refresh : Stamp_counter.t -> Typed.Expr.t -> Typed.Expr.t
+
 (** [code], built at [code_viewpoint], spliced into a quote at
     [splice_viewpoint] at [level] with [subs], seen through [sealed_ty] if the
     viewpoints differ. *)

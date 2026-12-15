@@ -10,6 +10,7 @@ end
 module Pending_implicit : sig
   type t =
     { min_unbound_rank : unit -> Type.Rank.t option
+    ; targets : unit -> Type.ty list
     ; settle : escaping_ids:Int.Hash_set.t option -> unit
     }
 end
@@ -40,6 +41,34 @@ module Local_implicit_fun : sig
     }
 end
 
+(** The coroutine literal whose body is being checked: what its [yield]s and
+    [yield_from]s are typed against. *)
+module Coroutine_ctx : sig
+  type t =
+    { id : Coroutine_id.t
+    ; arg_ty : Type.ty
+    ; arg_mode : Mode.Var.t
+    ; yield_ty : Type.ty
+    ; yield_mode : Mode.Var.t
+    ; ret_ty : Type.ty
+    ; ret_mode : Mode.Var.t
+    ; unboxed_closure : bool (** [fun p =>> e]: no [yield] directly inside. *)
+    }
+end
+
+(** Where a [yield] in the code being checked goes. Local [let] functions keep
+    their enclosing coroutine's (they may be yielding: see [Yielding_lets]). *)
+module Yield_target : sig
+  type t =
+    | Outside (** Not within a coroutine, or within a quote or splice. *)
+    | Coroutine of Coroutine_ctx.t
+    | Behind_function of Loc.t
+    (** Within a [->] function (at [Loc.t]) within a coroutine. *)
+
+  (** Entering a [->] function at [loc]. *)
+  val enter_function : t -> loc:Loc.t -> t
+end
+
 module Local_spec_key : sig
   type t =
     { id : int
@@ -65,6 +94,8 @@ type t =
   ; local_implicit_funs : Local_implicit_fun.t String.Map.t
   ; local_spec_memo : Env.Entry.t Local_spec_key.Table.t
   ; local_struct : Local_module.t option
+  ; implicit_instance : Type_env.Implicit_instance.t option
+  (** Of the implicit module whose body an application of it checks. *)
   ; quote : quote option
   ; module_ : Module_scope.t
   ; scc : Scc_frame.t
@@ -98,6 +129,7 @@ type t =
   ; warnings : Warning.Settings.t
   (** At the code: those of its module, changed by enclosing [warning]
       attributes. *)
+  ; yield_target : Yield_target.t
   ; check_modes : bool
   (** [false] only in [check_run_code], where static checking has already
       verified modes and run-time elaboration only needs types for lowering. *)

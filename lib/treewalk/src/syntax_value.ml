@@ -845,6 +845,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Ty", 1 -> Ty (arg 0 (ident Tyvar))
+           | "Unsized_ty", 1 -> Unsized_ty (arg 0 (ident Tyvar))
            | "Row", 1 -> Row (arg 0 (ident Tyvar))
            | "Mode", 1 -> Mode (arg 0 (ident Tyvar))
            | _ -> raise Bad_arguments))

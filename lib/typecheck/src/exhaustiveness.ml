@@ -418,7 +418,13 @@ let is_uninhabited (type_info : Type_info.t) ty =
       | Type.TVar { id; state = Link target; _ } ->
         with_memo ~active:active_links ~memo:memo_links id (fun () ->
           check ~depth target)
-      | TVar _ | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> false
+      | TVar _
+      | TArrow _
+      | TCode _
+      | TPackage _
+      | TImplicit _
+      | TCoroutine _
+      | TFrame _ -> false
       | TTuple tys -> List.exists tys ~f:(check ~depth)
       | TRecord { id; row } ->
         with_memo ~active:active_struct ~memo:memo_struct id (fun () ->

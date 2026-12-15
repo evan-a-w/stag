@@ -80,6 +80,10 @@ let is_subterm ~min_depth ~(needle : Type.ty) ~(haystack : Type.ty) : bool =
           else (
             Hash_set.add seen_nodes id;
             walk_row ~depth:(depth + 1) row)
+        | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+          List.exists [ arg; yield; ret; frame ] ~f:(walk ~depth:(depth + 1))
+        | TFrame { id = _; args } ->
+          List.exists args ~f:(walk ~depth:(depth + 1))
         | TPackage _ | TImplicit _ | TVar _ -> false)
   and walk_row ~depth (row : Type.row) : bool =
     match row with
@@ -127,6 +131,9 @@ let mentions_param_or_var ~(param_selfs : Int.Set.t) (ty : Type.ty) : bool =
       else (
         Hash_set.add seen id;
         walk_row row)
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.exists [ arg; yield; ret; frame ] ~f:walk
+    | TFrame { id = _; args } -> List.exists args ~f:walk
     | TPackage _ | TImplicit _ -> false
   and walk_row row =
     match Type.canonical_row row with

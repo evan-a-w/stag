@@ -429,4 +429,7 @@ let eval
          [%message
            "Intrinsic_eval: Type_decl applied to non-type ref"
              (ref_ : Decl_ref.t)])
+  | Coroutine_resume ->
+    Or_error.error_string
+      "coroutines are not supported by the runtime evaluator yet"
 ;;

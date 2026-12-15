@@ -786,6 +786,7 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Ty", 1 -> Ty (arg 0 (ident Tyvar))
+           | "Unsized_ty", 1 -> Unsized_ty (arg 0 (ident Tyvar))
            | "Row", 1 -> Row (arg 0 (ident Tyvar))
            | "Mode", 1 -> Mode (arg 0 (ident Tyvar))
            | _ -> raise Bad_arguments))

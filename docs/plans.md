@@ -1110,6 +1110,28 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   from one snapshot with different inputs, including inside `yield_from`
   and protected expressions. Check bounded storage for deep helper loops.
 
+Milestone A (typechecking, plans, prelude implicits, Treewalk) is in; see
+[coroutines-impl.md](coroutines-impl.md). Known gaps it leaves:
+
+- `Stag.Layout.size_of` of a frame needs frame layouts (Milestone B).
+- A sealed frame (`[_]` in a signature) has no `Free` or `Copy`: what it holds
+  is the implementation's, which the signature hides, as an abstract type's
+  is. A signature has no way yet to promise them (eg. `[_ : Copy]`, sealing
+  the frame together with an instance); a module can still export a copying
+  function, or pack the frame with its `Copy` as a first-class module.
+- A frame occurring twice in a value's type prints as two `[_]` in an
+  interface, which read back as two distinct sealed frames: an interface can't
+  say that they are one. Named frame wildcards (all occurrences of one name in
+  a `val` sealing one frame) would let the printer round-trip it.
+- Packing a first-class module infers an abstract type the module does not
+  define from its values (`Local_module.Sig_type.Inferred`), separately from
+  `Sig_match`'s inference for a named ascription
+  (`Frame_seal.Abstract_types`). They differ on purpose: a package is a value,
+  whose existential may mention the enclosing function's type variables (a
+  `{C : Copy with type t = ...['k]}` parameter's `'k`), while an ascription's
+  witness must be closed over its own parameters. What they share is relating
+  the module's values to the signature's.
+
 ### Incremental checkpointing: copying is not replay safety
 
 `@@ portable` controls staging, not effects. A capture-free function can

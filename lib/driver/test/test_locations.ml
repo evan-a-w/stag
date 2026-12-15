@@ -37,10 +37,7 @@ let x = 3
       (Type_mismatch (TCon int ()) (TCon bool ())
        (Base_types_not_equal int bool)))
      @ t.stag:1:12-16)
-    ((Unification_error
-      (Type_mismatch (TArrow (TVar (Unbound 24 1)) (TVar (Unbound 25 1)))
-       (TCon int ()) Structural_mismatch))
-     @ t.stag:1:8-9)
+    ((Not_callable (TCon int ())) @ t.stag:1:8-9)
     ((Unification_error
       (Type_mismatch (TCon int ()) (TCon bool ())
        (Base_types_not_equal int bool)))
@@ -253,10 +250,7 @@ let%expect_test "polymorphic records and variants" =
        (TCon int ()) Structural_mismatch))
      @ t.stag:1:9-12)
     ((Duplicate_row_entry x) @ t.stag:1:26-28)
-    ((Unification_error
-      (Type_mismatch (TArrow (TVar (Unbound 24 1)) (TVar (Unbound 25 1)))
-       (TCon int ()) Structural_mismatch))
-     @ t.stag:1:8-9)
+    ((Not_callable (TCon int ())) @ t.stag:1:8-9)
     |}]
 ;;
 

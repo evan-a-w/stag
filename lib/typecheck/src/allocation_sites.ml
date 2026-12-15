@@ -112,6 +112,10 @@ let sides start =
     | TRecord { id; row = r } | TVariant { id; row = r } ->
       if first (-id - 1) then row r ~steps
     | TPackage psig -> package_sig psig
+    | TCoroutine { arg; yield; ret; frame; modes } ->
+      ignore (Coroutine_modes.exists modes ~f:var : bool);
+      List.iter [ arg; yield; ret; frame ] ~f:(fun t -> ty t ~steps:None)
+    | TFrame { id = _; args } -> List.iter args ~f:(fun t -> ty t ~steps:None)
     | TImplicit { param; body } ->
       List.iter param.with_types ~f:(fun w -> ty w.rhs ~steps:None);
       List.iter param.sig_types ~f:(fun (_, st) ->

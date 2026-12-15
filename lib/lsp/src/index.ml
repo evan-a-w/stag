@@ -396,6 +396,9 @@ let register_implicit_self_paths table (ty : Type.ty) =
       go_ty arg;
       go_ty res
     | TTuple tys -> List.iter tys ~f:go_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.iter [ arg; yield; ret; frame ] ~f:go_ty
+    | TFrame { id = _; args } -> List.iter args ~f:go_ty
     | TCon (_, args) -> List.iter args ~f:go_arg
     | TCode { inner; context; mode = _ } ->
       go_ty inner;
@@ -739,6 +742,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
      typed ();
      List.iter (cases @ exception_cases) ~f:(fun (p, _) ->
        pattern t ~syntax ~program p)
+   | Coroutine { arg; _ } ->
+     typed ();
+     pattern t ~syntax ~program arg
+   | Yield _ | Yield_from _ | Coroutine_frame _ -> typed ()
    | Annotated _ | Marked _ | Settled_splice _ | In_viewpoint _ | Offset_base ->
      ()
    | Package_get { pkg; index; slot_kinds }
@@ -887,6 +894,10 @@ let rec expr t ~syntax ~program (e : Typed.Expr.t) =
   | Fresh_exn _ -> ()
   | Package_set_mut { value; _ } -> recurse value
   | Dynamic_exn_construct { args; _ } -> List.iter args ~f:recurse
+  (* [resume] is generated, at the whole [yield_from]'s location. *)
+  | Yield_from { child; arg; resume = _; child_is_ptr = _; yield_ty = _ } ->
+    recurse child;
+    recurse arg
   | _ -> List.iter (Typed.Expr.sub_exprs e) ~f:recurse
 ;;
 

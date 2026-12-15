@@ -266,6 +266,9 @@ let has_poly_var ty =
     | TCon (_, args) -> List.exists args ~f:walk_arg
     | TArrow (a, r, _) -> walk_ty a || walk_ty r
     | TTuple tys -> List.exists tys ~f:walk_ty
+    | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+      List.exists [ arg; yield; ret; frame ] ~f:walk_ty
+    | TFrame { id = _; args } -> List.exists args ~f:walk_ty
     | TCode { inner; context } -> walk_ty inner || walk_row context
     | TRecord { id; row } | TVariant { id; row } ->
       if Hash_set.strict_add visited id |> Hash_set.Ok_or_duplicate.is_ok
@@ -469,6 +472,28 @@ let unify_sibling t (program : Program_env.t) (use : Quoted_use.t) ~ty =
     | Error error -> Some (Program_env.report_use program use error))
 ;;
 
+let finish_frames t (program : Program_env.t) frame_checks ~report =
+  Frame_recursion.finish
+    program.type_env
+    t
+    ~frames:program.coroutine_frames
+    ~sealed:program.sealed_frames
+    (List.rev frame_checks)
+    ~report
+;;
+
+let finish_code_frames t (program : Program_env.t) (scc : Scc_frame.t) =
+  match scc.kind with
+  | Code { within = None } ->
+    finish_frames
+      t
+      program
+      (Scc_frame.take_frame_checks scc)
+      ~report:(fun error ->
+        ignore (Program_env.report program error : Error_sink.Reported.t))
+  | Code { within = Some _ } | Toplevel _ -> ()
+;;
+
 let finish_scc
   t
   (program : Program_env.t)
@@ -479,7 +504,10 @@ let finish_scc
   ~siblings
   ~reopened
   ~implicit_mode_vars
+  ~frame_checks
   =
+  finish_frames t program frame_checks ~report:(fun error ->
+    ignore (Program_env.report ~component program error : Error_sink.Reported.t));
   let siblings_failed =
     List.fold
       (List.rev siblings)

@@ -114,6 +114,7 @@ let sexp_of_mem ~state ~runtime_types ~ty ~layout ~src : Sexp.t =
       | TVar _ -> Atom "()"
       | TArrow _ | TImplicit _ -> Atom "<fun>"
       | TPackage _ -> Atom "<module>"
+      | TCoroutine _ | TFrame _ -> Atom "<coroutine>"
       | TCode _ ->
         let addr = Memory.load_addr src in
         (match
@@ -518,6 +519,7 @@ let to_string_hum_mem ~max_length ~state ~runtime_types ~ty ~layout ~src =
     | TVar _ -> add "()"
     | TArrow _ | TImplicit _ -> add "<fun>"
     | TPackage _ -> add "<module>"
+    | TCoroutine _ | TFrame _ -> add "<coroutine>"
     | TCode _ -> add "<code>"
     | TTuple tys ->
       add "(";
@@ -956,6 +958,8 @@ let same_mem ~state ~runtime_types ~same_name (a : Place.t) (b : Place.t) =
         | TCode _
         | TPackage _
         | TImplicit _
+        | TCoroutine _
+        | TFrame _
         | TTuple _
         | TRecord _
         | TVariant _

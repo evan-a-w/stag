@@ -79,6 +79,7 @@ let%expect_test "every erasable intrinsic has a valid prelude public name" =
     Raw_ptr_memcpy -> erasable Unsafe.Raw_ptr.memcpy
     Raw_ptr_memzero -> erasable Unsafe.Raw_ptr.memzero
     Raw_ptr_static_buf -> erasable Unsafe.Raw_ptr.static_buf
+    Coroutine_resume -> internal (Coroutine.resume)
     |}]
 ;;
 

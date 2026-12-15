@@ -37,6 +37,24 @@ let extend t =
   }
 ;;
 
+let flatten t ~onto =
+  let rec above t acc =
+    if phys_equal t onto
+    then acc
+    else (
+      match t.parent with
+      | Null ->
+        raise_s [%message "Env.flatten: [onto] is not an ancestor of the env"]
+      | This parent -> above parent (t :: acc))
+  in
+  let frames = above t [] in
+  let env = extend onto in
+  List.iter frames ~f:(fun frame ->
+    Hashtbl.iteri frame.values ~f:(fun ~key ~data ->
+      Hashtbl.set env.values ~key ~data));
+  { env with needs_instantiation = t.needs_instantiation }
+;;
+
 let bind t ~ident slot =
   if t.extended
   then

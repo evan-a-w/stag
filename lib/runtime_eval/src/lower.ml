@@ -1321,6 +1321,7 @@ let info_of_intrinsic
            (static_buf_site
               t
               { run_owner = run_owner_id t; call; instance = ctx.instance })))
+  | Coroutine_resume -> Ok None
 ;;
 
 let intrinsic_sig_layouts t subst (intrinsic : Intrinsic.t) fn_ty =
@@ -1453,6 +1454,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
   | Raw_ptr_memcpy
   | Raw_ptr_memzero
   | Raw_ptr_static_buf
+  | Coroutine_resume
   | Run -> Ok ()
 ;;
 
@@ -6082,6 +6084,11 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
   | Expect expected -> Ok (Compiled.Expr.Expect expected)
   | External { symbol; signature; at_compile_time } ->
     Ok (Compiled.Expr.External_val { symbol; signature; at_compile_time })
+  | Coroutine _ | Yield _ | Yield_from _ | Coroutine_frame _ ->
+    Or_error.error_s
+      [%message
+        "Lower: coroutines are not supported by the runtime evaluator yet"
+          ~loc:(expr.loc : Loc.t)]
   | Error _ | Splice _ -> Ok (Compiled.Expr.Error expr.loc)
 ;;
 

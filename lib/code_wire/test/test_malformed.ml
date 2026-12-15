@@ -321,7 +321,7 @@ let%expect_test "malformed code is rejected by both" =
      (c "stag runtime fatal error: stag_rt_quote_build: type 1 of 1"))
     intrinsic of no index
     ((ocaml (Error (Code_wire.Reader "an intrinsic of no index" (pos 81))))
-     (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 53 of 53"))
+     (c "stag runtime fatal error: stag_rt_quote_build: intrinsic 55 of 55"))
     viewpoint of no static
     ((ocaml (Error (Code_wire.Reader "unknown viewpoint" (pos 33))))
      (c accepted))

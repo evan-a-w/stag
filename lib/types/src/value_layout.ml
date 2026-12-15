@@ -18,6 +18,11 @@ let iter ~con ~var ~cycle roots =
     | TVar v -> var v.id
     | TCon (name, _) when Builtin_type.by_value_indirection name -> Ok ()
     | TArrow _ | TPackage _ | TImplicit _ -> Ok ()
+    (* The value is its frame, which holds its captures and what it keeps across
+       yields: conservatively, each of the frame's arguments. *)
+    | TCoroutine { frame; _ } -> ty frame
+    | TFrame { id = _; args } ->
+      List.fold_result args ~init:() ~f:(fun () entry -> ty entry)
     | TCon (name, args) ->
       let%bind.Result stored = con name in
       args_by_value stored 0 args
@@ -120,6 +125,9 @@ let reaches_unguarded
     | TCode { inner; context } ->
       let guard = { guard with structure = true } in
       ty guard inner || row guard context
+    | TCoroutine { frame; _ } -> ty { guard with structure = true } frame
+    | TFrame { id = _; args } ->
+      List.exists args ~f:(ty { guard with structure = true })
     | TPackage _ | TImplicit _ -> false
   and row guard (row' : Type.row) =
     (not (guarded guard))

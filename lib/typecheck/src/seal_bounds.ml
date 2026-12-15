@@ -70,7 +70,9 @@ let universal_ids t =
          | TRecord _
          | TVariant _
          | TPackage _
-         | TImplicit _ -> false)
+         | TImplicit _
+         | TCoroutine _
+         | TFrame _ -> false)
       | Row (var, _) ->
         (match Type.canonical_row (RVar var) with
          | RVar var -> add var

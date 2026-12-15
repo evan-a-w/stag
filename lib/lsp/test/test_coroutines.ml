@@ -14,10 +14,11 @@ let print_symbols client file =
 let%expect_test "LSP symbols and semantic tokens on coroutines" =
   let co_stag =
     {|type co['k] = (int @ local =[string @ global]=> bool @ local)['k]
-type fn_u = (int => string)[_]
+type fn_u['k] = (int => string)['k]
 let gen = fun x =>
   let r = yield x in
-  yield_from c r
+  let mut c = fun (y : int) => (yield y; 1) in
+  yield_from (&c) r
 let add = fun (a, b) =>> Int.add a b
 |}
   in
@@ -33,13 +34,13 @@ let add = fun (a, b) =>> Int.add a b
       print_symbols client "lib/co.stag";
       print_endline "-- semantic tokens --";
       Client.print_semantic_tokens client "lib/co.stag";
+      print_endline "-- hovers --";
+      List.iter
+        [ 2, 4; 2, 10; 3, 10; 4, 6; 5, 2; 6, 4 ]
+        ~f:(fun (line, character) ->
+          Client.print_hover client "lib/co.stag" ~line ~character);
       [%expect
         {|
-        diagnostics lib/co.stag (version 1):
-          0:14-0:65 error: Unsupported: coroutine types are not yet supported in the typechecker
-          1:12-1:30 error: Unsupported: unboxed arrow types are not yet supported in the typechecker
-          2:10-4:16 error: Unsupported: coroutine expressions are not yet supported in the typechecker
-          5:10-5:36 error: Unsupported: unboxed closure expressions are not yet supported in the typechecker
         -- symbols --
         [
           {
@@ -61,7 +62,7 @@ let add = fun (a, b) =>> Int.add a b
             "name": "fn_u",
             "range": {
               "start": { "line": 1, "character": 0 },
-              "end": { "line": 1, "character": 30 }
+              "end": { "line": 1, "character": 35 }
             },
             "selectionRange": {
               "start": { "line": 1, "character": 5 },
@@ -74,7 +75,7 @@ let add = fun (a, b) =>> Int.add a b
             "name": "gen",
             "range": {
               "start": { "line": 2, "character": 0 },
-              "end": { "line": 4, "character": 16 }
+              "end": { "line": 5, "character": 19 }
             },
             "selectionRange": {
               "start": { "line": 2, "character": 4 },
@@ -86,12 +87,12 @@ let add = fun (a, b) =>> Int.add a b
             "kind": 12,
             "name": "add",
             "range": {
-              "start": { "line": 5, "character": 0 },
-              "end": { "line": 5, "character": 36 }
+              "start": { "line": 6, "character": 0 },
+              "end": { "line": 6, "character": 36 }
             },
             "selectionRange": {
-              "start": { "line": 5, "character": 4 },
-              "end": { "line": 5, "character": 7 }
+              "start": { "line": 6, "character": 4 },
+              "end": { "line": 6, "character": 7 }
             }
           }
         ]
@@ -114,10 +115,12 @@ let add = fun (a, b) =>> Int.add a b
         0:62+2 Type_parameter "'k"
         1:0+4 Keyword "type"
         1:5+4 Type (declaration) "fn_u"
-        1:10+1 Operator "="
-        1:13+3 Type "int"
-        1:17+2 Operator "=>"
-        1:20+6 Type "string"
+        1:10+2 Type_parameter "'k"
+        1:14+1 Operator "="
+        1:17+3 Type "int"
+        1:21+2 Operator "=>"
+        1:24+6 Type "string"
+        1:32+2 Type_parameter "'k"
         2:0+3 Keyword "let"
         2:4+3 Function (declaration) "gen"
         2:8+1 Operator "="
@@ -130,19 +133,39 @@ let add = fun (a, b) =>> Int.add a b
         3:10+5 Keyword "yield"
         3:16+1 Variable "x"
         3:18+2 Keyword "in"
-        4:2+10 Keyword "yield_from"
-        4:13+1 Variable "c"
-        4:15+1 Variable "r"
-        5:0+3 Keyword "let"
-        5:4+3 Function (declaration) "add"
-        5:8+1 Operator "="
-        5:10+3 Keyword "fun"
-        5:15+1 Parameter (declaration) "a"
-        5:18+1 Parameter (declaration) "b"
-        5:21+3 Operator "=>>"
-        5:25+3 Namespace "Int"
-        5:29+3 Variable "add"
-        5:33+1 Variable "a"
-        5:35+1 Variable "b"
+        4:2+3 Keyword "let"
+        4:6+3 Keyword "mut"
+        4:10+1 Function (declaration) "c"
+        4:12+1 Operator "="
+        4:14+3 Keyword "fun"
+        4:19+1 Parameter (declaration) "y"
+        4:23+3 Type "int"
+        4:28+2 Operator "=>"
+        4:32+5 Keyword "yield"
+        4:38+1 Variable "y"
+        4:41+1 Number "1"
+        4:44+2 Keyword "in"
+        5:2+10 Keyword "yield_from"
+        5:14+1 Operator "&"
+        5:15+1 Variable "c"
+        5:18+1 Variable "r"
+        6:0+3 Keyword "let"
+        6:4+3 Function (declaration) "add"
+        6:8+1 Operator "="
+        6:10+3 Keyword "fun"
+        6:15+1 Parameter (declaration) "a"
+        6:18+1 Parameter (declaration) "b"
+        6:21+3 Operator "=>>"
+        6:25+3 Namespace "Int"
+        6:29+3 Function "add"
+        6:33+1 Variable "a"
+        6:35+1 Variable "b"
+        -- hovers --
+        2:4 2:4-2:7 ```stag Lib.Co.gen : (int =[int]=> int)[<coroutine at lib/co.stag:3:10-6:19>] ```
+        2:10 2:10-5:19 ```stag (int =[int]=> int)[<coroutine at lib/co.stag:3:10-6:19>] ```
+        3:10 3:10-3:17 ```stag int ```
+        4:6 4:2-5:19 ```stag int ```
+        5:2 5:2-5:19 ```stag int ```
+        6:4 6:4-6:7 ```stag Lib.Co.add : (int * int => int)[<coroutine at lib/co.stag:7:10-36>] ```
         |}])
 ;;

@@ -39,6 +39,7 @@ let toplevel_scope
   ; local_implicit_funs = String.Map.empty
   ; local_spec_memo = Scope.Local_spec_key.Table.create ()
   ; local_struct = None
+  ; implicit_instance = None
   ; quote = None
   ; module_
   ; scc
@@ -62,6 +63,7 @@ let toplevel_scope
   ; functor_body_site = None
   ; expansion = false
   ; warnings = Module_scope.warnings module_
+  ; yield_target = Outside
   ; check_modes
   }
 ;;

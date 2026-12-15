@@ -24,6 +24,8 @@ module Ty_shape = struct
     | TArrow of t * t
     | TTuple of t list
     | TCode of t * row
+    | TCoroutine of t * t * t * t
+    | TFrame of Frame_id.t * t list
     | TRecord of row
     | TVariant of row
     | TPackage of package_sig
@@ -158,6 +160,9 @@ module Ty_shape = struct
       | TArrow (a, r, _) -> TArrow (go_ty a, go_ty r)
       | TTuple ts -> TTuple (List.map ts ~f:go_ty)
       | TCode { inner; context; mode = _ } -> TCode (go_ty inner, go_row context)
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        TCoroutine (go_ty arg, go_ty yield, go_ty ret, go_ty frame)
+      | TFrame { id; args } -> TFrame (id, List.map args ~f:go_ty)
       | TRecord { id; row } ->
         (match Hashtbl.find rec_ids id with
          | Some idx -> Rec idx

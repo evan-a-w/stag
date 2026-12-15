@@ -136,6 +136,13 @@ module Key = struct
         | Con of Canonical_name.t * arg list
         | Arrow of int * int
         | Tuple of int list
+        | Coroutine of
+            { arg : int
+            ; yield : int
+            ; ret : int
+            ; frame : int
+            }
+        | Frame of Frame_id.t * int list
         | Code of
             { inner : int
             ; context : int
@@ -178,6 +185,13 @@ module Key = struct
       | Con of Canonical_name.t * arg list
       | Arrow of t * t
       | Tuple of t list
+      | Coroutine of
+          { arg : t
+          ; yield : t
+          ; ret : t
+          ; frame : t
+          }
+      | Frame of Frame_id.t * t list
       | Code of
           { inner : t
           ; context : (Label.t * t) list
@@ -464,6 +478,13 @@ module Subst = struct
       let r = state r in
       Arrow (a, r)
     | Tuple ts -> Tuple (List.map ts ~f:state)
+    | Coroutine { arg; yield; ret; frame } ->
+      let arg = state arg in
+      let yield = state yield in
+      let ret = state ret in
+      let frame = state frame in
+      Coroutine { arg; yield; ret; frame }
+    | Frame (id, args) -> Frame (id, List.map args ~f:state)
     | Code { inner; context } ->
       let inner = state inner in
       let context = state context in
@@ -759,7 +780,9 @@ module Subst = struct
       | TTuple _
       | TCode _
       | TPackage _
-      | TImplicit _ ->
+      | TImplicit _
+      | TCoroutine _
+      | TFrame _ ->
         (match chain with
          | [] -> add (build_ty_struct ty)
          | _ :: _ ->
@@ -787,6 +810,13 @@ module Subst = struct
         let r = build_ty r in
         Arrow (a, r)
       | TTuple tys -> Tuple (List.map tys ~f:build_ty)
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        let arg = build_ty arg in
+        let yield = build_ty yield in
+        let ret = build_ty ret in
+        let frame = build_ty frame in
+        Coroutine { arg; yield; ret; frame }
+      | TFrame { id; args } -> Frame (id, List.map args ~f:build_ty)
       | TCode { inner; context; mode = _ } ->
         let inner = build_ty inner in
         let context = build_row context in
@@ -953,6 +983,15 @@ module Subst = struct
         Key.Arrow (a, r)
       | TTuple tys ->
         Key.Tuple (List.map tys ~f:(go_ty ~ty_links ~row_links ~nodes))
+      | TCoroutine { arg; yield; ret; frame; modes = _ } ->
+        let go = go_ty ~ty_links ~row_links ~nodes in
+        let arg = go arg in
+        let yield = go yield in
+        let ret = go ret in
+        let frame = go frame in
+        Key.Coroutine { arg; yield; ret; frame }
+      | TFrame { id; args } ->
+        Key.Frame (id, List.map args ~f:(go_ty ~ty_links ~row_links ~nodes))
       | TCode { inner; context; mode = _ } ->
         let inner = go_ty ~ty_links ~row_links ~nodes inner in
         let context = go_row ~ty_links ~row_links ~nodes context in

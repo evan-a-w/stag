@@ -422,7 +422,7 @@ let derive_decl (decl : Stag.Toplevel.t) : list[Stag.Toplevel.t] =
       List.map
         (fun p ->
            match p with
-           | Stag.Type_decl.Param.Ty name ->
+           | Stag.Type_decl.Param.Ty name | Stag.Type_decl.Param.Unsized_ty name ->
              Stag.Type_expr.Arg.Ty (Stag.Type_expr.Var name)
            | Stag.Type_decl.Param.Row name ->
              Stag.Type_expr.Arg.Row (Stag.Type_expr.Row.Var name)

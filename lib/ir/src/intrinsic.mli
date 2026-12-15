@@ -74,6 +74,9 @@ type t =
       Code [Stag.Code.run] compiles is no different: each distinct piece of code
       gets its own buffer, kept after the code is unloaded, and equal code
       shares it, reused through the JIT's cache or compiled again once unloaded. *)
+  | Coroutine_resume
+  (** [ptr[(a =[y]=> r)['k]] @ local -> a -> step[y, r]]: runs a coroutine frame
+      to its next suspension or its end. *)
 [@@deriving sexp, equal, compare, hash, enumerate]
 
 val arity : t -> int

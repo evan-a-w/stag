@@ -44,7 +44,9 @@ and record ~entry ~name unusable =
   | TRecord _
   | TVariant _
   | TPackage _
-  | TImplicit _ -> ()
+  | TImplicit _
+  | TCoroutine _
+  | TFrame _ -> ()
 ;;
 
 let rec find ~entry ~name =
@@ -65,5 +67,7 @@ let rec find ~entry ~name =
   | TRecord _
   | TVariant _
   | TPackage _
-  | TImplicit _ -> None
+  | TImplicit _
+  | TCoroutine _
+  | TFrame _ -> None
 ;;

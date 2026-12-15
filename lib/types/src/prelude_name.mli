@@ -17,6 +17,9 @@ val some : Canonical_name.t
 val step : Canonical_name.t
 val yield : Canonical_name.t
 val box : Canonical_name.t
+val call : Canonical_name.t
+val resume : Canonical_name.t
+val call_read_only : Canonical_name.t
 val copy : Canonical_name.t
 val free : Canonical_name.t
 val list : Canonical_name.t

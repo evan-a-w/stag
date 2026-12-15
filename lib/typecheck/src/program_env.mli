@@ -66,6 +66,7 @@ module Synth_key : sig
       | Tuple of t option list
       | Record of (string * t option) list
       | Variant of (string * t option) list
+      | Coroutine_frame of t option list
     [@@deriving compare, equal, hash, sexp_of]
   end
 
@@ -219,6 +220,9 @@ type t = private
   (** Reported once every include of the program is expanded. *)
   ; mutable next_self_id : int
   ; compiled_module_types : Compiled_sig.t Canonical_name.Table.t
+  ; sealed_frames : Sealed_frames.t
+  ; coroutine_frames : Coroutine_frame_info.t Coroutine_id.Table.t
+  (** What the frame of each coroutine literal of the program holds. *)
   ; compiling_module_types : Canonical_name.Hash_set.t
   ; compiled_seals : Compiled_seal.t Module_path.Table.t
   ; compiling_seals : Typecheck_error.t Queue.t Module_path.Table.t
