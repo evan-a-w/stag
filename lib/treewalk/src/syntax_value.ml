@@ -40,7 +40,11 @@ let constructor_refs =
        | Implicit_module _
        | Include _
        | Sealed_module (_, _, Interface_stub)
-       | Attribute _ -> ()
+       | Attribute _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ -> ()
      in
      List.iter
        (force Prelude.toplevels)
@@ -976,6 +980,24 @@ module Of_value = struct
            | "Include", 1 -> Include (arg 0 (module_type ~loc))
            | "Default_modality", 1 -> Default_modality (arg 0 (mode_expr ~loc))
            | "Include_splice", 1 -> Include_splice (arg 0 (expr ~loc))
+           | "Apply", 2 -> Apply (arg 0 (macro ~loc), arg 1 (sig_item ~loc))
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 (macro ~loc), arg 1 (list (sig_item ~loc)))
+           | "Default_apply", 1 -> Default_apply (arg 0 (macro ~loc))
+           | "Apply_rest", 1 -> Apply_rest (arg 0 (macro ~loc))
+           | _ -> raise Bad_arguments))
+
+  and macro value ~loc : Macro.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Macro.t
+         value
+         ~f:(fun constructor args : Macro.desc ->
+           let arg i read = Args.read args i read in
+           match constructor, Args.count args with
+           | "Path", 1 -> Path (arg 0 (decl_path Lower ~loc))
+           | "Expr", 1 -> Expr (arg 0 (expr ~loc))
            | _ -> raise Bad_arguments))
 
   and module_expr value ~loc : Module_expr.t =
@@ -1158,6 +1180,8 @@ module Of_value = struct
                (arg 0 (function
                  | Value.Sealed_expr sealed -> sealed
                  | value -> unexpected ~expected:"a Stag.Sealed_expr.t" value))
+           | "Apply_macro", 2 ->
+             Apply_macro (arg 0 (macro ~loc), arg 1 (expr ~loc))
            | _ -> raise Bad_arguments))
 
   and attribute value ~loc ~position : Attribute.t =
@@ -1313,6 +1337,11 @@ module Of_value = struct
                (arg 0 (toplevel ~loc), arg 1 (attribute ~loc ~position:Item))
            | "Attribute", 1 ->
              Attribute (arg 0 (attribute ~loc ~position:Floating))
+           | "Apply", 2 -> Apply (arg 0 (macro ~loc), arg 1 (toplevel ~loc))
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 (macro ~loc), arg 1 (list (toplevel ~loc)))
+           | "Default_apply", 1 -> Default_apply (arg 0 (macro ~loc))
+           | "Apply_rest", 1 -> Apply_rest (arg 0 (macro ~loc))
            | _ -> raise Bad_arguments))
   ;;
 

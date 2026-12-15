@@ -78,6 +78,7 @@ type t =
   ; in_functor_specialization : bool
   ; generated : Generated.t option
   ; syntax_splice : Syntax_splice.t option
+  ; macro_depth : int
   ; locks : Env.Lock.t list
   ; params : Param.t list
   ; allocations : Allocation_sites.t option

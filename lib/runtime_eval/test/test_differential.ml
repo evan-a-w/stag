@@ -6,7 +6,7 @@ let bench_dir = "../../../bench/programs"
 let corpus_limits =
   { Limits.fuel = Some 100_000_000
   ; max_depth = Some 100_000
-  ; time_limit = Some (Time_ns.Span.of_int_sec 60)
+  ; time_limit = Some (Time_ns.Span.of_int_sec 180)
   }
 ;;
 

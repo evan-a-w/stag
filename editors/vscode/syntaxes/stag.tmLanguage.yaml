@@ -94,6 +94,8 @@ repository:
         captures:
           '1': { name: keyword.other.extension.inline.stag }
           '2': { name: punctuation.accessor.root.stag }
+      - name: keyword.other.extension.apply.stag
+        match: '%%?apply{{not_ident}}'
       - name: meta.expect.stag
         begin: '(\[)(%expect){{not_ident}}'
         beginCaptures:

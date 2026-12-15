@@ -369,6 +369,13 @@ and implicit_params t : Implicit_param.t list =
 
 and binding t : Binding.t = binder t, annot t
 
+and macro t : Macro.t =
+  loc
+    (match int t 3 with
+     | 0 -> Macro.Path (loc (Decl_path.Path (path t ~last:lident)))
+     | 1 -> Macro.Path (loc (Decl_path.Root (path t ~last:lident)))
+     | _ -> Macro.Expr (expr t))
+
 and expr t : Expr.t =
   loc
     (choose
@@ -414,6 +421,21 @@ and expr t : Expr.t =
                , expr t ))
          ; (fun t -> Seq (expr t, expr t))
          ; (fun t -> Let_mut (Name (name t), annot t, expr t, expr t))
+         ; (fun t ->
+             let inner =
+               loc
+                 (Expr.Let
+                    ( binder t
+                    , implicit_params t
+                    , list t ~min:0 ~max:2 binding
+                    , annot t
+                    , expr t
+                    , expr t ))
+             in
+             let inner =
+               if bool t then loc (Expr.Apply_macro (macro t, inner)) else inner
+             in
+             Apply_macro (macro t, inner))
          ; (fun t -> Assign (loc (decl_path t ~last:lident), expr t))
          ; (fun t -> Store (loc (Expr.Deref (expr t)), expr t))
          ; (fun t ->
@@ -515,7 +537,7 @@ and type_decl t : Type_decl.t =
 
 and toplevel t : Toplevel.t =
   loc
-    (match int t 16 with
+    (match int t 20 with
      | 0 ->
        Toplevel.Let
          ( name t
@@ -591,6 +613,29 @@ and toplevel t : Toplevel.t =
          ; mty
          ; rhs
          }
+     | 16 when t.size > 0 ->
+       t.size <- t.size - 1;
+       let inner =
+         match int t 3 with
+         | 0 -> loc (Toplevel.Let (name t, [], [], Annot.none, expr t))
+         | 1 ->
+           loc
+             (Toplevel.Apply
+                ( macro t
+                , loc (Toplevel.Let (name t, [], [], Annot.none, expr t)) ))
+         | _ ->
+           loc (Toplevel.Include_apply (macro t, list t ~min:0 ~max:2 toplevel))
+       in
+       Apply (macro t, inner)
+     | 17 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Include_apply (macro t, list t ~min:0 ~max:2 toplevel)
+     | 18 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Default_apply (macro t)
+     | 19 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Apply_rest (macro t)
      | _ -> Let (name t, [], [], Annot.none, expr t))
 
 (* Module types are not traversed, so their types have no splices: arrows
@@ -600,8 +645,15 @@ and sig_item t : Module_type.Item.t =
     let var = loc (Type_expr.Var (pick t [ "a"; "b" ]) : Type_expr.desc) in
     if bool t then loc (Type_expr.Moded (var, side_mode t)) else var
   in
+  let val_item t =
+    let ty = loc (Type_expr.Arrow (side t, side t)) in
+    let ty =
+      if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
+    in
+    Module_type.Item.Val { name = name t; mut_ = bool t; ty }
+  in
   loc
-    (match int t 5 with
+    (match int t 9 with
      | 0 ->
        Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
      | 1 ->
@@ -617,12 +669,28 @@ and sig_item t : Module_type.Item.t =
      | 2 when t.size > 0 ->
        t.size <- t.size - 1;
        Module_type.Item.Include_splice (expr t)
-     | _ ->
-       let ty = loc (Type_expr.Arrow (side t, side t)) in
-       let ty =
-         if int t 3 = 0 then loc (Type_expr.Modality (ty, mode_expr t)) else ty
+     | 3 when t.size > 0 ->
+       t.size <- t.size - 1;
+       let inner =
+         match int t 3 with
+         | 0 -> loc (val_item t)
+         | 1 -> loc (Module_type.Item.Apply (macro t, loc (val_item t)))
+         | _ ->
+           loc
+             (Module_type.Item.Include_apply
+                (macro t, list t ~min:0 ~max:2 sig_item))
        in
-       Val { name = name t; mut_ = bool t; ty })
+       Module_type.Item.Apply (macro t, inner)
+     | 4 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Include_apply (macro t, list t ~min:0 ~max:2 sig_item)
+     | 5 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Default_apply (macro t)
+     | 6 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Apply_rest (macro t)
+     | _ -> val_item t)
 
 and expansion t =
   if t.size > 0 && bool t

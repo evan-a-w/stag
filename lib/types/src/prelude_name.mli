@@ -48,6 +48,10 @@ module Stag : sig
     val t : Canonical_name.t
   end
 
+  module Macro : sig
+    val t : Canonical_name.t
+  end
+
   module Module_arg : sig
     val t : Canonical_name.t
   end

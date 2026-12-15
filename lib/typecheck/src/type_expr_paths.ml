@@ -139,7 +139,11 @@ and map_mty_paths_scoped
           | Module_alias (n, _)
           | Implicit_module { name = n; _ } -> bt, Set.add bm n.txt, opaque
           | Include inner -> collect_included_bindings (bt, bm, opaque) inner
-          | Include_splice _ -> bt, bm, true
+          | Include_splice _
+          | Apply _
+          | Include_apply _
+          | Default_apply _
+          | Apply_rest _ -> bt, bm, true
           | Val _ | Exception _ | Module_type _ | Default_modality _ ->
             bt, bm, opaque)
     | With (inner, _) -> collect_included_bindings (bt, bm, opaque) inner
@@ -241,6 +245,8 @@ and map_mty_paths_scoped
                    Include m, bt, bm, opaque
                  | Default_modality _ as d -> d, bt, bm, opaque
                  | Include_splice _ as d -> d, bt, bm, true
+                 | (Apply _ | Include_apply _ | Default_apply _ | Apply_rest _)
+                   as d -> d, bt, bm, true
                in
                bt, bm, opaque, { item with txt } :: acc)
          in

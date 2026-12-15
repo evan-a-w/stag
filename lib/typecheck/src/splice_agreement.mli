@@ -33,7 +33,8 @@ val create : unit -> t
     than in an instance (reported at the instance's expansion, even if the
     body's comes later). *)
 val record
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
@@ -44,7 +45,8 @@ val record
     instances skip running it. The witness of its failure recorded before, if it
     failed already: as checked again, once abandoned. *)
 val record_failure
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option
@@ -54,7 +56,8 @@ val record_failure
 (** Whether the splice of [code] at [loc] has already been checked in the
     enclosing functor's body. *)
 val body_status
-  :  t
+  :  ?step:int list
+  -> t
   -> viewpoint:Module_scope.t
   -> loc:Loc.t
   -> code:Syntax.Expr.t option

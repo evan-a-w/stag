@@ -441,9 +441,17 @@ module Defs = struct
     | In_viewpoint of sealed_expr
     (** An expression erased across a seal boundary, carrying the quote's
         viewpoint and optional sealed type; opaque in [Stag.Expr.t]. *)
+    | Apply_macro of macro * expr
+    (** [let%apply.M ... in body]: expression macro application. *)
     | Antiquote of int
     (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
+
+  and macro = macro_desc Located.t
+
+  and macro_desc =
+    | Path of Decl_path.t Located.t
+    | Expr of expr
 
   and sealed_expr =
     { viewpoint : Module_path.t
@@ -522,6 +530,14 @@ module Defs = struct
     | Attributed of toplevel * Attribute.t (** [item [@@name payload]] *)
     | Attribute of Attribute.t
     (** [[@@@name payload]], about the rest of the enclosing module. *)
+    | Apply of macro * toplevel
+    (** [kw%apply.M ...]: per-item declaration macro. *)
+    | Include_apply of macro * toplevel list
+    (** [include%apply.M (struct ... end)]: block declaration macro. *)
+    | Default_apply of macro
+    (** [default %apply.M]: positional block-scoped default macro. *)
+    | Apply_rest of macro
+    (** [%%apply.M]: whole-file / whole-tail declaration macro. *)
 
   (** [(X : S)]. *)
   and functor_param = Name.t * module_type
@@ -599,6 +615,14 @@ module Defs = struct
         written without one. *)
     | Include_splice of expr
     (** [include .~e]: a compile-time splice producing [list[Stag.Sig_item.t]]. *)
+    | Apply of macro * sig_item
+    (** [kw%apply.M ...]: per-item signature macro. *)
+    | Include_apply of macro * sig_item list
+    (** [include%apply.M (sig ... end)]: block signature macro. *)
+    | Default_apply of macro
+    (** [default %apply.M]: positional block-scoped default signature macro. *)
+    | Apply_rest of macro
+    (** [%%apply.M]: whole-file / whole-tail signature macro. *)
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -875,6 +899,7 @@ module Expr = struct
         ; implicit_ : bool
         }
     | In_viewpoint of sealed_expr
+    | Apply_macro of macro * t
     | Antiquote of int
     | Error
 
@@ -889,6 +914,25 @@ module Expr = struct
   let sexp_of_t = sexp_of_expr
   let compare = compare_expr
   let equal = equal_expr
+end
+
+module Macro = struct
+  type t = macro
+
+  type desc = macro_desc =
+    | Path of Decl_path.t Located.t
+    | Expr of Expr.t
+
+  let to_expr (t : t) : Expr.t =
+    match t.txt with
+    | Path p -> { txt = Expr.Var (p.txt, Annot.none); loc = p.loc }
+    | Expr e -> e
+  ;;
+
+  let sexp_of_t = sexp_of_macro
+  let sexp_of_desc = sexp_of_macro_desc
+  let compare = compare_macro
+  let equal = equal_macro
 end
 
 module Sealed_expr = struct
@@ -951,6 +995,10 @@ module Module_type = struct
       | Include of module_type
       | Default_modality of Mode_expr.t
       | Include_splice of Expr.t
+      | Apply of Macro.t * t
+      | Include_apply of Macro.t * t list
+      | Default_apply of Macro.t
+      | Apply_rest of Macro.t
 
     let sexp_of_t = sexp_of_sig_item
     let compare = compare_sig_item
@@ -1079,6 +1127,10 @@ module Toplevel = struct
         }
     | Attributed of t * Attribute.t
     | Attribute of Attribute.t
+    | Apply of Macro.t * t
+    | Include_apply of Macro.t * t list
+    | Default_apply of Macro.t
+    | Apply_rest of Macro.t
 
   (** [t] without the attributes [[@@name]] written on it, and those, innermost
       first. *)

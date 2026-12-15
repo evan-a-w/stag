@@ -60,7 +60,11 @@ let apply_defaults (items : (Syntax.Module_type.Item.t * 'a) list) ~report =
         | Implicit_module _
         | Module_type _
         | Include _
-        | Include_splice _ )
+        | Include_splice _
+        | Apply _
+        | Include_apply _
+        | Default_apply _
+        | Apply_rest _ )
       , _ ) -> default, Some (item, meta))
   |> List.filter_opt
 ;;
@@ -78,5 +82,9 @@ let default_after (items : Syntax.Module_type.Item.t list) ~active =
     | Implicit_module _
     | Module_type _
     | Include _
-    | Include_splice _ -> active)
+    | Include_splice _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> active)
 ;;

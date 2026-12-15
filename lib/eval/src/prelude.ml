@@ -138,52 +138,61 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
       | Malformed k -> kind k
     in
     kind decl.kind
+  and sig_item ~shadowed ~splice_shadowed (item : Syntax.Module_type.Item.t) =
+    match item.txt with
+    | Type decl ->
+      type_decl ~shadowed ~splice_shadowed decl;
+      shadowed
+    | Val { name = _; mut_ = _; ty } ->
+      type_expr ~shadowed ~splice_shadowed ty;
+      shadowed
+    | Exception (_, tys) ->
+      List.iter tys ~f:(type_expr ~shadowed ~splice_shadowed);
+      shadowed
+    | Module (name, mty) ->
+      module_type ~shadowed ~splice_shadowed mty;
+      Set.add shadowed name.txt
+    | Module_alias (name, target) ->
+      add_path ~shadowed ~is_module:true target.txt;
+      Set.add shadowed name.txt
+    | Implicit_module { name; implicit_params; mty; _ } ->
+      let inner_shadowed =
+        List.fold implicit_params ~init:shadowed ~f:(fun s (p, p_mty) ->
+          module_type ~shadowed:s ~splice_shadowed p_mty;
+          Set.add s p.txt)
+      in
+      module_type ~shadowed:inner_shadowed ~splice_shadowed mty;
+      Set.add shadowed name.txt
+    | Module_type (_, mty) ->
+      module_type ~shadowed ~splice_shadowed mty;
+      shadowed
+    | Include mty ->
+      module_type ~shadowed ~splice_shadowed mty;
+      shadowed
+    | Default_modality _ -> shadowed
+    | Include_splice e ->
+      expr_deps ~shadowed:splice_shadowed e;
+      shadowed
+    | Apply (m, inner) ->
+      expr_deps ~shadowed:splice_shadowed (Syntax.Macro.to_expr m);
+      sig_item ~shadowed ~splice_shadowed inner
+    | Include_apply (m, items) ->
+      expr_deps ~shadowed:splice_shadowed (Syntax.Macro.to_expr m);
+      ignore
+        (List.fold items ~init:shadowed ~f:(fun s item ->
+           sig_item ~shadowed:s ~splice_shadowed item)
+         : String.Set.t);
+      shadowed
+    | Default_apply m | Apply_rest m ->
+      expr_deps ~shadowed:splice_shadowed (Syntax.Macro.to_expr m);
+      shadowed
   and module_type ~shadowed ~splice_shadowed (mty : Syntax.Module_type.t) =
     match mty.txt with
     | Path path -> add_path ~shadowed ~is_module:false path
     | Sig items ->
       ignore
-        (List.fold
-           items
-           ~init:shadowed
-           ~f:(fun shadowed (item : Syntax.Module_type.Item.t) ->
-             match item.txt with
-             | Type decl ->
-               type_decl ~shadowed ~splice_shadowed decl;
-               shadowed
-             | Val { name = _; mut_ = _; ty } ->
-               type_expr ~shadowed ~splice_shadowed ty;
-               shadowed
-             | Exception (_, tys) ->
-               List.iter tys ~f:(type_expr ~shadowed ~splice_shadowed);
-               shadowed
-             | Module (name, mty) ->
-               module_type ~shadowed ~splice_shadowed mty;
-               Set.add shadowed name.txt
-             | Module_alias (name, target) ->
-               add_path ~shadowed ~is_module:true target.txt;
-               Set.add shadowed name.txt
-             | Implicit_module { name; implicit_params; mty; _ } ->
-               let inner_shadowed =
-                 List.fold
-                   implicit_params
-                   ~init:shadowed
-                   ~f:(fun s (p, p_mty) ->
-                     module_type ~shadowed:s ~splice_shadowed p_mty;
-                     Set.add s p.txt)
-               in
-               module_type ~shadowed:inner_shadowed ~splice_shadowed mty;
-               Set.add shadowed name.txt
-             | Module_type (_, mty) ->
-               module_type ~shadowed ~splice_shadowed mty;
-               shadowed
-             | Include mty ->
-               module_type ~shadowed ~splice_shadowed mty;
-               shadowed
-             | Default_modality _ -> shadowed
-             | Include_splice e ->
-               expr_deps ~shadowed:splice_shadowed e;
-               shadowed)
+        (List.fold items ~init:shadowed ~f:(fun shadowed item ->
+           sig_item ~shadowed ~splice_shadowed item)
          : String.Set.t)
     | With (inner, With_type (_, decl)) ->
       module_type ~shadowed ~splice_shadowed inner;
@@ -238,7 +247,11 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
            | Expect_test _
            | Bench _
            | Attributed _
-           | Attribute _ -> shadowed)
+           | Attribute _
+           | Apply _
+           | Include_apply _
+           | Default_apply _
+           | Apply_rest _ -> shadowed)
          : String.Set.t)
     and visitor =
       { default with
@@ -345,6 +358,17 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
              Set.add shadowed name.txt
            | Module_type (_, mty) ->
              module_type ~shadowed ~splice_shadowed:shadowed mty;
+             shadowed
+           | Apply (m, inner) ->
+             expr_deps ~shadowed (Syntax.Macro.to_expr m);
+             walk_toplevels ~shadowed [ inner ];
+             shadowed
+           | Include_apply (m, items) ->
+             expr_deps ~shadowed (Syntax.Macro.to_expr m);
+             walk_toplevels ~shadowed items;
+             shadowed
+           | Default_apply m | Apply_rest m ->
+             expr_deps ~shadowed (Syntax.Macro.to_expr m);
              shadowed
            | Let _
            | Let_nonrec _

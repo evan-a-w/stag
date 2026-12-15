@@ -28,7 +28,10 @@ let create splice (toplevel : Syntax.Toplevel.t) =
     | Module_apply { name; _ } -> "module " ^ name.txt
     | Implicit_module { name; _ } -> "implicit module " ^ name.txt
     | Module_type (name, _) -> "module type " ^ name.txt
-    | Include _ -> "include"
+    | Include _ | Include_apply _ -> "include"
+    | Apply (_, inner) -> declaration inner
+    | Default_apply _ -> "default %apply"
+    | Apply_rest _ -> "%%apply"
     | Expect_test { name; _ } -> sprintf "let%%expect_test %S" name.txt
     | Bench { name; _ } -> sprintf "let%%bench %S" name.txt
   in
@@ -40,7 +43,7 @@ let create splice (toplevel : Syntax.Toplevel.t) =
 ;;
 
 let for_sig_item ~splice (item : Syntax.Module_type.Item.t) =
-  let declaration =
+  let rec declaration (item : Syntax.Module_type.Item.t) =
     match item.txt with
     | Type decl ->
       (if decl.nonrec_ then "type nonrec " else "type ") ^ decl.name.txt
@@ -50,9 +53,13 @@ let for_sig_item ~splice (item : Syntax.Module_type.Item.t) =
     | Module (name, _) | Module_alias (name, _) -> "module " ^ name.txt
     | Implicit_module { name; _ } -> "implicit module " ^ name.txt
     | Module_type (name, _) -> "module type " ^ name.txt
-    | Include _ | Include_splice _ -> "include"
+    | Include _ | Include_splice _ | Include_apply _ -> "include"
     | Default_modality _ -> "default @@"
+    | Default_apply _ -> "default %apply"
+    | Apply_rest _ -> "%%apply"
+    | Apply (_, inner) -> declaration inner
   in
+  let declaration = declaration item in
   { splice; declaration; generated = None }
 ;;
 

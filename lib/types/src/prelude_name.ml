@@ -51,6 +51,10 @@ module Stag = struct
     let t = name [ "Stag"; "Lit" ] "t"
   end
 
+  module Macro = struct
+    let t = name [ "Stag"; "Macro" ] "t"
+  end
+
   module Module_arg = struct
     let t = name [ "Stag"; "Module_arg" ] "t"
   end

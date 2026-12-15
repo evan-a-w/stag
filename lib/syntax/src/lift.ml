@@ -25,6 +25,7 @@ let indirect_constructors =
   ; stag [ "Type_expr"; "Row" ] "Absent", 2
   ; stag [ "Module_type" ] "With", 2
   ; stag [ "Module_type" ] "Functor", 3
+  ; stag [ "Module_type"; "Item" ] "Apply", 2
   ; stag [ "Module_expr" ] "Apply", 2
   ; stag [ "Module_expr" ] "Unpack", 2
   ; stag [ "Module_expr" ] "Constrained", 2
@@ -70,7 +71,9 @@ let indirect_constructors =
   ; stag [ "Expr" ] "Forget", 2
   ; stag [ "Expr" ] "Attributed", 2
   ; stag [ "Expr" ] "Let_module", 1
+  ; stag [ "Expr" ] "Apply_macro", 2
   ; stag [ "Toplevel" ] "Attributed", 2
+  ; stag [ "Toplevel" ] "Apply", 2
   ; stag [ "Mode_expr" ] "Exclave", 1
   ; stag [ "Mode_expr" ] "Bounded", 2
   ]
@@ -475,6 +478,12 @@ module Make (B : Builder) = struct
           "With_module"
           [ name mod_name; module_path target ]
 
+    and macro ({ txt; loc = _ } : Macro.t) =
+      let con = con_in [ "Macro" ] in
+      match txt with
+      | Path p -> con "Path" [ decl_path Value p ]
+      | Expr e -> con "Expr" [ expr e ]
+
     and sig_item ({ txt; loc = _ } : Module_type.Item.t) =
       let con = con_in [ "Module_type"; "Item" ] in
       match txt with
@@ -512,6 +521,11 @@ module Make (B : Builder) = struct
          | Some _ ->
            raise_s [%message "Lift: unexpanded signature item antiquote"]
          | None -> con "Include_splice" [ expr e ])
+      | Apply (m, item) -> con "Apply" [ macro m; sig_item item ]
+      | Include_apply (m, items) ->
+        con "Include_apply" [ macro m; sig_items items ]
+      | Default_apply m -> con "Default_apply" [ macro m ]
+      | Apply_rest m -> con "Apply_rest" [ macro m ]
 
     and sig_items (items : Module_type.Item.t list) =
       match items with
@@ -657,6 +671,7 @@ module Make (B : Builder) = struct
               ]
           ]
       | In_viewpoint sealed -> con "Sealed" [ B.sealed_expr sealed ]
+      | Apply_macro (m, e) -> con "Apply_macro" [ macro m; expr e ]
       | Antiquote i ->
         raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]
       | Error -> raise_s [%message "Lift: an expression that did not parse"]
@@ -768,6 +783,11 @@ module Make (B : Builder) = struct
           ]
       | Attributed (item, a) -> con "Attributed" [ toplevel item; attribute a ]
       | Attribute a -> con "Attribute" [ attribute a ]
+      | Apply (m, item) -> con "Apply" [ macro m; toplevel item ]
+      | Include_apply (m, items) ->
+        con "Include_apply" [ macro m; program items ]
+      | Default_apply m -> con "Default_apply" [ macro m ]
+      | Apply_rest m -> con "Apply_rest" [ macro m ]
 
     and program (toplevels : Toplevel.t list) =
       match toplevels with

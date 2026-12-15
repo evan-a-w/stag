@@ -97,7 +97,9 @@ and of_sig_item text (item : Syntax.Module_type.Item.t) =
         name.txt
     ]
   | Include mty -> of_module_type text mty
-  | Default_modality _ | Include_splice _ -> []
+  | Apply (_, inner) -> of_sig_item text inner
+  | Include_apply (_, items) -> List.concat_map items ~f:(of_sig_item text)
+  | Default_modality _ | Include_splice _ | Default_apply _ | Apply_rest _ -> []
 ;;
 
 let of_toplevels text toplevels =
@@ -213,7 +215,9 @@ let of_toplevels text toplevels =
       [ symbol ~detail:"bench" ~kind:Event ~loc ~name_loc:name.loc name.txt ]
     | Include (_, expansion) -> of_expansion expansion
     | Attributed (toplevel, _) -> of_toplevel toplevel
-    | Attribute _ -> []
+    | Apply (_, inner) -> of_toplevel inner
+    | Include_apply (_, items) -> List.concat_map items ~f:of_toplevel
+    | Attribute _ | Default_apply _ | Apply_rest _ -> []
   and of_expansion expansion =
     Option.value_map expansion ~default:[] ~f:(fun expansion ->
       List.concat_map expansion.txt ~f:of_toplevel)

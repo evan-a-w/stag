@@ -104,6 +104,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Field_ref.t: abstract type
     prelude.Stag.Implicit_module_rhs.t: variant type
     prelude.Stag.Lit.t: variant type
+    prelude.Stag.Macro.t: variant type
     prelude.Stag.Module_arg.t: variant type
     prelude.Stag.Module_expr.t: variant type
     prelude.Stag.Module_ref.t: abstract type

@@ -890,6 +890,23 @@ let decode
            | "Include", 1 -> Include (arg 0 module_type)
            | "Default_modality", 1 -> Default_modality (arg 0 mode_expr)
            | "Include_splice", 1 -> Include_splice (arg 0 expr)
+           | "Apply", 2 -> Apply (arg 0 macro, arg 1 sig_item)
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 macro, arg 1 (list sig_item))
+           | "Default_apply", 1 -> Default_apply (arg 0 macro)
+           | "Apply_rest", 1 -> Apply_rest (arg 0 macro)
+           | _ -> raise Bad_arguments))
+  and macro cursor : Macro.t =
+    Located.create
+      ~loc
+      (variant
+         Prelude_name.Stag.Macro.t
+         cursor
+         ~f:(fun ctor constructor values : Macro.desc ->
+           let arg i read = read_arg ~constructor values i read in
+           match ctor, args_count values with
+           | "Path", 1 -> Path (arg 0 (decl_path Lower))
+           | "Expr", 1 -> Expr (arg 0 expr)
            | _ -> raise Bad_arguments))
   and module_expr cursor : Module_expr.t =
     Located.create
@@ -1061,6 +1078,7 @@ let decode
                      | Some sealed -> sealed
                      | None -> unexpected ~expected:"a Stag.Sealed_expr.t" c)
                   | _ -> unexpected ~expected:"a Stag.Sealed_expr.t" c))
+           | "Apply_macro", 2 -> Apply_macro (arg 0 macro, arg 1 expr)
            | _ -> raise Bad_arguments))
   and attribute cursor ~position : Attribute.t =
     let attribute : Attribute.t =
@@ -1205,6 +1223,11 @@ let decode
            | "Attributed", 2 ->
              Attributed (arg 0 toplevel, arg 1 (attribute ~position:Item))
            | "Attribute", 1 -> Attribute (arg 0 (attribute ~position:Floating))
+           | "Apply", 2 -> Apply (arg 0 macro, arg 1 toplevel)
+           | "Include_apply", 2 ->
+             Include_apply (arg 0 macro, arg 1 (list toplevel))
+           | "Default_apply", 1 -> Default_apply (arg 0 macro)
+           | "Apply_rest", 1 -> Apply_rest (arg 0 macro)
            | _ -> raise Bad_arguments))
   in
   let program cursor = list toplevel cursor in

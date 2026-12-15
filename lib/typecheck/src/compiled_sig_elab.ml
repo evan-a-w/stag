@@ -129,7 +129,11 @@ let written_members (item : Module_type.Item.t) : Namespace.Name.t list =
   | Implicit_module _
   | Include _
   | Default_modality _
-  | Include_splice _ -> []
+  | Include_splice _
+  | Apply _
+  | Include_apply _
+  | Default_apply _
+  | Apply_rest _ -> []
 ;;
 
 let names_segments names =
@@ -1083,6 +1087,8 @@ let expand_aliases_in_compiled_sig
 
 let rec elaborate_mty
   ?(param_names = String.Set.empty)
+  ?(macro_depth = 0)
+  ?(macro_step = [])
   ?legacy_self
   ?display_path
   ?enclosing
@@ -1138,6 +1144,8 @@ let rec elaborate_mty
         in
         let param_sig =
           elaborate_mty
+            ~macro_depth
+            ~macro_step
             ?legacy_self:param_legacy
             ?display_path:param_display
             fresh
@@ -1180,6 +1188,8 @@ let rec elaborate_mty
         let result =
           elaborate_mty
             ~param_names
+            ~macro_depth
+            ~macro_step
             ?legacy_self
             ?display_path
             fresh
@@ -1255,6 +1265,8 @@ let rec elaborate_mty
     let base =
       elaborate_mty
         ~param_names
+        ~macro_depth
+        ~macro_step
         ?enclosing
         fresh
         program
@@ -1286,6 +1298,8 @@ let rec elaborate_mty
   | Sig raw_items ->
     elaborate_sig_items
       ~param_names
+      ~macro_depth
+      ~macro_step
       ?enclosing
       ?legacy_self
       ?display_path
@@ -2748,6 +2762,8 @@ and apply_constraint
 
 and elaborate_sig_items
   ~param_names
+  ?(macro_depth = 0)
+  ?(macro_step = [])
   ?enclosing
   ?legacy_self
   ?display_path
@@ -2808,52 +2824,340 @@ and elaborate_sig_items
   in
   let any_splice_failed = ref false in
   let max_sig_splice_depth = 64 in
-  let rec expand_sig_items ~depth ~splice_loc items =
-    List.concat_map items ~f:(fun (item : Module_type.Item.t) ->
-      match item.txt with
-      | Include_splice expr ->
-        let origin = Option.value splice_loc ~default:item.loc in
-        if depth >= max_sig_splice_depth
+  let record_sig_error err =
+    any_splice_failed := true;
+    let w =
+      match Typecheck_error.reported err with
+      | Some witness ->
+        note_witness witness;
+        witness
+      | None -> report_sig err
+    in
+    add_dropped (All w)
+  in
+  let report_depth_overflow ~origin =
+    record_sig_error
+      (Typecheck_error.create
+         ~loc:origin
+         (Declaration_splice_failed
+            (Error.of_string
+               (sprintf
+                  "Signature splice expansion exceeded maximum depth (%d)"
+                  max_sig_splice_depth))))
+  in
+  let eval_sig_macro kind (macro : Syntax.Macro.t) ~origin =
+    match
+      Program_env.evaluate_sig_macro_fn program scope kind macro ~loc:origin
+    with
+    | Ok fn -> Ok fn
+    | Error err ->
+      record_sig_error err;
+      Error ()
+  in
+  let apply_sig_macro_raw
+    (type a)
+    (input_kind : a Generated_syntax.t)
+    (fn : Interpreter.Value.t)
+    (input : a)
+    ~loc
+    ~agreement_loc
+    ~code
+    ~step
+    ~relocate_origin
+    =
+    match
+      Program_env.apply_sig_macro
+        program
+        scope
+        fn
+        ~input_kind
+        ~input
+        ~loc
+        ~agreement_loc
+        ~code
+        ~step
+        ~relocate_origin
+    with
+    | Ok items -> Ok items
+    | Error err ->
+      record_sig_error err;
+      Error ()
+  in
+  let rec collect_apply_rest acc = function
+    | ({ txt = Module_type.Item.Apply_rest m; loc } : Module_type.Item.t)
+      :: rest -> collect_apply_rest ((m, loc) :: acc) rest
+    | rest -> List.rev acc, rest
+  in
+  let rec expand_sig_items ~depth ~step ~splice_loc items =
+    let apply_default ~active_default ~agreement_loc ~item_idx expanded =
+      match active_default with
+      | None -> expanded
+      | Some (d_fn, d_macro, d_loc) ->
+        let d_expr = Syntax.Macro.to_expr d_macro in
+        let default_step = -1 :: item_idx :: step in
+        let rec go k acc raw_outputs failed = function
+          | [] ->
+            if not failed
+            then
+              Program_env.record_splice
+                program
+                ~viewpoint:scope
+                ~loc:agreement_loc
+                ~code:(Some d_expr)
+                ~step:default_step
+                (Sig_items (List.concat (List.rev raw_outputs)));
+            List.concat (List.rev acc)
+          | ((item : Module_type.Item.t), (orig_splice_loc, item_depth, _))
+            :: rest ->
+            let origin = Option.value orig_splice_loc ~default:d_loc in
+            if item_depth >= max_sig_splice_depth
+            then (
+              report_depth_overflow ~origin;
+              go (k + 1) acc raw_outputs true rest)
+            else (
+              match
+                apply_sig_macro_raw
+                  Generated_syntax.Sig_item
+                  d_fn
+                  item
+                  ~loc:origin
+                  ~agreement_loc:None
+                  ~code:d_expr
+                  ~step:(k :: default_step)
+                  ~relocate_origin:[ item ]
+              with
+              | Error () ->
+                if not failed
+                then
+                  Program_env.record_splice_failure
+                    program
+                    ~viewpoint:scope
+                    ~loc:agreement_loc
+                    ~code:(Some d_expr)
+                    ~step:default_step
+                    (Error_sink.Reported.assume Splice_error);
+                go (k + 1) acc raw_outputs true rest
+              | Ok generated ->
+                let expanded_out =
+                  expand_sig_items
+                    ~depth:(item_depth + 1)
+                    ~step:(k :: default_step)
+                    ~splice_loc:(Some origin)
+                    generated
+                in
+                go
+                  (k + 1)
+                  (expanded_out :: acc)
+                  (generated :: raw_outputs)
+                  failed
+                  rest)
+        in
+        go 0 [] [] false expanded
+    in
+    let rec loop ~active_default item_idx acc = function
+      | [] -> List.concat (List.rev acc)
+      | ({ txt = Module_type.Item.Default_apply macro; loc } :
+          Module_type.Item.t)
+        :: rest ->
+        let origin = Option.value splice_loc ~default:loc in
+        let next_default =
+          match eval_sig_macro Item macro ~origin with
+          | Ok fn -> Some (fn, macro, origin)
+          | Error () -> None
+        in
+        loop ~active_default:next_default (item_idx + 1) acc rest
+      | { txt = Apply_rest _; _ } :: _ as all_rest ->
+        let macros, tail = collect_apply_rest [] all_rest in
+        let outer_loc = snd (List.hd_exn macros) in
+        let outer_origin = Option.value splice_loc ~default:outer_loc in
+        let next_step = if depth = 0 then [] else item_idx :: step in
+        if depth + List.length macros > max_sig_splice_depth
         then (
-          any_splice_failed := true;
-          let w =
-            report_sig
-              (Typecheck_error.create
-                 ~loc:origin
-                 (Declaration_splice_failed
-                    (Error.of_string
-                       (sprintf
-                          "Signature splice expansion exceeded maximum depth \
-                           (%d)"
-                          max_sig_splice_depth))))
-          in
-          add_dropped (All w);
-          [])
+          report_depth_overflow ~origin:outer_origin;
+          List.concat (List.rev acc))
         else (
-          match
-            Program_env.evaluate_sig_splice program scope expr ~loc:origin
-          with
-          | Ok generated ->
-            expand_sig_items
-              ~depth:(depth + 1)
-              ~splice_loc:(Some origin)
-              generated
-          | Error err ->
-            any_splice_failed := true;
-            let w =
-              match Typecheck_error.reported err with
-              | Some witness ->
-                note_witness witness;
-                witness
-              | None -> report_sig err
+          let rec eval_all acc_fns = function
+            | [] -> Ok (List.rev acc_fns)
+            | (macro, m_loc) :: rest ->
+              let m_origin = Option.value splice_loc ~default:m_loc in
+              (match eval_sig_macro Block macro ~origin:m_origin with
+               | Ok fn ->
+                 eval_all ((fn, macro, m_origin, m_loc) :: acc_fns) rest
+               | Error () -> Error ())
+          in
+          match eval_all [] macros with
+          | Error () -> List.concat (List.rev acc)
+          | Ok fns ->
+            (* Compose outer-on-inner: innermost runs on [tail], outer runs on
+               its output. *)
+            let indexed_fns = List.mapi fns ~f:(fun k entry -> k, entry) in
+            let applied =
+              List.fold_right
+                indexed_fns
+                ~init:(Ok tail)
+                ~f:(fun (k, (fn, macro, m_origin, m_loc)) cur ->
+                  match cur with
+                  | Error () -> Error ()
+                  | Ok items ->
+                    let m_step =
+                      if k = 0 then next_step else k :: item_idx :: step
+                    in
+                    apply_sig_macro_raw
+                      Generated_syntax.Sig_items
+                      fn
+                      items
+                      ~loc:m_origin
+                      ~agreement_loc:(Some m_loc)
+                      ~code:(Syntax.Macro.to_expr macro)
+                      ~step:m_step
+                      ~relocate_origin:items)
             in
-            add_dropped (All w);
+            let final =
+              match applied with
+              | Error () -> []
+              | Ok generated ->
+                let expanded =
+                  expand_sig_items
+                    ~depth:(depth + List.length macros)
+                    ~step:(item_idx :: step)
+                    ~splice_loc:(Some outer_origin)
+                    generated
+                in
+                apply_default
+                  ~active_default
+                  ~agreement_loc:outer_loc
+                  ~item_idx
+                  expanded
+            in
+            List.concat (List.rev (final :: acc)))
+      | ({ txt = Apply (macro, inner); loc } : Module_type.Item.t) :: rest ->
+        let origin = Option.value splice_loc ~default:loc in
+        let next_step = if depth = 0 then [] else item_idx :: step in
+        let produced =
+          if depth >= max_sig_splice_depth
+          then (
+            report_depth_overflow ~origin;
             [])
-      | _ -> [ item, splice_loc ])
+          else (
+            match eval_sig_macro Item macro ~origin with
+            | Error () -> []
+            | Ok fn ->
+              (match
+                 apply_sig_macro_raw
+                   Generated_syntax.Sig_item
+                   fn
+                   inner
+                   ~loc:origin
+                   ~agreement_loc:(Some loc)
+                   ~code:(Syntax.Macro.to_expr macro)
+                   ~step:next_step
+                   ~relocate_origin:[ inner ]
+               with
+               | Error () -> []
+               | Ok generated ->
+                 let expanded =
+                   expand_sig_items
+                     ~depth:(depth + 1)
+                     ~step:(item_idx :: step)
+                     ~splice_loc:(Some origin)
+                     generated
+                 in
+                 apply_default
+                   ~active_default
+                   ~agreement_loc:loc
+                   ~item_idx
+                   expanded))
+        in
+        loop ~active_default (item_idx + 1) (produced :: acc) rest
+      | ({ txt = Include_apply (macro, block_items); loc } : Module_type.Item.t)
+        :: rest ->
+        let origin = Option.value splice_loc ~default:loc in
+        let next_step = if depth = 0 then [] else item_idx :: step in
+        let produced =
+          if depth >= max_sig_splice_depth
+          then (
+            report_depth_overflow ~origin;
+            [])
+          else (
+            match eval_sig_macro Block macro ~origin with
+            | Error () -> []
+            | Ok fn ->
+              (match
+                 apply_sig_macro_raw
+                   Generated_syntax.Sig_items
+                   fn
+                   block_items
+                   ~loc:origin
+                   ~agreement_loc:(Some loc)
+                   ~code:(Syntax.Macro.to_expr macro)
+                   ~step:next_step
+                   ~relocate_origin:block_items
+               with
+               | Error () -> []
+               | Ok generated ->
+                 let expanded =
+                   expand_sig_items
+                     ~depth:(depth + 1)
+                     ~step:(item_idx :: step)
+                     ~splice_loc:(Some origin)
+                     generated
+                 in
+                 apply_default
+                   ~active_default
+                   ~agreement_loc:loc
+                   ~item_idx
+                   expanded))
+        in
+        loop ~active_default (item_idx + 1) (produced :: acc) rest
+      | ({ txt = Include_splice expr; loc } : Module_type.Item.t) :: rest ->
+        let origin = Option.value splice_loc ~default:loc in
+        let produced =
+          if depth >= max_sig_splice_depth
+          then (
+            report_depth_overflow ~origin;
+            [])
+          else (
+            match
+              Program_env.evaluate_sig_splice program scope expr ~loc:origin
+            with
+            | Ok generated ->
+              let expanded =
+                expand_sig_items
+                  ~depth:(depth + 1)
+                  ~step:(item_idx :: step)
+                  ~splice_loc:(Some origin)
+                  generated
+              in
+              apply_default
+                ~active_default
+                ~agreement_loc:loc
+                ~item_idx
+                expanded
+            | Error err ->
+              record_sig_error err;
+              [])
+        in
+        loop ~active_default (item_idx + 1) (produced :: acc) rest
+      | item :: rest ->
+        let next_step = if depth = 0 then [] else item_idx :: step in
+        let produced =
+          apply_default
+            ~active_default
+            ~agreement_loc:item.loc
+            ~item_idx
+            [ item, (splice_loc, depth, next_step) ]
+        in
+        loop ~active_default (item_idx + 1) (produced :: acc) rest
+    in
+    loop ~active_default:None 0 [] items
   in
   let raw_items =
-    expand_sig_items ~depth:0 ~splice_loc:None raw_items
-    |> Sig_val.apply_defaults ~report:(fun item splice_loc error ->
+    expand_sig_items
+      ~depth:macro_depth
+      ~step:macro_step
+      ~splice_loc:None
+      raw_items
+    |> Sig_val.apply_defaults ~report:(fun item (splice_loc, _, _) error ->
       ignore (report_item item splice_loc error : Error_sink.Reported.t))
   in
   let declared =
@@ -2885,7 +3189,7 @@ and elaborate_sig_items
   let written_aliases =
     List.filter_map
       raw_items
-      ~f:(fun ((item : Module_type.Item.t), splice_loc) ->
+      ~f:(fun ((item : Module_type.Item.t), (splice_loc, _, _)) ->
         match item.txt with
         | Module_alias (name, target) ->
           Some (name.txt, (target, item, splice_loc))
@@ -3187,10 +3491,19 @@ and elaborate_sig_items
       ~f:(fun () ->
         List.concat_map
           raw_items
-          ~f:(fun ((item : Module_type.Item.t), splice_loc) ->
+          ~f:
+            (fun
+              ((item : Module_type.Item.t), (splice_loc, item_depth, item_step))
+            ->
             let report_this = report_item item splice_loc in
             (match item.txt with
-             | Include _ | Default_modality _ | Include_splice _ -> ()
+             | Include _
+             | Default_modality _
+             | Include_splice _
+             | Apply _
+             | Include_apply _
+             | Default_apply _
+             | Apply_rest _ -> ()
              | _ -> only_named_includes := false);
             queue
             @@
@@ -3198,6 +3511,8 @@ and elaborate_sig_items
             | Include inc_mty ->
               let compiled_inc =
                 elaborate_mty
+                  ~macro_depth:item_depth
+                  ~macro_step:item_step
                   ?enclosing
                   ?legacy_self
                   fresh
@@ -3295,6 +3610,8 @@ and elaborate_sig_items
                   let sub_sig =
                     lazy
                       (elaborate_mty
+                         ~macro_depth:item_depth
+                         ~macro_step:item_step
                          ?legacy_self:(sub_legacy name.txt)
                          ?display_path:(sub_display name.txt)
                          fresh
@@ -3334,6 +3651,8 @@ and elaborate_sig_items
                   let sub_sig =
                     lazy
                       (elaborate_mty
+                         ~macro_depth:item_depth
+                         ~macro_step:item_step
                          ?display_path:(sub_display name.txt)
                          fresh
                          program
@@ -3474,6 +3793,8 @@ and elaborate_sig_items
                                let pid, pself = fresh_self program in
                                let psig =
                                  elaborate_mty
+                                   ~macro_depth:item_depth
+                                   ~macro_step:item_step
                                    ?enclosing:im_enclosing
                                    fresh
                                    program
@@ -3519,6 +3840,8 @@ and elaborate_sig_items
                        in
                        let res_sig =
                          elaborate_mty
+                           ~macro_depth:item_depth
+                           ~macro_step:item_step
                            ?enclosing:im_enclosing
                            ?legacy_self:(sub_legacy name.txt)
                            ?display_path:(sub_display name.txt)
@@ -3627,8 +3950,13 @@ and elaborate_sig_items
                          ; views = []
                          };
                   [ `Implicit_module (item, name, compiled_im) ]
-                | Include _ | Default_modality _ | Include_splice _ ->
-                  assert false)))
+                | Include _
+                | Default_modality _
+                | Include_splice _
+                | Apply _
+                | Include_apply _
+                | Default_apply _
+                | Apply_rest _ -> assert false)))
   in
   (* Keep only the last [val] of each name, as in OCaml. *)
   let flat_entries =
@@ -3709,7 +4037,11 @@ and elaborate_sig_items
        | Module_type _
        | Include _
        | Default_modality _
-       | Include_splice _ -> assert false)
+       | Include_splice _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ -> assert false)
     | `Module ((item : Module_type.Item.t), (name : Name.t), sub_sig) ->
       let sub_sig = force sub_sig in
       Option.iter (Compiled_sig.witness sub_sig) ~f:note_witness;
@@ -4023,7 +4355,11 @@ and elaborate_sig_items
        | Module_type _
        | Include _
        | Default_modality _
-       | Include_splice _ -> ()));
+       | Include_splice _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ -> ()));
   let items = Array.to_list results |> List.filter_opt in
   let sig_origin =
     if !only_named_includes && not (Queue.is_empty included_bundle)

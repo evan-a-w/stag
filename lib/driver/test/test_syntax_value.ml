@@ -323,12 +323,15 @@ let%expect_test "the prelude's signature" =
       module Implicit_param : sig
         type t = string * Module_type.t
       end
+      module Macro : sig
+        type t = Path of Path.t[Value_ref.t] | Expr of Expr.t
+      end
       module Module_type : sig
         module Constraint : sig
           type t = With_type of list[string] * Type_decl.t | With_module of string * Path.t[Module_ref.t]
         end
         module Item : sig
-          type t = Type of Type_decl.t | Val of {`mut_ : bool; `name : string; `ty : Type_expr.t} | Exception of string * list[Type_expr.t] | Module of string * Module_type.t | Module_alias of string * Path.t[Module_ref.t] | Implicit_module of {`fallback : bool; `implicit_params : list[Implicit_param.t]; `mty : Module_type.t; `name : string; `type_params : list[Type_decl.Param.t]} | Module_type of string * Module_type.t | Include of Module_type.t | Default_modality of Mode_expr.t | Include_splice of Expr.t
+          type t = Type of Type_decl.t | Val of {`mut_ : bool; `name : string; `ty : Type_expr.t} | Exception of string * list[Type_expr.t] | Module of string * Module_type.t | Module_alias of string * Path.t[Module_ref.t] | Implicit_module of {`fallback : bool; `implicit_params : list[Implicit_param.t]; `mty : Module_type.t; `name : string; `type_params : list[Type_decl.Param.t]} | Module_type of string * Module_type.t | Include of Module_type.t | Default_modality of Mode_expr.t | Include_splice of Expr.t | Apply of ptr[Macro.t * t] | Include_apply of Macro.t * list[t] | Default_apply of Macro.t | Apply_rest of Macro.t
         end
         type t = Path of string | Sig of list[Item.t] | With of ptr[t * Constraint.t] | Functor of ptr[string * t * t]
       end
@@ -365,7 +368,7 @@ let%expect_test "the prelude's signature" =
         type t = Field of Path.t[Field_ref.t] | Poly_field of string
       end
       module Expr : sig
-        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Implicit_app of ptr[t * Path.t[Module_ref.t]] | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Let_module of ptr[{`body : t; `implicit_ : bool; `mod_expr : Module_expr.t; `mty : option[Module_type.t]; `name : string}] | Sealed of Sealed_expr.t
+        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Implicit_app of ptr[t * Path.t[Module_ref.t]] | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Let_module of ptr[{`body : t; `implicit_ : bool; `mod_expr : Module_expr.t; `mty : option[Module_type.t]; `name : string}] | Sealed of Sealed_expr.t | Apply_macro of ptr[Macro.t * t]
         val var : string -> t
         val construct : string -> list[t] -> t
         val int : int -> t
@@ -378,7 +381,7 @@ let%expect_test "the prelude's signature" =
         val let_ : string -> list[string] -> t -> t -> t
       end
       module Toplevel : sig
-        type t = Let of string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Module_type.t] * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Sealed_module of string * Module_type.t * list[t] | Module_alias of string * option[Module_type.t] * Path.t[Module_ref.t] | Module_type of string * Module_type.t | Functor of {`body : list[t]; `name : string; `params : list[string * Module_type.t]; `result : option[Module_type.t]} | Module_apply of {`args : list[Module_arg.t]; `functor_ : Path.t[Module_ref.t]; `mty : option[Module_type.t]; `name : string} | Implicit_module of {`implicit_params : list[string * Module_type.t]; `mty : option[Module_type.t]; `name : string; `rhs : Implicit_module_rhs.t; `type_params : list[Type_decl.Param.t]} | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]}
+        type t = Let of string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_nonrec of string * list[string * Module_type.t] * list[string * Annot.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Let_mut of string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * Expr.t | Type of Type_decl.t | Type_nonrec of {`kind : Type_decl.Kind.t; `name : string; `params : list[Type_decl.Param.t]} | Exception of string * list[Type_expr.t] | External of {`name : string; `symbol : string; `ty : Type_expr.t} | Module of string * list[t] | Sealed_module of string * Module_type.t * list[t] | Module_alias of string * option[Module_type.t] * Path.t[Module_ref.t] | Module_type of string * Module_type.t | Functor of {`body : list[t]; `name : string; `params : list[string * Module_type.t]; `result : option[Module_type.t]} | Module_apply of {`args : list[Module_arg.t]; `functor_ : Path.t[Module_ref.t]; `mty : option[Module_type.t]; `name : string} | Implicit_module of {`implicit_params : list[string * Module_type.t]; `mty : option[Module_type.t]; `name : string; `rhs : Implicit_module_rhs.t; `type_params : list[Type_decl.Param.t]} | Module_splice of string * Expr.t | Include of Expr.t | Expect_test of {`body : Expr.t; `name : string} | Bench of {`body : Expr.t; `name : string; `param : option[string * list[Expr.t]]} | Attributed of ptr[t * Attribute.t] | Attribute of {`name : string; `payload : option[string]} | Apply of ptr[Macro.t * t] | Include_apply of Macro.t * list[t] | Default_apply of Macro.t | Apply_rest of Macro.t
         val let_ : string -> list[string] -> Expr.t -> t
       end
       module Program : sig
@@ -966,9 +969,10 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 212)
+    ((constructors 223)
      (reflected
-      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
+      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Apply_macro
+       prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
        prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
        prelude.Stag.Expr.Forget prelude.Stag.Expr.Implicit_app
        prelude.Stag.Expr.Index prelude.Stag.Expr.Index_set
@@ -976,10 +980,11 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
        prelude.Stag.Implicit_module_rhs.Implicit_alias
        prelude.Stag.Implicit_module_rhs.Implicit_apply
-       prelude.Stag.Implicit_module_rhs.Implicit_struct
-       prelude.Stag.Mode_expr.Bounded prelude.Stag.Mode_expr.Exclave
-       prelude.Stag.Mode_expr.Meet_vars prelude.Stag.Mode_expr.Var_at
-       prelude.Stag.Mode_expr.Var_bounded prelude.Stag.Mode_expr.Atom.External
+       prelude.Stag.Implicit_module_rhs.Implicit_struct prelude.Stag.Macro.Expr
+       prelude.Stag.Macro.Path prelude.Stag.Mode_expr.Bounded
+       prelude.Stag.Mode_expr.Exclave prelude.Stag.Mode_expr.Meet_vars
+       prelude.Stag.Mode_expr.Var_at prelude.Stag.Mode_expr.Var_bounded
+       prelude.Stag.Mode_expr.Atom.External
        prelude.Stag.Mode_expr.Atom.Nonportable
        prelude.Stag.Mode_expr.Atom.Read_only prelude.Stag.Mode_expr.Atom.Regional
        prelude.Stag.Mode_expr.Atom.Writable prelude.Stag.Mode_expr.Axis.Access
@@ -1008,19 +1013,25 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Module_type.Sig prelude.Stag.Module_type.With
        prelude.Stag.Module_type.Constraint.With_module
        prelude.Stag.Module_type.Constraint.With_type
+       prelude.Stag.Module_type.Item.Apply
+       prelude.Stag.Module_type.Item.Apply_rest
+       prelude.Stag.Module_type.Item.Default_apply
        prelude.Stag.Module_type.Item.Default_modality
        prelude.Stag.Module_type.Item.Exception
        prelude.Stag.Module_type.Item.Implicit_module
        prelude.Stag.Module_type.Item.Include
+       prelude.Stag.Module_type.Item.Include_apply
        prelude.Stag.Module_type.Item.Include_splice
        prelude.Stag.Module_type.Item.Module
        prelude.Stag.Module_type.Item.Module_alias
        prelude.Stag.Module_type.Item.Module_type
        prelude.Stag.Module_type.Item.Type prelude.Stag.Module_type.Item.Val
        prelude.Stag.Pattern.Array prelude.Stag.Pattern.Deref
-       prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Attribute
-       prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.External
-       prelude.Stag.Toplevel.Functor prelude.Stag.Toplevel.Implicit_module
+       prelude.Stag.Pattern.Or prelude.Stag.Toplevel.Apply
+       prelude.Stag.Toplevel.Apply_rest prelude.Stag.Toplevel.Attribute
+       prelude.Stag.Toplevel.Attributed prelude.Stag.Toplevel.Default_apply
+       prelude.Stag.Toplevel.External prelude.Stag.Toplevel.Functor
+       prelude.Stag.Toplevel.Implicit_module prelude.Stag.Toplevel.Include_apply
        prelude.Stag.Toplevel.Let_nonrec prelude.Stag.Toplevel.Module_alias
        prelude.Stag.Toplevel.Module_apply prelude.Stag.Toplevel.Module_type
        prelude.Stag.Toplevel.Sealed_module prelude.Stag.Toplevel.Type_nonrec

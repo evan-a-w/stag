@@ -1030,6 +1030,12 @@ module Stag = struct
     type t = string * Module_type.t
   end
 
+  module Macro = struct
+    type t =
+      | Path of Path.t[Value_ref.t]
+      | Expr of Expr.t
+  end
+
   module Module_type = struct
     (* [with type M.t['a] = ty] or [with module M = P]. *)
     module Constraint = struct
@@ -1054,6 +1060,10 @@ module Stag = struct
         | Include of Module_type.t
         | Default_modality of Mode_expr.t
         | Include_splice of Expr.t
+        | Apply of ptr[Macro.t * t]
+        | Include_apply of Macro.t * list[t]
+        | Default_apply of Macro.t
+        | Apply_rest of Macro.t
     end
 
     type t =
@@ -1221,6 +1231,8 @@ module Stag = struct
                            `implicit_ : bool}]
       (* An expression from a sealed viewpoint, opaque to inspection. *)
       | Sealed of Sealed_expr.t
+      (* [let%apply.M ... in body] *)
+      | Apply_macro of ptr[Macro.t * t]
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)
@@ -1297,6 +1309,14 @@ module Stag = struct
       | Attributed of ptr[t * Attribute.t]
       (* [[@@@name "payload"]]. *)
       | Attribute of Attribute.t
+      (* [kw%apply.M ...] *)
+      | Apply of ptr[Macro.t * t]
+      (* [include%apply.M (struct ... end)] *)
+      | Include_apply of Macro.t * list[t]
+      (* [default %apply.M] *)
+      | Default_apply of Macro.t
+      (* [%%apply.M] *)
+      | Apply_rest of Macro.t
 
     (* [let_ name params body] is [let name params = body]. *)
     let let_ name params body =

@@ -982,3 +982,36 @@ end|}
     end
     |}]
 ;;
+
+let%expect_test "a .stagi with default %apply.Stag.Sig.const_vals checks \
+                 dependents without the library's implementation"
+  =
+  check
+    [ "lib/stag", "(library (name lib))"
+    ; "lib/m.stag", {|let k = 7
+let add1 x = Int.add x 1|}
+    ; ( "lib/m.stagi"
+      , {|default %apply.Stag.Sig.const_vals
+val k : int
+val add1 : int -> int
+|}
+      )
+    ; "bin/stag", "(executable (name main) (libraries lib))"
+    ; "bin/main.stag", {|let res = Lib.M.add1 Lib.M.k|}
+    ]
+    ~target:"main";
+  [%expect
+    {|
+    (lib/m.stag)
+    module Lib : sig
+      module M : sig
+        val k : int
+        val add1 : int -> int
+      end
+    end
+    module Main : sig
+      val res : int
+    end
+    (the same as the whole program)
+    |}]
+;;

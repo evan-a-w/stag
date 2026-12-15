@@ -181,7 +181,8 @@ typedef enum stag_lift_expr_case {
   STAG_LIFT_EXPR_OFFSET        = 40,
   STAG_LIFT_EXPR_AT_OFFSET     = 41,
   STAG_LIFT_EXPR_LET_MODULE    = 42,
-  STAG_LIFT_EXPR_SEALED        = 43
+  STAG_LIFT_EXPR_SEALED        = 43,
+  STAG_LIFT_EXPR_APPLY_MACRO   = 44
 } stag_lift_expr_case_t;
 
 /* Diagnostic helper (for unit tests): total live refcounted C AST nodes. */

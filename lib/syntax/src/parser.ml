@@ -340,13 +340,19 @@ let starts_external t =
   | _ -> false
 ;;
 
+let starts_default_directive t =
+  match peek t, peek_at t 1 with
+  | Lident "default", (At_at | Percent_apply) -> true
+  | _ -> false
+;;
+
 (** Atoms of a mode, at most one of each axis, up to what isn't one. *)
 let mode_atoms t =
   let rec loop acc =
     match peek t with
     | Lident ("and" | "where" | "under" | "as") when not (List.is_empty acc) ->
       List.rev acc
-    | Lident "default" when Token.equal (peek_at t 1) At_at -> List.rev acc
+    | _ when starts_default_directive t -> List.rev acc
     | External when (not (List.is_empty acc)) && starts_external t ->
       List.rev acc
     | (Lident _ | External) as token ->
@@ -902,7 +908,7 @@ and type_app t : Type_expr.t =
   in
   (match peek t with
    | Lident ("where" | "as") -> ()
-   | Lident "default" when Token.equal (peek_at t 1) At_at -> ()
+   | _ when starts_default_directive t -> ()
    | Lident _ | Uident _ ->
      fail
        (loc t)
@@ -1548,6 +1554,8 @@ let starts_atom : Token.t -> bool = function
   | _ -> false
 ;;
 
+let starts_atom_at t = starts_atom (peek t) && not (starts_default_directive t)
+
 (** At [{], whether it starts a nominal record: [{x = ...] or [{M.x = ...]. *)
 let nominal_record_ahead t =
   let rec go i =
@@ -1753,9 +1761,64 @@ and mut_binding t =
   expect t Equal;
   name, annot, expr t
 
+and macro_target t : Macro.t =
+  let start = loc t in
+  match peek t with
+  | Dotdot ->
+    advance t;
+    let p = lowercase_path ~applications:`Yes t ~what:"a macro name" in
+    let root_p =
+      match p.txt with
+      | Decl_path.Path segments ->
+        let dot2_start =
+          { start with
+            start =
+              #{ start.start with
+                 col = start.start.#col + 1
+               ; offset = start.start.#offset + 1
+               }
+          }
+        in
+        located ~loc:(Loc.merge dot2_start p.loc) (Decl_path.Root segments)
+      | Decl_path.Root _ | Resolved _ | Resolved_module _ -> p
+    in
+    since t start (Macro.Path root_p)
+  | Dot ->
+    advance t;
+    (match peek t with
+     | Lparen ->
+       let open_loc = loc t in
+       advance t;
+       let e = expr t in
+       close t Token.Rparen ~opener:Token.Lparen ~open_loc;
+       since t start (Macro.Expr e)
+     | _ ->
+       let p =
+         lowercase_path ~applications:`Yes t ~what:"a macro name or `(expr)`"
+       in
+       since t start (Macro.Path p))
+  | _ ->
+    fail
+      (loc t)
+      "expected `.` after `%apply`, as in `%apply.Macro.name` or \
+       `%apply.(expr)`"
+
+and maybe_apply_macros t : Macro.t list =
+  if is t Percent_apply
+  then (
+    advance t;
+    let m = macro_target t in
+    m :: maybe_apply_macros t)
+  else []
+
 and let_ t ~seq : Expr.t =
   let start = loc t in
   expect t Let;
+  let macros = maybe_apply_macros t in
+  let wrap (e : Expr.t) =
+    List.fold_right macros ~init:e ~f:(fun m (acc : Expr.t) ->
+      expr_at ~loc:(Loc.merge start acc.loc) (Expr.Apply_macro (m, acc)))
+  in
   let let_module ~implicit_ =
     let name = uident t ~what:"a module name" in
     let mty =
@@ -1769,9 +1832,10 @@ and let_ t ~seq : Expr.t =
     let mod_expr = t.module_expr t in
     expect_for t In ~opener:Let ~open_loc:start;
     let body = expr t ~seq in
-    expr_at
-      ~loc:(Loc.merge start body.loc)
-      (Expr.Let_module { name; mty; mod_expr; body; implicit_ })
+    wrap
+      (expr_at
+         ~loc:(Loc.merge start body.loc)
+         (Expr.Let_module { name; mty; mod_expr; body; implicit_ }))
   in
   match peek t with
   | Module ->
@@ -1788,19 +1852,22 @@ and let_ t ~seq : Expr.t =
        let name, annot, equal = mut_binding t in
        expect_for t In ~opener:Let ~open_loc:start;
        let body = expr t ~seq in
-       expr_at
-         ~loc:(Loc.merge start body.loc)
-         (Expr.Let_mut (name, annot, equal, body))
+       wrap
+         (expr_at
+            ~loc:(Loc.merge start body.loc)
+            (Expr.Let_mut (name, annot, equal, body)))
      | _ ->
        let name, implicit_params, params, annot, equal = binding t in
        expect_for t In ~opener:Let ~open_loc:start;
        let body = expr t ~seq in
-       expr_at
-         ~loc:(Loc.merge start body.loc)
-         (if nonrec_
-          then
-            Expr.Let_nonrec (name, implicit_params, params, annot, equal, body)
-          else Expr.Let (name, implicit_params, params, annot, equal, body)))
+       wrap
+         (expr_at
+            ~loc:(Loc.merge start body.loc)
+            (if nonrec_
+             then
+               Expr.Let_nonrec
+                 (name, implicit_params, params, annot, equal, body)
+             else Expr.Let (name, implicit_params, params, annot, equal, body))))
 
 (** [x <- e], right associative, looser than [,]. *)
 and assignment t ~seq : Expr.t =
@@ -1964,7 +2031,7 @@ and construct ?(in_argument = false) t : Expr.t =
          attributes ~in_argument t (expr_since t start (Construct (path, [])))
        else (
          let args =
-           if starts_atom (peek t)
+           if starts_atom_at t
            then (
              let arg = construct ~in_argument:true t in
              construct_args t arg ~tuple_items:(function
@@ -1984,9 +2051,7 @@ and construct ?(in_argument = false) t : Expr.t =
       attributes ~in_argument t (expr_since t start (Poly_variant (tag, None)))
     else (
       let arg =
-        if starts_atom (peek t)
-        then Some (construct ~in_argument:true t)
-        else None
+        if starts_atom_at t then Some (construct ~in_argument:true t) else None
       in
       expr_since t start (Poly_variant (tag, arg)))
   | Type ->
@@ -2036,7 +2101,7 @@ and app ?(in_argument = false) t : Expr.t =
       let mod_path = uppercase_path ~applications:`Yes t ~what:"a module" in
       close t Rbrace ~opener:Lbrace ~open_loc;
       loop (expr_since t f.loc (Expr.Implicit_app (f, mod_path))))
-    else if starts_atom (peek t) && not (any_attribute_ahead t)
+    else if starts_atom_at t && not (any_attribute_ahead t)
     then (
       let arg = splice t in
       loop (expr_at ~loc:(Loc.merge f.loc arg.loc) (Expr.App (f, arg))))
@@ -2616,7 +2681,11 @@ let starts_toplevel_at t i ~col =
   | Include
   | Include_inline
   | Let_expect_test
-  | Let_bench -> first_on_line t i && t.tokens.(i).loc.start.#col <= col
+  | Let_bench
+  | Percent_percent_apply ->
+    first_on_line t i && t.tokens.(i).loc.start.#col <= col
+  | Lident "default" when Token.equal (token (i + 1)) Percent_apply ->
+    first_on_line t i && t.tokens.(i).loc.start.#col <= col
   | Lbracket ->
     (match token (i + 1), token (i + 2) with
      | At_at, At -> first_on_line t i && t.tokens.(i).loc.start.#col <= col
@@ -2695,65 +2764,76 @@ and item_attributes t (item : Toplevel.t) =
 
 and item t : Toplevel.t =
   let start = loc t in
+  let wrap_apply macros (tl : Toplevel.t) =
+    List.fold_right macros ~init:tl ~f:(fun m acc ->
+      since t start (Toplevel.Apply (m, acc)))
+  in
   match peek t with
-  | Let when Token.equal (peek_at t 1) Mut ->
-    advance t;
-    let binder, annot, equal = mut_binding t in
-    let name =
-      match binder with
-      | Name name -> name
-      | Wildcard loc -> located ~loc "_"
-    in
-    if is t In
-    then
-      fail
-        (loc t)
-        "unexpected `in`: a toplevel `let` is a declaration, without `in`";
-    since t start (Toplevel.Let_mut (name, annot, equal))
   | Let ->
     advance t;
-    let nonrec_ = let_nonrec t in
-    let let_ name implicit_params params annot body : Toplevel.desc =
-      if nonrec_
-      then Let_nonrec (name, implicit_params, params, annot, body)
-      else Let (name, implicit_params, params, annot, body)
-    in
-    let name =
-      match binding_name t with
-      | Name name -> name
-      | Wildcard loc -> located ~loc "_"
-    in
-    salvage t (fun error -> let_ name [] [] Annot.none error);
-    let implicit_params = implicit_params t in
-    salvage t (fun error -> let_ name implicit_params [] Annot.none error);
-    let params = params t in
-    salvage t (fun error -> let_ name implicit_params params Annot.none error);
-    let annot = annot t in
-    salvage t (fun error -> let_ name implicit_params params annot error);
-    expect t Equal;
-    let equal = expr t in
-    if is t In
+    let macro = maybe_apply_macros t in
+    if is t Mut
     then (
-      salvage t (fun _ -> let_ name implicit_params params annot equal);
-      fail
-        (loc t)
-        "unexpected `in`: a toplevel `let` is a declaration, without `in`");
-    since t start (let_ name implicit_params params annot equal)
+      let binder, annot, equal = mut_binding t in
+      let name =
+        match binder with
+        | Name name -> name
+        | Wildcard loc -> located ~loc "_"
+      in
+      if is t In
+      then
+        fail
+          (loc t)
+          "unexpected `in`: a toplevel `let` is a declaration, without `in`";
+      wrap_apply macro (since t start (Toplevel.Let_mut (name, annot, equal))))
+    else (
+      let nonrec_ = let_nonrec t in
+      let let_ name implicit_params params annot body : Toplevel.desc =
+        if nonrec_
+        then Let_nonrec (name, implicit_params, params, annot, body)
+        else Let (name, implicit_params, params, annot, body)
+      in
+      let name =
+        match binding_name t with
+        | Name name -> name
+        | Wildcard loc -> located ~loc "_"
+      in
+      salvage t (fun error -> let_ name [] [] Annot.none error);
+      let implicit_params = implicit_params t in
+      salvage t (fun error -> let_ name implicit_params [] Annot.none error);
+      let params = params t in
+      salvage t (fun error -> let_ name implicit_params params Annot.none error);
+      let annot = annot t in
+      salvage t (fun error -> let_ name implicit_params params annot error);
+      expect t Equal;
+      let equal = expr t in
+      if is t In
+      then (
+        salvage t (fun _ -> let_ name implicit_params params annot equal);
+        fail
+          (loc t)
+          "unexpected `in`: a toplevel `let` is a declaration, without `in`");
+      wrap_apply
+        macro
+        (since t start (let_ name implicit_params params annot equal)))
   | Type ->
     advance t;
+    let macro = maybe_apply_macros t in
     let decl =
       type_decl t ~salvage:(fun decl -> salvage t (fun _ -> Type decl))
     in
-    since t start (Toplevel.Type decl)
+    wrap_apply macro (since t start (Toplevel.Type decl))
   | Exception ->
     advance t;
+    let macro = maybe_apply_macros t in
     let name = uident t ~what:"a constructor name" in
     let parsed args = salvage t (fun _ -> Malformed_exception (name, args)) in
     parsed [];
     let args = constructor_args t ~exception_:true ~parsed in
-    since t start (Toplevel.Exception (name, args))
+    wrap_apply macro (since t start (Toplevel.Exception (name, args)))
   | External ->
     advance t;
+    let macro = maybe_apply_macros t in
     let name = lident t ~what:"the external's name" in
     expect t Colon;
     let ty = type_expr t in
@@ -2766,10 +2846,11 @@ and item t : Toplevel.t =
         located ~loc s
       | _ -> expected t "the external's C symbol, a string"
     in
-    since t start (Toplevel.External { name; ty; symbol })
+    wrap_apply macro (since t start (Toplevel.External { name; ty; symbol }))
   | Implicit ->
     advance t;
     expect t Module;
+    let macro = maybe_apply_macros t in
     let name = uident t ~what:"an implicit module name" in
     let type_params = optional_type_params t in
     let implicit_params = implicit_params t in
@@ -2803,114 +2884,210 @@ and item t : Toplevel.t =
         close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
         Implicit_struct toplevels
     in
-    since
-      t
-      start
-      (Toplevel.Implicit_module { name; type_params; implicit_params; mty; rhs })
-  | Module when Token.equal (peek_at t 1) Type ->
-    advance t;
-    advance t;
-    let name = uident t ~what:"a module type name" in
-    expect t Equal;
-    since t start (Toplevel.Module_type (name, module_type t))
-  | Module when Token.equal (peek_at t 2) Lparen ->
-    advance t;
-    let name = uident t ~what:"a module name" in
-    let params = functor_params t in
-    let result =
-      if is t Colon
-      then (
-        advance t;
-        Some (module_type t))
-      else None
-    in
-    expect t Equal;
-    let body = struct_ t in
-    since
-      t
-      start
-      (Toplevel.Functor
-         { name; params; result; body = (body : _ Located.t).txt })
-  | Module when Token.equal (peek_at t 2) Colon ->
-    advance t;
-    let name = uident t ~what:"a module name" in
-    expect t Colon;
-    let mty = module_type t in
-    expect t Equal;
-    (match peek t with
-     | Uident _ ->
-       let target = uppercase_path ~applications:`Not_last t ~what:"a module" in
-       (match module_args t with
-        | [] -> since t start (Toplevel.Module_alias (name, Some mty, target))
-        | args ->
-          since
-            t
-            start
-            (Toplevel.Module_apply
-               { name; mty = Some mty; functor_ = target; args }))
-     | _ ->
-       let struct_loc = loc t in
-       expect t Struct;
-       let toplevels = toplevels t ~in_struct:true in
-       close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
-       since t start (Toplevel.Sealed_module (name, mty, Struct toplevels)))
-  | (Module | Module_inline) as keyword ->
-    advance t;
-    let name = uident t ~what:"a module name" in
-    salvage t (fun error -> Module_splice (name, error, None));
-    expect t Equal;
-    (match peek t, keyword with
-     | Splice, _ ->
-       let expr = declaration_splice t in
-       let expansion = expansion t ~keyword ~open_loc:start in
-       since t start (Toplevel.Module_splice (name, expr, expansion))
-     | Uident _, Module ->
-       let target = uppercase_path ~applications:`Not_last t ~what:"a module" in
-       (match module_args t with
-        | [] -> since t start (Toplevel.Module_alias (name, None, target))
-        | args ->
-          since
-            t
-            start
-            (Toplevel.Module_apply { name; mty = None; functor_ = target; args }))
-     | Functor, Module ->
-       advance t;
-       let rec params acc =
-         let acc = acc @ functor_params t in
-         expect t Arrow;
-         if is t Functor
-         then (
-           advance t;
-           params acc)
-         else acc
-       in
-       let params = params [] in
-       let body = struct_ t in
-       since
+    wrap_apply
+      macro
+      (since
          t
          start
-         (Toplevel.Functor { name; params; result = None; body = body.txt })
-     | _, Module ->
-       let struct_loc = loc t in
-       expect t Struct;
-       let toplevels = toplevels t ~in_struct:true in
-       close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
-       since t start (Toplevel.Module (name, toplevels))
-     | _ -> expected t "a declaration splice `.~e` after `module%inline M =`")
-  | (Include | Include_inline) as keyword ->
+         (Toplevel.Implicit_module
+            { name; type_params; implicit_params; mty; rhs }))
+  | Module ->
     advance t;
-    salvage t (fun error -> Include (error, None));
+    if is t Type
+    then (
+      advance t;
+      let macro = maybe_apply_macros t in
+      let name = uident t ~what:"a module type name" in
+      expect t Equal;
+      wrap_apply
+        macro
+        (since t start (Toplevel.Module_type (name, module_type t))))
+    else (
+      let macro = maybe_apply_macros t in
+      let name = uident t ~what:"a module name" in
+      let inner =
+        match peek t with
+        | Lparen ->
+          let params = functor_params t in
+          let result =
+            if is t Colon
+            then (
+              advance t;
+              Some (module_type t))
+            else None
+          in
+          expect t Equal;
+          let body = struct_ t in
+          since
+            t
+            start
+            (Toplevel.Functor
+               { name; params; result; body = (body : _ Located.t).txt })
+        | Colon ->
+          advance t;
+          let mty = module_type t in
+          expect t Equal;
+          (match peek t with
+           | Uident _ ->
+             let target =
+               uppercase_path ~applications:`Not_last t ~what:"a module"
+             in
+             (match module_args t with
+              | [] ->
+                since t start (Toplevel.Module_alias (name, Some mty, target))
+              | args ->
+                since
+                  t
+                  start
+                  (Toplevel.Module_apply
+                     { name; mty = Some mty; functor_ = target; args }))
+           | _ ->
+             let struct_loc = loc t in
+             expect t Struct;
+             let toplevels = toplevels t ~in_struct:true in
+             close_recovering
+               t
+               Token.End
+               ~opener:Token.Struct
+               ~open_loc:struct_loc;
+             since
+               t
+               start
+               (Toplevel.Sealed_module (name, mty, Struct toplevels)))
+        | _ ->
+          salvage t (fun error -> Module_splice (name, error, None));
+          expect t Equal;
+          (match peek t with
+           | Splice ->
+             let expr = declaration_splice t in
+             let expansion =
+               expansion t ~keyword:Token.Module ~open_loc:start
+             in
+             since t start (Toplevel.Module_splice (name, expr, expansion))
+           | Uident _ ->
+             let target =
+               uppercase_path ~applications:`Not_last t ~what:"a module"
+             in
+             (match module_args t with
+              | [] -> since t start (Toplevel.Module_alias (name, None, target))
+              | args ->
+                since
+                  t
+                  start
+                  (Toplevel.Module_apply
+                     { name; mty = None; functor_ = target; args }))
+           | Functor ->
+             advance t;
+             let rec params acc =
+               let acc = acc @ functor_params t in
+               expect t Arrow;
+               if is t Functor
+               then (
+                 advance t;
+                 params acc)
+               else acc
+             in
+             let params = params [] in
+             let body = struct_ t in
+             since
+               t
+               start
+               (Toplevel.Functor
+                  { name; params; result = None; body = body.txt })
+           | _ ->
+             let struct_loc = loc t in
+             expect t Struct;
+             let toplevels = toplevels t ~in_struct:true in
+             close_recovering
+               t
+               Token.End
+               ~opener:Token.Struct
+               ~open_loc:struct_loc;
+             since t start (Toplevel.Module (name, toplevels)))
+      in
+      wrap_apply macro inner)
+  | Module_inline ->
+    advance t;
+    let macro = maybe_apply_macros t in
+    let name = uident t ~what:"a module name" in
+    salvage t (fun error ->
+      (wrap_apply
+         macro
+         (since t start (Toplevel.Module_splice (name, error, None))))
+        .txt);
+    expect t Equal;
     (match peek t with
      | Splice ->
        let expr = declaration_splice t in
-       let expansion = expansion t ~keyword ~open_loc:start in
-       since t start (Toplevel.Include (expr, expansion))
-     | _ ->
-       expected
-         t
-         (sprintf "a declaration splice `.~e` after %s" (describe keyword)))
+       let expansion =
+         expansion t ~keyword:Token.Module_inline ~open_loc:start
+       in
+       wrap_apply
+         macro
+         (since t start (Toplevel.Module_splice (name, expr, expansion)))
+     | _ -> expected t "a declaration splice `.~e` after `module%inline M =`")
+  | Include ->
+    advance t;
+    (match maybe_apply_macros t with
+     | _ :: _ as macros ->
+       if is t Lparen && Token.equal (peek_at t 1) Struct
+       then (
+         let open_loc = loc t in
+         advance t;
+         let struct_loc = loc t in
+         advance t;
+         let items = toplevels t ~in_struct:true in
+         close_recovering t Token.End ~opener:Token.Struct ~open_loc:struct_loc;
+         close t Token.Rparen ~opener:Token.Lparen ~open_loc;
+         let outer = List.drop_last_exn macros in
+         let last = List.last_exn macros in
+         wrap_apply outer (since t start (Toplevel.Include_apply (last, items))))
+       else (
+         salvage t (fun error ->
+           (wrap_apply macros (since t start (Toplevel.Include (error, None))))
+             .txt);
+         match peek t with
+         | Splice ->
+           let expr = declaration_splice t in
+           wrap_apply macros (since t start (Toplevel.Include (expr, None)))
+         | _ ->
+           expected
+             t
+             "a block `(struct ... end)` or declaration splice `.~e` after \
+              `include%apply`")
+     | [] ->
+       (match peek t with
+        | Splice ->
+          salvage t (fun error -> Include (error, None));
+          let expr = declaration_splice t in
+          let expansion = expansion t ~keyword:Token.Include ~open_loc:start in
+          since t start (Toplevel.Include (expr, expansion))
+        | _ ->
+          salvage t (fun error -> Include (error, None));
+          expected t "a declaration splice `.~e` after `include`"))
+  | Include_inline ->
+    advance t;
+    let macro = maybe_apply_macros t in
+    salvage t (fun error ->
+      (wrap_apply macro (since t start (Toplevel.Include (error, None)))).txt);
+    (match peek t with
+     | Splice ->
+       let expr = declaration_splice t in
+       let expansion =
+         expansion t ~keyword:Token.Include_inline ~open_loc:start
+       in
+       wrap_apply macro (since t start (Toplevel.Include (expr, expansion)))
+     | _ -> expected t "a declaration splice `.~e` after `include%inline`")
+  | Lident "default" when Token.equal (peek_at t 1) Percent_apply ->
+    advance t;
+    advance t;
+    since t start (Toplevel.Default_apply (macro_target t))
+  | Percent_percent_apply ->
+    advance t;
+    since t start (Toplevel.Apply_rest (macro_target t))
   | Let_expect_test ->
     advance t;
+    let macro = maybe_apply_macros t in
     let name =
       match peek t with
       | String s ->
@@ -2919,12 +3096,15 @@ and item t : Toplevel.t =
         located ~loc s
       | _ -> expected t "the name of the test, a string"
     in
-    salvage t (fun body -> Expect_test { name; body });
+    salvage t (fun body ->
+      (wrap_apply macro (since t start (Toplevel.Expect_test { name; body })))
+        .txt);
     expect t Equal;
     let body = expr t in
-    since t start (Toplevel.Expect_test { name; body })
+    wrap_apply macro (since t start (Toplevel.Expect_test { name; body }))
   | Let_bench ->
     advance t;
+    let macro = maybe_apply_macros t in
     let name =
       match peek t with
       | String s ->
@@ -2933,7 +3113,11 @@ and item t : Toplevel.t =
         located ~loc s
       | _ -> expected t "the name of the benchmark, a string"
     in
-    salvage t (fun body -> Bench { name; param = None; body });
+    salvage t (fun body ->
+      (wrap_apply
+         macro
+         (since t start (Toplevel.Bench { name; param = None; body })))
+        .txt);
     let param =
       match peek t with
       | Lident _ ->
@@ -2945,10 +3129,12 @@ and item t : Toplevel.t =
          | args -> Some { Bench_param.name; args })
       | _ -> None
     in
-    salvage t (fun body -> Bench { name; param; body });
+    salvage t (fun body ->
+      (wrap_apply macro (since t start (Toplevel.Bench { name; param; body })))
+        .txt);
     expect t Equal;
     let body = expr t in
-    since t start (Toplevel.Bench { name; param; body })
+    wrap_apply macro (since t start (Toplevel.Bench { name; param; body }))
   | _ ->
     expected
       t
@@ -3183,14 +3369,30 @@ and constraints t ~start mty =
     constraints t ~start (since t start (Module_type.With (mty, constraint_))))
   else mty
 
+and sig_items_until_end t =
+  let rec items acc =
+    match peek t with
+    | End | Eof -> List.rev acc
+    | _ -> items (sig_item t :: acc)
+  in
+  items []
+
 and sig_item t : Module_type.Item.t =
   let start = loc t in
+  let wrap_apply macros (item : Module_type.Item.t) =
+    List.fold_right macros ~init:item ~f:(fun m acc ->
+      since t start (Module_type.Item.Apply (m, acc)))
+  in
   match peek t with
   | Type ->
     advance t;
-    since t start (Module_type.Item.Type (type_decl t ~salvage:ignore))
+    let macro = maybe_apply_macros t in
+    wrap_apply
+      macro
+      (since t start (Module_type.Item.Type (type_decl t ~salvage:ignore)))
   | Val ->
     advance t;
+    let macro = maybe_apply_macros t in
     let mut_ = is t Mut in
     if mut_ then advance t;
     let name = lident t ~what:"a value name" in
@@ -3227,43 +3429,53 @@ and sig_item t : Module_type.Item.t =
             (Type_expr.Constrained (inner, constraints))))
       else ty
     in
-    since t start (Module_type.Item.Val { name; mut_; ty })
+    wrap_apply macro (since t start (Module_type.Item.Val { name; mut_; ty }))
   | Exception ->
     advance t;
+    let macro = maybe_apply_macros t in
     let name = uident t ~what:"a constructor name" in
     let args = constructor_args t ~exception_:true in
-    since t start (Module_type.Item.Exception (name, args))
-  | Module when Token.equal (peek_at t 1) Type ->
-    advance t;
-    advance t;
-    let name = uident t ~what:"a module type name" in
-    expect t Equal;
-    since t start (Module_type.Item.Module_type (name, module_type t))
+    wrap_apply macro (since t start (Module_type.Item.Exception (name, args)))
   | Module ->
     advance t;
-    let name = uident t ~what:"a module name" in
-    (match peek t with
-     | Equal ->
-       advance t;
-       let target = uppercase_path ~applications:`Yes t ~what:"a module" in
-       since t start (Module_type.Item.Module_alias (name, target))
-     | Lparen ->
-       let params = functor_params t in
-       expect t Colon;
-       let result = module_type t in
-       since
-         t
-         start
-         (Module_type.Item.Module
-            ( name
-            , List.fold_right params ~init:result ~f:(fun param result ->
-                since t start (Module_type.Functor (param, result))) ))
-     | _ ->
-       expect t Colon;
-       since t start (Module_type.Item.Module (name, module_type t)))
+    if is t Type
+    then (
+      advance t;
+      let macro = maybe_apply_macros t in
+      let name = uident t ~what:"a module type name" in
+      expect t Equal;
+      wrap_apply
+        macro
+        (since t start (Module_type.Item.Module_type (name, module_type t))))
+    else (
+      let macro = maybe_apply_macros t in
+      let name = uident t ~what:"a module name" in
+      let inner =
+        match peek t with
+        | Equal ->
+          advance t;
+          let target = uppercase_path ~applications:`Yes t ~what:"a module" in
+          since t start (Module_type.Item.Module_alias (name, target))
+        | Lparen ->
+          let params = functor_params t in
+          expect t Colon;
+          let result = module_type t in
+          since
+            t
+            start
+            (Module_type.Item.Module
+               ( name
+               , List.fold_right params ~init:result ~f:(fun param result ->
+                   since t start (Module_type.Functor (param, result))) ))
+        | _ ->
+          expect t Colon;
+          since t start (Module_type.Item.Module (name, module_type t))
+      in
+      wrap_apply macro inner)
   | Implicit ->
     advance t;
     expect t Module;
+    let macro = maybe_apply_macros t in
     let name = uident t ~what:"an implicit module name" in
     let type_params = optional_type_params t in
     let implicit_params = implicit_params t in
@@ -3278,22 +3490,57 @@ and sig_item t : Module_type.Item.t =
         else fail attr.loc "Expected `[@@implicit.fallback]`")
       else false
     in
-    since
-      t
-      start
-      (Module_type.Item.Implicit_module
-         { name; type_params; implicit_params; mty; fallback })
+    wrap_apply
+      macro
+      (since
+         t
+         start
+         (Module_type.Item.Implicit_module
+            { name; type_params; implicit_params; mty; fallback }))
   | Include ->
     advance t;
-    (match peek t with
-     | Splice ->
-       let expr = declaration_splice t in
-       since t start (Module_type.Item.Include_splice expr)
-     | _ -> since t start (Module_type.Item.Include (module_type t)))
+    (match maybe_apply_macros t with
+     | _ :: _ as macros ->
+       if is t Lparen && Token.equal (peek_at t 1) Sig
+       then (
+         let open_loc = loc t in
+         advance t;
+         let sig_loc = loc t in
+         advance t;
+         let items = sig_items_until_end t in
+         close_recovering t Token.End ~opener:Token.Sig ~open_loc:sig_loc;
+         close t Token.Rparen ~opener:Token.Lparen ~open_loc;
+         let outer = List.drop_last_exn macros in
+         let last = List.last_exn macros in
+         wrap_apply
+           outer
+           (since t start (Module_type.Item.Include_apply (last, items))))
+       else (
+         let inner =
+           match peek t with
+           | Splice ->
+             let expr = declaration_splice t in
+             since t start (Module_type.Item.Include_splice expr)
+           | _ -> since t start (Module_type.Item.Include (module_type t))
+         in
+         wrap_apply macros inner)
+     | [] ->
+       (match peek t with
+        | Splice ->
+          let expr = declaration_splice t in
+          since t start (Module_type.Item.Include_splice expr)
+        | _ -> since t start (Module_type.Item.Include (module_type t))))
   | Lident "default" when Token.equal (peek_at t 1) At_at ->
     advance t;
     advance t;
     since t start (Module_type.Item.Default_modality (mode_expr t))
+  | Lident "default" when Token.equal (peek_at t 1) Percent_apply ->
+    advance t;
+    advance t;
+    since t start (Module_type.Item.Default_apply (macro_target t))
+  | Percent_percent_apply ->
+    advance t;
+    since t start (Module_type.Item.Apply_rest (macro_target t))
   | _ -> expected t "a signature item"
 
 and close_recovering t (token : Token.t) ~(opener : Token.t) ~open_loc =

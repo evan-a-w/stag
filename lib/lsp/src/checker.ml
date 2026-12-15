@@ -104,7 +104,11 @@ let rec relocated ~relocate (toplevels : Syntax.Toplevel.t list) =
     | Expect_test _
     | Bench _
     | Attributed _
-    | Attribute _ -> Option.some_if (moved toplevel.loc) toplevel)
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> Option.some_if (moved toplevel.loc) toplevel)
 ;;
 
 let source_paths checkout =

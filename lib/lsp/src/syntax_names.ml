@@ -159,6 +159,17 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Include mty -> walk_module_type ~quoted mty
     | Default_modality _ -> ()
     | Include_splice e -> walk_expr ~quoted e
+    | Apply (m, inner) ->
+      walk_macro ~quoted m;
+      walk_sig_item ~quoted inner
+    | Include_apply (m, items) ->
+      walk_macro ~quoted m;
+      List.iter items ~f:(walk_sig_item ~quoted)
+    | Default_apply m | Apply_rest m -> walk_macro ~quoted m
+  and walk_macro ~quoted (m : Syntax.Macro.t) =
+    match m.txt with
+    | Path p -> decl_path ~add:(add ~quoted) ~kind:Kind.Value ~loc:p.loc p.txt
+    | Expr e -> walk_expr ~quoted e
   and walk_implicit_params ~quoted params =
     let add = add ~quoted in
     List.iter params ~f:(fun ((param : Syntax.Name.t), mty) ->
@@ -257,6 +268,13 @@ let collect ?(walk_expansion = Fn.const true) f =
            | Arg_path path -> decl_path ~add ~kind:Module ~loc:path.loc path.txt
            | Arg_struct toplevels -> walk_toplevels ~quoted toplevels.txt))
     | Attribute _ -> ()
+    | Apply (m, inner) ->
+      walk_macro ~quoted m;
+      walk_toplevel ~quoted inner
+    | Include_apply (m, items) ->
+      walk_macro ~quoted m;
+      walk_toplevels ~quoted items
+    | Default_apply m | Apply_rest m -> walk_macro ~quoted m
   and expansion_toplevels = function
     | Some (expansion : Syntax.Toplevel.t list Located.t)
       when walk_expansion expansion -> walk_toplevels expansion.txt
@@ -521,6 +539,9 @@ let collect ?(walk_expansion = Fn.const true) f =
       Option.iter mty ~f:(walk_module_type ~quoted);
       walk_module_expr ~quoted mod_expr;
       recurse body
+    | Apply_macro (m, inner) ->
+      walk_macro ~quoted m;
+      recurse inner
   and walk_module_expr ~quoted (m : Syntax.Module_expr.t) =
     let add = add ~quoted in
     match m.txt with

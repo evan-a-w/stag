@@ -676,6 +676,7 @@ let expected_prelude_constructors =
         ; "At_offset"
         ; "Let_module"
         ; "Sealed"
+        ; "Apply_macro"
         ] )
     ]
 ;;

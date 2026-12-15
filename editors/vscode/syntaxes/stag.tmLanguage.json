@@ -189,6 +189,10 @@
           }
         },
         {
+          "name": "keyword.other.extension.apply.stag",
+          "match": "%%?apply(?![A-Za-z0-9_'])"
+        },
+        {
           "name": "meta.expect.stag",
           "begin": "(\\[)(%expect)(?![A-Za-z0-9_'])",
           "beginCaptures": {

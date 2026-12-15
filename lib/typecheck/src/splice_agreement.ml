@@ -124,11 +124,14 @@ end
 
 module Key = struct
   module T = struct
-    (* Splices a splice generates have its location, but other code. *)
+    (* Splices a splice generates have its location, and may share its code
+       (e.g. [default %apply.M] over [let%apply.M], or recursive [M]): [step]
+       records the deterministic expansion path so each step has its own key. *)
     type t =
       { module_ : Module_path.t
       ; loc : Loc.t
       ; code : Syntax.Expr.t option
+      ; step : int list
       }
     [@@deriving compare, sexp_of]
   end
@@ -141,21 +144,21 @@ type t = Splice.t Key.Map.t ref
 
 let create () = ref Key.Map.empty
 
-let splice_key ~viewpoint ~loc ~code : Key.t =
+let splice_key ~viewpoint ~loc ~code ~step : Key.t =
   let code =
     Option.bind code ~f:(fun code ->
       match (Shape.of_expansion (Expr code) ~f:ignore).syntax with
       | Syntax_shape.Expr code -> Some code
       | Type_expr _ | Toplevels _ | Sig_items _ | Embedding _ -> None)
   in
-  { module_ = Module_scope.body_relative_module viewpoint; loc; code }
+  { module_ = Module_scope.body_relative_module viewpoint; loc; code; step }
 ;;
 
-let record_failure t ~viewpoint ~loc ~code reported =
+let record_failure ?(step = []) t ~viewpoint ~loc ~code reported =
   if Option.is_none (Module_scope.innermost_instance viewpoint)
      && Module_scope.in_functor_body viewpoint
   then (
-    let key = splice_key ~viewpoint ~loc ~code in
+    let key = splice_key ~viewpoint ~loc ~code ~step in
     match Map.find !t key with
     | Some (Splice.Body _) -> None
     | Some (Body_failed before) ->
@@ -167,20 +170,20 @@ let record_failure t ~viewpoint ~loc ~code reported =
   else None
 ;;
 
-let body_status t ~viewpoint ~loc ~code =
-  let key = splice_key ~viewpoint ~loc ~code in
+let body_status ?(step = []) t ~viewpoint ~loc ~code =
+  let key = splice_key ~viewpoint ~loc ~code ~step in
   match Map.find !t key with
   | Some (Splice.Body _) -> `Expanded
   | Some (Body_failed reported) -> `Failed reported
   | Some (Instances _) | None -> `Unchecked
 ;;
 
-let record t ~viewpoint ~loc ~code expansion =
+let record ?(step = []) t ~viewpoint ~loc ~code expansion =
   let in_instance = Module_scope.innermost_instance viewpoint in
   if Option.is_none in_instance && not (Module_scope.in_functor_body viewpoint)
   then None
   else (
-    let key = splice_key ~viewpoint ~loc ~code in
+    let key = splice_key ~viewpoint ~loc ~code ~step in
     match in_instance with
     | None ->
       let body = Shape.of_expansion expansion ~f:Fn.id in

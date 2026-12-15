@@ -619,7 +619,11 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
         List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
         || mty_has_splice mty
       | Module_alias _ | Default_modality _ -> false
-      | Include_splice _ -> true)
+      | Include_splice _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ -> true)
   | With (inner, With_type (_, decl)) ->
     mty_has_splice inner || kind_has_splice decl.kind
   | With (inner, With_module _) -> mty_has_splice inner
@@ -5327,7 +5331,12 @@ let decl_reaches_splice t root =
           List.exists implicit_params ~f:(fun (_, p) ->
             mty_reaches_splice module_ p)
           || mty_reaches_splice module_ mty
-        | Module_alias _ | Include_splice _ -> true
+        | Module_alias _
+        | Include_splice _
+        | Apply _
+        | Include_apply _
+        | Default_apply _
+        | Apply_rest _ -> true
         | Default_modality _ -> false)
     | With (inner, With_type (_, decl)) ->
       mty_reaches_splice module_ inner || kind_reaches_splice module_ decl.kind

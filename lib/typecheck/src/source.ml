@@ -476,6 +476,7 @@ module Expr = struct
           ; sealed_ty : Type.ty option
           ; expr : t
           }
+      | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
       | Error
   end
 
@@ -603,6 +604,7 @@ module Expr = struct
     | Pack (mod_expr, mty) -> Pack_syntax (mod_expr, mty)
     | Let_module { name; mty; mod_expr; body; implicit_ } ->
       Let_module { name; mty; mod_expr; body = sub body; implicit_ }
+    | Apply_macro (macro, inner) -> Apply_macro (macro, inner)
     | Antiquote _ | Error -> Error
   ;;
 

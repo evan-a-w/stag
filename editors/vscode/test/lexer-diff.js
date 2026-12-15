@@ -118,6 +118,8 @@ function inputs() {
     "implicit module M ['a] {E : Copy} : .Core.Copy = struct end implicit.x",
     "copy {My_copy} {.Mod.My_copy} x val f : {S : Show} -> S.t -> string with ..'r : Core.Copy",
     "val f : 'a @ 'm[<= global, >= portable] -> 'b @ _[>= gc, >= stage('m)] with stage('m, 'n) <= stage('o)",
+    "val%apply.Foo.bar x : int let%apply.(f 1) y = y in y default %apply.Stag.Sig.const_vals %%apply.Runtime_code",
+    "include%apply.M (sig val x : int end) %apply .Foo %%apply .Bar %applyx %%applyx %foo",
   ];
   edgeCases.forEach((text, i) =>
     result.push({ name: `edge case ${i}: ${JSON.stringify(text)}`, text }),

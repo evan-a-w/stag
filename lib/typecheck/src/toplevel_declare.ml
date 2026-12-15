@@ -320,7 +320,11 @@ let declare
        | Expect_test _
        | Bench _
        | Attributed _
-       | Attribute _ )
+       | Attribute _
+       | Apply _
+       | Include_apply _
+       | Default_apply _
+       | Apply_rest _ )
      , _ ) -> ());
   fun () ->
     match toplevel.txt with
@@ -439,5 +443,13 @@ let declare
     | Module _
     | Module_splice _
     | Module_apply { mty = None; _ }
-    | Include _ | Expect_test _ | Bench _ | Attributed _ | Attribute _ -> ()
+    | Include _
+    | Expect_test _
+    | Bench _
+    | Attributed _
+    | Attribute _
+    | Apply _
+    | Include_apply _
+    | Default_apply _
+    | Apply_rest _ -> ()
 ;;

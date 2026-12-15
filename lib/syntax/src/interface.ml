@@ -36,7 +36,7 @@ let module_type t ~file =
   Located.create ~loc (Module_type.Sig (items t))
 ;;
 
-let declared_name (item : Module_type.Item.t) =
+let rec declared_name (item : Module_type.Item.t) =
   match item.txt with
   | Val { name; _ } -> Some (Item_namespace.Value, name.txt)
   | Type decl -> Some (Type, decl.name.txt)
@@ -44,7 +44,13 @@ let declared_name (item : Module_type.Item.t) =
   | Module (name, _) | Module_alias (name, _) | Implicit_module { name; _ } ->
     Some (Module, name.txt)
   | Module_type (name, _) -> Some (Module_type, name.txt)
-  | Include _ | Default_modality _ | Include_splice _ -> None
+  | Include _
+  | Default_modality _
+  | Include_splice _
+  | Include_apply _
+  | Default_apply _
+  | Apply_rest _ -> None
+  | Apply (_, inner) -> declared_name inner
 ;;
 
 let print_generated ~name ~lines =

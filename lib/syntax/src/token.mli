@@ -78,6 +78,8 @@ type t =
   | Splice (** [.~] *)
   | At
   | At_at
+  | Percent_apply (** [%apply] *)
+  | Percent_percent_apply (** [%%apply] *)
   | Eof
 [@@deriving sexp_of, compare, equal]
 

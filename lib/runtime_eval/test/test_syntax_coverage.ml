@@ -118,6 +118,12 @@ let nonrec tg {M : sig
   module type T = S
   include S
   include .~(sig_gen 1)
+  val%apply.M.wrap w : int
+  include%apply.(f 1) (sig
+    val z : int
+  end)
+  default %apply.M.const_vals
+  %%apply.M.rest
 end} x = x
 module type Top_sig = sig
   type t
@@ -150,6 +156,15 @@ implicit module Im1 ['a] {E : S} : S with type t = 'a = struct
 end
 implicit module Im2 = M
 implicit module Im3 = F (M) (struct let x = 1 end)
+let%apply.M.wrap m_let =
+  let%apply.M.bind x = 1 in
+  let%apply.(f 2) y = x in
+  y
+include%apply.M.block (struct
+  let a = 1
+end)
+default %apply.M.def
+%%apply.(M.rest 1)
 |}
   ]
 ;;

@@ -100,7 +100,11 @@ module Module_group = struct
             | Include _
             | Expect_test _
             | Bench _
-            | Attribute _ )
+            | Attribute _
+            | Apply _
+            | Include_apply _
+            | Default_apply _
+            | Apply_rest _ )
         ; _
         } -> raise_s [%message "Driver.check_modules: a file is not a module"]
   ;;

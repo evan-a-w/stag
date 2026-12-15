@@ -200,7 +200,15 @@ and signature t (program_env : Program_env.t) module_ ~complete =
     (Module_scope.declarations module_)
     ~f:(fun (toplevel : Syntax.Toplevel.t) : Signature.Item.t option ->
       match (fst (Syntax.Toplevel.unattributed toplevel)).txt with
-      | Expect_test _ | Bench _ | Include _ | Attributed _ | Attribute _ -> None
+      | Expect_test _
+      | Bench _
+      | Include _
+      | Attributed _
+      | Attribute _
+      | Apply _
+      | Include_apply _
+      | Default_apply _
+      | Apply_rest _ -> None
       | Implicit_module { name; _ } ->
         let sub_path =
           Module_path.child (Module_scope.path module_) (Name name.txt)
