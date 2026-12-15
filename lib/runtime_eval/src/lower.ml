@@ -9,6 +9,7 @@ module Mono_key = struct
       ; ident : Typed.Ident.t
       ; key : Mono_type.Key.t
       ; weak_key : Mono_type.Key.t option
+      ; default_poly : bool
       ; local_sides : Mono_type.Local_sides.t
       ; mode_pins : Mode_instance.Key.t
       ; mode_atoms : Mode_instance.Atoms.t
@@ -498,6 +499,7 @@ module Frame_ctx = struct
     ; level : int
     ; viewpoint : Module_path.t option
     ; local_uses : Local_uses.t
+    ; default_poly : bool
     }
 end
 
@@ -772,12 +774,18 @@ let run_owner_id t =
 (* The key of the instance at [subst] of a definition of type [scheme]: what
    tells its instances apart, as [Type_instance.of_mono_key] does by their types
    alone. *)
-let instance_mono_key t subst ~scope_id ~ident ~scheme =
+let instance_mono_key ?(default_poly = false) t subst ~scope_id ~ident ~scheme =
   { Mono_key.run_owner = run_owner_id t
   ; scope_id
   ; ident
   ; key = Mono_type.Subst.key_of_ty subst ~fresh_id:(fresh_id t) scheme
-  ; weak_key = Mono_type.Subst.weak_key subst ~fresh_id:(fresh_id t) scheme
+  ; weak_key =
+      Mono_type.Subst.weak_key
+        ~preserve_generic:(not default_poly)
+        subst
+        ~fresh_id:(fresh_id t)
+        scheme
+  ; default_poly
   ; local_sides = Mono_type.Subst.local_sides subst
   ; mode_pins = Mono_type.Subst.mode_pins subst
   ; mode_atoms = Mono_type.Subst.mode_atoms subst
@@ -1115,6 +1123,50 @@ let array_elem_ty t subst ty =
         "Lower: expected array type" ~ty:(Type.to_string_hum expanded : string)]
 ;;
 
+let layout_size_of_bytes t ~(default_poly : bool) subst fn_ty : int Or_error.t =
+  let instantiate =
+    if default_poly
+    then Mono_type.Subst.instantiate_concrete
+    else Mono_type.Subst.instantiate
+  in
+  let expand ty =
+    instantiate subst ~fresh_id:(fresh_id t) ty
+    |> Mono_type.Subst.expand_aliases (resolver t) ~fresh_id:(fresh_id t)
+    |> instantiate subst ~fresh_id:(fresh_id t)
+  in
+  let%bind target_ty =
+    match expand fn_ty with
+    | Type.TArrow (arg_ty, _, _) ->
+      (match expand arg_ty with
+       | Type.TCon (name, [ ATy target_ty ])
+         when Canonical_name.equal name Prelude_name.Stag.Type.t ->
+         Ok (expand target_ty)
+       | other ->
+         Or_error.error_s
+           [%message
+             "Lower: expected Stag.Type.t argument for Stag.Layout.size_of"
+               ~ty:(Type.to_string_hum other : string)])
+    | other ->
+      Or_error.error_s
+        [%message
+          "Lower: expected function type for Stag.Layout.size_of"
+            ~ty:(Type.to_string_hum other : string)]
+  in
+  match Runtime_types.layout t.runtime_types target_ty with
+  | Ok layout -> Ok (Layout.bytes layout)
+  | Error (Unresolved_ty _ | Unresolved_row _ | Unresolved_presence _) ->
+    Or_error.error_s
+      [%message
+        "Stag.Layout.size_of's type is unconstrained: annotate it"
+          ~ty:(Type.to_string_hum target_ty : string)]
+  | Error err ->
+    Error
+      (Type_layout_util.error_of_runtime_type_error
+         ~where:"Lower: cannot compute Stag.Layout.size_of"
+         ~ty:target_ty
+         err)
+;;
+
 let info_of_intrinsic
   t
   (ctx : Frame_ctx.t)
@@ -1215,6 +1267,11 @@ let info_of_intrinsic
     (match concrete with
      | Type.TArrow (arg, _, _) -> Ok (Some (Compiled.Intrinsic_info.Cell arg))
      | _ -> Ok None)
+  | Layout_size_of ->
+    let%map bytes =
+      layout_size_of_bytes t ~default_poly:ctx.default_poly subst fn_ty
+    in
+    Some (Compiled.Intrinsic_info.Size_of bytes)
   | Type_expr
   | Type_ref_name
   | Type_ref_path
@@ -1345,6 +1402,7 @@ let check_intrinsic_instance t subst (intrinsic : Intrinsic.t) fn_ty ~loc =
             (loc : Loc.t)]
     else Ok ()
   | Type_expr
+  | Layout_size_of
   | Type_ref_name
   | Type_ref_path
   | Constructor_ref_name
@@ -1733,6 +1791,38 @@ let param_ty t subst param =
   Mono_type.Subst.concretize subst ~fresh_id:(fresh_id t) info.ty
 ;;
 
+let has_generic_type_var scheme =
+  let generic (var : _ Type.var) =
+    match var.state with
+    | Generic -> Error ()
+    | Unbound _ | Link _ -> Ok ()
+  in
+  Type.iter_ty
+    { ty = (fun ~guarded:_ var -> generic var)
+    ; row = (fun ~guarded:_ var -> generic var)
+    ; presence = (fun ~guarded:_ var -> generic var)
+    ; mode = (fun _ -> Ok ())
+    }
+    scheme
+  |> Result.is_error
+;;
+
+(* Only propagate [default_poly] into a callee when the caller itself is
+   compiling an unspecialized polymorphic toplevel template AND the callee's
+   instantiated signature still carries a generic type/row/presence variable
+   from that template. Concrete callees keep [default_poly = false], avoiding
+   duplicate specializations and preventing template lowering from polluting
+   real call-site caches. *)
+let callee_default_poly t (ctx : Frame_ctx.t) ~instance_ty =
+  ctx.default_poly
+  &&
+  match instance_ty with
+  | None -> true
+  | Some inst ->
+    has_generic_type_var
+      (Mono_type.Subst.instantiate ctx.subst ~fresh_id:(fresh_id t) inst)
+;;
+
 (* A value is evaluated once unless it is generalized, and so [const]: then it
    is specialized per instance, as its closures' code depends on their modes. *)
 let is_generalized scheme =
@@ -1783,17 +1873,33 @@ let observes_modes t ident ~body ~env ~captures =
          | Some (Value _) | None -> None))
 ;;
 
-let rec specialize_toplevel_fn t ~parent_subst top ~instance_ty =
+let rec specialize_toplevel_fn
+  ?(default_poly = false)
+  t
+  ~parent_subst
+  top
+  ~instance_ty
+  =
   without_run_owner t ~f:(fun () ->
-    specialize_toplevel_fn_unowned t ~parent_subst top ~instance_ty)
+    specialize_toplevel_fn_unowned
+      ~default_poly
+      t
+      ~parent_subst
+      top
+      ~instance_ty)
 
 and specialize_toplevel_fn_unowned
+  ?(default_poly = false)
   t
   ~parent_subst
   (top : Typed.Toplevel.t)
   ~instance_ty
   =
   let owner = toplevel_owner top in
+  let default_poly =
+    default_poly
+    || (Option.is_none instance_ty && has_generic_type_var top.scheme)
+  in
   let observed =
     observes_modes
       t
@@ -1826,6 +1932,7 @@ and specialize_toplevel_fn_unowned
   in
   let mono_key =
     instance_mono_key
+      ~default_poly
       t
       child_subst
       ~scope_id:0
@@ -1846,6 +1953,7 @@ and specialize_toplevel_fn_unowned
     add_fn_memo t mono_key (fn_id, arity);
     let%map () =
       compile_fn_body
+        ~default_poly
         t
         ~instance:(Type_instance.of_mono_key ~parent:Root mono_key)
         ~fn_id
@@ -1864,11 +1972,23 @@ and specialize_toplevel_fn_unowned
     in
     fn_id, arity
 
-and specialize_toplevel_global t ~parent_subst top ~instance_ty =
+and specialize_toplevel_global
+  ?(default_poly = false)
+  t
+  ~parent_subst
+  top
+  ~instance_ty
+  =
   without_run_owner t ~f:(fun () ->
-    specialize_toplevel_global_unowned t ~parent_subst top ~instance_ty)
+    specialize_toplevel_global_unowned
+      ~default_poly
+      t
+      ~parent_subst
+      top
+      ~instance_ty)
 
 and specialize_toplevel_global_unowned
+  ?(default_poly = false)
   t
   ~parent_subst
   (top : Typed.Toplevel.t)
@@ -1888,6 +2008,13 @@ and specialize_toplevel_global_unowned
     | Function _ -> false
   in
   let instance_ty = if is_canonical_single then None else instance_ty in
+  let default_poly =
+    if is_canonical_single
+    then false
+    else
+      default_poly
+      || (Option.is_none instance_ty && has_generic_type_var top.scheme)
+  in
   let observed =
     observes_modes
       t
@@ -1920,6 +2047,7 @@ and specialize_toplevel_global_unowned
   in
   let mono_key =
     instance_mono_key
+      ~default_poly
       t
       child_subst
       ~scope_id:0
@@ -1935,7 +2063,7 @@ and specialize_toplevel_global_unowned
       match top.kind with
       | Function _ ->
         let%map fn_id, _arity =
-          specialize_toplevel_fn t ~parent_subst top ~instance_ty
+          specialize_toplevel_fn ~default_poly t ~parent_subst top ~instance_ty
         in
         let concrete_ty =
           Mono_type.Subst.concretize
@@ -1980,6 +2108,7 @@ and specialize_toplevel_global_unowned
           ; level = 0
           ; viewpoint = Some top.viewpoint
           ; local_uses
+          ; default_poly
           }
         in
         let%map init =
@@ -2006,6 +2135,7 @@ and specialize_toplevel_global_unowned
     gid
 
 and compile_fn_body
+  ?(default_poly = false)
   t
   ~instance
   ~export
@@ -2091,6 +2221,7 @@ and compile_fn_body
     ; level
     ; viewpoint
     ; local_uses
+    ; default_poly
     }
   in
   let%bind compiled_body = lower_expr t ctx env body ~tail:true in
@@ -2186,8 +2317,17 @@ and specialize_poly_fn
       ~scheme
       ~instance:instance_ty
   in
+  let default_poly =
+    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+  in
   let mono_key =
-    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
+    instance_mono_key
+      ~default_poly
+      t
+      child_subst
+      ~scope_id
+      ~ident:memo_ident
+      ~scheme
   in
   let placement =
     if Array.is_empty captures || not same_region
@@ -2207,6 +2347,7 @@ and specialize_poly_fn
     let child_env = make_child_env ~fn_id ~arity ~has_captures ~fn_ty in
     let%map () =
       compile_fn_body
+        ~default_poly
         t
         ~instance:(Type_instance.of_mono_key ~parent:parent_instance mono_key)
         ~export:None
@@ -2494,6 +2635,7 @@ and persistent_value_global t ~subst ~persistent_ident ~ty =
     ; ident = persistent_ident
     ; key
     ; weak_key = None
+    ; default_poly = false
     ; local_sides = Mono_type.Local_sides.empty
     ; mode_pins = Mode_instance.Key.empty
     ; mode_atoms = Mode_instance.Atoms.empty
@@ -2735,8 +2877,17 @@ and specialize_persistent_poly_value
   let concrete_ty =
     Mono_type.Subst.concretize child_subst ~fresh_id:(fresh_id t) scheme
   in
+  let default_poly =
+    callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+  in
   let mono_key =
-    instance_mono_key t child_subst ~scope_id ~ident:memo_ident ~scheme
+    instance_mono_key
+      ~default_poly
+      t
+      child_subst
+      ~scope_id
+      ~ident:memo_ident
+      ~scheme
   in
   match Hashtbl.find t.global_memo mono_key with
   | Some gid -> Ok (Compiled.Expr.Global { id = gid; loc })
@@ -2762,6 +2913,7 @@ and specialize_persistent_poly_value
       ; level
       ; viewpoint = Option.first_some viewpoint ctx.viewpoint
       ; local_uses
+      ; default_poly
       }
     in
     let%map init = lower_expr t pv_ctx child_env body ~tail:false in
@@ -2927,11 +3079,15 @@ and inline_poly_value
         ~scheme
         ~instance:instance_ty
     in
+    let default_poly =
+      callee_default_poly t ctx ~instance_ty:(Some instance_ty)
+    in
     let inline_scope_id = alloc_scope_id t in
     let instance =
       Type_instance.of_mono_key
         ~parent:ctx.instance
         (instance_mono_key
+           ~default_poly
            t
            child_subst
            ~scope_id:inline_scope_id
@@ -2955,6 +3111,7 @@ and inline_poly_value
           ; cross_region_inline = cross_region
           ; instance
           ; local_uses
+          ; default_poly
           }
           value_env
           body
@@ -3055,6 +3212,23 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           else (
             let%bind init = lower_expr t ctx env arg ~tail:false in
             lower_chain_indirect t ctx env ~init ~rest_args:rest ~tail ~loc)
+        | Layout_size_of, [ arg ]
+          when let rec is_pure_type_val (e : Typed.Expr.t) =
+                 match e.desc with
+                 | Type _ -> true
+                 | Annotated (inner, _) | In_viewpoint { expr = inner; _ } ->
+                   is_pure_type_val inner
+                 | _ -> false
+               in
+               is_pure_type_val arg ->
+          let%map bytes =
+            layout_size_of_bytes
+              t
+              ~default_poly:ctx.default_poly
+              ctx.subst
+              head.ty
+          in
+          Compiled.Expr.Lit (Syntax.Lit.Int (Int64.of_int bytes))
         | _, _ :: _ ->
           let arity = Intrinsic.arity intrinsic in
           let given = List.length args in
@@ -3112,8 +3286,14 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
           let instance_ty =
             if Type.is_error head.ty then None else Some head.ty
           in
+          let default_poly = callee_default_poly t ctx ~instance_ty in
           let%bind fn_id, arity =
-            specialize_toplevel_fn t ~parent_subst:ctx.subst top ~instance_ty
+            specialize_toplevel_fn
+              ~default_poly
+              t
+              ~parent_subst:ctx.subst
+              top
+              ~instance_ty
           in
           lower_call_known_fn
             t
@@ -3124,6 +3304,7 @@ and lower_app t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail =
             ~make_fn_val:(fun () ->
               let%map gid =
                 specialize_toplevel_global
+                  ~default_poly
                   t
                   ~parent_subst:ctx.subst
                   top
@@ -3601,6 +3782,7 @@ and lower_var
              in
              let%map gid =
                specialize_toplevel_global
+                 ~default_poly:(callee_default_poly t ctx ~instance_ty)
                  t
                  ~parent_subst:ctx.subst
                  top
@@ -4764,6 +4946,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
       in
       let%bind () =
         compile_fn_body
+          ~default_poly:ctx.default_poly
           t
           ~instance:ctx.instance
           ~export:None
@@ -5079,6 +5262,7 @@ and lower_expr t (ctx : Frame_ctx.t) env (expr : Typed.Expr.t) ~tail
     let fn_id = alloc_fn_id t in
     let%map () =
       compile_fn_body
+        ~default_poly:ctx.default_poly
         t
         ~instance:ctx.instance
         ~export:None
@@ -6045,6 +6229,7 @@ let compile_expr
           ; level
           ; viewpoint
           ; local_uses
+          ; default_poly = false
           }
         in
         let%bind body = lower_expr t ctx env expr ~tail:false in

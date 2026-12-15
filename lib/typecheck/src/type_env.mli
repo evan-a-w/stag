@@ -438,12 +438,13 @@ val variant_constructors
   -> Canonical_name.t
   -> (Constructor.t list option, Typecheck_error.t) Result.t
 
-(** Whether the type of canonical name [name] is a variant with no constructors,
-    checking its declaration. *)
-val is_empty_variant
+(** The declaration of [name] as seen from [viewpoint], respecting module seals:
+    [None] if [name] is abstract/opaque from [viewpoint] or not declared. *)
+val viewed_type_decl
   :  t
+  -> viewpoint:Module_scope.t
   -> Canonical_name.t
-  -> (bool, Typecheck_error.t) Result.t
+  -> Signature.Type_decl.t option
 
 (** The type and row variables of the annotations of one toplevel definition:
     each name stands for the same variable throughout. *)

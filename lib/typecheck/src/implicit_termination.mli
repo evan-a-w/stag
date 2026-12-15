@@ -4,11 +4,14 @@ open! Import
     declarations.
 
     Every implicit parameter [{Ei : Si}] of an implicit module
-    [implicit module M ['a, ...] {E1 : S1} ... : T] must have its target type
-    member occur as a strict structural subterm of a manifest type member of [T]
-    (after following transparent type alias links). This guarantees that
-    recursive implicit resolution strictly decreases the size of the target type
-    and therefore always terminates without cycles. *)
+    [implicit module M ['a, ...] {E1 : S1} ... : T] must decrease (strictly for
+    overlapping signatures, or non-expanding with a threaded parameter type for
+    disjoint cross-signature adapters) relative to the manifest type members of
+    [T], after following transparent type alias links, and no shared type member
+    may strictly expand. Combined with the resolution depth bound, this prevents
+    divergent implicit search while permitting multi-type associated-type
+    signatures (such as [Coroutine] / [Fuse_co]) and cross-signature adapters
+    (such as [Coroutine] to [Callable]). *)
 
 val check
   :  name:string

@@ -86,10 +86,16 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
   [%expect
     {|
     prelude.Cons: constructor of type list
+    prelude.Coroutine_done: exception
+    prelude.Coroutine_running: exception
     prelude.Division_by_zero: exception
+    prelude.never: variant type
     prelude.Nil: constructor of type list
     prelude.None: constructor of type option
+    prelude.Return: constructor of type step
     prelude.Some: constructor of type option
+    prelude.step: variant type
+    prelude.Yield: constructor of type step
     prelude.box: abstract type
     prelude.Copy: module type
     prelude.Free: module type
@@ -103,6 +109,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Expr.t: variant type
     prelude.Stag.Field_ref.t: abstract type
     prelude.Stag.Implicit_module_rhs.t: variant type
+    prelude.Stag.Layout.size_of: value : Stag.Type.t['a] -> int
     prelude.Stag.Lit.t: variant type
     prelude.Stag.Macro.t: variant type
     prelude.Stag.Module_arg.t: variant type

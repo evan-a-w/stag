@@ -14,12 +14,20 @@ let declarations =
   ]
 ;;
 
-let variant_constructors type_name =
+let variant_constructors type_name _args =
   List.Assoc.find declarations type_name ~equal:Canonical_name.equal
   |> Option.map
        ~f:
          (List.mapi ~f:(fun index (name, arity) ->
-            { Typed.Constructor_ref.type_name; name; index; views = [] }, arity))
+            ( { Typed.Constructor_ref.type_name; name; index; views = [] }
+            , List.init arity ~f:(fun _ -> Type.error) )))
+;;
+
+let type_info : Exhaustiveness.Type_info.t =
+  { variant_constructors
+  ; record_fields = (fun _ _ -> None)
+  ; expand_alias = (fun _ _ -> None)
+  }
 ;;
 
 let make ?(ty = Type.error) desc : Typed.Pattern.t =
@@ -120,7 +128,7 @@ let check ?(scrutinee = Type.error) patterns =
   print_s
     [%sexp
       (Exhaustiveness.check_match
-         ~variant_constructors
+         ~type_info
          ~name:(fun (name : Canonical_name.t) -> name.name)
          ~scrutinee
          patterns
@@ -214,7 +222,7 @@ let%expect_test "exceptions" =
   print_s
     [%sexp
       (Exhaustiveness.check_exception_arms
-         ~variant_constructors
+         ~type_info
          [ exn "Not_found" []
          ; exn "Failure" [ string "a" ]
          ; exn "Not_found" []
@@ -434,13 +442,19 @@ let%expect_test "many constructors" =
   let declarations =
     [ top "big", List.init n ~f:(fun i -> top (sprintf "K%d" i), 1) ]
   in
-  let variant_constructors type_name =
+  let variant_constructors type_name _args =
     List.Assoc.find declarations type_name ~equal:Canonical_name.equal
     |> Option.map
          ~f:
            (List.mapi ~f:(fun index (name, arity) ->
               ( { Typed.Constructor_ref.type_name; name; index; views = [] }
-              , arity )))
+              , List.init arity ~f:(fun _ -> Type.error) )))
+  in
+  let type_info : Exhaustiveness.Type_info.t =
+    { variant_constructors
+    ; record_fields = (fun _ _ -> None)
+    ; expand_alias = (fun _ _ -> None)
+    }
   in
   let k i p =
     make
@@ -459,10 +473,247 @@ let%expect_test "many constructors" =
   print_s
     [%sexp
       (Exhaustiveness.check_match
-         ~variant_constructors
+         ~type_info
          ~name:(fun (name : Canonical_name.t) -> name.name)
          ~scrutinee:Type.error
          patterns
        : Exhaustiveness.Result.t)];
   [%expect {| ((missing ("K0 true, K0 _")) (unused ())) |}]
+;;
+
+let%expect_test "uninhabited types and parametric constructors" =
+  let never_name = top "never" in
+  let never_ty = Type.TCon (never_name, []) in
+  let step_name = top "step" in
+  let option_name = top "option" in
+  let pair_rec_name = top "pair_rec" in
+  let alias_never_name = top "alias_never" in
+  let loop_name = top "loop" in
+  let pair_rec =
+    { Typed.Record_type.name = pair_rec_name; fields = [| top "a"; top "b" |] }
+  in
+  let ty_arg args i =
+    match List.nth args i with
+    | Some (Type.ATy ty) -> ty
+    | Some (ARow _ | AMode _) | None -> Type.error
+  in
+  let type_info : Exhaustiveness.Type_info.t =
+    { variant_constructors =
+        (fun type_name args ->
+          if Canonical_name.equal type_name never_name
+          then Some []
+          else if Canonical_name.equal type_name step_name
+          then
+            Some
+              [ ( { type_name = step_name
+                  ; name = top "Yield"
+                  ; index = 0
+                  ; views = []
+                  }
+                , [ ty_arg args 0 ] )
+              ; ( { type_name = step_name
+                  ; name = top "Return"
+                  ; index = 1
+                  ; views = []
+                  }
+                , [ ty_arg args 1 ] )
+              ]
+          else if Canonical_name.equal type_name option_name
+          then
+            Some
+              [ ( { type_name = option_name
+                  ; name = top "None"
+                  ; index = 0
+                  ; views = []
+                  }
+                , [] )
+              ; ( { type_name = option_name
+                  ; name = top "Some"
+                  ; index = 1
+                  ; views = []
+                  }
+                , [ ty_arg args 0 ] )
+              ]
+          else if Canonical_name.equal type_name loop_name
+          then
+            Some
+              [ ( { type_name = loop_name
+                  ; name = top "Loop"
+                  ; index = 0
+                  ; views = []
+                  }
+                , [ Type.TCon (loop_name, []) ] )
+              ]
+          else None)
+    ; record_fields =
+        (fun type_name args ->
+          if Canonical_name.equal type_name pair_rec_name
+          then Some [ ty_arg args 0; ty_arg args 1 ]
+          else None)
+    ; expand_alias =
+        (fun type_name _args ->
+          if Canonical_name.equal type_name alias_never_name
+          then Some never_ty
+          else None)
+    }
+  in
+  let step_ty y r = Type.TCon (step_name, [ ATy y; ATy r ]) in
+  let opt_ty a = Type.TCon (option_name, [ ATy a ]) in
+  let rec_ty a b = Type.TCon (pair_rec_name, [ ATy a; ATy b ]) in
+  let yield_ p =
+    make
+      (Construct
+         ( { type_name = step_name; name = top "Yield"; index = 0; views = [] }
+         , [ p ] ))
+  in
+  let return_ p =
+    make
+      (Construct
+         ( { type_name = step_name; name = top "Return"; index = 1; views = [] }
+         , [ p ] ))
+  in
+  let check_u ~scrutinee patterns =
+    print_s
+      [%sexp
+        (Exhaustiveness.check_match
+           ~type_info
+           ~name:(fun (name : Canonical_name.t) -> name.name)
+           ~scrutinee
+           patterns
+         : Exhaustiveness.Result.t)]
+  in
+  (* Empty matches on transitively uninhabited types *)
+  check_u ~scrutinee:never_ty [];
+  check_u ~scrutinee:(Type.TCon (alias_never_name, [])) [];
+  check_u ~scrutinee:(Type.TTuple [ never_ty; Type.int ]) [];
+  check_u ~scrutinee:(rec_ty never_ty Type.int) [];
+  check_u ~scrutinee:(step_ty never_ty never_ty) [];
+  (* Cyclic type is conservatively inhabited (no infinite loop) *)
+  check_u ~scrutinee:(Type.TCon (loop_name, [])) [];
+  (* step[int, never]: Yield alone is exhaustive; Return is unused *)
+  check_u ~scrutinee:(step_ty Type.int never_ty) [ yield_ any ];
+  check_u ~scrutinee:(step_ty Type.int never_ty) [ yield_ (int 1) ];
+  check_u ~scrutinee:(step_ty Type.int never_ty) [ yield_ any; return_ any ];
+  check_u ~scrutinee:(step_ty Type.int never_ty) [ yield_ any; any ];
+  check_u ~scrutinee:(step_ty Type.int never_ty) [ return_ any; yield_ any ];
+  (* option[never]: None alone is exhaustive *)
+  check_u ~scrutinee:(opt_ty never_ty) [ none ];
+  (* Nested: option[step[int, never]], int * step[int, never], record *)
+  check_u
+    ~scrutinee:(opt_ty (step_ty Type.int never_ty))
+    [ none; some (yield_ any) ];
+  check_u
+    ~scrutinee:(Type.TTuple [ Type.int; step_ty Type.int never_ty ])
+    [ tuple [ any; yield_ any ] ];
+  check_u
+    ~scrutinee:(rec_ty Type.int (step_ty Type.int never_ty))
+    [ make
+        (Record
+           [ { Typed.Field_ref.record = pair_rec; index = 0 }, any
+           ; { Typed.Field_ref.record = pair_rec; index = 1 }, yield_ any
+           ])
+    ];
+  (* Polymorphic variant with uninhabited tag *)
+  let pv = variant [ "A"; "B" ] ~args:[ "A", Type.int; "B", never_ty ] in
+  check_u ~scrutinee:pv [ tag pv "A" (Some any) ];
+  (* Wildcard on never is unused *)
+  check_u ~scrutinee:never_ty [ any ];
+  (* box[never] and ptr[never] are uninhabited, consistent with Deref *)
+  let box_never = Type.box never_ty in
+  let ptr_never = Type.ptr never_ty in
+  check_u ~scrutinee:box_never [];
+  check_u ~scrutinee:box_never [ deref any ];
+  check_u ~scrutinee:ptr_never [];
+  check_u ~scrutinee:(step_ty Type.int box_never) [ yield_ any ];
+  (* Cyclic boxed variant [type box_loop = BL of box[box_loop]] stays inhabited *)
+  let box_loop_name = top "box_loop" in
+  let box_loop_ty = Type.TCon (box_loop_name, []) in
+  let box_loop_info : Exhaustiveness.Type_info.t =
+    { type_info with
+      variant_constructors =
+        (fun tn args ->
+          if Canonical_name.equal tn box_loop_name
+          then
+            Some
+              [ ( { type_name = box_loop_name
+                  ; name = top "BL"
+                  ; index = 0
+                  ; views = []
+                  }
+                , [ Type.box box_loop_ty ] )
+              ]
+          else type_info.variant_constructors tn args)
+    }
+  in
+  print_s
+    [%sexp (Exhaustiveness.is_uninhabited box_loop_info box_loop_ty : bool)];
+  (* 25-level tuple DAG finishes in linear time via memoization *)
+  let dag_names = Array.init 26 ~f:(fun i -> top (sprintf "dag_%d" i)) in
+  let dag_info : Exhaustiveness.Type_info.t =
+    { variant_constructors = (fun _ _ -> None)
+    ; record_fields = (fun _ _ -> None)
+    ; expand_alias =
+        (fun tn _args ->
+          Array.findi dag_names ~f:(fun _ n -> Canonical_name.equal n tn)
+          |> Option.map ~f:(fun (i, _) ->
+            if i = 0
+            then Type.TTuple [ Type.int; Type.int ]
+            else (
+              let prev = Type.TCon (dag_names.(i - 1), []) in
+              Type.TTuple [ prev; prev ])))
+    }
+  in
+  print_s
+    [%sexp
+      (Exhaustiveness.is_uninhabited dag_info (Type.TCon (dag_names.(25), []))
+       : bool)];
+  (* Cyclic structural TRecord and TVariant terminate cleanly *)
+  let rec_var = Type.Var.create (fresh_id ()) (Unbound 0) in
+  let cyclic_rec =
+    Type.TRecord
+      { id = fresh_id ()
+      ; row = RExtend ("self", Present, Absent, None, TVar rec_var, REmpty)
+      }
+  in
+  Type.Var.set_state rec_var (Link cyclic_rec);
+  let var_var = Type.Var.create (fresh_id ()) (Unbound 0) in
+  let cyclic_var =
+    Type.TVariant
+      { id = fresh_id ()
+      ; row = RExtend ("Loop", Present, Absent, None, TVar var_var, REmpty)
+      }
+  in
+  Type.Var.set_state var_var (Link cyclic_var);
+  print_s
+    [%sexp
+      (( Exhaustiveness.is_uninhabited type_info cyclic_rec
+       , Exhaustiveness.is_uninhabited type_info cyclic_var )
+       : bool * bool)];
+  [%expect
+    {|
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing (_)) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ("Yield 0")) (unused ()))
+    ((missing ()) (unused (1)))
+    ((missing ()) (unused (1)))
+    ((missing ()) (unused (0)))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused (0)))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused (0)))
+    ((missing ()) (unused ()))
+    ((missing ()) (unused ()))
+    false
+    false
+    (false false)
+    |}]
 ;;

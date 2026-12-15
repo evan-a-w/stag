@@ -299,6 +299,7 @@ module Intrinsic_info = struct
         }
     | Static_buf of Static_buf_site.t
     | Cell of Mono_type.Mono_ty.t
+    | Size_of of int
   [@@deriving sexp_of, compare, equal, hash]
 end
 

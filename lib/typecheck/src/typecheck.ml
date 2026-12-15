@@ -7043,21 +7043,53 @@ and record_update_type
        if unified then update else node (Error [ update ]) Type.error)
 
 (* Matches in generated code were checked where they were written, in quotes. *)
-and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
-  let variant_constructors type_name =
-    match Type_env.variant_constructors scope.program.type_env type_name with
-    | Ok constructors ->
-      Option.map
-        constructors
-        ~f:
-          (List.map ~f:(fun (constructor : Type_env.Constructor.t) ->
-             ( { Typed.Constructor_ref.type_name
-               ; name = constructor.name
-               ; index = constructor.index
-               ; views = []
-               }
-             , List.length constructor.args )))
-    | Error (_ : Typecheck_error.t) -> None
+and report_coverage t (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
+  let subst_decl ~params ~args ty =
+    if Compiled_sig.same_param_kinds params args
+    then Compiled_sig.substitute_params t ~params ~args ty
+    else ty
+  in
+  let type_decl type_name =
+    Type_env.viewed_type_decl
+      scope.program.type_env
+      ~viewpoint:scope.module_
+      type_name
+  in
+  let type_info : Exhaustiveness.Type_info.t =
+    { variant_constructors =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Variant constructors; _ } ->
+            Some
+              (List.mapi
+                 constructors
+                 ~f:(fun index (ctor : Signature.Constructor.t) ->
+                   ( { Typed.Constructor_ref.type_name
+                     ; name = Canonical_name.create type_name.module_ ctor.name
+                     ; index
+                     ; views = []
+                     }
+                   , List.map ctor.args ~f:(subst_decl ~params ~args) )))
+          | Some { kind = Record _ | Alias _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    ; record_fields =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Record fields; _ } ->
+            Some
+              (List.map fields ~f:(fun (field : Signature.Field.t) ->
+                 subst_decl ~params ~args field.ty))
+          | Some { kind = Variant _ | Alias _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    ; expand_alias =
+        (fun type_name args ->
+          match type_decl type_name with
+          | Some { params; kind = Alias body; _ } ->
+            Some (subst_decl ~params ~args body)
+          | Some
+              { kind = Variant _ | Record _ | Abstract | Abstract_unsized; _ }
+          | None -> None)
+    }
   in
   (* Relative to the innermost enclosing module that has it. *)
   let name (decl : Canonical_name.t) =
@@ -7076,7 +7108,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
         { decl with module_ = Module_path.program rest }
   in
   let { Exhaustiveness.Result.missing; unused } =
-    Exhaustiveness.check_match ~variant_constructors ~name ~scrutinee cases
+    Exhaustiveness.check_match ~type_info ~name ~scrutinee cases
   in
   Option.iter missing ~f:(fun missing ->
     Scope.warning
@@ -7097,7 +7129,7 @@ and report_coverage (scope : Scope.t) ~loc ~scrutinee ~cases ~exception_cases =
   unused_cases
     Unused_exception_arm
     exception_cases
-    (Exhaustiveness.check_exception_arms ~variant_constructors exception_cases)
+    (Exhaustiveness.check_exception_arms ~type_info exception_cases)
 
 and match_type
   ?expected
@@ -7263,6 +7295,7 @@ and match_type
                   ~f:(fun ((pattern : Typed.Pattern.t), _) ->
                     Type.contains_error pattern.ty)) ->
      report_coverage
+       t
        scope
        ~loc
        ~scrutinee:scrutinee.ty

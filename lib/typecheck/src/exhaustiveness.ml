@@ -330,6 +330,223 @@ module Matrix = struct
   ;;
 end
 
+module Type_info = struct
+  type t =
+    { variant_constructors :
+        Canonical_name.t
+        -> Type.arg list
+        -> (Typed.Constructor_ref.t * Type.ty list) list option
+    ; record_fields : Canonical_name.t -> Type.arg list -> Type.ty list option
+    ; expand_alias : Canonical_name.t -> Type.arg list -> Type.ty option
+    }
+end
+
+let expand_aliases (type_info : Type_info.t) ty =
+  let rec go ~fuel ty =
+    if fuel <= 0
+    then ty
+    else (
+      match Type.canonical_ty ty with
+      | TCon (name, args) ->
+        (match type_info.expand_alias name args with
+         | Some body -> go ~fuel:(fuel - 1) body
+         | None -> ty)
+      | _ -> ty)
+  in
+  go ~fuel:64 ty
+;;
+
+module Nominal_key = struct
+  module T = struct
+    type t = Canonical_name.t * Type_key.arg list
+    [@@deriving compare, hash, sexp_of]
+  end
+
+  include T
+  include Hashable.Make_plain (T)
+
+  let of_con name args =
+    ( name
+    , List.map args ~f:(function
+        | Type.ATy ty -> Type_key.Ty (Type_key.of_ty ty)
+        | ARow row -> Type_key.Row (Type_key.of_row row)
+        | AMode _ -> Type_key.Mode (Var 0)) )
+  ;;
+end
+
+(* Uninhabitedness check for exhaustiveness: builtins, arrows, code, packages,
+   arrays, type variables, and opaque/cyclic types are inhabited; [box[T]] and
+   [ptr[T]] are uninhabited iff [T] is (aligned with [Deref] pattern
+   specialization); products are uninhabited if any component is; closed
+   variants are uninhabited if every constructor/tag has an uninhabited payload.
+   Uses active-set cycle detection and per-call memoization so finite DAGs run
+   in linear time and cyclic structural/nominal types terminate. *)
+let is_uninhabited (type_info : Type_info.t) ty =
+  let active_nominal = Nominal_key.Hash_set.create () in
+  let memo_nominal = Nominal_key.Table.create () in
+  let active_struct = Int.Hash_set.create () in
+  let memo_struct = Int.Table.create () in
+  let active_links = Int.Hash_set.create () in
+  let memo_links = Int.Table.create () in
+  let hit_cycle = ref false in
+  let with_memo ~active ~memo key f =
+    match Hashtbl.find memo key with
+    | Some res -> res
+    | None ->
+      if Hash_set.mem active key
+      then (
+        hit_cycle := true;
+        false)
+      else (
+        Hash_set.add active key;
+        let outer_hit = !hit_cycle in
+        hit_cycle := false;
+        let res = f () in
+        let cycled = !hit_cycle in
+        Hash_set.remove active key;
+        hit_cycle := outer_hit || cycled;
+        if res || not cycled then Hashtbl.set memo ~key ~data:res;
+        res)
+  in
+  let rec check ~depth ty =
+    if depth > 256
+    then (
+      hit_cycle := true;
+      false)
+    else (
+      match ty with
+      | Type.TVar { id; state = Link target; _ } ->
+        with_memo ~active:active_links ~memo:memo_links id (fun () ->
+          check ~depth target)
+      | TVar _ | TArrow _ | TCode _ | TPackage _ | TImplicit _ -> false
+      | TTuple tys -> List.exists tys ~f:(check ~depth)
+      | TRecord { id; row } ->
+        with_memo ~active:active_struct ~memo:memo_struct id (fun () ->
+          let rec check_row seen row =
+            match Type.canonical_row row with
+            | Type.REmpty | RVar _ -> false
+            | RExtend (label, presence, _, _, field_ty, rest) ->
+              let shadowed = Set.mem seen label in
+              let seen = Set.add seen label in
+              (match shadowed, Type.canonical_presence presence with
+               | false, Present -> check ~depth field_ty || check_row seen rest
+               | true, _ | false, (Absent | PVar _) -> check_row seen rest)
+          in
+          check_row String.Set.empty row)
+      | TVariant { id; _ } ->
+        with_memo ~active:active_struct ~memo:memo_struct id (fun () ->
+          let row = Variant_row.of_ty ty in
+          (not row.open_)
+          && List.for_all row.tags ~f:(fun (_, payload_ty) ->
+            check ~depth payload_ty))
+      | TCon (name, args) ->
+        (match Type.of_ptr ty with
+         | Some (inner, _) -> check ~depth inner
+         | None ->
+           (match Type.of_box ty with
+            | Some inner -> check ~depth inner
+            | None ->
+              let key = Nominal_key.of_con name args in
+              with_memo ~active:active_nominal ~memo:memo_nominal key (fun () ->
+                match type_info.expand_alias name args with
+                | Some body -> check ~depth:(depth + 1) body
+                | None ->
+                  (match type_info.record_fields name args with
+                   | Some fields ->
+                     List.exists fields ~f:(check ~depth:(depth + 1))
+                   | None ->
+                     (match type_info.variant_constructors name args with
+                      | Some constructors ->
+                        List.for_all constructors ~f:(fun (_, arg_tys) ->
+                          List.exists arg_tys ~f:(check ~depth:(depth + 1)))
+                      | None -> false))))))
+  in
+  check ~depth:0 ty
+;;
+
+let record_row_field_ty row label =
+  let rec go seen row =
+    match Type.canonical_row row with
+    | Type.REmpty | RVar _ -> None
+    | RExtend (name, presence, _, _, ty, rest) ->
+      if Set.mem seen name
+      then go seen rest
+      else if String.equal name label
+      then (
+        match Type.canonical_presence presence with
+        | Absent -> None
+        | Present | PVar _ -> Some ty)
+      else go (Set.add seen name) rest
+  in
+  go String.Set.empty row
+;;
+
+let head_arg_tys (type_info : Type_info.t) (head : Head.t) (ty : Type.ty)
+  : Type.ty list
+  =
+  let ty = expand_aliases type_info ty in
+  let unknown n = List.init n ~f:(fun _ -> Type.error) in
+  match head with
+  | Lit _ -> []
+  | Tuple arity ->
+    (match Type.canonical_ty ty with
+     | TTuple tys when List.length tys = arity -> tys
+     | _ -> unknown arity)
+  | Deref ->
+    (match Type.of_ptr ty with
+     | Some (inner, _) -> [ inner ]
+     | None ->
+       (match Type.of_box ty with
+        | Some inner -> [ inner ]
+        | None -> [ Type.error ]))
+  | Constructor { constructor; arity } ->
+    if Typed.Constructor_ref.is_exception constructor
+    then unknown arity
+    else (
+      let type_args =
+        match Type.canonical_ty ty with
+        | TCon (tn, args) when Canonical_name.equal tn constructor.type_name ->
+          args
+        | _ -> []
+      in
+      match type_info.variant_constructors constructor.type_name type_args with
+      | Some ctors ->
+        (match
+           List.find ctors ~f:(fun (c, _) ->
+             Canonical_name.equal c.name constructor.name)
+         with
+         | Some (_, arg_tys) when List.length arg_tys = arity -> arg_tys
+         | _ -> unknown arity)
+      | None -> unknown arity)
+  | Record record ->
+    let arity = Array.length record.fields in
+    (match Type.canonical_ty ty with
+     | TCon (tn, args) when Canonical_name.equal tn record.name ->
+       (match type_info.record_fields tn args with
+        | Some fields when List.length fields = arity -> fields
+        | _ -> unknown arity)
+     | _ -> unknown arity)
+  | Poly_variant { tag; ty = pat_ty } ->
+    let row =
+      match Type.canonical_ty ty with
+      | TVariant _ -> Variant_row.of_ty ty
+      | _ -> Variant_row.of_ty pat_ty
+    in
+    (match List.Assoc.find row.tags tag ~equal:String.equal with
+     | Some payload_ty -> [ payload_ty ]
+     | None -> [ Type.error ])
+  | Poly_record labels ->
+    (match Type.canonical_ty ty with
+     | TRecord { row; _ } ->
+       List.map labels ~f:(fun label ->
+         record_row_field_ty row label |> Option.value ~default:Type.error)
+     | _ -> unknown (List.length labels))
+  | Array_exact n | Array_at_least n ->
+    let elem = Type.of_array ty |> Option.value ~default:Type.error in
+    List.init n ~f:(fun _ -> elem)
+  | Dynamic_exception { arity; _ } -> unknown arity
+;;
+
 module Signature = struct
   let missing_lit (lits : Syntax.Lit.t list) (sample : Syntax.Lit.t)
     : Syntax.Lit.t option
@@ -357,11 +574,12 @@ module Signature = struct
               Syntax.Lit.String (String.make n 'a'))))
   ;;
 
-  (* [None] if [heads], those of a column, has every constructor of its type,
-     else a value of the type none of them match. *)
-  let missing ~variant_constructors ~name (heads : Head.t list)
+  (* [None] if [heads], those of a column, has every inhabited constructor of
+     its type, else a value of the type none of them match. *)
+  let missing ~(type_info : Type_info.t) ~name ~ty (heads : Head.t list)
     : Counterexample.t option
     =
+    let ty = expand_aliases type_info ty in
     let mem head = List.mem heads head ~equal:Head.equal in
     match heads with
     | [] -> Some Counterexample.any
@@ -385,30 +603,48 @@ module Signature = struct
       if Typed.Constructor_ref.is_exception constructor
       then Some Counterexample.any
       else (
-        match variant_constructors constructor.type_name with
+        let type_args =
+          match Type.canonical_ty ty with
+          | TCon (tn, args) when Canonical_name.equal tn constructor.type_name
+            -> args
+          | _ -> []
+        in
+        match
+          type_info.variant_constructors constructor.type_name type_args
+        with
         | None -> Some Counterexample.any
         | Some constructors ->
-          List.find_map constructors ~f:(fun (constructor, arity) ->
-            let head = Head.Constructor { constructor; arity } in
-            if mem head
+          List.find_map constructors ~f:(fun (constructor, arg_tys) ->
+            if List.exists arg_tys ~f:(is_uninhabited type_info)
             then None
-            else
-              Some
-                (Head.counterexample
-                   ~name
-                   head
-                   (List.init arity ~f:(fun _ -> Counterexample.any)))))
-    | Poly_variant { ty; _ } :: _ ->
-      let row = Variant_row.of_ty ty in
+            else (
+              let arity = List.length arg_tys in
+              let head = Head.Constructor { constructor; arity } in
+              if mem head
+              then None
+              else
+                Some
+                  (Head.counterexample
+                     ~name
+                     head
+                     (List.init arity ~f:(fun _ -> Counterexample.any))))))
+    | Poly_variant { ty = pat_ty; _ } :: _ ->
+      let eff_ty =
+        match Type.canonical_ty ty with
+        | TVariant _ -> ty
+        | _ -> pat_ty
+      in
+      let row = Variant_row.of_ty eff_ty in
       (match
-         List.find row.tags ~f:(fun (tag, _) ->
-           not (mem (Poly_variant { tag; ty })))
+         List.find row.tags ~f:(fun (tag, payload_ty) ->
+           (not (is_uninhabited type_info payload_ty))
+           && not (mem (Poly_variant { tag; ty = eff_ty })))
        with
        | Some (tag, _) ->
          Some
            (Head.counterexample
               ~name
-              (Poly_variant { tag; ty })
+              (Poly_variant { tag; ty = eff_ty })
               [ Counterexample.any ])
        | None -> Option.some_if row.open_ Counterexample.any)
   ;;
@@ -416,124 +652,123 @@ end
 
 module Context = struct
   type t =
-    { variant_constructors :
-        Canonical_name.t -> (Typed.Constructor_ref.t * int) list option
+    { type_info : Type_info.t
     ; name : Canonical_name.t -> string
     }
 
   let column (rows : Matrix.t) = List.filter_map rows ~f:List.hd
 
   (* Whether a value matches [q] but no row of [rows]. *)
-  let rec useful t (rows : Matrix.t) (q : Pattern.t list) =
-    match q with
-    | _ when List.is_empty rows -> true
-    | [] -> false
-    | Or (a, b) :: rest -> useful t rows (a :: rest) || useful t rows (b :: rest)
-    | ((Con _ | Poly_record _) as p) :: rest ->
-      let head =
-        match p with
-        | Con (head, _) -> head
-        | _ -> List.last_exn (Matrix.heads (p :: column rows))
-      in
-      let rows = Matrix.specialize head rows in
-      List.exists (Matrix.args head p) ~f:(fun args ->
-        useful t rows (args @ rest))
-    | Array { items; open_ = false } :: rest ->
-      let head = Head.Array_exact (List.length items) in
-      useful t (Matrix.specialize head rows) (items @ rest)
-    | (Array { items; open_ = true } as p) :: rest ->
-      let k = List.length items in
-      let bound = Matrix.array_bound (p :: column rows) |> Option.value_exn in
-      let buckets =
-        List.init (bound - k) ~f:(fun i -> Head.Array_exact (k + i))
-        @ [ Head.Array_at_least bound ]
-      in
-      List.exists buckets ~f:(fun head ->
-        let rows = Matrix.specialize head rows in
-        useful t rows (items @ Pattern.wilds (Head.arity head - k) @ rest))
-    | Wild :: rest ->
-      let heads = Matrix.heads (column rows) in
-      (match
-         Signature.missing
-           ~variant_constructors:t.variant_constructors
-           ~name:t.name
-           heads
-       with
-       | None ->
-         List.exists heads ~f:(fun head ->
-           useful
-             t
-             (Matrix.specialize head rows)
-             (Pattern.wilds (Head.arity head) @ rest))
-       | Some _ -> useful t (Matrix.default rows) rest)
-  ;;
-
-  (* [n] patterns, one per column, of a value no row of [rows] matches. *)
-  let rec counterexample t (rows : Matrix.t) n =
-    if List.is_empty rows
-    then Some (List.init n ~f:(fun _ -> Counterexample.any))
-    else if n = 0
-    then None
+  let rec useful t (rows : Matrix.t) (q : Pattern.t list) (tys : Type.ty list) =
+    if List.exists tys ~f:(is_uninhabited t.type_info)
+    then false
     else (
-      let heads = Matrix.heads (column rows) in
-      match
-        Signature.missing
-          ~variant_constructors:t.variant_constructors
-          ~name:t.name
-          heads
-      with
-      | None ->
-        List.find_map heads ~f:(fun head ->
-          let arity = Head.arity head in
-          counterexample t (Matrix.specialize head rows) (arity + n - 1)
-          |> Option.map ~f:(fun patterns ->
-            let #(args, rest) = List.split_n patterns arity in
-            Head.counterexample head args ~name:t.name :: rest))
-      | Some missing ->
-        counterexample t (Matrix.default rows) (n - 1)
-        |> Option.map ~f:(fun rest -> missing :: rest))
+      match q, tys with
+      | [], [] -> List.is_empty rows
+      | [], _ :: _ | _ :: _, [] -> false
+      | Or (a, b) :: rest, _ ->
+        useful t rows (a :: rest) tys || useful t rows (b :: rest) tys
+      | ((Con _ | Poly_record _) as p) :: rest, ty :: rest_tys ->
+        let head =
+          match p with
+          | Con (head, _) -> head
+          | _ -> List.last_exn (Matrix.heads (p :: column rows))
+        in
+        let rows = Matrix.specialize head rows in
+        let arg_tys = head_arg_tys t.type_info head ty in
+        List.exists (Matrix.args head p) ~f:(fun args ->
+          useful t rows (args @ rest) (arg_tys @ rest_tys))
+      | Array { items; open_ = false } :: rest, ty :: rest_tys ->
+        let head = Head.Array_exact (List.length items) in
+        let arg_tys = head_arg_tys t.type_info head ty in
+        useful
+          t
+          (Matrix.specialize head rows)
+          (items @ rest)
+          (arg_tys @ rest_tys)
+      | (Array { items; open_ = true } as p) :: rest, ty :: rest_tys ->
+        let k = List.length items in
+        let bound = Matrix.array_bound (p :: column rows) |> Option.value_exn in
+        let buckets =
+          List.init (bound - k) ~f:(fun i -> Head.Array_exact (k + i))
+          @ [ Head.Array_at_least bound ]
+        in
+        List.exists buckets ~f:(fun head ->
+          let rows = Matrix.specialize head rows in
+          let arg_tys = head_arg_tys t.type_info head ty in
+          useful
+            t
+            rows
+            (items @ Pattern.wilds (Head.arity head - k) @ rest)
+            (arg_tys @ rest_tys))
+      | Wild :: rest, ty :: rest_tys ->
+        let heads = Matrix.heads (column rows) in
+        (match
+           Signature.missing ~type_info:t.type_info ~name:t.name ~ty heads
+         with
+         | None ->
+           List.exists heads ~f:(fun head ->
+             let arg_tys = head_arg_tys t.type_info head ty in
+             useful
+               t
+               (Matrix.specialize head rows)
+               (Pattern.wilds (Head.arity head) @ rest)
+               (arg_tys @ rest_tys))
+         | Some _ -> useful t (Matrix.default rows) rest rest_tys))
   ;;
 
-  let unused t patterns =
+  (* Patterns, one per column of [tys], of a value no row of [rows] matches. *)
+  let rec counterexample t (rows : Matrix.t) (tys : Type.ty list) =
+    if List.exists tys ~f:(is_uninhabited t.type_info)
+    then None
+    else if List.is_empty rows
+    then Some (List.map tys ~f:(fun _ -> Counterexample.any))
+    else (
+      match tys with
+      | [] -> None
+      | ty :: rest_tys ->
+        let heads = Matrix.heads (column rows) in
+        (match
+           Signature.missing ~type_info:t.type_info ~name:t.name ~ty heads
+         with
+         | None ->
+           List.find_map heads ~f:(fun head ->
+             let arity = Head.arity head in
+             let arg_tys = head_arg_tys t.type_info head ty in
+             counterexample t (Matrix.specialize head rows) (arg_tys @ rest_tys)
+             |> Option.map ~f:(fun patterns ->
+               let #(args, rest) = List.split_n patterns arity in
+               Head.counterexample head args ~name:t.name :: rest))
+         | Some missing ->
+           counterexample t (Matrix.default rows) rest_tys
+           |> Option.map ~f:(fun rest -> missing :: rest)))
+  ;;
+
+  let unused t ~scrutinee patterns =
     List.foldi patterns ~init:([], []) ~f:(fun i (rows, unused) p ->
       let row = [ Pattern.of_typed p ] in
-      row :: rows, if useful t rows row then unused else i :: unused)
+      ( row :: rows
+      , if useful t rows row [ scrutinee ] then unused else i :: unused ))
     |> snd
     |> List.rev
   ;;
 end
 
-let is_empty_variant ~variant_constructors scrutinee =
-  match Type.canonical_ty scrutinee with
-  | TCon (name, _) ->
-    (match variant_constructors name with
-     | Some [] -> true
-     | Some (_ :: _) | None -> false)
-  | TVariant _ ->
-    (match Variant_row.of_ty scrutinee with
-     | { tags = []; open_ = false } -> true
-     | { tags = _ :: _; _ } | { open_ = true; _ } -> false)
-  | _ -> false
-;;
-
-let check_match ~variant_constructors ~name ~scrutinee patterns =
-  let t = { Context.variant_constructors; name } in
+let check_match ~type_info ~name ~scrutinee patterns =
+  let t = { Context.type_info; name } in
   let missing =
-    if List.is_empty patterns
-       && is_empty_variant ~variant_constructors scrutinee
-    then None
-    else
-      Context.counterexample
-        t
-        (List.map patterns ~f:(fun p -> [ Pattern.of_typed p ]))
-        1
-      |> Option.map ~f:List.hd_exn
+    Context.counterexample
+      t
+      (List.map patterns ~f:(fun p -> [ Pattern.of_typed p ]))
+      [ scrutinee ]
+    |> Option.map ~f:List.hd_exn
   in
-  { Result.missing; unused = Context.unused t patterns }
+  { Result.missing; unused = Context.unused t ~scrutinee patterns }
 ;;
 
-let check_exception_arms ~variant_constructors patterns =
+let check_exception_arms ~type_info patterns =
   Context.unused
-    { variant_constructors; name = Canonical_name.to_string }
+    { type_info; name = Canonical_name.to_string }
+    ~scrutinee:Type.exn
     patterns
 ;;

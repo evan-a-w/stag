@@ -22,13 +22,26 @@ module Result : sig
   [@@deriving sexp_of]
 end
 
-(** [variant_constructors name] is the constructors of the nominal variant type
-    of canonical name [name], in order, with their arities, or [None] if it is
-    not a variant. Counterexamples name constructors and fields [name] of their
-    canonical names. *)
+module Type_info : sig
+  (** Instantiated nominal declarations visible at the match site. *)
+  type t =
+    { variant_constructors :
+        Canonical_name.t
+        -> Type.arg list
+        -> (Typed.Constructor_ref.t * Type.ty list) list option
+    ; record_fields : Canonical_name.t -> Type.arg list -> Type.ty list option
+    ; expand_alias : Canonical_name.t -> Type.arg list -> Type.ty option
+    }
+end
+
+(** Whether no finite value of [ty] can exist according to [type_info], aligned
+    with [Layout.inhabited]. *)
+val is_uninhabited : Type_info.t -> Type.ty -> bool
+
+(** Counterexamples name constructors and fields [name] of their canonical
+    names. *)
 val check_match
-  :  variant_constructors:
-       (Canonical_name.t -> (Typed.Constructor_ref.t * int) list option)
+  :  type_info:Type_info.t
   -> name:(Canonical_name.t -> string)
   -> scrutinee:Type.ty
   -> Typed.Pattern.t list
@@ -36,7 +49,6 @@ val check_match
 
 (** The indices of the redundant cases [exception p], given each [p]. *)
 val check_exception_arms
-  :  variant_constructors:
-       (Canonical_name.t -> (Typed.Constructor_ref.t * int) list option)
+  :  type_info:Type_info.t
   -> Typed.Pattern.t list
   -> int list

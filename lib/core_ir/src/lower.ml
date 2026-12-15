@@ -460,7 +460,7 @@ let lower_intrinsic_saturated
   let require_array_info () =
     match intrinsic_info with
     | Some (Compiled.Intrinsic_info.Array info) -> Ok info
-    | Some (Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+    | Some (Run _ | Erase _ | Static_buf _ | Cell _ | Size_of _) | None ->
       Or_error.error_s
         [%message
           "Core_ir.Lower: missing array info for intrinsic"
@@ -473,6 +473,17 @@ let lower_intrinsic_saturated
     let ty_expr_layout = Static_lift.type_expr_layout static_lift in
     Builder.copy_layout b ty_expr_layout ~src:tv_raw ~dst;
     Ok ()
+  | Layout_size_of ->
+    (match intrinsic_info with
+     | Some (Compiled.Intrinsic_info.Size_of bytes) ->
+       let v = Builder.const_int b bytes in
+       Builder.store b ~ptr:dst ~offset:0 ~value:v I64;
+       Ok ()
+     | Some (Array _ | Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+       Or_error.error_s
+         [%message
+           "Core_ir.Lower: missing Size_of info for intrinsic"
+             (intrinsic : Intrinsic.t)])
   | Type_ref_name | Constructor_ref_name | Field_ref_name | Value_ref_name ->
     let ref_blk = Builder.load b ~ptr:args.(0).addr ~offset:0 (Ptr Gc) in
     let ref_raw = Builder.as_raw b ref_blk in
@@ -536,7 +547,9 @@ let lower_intrinsic_saturated
              generation (the (runtime_codegen) stanza field, or stag compile \
              -runtime-codegen)"
             (if String.is_empty loc then "" else loc ^ ": "))
-     | Some _, (None | Some (Array _ | Erase _ | Static_buf _ | Cell _)) ->
+     | ( Some _
+       , (None | Some (Array _ | Erase _ | Static_buf _ | Cell _ | Size_of _)) )
+       ->
        Or_error.error_s
          [%message "Core_ir.Lower: Stag.Code.run without its result type"]
      | Some { program; lib }, Some (Run { result_ty }) ->
@@ -581,7 +594,8 @@ let lower_intrinsic_saturated
       match intrinsic_info with
       | Some (Compiled.Intrinsic_info.Erase { inner_ty; caller_viewpoint }) ->
         inner_ty, caller_viewpoint
-      | Some (Array _ | Run _ | Static_buf _ | Cell _) | None -> None, None
+      | Some (Array _ | Run _ | Static_buf _ | Cell _ | Size_of _) | None ->
+        None, None
     in
     let seal_table_sid, caller_vp_id =
       Prog_ctx.reserve_seal_table ctx.prog caller_vp

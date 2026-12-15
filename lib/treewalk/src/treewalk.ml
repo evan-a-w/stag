@@ -2658,6 +2658,40 @@ and apply_non_function t (f : Value.t) arg ~arg_ty ~type_subst ~loc
       match intrinsic, args with
       | Type_expr, [ Type ty ] ->
         Eval_result.return (Syntax_value.Type_expr.to_value ty)
+      | Layout_size_of, [ Type _ ] ->
+        let fresh_id = t.fresh_type_id in
+        let inst =
+          head_expand t (Type_subst.apply type_subst ~fresh_id arg_ty)
+        in
+        (match Type.canonical_ty inst with
+         | TCon (name, [ ATy target_ty ])
+           when Canonical_name.equal name Prelude_name.Stag.Type.t ->
+           let target_ty =
+             Type_subst.apply type_subst ~fresh_id (head_expand t target_ty)
+           in
+           (match Runtime_types.layout t.runtime_types target_ty with
+            | Ok layout ->
+              Eval_result.return
+                (Value.Int (Int64.of_int (Layout.bytes layout)))
+            | Error (Unresolved_ty _ | Unresolved_row _ | Unresolved_presence _)
+              ->
+              runtime_error
+                ~loc
+                (sprintf
+                   "Stag.Layout.size_of's type is unconstrained: annotate it \
+                    (%s)"
+                   (Type.to_string_hum target_ty))
+            | Error err ->
+              Eval_result.error_s
+                [%message
+                  "Treewalk: Stag.Layout.size_of layout failed"
+                    ~ty:(Type.to_string_hum target_ty : string)
+                    (err : Runtime_types.Error.t)])
+         | _ ->
+           Eval_result.error_s
+             [%message
+               "Treewalk: expected Stag.Type.t argument for Stag.Layout.size_of"
+                 ~ty:(Type.to_string_hum inst : string)])
       | ( ( Type_ref_name
           | Constructor_ref_name
           | Field_ref_name

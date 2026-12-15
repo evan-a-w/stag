@@ -5531,11 +5531,25 @@ let variant_constructors t type_name =
     | Record _ | Alias _ | Abstract | Abstract_unsized -> None)
 ;;
 
-let is_empty_variant t name =
-  let%map.Result checked = check t name in
-  match checked.kind with
-  | Variant [] -> true
-  | Variant (_ :: _) | Record _ | Alias _ | Abstract | Abstract_unsized -> false
+let viewed_type_decl t ~viewpoint name : Signature.Type_decl.t option =
+  match find t t.types name with
+  | None -> None
+  | Some decl ->
+    let vp = effective_viewpoint ~viewpoint:(Some viewpoint) decl in
+    if decl_is_opaque ~viewpoint:vp decl
+    then None
+    else (
+      match Module_scope.sig_manifest vp decl.name with
+      | Some _ ->
+        Option.map (viewed_kind t decl ~viewpoint:vp) ~f:(fun kind ->
+          { Signature.Type_decl.name = decl.decl.name.txt
+          ; params = Decl.params decl
+          ; kind
+          })
+      | None ->
+        (match decl.compiled with
+         | Some compiled -> Some compiled
+         | None -> Result.ok (check t name)))
 ;;
 
 (* The entry of the constructor or field of canonical name [name], checking its

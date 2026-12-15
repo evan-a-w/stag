@@ -206,6 +206,24 @@ module Obligation = struct
     }
 end
 
+module Active_goal = struct
+  type t =
+    { sig_name : Canonical_name.t option
+    ; named_sigs : Canonical_name.Set.t
+    ; targets : (string * Type_key.t) list
+    }
+  [@@deriving equal]
+
+  let of_obligation (ob : Obligation.t) : t =
+    { sig_name = ob.sig_name
+    ; named_sigs = ob.named_sigs
+    ; targets =
+        List.map ob.targets ~f:(fun (name, ty) -> name, Type_key.of_ty ty)
+        |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
+    }
+  ;;
+end
+
 module Fallback = struct
   module Sub = struct
     type t =
@@ -847,7 +865,8 @@ let match_candidate
       then Head_mismatch
       else (
         match solve sub_obligations with
-        | Error msg -> Head_matched_sub_failed msg
+        | Error `Cycle -> Head_mismatch
+        | Error (`Sub_failed msg) -> Head_matched_sub_failed msg
         (* A bare output of a child can be a protected input of this head. *)
         | Ok _ when (not (List.is_empty sub_obligations)) && not (preserved ())
           -> Head_mismatch
@@ -961,10 +980,10 @@ let rec replay_at ~specialize ~instance ~depth (ctx : Context.t) ob proof
     let solve subs =
       match replay_children ~depth:(depth + 1) subs args with
       | Ok solutions -> Ok solutions
-      | Error `Invalid -> Error "inconsistent candidate evidence"
+      | Error `Invalid -> Error (`Sub_failed "inconsistent candidate evidence")
       | Error (`Error err) ->
         sub_error := Some err;
-        Error "sub-obligation failed"
+        Error (`Sub_failed "sub-obligation failed")
     in
     match match_candidate ~solve ctx ob cand with
     | Matched (value, new_proof) -> Ok (value, new_proof)
@@ -1004,7 +1023,8 @@ let rec replay_at ~specialize ~instance ~depth (ctx : Context.t) ob proof
       (match matched with
        | Some res -> res
        | None ->
-         resolve_at ~depth ctx ob |> Result.map_error ~f:(fun err -> `Error err))
+         resolve_at ~depth ~active:[] ctx ob
+         |> Result.map_error ~f:(fun err -> `Error err))
     | Candidate (source, args) ->
       (match
          lookup_source
@@ -1042,7 +1062,7 @@ let rec replay_at ~specialize ~instance ~depth (ctx : Context.t) ob proof
               | Some child_proof ->
                 replay_at ~specialize ~instance ~depth ctx sub.ob child_proof
               | None ->
-                resolve_at ~depth ctx sub.ob
+                resolve_at ~depth ~active:[] ctx sub.ob
                 |> Result.map_error ~f:(fun err -> `Error err)
             in
             match res with
@@ -1107,19 +1127,24 @@ and replay_atomic ~instance ~depth ctx ob proof =
     replay_at ~specialize:false ~instance ~depth ctx ob proof)
   |> Result.ok
 
-and search_candidate ~depth ctx ob cand =
+and search_candidate ~depth ~active ctx ob cand =
   let solve subs =
     let cand_name = Candidate.display_name cand in
     List.fold_result subs ~init:[] ~f:(fun acc sub ->
-      match resolve_at ~depth:(depth + 1) ctx sub with
-      | Ok solution -> Ok (solution :: acc)
-      | Error err -> Error (format_sub_failure ~cand_name err))
+      let sub_goal = Active_goal.of_obligation sub in
+      if List.mem active sub_goal ~equal:Active_goal.equal
+      then Error `Cycle
+      else (
+        match resolve_at ~depth:(depth + 1) ~active ctx sub with
+        | Ok solution -> Ok (solution :: acc)
+        | Error err -> Error (`Sub_failed (format_sub_failure ~cand_name err))))
     |> Result.map ~f:List.rev
   in
   match_candidate ~solve ctx ob cand
 
 and try_level
   ~(depth : int)
+  ~(active : Active_goal.t list)
   (ctx : Context.t)
   (ob : Obligation.t)
   (candidates : Candidate.kind list)
@@ -1133,7 +1158,7 @@ and try_level
   | [ cand ] ->
     (match
        Unify.atomically (fun () ->
-         match search_candidate ~depth ctx ob cand with
+         match search_candidate ~depth ~active ctx ob cand with
          | Matched s -> Ok s
          | Head_mismatch -> Error []
          | Head_matched_sub_failed msg -> Error [ msg ])
@@ -1145,7 +1170,7 @@ and try_level
     let sub_failures = ref [] in
     List.iter candidates ~f:(fun cand ->
       let probe () =
-        match search_candidate ~depth ctx ob cand with
+        match search_candidate ~depth ~active ctx ob cand with
         | Matched (_, proof) -> Error (`Match proof)
         | Head_mismatch -> Error `Mismatch
         | Head_matched_sub_failed msg -> Error (`Failure msg)
@@ -1184,7 +1209,11 @@ and try_level
                      Candidate.display_name cand)
                })))
 
-and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
+and resolve_at
+  ~(depth : int)
+  ~(active : Active_goal.t list)
+  (ctx : Context.t)
+  (ob : Obligation.t)
   : (solution, Typecheck_error.t) Result.t
   =
   if List.exists ob.targets ~f:(fun (_, ty) -> is_error_ty ty)
@@ -1202,6 +1231,7 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
             ; limit = max_depth
             }))
   else (
+    let active = Active_goal.of_obligation ob :: active in
     let traces = ref [] in
     let add_traces ts = traces := !traces @ ts in
     (* Level 1: enclosing [{X : S}] params and let implicit modules (innermost
@@ -1210,7 +1240,7 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
       | [] -> None
       | scope_entries :: outer ->
         let cands = List.mapi scope_entries ~f:(Candidate.binder ~level) in
-        (match try_level ~depth ctx ob cands with
+        (match try_level ~depth ~active ctx ob cands with
          | `Found r -> Some (Ok r)
          | `Error err -> Some (Error err)
          | `No_match ts ->
@@ -1239,7 +1269,7 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
         | [] -> None
         | entries :: outer ->
           let cands = List.map entries ~f:(fun e -> Candidate.Static_entry e) in
-          (match try_level ~depth ctx ob cands with
+          (match try_level ~depth ~active ctx ob cands with
            | `Found r -> Some (Ok r)
            | `Error err -> Some (Error err)
            | `No_match ts ->
@@ -1309,14 +1339,14 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
              if fallback then Second candidate else First candidate)
          in
          let resolve_with_defaults () =
-           match try_level ~depth ctx ob ordinary with
+           match try_level ~depth ~active ctx ob ordinary with
            | (`Found _ | `Error _) as result -> result
            | `No_match ts ->
              add_traces ts;
              (match try_lexical fallback_levels with
               | Some (Ok evidence) -> `Found evidence
               | Some (Error err) -> `Error err
-              | None -> try_level ~depth ctx ob defaults)
+              | None -> try_level ~depth ~active ctx ob defaults)
          in
          (match resolve_with_defaults () with
           | `Found r -> Ok r
@@ -1332,7 +1362,13 @@ and resolve_at ~(depth : int) (ctx : Context.t) (ob : Obligation.t)
                      subs
                      ~init:[]
                      ~f:(fun acc (sub : Fallback.Sub.t) ->
-                       match resolve_at ~depth ctx sub.ob with
+                       (* [Implicit_synth] has already stepped structurally into
+                          a child type and tracks structural recursion via
+                          [Recursive_self], so reset candidate-level [active]
+                          goals here so container implicits (e.g. [List_free] on
+                          [type rose = Rose of list[rose]]) can reach back into
+                          [Implicit_synth] without hitting a false cycle. *)
+                       match resolve_at ~depth ~active:[] ctx sub.ob with
                        | Ok s -> Ok (s :: acc)
                        | Error e -> Error (`Failed (sub.where, e)))
                    |> Result.map ~f:List.rev)
@@ -1400,11 +1436,12 @@ let replay_specialized ctx ob proof =
 ;;
 
 let resolve_with_evidence ctx ob =
-  Unify.atomically (fun () -> resolve_at ~depth:0 ctx ob)
+  Unify.atomically (fun () -> resolve_at ~depth:0 ~active:[] ctx ob)
 ;;
 
 let resolve ?(depth = 0) ctx ob =
-  Unify.atomically (fun () -> resolve_at ~depth ctx ob) |> Result.map ~f:fst
+  Unify.atomically (fun () -> resolve_at ~depth ~active:[] ctx ob)
+  |> Result.map ~f:fst
 ;;
 
 let resolve_explicit_implicit_entry
@@ -1417,7 +1454,9 @@ let resolve_explicit_implicit_entry
   let cand = Candidate.Static_entry entry in
   Unify.atomically
   @@ fun () ->
-  match search_candidate ~depth ctx ob cand with
+  match
+    search_candidate ~depth ~active:[ Active_goal.of_obligation ob ] ctx ob cand
+  with
   | Matched solution -> Ok solution
   | Head_matched_sub_failed msg ->
     Error

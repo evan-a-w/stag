@@ -46,7 +46,7 @@ let alloc_box_or_ptr
   (match intrinsic_info with
    | Some (Compiled.Intrinsic_info.Cell ty) ->
      Runtime_state.register_cell state blk ty
-   | Some (Array _ | Run _ | Erase _ | Static_buf _) | None -> ());
+   | Some (Array _ | Run _ | Erase _ | Static_buf _ | Size_of _) | None -> ());
   Memory.store_addr dst blk;
   Layout_mem.copy arg_layout ~src:arg_addr ~dst:blk
 ;;
@@ -55,7 +55,7 @@ let require_array_info ~intrinsic
   : Compiled.Intrinsic_info.t option -> Compiled.Array_info.t
   = function
   | Some (Array info) -> info
-  | Some (Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+  | Some (Run _ | Erase _ | Static_buf _ | Cell _ | Size_of _) | None ->
     raise_s
       [%message "Intrinsic_eval: missing array info" (intrinsic : Intrinsic.t)]
 ;;
@@ -91,6 +91,15 @@ let eval
        raise_s
          [%message
            "Intrinsic_eval: expected type handle" (intrinsic : Intrinsic.t)])
+  | Layout_size_of ->
+    (match intrinsic_info with
+     | Some (Compiled.Intrinsic_info.Size_of bytes) ->
+       Memory.store_64 dst (Int64_u.of_int bytes);
+       Ok ()
+     | Some (Array _ | Run _ | Erase _ | Static_buf _ | Cell _) | None ->
+       raise_s
+         [%message
+           "Intrinsic_eval: missing Size_of info" (intrinsic : Intrinsic.t)])
   | Type_ref_name | Constructor_ref_name | Field_ref_name | Value_ref_name ->
     let ref_ = expect_decl_ref ~state ~intrinsic args.(0).Arg.addr in
     let str_addr =
@@ -360,7 +369,8 @@ let eval
          match intrinsic_info with
          | Some (Erase { inner_ty; caller_viewpoint }) ->
            inner_ty, caller_viewpoint
-         | Some (Array _ | Run _ | Static_buf _ | Cell _) | None -> None, None
+         | Some (Array _ | Run _ | Static_buf _ | Cell _ | Size_of _) | None ->
+           None, None
        in
        (match
           Erase.code

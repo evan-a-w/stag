@@ -28,6 +28,9 @@ let%expect_test "the prelude's signature" =
     type list['a] = Nil | Cons of box['a * list['a]]
     type option['a] = None | Some of 'a
     type result['a, 'b] = Ok of 'a | Error of 'b
+    type never = |
+    type step['a, 'b] = Yield of 'a | Return of 'b
+    val absurd : never -> 'a
     module type Free = sig
       type t
       val free : t @ local -> unit
@@ -59,6 +62,8 @@ let%expect_test "the prelude's signature" =
     exception Invalid_argument of string
     exception Failure of string
     exception Sys_error of string
+    exception Coroutine_done
+    exception Coroutine_running
     val raise : exn -> 'a
     val exit : int -> 'a
     module Sys : sig
@@ -403,6 +408,9 @@ let%expect_test "the prelude's signature" =
         end
         val expr : t['a] -> Type_expr.t with 'a : unsized
         val decl : Type_ref.t -> option[Decl.t]
+      end
+      module Layout : sig
+        val size_of : Type.t['a] -> int
       end
     end
     module Core : sig
@@ -972,15 +980,16 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 222)
+    ((constructors 224)
      (reflected
-      (prelude.Stag.Expr.Addr prelude.Stag.Expr.Apply_macro
-       prelude.Stag.Expr.Array prelude.Stag.Expr.At_offset
-       prelude.Stag.Expr.Attributed prelude.Stag.Expr.Deref
-       prelude.Stag.Expr.Forget prelude.Stag.Expr.Implicit_app
-       prelude.Stag.Expr.Index prelude.Stag.Expr.Index_set
-       prelude.Stag.Expr.Let_module prelude.Stag.Expr.Let_nonrec
-       prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+      (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
+       prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
+       prelude.Stag.Expr.At_offset prelude.Stag.Expr.Attributed
+       prelude.Stag.Expr.Deref prelude.Stag.Expr.Forget
+       prelude.Stag.Expr.Implicit_app prelude.Stag.Expr.Index
+       prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_module
+       prelude.Stag.Expr.Let_nonrec prelude.Stag.Expr.Region
+       prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
        prelude.Stag.Implicit_module_rhs.Implicit_alias
        prelude.Stag.Implicit_module_rhs.Implicit_apply
        prelude.Stag.Implicit_module_rhs.Implicit_struct prelude.Stag.Macro.Expr
@@ -1897,11 +1906,7 @@ let decls =
                             (Path (Syntax.Path.name "p"), Syntax.Annot.none))
                      , [] )) ))
        ]);
-  [%expect
-    {|
-    (Unification_error
-     (Type_mismatch (TVariant REmpty) (TCon pair ()) Structural_mismatch))
-    |}]
+  [%expect {| (Non_exhaustive_match _) |}]
 ;;
 
 let%expect_test "negative int literals" =

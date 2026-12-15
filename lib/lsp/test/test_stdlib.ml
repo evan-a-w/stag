@@ -84,8 +84,8 @@ let%expect_test "the prelude's sources check cleanly, as the prelude" =
     at client list "let length" ~offset:4 ~f:Client.print_declaration;
     [%expect
       {|
-      55:12 55:12-55:27 ```stag raise : exn -> 'a ```
-      55:22 55:12-55:27 ```stag raise : exn -> 'a ```
+      61:12 61:12-61:27 ```stag raise : exn -> 'a ```
+      61:22 61:12-61:27 ```stag raise : exn -> 'a ```
       15:36 15:32-15:40 ```stag Core.Int.succ : int -> int ```
       15:36 -> stag/stdlib/core/int.stag 22:4-22:8
       15:36 -> stag/stdlib/core/int.stagi 21:4-21:8

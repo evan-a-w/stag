@@ -14,6 +14,10 @@ type offset['s, 'a, 'm : mode]
 type list['a] = Nil | Cons of box['a * list['a]]
 type option['a] = None | Some of 'a
 type result['a, 'e] = Ok of 'a | Error of 'e
+type never = |
+type step['y, 'r] = Yield of 'y | Return of 'r
+
+let absurd (x : never) = match x with
 
 module type Free = sig
   type t
@@ -52,6 +56,8 @@ exception Division_by_zero
 exception Invalid_argument of string
 exception Failure of string
 exception Sys_error of string
+exception Coroutine_done
+exception Coroutine_running
 
 let raise = Intrinsic.raise
 
@@ -1390,5 +1396,11 @@ module Stag = struct
        [None] if it is abstract (as are [int] and the other builtin types).
        Only at compile time. *)
     let decl = Intrinsic.type_decl
+  end
+
+  module Layout = struct
+    (* The byte size of a sized value of type ['a], including alignment padding
+       and excluding any heap box header. *)
+    let size_of = Intrinsic.layout_size_of
   end
 end

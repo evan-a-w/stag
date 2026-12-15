@@ -283,6 +283,8 @@ module Intrinsic_info : sig
     | Static_buf of Static_buf_site.t
     | Cell of Mono_type.Mono_ty.t
     (** Concrete element type for first-class [Ptr_make]/[Box_make]. *)
+    | Size_of of int
+    (** Folded byte size [Layout.bytes] for [Stag.Layout.size_of]. *)
   [@@deriving sexp_of, compare, equal, hash]
 end
 

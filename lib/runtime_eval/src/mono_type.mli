@@ -112,9 +112,15 @@ module Subst : sig
   val instantiate_concrete : t -> fresh_id:(unit -> int) -> Type.ty -> Type.ty
 
   (** Structural key preserving weak ([Unbound]) type, row, and presence
-      variables and their positions in [instantiate t ~fresh_id ty], or [None]
-      when there are no weak variables. *)
-  val weak_key : t -> fresh_id:(unit -> int) -> Type.ty -> Key.t option
+      variables (and, when [preserve_generic] is [true], residual unmapped
+      [Generic] type, row, and presence variables) and their positions in
+      [instantiate t ~fresh_id ty], or [None] when there are no such variables. *)
+  val weak_key
+    :  ?preserve_generic:bool
+    -> t
+    -> fresh_id:(unit -> int)
+    -> Type.ty
+    -> Key.t option
 
   (** Whether [ty] is a type variable that [concretize] defaults to [unit]. *)
   val unconstrained : t -> Type.ty -> bool

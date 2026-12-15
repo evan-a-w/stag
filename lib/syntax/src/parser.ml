@@ -1945,20 +1945,71 @@ and match_ t ~seq : Expr.t =
   expect t Match;
   let scrutinee = expr t in
   expect_for t With ~opener:Match ~open_loc:start;
-  if is t Bar then advance t;
-  let rec arms acc =
-    let pattern = pattern t in
-    expect t Arrow;
-    let body = expr t ~seq in
-    let acc = (pattern, body) :: acc in
+  let with_loc = prev_loc t in
+  let exception_arm_ahead t =
+    let rec scan i ~depth ~after_bar =
+      match peek_at t i with
+      | Eof -> false
+      | Lparen | Lbracket | Lbracket_bar | Lbrace ->
+        scan (i + 1) ~depth:(depth + 1) ~after_bar:false
+      | Rparen | Rbracket | Bar_rbracket | Rbrace ->
+        if depth = 0
+        then false
+        else scan (i + 1) ~depth:(depth - 1) ~after_bar:false
+      | Arrow when depth = 0 -> true
+      | Bar when depth = 0 -> scan (i + 1) ~depth:0 ~after_bar:true
+      | Exception when depth = 0 ->
+        if after_bar then scan (i + 1) ~depth:0 ~after_bar:false else false
+      | Uident _
+      | Lident _
+      | Root
+      | Dot
+      | Underscore
+      | Star
+      | Label _
+      | Int _
+      | Char _
+      | String _
+      | True
+      | False
+      | Comma
+        when depth = 0 -> scan (i + 1) ~depth:0 ~after_bar:false
+      | _ when depth > 0 -> scan (i + 1) ~depth ~after_bar:false
+      | _ -> false
+    in
+    scan 1 ~depth:0 ~after_bar:false
+  in
+  let starts_pattern_at t =
+    (not (any_attribute_ahead t))
+    && (not (starts_default_directive t))
+    &&
+    match peek t with
+    | Exception -> exception_arm_ahead t
+    | tok -> starts_pattern_atom tok
+  in
+  let has_leading_bar =
     if is t Bar
     then (
       advance t;
-      arms acc)
-    else List.rev acc, body
+      true)
+    else false
   in
-  let arms, last = arms [] in
-  expr_at ~loc:(Loc.merge start last.loc) (Expr.Match (scrutinee, arms))
+  if (not has_leading_bar) && not (starts_pattern_at t)
+  then expr_at ~loc:(Loc.merge start with_loc) (Expr.Match (scrutinee, []))
+  else (
+    let rec arms acc =
+      let pattern = pattern t in
+      expect t Arrow;
+      let body = expr t ~seq in
+      let acc = (pattern, body) :: acc in
+      if is t Bar
+      then (
+        advance t;
+        arms acc)
+      else List.rev acc, body
+    in
+    let arms, last = arms [] in
+    expr_at ~loc:(Loc.merge start last.loc) (Expr.Match (scrutinee, arms)))
 
 and tuple t ~seq : Expr.t =
   let first = tuple_item t ~seq in

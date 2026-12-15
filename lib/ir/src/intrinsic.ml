@@ -2,6 +2,7 @@ open! Import
 
 type t =
   | Type_expr
+  | Layout_size_of
   | Type_ref_name
   | Type_ref_path
   | Constructor_ref_name
@@ -58,6 +59,7 @@ type t =
 
 let arity = function
   | Type_expr
+  | Layout_size_of
   | Type_ref_name
   | Type_ref_path
   | Constructor_ref_name
@@ -114,6 +116,7 @@ let arity = function
 
 let name = function
   | Type_expr -> "type_expr"
+  | Layout_size_of -> "layout_size_of"
   | Type_ref_name -> "type_ref_name"
   | Type_ref_path -> "type_ref_path"
   | Constructor_ref_name -> "constructor_ref_name"
@@ -173,6 +176,7 @@ let public_info =
   let internal modules name = false, (modules, name) in
   function
   | Type_expr -> internal [ "Stag"; "Type" ] "expr"
+  | Layout_size_of -> erasable [ "Stag"; "Layout" ] "size_of"
   | Type_ref_name -> internal [ "Stag"; "Type_ref" ] "name"
   | Type_ref_path -> internal [ "Stag"; "Type_ref" ] "path"
   | Constructor_ref_name -> internal [ "Stag"; "Constructor_ref" ] "name"
@@ -252,6 +256,8 @@ let ty t ~var ~row ~mode =
     Type.arrow
       (prelude_type Stag_type ~args:[ ATy (var ()) ])
       (prelude [ "Stag"; "Type_expr" ] "t")
+  | Layout_size_of ->
+    Type.arrow (prelude_type Stag_type ~args:[ ATy (var ()) ]) Type.int
   | Type_ref_name -> name Type_ref
   | Type_ref_path ->
     Type.arrow

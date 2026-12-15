@@ -608,6 +608,222 @@ end
     |}]
 ;;
 
+let%expect_test "structural-decreasing termination check: multi-type and \
+                 cross-signature"
+  =
+  check
+    {|
+module type Co = sig
+  type t
+  type arg
+  type yield
+  type ret
+  val step : t -> arg -> yield
+end
+
+module type Call = sig
+  type t
+  type arg
+  type ret
+  val call : t -> arg -> ret
+end
+
+type fuse['a, 'b] = { a : 'a; b : 'b }
+
+(* Valid: primary type decreases strictly; associated types are preserved or
+   existential. *)
+implicit module Ok_fuse
+  {A : Co}
+  {B : Co with type arg = A.arg with type yield = A.yield}
+  : Co with type t = fuse[A.t, B.t] with type arg = A.arg with type yield = A.yield with type ret = B.ret = struct
+  type t = fuse[A.t, B.t]
+  type arg = A.arg
+  type yield = A.yield
+  type ret = B.ret
+  let step x a = A.step x.a a
+end
+
+(* Valid: disjoint cross-signature adapter threading parameter types. *)
+implicit module Ok_co_call {C : Co with type ret = never}
+  : Call with type t = C.t with type arg = C.arg with type ret = C.yield = struct
+  type t = C.t
+  type arg = C.arg
+  type ret = C.yield
+  let call x a = C.step x a
+end
+
+(* Invalid: multi-type functor that expands another shared type member. *)
+implicit module Bad_multi_expand ['a, 'b]
+  {E : Co with type t = 'a with type arg = list['b]}
+  : Co with type t = list['a] with type arg = 'b with type yield = E.yield with type ret = E.ret = struct
+  type t = list['a]
+  type arg = 'b
+  type yield = E.yield
+  type ret = E.ret
+  let step _ _ = raise (Failure "unused")
+end
+
+(* Invalid: disjoint cross-signature adapter that ignores parameter types
+   (only shares a ground constant [never]). *)
+implicit module Bad_disjoint_const {C : Co with type ret = never}
+  : Call with type t = int with type arg = int with type ret = never = struct
+  type t = int
+  type arg = int
+  type ret = never
+  let call _ _ = raise (Failure "unused")
+end
+
+(* Invalid: disjoint cross-signature adapter that expands parameter type. *)
+implicit module Bad_disjoint_expand ['a] {C : Co with type t = list['a]}
+  : Call with type t = 'a with type arg = C.arg with type ret = C.yield = struct
+  type t = 'a
+  type arg = C.arg
+  type ret = C.yield
+  let call _ _ = raise (Failure "unused")
+end
+
+(* Valid: multi-parameter cross-signature adapter where B's type threads A.t. *)
+module type S1 = sig
+  type t
+  val f : t -> int
+end
+
+module type S2 = sig
+  type t
+  val g : t -> int
+end
+
+module type S3 = sig
+  type t
+  val h : t -> int
+end
+
+implicit module Ok_multi_cross {A : S1} {B : S2 with type t = A.t}
+  : S3 with type t = A.t = struct
+  type t = A.t
+  let h x = Int.add (A.f x) (B.g x)
+end
+
+(* Invalid: same-signature multi-type cycle counterexample where one member
+   shrinks while another constrained member replaces/grows. *)
+module type Pair_sig = sig
+  type a
+  type b
+  val f : a -> b -> int
+end
+
+implicit module Bad_cycle_1 ['x, 'y]
+  {E : Pair_sig with type a = 'x with type b = list['x]}
+  : Pair_sig with type a = list['x] with type b = 'y = struct
+  type a = list['x]
+  type b = 'y
+  let f _ _ = 0
+end
+
+implicit module Bad_cycle_2 ['x, 'y]
+  {E : Pair_sig with type a = list['y] with type b = 'y}
+  : Pair_sig with type a = 'x with type b = list['y] = struct
+  type a = 'x
+  type b = list['y]
+  let f _ _ = 0
+end
+|};
+  [%expect
+    {|
+    ERROR: Implicit module `Bad_multi_expand` fails the termination check on parameter `E`: a constrained type member is not a structural subterm of the result signature's corresponding type member
+    ERROR: Implicit module `Bad_disjoint_const` fails the termination check on parameter `C`: the cross-signature adapter does not thread any parameter or variable type from the result signature
+    ERROR: Implicit module `Bad_disjoint_expand` fails the termination check on parameter `C`: its target type strictly expands the result signature's target type
+    ERROR: Implicit module `Bad_cycle_1` fails the termination check on parameter `E`: a constrained type member is not a structural subterm of the result signature's corresponding type member
+    ERROR: Implicit module `Bad_cycle_2` fails the termination check on parameter `E`: a constrained type member is not a structural subterm of the result signature's corresponding type member
+    |}]
+;;
+
+let%expect_test "active-obligation cycle detection for mutual cross-signature \
+                 adapters"
+  =
+  (* Mutual S1 <-> S2 adapters WITH a base S1_int instance: resolves uniquely
+     without ambiguity or depth limit. *)
+  check
+    {|
+module type S1 = sig
+  type t
+  val f : t -> int
+end
+
+module type S2 = sig
+  type t
+  val g : t -> int
+end
+
+implicit module S1_to_S2 {X : S1} : S2 with type t = X.t = struct
+  type t = X.t
+  let g x = X.f x
+end
+
+implicit module S2_to_S1 {X : S2} : S1 with type t = X.t = struct
+  type t = X.t
+  let f x = X.g x
+end
+
+implicit module S1_int : S1 with type t = int = struct
+  type t = int
+  let f x = x
+end
+
+let call1 {X : S1} (x : X.t) : int = X.f x
+let call2 {X : S2} (x : X.t) : int = X.g x
+let a = call1 1
+let b = call2 2
+|};
+  (* Mutual S1 <-> S2 adapters WITHOUT a base instance: clean No_implicit_found,
+     not a depth-64 cliff. *)
+  check
+    {|
+module type S1 = sig
+  type t
+  val f : t -> int
+end
+
+module type S2 = sig
+  type t
+  val g : t -> int
+end
+
+implicit module S1_to_S2 {X : S1} : S2 with type t = X.t = struct
+  type t = X.t
+  let g x = X.f x
+end
+
+implicit module S2_to_S1 {X : S2} : S1 with type t = X.t = struct
+  type t = X.t
+  let f x = X.g x
+end
+
+let call1 {X : S1} (x : X.t) : int = X.f x
+let a = call1 1
+|};
+  [%expect
+    {|
+    module type S1 = sig
+      type t
+      val f : t -> int
+    end
+    module type S2 = sig
+      type t
+      val g : t -> int
+    end
+    implicit module S1_to_S2 {X : S1} : S2 with type t = X.t
+    implicit module S2_to_S1 {X : S2} : S1 with type t = X.t
+    implicit module S1_int : S1 with type t = int
+    val call1 : {X : S1} -> X.t -> int
+    val call2 : {X : S2} -> X.t -> int
+    val a : int
+    val b : int
+
+    ERROR: No implicit `S1` for int: via S2_to_S1, missing S2 for int
+    |}]
+;;
+
 let%expect_test "Package_sig rejects TImplicit values and implicit module items"
   =
   check

@@ -538,12 +538,9 @@ let%expect_test "empty matches on empty nominal types" =
     |}];
   check_program [ Decl.variant "t" [ "A", [] ]; absurd (Ty.con "t") ];
   check_program [ absurd Ty.int ];
-  [%expect
-    {|
-    (Unification_error
-     (Type_mismatch (TVariant REmpty) (TCon t ()) Structural_mismatch))
-    (Unification_error
-     (Type_mismatch (TVariant REmpty) (TCon int ()) Structural_mismatch))
+  [%expect {|
+    (Non_exhaustive_match _)
+    (Non_exhaustive_match _)
     |}];
   (* Order dependent: [f]'s scrutinee is not yet known to be [void]. *)
   check_program
