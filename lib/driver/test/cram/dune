@@ -4,6 +4,8 @@
 (cram
  (applies_to
   build
+  build_projects
+  build_promote_fmt
   build_bench
   build_checkout
   build_inline
@@ -19,9 +21,12 @@
   build_runtime_codegen
   runtime_codegen_modes
   interfaces
+  interfaces_build
   test_compiled
   bench_compiled
-  sealed_refs)
+  sealed_refs
+  sealed_refs_views
+  sealed_refs_modalities)
  (deps
   %{bin:stag-build}
   %{bin:stag}
