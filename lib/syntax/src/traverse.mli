@@ -103,6 +103,7 @@ val sig_item
   -> Module_type.Item.t
   -> Module_type.Item.t
 
+val macro : 'ctx Visitor.t -> 'ctx -> Macro.t -> Macro.t
 val toplevel : 'ctx Visitor.t -> 'ctx -> Toplevel.t -> Toplevel.t
 
 (** The node itself mapped by the visitor, as a child in its parent's scope. *)

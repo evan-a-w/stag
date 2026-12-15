@@ -1853,3 +1853,160 @@ let y = Int.add x 1
     Error: Unbound value nonexistent_macro
     |}]
 ;;
+
+let%expect_test "Core.Sexp.derive_decl and Stag.Sig.modality" =
+  let src =
+    {|
+type%apply.Core.Sexp.derive_decl color = Red | Green | Blue
+type%apply.Core.Sexp.derive_decl pair_box['a] = { tag : string; value : 'a }
+
+module S : sig
+  default %apply.(Stag.Sig.modality ["portable"; "static"])
+  val x : string
+  val y : string @@ const
+end = struct
+  let x @ portable = "hi-"
+  let y = "ok"
+end
+
+let _ =
+  print_endline (Core.Sexp.to_string (sexp_of_color Green));
+  let b = { tag = "hi"; value = Red } in
+  let s = sexp_of_pair_box b in
+  print_endline (Core.Sexp.to_string s);
+  let p @ portable = S.x in
+  let c @ const = S.y in
+  print_endline (String.append p c)
+|}
+  in
+  check_both ~run:true src;
+  [%expect
+    {|
+    module A : sig
+      type color = Red | Green | Blue
+      implicit module Sexp_color : Core.Sexp.Sexp with type t = color
+      val sexp_of_color : color -> Core.Sexp.sexp
+      val color_of_sexp_exn : Core.Sexp.sexp -> color
+      val color_of_sexp : Core.Sexp.sexp -> result[color, Core.Sexp.Of_sexp_error.t]
+      type pair_box['a] = { tag : string; value : 'a }
+      implicit module Sexp_pair_box {P_a : Core.Sexp.Sexp} : Core.Sexp.Sexp with type t = pair_box[P_a.t]
+      val sexp_of_pair_box : {P_a : Core.Sexp.Sexp} -> pair_box[P_a.t] -> Core.Sexp.sexp
+      val pair_box_of_sexp_exn : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> pair_box[P_a.t]
+      val pair_box_of_sexp : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> result[pair_box[P_a.t], Core.Sexp.Of_sexp_error.t]
+      module S : sig
+        val x : string
+        val y : string
+      end
+      val _ : unit
+    end
+    --- output ---
+    Green
+    ((tag hi)(value Red))
+    hi-ok
+    -- runtime_eval --
+    module A : sig
+      type color = Red | Green | Blue
+      implicit module Sexp_color : Core.Sexp.Sexp with type t = color
+      val sexp_of_color : color -> Core.Sexp.sexp
+      val color_of_sexp_exn : Core.Sexp.sexp -> color
+      val color_of_sexp : Core.Sexp.sexp -> result[color, Core.Sexp.Of_sexp_error.t]
+      type pair_box['a] = { tag : string; value : 'a }
+      implicit module Sexp_pair_box {P_a : Core.Sexp.Sexp} : Core.Sexp.Sexp with type t = pair_box[P_a.t]
+      val sexp_of_pair_box : {P_a : Core.Sexp.Sexp} -> pair_box[P_a.t] -> Core.Sexp.sexp
+      val pair_box_of_sexp_exn : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> pair_box[P_a.t]
+      val pair_box_of_sexp : {P_a : Core.Sexp.Sexp} -> Core.Sexp.t -> result[pair_box[P_a.t], Core.Sexp.Of_sexp_error.t]
+      module S : sig
+        val x : string
+        val y : string
+      end
+      val _ : unit
+    end
+    --- output ---
+    Green
+    ((tag hi)(value Red))
+    hi-ok
+    |}]
+;;
+
+let%expect_test "Core.Sexp.derive_decl handles type nonrec, Stag.Sig.modality \
+                 [] is a no-op, and misplaced Moded is rejected"
+  =
+  let src =
+    {|
+type t = int
+
+module Boxed = struct
+  type%apply.Core.Sexp.derive_decl nonrec t = { x : t; y : string }
+end
+
+module Empty_mod : sig
+  default %apply.(Stag.Sig.modality [])
+  val a : int
+  default %apply.(Stag.Sig.default_modality (Stag.Mode_expr.Atoms []))
+  val b : string
+end = struct
+  let a = 1
+  let b = "ok"
+end
+
+let _ =
+  let v : Boxed.t = { x = Empty_mod.a; y = Empty_mod.b } in
+  print_endline (Core.Sexp.to_string (Boxed.sexp_of_t v))
+|}
+  in
+  check_both ~run:true src;
+  print_endline "-- misplaced Moded on Implicit_arrow codomain --";
+  check
+    {|
+module type S = sig
+  type t
+end
+
+module type Bad = sig
+  val f : {A : S} -> int @ local
+end
+|};
+  [%expect
+    {|
+    module A : sig
+      type t = int
+      module Boxed : sig
+        type t = { x : A.t; y : string }
+        implicit module Sexp_t : Core.Sexp.Sexp with type t = t
+        val sexp_of_t : t -> Core.Sexp.sexp
+        val t_of_sexp_exn : Core.Sexp.sexp -> t
+        val t_of_sexp : Core.Sexp.sexp -> result[t, Core.Sexp.Of_sexp_error.t]
+      end
+      module Empty_mod : sig
+        val a : int
+        val b : string
+      end
+      val _ : unit
+    end
+    --- output ---
+    ((x 1)(y ok))
+    -- runtime_eval --
+    module A : sig
+      type t = int
+      module Boxed : sig
+        type t = { x : A.t; y : string }
+        implicit module Sexp_t : Core.Sexp.Sexp with type t = t
+        val sexp_of_t : t -> Core.Sexp.sexp
+        val t_of_sexp_exn : Core.Sexp.sexp -> t
+        val t_of_sexp : Core.Sexp.sexp -> result[t, Core.Sexp.Of_sexp_error.t]
+      end
+      module Empty_mod : sig
+        val a : int
+        val b : string
+      end
+      val _ : unit
+    end
+    --- output ---
+    ((x 1)(y ok))
+    -- misplaced Moded on Implicit_arrow codomain --
+    File "a.stag", line 7, characters 27-32:
+    7 |   val f : {A : S} -> int @ local
+                                   ^^^^^
+    Error: This mode is invalid: a mode is only written on a function type's argument or result, a code type's value, or a context entry
+    |}]
+;;

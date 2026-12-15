@@ -16,6 +16,7 @@ type f = int -> bool * string
 type tags[{..'r}] = [`A of int | `B; ..'r]
 type code['a] = <'a>{x : int; y : bool; ..'r} -> <int>{}
 type assigns = <unit>{x : mut int; y : mut (int -> int); z : immut int; w : mut ptr[int] <- local}
+type moded_code = <int @ _[>= portable]>{x : mut int @ local <- global; y : immut int @ _; z?'p : mut?'a int @ _; ..'r}
 type moded['m : mode] = {f : (int @ local -> int @ 'm) @@ global; g : int @@ external}
 type args = moded[local const] * with_x[{`y : int}] * list[{}]
 type spliced = .~kind
@@ -97,7 +98,6 @@ let row_imp (r : {..'r} with ..'r : Copy) = r
 let imp_ty (f : {M : Show} -> M.t -> string) = f
 let tf {M : Show with type A.t['a] = 'a with module Sub = N} x = M.show x
 let nonrec tg {M : sig
-  default @@ const
   type t
   val x : int
   val mut y : int
@@ -355,7 +355,7 @@ let%expect_test "Sig_item, Sig_items, and Toplevel round trip in every runtime" 
     match
       Parser.interface
         ~file:"t.stagi"
-        {|default @@ const
+        {|default %apply.Stag.Sig.const_vals
 type t
 val x : int
 val mut y : string @@ read_only

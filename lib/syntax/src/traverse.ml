@@ -192,7 +192,6 @@ and sig_item v ctx (item : Module_type.Item.t) : Module_type.Item.t =
         }
     | Module_type (name, mty) -> Module_type (name, module_type v ctx mty)
     | Include mty -> Include (module_type v ctx mty)
-    | Default_modality _ as dm -> dm
     | Include_splice e ->
       let child = Child.splice Sig_item ~loc:item.loc ~has_subs:false in
       Include_splice (v.expr v (v.enter ctx child) child e)

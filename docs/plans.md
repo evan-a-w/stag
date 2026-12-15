@@ -1,8 +1,8 @@
 # Plans
 
-## Current status — 14/12/2026
+## Current status — 15/12/2026
 
-Completed and merged to `main`:
+Completed and merged to `main` (plus `feat-modes-and-macros` work):
 
 - **M1 (#131):** First-class modules over sized values.
 - **M2 (#132, #134):** Go-style mixed layout (`repr C` unions reject conflicting
@@ -31,6 +31,27 @@ Completed and merged to `main`:
   implicits, AST reflection in `Stag.*`, and modular-implicit derivers
   (`Core.Sexp.derive`, `Core.Copy.derive`, `Core.Free.derive`); see
   [modular_implicits.md](modular_implicits.md).
+- **Mode ergonomics (Steps 1–3):** mode-polymorphic signature simplification
+  (redundant constraint reduction, curried-arrow simplification), inline mode
+  variable bounds (`'m[<= global, >= portable]`, `_[>= portable]`,
+  `'out[>= gc, >= stage('f, 'xs)]`), and projected joins (`stage('f, 'xs) <=
+  stage('out)`, `release(locality('m0, 'm1)) <= locality('m2)`), applied across
+  `stdlib/core/*.stagi`.
+- **First-class Macros & Signature Splices (Steps 4–5):** full AST reflection
+  for `Stag.Sig_item`, `Stag.Module_type`, `Stag.Type_expr`, and
+  `Stag.Mode_expr`; signature splices (`include .~e` in `sig ... end` and
+  `.stagi`); per-item `kw%apply.Path` / `kw%apply.(expr)`, block
+  `include%apply`, positional `default %apply`, whole-file/whole-tail
+  `%%apply`, and expression `let%apply`; `Stag.Sig` helpers (`id`,
+  `default_modality`, `modality`, `const_vals`, `and_then`, `concat_map`) and
+  `Core.Sexp.derive_decl`; hardcoded `Default_modality` (`default @@ m`)
+  removed and all `stdlib/core/*.stagi` migrated to
+  `default %apply.Stag.Sig.const_vals` (see [macros.md](macros.md)).
+- **LSP & Prelude performance:** added `textDocument/declaration` (jumping from
+  `.stag` definitions/uses to `.stagi` `val` declarations), fixed the $O(N!)$
+  `Type_env.variances` hot spot on mutually recursive cliques via Tarjan SCC
+  decomposition with per-SCC simultaneous fixpoints, and split `module Stag`
+  into its own lazy prelude unit (`"Stag"`).
 
 Remaining minor follow-ups to keep on the radar:
 - `Persistent_lift` still lacks late relocation discovery through different
@@ -64,10 +85,6 @@ Next milestones in order:
   shared `Suspension_plan`, typecheck-time liveness, compiler-synthesised
   conditional `Free` and `Copy` implicit functors for `'k`, and `Runner_ops`
   using `copy` and `free` (see [incr.md](incr.md)).
-- **Macros (`%apply`, `default %apply`, and signature splices):** first-class
-  compile-time AST transformers on declarations, signature items, and
-  expressions, replacing hardcoded `default @@ m` and simplifying `.stagi`
-  files and deriving (see [macros.md](macros.md)).
 
 ## Roadmap
 
@@ -121,7 +138,7 @@ types that unification can't relate. Left:
   becoming expansion); this needs nominal types to be expandable to their
   declarations, which they aren't (variants and records are nominal).
 
-Signature modes (`exclave(m)`, inline bounds, `default @@ m`), left after
+Signature modes (`exclave(m)`, inline bounds, `default %apply`), left after
 milestone 4:
 - `both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @
   exclave('m)` shares `'m` between the arguments, so it is less general than
@@ -321,11 +338,9 @@ module N : ORD with type t = int = struct ... end
     val of_sexp : Sexp.t -> t
   ]
   ```
-- **Later:** declaration splices in signatures (`include .~e` in a `.stagi`
-  or `sig`), `%apply` / `default %apply` macros (replacing `default @@ m`,
-  see [macros.md](macros.md)), and typed `<sig ... end>` quotes.
-  `[%%generated]` blocks can then be replaced by splices/macros where that is
-  cleaner.
+- **Later:** typed `<sig ... end>` quotes. (Signature splices `include .~e`,
+  `%apply` / `include%apply` / `default %apply` / `%%apply` / `let%apply`
+  macros, and removal of `default @@ m` have landed; see [macros.md](macros.md).)
 
 ### Functors
 

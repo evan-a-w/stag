@@ -631,3 +631,108 @@ let alias_id (xs : my_list) : list[my_item] = xs
     Runtime_eval.apply_syntax: function value belongs to a different interpreter
     |}]
 ;;
+
+let%expect_test "syntax decoding rejects misplaced Moded under Maybe_present, \
+                 Immut Write_mode, and empty Mode_expr.Bounded in both \
+                 interpreters"
+  =
+  let src =
+    {|
+let int_ty = Stag.Type_expr.con "int" []
+let local_mode = Stag.Mode_expr.Atoms [Stag.Mode_expr.Atom.Local]
+let moded_int = Stag.Type_expr.Moded (Ptr.make (int_ty, local_mode))
+let maybe_moded = Stag.Type_expr.Maybe_present (Ptr.make ("p", moded_int))
+
+let wrap_val ty =
+  [Stag.Sig_item.Val {`name = "x"; `mut_ = false; `ty = ty}]
+
+let bad_record_maybe_moded (_ : Stag.Sig_item.t) : list[Stag.Sig_item.t] =
+  wrap_val
+    (Stag.Type_expr.Record
+       (Stag.Type_expr.Row.Extend
+          (Ptr.make ("x", maybe_moded, Stag.Type_expr.Row.Empty))))
+
+let ok_code_maybe_moded (_ : Stag.Sig_item.t) : list[Stag.Sig_item.t] =
+  wrap_val
+    (Stag.Type_expr.Code
+       (Ptr.make
+          {`inner = int_ty;
+           `context =
+             Stag.Type_expr.Row.Extend
+               (Ptr.make ("x", maybe_moded, Stag.Type_expr.Row.Empty))}))
+
+let bad_immut_write_mode (_ : Stag.Sig_item.t) : list[Stag.Sig_item.t] =
+  let wm = Stag.Type_expr.Write_mode (Ptr.make (int_ty, local_mode)) in
+  wrap_val
+    (Stag.Type_expr.Code
+       (Ptr.make
+          {`inner = int_ty;
+           `context =
+             Stag.Type_expr.Row.Extend
+               (Ptr.make
+                  ("x", Stag.Type_expr.Immut (Ptr.make wm), Stag.Type_expr.Row.Empty))}))
+
+let bad_empty_bounded_none (_ : Stag.Sig_item.t) : list[Stag.Sig_item.t] =
+  let bad_mode = Stag.Mode_expr.Bounded (Ptr.make (None, [])) in
+  wrap_val
+    (Stag.Type_expr.Arrow
+       (Ptr.make
+          (Stag.Type_expr.Moded (Ptr.make (int_ty, bad_mode)), int_ty)))
+
+let bad_empty_bounded_some (_ : Stag.Sig_item.t) : list[Stag.Sig_item.t] =
+  let bad_mode = Stag.Mode_expr.Bounded (Ptr.make (Some local_mode, [])) in
+  wrap_val
+    (Stag.Type_expr.Arrow
+       (Ptr.make
+          (Stag.Type_expr.Moded (Ptr.make (int_ty, bad_mode)), int_ty)))
+|}
+  in
+  let dummy = List.hd_exn (parse_sig_items "val y : int\n") in
+  let run fn_name =
+    printf "-- %s --\n" fn_name;
+    run_in_both_interpreters src fn_name ~f:(fun interp fn ->
+      match
+        Interpreter.apply_syntax
+          interp
+          fn
+          ~input_kind:Generated_syntax.Sig_item
+          ~input:dummy
+          ~output_kind:Generated_syntax.Sig_items
+          ~loc:Loc.none
+          ~reflect:no_reflect
+      with
+      | Ok items -> "OK:\n" ^ print_sig_items items
+      | Error err -> "ERROR:\n" ^ Error.to_string_hum err)
+  in
+  run "bad_record_maybe_moded";
+  run "ok_code_maybe_moded";
+  run "bad_immut_write_mode";
+  run "bad_empty_bounded_none";
+  run "bad_empty_bounded_some";
+  [%expect
+    {|
+    -- bad_record_maybe_moded --
+    both:
+    ERROR:
+    Malformed syntax: expected a type without a mode: a mode is only on a function type's argument or result, a code type's value, or a context entry, got Stag.Type_expr.Moded (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))), within element 0 > Stag.Module_type.Item.Val > field `ty > Stag.Type_expr.Record > Stag.Type_expr.Row.Extend argument 1 > Stag.Type_expr.Maybe_present argument 1
+    -- ok_code_maybe_moded --
+    both:
+    OK:
+    module type S = sig
+      val x : <int>{x?'p : int @ local}
+    end
+
+    -- bad_immut_write_mode --
+    both:
+    ERROR:
+    Malformed syntax: expected an `immut` context entry without a write mode `<- ...`, got Stag.Type_expr.Immut (Ptr.make (Stag.Type_expr.Write_mode (Ptr.make (Stag.Type_expr.Con (Stag.Path.Name "int", Nil), Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil))))))), within element 0 > Stag.Module_type.Item.Val > field `ty > Stag.Type_expr.Code > field `context > Stag.Type_expr.Row.Extend argument 1
+    -- bad_empty_bounded_none --
+    both:
+    ERROR:
+    Malformed syntax: expected at least one mode bound, got Stag.Mode_expr.Bounded (Ptr.make (None, Nil)), within element 0 > Stag.Module_type.Item.Val > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1
+    -- bad_empty_bounded_some --
+    both:
+    ERROR:
+    Malformed syntax: expected at least one mode bound, got Stag.Mode_expr.Bounded (Ptr.make (Some (Stag.Mode_expr.Atoms (Cons (Box.make (Stag.Mode_expr.Atom.Local, Nil)))), Nil)), within element 0 > Stag.Module_type.Item.Val > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1
+    |}]
+;;

@@ -3532,8 +3532,11 @@ and sig_item t : Module_type.Item.t =
         | _ -> since t start (Module_type.Item.Include (module_type t))))
   | Lident "default" when Token.equal (peek_at t 1) At_at ->
     advance t;
-    advance t;
-    since t start (Module_type.Item.Default_modality (mode_expr t))
+    let at_at_loc = loc t in
+    fail
+      (Loc.merge start at_at_loc)
+      "`default @@ ...` is not valid; use `default %apply.Stag.Sig.const_vals` \
+       or `default %apply.(Stag.Sig.modality [...])`"
   | Lident "default" when Token.equal (peek_at t 1) Percent_apply ->
     advance t;
     advance t;

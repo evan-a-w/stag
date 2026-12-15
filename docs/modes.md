@@ -313,8 +313,10 @@ their own, by interfaces and separately checked code.
   as general under submoding. Arguments bounding one result alike stay apart
   (`'m0 <= 'm2 and 'm1 <= 'm2`) rather than sharing a variable, their join:
   a partial application holding the first would be at least the second too.
-  `print-interface` also starts a signature with `default @@ m` (see
-  syntax.md) where that saves writing modalities.
+  `print-interface` also starts a signature with
+  `default %apply.Stag.Sig.const_vals` (or
+  `default %apply.(Stag.Sig.modality [...])`) (see syntax.md) where that saves
+  writing modalities.
 
 A toplevel whose uses see an `external` value (its own, or of a mutable global
 what it holds) shows it (`val g : string @ external`), parenthesizing an arrow

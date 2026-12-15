@@ -1,8 +1,10 @@
 (* SYNTAX TEST "source.stag" "interface files (.stagi), module types, functors and generated sections"
-default @@ const
+default %apply.Stag.Sig.const_vals
 (* <------ variable.other.stag
-(*      ^^ keyword.operator.mode.stag
-(*         ^^^^^ variable.other.stag
+(*      ^^^^^^ keyword.other.extension.apply.stag
+(*            ^ punctuation.accessor.stag - punctuation.accessor.root
+(*             ^^^^ entity.name.namespace.stag
+(*                  ^^^ entity.name.namespace.stag
 module type Ord = sig
 (* <----- storage.type.module.stag
 (*     ^^^^ storage.type.type.stag

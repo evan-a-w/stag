@@ -236,7 +236,6 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
             (check_mty mty)
         | Type _
         | Module_alias _
-        | Default_modality _
         | Include_splice _
         | Apply _
         | Include_apply _

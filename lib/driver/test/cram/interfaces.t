@@ -115,7 +115,7 @@ it as the .stagi then matches.
   > end
   > X
   $ stag print-interface shapes.stag | tee shapes.stagi
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   type shape = Circle of int | Rect of int * int
   type box['a] = { contents : 'a; size : int }
   exception Bad of string

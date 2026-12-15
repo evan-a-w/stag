@@ -86,11 +86,12 @@ let out = print_int compiled_at_ct
     |}]
 ;;
 
-let%expect_test "include .~e in a .stagi file with default @@ const interaction"
+let%expect_test "include .~e in a .stagi file with default \
+                 %apply.Stag.Sig.const_vals interaction"
   =
   let files =
     [ ( "m.stagi"
-      , {|default @@ const
+      , {|default %apply.Stag.Sig.const_vals
 include .~([Stag.Sig_item.Val {`name = "k"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}])
 val m : int
 |}

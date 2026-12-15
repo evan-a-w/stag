@@ -501,12 +501,12 @@ let%expect_test "LSP handles every code block in docs/learn_stag.md" =
   Queue.iter failures ~f:(fun f -> printf "FAILURE: %s\n" f);
   [%expect
     {|
-    blocks: 35 program, 1 project, 26 error
-    files: 64
-    symbols: 322
-    tokens: 4083
-    hovers: 1490
-    definitions: 1123
+    blocks: 37 program, 1 project, 26 error
+    files: 66
+    symbols: 346
+    tokens: 4561
+    hovers: 1647
+    definitions: 1224
     warnings: 2
     expected errors: 29
     failures: 0

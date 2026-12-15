@@ -926,7 +926,6 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
       | Module_alias _
       | Module_type _
       | Include _
-      | Default_modality _
       | Include_splice _
       | Default_apply _
       | Apply_rest _ -> ()
@@ -1188,8 +1187,7 @@ let rec collect_sig_mty ~known_files table ~prefix (mty : Syntax.Module_type.t) 
           table
           ~prefix
           (Located.create ~loc:mty.loc (Syntax.Module_type.Sig items))
-      | Default_modality _ | Include_splice _ | Default_apply _ | Apply_rest _
-        -> ())
+      | Include_splice _ | Default_apply _ | Apply_rest _ -> ())
   | With (sub_mty, _) -> collect_sig_mty ~known_files table ~prefix sub_mty
   | Functor ((param, param_mty), result) ->
     collect_sig_mty
@@ -1639,11 +1637,7 @@ and sig_items_loop t ~has_implementation ~sig_items ~prefix items =
       sig_items_loop t ~has_implementation ~sig_items ~prefix [ inner ]
     | Include_apply (_, items) ->
       sig_items_loop t ~has_implementation ~sig_items ~prefix items
-    | Include _
-    | Default_modality _
-    | Include_splice _
-    | Default_apply _
-    | Apply_rest _ -> ())
+    | Include _ | Include_splice _ | Default_apply _ | Apply_rest _ -> ())
 ;;
 
 let rec sig_vals
@@ -2097,7 +2091,7 @@ let create
       List.iter items ~f:syntax_of_sig_item
     | Default_apply m | Apply_rest m ->
       Syntax_at.expr syntax (Syntax.Macro.to_expr m)
-    | Val _ | Type _ | Exception _ | Module_alias _ | Default_modality _ -> ()
+    | Val _ | Type _ | Exception _ | Module_alias _ -> ()
   in
   let rec syntax_of_toplevel (toplevel : Syntax.Toplevel.t) =
     match toplevel.txt with

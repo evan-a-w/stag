@@ -618,7 +618,7 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
       | Implicit_module { implicit_params; mty; _ } ->
         List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
         || mty_has_splice mty
-      | Module_alias _ | Default_modality _ -> false
+      | Module_alias _ -> false
       | Include_splice _
       | Apply _
       | Include_apply _
@@ -2460,9 +2460,13 @@ let rec elaborate'
           ~f:(elaborate_bound ~local_lookup t module_ vars ~splices ~expansions)
       in
       ty, Type_expr.Bounded (syntax, bounds)
-    | Moded (ty, mode) ->
-      let%map.Result ty, syntax = elaborate_top ty in
-      ty, Type_expr.Moded (syntax, mode)
+    | Moded (_, mode) ->
+      Error
+        (Typecheck_error.create
+           ~loc:mode.loc
+           (Invalid_mode
+              "a mode is only written on a function type's argument or result, \
+               a code type's value, or a context entry"))
     | Constrained (ty, constraints) ->
       (match vars with
        | Annotation av ->
@@ -5336,8 +5340,7 @@ let decl_reaches_splice t root =
         | Apply _
         | Include_apply _
         | Default_apply _
-        | Apply_rest _ -> true
-        | Default_modality _ -> false)
+        | Apply_rest _ -> true)
     | With (inner, With_type (_, decl)) ->
       mty_reaches_splice module_ inner || kind_reaches_splice module_ decl.kind
     | With (_, With_module _) -> true

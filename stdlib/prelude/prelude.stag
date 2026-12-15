@@ -829,6 +829,26 @@ module Stag = struct
         | Local
         | Writable
         | Read_only
+
+      let of_string s =
+        match s with
+        | "const" -> Const
+        | "portable" -> Portable
+        | "nonportable" -> Nonportable
+        | "static" -> Static
+        | "gc" -> Gc
+        | "external" -> External
+        | "global" -> Global
+        | "regional" -> Regional
+        | "local" -> Local
+        | "writable" -> Writable
+        | "read_only" -> Read_only
+        | _ ->
+          raise
+            (Failure
+               (String.append
+                  "Stag.Mode_expr.Atom.of_string: unknown mode atom "
+                  s))
     end
 
     (* ['m], or [_]. *)
@@ -1058,7 +1078,6 @@ module Stag = struct
                               `fallback : bool}
         | Module_type of string * Module_type.t
         | Include of Module_type.t
-        | Default_modality of Mode_expr.t
         | Include_splice of Expr.t
         | Apply of ptr[Macro.t * t]
         | Include_apply of Macro.t * list[t]
@@ -1084,16 +1103,24 @@ module Stag = struct
     let id (x : Sig_item.t) : list[Sig_item.t] = [x]
 
     let default_modality (mode : Mode_expr.t) (item : Sig_item.t) : list[Sig_item.t] =
-      match item with
-      | Sig_item.Val v ->
-        (match v.`ty with
-         | Type_expr.Modality _ -> [item]
-         | _ ->
-           [Sig_item.Val
-              {`name = v.`name;
-               `mut_ = v.`mut_;
-               `ty = Type_expr.Modality (Ptr.make (v.`ty, mode))}])
-      | _ -> [item]
+      match mode with
+      | Mode_expr.Atoms [] -> [item]
+      | _ ->
+        (match item with
+         | Sig_item.Val v ->
+           (match v.`ty with
+            | Type_expr.Modality _ -> [item]
+            | _ ->
+              [Sig_item.Val
+                 {`name = v.`name;
+                  `mut_ = v.`mut_;
+                  `ty = Type_expr.Modality (Ptr.make (v.`ty, mode))}])
+         | _ -> [item])
+
+    let modality (atoms : list[string]) (item : Sig_item.t) : list[Sig_item.t] =
+      default_modality
+        (Mode_expr.Atoms (map Mode_expr.Atom.of_string atoms))
+        item
 
     let const_vals (item : Sig_item.t) : list[Sig_item.t] =
       default_modality (Mode_expr.Atoms [Mode_expr.Atom.Const]) item

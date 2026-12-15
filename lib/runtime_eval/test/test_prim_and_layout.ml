@@ -175,6 +175,13 @@ let%expect_test "Ident_kind.parse_decl_path" =
     ; Upper, ".C"
     ; Upper, "M.N.C"
     ; Upper, ".M.N.C"
+    ; Upper, "Make(Int_s)"
+    ; Module, "Make(Int_s)"
+    ; Module, ".Make(.Int_s)"
+    ; Module, "Outer(Variant).Inner(Atom)"
+    ; Module, "F(M#1)"
+    ; Module, "F(M#0)"
+    ; Module, "F(M#99999999999999999999999)"
     ; Lower, "_"
     ; Lower, ".a.b"
     ; Lower, "M..y"
@@ -203,9 +210,14 @@ let%expect_test "Ident_kind.parse_decl_path" =
     (results
      ((Lower x (x)) (Lower .x (.x)) (Lower M.x (M.x)) (Lower M.N.x (M.N.x))
       (Lower .M.N.x (.M.N.x)) (Upper C (C)) (Upper .C (.C)) (Upper M.N.C (M.N.C))
-      (Upper .M.N.C (.M.N.C)) (Lower _ ()) (Lower .a.b ()) (Lower M..y ())
-      (Lower " .x" ()) (Lower "M. x" ()) (Lower "x " ()) (Lower "M.(* c *)x" ())
-      (Lower M.let ()) (Lower "" ()) (Lower . ()) (Lower M. ())
-      (Lower NotLower ()) (Upper not_upper ())))
+      (Upper .M.N.C (.M.N.C)) (Upper "Make(Int_s)" ())
+      (Module "Make(Int_s)" ("Make(Int_s)"))
+      (Module ".Make(.Int_s)" (".Make(.Int_s)"))
+      (Module "Outer(Variant).Inner(Atom)" ("Outer(Variant).Inner(Atom)"))
+      (Module "F(M#1)" ("F(M#1)")) (Module "F(M#0)" ())
+      (Module "F(M#99999999999999999999999)" ()) (Lower _ ()) (Lower .a.b ())
+      (Lower M..y ()) (Lower " .x" ()) (Lower "M. x" ()) (Lower "x " ())
+      (Lower "M.(* c *)x" ()) (Lower M.let ()) (Lower "" ()) (Lower . ())
+      (Lower M. ()) (Lower NotLower ()) (Upper not_upper ())))
     |}]
 ;;

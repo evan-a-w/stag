@@ -45,7 +45,6 @@ let rec declared_name (item : Module_type.Item.t) =
     Some (Module, name.txt)
   | Module_type (name, _) -> Some (Module_type, name.txt)
   | Include _
-  | Default_modality _
   | Include_splice _
   | Include_apply _
   | Default_apply _

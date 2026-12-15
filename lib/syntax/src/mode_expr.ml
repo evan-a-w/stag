@@ -46,13 +46,26 @@ module Atom = struct
     | Writable | Read_only -> Access
   ;;
 
-  let to_string t = String.lowercase (Sexp.to_string (sexp_of_t t))
+  let constructor_name t = Sexp.to_string (sexp_of_t t)
+  let to_string t = String.lowercase (constructor_name t)
 
   let of_string =
     let table =
       String.Table.of_alist_exn (List.map all ~f:(fun t -> to_string t, t))
     in
     Hashtbl.find table
+  ;;
+
+  let of_constructor_name =
+    let table =
+      String.Table.of_alist_exn
+        (List.map all ~f:(fun t -> constructor_name t, t))
+    in
+    Hashtbl.find table
+  ;;
+
+  let has_duplicate_axis atoms =
+    List.contains_dup (List.map atoms ~f:axis) ~compare:Axis.compare
   ;;
 end
 

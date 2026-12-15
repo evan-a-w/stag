@@ -25,7 +25,7 @@ let written interface =
 
 module Block = struct
   (* [active_default] is the modality of the [val]s written without one at its
-     start, as its lines are to be printed: the [default @@ m]s before it set
+     start, as its lines are to be printed: the [default %apply]s before it set
      it, and the blocks, whose lines start with none, keep it. *)
   type t =
     { block : Interface.Generated.t
@@ -33,6 +33,95 @@ module Block = struct
     ; active_default : Value_modality.t
     }
 end
+
+let decl_path_names (path : Syntax.Decl_path.t) =
+  match path with
+  | Path p | Root p -> Syntax.Decl_path.Path.names p
+  | Resolved _ | Resolved_module _ -> None
+;;
+
+let mode_atom_of_ctor_expr (expr : Syntax.Expr.t) =
+  match expr.txt with
+  | Construct ({ txt = path; _ }, []) ->
+    (match decl_path_names path with
+     | Some [ "Stag"; "Mode_expr"; "Atom"; ctor ]
+     | Some [ "Mode_expr"; "Atom"; ctor ]
+     | Some [ "Atom"; ctor ]
+     | Some [ ctor ] -> Syntax.Mode_expr.Atom.of_constructor_name ctor
+     | _ -> None)
+  | _ -> None
+;;
+
+let modality_of_atoms ~loc atoms =
+  if Syntax.Mode_expr.Atom.has_duplicate_axis atoms
+  then None
+  else
+    Sig_val.modality (Located.create ~loc (Syntax.Mode_expr.Atoms atoms))
+    |> Result.ok
+;;
+
+let modality_of_default_macro (macro : Syntax.Macro.t) =
+  let of_var_path path =
+    match decl_path_names path with
+    | Some [ "Stag"; "Sig"; "const_vals" ] -> Some Value_modality.const
+    | Some [ "Stag"; "Sig"; "id" ] -> Some Value_modality.default
+    | _ -> None
+  in
+  match macro.txt with
+  | Path { txt = path; _ } -> of_var_path path
+  | Expr { txt = Var (path, annot); _ } when Syntax.Annot.is_none annot ->
+    of_var_path path
+  | Expr { txt = App ({ txt = Var (fn_path, annot); _ }, arg); loc }
+    when Syntax.Annot.is_none annot ->
+    (match decl_path_names fn_path with
+     | Some [ "Stag"; "Sig"; "modality" ] ->
+       let%bind.Option items = Stag_syntax.List_literal.expr_items arg in
+       let%bind.Option atoms =
+         List.map items ~f:(fun (item : Syntax.Expr.t) ->
+           match item.txt with
+           | Lit (String s) -> Syntax.Mode_expr.Atom.of_string s
+           | _ -> None)
+         |> Option.all
+       in
+       modality_of_atoms ~loc atoms
+     | Some [ "Stag"; "Sig"; "default_modality" ] ->
+       (match arg.txt with
+        | Construct ({ txt = ctor_path; _ }, [ list_expr ]) ->
+          (match decl_path_names ctor_path with
+           | Some [ "Stag"; "Mode_expr"; "Atoms" ]
+           | Some [ "Mode_expr"; "Atoms" ] ->
+             let%bind.Option items =
+               Stag_syntax.List_literal.expr_items list_expr
+             in
+             let%bind.Option atoms =
+               List.map items ~f:mode_atom_of_ctor_expr |> Option.all
+             in
+             modality_of_atoms ~loc atoms
+           | _ -> None)
+        | _ -> None)
+     | _ -> None)
+  | Expr _ -> None
+;;
+
+let default_after_item (item : Syntax.Module_type.Item.t) ~active =
+  match item.txt with
+  | Default_apply macro ->
+    Option.value
+      (modality_of_default_macro macro)
+      ~default:Value_modality.default
+  | Val _
+  | Type _
+  | Exception _
+  | Module _
+  | Module_alias _
+  | Implicit_module _
+  | Module_type _
+  | Include _
+  | Include_splice _
+  | Apply _
+  | Include_apply _
+  | Apply_rest _ -> active
+;;
 
 (* For each block, the items of the module [items] it is to hold, or why it
    can't. *)
@@ -83,7 +172,7 @@ let blocks items interface ~written =
     ~init:Value_modality.default
     ~f:(fun active (part : Interface.Part.t) ->
       match part with
-      | Item item -> Sig_val.default_after [ item ] ~active, None
+      | Item item -> default_after_item item ~active, None
       | Generated block ->
         ( active
         , Some

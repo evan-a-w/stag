@@ -1743,7 +1743,7 @@ let main =
     [%expect
       {|
       === a.stagi ===
-      default @@ const
+      default %apply.Stag.Sig.const_vals
       val dup_rec : {`a : array[int]; ..'a} @ _[<= global gc writable] -> {`a : array[int]; ..'a} with ..'a : Copy
       val drop_rec : {`a : Owned.t[int]; ..'a} @ _[<= gc writable] -> unit @ _ with ..'a : Free
       val dup_explicit : {`a : int; ..'a} @ _[<= global gc writable] -> {`a : int; ..'a} with ..'a : Copy

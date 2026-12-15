@@ -128,7 +128,6 @@ let written_members (item : Module_type.Item.t) : Namespace.Name.t list =
   | Module_alias _
   | Implicit_module _
   | Include _
-  | Default_modality _
   | Include_splice _
   | Apply _
   | Include_apply _
@@ -3157,8 +3156,6 @@ and elaborate_sig_items
       ~step:macro_step
       ~splice_loc:None
       raw_items
-    |> Sig_val.apply_defaults ~report:(fun item (splice_loc, _, _) error ->
-      ignore (report_item item splice_loc error : Error_sink.Reported.t))
   in
   let declared =
     ref
@@ -3498,7 +3495,6 @@ and elaborate_sig_items
             let report_this = report_item item splice_loc in
             (match item.txt with
              | Include _
-             | Default_modality _
              | Include_splice _
              | Apply _
              | Include_apply _
@@ -3951,7 +3947,6 @@ and elaborate_sig_items
                          };
                   [ `Implicit_module (item, name, compiled_im) ]
                 | Include _
-                | Default_modality _
                 | Include_splice _
                 | Apply _
                 | Include_apply _
@@ -4036,7 +4031,6 @@ and elaborate_sig_items
        | Implicit_module _
        | Module_type _
        | Include _
-       | Default_modality _
        | Include_splice _
        | Apply _
        | Include_apply _
@@ -4354,7 +4348,6 @@ and elaborate_sig_items
        | Implicit_module _
        | Module_type _
        | Include _
-       | Default_modality _
        | Include_splice _
        | Apply _
        | Include_apply _

@@ -54,7 +54,7 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
   +    val double : int @ _ -> int @ _ @@ const
   +  end
   +  module Ops : sig
-  +    default @@ const
+  +    default %apply.Stag.Sig.const_vals
   +    type t = int
   +    val of_int : int @ _ -> t @ _
   +    val quadruple : t @ _ -> int @ _
@@ -73,7 +73,7 @@ _stag/PATH.corrected and its diff printed; promote accepts it.
       val double : int @ _ -> int @ _ @@ const
     end
     module Ops : sig
-      default @@ const
+      default %apply.Stag.Sig.const_vals
       type t = int
       val of_int : int @ _ -> t @ _
       val quadruple : t @ _ -> int @ _
@@ -132,7 +132,7 @@ with [%%generated] respects foo.stagi's seal):
   -[%%generated]
   +[%%generated
   +  module Foo : sig
-  +    default @@ const
+  +    default %apply.Stag.Sig.const_vals
   +    type t
   +    type u = string
   +    val x : t
@@ -182,7 +182,7 @@ with [%%generated] respects foo.stagi's seal):
   File "mylib/mylib.stagi", lines 1-9, characters 0-1:
   1 | [%%generated
   2 |   module Foo : sig
-  3 |     default @@ const
+  3 |     default %apply.Stag.Sig.const_vals
     | ...
   8 |   end
   9 | ]

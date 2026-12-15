@@ -515,7 +515,6 @@ module Make (B : Builder) = struct
       | Module_type (mty_name, mty) ->
         con "Module_type" [ name mty_name; module_type mty ]
       | Include mty -> con "Include" [ module_type mty ]
-      | Default_modality m -> con "Default_modality" [ mode_expr m ]
       | Include_splice e ->
         (match A.antiquote Sig_item e with
          | Some _ ->

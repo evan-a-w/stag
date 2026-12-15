@@ -99,7 +99,7 @@ and of_sig_item text (item : Syntax.Module_type.Item.t) =
   | Include mty -> of_module_type text mty
   | Apply (_, inner) -> of_sig_item text inner
   | Include_apply (_, items) -> List.concat_map items ~f:(of_sig_item text)
-  | Default_modality _ | Include_splice _ | Default_apply _ | Apply_rest _ -> []
+  | Include_splice _ | Default_apply _ | Apply_rest _ -> []
 ;;
 
 let of_toplevels text toplevels =

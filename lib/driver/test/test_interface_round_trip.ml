@@ -95,7 +95,7 @@ let later = e .< true >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val h : 'a @ 'm0 -> 'a * 'a @ exclave('m0)
     val e : <'a>{..'b} @ 'm0[<= global] -> <'a * 'a @ _[>= nonportable gc]>{..'c} @ ('m0 >= gc) where ..'b <= {..'c}
     (* val later : <bool * bool @ '_m0[>= nonportable gc]>{..'_a} @@ portable: weakly polymorphic, so annotate later *)
@@ -111,7 +111,7 @@ let c (y : <'a>{..'r}) = .< ident .~y >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val ident : 'a @ 'm0 -> 'a @ exclave('m0)
     val c : <'a>{..'b} @ 'm0[<= global] -> <'a @ _[>= nonportable gc]>{..'c} @ ('m0 >= gc) where ..'b <= {..'c}
     sealed
@@ -127,7 +127,7 @@ let h (u : unit) = let f = fun v -> c v in f .< 1 >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val ident : int @ _ -> int @ _
     val c : <int @ _>{..'a} @ 'm0[<= global] -> <int @ _[>= portable]>{..'b} @ ('m0 >= gc) where ..'a <= {..'b}
     val h : unit @ _ -> <int @ _[>= portable]>{..'a} @ _[>= gc]
@@ -144,7 +144,7 @@ let both = (c .< 1 >., c .< "s" >.)
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val ident : 'a @ 'm0 -> 'a @ exclave('m0)
     val c : <'a>{..'b} @ 'm0[<= global] -> <'a @ _[>= nonportable gc]>{..'c} @ ('m0 >= gc) where ..'b <= {..'c}
     (* val both : <int @ '_m0[>= nonportable gc]>{..'_a} * <string @ '_m1[>= nonportable gc]>{..'_b} @@ portable: weakly polymorphic, so annotate both *)
@@ -161,7 +161,7 @@ let g c = let mut m = 0 in m <- 1; .< .~c >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val f : <int>{m : mut?'a int} @ 'm0[<= global] -> <int @ _[>= nonportable]>{m : mut?'b int @ _ <- 'm1; ..'c} @ ('m0 >= gc) where 'a <= 'b, 'a => assign(m : int @ global <= 'm1)
     val h : <'a @ 'm0>{..'b} @ 'm1[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'c} @ ('m1 >= nonportable gc) where ..'b <= {..'c}
     val g : <'a @ 'm0>{..'b} @ 'm1[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'c} @ ('m1 >= nonportable gc) where ..'b <= {..'c}
@@ -178,7 +178,7 @@ let h (u : unit) = let f = fun v -> let k = c v in (k, (v : <'a>{..'r})) in f .<
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val ident : 'a @ 'm0 -> 'a @ exclave('m0)
     val c : <'a @ 'm0>{..'b} @ 'm1[<= global] -> <'a @ 'm2[>= nonportable, >= 'm0]>{..'c} @ ('m1 >= gc) where ..'b <= {..'c} with release(locality('m0)) <= locality('m2)
     val h : unit @ _ -> <int @ _[>= nonportable]>{..'a} * <int>{..'b} @ _[>= gc] where ..'b <= {..'c}, ..'b <= {..'a}
@@ -197,7 +197,7 @@ let main = print_int (ok ())
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val f : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <'a @ _[>= 'm1]>{..'d} @ ('m3 >= gc) where ..'c <= {..'d} except [g] under [closure 'm4] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm4 and meet(locality('m4), regional) <= locality('m2)
     val ok : 'a @ _ -> int @ _
     val main : unit @@ portable static
@@ -213,7 +213,7 @@ let c1 = .< fun c -> .< fun x -> (.~c, forget x in .< x >.) >. >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val value : string @ 'm0[<= global] -> @('m0 >= gc) <'a @ _>{..'b} @ _[<= global gc] -> list[Stag.Toplevel.t] @ ('m0 >= nonportable gc)
     val c1 : <(<'a @ 'm0[<= regional]>{x?'b : immut 'c @ 'm1[>= portable]; ..'d} @ 'm2[<= global] -> <('c @ 'm3 -> 'a * <'e @ 'm4>{x : 'e @ 'm5 <- _; ..'f} @ 'm6[>= nonportable, >= 'm0]) @ 'm7>{..'g} @ _[>= gc, >= stage('m2), >= provenance('m2)]) @ _>{..'h} where ..'d <= {..'g} except [x] under [closure 'm8] with release(locality('m0)) <= locality('m6) and stage('m3) <= stage('m1) and provenance('m3) <= provenance('m1) and meet(locality('m3), regional) <= locality('m1) and access('m3) <= access('m1) and 'm5 <= 'm4 and nonportable gc <= 'm8 and 'm8 <= 'm7 and release(locality('m8)) <= locality('m7)
     sealed
@@ -229,7 +229,7 @@ let q_param c = .< let h a = .~c in forget h in .<h>. >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val q : <<'a @ 'm0>{h : 'a @ 'm1 <- _; ..'b} @ _[>= nonportable]>{x : 'c @ _ <- _; ..'d} with 'm1 <= 'm0
     val q_direct : <<'a @ 'm0>{h : 'a @ 'm1 <- _; ..'b} @ _[>= nonportable]>{x : 'c @ _ <- _; ..'d} with 'm1 <= 'm0
     val q_param : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; ..'e} @ 'm5[<= global] -> <<'f @ 'm6>{h : 'f @ 'm7 <- _; ..'g} @ _[>= nonportable]>{..'h} @ ('m5 >= gc) where ..'e <= {..'h} except [a; h] under [closure 'm8] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and 'm7 <= 'm6 and nonportable gc <= 'm8 and meet(locality('m8), regional) <= locality('m4)
@@ -247,7 +247,7 @@ let both = n ()
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val k : int @ _ -> int @ _
     val m : <int @ _>{..'a} @ 'm0[<= global] -> <int @ _[>= portable]>{..'b} @ ('m0 >= gc) where ..'a <= {..'b}
     val n : unit @ _ -> <<int @ _[>= portable]>{..'a} @ _[>= gc]>{..'b} @ _
@@ -269,7 +269,7 @@ let main = print_int (ok ())
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val wrap : <'a @ 'm0>{..'b} @ 'm1[<= global] -> <('c @ _ -> 'a @ _[>= nonportable, >= 'm0]) @ 'm2>{..'d} @ ('m1 >= gc) where ..'b <= {..'d} under [exclave; closure 'm3] with nonportable gc <= 'm3 and 'm3 <= 'm2 and release(locality('m3)) <= locality('m2)
     val ok : 'a @ _ -> int @ _
     val main : unit @@ portable static
@@ -289,7 +289,7 @@ let main = print_int (run ())
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val wrap : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <'a @ _[>= 'm1]>{..'d} @ ('m3 >= gc) where ..'c <= {..'d} except [g] under [closure 'm4] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm4 and meet(locality('m4), regional) <= locality('m2)
     val run : 'a @ _ -> int @ _
     val main : unit @@ portable static
@@ -307,7 +307,7 @@ let later_level c = .<.<let y = 1 in .~(.~c)>.>.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val bound : <'a @ 'm0[>= nonportable]>{add : (int @ _ -> (int @ _ -> 'a @ 'm1) @ _) @ _ <- _; ..'b} with 'm1 <= 'm0
     val propagates : <'a @ 'm0[>= nonportable]>{add : ('b @ 'm1 -> (int @ _ -> 'a @ 'm2) @ _) @ _ <- _; x : 'b @ 'm3 <- _; ..'c} with 'm2 <= 'm0 and 'm3 <= 'm1
     val tail : <'a @ 'm0>{f?'b : immut ('c @ 'm1 -> 'c @ 'm2[>= 'm1]) @ _; y?'d : immut int @ _; ..'e} @ 'm3[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'f} @ ('m3 >= gc) where ..'e <= {..'f} except [f; y] with release(locality('m1)) <= locality('m2)
@@ -346,7 +346,7 @@ let main = print_int (run ())
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val wrap : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <'a @ _[>= 'm1]>{..'d} @ ('m3 >= gc) where ..'c <= {..'d} except [g] under [closure 'm4] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm4 and meet(locality('m4), regional) <= locality('m2)
     val use : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <int @ _[>= nonportable]>{..'d} @ ('m3 >= gc) where ..'c <= {x?'e : mut?'f ptr[int @@ 'm7] @ 'm4 <- 'm8; ..'g} except [g] under [closure 'm6], 'f => assign(x : ptr[int @@ 'm7] @ 'm8 <= 'm5), ..'g <= {..'d} except [x] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2) and local nonportable gc <= 'm5 and 'm5 <= 'm4
     val run : 'a @ _ -> int @ _
@@ -367,7 +367,7 @@ let main = print_int (run ())
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val wrap : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <'a @ _[>= 'm1]>{..'d} @ ('m3 >= gc) where ..'c <= {..'d} except [g] under [closure 'm4] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm4 and meet(locality('m4), regional) <= locality('m2)
     val run : 'a @ _ -> int @ _
     val main : unit @@ portable static
@@ -409,7 +409,7 @@ let closed (c : <int>{}) = .< let h b = .~c in .< h 1 >. >.
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val argument : <'a @ 'm0[<= regional]>{a?'b : immut 'c @ 'm1[>= portable]; b?'d : immut 'e @ 'm2[>= portable]; h?'f : immut ('e @ 'm3 -> 'a @ 'm4[>= nonportable, >= 'm0]) @ 'm5[>= nonportable]; ..'g} @ 'm6[<= global] -> <('c @ 'm7 -> <'h @ 'm8>{h : (int @ _ -> 'h @ 'm9) @ _ <- _; ..'i} @ _[>= nonportable]) @ 'm10>{..'j} @ ('m6 >= gc) where ..'g <= {..'j} except [a; b; h] under [closure 'm12; closure 'm11] with release(locality('m0)) <= locality('m4) and stage('m3) <= stage('m2) and provenance('m3) <= provenance('m2) and meet(locality('m3), regional) <= locality('m2) and access('m3) <= access('m2) and stage('m7) <= stage('m1) and provenance('m7) <= provenance('m1) and meet(locality('m7), regional) <= locality('m1) and access('m7) <= access('m1) and provenance('m7) <= provenance('m12) and meet(locality('m7), regional) <= locality('m12) and access('m7) <= access('m12) and 'm9 <= 'm8 and nonportable gc <= 'm12 and meet(locality('m12), regional) <= locality('m5) and nonportable gc <= 'm11 and 'm11 <= 'm10 and release(locality('m11)) <= locality('m10)
     (* val uses_argument : <('_a @ '_m0 -> <'_b @ '_m1>{h : (int @ '_m2 -> '_b @ '_m3) @ '_m4 <- '_m5; ..'_c} @ '_m6[>= nonportable]) @ '_m7[>= nonportable gc]>{..'_d} @@ portable with '_m3 <= '_m1: weakly polymorphic, so annotate uses_argument *)
     val mutable_ : <'a @ 'm0[<= regional]>{b?'b : immut 'c @ 'm1[>= portable]; h?'d : immut ('c @ 'm2 -> 'a @ 'm3[>= nonportable, >= 'm0]) @ 'm4[>= nonportable]; m?'e : mut?'f int @ _[>= nonportable] <- 'm5; ..'g} @ 'm6[<= global] -> <<'h @ 'm7>{h : (int @ _ -> 'h @ 'm8) @ _ <- _; ..'i} @ _[>= nonportable]>{..'j} @ ('m6 >= gc) where 'f => assign(m : int @ 'm5 <= _ under [closure 'm9]), ..'g <= {..'j} except [b; h; m] under [closure 'm9] with release(locality('m0)) <= locality('m3) and stage('m2) <= stage('m1) and provenance('m2) <= provenance('m1) and meet(locality('m2), regional) <= locality('m1) and access('m2) <= access('m1) and 'm8 <= 'm7 and nonportable gc <= 'm9 and meet(locality('m9), regional) <= locality('m4)
@@ -438,7 +438,7 @@ let applied = unknown_mut assigns
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val f : <'a @ 'm0>{x?'b : mut?'c int @ _[>= nonportable] <- 'm1; ..'d} @ 'm2[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'e} @ ('m2 >= gc) where 'c => assign(x : int @ 'm1 <= _), ..'d <= {..'e} except [x]
     val g : <'a @ 'm0>{x?'b : immut int @ _; ..'c} @ 'm1[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'d} @ ('m1 >= gc) where ..'c <= {..'d} except [x]
     val reads : <'a @ 'm0>{x : 'a @ 'm1 <- _; ..'b} with 'm1 <= 'm0
@@ -485,7 +485,7 @@ let spliced
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val incr : <unit @ _[>= nonportable]>{x : mut int @ _ <- _[>= portable]; ..'a}
     val read : <'a @ 'm0>{x : 'a @ 'm1 <- _; ..'b} with 'm1 <= 'm0
     val ran : <int @ _[>= nonportable]>{..'a}
@@ -543,13 +543,13 @@ let cube x = .~(P.power 3 .< x >.)
       val one : t
       val mul : t -> t -> t
     end) : sig
-      default @@ const
+      default %apply.Stag.Sig.const_vals
       type elt = R.t
       val power : int @ _ -> <R.t @ _[<= global gc writable]>{..'a} @ 'm0[<= global] -> <R.t>{..'b} @ ('m0 >= gc) where ..'a <= {..'b}
       val wrap : <'a @ 'm0>{y?'b : immut R.t @ _[>= nonportable gc]; ..'c} @ 'm1[<= global] -> <'a @ _[>= nonportable, >= 'm0]>{..'d} @ ('m1 >= gc) where ..'c <= {..'d} except [y]
     end
     module Int_ring : sig
-      default @@ const
+      default %apply.Stag.Sig.const_vals
       type t = int
       val one : int
       val mul : int @ _ -> int @ _ -> int @ _
@@ -800,7 +800,7 @@ let bad_tail (h : holder) = Lib.tail h.cmp "a" "b"
    | Error errors -> List.iter errors ~f:print_string);
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val nontail : ('a @ ('m0 <= regional >= portable) -> ('b @ ('m1 <= regional >= portable) -> int @ _) @ _) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> bool @ _
     val tail : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
     ok_user checked
@@ -902,7 +902,7 @@ let make_closure (x : int) = exclave_ stack_ (fun (y : int) -> Int.add x y)
    | Error errors -> List.iter errors ~f:print_string);
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val eq : string @ _ -> string @ _ -> bool @ _
     val make_closure : int @ _ -> (int @ _ -> int @ _) @ _[>= local gc]
     curried tail call ok
@@ -946,7 +946,7 @@ let inv_bare (p : ptr[string @ local -> int -> int]) (x : string @ local) (y : i
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val h : (string -> @(local) int -> int) @ _ -> string @ _[<= global gc] -> int @ _ -> int @ _
     val inv : ptr[string -> @(local) int -> int] @ _ -> string @ _[<= global gc] -> int @ _ -> int @ _
     val inv_bare : ptr[string @ local -> int -> int] @ _ -> string @ _[<= gc, >= local] -> int @ _ -> int @ _
@@ -1041,7 +1041,7 @@ let two (f : string @ 'm -> unit) (g : string @ 'm -> unit) : unit with gc <= 'm
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val some : 'a @ 'm0 -> option['a] @ exclave('m0)
     val value : option['a] @ 'm0 -> 'a @ 'm1 -> 'a @ 'm2[>= 'm0, >= 'm1] with release(locality('m0, 'm1)) <= locality('m2)
     val first_some : option['a] @ 'm0 -> option['a] @ 'm1 -> option['a] @ 'm2[>= 'm0, >= 'm1] with release(locality('m0, 'm1)) <= locality('m2)
@@ -1070,7 +1070,7 @@ let swap x f = f x x
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     type r = { f : string }
     val deref : ptr[string @@ 'm0] @ _ -> string @ ('m0 >= portable)
     val get : ptr[r] @ _ -> string
@@ -1096,7 +1096,7 @@ let compose f g x = f (g x)
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val deref : ptr[string @@ 'm0] @ _ -> string @ ('m0 >= portable)
     val pass : ptr[string @@ 'm0] @ 'm1 -> ptr[string @@ 'm0] @ exclave('m1)
     val set : ptr[string] @ _[<= writable] -> string @ _[<= global gc] -> unit @ _
@@ -1132,7 +1132,7 @@ let either (x : bool) = match x with | true -> r.* | false -> g
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val g : int @ _ -> int @ _
     val add : int @ _ -> int @ _ -> int @ _
     val r : ptr[int -> int] @@ nonportable
@@ -1257,7 +1257,7 @@ let applied (x : int) = A.k x
     val g : int @ _ -> int @ _ @@ const
     val r : ptr[int -> int]
     val k : int @ _ -> (int -> int) @ global @@ const
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val f : int @ _ -> (int -> int) @ global
     val applied : int @ _ -> (int -> int) @ global
     sealed
@@ -1285,13 +1285,13 @@ let f3 = A.m
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val g : int @ _ -> int @ _
     val r : ptr[int -> int] @@ nonportable
     val k : int -> int -> int
     val l : int -> int -> int
     val m : int @ local -> int -> int
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val f : int -> int -> int
     val f2 : int -> int -> int
     val f3 : int @ local -> int -> int
@@ -1320,7 +1320,7 @@ end
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val g : int @ _ -> int @ _
     val r : ptr[int -> int] @@ nonportable
     val f9 : int @ _ -> option[int @ _[<= global gc writable] -> int @ _[>= nonportable gc]]
@@ -1406,12 +1406,12 @@ let r9 = A.k9_arg_only f1
    | Error errors -> List.iter errors ~f:print_string);
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val k9_fixed : (int -> (int -> int) @ global) @ 'm0 -> int @ _ -> (int -> (int -> int) @ global) @ exclave('m0)
     val k9_arg_only : (int -> int -> int) @ _ -> int @ _
     sealed
     as general
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val k9 : (int -> (int -> int) @ 'm0[<= global gc, >= nonportable gc]) @ 'm1 -> int @ _ -> (int -> (int -> int) @ 'm0) @ exclave('m1)
     val k9_poly : ('a -> ('b -> 'c) @ 'm0[<= global gc, >= nonportable gc]) @ 'm1 -> int @ _ -> ('a -> ('b -> 'c) @ 'm0) @ exclave('m1)
     val k9_local : (string @ local -> (int -> int) @ 'm0[<= gc, >= local nonportable gc]) @ 'm1 -> int @ _ -> (string @ local -> (int -> int) @ 'm0) @ exclave('m1)
@@ -1534,7 +1534,7 @@ let bad (a : string @ local) =
    | Error errors -> List.iter errors ~f:print_string);
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val curry3 : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2
     val flip : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> 'c @ 'm2) @ _ -> 'b @ 'm1 -> 'a @ 'm0 -> 'c @ 'm2
     val app3 : ('a @ ('m0 <= regional >= portable) -> @(_) 'b @ ('m1 <= regional >= portable) -> @(_) 'c @ ('m2 <= regional >= portable) -> 'd @ 'm3) @ _ -> 'a @ 'm0 -> 'b @ 'm1 -> 'c @ 'm2 -> 'd @ 'm3
@@ -1851,7 +1851,7 @@ let iter (f : 'a -> unit) xs =
 |};
   [%expect
     {|
-    default @@ const
+    default %apply.Stag.Sig.const_vals
     val last : list['a] @ 'm0 -> option['a] @ exclave('m0)
     val exists : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> list['a] @ 'm0 -> bool @ _
     val find : ('a @ ('m0 <= regional >= portable) -> bool @ _) @ _ -> list['a] @ 'm0 -> option['a] @ exclave('m0)

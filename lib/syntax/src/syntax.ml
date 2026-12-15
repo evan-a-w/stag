@@ -610,9 +610,6 @@ module Defs = struct
         } (** [implicit module M ['a] {E : S} : T] *)
     | Module_type of Name.t * module_type (** [module type S = ...] *)
     | Include of module_type
-    | Default_modality of Mode_expr.t
-    (** [default @@ m]: the modality of the [val]s after it in its signature
-        written without one. *)
     | Include_splice of expr
     (** [include .~e]: a compile-time splice producing [list[Stag.Sig_item.t]]. *)
     | Apply of macro * sig_item
@@ -993,7 +990,6 @@ module Module_type = struct
           }
       | Module_type of Name.t * module_type
       | Include of module_type
-      | Default_modality of Mode_expr.t
       | Include_splice of Expr.t
       | Apply of Macro.t * t
       | Include_apply of Macro.t * t list

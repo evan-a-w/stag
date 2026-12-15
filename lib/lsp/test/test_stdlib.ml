@@ -932,8 +932,10 @@ let%expect_test "stdlib .stagi files support hover, definition, symbols, \
     [%expect
       {|
       0:0+7 Variable "default"
-      0:8+2 Operator "@@"
-      0:11+5 Variable "const"
+      0:8+6 Macro "%apply"
+      0:15+4 Namespace "Stag"
+      0:20+3 Namespace "Sig"
+      0:24+10 Function "const_vals"
       1:0+3 Keyword "val"
       1:4+3 Function (declaration) "not"
       1:10+4 Type "bool"
@@ -950,17 +952,9 @@ let%expect_test "stdlib .stagi files support hover, definition, symbols, \
       2:34+2 Operator "->"
       2:37+4 Type "bool"
       2:43+1 Operator "@"
-      2:45+3 Type_parameter "'m0"
-      2:49+4 Keyword "with"
-      2:54+2 Variable "gc"
-      2:57+1 Operator "<"
-      2:58+1 Operator "="
-      2:60+3 Type_parameter "'m0"
-      2:64+3 Variable "and"
-      2:68+3 Type_parameter "'m0"
-      2:72+1 Operator "<"
-      2:73+1 Operator "="
-      2:75+6 Variable "global"
+      2:47+1 Operator ">"
+      2:48+1 Operator "="
+      2:50+2 Variable "gc"
       3:0+3 Keyword "val"
       3:4+7 Function (declaration) "compare"
       3:14+4 Type "bool"
@@ -1012,8 +1006,8 @@ let%expect_test "stdlib .stagi files support hover, definition, symbols, \
       diagnostics stag/stdlib/core/result.stag:
         7:26-7:35 error: This expression has type bool but an expression was expected of type string
       diagnostics stag/stdlib/core/sexp.stag:
-        532:51-532:69 error: This expression has type bool but an expression was expected of type string
-        533:52-533:70 error: This expression has type bool but an expression was expected of type string
+        561:51-561:69 error: This expression has type bool but an expression was expected of type string
+        562:52-562:70 error: This expression has type bool but an expression was expected of type string
       diagnostics stag/stdlib/core/sexp_parser.stag:
         33:30-33:58 error: This expression has type bool but an expression was expected of type string
         121:26-121:54 error: This expression has type bool but an expression was expected of type string
@@ -1022,7 +1016,7 @@ let%expect_test "stdlib .stagi files support hover, definition, symbols, \
       diagnostics stag/stdlib/core/string.stag:
         63:26-63:63 error: This expression has type bool but an expression was expected of type string
       diagnostics stag/stdlib/core/string.stagi:
-        21:0-21:77 error: The value exists has type (char -> string) -> string -> bool, which is not as general as the type (char -> bool) -> string -> bool of the signature
+        21:0-21:78 error: The value exists has type (char -> string) -> string -> bool, which is not as general as the type (char -> bool) -> string -> bool of the signature
           related stag/stdlib/core/string.stag 63:0-63:63: The module defines it here
       |}];
     Client.did_change client bool_i ~version:3 (contents bool_i);

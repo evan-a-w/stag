@@ -479,8 +479,8 @@ let%expect_test "a pointer_free constraint names a variable of its type" =
     |}]
 ;;
 
-(* [exclave(m)], inline bounds and [default @@ m]. The implementations are
-   stdlib/core/option.stag's. *)
+(* [exclave(m)], inline bounds and [default %apply.Stag.Sig.const_vals]. The
+   implementations are stdlib/core/option.stag's. *)
 
 let option_impls =
   {|
@@ -511,7 +511,7 @@ let%expect_test "exclave and bounds against the implementations" =
     (sprintf
        {|
 module O : sig
-  default @@ const
+  default %%apply.Stag.Sig.const_vals
   val some : 'a @ 'm -> option['a] @ exclave('m)
   val value_exn : option['a] @ 'm -> 'a @ (exclave('m) >= nonportable gc)
   val to_list : option['a] @ ('m <= global) -> list['a] @ ('m >= gc)
@@ -563,36 +563,38 @@ end
 let%expect_test "the new forms against the stdlib's with-forms" =
   equivalent
     ~label:"to_string"
-    "default @@ const val to_string : t @ (<= global) -> string"
+    "default %apply.Stag.Sig.const_vals val to_string : t @ (<= global) -> \
+     string"
     "val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and \
      nonportable gc <= 'm1";
   equivalent
     ~label:"to_string, its result bounded"
-    "default @@ const val to_string : t @ (<= global) -> string @ (>= \
-     nonportable gc)"
+    "default %apply.Stag.Sig.const_vals val to_string : t @ (<= global) -> \
+     string @ (>= nonportable gc)"
     "val to_string : t @ 'm0 -> string @ 'm1 @@ const with 'm0 <= global and \
      nonportable gc <= 'm1";
   equivalent
     ~label:"some"
-    "default @@ const val some : 'a @ 'm -> option['a] @ exclave('m)"
+    "default %apply.Stag.Sig.const_vals val some : 'a @ 'm -> option['a] @ \
+     exclave('m)"
     "val some : 'a @ 'm0 -> option['a] @ 'm1 @@ const with 'm0 <= 'm1 and \
      release(locality('m0)) <= locality('m1)";
   equivalent
     ~label:"value_exn"
-    "default @@ const val value_exn : option['a] @ 'm -> 'a @ (exclave('m) >= \
-     nonportable gc)"
+    "default %apply.Stag.Sig.const_vals val value_exn : option['a] @ 'm -> 'a \
+     @ (exclave('m) >= nonportable gc)"
     "val value_exn : option['a] @ 'm0 -> 'a @ 'm1 @@ const with 'm0 <= 'm1 and \
      release(locality('m0)) <= locality('m1) and nonportable gc <= 'm1";
   equivalent
     ~label:"to_list"
-    "default @@ const val to_list : option['a] @ ('m <= global) -> list['a] @ \
-     ('m >= gc)"
+    "default %apply.Stag.Sig.const_vals val to_list : option['a] @ ('m <= \
+     global) -> list['a] @ ('m >= gc)"
     "val to_list : option['a] @ 'm0 -> list['a] @ 'm1 @@ const with 'm0 <= 'm1 \
      and 'm0 <= global and gc <= 'm1";
   equivalent
     ~label:"iter"
-    "default @@ const val iter : ('a @ ('m <= regional >= portable) -> unit @ \
-     _) @ _ -> option['a] @ 'm -> unit @ _"
+    "default %apply.Stag.Sig.const_vals val iter : ('a @ ('m <= regional >= \
+     portable) -> unit @ _) @ _ -> option['a] @ 'm -> unit @ _"
     "val iter : ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> \
      unit @ _ @@ const with 'm0 <= 'm2 and release(locality('m0)) <= \
      locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= \
@@ -600,9 +602,9 @@ let%expect_test "the new forms against the stdlib's with-forms" =
      regional) <= locality('m1) and access('m3) <= access('m1)";
   equivalent
     ~label:"iter, its curry written"
-    "default @@ const val iter : ('a @ ('m <= regional >= portable) -> unit @ \
-     _) @ 'f -> @('c) option['a] @ 'm -> unit @ _ with 'f <= 'c and \
-     release(locality('f)) <= locality('c) and gc <= 'c"
+    "default %apply.Stag.Sig.const_vals val iter : ('a @ ('m <= regional >= \
+     portable) -> unit @ _) @ 'f -> @('c) option['a] @ 'm -> unit @ _ with 'f \
+     <= 'c and release(locality('f)) <= locality('c) and gc <= 'c"
     "val iter : ('a @ 'm1 -> unit @ _) @ 'm0 -> @('m2) option['a] @ 'm3 -> \
      unit @ _ @@ const with 'm0 <= 'm2 and release(locality('m0)) <= \
      locality('m2) and portable <= 'm1 and gc <= 'm2 and stage('m3) <= \
@@ -610,8 +612,8 @@ let%expect_test "the new forms against the stdlib's with-forms" =
      regional) <= locality('m1) and access('m3) <= access('m1)";
   equivalent
     ~label:"both"
-    "default @@ const val both : option['a] @ 'm -> option['b] @ 'm -> \
-     option['a * 'b] @ exclave('m)"
+    "default %apply.Stag.Sig.const_vals val both : option['a] @ 'm -> \
+     option['b] @ 'm -> option['a * 'b] @ exclave('m)"
     "val both : option['a] @ 'm0 -> @('m1) option['b] @ 'm2 -> option['a * 'b] \
      @ 'm3 @@ const with 'm0 <= 'm1 and release(locality('m0)) <= \
      locality('m1) and 'm0 <= 'm3 and release(locality('m0)) <= locality('m3) \
@@ -668,7 +670,7 @@ end
     |}]
 ;;
 
-let%expect_test "default @@ m is lexical to its signature" =
+let%expect_test "default %apply modality is lexical to its signature" =
   show
     {|
 module type Inc = sig
@@ -676,14 +678,14 @@ module type Inc = sig
 end
 module M : sig
   val before : string -> string
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val f : string -> string
   val own : string -> string @@ portable
   module N : sig
     val nested : string -> string
   end
   include Inc
-  default @@ portable
+  default %apply.(Stag.Sig.modality ["portable"])
   val later : string -> string
 end = struct
   let before s = s
@@ -708,29 +710,24 @@ let later_const @ const = M.later
     This is portable, because the signature gives M.own mode portable (at t.stag:9:32-40), then M.own is used (at t.stag:27:24-29), but must be at most const, because it is annotated const (at t.stag:27:16-21), then it is bound by an annotated let (at t.stag:27:16-21)
     This is nonportable, because the signature gives M.N.nested mode nonportable (at t.stag:11:17-33), then M.N.nested is used (at t.stag:28:21-31), but must be at most const, because it is annotated const (at t.stag:28:13-18), then it is bound by an annotated let (at t.stag:28:13-18)
     This is nonportable, because the signature gives M.g mode nonportable (at t.stag:3:10-26), then M.g is used (at t.stag:29:16-19), but must be at most const, because it is annotated const (at t.stag:29:8-13), then it is bound by an annotated let (at t.stag:29:8-13)
-    This is portable, because the signature gives M.later mode portable (at t.stag:14:13-21), then M.later is used (at t.stag:31:26-33), but must be at most const, because it is annotated const (at t.stag:31:18-23), then it is bound by an annotated let (at t.stag:31:18-23)
+    This is portable, because the signature gives M.later mode portable (at t.stag:14:2-49), then M.later is used (at t.stag:31:26-33), but must be at most const, because it is annotated const (at t.stag:31:18-23), then it is bound by an annotated let (at t.stag:31:18-23)
     |}];
-  show "module type S = sig default @@ 'm val x : string end";
-  show "module type S = sig default @@ local val x : string end";
   show "module type S = sig val x : string @@ exclave(const) end";
   [%expect
     {|
-    This mode is invalid: a signature item's modality can't be a variable
-    module type S = sig
-      val x : string
-    end
     This mode is invalid: `exclave(...)` and bounds like `('m <= global)` are only the mode of a function type's argument or result, as in `t @ 'm -> u @ exclave('m)`
     |}]
 ;;
 
-let%expect_test "default @@ m in an interface file" =
+let%expect_test "default %apply modality in an interface file" =
   File_check.check_files
     [ "a.stag", {|let f s = s
 let g s = s|}
     ; ( "a.stagi"
       , {|val f : string -> string
-default @@ const
-val g : string -> string|} )
+default %apply.Stag.Sig.const_vals
+val g : string -> string|}
+      )
     ; "b.stag", {|let h @ const = A.g
 let i @ const = A.f|}
     ];
@@ -883,12 +880,12 @@ let%expect_test "the short forms against the implementations, the curry \
     (sprintf
        {|
 module O : sig
-  default @@ const
+  default %%apply.Stag.Sig.const_vals
   val iter : ('a @ ('m <= regional >= portable) -> unit @ _) @ _ -> option['a] @ 'm -> unit @ _
   val both : option['a] @ 'm -> option['b] @ 'm -> option['a * 'b] @ exclave('m)
 end = struct %s end
 module P : sig
-  default @@ const
+  default %%apply.Stag.Sig.const_vals
   val both : option['a] @ 'm -> option['b] @ 'n -> option['a * 'b] @ 'r with 'm <= 'r and release(locality('m)) <= locality('r) and 'n <= 'r and release(locality('n)) <= locality('r)
 end = struct %s end
 let pair (a @ local) (b @ local) = exclave_ O.both (Some a) (Some b)

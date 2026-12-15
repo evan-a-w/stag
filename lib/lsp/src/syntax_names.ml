@@ -157,7 +157,6 @@ let collect ?(walk_expansion = Fn.const true) f =
       name ~declaration:true Kind.Module_type mty_name;
       walk_module_type ~quoted mty
     | Include mty -> walk_module_type ~quoted mty
-    | Default_modality _ -> ()
     | Include_splice e -> walk_expr ~quoted e
     | Apply (m, inner) ->
       walk_macro ~quoted m;

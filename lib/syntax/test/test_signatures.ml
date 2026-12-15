@@ -189,17 +189,17 @@ end
     |}]
 ;;
 
-let%expect_test "default @@ modality" =
+let%expect_test "default %apply and rejected default @@" =
   print
     {|
 module type S = sig
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val x : int
   val y : int @@ portable
-  default @@ portable
+  default %apply.(Stag.Sig.modality ["portable"])
   val w : int
   module N : sig
-    default @@ portable gc
+    default %apply.(Stag.Sig.modality ["portable"; "gc"])
     val z : int
   end
   type default = int
@@ -209,13 +209,13 @@ end
   [%expect
     {|
     module type S = sig
-      default @@ const
+      default %apply.Stag.Sig.const_vals
       val x : int
       val y : int @@ portable
-      default @@ portable
+      default %apply.(Stag.Sig.modality ["portable"])
       val w : int
       module N : sig
-        default @@ portable gc
+        default %apply.(Stag.Sig.modality ["portable"; "gc"])
         val z : int
       end
       type default = int
@@ -223,11 +223,11 @@ end
     end
     |}];
   print_error "module type S = sig default end";
-  print_error "module type S = sig default @@ end";
+  print_error "module type S = sig default @@ const end";
   [%expect
     {|
     t.stag:1:20-27: expected a signature item, found `default`
-    t.stag:1:31-34: expected a mode like `local`, or a mode variable like `'m`, found `end`
+    t.stag:1:20-30: `default @@ ...` is not valid; use `default %apply.Stag.Sig.const_vals` or `default %apply.(Stag.Sig.modality [...])`
     |}]
 ;;
 

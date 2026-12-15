@@ -1678,11 +1678,6 @@ and sig_item_with_macro roots ~indent ~macro_doc (item : Module_type.Item.t) =
     ^^ module_type roots ~indent mty
   | Include mty ->
     text "include" ^^ mdoc ^^ text " " ^^ module_type roots ~indent mty
-  | Default_modality mode ->
-    let doc = text ("default @@ " ^ Mode_expr.to_string mode) in
-    (match macro_doc with
-     | None -> doc
-     | Some outer -> text "(* " ^^ outer ^^ text " *) " ^^ doc)
   | Include_splice e -> text "include" ^^ mdoc ^^ text " " ^^ spliced roots e
   | Apply (m, inner) ->
     let next_macro = mdoc ^^ text "%apply" ^^ macro_suffix roots m in

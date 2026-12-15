@@ -54,7 +54,6 @@ let for_sig_item ~splice (item : Syntax.Module_type.Item.t) =
     | Implicit_module { name; _ } -> "implicit module " ^ name.txt
     | Module_type (name, _) -> "module type " ^ name.txt
     | Include _ | Include_splice _ | Include_apply _ -> "include"
-    | Default_modality _ -> "default @@"
     | Default_apply _ -> "default %apply"
     | Apply_rest _ -> "%%apply"
     | Apply (_, inner) -> declaration inner

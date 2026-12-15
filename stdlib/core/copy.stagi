@@ -1,2 +1,1 @@
-default @@ const
-val derive : Stag.Type.t['a] @ (<= global gc writable) -> list[Stag.Toplevel.t]
+val derive : Stag.Type.t['a] @ _[<= global gc writable] -> list[Stag.Toplevel.t] @@ const

@@ -169,7 +169,6 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
     | Include mty ->
       module_type ~shadowed ~splice_shadowed mty;
       shadowed
-    | Default_modality _ -> shadowed
     | Include_splice e ->
       expr_deps ~shadowed:splice_shadowed e;
       shadowed

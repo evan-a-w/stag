@@ -69,7 +69,7 @@ Context entries have separate read (`@ r`) and write (`<- w`) modes:
   > X
   $ stag print-interface entry_modes.stag > entry_modes.stagi
   $ cat entry_modes.stagi
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val rw : <unit>{x : mut ptr[int] @ local <- global} @ 'm0[<= global] -> <int @ _[>= nonportable gc]>{..'a} @ ('m0 >= gc)
   val write_only : <unit>{x : mut ptr[int] <- regional} @ 'm0 -> <unit>{x : mut ptr[int] <- regional} @ exclave('m0)
   val read_write_poly : <int>{x : mut ptr[int] @ 'm0 <- 'm1} @ 'm2 -> <int>{x : mut ptr[int] @ 'm0 <- 'm1} @ exclave('m2)
@@ -110,7 +110,7 @@ interface printed seals its implementation:
     val wrap : <'a @ 'm0>{g?'b : immut (unit @ _ -> 'a @ 'm1) @ 'm2; ..'c} @ 'm3 -> <'a @ 'm4>{..'d} @ 'm5 where ..'c <= {..'d} except [g] under [closure 'm6] with 'm0 <= 'm1 and release(locality('m0)) <= locality('m1) and 'm0 <= regional and nonportable <= 'm1 and 'm1 <= 'm4 and nonportable <= 'm2 and 'm3 <= 'm5 and 'm3 <= global and gc <= 'm5 and nonportable gc <= 'm6 and meet(locality('m6), regional) <= locality('m2)
   end
   $ stag print-interface if_assigned.stag
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val use : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; x?'c : mut?'d ptr[int @@ 'm3] @ 'm4[>= nonportable] <- 'm5; ..'e} @ 'm6[<= global] -> <'a @ _[>= 'm1]>{..'f} @ ('m6 >= gc) where 'd => assign(x : ptr[int @@ 'm3] @ 'm5 <= 'm8 under [closure 'm7]), ..'e <= {..'f} except [g; x] under [closure 'm7] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm8 and provenance('m8) <= provenance('m4) and meet(locality('m8), regional) <= locality('m4) and access('m8) <= access('m4) and 'm8 <= 'm7 and meet(locality('m7), regional) <= locality('m2)
   val use_reg : <'a @ _[<= regional]>{x?'b : mut?'c ptr[int @@ 'm0] @ 'm1[>= regional nonportable] <- 'm2; ..'d} @ 'm3[<= global] -> <int @ _[>= nonportable, >= 'm0]>{..'e} @ ('m3 >= gc) where 'c => assign(x : ptr[int @@ 'm0] @ 'm2 <= 'm4 under [region]), ..'d <= {..'e} except [x] under [region] with local nonportable gc <= 'm4 and provenance('m4) <= provenance('m1) and access('m4) <= access('m1)
   val wrap : <'a @ 'm0[<= regional]>{g?'b : immut (unit @ _ -> 'a @ 'm1[>= nonportable, >= 'm0]) @ 'm2[>= nonportable]; ..'c} @ 'm3[<= global] -> <'a @ _[>= 'm1]>{..'d} @ ('m3 >= gc) where ..'c <= {..'d} except [g] under [closure 'm4] with release(locality('m0)) <= locality('m1) and nonportable gc <= 'm4 and meet(locality('m4), regional) <= locality('m2)

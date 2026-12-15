@@ -124,3 +124,58 @@ let%expect_test "relocating" =
     ()
     |}]
 ;;
+
+let%expect_test "Relocate.Preserve.sig_items handles deeply nested Apply in \
+                 linear time"
+  =
+  let origin_item =
+    match Parser.interface ~file:"t.stagi" "val x : int\n" with
+    | Ok iface -> List.hd_exn (Interface.items iface)
+    | Error err -> raise_s [%sexp (err : Parser.Error.t)]
+  in
+  let gen_val =
+    Located.create
+      ~loc:Loc.none
+      (Module_type.Item.Val
+         { name = Located.create ~loc:Loc.none "x"
+         ; mut_ = false
+         ; ty =
+             Located.create
+               ~loc:Loc.none
+               (Type_expr.Con
+                  ( Located.create
+                      ~loc:Loc.none
+                      (Decl_path.Path (Path.of_list_exn [ "int" ]))
+                  , [] ))
+         })
+  in
+  let macro =
+    Located.create
+      ~loc:Loc.none
+      (Macro.Path
+         (Located.create
+            ~loc:Loc.none
+            (Decl_path.Path (Path.of_list_exn [ "m" ]))))
+  in
+  let rec wrap n item =
+    if n = 0
+    then item
+    else
+      wrap
+        (n - 1)
+        (Located.create ~loc:Loc.none (Module_type.Item.Apply (macro, item)))
+  in
+  let deep = wrap 40 gen_val in
+  let result = Relocate.preserve_sig_items ~origin:[ origin_item ] [ deep ] in
+  let rec innermost (item : Module_type.Item.t) =
+    match item.txt with
+    | Apply (_, inner) -> innermost inner
+    | _ -> item
+  in
+  let preserved = List.hd_exn result in
+  let leaf = innermost preserved in
+  let outer_loc = preserved.loc in
+  let leaf_loc = leaf.loc in
+  print_s [%message (outer_loc : Loc.t) (leaf_loc : Loc.t)];
+  [%expect {| ((outer_loc t.stagi:1:0-11) (leaf_loc t.stagi:1:0-11)) |}]
+;;

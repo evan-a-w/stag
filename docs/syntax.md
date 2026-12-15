@@ -717,6 +717,16 @@ A type's side, after `@`, may also be a mode computed from a variable:
   `('m <= regional >= portable)`. Without `m`, the first's identity: `(<=
   global)` is `nonportable external global read_only`, `(>= nonportable gc)` is
   `nonportable gc global writable`.
+- Inline mode variable bounds: `'m[<= global, >= portable]`,
+  `_[>= portable]`, `'out[>= gc, >= stage('f, 'xs)]`. Each clause inside
+  `[...]` is `<= target` or `>= target`, where `target` is mode atoms, a mode
+  variable (`'n`), or an axis projection (`stage('m)`, `provenance('m)`,
+  `locality('m)`, `access('m)`) or projected join (`stage('f, 'xs)`). An
+  anonymous `_[...]` introduces a fresh mode variable with just those bounds.
+  In `with` clauses, axis projections also accept multiple mode expressions as
+  projected joins: `stage('f, 'xs) <= stage('out)` is shorthand for
+  `stage('f) <= stage('out) and stage('xs) <= stage('out)`, and
+  `release(locality('m0, 'm1)) <= locality('m2)` expands per argument.
 
 A curried arrow's `-> @(...)` takes these too, its brackets also the bounds':
 `a @ 'm -> @('m >= gc) b -> c`, `-> @(<= global)`, `-> @(exclave('m) >=
@@ -928,10 +938,16 @@ module C : ORD = M                    (* a sealed view of M *)
   type (see [modes.md](modes.md#signature-mode-generality)); the error shows
   the value's modes with its `with` constraints, to copy. A `val mut`'s type,
   written to as well as read, must be the module's exactly.
-- `default @@ m` (atoms, as a `val`'s modality) gives the `val`s after it in
-  its own `sig ... end` (or interface file) written without a modality `@@ m`;
-  a later `default` replaces it, and it doesn't reach a nested or included
-  signature. `default` is a keyword only before `@@`.
+- `default %apply.Path` / `default %apply.(expr)` sets a positional,
+  block-scoped default signature macro (`Stag.Sig_item.t ->
+  list[Stag.Sig_item.t]`) for all subsequent items in its `sig ... end` (or
+  interface file), without reaching nested or included signatures. In
+  particular, `default %apply.Stag.Sig.const_vals` attaches `@@ const` to
+  subsequent `val`s written without a modality,
+  `default %apply.(Stag.Sig.modality ["portable"; "static"])` attaches a custom
+  modality, and `default %apply.Stag.Sig.id` clears the active default.
+  `default` is contextual, only special before `%apply`. (The old
+  `default @@ m` syntax has been removed.)
 - A curried arrow's result written without a mode (`val f : int @ local -> int
   -> int`) and one written with it (`(int -> int) @ local`) differ in what a
   partial application may be, so `print-interface` keeps each as written. Either
@@ -942,12 +958,13 @@ module C : ORD = M                    (* a sealed view of M *)
   name in it, or a cycle, is an error or the enclosing scope's.
 - `print-interface` leaves out the default modality (so prints `@@ const` for
   most functions, which compile-time code may then use), starts a signature
-  with `default @@ m` where that saves writing modalities (a `val` of the
-  language default then printing `@@ nonportable`; a `[%%generated]` block's
-  `val`s follow the `default @@ m` before it), and the unconstrained
-  mode (`@ _`) of a function type's side whose type crosses every mode axis
-  (holds no pointers, as the interface sees it): read back as the default, it
-  is as general.
+  with `default %apply.Stag.Sig.const_vals` (or
+  `default %apply.(Stag.Sig.modality [...])` for other dominant modalities)
+  where that saves writing modalities (a `val` of the language default then
+  printing `@@ nonportable`; a `[%%generated]` block's `val`s follow the
+  default modality macro before it), and the unconstrained mode (`@ _`) of a
+  function type's side whose type crosses every mode axis (holds no pointers,
+  as the interface sees it): read back as the default, it is as general.
 - `module N = M` makes `N` another name for `M`: `N.t` is `M.t`, `N.A` is the
   constructor `M.A`, and `M`'s own seal applies through `N`. A cycle of
   aliases is an error. In a signature, `module N = M` requires the module's
@@ -1460,6 +1477,48 @@ typed quotes cannot express.
 module Ops = .~(make_ops names)     (* e : list[Stag.Toplevel.t] *)
 include .~(make_ops names)          (* into the current module, in its place *)
 ```
+
+Signatures (`sig ... end` and `.stagi` files) also support signature splices:
+
+```ocaml
+module type S = sig
+  include .~(make_sig_items names)  (* e : list[Stag.Sig_item.t] *)
+end
+```
+
+### Macros (`%apply`, `include%apply`, `default %apply`, `%%apply`, `let%apply`)
+
+Compile-time AST macros are ordinary Stag functions applied directly to syntax
+items before typechecking (see [macros.md](macros.md)). A macro target is
+either `.Path.macro` or `.(expr)`:
+
+```ocaml
+(* Per-item macros: Stag.Toplevel.t -> list[Stag.Toplevel.t] in structures,
+   Stag.Sig_item.t -> list[Stag.Sig_item.t] in signatures. *)
+type%apply.Core.Sexp.derive_decl color = Red | Green | Blue
+val%apply.Stag.Sig.const_vals length : list['a] @ _ -> int @ _
+let%apply.(wrap "tag") f x = x
+
+(* Block macros: list[Stag.Toplevel.t] -> list[Stag.Toplevel.t] or
+   list[Stag.Sig_item.t] -> list[Stag.Sig_item.t]. *)
+include%apply.M.rewrite (struct let x = 1 end)
+include%apply.M.rewrite_sig (sig val x : int end)
+
+(* Positional block-scoped default macro for subsequent items: *)
+default %apply.Stag.Sig.const_vals
+default %apply.Core.Sexp.derive_decl
+
+(* Whole-file / whole-tail macro over all remaining items in the block: *)
+%%apply.M.transform_rest
+
+(* Expression macro on local let: Stag.Expr.t -> Stag.Expr.t *)
+let%apply.Option.bind x = lookup k in body
+```
+
+Supported item keywords for per-item `%apply` are `let`, `val`, `type`,
+`exception`, `module`, `module type`, `implicit module`, and `include`. When
+both `default %apply.D` and per-item `kw%apply.M` apply to an item, `M` runs
+first and `D` runs on every item `M` produces.
 
 Declaration splices may be in any module, and may generate declaration
 splices. `e` is checked in the module the splice is written in, at compile

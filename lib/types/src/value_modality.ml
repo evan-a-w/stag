@@ -8,6 +8,7 @@ type t =
 [@@deriving sexp_of, equal, compare]
 
 let default = { stage = Nonportable; provenance = Gc; access = Writable }
+let const = { stage = Const; provenance = Static; access = Writable }
 
 let atoms { stage; provenance; access } =
   let stage_atom =

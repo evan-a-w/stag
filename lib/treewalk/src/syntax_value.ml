@@ -420,17 +420,26 @@ module Of_value = struct
            | "Code", 1 ->
              arg 0 (fun code : Type_expr.desc ->
                Code
-                 { inner = field "inner" (type_expr ~loc) code
+                 { inner = field "inner" (type_expr ~at:Arrow_side ~loc) code
                  ; context = field "context" (row ~labels:Lower ~loc) code
                  })
            | "Record", 1 -> Record (arg 0 (row ~labels:Label ~loc))
            | "Variant", 1 -> Variant (arg 0 (row ~labels:Label ~loc))
-           | "Mut", 1 -> Mut (arg 0 (type_expr ~loc))
-           | "Immut", 1 -> Immut (arg 0 (type_expr ~loc))
+           | "Mut", 1 -> Mut (arg 0 (type_expr ~at:Arrow_side ~loc))
+           | "Immut", 1 ->
+             let inner = arg 0 (type_expr ~at:Arrow_side ~loc) in
+             (match inner.txt with
+              | Write_mode _ ->
+                unexpected
+                  ~expected:
+                    "an `immut` context entry without a write mode `<- ...`"
+                  value
+              | _ -> Immut inner)
            | "Maybe_mut", 2 ->
-             Maybe_mut (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+             Maybe_mut
+               (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~at:Arrow_side ~loc))
            | "Maybe_present", 2 ->
-             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~loc))
+             Maybe_present (arg 0 (name Tyvar ~loc), arg 1 (type_expr ~at ~loc))
            | "Recursive", 2 ->
              Recursive (arg 0 (type_expr ~loc), arg 1 (name Tyvar ~loc))
            | "Splice", 1 -> Splice (arg 0 (expr ~loc))
@@ -447,10 +456,12 @@ module Of_value = struct
                 unexpected
                   ~expected:
                     "a type without a mode: a mode is only on a function \
-                     type's argument or result"
+                     type's argument or result, a code type's value, or a \
+                     context entry"
                   value)
            | "Write_mode", 2 ->
-             Write_mode (arg 0 (type_expr ~loc), arg 1 (mode_expr ~loc))
+             Write_mode
+               (arg 0 (type_expr ~at:Arrow_side ~loc), arg 1 (mode_expr ~loc))
            | "Constrained", 2 ->
              (match at with
               | Annotation | Val_sig ->
@@ -598,8 +609,10 @@ module Of_value = struct
       Prelude_name.Stag.Mode_expr.Atom.t
       value
       ~f:(fun constructor args : Mode_expr.Atom.t ->
-        match Args.count args with
-        | 0 -> Mode_expr.Atom.t_of_sexp (Atom constructor)
+        match
+          Args.count args, Mode_expr.Atom.of_constructor_name constructor
+        with
+        | 0, Some atom -> atom
         | _ -> raise Bad_arguments)
 
   and mode_term value ~loc : Mode_expr.Term.t =
@@ -684,15 +697,16 @@ module Of_value = struct
            | "Meet_vars", 2 -> Meet_vars (arg 0 mode_var, arg 1 mode_var)
            | "Exclave", 1 -> Exclave (arg 0 (mode_expr ~loc))
            | "Bounded", 2 ->
-             Bounded (arg 0 (option (mode_expr ~loc)), arg 1 (list mode_bound))
+             let base = arg 0 (option (mode_expr ~loc)) in
+             let bounds = arg 1 (list mode_bound) in
+             if List.is_empty bounds
+             then unexpected ~expected:"at least one mode bound" value
+             else Bounded (base, bounds)
            | _ -> raise Bad_arguments))
 
   and mode_atoms value =
     let atoms = list mode_atom value in
-    if List.is_empty atoms
-       || List.contains_dup
-            (List.map atoms ~f:Mode_expr.Atom.axis)
-            ~compare:Mode_expr.Axis.compare
+    if List.is_empty atoms || Mode_expr.Atom.has_duplicate_axis atoms
     then unexpected ~expected:"atoms of distinct axes, at least one" value
     else atoms
 
@@ -756,9 +770,14 @@ module Of_value = struct
            match constructor, Args.count args with
            | "Empty", 0 -> Empty
            | "Extend", 3 ->
+             let entry_at =
+               match labels with
+               | Lower -> Type_position.Arrow_side
+               | Upper | Label | Tyvar | Binder -> Type_position.Plain
+             in
              Extend
                ( arg 0 (name labels ~loc)
-               , arg 1 (type_expr ~loc)
+               , arg 1 (type_expr ~at:entry_at ~loc)
                , arg 2 (row ~labels ~loc) )
            | "Absent", 2 ->
              Absent (arg 0 (name labels ~loc), arg 1 (row ~labels ~loc))
@@ -937,7 +956,7 @@ module Of_value = struct
            | _ ->
              unexpected ~expected:"a type alias declaration in With_type" value)
         | "With_module", 2 ->
-          With_module (arg 0 (name Upper ~loc), arg 1 (decl_path Upper ~loc))
+          With_module (arg 0 (name Upper ~loc), arg 1 (decl_path Module ~loc))
         | _ -> raise Bad_arguments)
 
   and sig_item value ~loc : Module_type.Item.t =
@@ -964,7 +983,8 @@ module Of_value = struct
            | "Module", 2 ->
              Module (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
            | "Module_alias", 2 ->
-             Module_alias (arg 0 (name Upper ~loc), arg 1 (decl_path Upper ~loc))
+             Module_alias
+               (arg 0 (name Upper ~loc), arg 1 (decl_path Module ~loc))
            | "Implicit_module", 1 ->
              arg 0 (fun im : Module_type.Item.desc ->
                Implicit_module
@@ -978,7 +998,6 @@ module Of_value = struct
            | "Module_type", 2 ->
              Module_type (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
            | "Include", 1 -> Include (arg 0 (module_type ~loc))
-           | "Default_modality", 1 -> Default_modality (arg 0 (mode_expr ~loc))
            | "Include_splice", 1 -> Include_splice (arg 0 (expr ~loc))
            | "Apply", 2 -> Apply (arg 0 (macro ~loc), arg 1 (sig_item ~loc))
            | "Include_apply", 2 ->
@@ -1010,7 +1029,7 @@ module Of_value = struct
            let arg i read = Args.read args i read in
            match constructor, Args.count args with
            | "Struct", 1 -> Struct (arg 0 (list (toplevel ~loc)))
-           | "Path", 1 -> Path (arg 0 (decl_path Upper ~loc))
+           | "Path", 1 -> Path (arg 0 (decl_path Module ~loc))
            | "Apply", 2 ->
              Apply (arg 0 (module_expr ~loc), arg 1 (module_expr ~loc))
            | "Unpack", 2 ->
@@ -1026,7 +1045,7 @@ module Of_value = struct
       ~f:(fun constructor args : Module_arg.t ->
         let arg i read = Args.read args i read in
         match constructor, Args.count args with
-        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Upper ~loc))
+        | "Arg_path", 1 -> Arg_path (arg 0 (decl_path Module ~loc))
         | "Arg_struct", 1 ->
           Arg_struct (Located.create ~loc (arg 0 (list (toplevel ~loc))))
         | _ -> raise Bad_arguments)
@@ -1039,10 +1058,10 @@ module Of_value = struct
         let arg i read = Args.read args i read in
         match constructor, Args.count args with
         | "Implicit_struct", 1 -> Implicit_struct (arg 0 (list (toplevel ~loc)))
-        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Upper ~loc))
+        | "Implicit_alias", 1 -> Implicit_alias (arg 0 (decl_path Module ~loc))
         | "Implicit_apply", 1 ->
           arg 0 (fun apply : Implicit_module_rhs.t ->
-            let functor_ = field "functor_" (decl_path Upper ~loc) apply in
+            let functor_ = field "functor_" (decl_path Module ~loc) apply in
             let args =
               match field "args" (list (module_arg ~loc)) apply with
               | [] ->
@@ -1071,7 +1090,7 @@ module Of_value = struct
                , arg 1 (annot ~loc) )
            | "App", 2 -> App (arg 0 (expr ~loc), arg 1 (expr ~loc))
            | "Implicit_app", 2 ->
-             Implicit_app (arg 0 (expr ~loc), arg 1 (decl_path Upper ~loc))
+             Implicit_app (arg 0 (expr ~loc), arg 1 (decl_path Module ~loc))
            | "Seq", 2 -> Seq (arg 0 (expr ~loc), arg 1 (expr ~loc))
            | "Let", 6 ->
              Let
@@ -1254,7 +1273,7 @@ module Of_value = struct
              Module_alias
                ( arg 0 (name Upper ~loc)
                , arg 1 (option (module_type ~loc))
-               , arg 2 (decl_path Upper ~loc) )
+               , arg 2 (decl_path Module ~loc) )
            | "Module_type", 2 ->
              Module_type (arg 0 (name Upper ~loc), arg 1 (module_type ~loc))
            | "Functor", 1 ->
@@ -1275,7 +1294,7 @@ module Of_value = struct
              arg 0 (fun apply : Toplevel.desc ->
                let name = field "name" (name Upper ~loc) apply in
                let mty = field "mty" (option (module_type ~loc)) apply in
-               let functor_ = field "functor_" (decl_path Upper ~loc) apply in
+               let functor_ = field "functor_" (decl_path Module ~loc) apply in
                let args =
                  match field "args" (list (module_arg ~loc)) apply with
                  | [] ->

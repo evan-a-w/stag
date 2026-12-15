@@ -32,6 +32,8 @@ module Atom : sig
   val axis : t -> Axis.t
   val to_string : t -> string
   val of_string : string -> t option
+  val of_constructor_name : string -> t option
+  val has_duplicate_axis : t list -> bool
 end
 
 module Var_name : sig

@@ -653,10 +653,8 @@ and sig_item t : Module_type.Item.t =
     Module_type.Item.Val { name = name t; mut_ = bool t; ty }
   in
   loc
-    (match int t 9 with
+    (match int t 8 with
      | 0 ->
-       Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
-     | 1 ->
        Module_type.Item.Implicit_module
          { name = loc (uident t)
          ; type_params =
@@ -666,10 +664,10 @@ and sig_item t : Module_type.Item.t =
          ; mty = simple_module_type t
          ; fallback = bool t
          }
-     | 2 when t.size > 0 ->
+     | 1 when t.size > 0 ->
        t.size <- t.size - 1;
        Module_type.Item.Include_splice (expr t)
-     | 3 when t.size > 0 ->
+     | 2 when t.size > 0 ->
        t.size <- t.size - 1;
        let inner =
          match int t 3 with
@@ -681,13 +679,13 @@ and sig_item t : Module_type.Item.t =
                 (macro t, list t ~min:0 ~max:2 sig_item))
        in
        Module_type.Item.Apply (macro t, inner)
-     | 4 when t.size > 0 ->
+     | 3 when t.size > 0 ->
        t.size <- t.size - 1;
        Module_type.Item.Include_apply (macro t, list t ~min:0 ~max:2 sig_item)
-     | 5 when t.size > 0 ->
+     | 4 when t.size > 0 ->
        t.size <- t.size - 1;
        Module_type.Item.Default_apply (macro t)
-     | 6 when t.size > 0 ->
+     | 5 when t.size > 0 ->
        t.size <- t.size - 1;
        Module_type.Item.Apply_rest (macro t)
      | _ -> val_item t)

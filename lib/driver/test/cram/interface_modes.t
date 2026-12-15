@@ -24,7 +24,7 @@ at exactly its inferred modes.
   > X
   $ stag print-interface a.stag > a.stagi
   $ cat a.stagi
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   type cell['a, 'm0 : mode] = { v : ptr['a @@ 'm0] }
   type r2 = { s : string @@ gc; t : string }
   type f = { run : (int -> int) @@ portable }
@@ -218,7 +218,7 @@ local argument and take its result at portable, with or without the interface.
   > let boxed (x : int) = Box.make x
   > X
   $ stag print-interface g.stag | tee g.stagi
-  default @@ const
+  default %apply.Stag.Sig.const_vals
   val double : int @ _ -> int @ _
   val boxed : int @ _ -> box[int] @ _[>= gc]
   $ cat > h.stag <<'X'

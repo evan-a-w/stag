@@ -1,4 +1,4 @@
-default @@ const
+default %apply.Stag.Sig.const_vals
 val is_empty : list['a] @ _ -> bool @ _
 val singleton : 'a @ 'm0 -> list['a] @ (exclave('m0) >= gc)
 val length : list['a] @ _ -> int @ _

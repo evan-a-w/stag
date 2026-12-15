@@ -144,8 +144,7 @@ and map_mty_paths_scoped
           | Include_apply _
           | Default_apply _
           | Apply_rest _ -> bt, bm, true
-          | Val _ | Exception _ | Module_type _ | Default_modality _ ->
-            bt, bm, opaque)
+          | Val _ | Exception _ | Module_type _ -> bt, bm, opaque)
     | With (inner, _) -> collect_included_bindings (bt, bm, opaque) inner
     | Path _ | Functor _ -> bt, bm, opaque
   in
@@ -243,7 +242,6 @@ and map_mty_paths_scoped
                      collect_included_bindings (bt, bm, opaque) m
                    in
                    Include m, bt, bm, opaque
-                 | Default_modality _ as d -> d, bt, bm, opaque
                  | Include_splice _ as d -> d, bt, bm, true
                  | (Apply _ | Include_apply _ | Default_apply _ | Apply_rest _)
                    as d -> d, bt, bm, true
