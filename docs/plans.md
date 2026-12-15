@@ -897,13 +897,61 @@ declared after the `include` is unbound there, as in OCaml.
   'k : which coroutine, i.e. its frame layout
 
 type step['y, 'r] = Yield of 'y | Return of 'r
-resume : ptr[(a =[y]=> r)['k]] @ local -> a -> step[y, r]
+
+module type Coroutine = sig
+  type t
+  type arg
+  type yield
+  type ret
+  val resume : ptr[t] @ local -> arg -> step[yield, ret]
+end
+
+val resume : {C : Coroutine} -> ptr[C.t] @ local -> C.arg -> step[C.yield, C.ret]
 ```
 
 - **Unboxed:** the value is the frame itself, by value. `'k` is part of the
   type because frames differ per literal. It is an ordinary type argument, so
   a record holding a coroutine is parametric in it
   (`type t['k] = { gen : (unit =[int]=> unit)['k] }`).
+- **Modular-implicit protocol (`Coroutine` & unboxed `Callable`/`Fn_mut`):**
+  - Instead of restricting `resume` and `yield_from` to compiler-generated
+    `(a =[y]=> r)['k]` frames alone, `Coroutine` is a prelude implicit module
+    type. Each coroutine literal `(a =[y]=> r)['k]` receives a
+    compiler-synthesised `Coroutine` implicit instance (alongside its
+    synthesised `Free` and `Copy` instances), and unboxed closures
+    `(a =[b]=> never)['k]` / `a => b` likewise receive a `Callable` / `Fn_mut`
+    implicit instance returning `b` directly without `step`.
+  - User-defined types can implement `Coroutine` (or `Callable`/`Fn_mut`) and
+    be resumed with the exact same `resume (&c) x` and `yield_from c a` syntax,
+    statically monomorphised with zero allocation or vtable overhead.
+  - **Motivating combinator (`Fuse`):** a user type taking two coroutine type
+    parameters merges/chains/interleaves two coroutines:
+    ```ocaml
+    type fuse['a, 'b] = { a : 'a; b : 'b; in_second : bool }
+
+    implicit module Fuse_co
+        {A : Coroutine}
+        {B : Coroutine with type arg = A.arg and type yield = A.yield}
+      : Coroutine
+        with type t = fuse[A.t, B.t]
+         and type arg = A.arg
+         and type yield = A.yield
+         and type ret = B.ret
+    = struct
+      (* resume (&p.a) x via field place/offset, then switch to (&p.b) *)
+      ...
+    end
+    ```
+  - **Design points for Milestone 5:**
+    1. *Associated-type propagation:* resolving `{C : Coroutine}` from `C.t`
+       must cleanly determine `C.arg`, `C.yield`, and `C.ret` through nested
+       parameterised instances like `Fuse_co {A} {B}`.
+    2. *Mode polymorphism:* coroutine/closure signatures may vary in
+       argument/return locality or portability (using `['m : mode]` parameters
+       on `implicit module`s where needed).
+    3. *Unboxed call syntax:* decide whether ordinary application `f x` falls
+       back to `{F : Fn}` / `{F : Fn_mut}` when `f` is not a `->` arrow, or
+       uses an explicit `call` / operator to keep `->` inference unambiguous.
 - **Identity:** each literal gets a fresh nominal `'k`, parameterised by its
   captured type instantiations. Keep this identity in monomorphisation keys:
   two literals with identical frame layouts are still different types.
@@ -947,8 +995,10 @@ yield e                 (* e : y; evaluates to the next resume's a *)
   ```
   - `a` is the sub-coroutine's first argument (it binds its `x`), written
     explicitly; later ones are what the outer coroutine is resumed with.
-  - Its type is `(a =[y]=> r)['k] -> a -> r`, where `a` and `y` are the
-    enclosing coroutine's resume and yield types.
+  - Its type is `{C : Coroutine} -> C.t -> C.arg -> C.ret`, where `C.arg` and
+    `C.yield` match the enclosing coroutine's resume and yield types (so
+    `yield_from` works uniformly on both compiler frames `(a =[y]=> r)['k]`
+    and user-defined `Coroutine` combinators such as `fuse['a, 'b]`).
   - Like `yield`, it belongs to the nearest enclosing `=>` and is an error
     inside a nested `->`. It can't be a library function, as only the
     coroutine's own body can yield.
