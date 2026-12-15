@@ -38,7 +38,8 @@ let decl_path ~(add : add) ~kind ~loc : Syntax.Decl_path.t -> unit = function
 
 let rec is_function_type (ty : Syntax.Type_expr.t) =
   match ty.txt with
-  | Arrow _ | Curried_arrow _ | Implicit_arrow _ -> true
+  | Arrow _ | Curried_arrow _ | Implicit_arrow _ | Coroutine _ | Unboxed_arrow _
+    -> true
   | Moded (inner, _)
   | Write_mode (inner, _)
   | Modality (inner, _)
@@ -293,7 +294,7 @@ let collect ?(walk_expansion = Fn.const true) f =
       || (not (List.is_empty bindings))
       ||
       match (body : Syntax.Expr.t).txt with
-      | Fun _ -> true
+      | Fun _ | Coroutine _ -> true
       | _ -> false
     in
     add
@@ -368,6 +369,19 @@ let collect ?(walk_expansion = Fn.const true) f =
         | Assign { ty; _ } -> recurse ty)
     | Splice e -> walk_expr ~quoted e
     | Package mty -> walk_module_type ~quoted mty
+    | Coroutine { arg; yield; ret; frame } ->
+      recurse arg;
+      recurse yield;
+      recurse ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> recurse ty)
+    | Unboxed_arrow { arg; ret; frame } ->
+      recurse arg;
+      recurse ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> recurse ty)
   and walk_row ~quoted ~kind (row : Syntax.Type_expr.row) =
     let add = add ~quoted in
     match row.txt with
@@ -379,12 +393,15 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Absent (label, rest) ->
       add ~kind ~loc:label.loc [ label.txt ];
       walk_row ~quoted ~kind rest
-  and walk_pattern ~(add : add) (pattern : Syntax.Pattern.t) =
-    let recurse = walk_pattern ~add in
+  and walk_pattern
+    ?(var_kind = Kind.Pattern_var)
+    ~(add : add)
+    (pattern : Syntax.Pattern.t)
+    =
+    let recurse = walk_pattern ~var_kind ~add in
     match pattern.txt with
     | Any | Lit _ -> ()
-    | Var name ->
-      add ~declaration:true ~kind:Kind.Pattern_var ~loc:pattern.loc [ name ]
+    | Var name -> add ~declaration:true ~kind:var_kind ~loc:pattern.loc [ name ]
     | Tuple patterns | Array { items = patterns; open_ = _ } ->
       List.iter patterns ~f:recurse
     | Deref pattern -> recurse pattern
@@ -405,7 +422,7 @@ let collect ?(walk_expansion = Fn.const true) f =
       (match rest with
        | Closed | Open -> ()
        | Bind name ->
-         add ~declaration:true ~kind:Kind.Pattern_var ~loc:name.loc [ name.txt ])
+         add ~declaration:true ~kind:var_kind ~loc:name.loc [ name.txt ])
     | Exception pattern -> recurse pattern
     | Or (left, right) ->
       recurse left;
@@ -541,6 +558,15 @@ let collect ?(walk_expansion = Fn.const true) f =
     | Apply_macro (m, inner) ->
       walk_macro ~quoted m;
       recurse inner
+    | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure = _ } ->
+      walk_pattern ~var_kind:Kind.Parameter ~add arg;
+      Option.iter arg_annot.ty ~f:type_expr;
+      Option.iter ret_annot ~f:type_expr;
+      recurse body
+    | Yield inner -> recurse inner
+    | Yield_from (co, arg) ->
+      recurse co;
+      recurse arg
   and walk_module_expr ~quoted (m : Syntax.Module_expr.t) =
     let add = add ~quoted in
     match m.txt with

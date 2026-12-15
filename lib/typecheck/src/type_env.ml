@@ -603,6 +603,19 @@ let rec has_splice (expr : Type_expr.t) =
       | Equal { left; right; _ } -> has_splice left || has_splice right
       | Assign { ty; _ } -> has_splice ty)
   | Package mty -> mty_has_splice mty
+  | Coroutine { arg; yield; ret; frame } ->
+    has_splice arg
+    || has_splice yield
+    || has_splice ret
+    || Option.exists frame ~f:(function
+      | Wildcard -> false
+      | Type ty -> has_splice ty)
+  | Unboxed_arrow { arg; ret; frame } ->
+    has_splice arg
+    || has_splice ret
+    || Option.exists frame ~f:(function
+      | Wildcard -> false
+      | Type ty -> has_splice ty)
 
 and mty_has_splice (mty : Syntax.Module_type.t) =
   match mty.txt with
@@ -902,6 +915,19 @@ module Annotation_vars = struct
       pre_register_unsized t inner;
       pre_register_unsized_row t context
     | Record row | Variant row -> pre_register_unsized_row t row
+    | Coroutine { arg; yield; ret; frame } ->
+      pre_register_unsized t arg;
+      pre_register_unsized t yield;
+      pre_register_unsized t ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> pre_register_unsized t ty)
+    | Unboxed_arrow { arg; ret; frame } ->
+      pre_register_unsized t arg;
+      pre_register_unsized t ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> pre_register_unsized t ty)
     | Var _ | Package _ | Splice _ -> ()
 
   and pre_register_unsized_row t (row : Syntax.Type_expr.row) =
@@ -2533,6 +2559,18 @@ let rec elaborate'
           ~loc
       in
       Type.TPackage psig, Type_expr.Package mty
+    | Coroutine _ ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Unsupported
+              "coroutine types are not yet supported in the typechecker"))
+    | Unboxed_arrow _ ->
+      Error
+        (Typecheck_error.create
+           ~loc
+           (Unsupported
+              "unboxed arrow types are not yet supported in the typechecker"))
   in
   ty, { expr with txt }
 
@@ -5280,6 +5318,19 @@ let decl_reaches_splice t root =
           || expr_reaches_splice module_ ~by_value:false right
         | Assign { ty; _ } -> expr_reaches_splice module_ ~by_value:false ty)
     | Package mty -> mty_reaches_splice module_ mty
+    | Coroutine { arg; yield; ret; frame } ->
+      expr_reaches_splice module_ ~by_value:false arg
+      || expr_reaches_splice module_ ~by_value:false yield
+      || expr_reaches_splice module_ ~by_value:false ret
+      || Option.exists frame ~f:(function
+        | Wildcard -> false
+        | Type ty -> expr_reaches_splice module_ ~by_value ty)
+    | Unboxed_arrow { arg; ret; frame } ->
+      expr_reaches_splice module_ ~by_value:false arg
+      || expr_reaches_splice module_ ~by_value:false ret
+      || Option.exists frame ~f:(function
+        | Wildcard -> false
+        | Type ty -> expr_reaches_splice module_ ~by_value ty)
     | Con (path, args) ->
       (match Module_scope.peek module_ Type path.txt with
        | Needs_splice -> true

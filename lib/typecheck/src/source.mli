@@ -313,6 +313,15 @@ module Expr : sig
           ; expr : t
           }
       | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
+      | Coroutine of
+          { arg : Pattern.t
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option
+          ; body : t
+          ; unboxed_closure : bool
+          }
+      | Yield of t
+      | Yield_from of t * t
       | Error
   end
 

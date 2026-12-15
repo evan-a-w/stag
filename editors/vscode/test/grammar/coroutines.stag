@@ -1,0 +1,40 @@
+(* SYNTAX TEST "source.stag" "coroutines, unboxed arrows, yield and yield_from"
+type co['k] = (int @ local =[string @ global]=> bool @ local)['k]
+(*                                           ^^ keyword.operator.implies.stag
+(*                                                            ^^ entity.name.type.parameter.stag
+type arrow_u = (int => string)[_]
+(*                  ^^ keyword.operator.implies.stag
+(*                             ^ variable.language.wildcard.stag
+type read_co = (unit =[req]=> int)[Read_k]
+(*                         ^^ keyword.operator.implies.stag
+(*                                 ^^^^^^ variable.other.enummember.stag
+let gen = fun x =>
+(*        ^^^ keyword.other.fun.stag
+(*              ^^ keyword.operator.implies.stag
+  let r = yield x in
+(*        ^^^^^ keyword.control.yield.stag
+  yield_from (&child) r
+(*^^^^^^^^^^ keyword.control.yield_from.stag
+let add = fun (a, b) =>> Int.add a b
+(*        ^^^ keyword.other.fun.stag
+(*                   ^^^ keyword.operator.unboxed-closure.stag
+let root_check = (yield.x, yield_from.x)
+(*                ^^^^^ keyword.control.yield.stag
+(*                     ^ punctuation.accessor.root.stag
+(*                         ^^^^^^^^^^ keyword.control.yield_from.stag
+(*                                   ^ punctuation.accessor.root.stag
+let rec_u = fun x =>> { a = 1 }
+(*                ^^^ keyword.operator.unboxed-closure.stag
+(*                    ^ punctuation.section.braces.begin.stag - meta.type.code.context.stag
+let poly_u = fun x =>> {`a = 1}
+(*                 ^^^ keyword.operator.unboxed-closure.stag
+(*                     ^ punctuation.section.braces.begin.stag - meta.type.code.context.stag
+type yield = int
+(*<- storage.type.type.stag
+(*   ^^^^^ entity.name.type.stag
+type yield : unsized
+(*   ^^^^^ entity.name.type.stag
+(*           ^^^^^^^ storage.modifier.unsized.stag
+type yield['a] : unsized
+(*   ^^^^^ entity.name.type.stag
+(*               ^^^^^^^ storage.modifier.unsized.stag

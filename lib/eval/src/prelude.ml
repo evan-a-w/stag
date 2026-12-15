@@ -117,6 +117,19 @@ let signature_module_deps (toplevel : Syntax.Toplevel.t) =
         | Assign { guard = _; name = _; ty; inner = _; outer = _; locks = _ } ->
           type_expr ~shadowed ~splice_shadowed ty)
     | Package mty -> module_type ~shadowed ~splice_shadowed mty
+    | Coroutine { arg; yield; ret; frame } ->
+      type_expr ~shadowed ~splice_shadowed arg;
+      type_expr ~shadowed ~splice_shadowed yield;
+      type_expr ~shadowed ~splice_shadowed ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> type_expr ~shadowed ~splice_shadowed ty)
+    | Unboxed_arrow { arg; ret; frame } ->
+      type_expr ~shadowed ~splice_shadowed arg;
+      type_expr ~shadowed ~splice_shadowed ret;
+      Option.iter frame ~f:(function
+        | Wildcard -> ()
+        | Type ty -> type_expr ~shadowed ~splice_shadowed ty)
   and row ~shadowed ~splice_shadowed (r : Syntax.Type_expr.row) =
     match r.txt with
     | Empty | Var _ -> ()

@@ -292,6 +292,15 @@ and type_expr t : Type_expr.t =
          ; (fun t -> Curried_arrow (moded t, side_mode t, moded t))
          ; (fun t ->
              Implicit_arrow (loc (uident t), simple_module_type t, moded t))
+         ; (fun t ->
+             Coroutine
+               { arg = moded t
+               ; yield = moded t
+               ; ret = moded t
+               ; frame = frame_opt t
+               })
+         ; (fun t ->
+             Unboxed_arrow { arg = moded t; ret = moded t; frame = frame_opt t })
          ; (fun t -> Tuple (list t ~min:2 ~max:3 type_expr))
          ; (fun t ->
              Code
@@ -314,6 +323,18 @@ and type_expr t : Type_expr.t =
          ; (fun t -> Recursive (type_expr t, loc (pick t [ "a"; "b" ])))
          ; (fun t -> Splice (expr t))
          ])
+
+and frame_opt t : Type_expr.Frame.t option =
+  match int t 4 with
+  | 0 -> None
+  | 1 -> Some Wildcard
+  | 2 -> Some (Type (loc (Var (pick t [ "k"; "f" ]) : Type_expr.desc)))
+  | _ ->
+    Some
+      (Type
+         (loc
+            (Type_expr.Con
+               (loc (decl_path t ~last:(if bool t then uident else lident)), []))))
 
 and pattern t : Pattern.t =
   loc
@@ -501,6 +522,21 @@ and expr t : Expr.t =
          ; (fun t -> Stack (expr t))
          ; (fun t -> Exclave (expr t))
          ; (fun t -> Region (expr t))
+         ; (fun t -> Yield (expr t))
+         ; (fun t -> Yield_from (expr t, expr t))
+         ; (fun t ->
+             Coroutine
+               { arg = pattern t
+               ; arg_annot =
+                   (if bool t
+                    then Annot.none
+                    else if bool t
+                    then { ty = Some (annot_type t); mode = None }
+                    else { ty = None; mode = Some (mode_expr t) })
+               ; ret_annot = Option.some_if (bool t) (moded t)
+               ; body = expr t
+               ; unboxed_closure = bool t
+               })
          ; (fun t -> Nontail (loc (Expr.App (expr t, expr t))))
          ; (fun t ->
              Annotated

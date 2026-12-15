@@ -194,6 +194,10 @@ module Stag = struct
       let t = name [ "Stag"; "Type_expr"; "Bound_lock" ] "t"
     end
 
+    module Frame = struct
+      let t = name [ "Stag"; "Type_expr"; "Frame" ] "t"
+    end
+
     module Row = struct
       let t = name [ "Stag"; "Type_expr"; "Row" ] "t"
     end

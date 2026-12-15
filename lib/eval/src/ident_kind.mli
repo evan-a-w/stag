@@ -4,6 +4,8 @@ open! Import
 
 type t =
   | Lower (** A lowercase identifier, not a keyword. *)
+  | Type_name (** As [Lower], or [yield]. *)
+  | Frame_name (** As [Type_name], or a capitalized frame name like [Read_k]. *)
   | Binder (** As [Lower], or [_]: a let's name or a parameter. *)
   | Upper
   | Label (** Written after a backtick. *)
@@ -21,6 +23,8 @@ val accepts : t -> string -> bool
 module Decl_path_kind : sig
   type t =
     | Lower
+    | Type
+    | Frame
     | Upper
     | Module
   [@@deriving sexp_of]

@@ -477,6 +477,15 @@ module Expr = struct
           ; expr : t
           }
       | Apply_macro of Syntax.Macro.t * Syntax.Expr.t
+      | Coroutine of
+          { arg : Pattern.t
+          ; arg_annot : Syntax.Annot.t
+          ; ret_annot : Syntax.Type_expr.t option
+          ; body : t
+          ; unboxed_closure : bool
+          }
+      | Yield of t
+      | Yield_from of t * t
       | Error
   end
 
@@ -605,6 +614,16 @@ module Expr = struct
     | Let_module { name; mty; mod_expr; body; implicit_ } ->
       Let_module { name; mty; mod_expr; body = sub body; implicit_ }
     | Apply_macro (macro, inner) -> Apply_macro (macro, inner)
+    | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
+      Coroutine
+        { arg = Pattern.Syntax arg
+        ; arg_annot
+        ; ret_annot
+        ; body = sub body
+        ; unboxed_closure
+        }
+    | Yield inner -> Yield (sub inner)
+    | Yield_from (co, arg) -> Yield_from (sub co, sub arg)
     | Antiquote _ | Error -> Error
   ;;
 

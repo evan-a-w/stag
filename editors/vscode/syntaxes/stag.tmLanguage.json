@@ -245,7 +245,7 @@
     },
     "attribute": {
       "name": "meta.attribute.stag",
-      "begin": "(\\[)(@{1,3})(?!@)\\s*(implicit(\\.)fallback(?![A-Za-z0-9_'])|(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)(?:\\.(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+))*)",
+      "begin": "(\\[)(@{1,3})(?!@)\\s*(implicit(\\.)fallback(?![A-Za-z0-9_'])|(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)(?:\\.(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+))*)",
       "beginCaptures": {
         "1": {
           "name": "punctuation.section.attribute.begin.stag"
@@ -351,7 +351,7 @@
     "quote": {
       "name": "meta.quote.stag",
       "begin": "\\.<",
-      "end": ">\\.",
+      "end": "(?<!=)(?<!=>)>\\.",
       "beginCaptures": {
         "0": {
           "name": "keyword.control.quote.begin.stag"
@@ -690,7 +690,7 @@
           }
         },
         {
-          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)(\\[[^\\]]*\\])\\s*(:)\\s*(unsized)(?![A-Za-z0-9_'])",
+          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(yield(?![A-Za-z0-9_'])(?!\\.)|(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))[a-z_][A-Za-z0-9_']*)(\\[[^\\]]*\\])\\s*(:)\\s*(unsized)(?![A-Za-z0-9_'])",
           "captures": {
             "1": {
               "name": "storage.type.type.stag"
@@ -717,7 +717,7 @@
           }
         },
         {
-          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)(?:\\s*(:)\\s*(unsized)(?![A-Za-z0-9_']))?",
+          "match": "\\b(type)\\s+(?:(nonrec)\\s+)?(yield(?![A-Za-z0-9_'])(?!\\.)|(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))[a-z_][A-Za-z0-9_']*)(?:\\s*(:)\\s*(unsized)(?![A-Za-z0-9_']))?",
           "captures": {
             "1": {
               "name": "storage.type.type.stag"
@@ -788,7 +788,7 @@
           }
         },
         {
-          "match": "\\b(let)\\s+(nonrec|mut)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
+          "match": "\\b(let)\\s+(nonrec|mut)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
           "captures": {
             "1": {
               "name": "keyword.other.let.stag"
@@ -802,7 +802,7 @@
           }
         },
         {
-          "match": "\\b(let)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
+          "match": "\\b(let)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
           "captures": {
             "1": {
               "name": "keyword.other.let.stag"
@@ -824,7 +824,7 @@
           }
         },
         {
-          "match": "\\b(val)\\s+(?:(mut)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
+          "match": "\\b(val)\\s+(?:(mut)\\s+)?(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
           "captures": {
             "1": {
               "name": "keyword.other.val.stag"
@@ -838,7 +838,7 @@
           }
         },
         {
-          "match": "\\b(external)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
+          "match": "\\b(external)\\s+(?!(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)(?![A-Za-z0-9_']))([a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)",
           "captures": {
             "1": {
               "name": "keyword.other.external.stag"
@@ -853,7 +853,7 @@
     "keyword": {
       "patterns": [
         {
-          "match": "\\b(match|with)(?![A-Za-z0-9_'])(?:(\\.)(?=[A-Za-z_]))?",
+          "match": "\\b(match|with|yield|yield_from)(?![A-Za-z0-9_'])(?:(\\.)(?=[A-Za-z_]))?",
           "captures": {
             "1": {
               "name": "keyword.control.$1.stag"
@@ -879,7 +879,7 @@
           "match": "\\b(true|false)(?![A-Za-z0-9_'])"
         },
         {
-          "match": "\\b((?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false))(?![A-Za-z0-9_'])(?:(\\.)(?=[A-Za-z_]))?",
+          "match": "\\b((?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false))(?![A-Za-z0-9_'])(?:(\\.)(?=[A-Za-z_]))?",
           "captures": {
             "1": {
               "name": "keyword.other.$1.stag"
@@ -894,7 +894,7 @@
     "code-type": {
       "name": "meta.type.code.stag",
       "begin": "<(?![-=])",
-      "end": ">(?![.=])|(?=>\\.)",
+      "end": "(?<!=)(?<!=>)>(?![.=])|(?<!=)(?<!=>)(?=>\\.)",
       "beginCaptures": {
         "0": {
           "name": "punctuation.definition.code-type.begin.stag"
@@ -913,7 +913,7 @@
     },
     "code-type-context": {
       "name": "meta.type.code.context.stag",
-      "begin": "(?<=[^-=]>)\\s*(\\{)(?![a-z_]*\\|)",
+      "begin": "(?<=[^-=]>)(?<!=>>)\\s*(\\{)(?![a-z_]*\\|)",
       "end": "\\}",
       "beginCaptures": {
         "1": {
@@ -984,7 +984,7 @@
       "match": "\\b(?:[a-z][A-Za-z0-9_']*|_[A-Za-z0-9_']+)(?=\\[)"
     },
     "field": {
-      "match": "(\\.)(?!(?:(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)|let%(?:expect_test|bench)|(?:module|include|end)%inline)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)",
+      "match": "(\\.)(?!(?:(?:let|rec|nonrec|mut|stack_|exclave_|region_|global_|forget|in|match|with|fun|yield|yield_from|exception|external|type|of|module|implicit|struct|sig|functor|val|include|end|true|false)|let%(?:expect_test|bench)|(?:module|include|end)%inline)(?![A-Za-z0-9_']))([a-z_][A-Za-z0-9_']*)",
       "captures": {
         "1": {
           "name": "punctuation.accessor.stag"
@@ -1017,8 +1017,12 @@
           "match": "<=|>="
         },
         {
+          "name": "keyword.operator.unboxed-closure.stag",
+          "match": "=>>"
+        },
+        {
           "name": "keyword.operator.implies.stag",
-          "match": "=>(?!\\.)"
+          "match": "=>"
         },
         {
           "name": "keyword.control.quote.end.stag",

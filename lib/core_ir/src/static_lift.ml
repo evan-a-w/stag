@@ -677,6 +677,9 @@ let expected_prelude_constructors =
         ; "Let_module"
         ; "Sealed"
         ; "Apply_macro"
+        ; "Coroutine"
+        ; "Yield"
+        ; "Yield_from"
         ] )
     ]
 ;;

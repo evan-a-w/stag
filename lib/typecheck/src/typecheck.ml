@@ -1780,6 +1780,27 @@ and expr_type_of_view
        fail (Typecheck_error.create ~loc (Malformed_struct_quote message)))
   | Apply_macro (macro, inner) ->
     apply_macro_type ?expected ~hint t scope ~at ~loc macro inner
+  | Coroutine { unboxed_closure; _ } ->
+    fail
+      (Typecheck_error.create
+         ~loc
+         (Unsupported
+            (if unboxed_closure
+             then
+               "unboxed closure expressions are not yet supported in the \
+                typechecker"
+             else
+               "coroutine expressions are not yet supported in the typechecker")))
+  | Yield _ ->
+    fail
+      (Typecheck_error.create
+         ~loc
+         (Unsupported "`yield` is not yet supported in the typechecker"))
+  | Yield_from _ ->
+    fail
+      (Typecheck_error.create
+         ~loc
+         (Unsupported "`yield_from` is not yet supported in the typechecker"))
   | Type ty ->
     (match
        Type_env.elaborate

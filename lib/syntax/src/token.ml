@@ -26,6 +26,8 @@ type t =
   | Match
   | With
   | Fun
+  | Yield
+  | Yield_from
   | Exception
   | External
   | Type
@@ -57,6 +59,8 @@ type t =
   | Equal
   | Bar
   | Arrow
+  | Fat_arrow
+  | Fat_arrow_gt
   | Larrow
   | Star
   | Amp
@@ -99,6 +103,8 @@ let keyword = function
   | "match" -> Some Match
   | "with" -> Some With
   | "fun" -> Some Fun
+  | "yield" -> Some Yield
+  | "yield_from" -> Some Yield_from
   | "exception" -> Some Exception
   | "external" -> Some External
   | "type" -> Some Type
@@ -139,6 +145,8 @@ let to_string = function
   | Match -> "match"
   | With -> "with"
   | Fun -> "fun"
+  | Yield -> "yield"
+  | Yield_from -> "yield_from"
   | Exception -> "exception"
   | External -> "external"
   | Type -> "type"
@@ -170,6 +178,8 @@ let to_string = function
   | Equal -> "="
   | Bar -> "|"
   | Arrow -> "->"
+  | Fat_arrow -> "=>"
+  | Fat_arrow_gt -> "=>>"
   | Larrow -> "<-"
   | Star -> "*"
   | Amp -> "&"
@@ -231,6 +241,8 @@ let ends_atom : t -> bool = function
   | Match
   | With
   | Fun
+  | Yield
+  | Yield_from
   | Exception
   | External
   | Type
@@ -258,6 +270,8 @@ let ends_atom : t -> bool = function
   | Equal
   | Bar
   | Arrow
+  | Fat_arrow
+  | Fat_arrow_gt
   | Larrow
   | Star
   | Amp
@@ -292,6 +306,8 @@ let ends_code : t -> bool = function
   | Splice
   | Equal
   | Arrow
+  | Fat_arrow
+  | Fat_arrow_gt
   | Larrow
   | Colon
   | Bar
@@ -310,6 +326,8 @@ let ends_code : t -> bool = function
   | Let_bench
   | Match
   | Fun
+  | Yield
+  | Yield_from
   | Functor
   | Exception
   | External
@@ -375,6 +393,8 @@ let follows = function
   | In
   | With
   | Arrow
+  | Fat_arrow
+  | Fat_arrow_gt
   | Equal -> true
   | _ -> false
 ;;

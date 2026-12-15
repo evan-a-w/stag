@@ -64,6 +64,12 @@ let peek_at t n =
 
 let peek t = peek_at t 0
 let loc t = t.tokens.(t.pos).loc
+
+let loc_at t n =
+  let i = t.pos + n in
+  t.tokens.(if i >= t.limit then Array.length t.tokens - 1 else i).loc
+;;
+
 let prev_loc t = t.tokens.(t.pos - 1).loc
 let is t token = Token.equal (peek t) token
 
@@ -206,6 +212,21 @@ let lident t ~what =
   | _ -> expected t what
 ;;
 
+(* Type names also allow [yield], so module types like [Coroutine] can declare
+   an associated [type yield] and refer to [C.yield] / [with type yield = ...]. *)
+let type_lident t ~what =
+  match peek t with
+  | Lident name ->
+    let loc = loc t in
+    advance t;
+    located ~loc name
+  | Yield ->
+    let loc = loc t in
+    advance t;
+    located ~loc "yield"
+  | _ -> expected t what
+;;
+
 let uident t ~what =
   match peek t with
   | Uident name ->
@@ -244,10 +265,15 @@ let tyvar t =
     name is capitalized. With [applications], its modules may apply functors to
     module paths: [F(A).M.x]; with [`Not_last], but not its last, whose
     arguments are left to parse. *)
-let rec path ?(applications = `No) t ~what =
+let rec path ?(applications = `No) ?(allow_yield = false) t ~what =
   let start = loc t in
   let root = is t Root in
   if root then advance t;
+  let is_seg : Token.t -> bool = function
+    | Uident _ | Lident _ -> true
+    | Yield -> allow_yield
+    | _ -> false
+  in
   let rec args acc =
     match peek t, peek_at t 1 with
     | Lparen, (Uident _ | Root) ->
@@ -275,14 +301,14 @@ let rec path ?(applications = `No) t ~what =
       advance t;
       let segment = Path.Segment.Apply (name, args []) in
       (match peek t, peek_at t 1, applications with
-       | Dot, (Uident _ | Lident _), _ ->
+       | Dot, next, _ when is_seg next ->
          advance t;
          go (segment :: acc)
        | _, _, `Not_last ->
          t.pos <- before + 1;
          List.rev (Path.Segment.Name name :: acc), true
        | _, _, (`Yes | `No) -> List.rev (segment :: acc), true)
-    | Uident name, Dot, (Uident _ | Lident _) ->
+    | Uident name, Dot, next when is_seg next ->
       advance t;
       advance t;
       go (Path.Segment.Name name :: acc)
@@ -292,6 +318,9 @@ let rec path ?(applications = `No) t ~what =
     | Lident name, _, _ ->
       advance t;
       List.rev (Path.Segment.Name name :: acc), false
+    | Yield, _, _ when allow_yield ->
+      advance t;
+      List.rev (Path.Segment.Name "yield" :: acc), false
     | _ -> expected t what
   in
   let segments, capitalized = go [] in
@@ -300,8 +329,8 @@ let rec path ?(applications = `No) t ~what =
   , capitalized )
 ;;
 
-let lowercase_path ?applications t ~what =
-  match path ?applications t ~what with
+let lowercase_path ?applications ?allow_yield t ~what =
+  match path ?applications ?allow_yield t ~what with
   | path, false -> path
   | _, true ->
     t.pos <- t.pos - 1;
@@ -324,9 +353,11 @@ let starts_type : Token.t -> bool = function
   | Lident _
   | Uident _
   | Root
+  | Yield
   | Lparen
   | Lbrace
   | Lbracket
+  | Lbracket_bar
   | Less
   | Splice -> true
   | _ -> false
@@ -817,6 +848,44 @@ let misplaced_mode =
    local -> u`, or on an annotation, as in `(x : t @ local)`"
 ;;
 
+(* At [=] followed by
+   [[]: whether a coroutine yield bracket [=[y]=>] follows. Checks that the matching []]
+   is followed by [=>], and that what starts inside [[...]] can start a type
+   (not a polymorphic variant tag like [`A], so [where 'a = [`A | `B] => int]
+   still parses as an equality with an unboxed arrow on the right). If [=],
+   [[], []], and [=>] are glued as [=[]=>], return true so we report a clear
+   coroutine error without hijacking [where 'a =[] => int]. *)
+let coroutine_bracket_ahead t =
+  if not (is t Equal && Token.equal (peek_at t 1) Lbracket)
+  then false
+  else (
+    let glued_empty_coroutine =
+      (loc_at t 0).stop.#offset = (loc_at t 1).start.#offset
+      && Token.equal (peek_at t 2) Rbracket
+      && Token.equal (peek_at t 3) Fat_arrow
+      && (loc_at t 2).stop.#offset = (loc_at t 3).start.#offset
+    in
+    if glued_empty_coroutine
+    then true
+    else if not (starts_type (peek_at t 2))
+    then false
+    else (
+      let rec scan i ~depth =
+        match peek_at t i with
+        | Eof -> false
+        | Lbracket | Lbracket_bar | Expect_open | Generated_open | Dot_lbracket
+          -> scan (i + 1) ~depth:(depth + 1)
+        | Rbracket ->
+          if depth = 1
+          then Token.equal (peek_at t (i + 1)) Fat_arrow
+          else scan (i + 1) ~depth:(depth - 1)
+        | Bar_rbracket ->
+          if depth = 1 then false else scan (i + 1) ~depth:(depth - 1)
+        | _ -> scan (i + 1) ~depth
+      in
+      scan 2 ~depth:1))
+;;
+
 (* A type that is not [t @ m]. *)
 let rec type_expr t : Type_expr.t =
   let ty = moded_type_expr t in
@@ -853,6 +922,27 @@ and moded_type_expr t : Type_expr.t =
         located
           ~loc:(Loc.merge domain.loc codomain.loc)
           (Type_expr.Arrow (domain, codomain))))
+    else if is t Fat_arrow
+    then (
+      advance t;
+      let ret = moded_type_expr t in
+      located
+        ~loc:(Loc.merge domain.loc ret.loc)
+        (Type_expr.Unboxed_arrow { arg = domain; ret; frame = None }))
+    else if coroutine_bracket_ahead t
+    then (
+      advance t;
+      let open_loc = loc t in
+      advance t;
+      if is t Rbracket
+      then fail (loc t) "expected a yield type inside `=[...]=>`";
+      let yield = moded_type_expr t in
+      close t Rbracket ~opener:Lbracket ~open_loc;
+      expect t Fat_arrow;
+      let ret = moded_type_expr t in
+      located
+        ~loc:(Loc.merge domain.loc ret.loc)
+        (Type_expr.Coroutine { arg = domain; yield; ret; frame = None }))
     else domain
 
 and arrow_operand t : Type_expr.t =
@@ -902,6 +992,8 @@ and type_app t : Type_expr.t =
         if is t Lbracket && not (any_attribute_ahead t)
         then fail (loc t) "type arguments are written once";
         since t ty.loc (Type_expr.Con (path, args))
+      | Coroutine { frame = Some _; _ } | Unboxed_arrow { frame = Some _; _ } ->
+        fail (loc t) "coroutine frame is written once"
       | _ ->
         fail (loc t) "only type constructors like `list` take type arguments")
     else ty
@@ -971,8 +1063,10 @@ and type_atom t : Type_expr.t =
   | Tyvar _ | Weak_tyvar _ ->
     let var = tyvar t in
     located ~loc:var.loc (Var var.txt : Type_expr.desc)
-  | Lident _ | Uident _ | Root ->
-    let path = lowercase_path ~applications:`Yes t ~what:"a type name" in
+  | Lident _ | Uident _ | Root | Yield ->
+    let path =
+      lowercase_path ~applications:`Yes ~allow_yield:true t ~what:"a type name"
+    in
     located ~loc:path.loc (Type_expr.Con (path, []))
   | Lparen when Token.equal (peek_at t 1) Module ->
     advance t;
@@ -997,7 +1091,32 @@ and type_atom t : Type_expr.t =
         else ty
       in
       close t Rparen ~opener:Lparen ~open_loc:start;
-      since t start ty.txt)
+      let ty = since t start ty.txt in
+      let attach_frame =
+        match ty.txt with
+        | Type_expr.Coroutine ({ frame = None; _ } as c) ->
+          Some (fun frame -> Type_expr.Coroutine { c with frame = Some frame })
+        | Unboxed_arrow ({ frame = None; _ } as u) ->
+          Some
+            (fun frame -> Type_expr.Unboxed_arrow { u with frame = Some frame })
+        | _ -> None
+      in
+      match attach_frame with
+      | Some with_frame when is t Lbracket && not (any_attribute_ahead t) ->
+        let bracket_loc = loc t in
+        advance t;
+        let frame : Type_expr.Frame.t =
+          if is t Rbracket
+          then fail (loc t) "expected a frame type or `_`, found `]`"
+          else if is t Underscore
+          then (
+            advance t;
+            Wildcard)
+          else Type (frame_type t)
+        in
+        close t Rbracket ~opener:Lbracket ~open_loc:bracket_loc;
+        since t start (with_frame frame)
+      | _ -> ty)
   | Lbrace ->
     let row = record_row t in
     since t start (Type_expr.Record row)
@@ -1015,6 +1134,33 @@ and type_atom t : Type_expr.t =
     let e = t.spliced_expr t in
     since t start (Type_expr.Splice e)
   | _ -> expected t "a type"
+
+(** A coroutine frame type inside [(a =[y]=> r)[...]], allowing nominal
+    uppercase frame identifiers like [Read_k] or [Incr.Read_k] in addition to
+    ordinary type expressions like ['k] or [M.k['a]]. *)
+and frame_type t : Type_expr.t =
+  match peek t with
+  | Uident _ | Root ->
+    let saved = t.pos in
+    let p, capitalized =
+      path ~applications:`Not_last ~allow_yield:true t ~what:"a frame type"
+    in
+    if capitalized
+    then (
+      let ty = located ~loc:p.loc (Type_expr.Con (p, [])) in
+      if is t Lbracket && not (any_attribute_ahead t)
+      then (
+        let args =
+          delimited t ~opener:Lbracket ~close:Rbracket ~sep:Comma ~item:type_arg
+        in
+        if List.is_empty args
+        then fail (prev_loc t) "expected a type argument, found `]`";
+        since t ty.loc (Type_expr.Con (p, args)))
+      else ty)
+    else (
+      t.pos <- saved;
+      type_expr t)
+  | _ -> type_expr t
 
 (** A code type's context, [{x : t; ...; ..'r}]. *)
 and context_row t =
@@ -1296,9 +1442,8 @@ let type_bounds t =
         less_equal ();
         let upper = tyvar t in
         Presence_bound { lower; upper }
-      | Tyvar _, Equal, Greater ->
+      | Tyvar _, Fat_arrow, _ ->
         let guard = tyvar t in
-        advance t;
         advance t;
         conditional ~guard:(Some guard)
       | _ -> conditional ~guard:None
@@ -1915,30 +2060,148 @@ and store_target (target : Expr.t) : Expr.t -> Expr.desc =
          keyword)
   | _ -> fail target.loc "only a variable or a dereference can be assigned to"
 
-and fun_ t ~seq : Expr.t =
-  let start = loc t in
-  expect t Fun;
-  let implicit_params = implicit_params t in
-  let params = params t in
-  if List.is_empty implicit_params && List.is_empty params
-  then (
-    match peek t with
-    | Uident _
-    | Label _
-    | Int _
-    | Char _
-    | String _
-    | True
-    | False
-    | Lbrace
+(* After [fun]: whether [=>] or [=>>] follows the parameter(s) (and optional
+   return annotation) at depth 0, before [->] or any expression terminator. *)
+and is_coroutine_fun t =
+  let rec scan i ~depth ~angle =
+    match peek_at t i with
+    | (Fat_arrow | Fat_arrow_gt) when depth = 0 && angle = 0 -> true
+    | Arrow
+    | Eof
+    | Semi
+    | In
+    | End
+    | End_inline
+    | Bar
+    | With
+    | Rparen
+    | Rbracket
+    | Rbrace
+    | Bar_rbracket
+    | Quote_close
+    | Let
+    | Match
+    | Fun
+    | Type
+    | Module
+    | Val
+    | Exception
+    | Include
+    | Struct
+    | Sig
+    | Functor
+    | Yield_from
+      when depth = 0 && angle = 0 -> false
+    | Eof -> false
+    | Less when depth = 0 -> scan (i + 1) ~depth ~angle:(angle + 1)
+    | Greater when depth = 0 && angle > 0 ->
+      scan (i + 1) ~depth ~angle:(angle - 1)
+    | Lparen
     | Lbracket
-    | Lbracket_bar -> fail (loc t) pattern_parameter
-    | _ -> expected t "a parameter");
-  expect t Arrow;
+    | Lbracket_bar
+    | Lbrace
+    | Expect_open
+    | Generated_open
+    | Dot_lbracket
+    | Dot_lbrace
+    | Quote_open -> scan (i + 1) ~depth:(depth + 1) ~angle
+    | Rparen | Rbracket | Bar_rbracket | Rbrace | Quote_close ->
+      if depth = 0 then false else scan (i + 1) ~depth:(depth - 1) ~angle
+    | _ -> scan (i + 1) ~depth ~angle
+  in
+  scan 0 ~depth:0 ~angle:0
+
+and coroutine_arg t : Pattern.t * Annot.t =
+  let start = loc t in
+  match peek t with
+  | Underscore ->
+    advance t;
+    located ~loc:start Pattern.Any, Annot.none
+  | Lident name ->
+    advance t;
+    located ~loc:start (Pattern.Var name), Annot.none
+  | Lparen ->
+    advance t;
+    if is t Rparen
+    then (
+      advance t;
+      since t start (Pattern.Lit Lit.Unit), Annot.none)
+    else (
+      let p = pattern t in
+      let a =
+        match peek t with
+        | Colon | At -> annot t
+        | _ -> Annot.none
+      in
+      close t Rparen ~opener:Lparen ~open_loc:start;
+      p, a)
+  | _ -> expected t "a parameter"
+
+and coroutine_fun t ~start ~seq : Expr.t =
+  let ips = implicit_params t in
+  if not (List.is_empty ips)
+  then fail start "a coroutine cannot take implicit module parameters";
+  if is t Fat_arrow || is t Fat_arrow_gt then expected t "a parameter";
+  let arg, arg_annot = coroutine_arg t in
+  let ret_annot =
+    if is t Colon
+    then (
+      advance t;
+      Some (arrow_operand t))
+    else None
+  in
+  let unboxed_closure =
+    match peek t with
+    | Fat_arrow ->
+      advance t;
+      false
+    | Fat_arrow_gt ->
+      advance t;
+      true
+    | Lbrace
+      when match peek_at t 1 with
+           | Uident _ -> true
+           | _ -> false ->
+      fail (loc t) "a coroutine cannot take implicit module parameters"
+    | Lident _ | Underscore | Lparen ->
+      fail
+        (loc t)
+        "a coroutine takes a single argument; use a tuple pattern like fun (x, \
+         y) => ..."
+    | _ -> expected t "`=>` or `=>>`"
+  in
   let body = expr t ~seq in
   expr_at
     ~loc:(Loc.merge start body.loc)
-    (Expr.Fun (implicit_params, params, body))
+    (Expr.Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure })
+
+and fun_ t ~seq : Expr.t =
+  let start = loc t in
+  expect t Fun;
+  if is_coroutine_fun t
+  then coroutine_fun t ~start ~seq
+  else (
+    let implicit_params = implicit_params t in
+    let params = params t in
+    if List.is_empty implicit_params && List.is_empty params
+    then (
+      match peek t with
+      | Uident _
+      | Label _
+      | Int _
+      | Char _
+      | String _
+      | True
+      | False
+      | Lbrace
+      | Lbracket
+      | Lbracket_bar -> fail (loc t) pattern_parameter
+      | _ -> expected t "a parameter");
+    expect t Arrow;
+    let body = expr t ~seq in
+    expr_at
+      ~loc:(Loc.merge start body.loc)
+      (Expr.Fun (implicit_params, params, body)))
 
 and match_ t ~seq : Expr.t =
   let start = loc t in
@@ -2033,6 +2296,11 @@ and tuple_item t ~seq : Expr.t =
   | Fun -> fun_ t ~seq
   | Stack_ | Exclave_ | Region_ -> region t ~seq
   | Forget -> forget t ~seq
+  | Yield ->
+    let start = loc t in
+    advance t;
+    let body = tuple_item t ~seq in
+    expr_at ~loc:(Loc.merge start body.loc) (Expr.Yield body)
   | _ -> construct t
 
 (** [stack_ e], [exclave_ e] or [region_ e]: [e] is a tuple's item, so
@@ -2108,6 +2376,11 @@ and construct ?(in_argument = false) t : Expr.t =
   | Type ->
     advance t;
     expr_since t start (Type (type_app t))
+  | Yield_from ->
+    advance t;
+    let co = splice t in
+    let arg = splice t in
+    expr_since t start (Yield_from (co, arg))
   | _ -> app ~in_argument t
 
 (* At [{], whether it is an explicit implicit module argument [{M}], [{M.N}],
@@ -2634,7 +2907,7 @@ let type_kind t ~(parsed : Type_decl.Kind.t -> unit) : Type_decl.Kind.t =
 (* [salvage] is told what parsed of it so far, as it is parsed. *)
 let type_decl ?(allow_unsized = true) t ~salvage : Type_decl.t =
   let nonrec_ = nonrec_ t in
-  let name = lident t ~what:"a type name" in
+  let name = type_lident t ~what:"a type name" in
   let salvage params kind =
     salvage { Type_decl.name; params; kind = Malformed kind; nonrec_ }
   in
@@ -3795,7 +4068,7 @@ let interface_parts ?(parsed = ref []) t : Interface.t =
       let name =
         match peek t with
         | Uident _ -> Some (uident t ~what:"a module name")
-        | Lident _ -> Some (lident t ~what:"a value or type name")
+        | Lident _ | Yield -> Some (type_lident t ~what:"a value or type name")
         | _ -> None
       in
       let rec items acc =

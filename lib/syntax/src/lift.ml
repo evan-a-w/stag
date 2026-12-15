@@ -21,6 +21,8 @@ let indirect_constructors =
   ; stag [ "Type_expr" ] "Modality", 2
   ; stag [ "Type_expr" ] "Curried_arrow", 3
   ; stag [ "Type_expr" ] "Bounded", 2
+  ; stag [ "Type_expr" ] "Coroutine", 1
+  ; stag [ "Type_expr" ] "Unboxed_arrow", 1
   ; stag [ "Type_expr"; "Row" ] "Extend", 3
   ; stag [ "Type_expr"; "Row" ] "Absent", 2
   ; stag [ "Module_type" ] "With", 2
@@ -72,6 +74,9 @@ let indirect_constructors =
   ; stag [ "Expr" ] "Attributed", 2
   ; stag [ "Expr" ] "Let_module", 1
   ; stag [ "Expr" ] "Apply_macro", 2
+  ; stag [ "Expr" ] "Coroutine", 1
+  ; stag [ "Expr" ] "Yield", 1
+  ; stag [ "Expr" ] "Yield_from", 2
   ; stag [ "Toplevel" ] "Attributed", 2
   ; stag [ "Toplevel" ] "Apply", 2
   ; stag [ "Mode_expr" ] "Exclave", 1
@@ -348,10 +353,33 @@ module Make (B : Builder) = struct
       | Implicit_arrow (param, mty, res) ->
         con "Implicit_arrow" [ name param; module_type mty; type_expr res ]
       | Package mty -> con "Package" [ module_type mty ]
+      | Coroutine { arg; yield; ret; frame = f } ->
+        con
+          "Coroutine"
+          [ B.record
+              [ "arg", type_expr arg
+              ; "yield", type_expr yield
+              ; "ret", type_expr ret
+              ; "frame", option frame f
+              ]
+          ]
+      | Unboxed_arrow { arg; ret; frame = f } ->
+        con
+          "Unboxed_arrow"
+          [ B.record
+              [ "arg", type_expr arg
+              ; "ret", type_expr ret
+              ; "frame", option frame f
+              ]
+          ]
       | Splice e ->
         (match A.antiquote Type_expr e with
          | Some lifted -> lifted
          | None -> con "Splice" [ expr e ])
+
+    and frame : Type_expr.Frame.t -> B.t = function
+      | Wildcard -> con (stag [ "Type_expr"; "Frame" ] "Wildcard") []
+      | Type ty -> con (stag [ "Type_expr"; "Frame" ] "Type") [ type_expr ty ]
 
     and bound_lock ({ txt; loc = _ } : Type_expr.Bound.Lock.t Located.t) =
       let con = con_in [ "Type_expr"; "Bound_lock" ] in
@@ -671,6 +699,19 @@ module Make (B : Builder) = struct
           ]
       | In_viewpoint sealed -> con "Sealed" [ B.sealed_expr sealed ]
       | Apply_macro (m, e) -> con "Apply_macro" [ macro m; expr e ]
+      | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
+        con
+          "Coroutine"
+          [ B.record
+              [ "arg", pattern arg
+              ; "arg_annot", annot arg_annot
+              ; "ret_annot", option type_expr ret_annot
+              ; "body", expr body
+              ; "unboxed_closure", B.bool unboxed_closure
+              ]
+          ]
+      | Yield e -> con "Yield" [ expr e ]
+      | Yield_from (c, a) -> con "Yield_from" [ expr c; expr a ]
       | Antiquote i ->
         raise_s [%message "Lift: unexpanded antiquote placeholder" (i : int)]
       | Error -> raise_s [%message "Lift: an expression that did not parse"]

@@ -422,6 +422,7 @@ module Kind = struct
         }
     | Already_reported of Error_sink.Reported.t
     | Alias_unresolvable of Module_path.t
+    | Unsupported of string
     | Internal_error of Error.t
   [@@deriving sexp_of]
 end
@@ -717,6 +718,7 @@ let splice_evaluation_error t =
     | Higher_rank_implicit
     | Already_reported _
     | Alias_unresolvable _
+    | Unsupported _
     | Internal_error _ -> None
   in
   of_kind t.kind
@@ -1856,6 +1858,7 @@ let rec kind_message (kind : Kind.t) ~show =
   | Higher_rank_implicit ->
     "Implicitly parameterised values cannot escape as first-class or \
      higher-rank values"
+  | Unsupported message -> sprintf "Unsupported: %s" message
   | Internal_error error ->
     sprintf "Internal error in the checker: %s" (Error.to_string_hum error)
 ;;

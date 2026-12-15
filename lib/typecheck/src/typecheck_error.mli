@@ -519,6 +519,8 @@ module Kind : sig
     | Alias_unresolvable of Module_path.t
     (** [Already_reported], for a path through the alias module of this
         canonical name, which failed to resolve. *)
+    | Unsupported of string
+    (** A parsed language construct not yet implemented in the typechecker. *)
     | Internal_error of Error.t
     (** A bug in the checker, rather than in the program. *)
   [@@deriving sexp_of]

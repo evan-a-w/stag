@@ -193,6 +193,10 @@ module Stag : sig
       val t : Canonical_name.t
     end
 
+    module Frame : sig
+      val t : Canonical_name.t
+    end
+
     module Row : sig
       val t : Canonical_name.t
     end

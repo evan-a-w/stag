@@ -346,6 +346,7 @@ let decode
     ?(at =
       (`Plain
        : [ `Plain
+         | `Frame
          | `Arrow_side
          | `Member
          | `Annotation
@@ -365,7 +366,13 @@ let decode
            let arg i read = read_arg ~constructor values i read in
            match ctor, args_count values with
            | "Var", 1 -> Var (arg 0 (ident Tyvar))
-           | "Con", 2 -> Con (arg 0 (decl_path Lower), arg 1 (list type_arg))
+           | "Con", 2 ->
+             let path_kind : Decl_path_kind.t =
+               match at with
+               | `Frame -> Frame
+               | _ -> Type
+             in
+             Con (arg 0 (decl_path path_kind), arg 1 (list type_arg))
            | "Arrow", 2 ->
              Arrow
                ( arg 0 (type_expr ~at:`Arrow_side)
@@ -381,6 +388,21 @@ let decode
                , arg 1 module_type
                , arg 2 (type_expr ~at:`Arrow_side) )
            | "Package", 1 -> Package (arg 0 module_type)
+           | "Coroutine", 1 ->
+             arg 0 (fun co : Type_expr.desc ->
+               Coroutine
+                 { arg = field "arg" (type_expr ~at:`Arrow_side) co
+                 ; yield = field "yield" (type_expr ~at:`Arrow_side) co
+                 ; ret = field "ret" (type_expr ~at:`Arrow_side) co
+                 ; frame = field "frame" (option frame) co
+                 })
+           | "Unboxed_arrow", 1 ->
+             arg 0 (fun u : Type_expr.desc ->
+               Unboxed_arrow
+                 { arg = field "arg" (type_expr ~at:`Arrow_side) u
+                 ; ret = field "ret" (type_expr ~at:`Arrow_side) u
+                 ; frame = field "frame" (option frame) u
+                 })
            | "Tuple", 1 -> Tuple (arg 0 (components ~min:0 type_expr))
            | "Code", 1 ->
              arg 0 (fun code : Type_expr.desc ->
@@ -410,6 +432,7 @@ let decode
              (match at with
               | `Arrow_side -> Moded (arg 0 type_expr, arg 1 mode_expr)
               | `Plain
+              | `Frame
               | `Member
               | `Annotation
               | `Constrained_inner
@@ -463,8 +486,12 @@ let decode
                  | constraints ->
                    Constrained
                      (arg 0 (type_expr ~at:`Constrained_inner), constraints))
-              | `Plain | `Arrow_side | `Member | `Constrained_inner | `Type_arg
-                ->
+              | `Plain
+              | `Frame
+              | `Arrow_side
+              | `Member
+              | `Constrained_inner
+              | `Type_arg ->
                 unexpected
                   ~expected:
                     "a type without mode constraints: they are only on an \
@@ -476,7 +503,7 @@ let decode
                 (match arg 1 (list type_bound) with
                  | [] -> unexpected ~expected:"at least one type bound" cursor
                  | bounds -> Bounded (arg 0 type_expr, bounds))
-              | `Plain | `Arrow_side | `Member | `Type_arg ->
+              | `Plain | `Frame | `Arrow_side | `Member | `Type_arg ->
                 unexpected
                   ~expected:
                     "a type without a `where` bound: bounds are only on a \
@@ -488,7 +515,8 @@ let decode
                 Modality (arg 0 type_expr, arg 1 mode_expr)
               | `Val_sig ->
                 Modality (arg 0 (type_expr ~at:`Annotation), arg 1 mode_expr)
-              | `Plain | `Arrow_side | `Annotation | `Constrained_inner ->
+              | `Plain | `Frame | `Arrow_side | `Annotation | `Constrained_inner
+                ->
                 unexpected
                   ~expected:
                     "a type without a modality: a modality is only on a type \
@@ -496,6 +524,16 @@ let decode
                      in [ptr[t @@ external]]"
                   cursor)
            | _ -> raise Bad_arguments))
+  and frame cursor : Type_expr.Frame.t =
+    variant
+      Prelude_name.Stag.Type_expr.Frame.t
+      cursor
+      ~f:(fun ctor constructor values : Type_expr.Frame.t ->
+        let arg i read = read_arg ~constructor values i read in
+        match ctor, args_count values with
+        | "Wildcard", 0 -> Wildcard
+        | "Type", 1 -> Type (arg 0 (type_expr ~at:`Frame))
+        | _ -> raise Bad_arguments)
   and bound_lock cursor : Type_expr.Bound.Lock.t Located.t =
     Located.create
       ~loc
@@ -717,7 +755,8 @@ let decode
              let entry_at =
                match labels with
                | Lower -> `Arrow_side
-               | Upper | Label | Tyvar | Binder -> `Plain
+               | Type_name | Frame_name | Upper | Label | Tyvar | Binder ->
+                 `Plain
              in
              Extend
                ( arg 0 (name labels)
@@ -751,7 +790,7 @@ let decode
            | "Mode", 1 -> Mode (arg 0 (ident Tyvar))
            | _ -> raise Bad_arguments))
   and type_decl cursor : Type_decl.t =
-    { name = field "name" (name Lower) cursor
+    { name = field "name" (name Type_name) cursor
     ; params = field "params" (list type_param) cursor
     ; kind = field "kind" type_decl_kind cursor
     ; nonrec_ = false
@@ -1098,6 +1137,18 @@ let decode
                      | None -> unexpected ~expected:"a Stag.Sealed_expr.t" c)
                   | _ -> unexpected ~expected:"a Stag.Sealed_expr.t" c))
            | "Apply_macro", 2 -> Apply_macro (arg 0 macro, arg 1 expr)
+           | "Coroutine", 1 ->
+             arg 0 (fun co : Expr.desc ->
+               Coroutine
+                 { arg = field "arg" pattern co
+                 ; arg_annot = field "arg_annot" annot co
+                 ; ret_annot =
+                     field "ret_annot" (option (type_expr ~at:`Arrow_side)) co
+                 ; body = field "body" expr co
+                 ; unboxed_closure = field "unboxed_closure" bool co
+                 })
+           | "Yield", 1 -> Yield (arg 0 expr)
+           | "Yield_from", 2 -> Yield_from (arg 0 expr, arg 1 expr)
            | _ -> raise Bad_arguments))
   and attribute cursor ~position : Attribute.t =
     let attribute : Attribute.t =

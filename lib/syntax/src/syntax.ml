@@ -234,6 +234,21 @@ module Defs = struct
         pointer's type argument, as in [ptr[string @@ external]]. *)
     | Package of module_type
     (** [(module S)]: the type of a first-class module value. *)
+    | Coroutine of
+        { arg : type_expr
+        ; yield : type_expr
+        ; ret : type_expr
+        ; frame : frame option
+        } (** [(a =[y]=> r)['k]], [(a =[y]=> r)[_]], or [a =[y]=> r]. *)
+    | Unboxed_arrow of
+        { arg : type_expr
+        ; ret : type_expr
+        ; frame : frame option
+        } (** [a => b], [(a => b)['k]], or [(a => b)[_]]. *)
+
+  and frame =
+    | Wildcard
+    | Type of type_expr
 
   and row = row_desc Located.t
 
@@ -443,6 +458,16 @@ module Defs = struct
         viewpoint and optional sealed type; opaque in [Stag.Expr.t]. *)
     | Apply_macro of macro * expr
     (** [let%apply.M ... in body]: expression macro application. *)
+    | Coroutine of
+        { arg : pattern
+        ; arg_annot : annot
+        ; ret_annot : type_expr option
+        ; body : expr
+        ; unboxed_closure : bool [@sexp.bool]
+        }
+    (** [fun arg => body] (coroutine) or [fun arg =>> body] (unboxed closure). *)
+    | Yield of expr (** [yield e] *)
+    | Yield_from of expr * expr (** [yield_from c a] *)
     | Antiquote of int
     (** Placeholder for the [i]th antiquote while expanding a struct quote. *)
     | Error (** In place of what did not parse. *)
@@ -660,6 +685,27 @@ module Type_expr = struct
     | Recursive of t * Name.t
     | Modality of t * Mode_expr.t
     | Package of module_type
+    | Coroutine of
+        { arg : t
+        ; yield : t
+        ; ret : t
+        ; frame : frame option
+        }
+    | Unboxed_arrow of
+        { arg : t
+        ; ret : t
+        ; frame : frame option
+        }
+
+  module Frame = struct
+    type t = frame =
+      | Wildcard
+      | Type of type_expr
+
+    let sexp_of_t = sexp_of_frame
+    let compare = compare_frame
+    let equal = equal_frame
+  end
 
   type nonrec row_desc = row_desc =
     | Empty
@@ -897,6 +943,15 @@ module Expr = struct
         }
     | In_viewpoint of sealed_expr
     | Apply_macro of macro * t
+    | Coroutine of
+        { arg : Pattern.t
+        ; arg_annot : Annot.t
+        ; ret_annot : Type_expr.t option
+        ; body : t
+        ; unboxed_closure : bool
+        }
+    | Yield of t
+    | Yield_from of t * t
     | Antiquote of int
     | Error
 

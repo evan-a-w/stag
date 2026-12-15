@@ -269,6 +269,14 @@ module Syntax_at = struct
     | Apply_macro (m, inner) ->
       recurse (Syntax.Macro.to_expr m);
       recurse inner
+    | Coroutine { arg; arg_annot = _; ret_annot = _; body; unboxed_closure = _ }
+      ->
+      pattern t arg;
+      recurse body
+    | Yield inner -> recurse inner
+    | Yield_from (co, arg) ->
+      recurse co;
+      recurse arg
 
   and module_expr t ~bound_as (m : Syntax.Module_expr.t) =
     match m.txt with

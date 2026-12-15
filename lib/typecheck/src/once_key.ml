@@ -383,6 +383,7 @@ module Error_key = struct
       | Higher_rank_implicit
       | Already_reported
       | Alias_unresolvable of Module_path.t
+      | Unsupported of string
       | Internal_error of string
     [@@deriving compare, equal, hash, sexp_of]
 
@@ -633,6 +634,7 @@ module Error_key = struct
       | Higher_rank_implicit -> Higher_rank_implicit
       | Already_reported _ -> Already_reported
       | Alias_unresolvable s -> Alias_unresolvable s
+      | Unsupported s -> Unsupported s
       | Internal_error e -> Internal_error (Error.to_string_mach e)
     ;;
   end

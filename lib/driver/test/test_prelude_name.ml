@@ -145,6 +145,7 @@ let%expect_test "every name of [Prelude_name] names a declaration of the \
     prelude.Stag.Type_expr.Arg.t: variant type
     prelude.Stag.Type_expr.Bound.t: variant type
     prelude.Stag.Type_expr.Bound_lock.t: variant type
+    prelude.Stag.Type_expr.Frame.t: variant type
     prelude.Stag.Type_expr.Row.t: variant type
     prelude.Stag.Type_ref.t: abstract type
     prelude.Stag.Type_ref.Path.Prelude: constructor of type t

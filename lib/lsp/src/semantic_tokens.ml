@@ -83,6 +83,8 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Match
   | With
   | Fun
+  | Yield
+  | Yield_from
   | Exception
   | External
   | Type
@@ -107,6 +109,8 @@ let of_lexical : Stag_syntax.Token.t -> Token_type.t option = function
   | Percent_apply
   | Percent_percent_apply -> Some Macro
   | Arrow
+  | Fat_arrow
+  | Fat_arrow_gt
   | Larrow
   | Star
   | Amp

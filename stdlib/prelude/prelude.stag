@@ -963,6 +963,14 @@ module Stag = struct
       | Bounded of ptr[t * list[Bound.t]]
       (* [(module S)]: the type of a first-class module value. *)
       | Package of Module_type.t
+      (* [(a =[y]=> r)['k]], [(a =[y]=> r)[_]], or [a =[y]=> r]. *)
+      | Coroutine of ptr[{`arg : t; `yield : t; `ret : t; `frame : option[Frame.t]}]
+      (* [a => b], [(a => b)['k]], or [(a => b)[_]]. *)
+      | Unboxed_arrow of ptr[{`arg : t; `ret : t; `frame : option[Frame.t]}]
+
+    module Frame = struct
+      type t = Wildcard | Type of Type_expr.t
+    end
 
     (* Labels are those of polymorphic records and variants, except in the
        context of a code type, whose entries are variables. *)
@@ -1266,6 +1274,16 @@ module Stag = struct
       | Sealed of Sealed_expr.t
       (* [let%apply.M ... in body] *)
       | Apply_macro of ptr[Macro.t * t]
+      (* [fun arg => body] (coroutine) or [fun arg =>> body] (unboxed closure). *)
+      | Coroutine of ptr[{`arg : Pattern.t;
+                          `arg_annot : Annot.t;
+                          `ret_annot : option[Type_expr.t];
+                          `body : t;
+                          `unboxed_closure : bool}]
+      (* [yield e]. *)
+      | Yield of ptr[t]
+      (* [yield_from c a]. *)
+      | Yield_from of ptr[t * t]
 
     let var name = Var (Path.Name name, Annot.none)
     let construct name args = Construct (Path.Name name, args)

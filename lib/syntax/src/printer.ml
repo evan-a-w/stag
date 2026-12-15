@@ -213,12 +213,14 @@ let level (e : Expr.t) : Level.t =
   | Apply_macro _
   | Match _
   | Fun _
+  | Coroutine _
   | Stack _
   | Exclave _
   | Region _
-  | Forget _ -> Item
+  | Forget _
+  | Yield _ -> Item
   | Assign _ | Store _ | Index_set _ -> Assign
-  | Nontail _ | Attributed _ -> Construct
+  | Nontail _ | Attributed _ | Yield_from _ -> Construct
   | Lit (Int n) when Int64.(n < 0L) -> Item
   | _ when is_construct e -> Construct
   | App _ | Implicit_app _ -> App
@@ -261,8 +263,9 @@ let rec extends_right e =
   | Apply_macro _
   | Match _
   | Fun _
+  | Coroutine _
   | Forget _ -> true
-  | Stack body | Exclave body | Region body -> extends_right body
+  | Stack body | Exclave body | Region body | Yield body -> extends_right body
   | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
     extends_right value
   | _ -> false
@@ -280,11 +283,12 @@ let rec ends_with_match ~seq:in_seq e =
   | Let_mut (_, _, _, body)
   | Let_module { body; _ }
   | Fun (_, _, body)
+  | Coroutine { body; _ }
   | Forget (_, body) ->
     bare_at (Ctx.body { Ctx.top with seq = in_seq }) body
     && ends_with_match ~seq:in_seq body
   | Apply_macro (_, inner) -> ends_with_match ~seq:in_seq inner
-  | Stack body | Exclave body | Region body ->
+  | Stack body | Exclave body | Region body | Yield body ->
     bare_at Item body && ends_with_match ~seq:in_seq body
   | Assign (_, value) | Store (_, value) | Index_set (_, _, value) ->
     bare_at Assign value && ends_with_match ~seq:in_seq value
@@ -452,6 +456,34 @@ let rec type_expr roots ~prec (t : Type_expr.t) =
     ^^ text (" @@ " ^ Mode_expr.to_string mode)
   | Package mty ->
     text "(module " ^^ align (module_type roots ~indent:0 mty) ^^ text ")"
+  | Coroutine { arg; yield; ret; frame } ->
+    let body =
+      group
+        (type_expr roots ~prec:1 arg
+         ^^ text " =["
+         ^^ type_expr roots ~prec:0 yield
+         ^^ text "]=>"
+         ^^ line
+         ^^ type_expr roots ~prec:0 ret)
+    in
+    (match frame with
+     | None -> paren_if (prec > 0) body
+     | Some f -> parens body ^^ text "[" ^^ frame_doc roots f ^^ text "]")
+  | Unboxed_arrow { arg; ret; frame } ->
+    let body =
+      group
+        (type_expr roots ~prec:1 arg
+         ^^ text " =>"
+         ^^ line
+         ^^ type_expr roots ~prec:0 ret)
+    in
+    (match frame with
+     | None -> paren_if (prec > 0) body
+     | Some f -> parens body ^^ text "[" ^^ frame_doc roots f ^^ text "]")
+
+and frame_doc roots : Type_expr.Frame.t -> Doc.t = function
+  | Wildcard -> text "_"
+  | Type ty -> type_expr roots ~prec:0 ty
 
 and mode_doc mode = text (" @ " ^ Mode_expr.to_string mode)
 
@@ -490,11 +522,14 @@ and bound roots (b : Type_expr.Bound.t) =
   | Presence_bound { lower; upper } ->
     text ("'" ^ lower.txt ^ " <= '" ^ upper.txt)
   | Equal { guard; left; right } ->
-    guarded
-      guard
-      (type_expr roots ~prec:0 left
-       ^^ text " = "
-       ^^ type_expr roots ~prec:0 right)
+    let left_doc =
+      let doc = type_expr roots ~prec:0 left in
+      match guard, left.txt with
+      | None, Unboxed_arrow { arg = { txt = Var _; _ }; frame = None; _ } ->
+        parens doc
+      | _ -> doc
+    in
+    guarded guard (left_doc ^^ text " = " ^^ type_expr roots ~prec:0 right)
   | Assign { guard; name; ty; inner; outer; locks } ->
     guarded
       guard
@@ -555,6 +590,8 @@ and starts_with_record (t : Type_expr.t) =
   | Record _ | Implicit_arrow _ -> true
   | Arrow (first, _)
   | Curried_arrow (first, _, _)
+  | Coroutine { arg = first; frame = None; _ }
+  | Unboxed_arrow { arg = first; frame = None; _ }
   | Tuple (first :: _)
   | Moded (first, _)
   | Write_mode (first, _)
@@ -571,6 +608,8 @@ and starts_with_record (t : Type_expr.t) =
   | Maybe_present _
   | Recursive _
   | Package _
+  | Coroutine { frame = Some _; _ }
+  | Unboxed_arrow { frame = Some _; _ }
   | Splice _ -> false
 
 (* Whether [t], printed at precedence 0, starts with a splice, which would read
@@ -580,6 +619,8 @@ and starts_with_splice (t : Type_expr.t) =
   | Splice _ -> true
   | Arrow (first, _)
   | Curried_arrow (first, _, _)
+  | Coroutine { arg = first; frame = None; _ }
+  | Unboxed_arrow { arg = first; frame = None; _ }
   | Tuple (first :: _)
   | Moded (first, _)
   | Write_mode (first, _)
@@ -597,7 +638,9 @@ and starts_with_splice (t : Type_expr.t) =
   | Maybe_present _
   | Recursive _
   | Implicit_arrow _
-  | Package _ -> false
+  | Package _
+  | Coroutine { frame = Some _; _ }
+  | Unboxed_arrow { frame = Some _; _ } -> false
 
 (* Each entry: its name, and its type unless absent. *)
 and row_entries (r : Type_expr.row) =
@@ -778,6 +821,22 @@ and region roots (ctx : Ctx.t) keyword body =
   group
     (text keyword ^^ nest 2 (line ^^ expr roots { ctx with level = Item } body))
 
+and coroutine_arg_doc roots (arg : Pattern.t) (arg_annot : Annot.t) =
+  if Annot.is_none arg_annot
+  then (
+    match arg.txt with
+    | Any -> text "_"
+    | Var name -> text name
+    | Lit Unit -> text "()"
+    | _ -> parens (pattern roots ~prec:0 arg))
+  else (
+    let pat_doc =
+      match arg.txt with
+      | Tuple (_ :: _ :: _) | Or _ -> parens (pattern roots ~prec:0 arg)
+      | _ -> pattern roots ~prec:0 arg
+    in
+    parens (pat_doc ^^ annot_doc roots arg_annot))
+
 and binding roots ((binder : Binder.t), annot) =
   let name = Binder.to_string binder in
   if Annot.is_none annot
@@ -916,6 +975,31 @@ and bare_desc roots (ctx : Ctx.t) (e : Expr.t) =
                      (List.map params ~f:(fun p -> line ^^ binding roots p)))
           ^^ text " ->")
        ^^ nest 2 (line ^^ expr roots { ctx with level = Ctx.body ctx } body))
+  | Coroutine { arg; arg_annot; ret_annot; body; unboxed_closure } ->
+    let arrow = if unboxed_closure then " =>>" else " =>" in
+    let ret_doc =
+      match ret_annot with
+      | None -> empty
+      | Some ty -> text " : " ^^ type_expr roots ~prec:1 ty
+    in
+    group
+      (group
+         (text "fun"
+          ^^ nest 4 (line ^^ coroutine_arg_doc roots arg arg_annot ^^ ret_doc)
+          ^^ text arrow)
+       ^^ nest 2 (line ^^ expr roots { ctx with level = Ctx.body ctx } body))
+  | Yield body -> region roots ctx "yield" body
+  | Yield_from (co, arg) ->
+    let arg_doc e =
+      let parenthesize =
+        match (unwrap e).txt with
+        | Poly_restrict _ -> true
+        | _ -> false
+      in
+      expr roots ~parenthesize (Ctx.at Splice) e
+    in
+    group
+      (text "yield_from" ^^ nest 2 (line ^^ arg_doc co ^^ line ^^ arg_doc arg))
   | Match (scrutinee, arms) ->
     let last = List.length arms - 1 in
     let arm i (p, body) =

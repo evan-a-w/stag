@@ -293,7 +293,10 @@ let%expect_test "the prelude's signature" =
         end
       end
       module Type_expr : sig
-        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t
+        type t = Var of string | Con of Path.t[Type_ref.t] * list[Arg.t] | Arrow of ptr[t * t] | Implicit_arrow of ptr[string * Module_type.t * t] | Tuple of list[t] | Code of ptr[{`context : Row.t; `inner : t}] | Record of Row.t | Variant of Row.t | Mut of ptr[t] | Immut of ptr[t] | Maybe_mut of ptr[string * t] | Maybe_present of ptr[string * t] | Recursive of ptr[t * string] | Splice of ptr[Expr.t] | Moded of ptr[t * Mode_expr.t] | Write_mode of ptr[t * Mode_expr.t] | Constrained of ptr[t * list[Mode_expr.Constraint.t]] | Modality of ptr[t * Mode_expr.t] | Curried_arrow of ptr[t * Mode_expr.t * t] | Bounded of ptr[t * list[Bound.t]] | Package of Module_type.t | Coroutine of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t; `yield : t}] | Unboxed_arrow of ptr[{`arg : t; `frame : option[Frame.t]; `ret : t}]
+        module Frame : sig
+          type t = Wildcard | Type of Type_expr.t
+        end
         module Row : sig
           type t = Empty | Extend of ptr[string * Type_expr.t * t] | Absent of ptr[string * t] | Var of string
         end
@@ -375,7 +378,7 @@ let%expect_test "the prelude's signature" =
         type t = Field of Path.t[Field_ref.t] | Poly_field of string
       end
       module Expr : sig
-        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Implicit_app of ptr[t * Path.t[Module_ref.t]] | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Let_module of ptr[{`body : t; `implicit_ : bool; `mod_expr : Module_expr.t; `mty : option[Module_type.t]; `name : string}] | Sealed of Sealed_expr.t | Apply_macro of ptr[Macro.t * t]
+        type t = Lit of Lit.t | Var of Path.t[Value_ref.t] * Annot.t | App of ptr[t * t] | Implicit_app of ptr[t * Path.t[Module_ref.t]] | Let of ptr[string * list[Implicit_param.t] * list[Binding.t] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Let_nonrec of ptr[string * list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Seq of ptr[t * t] | Let_mut of ptr[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]} * t * t] | Assign of ptr[Path.t[Value_ref.t] * t] | Store of ptr[t * t] | Fun of ptr[list[string * Module_type.t] * list[string * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] * t] | Splice of ptr[{`expr : t; `subs : option[list[string * option[t]]]}] | Quote of ptr[t] | Tuple of list[t] | Array of list[t] | Index of ptr[t * t] | Index_set of ptr[t * t * t] | Deref of ptr[t] | Construct of Path.t[Constructor_ref.t] * list[t] | Record of list[Path.t[Field_ref.t] * t] | Field of ptr[t * Path.t[Field_ref.t]] | Record_update of ptr[t * list[Path.t[Field_ref.t] * t]] | Type of Type_expr.t | Match of ptr[t * list[Pattern.t * t]] | Poly_record of list[string * t] | Poly_field of ptr[t * string] | Poly_extend of ptr[list[string * t] * t] | Poly_restrict of ptr[t * string] | Poly_update of ptr[t * list[string * t]] | Poly_variant of ptr[string * option[t]] | Expect of string | Struct_quote of list[Toplevel.t] | Stack of ptr[t] | Exclave of ptr[t] | Region of ptr[t] | Nontail of ptr[t] | Annotated of ptr[t * {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}] | Forget of ptr[list[string] * t] | Attributed of ptr[t * Attribute.t] | Addr of ptr[t] | Offset of list[Offset_step.t] | At_offset of ptr[t * t] | Let_module of ptr[{`body : t; `implicit_ : bool; `mod_expr : Module_expr.t; `mty : option[Module_type.t]; `name : string}] | Sealed of Sealed_expr.t | Apply_macro of ptr[Macro.t * t] | Coroutine of ptr[{`arg : Pattern.t; `arg_annot : {`mode : option[Mode_expr.t]; `ty : option[Type_expr.t]}; `body : t; `ret_annot : option[Type_expr.t]; `unboxed_closure : bool}] | Yield of ptr[t] | Yield_from of ptr[t * t]
         val var : string -> t
         val construct : string -> list[t] -> t
         val int : int -> t
@@ -980,16 +983,17 @@ let%expect_test "constructors are made as the typechecker resolves them" =
            : bool)];
   [%expect
     {|
-    ((constructors 224)
+    ((constructors 231)
      (reflected
       (prelude.Return prelude.Yield prelude.Stag.Expr.Addr
        prelude.Stag.Expr.Apply_macro prelude.Stag.Expr.Array
        prelude.Stag.Expr.At_offset prelude.Stag.Expr.Attributed
-       prelude.Stag.Expr.Deref prelude.Stag.Expr.Forget
-       prelude.Stag.Expr.Implicit_app prelude.Stag.Expr.Index
-       prelude.Stag.Expr.Index_set prelude.Stag.Expr.Let_module
-       prelude.Stag.Expr.Let_nonrec prelude.Stag.Expr.Region
-       prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Coroutine prelude.Stag.Expr.Deref
+       prelude.Stag.Expr.Forget prelude.Stag.Expr.Implicit_app
+       prelude.Stag.Expr.Index prelude.Stag.Expr.Index_set
+       prelude.Stag.Expr.Let_module prelude.Stag.Expr.Let_nonrec
+       prelude.Stag.Expr.Region prelude.Stag.Expr.Sealed prelude.Stag.Expr.Store
+       prelude.Stag.Expr.Yield prelude.Stag.Expr.Yield_from
        prelude.Stag.Implicit_module_rhs.Implicit_alias
        prelude.Stag.Implicit_module_rhs.Implicit_apply
        prelude.Stag.Implicit_module_rhs.Implicit_struct prelude.Stag.Macro.Expr
@@ -1050,16 +1054,18 @@ let%expect_test "constructors are made as the typechecker resolves them" =
        prelude.Stag.Type.Kind.Variant
        prelude.Stag.Type_decl.Kind.Abstract_unsized
        prelude.Stag.Type_decl.Param.Mode prelude.Stag.Type_expr.Bounded
-       prelude.Stag.Type_expr.Curried_arrow prelude.Stag.Type_expr.Implicit_arrow
-       prelude.Stag.Type_expr.Maybe_mut prelude.Stag.Type_expr.Maybe_present
-       prelude.Stag.Type_expr.Package prelude.Stag.Type_expr.Recursive
+       prelude.Stag.Type_expr.Coroutine prelude.Stag.Type_expr.Curried_arrow
+       prelude.Stag.Type_expr.Implicit_arrow prelude.Stag.Type_expr.Maybe_mut
+       prelude.Stag.Type_expr.Maybe_present prelude.Stag.Type_expr.Package
+       prelude.Stag.Type_expr.Recursive prelude.Stag.Type_expr.Unboxed_arrow
        prelude.Stag.Type_expr.Write_mode prelude.Stag.Type_expr.Arg.Mode
        prelude.Stag.Type_expr.Bound.Assign prelude.Stag.Type_expr.Bound.Equal
        prelude.Stag.Type_expr.Bound.Presence_bound
        prelude.Stag.Type_expr.Bound.Row_bound
        prelude.Stag.Type_expr.Bound_lock.Closure
        prelude.Stag.Type_expr.Bound_lock.Exclave
-       prelude.Stag.Type_expr.Bound_lock.Region prelude.Stag.Type_expr.Row.Absent
+       prelude.Stag.Type_expr.Bound_lock.Region prelude.Stag.Type_expr.Frame.Type
+       prelude.Stag.Type_expr.Frame.Wildcard prelude.Stag.Type_expr.Row.Absent
        prelude.Stag.Type_ref.Path.Prelude prelude.Stag.Type_ref.Path.Program))
      (others_same_as_to_value true))
     |}]
@@ -1612,7 +1618,7 @@ let%expect_test "names" =
     let: Malformed syntax: expected a lowercase identifier or _, got "x y", within Stag.Expr.Let argument 0
     param: Malformed syntax: expected a lowercase identifier or _, got "x y", within Stag.Expr.Let argument 2 > element 0 > component 0
     module: Malformed syntax: expected a capitalized identifier, got "x y", within Stag.Toplevel.Module argument 0
-    type: Malformed syntax: expected a lowercase identifier, got "x y", within Stag.Toplevel.Type > field `name
+    type: Malformed syntax: expected a type name, got "x y", within Stag.Toplevel.Type > field `name
     label: Malformed syntax: expected a label, got "x y", within Stag.Expr.Poly_variant argument 0
     tyvar: Malformed syntax: expected a type variable name, got "x y", within Stag.Type_expr.Var
     context: Malformed syntax: expected a lowercase identifier, got "x y", within Stag.Type_expr.Code > field `context > Stag.Type_expr.Row.Extend argument 0
@@ -2405,5 +2411,46 @@ let short_axis_join = [
     Malformed syntax: expected a named mode variable, got Stag.Mode_expr.Var_name.Anonymous, within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0 > Stag.Mode_expr.Var_bound.At_least > Stag.Mode_expr.Var_bound.Target.Axis argument 1 > element 0
     Malformed syntax: expected a single variable for <= axis bound, got Stag.Mode_expr.Var_bound.At_most (Stag.Mode_expr.Var_bound.Target.Axis (Stag.Mode_expr.Axis.Stage, Cons (Box.make (Stag.Mode_expr.Var_name.Named "a", Cons (Box.make (Stag.Mode_expr.Var_name.Named "b", Nil)))))), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Arrow argument 0 > Stag.Type_expr.Moded argument 1 > Stag.Mode_expr.Var_bounded argument 1 > element 0
     Malformed syntax: expected at least two mode variables in Axis_join, got Stag.Mode_expr.Term.Axis_join (Stag.Mode_expr.Axis.Stage, Cons (Box.make (Stag.Mode_expr.Var (Stag.Mode_expr.Var_name.Named "m"), Nil))), within element 0 > Stag.Toplevel.Let argument 3 > field `ty > Stag.Type_expr.Constrained argument 1 > element 0 > Stag.Mode_expr.Constraint.Submode argument 0
+    |}]
+;;
+
+let%expect_test "coroutine syntax round-trips through Stag values" =
+  let source =
+    {|
+type c1['k] = (int @ local =[string @ global]=> bool @ local read_only)[Read_k]
+type c2 = (int =[string]=> bool)[_]
+type c3 = int =[string]=> bool
+type u1['k] = (int @ local => string @ local)['k]
+type u2 = (int => string)[_]
+type u3 = int => string
+type yield = int
+let g1 = fun x => yield x
+let g2 = fun () : int => yield_from (&c) 1
+let g3 = fun (a, b) =>> Int.add a b
+|}
+  in
+  let program = parse source in
+  let value = Syntax_value.Program.to_value program in
+  let decoded =
+    match Syntax_value.Program.of_value value ~loc:Loc.none with
+    | Ok decoded -> decoded
+    | Error err -> failwith (Error.to_string_hum err)
+  in
+  print_s [%message "equal" ~_:(Syntax.Program.equal program decoded : bool)];
+  print_endline (Printer.program decoded);
+  [%expect
+    {|
+    (equal true)
+    type c1['k] = (int @ local =[string @ global]=> bool @ local read_only)[Read_k]
+    type c2 = (int =[string]=> bool)[_]
+    type c3 = int =[string]=> bool
+    type u1['k] = (int @ local => string @ local)['k]
+    type u2 = (int => string)[_]
+    type u3 = int => string
+    type yield = int
+
+    let g1 = fun x => yield x
+    let g2 = fun () : int => yield_from &c 1
+    let g3 = fun (a, b) =>> Int.add a b
     |}]
 ;;

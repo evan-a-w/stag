@@ -221,6 +221,24 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
                      (check_mode inner)
                      (Option.first_some (check_mode outer) (check_locks locks))))))
     | Package mty -> check_mty mty
+    | Coroutine { arg; yield; ret; frame } ->
+      Option.first_some
+        (check_ty arg)
+        (Option.first_some
+           (check_ty yield)
+           (Option.first_some
+              (check_ty ret)
+              (Option.bind frame ~f:(function
+                | Wildcard -> None
+                | Type ty -> check_ty ty))))
+    | Unboxed_arrow { arg; ret; frame } ->
+      Option.first_some
+        (check_ty arg)
+        (Option.first_some
+           (check_ty ret)
+           (Option.bind frame ~f:(function
+             | Wildcard -> None
+             | Type ty -> check_ty ty)))
   and check_mty (mty : Syntax.Module_type.t) =
     match mty.txt with
     | Path _ -> None

@@ -165,6 +165,17 @@ include%apply.M.block (struct
 end)
 default %apply.M.def
 %%apply.(M.rest 1)
+type co_t['k] = (int @ local =[string @ global]=> bool @ local)['k]
+type co_wild = (int =[string]=> bool)[_]
+type co_bare = int =[string]=> bool
+type co_named = (unit =[req]=> int)[Read_k]
+type uarr_t['k] = (int @ local => string @ local)['k]
+type uarr_wild = (int => string)[_]
+type uarr_bare = int => string
+let co_e = fun x => yield x
+let co_unit = fun () : int => yield_from (&c) 1
+let uclos_e = fun (a, b) =>> f a b
+let co_annot = fun (x : int @ local) => yield (f x)
 |}
   ]
 ;;
