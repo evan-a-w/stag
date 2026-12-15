@@ -33,11 +33,6 @@ let ensure_body_splice_ok (scope : Scope.t) ~loc ~code_syntax ~ensure_body =
         | `Expanded | `Unchecked -> Ok ()))
 ;;
 
-let declarations_type =
-  Type.TCon
-    (Prelude_name.list, [ ATy (TCon (Prelude_name.Stag.Toplevel.t, [])) ])
-;;
-
 (* The expansion of [splice], if it has one, and whether it is [generated]. *)
 let expansion_status splice generated =
   let toplevel = Module_scope.Splice.toplevel splice in
@@ -76,10 +71,6 @@ let expansions root =
     let%map.Option expansion, status = expansion_status splice generated in
     { Expansion.loc = Module_scope.Splice.loc splice; expansion; status })
   |> List.sort ~compare:(fun (a : Expansion.t) b -> Loc.compare a.loc b.loc)
-;;
-
-let stag_type modules =
-  Type.TCon (Canonical_name.prelude ("Stag" :: modules) "t", [])
 ;;
 
 (* Checks [expr], written in [scope], and runs it at compile time, unless it did
@@ -181,7 +172,7 @@ let evaluate_type_splice ~check_expr t program module_ expr ~loc =
       program
       scope
       ~expr
-      ~ty:(stag_type [ "Type_expr" ])
+      ~ty:(Generated_syntax.ty Generated_syntax.Type_expr)
       ~loc
       ~ensure_body:(fun () ->
         Option.iter (Module_scope.body_scope module_) ~f:(fun body_module ->
@@ -208,6 +199,46 @@ let evaluate_type_splice ~check_expr t program module_ expr ~loc =
       ~code:(Some expr)
       (Type_expr ty);
     Ok ty
+;;
+
+let evaluate_sig_splice ~check_expr t program module_ expr ~loc =
+  Result.map_error ~f:(Module_scope.within module_)
+  @@
+  let scope = compile_time_scope t program module_ in
+  let%bind.Result value =
+    run_at_compile_time
+      ~check_expr
+      t
+      program
+      scope
+      ~expr
+      ~ty:(Generated_syntax.ty Generated_syntax.Sig_items)
+      ~loc
+      ~ensure_body:(fun () ->
+        Option.iter (Module_scope.body_scope module_) ~f:(fun body_module ->
+          ignore
+            (Program_env.evaluate_sig_splice program body_module expr ~loc
+             : (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t)))
+      ~error:(fun error ->
+        Typecheck_error.create ~loc (Declaration_splice_failed error))
+  in
+  match Interpreter.Value.to_syntax value Generated_syntax.Sig_items ~loc with
+  | Error error ->
+    Program_env.record_splice_failure
+      program
+      ~viewpoint:module_
+      ~loc
+      ~code:(Some expr)
+      (Error_sink.Reported.assume Splice_error);
+    Error (Typecheck_error.create ~loc (Malformed_declarations error))
+  | Ok items ->
+    Program_env.record_splice
+      program
+      ~viewpoint:module_
+      ~loc
+      ~code:(Some expr)
+      (Sig_items items);
+    Ok items
 ;;
 
 (* Runs [f] in [scope], for [splice]: if its code uses a toplevel being checked
@@ -249,7 +280,7 @@ let define_type ~check_expr t (program : Program_env.t) splice =
         program
         scope
         ~expr:(Module_scope.Splice.expr splice)
-        ~ty:(stag_type [ "Type_decl"; "Kind" ])
+        ~ty:(Generated_syntax.ty Generated_syntax.Type_decl_kind)
         ~loc
         ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
         ~error:(fun error ->
@@ -287,7 +318,7 @@ let generate_unrecorded ~check_expr t (program : Program_env.t) splice
           program
           scope
           ~expr:(Module_scope.Splice.expr splice)
-          ~ty:declarations_type
+          ~ty:(Generated_syntax.ty Generated_syntax.Program)
           ~loc
           ~ensure_body:(fun () -> Module_scope.force_body_splice splice)
           ~error:(fun error ->

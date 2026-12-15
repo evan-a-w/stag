@@ -97,7 +97,7 @@ and of_sig_item text (item : Syntax.Module_type.Item.t) =
         name.txt
     ]
   | Include mty -> of_module_type text mty
-  | Default_modality _ -> []
+  | Default_modality _ | Include_splice _ -> []
 ;;
 
 let of_toplevels text toplevels =

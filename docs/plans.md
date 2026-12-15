@@ -48,6 +48,14 @@ Remaining minor follow-ups to keep on the radar:
   function with unresolved implicit parameters). Adding `Module_type_ref` and
   implicit-polymorphic `Value_ref` reflection will let derivers construct those
   references hygienically without string paths.
+- **Prelude / `Core` check-time performance:** typechecking a 1-line file
+  referencing `Stag.*` or `Core.*` currently takes ~6–8s per fresh CLI process
+  (vs ~65ms for an empty file). Profile why checking `stdlib/prelude/prelude.stag`
+  alone takes ~8s (likely an algorithmic hot spot in mode closure/printing,
+  sealing, or checking the large `Stag.*` variant types), and consider
+  caching/pre-serialising the checked embedded prelude state for CLI invocations
+  so cram tests, CLI checks, and LSP startup don't re-typecheck the embedded
+  prelude and `Core` from source on every process start.
 
 Next milestones in order:
 

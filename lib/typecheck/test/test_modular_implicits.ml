@@ -43,6 +43,19 @@ module Noop_interpreter : Interpreter_intf.S = struct
     Or_error.error_string "noop interpreter does not run"
   ;;
 
+  let apply_syntax
+    ()
+    ?viewpoint:_
+    ()
+    ~input_kind:_
+    ~input:_
+    ~output_kind:_
+    ~loc:_
+    ~reflect:_
+    =
+    Or_error.error_string "noop interpreter does not apply_syntax"
+  ;;
+
   let run_expect_test () _ ~on_expect:_ = Ok ()
   let eval_expr ?bindings:_ () _ = Ok ()
   let eval_toplevel () ~ident:_ = Ok ()

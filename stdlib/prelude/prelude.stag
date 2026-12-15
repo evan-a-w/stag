@@ -930,6 +930,13 @@ module Stag = struct
       (* [t @@ m], only as a record field's type, a constructor's argument or
          a pointer's type argument. *)
       | Modality of ptr[t * Mode_expr.t]
+      (* [a -> @(m) b]: a curried arrow whose partial application has mode [m]. *)
+      | Curried_arrow of ptr[t * Mode_expr.t * t]
+      (* [t where b, ...], non-empty: only as a [val]'s type, inside its
+         [Constrained]. *)
+      | Bounded of ptr[t * list[Bound.t]]
+      (* [(module S)]: the type of a first-class module value. *)
+      | Package of Module_type.t
 
     (* Labels are those of polymorphic records and variants, except in the
        context of a code type, whose entries are variables. *)
@@ -940,6 +947,31 @@ module Stag = struct
         (* [-x]: the row has no entry [x]. *)
         | Absent of ptr[string * t]
         | Var of string
+    end
+
+    module Bound_lock = struct
+      type t =
+        | Closure of option[Mode_expr.t]
+        | Region
+        | Exclave
+    end
+
+    module Bound = struct
+      type t =
+        | Row_bound of {`lower : Row.t;
+                        `upper : Row.t;
+                        `except : list[string];
+                        `locks : list[Bound_lock.t]}
+        | Presence_bound of {`lower : string; `upper : string}
+        | Equal of {`guard : option[string];
+                    `left : Type_expr.t;
+                    `right : Type_expr.t}
+        | Assign of {`guard : option[string];
+                     `name : string;
+                     `ty : Type_expr.t;
+                     `inner : Mode_expr.t;
+                     `outer : Mode_expr.t;
+                     `locks : list[Bound_lock.t]}
     end
 
     module Arg = struct
@@ -1021,6 +1053,7 @@ module Stag = struct
         | Module_type of string * Module_type.t
         | Include of Module_type.t
         | Default_modality of Mode_expr.t
+        | Include_splice of Expr.t
     end
 
     type t =
@@ -1028,6 +1061,34 @@ module Stag = struct
       | Sig of list[Item.t]
       | With of ptr[t * Constraint.t]
       | Functor of ptr[string * t * t]
+  end
+
+  module Sig_item = Module_type.Item
+
+  module Sig = struct
+    let concat_map f xs =
+      match xs with
+      | [] -> []
+      | Cons *(x, rest) -> append (f x) (concat_map f rest)
+
+    let id (x : Sig_item.t) : list[Sig_item.t] = [x]
+
+    let default_modality (mode : Mode_expr.t) (item : Sig_item.t) : list[Sig_item.t] =
+      match item with
+      | Sig_item.Val v ->
+        (match v.`ty with
+         | Type_expr.Modality _ -> [item]
+         | _ ->
+           [Sig_item.Val
+              {`name = v.`name;
+               `mut_ = v.`mut_;
+               `ty = Type_expr.Modality (Ptr.make (v.`ty, mode))}])
+      | _ -> [item]
+
+    let const_vals (item : Sig_item.t) : list[Sig_item.t] =
+      default_modality (Mode_expr.Atoms [Mode_expr.Atom.Const]) item
+
+    let and_then f g x = concat_map g (f x)
   end
 
   module Module_expr = struct
@@ -1209,8 +1270,18 @@ module Stag = struct
       | Exception of string * list[Type_expr.t]
       | External of {`name : string; `ty : Type_expr.t; `symbol : string}
       | Module of string * list[t]
-      (* [module N = M.Sub]: the name, and the path. *)
-      | Module_alias of string * Path.t[Module_ref.t]
+      | Sealed_module of string * Module_type.t * list[t]
+      (* [module N (: S)? = M.Sub]: the name, optional signature, and the path. *)
+      | Module_alias of string * option[Module_type.t] * Path.t[Module_ref.t]
+      | Module_type of string * Module_type.t
+      | Functor of {`name : string;
+                    `params : list[string * Module_type.t];
+                    `result : option[Module_type.t];
+                    `body : list[t]}
+      | Module_apply of {`name : string;
+                         `mty : option[Module_type.t];
+                         `functor_ : Path.t[Module_ref.t];
+                         `args : list[Module_arg.t]}
       | Implicit_module of {`name : string;
                             `type_params : list[Type_decl.Param.t];
                             `implicit_params : list[Implicit_param.t];

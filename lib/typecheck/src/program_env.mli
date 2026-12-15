@@ -125,6 +125,18 @@ module Functor_body_implicit_val : sig
   [@@deriving sexp_of]
 end
 
+module Sig_splice : sig
+  type state =
+    | Evaluating
+    | Evaluated of (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
+  type t =
+    { expr : Syntax.Expr.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
 type t = private
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -203,6 +215,12 @@ type t = private
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable evaluate_sig_splice :
+      Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+  ; sig_splices : Sig_splice.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
@@ -535,6 +553,25 @@ val set_ensure_module_implicits : t -> (Module_scope.t -> unit) -> unit
 (** Ensures all [implicit module] declarations directly in [scope] are
     registered in [t.implicit_store]. *)
 val ensure_module_implicits : t -> Module_scope.t -> unit
+
+(** Registers the callback that evaluates a signature splice [include .~e] at
+    compile time. *)
+val set_evaluate_sig_splice
+  :  t
+  -> (Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t)
+  -> unit
+
+(** Evaluates a signature splice [include .~expr] in [scope] at [loc], caching
+    per [(expr, scope)] and detecting cycles. *)
+val evaluate_sig_splice
+  :  t
+  -> Module_scope.t
+  -> Syntax.Expr.t
+  -> loc:Loc.t
+  -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
 
 (** Registers a memoised specialised toplevel [tl] under [key] and in
     [t.toplevels] + [t.pending_specializations]. *)

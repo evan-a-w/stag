@@ -37,6 +37,17 @@ val evaluate_type_splice
   -> loc:Loc.t
   -> (Syntax.Type_expr.t, Typecheck_error.t) Result.t
 
+(** The signature items a signature splice [include .~expr] at [loc] in
+    [module_] gives. *)
+val evaluate_sig_splice
+  :  check_expr:check_expr
+  -> Fresh.t
+  -> Program_env.t
+  -> Module_scope.t
+  -> Syntax.Expr.t
+  -> loc:Loc.t
+  -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
 (** The declarations [splice] generates, recorded as its expansion. *)
 val generate
   :  check_expr:check_expr

@@ -9030,8 +9030,8 @@ let program_env
          match mty.txt with
          | Path path ->
            (match local_lookup.find_module_type path with
-            | Some _ -> None
-            | None ->
+            | Found _ | Shadowed -> None
+            | Not_found ->
               (match Module_scope.find_module_type module_ path ~loc with
                | Ok (cn, _, _, _) -> Some cn
                | Error _ -> None))
@@ -9058,6 +9058,14 @@ let program_env
   Program_env.set_ensure_module_implicits
     program
     (ensure_module_implicits t program);
+  Program_env.set_evaluate_sig_splice program (fun module_ expr ~loc ->
+    Compile_time.evaluate_sig_splice
+      ~check_expr:compile_time_check_expr
+      t
+      program
+      module_
+      expr
+      ~loc);
   program
 ;;
 
@@ -9120,8 +9128,8 @@ let rec check_unit
          match mty.txt with
          | Path path ->
            (match local_lookup.find_module_type path with
-            | Some _ -> None
-            | None ->
+            | Found _ | Shadowed -> None
+            | Not_found ->
               (match Module_scope.find_module_type module_ path ~loc with
                | Ok (cn, _, _, _) -> Some cn
                | Error _ -> None))
@@ -9153,6 +9161,14 @@ let rec check_unit
   Program_env.set_ensure_module_implicits
     program_env
     (ensure_module_implicits fresh program_env);
+  Program_env.set_evaluate_sig_splice program_env (fun module_ expr ~loc ->
+    Compile_time.evaluate_sig_splice
+      ~check_expr:compile_time_check_expr
+      fresh
+      program_env
+      module_
+      expr
+      ~loc);
   let within_seal name ~f = Imports.within program_env.imports (Seal name) ~f in
   let declare =
     Toplevel_declare.declare

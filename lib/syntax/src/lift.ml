@@ -19,6 +19,8 @@ let indirect_constructors =
   ; stag [ "Type_expr" ] "Write_mode", 2
   ; stag [ "Type_expr" ] "Constrained", 2
   ; stag [ "Type_expr" ] "Modality", 2
+  ; stag [ "Type_expr" ] "Curried_arrow", 3
+  ; stag [ "Type_expr" ] "Bounded", 2
   ; stag [ "Type_expr"; "Row" ] "Extend", 3
   ; stag [ "Type_expr"; "Row" ] "Absent", 2
   ; stag [ "Module_type" ] "With", 2
@@ -336,18 +338,63 @@ module Make (B : Builder) = struct
       | Constrained (t, cs) ->
         con "Constrained" [ type_expr t; list mode_constraint cs ]
       | Recursive (t, var) -> con "Recursive" [ type_expr t; name var ]
-      | Bounded _ | Curried_arrow _ ->
-        raise_s [%message "Lift: signatures are not supported in struct quotes"]
+      | Curried_arrow (a, m, b) ->
+        con "Curried_arrow" [ type_expr a; mode_expr m; type_expr b ]
+      | Bounded (t, bounds) ->
+        con "Bounded" [ type_expr t; list type_bound bounds ]
       | Implicit_arrow (param, mty, res) ->
         con "Implicit_arrow" [ name param; module_type mty; type_expr res ]
-      | Package _ ->
-        raise_s
-          [%message
-            "Lift: first-class modules are not supported in struct quotes"]
+      | Package mty -> con "Package" [ module_type mty ]
       | Splice e ->
         (match A.antiquote Type_expr e with
          | Some lifted -> lifted
          | None -> con "Splice" [ expr e ])
+
+    and bound_lock ({ txt; loc = _ } : Type_expr.Bound.Lock.t Located.t) =
+      let con = con_in [ "Type_expr"; "Bound_lock" ] in
+      match txt with
+      | Closure m -> con "Closure" [ option mode_expr m ]
+      | Region -> con "Region" []
+      | Exclave -> con "Exclave" []
+
+    and type_bound ({ txt; loc = _ } : Type_expr.Bound.t) =
+      let con = con_in [ "Type_expr"; "Bound" ] in
+      match txt with
+      | Row_bound { lower; upper; except; locks } ->
+        con
+          "Row_bound"
+          [ B.record
+              [ "lower", row lower
+              ; "upper", row upper
+              ; "except", list name except
+              ; "locks", list bound_lock locks
+              ]
+          ]
+      | Presence_bound { lower; upper } ->
+        con
+          "Presence_bound"
+          [ B.record [ "lower", name lower; "upper", name upper ] ]
+      | Equal { guard; left; right } ->
+        con
+          "Equal"
+          [ B.record
+              [ "guard", option name guard
+              ; "left", type_expr left
+              ; "right", type_expr right
+              ]
+          ]
+      | Assign { guard; name = entry_name; ty; inner; outer; locks } ->
+        con
+          "Assign"
+          [ B.record
+              [ "guard", option name guard
+              ; "name", name entry_name
+              ; "ty", type_expr ty
+              ; "inner", mode_expr inner
+              ; "outer", mode_expr outer
+              ; "locks", list bound_lock locks
+              ]
+          ]
 
     and row ({ txt; loc = _ } : Type_expr.row) =
       let con = con_in [ "Type_expr"; "Row" ] in
@@ -409,7 +456,7 @@ module Make (B : Builder) = struct
       let con = con_in [ "Module_type" ] in
       match txt with
       | Path p -> con "Path" [ module_type_path p ]
-      | Sig items -> con "Sig" [ list sig_item items ]
+      | Sig items -> con "Sig" [ sig_items items ]
       | With (mty, c) -> con "With" [ module_type mty; module_constraint c ]
       | Functor ((param_name, param_mty), res) ->
         con
@@ -460,6 +507,25 @@ module Make (B : Builder) = struct
         con "Module_type" [ name mty_name; module_type mty ]
       | Include mty -> con "Include" [ module_type mty ]
       | Default_modality m -> con "Default_modality" [ mode_expr m ]
+      | Include_splice e ->
+        (match A.antiquote Sig_item e with
+         | Some _ ->
+           raise_s [%message "Lift: unexpanded signature item antiquote"]
+         | None -> con "Include_splice" [ expr e ])
+
+    and sig_items (items : Module_type.Item.t list) =
+      match items with
+      | [] -> con Prelude_name.nil []
+      | item :: rest ->
+        let antiquoted =
+          match item.txt with
+          | Include_splice e -> A.antiquote Sig_item e
+          | _ -> None
+        in
+        (match antiquoted, rest with
+         | Some items, [] -> items
+         | Some items, _ :: _ -> B.append items (sig_items rest)
+         | None, _ -> cons (sig_item item) (sig_items rest))
 
     and module_expr ({ txt; loc = _ } : Module_expr.t) =
       let con = con_in [ "Module_expr" ] in
@@ -632,12 +698,36 @@ module Make (B : Builder) = struct
           ]
       | Module (module_name, items) ->
         con "Module" [ name module_name; program items ]
-      | Module_alias (alias_name, None, target) ->
-        con "Module_alias" [ name alias_name; module_path target ]
-      | Sealed_module _ | Module_type _ | Module_alias (_, Some _, _) ->
-        raise_s [%message "Lift: signatures are not supported in struct quotes"]
-      | Functor _ | Module_apply _ ->
-        raise_s [%message "Lift: functors are not supported in struct quotes"]
+      | Sealed_module (module_name, mty, Struct items) ->
+        con "Sealed_module" [ name module_name; module_type mty; program items ]
+      | Sealed_module (_, _, Interface_stub) ->
+        raise_s [%message "Lift: interface stub cannot be lifted"]
+      | Module_alias (alias_name, mty, target) ->
+        con
+          "Module_alias"
+          [ name alias_name; option module_type mty; module_path target ]
+      | Module_type (mty_name, mty) ->
+        con "Module_type" [ name mty_name; module_type mty ]
+      | Functor { name = fn_name; params; result; body } ->
+        con
+          "Functor"
+          [ B.record
+              [ "name", name fn_name
+              ; "params", list implicit_param params
+              ; "result", option module_type result
+              ; "body", program body
+              ]
+          ]
+      | Module_apply { name = app_name; mty; functor_; args } ->
+        con
+          "Module_apply"
+          [ B.record
+              [ "name", name app_name
+              ; "mty", option module_type mty
+              ; "functor_", module_path functor_
+              ; "args", list module_arg args
+              ]
+          ]
       | Implicit_module
           { name = im_name; type_params; implicit_params; mty; rhs } ->
         con

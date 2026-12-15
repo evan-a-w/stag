@@ -310,6 +310,8 @@ let pattern_ty = Type.TCon (Prelude_name.Stag.Pattern.t, [])
 let expr_ty = Type.TCon (Prelude_name.Stag.Expr.t, [])
 let toplevel_ty = Type.TCon (Prelude_name.Stag.Toplevel.t, [])
 let program_ty = Type.TCon (Prelude_name.list, [ Type.ATy toplevel_ty ])
+let sig_item_ty = Type.TCon (Prelude_name.Stag.Module_type.Item.t, [])
+let sig_items_ty = Type.TCon (Prelude_name.list, [ Type.ATy sig_item_ty ])
 let type_ref_path_ty = Type.TCon (Prelude_name.Stag.Type_ref.Path.t, [])
 let string_list_ty = Type.TCon (Prelude_name.list, [ Type.ATy Type.string ])
 let string_option_ty = Type.TCon (Prelude_name.option, [ Type.ATy Type.string ])
@@ -369,6 +371,49 @@ let write_program ~state ~runtime_types ~dst t =
 
 let program ~state ~runtime_types t =
   lift_node ~state ~runtime_types ~ty:program_ty (Node_lift.program t)
+;;
+
+let write_sig_item ~state ~runtime_types ~dst t =
+  write_node ~state ~runtime_types ~ty:sig_item_ty ~dst (Node_lift.sig_item t)
+;;
+
+let sig_item ~state ~runtime_types t =
+  lift_node ~state ~runtime_types ~ty:sig_item_ty (Node_lift.sig_item t)
+;;
+
+let write_sig_items ~state ~runtime_types ~dst ts =
+  write_node
+    ~state
+    ~runtime_types
+    ~ty:sig_items_ty
+    ~dst
+    (Node_lift.list Node_lift.sig_item ts)
+;;
+
+let sig_items ~state ~runtime_types ts =
+  lift_node
+    ~state
+    ~runtime_types
+    ~ty:sig_items_ty
+    (Node_lift.list Node_lift.sig_item ts)
+;;
+
+let write_syntax
+  (type a)
+  ~state
+  ~runtime_types
+  ~dst
+  (kind : a Generated_syntax.t)
+  (value : a)
+  =
+  match kind with
+  | Expr -> write_expr ~state ~runtime_types ~dst value
+  | Type_expr -> write_type_expr ~state ~runtime_types ~dst value
+  | Type_decl_kind -> write_type_decl_kind ~state ~runtime_types ~dst value
+  | Toplevel -> write_toplevel ~state ~runtime_types ~dst value
+  | Program -> write_program ~state ~runtime_types ~dst value
+  | Sig_item -> write_sig_item ~state ~runtime_types ~dst value
+  | Sig_items -> write_sig_items ~state ~runtime_types ~dst value
 ;;
 
 let type_ref_path_node = function

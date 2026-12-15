@@ -32,25 +32,26 @@ let create ~mut_ (ty : Syntax.Type_expr.t) =
     Ok { mut_; ty; modality = Value_modality.default; modality_loc = ty.loc }
 ;;
 
-let apply_defaults (items : Syntax.Module_type.Item.t list) ~report =
-  List.folding_map items ~init:None ~f:(fun default item ->
+let apply_defaults (items : (Syntax.Module_type.Item.t * 'a) list) ~report =
+  List.folding_map items ~init:None ~f:(fun default (item, meta) ->
     match item.txt, default with
     | Default_modality mode, _ ->
       (match modality mode with
        | Error error ->
-         report error;
+         report item meta error;
          default, None
        | Ok (_ : Value_modality.t) -> Some mode, None)
     | Val ({ ty; _ } as val_), Some mode ->
       (match ty.txt with
-       | Modality _ -> default, Some item
+       | Modality _ -> default, Some (item, meta)
        | _ ->
          ( default
          , Some
-             { item with
-               txt =
-                 Val { val_ with ty = { ty with txt = Modality (ty, mode) } }
-             } ))
+             ( { item with
+                 txt =
+                   Val { val_ with ty = { ty with txt = Modality (ty, mode) } }
+               }
+             , meta ) ))
     | ( ( Val _
         | Type _
         | Exception _
@@ -58,8 +59,9 @@ let apply_defaults (items : Syntax.Module_type.Item.t list) ~report =
         | Module_alias _
         | Implicit_module _
         | Module_type _
-        | Include _ )
-      , _ ) -> default, Some item)
+        | Include _
+        | Include_splice _ )
+      , _ ) -> default, Some (item, meta))
   |> List.filter_opt
 ;;
 
@@ -75,5 +77,6 @@ let default_after (items : Syntax.Module_type.Item.t list) ~active =
     | Module_alias _
     | Implicit_module _
     | Module_type _
-    | Include _ -> active)
+    | Include _
+    | Include_splice _ -> active)
 ;;

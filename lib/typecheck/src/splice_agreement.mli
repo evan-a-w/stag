@@ -10,6 +10,7 @@ module Expansion : sig
     | Expr of Syntax.Expr.t
     | Type_expr of Syntax.Type_expr.t
     | Toplevels of Syntax.Toplevel.t list
+    | Sig_items of Syntax.Module_type.Item.t list
     | Embedding of
         { expr : Syntax.Expr.t
         ; values : Interpreter.Value.t option list

@@ -52,6 +52,13 @@ module Pending_layouts = struct
 end
 
 module Local_lookup = struct
+  module Result = struct
+    type 'a t =
+      | Found of 'a
+      | Shadowed
+      | Not_found
+  end
+
   module Module = struct
     type t =
       { path : Module_path.t
@@ -62,15 +69,15 @@ module Local_lookup = struct
   end
 
   type t =
-    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
-    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
-    ; find_module : Syntax.Decl_path.t -> Module.t option
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t Result.t
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t Result.t
+    ; find_module : Syntax.Decl_path.t -> Module.t Result.t
     }
 
   let empty =
-    { find_type = (fun _ -> None)
-    ; find_module_type = (fun _ -> None)
-    ; find_module = (fun _ -> None)
+    { find_type = (fun _ -> Not_found)
+    ; find_module_type = (fun _ -> Not_found)
+    ; find_module = (fun _ -> Not_found)
     }
   ;;
 end
@@ -277,7 +284,8 @@ end
 module Enclosing_vars = struct
   type t =
     { elaborate :
-        Module_scope.t
+        ?local_lookup:Local_lookup.t
+        -> Module_scope.t
         -> viewpoint:Module_scope.t
         -> params:Type.arg String.Map.t
         -> Syntax.Type_expr.t
@@ -551,8 +559,9 @@ let resolve_type
      | None -> name, name)
   | Path _ ->
     (match local_lookup.find_type path with
-     | Some cn -> Ok (cn, cn)
-     | None ->
+     | Found cn -> Ok (cn, cn)
+     | Shadowed -> Error (Typecheck_error.create ~loc (Unbound_type path))
+     | Not_found ->
        Module_scope.find_type module_ path ~loc ~unbound:(fun path ->
          Unbound_type path))
   | Root _ | Resolved_module _ ->
@@ -609,7 +618,8 @@ and mty_has_splice (mty : Syntax.Module_type.t) =
       | Implicit_module { implicit_params; mty; _ } ->
         List.exists implicit_params ~f:(fun (_, p) -> mty_has_splice p)
         || mty_has_splice mty
-      | Module_alias _ | Default_modality _ -> false)
+      | Module_alias _ | Default_modality _ -> false
+      | Include_splice _ -> true)
   | With (inner, With_type (_, decl)) ->
     mty_has_splice inner || kind_has_splice decl.kind
   | With (inner, With_module _) -> mty_has_splice inner
@@ -1713,7 +1723,7 @@ module Vars = struct
        | Some row_ty ->
          let%bind.Result sig_cn =
            match local_lookup.find_module_type sig_path.txt with
-           | Some csig ->
+           | Found csig ->
              (match Compiled_sig.sig_origin csig with
               | Some (Named { name; _ }) -> Ok name
               | Some (Include_bundle _) | None ->
@@ -1724,7 +1734,12 @@ module Vars = struct
                      (Typecheck_error.create
                         ~loc:sig_path.loc
                         (Unbound_module_type sig_path.txt))))
-           | None ->
+           | Shadowed ->
+             Error
+               (Typecheck_error.create
+                  ~loc:sig_path.loc
+                  (Unbound_module_type sig_path.txt))
+           | Not_found ->
              let%map.Result cn, _, _, _ =
                Module_scope.find_module_type
                  module_
@@ -2096,19 +2111,27 @@ let extend_local_lookup
       (fun path ->
         match path_names path with
         | Some (first :: (_ :: _ as rest)) when String.equal first name ->
-          find_in_mod mod_handle rest
+          (match find_in_mod mod_handle rest with
+           | Some cn -> Found cn
+           | None -> Shadowed)
         | _ -> base.find_type path)
   ; find_module =
       (fun path ->
         match path with
         | Resolved_module mp when Module_path.equal mp mod_handle.path ->
-          Some mod_handle
+          Found mod_handle
         | _ ->
           (match path_names path with
            | Some (first :: rest) when String.equal first name ->
-             descend_mod mod_handle rest
+             (match descend_mod mod_handle rest with
+              | Some m -> Found m
+              | None -> Shadowed)
            | _ -> base.find_module path))
-  ; find_module_type = base.find_module_type
+  ; find_module_type =
+      (fun path ->
+        match path_names path with
+        | Some (first :: _ :: _) when String.equal first name -> Shadowed
+        | _ -> base.find_module_type path)
   }
 ;;
 
@@ -2505,9 +2528,14 @@ let rec elaborate'
   in
   ty, { expr with txt }
 
-and enclosing_of_vars ~local_lookup t (vars : Vars.t) : Enclosing_vars.t =
+and enclosing_of_vars ~local_lookup:outer_local_lookup t (vars : Vars.t)
+  : Enclosing_vars.t
+  =
   { elaborate =
-      (fun module_ ~viewpoint ~params expr ->
+      (fun ?local_lookup module_ ~viewpoint ~params expr ->
+        let local_lookup =
+          Option.value local_lookup ~default:outer_local_lookup
+        in
         let vars' : Vars.t =
           match vars with
           | Params outer ->
@@ -3825,6 +3853,7 @@ let enclosing_implicit_type_params t module_ =
 ;;
 
 let elaborate_with_enclosing
+  ?local_lookup
   _t
   module_
   ~viewpoint
@@ -3832,7 +3861,7 @@ let elaborate_with_enclosing
   ~params
   expr
   =
-  enclosing.elaborate module_ ~viewpoint ~params expr
+  enclosing.elaborate ?local_lookup module_ ~viewpoint ~params expr
 ;;
 
 (* Reported, as the type's definition, once its splice is evaluated. *)
@@ -4364,64 +4393,69 @@ let variances ?viewpoint t name =
     | Some builtin -> Some builtin.variances
     | None -> Option.bind (find t t.types name) ~f:of_decl
   and of_decl (decl : Decl.t) =
-    let vp = effective_viewpoint ~viewpoint decl in
-    if decl_is_opaque ~viewpoint:vp decl
-    then Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
+    if List.is_empty (Decl.params decl)
+    then Some []
     else (
-      let key =
-        { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
-      in
-      match Hashtbl.find t.variances key with
-      | Some variances -> Some variances
-      | None ->
-        (match Hashtbl.find assumed decl.name with
-         | Some variances -> Some variances
-         | None ->
-           Undo.permanent
-           @@ fun () ->
-           let kind =
-             match Module_scope.sig_manifest vp decl.name with
-             | Some _ ->
-               (match viewed_kind t decl ~viewpoint:vp with
-                | Some kind -> Ok kind
-                | None -> Error `Failed)
-             | None ->
-               (match decl.decl.kind with
-                | Splice _ -> Error `Splice
-                | _ ->
-                  Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
-                  |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) -> kind))
-           in
-           (match kind with
-            | Error `Splice ->
-              complete := false;
-              None
-            | Error `Failed ->
-              Some
-                (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
-            | Ok kind ->
-              let outermost = Hashtbl.is_empty assumed in
-              if outermost then complete := true;
-              let rec solve assumption =
-                Hashtbl.set assumed ~key:decl.name ~data:assumption;
-                let variances =
-                  Param_variance.compute
-                    ~con:lookup
-                    ~params:(Decl.params decl)
-                    kind
+      let vp = effective_viewpoint ~viewpoint decl in
+      if decl_is_opaque ~viewpoint:vp decl
+      then Some (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
+      else (
+        let key =
+          { Viewed_key.decl = decl.name; viewpoint = Module_scope.path vp }
+        in
+        match Hashtbl.find t.variances key with
+        | Some variances -> Some variances
+        | None ->
+          (match Hashtbl.find assumed decl.name with
+           | Some variances -> Some variances
+           | None ->
+             Undo.permanent
+             @@ fun () ->
+             let kind =
+               match Module_scope.sig_manifest vp decl.name with
+               | Some _ ->
+                 (match viewed_kind t decl ~viewpoint:vp with
+                  | Some kind -> Ok kind
+                  | None -> Error `Failed)
+               | None ->
+                 (match decl.decl.kind with
+                  | Splice _ -> Error `Splice
+                  | _ ->
+                    Result.map_error (prepare t decl) ~f:(fun _ -> `Failed)
+                    |> Result.map ~f:(fun ({ kind; _ } : Decl.Prepared.t) ->
+                      kind))
+             in
+             (match kind with
+              | Error `Splice ->
+                complete := false;
+                None
+              | Error `Failed ->
+                Some
+                  (List.map (Decl.params decl) ~f:(fun _ -> Variance.Invariant))
+              | Ok kind ->
+                let outermost = Hashtbl.is_empty assumed in
+                if outermost then complete := true;
+                let rec solve assumption =
+                  Hashtbl.set assumed ~key:decl.name ~data:assumption;
+                  let variances =
+                    Param_variance.compute
+                      ~con:lookup
+                      ~params:(Decl.params decl)
+                      kind
+                  in
+                  if [%equal: Variance.t list] variances assumption
+                  then variances
+                  else solve variances
                 in
-                if [%equal: Variance.t list] variances assumption
-                then variances
-                else solve variances
-              in
-              let variances =
-                solve
-                  (List.map (Decl.params decl) ~f:(fun _ -> Variance.Bivariant))
-              in
-              Hashtbl.remove assumed decl.name;
-              if outermost && !complete
-              then Hashtbl.set t.variances ~key ~data:variances;
-              Some variances)))
+                let variances =
+                  solve
+                    (List.map (Decl.params decl) ~f:(fun _ ->
+                       Variance.Bivariant))
+                in
+                Hashtbl.remove assumed decl.name;
+                if outermost && !complete
+                then Hashtbl.set t.variances ~key ~data:variances;
+                Some variances))))
   in
   lookup name
 ;;
@@ -5173,7 +5207,7 @@ let decl_reaches_splice t root =
           List.exists implicit_params ~f:(fun (_, p) ->
             mty_reaches_splice module_ p)
           || mty_reaches_splice module_ mty
-        | Module_alias _ -> true
+        | Module_alias _ | Include_splice _ -> true
         | Default_modality _ -> false)
     | With (inner, With_type (_, decl)) ->
       mty_reaches_splice module_ inner || kind_reaches_splice module_ decl.kind
@@ -5697,14 +5731,21 @@ let enclosing_with_params t ~(outer : Enclosing_vars.t option) ~params
   : Enclosing_vars.t
   =
   { elaborate =
-      (fun mod_ ~viewpoint ~params:inner expr ->
+      (fun ?local_lookup mod_ ~viewpoint ~params:inner expr ->
         let merged =
           Map.merge_skewed params inner ~combine:(fun ~key:_ _ v -> v)
         in
         match outer with
-        | Some outer -> outer.elaborate mod_ ~viewpoint ~params:merged expr
+        | Some outer ->
+          outer.elaborate ?local_lookup mod_ ~viewpoint ~params:merged expr
         | None ->
-          elaborate_viewed_declared t mod_ ~params:merged ~viewpoint expr)
+          elaborate_viewed_declared
+            ?local_lookup
+            t
+            mod_
+            ~params:merged
+            ~viewpoint
+            expr)
   }
 ;;
 

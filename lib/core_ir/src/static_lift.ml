@@ -484,71 +484,28 @@ and emit_node_into t ~ty ~layout ~buf ~relocs ~off (node : Node.t) =
              ~ty:(Type.to_string_hum expanded : string)])
 ;;
 
-let type_expr_has_package (ty_expr : Syntax.Type_expr.t) =
-  let found = ref false in
-  let v =
-    let base =
-      Stag_syntax.Traverse.Visitor.default
-        ~enter:(fun () _ -> ())
-        ~into_expansions:false
-    in
-    { base with
-      type_expr =
-        (fun v () te ->
-          (match te.txt with
-           | Package _ -> found := true
-           | _ -> ());
-          Stag_syntax.Traverse.type_expr v () te)
-    }
-  in
-  ignore (Stag_syntax.Traverse.Root.type_expr v () ty_expr : Syntax.Type_expr.t);
-  !found
-;;
-
 let emit_type_val t (ty_expr : Syntax.Type_expr.t) : Static_id.t Or_error.t =
-  if type_expr_has_package ty_expr
-  then
-    Or_error.error_s
-      [%message
-        "Stag.Type.t / static lifting of package type expressions is not yet \
-         supported"]
-  else (
-    let sid =
-      if has_decl (runtime_types t) type_expr_name
-      then (
-        let node = Node_lift.type_expr ty_expr in
-        Hashtbl.find_or_add t.type_val_memo node ~default:(fun () ->
-          emit_boxed_node t ~ty:type_expr_ty node))
-      else (
-        t.emitted_dummy_static <- true;
-        Prog_ctx.add_static_scanned t.prog ~words:[||] ~ptr_bitmap:Bitmap.empty)
-    in
-    Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
-    Ok sid)
+  let sid =
+    if has_decl (runtime_types t) type_expr_name
+    then (
+      let node = Node_lift.type_expr ty_expr in
+      Hashtbl.find_or_add t.type_val_memo node ~default:(fun () ->
+        emit_boxed_node t ~ty:type_expr_ty node))
+    else (
+      t.emitted_dummy_static <- true;
+      Prog_ctx.add_static_scanned t.prog ~words:[||] ~ptr_bitmap:Bitmap.empty)
+  in
+  Hashtbl.set t.type_vals ~key:sid ~data:ty_expr;
+  Ok sid
 ;;
 
 let emit_static_annot t (annot : Syntax.Annot.t) : Static_id.t =
-  let has_package = Option.exists annot.ty ~f:type_expr_has_package in
   let sid =
     match resolve_annot_ty_opt (runtime_types t) with
-    | Some annot_ty when not has_package ->
+    | Some annot_ty ->
       let node = Node_lift.annot annot in
       Hashtbl.find_or_add t.annot_memo node ~default:(fun () ->
         emit_boxed_node t ~ty:annot_ty node)
-    | Some annot_ty ->
-      (* Package type expressions cannot yet be lifted to
-         [Stag.Syntax.Type_expr.t] for [Stag.Code.erase]; emit a fresh
-         (non-interned) valid [Annot.t] placeholder without the package type (so
-         no malformed 0-word heap block is ever created AND distinct package
-         annotations never share a [sid] in [t.annots]!) and mark
-         [emitted_dummy_static] so [Stag.Code.erase] rejects it, while keeping
-         the full [annot] in [t.annots] for [Stag.Code.run]. *)
-      t.emitted_dummy_static <- true;
-      emit_boxed_node
-        ~intern:false
-        t
-        ~ty:annot_ty
-        (Node_lift.annot { annot with ty = None })
     | None ->
       t.emitted_dummy_static <- true;
       Prog_ctx.add_static_scanned t.prog ~words:[||] ~ptr_bitmap:Bitmap.empty

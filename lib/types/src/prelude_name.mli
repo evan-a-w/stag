@@ -132,6 +132,10 @@ module Stag : sig
     val t : Canonical_name.t
   end
 
+  module Sig_item : sig
+    val t : Canonical_name.t
+  end
+
   module Toplevel : sig
     val t : Canonical_name.t
   end
@@ -164,6 +168,14 @@ module Stag : sig
     val t : Canonical_name.t
 
     module Arg : sig
+      val t : Canonical_name.t
+    end
+
+    module Bound : sig
+      val t : Canonical_name.t
+    end
+
+    module Bound_lock : sig
       val t : Canonical_name.t
     end
 

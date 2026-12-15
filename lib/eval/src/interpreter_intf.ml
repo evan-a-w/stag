@@ -128,6 +128,21 @@ module type S = sig
     -> reflect:Reflector.t
     -> Value.t Or_error.t
 
+  (** Applies an already-evaluated compile-time function [fn] directly to a
+      lifted syntax value [input] of kind [input_kind], decoding its result as
+      [output_kind], without building intermediate [Syntax.Expr.t] ASTs or
+      re-typechecking per item. *)
+  val apply_syntax
+    :  t
+    -> ?viewpoint:Module_path.t
+    -> Value.t
+    -> input_kind:'a Generated_syntax.t
+    -> input:'a
+    -> output_kind:'b Generated_syntax.t
+    -> loc:Loc.t
+    -> reflect:Reflector.t
+    -> 'b Or_error.t
+
   (** Evaluates the test's body, after the program's toplevels, calling
       [on_expect] at each [[%expect]] it reaches. *)
   val run_expect_test

@@ -158,6 +158,7 @@ let collect ?(walk_expansion = Fn.const true) f =
       walk_module_type ~quoted mty
     | Include mty -> walk_module_type ~quoted mty
     | Default_modality _ -> ()
+    | Include_splice e -> walk_expr ~quoted e
   and walk_implicit_params ~quoted params =
     let add = add ~quoted in
     List.iter params ~f:(fun ((param : Syntax.Name.t), mty) ->

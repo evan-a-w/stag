@@ -857,7 +857,8 @@ let rec sig_value_decls t ~prefix (mty : Syntax.Module_type.t) =
       | Module_alias _
       | Module_type _
       | Include _
-      | Default_modality _ -> ())
+      | Default_modality _
+      | Include_splice _ -> ())
   | With (mty, _) -> sig_value_decls t ~prefix mty
   | Functor ((param, param_mty), result) ->
     sig_value_decls
@@ -1086,7 +1087,7 @@ let rec collect_sig_mty ~known_files table ~prefix (mty : Syntax.Module_type.t) 
         collect_sig_mty ~known_files table ~prefix:sub_prefix sub_mty
       | Module_type (name, _) -> add Module_type name
       | Include sub_mty -> collect_sig_mty ~known_files table ~prefix sub_mty
-      | Default_modality _ -> ())
+      | Default_modality _ | Include_splice _ -> ())
   | With (sub_mty, _) -> collect_sig_mty ~known_files table ~prefix sub_mty
   | Functor ((param, param_mty), result) ->
     collect_sig_mty
@@ -1524,7 +1525,7 @@ and sig_items t ~has_implementation ~sig_items ~prefix items =
       decl_kind decl.kind
     | Exception (name, _) ->
       add_sig_entry Member name ~target:(fun cn -> Target.Member cn)
-    | Include _ | Default_modality _ -> ())
+    | Include _ | Default_modality _ | Include_splice _ -> ())
 ;;
 
 let rec sig_vals

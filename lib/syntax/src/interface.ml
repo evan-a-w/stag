@@ -44,7 +44,7 @@ let declared_name (item : Module_type.Item.t) =
   | Module (name, _) | Module_alias (name, _) | Implicit_module { name; _ } ->
     Some (Module, name.txt)
   | Module_type (name, _) -> Some (Module_type, name.txt)
-  | Include _ | Default_modality _ -> None
+  | Include _ | Default_modality _ | Include_splice _ -> None
 ;;
 
 let print_generated ~name ~lines =

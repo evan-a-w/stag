@@ -5,6 +5,7 @@ module Splice = struct
   module Kind = struct
     type t =
       | Item
+      | Sig_item
       | Type_expr
       | Type_kind
       | Expr
@@ -192,6 +193,9 @@ and sig_item v ctx (item : Module_type.Item.t) : Module_type.Item.t =
     | Module_type (name, mty) -> Module_type (name, module_type v ctx mty)
     | Include mty -> Include (module_type v ctx mty)
     | Default_modality _ as dm -> dm
+    | Include_splice e ->
+      let child = Child.splice Sig_item ~loc:item.loc ~has_subs:false in
+      Include_splice (v.expr v (v.enter ctx child) child e)
   in
   { item with txt }
 
@@ -627,5 +631,6 @@ end
 module Root = struct
   let expr (v : _ Visitor_type.t) ctx e = v.expr v ctx Child.same e
   let type_expr (v : _ Visitor_type.t) ctx t = v.type_expr v ctx t
+  let sig_item (v : _ Visitor_type.t) ctx item = sig_item v ctx item
   let toplevel (v : _ Visitor_type.t) ctx t = v.toplevel v ctx t
 end

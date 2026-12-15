@@ -792,6 +792,9 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
   | Default_modality m, Default_modality m' ->
     let+ m = mode_expr m m' in
     Module_type.Item.Default_modality m
+  | Include_splice e, Include_splice e' ->
+    let+ e = expr e e' in
+    Module_type.Item.Include_splice e
   | ( ( Type _
       | Val _
       | Exception _
@@ -800,7 +803,8 @@ and sig_item_desc (g : Module_type.Item.desc) (w : Module_type.Item.desc) =
       | Implicit_module _
       | Module_type _
       | Include _
-      | Default_modality _ )
+      | Default_modality _
+      | Include_splice _ )
     , _ ) -> None
 
 and toplevel g w = located toplevel_desc g w

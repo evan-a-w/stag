@@ -601,7 +601,7 @@ and sig_item t : Module_type.Item.t =
     if bool t then loc (Type_expr.Moded (var, side_mode t)) else var
   in
   loc
-    (match int t 4 with
+    (match int t 5 with
      | 0 ->
        Module_type.Item.Default_modality (loc (Mode_expr.Atoms (mode_atoms t)))
      | 1 ->
@@ -614,6 +614,9 @@ and sig_item t : Module_type.Item.t =
          ; mty = simple_module_type t
          ; fallback = bool t
          }
+     | 2 when t.size > 0 ->
+       t.size <- t.size - 1;
+       Module_type.Item.Include_splice (expr t)
      | _ ->
        let ty = loc (Type_expr.Arrow (side t, side t)) in
        let ty =

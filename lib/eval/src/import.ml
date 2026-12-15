@@ -12,6 +12,7 @@ module Lexer = Stag_syntax.Lexer
 module Token = Stag_syntax.Token
 module Source_file = Stag_syntax.Source_file
 module Prelude_path = Stag_types.Prelude_path
+module Prelude_name = Stag_types.Prelude_name
 module Module_path = Stag_types.Module_path
 module Canonical_name = Stag_types.Canonical_name
 module Value_name = Stag_types.Value_name

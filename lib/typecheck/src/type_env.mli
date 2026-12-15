@@ -48,6 +48,16 @@ val declare
 (** Local module resolution hooks active while elaborating types inside a
     lexical scope with [let module] bindings. *)
 module Local_lookup : sig
+  (** Outcome of a local lookup. [Shadowed] indicates that a local module
+      binding (or failed local module) shadows the leading module segment of the
+      path, so the caller must NOT fall through to enclosing scopes. *)
+  module Result : sig
+    type 'a t =
+      | Found of 'a
+      | Shadowed
+      | Not_found
+  end
+
   (** A handle to a resolved lexical local module (from [let module M = ...]),
       allowing submodule descent and type lookup while preserving submodule
       aliases, [include] re-exports, and wrapped static modules. *)
@@ -61,9 +71,9 @@ module Local_lookup : sig
   end
 
   type t =
-    { find_type : Syntax.Decl_path.t -> Canonical_name.t option
-    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t option
-    ; find_module : Syntax.Decl_path.t -> Module.t option
+    { find_type : Syntax.Decl_path.t -> Canonical_name.t Result.t
+    ; find_module_type : Syntax.Decl_path.t -> Compiled_sig.t Result.t
+    ; find_module : Syntax.Decl_path.t -> Module.t Result.t
     }
 
   val empty : t
@@ -288,7 +298,8 @@ val without_active_implicit_modes : t -> f:(unit -> 'a) -> 'a
     [enclosing]) and [enclosing] for outer type/row/mode variables (e.g.
     [with type t['x] = 'x * 'a] inside a package type). *)
 val elaborate_with_enclosing
-  :  t
+  :  ?local_lookup:Local_lookup.t
+  -> t
   -> Module_scope.t
   -> viewpoint:Module_scope.t
   -> enclosing:Enclosing_vars.t

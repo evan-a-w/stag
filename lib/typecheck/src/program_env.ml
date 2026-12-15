@@ -162,6 +162,18 @@ module Functor_body_implicit_val = struct
   [@@deriving sexp_of]
 end
 
+module Sig_splice = struct
+  type state =
+    | Evaluating
+    | Evaluated of (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+
+  type t =
+    { expr : Syntax.Expr.t
+    ; module_ : Module_path.t
+    ; mutable state : state
+    }
+end
+
 type t =
   { type_env : Type_env.t
   ; toplevels : Toplevel_binding.t Lazy.t Canonical_name.Table.t
@@ -215,6 +227,12 @@ type t =
   ; registered_implicit_modules : Module_path.Hash_set.t
   ; registering_implicit_modules : Module_path.Hash_set.t
   ; mutable ensure_module_implicits : Module_scope.t -> unit
+  ; mutable evaluate_sig_splice :
+      Module_scope.t
+      -> Syntax.Expr.t
+      -> loc:Loc.t
+      -> (Syntax.Module_type.Item.t list, Typecheck_error.t) Result.t
+  ; sig_splices : Sig_splice.t list Loc.Table.t
   ; functor_body_implicits :
       Functor_body_implicit_val.t Functor_body_implicit_key.Table.t
   ; emission_deps : Emission_dep.t Queue.t Canonical_name.Table.t
@@ -789,6 +807,10 @@ let create
       ; registered_implicit_modules = Module_path.Hash_set.create ()
       ; registering_implicit_modules = Module_path.Hash_set.create ()
       ; ensure_module_implicits = (fun _ -> ())
+      ; evaluate_sig_splice =
+          (fun _ _ ~loc:_ ->
+            raise_s [%message "Program_env.evaluate_sig_splice: unset"])
+      ; sig_splices = Loc.Table.create ()
       ; functor_body_implicits = Functor_body_implicit_key.Table.create ()
       ; emission_deps = Canonical_name.Table.create ()
       ; emission_owners = Stack.create ()
@@ -1114,6 +1136,42 @@ let set_ensure_module_implicits t f = t.ensure_module_implicits <- f
 
 let ensure_module_implicits t scope =
   build_declaration (fun () -> t.ensure_module_implicits scope)
+;;
+
+let set_evaluate_sig_splice t f = t.evaluate_sig_splice <- f
+
+let evaluate_sig_splice t module_ (expr : Syntax.Expr.t) ~loc =
+  let splices = Hashtbl.find_multi t.sig_splices expr.loc in
+  let path = Module_scope.path module_ in
+  match
+    List.find splices ~f:(fun (entry : Sig_splice.t) ->
+      phys_equal entry.expr expr && Module_path.equal entry.module_ path)
+  with
+  | Some { state = Evaluated result; _ } -> result
+  | Some { state = Evaluating; _ } ->
+    Error
+      (Typecheck_error.create
+         ~loc
+         (Declaration_splice_failed
+            (Error.of_string "Signature splice depends on itself")))
+  | None ->
+    let entry : Sig_splice.t = { expr; module_ = path; state = Evaluating } in
+    Hashtbl.add_multi t.sig_splices ~key:expr.loc ~data:entry;
+    (match
+       build_declaration (fun () -> t.evaluate_sig_splice module_ expr ~loc)
+     with
+     | exception exn ->
+       Hashtbl.change t.sig_splices expr.loc ~f:(fun splices ->
+         match
+           List.filter (Option.value splices ~default:[]) ~f:(fun entry' ->
+             not (phys_equal entry entry'))
+         with
+         | [] -> None
+         | splices -> Some splices);
+       raise exn
+     | result ->
+       entry.state <- Evaluated result;
+       result)
 ;;
 
 let add_implicit_specialization t key (tl : Toplevel_binding.t) =

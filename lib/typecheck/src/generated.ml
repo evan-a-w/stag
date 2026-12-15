@@ -3,7 +3,7 @@ open! Import
 type t =
   { splice : Loc.t
   ; declaration : string
-  ; generated : Syntax.Toplevel.t [@sexp.opaque]
+  ; generated : Syntax.Toplevel.t option [@sexp.opaque]
   }
 [@@deriving sexp_of]
 
@@ -33,7 +33,27 @@ let create splice (toplevel : Syntax.Toplevel.t) =
     | Bench { name; _ } -> sprintf "let%%bench %S" name.txt
   in
   let declaration = declaration toplevel in
-  { splice = Module_scope.Splice.loc splice; declaration; generated = toplevel }
+  { splice = Module_scope.Splice.loc splice
+  ; declaration
+  ; generated = Some toplevel
+  }
+;;
+
+let for_sig_item ~splice (item : Syntax.Module_type.Item.t) =
+  let declaration =
+    match item.txt with
+    | Type decl ->
+      (if decl.nonrec_ then "type nonrec " else "type ") ^ decl.name.txt
+    | Val { name; mut_; ty = _ } ->
+      (if mut_ then "val mut " else "val ") ^ name.txt
+    | Exception (name, _) -> "exception " ^ name.txt
+    | Module (name, _) | Module_alias (name, _) -> "module " ^ name.txt
+    | Implicit_module { name; _ } -> "implicit module " ^ name.txt
+    | Module_type (name, _) -> "module type " ^ name.txt
+    | Include _ | Include_splice _ -> "include"
+    | Default_modality _ -> "default @@"
+  in
+  { splice; declaration; generated = None }
 ;;
 
 let wrap_error t (error : Typecheck_error.t) =
@@ -45,9 +65,6 @@ let wrap_error t (error : Typecheck_error.t) =
       loc = t.splice
     ; kind =
         In_generated_declaration
-          { declaration = t.declaration
-          ; generated = Some t.generated
-          ; error = kind
-          }
+          { declaration = t.declaration; generated = t.generated; error = kind }
     }
 ;;

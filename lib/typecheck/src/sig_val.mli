@@ -26,9 +26,9 @@ val modality
     items: a nested or included signature has its own defaults. An invalid
     default is reported and ignored. *)
 val apply_defaults
-  :  Syntax.Module_type.Item.t list
-  -> report:(Typecheck_error.t -> unit)
-  -> Syntax.Module_type.Item.t list
+  :  (Syntax.Module_type.Item.t * 'a) list
+  -> report:(Syntax.Module_type.Item.t -> 'a -> Typecheck_error.t -> unit)
+  -> (Syntax.Module_type.Item.t * 'a) list
 
 (** The modality the [default @@ m]s among [items] leave [val]s after them
     written without one, starting from [active]: as [apply_defaults] reads them,

@@ -234,7 +234,8 @@ let error ?(allow_unsized = false) ~type_name (decl : Type_decl.t) =
           Option.first_some
             (List.find_map implicit_params ~f:(fun (_, p) -> check_mty p))
             (check_mty mty)
-        | Type _ | Module_alias _ | Default_modality _ -> None)
+        | Type _ | Module_alias _ | Default_modality _ | Include_splice _ ->
+          None)
     | With (inner, With_type (_, decl)) ->
       let inner_err = check_mty inner in
       Option.first_some inner_err (check_with_type_decl decl)

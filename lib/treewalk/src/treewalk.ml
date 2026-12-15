@@ -23,7 +23,22 @@ module Value = struct
     | Expr -> Syntax_value.Expr.of_value value ~loc
     | Type_expr -> Syntax_value.Type_expr.of_value value ~loc
     | Type_decl_kind -> Syntax_value.Type_decl.Kind.of_value value ~loc
+    | Toplevel -> Syntax_value.Toplevel.of_value value ~loc
     | Program -> Syntax_value.Program.of_value value ~loc
+    | Sig_item -> Syntax_value.Sig_item.of_value value ~loc
+    | Sig_items -> Syntax_value.Sig_items.of_value value ~loc
+  ;;
+
+  let of_syntax : type a. a Generated_syntax.t -> a -> t =
+    fun syntax value ->
+    match syntax with
+    | Expr -> Syntax_value.Expr.to_value value
+    | Type_expr -> Syntax_value.Type_expr.to_value value
+    | Type_decl_kind -> Syntax_value.Type_decl.Kind.to_value value
+    | Toplevel -> Syntax_value.Toplevel.to_value value
+    | Program -> Syntax_value.Program.to_value value
+    | Sig_item -> Syntax_value.Sig_item.to_value value
+    | Sig_items -> Syntax_value.Sig_items.to_value value
   ;;
 end
 
@@ -3164,6 +3179,45 @@ let eval_global t ~env ~level expr =
   Scope.index_generic_lets (Env.scope env) expr;
   Eval_result.to_or_error
     (eval t ~env ~level ~type_subst:Type_subst.empty_global expr) [@nontail]
+;;
+
+let apply_syntax
+  (type a b)
+  t
+  ?viewpoint
+  (fn : Value.t)
+  ~(input_kind : a Generated_syntax.t)
+  ~(input : a)
+  ~(output_kind : b Generated_syntax.t)
+  ~loc
+  ~reflect
+  : b Or_error.t
+  =
+  let%bind arg =
+    Or_error.try_with (fun () -> Value.of_syntax input_kind input)
+  in
+  let arg_ty = Generated_syntax.ty input_kind in
+  let%bind result =
+    at_compile_time t ~reflect ~f:(fun () ->
+      let prev_vp = t.viewpoint in
+      t.viewpoint <- viewpoint;
+      Exn.protect
+        ~finally:(fun () -> t.viewpoint <- prev_vp)
+        ~f:(fun () ->
+          let%bind () = Budget.enter t.budget ~loc in
+          Exn.protect
+            ~finally:(fun () -> Budget.exit t.budget)
+            ~f:(fun () ->
+              match
+                apply t fn arg ~arg_ty ~type_subst:Type_subst.empty_global ~loc
+              with
+              | Value value -> Ok value
+              | Failed error -> Error error
+              | Eval { env; level; type_subst; expr } ->
+                Eval_result.to_or_error
+                  (run t ~env ~level ~type_subst expr) [@nontail])))
+  in
+  Value.to_syntax output_kind result ~loc
 ;;
 
 let run t ?viewpoint expr ~level ~reflect =

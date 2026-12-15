@@ -597,6 +597,8 @@ module Defs = struct
     | Default_modality of Mode_expr.t
     (** [default @@ m]: the modality of the [val]s after it in its signature
         written without one. *)
+    | Include_splice of expr
+    (** [include .~e]: a compile-time splice producing [list[Stag.Sig_item.t]]. *)
   [@@deriving sexp_of, compare, equal]
 end
 
@@ -948,8 +950,11 @@ module Module_type = struct
       | Module_type of Name.t * module_type
       | Include of module_type
       | Default_modality of Mode_expr.t
+      | Include_splice of Expr.t
 
     let sexp_of_t = sexp_of_sig_item
+    let compare = compare_sig_item
+    let equal = equal_sig_item
   end
 
   type t = module_type

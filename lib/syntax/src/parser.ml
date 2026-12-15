@@ -3285,7 +3285,11 @@ and sig_item t : Module_type.Item.t =
          { name; type_params; implicit_params; mty; fallback })
   | Include ->
     advance t;
-    since t start (Module_type.Item.Include (module_type t))
+    (match peek t with
+     | Splice ->
+       let expr = declaration_splice t in
+       since t start (Module_type.Item.Include_splice expr)
+     | _ -> since t start (Module_type.Item.Include (module_type t)))
   | Lident "default" when Token.equal (peek_at t 1) At_at ->
     advance t;
     advance t;

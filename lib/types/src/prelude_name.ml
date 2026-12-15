@@ -135,6 +135,8 @@ module Stag = struct
     let t = name [ "Stag"; "Sealed_expr" ] "t"
   end
 
+  module Sig_item = Module_type.Item
+
   module Toplevel = struct
     let t = name [ "Stag"; "Toplevel" ] "t"
   end
@@ -168,6 +170,14 @@ module Stag = struct
 
     module Arg = struct
       let t = name [ "Stag"; "Type_expr"; "Arg" ] "t"
+    end
+
+    module Bound = struct
+      let t = name [ "Stag"; "Type_expr"; "Bound" ] "t"
+    end
+
+    module Bound_lock = struct
+      let t = name [ "Stag"; "Type_expr"; "Bound_lock" ] "t"
     end
 
     module Row = struct

@@ -686,3 +686,199 @@ end
     decl 17:8 -> a.stag 11:8-11:9
     |}]
 ;;
+
+let%expect_test "module type S with self type ref does not collide with \
+                 sibling module S"
+  =
+  let print_def_decl client file positions =
+    List.iter positions ~f:(fun (line, character) ->
+      printf "def  ";
+      Client.print_definition client file ~line ~character;
+      printf "decl ";
+      Client.print_declaration client file ~line ~character)
+  in
+  Client.with_server
+    ~files:
+      [ ( "a.stag"
+        , {|module type S = sig
+  type t
+  val f : t -> t
+end
+module S : sig
+  type t
+  val f : t -> t
+end = struct
+  type t = int
+  let f (x : t) = x
+end
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      print_def_decl
+        client
+        "a.stag"
+        [ 2, 10 (* first t in val f : t -> t inside module type S *)
+        ; 2, 15 (* second t in val f : t -> t inside module type S *)
+        ; 6, 10 (* first t in val f : t -> t inside sealed module S *)
+        ; 6, 15 (* second t in val f : t -> t inside sealed module S *)
+        ]);
+  [%expect
+    {|
+    def  2:10 no definition
+    decl 2:10 no declaration
+    def  2:15 no definition
+    decl 2:15 no declaration
+    def  6:10 -> a.stag 8:7-8:8
+    decl 6:10 -> a.stag 5:7-5:8
+    def  6:15 -> a.stag 8:7-8:8
+    decl 6:15 -> a.stag 5:7-5:8
+    |}]
+;;
+
+let%expect_test "signature splice include .~e: symbols, tokens, hover, and \
+                 definition"
+  =
+  Client.with_server
+    ~files:
+      [ ( "a.stag"
+        , {|let gen (_ : unit) : list[Stag.Sig_item.t] =
+  [Stag.Sig_item.Val {`name = "generated_val"; `mut_ = false; `ty = Stag.Type_expr.con "int" []}]
+
+module M : sig
+  include .~(gen ())
+end = struct
+  let generated_val = 42
+end
+
+let use_it = M.generated_val
+|}
+        )
+      ]
+    (fun client ->
+      Client.did_open client "a.stag";
+      print_endline "-- symbols --";
+      Option.iter
+        (Client.request
+           client
+           "textDocument/documentSymbol"
+           (Client.text_document client "a.stag"))
+        ~f:(Client.print_json client);
+      print_endline "-- semantic tokens --";
+      Client.print_semantic_tokens client "a.stag";
+      print_endline "-- hover --";
+      Client.print_hover client "a.stag" ~line:4 ~character:13;
+      Client.print_hover client "a.stag" ~line:9 ~character:16;
+      print_endline "-- definition --";
+      Client.print_definition client "a.stag" ~line:4 ~character:13;
+      Client.print_definition client "a.stag" ~line:9 ~character:16);
+  [%expect
+    {|
+    -- symbols --
+    [
+      {
+        "children": [],
+        "kind": 12,
+        "name": "gen",
+        "range": {
+          "start": { "line": 0, "character": 0 },
+          "end": { "line": 1, "character": 97 }
+        },
+        "selectionRange": {
+          "start": { "line": 0, "character": 4 },
+          "end": { "line": 0, "character": 7 }
+        }
+      },
+      {
+        "children": [
+          {
+            "children": [],
+            "kind": 13,
+            "name": "generated_val",
+            "range": {
+              "start": { "line": 6, "character": 2 },
+              "end": { "line": 6, "character": 24 }
+            },
+            "selectionRange": {
+              "start": { "line": 6, "character": 6 },
+              "end": { "line": 6, "character": 19 }
+            }
+          }
+        ],
+        "kind": 2,
+        "name": "M",
+        "range": {
+          "start": { "line": 3, "character": 0 },
+          "end": { "line": 7, "character": 3 }
+        },
+        "selectionRange": {
+          "start": { "line": 3, "character": 7 },
+          "end": { "line": 3, "character": 8 }
+        }
+      },
+      {
+        "children": [],
+        "kind": 13,
+        "name": "use_it",
+        "range": {
+          "start": { "line": 9, "character": 0 },
+          "end": { "line": 9, "character": 28 }
+        },
+        "selectionRange": {
+          "start": { "line": 9, "character": 4 },
+          "end": { "line": 9, "character": 10 }
+        }
+      }
+    ]
+    -- semantic tokens --
+    0:0+3 Keyword "let"
+    0:4+3 Function (declaration) "gen"
+    0:13+4 Type "unit"
+    0:21+4 Type "list"
+    0:26+4 Namespace "Stag"
+    0:31+8 Namespace "Sig_item"
+    0:40+1 Type "t"
+    0:43+1 Operator "="
+    1:3+4 Namespace "Stag"
+    1:8+8 Namespace "Sig_item"
+    1:17+3 Enum_member "Val"
+    1:22+5 Property "`name"
+    1:28+1 Operator "="
+    1:30+15 String "\"generated_val\""
+    1:47+5 Property "`mut_"
+    1:53+1 Operator "="
+    1:55+5 Keyword "false"
+    1:62+3 Property "`ty"
+    1:66+1 Operator "="
+    1:68+4 Namespace "Stag"
+    1:73+9 Namespace "Type_expr"
+    1:83+3 Function "con"
+    1:87+5 String "\"int\""
+    3:0+6 Keyword "module"
+    3:7+1 Namespace (declaration) "M"
+    3:11+3 Keyword "sig"
+    4:2+7 Keyword "include"
+    4:10+2 Macro ".~"
+    4:13+3 Function "gen"
+    5:0+3 Keyword "end"
+    5:4+1 Operator "="
+    5:6+6 Keyword "struct"
+    6:2+3 Keyword "let"
+    6:6+13 Variable (declaration) "generated_val"
+    6:20+1 Operator "="
+    6:22+2 Number "42"
+    7:0+3 Keyword "end"
+    9:0+3 Keyword "let"
+    9:4+6 Variable (declaration) "use_it"
+    9:11+1 Operator "="
+    9:13+1 Namespace "M"
+    9:15+13 Variable "generated_val"
+    -- hover --
+    4:13 4:13-4:16 ```stag A.gen : unit -> list[Stag.Module_type.Item.t] ```
+    9:16 9:13-9:28 ```stag A.M.generated_val : int ```
+    -- definition --
+    4:13 -> a.stag 0:4-0:7
+    9:16 -> a.stag 6:6-6:19
+    |}]
+;;

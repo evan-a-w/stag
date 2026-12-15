@@ -70,6 +70,7 @@ let%expect_test "Lift.indirect_arity matches the prelude's declarations" =
      (prelude.Stag.Type_expr.Recursive 2) (prelude.Stag.Type_expr.Splice 1)
      (prelude.Stag.Type_expr.Moded 2) (prelude.Stag.Type_expr.Write_mode 2)
      (prelude.Stag.Type_expr.Constrained 2) (prelude.Stag.Type_expr.Modality 2)
+     (prelude.Stag.Type_expr.Curried_arrow 3) (prelude.Stag.Type_expr.Bounded 2)
      (prelude.Stag.Type_expr.Row.Extend 3) (prelude.Stag.Type_expr.Row.Absent 2)
      (prelude.Stag.Module_type.With 2) (prelude.Stag.Module_type.Functor 3)
      (prelude.Stag.Module_expr.Apply 2) (prelude.Stag.Module_expr.Unpack 2)

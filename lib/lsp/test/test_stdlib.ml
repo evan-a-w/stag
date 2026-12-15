@@ -137,7 +137,7 @@ let%expect_test "errors in the prelude's sources are located in them" =
         49:28-49:36 error: Unbound value Int.succ
         50:33-50:41 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_derive.stag:
-        390:55-390:63 error: Unbound value Int.succ
+        393:55-393:63 error: Unbound value Int.succ
       diagnostics stag/stdlib/core/sexp_parser.stag:
         46:31-46:39 error: Unbound value Int.succ
         85:18-85:26 error: Unbound value Int.succ

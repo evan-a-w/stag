@@ -74,6 +74,19 @@ let release t =
     Runtime_state.unregister_root t.state id
 ;;
 
+let check_alive_for_state t ~state =
+  if t.released
+  then
+    Or_error.error_string
+      "Runtime_eval.apply_syntax: function value has been released"
+  else if not (phys_equal t.state state)
+  then
+    Or_error.error_string
+      "Runtime_eval.apply_syntax: function value belongs to a different \
+       interpreter"
+  else Ok ()
+;;
+
 let ty t = t.snapshot.ty
 let layout t = t.snapshot.layout
 

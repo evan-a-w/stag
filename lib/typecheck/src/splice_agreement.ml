@@ -5,6 +5,7 @@ module Expansion = struct
     | Expr of Syntax.Expr.t
     | Type_expr of Syntax.Type_expr.t
     | Toplevels of Syntax.Toplevel.t list
+    | Sig_items of Syntax.Module_type.Item.t list
     | Embedding of
         { expr : Syntax.Expr.t
         ; values : Interpreter.Value.t option list
@@ -17,6 +18,7 @@ module Syntax_shape = struct
     | Expr of Syntax.Expr.t
     | Type_expr of Syntax.Type_expr.t
     | Toplevels of Syntax.Toplevel.t list
+    | Sig_items of Syntax.Module_type.Item.t list
     | Embedding of Syntax.Expr.t
   [@@deriving equal]
 end
@@ -46,6 +48,8 @@ module Shape = struct
       | Toplevels toplevels ->
         ( Toplevels (List.map toplevels ~f:(Traverse.Root.toplevel visitor ()))
         , [] )
+      | Sig_items items ->
+        Sig_items (List.map items ~f:(Traverse.Root.sig_item visitor ())), []
       | Embedding { expr; values } ->
         Embedding (Traverse.Root.expr visitor () expr), values
     in
@@ -142,7 +146,7 @@ let splice_key ~viewpoint ~loc ~code : Key.t =
     Option.bind code ~f:(fun code ->
       match (Shape.of_expansion (Expr code) ~f:ignore).syntax with
       | Syntax_shape.Expr code -> Some code
-      | Type_expr _ | Toplevels _ | Embedding _ -> None)
+      | Type_expr _ | Toplevels _ | Sig_items _ | Embedding _ -> None)
   in
   { module_ = Module_scope.body_relative_module viewpoint; loc; code }
 ;;

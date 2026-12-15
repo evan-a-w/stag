@@ -48,6 +48,19 @@ module Test_interpreter = struct
     Treewalk.run t.inner ?viewpoint expr ~level ~reflect
   ;;
 
+  let apply_syntax t ?viewpoint fn ~input_kind ~input ~output_kind ~loc ~reflect
+    =
+    Treewalk.apply_syntax
+      t.inner
+      ?viewpoint
+      fn
+      ~input_kind
+      ~input
+      ~output_kind
+      ~loc
+      ~reflect
+  ;;
+
   let run_expect_test t test ~on_expect =
     Treewalk.run_expect_test t.inner test ~on_expect
   ;;

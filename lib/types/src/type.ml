@@ -3895,6 +3895,7 @@ let side_variances ?(opaque = fun _ -> None) ~con start =
         | Some args -> con_args variance ~declared:None args
         | None -> ty variance target)
     | TVar _ -> ()
+    | TCon (_, []) -> ()
     | TCon (name, args) -> con_args variance ~declared:(con name) args
     | TArrow (arg, res, modes) ->
       let contravariant = Variance.compose ~outer:variance Contravariant in

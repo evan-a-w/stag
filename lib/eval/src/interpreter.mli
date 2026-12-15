@@ -67,6 +67,17 @@ val run
   -> reflect:Reflector.t
   -> Value.t Or_error.t
 
+val apply_syntax
+  :  t
+  -> ?viewpoint:Module_path.t
+  -> Value.t
+  -> input_kind:'a Generated_syntax.t
+  -> input:'a
+  -> output_kind:'b Generated_syntax.t
+  -> loc:Loc.t
+  -> reflect:Reflector.t
+  -> 'b Or_error.t
+
 val run_expect_test
   :  t
   -> Typed.Expect_test.t
